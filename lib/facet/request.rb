@@ -146,7 +146,7 @@ module Facet
 
       le = data.index("\r\n", off)
       sp1 = data.index(" ", off)
-      return refuse(400) if sp1.nil? || sp1 > le
+      return refuse(400) if sp1.nil? || sp1 > le || sp1 == off # no method
       sp2 = data.index(" ", sp1 + 1)
       return refuse(400) if sp2.nil? || sp2 > le
       verb = intern_verb(data, off, sp1 - off)
@@ -176,9 +176,17 @@ module Facet
           colon = data.index(":", pos)
           if colon && colon < nl
             name = data.byteslice(pos, colon - pos).downcase
+            if name.end_with?(" ") || name.end_with?("\t")
+              # "Content-Length : 5" must be rejected (RFC 9112 5.1): a
+              # proxy that reads it differently would desync with us.
+              bare = name.rstrip
+              return refuse(400) if bare == "content-length" || bare == "transfer-encoding"
+            end
             if name == "content-length"
               v = data.byteslice(colon + 1, nl - colon - 1).strip
               return refuse(400) unless v.match?(/\A\d+\z/)
+              # More digits than any body limit: too large (and no Bignum).
+              return refuse(413) if v.bytesize > 15 && v.sub(/\A0+/, "").bytesize > 15
               return refuse(400) if content_length >= 0 && content_length != v.to_i
               content_length = v.to_i
             elsif name == "connection"
