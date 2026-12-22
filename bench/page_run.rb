@@ -1,0 +1,351 @@
+# Room page benchmark (see bench/page/SPEC.md): every server renders the
+# same Campfire-style page from the same SQLite file. Validates each
+# server's output byte for byte against a reference rendering, then times
+# the valid ones with bench/loadgen. Writes bench/page_results.md.
+#
+#   bench/lock.sh run ruby bench/page_run.rb            # full run
+#   DUR=2 bench/lock.sh run ruby bench/page_run.rb      # shorter
+#   ruby bench/page_run.rb -validate-only               # correctness only (no lock needed)
+#   ruby bench/page_run.rb -only C,Go                   # subset (substring match on the name)
+#   ruby bench/page_run.rb -write-expected              # golden files in bench/page/expected/
+#
+# Requires CRuby with the sqlite3 gem (for the reference rendering) and the
+# servers built: bench/build.sh. A server whose binary is missing is
+# skipped; one whose output differs is reported INVALID and not ranked.
+require "socket"
+require "timeout"
+require "sqlite3"
+require "json"
+Encoding.default_external = Encoding::UTF_8
+
+ROOT = File.expand_path("..", __dir__)
+BIN = File.join(ROOT, "bench/bin")
+DB = ENV["PAGE_DB"] || File.join(ROOT, "bench/page/campfire.sqlite3")
+DUR = (ENV["DUR"] || "5").to_i
+CONNS = (ENV["CONNS"] || "64").to_i
+VALIDATE_ONLY = ARGV.include?("-validate-only")
+ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
+WRITE_EXPECTED = ARGV.include?("-write-expected")
+require_relative "bench_lock" unless VALIDATE_ONLY || WRITE_EXPECTED
+
+STARTED = []
+at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
+
+# Prefer the pinned Bun in bench/bun-runtime (bench/build.sh installs it);
+# fall back to whatever `bun` is on PATH.
+LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
+NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
+
+FACET_BIN = ENV["FACET_PAGE_BIN"] || File.join(ROOT, "build/page")
+SERVERS = [
+  { name: "Facet (Spinel)", port: 8600, cmd: [FACET_BIN] },
+  { name: "C (kqueue + sqlite3, hand-written)", port: 8601, cmd: [File.join(BIN, "page-c")] },
+  { name: "Go (net/http + go-sqlite3)", port: 8602, cmd: [File.join(BIN, "page-go")] },
+  { name: "Rust (axum + rusqlite)", port: 8603, cmd: [File.join(BIN, "page-rust")] },
+  { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8604, cmd: [BUN, File.join(ROOT, "bench/page-bun/server.js")] },
+  # One Bun process per core sharing the port via SO_REUSEPORT. Only Linux
+  # balances SO_REUSEPORT listeners; on macOS one process would get every
+  # connection, so this row only runs on Linux.
+  { name: "Bun (#{NCPU} processes, reusePort)", port: 8605, cmd: [BUN, File.join(ROOT, "bench/page-bun/cluster.js")],
+    linux_only: true },
+].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
+PATHS = ["/rooms/1", "/rooms/1/messages.json"]
+PIPES = [1, 16]
+
+# ---------------------------------------------------------------------------
+# Reference rendering: the executable form of bench/page/SPEC.md.
+
+def h(s) = s.gsub(/[&<>"']/, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", '"' => "&quot;", "'" => "&#39;")
+def js(s) = '"' + s.gsub(/["\\\u0000-\u001f]/) { |c| { '"' => '\\"', "\\" => "\\\\", "\n" => "\\n", "\r" => "\\r", "\t" => "\\t" }[c] || format("\\u%04x", c.ord) } + '"'
+
+def load_room(room_id)
+  db = SQLite3::Database.new(DB, readonly: true)
+  room = db.execute("SELECT id, name FROM rooms WHERE id = ?", [room_id]).first
+  rows = db.execute(<<~SQL, [room_id])
+    SELECT m.id, m.user_id, u.name, m.body, m.created_at
+      FROM messages m JOIN users u ON u.id = m.user_id
+     WHERE m.room_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT 40
+  SQL
+  db.close
+  [room, rows]
+end
+
+def expected_html(room, rows)
+  rid = room[0]
+  r = h(room[1])
+  out = +"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n" \
+         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" \
+         "<title>#{r} | Campfire</title>\n<link rel=\"stylesheet\" href=\"/assets/campfire.css\">\n" \
+         "<script src=\"/assets/campfire.js\" defer></script>\n</head>\n<body>\n<header class=\"room-header\">\n" \
+         "<h1>#{r}</h1>\n<nav><a href=\"/rooms\">All rooms</a> <a href=\"/rooms/#{rid}/settings\">Settings</a></nav>\n" \
+         "</header>\n<main id=\"messages\" class=\"messages\" data-room-id=\"#{rid}\">\n"
+  rows.each do |id, uid, name, body, at|
+    out << "<article class=\"message\" id=\"message_#{id}\" data-user-id=\"#{uid}\">\n" \
+           "<div class=\"message__meta\"><strong class=\"message__author\">#{h(name)}</strong> " \
+           "<a class=\"message__time\" href=\"/rooms/#{rid}/messages/#{id}\"><time datetime=\"#{at}\">#{at[11, 5]}</time></a></div>\n" \
+           "<div class=\"message__body\">#{h(body)}</div>\n</article>\n"
+  end
+  out << "</main>\n<form class=\"composer\" action=\"/rooms/#{rid}/messages\" method=\"post\">\n" \
+         "<textarea name=\"message[body]\" placeholder=\"Message #{r}\" rows=\"1\"></textarea>\n" \
+         "<button type=\"submit\">Send</button>\n</form>\n</body>\n</html>\n"
+  out.b
+end
+
+def expected_json(rows)
+  ("[" + rows.map { |id, uid, name, body, at|
+    "{\"id\":#{id},\"body\":#{js(body)},\"created_at\":#{js(at)},\"user\":{\"id\":#{uid},\"name\":#{js(name)}}}"
+  }.join(",") + "]").b
+end
+
+ROOM, ROWS = load_room(1)
+abort "bench: #{DB} has no room 1; run ruby bench/page/seed.rb" unless ROOM
+EXPECTED = { "/rooms/1" => expected_html(ROOM, ROWS), "/rooms/1/messages.json" => expected_json(ROWS) }
+CTYPE = { "/rooms/1" => "text/html", "/rooms/1/messages.json" => "application/json" }
+
+# Golden files for checking a server by hand (curl -s ... | cmp - file).
+if WRITE_EXPECTED
+  dir = File.join(ROOT, "bench/page/expected")
+  Dir.mkdir(dir) unless Dir.exist?(dir)
+  File.binwrite(File.join(dir, "rooms_1.html"), EXPECTED["/rooms/1"])
+  File.binwrite(File.join(dir, "rooms_1_messages.json"), EXPECTED["/rooms/1/messages.json"])
+  EXPECTED.each { |path, body| puts "#{path}: #{body.bytesize} bytes" }
+  exit
+end
+
+# ---------------------------------------------------------------------------
+# Validation over a raw socket (so pipelining and exact bytes are checked).
+
+def read_response(sock)
+  head = +""
+  head << sock.readpartial(1) until head.end_with?("\r\n\r\n")
+  status = head[/\AHTTP\/1\.1 (\d{3})/, 1].to_i
+  headers = head.split("\r\n")[1..].to_h { |l| k, v = l.split(":", 2); [k.downcase, v.to_s.strip] }
+  len = headers["content-length"]
+  raise "no Content-Length (status #{status})" unless len
+  body = (+"").b
+  body << sock.readpartial(len.to_i - body.bytesize) while body.bytesize < len.to_i
+  [status, headers, body]
+end
+
+def diff_at(got, want)
+  i = (0...[got.bytesize, want.bytesize].min).find { |k| got.getbyte(k) != want.getbyte(k) } || [got.bytesize, want.bytesize].min
+  ctx = ->(s) { s.byteslice([i - 40, 0].max, 100).inspect }
+  "differs at byte #{i} (got #{got.bytesize} bytes, want #{want.bytesize})\n      got:  #{ctx.(got)}\n      want: #{ctx.(want)}"
+end
+
+# When the bytes differ, say which part of the contract broke.
+def structure_report(path, body)
+  body = body.dup.force_encoding(Encoding::UTF_8)
+  return ["  (body is not valid UTF-8)"] unless body.valid_encoding?
+  want_ids = ROWS.map(&:first)
+  out = []
+  if path.end_with?(".json")
+    rows = JSON.parse(body) rescue (return ["  (not valid JSON)"])
+    ids = rows.is_a?(Array) ? rows.map { |r| r["id"] rescue nil } : []
+    out << "  message ids/order: #{ids == want_ids ? "ok" : "got #{ids.first(5).inspect}..., want #{want_ids.first(5).inspect}..."}"
+    bodies_ok = rows.is_a?(Array) && rows.zip(ROWS).all? { |r, w| r.is_a?(Hash) && r["body"] == w[3] && r.dig("user", "name") == w[2] }
+    out << "  decoded bodies and names: #{bodies_ok ? "ok (difference is in formatting/escaping)" : "differ"}"
+  else
+    ids = body.scan(/id="message_(\d+)"/).flatten.map(&:to_i)
+    out << "  message ids/order: #{ids == want_ids ? "ok" : "got #{ids.first(5).inspect}..., want #{want_ids.first(5).inspect}..."}"
+    unescaped = ROWS.count { |r| body.include?(r[3]) && r[3].match?(/[&<>"']/) }
+    out << "  bodies with special characters left unescaped: #{unescaped}" if unescaped > 0
+    wrong = ROWS.count { |r| !body.include?(h(r[3])) }
+    out << "  bodies not escaped exactly per SPEC: #{wrong} of #{ROWS.size}" if wrong > 0
+  end
+  out
+end
+
+def validate(port)
+  problems = []
+  warnings = []
+  req = ->(path) { "GET #{path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: page_run\r\nAccept: */*\r\n\r\n" }
+  Timeout.timeout(15) do
+    # 1. Each endpoint on its own connection; 2. all of them pipelined on one.
+    EXPECTED.each do |path, want|
+      s = TCPSocket.new("127.0.0.1", port)
+      s.write(req.(path))
+      status, headers, body = read_response(s)
+      s.close
+      problems << "#{path}: status #{status}" if status != 200
+      problems << "#{path}: Content-Type #{headers["content-type"].inspect}" unless headers["content-type"].to_s.start_with?(CTYPE[path])
+      if body != want
+        problems << "#{path}: body #{diff_at(body, want)}"
+        problems.concat(structure_report(path, body))
+      end
+      %w[server date content-type content-length].each { |k| warnings << "#{path}: no #{k} header" unless headers[k] }
+      warnings << "#{path}: chunked" if headers["transfer-encoding"]
+    end
+    order = ["/rooms/1", "/rooms/1/messages.json", "/rooms/1", "/rooms/1/messages.json"]
+    s = TCPSocket.new("127.0.0.1", port)
+    s.write(order.map(&req).join)
+    order.each_with_index do |path, i|
+      status, _, body = read_response(s)
+      problems << "pipelined ##{i + 1} #{path}: status #{status}" if status != 200
+      problems << "pipelined ##{i + 1} #{path}: #{diff_at(body, EXPECTED[path])}" if body != EXPECTED[path]
+    end
+    s.write(req.("/rooms/2"))
+    status, = read_response(s)
+    problems << "/rooms/2: status #{status}, want 404" if status != 404
+    s.close
+  end
+  [problems, warnings]
+rescue => e
+  [["#{e.class}: #{e.message}"], []]
+end
+
+# ---------------------------------------------------------------------------
+
+def tree(pid)
+  kids = `pgrep -P #{pid}`.split.map(&:to_i)
+  [pid] + kids.flat_map { |k| tree(k) }
+end
+
+def cpu_seconds(pids)
+  `ps -o time= -p #{pids.join(",")} 2>/dev/null`.split.sum do |t|
+    t.split(":").map(&:to_f).reverse.each_with_index.sum { |v, i| v * (60**i) }
+  end
+end
+
+def rss_mb(pids) = `ps -o rss= -p #{pids.join(",")} 2>/dev/null`.split.sum(&:to_i) / 1024.0
+
+def port_free?(port)
+  TCPSocket.new("127.0.0.1", port).close
+  false
+rescue Errno::ECONNREFUSED
+  true
+end
+
+def start(s)
+  abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
+  argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
+  t0 = Time.now
+  pid = Process.spawn(s[:env], *argv, out: File::NULL, err: ENV["VERBOSE"] ? $stderr : File::NULL, pgroup: true)
+  STARTED << pid
+  Timeout.timeout(15) do
+    begin
+      TCPSocket.new("127.0.0.1", s[:port]).close
+    rescue Errno::ECONNREFUSED
+      raise "#{s[:name]} exited during startup (#{$?.inspect}; VERBOSE=1 shows its stderr)" if Process.wait(pid, Process::WNOHANG)
+      sleep 0.02
+      retry
+    end
+  end
+  [pid, ((Time.now - t0) * 1000).round]
+end
+
+def stop(pid)
+  Process.kill("-TERM", pid) rescue nil
+  begin
+    Timeout.timeout(5) { Process.wait(pid) }
+  rescue Timeout::Error
+    Process.kill("-KILL", pid) rescue nil
+    Process.wait(pid) rescue nil
+  rescue Errno::ECHILD
+  end
+  STARTED.delete(pid)
+end
+
+linux = RUBY_PLATFORM.include?("linux")
+servers = SERVERS.select { |s| ONLY.nil? || ONLY.any? { |o| s[:name].include?(o) } }
+rows = []
+results = {}
+servers.each do |s|
+  exe = s[:cmd][0]
+  if s[:linux_only] && !linux
+    results[s[:name]] = { status: "skipped (SO_REUSEPORT does not balance on #{RUBY_PLATFORM[/darwin/] ? "macOS" : "this OS"})" }
+    next
+  end
+  unless exe == BUN ? (File.executable?(BUN) || system("command -v bun >/dev/null")) : File.executable?(exe)
+    results[s[:name]] = { status: "not built (#{exe})" }
+    $stderr.puts "#{s[:name]}: not built, skipped"
+    next
+  end
+  pid, startup_ms = start(s)
+  problems, warnings = validate(s[:port])
+  warnings.each { |w| $stderr.puts "  warning: #{s[:name]}: #{w}" }
+  if problems.any?
+    $stderr.puts "#{s[:name]}: INVALID"
+    problems.each { |p| $stderr.puts "  #{p}" }
+    results[s[:name]] = { status: "INVALID", problems: problems }
+    stop(pid)
+    next
+  end
+  $stderr.puts "#{s[:name]}: valid (#{EXPECTED.map { |k, v| "#{k} #{v.bytesize} B" }.join(", ")})"
+  r = results[s[:name]] = { status: "valid", startup_ms: startup_ms, warnings: warnings }
+  if VALIDATE_ONLY
+    stop(pid)
+    next
+  end
+  sleep 0.5
+  r[:idle_rss] = rss_mb(tree(pid))
+  PIPES.each do |p|
+    PATHS.each do |path|
+      c0 = cpu_seconds(tree(pid))
+      out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
+                      "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
+      c1 = cpu_seconds(tree(pid))
+      m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
+      raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
+      # CPU includes the 1 s warm-up; scale requests to match.
+      us = (c1 - c0) * 1e6 / (m[1].to_i * (DUR + 1.0) / DUR)
+      rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5], us: us }
+      $stderr.puts format("%-42s p=%-2d %-24s %8d rps  p50=%-12s p99=%-12s %7.1f µs CPU/req  errors=%s",
+                          s[:name], p, path, m[3].to_i, m[4], m[5], us, m[2])
+    end
+  end
+  r[:busy_rss] = rss_mb(tree(pid))
+  stop(pid)
+  sleep 0.5
+end
+
+invalid = results.select { |_, r| r[:status] == "INVALID" }
+if VALIDATE_ONLY
+  results.each { |n, r| puts format("%-42s %s", n, r[:status]) }
+  exit(invalid.empty? ? 0 : 1)
+end
+
+fmt = ->(n) { n.to_s.reverse.scan(/\d{1,3}/).join(",").reverse }
+cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
+timed = servers.select { |s| results.dig(s[:name], :status) == "valid" }
+OUT = ENV["RESULTS"] || File.join(ROOT, "bench/page_results.md")
+File.open(OUT, "w") do |f|
+  f.puts "# Room page benchmark results"
+  f.puts
+  f.puts "#{cpu}, #{NCPU} cores. `GET /rooms/1` (two SQLite queries, 40 rows, #{fmt.(EXPECTED["/rooms/1"].bytesize)}-byte HTML page) " \
+         "and `GET /rooms/1/messages.json` (same rows, #{fmt.(EXPECTED["/rooms/1/messages.json"].bytesize)}-byte JSON); see bench/page/SPEC.md. " \
+         "Load generator `bench/loadgen` on the same machine, #{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. " \
+         "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+  f.puts
+  PIPES.each do |p|
+    f.puts "## #{p == 1 ? "One request in flight per connection" : "#{p} requests pipelined per connection"}"
+    f.puts
+    f.puts "| Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |"
+    f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|"
+    timed.each do |s|
+      c = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x } }
+      f.puts "| #{s[:name]} | " + c.map { |x| "#{fmt.(x[:rps])} | #{format("%.1f", x[:us])} | #{x[:p50]} | #{x[:p99]}" }.join(" | ") + " |"
+    end
+    f.puts
+  end
+  f.puts "## Footprint"
+  f.puts
+  f.puts "| Server | Startup to first accept | RSS idle | RSS after load |"
+  f.puts "|---|--:|--:|--:|"
+  timed.each do |s|
+    r = results[s[:name]]
+    f.puts format("| %s | %d ms | %.1f MB | %.1f MB |", s[:name], r[:startup_ms], r[:idle_rss], r[:busy_rss])
+  end
+  other = results.reject { |_, r| r[:status] == "valid" }
+  if other.any?
+    f.puts
+    f.puts "## Not ranked"
+    f.puts
+    other.each { |n, r| f.puts "* #{n}: #{r[:status]}#{r[:problems] ? " — " + r[:problems].first(3).join("; ") : ""}" }
+  end
+  f.puts
+  f.puts "Errors across all runs: #{rows.sum { |r| r[:errors] }}."
+end
+puts File.read(OUT)
+exit(invalid.empty? ? 0 : 1)

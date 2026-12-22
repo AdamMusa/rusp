@@ -1,10 +1,14 @@
 # WebSocket benchmark: the same Action Cable-protocol workload against
-# Facet, Go (gorilla/websocket), Rust (tokio-tungstenite), Bun (built-in,
-# uWebSockets) and Node (ws). Writes bench/ws_results.md.
+# Facet, hand-written C, Go (gorilla/websocket), Rust (tokio-tungstenite),
+# Bun (built-in, uWebSockets) and Node (ws). Writes bench/ws_results.md.
 #
-#   ruby bench/ws_run.rb
+#   bench/lock.sh run ruby bench/ws_run.rb
+#   DUR=2 HOLD=1000 bench/lock.sh run ruby bench/ws_run.rb -only C,Bun   # quick subset
+#
+# A server whose binary is missing is skipped (build them with bench/build.sh).
 require "socket"
 require "timeout"
+require_relative "bench_lock"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -14,11 +18,17 @@ HOLD = (ENV["HOLD"] || "5000").to_i
 STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
 
+ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
+# Prefer the pinned Bun in bench/bun-runtime (bench/build.sh installs it).
+LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
+
 SERVERS = [
   { name: "Facet (Spinel)", port: 7310, cmd: [File.join(ROOT, "build/wsbench")], env: { "PORT" => "7310" } },
+  { name: "C (hand-written)", port: 7315, cmd: [File.join(BIN, "c-ws")] },
   { name: "Go (gorilla/websocket)", port: 7311, cmd: [File.join(BIN, "ws-go")] },
   { name: "Rust (tokio-tungstenite)", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
-  { name: "Bun (uWebSockets)", port: 7313, cmd: ["bun", File.join(ROOT, "bench/ws-bun/server.js")] },
+  { name: "Bun (uWebSockets)", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
   { name: "Node (ws)", port: 7314, cmd: ["node", File.join(ROOT, "bench/ws-node/server.js")] },
 ]
 
@@ -45,6 +55,14 @@ def parse(out)
   m = out.match(/msgs=(\d+) rate=(\d+) p50=(\S+) p99=(\S+)/)
   raise "wsload failed: #{out}" unless m
   { msgs: m[1].to_i, rate: m[2].to_i, p50: m[3], p99: m[4] }
+end
+
+SERVERS.select! { |s| ONLY.nil? || ONLY.any? { |o| s[:name].include?(o) } }
+SERVERS.reject! do |s|
+  exe = s[:cmd][0]
+  missing = exe.include?("/") ? !File.executable?(exe) : !system("command -v #{exe} >/dev/null 2>&1")
+  $stderr.puts "#{s[:name]}: not built (#{exe}), skipped" if missing
+  missing
 end
 
 rows = {}
@@ -120,7 +138,8 @@ end
 
 fmt = ->(n) { n.to_s.reverse.scan(/\d{1,3}/).join(",").reverse }
 cpu = `sysctl -n machdep.cpu.brand_string`.strip
-File.open(File.join(ROOT, "bench/ws_results.md"), "w") do |f|
+OUT = ENV["RESULTS"] || File.join(ROOT, "bench/ws_results.md")
+File.open(OUT, "w") do |f|
   f.puts "# WebSocket benchmark results"
   f.puts
   f.puts "#{cpu}, #{`sysctl -n hw.ncpu`.strip} cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, " \
@@ -135,4 +154,4 @@ File.open(File.join(ROOT, "bench/ws_results.md"), "w") do |f|
            "#{r["fan1000"][:p99]} | #{fmt.(r["fan1000w"][:rate])} | #{format("%.2f", r["fan1000w"][:us])} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
   end
 end
-puts File.read(File.join(ROOT, "bench/ws_results.md"))
+puts File.read(OUT)

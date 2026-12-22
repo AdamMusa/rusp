@@ -1,0 +1,8 @@
+{
+  "name": "facet-bench-bun-runtime",
+  "private": true,
+  "description": "Pins the Bun used by the benchmarks (bench/build.sh installs it into node_modules/.bin/bun; the harnesses prefer it over a global bun).",
+  "dependencies": {
+    "bun": "1.5.0"
+  }
+}
