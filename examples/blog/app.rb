@@ -1,0 +1,201 @@
+# A small JSON + HTML blog API showing the Rails-style surface of Facet.
+#
+#   spinel examples/blog/app.rb -o blog && FACET_ENV=development ./blog
+require_relative "../../lib/facet"
+
+# ---- models ----------------------------------------------------------------
+
+class Post
+  attr_accessor :id, :title, :body, :published
+
+  def initialize(id, title, body)
+    @id = id
+    @title = title
+    @body = body
+    @published = false
+  end
+
+  def as_json
+    { id: @id, title: @title, body: @body, published: @published }
+  end
+end
+
+# A thread-safe in-memory table: every event loop shares it, so writes
+# go through a Mutex.
+class PostStore
+  def initialize
+    @posts = {}
+    @next_id = 1
+    @lock = Mutex.new
+  end
+
+  def all
+    @lock.synchronize { @posts.values.map(&:as_json) }
+  end
+
+  def find(id)
+    post = @lock.synchronize { @posts[id.to_i] }
+    raise Facet::RecordNotFound, "Couldn't find Post with 'id'=#{id}" if post.nil?
+    post
+  end
+
+  def create(title, body)
+    @lock.synchronize do
+      post = Post.new(@next_id, title, body)
+      @posts[post.id] = post
+      @next_id += 1
+      post
+    end
+  end
+
+  def update(post, title, body)
+    @lock.synchronize do
+      post.title = title unless title.nil?
+      post.body = body unless body.nil?
+      post
+    end
+  end
+
+  def delete(post)
+    @lock.synchronize { @posts.delete(post.id) }
+  end
+end
+
+POSTS = PostStore.new
+POSTS.create("Hello Facet", "Rails ergonomics, compiled to a native binary.")
+POSTS.create("Second post", "Every event loop runs on its own core.")
+
+# ---- controllers -----------------------------------------------------------
+
+class ApplicationController < Facet::Controller
+  rescue_from Facet::RecordNotFound, with: :not_found
+  rescue_from Facet::ParameterMissing, with: :bad_request
+
+  private
+
+  def not_found(error)
+    render json: { error: error.message }, status: :not_found
+  end
+
+  def bad_request(error)
+    render json: { error: error.message }, status: :bad_request
+  end
+end
+
+class PagesController < ApplicationController
+  def home
+    items = POSTS.all.map { |p| "<li><a href=\"/posts/#{p[:id]}\">#{h(p[:title])}</a></li>" }.join
+    render html: <<~HTML
+      <!doctype html>
+      <title>Facet blog</title>
+      <h1>Facet blog</h1>
+      <ul>#{items}</ul>
+    HTML
+  end
+end
+
+class PostsController < ApplicationController
+  before_action :set_post, only: [:show, :update, :destroy, :publish]
+  after_action :tag_response
+
+  def index
+    render json: POSTS.all
+  end
+
+  def show
+    render json: @post.as_json
+  end
+
+  def create
+    attrs = params.require(:post)
+    post = POSTS.create(attrs.fetch(:title), attrs[:body] || "")
+    render json: post.as_json, status: :created, location: "/posts/#{post.id}"
+  end
+
+  def update
+    attrs = params.require(:post)
+    POSTS.update(@post, attrs[:title], attrs[:body])
+    render json: @post.as_json
+  end
+
+  def destroy
+    POSTS.delete(@post)
+    head :no_content
+  end
+
+  def publish
+    @post.published = true
+    render json: @post.as_json
+  end
+
+  def search
+    q = params[:q].to_s.downcase
+    render json: POSTS.all.select { |p| p[:title].to_s.downcase.include?(q) }
+  end
+
+  private
+
+  def set_post
+    @post = POSTS.find(params[:id])
+  end
+
+  def tag_response
+    headers["X-Facet-Action"] = action_name
+  end
+end
+
+class CommentsController < ApplicationController
+  def index
+    post = POSTS.find(params[:post_id])
+    render json: { post_id: post.id, comments: [] }
+  end
+end
+
+module Admin
+end
+
+class Admin::StatsController < ApplicationController
+  before_action :authenticate
+
+  def show
+    render json: { posts: POSTS.all.size, pid: Process.pid }
+  end
+
+  private
+
+  def authenticate
+    unless request["authorization"] == "Bearer secret"
+      render json: { error: "unauthorized" }, status: :unauthorized
+    end
+  end
+end
+
+class CrashController < ApplicationController
+  def boom
+    raise "something went wrong in an action"
+  end
+end
+
+# ---- routes ------------------------------------------------------------------
+
+Facet.routes do
+  root "pages#home"
+
+  resources :posts do
+    member do
+      post :publish
+    end
+    collection do
+      get :search
+    end
+    resources :comments, only: [:index]
+  end
+
+  namespace :admin do
+    resource :stats, only: [:show]
+  end
+
+  get "/boom", to: "crash#boom"
+end
+
+Facet.run

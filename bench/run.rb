@@ -1,0 +1,148 @@
+# Runs every server in the comparison through the same load generator and
+# writes bench/results.md. Run under CRuby from the repository root:
+#
+#   ruby bench/run.rb            # full run
+#   DUR=3 ruby bench/run.rb      # shorter
+#
+# Each server serves the same three endpoints:
+#   /           text/plain "Hello, World!"
+#   /json       {"message":"Hello, World!"}   (serialized per request)
+#   /users/:id  {"id":"42","name":"User 42"}  (dynamic route + JSON)
+# and sends the same headers (Server, Date, Content-Type, Content-Length).
+#
+# Besides requests/second it records the CPU time the server burned (all of
+# its processes), so the cost per request can be compared even where the
+# load generator, sharing the machine, is the ceiling.
+require "socket"
+require "timeout"
+Encoding.default_external = Encoding::UTF_8
+
+STARTED = []
+at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
+
+ROOT = File.expand_path("..", __dir__)
+BIN = File.join(ROOT, "bench/bin")
+DUR = (ENV["DUR"] || "5").to_i
+CONNS = (ENV["CONNS"] || "64").to_i
+
+SERVERS = [
+  { name: "Facet (Spinel)", port: 7300, cmd: [File.join(ROOT, "build/hello")], env: { "PORT" => "7300" }, file: File.join(ROOT, "build/hello") },
+  { name: "C (kqueue, hand-written)", port: 3001, cmd: [File.join(BIN, "c-kqueue")], file: File.join(BIN, "c-kqueue") },
+  { name: "Go fasthttp", port: 3003, cmd: [File.join(BIN, "go-fasthttp")], file: File.join(BIN, "go-fasthttp") },
+  { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },
+  { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")], file: File.join(BIN, "go-nethttp") },
+]
+PATHS = ["/", "/json", "/users/42"]
+PIPES = [1, 16]
+
+def tree(pid)
+  kids = `pgrep -P #{pid}`.split.map(&:to_i)
+  [pid] + kids.flat_map { |k| tree(k) }
+end
+
+def cpu_seconds(pids)
+  out = `ps -o time= -p #{pids.join(",")} 2>/dev/null`
+  out.split.sum do |t|
+    parts = t.split(":").map(&:to_f)
+    parts.reverse.each_with_index.sum { |v, i| v * (60**i) }
+  end
+end
+
+def rss_mb(pids)
+  `ps -o rss= -p #{pids.join(",")} 2>/dev/null`.split.sum(&:to_i) / 1024.0
+end
+
+def wait_port(port)
+  Timeout.timeout(10) do
+    begin
+      TCPSocket.new("127.0.0.1", port).close
+    rescue Errno::ECONNREFUSED
+      sleep 0.05
+      retry
+    end
+  end
+end
+
+def port_free?(port)
+  TCPSocket.new("127.0.0.1", port).close
+  false
+rescue Errno::ECONNREFUSED
+  true
+end
+
+rows = []
+SERVERS.each do |s|
+  abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
+  t0 = Time.now
+  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], out: File::NULL, err: File::NULL)
+  STARTED << pid
+  wait_port(s[:port])
+  startup_ms = ((Time.now - t0) * 1000).round
+  sleep 0.5
+  idle_rss = rss_mb(tree(pid))
+  PIPES.each do |p|
+    PATHS.each do |path|
+      pids = tree(pid)
+      c0 = cpu_seconds(pids)
+      out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
+                      "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
+      c1 = cpu_seconds(tree(pid))
+      m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
+      raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
+      reqs = m[1].to_i
+      # CPU includes the 1s warm-up; scale requests to match.
+      total_reqs = reqs * (DUR + 1.0) / DUR
+      us_per_req = (c1 - c0) * 1e6 / total_reqs
+      rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i,
+                p50: m[4], p99: m[5], us_req: us_per_req }
+      $stderr.puts format("%-26s p=%-2d %-10s %9d rps  p99=%-12s %.2f µs CPU/req  errors=%s",
+                          s[:name], p, path, m[3].to_i, m[5], us_per_req, m[2])
+    end
+  end
+  busy_rss = rss_mb(tree(pid))
+  Process.kill("TERM", pid)
+  begin
+    Timeout.timeout(5) { Process.wait(pid) }
+  rescue Timeout::Error
+    Process.kill("KILL", pid)
+    Process.wait(pid)
+  end
+  sleep 0.5
+  s[:startup_ms] = startup_ms
+  s[:idle_rss] = idle_rss
+  s[:busy_rss] = busy_rss
+  s[:size_mb] = File.size(s[:file]) / 1024.0 / 1024.0
+end
+
+cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
+cores = `sysctl -n hw.ncpu 2>/dev/null`.strip
+File.open(File.join(ROOT, "bench/results.md"), "w") do |f|
+  f.puts "# Benchmark results"
+  f.puts
+  f.puts "#{cpu}, #{cores} cores, #{`sw_vers -productVersion`.strip}. Load generator `bench/loadgen` on the same machine, " \
+         "#{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+  f.puts
+  PIPES.each do |p|
+    f.puts "## #{p == 1 ? "No pipelining (one request in flight per connection)" : "Pipelined, #{p} requests in flight per connection"}"
+    f.puts
+    f.puts "| Server | " + PATHS.map { |x| "`#{x}` req/s" }.join(" | ") + " | " + PATHS.map { |x| "`#{x}` µs CPU/req" }.join(" | ") + " | p99 `/json` |"
+    f.puts "|---|" + (["--:"] * (PATHS.size * 2 + 1)).join("|") + "|"
+    SERVERS.each do |s|
+      cells = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x } }
+      f.puts "| #{s[:name]} | " + cells.map { |c| c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse }.join(" | ") +
+             " | " + cells.map { |c| format("%.2f", c[:us_req]) }.join(" | ") + " | #{cells[1][:p99]} |"
+    end
+    f.puts
+  end
+  f.puts "## Footprint"
+  f.puts
+  f.puts "| Server | Binary | Startup to first accept | RSS idle | RSS under load |"
+  f.puts "|---|--:|--:|--:|--:|"
+  SERVERS.each do |s|
+    f.puts format("| %s | %.1f MB | %d ms | %.1f MB | %.1f MB |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss])
+  end
+  errs = rows.sum { |r| r[:errors] }
+  f.puts
+  f.puts "Errors across all runs: #{errs}."
+end
+puts File.read(File.join(ROOT, "bench/results.md"))

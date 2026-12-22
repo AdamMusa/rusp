@@ -1,0 +1,381 @@
+module Facet
+  # A compiled route: the verb, pattern and controller#action it maps to,
+  # plus everything the dispatcher would otherwise look up per request
+  # (controller class, applicable callbacks) resolved once at boot.
+  class Route
+    attr_reader :verb #: String
+    attr_reader :pattern #: String
+    attr_reader :controller_path #: String
+    attr_reader :action #: String
+    attr_reader :name #: String
+    attr_accessor :controller_class
+    attr_accessor :before #: Array[Symbol]
+    attr_accessor :after #: Array[Symbol]
+    attr_reader :action_sym #: Symbol
+    attr_accessor :action_missing #: bool
+    attr_reader :param_keys #: Array[String]
+    attr_accessor :csrf #: bool
+    attr_accessor :rescues
+
+    #: (String, String, String, String, String) -> void
+    def initialize(verb, pattern, controller_path, action, name)
+      @verb = verb
+      @pattern = pattern
+      @controller_path = controller_path
+      @action = action
+      @action_sym = action.to_sym
+      @action_missing = false
+      @csrf = false
+      # Names of the dynamic segments, in order: "/posts/:post_id/c/*rest"
+      # -> ["post_id", "rest"]. Kept per route, since routes that share a
+      # trie node may name the same segment differently.
+      keys = [""]
+      keys.pop
+      pattern.split("/").each do |seg|
+        keys << seg[1..].to_s if seg.start_with?(":") || seg.start_with?("*")
+      end
+      @param_keys = keys
+      @name = name
+      @controller_class = nil
+      @before = []
+      @after = []
+      @rescues = []
+    end
+
+    def to_s
+      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{@controller_path}##{@action}"
+    end
+  end
+
+  # Segment trie for patterns with dynamic segments (`/users/:id`,
+  # `/files/*path`). Static patterns never reach it: they are answered
+  # from one Hash lookup keyed by "VERB path".
+  class RouteNode
+    attr_reader :children
+    attr_accessor :param_child, :glob_name, :glob_routes, :routes
+
+    def initialize
+      @children = {}
+      @param_child = nil
+      @glob_name = ""
+      @glob_routes = {}
+      @routes = {}
+    end
+  end
+
+  class Router
+    RESOURCE_ACTIONS = [:index, :new, :create, :show, :edit, :update, :destroy]
+    SINGULAR_ACTIONS = [:new, :create, :show, :edit, :update, :destroy]
+
+    attr_reader :routes
+
+    def initialize
+      @routes = []
+      @static = {}
+      @static_get = {}
+      @root = RouteNode.new
+      @path_scope = []
+      @module_scope = []
+      @resource_stack = []
+      @member_mode = []
+    end
+
+    # ---- the DSL ----------------------------------------------------------
+
+    def draw(&block)
+      instance_eval(&block)
+      self
+    end
+
+    def root(to)
+      add("GET", "/", to, "root")
+    end
+
+    def get(path, to: nil, as: nil);    map("GET", path, to, as); end
+    def post(path, to: nil, as: nil);   map("POST", path, to, as); end
+    def put(path, to: nil, as: nil);    map("PUT", path, to, as); end
+    def patch(path, to: nil, as: nil);  map("PATCH", path, to, as); end
+    def delete(path, to: nil, as: nil); map("DELETE", path, to, as); end
+
+    # `match "/x", to: "a#b", via: [:get, :post]`
+    def match(path, to: nil, via: [:get], as: nil)
+      via.each { |v| map(v.to_s.upcase, path, to, as) }
+    end
+
+    def namespace(name, &block)
+      @path_scope.push("/" + name.to_s)
+      @module_scope.push(name.to_s)
+      instance_eval(&block)
+      @module_scope.pop
+      @path_scope.pop
+    end
+
+    def scope(path, &block)
+      @path_scope.push(normalize(path))
+      instance_eval(&block)
+      @path_scope.pop
+    end
+
+    # `resources :posts, only: [:index, :show] do ... end`
+    def resources(name, only: nil, except: nil, &block)
+      plural = name.to_s
+      singular = Inflect.singularize(plural)
+      ctrl = controller_for(plural)
+      base = scoped_path("/" + plural)
+      acts = pick(RESOURCE_ACTIONS, only, except)
+      acts.each do |a|
+        case a
+        when :index   then add("GET",    base,                  ctrl + "#index",   plural)
+        when :create  then add("POST",   base,                  ctrl + "#create",  nil)
+        when :new     then add("GET",    base + "/new",         ctrl + "#new",     "new_" + singular)
+        when :show    then add("GET",    base + "/:id",         ctrl + "#show",    singular)
+        when :edit    then add("GET",    base + "/:id/edit",    ctrl + "#edit",    "edit_" + singular)
+        when :update
+          add("PATCH", base + "/:id", ctrl + "#update", nil)
+          add("PUT",   base + "/:id", ctrl + "#update", nil)
+        when :destroy then add("DELETE", base + "/:id",         ctrl + "#destroy", nil)
+        end
+      end
+      if block
+        @resource_stack.push([plural, singular, ctrl])
+        @path_scope.push("/" + plural + "/:" + singular + "_id")
+        instance_eval(&block)
+        @path_scope.pop
+        @resource_stack.pop
+      end
+    end
+
+    # Singular resource: `resource :profile` (no :id, no index).
+    def resource(name, only: nil, except: nil)
+      singular = name.to_s
+      ctrl = controller_for(Inflect.pluralize(singular))
+      base = scoped_path("/" + singular)
+      pick(SINGULAR_ACTIONS, only, except).each do |a|
+        case a
+        when :show    then add("GET",    base,           ctrl + "#show",    singular)
+        when :create  then add("POST",   base,           ctrl + "#create",  nil)
+        when :new     then add("GET",    base + "/new",  ctrl + "#new",     "new_" + singular)
+        when :edit    then add("GET",    base + "/edit", ctrl + "#edit",    "edit_" + singular)
+        when :update
+          add("PATCH", base, ctrl + "#update", nil)
+          add("PUT",   base, ctrl + "#update", nil)
+        when :destroy then add("DELETE", base,           ctrl + "#destroy", nil)
+        end
+      end
+    end
+
+    # Inside `resources ... do`: routes on one record (`/posts/:id/publish`).
+    def member(&block)
+      @member_mode.push(true)
+      @path_scope.pop
+      top = @resource_stack.last
+      @path_scope.push("/" + top[0] + "/:id")
+      instance_eval(&block)
+      @path_scope.pop
+      @path_scope.push("/" + top[0] + "/:" + top[1] + "_id")
+      @member_mode.pop
+    end
+
+    # Inside `resources ... do`: routes on the collection (`/posts/search`).
+    def collection(&block)
+      @member_mode.push(true)
+      @path_scope.pop
+      top = @resource_stack.last
+      @path_scope.push("/" + top[0])
+      instance_eval(&block)
+      @path_scope.pop
+      @path_scope.push("/" + top[0] + "/:" + top[1] + "_id")
+      @member_mode.pop
+    end
+
+    # ---- lookup ------------------------------------------------------------
+
+    # Answers the Route for verb + path and fills `params` with the dynamic
+    # segments, or nil.
+    #: (String, String, Hash[String, String]) -> Facet::Route?
+    def recognize(verb, path, params)
+      static_route(verb, path) || dynamic_route(verb, path, params)
+    end
+
+    # Patterns without dynamic segments: one Hash lookup, no allocation
+    # for GET (the common case).
+    #: (String, String) -> Facet::Route?
+    def static_route(verb, path)
+      r = verb == "GET" ? @static_get[path] : @static[verb + " " + path]
+      return r if r
+      if path.length > 1 && path.end_with?("/")
+        p = path[0, path.length - 1]
+        r = verb == "GET" ? @static_get[p] : @static[verb + " " + p]
+      end
+      r
+    end
+
+    #: (String, String, Hash[String, String]) -> Facet::Route?
+    def dynamic_route(verb, path, params)
+      segs = path.split("/")
+      vals = [""]
+      vals.pop
+      r = walk(@root, segs, 1, verb, vals)
+      if r
+        keys = r.param_keys
+        n = vals.size
+        j = 0
+        while j < n
+          params[keys[j]] = vals[n - 1 - j] # captured while unwinding: reversed
+          j += 1
+        end
+      end
+      r
+    end
+
+    def path_exists?(path)
+      %w[GET POST PUT PATCH DELETE].any? { |v| !recognize(v, path, Params.table).nil? }
+    end
+
+    # ---- internals ---------------------------------------------------------
+
+    private
+
+    def map(verb, path, to, as)
+      top = @resource_stack.last
+      p = path.to_s
+      target = to
+      if target.nil?
+        # `get :preview` inside member/collection -> posts#preview
+        raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\"" if top.nil?
+        target = top[2] + "#" + p.delete_prefix("/")
+      elsif !@module_scope.empty? && !target.include?("/")
+        target = @module_scope.join("/") + "/" + target
+      end
+      add(verb, scoped_path(normalize(p)), target, as.nil? ? nil : as.to_s)
+    end
+
+    def add(verb, pattern, target, name)
+      hash = target.index("#")
+      raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
+      route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
+      @routes << route
+      nm = name.to_s
+      NAMED_ROUTES[nm] = pattern if !nm.empty? && !NAMED_ROUTES.key?(nm)
+      if pattern.include?(":") || pattern.include?("*")
+        node = @root
+        segs = pattern.split("/")
+        i = 1
+        while i < segs.length
+          s = segs[i]
+          if s.start_with?(":")
+            pc = node.param_child
+            if pc.nil?
+              pc = RouteNode.new
+              node.param_child = pc
+            end
+            node = pc
+          elsif s.start_with?("*")
+            node.glob_name = "*"
+            node.glob_routes[verb] = route
+            return route
+          else
+            ch = node.children[s]
+            if ch.nil?
+              ch = RouteNode.new
+              node.children[s] = ch
+            end
+            node = ch
+          end
+          i += 1
+        end
+        node.routes[verb] = route
+      else
+        @static[verb + " " + pattern] = route
+        @static_get[pattern] = route if verb == "GET"
+        @static["HEAD " + pattern] = route if verb == "GET" && !@static.key?("HEAD " + pattern)
+      end
+      route
+    end
+
+    #: (Facet::RouteNode, Array[String], Integer, String, Array[String]) -> Facet::Route?
+    def walk(node, segs, i, verb, vals)
+      if i >= segs.length
+        r = node.routes[verb]
+        r = node.routes["GET"] if r.nil? && verb == "HEAD"
+        return r
+      end
+      s = segs[i]
+      ch = node.children[s]
+      if ch
+        r = walk(ch, segs, i + 1, verb, vals)
+        return r if r
+      end
+      pc = node.param_child
+      if pc && !s.empty?
+        r = walk(pc, segs, i + 1, verb, vals)
+        if r
+          vals << Params.unescape(s)
+          return r
+        end
+      end
+      unless node.glob_name.empty?
+        r = node.glob_routes[verb]
+        r = node.glob_routes["GET"] if r.nil? && verb == "HEAD"
+        if r
+          vals << segs[i..].to_a.join("/")
+          return r
+        end
+      end
+      nil
+    end
+
+    def normalize(path)
+      p = path.to_s
+      p = "/" + p unless p.start_with?("/")
+      p = p[0, p.length - 1] if p.length > 1 && p.end_with?("/")
+      p
+    end
+
+    def scoped_path(p)
+      return p if @path_scope.empty?
+      full = @path_scope.join + (p == "/" ? "" : p)
+      full.empty? ? "/" : full
+    end
+
+    def controller_for(plural)
+      @module_scope.empty? ? plural : @module_scope.join("/") + "/" + plural
+    end
+
+    def pick(all, only, except)
+      if only
+        o = only.map(&:to_s)
+        all.select { |a| o.include?(a.to_s) }
+      elsif except
+        x = except.map(&:to_s)
+        all.reject { |a| x.include?(a.to_s) }
+      else
+        all
+      end
+    end
+  end
+
+  # Just enough inflection for resource names.
+  module Inflect
+    def self.singularize(w)
+      if w.end_with?("ies") then w[0, w.length - 3] + "y"
+      elsif w.end_with?("sses") || w.end_with?("xes") || w.end_with?("ches") || w.end_with?("shes") then w[0, w.length - 2]
+      elsif w.end_with?("s") && !w.end_with?("ss") then w[0, w.length - 1]
+      else w
+      end
+    end
+
+    def self.pluralize(w)
+      if w.end_with?("y") && !"aeiou".include?(w[w.length - 2].to_s) then w[0, w.length - 1] + "ies"
+      elsif w.end_with?("s") then w # already plural ("stats", "news")
+      elsif w.end_with?("x") || w.end_with?("ch") || w.end_with?("sh") then w + "es"
+      else w + "s"
+      end
+    end
+
+    # "api/users" -> "Api::Users"
+    def self.camelize(path)
+      path.split("/").map { |part| part.split("_").map(&:capitalize).join }.join("::")
+    end
+  end
+end

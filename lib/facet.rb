@@ -1,0 +1,105 @@
+# Facet: a Rails-flavoured web framework that Spinel compiles to one
+# native executable. See README.md.
+require "json"
+require_relative "facet/native"
+require_relative "facet/params"
+require_relative "facet/request"
+require_relative "facet/response"
+require_relative "facet/router"
+require_relative "facet/controller"
+require_relative "facet/web"
+require_relative "facet/app"
+require_relative "facet/server"
+
+$facet_stopping = false
+
+module Facet
+  VERSION = "0.1.0"
+  APP = App.new
+  CONFIG = Config.new
+
+  # Facet.routes do
+  #   root "pages#home"
+  #   resources :posts
+  # end
+  def self.routes(&block)
+    APP.router.draw(&block)
+  end
+
+  def self.app
+    APP
+  end
+
+  def self.config
+    CONFIG
+  end
+
+  def self.stopping?
+    $facet_stopping
+  end
+
+  def self.install_signal_handlers
+    trap("TERM") { $facet_stopping = true }
+    trap("INT") { $facet_stopping = true }
+    trap("PIPE") {}
+  end
+
+  def self.log(msg)
+    $stderr.write("#{Time.now.strftime("%H:%M:%S")} [facet #{Process.pid}] #{msg}\n")
+  end
+
+  def self.log_error(e, context)
+    bt = (e.backtrace || []).first(5).join("\n    ")
+    log("#{context}: #{e.class}: #{e.message}\n    #{bt}")
+  end
+
+  # Boots the app and serves until SIGTERM/SIGINT.
+  #
+  #   FACET_WORKERS=N   worker processes under a supervisor (default: one
+  #                     per core; 0 serves in this process, no supervisor)
+  #   FACET_THREADS=N   event loops per worker (default 1; 0 = one per core)
+  #   FACET_ENV=development  log every request, show exception details
+  #   PORT, HOST        where to listen (default 127.0.0.1:3000)
+  def self.run(port: nil, host: nil)
+    cfg = CONFIG
+    # A single-loop worker needs one OS thread, not one per core: re-exec
+    # once with the Spinel runtime sized for that (it reads SPINEL_WORKERS
+    # at startup). This takes each worker from ~15 MB to ~6 MB resident.
+    if ENV["SPINEL_WORKERS"].nil? && cfg.threads == 1
+      ENV["SPINEL_WORKERS"] = "1"
+      begin
+        exec($0, *ARGV)
+      rescue SystemCallError
+        nil # could not re-exec (e.g. $0 not a path): run as we are
+      end
+    end
+    cfg.port = port unless port.nil?
+    cfg.host = host unless host.nil?
+    dev = ENV["FACET_ENV"] == "development"
+    APP.log_requests = dev || ENV["FACET_LOG"] == "1"
+    APP.show_exceptions = dev
+    APP.boot!
+    if ARGV.include?("routes")
+      puts APP.routes_table
+      return
+    end
+    lfd = Native.facet_listen(cfg.host, cfg.port, cfg.backlog)
+    if lfd < 0
+      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
+      exit(1)
+    end
+    cfg.workers = Native.facet_ncpu if cfg.workers < 0
+    cfg.threads = Native.facet_ncpu if cfg.threads <= 0
+    threads = cfg.threads
+    log("Facet #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+        "(#{[cfg.workers, 1].max} worker(s) x #{threads} event loops, #{APP.router.routes.size} routes)")
+    $stdout.flush
+    install_signal_handlers
+    if cfg.workers <= 0
+      Server.new(APP, lfd, cfg).run
+    else
+      Supervisor.new(APP, lfd, cfg).run
+    end
+    log("shut down cleanly")
+  end
+end

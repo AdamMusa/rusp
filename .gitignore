@@ -1,0 +1,6 @@
+build/
+bench/bin/
+bench/rust-actix/target/
+*.sqlite3
+*.sqlite3-*
+tmp/

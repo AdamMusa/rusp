@@ -1,0 +1,271 @@
+module Facet
+  # One parsed HTTP/1.x request. Headers are kept as the raw header block
+  # and parsed into a Hash only when a handler asks for them, so the hot
+  # path (method, path, a few framing headers) never builds a Hash.
+  class Request
+    attr_reader :request_method #: String
+    attr_reader :target #: String
+    attr_reader :path #: String
+    attr_reader :query_string #: String
+    attr_reader :version #: String
+    attr_reader :body #: String
+    attr_accessor :keep_alive #: bool
+    attr_accessor :path_params #: Hash[String, String]?
+    # @rbs @raw: String
+    # @rbs @head_off: Integer
+    # @rbs @head_len: Integer
+    # @rbs @headers: Hash[String, String]?
+    # @rbs @content_type: String?
+
+    # The header block is not copied: the request keeps the read buffer and
+    # the block's offsets, and parses it only if a handler asks.
+    #: (String, String, String, String, Integer, Integer, String, bool) -> void
+    def initialize(verb, target, version, raw, head_off, head_len, body, keep_alive)
+      @request_method = verb
+      @target = target
+      @version = version
+      @raw = raw
+      @head_off = head_off
+      @head_len = head_len
+      @body = body
+      @keep_alive = keep_alive
+      q = target.index("?")
+      if q
+        @path = target[0, q]
+        @query_string = target[(q + 1)..] || ""
+      else
+        @path = target
+        @query_string = ""
+      end
+      @headers = nil
+      @content_type = nil
+      @path_params = nil
+    end
+
+    def get?;    @request_method == "GET"; end
+    def head?;   @request_method == "HEAD"; end
+    def post?;   @request_method == "POST"; end
+    def put?;    @request_method == "PUT"; end
+    def patch?;  @request_method == "PATCH"; end
+    def delete?; @request_method == "DELETE"; end
+
+    # Lower-cased header name => value.
+    #: () -> Hash[String, String]
+    def headers
+      h = @headers
+      return h if h
+      h = Params.table
+      @raw.byteslice(@head_off, @head_len).split("\r\n").each do |line|
+        c = line.index(":")
+        next unless c
+        h[line[0, c].downcase] = line[(c + 1)..].to_s.strip
+      end
+      @headers = h
+      h
+    end
+
+    #: (untyped) -> String?
+    def [](name)
+      headers[name.to_s.downcase]
+    end
+
+    #: () -> String
+    def content_type
+      ct = @content_type
+      return ct if ct
+      ct = (headers["content-type"] || "").split(";").first.to_s.strip
+      @content_type = ct
+      ct
+    end
+
+    def user_agent;  headers["user-agent"]; end
+    def host;        headers["host"]; end
+    def json?;       content_type == "application/json"; end
+    def xhr?;        headers["x-requested-with"] == "XMLHttpRequest"; end
+    #: () -> Hash[String, String]
+    def query_params
+      h = Params.table
+      Params.parse_query(@query_string, h)
+    end
+  end
+
+  # Incremental HTTP/1.x parser. `parse` looks at `data` from `off` and
+  # answers a Request, or nil with `status` saying why:
+  #   1  the request is not complete yet (wait for more bytes)
+  #   4xx/5xx  the bytes are not an acceptable request (answer and close)
+  class Parser
+    VERBS = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+    attr_reader :status #: Integer
+    attr_reader :next_off #: Integer
+    # @rbs @max_header: Integer
+    # @rbs @max_body: Integer
+
+    #: (Integer, Integer) -> void
+    def initialize(max_header_bytes, max_body_bytes)
+      @max_header = max_header_bytes
+      @max_body = max_body_bytes
+      @status = 0
+      @next_off = 0
+    end
+
+    #: (String, Integer) -> Facet::Request?
+    def parse(data, off)
+      @status = 0
+      len = data.bytesize
+      # Tolerate stray CRLFs between pipelined requests (RFC 9112 2.2).
+      while off + 1 < len && data.getbyte(off) == 13 && data.getbyte(off + 1) == 10
+        off += 2
+      end
+      e = data.index("\r\n\r\n", off)
+      unless e
+        @status = (len - off > @max_header) ? 431 : 1
+        return nil
+      end
+      return refuse(431) if e - off > @max_header
+
+      le = data.index("\r\n", off)
+      sp1 = data.index(" ", off)
+      return refuse(400) if sp1.nil? || sp1 > le
+      sp2 = data.index(" ", sp1 + 1)
+      return refuse(400) if sp2.nil? || sp2 > le
+      verb = intern_verb(data, off, sp1 - off)
+      target = data.byteslice(sp1 + 1, sp2 - sp1 - 1)
+      return refuse(400) if target.empty? || target.getbyte(0) != 47 && target != "*"
+      # "HTTP/1.1" / "HTTP/1.0" checked in place: no String is built for it.
+      return refuse(505) unless le - sp2 - 1 == 8 && data.getbyte(sp2 + 1) == 72 &&
+                                data.getbyte(sp2 + 5) == 47 && data.getbyte(sp2 + 6) == 49 &&
+                                data.getbyte(sp2 + 7) == 46
+      minor = data.getbyte(sp2 + 8)
+      return refuse(505) unless minor == 49 || minor == 48
+      version = minor == 49 ? "HTTP/1.1" : "HTTP/1.0"
+
+      # Scan header lines only for the framing fields; everything else is
+      # left raw for Request#headers.
+      keep_alive = minor == 49
+      content_length = -1
+      chunked = false
+      pos = le + 2
+      while pos < e
+        nl = data.index("\r\n", pos)
+        nl = e if nl.nil? || nl > e
+        c0 = data.getbyte(pos)
+        if c0 == 67 || c0 == 99 || c0 == 84 || c0 == 116 # C c T t
+          colon = data.index(":", pos)
+          if colon && colon < nl
+            name = data.byteslice(pos, colon - pos).downcase
+            if name == "content-length"
+              v = data.byteslice(colon + 1, nl - colon - 1).strip
+              return refuse(400) unless v.match?(/\A\d+\z/)
+              return refuse(400) if content_length >= 0 && content_length != v.to_i
+              content_length = v.to_i
+            elsif name == "connection"
+              v = data.byteslice(colon + 1, nl - colon - 1).strip.downcase
+              if v.include?("close")
+                keep_alive = false
+              elsif v.include?("keep-alive")
+                keep_alive = true
+              end
+            elsif name == "transfer-encoding"
+              v = data.byteslice(colon + 1, nl - colon - 1).strip.downcase
+              return refuse(501) unless v == "chunked"
+              chunked = true
+            end
+          end
+        end
+        pos = nl + 2
+      end
+      # A request with both framings is a smuggling vector: refuse it.
+      return refuse(400) if chunked && content_length >= 0
+
+      body_start = e + 4
+      body = ""
+      if chunked
+        body = dechunk(data, body_start)
+        return nil if body.nil?
+      elsif content_length > 0
+        return refuse(413) if content_length > @max_body
+        if len - body_start < content_length
+          @status = 1
+          return nil
+        end
+        body = data.byteslice(body_start, content_length)
+        @next_off = body_start + content_length
+      else
+        @next_off = body_start
+      end
+      Request.new(verb, target, version, data, le + 2, e - le - 2, body, keep_alive)
+    end
+
+    private
+
+    # The common methods come back as literals, so they cost no allocation.
+    #: (String, Integer, Integer) -> String
+    def intern_verb(data, off, n)
+      VERBS.each do |v|
+        return v if v.bytesize == n && same_bytes?(data, off, v)
+      end
+      data.byteslice(off, n)
+    end
+
+    #: (String, Integer, String) -> bool
+    def same_bytes?(data, off, lit)
+      i = 0
+      n = lit.bytesize
+      while i < n
+        return false if data.getbyte(off + i) != lit.getbyte(i)
+        i += 1
+      end
+      true
+    end
+
+    def refuse(code)
+      @status = code
+      nil
+    end
+
+    # Chunked transfer coding (RFC 9112 7.1). Sets @next_off past the
+    # trailer, or @status 1 when more bytes are needed.
+    #: (String, Integer) -> String?
+    def dechunk(data, pos)
+      out = +""
+      len = data.bytesize
+      while true
+        nl = data.index("\r\n", pos)
+        unless nl
+          @status = 1
+          return nil
+        end
+        size_s = data.byteslice(pos, nl - pos)
+        semi = size_s.index(";")
+        size_s = size_s[0, semi] if semi
+        size_s = size_s.strip
+        unless size_s.match?(/\A[0-9a-fA-F]+\z/)
+          @status = 400
+          return nil
+        end
+        size = size_s.to_i(16)
+        pos = nl + 2
+        if size == 0
+          t = data.index("\r\n\r\n", pos - 2)
+          unless t
+            @status = 1
+            return nil
+          end
+          @next_off = t + 4
+          return out
+        end
+        if out.bytesize + size > @max_body
+          @status = 413
+          return nil
+        end
+        if len < pos + size + 2
+          @status = 1
+          return nil
+        end
+        out << data.byteslice(pos, size)
+        pos += size + 2
+      end
+    end
+  end
+end
