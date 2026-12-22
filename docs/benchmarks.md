@@ -206,7 +206,7 @@ Every server uses all cores by default:
 
 | Server | How it uses the cores |
 |---|---|
-| Facet | one single-threaded worker process per core (`FACET_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through the supervisor hub |
+| Facet | one single-threaded worker process per core (`FACET_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through shared-memory rings between the workers |
 | C | one event-loop thread per core (`THREADS=n` to override) |
 | Go | goroutines on `GOMAXPROCS` OS threads, default = cores |
 | Rust | tokio multi-threaded runtime, one worker thread per core (actix-web: one worker per core) |

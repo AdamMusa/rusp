@@ -95,7 +95,7 @@ end
 | Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
 | Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
-| WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through the supervisor (no Redis). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
+| WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through shared-memory rings (no Redis). The channel registry and action dispatch are generated code (no `const_get`/`send`). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
@@ -131,10 +131,12 @@ end
 * **Corked writes.** WebSocket frames queued for a socket during one pass
   of the event loop go out in one `write`, so a burst of broadcasts
   costs one syscall per socket rather than one per message.
-* **Broadcasts without Redis.** The supervisor keeps a socket pair to
-  every child and relays broadcast records between them, so a message
-  published by any worker or by the job runner reaches WebSocket
-  subscribers on all workers.
+* **Broadcasts without Redis.** The master maps a block of shared memory
+  before it forks: one ring per (sender, receiver) pair of workers and a
+  wake pipe per worker, so a message published by any worker or by the
+  job runner reaches WebSocket subscribers on all workers without a hop
+  through the master. See
+  [docs/performance-websockets.md](docs/performance-websockets.md).
 * **Fault tolerance in layers.**
   1. A request that raises becomes a 500 (or the `rescue_from` handler's
      response); the connection and the loop carry on.

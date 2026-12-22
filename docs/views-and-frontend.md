@@ -425,7 +425,7 @@ are embedded only when the app uses them.
   capture their block from it.
 * Locale tables, the live-class registry, event dispatch, mailer entry
   points and the preview registry are generated code (`build/locales.rb`,
-  `build/live.rb`, `build/mailers.rb`). `build/live.rb` also registers
-  `Facet::LiveChannel` and `Turbo::StreamsChannel` in `Facet::CHANNEL_CLASSES`,
-  only for apps that have live classes / use `turbo_stream_from` or
-  `broadcast_*_to`.
+  `build/live.rb`, `build/mailers.rb`). The channel registry
+  (`build/channels.rb`, a `case` over class names) lists
+  `Facet::LiveChannel` and `Turbo::StreamsChannel` only for apps that have
+  live classes / use `turbo_stream_from` or `broadcast_*_to`.

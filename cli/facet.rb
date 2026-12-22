@@ -1164,11 +1164,13 @@ module FacetCLI
     all = names.dup
     all << "Facet::LiveChannel" unless scan_classes("app/live").empty?
     all << "Turbo::StreamsChannel" if uses_turbo_streams?
-    code = +"Facet.channels do |name|\n  case name\n"
-    all.each { |n| code << "  when #{n.dump} then #{n}.new\n" }
-    code << "  end\nend\n"
-    conn = File.exist?("app/channels/application_connection.rb") &&
-           File.read("app/channels/application_connection.rb").match?(/^\s*class\s+ApplicationConnection\b/)
+    code = +""
+    unless all.empty? # no channels: no registry (every subscription is rejected)
+      code << "Facet.channels do |name|\n  case name\n"
+      all.each { |n| code << "  when #{n.dump} then #{n}.new\n" }
+      code << "  end\nend\n"
+    end
+    conn = Dir.glob("app/channels/**/*.rb").any? { |f| File.read(f).match?(/^\s*class\s+ApplicationConnection\b/) }
     code << "Facet.cable_connection { ApplicationConnection.new }\n" if conn
     code
   end
