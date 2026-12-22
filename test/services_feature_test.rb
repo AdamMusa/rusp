@@ -608,24 +608,39 @@ class ServicesTest < Minitest::Test
     refute_nil left, "A sees B leave"
     assert_equal [a_key], presence_list(stream).keys
     # A worker dies: its entries expire everywhere and leaves are broadcast.
-    victim = nil
+    # C opens sockets in bursts until one lands on a worker other than A's.
+    c, = new_user("pc")
     socks = []
-    20.times do
-      c, = new_user("pc")
-      w = join(c, room)
-      st = w.wait_message { |m| m.dig("message", "type") == "presence_state" }["message"]["state"]
-      mine = st.find { |k, v| k != a_key && v["metas"].any? { |x| x["pid"] != a_pid } }
-      socks << w
-      if mine
-        victim = [mine[0], mine[1]["metas"][0]["pid"]]
-        break
+    victim = nil
+    5.times do
+      burst = 8.times.map do
+        Thread.new do
+          w = WSClient.new("/cable", c.cookie_header)
+          w.message
+          w.subscribe(JSON.generate(channel: "RoomChannel", room: room))
+          st = w.wait_message { |m| m.dig("message", "type") == "presence_state" }
+          [w, st ? st["message"]["state"] : {}]
+        end
+      end.map(&:value)
+      socks.concat(burst.map(&:first))
+      burst.each do |_w, st|
+        st.each do |k, v|
+          next if k == a_key
+          v["metas"].each { |meta| victim ||= [k, meta["pid"]] if meta["pid"] != a_pid }
+        end
       end
+      break if victim
     end
     refute_nil victim, "found a socket on another worker"
     Process.kill("KILL", victim[1])
-    gone = wa.wait_message(10) { |m| m.dig("message", "type") == "presence_diff" && m["message"]["leaves"].key?(victim[0]) }
+    gone = wa.wait_message(10) do |m|
+      m.dig("message", "type") == "presence_diff" && m["message"].dig("leaves", victim[0], "metas").to_a.any? { |x| x["pid"] == victim[1] }
+    end
     refute_nil gone, "the sweeper broadcast the dead worker's leaves"
-    refute presence_list(stream).key?(victim[0])
+    assert gone["message"]["leaves"][victim[0]]["metas"].all? { |x| x["pid"] == victim[1] }
+    remaining = presence_list(stream)
+    refute remaining.fetch(victim[0], { "metas" => [] })["metas"].any? { |x| x["pid"] == victim[1] }
+    assert remaining.key?(a_key)
     assert_match(/presence: process #{victim[1]} is gone/, File.read(LOG))
     ([wa] + socks).each(&:close)
   end

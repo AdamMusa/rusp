@@ -676,6 +676,24 @@ module FacetCLI
     code << "module Facet\n  def self.facet_job_for(name)\n    case name\n"
     jobs.each { |j| code << "    when #{j.dump} then #{j}.new\n" }
     code << "    end\n  end\nend\n\n"
+    # Each job and notification class's lineage (itself, then its
+    # ancestors), so inherited settings (queue_as, retry_on, queued, ...)
+    # are looked up without walking classes at run time.
+    lineage_bases = ["Facet::Job"]
+    lineage_bases << "Facet::Notification" if used.include?("notifications")
+    classes.map { |c| c[0] }.uniq.each do |cls|
+      base = lineage_bases.find { |b| cls != b && descends_from?(supers, cls, b) }
+      next if base.nil?
+      chain = [cls]
+      c = cls
+      while c != base && chain.size < 64
+        c = supers[c].to_s
+        chain << c
+      end
+      lit = "[" + chain.map(&:dump).join(", ") + "]"
+      code << "class #{cls}\n  FACET_LINEAGE = #{lit}\n  def self.facet_lineage\n    FACET_LINEAGE\n  end\n\n" \
+              "  def facet_lineage\n    FACET_LINEAGE\n  end\nend\n\n"
+    end
     # Symbol callbacks and policy queries, per class, from the class bodies.
     cbs = {}
     queries = {}

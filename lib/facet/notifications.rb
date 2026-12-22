@@ -62,12 +62,22 @@ module Facet
       NOTIFICATION_QUEUED[name.to_s] = on
     end
 
-    def self.queued?
-      c = self
-      while c
-        v = NOTIFICATION_QUEUED[c.name.to_s]
+    # The class and its ancestors by name (`facet build` defines it for
+    # every notification class).
+    FACET_LINEAGE = ["Facet::Notification"]
+
+    def self.facet_lineage
+      FACET_LINEAGE
+    end
+
+    def facet_lineage
+      FACET_LINEAGE
+    end
+
+    def queued?
+      facet_lineage.each do |n|
+        v = NOTIFICATION_QUEUED[n]
         return v == true unless v.nil?
-        c = c.superclass
       end
       false
     end
@@ -90,7 +100,7 @@ module Facet
 
     # The `type` stored with database notifications.
     def notification_type
-      self.class.name.to_s
+      facet_lineage[0]
     end
 
     # A Facet::Message, built with the mailer API.
@@ -196,7 +206,7 @@ module Facet
 
   module Notifiable
     def notify(notification)
-      Notifications.deliver(self, notification, notification.class.queued?)
+      Notifications.deliver(self, notification, notification.queued?)
     end
 
     def notify_now(notification)

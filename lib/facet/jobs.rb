@@ -70,6 +70,19 @@ module Facet
   class Job
     attr_accessor :arguments, :job_id, :executions, :queue_name
 
+    # The class and its ancestors, by name: inherited settings are looked
+    # up along it. `facet build` defines it for every job class
+    # (build/services.rb), so nothing walks classes at run time.
+    FACET_LINEAGE = ["Facet::Job"]
+
+    def self.facet_lineage
+      FACET_LINEAGE
+    end
+
+    def facet_lineage
+      FACET_LINEAGE
+    end
+
     def self.inherited(sub)
       JOB_CLASSES << sub.name.to_s
     end
@@ -123,37 +136,25 @@ module Facet
     end
 
     def self.max_attempts
-      v = Jobs.lookup(JOB_RETRIES, self)
+      v = Jobs.lookup(JOB_RETRIES, facet_lineage)
       v.nil? ? 5 : v.to_i
     end
 
     def self.queue_name
-      v = Jobs.lookup(JOB_QUEUES, self)
+      v = Jobs.lookup(JOB_QUEUES, facet_lineage)
       v.nil? ? "default" : v.to_s
     end
 
     def self.priority
-      v = Jobs.lookup(JOB_PRIORITIES, self)
+      v = Jobs.lookup(JOB_PRIORITIES, facet_lineage)
       v.nil? ? 0 : v.to_i
     end
 
     def self.unique_seconds
-      v = Jobs.lookup(JOB_UNIQUE, self)
+      v = Jobs.lookup(JOB_UNIQUE, facet_lineage)
       v.nil? ? 0 : v.to_i
     end
 
-    # The rule for an error raised by this job: [kind, attempts, wait].
-    def self.facet_rule_for(e)
-      chain = Jobs.chain(self)
-      JOB_RULES.each do |r|
-        next unless r.kind != "default" && chain.include?(r.owner) && e.is_a?(r.error)
-        return [r.kind, r.attempts, r.wait]
-      end
-      JOB_RULES.each do |r|
-        return ["retry", r.attempts, r.wait] if r.kind == "default" && chain.include?(r.owner)
-      end
-      ["retry", max_attempts, WAIT_DEFAULT]
-    end
 
     # ---- enqueueing ----------------------------------------------------------------
 
@@ -182,11 +183,12 @@ module Facet
     # this method; `facet build` overrides it in each job class that
     # declares some, as a `case` over the literal names.
     def facet_callback(name)
-      raise Error, "#{self.class.name}: callback #{name} is not compiled (run facet build)"
+      raise Error, "#{facet_lineage[0]}: callback #{name} is not compiled (run facet build)"
     end
 
+    # The rule for an error this job raised: [kind, attempts, wait].
     def facet_rule_for(e)
-      self.class.facet_rule_for(e)
+      Jobs.rule_for(facet_lineage, e)
     end
   end
 
@@ -243,25 +245,25 @@ module Facet
       setup! unless $facet_jobs_ready == true
     end
 
-    def self.chain(klass)
-      out = []
-      c = klass
-      while c
-        out << c.name.to_s
-        c = c.superclass
-      end
-      out
-    end
-
     # A class-level setting, inherited: the class's own, else its parent's.
-    def self.lookup(table, klass)
-      c = klass
-      while c
-        v = table[c.name.to_s]
+    def self.lookup(table, lineage)
+      lineage.each do |n|
+        v = table[n]
         return v unless v.nil?
-        c = c.superclass
       end
       nil
+    end
+
+    def self.rule_for(lineage, e)
+      JOB_RULES.each do |r|
+        next unless r.kind != "default" && lineage.include?(r.owner) && e.is_a?(r.error)
+        return [r.kind, r.attempts, r.wait]
+      end
+      JOB_RULES.each do |r|
+        return ["retry", r.attempts, r.wait] if r.kind == "default" && lineage.include?(r.owner)
+      end
+      v = lookup(JOB_RETRIES, lineage)
+      ["retry", v.nil? ? 5 : v.to_i, WAIT_DEFAULT]
     end
 
     # Compatibility: enqueue(class_name, args, wait_seconds).
@@ -310,7 +312,7 @@ module Facet
       job.job_id = id
       job.queue_name = queue
       job.executions = executions
-      chain = chain(job.class)
+      chain = job.facet_lineage
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "before" && chain.include?(cb.owner) }
       result = job.perform(args)
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "after" && chain.include?(cb.owner) }
