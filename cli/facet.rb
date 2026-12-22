@@ -547,6 +547,13 @@ module FacetCLI
     if srcs.include?("turbo_include_tag")
       builtin << ["/turbo.min.js", File.join(FACET_HOME, "lib/facet/assets/turbo.min.js")]
     end
+    if admin_used? # the admin panel's stylesheet and script (+ facet.js for its Turbo Streams)
+      builtin << ["/facet-admin.css", File.join(FACET_HOME, "lib/facet/assets/admin.css")]
+      builtin << ["/facet-admin.js", File.join(FACET_HOME, "lib/facet/assets/admin.js")]
+      unless builtin.any? { |b| b[0] == "/facet.js" }
+        builtin << ["/facet.js", File.join(FACET_HOME, "lib/facet/assets/facet.js")]
+      end
+    end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
     entries.each do |e|
       url = e[0].to_s
@@ -1204,6 +1211,7 @@ module FacetCLI
     model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join
     m << "require_relative #{File.join(lib, "facet/tokens").dump}\n" if model_src.include?("HasApiTokens")
     services_requires(m, lib, uses_db)
+    admin_requires(m, lib) if uses_db
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     (models + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
      ruby_files("app/channels", "application_connection.rb") +
@@ -1217,6 +1225,7 @@ module FacetCLI
       m << "require_relative #{File.join(root, "build/attributes").dump}\n"
     end
     m << compile_attachments(lib, root) if uses_db
+    admin_app(m, lib, root) if uses_db
     compile_channels
     m << "require_relative #{File.join(root, "build/channels").dump}\n"
     m << "require_relative #{File.join(root, "build/views").dump}\n"
@@ -2104,7 +2113,8 @@ module FacetCLI
     mkdir_p("db/migrate")
     mkdir_p("app/jobs")
     mkdir_p("app/mailers")
-    say "\nCreated #{name}. Next:\n  cd #{name}\n  facet generate scaffold Post title:string body:text\n  facet server"
+    say "\nCreated #{name}. Next:\n  cd #{name}\n  facet generate scaffold Post title:string body:text\n" \
+        "  facet generate admin          # an admin panel for every model, at /admin\n  facet server"
   end
 
   GITIGNORE = "build/\nbin/\ndb/*.sqlite3*\ntmp/\n.env\nconfig/master.key\n"
@@ -2805,6 +2815,7 @@ module FacetCLI
       if File.exist?("config/master.key") && !gi.include?("master.key")
         warn_line("config/master.key", "not in .gitignore -- never commit it")
       end
+      doctor_admin
       tests = test_files.size
       tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (facet generate scaffold writes some)")
       warn_line(".env", "present; loaded in development only") if File.exist?(".env")
@@ -2886,9 +2897,11 @@ module FacetCLI
                   "  channel NAME action...        WebSocket channel (Action Cable protocol)\n" \
                   "  migration NAME field:type...  AddXToTable / RemoveXFromTable / CreateTable / empty\n" \
                   "  mailer NAME action...         mailer + test\n" \
-                  "  job NAME                      background job + test\n\n" \
+                  "  job NAME                      background job + test\n" \
+                  "  admin [MODEL]                 admin panel resources (app/admin) for every model, or one\n" \
+                  "  authentication                users, sessions, sign in/up/out, password reset\n\n" \
                   "Field types: string text integer float boolean datetime references",
-    "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration.\nRoll the migration back first if it was applied (facet db:rollback).",
+    "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin.\nRoll the migration back first if it was applied (facet db:rollback).",
     "build" => "facet build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
     "server" => "facet server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with FACET_ENV=development: request logs, exception pages, .env.\nPORT, HOST, FACET_WORKERS etc. are read from the environment.",
     "test" => "facet test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
@@ -2931,6 +2944,7 @@ module FacetCLI
       Usage:
         facet new NAME [--api]                      create an app (--api: JSON backend for a JS frontend)
         facet generate KIND NAME ...                scaffold model controller api channel migration mailer job
+        facet generate admin [MODEL]                admin panel at /admin for your models (app/admin)
         facet destroy KIND NAME                     undo a generator
         facet build                                 compile to bin/<app> (release, whole program)
         facet server                                build incrementally and run (development)
@@ -2966,6 +2980,7 @@ module FacetCLI
       kind = argv[1].to_s
       name = argv[2].to_s
       return gen_authentication if kind == "authentication"
+      return gen_admin(name) if kind == "admin"
       die("usage: facet generate KIND NAME ... (facet generate --help)") if name.empty?
       rest = argv[3..].to_a
       case kind
@@ -2981,6 +2996,7 @@ module FacetCLI
       end
     when "destroy", "d"
       die("usage: facet destroy KIND NAME (facet destroy --help)") if argv[2].nil?
+      return destroy_admin(argv[2].to_s) if argv[1].to_s == "admin"
       destroy(argv[1].to_s, argv[2].to_s, argv[3..].to_a)
     when "build"
       build
@@ -3013,5 +3029,7 @@ module FacetCLI
     end
   end
 end
+
+require_relative "admin"
 
 FacetCLI.main(ARGV)
