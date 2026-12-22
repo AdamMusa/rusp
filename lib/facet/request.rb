@@ -217,7 +217,8 @@ module Facet
       else
         @next_off = body_start
       end
-      Request.new(verb, target, version, data, le + 2, e - le - 2, body, keep_alive)
+      # No header fields at all ("GET / HTTP/1.0\r\n\r\n"): an empty block.
+      Request.new(verb, target, version, data, le + 2, e > le ? e - le - 2 : 0, body, keep_alive)
     end
 
     private
