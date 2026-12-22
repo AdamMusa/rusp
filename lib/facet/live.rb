@@ -145,7 +145,13 @@ module Facet
     # Signed: class, mount params and DOM id travel through the page to the
     # socket, and the server only mounts what it rendered.
     def self.sign(name, table, id)
-      data = Base64.urlsafe_encode64(JSON.generate({ "c" => name, "i" => id, "p" => table }), padding: false)
+      # The mount params copied into the JSON document's own Hash: the
+      # typed String => String table itself must not become a value of a
+      # Hash of mixed values (Spinel would have to convert it).
+      mp = { "" => "" }
+      mp.delete("")
+      table.each { |k, v| mp[k] = v }
+      data = Base64.urlsafe_encode64(JSON.generate({ "c" => name, "i" => id, "p" => mp }), padding: false)
       data + "--" + Facet.hmac_sha256_hex(Facet.secret + "live", data)
     end
 

@@ -724,7 +724,8 @@ module Facet
           off = 0
           tries = 0
           while off < len && tries <= 2000
-            off += CableNative.facet_hub_put(base, me, j, rec, off, len - off)
+            left = len - off
+            off += CableNative.facet_hub_put(base, me, j, rec, off, left)
             if off < len
               tries += 1
               sleep 0.001
@@ -888,18 +889,6 @@ module Facet
       }
 
       /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
-      /* A WebSocket's output, written straight from the String's bytes
-         (borrowed through IO::Buffer.for: no copy per write). */
-      long facet_ws_write(long fd, void *s, long off, long len) {
-      #ifdef MSG_NOSIGNAL
-        ssize_t w = send((int)fd, (char *)s + off, (size_t)len, MSG_NOSIGNAL);
-      #else
-        ssize_t w = write((int)fd, (char *)s + off, (size_t)len);
-      #endif
-        if (w >= 0) return (long)w;
-        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
-      }
-
       long facet_pipe(void *out) {
         int fds[2];
         if (pipe(fds) < 0) return -1;
@@ -919,7 +908,6 @@ module Facet
     ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :facet_hub_reset, [:long, :long], :long
     ffi_func :facet_pipe, [:ptr], :long
-    ffi_func :facet_ws_write, [:long, :ptr, :long, :long], :long
   end
 
   # The Action Cable fast path: a small scanner over the unmasked frame in

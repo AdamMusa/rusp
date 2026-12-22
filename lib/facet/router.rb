@@ -9,14 +9,15 @@ module Facet
     attr_reader :action #: String
     attr_reader :name #: String
     attr_accessor :controller_class
-    attr_accessor :before
-    attr_accessor :after
-    attr_reader :action_sym #: Symbol
+    attr_accessor :before #: Array[Integer]
+    attr_accessor :after #: Array[Integer]
+    attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
     attr_accessor :csrf #: bool
     attr_accessor :rate_limits
     attr_accessor :rescues
+    attr_reader :rescue_ids #: Array[Integer]
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -24,7 +25,7 @@ module Facet
       @pattern = pattern
       @controller_path = controller_path
       @action = action
-      @action_sym = action.to_sym
+      @action_id = -1
       @action_missing = false
       @csrf = false
       @rate_limits = []
@@ -39,9 +40,14 @@ module Facet
       @param_keys = keys
       @name = name
       @controller_class = nil
-      @before = []
-      @after = []
+      # Callback numbers (Controller.facet_callback_id), resolved at boot.
+      @before = [0]
+      @before.pop
+      @after = [0]
+      @after.pop
       @rescues = []
+      @rescue_ids = [0]
+      @rescue_ids.pop
     end
 
     def to_s
@@ -53,15 +59,48 @@ module Facet
   # `/files/*path`). Static patterns never reach it: they are answered
   # from one Hash lookup keyed by "VERB path".
   class RouteNode
-    attr_reader :children
-    attr_accessor :param_child, :glob_name, :glob_routes, :routes
+    # Static child segments, as two parallel arrays: matched against the
+    # request path in place (no String per segment), scanned in order.
+    attr_reader :child_names #: Array[String]
+    attr_reader :child_nodes
+    attr_accessor :param_child #: Facet::RouteNode?
+    attr_accessor :glob_name #: String
+    attr_accessor :glob_routes #: Hash[String, Facet::Route]
+    attr_accessor :routes #: Hash[String, Facet::Route]
 
     def initialize
-      @children = {}
+      @child_names = [""]
+      @child_names.pop
+      @child_nodes = []
       @param_child = nil
       @glob_name = ""
       @glob_routes = {}
       @routes = {}
+    end
+
+    # The static child named `seg`, made if missing (route table building).
+    #: (String) -> Facet::RouteNode
+    def child!(seg)
+      i = @child_names.index(seg)
+      return @child_nodes[i.to_i] if i
+      n = RouteNode.new
+      @child_names << seg
+      @child_nodes << n
+      n
+    end
+
+    # The static child whose name is path[pos, len], or nil.
+    #: (String, Integer, Integer) -> Facet::RouteNode?
+    def child_at(path, pos, len)
+      names = @child_names
+      i = 0
+      n = names.size
+      while i < n
+        nm = names[i]
+        return @child_nodes[i] if nm.bytesize == len && Native.facet_bytes_eq(path, pos, nm, len) == 1
+        i += 1
+      end
+      nil
     end
   end
 
@@ -265,10 +304,13 @@ module Facet
 
     #: (String, String, Hash[String, String]) -> Facet::Route?
     def dynamic_route(verb, path, params)
-      segs = path.split("/")
       vals = [""]
       vals.pop
-      r = walk(@root, segs, 1, verb, vals)
+      # Trailing slashes name no segment ("/users/42/" is "/users/42"), as
+      # String#split drops trailing empty fields.
+      len = path.bytesize
+      len -= 1 while len > 1 && path.getbyte(len - 1) == 47
+      r = walk(@root, path, 1, len, verb, vals)
       if r
         keys = r.param_keys
         n = vals.size
@@ -281,6 +323,7 @@ module Facet
       r
     end
 
+    #: (String) -> bool
     def path_exists?(path)
       %w[GET POST PUT PATCH DELETE].any? { |v| !recognize(v, path, Params.table).nil? }
     end
@@ -329,12 +372,7 @@ module Facet
             node.glob_routes[verb] = route
             return route
           else
-            ch = node.children[s]
-            if ch.nil?
-              ch = RouteNode.new
-              node.children[s] = ch
-            end
-            node = ch
+            node = node.child!(s)
           end
           i += 1
         end
@@ -348,24 +386,29 @@ module Facet
       route
     end
 
-    #: (Facet::RouteNode, Array[String], Integer, String, Array[String]) -> Facet::Route?
-    def walk(node, segs, i, verb, vals)
-      if i >= segs.length
+    # Matches path[pos, len - pos] (segments separated by "/") below
+    # `node`, depth first: static children, then a :param, then a *glob.
+    # Captured values are pushed while unwinding (so in reverse order).
+    #: (Facet::RouteNode, String, Integer, Integer, String, Array[String]) -> Facet::Route?
+    def walk(node, path, pos, len, verb, vals)
+      if pos >= len # no segment left
         r = node.routes[verb]
         r = node.routes["GET"] if r.nil? && verb == "HEAD"
         return r
       end
-      s = segs[i]
-      ch = node.children[s]
+      e = path.byteindex("/", pos)
+      e = len if e.nil? || e > len
+      seglen = e - pos
+      ch = node.child_at(path, pos, seglen)
       if ch
-        r = walk(ch, segs, i + 1, verb, vals)
+        r = walk(ch, path, e + 1, len, verb, vals)
         return r if r
       end
       pc = node.param_child
-      if pc && !s.empty?
-        r = walk(pc, segs, i + 1, verb, vals)
+      if pc && seglen > 0
+        r = walk(pc, path, e + 1, len, verb, vals)
         if r
-          vals << Params.unescape(s)
+          vals << Params.unescape(path.byteslice(pos, seglen).to_s)
           return r
         end
       end
@@ -373,7 +416,7 @@ module Facet
         r = node.glob_routes[verb]
         r = node.glob_routes["GET"] if r.nil? && verb == "HEAD"
         if r
-          vals << segs[i..].to_a.join("/")
+          vals << path.byteslice(pos, len - pos).to_s
           return r
         end
       end

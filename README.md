@@ -99,6 +99,43 @@ end
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
+| Admin panel | `facet generate admin`: resource tables (search, filters, scope tabs, sorting, pagination, bulk actions, CSV export), show pages with associated records, forms (validation errors, belongs_to selects, uploads), custom actions, dashboard widgets, global search, audit log; access through `Facet::Admin.authorize`, policies and CSRF | Generated dispatch, no reflection; see [docs/admin.md](docs/admin.md). |
+
+## Admin panel
+
+```
+$ facet generate admin            # app/admin/<model>_admin.rb for every model + config/admin.rb
+$ facet build                     # then open /admin
+```
+
+```ruby
+class ProductAdmin < Facet::Admin::Resource
+  columns :id, :name, :category, :price, :status, :featured, :created_at
+  search :name, :description                 # FTS5 when the model is `searchable`
+  filters :category, :status, :featured, :created_at
+  scopes :published, :draft
+  form :name, :description, :category, :price, :status, :featured, :image
+  action :publish, label: "Publish"
+
+  def publish(product)
+    product.update(status: "published") && "Published."
+  end
+end
+
+# config/admin.rb
+Facet::Admin.authorize { |request, user| !user.nil? && user.admin? }
+```
+
+A Filament/ActiveAdmin-style back office with no gem: tables with search,
+filters, scope tabs, sorting, pagination, bulk delete and bulk actions, CSV
+export and inline toggles (Turbo Streams); show pages with has_many
+records; forms with validation errors, searchable belongs_to selects,
+file uploads and optimistic locking; a dashboard with widgets; global
+search; and an audit log of who changed what. Access goes through your
+`current_user` (the authentication generator's), model policies and CSRF;
+forms write only declared fields. `facet build` reads `app/admin` and the
+schema and writes the dispatch as plain Ruby. Example: `examples/shop`.
+Details: [docs/admin.md](docs/admin.md).
 
 ## Architecture
 
@@ -167,69 +204,71 @@ Same three endpoints on every server (`/` plain text, `/json` serialized
 per request, `/users/:id` dynamic route + JSON), same headers (`Server`,
 `Date`, `Content-Type`, `Content-Length`), the same load generator
 (`bench/loadgen`, Go, keep-alive), 64 connections, 5 s per cell, Apple M2
-(8 cores). The load generator runs on the same machine, and other
-applications were using roughly 3 cores during the run, so absolute
-numbers are lower than on an idle machine; every server ran under the same
-conditions, back to back. Full table: [bench/results.md](bench/results.md).
+(8 cores), through `bench/lock.sh`. The load generator runs on the same
+machine, and other builds were running (load average 15–25), so absolute
+numbers are lower than on an idle machine and moved ±10% between runs;
+every server ran under the same conditions, back to back. CPU per request
+is the steadier figure; "user" is the part outside the kernel. Full table:
+[bench/results.md](bench/results.md); how the HTTP path got here:
+[docs/performance-http.md](docs/performance-http.md).
 
-> **Correction (pending re-measurement).** The C rows below came from a
-> baseline that, on macOS, ran on a single core: each thread had its own
-> `SO_REUSEPORT` listener and macOS sends every connection to one of them.
-> It now shares one listener across all cores. The WebSocket rows compared
-> against Bun 1.0.1 (2023); the harness now uses Bun 1.5. Claims of beating
-> C, and the Bun comparison, do not stand until the suite is re-run on a
-> quiet machine with `bench/lock.sh run ruby bench/run.rb` (and
-> `bench/ws_run.rb`, `bench/page_run.rb`). See `docs/benchmarks.md`.
+> The C baseline now shares one listener across all cores (it used to run
+> on one core on macOS, which made earlier "Facet beats C" claims wrong).
+> The WebSocket rows below compared against Bun 1.0.1 (2023); the harness
+> now uses Bun 1.5. See `docs/benchmarks.md`.
 
-**No pipelining (the realistic case: one request in flight per connection)**
+**No pipelining (one request in flight per connection)**
 
-| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
-|---|--:|--:|--:|--:|
-| C, hand-written kqueue server | 114,473 | 115,149 | 111,186 | 7.7–8.0 µs |
-| **Facet (Spinel)** | **105,474** | **102,754** | **103,014** | **15.9–17.5 µs** |
-| Go fasthttp | 101,354 | 101,921 | 98,880 | 22.4–23.8 µs |
-| Rust actix-web | 100,257 | 97,537 | 98,828 | 20.0–22.1 µs |
-| Go net/http | 96,978 | 95,239 | 95,316 | 26.6–28.0 µs |
+| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request (user) | p99 `/json` |
+|---|--:|--:|--:|--:|--:|
+| C, hand-written kqueue server | 112,351 | 109,356 | 110,263 | 13.7–14.2 µs (0.8–1.0) | 4.5 ms |
+| **Facet (Spinel)** | **103,322** | **100,697** | **105,935** | **14.9–17.1 µs (2.1–3.3)** | 10.4 ms |
+| Rust actix-web | 108,866 | 105,925 | 105,616 | 18.1–20.1 µs (4.0–5.6) | 4.7 ms |
+| Go fasthttp | 107,003 | 106,841 | 106,368 | 19.0–20.0 µs (3.1–4.5) | 1.5 ms |
+| Go net/http | 97,069 | 95,370 | 93,193 | 24.0–25.9 µs (8.8–10.5) | 2.9 ms |
+| Bun (one process) | 63,087 | 76,799 | 71,822 | 11.2–12.3 µs (2.1–2.8) | 2.3 ms |
 
 **Pipelined (16 requests in flight per connection; stresses the server, not the network)**
 
-| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
+| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request (user) |
 |---|--:|--:|--:|--:|
-| **Facet (Spinel)** | **1,612,334** | **1,500,951** | **1,328,523** | 1.75–2.73 µs |
-| C, hand-written kqueue server | 1,428,133 | 1,391,973 | 1,247,825 | 0.63–0.72 µs |
-| Go fasthttp | 1,589,745 | 1,170,830 | 1,055,171 | 1.66–3.28 µs |
-| Rust actix-web | 1,562,038 | 1,352,967 | 1,167,970 | 2.24–3.61 µs |
-| Go net/http | 223,933 | 202,892 | 194,850 | 15.5–17.9 µs |
+| C, hand-written kqueue server | 1,636,252 | 1,617,713 | 1,445,838 | 1.19–1.44 µs (0.30–0.54) |
+| Go fasthttp | 1,648,511 | 1,105,403 | 995,928 | 1.47–2.92 µs (0.57–1.93) |
+| **Facet (Spinel)** | **1,450,533** | **1,354,032** | **1,231,301** | **1.68–2.22 µs (0.80–1.40)** |
+| Rust actix-web | 1,362,849 | 1,235,797 | 992,240 | 2.10–3.47 µs (1.25–2.65) |
+| Go net/http | 191,420 | 177,874 | 160,898 | 14.4–17.0 µs |
+| Bun (one process) | 86,995 | 84,775 | 86,527 | 5.9–6.2 µs |
 
 | Footprint | Binary | Startup | RSS idle | RSS under load |
 |---|--:|--:|--:|--:|
-| Facet (8 workers + supervisor) | 2.5 MB | 53 ms | 22 MB | 38 MB |
-| C | 0.05 MB | 60 ms | 1.7 MB | 3.9 MB |
-| Rust actix-web | 2.6 MB | 57 ms | 4.4 MB | 9.8 MB |
-| Go fasthttp | 7.9 MB | 60 ms | 10.3 MB | 23.8 MB |
+| Facet (8 workers + supervisor) | 2.6 MB | 82 ms | 26 MB | 58 MB |
+| C | 0.05 MB | 56 ms | 1.7 MB | 3.5 MB |
+| Rust actix-web | 2.6 MB | 111 ms | 4.4 MB | 9.6 MB |
+| Go fasthttp | 7.9 MB | 217 ms | 10.3 MB | 30.0 MB |
 
 What the numbers say, plainly:
 
-* Pipelined, Facet led all three endpoints, but against a C baseline that
-  was using one core (see the correction above).
-* Without pipelining, Facet beats every Go and Rust server on every
-  endpoint and uses the least CPU per request of the frameworks; only
-  hand-written C is ahead.
-* C still spends about half (unpipelined) to a third (pipelined) of
-  Facet's CPU per request: it does no framework work at all.
-* At this load the machine, not the servers, sets the throughput
-  ceiling (the load generator shares the 8 cores), so CPU per request is
-  the fairer comparison.
-* Memory: one single-threaded process per core costs ~2.5 MB each.
-  Still more than one Rust process, in exchange for per-core fault
-  isolation and GC.
-
-What made the difference, measured on one event loop: workers link
-Spinel's single-threaded runtime (no thread-local bookkeeping per call
-frame; Facet avoids even `Process.pid`, whose name makes Spinel splice in
-a Thread), controllers are built through a class method instead of a
-boxed `klass.new`, route tables are typed `String => Integer` hashes,
-and status/content-type lines are literals: 575k → 808k req/s per core.
+* Hand-written C is ahead on every HTTP number. The kernel's share of a
+  request (`read`, `sendto`, `kevent`) is now the same for Facet and C;
+  the difference is Facet's own work (user time 2–3× C's): objects per
+  request, routing, the controller.
+* Facet uses less CPU per request than Rust actix-web and Go (fasthttp,
+  net/http) on every endpoint, pipelined or not, except Go fasthttp on
+  pipelined `/` (a static response). Pipelined, it has higher throughput
+  than Rust on every endpoint and than fasthttp on `/json` and
+  `/users/:id`.
+* Without pipelining every server is at the load generator's ceiling
+  (~100k req/s): requests per second do not separate them, CPU does.
+* Bun runs one process: on one core Facet uses less CPU per request than
+  Bun on every endpoint (see docs/performance-http.md); with its default
+  8 workers it serves 1.3–1.6× Bun's unpipelined throughput.
+* p99 latency is where Facet loses: connections do not spread evenly over
+  its 8 single-threaded worker processes on macOS, and a busy worker's
+  connections wait for it. Memory: ~3 MB per worker process.
+* Against the code this round started from: Facet's own CPU per request
+  was cut 43–53%, total CPU per request 10–13% (unpipelined) and 29–42%
+  (pipelined), pipelined throughput +22–38% (8 workers) and +72–88% (one
+  core).
 
 ### WebSockets
 
@@ -266,7 +305,7 @@ and where it loses: [docs/performance-websockets.md](docs/performance-websockets
 * Against `master` in the same session: echo +45% (CPU per message −26%),
   fan-out +23–51%, CPU per delivery −19%, memory per socket 15.0 → 5.1 KB.
 
-Reproduce: `bench/build.sh`, `spinel examples/hello/app.rb -o build/hello`, then
+Reproduce: `bench/build.sh`, `bin/facet build examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).
 
 ## Building and testing
@@ -279,7 +318,7 @@ git clone https://github.com/matz/spinel && cd spinel && make deps && make
 SPINEL=/path/to/spinel cli/build.sh          # -> bin/facet
 
 # 3. Tests (CRuby drives the compiled binaries as black boxes)
-spinel examples/blog/app.rb -o build/blog
+bin/facet build examples/blog/app.rb -o build/blog   # a single-file app
 ruby test/integration_test.rb build/blog     # 33 tests: HTTP, routing, controllers, fault tolerance
 (cd examples/notes && ../../bin/facet build)
 ruby test/fullstack_test.rb examples/notes/bin/notes   # 11 tests: forms, CSRF, ORM, jobs, mail, API
@@ -303,10 +342,14 @@ type inference. A few of its rules shape Facet's design:
   `facet build` reads the migrations and generates real attribute methods
   (`post.title`, `post.title=`, `post.published?`) and association
   readers, the way Rails defines attribute methods from the schema.
-* **`send` with a computed name resolves among the names the program
-  mentions.** Route targets (`"posts#show"`), callback symbols and the
-  REST action names are all literals, so dispatch works; controller
-  actions are sent as Symbols (3.5× faster than Strings).
+* **No runtime metaprogramming on the request path.** `facet build`
+  generates each controller's dispatch (a `case` over integer action,
+  callback and `rescue_from` ids, resolved once at boot), a literal
+  controller registry and real `*_path`/`*_url` methods: no `send`,
+  `const_get` or `method_missing` per request. A single-file app builds
+  the same way: `facet build app.rb -o out`. A computed `send` or `to_sym`
+  anywhere also makes Spinel treat every String literal as a possible
+  method name (see `docs/performance-http.md`).
 * **A subclass of `String` boxes every String in the program.** Facet's
   `SafeString` is therefore a wrapper, not a subclass (this one change
   was worth 3× in throughput).
@@ -354,11 +397,13 @@ lib/facet/cable.rb      WebSockets, channels, broadcast hub records
 lib/facet/api.rb        CORS, rate limiting, API-only errors
 lib/facet/tokens.rb     personal access tokens (Sanctum-style)
 lib/facet/threads.rb    opt-in: several event loops per process
+lib/facet/admin*.rb     the admin panel (cli/admin.rb generates its dispatch)
 cli/                    the facet command
 examples/hello          benchmark app
 examples/blog           API + HTML example (in-memory store)
 examples/notes          generated full-stack app (scaffold + job + mailer + API)
 examples/chat           generated API-mode app: tokens, WebSockets, plain-JS SPA
+examples/shop           generated app with authentication, policies and the admin panel
 bench/                  load generator, C/Go/Rust baselines, runner, results
 test/                   black-box test suites
 ```
