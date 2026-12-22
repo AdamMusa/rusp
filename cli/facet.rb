@@ -179,73 +179,507 @@ module FacetCLI
     end
   end
 
-  # Reads the schema the migrations build (create_table / add_column) and
-  # the associations the models declare, and writes real methods for them
-  # (as Rails defines attribute methods from the schema at boot). Real
-  # methods dispatch on any receiver; method_missing needs a known class.
-  def self.compile_attributes
-    tables = {}
-    order = []
+  # ---- data layer code generation ---------------------------------------------
+  #
+  # Spinel cannot define methods at run time, so `facet build` reads the
+  # migrations and the models and writes build/attributes.rb with plain
+  # Ruby: attribute readers/writers and dirty helpers, association
+  # readers/writers, enum methods, scope methods, a `case` dispatch for
+  # callbacks and virtual writers, scope methods on Facet::Relation that
+  # dispatch on the relation's model, and the model registry
+  # (Facet::MODEL_CLASSES["Post"] = Post).
+
+  def self.gen_typed_table
+    t = { "" => [""] }
+    t.delete("")
+    t
+  end
+
+  def self.gen_strings
+    a = [""]
+    a.clear
+    a
+  end
+
+  def self.gen_col_add(tables, order, table, name, type)
+    unless tables.key?(table)
+      tables[table] = ["id:integer"]
+      order << table
+    end
+    list = tables[table]
+    return if list.any? { |c| c.split(":")[0].to_s == name }
+    list << name + ":" + type
+  end
+
+  def self.gen_col_remove(tables, table, name)
+    list = tables[table]
+    return if list.nil?
+    list.reject! { |c| c.split(":")[0].to_s == name }
+  end
+
+  # Leading `:sym` arguments of a call ("t.string :a, :b, null: false" -> ["a", "b"]).
+  def self.gen_symbol_args(rest)
+    out = gen_strings
+    rest.split(",").each do |part|
+      p = part.strip
+      m = p.match(/\A:(\w+)\z/) || p.match(/\A"(\w+)"\z/)
+      break unless m
+      out << m[1].to_s
+    end
+    out
+  end
+
+  # The schema the migrations build: { "posts" => ["id:integer", "title:string", ...] }.
+  # `down` blocks are skipped (they undo what the file does).
+  def self.gen_parse_migrations(tables, order)
     Dir.glob("db/migrate/*.rb").sort.each do |f|
       current = ""
-      File.read(f).each_line do |line|
-        if (m = line.match(/create_table\s+:(\w+)/))
-          current = m[1].to_s
-          unless tables.key?(current)
-            tables[current] = ["id"]
-            order << current
+      cur_indent = -1
+      skip = -1
+      File.read(f).each_line do |raw|
+        line = raw.chomp
+        stripped = line.strip
+        ind = line.length - line.lstrip.length
+        if skip >= 0
+          skip = -1 if ind == skip && stripped.match?(/\Aend\b/)
+          next
+        end
+        if stripped.match?(/\A(\w+\.)?down\s*(do\b|\{)/)
+          skip = ind unless stripped.include?("}") || stripped.match?(/\bend\z/)
+          next
+        end
+        unless current.empty?
+          if ind == cur_indent && stripped.match?(/\Aend\b/)
+            current = ""
+            next
           end
-        elsif (m = line.match(/drop_table\s+:(\w+)/))
-          tables.delete(m[1].to_s)
-        elsif (m = line.match(/add_column\s+:(\w+),\s*:(\w+),\s*:(\w+)/))
-          (tables[m[1].to_s] ||= ["id"]) << m[2].to_s + ":" + m[3].to_s
-        elsif !current.empty? && (m = line.match(/\bt\.(\w+)\s+:(\w+)/))
+          m = stripped.match(/\At\.(\w+)\s*(.*)\z/)
+          next unless m
           type = m[1].to_s
-          name = m[2].to_s
-          if type == "references" || type == "belongs_to"
-            tables[current] << name + "_id:integer"
-          else
-            tables[current] << name + ":" + type
+          rest = m[2].to_s
+          if type == "timestamps"
+            gen_col_add(tables, order, current, "created_at", "datetime")
+            gen_col_add(tables, order, current, "updated_at", "datetime")
+          elsif type == "references" || type == "belongs_to"
+            gen_symbol_args(rest).each do |n|
+              gen_col_add(tables, order, current, n + "_type", "string") if rest.include?("polymorphic: true")
+              gen_col_add(tables, order, current, n + "_id", "integer")
+            end
+          elsif type != "index"
+            gen_symbol_args(rest).each { |n| gen_col_add(tables, order, current, n, type) }
           end
-        elsif !current.empty? && line.match?(/\bt\.timestamps\b/)
-          tables[current] << "created_at:datetime"
-          tables[current] << "updated_at:datetime"
-        elsif line.match?(/^\s*end\b/) && !current.empty? && line.match?(/^\s{2}end/)
-          current = ""
+          next
+        end
+        if (m = stripped.match(/\Acreate_table\s*\(?\s*[:"](\w+)"?(.*)\z/))
+          current = m[1].to_s
+          tables[current] = m[2].to_s.include?("id: false") ? gen_strings : ["id:integer"]
+          order << current unless order.include?(current)
+          cur_indent = ind
+          current = "" unless m[2].to_s.match?(/\bdo\b/) && !stripped.match?(/\bend\z/)
+        elsif (m = stripped.match(/\Acreate_join_table\s*\(?\s*:(\w+),\s*:(\w+)(.*)\z/))
+          a = m[1].to_s
+          b = m[2].to_s
+          tn = m[3].to_s.match(/table_name:\s*[:"](\w+)/)
+          jt = tn ? tn[1].to_s : [a, b].sort.join("_")
+          tables[jt] = gen_strings
+          order << jt unless order.include?(jt)
+          gen_col_add(tables, order, jt, singularize(a) + "_id", "integer")
+          gen_col_add(tables, order, jt, singularize(b) + "_id", "integer")
+        elsif (m = stripped.match(/\Adrop_table\s*\(?\s*[:"](\w+)/))
+          tables.delete(m[1].to_s)
+        elsif (m = stripped.match(/\Arename_table\s*\(?\s*:(\w+),\s*:(\w+)/))
+          list = tables.delete(m[1].to_s)
+          if list
+            tables[m[2].to_s] = list
+            order << m[2].to_s unless order.include?(m[2].to_s)
+          end
+        elsif (m = stripped.match(/\Aadd_column\s*\(?\s*:(\w+),\s*:(\w+),\s*:(\w+)/))
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s, m[3].to_s)
+        elsif (m = stripped.match(/\Aremove_column\s*\(?\s*:(\w+),\s*:(\w+)/))
+          gen_col_remove(tables, m[1].to_s, m[2].to_s)
+        elsif (m = stripped.match(/\Arename_column\s*\(?\s*:(\w+),\s*:(\w+),\s*:(\w+)/))
+          list = tables[m[1].to_s]
+          if list
+            list.each_index do |i|
+              parts = list[i].split(":")
+              list[i] = m[3].to_s + ":" + parts[1].to_s if parts[0].to_s == m[2].to_s
+            end
+          end
+        elsif (m = stripped.match(/\Aadd_(?:reference|belongs_to)\s*\(?\s*:(\w+),\s*:(\w+)(.*)\z/))
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s + "_type", "string") if m[3].to_s.include?("polymorphic: true")
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s + "_id", "integer")
+        elsif (m = stripped.match(/\Aremove_(?:reference|belongs_to)\s*\(?\s*:(\w+),\s*:(\w+)/))
+          gen_col_remove(tables, m[1].to_s, m[2].to_s + "_id")
+          gen_col_remove(tables, m[1].to_s, m[2].to_s + "_type")
+        elsif (m = stripped.match(/\Aadd_timestamps\s*\(?\s*:(\w+)/))
+          gen_col_add(tables, order, m[1].to_s, "created_at", "datetime")
+          gen_col_add(tables, order, m[1].to_s, "updated_at", "datetime")
+        elsif (m = stripped.match(/\Aremove_timestamps\s*\(?\s*:(\w+)/))
+          gen_col_remove(tables, m[1].to_s, "created_at")
+          gen_col_remove(tables, m[1].to_s, "updated_at")
         end
       end
     end
-    model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join("\n")
-    code = +"# Generated by `facet build` from db/migrate and app/models. Do not edit.\n"
-    order.each do |table|
-      cols = tables[table]
-      next if cols.nil?
-      cls = camelize(singularize(table))
-      next unless model_src.match?(/class\s+#{cls}\b/)
-      code << "class #{cls}\n"
-      cols.each do |col|
-        name, type = col.split(":")
-        n = name.to_s
-        next if n == "id"
-        code << "  def #{n}; read_attribute(#{n.dump}); end\n"
-        code << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n"
-        code << "  def #{n}?; Facet::Record.truthy?(read_attribute(#{n.dump})); end\n" if type == "boolean"
+  end
+
+  # The text of a balanced (...) / {...} / [...] starting at s[pos] (an
+  # opener), without the delimiters; quotes are respected.
+  def self.gen_balanced(s, pos)
+    open = s[pos].to_s
+    close = open == "(" ? ")" : (open == "[" ? "]" : "}")
+    depth = 0
+    i = pos
+    quote = ""
+    while i < s.length
+      ch = s[i].to_s
+      if !quote.empty?
+        if ch == "\\"
+          i += 2
+          next
+        end
+        quote = "" if ch == quote
+      elsif ch == "\"" || ch == "'"
+        quote = ch
+      elsif ch == open
+        depth += 1
+      elsif ch == close
+        depth -= 1
+        return s[pos + 1, i - pos - 1].to_s if depth == 0
       end
-      code << "end\n"
+      i += 1
     end
-    # Association readers, from `has_many :x` / `has_one :x` / `belongs_to :x`.
+    s[pos + 1..].to_s
+  end
+
+  # Call arguments that forward a parameter list ("a, b = 1, *r, k: 2, &blk" -> "a, b, *r, k: k, &blk").
+  def self.gen_forward_args(params)
+    out = gen_strings
+    depth = 0
+    cur = +""
+    parts = gen_strings
+    params.each_char do |ch|
+      if ch == "(" || ch == "[" || ch == "{"
+        depth += 1
+      elsif ch == ")" || ch == "]" || ch == "}"
+        depth -= 1
+      end
+      if ch == "," && depth == 0
+        parts << cur
+        cur = +""
+      else
+        cur << ch
+      end
+    end
+    parts << cur unless cur.strip.empty?
+    parts.each do |p|
+      x = p.strip
+      if (m = x.match(/\A(\*\*|\*|&)(\w*)/))
+        out << m[1].to_s + m[2].to_s
+      elsif (m = x.match(/\A(\w+):/))
+        out << m[1].to_s + ": " + m[1].to_s
+      elsif (m = x.match(/\A(\w+)/))
+        out << m[1].to_s
+      end
+    end
+    out.join(", ")
+  end
+
+  # scope :name, -> (args) { body }  /  lambda { |args| body }  /  -> do ... end
+  # -> [params, body], or [] when the line is not understood.
+  def self.gen_scope_lambda(lines, i)
+    line = lines[i]
+    m = line.match(/\A(\s*)scope\s+:(\w+[?!]?)\s*,\s*(.*)\z/m)
+    return gen_strings if m.nil?
+    indent = m[1].to_s.length
+    rest = m[3].to_s
+    tail = rest + lines[(i + 1)..].to_a.join
+    params = ""
+    pos = 0
+    if tail.start_with?("->")
+      pos = 2
+      pos += 1 while tail[pos] == " "
+      if tail[pos] == "("
+        params = gen_balanced(tail, pos)
+        pos += params.length + 2
+        pos += 1 while tail[pos] == " "
+      end
+    elsif tail.start_with?("lambda") || tail.start_with?("proc")
+      pos = tail.start_with?("lambda") ? 6 : 4
+      pos += 1 while tail[pos] == " "
+    else
+      return gen_strings
+    end
+    if tail[pos] == "{"
+      body = gen_balanced(tail, pos).strip
+      if body.start_with?("|")
+        close = body.index("|", 1).to_i
+        params = body[1, close - 1].to_s
+        body = body[(close + 1)..].to_s.strip
+      end
+      return [params, body]
+    end
+    return gen_strings unless tail[pos, 2] == "do"
+    first = tail[(pos + 2)..].to_s.split("\n")[0].to_s.strip
+    if first.start_with?("|")
+      params = first[1, first.index("|", 1).to_i - 1].to_s
+    end
+    body = gen_strings
+    j = i + 1
+    while j < lines.size
+      l = lines[j]
+      break if l.length - l.lstrip.length == indent && l.strip.match?(/\Aend\b/)
+      body << l.chomp
+      j += 1
+    end
+    [params, body.join("\n")]
+  end
+
+  # enum :status, [:draft, :published], prefix: true  -> [attr, "draft:0,published:1", prefix, suffix]
+  def self.gen_parse_enum(raw)
+    line = raw.chomp
+    m = line.match(/\A\s*enum\s+:(\w+)\s*,\s*(.*)\z/) || line.match(/\A\s*enum\s+(\w+):\s*(.*)\z/)
+    return gen_strings if m.nil?
+    attr = m[1].to_s
+    rest = m[2].to_s
+    pos = rest.index(/[\[{]/)
+    return gen_strings if pos.nil?
+    inner = gen_balanced(rest, pos)
+    opts = rest[(pos + inner.length + 2)..].to_s
+    pairs = gen_strings
+    if rest[pos] == "{"
+      inner.split(",").each do |p|
+        pm = p.strip.match(/\A:?"?(\w+)"?\s*(?::|=>)\s*(-?\d+)/)
+        pairs << pm[1].to_s + ":" + pm[2].to_s if pm
+      end
+    else
+      names = inner.scan(/\w+/).map { |x| x.to_s }
+      names = inner.split(/[\s,]+/).map { |x| x.delete(":").delete("\"").delete("'") }.reject(&:empty?) if names.empty?
+      names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+    end
+    prefix = ""
+    suffix = ""
+    pm = opts.match(/prefix:\s*(true|:(\w+))/)
+    prefix = pm[1].to_s == "true" ? attr : pm[2].to_s if pm
+    sm = opts.match(/suffix:\s*(true|:(\w+))/)
+    suffix = sm[1].to_s == "true" ? attr : sm[2].to_s if sm
+    [attr, pairs.join(","), prefix, suffix]
+  end
+
+  # Writers a model has besides its columns: belongs_to writers, its own
+  # `def x=` methods, attr_writer/attr_accessor, has_secure_password.
+  def self.gen_model_writers(body)
+    writers = gen_strings
+    body.scan(/^\s*belongs_to\s+:(\w+)/).each { |x| writers << x[0].to_s }
+    body.scan(/^\s*def\s+([a-z_]\w*)=/).each { |x| writers << x[0].to_s }
+    body.scan(/^\s*attr_(?:writer|accessor)\s+(.*)$/).each do |x|
+      x[0].to_s.scan(/:(\w+)/).each { |y| writers << y[0].to_s }
+    end
+    writers << "password" if body.include?("Facet::SecurePassword")
+    writers.uniq
+  end
+
+  # Names Facet::Relation already answers (its own methods and
+  # Enumerable's): a scope with one of them gets no relation method.
+  def self.gen_reserved_relation_names
+    names = gen_strings
+    %w[record_relation record_associations record_search].each do |f|
+      path = File.join(FACET_HOME, "lib/facet/#{f}.rb")
+      next unless File.exist?(path)
+      File.read(path).scan(/def\s+([a-z_]\w*[?!]?)/).each { |x| names << x[0].to_s }
+    end
+    %w[class new initialize send then tap freeze hash dup clone inspect to_s map each select reject find
+       find_all detect collect flat_map group_by partition sort sort_by min max min_by max_by sum count
+       include? each_slice each_with_index each_with_object inject reduce first take drop zip to_h
+       tally uniq entries filter_map].each { |n| names << n }
+    names.uniq
+  end
+
+  def self.compile_attributes
+    tables = gen_typed_table
+    order = gen_strings
+    gen_parse_migrations(tables, order)
+
+    # Model classes, with their superclass and source lines.
+    names = gen_strings
+    supers = gen_strings
+    bodies = gen_strings
     Dir.glob("app/models/**/*.rb").sort.each do |f|
-      src = File.read(f)
-      cm = src.match(/class\s+([A-Z]\w*)/)
-      next unless cm
-      assocs = src.scan(/^\s*(?:has_many|has_one|belongs_to)\s+:(\w+)/).map { |a| a[0].to_s }
-      next if assocs.empty?
-      code << "class #{cm[1]}\n"
-      assocs.each do |a|
-        code << "  def #{a}; association(Facet::Record.association_for(self.class, #{a.dump})); end\n"
+      cur = -1
+      File.read(f).each_line do |line|
+        if (m = line.match(/\A\s*class\s+([A-Z][\w:]*)\s*<\s*([\w:]+)/))
+          names << m[1].to_s
+          supers << m[2].to_s
+          bodies << ""
+          cur = bodies.size - 1
+        elsif cur >= 0
+          bodies[cur] = bodies[cur] + line
+        end
       end
-      code << "end\n"
     end
+    models = gen_strings
+    changed = true
+    while changed
+      changed = false
+      names.each_with_index do |n, i|
+        next if models.include?(n)
+        s = supers[i]
+        if s == "ApplicationRecord" || s == "Facet::Record" || s == "Record" || models.include?(s)
+          models << n
+          changed = true
+        end
+      end
+    end
+    reserved = gen_reserved_relation_names
+    rel_methods = gen_typed_table # name -> ["Class\tparams"]
+    code = +"# Generated by `facet build` from db/migrate and app/models. Do not edit.\n"
+    registry = +""
+    all_src = bodies.join("\n")
+    registry << "Facet::MODEL_CLASSES[\"Facet::ApiToken\"] = Facet::ApiToken\n" if all_src.include?("HasApiTokens")
+
+    names.each_with_index do |cls, ci|
+      next unless models.include?(cls)
+      body = bodies[ci]
+      lines = body.lines
+      abstract = cls == "ApplicationRecord" || body.match?(/self\.abstract_class\s*=\s*true/)
+      registry << "Facet::MODEL_CLASSES[#{cls.dump}] = #{cls}\n" unless abstract
+      tm = body.match(/self\.table_name\s*=\s*["':](\w+)/)
+      table = tm ? tm[1].to_s : pluralize(underscore(cls.split("::").last.to_s))
+      own = body.scan(/^\s*def\s+([a-z_]\w*[?!=]?)/).map { |x| x[0].to_s }
+      own_class = body.scan(/^\s*def\s+self\.([a-z_]\w*[?!]?)\s*(\(([^)]*)\))?/).map { |x| x[0].to_s + "\t" + x[2].to_s }
+      out = +"class #{cls}\n"
+      dump = cls.dump
+
+      # Enums (their attribute reader returns the label).
+      enum_attrs = gen_strings
+      lines.each do |line|
+        e = gen_parse_enum(line)
+        next if e.empty?
+        attr = e[0]
+        enum_attrs << attr
+        out << "  def #{attr}; Facet::Record.enum_label(#{dump}, #{attr.dump}, read_attribute(#{attr.dump})); end\n" unless own.include?(attr)
+        out << "  def #{attr}=(v); write_attribute(#{attr.dump}, v); end\n" unless own.include?(attr + "=")
+        plural = attr.end_with?("us") || attr.end_with?("ss") ? attr + "es" : pluralize(attr)
+        out << "  def self.#{plural}; Facet::Record.enum_mapping(#{dump}, #{attr.dump}); end\n"
+        e[1].split(",").each do |pair|
+          label = pair.split(":")[0].to_s
+          val = pair.split(":")[1].to_s
+          mname = (e[2].empty? ? "" : e[2] + "_") + label + (e[3].empty? ? "" : "_" + e[3])
+          out << "  def #{mname}?; read_attribute(#{attr.dump}) == #{val}; end\n"
+          out << "  def #{mname}!; write_attribute(#{attr.dump}, #{val}); save!; end\n"
+          out << "  def self.#{mname}; where(#{attr}: #{val}); end\n"
+          out << "  def self.not_#{mname}; where.not(#{attr}: #{val}); end\n"
+          [mname, "not_" + mname].each do |sn|
+            (rel_methods[sn] ||= gen_strings) << cls + "\t"
+          end
+        end
+      end
+
+      # Attributes, from the schema.
+      cols = tables[table]
+      if cols && !abstract
+        cols.each do |col|
+          n = col.split(":")[0].to_s
+          type = col.split(":")[1].to_s
+          next if n == "id"
+          unless enum_attrs.include?(n)
+            out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
+            out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=")
+          end
+          out << "  def #{n}?; Facet::Record.truthy?(read_attribute(#{n.dump})); end\n" if type == "boolean" && !own.include?(n + "?")
+          out << "  def #{n}_changed?; attribute_changed?(#{n.dump}); end\n"
+          out << "  def #{n}_was; attribute_was(#{n.dump}); end\n"
+          out << "  def #{n}_change; attribute_change(#{n.dump}); end\n"
+          out << "  def saved_change_to_#{n}?; saved_change_to_attribute?(#{n.dump}); end\n"
+          out << "  def #{n}_before_last_save; attribute_before_last_save(#{n.dump}); end\n"
+        end
+      end
+
+      # Associations.
+      lines.each do |line|
+        m = line.match(/\A\s*(has_many|has_one|belongs_to|has_and_belongs_to_many)\s+:(\w+)/)
+        next unless m
+        kind = m[1].to_s
+        a = m[2].to_s
+        if kind == "belongs_to" || kind == "has_one"
+          out << "  def #{a}; facet_singular(#{a.dump}); end\n" unless own.include?(a)
+          if kind == "belongs_to"
+            out << "  def #{a}=(r); facet_set_singular(#{a.dump}, r); end\n" unless own.include?(a + "=")
+          end
+        else
+          out << "  def #{a}; facet_collection(#{a.dump}); end\n" unless own.include?(a)
+          ids = singularize(a) + "_ids"
+          out << "  def #{ids}; facet_collection(#{a.dump}).ids; end\n" unless own.include?(ids)
+        end
+      end
+
+      # Scopes: the lambda's body becomes a class method.
+      lines.each_with_index do |line, li|
+        sm = line.match(/\A\s*scope\s+:(\w+[?!]?)/)
+        next unless sm
+        sname = sm[1].to_s
+        lam = gen_scope_lambda(lines, li)
+        die("app/models: cannot read the lambda of `scope :#{sname}` in #{cls} (write `scope :#{sname}, -> { ... }`)") if lam.empty?
+        out << "  def self.#{sname}#{lam[0].empty? ? "" : "(" + lam[0] + ")"}\n    #{lam[1]}\n  end\n"
+        (rel_methods[sname] ||= gen_strings) << cls + "\t" + lam[0]
+      end
+      # Class methods chain on relations too (Post.where(x).recent).
+      own_class.each do |entry|
+        n = entry.split("\t")[0].to_s
+        next if n.start_with?("facet_") || n.end_with?("=")
+        (rel_methods[n] ||= gen_strings) << cls + "\t" + entry.split("\t", 2)[1].to_s
+      end
+
+      # Callbacks and `validate` methods: a case over literal symbols.
+      cbs = gen_strings
+      lines.each do |line|
+        cm = line.match(/\A\s*(?:before|after|around)_\w+\s+(:\w+[?!]?(?:\s*,\s*:\w+[?!]?)*)/) ||
+             line.match(/\A\s*validate\s+(:\w+[?!]?(?:\s*,\s*:\w+[?!]?)*)/)
+        next unless cm
+        cm[1].to_s.scan(/:(\w+[?!]?)/).each { |x| cbs << x[0].to_s unless cbs.include?(x[0].to_s) }
+      end
+      unless cbs.empty?
+        out << "  def facet_run_callback(sym)\n    case sym\n"
+        cbs.each { |c| out << "    when :#{c} then #{c}\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+
+      # Writers assign_attributes may call (virtual attributes, belongs_to writers).
+      writers = gen_model_writers(body)
+      unless writers.empty?
+        # Inherit the parent's writers when it has any, else stop here.
+        pi = names.index(supers[ci])
+        parent_has = false
+        while pi && !parent_has
+          parent_has = !gen_model_writers(bodies[pi]).empty?
+          pi = names.index(supers[pi])
+        end
+        out << "  def facet_assign_virtual(key, v)\n    case key\n"
+        writers.each { |w| out << "    when #{w.dump} then self.#{w} = v\n" }
+        out << (parent_has ? "    else return super\n" : "    else return false\n")
+        out << "    end\n    true\n  end\n"
+      end
+      out << "end\n"
+      code << out
+    end
+
+    # Scope / enum / class-method dispatch on relations.
+    rel = +""
+    rel_methods.each do |mname, entries|
+      # A name Facet::Relation already defines keeps its built-in meaning.
+      next if reserved.include?(mname)
+      params = entries.map { |e| e.split("\t", 2)[1].to_s }.uniq
+      sig = params.size == 1 ? params[0] : "*args, **kw"
+      fwd = params.size == 1 ? gen_forward_args(params[0]) : "*args, **kw"
+      rel << "  def #{mname}#{sig.empty? ? "" : "(" + sig + ")"}\n"
+      entries.map { |e| e.split("\t")[0].to_s }.uniq.each do |c|
+        rel << "    if @klass == #{c}\n      Facet::Record.push_scope(self)\n      begin\n" \
+               "        return #{c}.#{mname}#{fwd.empty? ? "" : "(" + fwd + ")"}\n      ensure\n        Facet::Record.pop_scope\n      end\n    end\n"
+      end
+      rel << "    raise NoMethodError, \"undefined method '#{mname}' for a \" + model_name + \" relation\"\n  end\n"
+    end
+    code << "class Facet::Relation\n" << rel << "end\n" unless rel.empty?
+    code << registry
+    code << "require_relative #{File.join(Dir.pwd, "db/seeds").dump}\n" if File.exist?("db/seeds.rb")
     File.write("build/attributes.rb", code)
   end
 
