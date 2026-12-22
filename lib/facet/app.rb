@@ -94,7 +94,9 @@ module Facet
       cors = @cors
       response = cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
       if @log_requests
-        Facet.log("#{request.request_method} #{request.target} -> #{response.status} (#{Native.facet_now_ms - t0}ms)")
+        rid = Logging.request_id(request)
+        response.headers["X-Request-Id"] = rid
+        Logging.request(request, response, Native.facet_now_ms - t0, rid)
       end
       response
     end

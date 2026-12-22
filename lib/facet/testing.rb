@@ -1,0 +1,647 @@
+# Facet::TestCase and Facet::IntegrationTest -- app tests compiled by
+# Spinel into one test binary (`facet test`), in the style of Minitest
+# and Rails' integration tests:
+#
+#   class NotesTest < Facet::IntegrationTest
+#     def test_create
+#       post "/notes", params: { note: { title: "Hello" } }
+#       assert_response :redirect
+#       follow_redirect!
+#       assert_select_text "Note was successfully created."
+#     end
+#   end
+#
+# Requests run in process: no sockets. Each one is written out as HTTP
+# bytes, parsed by the real parser, dispatched with Facet::APP.call and
+# the Response serialized the way the server would put it on the wire, so
+# a test exercises the same code a client does. Cookies (and so the
+# signed session and flash) carry across requests of one test.
+#
+# Spinel has no runtime reflection: `facet test` reads the `def test_`
+# lines of test/**/*_test.rb and generates the code that instantiates
+# each class and calls each test method by name (build/test_main.rb).
+module Facet
+  class AssertionFailed < StandardError; end
+  class TestSkipped < StandardError; end
+
+  # Where the running test is. `facet test` prefixes each assertion line of
+  # the copied test sources with `$facet_at = "file:line";`, since a
+  # compiled program's backtrace names only the frame that raised.
+  $facet_at = ""
+  $facet_assertions = 0
+
+  class TestCase
+    # Override in a test class.
+    def setup; end
+    def teardown; end
+
+    # ---- assertions ---------------------------------------------------------
+
+    def assert(cond, msg = nil)
+      $facet_assertions += 1
+      raise AssertionFailed, (msg || "Expected #{cond.inspect} to be truthy.").to_s unless cond
+      true
+    end
+
+    def refute(cond, msg = nil)
+      $facet_assertions += 1
+      raise AssertionFailed, (msg || "Expected #{cond.inspect} to be falsy.").to_s if cond
+      true
+    end
+
+    def flunk(msg = "Epic fail!")
+      $facet_assertions += 1
+      raise AssertionFailed, msg.to_s
+    end
+
+    def skip(msg = "Skipped")
+      raise TestSkipped, msg.to_s
+    end
+
+    def assert_equal(expected, actual, msg = nil)
+      ok = expected == actual
+      assert(ok, msg || "Expected: #{expected.inspect}\n       Actual: #{actual.inspect}")
+    end
+
+    def refute_equal(expected, actual, msg = nil)
+      ok = expected == actual
+      refute(ok, msg || "Expected #{actual.inspect} to not be equal to #{expected.inspect}.")
+    end
+
+    def assert_nil(v, msg = nil)
+      assert(v.nil?, msg || "Expected #{v.inspect} to be nil.")
+    end
+
+    def refute_nil(v, msg = nil)
+      refute(v.nil?, msg || "Expected #{v.inspect} to not be nil.")
+    end
+
+    def assert_includes(collection, obj, msg = nil)
+      assert(collection.include?(obj), msg || "Expected #{Testing.short(collection.inspect)} to include #{obj.inspect}.")
+    end
+
+    def refute_includes(collection, obj, msg = nil)
+      refute(collection.include?(obj), msg || "Expected #{Testing.short(collection.inspect)} to not include #{obj.inspect}.")
+    end
+
+    def assert_match(pattern, text, msg = nil)
+      s = text.to_s
+      ok = pattern.is_a?(Regexp) ? pattern.match?(s) : s.include?(pattern.to_s)
+      assert(ok, msg || "Expected #{pattern.inspect} to match #{Testing.short(s.inspect)}.")
+    end
+
+    def refute_match(pattern, text, msg = nil)
+      s = text.to_s
+      ok = pattern.is_a?(Regexp) ? pattern.match?(s) : s.include?(pattern.to_s)
+      refute(ok, msg || "Expected #{pattern.inspect} to not match #{Testing.short(s.inspect)}.")
+    end
+
+    def assert_empty(obj, msg = nil)
+      assert(obj.empty?, msg || "Expected #{Testing.short(obj.inspect)} to be empty.")
+    end
+
+    def refute_empty(obj, msg = nil)
+      refute(obj.empty?, msg || "Expected #{Testing.short(obj.inspect)} to not be empty.")
+    end
+
+    def assert_in_delta(expected, actual, delta = 0.001, msg = nil)
+      d = (expected.to_f - actual.to_f).abs
+      assert(d <= delta.to_f, msg || "Expected |#{expected} - #{actual}| (#{d}) to be <= #{delta}.")
+    end
+
+    def assert_predicate(obj, ok, msg = nil)
+      assert(ok, msg || "Expected #{obj.inspect} to satisfy the predicate.")
+    end
+
+    # assert_raises(Facet::RecordNotFound) { Note.find(0) } -> the error
+    def assert_raises(klass = StandardError, msg = nil)
+      $facet_assertions += 1
+      begin
+        yield
+      rescue AssertionFailed, TestSkipped => e
+        raise e
+      rescue => e
+        return e if e.is_a?(klass)
+        raise AssertionFailed, (msg || "#{klass.name} expected but #{e.class.name} was raised: #{e.message}").to_s
+      end
+      raise AssertionFailed, (msg || "#{klass.name} expected but nothing was raised.").to_s
+    end
+
+    def assert_nothing_raised
+      $facet_assertions += 1
+      yield
+    end
+
+    # Rails' assert_difference with a lambda (Spinel has no eval):
+    #   assert_difference(-> { Note.count }) { post "/notes", params: ... }
+    #   assert_difference(-> { Note.count }, -1) { ... }
+    def assert_difference(expr, difference = 1, msg = nil)
+      before = expr.call
+      r = yield
+      after = expr.call
+      assert_equal(before + difference, after, msg || "Expected a change of #{difference} (#{before} -> #{after}).")
+      r
+    end
+
+    def assert_no_difference(expr, msg = nil)
+      before = expr.call
+      r = yield
+      after = expr.call
+      assert_equal(before, after, msg || "Expected no change (#{before} -> #{after}).")
+      r
+    end
+
+    # A counter for unique test data: "user-1@example.com", "user-2@...".
+    def sequence(name = "seq")
+      $facet_sequence += 1
+      "#{name}-#{$facet_sequence}"
+    end
+  end
+  $facet_sequence = 0
+
+  # What a test sees of a response: parsed back from the exact bytes the
+  # server would have written.
+  class TestResponse
+    attr_reader :status #: Integer
+    attr_reader :body #: String
+    attr_reader :headers #: Hash[String, String]
+    attr_reader :set_cookies #: Array[String]
+
+    #: (String, bool) -> void
+    def initialize(wire, head_only)
+      @headers = Params.table
+      @set_cookies = [""]
+      @set_cookies.pop
+      e = wire.index("\r\n\r\n") || wire.bytesize
+      head = wire.byteslice(0, e).to_s
+      lines = head.split("\r\n")
+      @status = lines[0].to_s.split(" ")[1].to_s.to_i
+      i = 1
+      while i < lines.size
+        line = lines[i].to_s
+        c = line.index(":")
+        if c
+          k = line[0, c].to_s.downcase
+          v = line[(c + 1)..].to_s.strip
+          if k == "set-cookie"
+            @set_cookies << v
+          else
+            @headers[k] = v
+          end
+        end
+        i += 1
+      end
+      @body = head_only ? "" : wire.byteslice(e + 4, wire.bytesize - e - 4).to_s.force_encoding(Encoding::UTF_8)
+    end
+
+    #: () -> String
+    def content_type
+      @headers["content-type"].to_s
+    end
+
+    #: () -> String
+    def location
+      @headers["location"].to_s
+    end
+
+    def [](name)
+      @headers[name.to_s.downcase]
+    end
+
+    def successful?;   @status >= 200 && @status < 300; end
+    def redirect?;     @status >= 300 && @status < 400; end
+    def not_found?;    @status == 404; end
+    def client_error?; @status >= 400 && @status < 500; end
+    def server_error?; @status >= 500; end
+  end
+
+  # Rails-style integration tests: a session of requests against the app.
+  class IntegrationTest < TestCase
+    DATE_LINES = "Server: Facet\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
+
+    def response
+      r = @facet_response
+      raise AssertionFailed, "no request has been made yet" if r.nil?
+      r
+    end
+
+    def status;  response.status; end
+    def body;    response.body; end
+    def headers; response.headers; end
+
+    # The cookie jar the next request sends (name => raw value).
+    def cookies
+      @facet_cookies ||= Testing.string_table
+    end
+
+    # Forget cookies (and so the session): a new visitor.
+    def reset!
+      @facet_cookies = Testing.string_table
+      @facet_response = nil
+    end
+
+    def get(path, params: nil, headers: nil)
+      facet_request("GET", path, params, nil, headers, false)
+    end
+
+    def head(path, params: nil, headers: nil)
+      facet_request("HEAD", path, params, nil, headers, false)
+    end
+
+    def post(path, params: nil, json: nil, headers: nil, csrf: true)
+      facet_request("POST", path, params, json, headers, csrf)
+    end
+
+    def patch(path, params: nil, json: nil, headers: nil, csrf: true)
+      facet_request("PATCH", path, params, json, headers, csrf)
+    end
+
+    def put(path, params: nil, json: nil, headers: nil, csrf: true)
+      facet_request("PUT", path, params, json, headers, csrf)
+    end
+
+    def delete(path, params: nil, json: nil, headers: nil, csrf: true)
+      facet_request("DELETE", path, params, json, headers, csrf)
+    end
+
+    def follow_redirect!
+      loc = response.location
+      raise AssertionFailed, "not a redirect (status #{response.status})" if loc.empty? || !response.redirect?
+      get(Testing.path_of(loc))
+    end
+
+    # The decoded signed session of this visitor (String => String).
+    def session
+      Testing.session_data(cookies["_facet_session"].to_s)
+    end
+
+    def flash_notice
+      Testing.flash_value(session, "notice")
+    end
+
+    # ---- response assertions ---------------------------------------------------
+
+    # assert_response :success | :redirect | :missing | :error | :created | 201
+    def assert_response(expected, msg = nil)
+      st = response.status
+      ok = Testing.status_matches?(expected, st)
+      detail = st >= 400 ? "\n       Body: #{Testing.short(response.body)}" : ""
+      detail = "\n       Location: #{response.location}" if response.redirect?
+      assert(ok, msg || "Expected response to be #{expected.inspect}, but was #{st}.#{detail}")
+    end
+
+    def assert_redirected_to(target, msg = nil)
+      $facet_assertions += 1
+      unless response.redirect?
+        raise AssertionFailed, (msg || "Expected a redirect to #{target}, but the status was #{response.status}.").to_s
+      end
+      want = Testing.path_of(target.to_s)
+      got = Testing.path_of(response.location)
+      assert(want == got, msg || "Expected a redirect to #{want.inspect}, but it went to #{got.inspect}.")
+    end
+
+    # The page's text (tags stripped, entities decoded) contains `text`.
+    def assert_select_text(text, msg = nil)
+      t = Testing.page_text(response.body)
+      assert(t.include?(text.to_s), msg || "Expected the page to contain #{text.to_s.inspect}.\n       Text: #{Testing.short(t)}")
+    end
+
+    def refute_select_text(text, msg = nil)
+      t = Testing.page_text(response.body)
+      refute(t.include?(text.to_s), msg || "Expected the page to not contain #{text.to_s.inspect}.")
+    end
+
+    # The body contains this exact HTML/text.
+    def assert_body_includes(text, msg = nil)
+      assert_includes(response.body, text.to_s, msg)
+    end
+
+    # JSON.parse of the body.
+    def json_response
+      JSON.parse(response.body)
+    end
+
+    def assert_json_content_type
+      assert_match("application/json", response.content_type)
+    end
+
+    def assert_header(name, value = nil)
+      v = response[name]
+      if value.nil?
+        assert(!v.nil?, "Expected a #{name} header.")
+      else
+        assert_equal(value.to_s, v.to_s, "Expected header #{name}: #{value}")
+      end
+    end
+
+    # ---- the in-process client -------------------------------------------------
+
+    def facet_request(verb, path, params, json, extra, csrf)
+      target = path.to_s
+      body = ""
+      ctype = ""
+      if !json.nil?
+        body = json.is_a?(String) ? json : JSON.generate(json)
+        ctype = "application/json"
+      elsif !params.nil?
+        enc = Testing.encode_params(params)
+        if verb == "GET" || verb == "HEAD"
+          target = target + (target.include?("?") ? "&" : "?") + enc unless enc.empty?
+        else
+          body = enc
+          ctype = "application/x-www-form-urlencoded"
+        end
+      end
+      jar = cookies
+      if csrf && verb != "GET" && verb != "HEAD"
+        # Pass the real CSRF check: the token goes in the session cookie
+        # and in the X-CSRF-Token header, as a browser page's JS would send.
+        tok = Testing.ensure_csrf(jar)
+        extra_csrf = tok
+      else
+        extra_csrf = ""
+      end
+      head = +"#{verb} #{target} HTTP/1.1\r\nHost: www.example.com\r\n"
+      head << "Content-Type: #{ctype}\r\n" unless ctype.empty?
+      head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
+      head << "X-CSRF-Token: #{extra_csrf}\r\n" unless extra_csrf.empty?
+      unless jar.empty?
+        head << "Cookie: " << jar.map { |k, v| "#{k}=#{v}" }.join("; ") << "\r\n"
+      end
+      if extra
+        extra.each { |k, v| head << k.to_s << ": " << v.to_s << "\r\n" }
+      end
+      head << "\r\n"
+      wire_in = (head + body).b
+      parser = Parser.new(1 << 30, 1 << 30)
+      req = parser.parse(wire_in, 0)
+      raise AssertionFailed, "the test built a request the parser refused (status #{parser.status}): #{head.inspect}" if req.nil?
+      res = Facet::APP.call(req)
+      out = +"".b
+      res.write_to(out, DATE_LINES, true, verb == "HEAD")
+      tr = TestResponse.new(out, verb == "HEAD")
+      tr.set_cookies.each { |c| Testing.store_cookie(jar, c) }
+      @facet_response = tr
+      tr
+    end
+  end
+
+  module Testing
+    #: () -> Hash[String, String]
+    def self.string_table
+      Params.table
+    end
+
+    #: (String) -> String
+    def self.short(s)
+      s.size > 600 ? s[0, 600].to_s + "..." : s
+    end
+
+    # "http://www.example.com/notes/1?x" -> "/notes/1?x"
+    #: (String) -> String
+    def self.path_of(url)
+      u = url
+      if u.start_with?("http://") || u.start_with?("https://")
+        rest = u[(u.index("//").to_i + 2)..].to_s
+        slash = rest.index("/")
+        return slash ? rest[slash..].to_s : "/"
+      end
+      u
+    end
+
+    def self.status_matches?(expected, st)
+      case expected
+      when :success then st >= 200 && st < 300
+      when :redirect then st >= 300 && st < 400
+      when :missing then st == 404
+      when :error then st >= 500
+      when Integer then st == expected
+      else
+        code = STATUS_CODES[expected]
+        !code.nil? && code == st
+      end
+    end
+
+    # { note: { title: "x" }, tags: ["a", "b"] } -> "note[title]=x&tags[]=a&tags[]=b"
+    def self.encode_params(params)
+      parts = [""]
+      parts.pop
+      encode_into(params, "", parts)
+      parts.join("&")
+    end
+
+    def self.encode_into(v, prefix, parts)
+      if v.is_a?(Hash)
+        v.each do |k, x|
+          key = prefix.empty? ? k.to_s : "#{prefix}[#{k}]"
+          encode_into(x, key, parts)
+        end
+      elsif v.is_a?(Array)
+        v.each { |x| encode_into(x, "#{prefix}[]", parts) }
+      elsif v.nil?
+        parts << Params.escape(prefix) + "="
+      else
+        parts << Params.escape(prefix) + "=" + Params.escape(v.to_s)
+      end
+    end
+
+    # Applies one Set-Cookie line to the jar (Max-Age=0 deletes).
+    #: (Hash[String, String], String) -> void
+    def self.store_cookie(jar, line)
+      first = line.split(";").first.to_s
+      eq = first.index("=")
+      return if eq.nil?
+      name = first[0, eq].to_s.strip
+      value = first[(eq + 1)..].to_s
+      if line.include?("Max-Age=0") || value.empty?
+        jar.delete(name)
+      else
+        jar[name] = value
+      end
+    end
+
+    # The session cookie's data, verified with the app's secret.
+    #: (String) -> Hash[String, String]
+    def self.session_data(raw)
+      out = Params.table
+      return out if raw.empty?
+      v = Params.unescape(raw)
+      sep = v.rindex("--")
+      return out if sep.nil?
+      data = v[0, sep].to_s
+      mac = v[(sep + 2)..].to_s
+      return out unless Facet.secure_compare(mac, Facet.hmac_sha256_hex(Facet.secret, data))
+      begin
+        parsed = JSON.parse(Base64.urlsafe_decode64(data))
+        parsed.each { |k, x| out[k.to_s] = x.to_s } if parsed.is_a?(Hash)
+      rescue JSON::ParserError, ArgumentError
+        nil
+      end
+      out
+    end
+
+    #: (Hash[String, String]) -> String
+    def self.session_cookie(data)
+      d = Base64.urlsafe_encode64(JSON.generate(data), padding: false)
+      d + "--" + Facet.hmac_sha256_hex(Facet.secret, d)
+    end
+
+    # The session's CSRF token, minting one (into the cookie) if needed.
+    #: (Hash[String, String]) -> String
+    def self.ensure_csrf(jar)
+      data = session_data(jar["_facet_session"].to_s)
+      tok = data["_csrf_token"]
+      return tok if tok && !tok.empty?
+      t = SecureRandom.urlsafe_base64(32)
+      data["_csrf_token"] = t
+      jar["_facet_session"] = session_cookie(data)
+      t
+    end
+
+    def self.flash_value(session, key)
+      raw = session["_flash"]
+      return nil if raw.nil?
+      h = JSON.parse(raw)
+      h.is_a?(Hash) ? h[key] : nil
+    rescue JSON::ParserError
+      nil
+    end
+
+    # Visible text of an HTML page, whitespace collapsed.
+    #: (String) -> String
+    def self.page_text(html)
+      t = html.gsub(/<script\b.*?<\/script>/m, " ").gsub(/<style\b.*?<\/style>/m, " ").gsub(/<[^>]*>/, " ")
+      t = t.gsub("&lt;", "<").gsub("&gt;", ">").gsub("&quot;", "\"").gsub("&#39;", "'").gsub("&nbsp;", " ").gsub("&amp;", "&")
+      t.gsub(/\s+/, " ").strip
+    end
+  end
+
+  # Runs the generated test list; prints progress and a summary, Minitest
+  # style. Exit status is 0 only when every test passed.
+  class TestRunner
+    attr_reader :failures
+
+    #: (Array[String]) -> void
+    def initialize(argv)
+      @names = [""]
+      @names.pop
+      @files = [""]
+      @files.pop
+      @verbose = false
+      i = 0
+      while i < argv.size
+        a = argv[i].to_s
+        if a == "-n" || a == "--name"
+          i += 1
+          @names << argv[i].to_s
+        elsif a.start_with?("--name=")
+          @names << a.delete_prefix("--name=")
+        elsif a == "-v" || a == "--verbose"
+          @verbose = true
+        elsif !a.empty?
+          @files << a
+        end
+        i += 1
+      end
+      @runs = 0
+      @failures = 0
+      @errors = 0
+      @skips = 0
+      @reports = [""]
+      @reports.pop
+      @t0 = Native.facet_now_ms
+      @col = 0
+    end
+
+    # Whether a test passes the command line's filters: file paths (with an
+    # optional :line of the def) and -n names (substring, or /regexp/).
+    #: (String, String, String, Integer) -> bool
+    def selected?(klass, name, file, line)
+      unless @files.empty?
+        hit = false
+        @files.each do |f|
+          c = f.rindex(":")
+          if c && f[(c + 1)..].to_s.match?(/\A\d+\z/)
+            hit = true if file.end_with?(f[0, c].to_s.delete_prefix("./")) && f[(c + 1)..].to_s.to_i == line
+          elsif file.end_with?(f.delete_prefix("./")) || file.start_with?(f.delete_prefix("./"))
+            hit = true
+          end
+        end
+        return false unless hit
+      end
+      return true if @names.empty?
+      full = klass + "#" + name
+      @names.any? do |n|
+        if n.start_with?("/") && n.end_with?("/") && n.size > 2
+          Regexp.new(n[1, n.size - 2].to_s).match?(full)
+        else
+          full.include?(n)
+        end
+      end
+    end
+
+    def run(t, klass, name, loc)
+      @runs += 1
+      $facet_at = ""
+      t0 = Native.facet_now_ms
+      outcome = "."
+      begin
+        begin
+          t.setup
+          yield
+        ensure
+          t.teardown
+        end
+      rescue AssertionFailed => e
+        outcome = "F"
+        @failures += 1
+        report("Failure", klass, name, loc, e.message.to_s, "")
+      rescue TestSkipped => e
+        outcome = "S"
+        @skips += 1
+        @reports << "  #{@reports.size + 1}) Skipped: #{klass}##{name} [#{loc}]\n     #{e.message}\n" if @verbose
+      rescue => e
+        outcome = "E"
+        @errors += 1
+        bt = (e.backtrace || []).first(4).join("\n       ")
+        report("Error", klass, name, loc, "#{e.class.name}: #{e.message}", bt)
+      end
+      if @verbose
+        puts "#{klass}##{name} = #{(Native.facet_now_ms - t0)} ms = #{outcome}"
+      else
+        print outcome
+        @col += 1
+        if @col >= 72
+          print "\n"
+          @col = 0
+        end
+      end
+      $stdout.flush
+    end
+
+    def report(kind, klass, name, loc, message, bt)
+      at = $facet_at
+      where = at.empty? ? loc : at
+      text = +"  #{@reports.size + 1}) #{kind}:\n#{klass}##{name} [#{where}]:\n#{message}\n"
+      text << "     (test defined at #{loc})\n" unless at.empty? || at == loc
+      text << "     raised at: #{bt}\n" unless bt.empty?
+      @reports << text
+    end
+
+    # Prints the summary; answers the process exit status.
+    def finish
+      puts "" if @col > 0
+      puts ""
+      @reports.each { |r| puts r; puts "" }
+      secs = (Native.facet_now_ms - @t0) / 1000.0
+      puts "Finished in #{secs.round(3)}s"
+      puts "#{@runs} runs, #{$facet_assertions} assertions, #{@failures} failures, #{@errors} errors, #{@skips} skips"
+      $stdout.flush
+      @failures + @errors > 0 ? 1 : 0
+    end
+
+    def ok?
+      @failures + @errors == 0
+    end
+  end
+end

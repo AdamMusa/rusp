@@ -12,6 +12,7 @@ require_relative "facet/cable"
 require_relative "facet/api"
 require_relative "facet/app"
 require_relative "facet/server"
+require_relative "facet/logging"
 
 $facet_stopping = false
 $facet_hub_fd = -1
@@ -77,13 +78,14 @@ module Facet
     trap("PIPE") {}
   end
 
+  # Leveled, optionally JSON (see facet/logging).
   def self.log(msg)
-    $stderr.write("#{Time.now.strftime("%H:%M:%S")} [facet #{Native.facet_getpid}] #{msg}\n")
+    Logging.write(Logging::INFO, msg)
   end
 
   def self.log_error(e, context)
     bt = (e.backtrace || []).first(5).join("\n    ")
-    log("#{context}: #{e.class}: #{e.message}\n    #{bt}")
+    Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
   end
 
   # Boots the app and serves until SIGTERM/SIGINT.
