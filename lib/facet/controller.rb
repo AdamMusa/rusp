@@ -654,24 +654,6 @@ module Facet
       end
     end
 
-    # posts_path, post_path(@post), edit_post_path(@post), new_post_path, root_path
-    def method_missing(name, *args)
-      n = name.to_s
-      if n.end_with?("_path") || n.end_with?("_url")
-        base = n.end_with?("_path") ? n[0, n.length - 5] : n[0, n.length - 4]
-        pattern = NAMED_ROUTES[base]
-        if pattern
-          path = Facet.fill_route(pattern, args)
-          return n.end_with?("_url") ? "http://#{request.host}#{path}" : path
-        end
-      end
-      super
-    end
-
-    def respond_to_missing?(name, include_private = false)
-      n = name.to_s
-      ((n.end_with?("_path") || n.end_with?("_url")) && NAMED_ROUTES.key?(n.sub(/_(path|url)\z/, ""))) || super
-    end
   end
 
   # Is `url` a path on this site, or an absolute URL whose authority is
