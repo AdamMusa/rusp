@@ -294,4 +294,5 @@ module Turbo
   end
 end
 
-Facet::CHANNEL_CLASSES["Turbo::StreamsChannel"] = Turbo::StreamsChannel
+# `facet build` registers the channel (build/live.rb) when the app uses
+# turbo_stream_from, so API-only apps do not carry it.

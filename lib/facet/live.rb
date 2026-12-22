@@ -250,7 +250,7 @@ module Facet
     end
   end
 
-  CHANNEL_CLASSES["Facet::LiveChannel"] = LiveChannel
+  # Registered by `facet build` (build/live.rb) when the app has live classes.
 
   class Controller
     # <%= live_render CounterLive, id: "counter", params: { start: 5 } %>

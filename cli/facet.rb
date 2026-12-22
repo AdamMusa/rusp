@@ -445,6 +445,10 @@ module FacetCLI
     end
     code << "    nil\n" if names.empty?
     code << "  end\nend\n"
+    # channels are registered only when used, so other apps do not link them
+    code << "Facet::CHANNEL_CLASSES[\"Facet::LiveChannel\"] = Facet::LiveChannel\n" unless names.empty?
+    uses_turbo = (Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")).any? { |f| File.read(f).match?(/turbo_stream_from|broadcast_\w+_to/) }
+    code << "Facet::CHANNEL_CLASSES[\"Turbo::StreamsChannel\"] = Turbo::StreamsChannel\n" if uses_turbo
     File.write("build/live.rb", code)
     count
   end
