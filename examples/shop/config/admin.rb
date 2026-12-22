@@ -3,6 +3,8 @@
 Facet::Admin.brand "Shop admin"
 # Facet::Admin.mount "/admin"
 Facet::Admin.authorize { |request, user| !user.nil? && user.admin? }
+# A second lock in front of it (both must pass), e.g. on a staging host.
+Facet::Admin.http_basic "ops", ENV["SHOP_ADMIN_PASSWORD"].to_s unless ENV["SHOP_ADMIN_PASSWORD"].to_s.empty?
 
 # Dashboard widgets.
 Facet::Admin.metric("Published products") { Product.published.count }
