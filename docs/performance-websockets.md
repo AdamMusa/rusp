@@ -54,7 +54,10 @@ Nothing on the WebSocket path is looked up by name at run time.
   is generated when the app defines one; the default is a plain
   `Facet::CableConnection`. This replaces `const_get("ApplicationConnection")`
   and the class-valued `facet_build`.
-* **Hand-written programs** (compiled with `spinel` directly, like
+* **Single-file apps** built with `facet build app.rb -o out` get the
+  same generated registry and actions (next to the controller dispatch,
+  in `out.dispatch.rb`).
+* **Hand-written programs** compiled with `spinel` directly (like
   `examples/wsbench/app.rb`) write the same three things:
 
   ```ruby
@@ -123,9 +126,10 @@ A broadcast builds its frame once per distinct identifier on the loop
 identity) and appends it to each subscriber's buffer. Frames are *corked*:
 they accumulate during a pass of the event loop and each socket gets one
 `write` at its end. A drained buffer goes back to a pool and the socket
-points at one shared, frozen empty buffer. Large writes go from the
-String's own bytes (borrowed through `IO::Buffer.for`) instead of the
-copy Spinel's FFI makes for a `:str` argument.
+points at one shared, frozen empty buffer. Socket and ring writes pass
+only plain locals to C, so Spinel hands C the String's own bytes rather
+than a copy of the whole buffer per call (since master handles signals in
+C; a Ruby `trap` used to force the copy).
 
 **No dynamic dispatch in the hot loops.** Spinel compiles a call on a
 value whose class it cannot pin to a `switch` over every class that has
