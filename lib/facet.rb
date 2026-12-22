@@ -8,10 +8,14 @@ require_relative "facet/response"
 require_relative "facet/router"
 require_relative "facet/controller"
 require_relative "facet/web"
+require_relative "facet/cable"
+require_relative "facet/api"
 require_relative "facet/app"
 require_relative "facet/server"
 
 $facet_stopping = false
+$facet_hub_fd = -1
+$facet_loop = nil
 
 module Facet
   VERSION = "0.1.0"
@@ -55,6 +59,12 @@ module Facet
 
   def self.jobs_enabled?
     false
+  end
+
+  # Called in the master before each fork (facet/record closes its
+  # database connection, which a child must not inherit).
+  def self.before_fork
+    nil
   end
 
   def self.run_job_runner

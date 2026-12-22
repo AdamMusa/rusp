@@ -107,6 +107,10 @@ module Facet
       @flash = nil
       begin
         verify_authenticity_token if route.csrf && !request.get? && !request.head?
+        if !route.rate_limits.empty? && facet_rate_limited?(route)
+          facet_finalize
+          return @response
+        end
         route.before.each do |cb|
           send(cb)
           if @performed # a before_action that renders halts the chain

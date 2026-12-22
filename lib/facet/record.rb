@@ -61,6 +61,13 @@ module Facet
       Facet.synchronize(&block)
     end
 
+    def self.disconnect!
+      c = @@conn
+      c.close if c
+      @@conn = nil
+      @@pid = 0
+    end
+
     def self.execute(sql, binds = [])
       synchronize { conn.execute(sql, binds) }
     end
@@ -900,6 +907,11 @@ module Facet
     DB.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
     done = DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_i }
     ran = 0
+    seen = {}
+    MIGRATIONS.each do |m|
+      raise BootError, "two migrations share version #{m.version} (#{seen[m.version]} and #{m.name})" if seen.key?(m.version)
+      seen[m.version] = m.name
+    end
     MIGRATIONS.sort_by(&:version).each do |m|
       next if done.include?(m.version)
       DB.transaction do
@@ -917,5 +929,9 @@ module Facet
   def self.boot_database(migrate)
     return 0 if MIGRATIONS.empty? || !migrate
     migrate!
+  end
+
+  def self.before_fork
+    DB.disconnect!
   end
 end

@@ -145,6 +145,58 @@ module Facet
          threaded runtime) into any program that calls a method named pid. */
       long facet_getpid(void) { return (long)getpid(); }
 
+      /* A connected pair of non-blocking Unix stream sockets: the
+         supervisor's broadcast hub talks to each worker through one. */
+      long facet_socketpair(void *out) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return -1;
+        fcntl(sv[0], F_SETFL, O_NONBLOCK); fcntl(sv[1], F_SETFL, O_NONBLOCK);
+        fcntl(sv[0], F_SETFD, FD_CLOEXEC); fcntl(sv[1], F_SETFD, FD_CLOEXEC);
+      #ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+        setsockopt(sv[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
+        ((int32_t *)out)[0] = sv[0]; ((int32_t *)out)[1] = sv[1];
+        return 0;
+      }
+
+      /* The peer's IPv4 address as a host-order integer (0 if unknown). */
+      long facet_peer_ip(long fd) {
+        struct sockaddr_in a; socklen_t n = sizeof a;
+        if (getpeername((int)fd, (struct sockaddr *)&a, &n) < 0 || a.sin_family != AF_INET) return 0;
+        return (long)ntohl(a.sin_addr.s_addr);
+      }
+
+      /* Rate-limit counters in memory shared by every worker process
+         (mapped before fork): a direct-mapped table of fixed windows,
+         updated with atomics, so limits hold across the whole server. */
+      #include <sys/mman.h>
+      typedef struct { uint64_t key; uint64_t window_count; } facet_rl_slot;
+      #define FACET_RL_SLOTS 65536
+      long facet_rl_create(void) {
+        void *p = mmap(NULL, sizeof(facet_rl_slot) * FACET_RL_SLOTS, PROT_READ | PROT_WRITE,
+                       MAP_SHARED | MAP_ANON, -1, 0);
+        return p == MAP_FAILED ? 0 : (long)(intptr_t)p;
+      }
+      /* Counts one hit for `key` in window `win`; answers the count so far. */
+      long facet_rl_hit(long base, long key, long win) {
+        if (!base) return 0;
+        facet_rl_slot *s = (facet_rl_slot *)(intptr_t)base + ((uint64_t)key % FACET_RL_SLOTS);
+        uint64_t want = ((uint64_t)(uint32_t)win << 32);
+        for (;;) {
+          uint64_t cur = __atomic_load_n(&s->window_count, __ATOMIC_ACQUIRE);
+          uint64_t k = __atomic_load_n(&s->key, __ATOMIC_ACQUIRE);
+          if ((cur >> 32) == (uint64_t)(uint32_t)win && k == (uint64_t)key) {
+            return (long)((__atomic_add_fetch(&s->window_count, 1, __ATOMIC_ACQ_REL)) & 0xffffffffu);
+          }
+          if (__atomic_compare_exchange_n(&s->window_count, &cur, want | 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&s->key, (uint64_t)key, __ATOMIC_RELEASE);
+            return 1;
+          }
+        }
+      }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -165,6 +217,10 @@ module Facet
     ffi_func :facet_write, [:long, :str, :long, :long], :long
     ffi_func :facet_close, [:long], :long
     ffi_func :facet_getpid, [], :long
+    ffi_func :facet_socketpair, [:ptr], :long
+    ffi_func :facet_peer_ip, [:long], :long
+    ffi_func :facet_rl_create, [], :long
+    ffi_func :facet_rl_hit, [:long, :long, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
   end

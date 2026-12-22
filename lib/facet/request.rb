@@ -11,6 +11,7 @@ module Facet
     attr_reader :body #: String
     attr_accessor :keep_alive #: bool
     attr_accessor :path_params #: Hash[String, String]?
+    attr_accessor :fd #: Integer
     # @rbs @raw: String
     # @rbs @head_off: Integer
     # @rbs @head_len: Integer
@@ -40,6 +41,25 @@ module Facet
       @headers = nil
       @content_type = nil
       @path_params = nil
+      @fd = -1
+    end
+
+    # The client's IP. Behind a proxy, set FACET_TRUST_PROXY=1 to use the
+    # first X-Forwarded-For address instead of the socket peer.
+    #: () -> String
+    def remote_ip
+      if ENV["FACET_TRUST_PROXY"] == "1"
+        fwd = headers["x-forwarded-for"]
+        return fwd.split(",").first.to_s.strip if fwd && !fwd.empty?
+      end
+      n = @fd >= 0 ? Native.facet_peer_ip(@fd) : 0
+      "#{(n >> 24) & 255}.#{(n >> 16) & 255}.#{(n >> 8) & 255}.#{n & 255}"
+    end
+
+    #: () -> bool
+    def wants_json?
+      a = headers["accept"].to_s
+      a.include?("application/json") || content_type == "application/json" || @path.start_with?("/api/")
     end
 
     def get?;    @request_method == "GET"; end
@@ -130,7 +150,9 @@ module Facet
       sp2 = data.index(" ", sp1 + 1)
       return refuse(400) if sp2.nil? || sp2 > le
       verb = intern_verb(data, off, sp1 - off)
-      target = data.byteslice(sp1 + 1, sp2 - sp1 - 1)
+      # The read buffer is binary (offsets are bytes); text handed to the
+      # app is UTF-8, as Rails does.
+      target = data.byteslice(sp1 + 1, sp2 - sp1 - 1).force_encoding(Encoding::UTF_8)
       return refuse(400) if target.empty? || target.getbyte(0) != 47 && target != "*"
       # "HTTP/1.1" / "HTTP/1.0" checked in place: no String is built for it.
       return refuse(505) unless le - sp2 - 1 == 8 && data.getbyte(sp2 + 1) == 72 &&
@@ -183,13 +205,14 @@ module Facet
       if chunked
         body = dechunk(data, body_start)
         return nil if body.nil?
+        body.force_encoding(Encoding::UTF_8)
       elsif content_length > 0
         return refuse(413) if content_length > @max_body
         if len - body_start < content_length
           @status = 1
           return nil
         end
-        body = data.byteslice(body_start, content_length)
+        body = data.byteslice(body_start, content_length).force_encoding(Encoding::UTF_8)
         @next_off = body_start + content_length
       else
         @next_off = body_start

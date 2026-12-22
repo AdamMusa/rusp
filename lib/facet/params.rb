@@ -69,9 +69,7 @@ module Facet
     #: (String, Hash[String, String]) -> void
     def self.merge_json(body, table)
       data = JSON.parse(body)
-      if data.is_a?(Hash)
-        data.each { |k, v| table[k.to_s] = v.is_a?(String) ? v : JSON.generate(v) }
-      end
+      Params.flatten_json(data, "", table) if data.is_a?(Hash)
     rescue JSON::ParserError
       raise BadRequest, "malformed JSON body"
     end
@@ -172,7 +170,7 @@ module Facet
     #: (String) -> String
     def self.unescape(s)
       return s unless s.include?("%") || s.include?("+")
-      out = +""
+      out = "".b
       i = 0
       n = s.bytesize
       while i < n
@@ -194,7 +192,27 @@ module Facet
           i += 1
         end
       end
-      out
+      out.force_encoding(Encoding::UTF_8)
+    end
+
+    # {"post": {"title": "x"}} -> "post[title]" = "x", so params.require
+    # works the same for JSON bodies as for forms. Scalars become Strings;
+    # arrays stay JSON text.
+    def self.flatten_json(h, prefix, table)
+      h.each do |k, v|
+        key = prefix.empty? ? k.to_s : "#{prefix}[#{k}]"
+        if v.is_a?(Hash)
+          Params.flatten_json(v, key, table)
+        elsif v.is_a?(String)
+          table[key] = v
+        elsif v.nil?
+          table[key] = ""
+        elsif v.is_a?(Array)
+          table[key] = JSON.generate(v)
+        else
+          table[key] = v.to_s
+        end
+      end
     end
 
     # Percent-encoding for path segments and query values.

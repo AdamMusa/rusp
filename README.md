@@ -56,6 +56,32 @@ $ facet generate scaffold Post title:string body:text published:boolean
 $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
 ```
 
+Or as the backend of any JavaScript frontend (React, Vue, Svelte, mobile),
+Laravel-style:
+
+```
+$ facet new chat --api && cd chat       # JSON API, token auth, CORS, WebSockets, SPA hosting
+$ facet generate api Message room:string body:text user:references
+$ facet generate channel Chat speak
+$ facet server
+```
+
+```ruby
+class ChatChannel < Facet::Channel        # Action Cable protocol: works with @rails/actioncable
+  def subscribed
+    stream_from "chat:#{params[:room]}"
+  end
+
+  def speak(data)
+    Message.create(room: params[:room], body: data["body"], user_id: connection[:user_id])
+  end
+end
+
+class Message < ApplicationRecord
+  after_create { Facet.broadcast("chat:#{room}", as_json) }   # reaches every worker's sockets
+end
+```
+
 ## What is in the box
 
 | Area | Facet | Notes |
@@ -69,6 +95,8 @@ $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
 | Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
 | Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
+| WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through the supervisor (no Redis). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
+| API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
 
@@ -100,6 +128,10 @@ $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
   sessions are built lazily; GET routes without dynamic segments cost one
   Hash lookup; each response is serialized straight into the connection's
   output buffer.
+* **Broadcasts without Redis.** The supervisor keeps a socket pair to
+  every child and relays broadcast records between them, so a message
+  published by any worker or by the job runner reaches WebSocket
+  subscribers on all workers.
 * **Fault tolerance in layers.**
   1. A request that raises becomes a 500 (or the `rescue_from` handler's
      response); the connection and the loop carry on.
@@ -202,6 +234,8 @@ spinel examples/blog/app.rb -o build/blog
 ruby test/integration_test.rb build/blog     # 33 tests: HTTP, routing, controllers, fault tolerance
 (cd examples/notes && ../../bin/facet build)
 ruby test/fullstack_test.rb examples/notes/bin/notes   # 11 tests: forms, CSRF, ORM, jobs, mail, API
+(cd examples/chat && ../../bin/facet build)
+ruby test/api_cable_test.rb examples/chat/bin/chat     # 18 tests: tokens, CORS, rate limits, SPA, WebSockets
 ```
 
 Layout of an app (`facet new`): `app/{models,controllers,views,jobs,mailers}`,
@@ -239,11 +273,11 @@ part of a Rails/Laravel stack, but not all of it. Not done yet:
 * PostgreSQL/MySQL adapters (SQLite only), associations beyond the basics
   (`has_many :through`, eager loading/`includes`, polymorphic), scopes,
   enum attributes
-* WebSockets / Action Cable / broadcasting, HTTP/2, TLS termination (put a
-  proxy such as Caddy or nginx in front)
+* HTTP/2, TLS termination (put a proxy such as Caddy or nginx in front),
+  WebSocket compression (permessage-deflate)
 * Multipart file uploads / storage (Active Storage), image variants
-* `respond_to` content negotiation, streaming responses, CORS middleware,
-  rate limiting, encrypted credentials, i18n
+* `respond_to` content negotiation, streaming responses, encrypted
+  credentials, i18n
 * An asset pipeline / JS bundling, Turbo-style page updates
 * Console/REPL, a test helper DSL for app tests, seeds, generators for
   mailers and jobs
@@ -267,10 +301,15 @@ lib/facet/server.rb     event loop, worker, supervisor
 lib/facet/record.rb     ORM, validations, associations, migrations
 lib/facet/jobs.rb       durable background jobs
 lib/facet/mailer.rb     mailers
+lib/facet/cable.rb      WebSockets, channels, broadcast hub records
+lib/facet/api.rb        CORS, rate limiting, API-only errors
+lib/facet/tokens.rb     personal access tokens (Sanctum-style)
+lib/facet/threads.rb    opt-in: several event loops per process
 cli/                    the facet command
 examples/hello          benchmark app
 examples/blog           API + HTML example (in-memory store)
 examples/notes          generated full-stack app (scaffold + job + mailer + API)
+examples/chat           generated API-mode app: tokens, WebSockets, plain-JS SPA
 bench/                  load generator, C/Go/Rust baselines, runner, results
 test/                   black-box test suites
 ```

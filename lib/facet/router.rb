@@ -15,6 +15,7 @@ module Facet
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
     attr_accessor :csrf #: bool
+    attr_accessor :rate_limits
     attr_accessor :rescues
 
     #: (String, String, String, String, String) -> void
@@ -26,6 +27,7 @@ module Facet
       @action_sym = action.to_sym
       @action_missing = false
       @csrf = false
+      @rate_limits = []
       # Names of the dynamic segments, in order: "/posts/:post_id/c/*rest"
       # -> ["post_id", "rest"]. Kept per route, since routes that share a
       # trie node may name the same segment differently.
@@ -70,12 +72,15 @@ module Facet
     attr_reader :routes
     # @rbs @static: Hash[String, Integer]
     # @rbs @static_get: Hash[String, Integer]
+    # @rbs @cable_paths: Hash[String, Integer]
 
     def initialize
       @routes = []
       # "VERB path" / path -> index into @routes: a typed String => Integer
       # table, so a lookup never boxes the key or the value.
       @static = Router.index_table
+      @cable_paths = Router.index_table
+      @spa = ""
       @static_get = Router.index_table
       @root = RouteNode.new
       @path_scope = []
@@ -89,6 +94,30 @@ module Facet
     def draw(&block)
       instance_eval(&block)
       self
+    end
+
+    # WebSocket endpoint speaking the Action Cable protocol.
+    def cable(path = "/cable")
+      @cable_paths[normalize(path)] = 1
+    end
+
+    #: (String) -> bool
+    def cable_path?(path)
+      @cable_paths.key?(path)
+    end
+
+    def cable_any?
+      !@cable_paths.empty?
+    end
+
+    # Unknown GET paths serve the single-page app's entry file (client-side
+    # routing), as a decoupled React/Vue/Svelte build expects.
+    def spa_fallback(file = "index.html")
+      @spa = "/" + file.to_s.delete_prefix("/")
+    end
+
+    def spa
+      @spa
     end
 
     def root(to)

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Facet chat</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f6f6f7; color: #1d1d1f; }
+  main { max-width: 680px; margin: 0 auto; padding: 24px 16px; }
+  form { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+  input { flex: 1; min-width: 120px; padding: 8px; border: 1px solid #ccc; border-radius: 6px; }
+  button { padding: 8px 14px; border: 0; border-radius: 6px; background: #0b5cad; color: #fff; cursor: pointer; }
+  #log { background: #fff; border: 1px solid #e3e3e3; border-radius: 8px; height: 360px; overflow-y: auto; padding: 8px 12px; }
+  .msg b { margin-right: 6px; } .muted { color: #888; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Facet chat</h1>
+  <p class="muted">A plain-JS single-page app on Facet's JSON API and WebSockets. Any framework (React, Vue, Svelte) talks to the same endpoints.</p>
+  <section id="auth">
+    <form id="signup"><input name="name" placeholder="Name" required><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password (8+)" required><button>Sign up</button></form>
+    <form id="login"><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button>Log in</button></form>
+    <p id="err" class="muted"></p>
+  </section>
+  <section id="chat" hidden>
+    <p class="muted">Room <b id="room"></b> · <span id="status">connecting…</span> <span id="typing"></span></p>
+    <div id="log"></div>
+    <form id="say"><input name="body" placeholder="Message" autocomplete="off" required><button>Send</button></form>
+  </section>
+</main>
+<script>
+const room = new URLSearchParams(location.search).get("room") || "lobby";
+let token = localStorage.getItem("facet-token");
+const $ = (id) => document.getElementById(id);
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "Accept": "application/json",
+    ...(token ? { Authorization: "Bearer " + token } : {}) } });
+  const body = res.status === 204 ? null : await res.json();
+  if (!res.ok) throw new Error(body && (body.error || JSON.stringify(body.errors)) || res.status);
+  return body;
+}
+
+function show(m) {
+  const d = document.createElement("div");
+  d.className = "msg";
+  d.innerHTML = "<b></b><span></span>";
+  d.firstChild.textContent = m.author || "user " + m.user_id;
+  d.lastChild.textContent = m.body;
+  $("log").appendChild(d);
+  $("log").scrollTop = 1e9;
+}
+
+// The Action Cable protocol, by hand: about 30 lines (or use @rails/actioncable).
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/cable?token=${encodeURIComponent(token)}`, ["actioncable-v1-json"]);
+  const identifier = JSON.stringify({ channel: "ChatChannel", room });
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "welcome") ws.send(JSON.stringify({ command: "subscribe", identifier }));
+    else if (m.type === "confirm_subscription") $("status").textContent = "live";
+    else if (m.type === "disconnect" && m.reason === "unauthorized") { localStorage.removeItem("facet-token"); location.reload(); }
+    else if (m.message && m.message.type === "message") show(m.message.message);
+    else if (m.message && m.message.type === "typing") { $("typing").textContent = "· someone is typing"; setTimeout(() => $("typing").textContent = "", 1500); }
+  };
+  ws.onclose = () => { $("status").textContent = "reconnecting…"; setTimeout(connect, 1000); };
+  window.cable = { speak: (body) => ws.send(JSON.stringify({ command: "message", identifier, data: JSON.stringify({ action: "speak", body }) })),
+                   typing: () => ws.readyState === 1 && ws.send(JSON.stringify({ command: "message", identifier, data: JSON.stringify({ action: "typing" }) })) };
+}
+
+async function start() {
+  $("auth").hidden = true; $("chat").hidden = false; $("room").textContent = room;
+  (await api("/api/messages?room=" + encodeURIComponent(room))).forEach(show);
+  connect();
+}
+
+const form = (f) => Object.fromEntries(new FormData(f));
+$("signup").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/users", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("facet-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
+$("login").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/login", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("facet-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
+$("say").onsubmit = (e) => { e.preventDefault(); window.cable.speak(e.target.body.value); e.target.reset(); };
+$("say").body.oninput = () => window.cable && window.cable.typing();
+if (token) start().catch(() => { localStorage.removeItem("facet-token"); location.reload(); });
+</script>
+</body>
+</html>

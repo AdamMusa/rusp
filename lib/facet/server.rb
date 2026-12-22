@@ -40,6 +40,12 @@ module Facet
     attr_accessor :closing #: bool
     attr_accessor :write_wait #: bool
     attr_accessor :paused #: bool
+    attr_accessor :kind #: Integer
+    attr_accessor :cable
+
+    KIND_HTTP = 0
+    KIND_WEBSOCKET = 1
+    KIND_HUB = 2
 
     #: (Integer, Integer) -> void
     def initialize(fd, now)
@@ -51,6 +57,8 @@ module Facet
       @closing = false
       @write_wait = false
       @paused = false
+      @kind = 0
+      @cable = nil
     end
   end
 
@@ -78,6 +86,10 @@ module Facet
       @next_sweep = 0
       @accepting = true
       @drain_deadline = 0
+      @streams = {}
+      @hub = nil
+      @next_ping = 0
+      $facet_loop = self if id == 0
     end
 
     # Runs until shutdown. An unexpected error at loop level (outside any
@@ -111,6 +123,14 @@ module Facet
       @pfd = Native.facet_poller
       raise Error, "could not create poller" if @pfd < 0
       Native.facet_watch(@pfd, @lfd, 3)
+      hub_fd = $facet_hub_fd
+      if @id == 0 && hub_fd && hub_fd >= 0 && @hub.nil?
+        h = Connection.new(hub_fd, Native.facet_now_ms)
+        h.kind = Connection::KIND_HUB
+        @conns[hub_fd] = h
+        @hub = h
+        Native.facet_watch(@pfd, hub_fd, 0)
+      end
       while true
         n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
         now = Native.facet_now_ms
@@ -136,7 +156,7 @@ module Facet
           end
           i += 1
         end
-        return if !@accepting && (@conns.empty? || now >= @drain_deadline)
+        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) || now >= @drain_deadline)
       end
     end
 
@@ -164,6 +184,13 @@ module Facet
       c.last_ms = now
       chunk = @rbuf.get_string(0, r)
       data = c.inbuf.empty? ? chunk : c.inbuf + chunk
+      if c.kind == Connection::KIND_WEBSOCKET
+        ws_process(c, data)
+        return
+      elsif c.kind == Connection::KIND_HUB
+        hub_process(c, data)
+        return
+      end
       if c.paused || c.closing
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes
@@ -195,6 +222,20 @@ module Facet
           break
         end
         off = @parser.next_off
+        req.fd = c.fd
+        if @app.cable_enabled && @app.cable_path?(req.path)
+          if upgrade(c, req, out)
+            rest = off < len ? data.byteslice(off, len - off) : ""
+            c.inbuf = ""
+            flush(c)
+            ws_process(c, rest) if !rest.empty? && @conns.key?(c.fd)
+            return
+          end
+          error_to(out, 400)
+          c.closing = true
+          off = len
+          break
+        end
         response = @app.call(req)
         keep = req.keep_alive && !draining
         response.write_to(out, @date, keep, req.head?)
@@ -257,6 +298,8 @@ module Facet
       return unless @conns.key?(c.fd)
       @conns.delete(c.fd)
       Native.facet_close(c.fd)
+      cable_disconnected(c) if c.kind == Connection::KIND_WEBSOCKET
+      @hub = nil if c.kind == Connection::KIND_HUB
     end
 
     def close_all
@@ -278,14 +321,42 @@ module Facet
         Native.facet_watch(@pfd, @lfd, 4)
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
-        @conns.each_value { |c| doomed << c if c.inbuf.empty? && c.out.empty? }
+        @conns.each_value do |c|
+          if c.kind == Connection::KIND_WEBSOCKET
+            # Tell Action Cable clients to reconnect (to the next process).
+            c.out << WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"server_restart\",\"reconnect\":true}")
+            c.out << WS.frame(8, "\x03\xE9")
+            c.closing = true
+            flush(c)
+          elsif c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty?
+            doomed << c
+          end
+        end
         doomed.each { |c| close(c) }
+      end
+      if now >= @next_ping
+        # Action Cable's heartbeat: lets clients notice dead connections.
+        @next_ping = now + 3000
+        ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
+        socks = []
+        @conns.each_value { |c| socks << c if c.kind == Connection::KIND_WEBSOCKET }
+        socks.each do |c|
+          c.out << ping
+          flush(c)
+        end
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
       doomed = []
       @conns.each_value do |c|
         idle = now - c.last_ms
+        next if c.kind == Connection::KIND_HUB
+        if c.kind == Connection::KIND_WEBSOCKET
+          # Slow consumers: a socket that has not drained for the write
+          # timeout, or whose queue passed 8 MB, is cut loose.
+          doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > 8 * 1024 * 1024
+          next
+        end
         if c.write_wait
           doomed << c if idle > @cfg.write_timeout_ms
         elsif c.inbuf.empty?
@@ -295,6 +366,266 @@ module Facet
         end
       end
       doomed.each { |c| close(c) }
+    end
+
+    # ---- WebSockets ----------------------------------------------------------------
+
+    public
+
+    def cable_subscribe(stream, channel)
+      list = @streams[stream]
+      if list.nil?
+        list = []
+        @streams[stream] = list
+      end
+      list << channel
+    end
+
+    def cable_unsubscribe(stream, channel)
+      list = @streams[stream]
+      return if list.nil?
+      list.delete(channel)
+      @streams.delete(stream) if list.empty?
+    end
+
+    def cable_transmit(conn, identifier, payload)
+      c = @conns[conn.fd]
+      return if c.nil?
+      c.out << WS.message_frame(identifier, payload)
+      flush(c)
+    end
+
+    # Fans one broadcast out to this loop's subscribers: the frame is built
+    # once per distinct subscription identifier, and each socket gets one
+    # write for the whole batch.
+    def cable_deliver(stream, payload)
+      list = @streams[stream]
+      return if list.nil?
+      frames = {}
+      touched = {}
+      list.each do |ch|
+        c = @conns[ch.connection.fd]
+        next if c.nil? || c.kind != Connection::KIND_WEBSOCKET
+        f = frames[ch.identifier]
+        if f.nil?
+          f = WS.message_frame(ch.identifier, payload)
+          frames[ch.identifier] = f
+        end
+        c.out << f
+        touched[c.fd] = c
+      end
+      touched.each_value { |c| flush(c) }
+    end
+
+    def hub_publish(stream, payload)
+      h = @hub
+      return if h.nil?
+      h.out << Hub.record(stream, payload)
+      flush(h)
+    end
+
+    private
+
+    def hub_process(c, data)
+      used = Hub.each_record(data) { |stream, payload, _raw| cable_deliver(stream, payload) }
+      c.inbuf = used >= data.bytesize ? "" : data.byteslice(used, data.bytesize - used)
+    end
+
+    # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the
+    # connection's own `connect` (authentication) runs.
+    def upgrade(c, req, out)
+      h = req.headers
+      key = h["sec-websocket-key"]
+      return false unless req.get? && key && h["upgrade"].to_s.downcase == "websocket" &&
+                          h["connection"].to_s.downcase.include?("upgrade") && h["sec-websocket-version"] == "13"
+      proto = h["sec-websocket-protocol"].to_s.include?("actioncable-v1-json") ? "Sec-WebSocket-Protocol: actioncable-v1-json\r\n" : ""
+      out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " <<
+             WS.accept_key(key) << "\r\n" << proto << "\r\n"
+      conn = @app.build_cable_connection
+      conn.facet_setup(c.fd, req)
+      c.kind = Connection::KIND_WEBSOCKET
+      c.cable = conn
+      begin
+        conn.connect
+        out << WS.frame(1, "{\"type\":\"welcome\"}")
+      rescue UnauthorizedConnection
+        out << WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"unauthorized\",\"reconnect\":false}")
+        out << WS.frame(8, "\x03\xE8")
+        c.closing = true
+      end
+      true
+    end
+
+    # Client frames (always masked). Handles fragmentation, ping/pong,
+    # close, and the 1 MiB message cap; text messages go to the channels.
+    def ws_process(c, data)
+      conn = c.cable
+      off = 0
+      len = data.bytesize
+      while len - off >= 2 && !c.closing
+        b0 = data.getbyte(off)
+        b1 = data.getbyte(off + 1)
+        fin = (b0 & 0x80) != 0
+        op = b0 & 0x0f
+        if (b1 & 0x80) == 0
+          ws_fail(c, 1002) # clients must mask
+          return
+        end
+        plen = b1 & 0x7f
+        hdr = 2
+        if plen == 126
+          break if len - off < 4
+          plen = (data.getbyte(off + 2) << 8) | data.getbyte(off + 3)
+          hdr = 4
+        elsif plen == 127
+          break if len - off < 10
+          plen = 0
+          k = 2
+          while k < 10
+            plen = (plen << 8) | data.getbyte(off + k)
+            k += 1
+          end
+          hdr = 10
+        end
+        if plen > WS_MAX_MESSAGE
+          ws_fail(c, 1009)
+          return
+        end
+        need = hdr + 4 + plen
+        break if len - off < need
+        m = off + hdr
+        payload = data.byteslice(m + 4, plen)
+        i = 0
+        while i < plen
+          payload.setbyte(i, payload.getbyte(i) ^ data.getbyte(m + (i & 3)))
+          i += 1
+        end
+        off += need
+        if op == 0x8
+          c.out << WS.frame(8, payload.bytesize >= 2 ? payload.byteslice(0, 2) : "")
+          c.closing = true
+        elsif op == 0x9
+          c.out << WS.frame(0xA, payload)
+        elsif op == 0xA
+          nil
+        elsif op == 0x1 || op == 0x2
+          if fin
+            cable_message(c, payload)
+          else
+            conn.frag = payload
+            conn.frag_op = op
+          end
+        elsif op == 0x0
+          conn.frag << payload
+          if conn.frag.bytesize > WS_MAX_MESSAGE
+            ws_fail(c, 1009)
+            return
+          end
+          if fin
+            whole = conn.frag
+            conn.frag = +""
+            cable_message(c, whole)
+          end
+        else
+          ws_fail(c, 1002)
+          return
+        end
+      end
+      c.inbuf = off >= len ? "" : data.byteslice(off, len - off)
+      flush(c) if @conns.key?(c.fd)
+    end
+
+    def ws_fail(c, code)
+      c.out << WS.frame(8, ((code >> 8) & 255).chr + (code & 255).chr)
+      c.closing = true
+      flush(c)
+    end
+
+    # The Action Cable command protocol: subscribe / unsubscribe / message.
+    def cable_message(c, text)
+      text.force_encoding(Encoding::UTF_8)
+      conn = c.cable
+      msg = begin
+        JSON.parse(text)
+      rescue JSON::ParserError
+        nil
+      end
+      return unless msg.is_a?(Hash)
+      cmd = msg["command"].to_s
+      ident = msg["identifier"].to_s
+      if cmd == "subscribe"
+        return if conn.subscriptions.key?(ident)
+        idh = begin
+          JSON.parse(ident)
+        rescue JSON::ParserError
+          nil
+        end
+        klass = idh.is_a?(Hash) ? Facet.channel_class(idh["channel"].to_s) : nil
+        if klass.nil?
+          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
+          return
+        end
+        table = Params.table
+        idh.each { |k, v| table[k.to_s] = v.is_a?(String) ? v : v.to_s }
+        ch = klass.facet_build
+        ch.facet_setup(conn, ident, Params.wrap(table), self)
+        begin
+          ch.subscribed
+        rescue => e
+          Facet.log_error(e, "#{klass.name}#subscribed")
+          ch.reject
+        end
+        if ch.rejected?
+          ch.stop_all_streams
+          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
+        else
+          conn.subscriptions[ident] = ch
+          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"confirm_subscription\"}")
+        end
+      elsif cmd == "unsubscribe"
+        ch = conn.subscriptions.delete(ident)
+        if ch
+          ch.stop_all_streams
+          begin
+            ch.unsubscribed
+          rescue => e
+            Facet.log_error(e, "#{ch.class.name}#unsubscribed")
+          end
+        end
+      elsif cmd == "message"
+        ch = conn.subscriptions[ident]
+        return if ch.nil?
+        data = begin
+          JSON.parse(msg["data"].to_s)
+        rescue JSON::ParserError
+          nil
+        end
+        return unless data.is_a?(Hash)
+        begin
+          ch.facet_perform(data)
+        rescue => e
+          Facet.log_error(e, "#{ch.class.name}##{data["action"]}")
+        end
+      end
+    end
+
+    def cable_disconnected(c)
+      conn = c.cable
+      return if conn.nil?
+      conn.subscriptions.each_value do |ch|
+        ch.stop_all_streams
+        begin
+          ch.unsubscribed
+        rescue => e
+          Facet.log_error(e, "#{ch.class.name}#unsubscribed")
+        end
+      end
+      conn.subscriptions.clear
+      begin
+        conn.disconnect
+      rescue => e
+        Facet.log_error(e, "cable disconnect")
+      end
     end
   end
 
@@ -322,8 +653,14 @@ module Facet
   # The master process. It owns the listening socket, forks the workers
   # and restarts any that exit unexpectedly (a crash, an abort, an OOM
   # kill), with backoff so a worker that dies at boot cannot spin.
+  #
+  # It is also the broadcast hub: every child is connected to it by a
+  # socket pair, and a broadcast record from one child is relayed to all
+  # the others, so WebSocket subscribers on any worker receive it.
   class Supervisor
     JOBS_IDX = 1_000
+    HUB_MAX_BACKLOG = 64 * 1024 * 1024
+
     def initialize(app, lfd, config)
       @app = app
       @lfd = lfd
@@ -331,9 +668,16 @@ module Facet
       @children = {}
       @starts = {}
       @signalled = false
+      @hub_by_idx = {}
+      @hub_conns = {}
+      @pfd = -1
+      @events = IO::Buffer.new(64 * 8)
+      @rbuf = IO::Buffer.new(65536)
+      @pair = IO::Buffer.new(8)
     end
 
     def run
+      @pfd = Native.facet_poller
       @cfg.workers.times { |i| spawn(i) }
       spawn(JOBS_IDX) if Facet.jobs_enabled?
       backoff = {}
@@ -342,20 +686,27 @@ module Facet
           @signalled = true
           @children.each_key { |pid| signal(pid) }
         end
-        pid, status = Process.wait2(-1, Process::WNOHANG)
-        if pid.nil?
-          sleep 0.05
-          next
+        relay(Native.facet_wait(@pfd, @events, 64, 50))
+        while true
+          pid, status = begin
+            Process.wait2(-1, Process::WNOHANG)
+          rescue Errno::ECHILD
+            @children.clear # nothing left to reap
+            [nil, nil]
+          end
+          break if pid.nil?
+          idx = @children.delete(pid)
+          next if idx.nil?
+          drop_hub(idx)
+          next if Facet.stopping?
+          lived = Native.facet_now_ms - @starts[idx]
+          delay = lived < 1000 ? [(backoff[idx] || 50) * 2, 5000].min : 50
+          backoff[idx] = delay
+          what = idx == JOBS_IDX ? "job runner" : "worker #{idx}"
+          Facet.log("#{what} (pid #{pid}) exited (#{describe(status)}); restarting in #{delay}ms")
+          sleep(delay / 1000.0)
+          spawn(idx) unless Facet.stopping?
         end
-        idx = @children.delete(pid)
-        next if idx.nil?
-        next if Facet.stopping?
-        lived = Native.facet_now_ms - @starts[idx]
-        delay = lived < 1000 ? [(backoff[idx] || 50) * 2, 5000].min : 50
-        backoff[idx] = delay
-        Facet.log("worker #{idx} (pid #{pid}) exited (#{describe(status)}); restarting in #{delay}ms")
-        sleep(delay / 1000.0)
-        spawn(idx) unless Facet.stopping?
       end
       Facet.log("all workers stopped")
     end
@@ -366,7 +717,15 @@ module Facet
       app = @app
       lfd = @lfd
       cfg = @cfg
+      Facet.before_fork
+      Native.facet_socketpair(@pair)
+      mine = @pair.get_value(:s32, 0)
+      theirs = @pair.get_value(:s32, 4)
+      others = @hub_conns.keys
       pid = Process.fork do
+        Native.facet_close(mine)
+        others.each { |fd| Native.facet_close(fd) }
+        $facet_hub_fd = theirs
         Facet.install_signal_handlers
         if idx == JOBS_IDX
           Native.facet_close(lfd) # the job runner serves no HTTP
@@ -376,9 +735,77 @@ module Facet
         end
         exit!(0)
       end
+      Native.facet_close(theirs)
+      hc = Connection.new(mine, Native.facet_now_ms)
+      hc.kind = Connection::KIND_HUB
+      @hub_conns[mine] = hc
+      @hub_by_idx[idx] = mine
+      Native.facet_watch(@pfd, mine, 0)
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms
       Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})")
+    end
+
+    def drop_hub(idx)
+      fd = @hub_by_idx.delete(idx)
+      return if fd.nil?
+      @hub_conns.delete(fd)
+      Native.facet_close(fd)
+    end
+
+    def relay(n)
+      i = 0
+      while i < n
+        fd = @events.get_value(:s32, i * 8)
+        kind = @events.get_value(:s32, i * 8 + 4)
+        c = @hub_conns[fd]
+        if c
+          hub_flush(c) if (kind & 2) != 0
+          hub_read(c) if (kind & 5) != 0
+        end
+        i += 1
+      end
+    end
+
+    def hub_read(c)
+      r = Native.facet_read(c.fd, @rbuf, 65536)
+      return if r == -1 || r <= 0 # a closed pair is cleaned up when its child is reaped
+      chunk = @rbuf.get_string(0, r)
+      data = c.inbuf.empty? ? chunk : c.inbuf + chunk
+      used = Hub.each_record(data) do |_stream, _payload, raw|
+        @hub_conns.each_value do |other|
+          next if other.fd == c.fd
+          if other.out.bytesize - other.out_off > HUB_MAX_BACKLOG
+            Facet.log("broadcast hub: dropping a message for a stalled child")
+            next
+          end
+          other.out << raw
+        end
+      end
+      c.inbuf = used >= data.bytesize ? "" : data.byteslice(used, data.bytesize - used)
+      @hub_conns.each_value { |other| hub_flush(other) unless other.out.empty? }
+    end
+
+    def hub_flush(c)
+      out = c.out
+      total = out.bytesize
+      while c.out_off < total
+        w = Native.facet_write(c.fd, out, c.out_off, total - c.out_off)
+        if w < 0
+          if w == -1 && !c.write_wait
+            c.write_wait = true
+            Native.facet_watch(@pfd, c.fd, 1)
+          end
+          return
+        end
+        c.out_off += w
+      end
+      out.clear
+      c.out_off = 0
+      if c.write_wait
+        c.write_wait = false
+        Native.facet_watch(@pfd, c.fd, 2)
+      end
     end
 
     def signal(pid)
