@@ -310,22 +310,6 @@ module Facet
       LAYOUTS.key?("application") ? "application" : ""
     end
 
-    def render_partial_value(name, collection, locals, object, rest)
-      full = name.include?("/") ? name : @controller_path + "/" + name
-      sym = PARTIALS[full]
-      raise Error, "missing partial #{full} (app/views/<dir>/_<name>.html.erb)" if sym.nil?
-      out = +""
-      if collection
-        collection.each { |item| send(sym, out, item) }
-      else
-        obj = object
-        obj = locals.values.first if obj.nil? && locals && !locals.empty?
-        obj = rest.values.first if obj.nil? && !rest.empty?
-        send(sym, out, obj)
-      end
-      SafeString.new(out)
-    end
-
     # head :created, location: post_path(@post)
     # head :no_content, "X-Request-Id" => id
     def head(status, location: nil, **extra)
@@ -629,41 +613,8 @@ module Facet
                 "<button type=\"submit\">#{Facet.escape_html(text.to_s)}</button></form>")
     end
 
-    # <%= form_with model: @post do |f| %> ... <% end %>
-    # (the template compiler passes the output buffer as the first argument)
-    def form_with(__o, model: nil, url: nil, method: nil, scope: nil, multipart: false)
-      target = url
-      verb = method
-      if model
-        target ||= model.persisted? ? Facet.path_for(model) : "/" + model.class.table_name.to_s
-        verb ||= model.persisted? ? :patch : :post
-      end
-      verb ||= :post
-      m = verb.to_s.downcase
-      enc = multipart ? " enctype=\"multipart/form-data\"" : ""
-      __o << "<form method=\"#{m == "get" ? "get" : "post"}\" action=\"#{Facet.escape_html(target.to_s)}\"#{enc}>"
-      __o << "<input type=\"hidden\" name=\"_method\" value=\"#{m}\">" unless m == "get" || m == "post"
-      __o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{form_authenticity_token}\">" unless m == "get"
-      sc = scope ? scope.to_s : (model ? Record.underscore(model.class.name.to_s.split("::").last.to_s) : "")
-      yield FormBuilder.new(self, model, sc)
-      __o << "</form>"
-      ""
-    end
-
     def csrf_meta_tags
       Facet.raw("<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"#{form_authenticity_token}\">")
-    end
-
-    def stylesheet_link_tag(name)
-      Facet.raw("<link rel=\"stylesheet\" href=\"/#{Facet.escape_html(name.to_s)}.css\">")
-    end
-
-    def javascript_include_tag(name)
-      Facet.raw("<script src=\"/#{Facet.escape_html(name.to_s)}.js\" defer></script>")
-    end
-
-    def image_tag(src, alt: "")
-      Facet.raw("<img src=\"/#{Facet.escape_html(src.to_s.delete_prefix("/"))}\" alt=\"#{Facet.escape_html(alt.to_s)}\">")
     end
 
     def content_tag(tag, content, class: nil)

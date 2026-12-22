@@ -300,20 +300,6 @@ module Facet
       error_response(500, msg, request)
     end
 
-    def asset_response(request, asset)
-      r = Response.new
-      r.headers["ETag"] = asset.etag
-      r.headers["Cache-Control"] = "public, max-age=3600"
-      if request["if-none-match"] == asset.etag
-        r.status = 304
-        r.content_type = ""
-        return r
-      end
-      r.content_type = asset.content_type
-      r.body = asset.body
-      r
-    end
-
     # JSON for API clients ({"error":..., "status":...}), text otherwise.
     def error_response(code, message, request)
       r = Response.new
