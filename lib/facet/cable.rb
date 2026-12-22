@@ -113,14 +113,53 @@ module Facet
   end
 
   # A stream's subscribers on one event loop.
+  # Parallel lists: the channels (to find one when it leaves) and, for the
+  # delivery loop, each one's socket and identifier -- plain objects of
+  # one class each, so fanning out makes no dynamic dispatch.
   class CableStream
-    attr_reader :name #: String
+    attr_reader :name   #: String
     attr_reader :subs
 
     #: (String) -> void
     def initialize(name)
       @name = name
-      @subs = []
+      @subs = [Channel.new]
+      @subs.pop
+      @socks = [Connection.new(-1, 0)]
+      @socks.pop
+      @idents = [CableIdent.new("")]
+      @idents.pop
+    end
+
+    #: () -> Integer
+    def size
+      @socks.size
+    end
+
+    #: (Integer) -> Facet::Connection
+    def sock_at(i)
+      @socks[i]
+    end
+
+    #: (Integer) -> Facet::CableIdent
+    def ident_at(i)
+      @idents[i]
+    end
+
+    #: (Facet::Channel) -> void
+    def add(ch)
+      @subs << ch
+      @socks << ch.connection.facet_sock
+      @idents << ch.facet_ident
+    end
+
+    #: (Facet::Channel) -> void
+    def remove(ch)
+      i = @subs.index(ch)
+      return if i.nil?
+      @subs.delete_at(i)
+      @socks.delete_at(i)
+      @idents.delete_at(i)
     end
 
     #: () -> Hash[String, Facet::CableStream]
@@ -642,16 +681,16 @@ module Facet
     #: (Integer) -> void
     def self.setup(workers)
       return if workers <= 0
-      base = HubNative.facet_hub_create(workers + 2, workers, RING)
+      base = CableNative.facet_hub_create(workers + 2, workers, RING)
       return if base == 0
       pair = IO::Buffer.new(8)
       rfds = [-1]
       rfds.pop
       i = 0
       while i < workers
-        return if HubNative.facet_pipe(pair) < 0
+        return if CableNative.facet_pipe(pair) < 0
         rfds << pair.get_value(:s32, 0)
-        HubNative.facet_hub_set_wake(base, i, pair.get_value(:s32, 4))
+        CableNative.facet_hub_set_wake(base, i, pair.get_value(:s32, 4))
         i += 1
       end
       $facet_hub_base = base
@@ -681,11 +720,11 @@ module Facet
       me = $facet_hub_slot
       j = 0
       while j < $facet_hub_workers
-        if j != me && HubNative.facet_hub_alive(base, j) == 1
+        if j != me && CableNative.facet_hub_alive(base, j) == 1
           off = 0
           tries = 0
           while off < len && tries <= 2000
-            off += HubNative.facet_hub_put(base, me, j, rec, off, len - off)
+            off += CableNative.facet_hub_put(base, me, j, rec, off, len - off)
             if off < len
               tries += 1
               sleep 0.001
@@ -719,9 +758,10 @@ module Facet
     end
   end
 
-  module HubNative
+  module CableNative
     ffi_source <<~C
       #include <sys/types.h>
+      #include <sys/socket.h>
       #include <sys/mman.h>
       #include <unistd.h>
       #include <fcntl.h>
@@ -848,6 +888,18 @@ module Facet
       }
 
       /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
+      /* A WebSocket's output, written straight from the String's bytes
+         (borrowed through IO::Buffer.for: no copy per write). */
+      long facet_ws_write(long fd, void *s, long off, long len) {
+      #ifdef MSG_NOSIGNAL
+        ssize_t w = send((int)fd, (char *)s + off, (size_t)len, MSG_NOSIGNAL);
+      #else
+        ssize_t w = write((int)fd, (char *)s + off, (size_t)len);
+      #endif
+        if (w >= 0) return (long)w;
+        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+      }
+
       long facet_pipe(void *out) {
         int fds[2];
         if (pipe(fds) < 0) return -1;
@@ -867,6 +919,7 @@ module Facet
     ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :facet_hub_reset, [:long, :long], :long
     ffi_func :facet_pipe, [:ptr], :long
+    ffi_func :facet_ws_write, [:long, :ptr, :long, :long], :long
   end
 
   # The Action Cable fast path: a small scanner over the unmasked frame in

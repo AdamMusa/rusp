@@ -129,6 +129,39 @@ module Facet
     end
   end
 
+  # Connections with typed access, no allocation per use: the sockets
+  # corked during a pass.
+  class ConnList
+    def initialize
+      @items = [Connection.new(-1, 0)]
+      @items.pop
+    end
+
+    #: (Facet::Connection) -> void
+    def push(c)
+      @items << c
+    end
+
+    #: () -> Integer
+    def size
+      @items.size
+    end
+
+    #: () -> bool
+    def empty?
+      @items.empty?
+    end
+
+    #: (Integer) -> Facet::Connection
+    def at(i)
+      @items[i]
+    end
+
+    def clear
+      @items.clear
+    end
+  end
+
   # One event loop per core. Each owns a kqueue/epoll instance and the
   # connections it accepted; nothing is shared between loops but the
   # listening socket and the (read-only) app, so loops never take locks.
@@ -161,8 +194,8 @@ module Facet
       @drain_deadline = 0
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
-      @corked = [Connection.new(-1, 0)] # sockets with frames queued this pass (flushed once each)
-      @corked.pop
+      @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
+      @corked_spare = ConnList.new
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
@@ -500,20 +533,19 @@ module Facet
     # channel keeps it, so leaving needs no lookup).
     #: (String, Facet::Channel) -> Facet::CableStream
     def cable_subscribe(stream, channel)
-      st = @streams[stream]
+      st = cable_stream(stream)
       if st.nil?
         st = CableStream.new(stream.frozen? ? stream : stream.dup.freeze)
         @streams[st.name] = st
       end
-      st.subs << channel
+      st.add(channel)
       st
     end
 
     #: (Facet::CableStream, Facet::Channel) -> void
     def cable_unsubscribe(st, channel)
-      subs = st.subs
-      subs.delete(channel)
-      @streams.delete(st.name) if subs.empty? && @streams[st.name].equal?(st)
+      st.remove(channel)
+      @streams.delete(st.name) if st.subs.empty? && @streams[st.name].equal?(st)
     end
 
     # A WebSocket's request head (target + headers), interned while small
@@ -551,7 +583,7 @@ module Facet
     def ws_out(c)
       unless c.corked
         c.corked = true
-        @corked << c
+        @corked.push(c)
       end
       out = c.out
       if out.equal?(WS_IDLE_OUT)
@@ -564,38 +596,47 @@ module Facet
     def cork(c)
       return if c.corked
       c.corked = true
-      @corked << c
+      @corked.push(c)
     end
 
     def uncork
       until @corked.empty?
         list = @corked
-        @corked = [list[0]]
-        @corked.pop
-        list.each do |c|
+        @corked = @corked_spare # corks made while flushing (a close's callbacks) go round again
+        @corked_spare = list
+        i = 0
+        n = list.size
+        while i < n
+          c = list.at(i)
           c.corked = false
           flush(c) if !c.write_wait && @conns[c.fd].equal?(c)
+          i += 1
         end
+        list.clear
       end
     end
 
     # Fans one broadcast out to this loop's subscribers: the frame is built
     # once per distinct subscription identifier, and each socket gets one
     # write for the whole batch (see ws_out).
+    #: (String) -> Facet::CableStream?
+    def cable_stream(name)
+      @streams[name]
+    end
+
     #: (String, String) -> void
     def cable_deliver(stream, payload)
-      st = @streams[stream]
+      st = cable_stream(stream)
       return if st.nil?
-      subs = st.subs
       last = nil
       frame = WS_IDLE_OUT
       frames = nil
       i = 0
-      n = subs.size
+      n = st.size
       while i < n
-        ch = subs[i]
+        sock = st.sock_at(i)
+        id = st.ident_at(i)
         i += 1
-        id = ch.facet_ident
         unless id.equal?(last)
           # Identifiers are interned, so subscribers that share one
           # compare by identity: no hashing on the common path.
@@ -614,7 +655,7 @@ module Facet
           end
           last = id
         end
-        ws_out(ch.connection.facet_sock) << frame
+        ws_out(sock) << frame
       end
     end
 
@@ -631,7 +672,7 @@ module Facet
       j = 0
       n = @hub_out.size
       while j < n
-        if j != me && HubNative.facet_hub_alive(base, j) == 1
+        if j != me && CableNative.facet_hub_alive(base, j) == 1
           o = @hub_out[j]
           if o.bytesize - @hub_off[j] > Hub::MAX_BACKLOG
             Facet.log("broadcast hub: dropping a message for stalled worker #{j}")
@@ -659,8 +700,8 @@ module Facet
         end
         ($facet_hub_workers + 2).times { @hub_in << WS_NO_INPUT }
       end
-      HubNative.facet_hub_reset(base, me)
-      HubNative.facet_hub_set_alive(base, me, 1)
+      CableNative.facet_hub_reset(base, me)
+      CableNative.facet_hub_set_alive(base, me, 1)
       Facet.hub_joined
     end
 
@@ -682,14 +723,14 @@ module Facet
       base = $facet_hub_base
       return if base == 0
       me = $facet_hub_slot
-      HubNative.facet_hub_awake(base, me)
+      CableNative.facet_hub_awake(base, me)
       p = 0
       n = @hub_in.size
       while p < n
         if p != me
           rounds = 0
           while rounds < 16
-            got = HubNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
+            got = CableNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
             break if got <= 0
             hub_input(p, @rbuf.get_string(0, got))
             rounds += 1
@@ -731,7 +772,7 @@ module Facet
         o = @hub_out[j]
         unless o.empty?
           off = @hub_off[j]
-          off += HubNative.facet_hub_put(base, me, j, o, off, o.bytesize - off)
+          off += CableNative.facet_hub_put(base, me, j, o, off, o.bytesize - off)
           if off >= o.bytesize
             if o.bytesize > 65_536
               @hub_out[j] = "".b
@@ -739,7 +780,7 @@ module Facet
               o.clear
             end
             @hub_off[j] = 0
-          elsif HubNative.facet_hub_alive(base, j) == 0
+          elsif CableNative.facet_hub_alive(base, j) == 0
             o.clear # its worker is gone; the next one starts afresh
             @hub_off[j] = 0
           else
@@ -907,8 +948,14 @@ module Facet
       out = c.out
       total = out.bytesize
       off = c.out_off
+      fd = c.fd
       while off < total
-        w = Native.facet_write(c.fd, out, off, total - off)
+        if total - off < 2048
+          w = Native.facet_write(fd, out, off, total - off) # small: the call's copy is cheaper than a borrow
+        else
+          w = -2
+          IO::Buffer.for(out) { |view| w = CableNative.facet_ws_write(fd, view, off, total - off) }
+        end
         if w == -1
           c.out_off = off
           unless c.write_wait
@@ -926,7 +973,7 @@ module Facet
       c.out_off = 0
       unless out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 4096 && @out_pool.size < 128
+        if total <= 16_384 && @out_pool.size < 64
           out.clear
           @out_pool << out
         end
@@ -1245,11 +1292,11 @@ module Facet
     def hub_gone(idx, pid)
       base = $facet_hub_base
       return if base == 0
-      HubNative.facet_hub_set_alive(base, idx, 0) if idx < @cfg.workers
+      CableNative.facet_hub_set_alive(base, idx, 0) if idx < @cfg.workers
       logger = -1
       i = 0
       while i < @cfg.workers
-        if HubNative.facet_hub_alive(base, i) == 1
+        if CableNative.facet_hub_alive(base, i) == 1
           logger = i
           break
         end
