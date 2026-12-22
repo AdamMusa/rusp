@@ -944,8 +944,7 @@ module Facet
       @id_off = 0
       @id_len = 0
       @action = ""
-      @template = CableScanner.table
-      @data = @template
+      @data = CableScanner.table
       @keys = [""]
       @keys.pop
     end
@@ -953,9 +952,7 @@ module Facet
     # A fresh Hash of the type JSON.parse gives an object.
     #: () -> Hash[String, untyped]
     def self.table
-      h = JSON.parse("{\"\":null}")
-      h.delete("")
-      h
+      {}
     end
 
     #: (IO::Buffer, Integer, Integer) -> Integer
@@ -1114,7 +1111,7 @@ module Facet
     def data_object(b, p, e)
       i = sp(b, p, e)
       return -1 unless i < e && b.get_value(:U8, i) == 123
-      h = @template.dup
+      h = CableScanner.table
       i = sp(b, i + 1, e)
       if i < e && b.get_value(:U8, i) == 125
         i += 1

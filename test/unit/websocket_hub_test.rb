@@ -188,36 +188,36 @@ end
 # The shared-memory rings between workers.
 class HubRingTest < Facet::TestCase
   def test_bytes_round_trip_and_wrap
-    base = Facet::HubNative.facet_hub_create(3, 2, 4096)
+    base = Facet::CableNative.facet_hub_create(3, 2, 4096)
     refute_equal 0, base
     buf = IO::Buffer.new(8192)
     msg = "x" * 1000 + "end"
     got = +""
     10.times do
-      w = Facet::HubNative.facet_hub_put(base, 2, 1, msg, 0, msg.bytesize)
+      w = Facet::CableNative.facet_hub_put(base, 2, 1, msg, 0, msg.bytesize)
       assert_equal msg.bytesize, w
-      n = Facet::HubNative.facet_hub_get(base, 1, 2, buf, 8192)
+      n = Facet::CableNative.facet_hub_get(base, 1, 2, buf, 8192)
       got << buf.get_string(0, n)
     end
     assert_equal msg * 10, got
-    assert_equal 0, Facet::HubNative.facet_hub_get(base, 1, 2, buf, 8192)
+    assert_equal 0, Facet::CableNative.facet_hub_get(base, 1, 2, buf, 8192)
   end
 
   def test_a_full_ring_takes_what_fits
-    base = Facet::HubNative.facet_hub_create(2, 2, 4096)
+    base = Facet::CableNative.facet_hub_create(2, 2, 4096)
     big = "y" * 5000
-    assert_equal 4096, Facet::HubNative.facet_hub_put(base, 0, 1, big, 0, 5000)
-    assert_equal 0, Facet::HubNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+    assert_equal 4096, Facet::CableNative.facet_hub_put(base, 0, 1, big, 0, 5000)
+    assert_equal 0, Facet::CableNative.facet_hub_put(base, 0, 1, big, 4096, 904)
     buf = IO::Buffer.new(8192)
-    assert_equal 4096, Facet::HubNative.facet_hub_get(base, 1, 0, buf, 8192)
-    assert_equal 904, Facet::HubNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+    assert_equal 4096, Facet::CableNative.facet_hub_get(base, 1, 0, buf, 8192)
+    assert_equal 904, Facet::CableNative.facet_hub_put(base, 0, 1, big, 4096, 904)
   end
 
   def test_reset_drops_what_a_dead_receiver_left
-    base = Facet::HubNative.facet_hub_create(2, 2, 4096)
-    Facet::HubNative.facet_hub_put(base, 0, 1, "stale", 0, 5)
-    Facet::HubNative.facet_hub_reset(base, 1)
+    base = Facet::CableNative.facet_hub_create(2, 2, 4096)
+    Facet::CableNative.facet_hub_put(base, 0, 1, "stale", 0, 5)
+    Facet::CableNative.facet_hub_reset(base, 1)
     buf = IO::Buffer.new(64)
-    assert_equal 0, Facet::HubNative.facet_hub_get(base, 1, 0, buf, 64)
+    assert_equal 0, Facet::CableNative.facet_hub_get(base, 1, 0, buf, 64)
   end
 end
