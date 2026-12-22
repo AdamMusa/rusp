@@ -8,7 +8,7 @@ class RoomsController < ApplicationController
 
   # GET /rooms/:id/messages.json
   def messages
-    render json: @room.latest_messages.to_json(only: [:id, :body, :created_at], include: { user: { only: [:id, :name] } })
+    render json: @room.latest_messages.to_json_with(only: [:id, :body, :created_at], include: { user: { only: [:id, :name] } })
   end
 
   private

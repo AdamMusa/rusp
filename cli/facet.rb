@@ -1014,14 +1014,33 @@ module FacetCLI
       end
       if cols && !abstract
         cnames = cols.map { |c| c.split(":")[0].to_s }
+        ctypes = cols.map { |c| c.split(":")[1].to_s }
+        bools = gen_strings
+        ctypes.each_with_index { |t, i| bools << i.to_s if t == "boolean" }
         out << "  FACET_COLUMNS = [#{cnames.map(&:dump).join(", ")}]\n"
         out << "  def self.facet_columns; FACET_COLUMNS; end\n"
+        out << (bools.empty? ? "  FACET_BOOL_SLOTS = Facet::NO_INDEXES\n" : "  FACET_BOOL_SLOTS = [#{bools.join(", ")}]\n")
+        out << "  def self.facet_bool_slots; FACET_BOOL_SLOTS; end\n"
+        # Column values in ivars, one per column (no Array per record).
+        out << "  def read_slot(s)\n    case s\n"
+        cnames.each_index { |i| out << "    when #{i} then @facet_v#{i}\n" }
+        out << "    else @vals[s]\n    end\n  end\n"
+        out << "  def slot_set(s, v)\n    case s\n"
+        cnames.each_index { |i| out << "    when #{i} then @facet_v#{i} = v\n" }
+        out << "    else @vals[s] = v\n    end\n  end\n"
+        out << "  def facet_fill_cols(st)\n"
+        cnames.each_index do |i|
+          out << (ctypes[i] == "boolean" ? "    @facet_v#{i} = Facet::Record.bool_cell(st.value(#{i}))\n" : "    @facet_v#{i} = st.value(#{i})\n")
+        end
+        out << "  end\n"
+        idslot = cnames.index("id")
+        out << "  def id; @facet_v#{idslot}; end\n" if idslot && !own.include?("id")
         cols.each_with_index do |col, slot|
           n = col.split(":")[0].to_s
           type = col.split(":")[1].to_s
           next if n == "id"
           unless enum_attrs.include?(n)
-            out << "  def #{n}; @vals[#{slot}]; end\n" unless own.include?(n)
+            out << "  def #{n}; @facet_v#{slot}; end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=")
           end
           out << "  def #{n}?; Facet::Record.truthy?(read_attribute(#{n.dump})); end\n" if type == "boolean" && !own.include?(n + "?")

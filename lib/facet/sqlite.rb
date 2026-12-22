@@ -242,7 +242,7 @@ module Facet
       attr_accessor :busy
       # What the ORM worked out about this statement's columns, for the
       # model (by its TableInfo serial) that last loaded rows from it.
-      attr_accessor :load_key, :load_map
+      attr_accessor :load_key, :load_map, :load_full
 
       # @rbs @names: Array[String]?
       # @rbs @load_map: Array[Integer]?
@@ -257,6 +257,7 @@ module Facet
         @names = nil
         @load_key = -1
         @load_map = nil
+        @load_full = false
       end
 
       #: () -> Integer

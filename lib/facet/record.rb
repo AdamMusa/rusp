@@ -125,6 +125,7 @@ module Facet
     # the caller to step and read; the statement is reset afterwards.
     def self.query(sql, binds)
       @@queries += 1
+      t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       synchronize do
         c = conn
         st = c.prepare(sql)
@@ -137,12 +138,23 @@ module Facet
         end
         c.trim_cache(STATEMENT_CACHE_LIMIT)
       end
+      DB.sql_done(sql, t0) if $facet_sql_watched
+      nil
     end
 
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
       @@queries += 1
-      synchronize { conn.get_first_value(sql, binds) }
+      t0 = $facet_sql_watched ? Time.now.to_f : 0.0
+      v = synchronize { conn.get_first_value(sql, binds) }
+      DB.sql_done(sql, t0) if $facet_sql_watched
+      v
+    end
+
+    # A query has run (`query`, `value`): facet/events replaces this to
+    # publish sql.query events when something listens.
+    def self.sql_done(sql, t0)
+      nil
     end
 
     # Statements run by this process so far, schema lookups aside (tests
@@ -346,8 +358,10 @@ module Facet
 
     @@serials = 0
 
-    #: (String, Array[String]) -> void
-    def initialize(table, compiled)
+    attr_reader :compiled_count, :fast_fill
+
+    #: (String, Array[String], Array[Integer]) -> void
+    def initialize(table, compiled, compiled_bools)
       @names = [""]   # slot names
       @names.clear
       @columns = [""] # the table's columns, in the database's order
@@ -389,6 +403,19 @@ module Facet
       @by_ids_sql = "SELECT " + q + ".* FROM json_each(?) AS facet_ids CROSS JOIN " + q + " ON " + q + ".\"id\" = facet_ids.value"
       n = @names.size
       @full_mask = n >= 62 ? -1 : (1 << n) - 1
+      @compiled_count = compiled.size
+      # The generated fill (facet_fill_cols) reads columns by position and
+      # casts the booleans the migrations declare: usable when the table is
+      # exactly what the migrations made.
+      ok = !compiled.empty? && @columns == compiled
+      if ok
+        i = 0
+        while i < n
+          ok = false if @bool_at[i] != compiled_bools.include?(i)
+          i += 1
+        end
+      end
+      @fast_fill = ok
     end
 
     #: () -> Hash[String, Integer]
@@ -459,6 +486,7 @@ module Facet
       m.clear
       names = st.columns
       seen = 0
+      st.load_full = @fast_fill && names == @columns
       names.each do |n|
         s = @index[n] || -1
         # A column name that appears twice (SELECT *, joined.*) loads the first.
@@ -543,6 +571,11 @@ module Facet
   MODEL_CLASSES = {}
   NO_COLUMNS = [""]
   NO_COLUMNS.clear
+  NO_INDEXES = [0]
+  NO_INDEXES.clear
+  # The slot Array of a record whose columns all live in generated ivars.
+  NO_SLOTS = [nil]
+  NO_SLOTS.clear
 
   class Record
     # ---- class-level DSL ----------------------------------------------------
@@ -568,7 +601,7 @@ module Facet
       k = name.to_s
       i = TABLE_INFO[k]
       return i if i
-      i = TableInfo.new(table_name, facet_columns)
+      i = TableInfo.new(table_name, facet_columns, facet_bool_slots)
       TABLE_INFO[k] = i unless i.columns.empty?
       i
     end
@@ -578,6 +611,12 @@ module Facet
     # slots out in the database's order.
     def self.facet_columns
       NO_COLUMNS
+    end
+
+    # The slots (indexes into facet_columns) of its boolean columns
+    # (generated too: the generated fill casts them).
+    def self.facet_bool_slots
+      NO_INDEXES
     end
 
     def self.boolean_columns
@@ -745,7 +784,6 @@ module Facet
       kw.empty? ? all.exists? : all.where(**kw).exists?
     end
 
-    #: (untyped) -> Facet::Record
     def self.find(id)
       if SCOPE_STACK.empty?
         # No scope to apply: one cached statement, no Relation.
@@ -771,7 +809,6 @@ module Facet
 
     # Runs a query and builds a record from each row, reading the columns
     # straight off the statement into the records' slots.
-    #: (String, Array[untyped]) -> Array[Facet::Record]
     def self.load_records(sql, binds)
       info = table_info
       out = Record.record_list
@@ -779,10 +816,20 @@ module Facet
         map = info.load_map(st)
         mask = 0
         map.each { |s| mask |= info.bit(s) if s >= 0 }
-        while st.step
-          rec = facet_blank(info)
-          rec.facet_fill(st, map, mask, info)
-          out << rec
+        if st.load_full
+          # SELECT * of a compiled model whose table matches its migrations
+          while st.step
+            rec = facet_blank(info)
+            rec.facet_fill_cols(st)
+            rec.facet_loaded(mask)
+            out << rec
+          end
+        else
+          while st.step
+            rec = facet_blank(info)
+            rec.facet_fill(st, map, mask, info)
+            out << rec
+          end
         end
       end
       out
@@ -793,6 +840,11 @@ module Facet
       []
     end
 
+    # A boolean column's value as a row holds it (0/1) -> true/false.
+    def self.bool_cell(v)
+      v.nil? ? nil : Record.truthy?(v)
+    end
+
     # A value the association cache holds, as the record (or nil) it is.
     #: (untyped) -> Facet::Record?
     def self.as_record(v)
@@ -801,7 +853,6 @@ module Facet
 
     # A record to fill from a row: no defaults, no attribute assignment
     # (and no `initialize`, which takes options a row does not need).
-    #: (Facet::TableInfo) -> Facet::Record
     def self.facet_blank(info)
       rec = allocate
       rec.facet_init(info)
@@ -887,6 +938,7 @@ module Facet
     # @rbs @original: Hash[String, untyped]?
     # @rbs @previous_changes: Hash[String, untyped]?
     # @rbs @assoc_cache: Array[untyped]?
+    # @rbs @assoc1_name: String?
 
     # Post.new(title: "x") / Post.new(post_params) / Post.new
     def initialize(attrs = nil, **kw)
@@ -902,7 +954,11 @@ module Facet
     #: (Facet::TableInfo) -> void
     def facet_init(info)
       @info = info
-      @vals = Record.new_slots(info.slot_count)
+      # A model `facet build` compiled keeps its columns in ivars (its
+      # generated read_slot/slot_set); the Array holds only the slots past
+      # those (columns the database has beyond the migrations), or all of
+      # them for a model it did not compile.
+      @vals = info.compiled_count >= info.slot_count ? NO_SLOTS : Record.new_slots(info.slot_count)
       @mask = 0
       @extra = nil
       @persisted = false
@@ -911,7 +967,7 @@ module Facet
       @changed = nil
       @original = nil
       @previous_changes = nil
-      @assoc_cache = nil
+      clear_assoc_cache
       @snapshot = nil
       @snap_mask = 0
       @snap_extra = nil
@@ -923,16 +979,40 @@ module Facet
     #: (Facet::TableInfo) -> void
     def facet_defaults(info)
       d = info.defaults
-      vals = @vals
       cols = info.columns
       i = 0
       n = cols.size
       while i < n
         s = info.slot(cols[i])
-        vals[s] = d[s]
+        slot_set(s, d[s])
         @mask |= info.bit(s)
         i += 1
       end
+    end
+
+    # Slot s's value. `facet build` generates both of these per model,
+    # with a `case` over the slots it keeps in ivars.
+    #: (Integer) -> untyped
+    def read_slot(s)
+      @vals[s]
+    end
+
+    def slot_set(s, v)
+      @vals[s] = v
+    end
+
+    # The whole row in the table's column order, straight into the
+    # generated ivars (Record.load_records uses it when the statement's
+    # columns are exactly the model's). Generated per model.
+    def facet_fill_cols(st)
+      nil
+    end
+
+    # Marks a record as loaded from a row (after facet_fill_cols).
+    #: (Integer) -> void
+    def facet_loaded(mask)
+      @mask = mask
+      @persisted = true
     end
 
     #: (Integer) -> Array[untyped]
@@ -950,7 +1030,6 @@ module Facet
     # Fills the record from the current row of a statement (Record.load_records).
     #: (Facet::SQLite::Statement, Array[Integer], Integer, Facet::TableInfo) -> void
     def facet_fill(st, map, mask, info)
-      vals = @vals
       i = 0
       n = map.size
       while i < n
@@ -958,7 +1037,7 @@ module Facet
         if s >= 0
           v = st.value(i)
           v = Record.truthy?(v) if !v.nil? && info.bool_at?(s)
-          vals[s] = v
+          slot_set(s, v)
         else
           extra_table[st.columns[i]] = st.value(i)
         end
@@ -971,10 +1050,10 @@ module Facet
     # From a row Hash (Record.instantiate).
     def load_row(row)
       info = @info
-      vals = @vals
       i = 0
-      while i < vals.size
-        vals[i] = nil
+      n = info.slot_count
+      while i < n
+        slot_set(i, nil)
         i += 1
       end
       @mask = 0
@@ -983,7 +1062,7 @@ module Facet
         next unless k.is_a?(String)
         s = info.slot(k)
         if s >= 0
-          vals[s] = !v.nil? && info.bool_at?(s) ? Record.truthy?(v) : v
+          slot_set(s, !v.nil? && info.bool_at?(s) ? Record.truthy?(v) : v)
           @mask |= info.bit(s)
         else
           extra_table[k] = v
@@ -992,7 +1071,7 @@ module Facet
       @persisted = true
       @changed = nil
       @original = nil
-      @assoc_cache = nil
+      clear_assoc_cache
     end
 
     #: () -> Hash[String, untyped]
@@ -1013,11 +1092,6 @@ module Facet
     def slot_present?(s)
       m = @info.bit(s)
       m == -1 || (@mask & m) != 0
-    end
-
-    #: (Integer) -> untyped
-    def read_slot(s)
-      @vals[s]
     end
 
     def assign_attributes(attrs)
@@ -1052,7 +1126,7 @@ module Facet
     def read_attribute(name)
       n = name.to_s
       s = @info.slot(n)
-      return @vals[s] if s >= 0
+      return read_slot(s) if s >= 0
       e = @extra
       e.nil? ? nil : e[n]
     end
@@ -1083,7 +1157,7 @@ module Facet
         end
       end
       present = s >= 0 ? slot_present?(s) : (!@extra.nil? && extra_table.key?(n))
-      old = s >= 0 ? @vals[s] : (@extra.nil? ? nil : extra_table[n])
+      old = s >= 0 ? read_slot(s) : (@extra.nil? ? nil : extra_table[n])
       ch = @changed
       if !ch.nil? && ch.include?(n)
         o = original_table
@@ -1096,7 +1170,7 @@ module Facet
         changed_list << n
       end
       if s >= 0
-        @vals[s] = v
+        slot_set(s, v)
         @mask |= @info.bit(s)
       else
         extra_table[n] = v
@@ -1132,7 +1206,7 @@ module Facet
       i = 0
       n = names.size
       while i < n
-        h[names[i]] = @vals[i] if slot_present?(i)
+        h[names[i]] = read_slot(i) if slot_present?(i)
         i += 1
       end
       e = @extra
@@ -1142,7 +1216,7 @@ module Facet
 
     def id
       s = @info.id_slot
-      s >= 0 ? @vals[s] : read_attribute("id")
+      s >= 0 ? read_slot(s) : read_attribute("id")
     end
 
     def to_param;       id.to_s; end
@@ -1249,7 +1323,7 @@ module Facet
     def restore_value(n, v)
       s = @info.slot(n)
       if s >= 0
-        @vals[s] = v
+        slot_set(s, v)
       else
         extra_table[n] = v
       end
@@ -1259,7 +1333,7 @@ module Facet
     def set_loaded_value(n, v)
       s = @info.slot(n)
       if s >= 0
-        @vals[s] = v
+        slot_set(s, v)
         @mask |= @info.bit(s)
       else
         extra_table[n] = v
@@ -1459,21 +1533,44 @@ module Facet
 
     # Takes another record's loaded values (reload).
     def copy_row_from(other)
-      src = other.slot_values
-      i = 0
-      while i < @vals.size && i < src.size
-        @vals[i] = src[i]
-        i += 1
-      end
+      copy_slots_from(other)
       @mask = other.loaded_mask
       @extra = nil
       @persisted = true
       @changed = nil
       @original = nil
-      @assoc_cache = nil
+      clear_assoc_cache
     end
 
-    def slot_values; @vals; end
+    # The other record's slot values (same model) into this one's.
+    def copy_slots_from(other)
+      i = 0
+      n = @info.slot_count
+      while i < n
+        slot_set(i, other.read_slot(i))
+        i += 1
+      end
+    end
+
+    #: () -> Array[untyped]
+    def slot_values
+      out = []
+      i = 0
+      n = @info.slot_count
+      while i < n
+        out << read_slot(i)
+        i += 1
+      end
+      out
+    end
+
+    def restore_slot_values(list)
+      i = 0
+      while i < list.size
+        slot_set(i, list[i])
+        i += 1
+      end
+    end
 
     # Removes and answers a non-column value (an alias a query added).
     def take_extra(n)
@@ -1507,7 +1604,7 @@ module Facet
     # ---- internals ---------------------------------------------------------------
 
     def take_snapshot
-      @snapshot = @vals.dup
+      @snapshot = slot_values
       @snap_mask = @mask
       e = @extra
       @snap_extra = e.nil? ? nil : e.dup
@@ -1520,7 +1617,7 @@ module Facet
     def restore_snapshot(creating)
       s = @snapshot
       if s
-        @vals = s
+        restore_slot_values(s)
         @mask = @snap_mask
         @extra = @snap_extra
         @changed = @snap_changed
@@ -1570,12 +1667,7 @@ module Facet
       found = self.class.load_records("SELECT * FROM " + self.class.quoted_table + " WHERE id = ?", [new_id])
       unless found.empty?
         # Keep the change list (for previous_changes) across the reload.
-        src = found[0].slot_values
-        i = 0
-        while i < @vals.size && i < src.size
-          @vals[i] = src[i]
-          i += 1
-        end
+        copy_slots_from(found[0])
         @mask |= found[0].loaded_mask
         changed_list << "id" unless attribute_changed?("id")
       end

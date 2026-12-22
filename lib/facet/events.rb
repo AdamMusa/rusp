@@ -250,6 +250,18 @@ module Facet
       $facet_instrumenting = false
       rows
     end
+
+    # The ORM's reads (DB.query, DB.value) report here when watched.
+    def self.sql_done(sql, t0)
+      return nil if $facet_instrumenting
+      ev = Event.new("sql.query", { "sql" => sql.to_s })
+      ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
+      ev.payload["duration_ms"] = ev.duration_ms
+      $facet_instrumenting = true
+      EVENTS.publish_safely(ev)
+      $facet_instrumenting = false
+      nil
+    end
   end
 
   class App

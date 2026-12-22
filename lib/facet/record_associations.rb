@@ -57,6 +57,10 @@ module Facet
     def collection?
       @kind == "has_many" || @kind == "has_many_through" || @kind == "habtm"
     end
+
+    def belongs_to?
+      @kind == "belongs_to"
+    end
   end
 
   # One step of an association path: `assoc`, declared on `from`, reaching `to`.
@@ -319,9 +323,8 @@ module Facet
     # post.comments -> a Relation (eager-loaded when includes() loaded it)
     def facet_collection(n)
       a = Record.association_for!(self.class, n)
-      i = assoc_index(n)
-      if i >= 0
-        c = assoc_cache_list[i + 1]
+      if association_cached?(n)
+        c = assoc_cached_value(n)
         return c if c.is_a?(Relation)
       end
       collection_relation(a)
@@ -367,18 +370,11 @@ module Facet
       rec
     end
 
-    # The association cache: [name, value, name, value, ...] (a record
-    # holds one or two; an Array is cheaper to make than a Hash).
-    #: () -> Array[untyped]
-    def assoc_cache_list
-      c = @assoc_cache
-      return c if c
-      c = []
-      @assoc_cache = c
-      c
-    end
+    # The association cache. The first association a record caches sits in
+    # two ivars (no allocation; most records cache one, includes(:author)
+    # sets exactly one), any others in [name, value, name, value, ...].
 
-    # Index of `n` in the cache, or -1.
+    # Index of `n` in the overflow list, or -1.
     #: (String) -> Integer
     def assoc_index(n)
       c = @assoc_cache
@@ -393,8 +389,18 @@ module Facet
     end
 
     def set_assoc_cache(n, v)
+      a1 = @assoc1_name
+      if a1.nil? || a1 == n
+        @assoc1_name = n
+        @assoc1_val = v
+        return v
+      end
       i = assoc_index(n)
-      c = assoc_cache_list
+      c = @assoc_cache
+      if c.nil?
+        c = []
+        @assoc_cache = c
+      end
       if i >= 0
         c[i + 1] = v
       else
@@ -404,8 +410,24 @@ module Facet
       v
     end
 
+    #: (String) -> bool
     def association_cached?(n)
-      assoc_index(n.to_s) >= 0
+      a1 = @assoc1_name
+      return false if a1.nil?
+      a1 == n || assoc_index(n) >= 0
+    end
+
+    # The cached value (association_cached? first).
+    def assoc_cached_value(n)
+      return @assoc1_val if @assoc1_name == n
+      i = assoc_index(n)
+      i >= 0 ? @assoc_cache[i + 1] : nil
+    end
+
+    def clear_assoc_cache
+      @assoc1_name = nil
+      @assoc1_val = nil
+      @assoc_cache = nil
     end
 
     # An association by its declaration: a relation or a record.
@@ -421,10 +443,10 @@ module Facet
 
     #: (Facet::Association) -> Facet::Record?
     def singular_reader(a)
-      i = assoc_index(a.name)
-      if i >= 0
-        v = Record.as_record(assoc_cache_list[i + 1])
-        return v unless a.kind == "belongs_to"
+      n = a.name
+      if association_cached?(n)
+        v = Record.as_record(assoc_cached_value(n))
+        return v unless a.belongs_to?
         fk = read_attribute(a.foreign_key)
         return v if (v.nil? && fk.nil?) || (!v.nil? && v.id == fk)
       end

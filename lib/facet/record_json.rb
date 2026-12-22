@@ -1,7 +1,11 @@
 # JSON for records, written straight into one String.
 #
 #   render json: post.to_json
-#   render json: Post.recent.limit(20).to_json(only: [:id, :title], include: { author: { only: [:id, :name] } })
+#   render json: Post.recent.limit(20).to_json_with(only: [:id, :title], include: { author: { only: [:id, :name] } })
+#
+# (`to_json_with(...)` is Rails' `to_json(options)`: Spinel's json package routes
+# every `x.to_json(...)` call through its own generator, so the options
+# form has a name of its own.)
 #
 # The shape is as_json's (Rails'): the loaded columns in table order (only:
 # / except: filter them, *_digest columns are left out, enums give their
@@ -136,8 +140,13 @@ module Facet
   end
 
   class Record
-    # post.to_json / post.to_json(only: [...], except: [...], include: ...)
-    def to_json(*_a, only: nil, except: nil, include: nil)
+    # post.to_json: as_json, generated.
+    def to_json(*_a)
+      JSON.generate(as_json)
+    end
+
+    # post.to_json_with(only: [...], except: [...], include: ...): the JSON text.
+    def to_json_with(only: nil, except: nil, include: nil)
       out = +""
       facet_json_into(out, JsonPlan.new(self.class, @info, only, except, include))
       out
@@ -167,7 +176,6 @@ module Facet
       slots = plan.slots
       keys = plan.keys
       enum_at = plan.enum_at
-      vals = @vals
       i = 0
       n = slots.size
       while i < n
@@ -177,9 +185,9 @@ module Facet
           first = false
           out << keys[i]
           if enum_at[i]
-            Facet.json_value_into(out, plan.enums[i].label_for(vals[s]))
+            Facet.json_value_into(out, plan.enums[i].label_for(read_slot(s)))
           else
-            Facet.json_value_into(out, vals[s])
+            Facet.json_value_into(out, read_slot(s))
           end
         end
         i += 1
@@ -230,7 +238,12 @@ module Facet
   end
 
   class Relation
-    def to_json(*_a, only: nil, except: nil, include: nil)
+    def to_json(*_a)
+      JSON.generate(as_json)
+    end
+
+    # Post.recent.to_json_with(only: [:id, :title], include: :author)
+    def to_json_with(only: nil, except: nil, include: nil)
       Record.json_array(to_a, only: only, except: except, include: include)
     end
   end

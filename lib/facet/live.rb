@@ -258,7 +258,9 @@ module Facet
       name = klass.is_a?(String) ? klass : klass.name.to_s
       live = Facet.live_build(name)
       raise Error, "live_render: #{name} is not a Facet::Live class in app/live" if live.nil?
-      table = Params.table
+      # (a Hash literal: LiveView.sign widens what it is given, which a
+      # typed Params.table cannot be)
+      table = {}
       params.each { |k, v| table[k.to_s] = v.to_s } unless params.nil?
       dom = (id || "live-" + Record.underscore(name).tr("/_", "--")).to_s
       live.facet_adopt(self)

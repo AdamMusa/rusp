@@ -304,8 +304,12 @@ module Facet
       out << "true"
     elsif v == false
       out << "false"
+    elsif v.is_a?(Float)
+      out << (v.finite? ? v.to_s : "null")
     else
-      out << JSON.generate(v)
+      # (a column holds nothing else; a Time or Symbol someone assigned
+      # goes out as its text)
+      Escape.json_str_into(out, v.to_s)
     end
   end
 end
