@@ -298,12 +298,15 @@ script (`lib/facet/assets/admin.css`, `admin.js`) are embedded, with
 `facet.js`, only in apps that have `app/admin`, and served fingerprinted
 and immutable.
 
-Measured on examples/shop (one worker, M2, curl on the same machine; the
-machine was shared with other jobs): the products index with 10 rows,
-belongs_to titles, scope counts, filters and toggles is about 18 KB of
-HTML and answers in 2–5 ms; show, edit and new pages are 4–6 KB in
-1–3 ms. The stylesheet is about 10 KB and the script 4 KB (plus facet.js,
-10 KB), each fetched once.
+Measured on examples/shop (one worker, Apple M2, 40 sequential curl
+requests per page on the same machine, which was busy with other builds:
+load average about 55): the products index (10 rows with belongs_to
+titles, a computed column, scope tab counts, filters and inline toggles)
+is 18 KB of HTML, median 6.7 ms (fastest 1.9 ms); a search + filter +
+sort of it the same; the dashboard 5 KB, 3.5 ms; show and edit pages
+4-5 KB, about 2.4 ms; the global search 3 KB, 3.3 ms; a CSV export of 26
+rows 4.4 ms. The stylesheet is 10 KB and the script 3.7 KB (plus
+facet.js, 10 KB), fetched once and cached as immutable.
 
 ## Limits
 
