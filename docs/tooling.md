@@ -166,14 +166,16 @@ end
 | `facet generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
 | `facet generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `facet build` | release build: whole program, `bin/<app>` |
+| `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |
+| `facet build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Facet.run` |
 | `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it |
 | `facet test` | above |
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
-| `facet doctor` | Spinel and its revision, `cc`, SQLite, OpenSSL, the port, the app's key and tests |
+| `facet doctor` | Spinel and its revision, `cc`, SQLite, OpenSSL, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console` | not available, see below |
 
 ### Rollbacks

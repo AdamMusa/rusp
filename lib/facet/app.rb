@@ -34,7 +34,6 @@ module Facet
       @log_requests = false
       @show_exceptions = false
       @cable_enabled = false
-      @cable_conn_class = nil
       @cors = nil
       @json_errors = false
       @hook = nil
@@ -93,9 +92,10 @@ module Facet
       @router.cable_path?(path)
     end
 
+    # The app's ApplicationConnection when it has one: `facet build`
+    # redefines Facet.facet_cable_connection to build it.
     def build_cable_connection
-      k = @cable_conn_class
-      k.nil? ? CableConnection.facet_build : k.facet_build
+      Facet.facet_cable_connection
     end
 
     # Resolves every route's controller class and callback chain once, and
@@ -103,25 +103,19 @@ module Facet
     def boot!
       return if @booted
       @cable_enabled = @router.cable_any?
-      if @cable_enabled
-        # An app-defined ApplicationConnection authenticates sockets.
-        @cable_conn_class = begin
-          Object.const_get("ApplicationConnection")
-        rescue NameError
-          nil
-        end
-      end
       @router.routes.each do |route|
         cname = Inflect.camelize(route.controller_path) + "Controller"
-        klass = begin
-          Object.const_get(cname)
-        rescue NameError
-          raise BootError, "route `#{route}` points at #{cname}, which is not defined"
+        klass = CONTROLLERS[cname]
+        if klass.nil?
+          raise BootError, "route `#{route}` points at #{cname}, which is not defined " \
+                           "(controllers are registered by `facet build`; build a single-file app with `facet build app.rb`)"
         end
         route.controller_class = klass
         # Only public methods are actions, as in Rails: a private callback
-        # can never be reached from a URL.
-        route.action_missing = !klass.public_method_defined?(route.action_sym)
+        # can never be reached from a URL. (facet_action_id is generated.)
+        aid = klass.facet_action_id(route.action)
+        route.action_id = aid
+        route.action_missing = aid < 0
         chain = []
         c = klass
         while c
@@ -151,8 +145,14 @@ module Facet
         CALLBACKS.each do |cb|
           next unless chain.include?(cb.owner) && cb.applies_to?(action)
           next if skipped.include?(cb.name)
-          route.before << cb.name.to_sym if cb.kind == "before"
-          route.after << cb.name.to_sym if cb.kind == "after"
+          next unless cb.kind == "before" || cb.kind == "after"
+          id = klass.facet_callback_id(cb.name)
+          raise BootError, "#{cname}: #{cb.kind}_action :#{cb.name} names no method of the controller" if id < 0
+          if cb.kind == "before"
+            route.before << id
+          else
+            route.after << id
+          end
         end
         RATE_LIMITS.each { |rl| route.rate_limits << rl if chain.include?(rl.owner) && rl.applies_to?(action) }
         BASIC_AUTH_RULES.reverse_each do |ba|
@@ -167,7 +167,13 @@ module Facet
         end
         # Later declarations win, as in Rails; a subclass body runs after its
         # parent's, so its handlers come first.
-        RESCUE_RULES.reverse_each { |r| route.rescues << r if chain.include?(r.owner) }
+        RESCUE_RULES.reverse_each do |r|
+          next unless chain.include?(r.owner)
+          id = klass.facet_rescue_id(r.handler)
+          raise BootError, "#{cname}: rescue_from #{r.klass} names no handler method #{r.handler}" if id < 0
+          route.rescues << r
+          route.rescue_ids << id
+        end
       end
       hosts = ENV["FACET_HOSTS"]
       allow_hosts(hosts.split(",")) if hosts && !hosts.strip.empty?
@@ -194,38 +200,36 @@ module Facet
 
     # CORS (Fetch standard): answers preflights and decorates responses for
     # allowed origins. Requests without an Origin header pass straight on.
+    #
+    # Every value stored in the response's headers is a String: the
+    # headers table is a typed String => String Hash, and a local that
+    # also held other values would be a converted copy of it (Spinel), so
+    # the headers set through it would be lost.
     def dispatch_cors(request, cors)
       origin = request["origin"]
       return dispatch(request) if origin.nil? || !cors.allows?(origin)
-      allow = cors.origins.include?("*") && !cors.credentials ? "*" : origin.to_s
+      # (Interpolation: each value is a String whatever inference says.)
+      allow = cors.origins.include?("*") && !cors.credentials ? "*" : "#{origin}"
       if request.request_method == "OPTIONS" && request["access-control-request-method"]
         r = Response.new
         r.status = 204
         r.content_type = ""
-        App.cors_headers(r.headers, allow, cors, true)
+        h = r.headers
+        h["Access-Control-Allow-Origin"] = allow
+        h["Access-Control-Allow-Methods"] = "#{cors.methods}"
+        h["Access-Control-Allow-Headers"] = "#{cors.headers}"
+        h["Access-Control-Max-Age"] = "#{cors.max_age}"
+        h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
+        h["Vary"] = "Origin"
         return r
       end
       r = dispatch(request)
-      App.cors_headers(r.headers, allow, cors, false)
-      r
-    end
-
-    # The CORS headers, into a response's String => String headers (typed
-    # here: a value the compiler could not prove a String would make it
-    # store into a converted copy of the table, and the header would be lost).
-    #: (Hash[String, String], String, Facet::CorsConfig, bool) -> void
-    def self.cors_headers(h, allow, cors, preflight)
+      h = r.headers
       h["Access-Control-Allow-Origin"] = allow
-      if preflight
-        h["Access-Control-Allow-Methods"] = cors.allow_methods
-        h["Access-Control-Allow-Headers"] = cors.headers.to_s
-        h["Access-Control-Max-Age"] = cors.max_age.to_s
-      end
       h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
-      expose = cors.expose.to_s
-      h["Access-Control-Expose-Headers"] = expose if !preflight && !expose.empty?
+      h["Access-Control-Expose-Headers"] = "#{cors.expose}" unless cors.expose.empty?
       h["Vary"] = "Origin"
-      nil
+      r
     end
 
     def routes_table
@@ -259,7 +263,7 @@ module Facet
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
       end
       route = @router.static_route(verb, path)
-      route_params = nil
+      route_params = Params::NONE
       if route.nil?
         rp = Params.table
         # "/posts/1.json": route without the format suffix, as Rails'
@@ -291,7 +295,7 @@ module Facet
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
       controller = route.controller_class.facet_build
-      controller.facet_process(request, Params.new(request, route_params), route)
+      controller.facet_process(request, route_params, route)
     rescue InvalidAuthenticityToken => e
       error_response(422, e.message, request)
     rescue NotFound => e
@@ -322,6 +326,13 @@ module Facet
       end
       r
     end
+  end
+
+  # The connection object for a new WebSocket: the app's
+  # ApplicationConnection (authentication) when it defines one -- `facet
+  # build` then redefines this to build it -- else the default.
+  def self.facet_cable_connection
+    CableConnection.facet_build
   end
 
   # Facet.allow_hosts "example.com", ".example.com"  (see App#allow_hosts)

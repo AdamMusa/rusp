@@ -1,6 +1,7 @@
 # A small JSON + HTML blog API showing the Rails-style surface of Facet.
 #
-#   spinel examples/blog/app.rb -o blog && FACET_ENV=development ./blog
+#   bin/facet build examples/blog/app.rb -o build/blog && FACET_ENV=development build/blog
+#   (`facet build` generates the controllers' dispatch: no send, no const_get)
 require_relative "../../lib/facet"
 require_relative "../../lib/facet/threads" # in-memory store shared by several loops
 

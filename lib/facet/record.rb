@@ -649,23 +649,23 @@ module Facet
       VALIDATIONS << Validation.new(name, meth.to_s, "method", {})
     end
 
-    def self.before_validation(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_validation", x.to_sym] }; end
-    def self.after_validation(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_validation", x.to_sym] }; end
-    def self.before_save(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_save", x.to_sym] }; end
-    def self.after_save(*m);        m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_save", x.to_sym] }; end
-    def self.before_create(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_create", x.to_sym] }; end
-    def self.after_create(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create", x.to_sym] }; end
-    def self.before_update(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_update", x.to_sym] }; end
-    def self.after_update(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update", x.to_sym] }; end
-    def self.before_destroy(*m);    m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_destroy", x.to_sym] }; end
-    def self.after_destroy(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy", x.to_sym] }; end
-    def self.after_touch(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_touch", x.to_sym] }; end
+    def self.before_validation(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_validation", x.to_s] }; end
+    def self.after_validation(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_validation", x.to_s] }; end
+    def self.before_save(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_save", x.to_s] }; end
+    def self.after_save(*m);        m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_save", x.to_s] }; end
+    def self.before_create(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_create", x.to_s] }; end
+    def self.after_create(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create", x.to_s] }; end
+    def self.before_update(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_update", x.to_s] }; end
+    def self.after_update(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update", x.to_s] }; end
+    def self.before_destroy(*m);    m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_destroy", x.to_s] }; end
+    def self.after_destroy(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy", x.to_s] }; end
+    def self.after_touch(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_touch", x.to_s] }; end
     # Run after the outermost transaction commits (never on rollback).
-    def self.after_commit(*m);         m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_commit", x.to_sym] }; end
-    def self.after_create_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create_commit", x.to_sym] }; end
-    def self.after_update_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update_commit", x.to_sym] }; end
-    def self.after_destroy_commit(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy_commit", x.to_sym] }; end
-    def self.after_rollback(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_rollback", x.to_sym] }; end
+    def self.after_commit(*m);         m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_commit", x.to_s] }; end
+    def self.after_create_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create_commit", x.to_s] }; end
+    def self.after_update_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update_commit", x.to_s] }; end
+    def self.after_destroy_commit(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy_commit", x.to_s] }; end
+    def self.after_rollback(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_rollback", x.to_s] }; end
 
     # scope :published, -> { where(published: true) }
     # The scope's methods (Post.published, relation.published) are
@@ -1116,11 +1116,12 @@ module Facet
       false
     end
 
-    # Generated per model by `facet build`: `case sym when :x then x end`
-    # over the model's callback and `validate` methods. A framework model
-    # that declares callbacks writes its own.
-    def facet_run_callback(sym)
-      raise Error, "#{self.class.name}: no callback method #{sym} (callbacks need `facet build`)"
+    # Generated per model by `facet build`: `case name when "x" then x end`
+    # over the model's callback and `validate` methods (names are Strings:
+    # no Symbol is made from a String anywhere in the data layer). A
+    # framework model that declares callbacks writes its own.
+    def facet_run_callback(name)
+      raise Error, "#{self.class.name}: no callback method #{name} (callbacks need `facet build`)"
     end
 
     def read_attribute(name)
@@ -1784,7 +1785,7 @@ module Facet
         conf = read_attribute(v.attr + "_confirmation")
         errs.add(v.attr + "_confirmation", "doesn't match " + Record.humanize(v.attr)) if !conf.nil? && conf != value
       when "method"
-        facet_run_callback(v.attr.to_sym)
+        facet_run_callback(v.attr)
       end
     end
 

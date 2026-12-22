@@ -156,7 +156,9 @@ module Facet
     def self.interpolate(str, opts)
       return str unless str.include?("%{")
       str.gsub(/%\{(\w+)\}/) do |m|
-        v = opts[$1.to_s.to_sym]
+        name = $1.to_s
+        v = nil
+        opts.each { |k, x| v = x if k.to_s == name } # (no Symbol made from the name)
         v.nil? ? m : v.to_s
       end
     end

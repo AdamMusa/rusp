@@ -230,18 +230,6 @@ module Facet
     def facet_partial(name, __o, obj, locals);   raise Error, "missing partial #{name}"; end
     #: (String, String, String) -> String
     def facet_layout(name, __o, content);        raise Error, "missing layout #{name}"; end
-    # Named route helpers: `facet build` writes `notes_path(*args)` and the
-    # like (one method per helper the app calls), each calling these.
-    def facet_route_path(base, helper, args)
-      pattern = NAMED_ROUTES[base]
-      raise NoMethodError, "undefined method '#{helper}' (no route named #{base}; see `facet routes`)" if pattern.nil?
-      Facet.fill_route(pattern, args)
-    end
-
-    def facet_route_url(base, helper, args)
-      "http://#{request.host}" + facet_route_path(base, helper, args)
-    end
-
     def facet_view?(name);    false; end
     def facet_partial?(name); false; end
     def facet_layout?(name);  false; end

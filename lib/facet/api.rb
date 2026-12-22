@@ -31,12 +31,6 @@ module Facet
       @expose = expose
     end
 
-    # (`methods` is also Object#methods; this name is the CORS list alone)
-    #: () -> String
-    def allow_methods
-      @methods
-    end
-
     #: (String) -> bool
     def allows?(origin)
       @origins.include?("*") || @origins.include?(origin)

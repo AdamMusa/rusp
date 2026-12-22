@@ -126,13 +126,13 @@ module Facet
     end
 
     def self.before_perform(*names, &block)
-      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "before", n.to_sym, nil) }
-      JOB_CALLBACKS << JobCallback.new(name.to_s, "before", :facet_block, block) if block
+      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "before", n.to_s, nil) }
+      JOB_CALLBACKS << JobCallback.new(name.to_s, "before", "facet_block", block) if block
     end
 
     def self.after_perform(*names, &block)
-      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "after", n.to_sym, nil) }
-      JOB_CALLBACKS << JobCallback.new(name.to_s, "after", :facet_block, block) if block
+      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "after", n.to_s, nil) }
+      JOB_CALLBACKS << JobCallback.new(name.to_s, "after", "facet_block", block) if block
     end
 
     def self.max_attempts
@@ -495,6 +495,26 @@ module Facet
       render json: { "ok" => ok }, status: ok ? 200 : 404
     end
 
+    # Hand-written dispatch (`facet build` generates it for app controllers).
+    def self.facet_action_id(name)
+      case name
+      when "index" then 0
+      when "retry_job" then 1
+      when "discard_job" then 2
+      else -1
+      end
+    end
+
+    def facet_action(id)
+      case id
+      when 0 then index
+      when 1 then retry_job
+      when 2 then discard_job
+      else facet_no_action(id)
+      end
+      nil
+    end
+
     private
 
     # Cross-site forms cannot send JSON without a CORS preflight.
@@ -508,6 +528,8 @@ module Facet
       data
     end
   end
+
+  CONTROLLERS["Facet::JobsController"] = JobsController
 
   if ENV["FACET_ENV"] == "development" || ENV["FACET_JOBS_DASHBOARD"] == "1"
     Facet.routes do

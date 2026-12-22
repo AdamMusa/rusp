@@ -177,6 +177,20 @@ module Facet
     def self.verify_authorized(only: nil, except: nil)
       after_action :verify_authorized, only: only, except: except
     end
+
+    # The dispatch of the callback the macro above declares (see
+    # Controller.facet_framework_callback_id).
+    def self.facet_framework_callback_id(name)
+      name == "verify_authorized" ? 1_000_000 : -1
+    end
+
+    def facet_framework_callback(id)
+      if id == 1_000_000
+        verify_authorized
+      else
+        facet_no_callback(id)
+      end
+    end
   end
 
   # "update" -> "update?"; actions without a policy method of their own

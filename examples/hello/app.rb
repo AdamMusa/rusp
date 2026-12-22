@@ -1,4 +1,5 @@
 # The benchmark app: the same three endpoints every server in bench/ serves.
+#   bin/facet build examples/hello/app.rb -o build/hello
 require_relative "../../lib/facet"
 
 class ApplicationController < Facet::Controller

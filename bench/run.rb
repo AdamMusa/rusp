@@ -26,14 +26,26 @@ ROOT = File.expand_path("..", __dir__)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 CONNS = (ENV["CONNS"] || "64").to_i
+# The Facet binary (bin/facet build examples/hello/app.rb -o build/hello);
+# FACET_HELLO_BIN=path measures another build.
+FACET_HELLO = ENV["FACET_HELLO_BIN"] || File.join(ROOT, "build/hello")
+# The pinned Bun (bench/build.sh installs it), else the one on PATH.
+LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
 
+# ONLY="Facet,C" runs only the servers whose names contain one of these.
+ONLY = (ENV["ONLY"] || "").split(",").map(&:strip).reject(&:empty?)
 SERVERS = [
-  { name: "Facet (Spinel)", port: 7300, cmd: [File.join(ROOT, "build/hello")], env: { "PORT" => "7300" }, file: File.join(ROOT, "build/hello") },
+  { name: "Facet (Spinel)", port: 7300, cmd: [FACET_HELLO], env: { "PORT" => "7300" }, file: FACET_HELLO },
   { name: "C (kqueue, hand-written)", port: 3001, cmd: [File.join(BIN, "c-kqueue")], file: File.join(BIN, "c-kqueue") },
   { name: "Go fasthttp", port: 3003, cmd: [File.join(BIN, "go-fasthttp")], file: File.join(BIN, "go-fasthttp") },
   { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },
   { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")], file: File.join(BIN, "go-nethttp") },
+  # One process, one JavaScript thread (see bench/bun-hello/server.js).
+  { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")],
+    env: { "PORT" => "3005" }, file: BUN },
 ]
+SERVERS.select! { |s| ONLY.any? { |o| s[:name].include?(o) } } unless ONLY.empty?
 PATHS = ["/", "/json", "/users/42"]
 PIPES = [1, 16]
 
@@ -42,12 +54,22 @@ def tree(pid)
   [pid] + kids.flat_map { |k| tree(k) }
 end
 
+def clock_secs(t)
+  t.split(":").map(&:to_f).reverse.each_with_index.sum { |v, i| v * (60**i) }
+end
+
+# [user + system, user] CPU seconds of the processes.
 def cpu_seconds(pids)
-  out = `ps -o time= -p #{pids.join(",")} 2>/dev/null`
-  out.split.sum do |t|
-    parts = t.split(":").map(&:to_f)
-    parts.reverse.each_with_index.sum { |v, i| v * (60**i) }
+  out = `ps -o time=,utime= -p #{pids.join(",")} 2>/dev/null`
+  tot = 0.0
+  usr = 0.0
+  out.each_line do |l|
+    a, b = l.split
+    next if b.nil?
+    tot += clock_secs(a)
+    usr += clock_secs(b)
   end
+  [tot, usr]
 end
 
 def rss_mb(pids)
@@ -76,7 +98,7 @@ rows = []
 SERVERS.each do |s|
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   t0 = Time.now
-  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], out: File::NULL, err: File::NULL)
+  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL)
   STARTED << pid
   wait_port(s[:port])
   startup_ms = ((Time.now - t0) * 1000).round
@@ -94,11 +116,12 @@ SERVERS.each do |s|
       reqs = m[1].to_i
       # CPU includes the 1s warm-up; scale requests to match.
       total_reqs = reqs * (DUR + 1.0) / DUR
-      us_per_req = (c1 - c0) * 1e6 / total_reqs
+      us_per_req = (c1[0] - c0[0]) * 1e6 / total_reqs
+      user_us = (c1[1] - c0[1]) * 1e6 / total_reqs
       rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i,
-                p50: m[4], p99: m[5], us_req: us_per_req }
-      $stderr.puts format("%-26s p=%-2d %-10s %9d rps  p99=%-12s %.2f µs CPU/req  errors=%s",
-                          s[:name], p, path, m[3].to_i, m[5], us_per_req, m[2])
+                p50: m[4], p99: m[5], us_req: us_per_req, user_us: user_us }
+      $stderr.puts format("%-26s p=%-2d %-10s %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  errors=%s",
+                          s[:name], p, path, m[3].to_i, m[5], us_per_req, user_us, m[2])
     end
   end
   busy_rss = rss_mb(tree(pid))
@@ -123,17 +146,18 @@ File.open(OUT, "w") do |f|
   f.puts "# Benchmark results"
   f.puts
   f.puts "#{cpu}, #{cores} cores, #{`sw_vers -productVersion`.strip}. Load generator `bench/loadgen` on the same machine, " \
-         "#{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+         "#{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}. " \
+         "CPU is all of the server's processes (user + system), per request; (user) is the part spent outside the kernel."
   f.puts
   PIPES.each do |p|
     f.puts "## #{p == 1 ? "No pipelining (one request in flight per connection)" : "Pipelined, #{p} requests in flight per connection"}"
     f.puts
-    f.puts "| Server | " + PATHS.map { |x| "`#{x}` req/s" }.join(" | ") + " | " + PATHS.map { |x| "`#{x}` µs CPU/req" }.join(" | ") + " | p99 `/json` |"
+    f.puts "| Server | " + PATHS.map { |x| "`#{x}` req/s" }.join(" | ") + " | " + PATHS.map { |x| "`#{x}` µs CPU/req (user)" }.join(" | ") + " | p99 `/json` |"
     f.puts "|---|" + (["--:"] * (PATHS.size * 2 + 1)).join("|") + "|"
     SERVERS.each do |s|
       cells = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x } }
       f.puts "| #{s[:name]} | " + cells.map { |c| c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse }.join(" | ") +
-             " | " + cells.map { |c| format("%.2f", c[:us_req]) }.join(" | ") + " | #{cells[1][:p99]} |"
+             " | " + cells.map { |c| format("%.2f (%.2f)", c[:us_req], c[:user_us]) }.join(" | ") + " | #{cells[1][:p99]} |"
     end
     f.puts
   end
