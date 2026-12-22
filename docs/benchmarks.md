@@ -20,7 +20,7 @@ Everything lives in `bench/`:
 | `bench/c-kqueue`, `bench/c-ws`, `bench/page-c` | the hand-written C ceilings |
 | `bench/go-*`, `bench/ws-go`, `bench/page-go` | Go |
 | `bench/rust-actix`, `bench/ws-rust`, `bench/page-rust` | Rust |
-| `bench/ws-bun`, `bench/page-bun`, `bench/bun-runtime` | Bun (pinned version) |
+| `bench/bun-hello`, `bench/ws-bun`, `bench/page-bun`, `bench/bun-runtime` | Bun (pinned version) |
 | `bench/ws-node` | Node |
 
 ## Reproducing
@@ -44,7 +44,7 @@ table elsewhere, e.g. for a smoke run), `-only C,Facet` (ws_run.rb and
 page_run.rb: substring filter on server names). Servers whose binaries are
 missing are skipped (ws_run.rb, page_run.rb).
 
-Ports: `run.rb` 7300 (Facet), 3001–3004; `ws_run.rb` 7310–7315;
+Ports: `run.rb` 7300 (Facet), 3001–3005; `ws_run.rb` 7310–7315;
 `page_run.rb` 8600–8605. A harness aborts if a port is already taken.
 
 ## The benchmark lock
@@ -80,7 +80,14 @@ request), `/users/:id` (dynamic route + JSON). It measures the per-request
 overhead of the HTTP stack: parsing, routing, response writing. With 16
 requests pipelined per connection the network round trip is amortized and
 the server's own cost dominates. Facet vs C (kqueue), Go fasthttp, Go
-net/http, Rust actix-web.
+net/http, Rust actix-web and Bun (`bench/bun-hello`: one process, one
+JavaScript thread; Bun has no in-process multi-core HTTP server). CPU per
+request is reported in total and as user time alone (the server's own
+code, outside the kernel), which is the least noisy signal on a shared
+machine. `FACET_HELLO_BIN=path` measures another Facet build and
+`ONLY=Facet,C` runs a subset. The C, Go and Rust servers use all cores
+(threads sharing one listener), Facet its default of one worker process
+per core. How the HTTP path got its numbers: `docs/performance-http.md`.
 
 ### 2. WebSockets (`bench/ws_run.rb`)
 
