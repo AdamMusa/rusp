@@ -378,9 +378,10 @@ module Facet
         life = now - started
         pct = life > 0 ? cpu * 100.0 / life : 0.0
         hb = TelemetryReport.int(p, TelemetryReport::P_HEARTBEAT)
+        rss = TelemetryReport.int(p, TelemetryReport::P_RSS)
         out << "<tr><td>#{h(TelemetryReport.process_name(p))}</td><td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_PID)}</td>" \
                "<td class=\"#{alive ? "ok" : "bad"}\">#{alive ? "running" : "gone"}</td><td class=\"n\">#{span_s(life / 1_000_000)}</td>" \
-               "<td class=\"n\">#{bytes(TelemetryReport.int(p, TelemetryReport::P_RSS))}</td><td class=\"n\">#{dur(cpu.to_f)}</td>" \
+               "<td class=\"n\">#{rss > 0 ? bytes(rss) : "-"}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
                "<td class=\"n\">#{format("%.1f", pct)}</td><td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_REQ))}</td>" \
                "<td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_ERR5))}</td>" \
                "<td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_WS_OPEN)}</td>" \

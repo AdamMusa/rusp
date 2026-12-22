@@ -133,6 +133,11 @@ module Facet
     STRINGS = ["", ""]
     # [compiled-in default: 1 on, 0 off, -1 development only; prometheus; dashboard]
     FLAGS = [-1, 0, 0]
+    # Run once telemetry is on (now, if it already is): the job runner's
+    # heartbeat and the OTLP exporter register here (facet/telemetry_db,
+    # facet/telemetry_otlp), so turning telemetry on late -- the dashboard
+    # mounting after config/app.rb -- still installs them.
+    ENABLE_HOOKS = []
 
     def self.enabled?
       $facet_telemetry
@@ -149,7 +154,14 @@ module Facet
       return false if TelemetryNative.facet_tm_create(n) != 1
       apply_settings
       $facet_telemetry = true
+      ENABLE_HOOKS.each { |h| h.call }
       true
+    end
+
+    def self.on_enable(&block)
+      ENABLE_HOOKS << block
+      block.call if $facet_telemetry
+      nil
     end
 
     # Run-time overrides: FACET_TELEMETRY_SAMPLE (0..1), FACET_TELEMETRY_SLOW_MS,

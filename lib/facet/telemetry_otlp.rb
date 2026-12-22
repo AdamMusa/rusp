@@ -225,5 +225,7 @@ module Facet
     end
   end
 
-  RUNNER_HOOKS << proc { TelemetryOTLP.tick } if Telemetry.enabled? && !Telemetry::STRINGS[0].to_s.empty?
+  Telemetry.on_enable do
+    RUNNER_HOOKS << proc { TelemetryOTLP.tick } unless Telemetry::STRINGS[0].to_s.empty?
+  end
 end

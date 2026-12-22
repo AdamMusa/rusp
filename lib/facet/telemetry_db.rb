@@ -27,5 +27,5 @@ module Facet
     end
   end
 
-  RUNNER_HOOKS << proc { Telemetry.runner_tick } if Telemetry.enabled?
+  Telemetry.on_enable { RUNNER_HOOKS << proc { Telemetry.runner_tick } }
 end
