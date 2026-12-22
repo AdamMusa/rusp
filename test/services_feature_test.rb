@@ -1,0 +1,654 @@
+# Black-box tests of the application services, against examples/services
+# (generated with `facet new services` + `facet generate authentication`):
+# authentication, policies and gates, events and listeners (sync and
+# queued), notifications (database, mail, broadcast), instrumentation,
+# queues/priorities/unique jobs/retries/discards/callbacks, the jobs
+# dashboard, the scheduler (at most once per tick across a runner crash,
+# time zones, overlap prevention), presence across worker processes, and
+# the SQLite cache shared by every worker.
+#
+#   ruby test/services_feature_test.rb [examples/services/bin/services]
+#
+# Builds the example first when its binary is missing or older than its
+# sources or the framework.
+require "minitest/autorun"
+require "net/http"
+require "json"
+require "tmpdir"
+require "timeout"
+require "socket"
+require "securerandom"
+require "base64"
+require "digest"
+require "uri"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "examples/services")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/services"))
+
+def services_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
+         [File.join(ROOT, "bin/facet")]
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+if services_stale?
+  facet = File.join(ROOT, "bin/facet")
+  unless File.exist?(facet)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/facet" unless ok
+  end
+  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+end
+
+PORT = (ENV["FACET_TEST_PORT"] || (8460 + rand(30))).to_i
+DIR = Dir.mktmpdir("facet-services")
+LOG = File.join(DIR, "server.log")
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
+                         "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
+                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_LOG_SQL" => "1",
+                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance" },
+                       [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(15) do
+  begin
+    TCPSocket.new("127.0.0.1", PORT).close
+  rescue Errno::ECONNREFUSED
+    sleep 0.05
+    retry
+  end
+end
+Minitest.after_run do
+  Process.kill("TERM", MASTER) rescue nil
+  Process.wait(MASTER) rescue nil
+end
+
+def http(verb, path, body: nil, headers: {})
+  r = Net::HTTP.const_get(verb.capitalize).new(path)
+  headers.each { |k, v| r[k] = v }
+  if body
+    r["Content-Type"] = "application/json"
+    r.body = JSON.generate(body)
+  end
+  Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
+end
+
+def json(verb, path, body: nil, headers: {})
+  JSON.parse(http(verb, path, body: body || {}, headers: headers).body)
+end
+
+def stats(post_id = 0)
+  JSON.parse(http("Get", "/api/demo/stats?post_id=#{post_id}").body)
+end
+
+def dashboard
+  JSON.parse(http("Get", "/facet/jobs").body)
+end
+
+def wait_for(what, timeout = 10)
+  v = nil
+  Timeout.timeout(timeout, Minitest::Assertion, "timed out waiting for #{what}") do
+    until (v = yield)
+      sleep 0.1
+    end
+  end
+  v
+end
+
+def mails
+  Dir.glob(File.join(DIR, "tmp/mails/*.eml")).map { |f| File.read(f) }
+end
+
+# A tiny browser: cookies, CSRF tokens, no automatic redirects.
+class Browser
+  attr_reader :last, :cookies
+
+  def initialize
+    @cookies = {}
+  end
+
+  def get(path, headers = {})
+    r = Net::HTTP::Get.new(path)
+    headers.each { |k, v| r[k] = v }
+    req(r)
+  end
+
+  def post(path, form, headers = {})
+    r = Net::HTTP::Post.new(path)
+    r.set_form_data(form)
+    headers.each { |k, v| r[k] = v }
+    req(r)
+  end
+
+  def req(r)
+    r["Cookie"] = cookie_header unless @cookies.empty?
+    res = Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
+    (res.get_fields("set-cookie") || []).each do |c|
+      k, v = c.split(";").first.split("=", 2)
+      c.include?("Max-Age=0") || v.to_s.empty? ? @cookies.delete(k) : @cookies[k] = v
+    end
+    @last = res
+  end
+
+  def cookie_header
+    @cookies.map { |k, v| "#{k}=#{v}" }.join("; ")
+  end
+
+  def token(path)
+    get(path).body[/name="authenticity_token" value="([^"]+)"/, 1] ||
+      @last.body[/name="csrf-token" content="([^"]+)"/, 1]
+  end
+
+  def sign_up(email, password = "password123")
+    t = token("/sign_up")
+    post("/sign_up", "authenticity_token" => t, "user[email]" => email, "user[password]" => password,
+                     "user[password_confirmation]" => password)
+  end
+
+  def sign_in(email, password = "password123")
+    t = token("/sign_in")
+    post("/sign_in", "authenticity_token" => t, "email" => email, "password" => password)
+  end
+
+  def create_post(title, body = "text")
+    t = token("/posts/new")
+    post("/posts", "authenticity_token" => t, "post[title]" => title, "post[body]" => body)
+    URI(@last["location"].to_s).path.split("/").last.to_i
+  end
+end
+
+def new_user(prefix = "u")
+  b = Browser.new
+  email = "#{prefix}#{SecureRandom.hex(3)}@example.com"
+  r = b.sign_up(email)
+  raise "sign up failed: #{r.code} #{r.body[0, 300]}" unless r.code == "302"
+  [b, email]
+end
+
+# A minimal RFC 6455 client speaking the Action Cable protocol (as in
+# test/api_cable_test.rb), sending the browser's cookies.
+class WSClient
+  def initialize(path, cookie = nil)
+    @sock = TCPSocket.new("127.0.0.1", PORT)
+    key = Base64.strict_encode64(SecureRandom.random_bytes(16))
+    @sock.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+                "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: actioncable-v1-json\r\n" +
+                (cookie ? "Cookie: #{cookie}\r\n" : "") + "\r\n")
+    @status = @sock.gets("\r\n")
+    while (l = @sock.gets("\r\n")) && l != "\r\n"
+    end
+    @buf = +"".b
+    @pending = []
+  end
+
+  def send_frame(text)
+    payload = text.b
+    mask = SecureRandom.random_bytes(4).bytes
+    f = [0x81].pack("C")
+    n = payload.bytesize
+    f << (n < 126 ? [0x80 | n].pack("C") : [0x80 | 126, n].pack("Cn"))
+    f << mask.pack("C*")
+    f << payload.bytes.each_with_index.map { |b, i| b ^ mask[i % 4] }.pack("C*")
+    @sock.write(f)
+  end
+
+  def json(obj)
+    send_frame(JSON.generate(obj))
+  end
+
+  def read_frame(timeout)
+    Timeout.timeout(timeout) do
+      need = lambda { |n| @buf << @sock.readpartial(65_536).b while @buf.bytesize < n }
+      need.call(2)
+      b0, b1 = @buf.byteslice(0, 2).bytes
+      len = b1 & 0x7f
+      hdr = 2
+      if len == 126
+        need.call(4)
+        len = @buf.byteslice(2, 2).unpack1("n")
+        hdr = 4
+      elsif len == 127
+        need.call(10)
+        len = @buf.byteslice(2, 8).unpack1("Q>")
+        hdr = 10
+      end
+      need.call(hdr + len)
+      payload = @buf.byteslice(hdr, len)
+      @buf = @buf.byteslice(hdr + len, @buf.bytesize - hdr - len) || +"".b
+      [b0 & 0x0f, payload]
+    end
+  rescue Timeout::Error, EOFError, Errno::ECONNRESET
+    nil
+  end
+
+  # The next Action Cable message (not a ping), or nil.
+  def message(timeout = 5)
+    return @pending.shift unless @pending.empty?
+    deadline = Time.now + timeout
+    while Time.now < deadline
+      f = read_frame(deadline - Time.now)
+      return nil if f.nil?
+      return { "_close" => true } if f[0] == 8
+      next unless f[0] == 1
+      m = JSON.parse(f[1])
+      next if m["type"] == "ping"
+      return m
+    end
+    nil
+  end
+
+  # The next message matching the block; others are kept for later.
+  def wait_message(timeout = 5)
+    deadline = Time.now + timeout
+    skipped = []
+    while Time.now < deadline
+      m = message(deadline - Time.now)
+      break if m.nil?
+      if yield(m)
+        @pending = skipped + @pending
+        return m
+      end
+      skipped << m
+    end
+    @pending = skipped + @pending
+    nil
+  end
+
+  # Subscribes; answers the confirm/reject message. Messages that arrive
+  # before it (presence_state, diffs) stay queued.
+  def subscribe(identifier)
+    json(command: "subscribe", identifier: identifier)
+    wait_message { |m| %w[confirm_subscription reject_subscription].include?(m["type"]) }
+  end
+
+  def close
+    @sock.close
+  rescue IOError
+    nil
+  end
+end
+
+class ServicesTest < Minitest::Test
+  i_suck_and_my_tests_are_order_dependent! # sign-in rate limit is shared; the rate-limit test runs last
+
+  # ---- authentication ----------------------------------------------------------------
+
+  def test_auth_sign_up_sign_out_sign_in
+    b = Browser.new
+    email = "ada#{SecureRandom.hex(3)}@example.com"
+    r = b.sign_up(email.upcase)
+    assert_equal "302", r.code
+    assert b.cookies.key?("session_token"), "signed session cookie set"
+    page = b.get("/posts").body
+    assert_match "Signed in as #{email}", page, "email normalized"
+    t = b.token("/posts")
+    assert_equal "303", b.post("/sign_out", "authenticity_token" => t, "_method" => "delete").code
+    assert_match "Sign in</a> or", b.get("/posts").body
+    r = b.sign_in(email, "wrong-password")
+    assert_equal "422", r.code
+    assert_match "Try another email address or password.", r.body
+    assert_equal "302", b.sign_in(email).code
+    assert_match "Signed in as", b.get("/posts").body
+  end
+
+  def test_auth_sign_up_validations
+    _, taken = new_user
+    b = Browser.new
+    r = b.sign_up("x#{SecureRandom.hex(2)}@example.com", "short")
+    assert_equal "422", r.code
+    assert_match "Password is too short", r.body
+    t = b.token("/sign_up")
+    r = b.post("/sign_up", "authenticity_token" => t, "user[email]" => "y#{SecureRandom.hex(2)}@example.com",
+                           "user[password]" => "password123", "user[password_confirmation]" => "password124")
+    assert_equal "422", r.code
+    assert_match "doesn&#39;t match", r.body
+    assert_equal "422", b.sign_up(taken).code
+    assert_match "has already been taken", b.last.body
+    assert_equal "422", Browser.new.post("/sign_up", "user[email]" => "z@example.com", "user[password]" => "password123").code,
+                 "CSRF-protected"
+  end
+
+  def test_auth_require_authentication_and_return_to
+    b, email = new_user
+    t = b.token("/posts")
+    b.post("/sign_out", "authenticity_token" => t, "_method" => "delete")
+    r = b.get("/posts/new")
+    assert_equal "302", r.code
+    assert_equal "/sign_in", URI(r["location"]).path
+    r = b.sign_in(email)
+    assert_equal "/posts/new", URI(r["location"]).path, "back where they were going"
+    assert_equal "200", b.get("/posts/new").code
+  end
+
+  def test_auth_forged_session_cookie
+    b, = new_user
+    forged = Browser.new
+    forged.cookies["session_token"] = b.cookies["session_token"].sub(/--\h+\z/, "--" + "0" * 64)
+    assert_match "Sign in</a> or", forged.get("/posts").body
+    assert_equal "302", forged.get("/posts/new").code
+  end
+
+  def test_auth_password_reset
+    b, email = new_user
+    t = b.token("/passwords/new")
+    r = b.post("/passwords", "authenticity_token" => t, "email" => email)
+    assert_equal "302", r.code
+    mail = wait_for("reset mail") { mails.find { |m| m.include?("To: #{email}") && m.include?("Reset your password") } }
+    path = mail[%r{http://[^/]+(/passwords/[^/\s]+/edit)}, 1]
+    refute_nil path
+    token = path.split("/")[2]
+    assert_equal "200", b.get(path).code
+    tampered = token.sub(/.\z/) { |c| c == "0" ? "1" : "0" }
+    assert_equal "302", b.get("/passwords/#{tampered}/edit").code, "tampered token refused"
+    expired = "#{token.split(".")[0]}.#{Time.now.to_i - 10}.#{token.split(".")[2]}"
+    assert_equal "302", b.get("/passwords/#{expired}/edit").code, "expired (and so re-signed) token refused"
+    ft = b.token(path)
+    r = b.post("/passwords/#{token}", "authenticity_token" => ft, "_method" => "patch",
+                                      "password" => "brand-new-pass", "password_confirmation" => "brand-new-pass")
+    assert_equal "303", r.code
+    assert_match "Sign in</a> or", b.get("/posts").body, "password reset signs out every session"
+    assert_equal "302", b.get(path).code, "a used token stops working"
+    assert_equal "302", Browser.new.sign_in(email, "brand-new-pass").code
+  end
+
+  # ---- authorization -------------------------------------------------------------------
+
+  def test_policy_authorize_and_policy_in_views
+    alice, = new_user("alice")
+    bob, bob_email = new_user("bob")
+    id = alice.create_post("Alice's post")
+    assert id > 0
+    assert_match "Edit</a>", alice.get("/posts/#{id}").body, "policy(@post).update? in the view"
+    refute_match "Edit</a>", bob.get("/posts/#{id}").body
+    assert_equal "200", alice.get("/posts/#{id}/edit").code
+    r = bob.get("/posts/#{id}/edit")
+    assert_equal "403", r.code
+    assert_match "not allowed to edit? this Post", r.body
+    r = bob.get("/posts/#{id}/edit", "Accept" => "application/json")
+    assert_equal "403", r.code
+    assert_equal({ "error" => "not allowed to edit? this Post", "status" => 403 }, JSON.parse(r.body))
+    t = bob.token("/posts")
+    assert_equal "403", bob.post("/posts/#{id}", "authenticity_token" => t, "_method" => "patch", "post[title]" => "pwned").code
+    assert_match "Alice&#39;s post", alice.get("/posts/#{id}").body
+    # Gates: admin? flips both the gate and the policy.
+    assert_equal "403", bob.get("/admin").code
+    refute_match "You are an admin", bob.get("/posts").body
+    json("Post", "/api/demo/make_admin?email=#{URI.encode_www_form_component(bob_email)}")
+    assert_equal "200", bob.get("/admin").code
+    assert_match "You are an admin", bob.get("/posts").body
+    assert_equal "200", bob.get("/posts/#{id}/edit").code
+  end
+
+  def test_policy_verify_authorized
+    alice, = new_user("v")
+    id = alice.create_post("Raw")
+    assert_equal "500", alice.get("/posts/#{id}/raw").code, "an action that never authorizes fails loudly"
+    assert_match "did not call authorize", File.read(LOG)
+  end
+
+  # ---- events, listeners, notifications --------------------------------------------------
+
+  def test_events_listeners_and_notifications
+    alice, alice_email = new_user("author")
+    bob, = new_user("reader")
+    id = alice.create_post("Notify me")
+    ws = WSClient.new("/cable", alice.cookie_header)
+    assert_equal "welcome", ws.message["type"]
+    assert_equal "confirm_subscription", ws.subscribe(JSON.generate(channel: "NotificationsChannel"))["type"]
+    t = bob.token("/posts/#{id}")
+    assert_equal "303", bob.post("/posts/#{id}/comments", "authenticity_token" => t, "body" => "Nice post!").code
+    # Sync listener: counted inside emit.
+    assert_equal 1, stats(id)["comments"]
+    # Queued listener -> notification on three channels.
+    m = ws.wait_message(10) { |x| x.dig("message", "type") == "notification" }
+    refute_nil m, "broadcast channel reached the author's socket"
+    assert_equal "CommentPosted", m["message"]["notification_type"]
+    assert_equal "Nice post!", m["message"]["data"]["body"]
+    ws.close
+    list = wait_for("database notification") do
+      l = JSON.parse(alice.get("/notifications").body)
+      l["notifications"].any? { |n| n["type"] == "CommentPosted" } && l
+    end
+    n = list["notifications"].find { |x| x["type"] == "CommentPosted" }
+    assert_equal "Notify me", n["data"]["post_title"]
+    assert_nil n["read_at"]
+    assert list["unread"] >= 1
+    wait_for("comment mail") { mails.any? { |x| x.include?("To: #{alice_email}") && x.include?("Subject: New comment on Notify me") } }
+    csrf = alice.get("/posts").body[/name="csrf-token" content="([^"]+)"/, 1]
+    r = alice.post("/notifications/read", {}, "X-CSRF-Token" => csrf)
+    assert_equal 0, JSON.parse(r.body)["unread"]
+    assert JSON.parse(alice.get("/notifications").body)["notifications"].all? { |x| x["read_at"] }
+    # Bob commented on his own... no: nothing for the commenter.
+    refute JSON.parse(bob.get("/notifications").body)["notifications"].any? { |x| x["type"] == "CommentPosted" }
+  end
+
+  def test_queued_welcome_notification
+    b, email = new_user("welcome")
+    wait_for("welcome notification") do
+      JSON.parse(b.get("/notifications").body)["notifications"].any? { |n| n["data"]["message"] == "Welcome aboard!" }
+    end
+    wait_for("welcome mail") { mails.any? { |m| m.include?("To: #{email}") && m.include?("Subject: Welcome!") } }
+  end
+
+  def test_instrumentation
+    3.times { http("Get", "/posts") }
+    s = stats
+    assert s["requests"] >= 3, "http.request events counted: #{s["requests"]}"
+    assert s["sql_queries_here"] > 0, "sql.query events seen"
+    assert_equal({ "value" => 6 }, json("Get", "/api/demo/instrumented"))
+    ev = wait_for("instrumented event") { stats["last_demo_event"] }
+    assert_equal "demo.work", ev["name"]
+    assert_equal 3, ev["size"]
+    assert ev["ms"].is_a?(Numeric)
+    assert_match(/SQL \([\d.]+ms\) SELECT/, File.read(LOG), "log subscriber")
+  end
+
+  # ---- jobs ----------------------------------------------------------------------------
+
+  def test_jobs_retry_on_with_callbacks
+    json("Post", "/api/demo/jobs?kind=flaky")
+    wait_for("flaky job to succeed on attempt 3") { stats["runs"].any? { |r| r["name"] == "flaky:done:3" } }
+    assert_equal 3, stats["flaky_attempts"], "before_perform ran on every attempt"
+  end
+
+  def test_jobs_unique_for
+    key = SecureRandom.hex(4)
+    first = json("Post", "/api/demo/jobs?kind=unique&key=#{key}")["id"]
+    assert first > 0
+    assert_equal 0, json("Post", "/api/demo/jobs?kind=unique&key=#{key}")["id"], "duplicate dropped"
+    assert json("Post", "/api/demo/jobs?kind=unique&key=#{key}x")["id"] > 0, "other arguments are another job"
+  end
+
+  def test_jobs_priorities_and_named_queues
+    json("Post", "/api/demo/jobs?kind=ordered")
+    order = wait_for("ordered jobs") do
+      o = stats["runs"].map { |r| r["name"] }.select { |n| n.start_with?("ordered:") }
+      o.size >= 3 && o
+    end
+    assert_equal %w[ordered:critical ordered:high ordered:low], order
+  end
+
+  def test_jobs_discard_on
+    json("Post", "/api/demo/jobs?kind=discarded")
+    wait_for("discard") { File.read(LOG).match?(/job DiscardedJob#\d+ discarded: ArgumentError: never mind/) }
+    refute dashboard["failed"].any? { |j| j["class"] == "DiscardedJob" }
+  end
+
+  def test_jobs_dashboard_failed_retry_and_discard
+    a = json("Post", "/api/demo/jobs?kind=doomed")["id"]
+    b = json("Post", "/api/demo/jobs?kind=doomed")["id"]
+    wait_for("both failed") { (dashboard["failed"].map { |j| j["id"] } & [a, b]).size == 2 }
+    d = dashboard
+    assert d["counts"]["failed"] >= 2
+    assert d["queues"]["default"]["failed"] >= 2
+    j = d["failed"].find { |x| x["id"] == a }
+    assert_equal "DoomedJob", j["class"]
+    assert_match "broken on purpose", j["error"]
+    assert_equal "415", http("Post", "/facet/jobs/#{a}/retry").code, "JSON requests only"
+    assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{b}/discard"))
+    refute dashboard["failed"].any? { |x| x["id"] == b }
+    json("Post", "/api/demo/jobs?kind=fix_doomed")
+    assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{a}/retry"))
+    wait_for("retried job") { stats["runs"].any? { |r| r["name"] == "doomed:retried" } }
+    refute dashboard["failed"].any? { |x| x["id"] == a }
+    assert_equal "404", http("Post", "/facet/jobs/999999/retry", body: {}).code
+  end
+
+  # ---- scheduler -------------------------------------------------------------------------
+
+  def heartbeats
+    stats["runs"].select { |r| r["name"] == "heartbeat" }.map { |r| r["tick"] }
+  end
+
+  def test_scheduler_ticks_at_most_once_across_a_runner_crash
+    wait_for("3 heartbeats") { heartbeats.size >= 3 }
+    runner = File.read(LOG).scan(/job runner booted \(pid (\d+)\)/).last[0].to_i
+    before = heartbeats
+    Process.kill("KILL", runner)
+    wait_for("runner restart") { File.read(LOG).scan(/job runner booted/).size >= 2 }
+    wait_for("heartbeats after restart", 15) { heartbeats.size >= before.size + 2 }
+    ticks = heartbeats
+    assert_equal ticks.uniq, ticks, "no tick ran twice"
+    assert ticks.all? { |t| t % 2 == 0 }, "ticks are aligned to the interval"
+    assert_equal ticks.sort, ticks
+  end
+
+  def test_scheduler_time_zones_and_cron
+    sched = dashboard["schedule"]
+    by = sched.to_h { |e| [e["name"], e] }
+    nightly = by["nightly"]
+    assert_equal "Asia/Tokyo", nightly["timezone"]
+    assert_equal 18 * 3600, nightly["next_run_at"] % 86_400, "03:00 in Tokyo is 18:00 UTC"
+    cron = sched.find { |e| e["schedule"] == "cron 0 4 * * 1" }
+    t = Time.at(cron["next_run_at"]).utc
+    assert t.monday? && t.hour == 4 && t.min == 0
+    weekly = sched.find { |e| e["timezone"] == "America/New_York" }
+    old = ENV["TZ"]
+    ENV["TZ"] = "America/New_York"
+    lt = Time.at(weekly["next_run_at"]).localtime
+    ENV["TZ"] = old
+    assert lt.monday? && lt.hour == 9 && lt.min == 30, "weekly Monday 09:30 New York (DST-aware): #{lt}"
+    quarter = sched.find { |e| e["schedule"] == "every 3600s +900s" }
+    assert_equal 900, quarter["next_run_at"] % 3600
+    assert sched.all? { |e| e["next_run_at"] > Time.now.to_i - 5 }
+  end
+
+  def test_scheduler_without_overlapping
+    wait_for("overlap entry to fire 3 times") { dashboard["schedule"].find { |e| e["name"] == "overlap" }["runs"] >= 3 }
+    parked = dashboard["queues"]["parked"]
+    assert_equal 1, parked["ready"], "one queued at a time, however many ticks"
+  end
+
+  # ---- cache ---------------------------------------------------------------------------------
+
+  def test_sqlite_cache_is_shared_by_all_workers
+    name = SecureRandom.hex(3)
+    # 6 concurrent keep-alive clients, 8 increments each.
+    results = Queue.new
+    6.times.map do
+      Thread.new do
+        Net::HTTP.start("127.0.0.1", PORT) do |h|
+          8.times do
+            r = h.request(Net::HTTP::Post.new("/api/demo/counter?name=#{name}"))
+            results << JSON.parse(r.body)
+          end
+        end
+      end
+    end.each(&:join)
+    all = []
+    all << results.pop until results.empty?
+    assert_equal (1..48).to_a, all.map { |r| r["n"] }.sort, "atomic increments, one counter, no lost updates"
+    assert_equal 48, json("Post", "/api/demo/counter?name=#{name}")["n"] - 1
+    assert_equal "sqlite", stats["cache_store"]
+    r = json("Get", "/api/demo/cache?text=hi&ttl=1")
+    assert_equal({ "text" => "hi" }, r["greeting"])
+    assert_equal "computed once", r["computed"]
+    5.times { assert_equal({ "text" => "hi" }, json("Get", "/api/demo/cache")["greeting"]) }
+    sleep 1.2
+    assert_nil json("Get", "/api/demo/cache")["greeting"], "expired"
+  end
+
+  # ---- presence ------------------------------------------------------------------------------
+
+  def presence_list(stream)
+    JSON.parse(http("Get", "/api/demo/presence?stream=#{URI.encode_www_form_component(stream)}").body)
+  end
+
+  def join(browser, room)
+    ws = WSClient.new("/cable", browser.cookie_header)
+    assert_equal "welcome", ws.message["type"]
+    assert_equal "confirm_subscription", ws.subscribe(JSON.generate(channel: "RoomChannel", room: room))["type"]
+    ws
+  end
+
+  def test_presence_across_workers
+    room = "r#{SecureRandom.hex(3)}"
+    stream = "room:#{room}"
+    a, = new_user("pa")
+    b, = new_user("pb")
+    wa = join(a, room)
+    state = wa.wait_message { |m| m.dig("message", "type") == "presence_state" }["message"]["state"]
+    assert_equal 1, state.size
+    a_key = state.keys.first
+    a_pid = state[a_key]["metas"][0]["pid"]
+    wb = join(b, room)
+    diff = wa.wait_message { |m| m.dig("message", "type") == "presence_diff" && !m["message"]["joins"].empty? && !m["message"]["joins"].key?(a_key) }
+    refute_nil diff, "A sees B join"
+    b_key = diff["message"]["joins"].keys.first
+    # Every worker answers the same list.
+    8.times { assert_equal [a_key, b_key].sort, presence_list(stream).keys.sort }
+    # update = leave + join with the new meta
+    wb.json(command: "message", identifier: JSON.generate(channel: "RoomChannel", room: room), data: JSON.generate(action: "away"))
+    upd = wa.wait_message { |m| m.dig("message", "type") == "presence_diff" && m["message"]["joins"].dig(b_key, "metas", 0, "status") == "away" }
+    refute_nil upd, "A sees B's meta change"
+    # Closing the socket untracks.
+    wb.close
+    left = wa.wait_message { |m| m.dig("message", "type") == "presence_diff" && m["message"]["leaves"].key?(b_key) && m["message"]["joins"].empty? }
+    refute_nil left, "A sees B leave"
+    assert_equal [a_key], presence_list(stream).keys
+    # A worker dies: its entries expire everywhere and leaves are broadcast.
+    # C opens sockets in bursts until one lands on a worker other than A's.
+    c, = new_user("pc")
+    socks = []
+    victim = nil
+    5.times do
+      burst = 8.times.map do
+        Thread.new do
+          w = WSClient.new("/cable", c.cookie_header)
+          w.message
+          w.subscribe(JSON.generate(channel: "RoomChannel", room: room))
+          st = w.wait_message { |m| m.dig("message", "type") == "presence_state" }
+          [w, st ? st["message"]["state"] : {}]
+        end
+      end.map(&:value)
+      socks.concat(burst.map(&:first))
+      burst.each do |_w, st|
+        st.each do |k, v|
+          next if k == a_key
+          v["metas"].each { |meta| victim ||= [k, meta["pid"]] if meta["pid"] != a_pid }
+        end
+      end
+      break if victim
+    end
+    refute_nil victim, "found a socket on another worker"
+    Process.kill("KILL", victim[1])
+    gone = wa.wait_message(10) do |m|
+      m.dig("message", "type") == "presence_diff" && m["message"].dig("leaves", victim[0], "metas").to_a.any? { |x| x["pid"] == victim[1] }
+    end
+    refute_nil gone, "the sweeper broadcast the dead worker's leaves"
+    assert gone["message"]["leaves"][victim[0]]["metas"].all? { |x| x["pid"] == victim[1] }
+    remaining = presence_list(stream)
+    refute remaining.fetch(victim[0], { "metas" => [] })["metas"].any? { |x| x["pid"] == victim[1] }
+    assert remaining.key?(a_key)
+    assert_match(/presence: process #{victim[1]} is gone/, File.read(LOG))
+    ([wa] + socks).each(&:close)
+  end
+
+  # ---- last: rate limit -------------------------------------------------------------------------
+
+  def test_zz_sign_in_is_rate_limited
+    codes = 14.times.map { Browser.new.sign_in("nobody@example.com", "x").code }
+    assert_includes codes, "429"
+  end
+end

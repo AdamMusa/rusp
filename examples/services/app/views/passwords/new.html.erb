@@ -1,0 +1,5 @@
+<h1>Forgot your password?</h1>
+<%= form_with url: "/passwords" do |f| %>
+  <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required" %></div>
+  <div class="actions"><%= f.submit "Email reset instructions" %></div>
+<% end %>

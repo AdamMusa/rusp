@@ -1,0 +1,2 @@
+class ScheduleRun < ApplicationRecord
+end
