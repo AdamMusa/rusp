@@ -81,7 +81,7 @@ module Facet
     if ENV["SPINEL_WORKERS"].nil? && cfg.threads == 1
       ENV["SPINEL_WORKERS"] = "1"
       begin
-        exec($0, *ARGV)
+        exec([$0, $0], *ARGV) # argv form: no shell, so paths with spaces work
       rescue SystemCallError
         nil # could not re-exec (e.g. $0 not a path): run as we are
       end

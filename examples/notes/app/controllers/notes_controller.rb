@@ -18,6 +18,8 @@ class NotesController < ApplicationController
   def create
     @note = Note.new(note_params)
     if @note.save
+      NoteCreatedJob.perform_later("note_id" => @note.id)
+      NotesMailer.new.created(@note).deliver_later
       redirect_to @note, notice: "Note was successfully created."
     else
       render :new, status: :unprocessable_entity

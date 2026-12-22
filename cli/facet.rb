@@ -508,7 +508,7 @@ module FacetCLI
   def self.run_app(args, env = {})
     bin = build
     env.each { |k, v| ENV[k] = v }
-    exec(bin, *args)
+    exec([bin, bin], *args)
   end
 
   def self.usage

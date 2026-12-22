@@ -256,6 +256,7 @@ module Facet
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       @routes << route
       nm = name.to_s
+      nm = @module_scope.join("_") + "_" + nm if !nm.empty? && !@module_scope.empty? # api_notes_path
       NAMED_ROUTES[nm] = pattern if !nm.empty? && !NAMED_ROUTES.key?(nm)
       if pattern.include?(":") || pattern.include?("*")
         node = @root
