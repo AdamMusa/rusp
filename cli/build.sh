@@ -22,5 +22,6 @@ SPINEL = "$SPINEL"
 FACET_VERSION = "0.1.0"
 RUBY
 mkdir -p "$ROOT/bin"
+rm -f "$ROOT/bin/facet" # a fresh file: macOS can SIGKILL a binary overwritten in place
 "$SPINEL" "$ROOT/cli/facet.rb" -o "$ROOT/bin/facet"
 echo "built $ROOT/bin/facet"

@@ -2300,6 +2300,10 @@ module FacetCLI
   # a small edit skips most of the C compile. Release builds (`facet
   # build`) stay whole-program, with cross-unit inlining.
   def self.spinel_compile(src, out, incremental)
+    # A new binary must be a new file: on macOS, overwriting an executable
+    # in place can get its next launch SIGKILLed (the kernel still holds
+    # the old file's code signature).
+    File.delete(out) if File.exist?(out)
     if incremental && ENV["FACET_INCREMENTAL"] != "0"
       system(SPINEL, src, "-o", out, "--incremental")
     else
