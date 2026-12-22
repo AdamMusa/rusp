@@ -15,7 +15,7 @@ require "tmpdir"
 require "timeout"
 
 BIN = File.expand_path(ARGV.shift || "examples/chat/bin/chat")
-PORT = 7700 + rand(200)
+PORT = (ENV["FACET_TEST_PORT"] || (7700 + rand(200))).to_i
 DIR = Dir.mktmpdir("facet-chat")
 LOG = File.join(DIR, "server.log")
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "chat.sqlite3"),

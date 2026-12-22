@@ -9,7 +9,7 @@ require "json"
 require "timeout"
 
 BIN = File.expand_path(ARGV.shift || "build/blog")
-PORT = 7400 + rand(400)
+PORT = (ENV["FACET_TEST_PORT"] || (7400 + rand(400))).to_i
 
 module Server
   def self.start(env = {})
