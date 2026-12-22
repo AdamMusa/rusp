@@ -22,6 +22,7 @@ module Facet
   end
 
   SEARCHABLES = []
+  SEARCH_READY = {}
 
   class Record
     def self.searchable(*cols, tokenize: "porter unicode61")
@@ -50,9 +51,18 @@ module Facet
     def self.ensure_search_indexes!
       SEARCHABLES.each do |s|
         klass = Record.model_class(s.owner)
-        klass.ensure_search_index!(s)
+        DB.transaction { klass.ensure_search_index!(s) }
+        SEARCH_READY[s.owner] = true
       end
       nil
+    end
+
+    # Once per process before the first search, in case the boot did not
+    # set the index up (FACET_MIGRATE=0, a table created later).
+    def self.ensure_search_ready(s)
+      return if SEARCH_READY.key?(s.owner)
+      DB.transaction { ensure_search_index!(s) }
+      SEARCH_READY[s.owner] = true
     end
 
     def self.ensure_search_index!(s)
@@ -94,6 +104,7 @@ module Facet
     def search(query, prefix: false)
       s = @klass.search_def
       raise Error, "#{model_name} is not searchable (add `searchable :col, ...`)" if s.nil?
+      @klass.ensure_search_ready(s)
       q = Record.fts_query(query, prefix)
       return none if q.empty?
       fts = DB.quote_name(@klass.search_table)

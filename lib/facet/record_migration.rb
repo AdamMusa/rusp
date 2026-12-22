@@ -732,7 +732,6 @@ module Facet
       i = ARGV.index("db:rollback")
       arg = i ? ARGV[i + 1].to_s : ""
       steps = arg.match?(/\A\d+\z/) ? arg.to_i : (ENV["STEP"] || "1").to_i
-      migrate!
       n = rollback!(steps)
       puts "#{n} migration(s) rolled back"
     when "db:seed"
@@ -748,7 +747,6 @@ module Facet
     when "db:migrate:status"
       migration_status.each { |h| puts "#{h["status"].to_s.ljust(5)} #{h["version"]}  #{h["name"]}" }
     when "db:schema:dump"
-      migrate!
       Dir.mkdir("db") unless Dir.exist?("db")
       File.write("db/schema.sql", schema_dump)
       puts "wrote db/schema.sql"
