@@ -168,6 +168,13 @@ module Facet
       @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
       @scanner = CableScanner.new
       @heads = Params.table # interned request heads of WebSockets (see cable_intern_head)
+      @hub_out = [""] # bytes for each worker's ring, waiting for room (see hub_publish)
+      @hub_out.pop
+      @hub_off = [0]
+      @hub_off.pop
+      @hub_in = [""] # a partial record from each sender
+      @hub_in.pop
+      @hub_pending = false
       @hub = nil
       @next_ping = 0
       $facet_loop = self if id == 0
@@ -215,6 +222,7 @@ module Facet
         end
         h.write_wait = false # a restarted loop has a new poller
         Native.facet_watch(@pfd, hub_fd, 0)
+        hub_join
       end
       while true
         n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
@@ -352,6 +360,7 @@ module Facet
     #: (Facet::Connection) -> void
     def flush(c)
       return ws_flush(c) if c.kind == Connection::KIND_WEBSOCKET
+      return hub_flush_out if c.kind == Connection::KIND_HUB
       out = c.out
       total = out.bytesize
       while c.out_off < total
@@ -418,6 +427,7 @@ module Facet
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      hub_tick unless @hub.nil?
       sec = Time.now.to_i
       if sec != @date_sec
         @date_sec = sec
@@ -608,19 +618,138 @@ module Facet
       end
     end
 
+    # Queues a broadcast for every other live worker; it goes into their
+    # rings at the end of this pass (hub_flush_out), with whatever else
+    # this pass broadcast.
     #: (String, String) -> void
     def hub_publish(stream, payload)
       h = @hub
       return if h.nil?
+      base = $facet_hub_base
+      rec = Hub.record(stream, payload).force_encoding(Encoding::BINARY)
+      me = $facet_hub_slot
+      j = 0
+      n = @hub_out.size
+      while j < n
+        if j != me && HubNative.facet_hub_alive(base, j) == 1
+          o = @hub_out[j]
+          if o.bytesize - @hub_off[j] > Hub::MAX_BACKLOG
+            Facet.log("broadcast hub: dropping a message for stalled worker #{j}")
+          else
+            o << rec
+          end
+        end
+        j += 1
+      end
       cork(h)
-      h.out << Hub.record(stream, payload)
     end
 
     private
 
+    # This loop is the process's hub endpoint: drop what a predecessor in
+    # this slot left unread, say we are here, and catch up.
+    def hub_join
+      base = $facet_hub_base
+      return if base == 0
+      me = $facet_hub_slot
+      if @hub_out.empty?
+        $facet_hub_workers.times do
+          @hub_out << "".b
+          @hub_off << 0
+        end
+        ($facet_hub_workers + 2).times { @hub_in << WS_NO_INPUT }
+      end
+      HubNative.facet_hub_reset(base, me)
+      HubNative.facet_hub_set_alive(base, me, 1)
+      Facet.hub_joined
+    end
+
+    # The wake pipe was readable (its bytes are only a doorbell).
     def hub_process(c, data)
-      used = Hub.each_record(data) { |stream, payload, _raw| cable_deliver(stream, payload) }
-      c.inbuf = used >= data.bytesize ? "" : data.byteslice(used, data.bytesize - used)
+      hub_drain
+      hub_flush_out if @hub_pending # a receiver made room
+    end
+
+    # Ten times a second: anything a lost wake-up left behind, and
+    # queued bytes waiting for room.
+    def hub_tick
+      hub_drain
+      hub_flush_out if @hub_pending
+    end
+
+    # Reads every ring addressed to this worker.
+    def hub_drain
+      base = $facet_hub_base
+      return if base == 0
+      me = $facet_hub_slot
+      HubNative.facet_hub_awake(base, me)
+      p = 0
+      n = @hub_in.size
+      while p < n
+        if p != me
+          rounds = 0
+          while rounds < 16
+            got = HubNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
+            break if got <= 0
+            hub_input(p, @rbuf.get_string(0, got))
+            rounds += 1
+          end
+        end
+        p += 1
+      end
+    end
+
+    #: (Integer, String) -> void
+    def hub_input(p, chunk)
+      pre = @hub_in[p]
+      data = pre.empty? ? chunk : pre + chunk
+      used = Hub.each_record(data) do |stream, payload, _raw|
+        if stream.getbyte(0) == 0
+          Facet.hub_control(stream, payload)
+        else
+          cable_deliver(stream, payload)
+        end
+      end
+      if used < data.bytesize
+        @hub_in[p] = data.byteslice(used, data.bytesize - used).to_s
+      elsif !pre.empty?
+        @hub_in[p] = WS_NO_INPUT
+      end
+    end
+
+    # The end of a pass: what this pass broadcast goes into the other
+    # workers' rings (each put wakes its receiver unless it is already
+    # due to look). What does not fit waits for the receiver to make room.
+    def hub_flush_out
+      base = $facet_hub_base
+      return if base == 0
+      me = $facet_hub_slot
+      pending = false
+      j = 0
+      n = @hub_out.size
+      while j < n
+        o = @hub_out[j]
+        unless o.empty?
+          off = @hub_off[j]
+          off += HubNative.facet_hub_put(base, me, j, o, off, o.bytesize - off)
+          if off >= o.bytesize
+            if o.bytesize > 65_536
+              @hub_out[j] = "".b
+            else
+              o.clear
+            end
+            @hub_off[j] = 0
+          elsif HubNative.facet_hub_alive(base, j) == 0
+            o.clear # its worker is gone; the next one starts afresh
+            @hub_off[j] = 0
+          else
+            @hub_off[j] = off
+            pending = true
+          end
+        end
+        j += 1
+      end
+      @hub_pending = pending
     end
 
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the
@@ -985,12 +1114,11 @@ module Facet
   # and restarts any that exit unexpectedly (a crash, an abort, an OOM
   # kill), with backoff so a worker that dies at boot cannot spin.
   #
-  # It is also the broadcast hub: every child is connected to it by a
-  # socket pair, and a broadcast record from one child is relayed to all
-  # the others, so WebSocket subscribers on any worker receive it.
+  # It maps the broadcast hub (Facet::Hub) before it forks anything, so
+  # the workers exchange broadcasts directly; it only tells them when one
+  # of them is gone.
   class Supervisor
     JOBS_IDX = 1_000
-    HUB_MAX_BACKLOG = 64 * 1024 * 1024
 
     def initialize(app, lfd, config)
       @app = app
@@ -999,16 +1127,10 @@ module Facet
       @children = {}
       @starts = {}
       @signalled = false
-      @hub_by_idx = {}
-      @hub_conns = {}
-      @pfd = -1
-      @events = IO::Buffer.new(64 * 8)
-      @rbuf = IO::Buffer.new(65536)
-      @pair = IO::Buffer.new(8)
     end
 
     def run
-      @pfd = Native.facet_poller
+      Hub.setup(@cfg.workers)
       @cfg.workers.times { |i| spawn(i) }
       spawn(JOBS_IDX) if Facet.jobs_enabled?
       retire_previous_generation
@@ -1019,7 +1141,7 @@ module Facet
           @signalled = true
           @children.each_key { |pid| signal(pid) }
         end
-        relay(Native.facet_wait(@pfd, @events, 64, 50))
+        sleep 0.05
         while true
           pid, status = begin
             Process.wait2(-1, Process::WNOHANG)
@@ -1030,7 +1152,7 @@ module Facet
           break if pid.nil?
           idx = @children.delete(pid)
           next if idx.nil?
-          drop_hub(idx)
+          hub_gone(idx, pid)
           next if Facet.stopping?
           lived = Native.facet_now_ms - @starts[idx]
           delay = lived < 1000 ? [(backoff[idx] || 50) * 2, 5000].min : 50
@@ -1093,14 +1215,16 @@ module Facet
       lfd = @lfd
       cfg = @cfg
       Facet.before_fork
-      Native.facet_socketpair(@pair)
-      mine = @pair.get_value(:s32, 0)
-      theirs = @pair.get_value(:s32, 4)
-      others = @hub_conns.keys
+      workers = @cfg.workers
       pid = Process.fork do
-        Native.facet_close(mine)
-        others.each { |fd| Native.facet_close(fd) }
-        $facet_hub_fd = theirs
+        # This process's hub slot; a worker's event loop also watches its
+        # wake pipe (the job runner only sends).
+        if idx == JOBS_IDX
+          $facet_hub_slot = workers
+        else
+          $facet_hub_slot = idx
+          $facet_hub_fd = $facet_hub_rfds[idx] if idx < $facet_hub_rfds.size
+        end
         Facet.install_signal_handlers
         if idx == JOBS_IDX
           Native.facet_close(lfd) # the job runner serves no HTTP
@@ -1110,77 +1234,28 @@ module Facet
         end
         exit!(0)
       end
-      Native.facet_close(theirs)
-      hc = Connection.new(mine, Native.facet_now_ms)
-      hc.kind = Connection::KIND_HUB
-      @hub_conns[mine] = hc
-      @hub_by_idx[idx] = mine
-      Native.facet_watch(@pfd, mine, 0)
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms
       Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})")
     end
 
-    def drop_hub(idx)
-      fd = @hub_by_idx.delete(idx)
-      return if fd.nil?
-      @hub_conns.delete(fd)
-      Native.facet_close(fd)
-    end
-
-    def relay(n)
+    # A child is gone: other workers stop queueing for its slot (its
+    # successor starts with an empty ring), and drop the presence entries
+    # it owned (one of them -- the first live worker -- logs it).
+    def hub_gone(idx, pid)
+      base = $facet_hub_base
+      return if base == 0
+      HubNative.facet_hub_set_alive(base, idx, 0) if idx < @cfg.workers
+      logger = -1
       i = 0
-      while i < n
-        fd = @events.get_value(:s32, i * 8)
-        kind = @events.get_value(:s32, i * 8 + 4)
-        c = @hub_conns[fd]
-        if c
-          hub_flush(c) if (kind & 2) != 0
-          hub_read(c) if (kind & 5) != 0
+      while i < @cfg.workers
+        if HubNative.facet_hub_alive(base, i) == 1
+          logger = i
+          break
         end
         i += 1
       end
-    end
-
-    def hub_read(c)
-      r = Native.facet_read(c.fd, @rbuf, 65536)
-      return if r == -1 || r <= 0 # a closed pair is cleaned up when its child is reaped
-      chunk = @rbuf.get_string(0, r)
-      data = c.inbuf.empty? ? chunk : c.inbuf + chunk
-      used = Hub.each_record(data) do |_stream, _payload, raw|
-        @hub_conns.each_value do |other|
-          next if other.fd == c.fd
-          if other.out.bytesize - other.out_off > HUB_MAX_BACKLOG
-            Facet.log("broadcast hub: dropping a message for a stalled child")
-            next
-          end
-          other.out << raw
-        end
-      end
-      c.inbuf = used >= data.bytesize ? "" : data.byteslice(used, data.bytesize - used)
-      @hub_conns.each_value { |other| hub_flush(other) unless other.out.empty? }
-    end
-
-    def hub_flush(c)
-      out = c.out
-      total = out.bytesize
-      while c.out_off < total
-        w = Native.facet_write(c.fd, out, c.out_off, total - c.out_off)
-        if w < 0
-          if w == -1 && !c.write_wait
-            c.write_wait = true
-            Native.facet_watch(@pfd, c.fd, 1)
-          end
-          return
-        end
-        c.out_off += w
-      end
-      out.clear
-      c.out_off = 0
-      if c.write_wait
-        c.write_wait = false
-        Native.facet_watch(@pfd, c.fd, 2)
-      end
+      Hub.publish_blocking("\0presence:down", "#{pid}:#{logger}")
     end
 
     def signal(pid)

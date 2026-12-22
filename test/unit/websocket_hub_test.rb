@@ -115,3 +115,109 @@ class EscapingTest < Facet::TestCase
     assert_equal "plain-value_1.2", Facet::Cookies.escape("plain-value_1.2")
   end
 end
+
+# The Action Cable fast path: whatever it accepts it must read exactly as
+# JSON.parse does; anything else it leaves to JSON.parse.
+class CableScannerTest < Facet::TestCase
+  def scan(text)
+    b = IO::Buffer.new(text.bytesize + 8)
+    b.set_string(text, 3)
+    sc = Facet::CableScanner.new
+    ok = sc.message(b, 3, 3 + text.bytesize)
+    [ok, sc, b]
+  end
+
+  def envelope(data, ident = "{\"channel\":\"C\"}")
+    JSON.generate({ "command" => "message", "identifier" => ident, "data" => data })
+  end
+
+  def test_the_common_message_is_taken_whole
+    data = JSON.generate({ "action" => "echo", "body" => "hello", "id" => 42, "t" => 1_766_400_000_123_456_789,
+                           "neg" => -7, "ok" => true, "no" => false, "nothing" => nil })
+    ok, sc, b = scan(envelope(data))
+    assert ok
+    assert_equal "echo", sc.action
+    assert_equal JSON.parse(data), sc.data
+    assert_equal "{\\\"channel\\\":\\\"C\\\"}", b.get_string(sc.id_off, sc.id_len)
+  end
+
+  def test_keys_in_any_order_and_spaces
+    text = "{ \"data\" : \"{\\\"action\\\": \\\"speak\\\" , \\\"n\\\":1}\" , \"identifier\":\"x\", \"command\":\"message\" }"
+    ok, sc, _b = scan(text)
+    assert ok
+    assert_equal "speak", sc.action
+    assert_equal 1, sc.data["n"]
+  end
+
+  def test_shapes_left_to_json
+    [envelope(JSON.generate({ "action" => "a", "f" => 1.5 })),           # a float
+     envelope(JSON.generate({ "action" => "a", "x" => { "y" => 1 } })),  # nested
+     envelope(JSON.generate({ "action" => "a", "s" => "q\"uote" })),     # an escape inside
+     envelope(JSON.generate({ "action" => "a", "s" => "café" })),        # non-ASCII (UTF-8 check)
+     envelope(JSON.generate({ "action" => 5 })),                         # action not a string
+     envelope(JSON.generate({ "n" => 12_345_678_901_234_567_890 })),     # past 2**63
+     JSON.generate({ "command" => "subscribe", "identifier" => "x" }),   # another command
+     JSON.generate({ "command" => "message", "identifier" => "x", "data" => "{}", "extra" => "1" }),
+     "{\"command\":\"message\",\"identifier\":\"\\q\",\"data\":\"{}\"}",  # a bad escape
+     "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"{}\"} x",   # trailing bytes
+     "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"{\\\"a\"b\\\":1}\"}", # bare quote
+     "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"{\\\"n\\\":01}\"}"].each do |text|
+      ok, _sc, _b = scan(text)
+      refute ok, text
+    end
+  end
+
+  def test_integer_edges
+    ok, sc, _b = scan(envelope("{\"n\":9223372036854775807,\"m\":-9223372036854775807,\"z\":-0}"))
+    assert ok
+    assert_equal 9_223_372_036_854_775_807, sc.data["n"]
+    assert_equal(-9_223_372_036_854_775_807, sc.data["m"])
+    assert_equal 0, sc.data["z"]
+    ok, _sc, _b = scan(envelope("{\"n\":9223372036854775808}"))
+    refute ok
+  end
+
+  def test_empty_data_object
+    ok, sc, _b = scan(envelope("{}"))
+    assert ok
+    assert_equal "", sc.action
+    assert_empty sc.data
+  end
+end
+
+# The shared-memory rings between workers.
+class HubRingTest < Facet::TestCase
+  def test_bytes_round_trip_and_wrap
+    base = Facet::HubNative.facet_hub_create(3, 2, 4096)
+    refute_equal 0, base
+    buf = IO::Buffer.new(8192)
+    msg = "x" * 1000 + "end"
+    got = +""
+    10.times do
+      w = Facet::HubNative.facet_hub_put(base, 2, 1, msg, 0, msg.bytesize)
+      assert_equal msg.bytesize, w
+      n = Facet::HubNative.facet_hub_get(base, 1, 2, buf, 8192)
+      got << buf.get_string(0, n)
+    end
+    assert_equal msg * 10, got
+    assert_equal 0, Facet::HubNative.facet_hub_get(base, 1, 2, buf, 8192)
+  end
+
+  def test_a_full_ring_takes_what_fits
+    base = Facet::HubNative.facet_hub_create(2, 2, 4096)
+    big = "y" * 5000
+    assert_equal 4096, Facet::HubNative.facet_hub_put(base, 0, 1, big, 0, 5000)
+    assert_equal 0, Facet::HubNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+    buf = IO::Buffer.new(8192)
+    assert_equal 4096, Facet::HubNative.facet_hub_get(base, 1, 0, buf, 8192)
+    assert_equal 904, Facet::HubNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+  end
+
+  def test_reset_drops_what_a_dead_receiver_left
+    base = Facet::HubNative.facet_hub_create(2, 2, 4096)
+    Facet::HubNative.facet_hub_put(base, 0, 1, "stale", 0, 5)
+    Facet::HubNative.facet_hub_reset(base, 1)
+    buf = IO::Buffer.new(64)
+    assert_equal 0, Facet::HubNative.facet_hub_get(base, 1, 0, buf, 64)
+  end
+end

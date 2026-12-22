@@ -597,29 +597,102 @@ module Facet
     nil
   end
 
-  # Records between a worker and the supervisor:
+  # A record for every other worker: from an event loop at the end of this
+  # pass, elsewhere at once.
+  #: (String, String) -> void
+  def self.hub_send(stream, payload)
+    l = $facet_loop
+    if l
+      l.hub_publish(stream, payload)
+    else
+      Hub.publish_blocking(stream, payload)
+    end
+  end
+
+  # Hub records whose stream starts with a NUL byte are the framework's
+  # own (presence replicas); facet/presence redefines these.
+  def self.hub_control(stream, payload)
+    nil
+  end
+
+  # A worker's event loop joined the hub (facet/presence asks the others
+  # for their state).
+  def self.hub_joined
+    nil
+  end
+
+  $facet_hub_base = 0    # the shared mapping (0: no hub: one process)
+  $facet_hub_slot = -1   # this process's producer slot
+  $facet_hub_workers = 0 # consumer slots (one per worker)
+  $facet_hub_rfds = [-1] # each worker's wake pipe (read end), by slot
+  $facet_hub_rfds.pop
+
+  # The broadcast hub: worker processes exchange broadcasts directly,
+  # through memory the master maps before it forks them -- one ring per
+  # (sender, receiver) pair and a wake pipe per worker, so a broadcast
+  # costs a copy into each ring and at most one pipe write per receiver
+  # that is not already awake; the master is not on the path. Records:
   #   "<stream bytes>:<payload bytes>\n<stream><payload>"
   module Hub
+    RING = 256 * 1024 # bytes per (sender, receiver) ring; a power of two
+    MAX_BACKLOG = 64 * 1024 * 1024 # queued for one stalled receiver, then dropped
+
+    # In the master, before any fork: slots 0..workers-1 are the workers,
+    # `workers` the job runner, `workers + 1` the master itself.
+    #: (Integer) -> void
+    def self.setup(workers)
+      return if workers <= 0
+      base = HubNative.facet_hub_create(workers + 2, workers, RING)
+      return if base == 0
+      pair = IO::Buffer.new(8)
+      rfds = [-1]
+      rfds.pop
+      i = 0
+      while i < workers
+        return if HubNative.facet_pipe(pair) < 0
+        rfds << pair.get_value(:s32, 0)
+        HubNative.facet_hub_set_wake(base, i, pair.get_value(:s32, 4))
+        i += 1
+      end
+      $facet_hub_base = base
+      $facet_hub_workers = workers
+      $facet_hub_rfds = rfds
+      $facet_hub_slot = workers + 1
+    end
+
+    #: () -> bool
+    def self.enabled?
+      $facet_hub_base != 0
+    end
+
+    #: (String, String) -> String
     def self.record(stream, payload)
       "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
     end
 
-    # For processes without an event loop (the job runner).
+    # For processes without an event loop (the job runner, the master):
+    # waits (briefly) for room in each worker's ring.
+    #: (String, String) -> void
     def self.publish_blocking(stream, payload)
-      fd = $facet_hub_fd
-      return if fd.nil? || fd < 0
+      base = $facet_hub_base
+      return if base == 0
       rec = record(stream, payload)
-      off = 0
-      tries = 0
-      while off < rec.bytesize
-        w = Native.facet_write(fd, rec, off, rec.bytesize - off)
-        if w < 0
-          break if w == -2 || tries > 2000
-          tries += 1
-          sleep 0.001
-        else
-          off += w
+      len = rec.bytesize
+      me = $facet_hub_slot
+      j = 0
+      while j < $facet_hub_workers
+        if j != me && HubNative.facet_hub_alive(base, j) == 1
+          off = 0
+          tries = 0
+          while off < len && tries <= 2000
+            off += HubNative.facet_hub_put(base, me, j, rec, off, len - off)
+            if off < len
+              tries += 1
+              sleep 0.001
+            end
+          end
         end
+        j += 1
       end
     end
 
@@ -644,6 +717,156 @@ module Facet
       end
       off
     end
+  end
+
+  module HubNative
+    ffi_source <<~C
+      #include <sys/types.h>
+      #include <sys/mman.h>
+      #include <unistd.h>
+      #include <fcntl.h>
+      #include <errno.h>
+      #include <string.h>
+      #include <stdint.h>
+
+      /* The broadcast hub's shared memory, mapped by the master before it
+         forks anything, so every worker (and every restarted one) sees the
+         same pages. One single-producer/single-consumer byte ring per
+         (producer slot, consumer slot); each consumer has a wake pipe and a
+         "wake pending" flag, so a producer writes to the pipe only when the
+         consumer is not already due to look. Rings carry Hub records; a
+         producer publishes `head` only after whole records, so a producer
+         killed mid-write leaves nothing visible. */
+      typedef struct { uint64_t magic, nprod, ncons, ring; } facet_hub_hdr;
+      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad[13]; } facet_hub_cons;
+      typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } facet_hub_ring;
+
+      static facet_hub_hdr *facet_hub_h(long base) { return (facet_hub_hdr *)(intptr_t)base; }
+      static facet_hub_cons *facet_hub_c(long base, long cons) {
+        return (facet_hub_cons *)((char *)(intptr_t)base + 64) + cons;
+      }
+      static facet_hub_ring *facet_hub_r(long base, long prod, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        return (facet_hub_ring *)((char *)(intptr_t)base + 64 + 64 * h->ncons) + prod * h->ncons + cons;
+      }
+      static char *facet_hub_d(long base, long prod, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        char *rings = (char *)(intptr_t)base + 64 + 64 * h->ncons + sizeof(facet_hub_ring) * h->nprod * h->ncons;
+        size_t off = (size_t)(prod * h->ncons + cons) * h->ring;
+        return rings + ((size_t)(((uintptr_t)rings + 16383) & ~(uintptr_t)16383) - (size_t)(uintptr_t)rings) + off;
+      }
+
+      long facet_hub_create(long nprod, long ncons, long ring) {
+        size_t meta = 64 + 64 * (size_t)ncons + sizeof(facet_hub_ring) * (size_t)(nprod * ncons) + 16384;
+        size_t total = meta + (size_t)(nprod * ncons) * (size_t)ring;
+        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) return 0;
+        facet_hub_hdr *h = p;
+        h->magic = 0x46616365744875ULL; h->nprod = (uint64_t)nprod; h->ncons = (uint64_t)ncons; h->ring = (uint64_t)ring;
+        for (long i = 0; i < ncons; i++) facet_hub_c((long)(intptr_t)p, i)->wake_fd = -1;
+        return (long)(intptr_t)p;
+      }
+
+      long facet_hub_set_wake(long base, long cons, long fd) { facet_hub_c(base, cons)->wake_fd = (int32_t)fd; return 0; }
+      long facet_hub_set_alive(long base, long cons, long v) {
+        __atomic_store_n(&facet_hub_c(base, cons)->alive, (uint32_t)v, __ATOMIC_SEQ_CST); return 0;
+      }
+      long facet_hub_alive(long base, long cons) { return __atomic_load_n(&facet_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
+
+      /* Makes sure consumer `cons` looks at its rings soon. */
+      long facet_hub_wake(long base, long cons) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        if (__atomic_exchange_n(&c->pending, 1, __ATOMIC_SEQ_CST)) return 0;
+        if (c->wake_fd < 0) return 0;
+        char x = 1;
+        ssize_t w = write(c->wake_fd, &x, 1);
+        (void)w;
+        return 1;
+      }
+
+      /* The consumer is about to look: producers that publish from now on wake it again. */
+      long facet_hub_awake(long base, long cons) {
+        __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* Copies as much of s[off, len) as fits; answers the bytes taken. Wakes
+         the consumer when anything was written; when not everything fit the
+         ring is marked blocked, and the consumer wakes the producer once it
+         has made room. */
+      long facet_hub_put(long base, long prod, long cons, const char *s, long off, long len) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        facet_hub_ring *r = facet_hub_r(base, prod, cons);
+        uint64_t size = h->ring;
+        uint64_t head = r->head;
+        uint64_t tail = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
+        uint64_t room = size - (head - tail);
+        uint64_t n = (uint64_t)len < room ? (uint64_t)len : room;
+        if (n < (uint64_t)len) __atomic_store_n(&r->blocked, 1, __ATOMIC_SEQ_CST);
+        if (n == 0) return 0;
+        char *d = facet_hub_d(base, prod, cons);
+        uint64_t at = head & (size - 1);
+        uint64_t first = size - at < n ? size - at : n;
+        memcpy(d + at, s + off, first);
+        if (n > first) memcpy(d, s + off + first, n - first);
+        __atomic_store_n(&r->head, head + n, __ATOMIC_SEQ_CST);
+        facet_hub_wake(base, cons);
+        return (long)n;
+      }
+
+      /* Copies up to cap waiting bytes of ring (prod -> cons) into buf. */
+      long facet_hub_get(long base, long cons, long prod, void *buf, long cap) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        facet_hub_ring *r = facet_hub_r(base, prod, cons);
+        uint64_t size = h->ring;
+        uint64_t tail = r->tail;
+        uint64_t head = __atomic_load_n(&r->head, __ATOMIC_SEQ_CST);
+        uint64_t n = head - tail;
+        if (n == 0) return 0;
+        if (n > (uint64_t)cap) n = (uint64_t)cap;
+        char *d = facet_hub_d(base, prod, cons);
+        uint64_t at = tail & (size - 1);
+        uint64_t first = size - at < n ? size - at : n;
+        memcpy(buf, d + at, first);
+        if (n > first) memcpy((char *)buf + first, d, n - first);
+        __atomic_store_n(&r->tail, tail + n, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&r->blocked, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&r->blocked, 0, __ATOMIC_SEQ_CST) &&
+            prod < (long)h->ncons)
+          facet_hub_wake(base, prod);
+        return (long)n;
+      }
+
+      /* A (re)started consumer: whatever its predecessor left unread is stale. */
+      long facet_hub_reset(long base, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        for (long p = 0; p < (long)h->nprod; p++) {
+          facet_hub_ring *r = facet_hub_r(base, p, cons);
+          __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+        }
+        __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
+      long facet_pipe(void *out) {
+        int fds[2];
+        if (pipe(fds) < 0) return -1;
+        for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
+        ((int32_t *)out)[0] = fds[0]; ((int32_t *)out)[1] = fds[1];
+        return 0;
+      }
+    C
+
+    ffi_func :facet_hub_create, [:long, :long, :long], :long
+    ffi_func :facet_hub_set_wake, [:long, :long, :long], :long
+    ffi_func :facet_hub_set_alive, [:long, :long, :long], :long
+    ffi_func :facet_hub_alive, [:long, :long], :long
+    ffi_func :facet_hub_wake, [:long, :long], :long
+    ffi_func :facet_hub_awake, [:long, :long], :long
+    ffi_func :facet_hub_put, [:long, :long, :long, :str, :long, :long], :long
+    ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
+    ffi_func :facet_hub_reset, [:long, :long], :long
+    ffi_func :facet_pipe, [:ptr], :long
   end
 
   # The Action Cable fast path: a small scanner over the unmasked frame in
