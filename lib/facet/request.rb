@@ -115,6 +115,7 @@ module Facet
   #   4xx/5xx  the bytes are not an acceptable request (answer and close)
   class Parser
     VERBS = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    MAX_CHUNK_LINE = 4096
 
     attr_reader :status #: Integer
     attr_reader :next_off #: Integer
@@ -264,6 +265,12 @@ module Facet
       len = data.bytesize
       while true
         nl = data.index("\r\n", pos)
+        # A chunk-size line (with extensions) is short; one that never ends
+        # would otherwise grow the connection's buffer without bound.
+        if (nl.nil? && len - pos > MAX_CHUNK_LINE) || (nl && nl - pos > MAX_CHUNK_LINE)
+          @status = 400
+          return nil
+        end
         unless nl
           @status = 1
           return nil
@@ -280,6 +287,11 @@ module Facet
         pos = nl + 2
         if size == 0
           t = data.index("\r\n\r\n", pos - 2)
+          # Trailer fields count against the header limit.
+          if (t.nil? && len - pos > @max_header) || (t && t - pos > @max_header)
+            @status = 431
+            return nil
+          end
           unless t
             @status = 1
             return nil
@@ -293,6 +305,12 @@ module Facet
         end
         if len < pos + size + 2
           @status = 1
+          return nil
+        end
+        # The chunk data must be followed by CRLF; anything else means the
+        # framing is not what the client meant (or a smuggling attempt).
+        unless data.getbyte(pos + size) == 13 && data.getbyte(pos + size + 1) == 10
+          @status = 400
           return nil
         end
         out << data.byteslice(pos, size)
