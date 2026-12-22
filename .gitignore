@@ -6,3 +6,4 @@ bench/rust-actix/target/
 tmp/
 cli/config.rb
 bin/
+.claude/
