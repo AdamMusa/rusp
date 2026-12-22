@@ -47,6 +47,19 @@ def rss_mb(pids)
   `ps -o rss= -p #{pids.join(",")} 2>/dev/null`.split.sum(&:to_i) / 1024.0
 end
 
+# RSS once it has stopped moving (a server that forks workers, or warms up
+# after its port opens, is measured idle, not half-booted).
+def settled_rss(pid)
+  prev = rss_mb(tree(pid))
+  10.times do
+    sleep 0.5
+    cur = rss_mb(tree(pid))
+    return cur if (cur - prev).abs < 0.2
+    prev = cur
+  end
+  prev
+end
+
 def wsload(port, *args)
   IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{port}", *args], err: [:child, :out], &:read).force_encoding("UTF-8")
 end
@@ -113,13 +126,13 @@ SERVERS.each do |s|
     end
   end
   sleep 1
-  r[:idle] = rss_mb(tree(pid))
+  r[:idle] = settled_rss(pid)
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
   sleep 1 while `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 2000
-  hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "8s"], err: [:child, :out])
+  hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "12s"], err: [:child, :out])
   Timeout.timeout(120) { sleep 0.2 until (hold.gets.to_s.include?("holding")) }
   sleep 1
-  r[:held] = rss_mb(tree(pid))
+  r[:held] = settled_rss(pid)
   r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
   $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
   hold.read

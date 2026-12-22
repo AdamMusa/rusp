@@ -982,9 +982,10 @@ module Facet
     def key(b, p, n)
       keys = @keys
       i = 0
+      first = n > 0 ? b.get_value(:U8, p) : -1
       while i < keys.size
         k = keys[i]
-        return k if same?(b, p, n, k)
+        return k if k.bytesize == n && (n == 0 || k.getbyte(0) == first) && same?(b, p, n, k)
         i += 1
       end
       k = b.get_string(p, n).force_encoding(Encoding::UTF_8).freeze
@@ -996,14 +997,15 @@ module Facet
     # scanner can take whole.
     #: (IO::Buffer, Integer, Integer) -> bool
     def message(b, p, e)
-      i = ws(b, p, e)
+      i = p
+      i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
       return false unless i < e && b.get_value(:U8, i) == 123 # {
       i += 1
       cmd = false
       data = false
       @id_off = -1
       while true
-        i = ws(b, i, e)
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
         return false unless i < e && b.get_value(:U8, i) == 34 # "
         ks = i + 1
         i = ks
@@ -1015,9 +1017,11 @@ module Facet
         end
         return false unless i < e
         kn = i - ks
-        i = ws(b, i + 1, e)
+        i += 1
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
         return false unless i < e && b.get_value(:U8, i) == 58 # :
-        i = ws(b, i + 1, e)
+        i += 1
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
         return false unless i < e && b.get_value(:U8, i) == 34 # string values only
         vs = i + 1
         if kn == 4 && same?(b, ks, 4, "data")
@@ -1051,7 +1055,7 @@ module Facet
             return false
           end
         end
-        i = ws(b, i, e)
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
         return false unless i < e
         c = b.get_value(:U8, i)
         i += 1
@@ -1109,10 +1113,12 @@ module Facet
     # shape this scanner takes).
     #: (IO::Buffer, Integer, Integer) -> Integer
     def data_object(b, p, e)
-      i = sp(b, p, e)
+      i = p
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
       return -1 unless i < e && b.get_value(:U8, i) == 123
       h = CableScanner.table
-      i = sp(b, i + 1, e)
+      i += 1
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
       if i < e && b.get_value(:U8, i) == 125
         i += 1
       else
@@ -1123,9 +1129,11 @@ module Facet
           i = inner_string_end(b, ks, e)
           return -1 if i < 0
           k = key(b, ks, i - ks)
-          i = sp(b, i + 2, e)
+          i += 2
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
           return -1 unless i < e && b.get_value(:U8, i) == 58
-          i = sp(b, i + 1, e)
+          i += 1
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
           return -1 unless i < e
           c = b.get_value(:U8, i)
           if c == 92 # a string
@@ -1167,19 +1175,19 @@ module Facet
           else
             return -1
           end
-          i = sp(b, i, e)
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
           return -1 unless i < e
           c = b.get_value(:U8, i)
           i += 1
           if c == 44
-            i = sp(b, i, e)
+            i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
             next
           end
           return -1 unless c == 125
           break
         end
       end
-      i = sp(b, i, e)
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
       return -1 unless i < e && b.get_value(:U8, i) == 34 # the data string's closing quote
       a = h["action"]
       if a.nil?
