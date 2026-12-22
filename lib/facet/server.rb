@@ -198,6 +198,7 @@ module Facet
       @corked_spare = ConnList.new
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
+      @ws_sink = "".b # where frames for a socket being cut off go
       @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
       @scanner = CableScanner.new
       @heads = Params.table # interned request heads of WebSockets (see cable_intern_head)
@@ -500,7 +501,7 @@ module Facet
         if c.kind == Connection::KIND_WEBSOCKET
           # Slow consumers: a socket that has not drained for the write
           # timeout, or whose queue passed 8 MB, is cut loose.
-          doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > 8 * 1024 * 1024
+          doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
           next
         end
         if c.write_wait
@@ -526,6 +527,7 @@ module Facet
     # holds no buffer of its own.
     WS_IDLE_OUT = "".b.freeze
     WS_NO_INPUT = "".b.freeze
+    WS_MAX_QUEUE = 8 * 1024 * 1024 # queued for one socket that is not reading: cut it off
 
     public
 
@@ -589,6 +591,13 @@ module Facet
       if out.equal?(WS_IDLE_OUT)
         out = @out_pool.pop || "".b
         c.out = out
+      elsif out.bytesize > WS_MAX_QUEUE
+        # A slow consumer: nothing more is queued for it, and the end of
+        # this pass closes it (ws_flush).
+        c.closing = true
+        sink = @ws_sink
+        sink.clear
+        return sink
       end
       out
     end
@@ -947,6 +956,10 @@ module Facet
     def ws_flush(c)
       out = c.out
       total = out.bytesize
+      if total > WS_MAX_QUEUE
+        close(c)
+        return
+      end
       off = c.out_off
       fd = c.fd
       while off < total
