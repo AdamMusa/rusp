@@ -26,7 +26,6 @@
 #   validator.rb           Facet::Validator (Laravel-style param validation)
 require "sqlite3"
 require "securerandom"
-require "openssl"
 
 $facet_loading_row = false
 
@@ -1314,26 +1313,11 @@ module Facet
     end
   end
 
-  # has_secure_password: PBKDF2-HMAC-SHA256 digests in a `password_digest`
-  # column. `include Facet::SecurePassword` in the model.
-  module SecurePassword
-    ITERATIONS = 120_000
-
-    def password=(plain)
-      @password_plain = plain.to_s
-      return if plain.nil? || plain.to_s.empty?
-      salt = SecureRandom.hex(16)
-      dk = OpenSSL::PKCS5.pbkdf2_hmac(plain.to_s, salt, ITERATIONS, 32, "sha256").unpack1("H*")
-      write_attribute("password_digest", "pbkdf2$#{ITERATIONS}$#{salt}$#{dk}")
-    end
-
-    def authenticate(plain)
-      parts = read_attribute("password_digest").to_s.split("$")
-      return false unless parts.size == 4 && parts[0] == "pbkdf2"
-      dk = OpenSSL::PKCS5.pbkdf2_hmac(plain.to_s, parts[2], parts[1].to_i, 32, "sha256").unpack1("H*")
-      OpenSSL.fixed_length_secure_compare(dk, parts[3]) ? self : false
-    end
-  end
+  # has_secure_password lives in facet/bcrypt (bcrypt digests, with
+  # verification of older pbkdf2 ones), in C: `facet build` loads it when
+  # a model uses SecurePassword. It is kept out of here so database apps
+  # do not link Spinel's openssl package, which pulls in the threaded
+  # runtime.
 end
 
 require_relative "record_relation"
