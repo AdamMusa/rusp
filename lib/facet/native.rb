@@ -206,6 +206,27 @@ module Facet
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
+
+      /* Signals, handled in C: TERM/INT ask for a graceful stop, HUP for a
+         zero-downtime reload, PIPE is ignored. The handlers only set a
+         flag the loops read. (A Ruby `trap` anywhere in the program makes
+         Spinel assume Ruby may run during any C call, so it copies every
+         String it hands to C -- the whole output buffer on every write.) */
+      #include <signal.h>
+      static volatile sig_atomic_t facet_sig_stop_v = 0, facet_sig_reload_v = 0;
+      static void facet_on_stop(int s) { (void)s; facet_sig_stop_v = 1; }
+      static void facet_on_reload(int s) { (void)s; facet_sig_reload_v = 1; }
+      long facet_signals_install(void) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
+        sa.sa_handler = facet_on_stop;
+        sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
+        sa.sa_handler = facet_on_reload; sigaction(SIGHUP, &sa, NULL);
+        sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
+        return 0;
+      }
+      long facet_sig_stop(void) { return facet_sig_stop_v; }
+      long facet_sig_reload(void) { return facet_sig_reload_v; }
+      long facet_sig_reload_clear(void) { facet_sig_reload_v = 0; return 0; }
     C
 
     ffi_func :facet_listen, [:str, :long, :long], :long
@@ -223,5 +244,9 @@ module Facet
     ffi_func :facet_rl_hit, [:long, :long, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
+    ffi_func :facet_signals_install, [], :long
+    ffi_func :facet_sig_stop, [], :long
+    ffi_func :facet_sig_reload, [], :long
+    ffi_func :facet_sig_reload_clear, [], :long
   end
 end

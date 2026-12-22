@@ -158,24 +158,32 @@ module Facet
         ev = @events
         bf = @by_fd
         while i < n
-          fd = ev.get_value(:s32, i * 8)
-          kind = ev.get_value(:s32, i * 8 + 4)
-          if fd == @lfd
-            accept_all(now) if @accepting
-          elsif fd >= 0 && fd < bf.size
-            c = bf[fd]
-            if c
-              begin
-                flush(c) if (kind & 2) != 0 && c.write_wait
-                readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
-              rescue => e
-                # Fault isolation: one connection's failure is its own.
-                Facet.log_error(e, "connection #{fd}")
-                close(c)
+          # One rescue frame per wake-up, not per event: an error closes the
+          # connection whose event raised it, and the pass goes on.
+          c = nil
+          fd = -1
+          begin
+            while i < n
+              fd = ev.get_value(:s32, i * 8)
+              kind = ev.get_value(:s32, i * 8 + 4)
+              c = nil
+              if fd == @lfd
+                accept_all(now) if @accepting
+              elsif fd >= 0 && fd < bf.size
+                c = bf[fd]
+                if c
+                  flush(c) if (kind & 2) != 0 && c.write_wait
+                  readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
+                end
               end
+              i += 1
             end
+          rescue => e
+            # Fault isolation: one connection's failure is its own.
+            Facet.log_error(e, "connection #{fd}")
+            close(c) if c
+            i += 1
           end
-          i += 1
         end
         uncork unless @corked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) || now >= @drain_deadline)
@@ -299,8 +307,14 @@ module Facet
     def flush(c)
       out = c.out
       total = out.bytesize
+      fd = c.fd
       while c.out_off < total
-        w = Native.facet_write(c.fd, out, c.out_off, total - c.out_off)
+        # Every argument a plain local: then Spinel hands C the String's
+        # own bytes. With an expression among them it passed a copy of the
+        # whole output buffer, made for every write.
+        off = c.out_off
+        len = total - off
+        w = Native.facet_write(fd, out, off, len)
         if w == -1
           unless c.write_wait
             c.write_wait = true
@@ -787,7 +801,7 @@ module Facet
       retire_previous_generation
       backoff = {}
       until @children.empty?
-        reexec if $facet_reload && !Facet.stopping?
+        reexec if Facet.reload_requested? && !Facet.stopping?
         if Facet.stopping? && !@signalled
           @signalled = true
           @children.each_key { |pid| signal(pid) }
@@ -827,7 +841,7 @@ module Facet
     # Connections keep being accepted throughout. A binary that does not
     # boot (`--check`) is not exec'd; the old one keeps serving.
     def reexec
-      $facet_reload = false
+      Facet.reload_done
       bin = $0
       unless system(bin, "--check")
         Facet.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")

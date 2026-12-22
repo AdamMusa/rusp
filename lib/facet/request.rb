@@ -33,10 +33,10 @@ module Facet
       @head_len = head_len
       @body = body
       @keep_alive = keep_alive
-      q = target.index("?")
+      q = target.byteindex("?")
       if q
-        @path = target[0, q]
-        @query_string = target[(q + 1)..] || ""
+        @path = target.byteslice(0, q).to_s
+        @query_string = target.byteslice(q + 1, target.bytesize - q - 1).to_s
       else
         @path = target
         @query_string = ""
@@ -375,17 +375,17 @@ module Facet
       while off + 1 < len && data.getbyte(off) == 13 && data.getbyte(off + 1) == 10
         off += 2
       end
-      e = data.index("\r\n\r\n", off)
+      e = data.byteindex("\r\n\r\n", off)
       unless e
         @status = (len - off > @max_header) ? 431 : 1
         return nil
       end
       return refuse(431) if e - off > @max_header
 
-      le = data.index("\r\n", off)
-      sp1 = data.index(" ", off)
+      le = data.byteindex("\r\n", off)
+      sp1 = data.byteindex(" ", off)
       return refuse(400) if sp1.nil? || sp1 > le || sp1 == off # no method
-      sp2 = data.index(" ", sp1 + 1)
+      sp2 = data.byteindex(" ", sp1 + 1)
       return refuse(400) if sp2.nil? || sp2 > le
       verb = intern_verb(data, off, sp1 - off)
       return refuse(400) if verb.nil?
@@ -408,11 +408,11 @@ module Facet
       chunked = false
       pos = le + 2
       while pos < e
-        nl = data.index("\r\n", pos)
+        nl = data.byteindex("\r\n", pos)
         nl = e if nl.nil? || nl > e
         c0 = data.getbyte(pos)
         if c0 == 67 || c0 == 99 || c0 == 84 || c0 == 116 # C c T t
-          colon = data.index(":", pos)
+          colon = data.byteindex(":", pos)
           if colon && colon < nl
             name = data.byteslice(pos, colon - pos).downcase
             if name.end_with?(" ") || name.end_with?("\t")
@@ -475,8 +475,16 @@ module Facet
     # bytes in it would reach routing as a binary, non-UTF-8 String.
     #: (String, Integer, Integer) -> String?
     def intern_verb(data, off, n)
-      VERBS.each do |v|
+      c = data.getbyte(off)
+      if n == 3 && c == 71 && data.getbyte(off + 1) == 69 && data.getbyte(off + 2) == 84
+        return "GET"
+      end
+      i = 0
+      nv = VERBS.size
+      while i < nv
+        v = VERBS[i]
         return v if v.bytesize == n && same_bytes?(data, off, v)
+        i += 1
       end
       m = data.byteslice(off, n).to_s
       return nil unless m.match?(/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/)
@@ -506,7 +514,7 @@ module Facet
       out = +""
       len = data.bytesize
       while true
-        nl = data.index("\r\n", pos)
+        nl = data.byteindex("\r\n", pos)
         # A chunk-size line (with extensions) is short; one that never ends
         # would otherwise grow the connection's buffer without bound.
         if (nl.nil? && len - pos > MAX_CHUNK_LINE) || (nl && nl - pos > MAX_CHUNK_LINE)
@@ -533,7 +541,7 @@ module Facet
         size = size_s.to_i(16)
         pos = nl + 2
         if size == 0
-          t = data.index("\r\n\r\n", pos - 2)
+          t = data.byteindex("\r\n\r\n", pos - 2)
           # Trailer fields count against the header limit.
           if (t.nil? && len - pos > @max_header) || (t && t - pos > @max_header)
             @status = 431

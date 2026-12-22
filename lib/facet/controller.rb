@@ -276,41 +276,15 @@ module Facet
       @cookies = nil
       @session = nil
       @flash = nil
+      # No rescue_from for this route: no rescue frame either (the app's
+      # dispatch maps exceptions to error responses).
+      if route.rescues.empty?
+        facet_run(request, route)
+        facet_finalize
+        return @response
+      end
       begin
-        unless BASIC_AUTH_RULES.empty?
-          ba = APP.basic_auth_rule(route)
-          if ba && !facet_basic_auth_ok?(ba)
-            request_http_basic_authentication(ba.realm)
-            facet_finalize
-            return @response
-          end
-        end
-        verify_authenticity_token if route.csrf && !request.get? && !request.head?
-        if !route.rate_limits.empty? && facet_rate_limited?(route)
-          facet_finalize
-          return @response
-        end
-        bef = route.before
-        unless bef.empty?
-          bef.each do |cb|
-            facet_callback(cb)
-            if @performed # a before_action that renders halts the chain
-              facet_finalize
-              return @response
-            end
-          end
-        end
-        facet_action(route.action_id)
-        aft = route.after
-        aft.each { |cb| facet_callback(cb) } unless aft.empty?
-        unless @performed
-          # Implicit render, as in Rails: posts#index renders posts/index.
-          if facet_view?(@controller_path + "/" + @action_name)
-            render(@action_name)
-          else
-            head(:no_content)
-          end
-        end
+        facet_run(request, route)
       rescue => e
         rules = route.rescues
         i = 0
@@ -324,6 +298,48 @@ module Facet
       end
       facet_finalize
       @response
+    end
+
+    # Authentication, CSRF, rate limits, callbacks, the action, and the
+    # implicit render.
+    #: (Facet::Request, Facet::Route) -> void
+    def facet_run(request, route)
+      unless BASIC_AUTH_RULES.empty?
+        ba = APP.basic_auth_rule(route)
+        if ba && !facet_basic_auth_ok?(ba)
+          request_http_basic_authentication(ba.realm)
+          return
+        end
+      end
+      verify_authenticity_token if route.csrf && !request.get? && !request.head?
+      return if !route.rate_limits.empty? && facet_rate_limited?(route)
+      bef = route.before
+      unless bef.empty?
+        j = 0
+        nb = bef.size
+        while j < nb
+          facet_callback(bef[j])
+          return if @performed # a before_action that renders halts the chain
+          j += 1
+        end
+      end
+      facet_action(route.action_id)
+      aft = route.after
+      unless aft.empty?
+        j = 0
+        na = aft.size
+        while j < na
+          facet_callback(aft[j])
+          j += 1
+        end
+      end
+      return if @performed
+      # Implicit render, as in Rails: posts#index renders posts/index.
+      if facet_view?(@controller_path + "/" + @action_name)
+        render(@action_name)
+      else
+        head(:no_content)
+      end
     end
 
     def facet_finalize

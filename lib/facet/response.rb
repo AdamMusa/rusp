@@ -196,6 +196,10 @@ module Facet
   end
 
   class Response
+    # Content-Length values of small bodies, made once: no Integer#to_s
+    # (an allocation) per response.
+    LENGTHS = Array.new(4096) { |i| i.to_s }
+
     attr_accessor :status #: Integer
     attr_accessor :body #: String
     attr_accessor :content_type #: String
@@ -319,7 +323,8 @@ module Facet
         else
           out << "Content-Type: " << ct << "\r\nContent-Length: "
         end
-        out << @body.bytesize.to_s
+        n = @body.bytesize
+        out << (n < 4096 ? LENGTHS[n] : n.to_s)
       end
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive

@@ -24,10 +24,12 @@ module Facet
 
     # Built lazily: an action that never reads params never pays for
     # parsing the query string or body.
-    #: (Facet::Request?, Hash[String, String]) -> void
+    # (nil route params mean none; the framework passes NONE, which keeps
+    # the table typed.)
+    #: (Facet::Request?, Hash[String, String]?) -> void
     def initialize(request, route_params)
       @request = request
-      @route_params = route_params
+      @route_params = route_params.nil? ? NONE : route_params
       @table = nil
       @file_keys = nil
       @file_vals = nil
