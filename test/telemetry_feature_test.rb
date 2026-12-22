@@ -425,6 +425,10 @@ class TelemetryTest < Minitest::Test
     assert css
     assert_equal "200", get(css, auth: false).code
     refute_match(%r{https?://}, page.gsub(%r{http://www\.w3\.org/2000/svg}, ""))
+    # /facet/jobs (the monitor's JSON side) is mounted with the dashboard, behind the same rules.
+    assert_equal "401", get("/facet/jobs", auth: false).code
+    jobs = JSON.parse(get("/facet/jobs").body)
+    assert jobs.key?("counts") && jobs.key?("paused")
     # The fragment endpoint (fallback polling) answers the page body only.
     frag = get("/facet/dashboard/metrics?fragment=1")
     assert_equal "200", frag.code

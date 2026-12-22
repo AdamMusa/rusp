@@ -812,15 +812,15 @@ module Facet
     every 1000, :tick
 
     def mount(params)
-      @dash_page = params[:page].to_s
+      @dash_page = "#{params[:page]}"
       o = Params.table
       Dashboard::OPTION_KEYS.each do |k|
-        v = params[k].to_s
+        v = "#{params[k]}"
         o[k] = v unless v.empty?
       end
-      o["csrf"] = params[:csrf].to_s
+      o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
-      @dash_ts = params[:ts].to_s.to_i
+      @dash_ts = "#{params[:ts]}".to_i
     end
 
     def facet_dispatch(name, params)
@@ -885,46 +885,46 @@ module Facet
     end
 
     def page
-      name = params[:page].to_s
+      name = "#{params[:page]}"
       return head(:not_found) unless Dashboard::PAGES.any? { |p| p[0] == name }
       facet_dashboard_page(name)
     end
 
     def trace
-      facet_dashboard_page("traces", "trace", params[:id].to_s)
+      facet_dashboard_page("traces", "trace", "#{params[:id]}")
     end
 
     def job
-      facet_dashboard_page("jobs", "job", params[:id].to_s)
+      facet_dashboard_page("jobs", "job", "#{params[:id]}")
     end
 
     def retry_job
-      ok = Dashboard.job_action("retry", params[:id].to_s)
+      ok = Dashboard.job_action("retry", "#{params[:id]}")
       redirect_to Dashboard::BASE + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
     end
 
     def discard_job
-      ok = Dashboard.job_action("discard", params[:id].to_s)
-      redirect_to Dashboard::BASE + "/jobs?state=" + params[:state].to_s, notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
+      ok = Dashboard.job_action("discard", "#{params[:id]}")
+      redirect_to Dashboard::BASE + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
     end
 
     def retry_all
-      n = Dashboard.bulk_action("retry", params[:queue].to_s)
+      n = Dashboard.bulk_action("retry", "#{params[:queue]}")
       redirect_to Dashboard::BASE + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
     end
 
     def discard_all
-      n = Dashboard.bulk_action("discard", params[:queue].to_s)
+      n = Dashboard.bulk_action("discard", "#{params[:queue]}")
       redirect_to Dashboard::BASE + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
     end
 
     def pause_queue
-      Dashboard.queue_action("pause", params[:queue].to_s)
+      Dashboard.queue_action("pause", "#{params[:queue]}")
       redirect_to Dashboard::BASE + "/jobs", notice: "Queue #{params[:queue]} paused."
     end
 
     def resume_queue
-      Dashboard.queue_action("resume", params[:queue].to_s)
+      Dashboard.queue_action("resume", "#{params[:queue]}")
       redirect_to Dashboard::BASE + "/jobs", notice: "Queue #{params[:queue]} resumed."
     end
 
@@ -939,14 +939,14 @@ module Facet
       $facet_tm_quiet = true
       o = Params.table
       Dashboard::OPTION_KEYS.each do |k|
-        v = params[k].to_s
+        v = "#{params[k]}"
         o[k] = v unless v.empty?
       end
       o[key] = value unless key.empty?
-      csrf = form_authenticity_token
+      csrf = "#{form_authenticity_token}"
       o["csrf"] = csrf
       response.headers["Cache-Control"] = "no-store"
-      if params[:fragment].to_s == "1"
+      if "#{params[:fragment]}" == "1"
         html = Dashboard.render_page(name, o)
         $facet_tm_quiet = false
         render html: html
@@ -955,7 +955,7 @@ module Facet
       lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s }
       o.each { |k, v| lp[k] = v unless k == "csrf" }
       live = live_render(DashboardLive, id: "facet-dash", params: lp)
-      notice = flash.notice.to_s
+      notice = "#{flash.notice}"
       $facet_tm_quiet = false
       render html: Dashboard.layout(name, live.to_s, csrf, notice)
     end
