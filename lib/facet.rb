@@ -104,6 +104,23 @@ module Facet
   #   FACET_THREADS=N   event loops per worker (default 1; 0 = one per core)
   #   FACET_ENV=development  log every request, show exception details
   #   PORT, HOST        where to listen (default 127.0.0.1:3000)
+  def self.boot_database_in_child(migrate)
+    pid = Process.fork do
+      code = 0
+      begin
+        boot_database(migrate)
+      rescue => e
+        log_error(e, "database setup")
+        code = 1
+      end
+      exit!(code)
+    end
+    _, st = Process.wait2(pid)
+    return if st.success?
+    log("database setup failed (#{st.signaled? ? "signal #{st.termsig}" : "status #{st.exitstatus}"}); not starting")
+    exit(1)
+  end
+
   def self.run(port: nil, host: nil)
     cfg = CONFIG
     # A single-loop worker needs one OS thread, not one per core: re-exec
@@ -133,8 +150,19 @@ module Facet
       puts "#{n} migration(s) applied"
       return
     end
-    # Pending migrations run once, in the master, before any worker forks.
-    boot_database(ENV["FACET_MIGRATE"] != "0")
+    # Pending migrations (and the job tables, search indexes) are set up
+    # once, before any worker forks -- in a short-lived child when there
+    # will be workers, so the master itself never opens SQLite. On macOS,
+    # the system SQLite initializes Apple's logging (os_signpost), which
+    # is not safe to inherit across fork(): children of a master that had
+    # opened a database crashed (SIGSEGV) on their own first open.
+    cfg.workers = Native.facet_ncpu if cfg.workers < 0
+    migrate = ENV["FACET_MIGRATE"] != "0"
+    if cfg.workers > 0
+      boot_database_in_child(migrate)
+    else
+      boot_database(migrate)
+    end
     # After a SIGHUP reload the listening socket is inherited, not opened.
     inherited = ENV["FACET_LISTEN_FD"].to_s
     ENV.delete("FACET_LISTEN_FD")
