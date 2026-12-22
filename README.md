@@ -233,35 +233,38 @@ and status/content-type lines are literals: 575k → 808k req/s per core.
 
 ### WebSockets
 
-The same Action Cable JSON workload on every server: Facet, Go
-(gorilla/websocket, hub pattern), Rust (tokio + tokio-tungstenite,
-broadcast channel), Bun (built-in WebSockets, which are uWebSockets in C++,
-with native pub/sub) and Node (`ws`). Every server parses the client's
-data and re-serializes it, as an Action Cable app does. Load generator
-`bench/wsload` (Go) on the same machine, 5 s per cell. Full table:
-[bench/ws_results.md](bench/ws_results.md).
+The same Action Cable JSON workload on every server: Facet, hand-written
+C, Go (gorilla/websocket, hub pattern), Rust (tokio + tokio-tungstenite,
+broadcast channel), Bun 1.5 (built-in WebSockets, which are uWebSockets in
+C++, with native pub/sub) and Node (`ws`). Every server parses the
+client's data and re-serializes it, as an Action Cable app does. Load
+generator `bench/wsload` (Go) on the same machine, 5 s per cell. Full
+table: [bench/ws_results.md](bench/ws_results.md); how Facet gets there
+and where it loses: [docs/performance-websockets.md](docs/performance-websockets.md).
 
-| Server | Echo msg/s (64 clients) | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 messages in flight | CPU per delivery | Memory per idle socket |
-|---|--:|--:|--:|--:|--:|--:|
-| **Facet (Spinel)** | **113,337** | 585,989 | 606,592 | **1,312,665** | 0.59 µs | 12.8 KB |
-| Bun (uWebSockets, C++) | 105,547 | **607,422** | **643,339** | 656,030 | 1.26 µs | **2.0 KB** |
-| Go (gorilla/websocket) | 108,179 | 290,728 | 258,192 | 171,083 | 10.12 µs | 56.4 KB |
-| Rust (tokio-tungstenite) | 98,826 | 298,840 | 310,294 | 246,906 | 8.15 µs | 132.4 KB |
-| Node (ws) | 70,120 | 189,584 | 175,813 | 171,889 | 5.41 µs | 9.5 KB |
+| Server | Echo msg/s (64 clients) | Echo CPU per message | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 in flight | CPU per delivery | Memory per idle socket |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| **Facet (Spinel)** | 88,638 | 13.7 µs | **504,018** | **555,546** | **985,527** | 0.67 µs | 5.1 KB |
+| C (hand-written) | 66,846 | **11.3 µs** | 342,720 | 402,916 | 620,306 | 0.51 µs | **0.3 KB** |
+| Bun 1.5 (uWebSockets, C++) | 76,065 | 11.9 µs | 462,742 | 517,583 | 957,330 | **0.37 µs** | 3.5 KB |
+| Go (gorilla/websocket) | **90,697** | 25.6 µs | 237,277 | 250,012 | 140,946 | 9.67 µs | 56.6 KB |
+| Rust (tokio-tungstenite) | 60,041 | 20.2 µs | 168,203 | 181,309 | 275,088 | 5.58 µs | 132.5 KB |
+| Node (ws) | 27,531 | 19.7 µs | 65,909 | 110,335 | 115,048 | 8.01 µs | 11.2 KB |
 
-* Facet has the fastest echo, and its fan-out is 2–7× that of Go, Rust
-  and Node. Facet's broadcasts also cross processes through the
-  supervisor; the others share one address space.
-* Against Bun (uWebSockets, among the fastest WebSocket servers there
-  are), Facet is level: Bun is 4–6% ahead with few messages in flight,
-  Facet ahead with many. Bun's result in that last column varied between
-  runs (656k–1.19M deliveries/s); Facet's stayed at 1.09–1.31M.
-* Bun uses less memory per socket (2 KB vs 12.8 KB) and less CPU per
-  echo (9 µs vs 17.5 µs).
-* What made Facet's fan-out fast is *corking*, as uWebSockets does:
-  frames queued for a socket during one pass of the event loop leave in
-  a single write. It took Facet from 140k to 1.3M deliveries/s with 64
-  messages in flight.
+* Facet has the highest fan-out of all six in every column, and uses less
+  CPU and memory than Go, Rust and Node everywhere. Its broadcasts also
+  cross eight processes (through shared-memory rings); Bun's and Node's
+  sockets share one thread.
+* Bun and the hand-written C server use less CPU per message (11–12 µs
+  vs 13.7 µs; about 80% of Facet's is the same syscalls they make) and
+  per delivery (0.37 / 0.51 µs vs 0.67 µs), and less memory per socket
+  (most of Facet's 5.1 KB is ~2 MB of runtime pages each of its eight
+  workers touches on its first WebSocket; with one worker it is 1.4 KB).
+* The machine was busy with other compiles during these runs; throughput
+  (especially echo, where Go's thread count helps) moved ±30% between
+  runs, CPU per message much less.
+* Against `master` in the same session: echo +45% (CPU per message −26%),
+  fan-out +23–51%, CPU per delivery −19%, memory per socket 15.0 → 5.1 KB.
 
 Reproduce: `bench/build.sh`, `spinel examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).

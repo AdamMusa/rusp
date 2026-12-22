@@ -78,6 +78,7 @@ SERVERS.reject! do |s|
   missing
 end
 
+LOAD_BEFORE = `sysctl -n vm.loadavg 2>/dev/null`.strip
 rows = {}
 SERVERS.each do |s|
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
@@ -157,7 +158,9 @@ File.open(OUT, "w") do |f|
   f.puts
   f.puts "#{cpu}, #{`sysctl -n hw.ncpu`.strip} cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, " \
          "#{DUR}s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and " \
-         "re-serializes it. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+         "re-serializes it. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}; load average " \
+         "#{LOAD_BEFORE} at the start, #{`sysctl -n vm.loadavg 2>/dev/null`.strip} at the end (other work on the machine skews " \
+         "throughput far more than CPU per message)."
   f.puts
   f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
   f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"

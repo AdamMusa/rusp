@@ -7,7 +7,32 @@ and where it still loses.
 
 ## Results
 
-RESULTS_TABLE
+`bench/lock.sh run ruby bench/ws_run.rb` (Apple M2, 8 cores, load
+generator on the same machine), with "before" (master at `e043906`) run
+in the same session, right after, with `-only Facet`. Full table:
+[bench/ws_results.md](../bench/ws_results.md).
+
+| | Echo msg/s (64 clients) | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery (64 in flight) | KB per idle socket |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| **Facet, after** | 88,638 | 13.7 | **504,018** | **555,546** | **985,527** | 0.67 | 5.1 |
+| Facet, before | 61,322 | 18.5 | 411,513 | 408,362 | 651,173 | 0.83 | 15.0 |
+| C (hand-written) | 66,846 | **11.3** | 342,720 | 402,916 | 620,306 | 0.51 | **0.3** |
+| Bun 1.5 (uWebSockets) | 76,065 | 11.9 | 462,742 | 517,583 | 957,330 | **0.37** | 3.5 |
+| Go (gorilla/websocket) | **90,697** | 25.6 | 237,277 | 250,012 | 140,946 | 9.67 | 56.6 |
+| Rust (tokio-tungstenite) | 60,041 | 20.2 | 168,203 | 181,309 | 275,088 | 5.58 | 132.5 |
+| Node (ws) | 27,531 | 19.7 | 65,909 | 110,335 | 115,048 | 8.01 | 11.2 |
+
+Before → after, same session: echo +45% (CPU per message −26%), fan-out
++23% / +36% / +51%, CPU per delivery −19%, memory per socket −66%.
+
+**Read the throughput columns with care.** Compilers were running on the
+machine throughout (load average 26 → 19 during this run, 35–50 in
+earlier ones; the harness now records it in the results file). Under that
+load the echo column largely measures who wins the CPU scheduler: Go's
+many threads came first in this run and third in another, and Facet's
+echo ranged 48k–99k msg/s across runs. CPU per message and per delivery move far
+less with load and are the columns to compare; the memory column is
+discussed below.
 
 ## No runtime metaprogramming
 
@@ -192,7 +217,42 @@ after the write timeout.
 
 ## What still loses, and why
 
-STILL_LOSES
+* **CPU per echo message: C (11.3 µs) and Bun (11.9 µs) beat Facet
+  (13.7 µs).** About 80% of Facet's echo CPU is the kernel (one `read`,
+  one `send`, a share of a `kevent` per message -- the same syscalls C and
+  Bun make). The rest is the scanner (~8%: the envelope bytes, the data
+  Hash and its value Strings), `JSON.generate` of the reply (~2%, the
+  action receives a real Hash, so the reply is re-serialized from it),
+  unmasking, and the per-call overhead Spinel adds to every non-inlined
+  method (a GC root frame through a thread-local). C parses and re-emits
+  the JSON with no allocation at all.
+* **CPU per fan-out delivery: Bun (0.37 µs) and C (0.51 µs) beat Facet
+  (0.67 µs).** Two thirds of a delivery is the `write` per socket per
+  pass; the rest is copying the frame into each socket's buffer. Bun runs
+  every socket on one thread, so a burst lands in fewer, larger writes;
+  Facet (like C) spreads the sockets over eight processes, each of which
+  wakes and writes for every broadcast it receives, so its writes carry
+  fewer frames each.
+* **Memory per idle socket in the harness: C (0.3 KB) and Bun (3.5 KB)
+  beat Facet (5.1 KB).** Facet's marginal cost is about 1.3–2 KB per socket
+  (measured with one worker: 466 B of live heap after a full GC, times the
+  collector's 2× headroom, plus allocator slack). The rest is per process:
+  the harness divides (RSS with 5,000 sockets − RSS idle), summed over all
+  nine processes, by 5,000, and each of the eight workers touches about
+  2 MB of pages the first time it serves a WebSocket -- runtime tables in
+  `__DATA` (the slab allocator's per-size state, the write barrier's
+  remembered set) and the code of the handshake and WebSocket paths.
+  That is roughly 16 MB of the 25 MB difference; Bun, one process, pays
+  its equivalent once. Measured the same way with `FACET_WORKERS=1`,
+  Facet holds 5,000 sockets at 1.4 KB each.
+* **Echo throughput: Go (90.7k) edged Facet (88.6k) in this run;** see
+  the caveat above. In quieter A/B runs Facet's echo reached 87–99k msg/s.
+
+Facet beats Go, Rust and Node on every CPU and memory column (1.4–2× less
+CPU per echo message, 8–14× less per delivery, 2–26× less memory per
+socket) and has the
+highest fan-out throughput of all six servers in all three fan-out
+columns.
 
 ## Reproducing
 
