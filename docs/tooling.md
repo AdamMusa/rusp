@@ -168,7 +168,7 @@ end
 | `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
 | `facet build` | release build: whole program, `bin/<app>` |
-| `facet server` | development build with Spinel's `--incremental`, then runs it |
+| `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it |
 | `facet test` | above |
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |

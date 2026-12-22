@@ -341,7 +341,8 @@ module FacetCLI
     m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
-    out = "bin/#{app_name}"
+    # Development builds go to build/, so bin/<app> is always a release build.
+    out = dev ? "build/#{app_name}-dev" : "bin/#{app_name}"
     say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
     t0 = Time.now
     ok = spinel_compile("build/main.rb", out, dev)
