@@ -511,10 +511,11 @@ module Facet
         tag = Facet.weak_etag(Facet.record_cache_key(record))
       end
       tag = Facet.weak_etag(etag.to_s) unless etag.nil?
+      # (Strings only into the typed headers table: see Response#deliver.)
       h = @response.headers
-      h["ETag"] = tag unless tag.empty?
+      h["ETag"] = "#{tag}" unless tag.empty?
       lm = last_modified.nil? ? nil : Facet.to_utc_time(last_modified)
-      h["Last-Modified"] = lm.httpdate if lm
+      h["Last-Modified"] = "#{lm.httpdate}" if lm
       h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
       head(:not_modified) if facet_fresh?(tag, lm)
       nil

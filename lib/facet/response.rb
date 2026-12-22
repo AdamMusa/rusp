@@ -223,10 +223,13 @@ module Facet
     #: (Facet::Request, String?, String?, String, String, String, String) -> void
     def deliver(request, data, path, type, disposition, filename, etag)
       size = data.nil? ? File.size(path.to_s) : data.bytesize
+      # Only Strings go into the (typed) headers table: a local that also
+      # held another type would be a converted copy (Spinel), and these
+      # headers would be lost. Interpolation makes each one a String.
       h = headers
       h["Accept-Ranges"] = "bytes"
-      h["ETag"] = etag unless etag.empty?
-      h["Content-Disposition"] = Facet.content_disposition(disposition, filename) unless disposition.empty?
+      h["ETag"] = "#{etag}" unless etag.empty?
+      h["Content-Disposition"] = "#{Facet.content_disposition(disposition, filename)}" unless disposition.empty?
       @content_type = type
       if Facet.etag_matches?(request["if-none-match"], etag)
         @status = 304
