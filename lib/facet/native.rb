@@ -140,6 +140,11 @@ module Facet
 
       long facet_close(long fd) { return close((int)fd); }
 
+      /* getpid() here rather than Process.pid: Spinel splices its
+         Process.detach support (which starts a Thread, and so links the
+         threaded runtime) into any program that calls a method named pid. */
+      long facet_getpid(void) { return (long)getpid(); }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -159,6 +164,7 @@ module Facet
     ffi_func :facet_read, [:long, :ptr, :long], :long
     ffi_func :facet_write, [:long, :str, :long, :long], :long
     ffi_func :facet_close, [:long], :long
+    ffi_func :facet_getpid, [], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
   end

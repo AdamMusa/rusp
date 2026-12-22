@@ -13,7 +13,6 @@
 # nothing it does not need. Attribute reads and writes (`post.title`,
 # `post.title = ...`) go through method_missing, which Spinel compiles.
 require "sqlite3"
-require "monitor"
 require "securerandom"
 require "openssl"
 
@@ -32,7 +31,6 @@ module Facet
   module DB
     @@conn = nil
     @@pid = 0
-    @@lock = Monitor.new # reentrant: a transaction's body runs queries too
     @@path = ""
 
     def self.path
@@ -45,7 +43,7 @@ module Facet
 
     def self.conn
       c = @@conn
-      return c if c && @@pid == Process.pid
+      return c if c && @@pid == Native.facet_getpid
       dir = File.dirname(path)
       Dir.mkdir(dir) if !dir.empty? && dir != "." && !Dir.exist?(dir)
       c = SQLite3::Database.new(path)
@@ -55,12 +53,12 @@ module Facet
       c.busy_timeout = 5000
       c.results_as_hash = true
       @@conn = c
-      @@pid = Process.pid
+      @@pid = Native.facet_getpid
       c
     end
 
     def self.synchronize(&block)
-      @@lock.synchronize(&block)
+      Facet.synchronize(&block)
     end
 
     def self.execute(sql, binds = [])

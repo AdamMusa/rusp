@@ -25,14 +25,24 @@ module Facet
     503 => "Service Unavailable", 505 => "HTTP Version Not Supported"
   }
 
-  # Precomputed "HTTP/1.1 200 OK\r\n" lines, one per known status.
-  STATUS_LINES = {}
-  REASONS.each { |code, reason| STATUS_LINES[code] = "HTTP/1.1 #{code} #{reason}\r\n" }
+  # Status lines for the common codes are literals (no table lookup).
+  #: (Integer) -> String
+  def self.status_line(code)
+    case code
+    when 200 then "HTTP/1.1 200 OK\r\n"
+    when 201 then "HTTP/1.1 201 Created\r\n"
+    when 204 then "HTTP/1.1 204 No Content\r\n"
+    when 302 then "HTTP/1.1 302 Found\r\n"
+    when 303 then "HTTP/1.1 303 See Other\r\n"
+    when 304 then "HTTP/1.1 304 Not Modified\r\n"
+    when 404 then "HTTP/1.1 404 Not Found\r\n"
+    else "HTTP/1.1 " + code.to_s + " " + (REASONS[code] || "Unknown") + "\r\n"
+    end
+  end
 
-  # "Content-Type: ...\r\nContent-Length: " for the common types, built once.
-  TYPE_LINES = {}
-  ["text/plain; charset=utf-8", "application/json; charset=utf-8", "text/html; charset=utf-8",
-   "application/octet-stream"].each { |t| TYPE_LINES[t] = "Content-Type: #{t}\r\nContent-Length: " }
+  CT_PLAIN = "text/plain; charset=utf-8"
+  CT_JSON = "application/json; charset=utf-8"
+  CT_HTML = "text/html; charset=utf-8"
 
   class Response
     attr_accessor :status #: Integer
@@ -86,19 +96,17 @@ module Facet
     #: (String, String, bool, bool) -> String
     def write_to(out, date, keep_alive, head_only)
       code = @status
-      line = STATUS_LINES[code]
-      if line
-        out << line
-      else
-        out << "HTTP/1.1 " << code.to_s << " Unknown\r\n"
-      end
+      out << Facet.status_line(code)
       out << date # "Server: Facet\r\nDate: ...\r\n", rebuilt once a second
       bodyless = code == 204 || code == 304 || code < 200
       unless bodyless
         ct = @content_type
-        tl = TYPE_LINES[ct]
-        if tl
-          out << tl
+        if ct == CT_PLAIN
+          out << "Content-Type: text/plain; charset=utf-8\r\nContent-Length: "
+        elsif ct == CT_JSON
+          out << "Content-Type: application/json; charset=utf-8\r\nContent-Length: "
+        elsif ct == CT_HTML
+          out << "Content-Type: text/html; charset=utf-8\r\nContent-Length: "
         elsif ct.empty?
           out << "Content-Length: "
         else

@@ -307,31 +307,15 @@ module Facet
       @cfg = config
     end
 
+    # One event loop, on this process's only thread. Programs that never
+    # touch Thread link Spinel's single-threaded runtime, which skips the
+    # thread-local bookkeeping the threaded one does on every call frame.
+    # `require "facet/threads"` swaps in a multi-loop version of this method.
     def run
-      n = @cfg.threads
-      n = Native.facet_ncpu if n <= 0
-      threads = []
-      n.times { |i| threads << spawn_loop(i) }
-      until Facet.stopping?
-        sleep 0.25
-        threads.each_with_index do |t, i|
-          next if t.alive?
-          Facet.log("event loop #{i} died; starting a new one")
-          threads[i] = spawn_loop(i)
-        end
+      if @cfg.threads > 1
+        Facet.log("FACET_THREADS=#{@cfg.threads} needs `require \"facet/threads\"`; running one loop per worker")
       end
-      threads.each(&:join)
-    end
-
-    private
-
-    def spawn_loop(i)
-      app = @app
-      lfd = @lfd
-      cfg = @cfg
-      t = Thread.new(i) { |id| EventLoop.new(id, app, lfd, cfg).run }
-      t.report_on_exception = true
-      t
+      EventLoop.new(0, @app, @lfd, @cfg).run
     end
   end
 

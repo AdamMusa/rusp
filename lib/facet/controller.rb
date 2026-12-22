@@ -79,6 +79,14 @@ module Facet
       CSRF_PROTECTED[self.name.to_s] = false
     end
 
+    # Builds a controller for one request. Called on the route's class as a
+    # class method, which Spinel dispatches by class id; a bare
+    # `klass.new` on a class held in a variable would first test it against
+    # every builtin class that could also flow there.
+    def self.facet_build
+      new
+    end
+
     def self.names(list)
       list.nil? ? [] : list.map(&:to_s)
     end

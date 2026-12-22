@@ -38,6 +38,16 @@ module Facet
     $facet_stopping
   end
 
+  def self.threaded?
+    false
+  end
+
+  # Shared-state lock. A no-op in the default single-threaded workers;
+  # facet/threads replaces it with a real (reentrant) lock.
+  def self.synchronize
+    yield
+  end
+
   # Extension points: facet/record and facet/jobs redefine these.
   def self.boot_database(migrate)
     0
@@ -58,7 +68,7 @@ module Facet
   end
 
   def self.log(msg)
-    $stderr.write("#{Time.now.strftime("%H:%M:%S")} [facet #{Process.pid}] #{msg}\n")
+    $stderr.write("#{Time.now.strftime("%H:%M:%S")} [facet #{Native.facet_getpid}] #{msg}\n")
   end
 
   def self.log_error(e, context)
@@ -78,7 +88,7 @@ module Facet
     # A single-loop worker needs one OS thread, not one per core: re-exec
     # once with the Spinel runtime sized for that (it reads SPINEL_WORKERS
     # at startup). This takes each worker from ~15 MB to ~6 MB resident.
-    if ENV["SPINEL_WORKERS"].nil? && cfg.threads == 1
+    if ENV["SPINEL_WORKERS"].nil? && cfg.threads == 1 && Facet.threaded?
       ENV["SPINEL_WORKERS"] = "1"
       begin
         exec([$0, $0], *ARGV) # argv form: no shell, so paths with spaces work

@@ -2,6 +2,7 @@
 #
 #   spinel examples/blog/app.rb -o blog && FACET_ENV=development ./blog
 require_relative "../../lib/facet"
+require_relative "../../lib/facet/threads" # in-memory store shared by several loops
 
 # ---- models ----------------------------------------------------------------
 

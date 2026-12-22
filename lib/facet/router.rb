@@ -68,11 +68,15 @@ module Facet
     SINGULAR_ACTIONS = [:new, :create, :show, :edit, :update, :destroy]
 
     attr_reader :routes
+    # @rbs @static: Hash[String, Integer]
+    # @rbs @static_get: Hash[String, Integer]
 
     def initialize
       @routes = []
-      @static = {}
-      @static_get = {}
+      # "VERB path" / path -> index into @routes: a typed String => Integer
+      # table, so a lookup never boxes the key or the value.
+      @static = Router.index_table
+      @static_get = Router.index_table
       @root = RouteNode.new
       @path_scope = []
       @module_scope = []
@@ -192,6 +196,13 @@ module Facet
 
     # Answers the Route for verb + path and fills `params` with the dynamic
     # segments, or nil.
+    #: () -> Hash[String, Integer]
+    def self.index_table
+      t = { "" => 0 }
+      t.delete("")
+      t
+    end
+
     #: (String, String, Hash[String, String]) -> Facet::Route?
     def recognize(verb, path, params)
       static_route(verb, path) || dynamic_route(verb, path, params)
@@ -201,13 +212,12 @@ module Facet
     # for GET (the common case).
     #: (String, String) -> Facet::Route?
     def static_route(verb, path)
-      r = verb == "GET" ? @static_get[path] : @static[verb + " " + path]
-      return r if r
-      if path.length > 1 && path.end_with?("/")
+      i = verb == "GET" ? @static_get[path] : @static[verb + " " + path]
+      if i.nil? && path.length > 1 && path.end_with?("/")
         p = path[0, path.length - 1]
-        r = verb == "GET" ? @static_get[p] : @static[verb + " " + p]
+        i = verb == "GET" ? @static_get[p] : @static[verb + " " + p]
       end
-      r
+      i.nil? ? nil : @routes[i]
     end
 
     #: (String, String, Hash[String, String]) -> Facet::Route?
@@ -287,9 +297,10 @@ module Facet
         end
         node.routes[verb] = route
       else
-        @static[verb + " " + pattern] = route
-        @static_get[pattern] = route if verb == "GET"
-        @static["HEAD " + pattern] = route if verb == "GET" && !@static.key?("HEAD " + pattern)
+        idx = @routes.size - 1
+        @static[verb + " " + pattern] = idx
+        @static_get[pattern] = idx if verb == "GET"
+        @static["HEAD " + pattern] = idx if verb == "GET" && !@static.key?("HEAD " + pattern)
       end
       route
     end

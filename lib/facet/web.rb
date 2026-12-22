@@ -5,7 +5,6 @@
 require "securerandom"
 require "base64"
 require "digest"
-require "monitor"
 
 module Facet
   class InvalidAuthenticityToken < Error; end
@@ -382,11 +381,10 @@ module Facet
       @max = max_entries
       @data = {}
       @expires = {}
-      @lock = Monitor.new
     end
 
     def read(key)
-      @lock.synchronize do
+      Facet.synchronize do
         k = key.to_s
         exp = @expires[k]
         if exp && exp > 0 && exp < Time.now.to_f
@@ -399,7 +397,7 @@ module Facet
     end
 
     def write(key, value, expires_in: nil)
-      @lock.synchronize do
+      Facet.synchronize do
         k = key.to_s
         if @data.size >= @max && !@data.key?(k)
           oldest = @data.keys.first
@@ -419,11 +417,11 @@ module Facet
     end
 
     def delete(key)
-      @lock.synchronize { @data.delete(key.to_s); @expires.delete(key.to_s) }
+      Facet.synchronize { @data.delete(key.to_s); @expires.delete(key.to_s) }
     end
 
     def clear
-      @lock.synchronize { @data.clear; @expires.clear }
+      Facet.synchronize { @data.clear; @expires.clear }
     end
   end
 
