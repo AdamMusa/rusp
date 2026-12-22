@@ -10,6 +10,8 @@
 #
 # Helpers here are only ever called from views (and actions), never on the
 # HTTP hot path.
+require_relative "escape"
+
 module Facet
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
   ASSET_PATHS = Params.table
@@ -222,8 +224,11 @@ module Facet
   class Controller
     # Template dispatch: `facet build` redefines these with a `case` over the
     # app's templates (build/views.rb); these are the empty-app versions.
+    #: (String, String) -> String
     def facet_view(name, __o);                   raise Error, "missing template #{name}"; end
+    #: (String, String, untyped, untyped) -> String
     def facet_partial(name, __o, obj, locals);   raise Error, "missing partial #{name}"; end
+    #: (String, String, String) -> String
     def facet_layout(name, __o, content);        raise Error, "missing layout #{name}"; end
     def facet_view?(name);    false; end
     def facet_partial?(name); false; end

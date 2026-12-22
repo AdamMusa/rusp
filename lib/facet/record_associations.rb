@@ -57,6 +57,10 @@ module Facet
     def collection?
       @kind == "has_many" || @kind == "has_many_through" || @kind == "habtm"
     end
+
+    def belongs_to?
+      @kind == "belongs_to"
+    end
   end
 
   # One step of an association path: `assoc`, declared on `from`, reaching `to`.
@@ -72,6 +76,10 @@ module Facet
   ASSOCIATIONS = []
   ASSOC_INDEX = {}
   ASSOC_LISTS = {}
+  # The Association behind each generated singular reader, found on its
+  # first call (`facet build` numbers the readers).
+  ASSOC_SLOTS = [Association.new("", "", "", "", "")]
+  ASSOC_SLOTS.clear
 
   class Relation
     # The association this relation is (post.comments), and its owner.
@@ -80,6 +88,7 @@ module Facet
       @owner = rec
     end
 
+    #: (Array[Facet::Record]) -> void
     def set_loaded(list)
       @loaded = list
     end
@@ -249,13 +258,25 @@ module Facet
       nil
     end
 
+    # The association `n` of `klass` (or one it inherits), or nil;
+    # remembered per class and name.
     def self.association_for(klass, n)
-      key = klass.name.to_s + "#" + n
-      return ASSOC_INDEX[key] if ASSOC_INDEX.key?(key)
+      kn = klass.name.to_s
+      t = ASSOC_INDEX[kn]
+      if t.nil?
+        t = Record.assoc_table_for(kn)
+        ASSOC_INDEX[kn] = t
+      end
+      return t[n] if t.key?(n)
       chain = chain(klass)
       a = ASSOCIATIONS.find { |x| x.name == n && chain.include?(x.owner) }
-      ASSOC_INDEX[key] = a
+      t[n] = a
       a
+    end
+
+    #: (String) -> Hash[String, Facet::Association?]
+    def self.assoc_table_for(_k)
+      {}
     end
 
     def self.association_for!(klass, n)
@@ -302,15 +323,36 @@ module Facet
     # post.comments -> a Relation (eager-loaded when includes() loaded it)
     def facet_collection(n)
       a = Record.association_for!(self.class, n)
-      c = @assoc_cache[n]
-      return c if c.is_a?(Relation)
+      if association_cached?(n)
+        c = assoc_cached_value(n)
+        return c if c.is_a?(Relation)
+      end
       collection_relation(a)
     end
 
     # comment.post / comment.commentable / user.profile -> a record or nil
+    #: (String) -> Facet::Record?
     def facet_singular(n)
       a = Record.association_for!(self.class, n)
       singular_reader(a)
+    end
+
+    # The generated reader's form: the association is looked up by name
+    # once, then kept in its slot.
+    #: (Integer, String) -> Facet::Record?
+    def facet_singular_at(i, n)
+      a = ASSOC_SLOTS[i]
+      if a.name.empty?
+        a = Record.association_for!(self.class, n)
+        ASSOC_SLOTS[i] = a
+      end
+      singular_reader(a)
+    end
+
+    def self.reserve_association_slots(n)
+      blank = Association.new("", "", "", "", "")
+      ASSOC_SLOTS << blank while ASSOC_SLOTS.size < n
+      nil
     end
 
     # comment.post = post / comment.commentable = photo
@@ -324,19 +366,71 @@ module Facet
         write_attribute(a.foreign_key, rec.id)
         write_attribute(a.type_column, rec.class.name.to_s) if a.polymorphic
       end
-      @assoc_cache[n] = rec
+      set_assoc_cache(n, rec)
       rec
     end
 
+    # The association cache. The first association a record caches sits in
+    # two ivars (no allocation; most records cache one, includes(:author)
+    # sets exactly one), any others in [name, value, name, value, ...].
+
+    # Index of `n` in the overflow list, or -1.
+    #: (String) -> Integer
+    def assoc_index(n)
+      c = @assoc_cache
+      return -1 if c.nil?
+      i = 0
+      len = c.size
+      while i < len
+        return i if c[i] == n
+        i += 2
+      end
+      -1
+    end
+
     def set_assoc_cache(n, v)
-      @assoc_cache[n] = v
+      a1 = @assoc1_name
+      if a1.nil? || a1 == n
+        @assoc1_name = n
+        @assoc1_val = v
+        return v
+      end
+      i = assoc_index(n)
+      c = @assoc_cache
+      if c.nil?
+        c = []
+        @assoc_cache = c
+      end
+      if i >= 0
+        c[i + 1] = v
+      else
+        c << n
+        c << v
+      end
+      v
     end
 
+    #: (String) -> bool
     def association_cached?(n)
-      @assoc_cache.key?(n.to_s)
+      a1 = @assoc1_name
+      return false if a1.nil?
+      a1 == n || assoc_index(n) >= 0
     end
 
-    # Legacy entry point (method_missing): a relation or a record.
+    # The cached value (association_cached? first).
+    def assoc_cached_value(n)
+      return @assoc1_val if @assoc1_name == n
+      i = assoc_index(n)
+      i >= 0 ? @assoc_cache[i + 1] : nil
+    end
+
+    def clear_assoc_cache
+      @assoc1_name = nil
+      @assoc1_val = nil
+      @assoc_cache = nil
+    end
+
+    # An association by its declaration: a relation or a record.
     def association(a)
       a.collection? ? facet_collection(a.name) : singular_reader(a)
     end
@@ -347,20 +441,21 @@ module Facet
       rel
     end
 
+    #: (Facet::Association) -> Facet::Record?
     def singular_reader(a)
-      c = @assoc_cache
-      if c.key?(a.name)
-        v = c[a.name]
-        return v unless a.kind == "belongs_to"
-        fk = @attributes[a.foreign_key]
+      n = a.name
+      if association_cached?(n)
+        v = Record.as_record(assoc_cached_value(n))
+        return v unless a.belongs_to?
+        fk = read_attribute(a.foreign_key)
         return v if (v.nil? && fk.nil?) || (!v.nil? && v.id == fk)
       end
       if a.kind == "belongs_to"
-        fk = @attributes[a.foreign_key]
+        fk = read_attribute(a.foreign_key)
         return nil if fk.nil?
-        klass = a.polymorphic ? Record.model_class(@attributes[a.type_column].to_s) : a.target
+        klass = a.polymorphic ? Record.model_class(read_attribute(a.type_column).to_s) : a.target
         rec = klass.unscoped.where(id: fk).first
-        c[a.name] = rec
+        set_assoc_cache(a.name, rec)
         rec
       else
         Record.collection_scope(a, self).first
@@ -514,6 +609,7 @@ module Facet
 
     # Loads the named associations ("comments", "comments.author") for all
     # the records: one query per association and level.
+    #: (Array[Facet::Record], Array[String]) -> void
     def self.preload(records, paths)
       return nil if records.empty? || paths.empty?
       heads = [""]
@@ -533,18 +629,26 @@ module Facet
           sub << p[(i + 1)..].to_s
         end
       end
-      groups = {}
-      records.each do |r|
-        k = r.class.name.to_s
-        g = groups[k]
-        if g.nil?
-          g = records.first(0)
-          groups[k] = g
+      # One group per model (a polymorphic parent's children can be several).
+      groups = [records]
+      first_info = records[0].table_info
+      if records.any? { |r| !r.table_info.equal?(first_info) }
+        groups = [records.first(0)]
+        groups.clear
+        by_class = {}
+        records.each do |r|
+          k = r.class.name.to_s
+          g = by_class[k]
+          if g.nil?
+            g = records.first(0)
+            by_class[k] = g
+            groups << g
+          end
+          g << r
         end
-        g << r
       end
       heads.each do |h|
-        groups.each_value do |recs|
+        groups.each do |recs|
           a = association_for!(recs[0].class, h)
           children = preload_association(recs, a)
           sub = rest[h]
@@ -554,6 +658,7 @@ module Facet
       nil
     end
 
+    #: (Array[Facet::Record], Facet::Association) -> Array[Facet::Record]
     def self.preload_association(recs, a)
       case a.kind
       when "belongs_to"
@@ -569,13 +674,43 @@ module Facet
       end
     end
 
+    # (all of `recs` are of one model: their foreign key is one slot)
+    #: (Array[Facet::Record], Facet::Association) -> Array[Facet::Record]
     def self.preload_belongs_to(recs, a)
-      fks = recs.map { |r| r.read_attribute(a.foreign_key) }.compact.uniq
-      found = a.target.unscoped.where(id: fks).to_a
+      s = recs[0].table_info.slot(a.foreign_key)
+      fks = []
+      recs.each do |r|
+        v = s >= 0 ? r.read_slot(s) : r.read_attribute(a.foreign_key)
+        fks << v unless v.nil?
+      end
+      found = Record.find_all_by_ids(a.target, fks.uniq)
       by_id = {}
       found.each { |f| by_id[f.id] = f }
-      recs.each { |r| r.set_assoc_cache(a.name, by_id[r.read_attribute(a.foreign_key)]) }
+      name = a.name
+      recs.each do |r|
+        v = s >= 0 ? r.read_slot(s) : r.read_attribute(a.foreign_key)
+        r.set_assoc_cache(name, by_id[v])
+      end
       found
+    end
+
+    # The records of `klass` with these ids, in no particular order. Integer
+    # ids go to SQLite as one JSON array that json_each walks, joined to the
+    # table by primary key: one cached statement whatever the count, and no
+    # temporary index for an IN list.
+    #: (untyped, Array[untyped]) -> Array[Facet::Record]
+    def self.find_all_by_ids(klass, ids)
+      return Record.record_list if ids.empty?
+      return klass.unscoped.where(id: ids).to_a unless ids.all? { |x| x.is_a?(Integer) }
+      json = +"["
+      first = true
+      ids.each do |x|
+        json << "," unless first
+        first = false
+        json << x.to_s
+      end
+      json << "]"
+      klass.load_records(klass.table_info.by_ids_sql, [json])
     end
 
     def self.preload_polymorphic(recs, a)
@@ -611,7 +746,7 @@ module Facet
       rel = rel.where(owner_col + " IN (" + owner_ids.map { "?" }.join(", ") + ")", *owner_ids)
                .select(t.quoted_table + ".*", owner_col + " AS __facet_owner").order(t.quoted_table + ".\"id\" ASC")
       children = rel.to_a
-      owners = children.map { |c| c.attributes.delete("__facet_owner") }
+      owners = children.map { |c| c.take_extra("__facet_owner") }
       assign_preloaded(recs, a, children, owners)
     end
 
@@ -668,7 +803,7 @@ module Facet
           end
         when "restrict_with_error"
           if Record.collection_scope(a, self).exists?
-            @errors.add("base", "Cannot delete record because dependent #{a.name.tr("_", " ")} exist")
+            errors.add("base", "Cannot delete record because dependent #{a.name.tr("_", " ")} exist")
             return false
           end
         when "restrict_with_exception"
@@ -683,29 +818,29 @@ module Facet
         next unless a.kind == "belongs_to"
         unless a.counter_cache.empty?
           if creating
-            bump_counter(a, @attributes[a.type_column], @attributes[a.foreign_key], 1)
-          elsif @previous_changes.key?(a.foreign_key) || (a.polymorphic && @previous_changes.key?(a.type_column))
+            bump_counter(a, read_attribute(a.type_column), read_attribute(a.foreign_key), 1)
+          elsif saved_change_to_attribute?(a.foreign_key) || (a.polymorphic && saved_change_to_attribute?(a.type_column))
             old_fk = attribute_before_last_save(a.foreign_key)
             old_type = a.polymorphic ? attribute_before_last_save(a.type_column) : nil
             bump_counter(a, old_type, old_fk, -1)
-            bump_counter(a, @attributes[a.type_column], @attributes[a.foreign_key], 1)
+            bump_counter(a, read_attribute(a.type_column), read_attribute(a.foreign_key), 1)
           end
         end
-        touch_parent(a, @attributes[a.type_column], @attributes[a.foreign_key]) if a.touch
+        touch_parent(a, read_attribute(a.type_column), read_attribute(a.foreign_key)) if a.touch
       end
     end
 
     def after_destroy_associations
       Record.associations_of(self.class).each do |a|
         next unless a.kind == "belongs_to"
-        bump_counter(a, @attributes[a.type_column], @attributes[a.foreign_key], -1) unless a.counter_cache.empty?
-        touch_parent(a, @attributes[a.type_column], @attributes[a.foreign_key]) if a.touch
+        bump_counter(a, read_attribute(a.type_column), read_attribute(a.foreign_key), -1) unless a.counter_cache.empty?
+        touch_parent(a, read_attribute(a.type_column), read_attribute(a.foreign_key)) if a.touch
       end
     end
 
     def touch_parents
       Record.associations_of(self.class).each do |a|
-        touch_parent(a, @attributes[a.type_column], @attributes[a.foreign_key]) if a.kind == "belongs_to" && a.touch
+        touch_parent(a, read_attribute(a.type_column), read_attribute(a.foreign_key)) if a.kind == "belongs_to" && a.touch
       end
     end
 
@@ -738,15 +873,15 @@ module Facet
     end
 
     # as_json(include: [:author, :tags])
+    # include: :author / [:author, :tags] / { author: { only: [:name] } }
     def include_json(h, include)
-      list = include.is_a?(Array) ? include : [include]
-      list.each do |n|
-        a = Record.association_for!(self.class, n.to_s)
+      JsonPlan.includes_of(include).each do |inc|
+        a = Record.association_for!(self.class, inc.name)
         if a.collection?
-          h[a.name] = facet_collection(a.name).to_a.map { |r| r.as_json }
+          h[a.name] = facet_collection(a.name).to_a.map { |r| r.as_json(only: inc.only, except: inc.except, include: inc.nested) }
         else
           v = singular_reader(a)
-          h[a.name] = v.nil? ? nil : v.as_json
+          h[a.name] = v.nil? ? nil : v.as_json(only: inc.only, except: inc.except, include: inc.nested)
         end
       end
       h

@@ -126,13 +126,13 @@ module Facet
     end
 
     def self.before_perform(*names, &block)
-      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "before", n.to_sym, nil) }
-      JOB_CALLBACKS << JobCallback.new(name.to_s, "before", :facet_block, block) if block
+      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "before", n.to_s, nil) }
+      JOB_CALLBACKS << JobCallback.new(name.to_s, "before", "facet_block", block) if block
     end
 
     def self.after_perform(*names, &block)
-      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "after", n.to_sym, nil) }
-      JOB_CALLBACKS << JobCallback.new(name.to_s, "after", :facet_block, block) if block
+      names.each { |n| JOB_CALLBACKS << JobCallback.new(name.to_s, "after", n.to_s, nil) }
+      JOB_CALLBACKS << JobCallback.new(name.to_s, "after", "facet_block", block) if block
     end
 
     def self.max_attempts
@@ -740,6 +740,7 @@ module Facet
   end
 
   def self.jobs_enabled?
+    return false if DB.readonly? # nowhere to keep a queue
     !JOB_CLASSES.empty? || !RUNNER_HOOKS.empty?
   end
 
@@ -756,7 +757,7 @@ module Facet
 
   def self.boot_database(migrate)
     n = facet_boot_database_without_jobs(migrate)
-    Jobs.setup!
+    Jobs.setup! unless DB.readonly? # a read-only database holds no job queue
     n
   end
 end

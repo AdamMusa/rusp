@@ -163,7 +163,7 @@ class WSClient
   end
 
   # Next Action Cable message that is not a ping/welcome.
-  def message(timeout = 3)
+  def message(timeout = 10) # generous: suites run on loaded machines
     deadline = Time.now + timeout
     while Time.now < deadline
       f = read_frame(deadline - Time.now)
