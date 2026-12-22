@@ -849,8 +849,10 @@ module FacetCLI
         def current_session
           return @current_session if @current_session_loaded
           @current_session_loaded = true
-          token = cookies.signed_get(SESSION_COOKIE)
-          @current_session = token.nil? || token.empty? ? nil : Session.find_by(token: token)
+          raw = cookies.signed_get(SESSION_COOKIE)
+          # (decoded as binary; SQLite would compare a binary bind as a BLOB)
+          token = raw.nil? ? "" : raw.dup.force_encoding(Encoding::UTF_8)
+          @current_session = token.empty? ? nil : Session.find_by(token: token)
         end
 
         def current_user

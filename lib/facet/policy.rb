@@ -74,7 +74,6 @@ module Facet
 
     # Query by name. Subclasses get a generated override (a `case` over
     # their own `...?` methods, falling back to `super`).
-    #: (String) -> bool
     def facet_query(q)
       case q
       when "index?" then index?

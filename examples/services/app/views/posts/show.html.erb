@@ -1,0 +1,14 @@
+<h1><%= @post.title %></h1>
+<%= simple_format(@post.body) %>
+<% if policy(@post).update? %>
+  <p><%= link_to "Edit", "/posts/#{@post.id}/edit" %> · <%= button_to "Destroy", @post, method: :delete %></p>
+<% end %>
+<h2>Comments</h2>
+<% @comments.each do |c| %><p class="comment"><%= c.body %></p><% end %>
+<% if policy(@post).comment? %>
+  <%= form_with url: "/posts/#{@post.id}/comments" do |f| %>
+    <div class="field"><%= f.text_area :body, rows: 3 %></div>
+    <%= f.submit "Comment" %>
+  <% end %>
+<% end %>
+<p><%= link_to "Back", "/posts" %></p>

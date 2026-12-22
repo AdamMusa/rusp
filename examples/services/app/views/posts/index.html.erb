@@ -1,0 +1,13 @@
+<h1>Posts</h1>
+<% if authenticated? %>
+  <p>Signed in as <%= current_user.email %> · <%= button_to "Sign out", "/sign_out", method: :delete %></p>
+  <p><%= link_to "New post", "/posts/new", class: "button" %></p>
+<% else %>
+  <p><%= link_to "Sign in", "/sign_in" %> or <%= link_to "sign up", "/sign_up" %></p>
+<% end %>
+<% if allowed?(:admin) %><p class="notice">You are an admin.</p><% end %>
+<ul>
+<% @posts.each do |post| %>
+  <li><%= link_to post.title, post %></li>
+<% end %>
+</ul>

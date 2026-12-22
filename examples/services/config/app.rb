@@ -1,0 +1,15 @@
+# Runs before your models and controllers load.
+
+# One cache for every worker process (SQLite), with atomic counters.
+Facet.cache_store = :sqlite
+
+# Gates: authorization checks that are not about one record.
+Facet.gate(:admin) { |user| !user.nil? && user.admin? }
+
+# Instrumentation: built-in events for requests and SQL queries.
+$sql_queries = 0
+Facet.subscribe("sql.query") { |e| $sql_queries += 1 }
+Facet.subscribe("http.request") do |e|
+  Facet.cache.increment("requests") if e["path"].to_s.start_with?("/posts")
+end
+Facet.subscribe("demo.*") { |e| Facet.cache.write("last_demo_event", { "name" => e.name, "size" => e["size"], "ms" => e.duration_ms }) }
