@@ -32,34 +32,83 @@ module Facet
         return h;
       }
 
-      /* Bytes before the first one that needs an HTML escape. */
-      static size_t facet_html_clean_prefix(const unsigned char *p, size_t n) {
-        size_t i = 0;
-        while (n - i >= 8) {
-          unsigned char hit = facet_html_extra[p[i]] | facet_html_extra[p[i + 1]] | facet_html_extra[p[i + 2]] |
-                              facet_html_extra[p[i + 3]] | facet_html_extra[p[i + 4]] | facet_html_extra[p[i + 5]] |
-                              facet_html_extra[p[i + 6]] | facet_html_extra[p[i + 7]];
-          if (hit) break;
-          i += 8;
+      /* The index of the next byte at or after i that needs an HTML escape,
+         or n: 16 bytes at a time with NEON (arm64) or SSE2 (x86-64). */
+      #if defined(__aarch64__) || defined(__ARM_NEON)
+      #include <arm_neon.h>
+      #define FACET_ESC_SIMD 1
+      static inline uint64_t facet_neon_mask(uint8x16_t m) {
+        /* one nibble per byte: the narrowing shift keeps 4 bits of each lane */
+        return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+      }
+      static inline size_t facet_html_next(const unsigned char *p, size_t i, size_t n) {
+        const uint8x16_t c1 = vdupq_n_u8('&'), c2 = vdupq_n_u8('<'), c3 = vdupq_n_u8('>'),
+                         c4 = vdupq_n_u8('"'), c5 = vdupq_n_u8('\\'');
+        while (i + 16 <= n) {
+          uint8x16_t v = vld1q_u8(p + i);
+          uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, c1), vceqq_u8(v, c2)),
+                                  vorrq_u8(vorrq_u8(vceqq_u8(v, c3), vceqq_u8(v, c4)), vceqq_u8(v, c5)));
+          uint64_t bits = facet_neon_mask(m);
+          if (bits) return i + (size_t)(__builtin_ctzll(bits) >> 2);
+          i += 16;
         }
         while (i < n && !facet_html_extra[p[i]]) i++;
         return i;
       }
-
-      static char *facet_html_write(char *w, const unsigned char *p, size_t n) {
-        for (size_t i = 0; i < n; i++) {
-          unsigned char c = p[i];
-          if (!facet_html_extra[c]) { *w++ = (char)c; continue; }
-          switch (c) {
-            case '&': memcpy(w, "&amp;", 5); w += 5; break;
-            case '<': memcpy(w, "&lt;", 4); w += 4; break;
-            case '>': memcpy(w, "&gt;", 4); w += 4; break;
-            case '"': memcpy(w, "&quot;", 6); w += 6; break;
-            default: memcpy(w, "&#39;", 5); w += 5; break;
-          }
+      static inline size_t facet_json_next(const unsigned char *p, size_t i, size_t n) {
+        const uint8x16_t q = vdupq_n_u8('"'), bs = vdupq_n_u8('\\\\'), sp = vdupq_n_u8(0x20);
+        while (i + 16 <= n) {
+          uint8x16_t v = vld1q_u8(p + i);
+          uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, q), vceqq_u8(v, bs)), vcltq_u8(v, sp));
+          uint64_t bits = facet_neon_mask(m);
+          if (bits) return i + (size_t)(__builtin_ctzll(bits) >> 2);
+          i += 16;
         }
-        return w;
+        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        return i;
       }
+      #elif defined(__SSE2__)
+      #include <emmintrin.h>
+      #define FACET_ESC_SIMD 1
+      static inline size_t facet_html_next(const unsigned char *p, size_t i, size_t n) {
+        const __m128i c1 = _mm_set1_epi8('&'), c2 = _mm_set1_epi8('<'), c3 = _mm_set1_epi8('>'),
+                      c4 = _mm_set1_epi8('"'), c5 = _mm_set1_epi8('\\'');
+        while (i + 16 <= n) {
+          __m128i v = _mm_loadu_si128((const __m128i *)(p + i));
+          __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, c1), _mm_cmpeq_epi8(v, c2)),
+                                   _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, c3), _mm_cmpeq_epi8(v, c4)), _mm_cmpeq_epi8(v, c5)));
+          int bits = _mm_movemask_epi8(m);
+          if (bits) return i + (size_t)__builtin_ctz((unsigned)bits);
+          i += 16;
+        }
+        while (i < n && !facet_html_extra[p[i]]) i++;
+        return i;
+      }
+      static inline size_t facet_json_next(const unsigned char *p, size_t i, size_t n) {
+        const __m128i q = _mm_set1_epi8('"'), bs = _mm_set1_epi8('\\\\'), lim = _mm_set1_epi8(0x1f), flip = _mm_set1_epi8((char)0x80);
+        while (i + 16 <= n) {
+          __m128i v = _mm_loadu_si128((const __m128i *)(p + i));
+          /* unsigned v <= 0x1f, through a signed compare of flipped bytes */
+          __m128i ctl = _mm_cmpgt_epi8(_mm_xor_si128(lim, flip), _mm_xor_si128(v, flip));
+          __m128i ctl_eq = _mm_cmpeq_epi8(v, lim);
+          __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, q), _mm_cmpeq_epi8(v, bs)), _mm_or_si128(ctl, ctl_eq));
+          int bits = _mm_movemask_epi8(m);
+          if (bits) return i + (size_t)__builtin_ctz((unsigned)bits);
+          i += 16;
+        }
+        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        return i;
+      }
+      #else
+      static inline size_t facet_html_next(const unsigned char *p, size_t i, size_t n) {
+        while (i < n && !facet_html_extra[p[i]]) i++;
+        return i;
+      }
+      static inline size_t facet_json_next(const unsigned char *p, size_t i, size_t n) {
+        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        return i;
+      }
+      #endif
 
       static void facet_out_commit(sp_String *h, int64_t len) {
         h->len = len;
@@ -68,29 +117,48 @@ module Facet
       }
 
       /* Appends src (n bytes) to dst, HTML-escaped: the five characters
-         & < > " ' and nothing else (ERB::Util.h). Answers the new length,
-         or -1 when dst is not a live buffer (the caller falls back). */
+         & < > " ' and nothing else (ERB::Util.h). One pass: the buffer is
+         grown for the worst case (6 bytes per byte), runs without specials
+         are copied whole. Answers the new length, or -1 when dst is not a
+         live buffer (the caller falls back). */
       long facet_html_append(const char *dst, const char *src, long n) {
         sp_String *h = facet_out_buffer(dst);
         if (!h) return -1;
         const unsigned char *p = (const unsigned char *)src;
-        size_t clean = facet_html_clean_prefix(p, (size_t)n);
-        size_t extra = 0;
-        for (size_t i = clean; i < (size_t)n; i++) extra += facet_html_extra[p[i]];
+        size_t len = (size_t)n;
+        size_t i = facet_html_next(p, 0, len);
         int64_t at = h->len;
-        if (!sp_fd_grow(h, at + n + (int64_t)extra)) return -1;
+        if (i == len) {
+          if (!sp_fd_grow(h, at + n)) return -1;
+          memcpy(h->data + at, src, len);
+          facet_out_commit(h, at + n);
+          return (long)h->len;
+        }
+        if (!sp_fd_grow(h, at + (int64_t)len * 6)) return -1;
         char *w = h->data + at;
-        memcpy(w, src, clean);
-        w += clean;
-        if (extra) w = facet_html_write(w, p + clean, (size_t)n - clean);
-        else { memcpy(w, src + clean, (size_t)n - clean); w += (size_t)n - clean; }
+        size_t from = 0;
+        while (i < len) {
+          memcpy(w, src + from, i - from);
+          w += i - from;
+          switch (p[i]) {
+            case '&': memcpy(w, "&amp;", 5); w += 5; break;
+            case '<': memcpy(w, "&lt;", 4); w += 4; break;
+            case '>': memcpy(w, "&gt;", 4); w += 4; break;
+            case '"': memcpy(w, "&quot;", 6); w += 6; break;
+            default: memcpy(w, "&#39;", 5); w += 5; break;
+          }
+          from = i + 1;
+          i = facet_html_next(p, from, len);
+        }
+        memcpy(w, src + from, len - from);
+        w += len - from;
         facet_out_commit(h, (int64_t)(w - h->data));
         return (long)h->len;
       }
 
       /* Index of the first byte that needs an HTML escape, or -1. */
       long facet_html_scan(const char *src, long n) {
-        size_t i = facet_html_clean_prefix((const unsigned char *)src, (size_t)n);
+        size_t i = facet_html_next((const unsigned char *)src, 0, (size_t)n);
         return i == (size_t)n ? -1 : (long)i;
       }
 
@@ -101,35 +169,34 @@ module Facet
         sp_String *h = facet_out_buffer(dst);
         if (!h) return -1;
         const unsigned char *p = (const unsigned char *)src;
-        size_t extra = 2;
-        for (long i = 0; i < n; i++) {
-          unsigned char c = p[i];
-          if (c < 0x20) extra += (c == '\\n' || c == '\\r' || c == '\\t' || c == '\\b' || c == '\\f') ? 1 : 5;
-          else if (c == '"' || c == '\\\\') extra += 1;
-        }
+        size_t len = (size_t)n;
+        size_t i = facet_json_next(p, 0, len);
         int64_t at = h->len;
-        if (!sp_fd_grow(h, at + n + (int64_t)extra)) return -1;
+        if (!sp_fd_grow(h, at + (i == len ? (int64_t)len + 2 : (int64_t)len * 6 + 2))) return -1;
         char *w = h->data + at;
         *w++ = '"';
-        if (extra == 2) { memcpy(w, src, (size_t)n); w += n; }
-        else {
-          static const char hex[] = "0123456789abcdef";
-          for (long i = 0; i < n; i++) {
-            unsigned char c = p[i];
-            if (c >= 0x20 && c != '"' && c != '\\\\') { *w++ = (char)c; continue; }
-            *w++ = '\\\\';
-            switch (c) {
-              case '"': *w++ = '"'; break;
-              case '\\\\': *w++ = '\\\\'; break;
-              case '\\n': *w++ = 'n'; break;
-              case '\\r': *w++ = 'r'; break;
-              case '\\t': *w++ = 't'; break;
-              case '\\b': *w++ = 'b'; break;
-              case '\\f': *w++ = 'f'; break;
-              default: *w++ = 'u'; *w++ = '0'; *w++ = '0'; *w++ = hex[c >> 4]; *w++ = hex[c & 15]; break;
-            }
+        size_t from = 0;
+        static const char hex[] = "0123456789abcdef";
+        while (i < len) {
+          memcpy(w, src + from, i - from);
+          w += i - from;
+          unsigned char c = p[i];
+          *w++ = '\\\\';
+          switch (c) {
+            case '"': *w++ = '"'; break;
+            case '\\\\': *w++ = '\\\\'; break;
+            case '\\n': *w++ = 'n'; break;
+            case '\\r': *w++ = 'r'; break;
+            case '\\t': *w++ = 't'; break;
+            case '\\b': *w++ = 'b'; break;
+            case '\\f': *w++ = 'f'; break;
+            default: *w++ = 'u'; *w++ = '0'; *w++ = '0'; *w++ = hex[c >> 4]; *w++ = hex[c & 15]; break;
           }
+          from = i + 1;
+          i = facet_json_next(p, from, len);
         }
+        memcpy(w, src + from, len - from);
+        w += len - from;
         *w++ = '"';
         facet_out_commit(h, (int64_t)(w - h->data));
         return (long)h->len;
