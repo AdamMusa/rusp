@@ -17,6 +17,9 @@ module Facet
     # @rbs @head_len: Integer
     # @rbs @headers: Hash[String, String]?
     # @rbs @content_type: String?
+    # @rbs @format: Symbol?
+    # @rbs @path_format: Symbol?
+    # @rbs @multipart: Facet::Multipart?
 
     # The header block is not copied: the request keeps the read buffer and
     # the block's offsets, and parses it only if a handler asks.
@@ -42,6 +45,228 @@ module Facet
       @content_type = nil
       @path_params = nil
       @fd = -1
+      @format = nil
+      @path_format = nil
+      @multipart = nil
+    end
+
+    #: () -> String
+    def ip
+      remote_ip
+    end
+
+    # ---- content negotiation -------------------------------------------------
+
+    # The format the client asked for: the path suffix (/posts/1.json) if
+    # the router stripped one, else the Accept header's first known type.
+    # :html, :json, :xml, :text, :csv, :js (a browser's */* is :html).
+    #: () -> Symbol
+    def format
+      f = @format
+      return f if f
+      f = :html
+      Request.accept_formats(headers["accept"]).each do |a|
+        next if a == :any
+        f = a
+        break
+      end
+      @format = f
+      f
+    end
+
+    # Set by the router for a path suffix ("/posts/1.json").
+    #: (Symbol) -> void
+    def format=(f)
+      @format = f
+      @path_format = f
+    end
+
+    # What respond_to chooses from: the path suffix alone if there is
+    # one, else the Accept header's formats in preference order.
+    def path_format_or_accept
+      pf = @path_format
+      return [pf] if pf
+      Request.accept_formats(headers["accept"])
+    end
+
+    # Formats in the client's order of preference (q-values honoured; :any
+    # for */*). A missing Accept header means anything.
+    def self.accept_formats(accept)
+      out = [:any]
+      return out if accept.nil? || accept.strip.empty?
+      out.pop
+      keys = [0]
+      keys.pop
+      syms = [:any]
+      syms.pop
+      accept.split(",").each_with_index do |part, i|
+        bits = part.split(";")
+        type = bits[0].to_s.strip.downcase
+        q = 1000
+        bits.each do |b|
+          b = b.strip
+          q = (b[2..].to_s.to_f * 1000).to_i if b.start_with?("q=")
+        end
+        next if q <= 0
+        sym = Request.format_for_mime(type)
+        next if sym.nil?
+        # Higher q first, then the client's order: one integer sort key.
+        key = (1000 - q) * 10_000 + i
+        j = keys.size
+        j -= 1 while j > 0 && keys[j - 1] > key
+        keys.insert(j, key)
+        syms.insert(j, sym)
+      end
+      syms.each { |s| out << s unless out.include?(s) }
+      out
+    end
+
+    #: (String) -> Symbol?
+    def self.format_for_mime(type)
+      case type
+      when "text/html", "application/xhtml+xml" then :html
+      when "application/json", "text/json" then :json
+      when "application/xml", "text/xml" then :xml
+      when "text/plain" then :text
+      when "text/csv" then :csv
+      when "text/javascript", "application/javascript" then :js
+      when "*/*" then :any
+      end
+    end
+
+    # "/posts/1.json" -> :json (nil if the path has no known suffix).
+    #: (String) -> Symbol?
+    def self.path_format(path)
+      dot = path.rindex(".")
+      return nil if dot.nil? || path.index("/", dot)
+      case path[(dot + 1)..]
+      when "json" then :json
+      when "html" then :html
+      when "xml" then :xml
+      when "txt" then :text
+      when "csv" then :csv
+      end
+    end
+
+    # ---- host, proxy and connection details -----------------------------------
+
+    def ssl?
+      ENV["FACET_TRUST_PROXY"] == "1" && headers["x-forwarded-proto"].to_s.downcase == "https"
+    end
+
+    def protocol
+      ssl? ? "https://" : "http://"
+    end
+
+    # The Host header without its port, lower-cased.
+    #: () -> String
+    def host_name
+      h = headers["host"].to_s.strip.downcase
+      if h.start_with?("[") # IPv6 literal
+        e = h.index("]")
+        return e ? h[0, e + 1] : h
+      end
+      c = h.index(":")
+      c ? h[0, c] : h
+    end
+
+    #: () -> Integer
+    def port
+      h = headers["host"].to_s
+      c = h.rindex(":")
+      return (ssl? ? 443 : 80) if c.nil? || h.end_with?("]")
+      h[(c + 1)..].to_s.to_i
+    end
+
+    def base_url
+      protocol + headers["host"].to_s
+    end
+
+    def url
+      base_url + @target
+    end
+
+    #: () -> String
+    def original_url
+      url
+    end
+
+    # Subdomains (Rails' tld_length 1): "a.b.example.com" -> ["a", "b"].
+    #: (?Integer) -> Array[String]
+    def subdomains(tld_length = 1)
+      h = host_name
+      none = [""]
+      none.pop
+      return none if h.empty? || h.match?(/\A[\d.]+\z/) || h.start_with?("[") || !h.include?(".")
+      parts = h.split(".")
+      keep = parts.size - (tld_length + 1)
+      keep > 0 ? parts[0, keep] : none
+    end
+
+    #: (?Integer) -> String
+    def subdomain(tld_length = 1)
+      subdomains(tld_length).join(".")
+    end
+
+    #: (?Integer) -> String
+    def domain(tld_length = 1)
+      h = host_name
+      return h if h.match?(/\A[\d.]+\z/) || !h.include?(".")
+      parts = h.split(".")
+      n = tld_length + 1
+      parts.size > n ? parts[parts.size - n, n].join(".") : h
+    end
+
+    #: () -> Integer
+    def content_length
+      @body.bytesize
+    end
+
+    def media_type
+      content_type
+    end
+
+    # A parameter of the Content-Type header: content_type_param("boundary").
+    #: (String) -> String?
+    def content_type_param(name)
+      full = headers["content-type"]
+      return nil if full.nil?
+      full.split(";").each_with_index do |part, i|
+        next if i == 0
+        eq = part.index("=")
+        next if eq.nil?
+        next unless part[0, eq].to_s.strip.downcase == name
+        v = part[(eq + 1)..].to_s.strip
+        v = v[1, v.length - 2].to_s if v.length >= 2 && v.start_with?("\"") && v.end_with?("\"")
+        return v
+      end
+      nil
+    end
+
+    # ---- multipart bodies (file uploads) ----------------------------------------
+
+    #: () -> bool
+    def multipart?
+      content_type == "multipart/form-data"
+    end
+
+    # The parsed multipart/form-data body (fields and files), parsed on
+    # first use. Raises BadRequest (-> 400) if the body is malformed.
+    #: () -> Facet::Multipart
+    def multipart
+      m = @multipart
+      return m if m
+      m = Multipart.parse(@body, content_type_param("boundary"))
+      @multipart = m
+      m
+    end
+
+    # Deletes the request's upload temp files (the app calls this once the
+    # response is built; storage has copied anything it kept).
+    #: () -> void
+    def cleanup_uploads
+      m = @multipart
+      m.cleanup if m
     end
 
     # The client's IP. Behind a proxy, set FACET_TRUST_PROXY=1 to use the

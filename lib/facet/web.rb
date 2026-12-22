@@ -27,7 +27,21 @@ module Facet
     def self.blank?(v)
       v.nil? || (v.is_a?(String) && v.strip.empty?) || v == false
     end
+
+    # has_one_attached :avatar / has_many_attached :photos (facet/storage).
+    # The declaration is recorded here; `facet build` reads the models and
+    # generates the real `avatar` / `photos` methods (compile_attachments).
+    def self.has_one_attached(name, dependent: :purge)
+      ATTACHMENT_DECLS << "#{self.name}##{name}#one"
+    end
+
+    def self.has_many_attached(name, dependent: :purge)
+      ATTACHMENT_DECLS << "#{self.name}##{name}#many"
+    end
   end
+
+  ATTACHMENT_DECLS = [""]
+  ATTACHMENT_DECLS.pop
 
   # HTML that views emit without escaping (helpers return these). A
   # wrapper rather than a String subclass: a subclass of String would make
@@ -88,6 +102,104 @@ module Facet
     $facet_dev_secret ||= ENV["FACET_ENV"] == "production" ? SecureRandom.hex(32) : "facet-development-secret-change-me"
   end
 
+  # ---- message encryption (encrypted cookies, the session) -----------------------
+  #
+  # AES-256-GCM (Facet::Crypto) with a key derived from SECRET_KEY_BASE by
+  # HKDF-SHA256 (cached per process). Each message has a fresh 96-bit IV;
+  # the purpose (the cookie's name) is bound as associated data, so a value
+  # cannot be moved to another cookie. Old secrets in
+  # SECRET_KEY_BASE_FALLBACKS (comma-separated) still decrypt and verify,
+  # so a secret can be rotated without logging everyone out.
+
+  KEY_CACHE = Params.table
+  $facet_decrypted_with_fallback = false
+
+  # The current secret first, then the fallbacks.
+  #: () -> Array[String]
+  def self.secrets
+    list = [Facet.secret]
+    fb = ENV["SECRET_KEY_BASE_FALLBACKS"]
+    if fb
+      fb.split(",").each do |x|
+        x = x.strip
+        list << x unless x.empty? || list.include?(x)
+      end
+    end
+    list
+  end
+
+  #: (String, String) -> String
+  def self.derive_key(secret, purpose)
+    ck = purpose + "\0" + secret
+    k = KEY_CACHE[ck]
+    return k if k
+    k = Crypto.hkdf(secret, "facet key derivation", purpose, 32)
+    Facet.synchronize { KEY_CACHE[ck] = k }
+    k
+  end
+
+  ENCRYPTED_COOKIE_SALT = "authenticated encrypted cookie"
+
+  # -> "ciphertext--iv--tag", each URL-safe Base64.
+  #: (String, String) -> String
+  def self.encrypt_message(plain, purpose)
+    key = Facet.derive_key(Facet.secret, ENCRYPTED_COOKIE_SALT)
+    iv = SecureRandom.random_bytes(12).b
+    sealed = Crypto.seal(key, iv, purpose, plain.b)
+    n = sealed.bytesize - 16
+    Base64.urlsafe_encode64(sealed.byteslice(0, n).to_s, padding: false) + "--" +
+      Base64.urlsafe_encode64(iv, padding: false) + "--" +
+      Base64.urlsafe_encode64(sealed.byteslice(n, 16).to_s, padding: false)
+  end
+
+  # The plaintext (UTF-8), or nil if the message was not made by us under
+  # this purpose. $facet_decrypted_with_fallback says whether an old secret
+  # was needed (callers then re-encrypt under the current one).
+  #: (String, String) -> String?
+  def self.decrypt_message(msg, purpose)
+    $facet_decrypted_with_fallback = false
+    parts = msg.split("--")
+    return nil unless parts.size == 3
+    begin
+      ct = Base64.urlsafe_decode64(parts[0].to_s).b
+      iv = Base64.urlsafe_decode64(parts[1].to_s).b
+      tag = Base64.urlsafe_decode64(parts[2].to_s).b
+    rescue ArgumentError
+      return nil
+    end
+    return nil unless iv.bytesize == 12 && tag.bytesize == 16
+    sealed = ct + tag
+    Facet.secrets.each_with_index do |sec, i|
+      plain = Crypto.open(Facet.derive_key(sec, ENCRYPTED_COOKIE_SALT), iv, purpose, sealed)
+      next if plain.nil?
+      $facet_decrypted_with_fallback = i > 0
+      return plain.force_encoding(Encoding::UTF_8)
+    end
+    nil
+  end
+
+  # A value with an optional expiry, as the encrypted payload carries it
+  # (the expiry is enforced on read, whatever the browser does).
+  #: (String, Integer) -> String
+  def self.wrap_value(value, exp)
+    exp > 0 ? JSON.generate({ "v" => value, "e" => exp }) : JSON.generate({ "v" => value })
+  end
+
+  # -> [value, expiry] or nil when absent, malformed or expired.
+  def self.unwrap_value(plain)
+    h = begin
+      JSON.parse(plain)
+    rescue JSON::ParserError
+      nil
+    end
+    return nil unless h.is_a?(Hash)
+    v = h["v"]
+    return nil if v.nil?
+    e = h["e"].to_i
+    return nil if e > 0 && e < Time.now.to_i
+    [v.to_s, e.to_s]
+  end
+
   # ---- cookies & sessions ------------------------------------------------------
 
   class Cookies
@@ -141,7 +253,8 @@ module Facet
       @response.add_cookie(c)
     end
 
-    # Tamper-proof: value--HMAC(value).
+    # Tamper-proof: value--HMAC(value). Old secrets
+    # (SECRET_KEY_BASE_FALLBACKS) still verify.
     def signed_get(name)
       raw = self[name]
       return nil if raw.nil?
@@ -149,11 +262,42 @@ module Facet
       return nil unless sep
       data = raw[0, sep]
       mac = raw[(sep + 2)..].to_s
-      expect = Facet.hmac_sha256_hex(Facet.secret, data)
-      return nil unless Facet.secure_compare(mac, expect)
-      Base64.urlsafe_decode64(data)
+      ok = false
+      Facet.secrets.each do |sec|
+        ok = true if !ok && Facet.secure_compare(mac, Facet.hmac_sha256_hex(sec, data))
+      end
+      return nil unless ok
+      Base64.urlsafe_decode64(data).force_encoding(Encoding::UTF_8)
     rescue ArgumentError
       nil
+    end
+
+    # Readable and tamper-proof only by us: AES-256-GCM (see
+    # Facet.encrypt_message). nil if absent, forged or expired.
+    #: (String) -> String?
+    def encrypted_get(name)
+      raw = self[name]
+      return nil if raw.nil? || raw.empty?
+      plain = Facet.decrypt_message(raw, "cookie:" + name)
+      return nil if plain.nil?
+      pair = Facet.unwrap_value(plain)
+      pair.nil? ? nil : pair[0]
+    end
+
+    def encrypted_set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
+      exp = expires_in.nil? ? 0 : Time.now.to_i + expires_in.to_i
+      set(name, Facet.encrypt_message(Facet.wrap_value(value.to_s, exp), "cookie:" + name),
+          expires_in: expires_in, httponly: httponly, secure: secure, same_site: same_site, path: path)
+    end
+
+    # cookies.signed[:user_id] = 5 / cookies.signed[:user_id]
+    def signed
+      SignedCookieJar.new(self)
+    end
+
+    # cookies.encrypted[:token] = "..." / cookies.encrypted[:token]
+    def encrypted
+      EncryptedCookieJar.new(self)
     end
 
     def signed_set(name, value, **opts)
@@ -166,7 +310,71 @@ module Facet
     end
   end
 
-  # session[:user_id] = 5 -- stored in a signed cookie, values as Strings.
+  class SignedCookieJar
+    def initialize(cookies)
+      @cookies = cookies
+    end
+
+    def [](name)
+      @cookies.signed_get(name.to_s)
+    end
+
+    def []=(name, value)
+      @cookies.signed_set(name.to_s, value.to_s)
+    end
+
+    def set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
+      @cookies.signed_set(name.to_s, value.to_s, expires_in: expires_in, httponly: httponly, secure: secure,
+                                                 same_site: same_site, path: path)
+    end
+
+    def delete(name)
+      @cookies.delete(name)
+    end
+  end
+
+  class EncryptedCookieJar
+    def initialize(cookies)
+      @cookies = cookies
+    end
+
+    def [](name)
+      @cookies.encrypted_get(name.to_s)
+    end
+
+    def []=(name, value)
+      @cookies.encrypted_set(name.to_s, value.to_s)
+    end
+
+    # cookies.encrypted.set(:remember, token, expires_in: 30 * 86400)
+    def set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
+      @cookies.encrypted_set(name.to_s, value.to_s, expires_in: expires_in, httponly: httponly, secure: secure,
+                                                    same_site: same_site, path: path)
+    end
+
+    def delete(name)
+      @cookies.delete(name)
+    end
+  end
+
+  # Session cookie settings (call at boot, e.g. in config/app.rb):
+  #   Facet.session_options expire_after: 14 * 86400, secure: true, same_site: "Strict"
+  # expire_after (FACET_SESSION_EXPIRE_AFTER seconds) is a sliding expiry,
+  # enforced inside the encrypted cookie as well as by Max-Age.
+  $facet_session_expire_after = ENV["FACET_SESSION_EXPIRE_AFTER"].to_i
+  $facet_session_secure = ENV["FACET_SESSION_SECURE"] == "1"
+  $facet_session_same_site = "Lax"
+
+  def self.session_options(expire_after: nil, secure: nil, same_site: nil)
+    $facet_session_expire_after = expire_after.to_i unless expire_after.nil?
+    $facet_session_secure = secure == true unless secure.nil?
+    $facet_session_same_site = same_site.to_s unless same_site.nil?
+    nil
+  end
+
+  # session[:user_id] = 5 -- stored in an encrypted cookie (AES-256-GCM),
+  # values as Strings. A cookie from before encryption (signed only) is
+  # read once and rewritten encrypted.
   class Session
     COOKIE = "_facet_session"
 
@@ -180,7 +388,24 @@ module Facet
       d = @data
       return d if d
       d = Params.table
-      raw = @cookies.signed_get(COOKIE)
+      raw = nil
+      cookie = @cookies[COOKIE]
+      if cookie && !cookie.empty?
+        plain = Facet.decrypt_message(cookie, "cookie:" + COOKIE)
+        if plain
+          @dirty = true if $facet_decrypted_with_fallback # re-encrypt under the new secret
+          pair = Facet.unwrap_value(plain)
+          if pair
+            raw = pair[0]
+            ea = $facet_session_expire_after
+            # Sliding expiry: refresh the cookie once a minute at most.
+            @dirty = true if ea > 0 && pair[1].to_i - Time.now.to_i < ea - 60
+          end
+        elsif cookie.split("--").size == 2
+          raw = @cookies.signed_get(COOKIE) # legacy signed session
+          @dirty = true unless raw.nil?
+        end
+      end
       if raw
         begin
           parsed = JSON.parse(raw)
@@ -222,7 +447,10 @@ module Facet
     def dirty?; @dirty; end
 
     def commit
-      @cookies.signed_set(COOKIE, JSON.generate(data), httponly: true, same_site: "Lax") if @dirty
+      return unless @dirty
+      ea = $facet_session_expire_after
+      @cookies.encrypted_set(COOKIE, JSON.generate(data), expires_in: ea > 0 ? ea : nil, httponly: true,
+                                                          secure: $facet_session_secure, same_site: $facet_session_same_site)
     end
   end
 
@@ -340,6 +568,15 @@ module Facet
     def password_field(attr, **o); input("password", attr, o); end
     def number_field(attr, **o);   input("number", attr, o); end
     def hidden_field(attr, **o);   input("hidden", attr, o); end
+
+    # <%= f.file_field :avatar %> / <%= f.file_field :photos, multiple: true, accept: "image/*" %>
+    # (the form needs `multipart: true`).
+    def file_field(attr, multiple: false, accept: nil)
+      name = field_name(attr) + (multiple ? "[]" : "")
+      extra = multiple ? " multiple" : ""
+      extra += " accept=\"#{Facet.escape_html(accept.to_s)}\"" unless accept.nil?
+      Facet.raw("<input type=\"file\" id=\"#{field_id(attr)}\" name=\"#{name}\"#{extra}>")
+    end
 
     def text_area(attr, rows: 6)
       Facet.raw("<textarea id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\" rows=\"#{rows}\">#{Facet.escape_html(value_of(attr))}</textarea>")
