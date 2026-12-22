@@ -1398,10 +1398,16 @@ module FacetCLI
     return "" if names.empty?
     s = +"  def self.facet_#{kind}_id(name)\n    case name\n"
     names.each_with_index { |n, i| s << "    when #{n.dump} then #{i}\n" }
-    s << "    else -1\n    end\n  end\n\n"
+    # Callbacks a framework macro declares are numbered by the framework.
+    s << (kind == "callback" ? "    else facet_framework_callback_id(name)\n" : "    else -1\n")
+    s << "    end\n  end\n\n"
     s << "  def facet_#{kind}(id#{extra})\n    case id\n"
     names.each_with_index { |n, i| s << "    when #{i} then #{yield(n)}\n" }
-    s << "    else #{fallback.empty? ? "facet_no_#{kind}(id)" : fallback}\n    end\n    nil\n  end\n\n"
+    other = if !fallback.empty? then fallback
+            elsif kind == "callback" then "facet_framework_callback(id)"
+            else "facet_no_#{kind}(id)"
+            end
+    s << "    else #{other}\n    end\n    nil\n  end\n\n"
     s
   end
 

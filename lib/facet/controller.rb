@@ -231,6 +231,15 @@ module Facet
     end
 
     def self.facet_callback_id(name)
+      facet_framework_callback_id(name)
+    end
+
+    # Callbacks a framework macro declares (`verify_authorized`, in
+    # facet/policy, is an after_action :verify_authorized): the app's
+    # source does not name them, so the generated dispatch hands names and
+    # numbers it does not know to these. Numbered from 1_000_000, apart
+    # from the generated ones. facet/policy redefines both.
+    def self.facet_framework_callback_id(name)
       -1
     end
 
@@ -243,6 +252,10 @@ module Facet
     end
 
     def facet_callback(id)
+      facet_framework_callback(id)
+    end
+
+    def facet_framework_callback(id)
       facet_no_callback(id)
     end
 
