@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds every example app and runs every suite: the black-box HTTP suites,
 # the app tests of examples/notes (`facet test`), the Spinel-compiled
-# framework unit tests, the feature suites (ops, CLI, ...) and the fuzzer.
+# framework unit tests, the feature suites (ops, CLI, telemetry, ...) and
+# the fuzzer.
 #   SPINEL=/path/to/spinel FACET_TEST_PORT=8500 test/run_all.sh
 # Ports used: FACET_TEST_PORT .. FACET_TEST_PORT+49.
 set -e
@@ -16,6 +17,7 @@ rm -f build/blog # a fresh file: macOS can SIGKILL a binary overwritten in place
 "$SPINEL" examples/blog/app.rb -o build/blog
 (cd examples/notes && ../../bin/facet build)
 (cd examples/chat && ../../bin/facet build)
+(cd examples/ops && ../../bin/facet build)
 FACET_TEST_PORT=$BASE ruby test/integration_test.rb build/blog
 FACET_TEST_PORT=$((BASE + 10)) ruby test/fullstack_test.rb examples/notes/bin/notes
 FACET_TEST_PORT=$((BASE + 20)) ruby -ruri test/api_cable_test.rb examples/chat/bin/chat
