@@ -1,0 +1,59 @@
+<% content_for :title do %>Helpers<% end %>
+<h1>Helpers</h1>
+<section id="numbers">
+  <p id="currency"><%= number_to_currency(1234567.891) %></p>
+  <p id="currency-custom"><%= number_to_currency(-5.5, unit: "€", format: "%n %u") %></p>
+  <p id="human-size"><%= number_to_human_size(1234567) %></p>
+  <p id="human-size-small"><%= number_to_human_size(123) %></p>
+  <p id="precision"><%= number_with_precision(111.2345, precision: 2) %></p>
+  <p id="percent"><%= number_to_percentage(65.5, precision: 1) %></p>
+</section>
+<section id="dates">
+  <p id="distance"><%= distance_of_time_in_words(@t0, @t0 + 3 * 3600) %></p>
+  <p id="distance-years"><%= distance_of_time_in_words("2026-01-01 00:00:00", "2027-07-01 00:00:00") %></p>
+  <p id="distance-seconds"><%= distance_of_time_in_words(@t0, @t0 + 15, include_seconds: true) %></p>
+  <p id="l-long"><%= l(@t0, format: :long) %></p>
+  <p id="l-date"><%= l("2026-12-22", format: :long) %></p>
+</section>
+<section id="records">
+  <p id="dom-id"><%= dom_id(@product) %> <%= dom_id(Product.new) %> <%= dom_id(@product, :edit) %> <%= dom_class(@product) %></p>
+  <p id="url-for"><%= url_for(@product) %> <%= url_for([@product, "reviews"]) %> <%= url_for("/x") %></p>
+  <p id="current-page"><%= current_page?("/helpers") %> <%= current_page?("/products") %></p>
+</section>
+<section id="text">
+  <p id="cycle"><% %w[a b c].each do |x| %><span class="<%= cycle("odd", "even") %>"><%= x %></span><% end %></p>
+  <p id="excerpt"><%= excerpt("The quick brown fox jumps over the lazy dog", "fox", radius: 5) %></p>
+  <p id="highlight"><%= highlight("Ruby on Rails and <Facet>", ["rails", "facet"]) %></p>
+  <p id="strip"><%= strip_tags("<p>Hello <b>world</b><script>alert(1)</script> &amp; co</p>") %></p>
+  <div id="sanitize"><%= sanitize(%q(<p onclick="x()">Hi <a href="javascript:alert(1)">bad</a> <a href="https://ok.io" target="_blank">ok</a><script>evil()</script><img src=x onerror=alert(1)></p>)) %></div>
+  <p id="autolink"><%= auto_link("Visit https://example.com/a?b=1&c=2. Or mail ada@example.com") %></p>
+  <p id="mailto"><%= mail_to("ada@example.com", "Ada", subject: "Hello there") %></p>
+  <p id="truncate"><%= truncate("A very long sentence indeed", length: 12) %></p>
+</section>
+<section id="tags">
+  <%= tag.div("x<y", class: ["box", { "on" => true, "off" => false }], data: { turbo_frame: "_top", count: 3 }, hidden: false) %>
+  <%= tag(:br) %><%= tag.br %>
+  <%= tag.section(id: "tagblock", class: "wrap") do %>inside<% end %>
+  <%= content_tag :aside, class: "note" do %>aside body<% end %>
+  <%= link_to "/helpers", class: "blocklink" do %><strong>block link</strong><% end %>
+  <p id="class-names"><%= class_names("btn", { "btn-primary" => true, "hidden" => false }, ["x", nil]) %>|<%= token_list("a", "a", "b") %></p>
+  <%= turbo_frame_tag "frame-demo" do %><p>in a frame</p><% end %>
+  <%= turbo_frame_tag "lazy-frame", src: "/products", loading: "lazy" %>
+</section>
+<section id="partials">
+  <p id="badges"><%= render "shared/badge", label: "New", tone: "success" %> <%= render "shared/badge", label: "Plain" %></p>
+  <ul id="collection"><%= render @products %></ul>
+  <p id="as-spacer"><%= render partial: "shared/item", collection: %w[x y z], as: :word, spacer_template: "shared/sep" %></p>
+  <div id="panel"><%= render "components/panel", title: "Panel" do %>Panel body<% slot :footer do %>Panel footer<% end %><% end %></div>
+  <div id="card"><%= render CardComponent.new(title: "Card", tone: "warn") do %>Card body<% slot :actions do %><button>OK</button><% end %><% end %></div>
+  <div id="boxed"><%= render layout: "shared/boxed", locals: { caption: "Boxed" } do %>inside the box<% end %></div>
+</section>
+<section id="cache">
+  <% cache ["helpers", @stamp] do %><span id="cached"><%= @rendered_at %></span><% end %>
+</section>
+<section id="paginate"><%= paginate(@page) %></section>
+<section id="forms">
+  <%= form_with url: "/upload", multipart: true, id: "upload-form" do |f| %>
+    <%= f.file_field :attachment %>
+  <% end %>
+</section>

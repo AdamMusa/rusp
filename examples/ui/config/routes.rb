@@ -1,0 +1,11 @@
+Facet.routes do
+  root "pages#home"
+  get "/helpers", to: "pages#helpers"
+  get "/i18n", to: "pages#i18n"
+  get "/live", to: "pages#live"
+  post "/live/bump", to: "pages#bump"
+  post "/mail", to: "pages#mail"
+  resources :products, only: [:index, :new, :create, :show]
+  resources :messages, only: [:index, :create, :destroy]
+  cable "/cable"
+end

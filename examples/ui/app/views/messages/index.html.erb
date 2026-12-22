@@ -1,0 +1,6 @@
+<% content_for :title, t("nav.messages") %>
+<% content_for :head do %><%= turbo_include_tag %><% end %>
+<%= turbo_stream_from "messages" %>
+<h1><%= t("nav.messages") %> (<span id="message_count"><%= @messages.size %></span>)</h1>
+<div id="messages"><%= render @messages %></div>
+<%= render "messages/form", message: Message.new %>

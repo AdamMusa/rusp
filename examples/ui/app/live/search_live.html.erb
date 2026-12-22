@@ -1,0 +1,9 @@
+<form facet-change="search" facet-submit="search" class="search">
+  <input type="search" name="q" value="<%= @q %>" placeholder="<%= t("live.search_placeholder") %>" autocomplete="off">
+</form>
+<ul class="results">
+  <% @results.each do |p| %>
+    <li><%= highlight(p.name, @q) %> <small><%= number_to_currency(p.price) %></small></li>
+  <% end %>
+</ul>
+<p class="result-count"><%= t("live.results", count: @results.size) %></p>

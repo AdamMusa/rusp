@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="<%= locale %>">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= content_for?(:title) ? yield(:title) : "Facet UI" %> · Facet UI</title>
+  <%= csrf_meta_tags %>
+  <%= stylesheet_link_tag "app" %>
+  <%= facet_javascript_tag %>
+  <%= yield :head %>
+</head>
+<body>
+  <nav class="top">
+    <%= image_tag "logo.svg", alt: "Facet", size: "24x24" %>
+    <% [["nav.home", "/"], ["nav.helpers", "/helpers"], ["nav.i18n", "/i18n"], ["nav.products", "/products"], ["nav.messages", "/messages"], ["nav.live", "/live"]].each do |item| %>
+      <a href="<%= item[1] %>" class="<%= class_names("nav", { "active" => current_page?(item[1]) }) %>"><%= t(item[0]) %></a>
+    <% end %>
+    <a href="?locale=en">EN</a> <a href="?locale=fr">FR</a>
+  </nav>
+  <main>
+    <% if flash.notice %><p class="notice"><%= flash.notice %></p><% end %>
+    <%= yield %>
+  </main>
+</body>
+</html>

@@ -1,0 +1,14 @@
+<% content_for :title, t("products.new") %>
+<h1><%= t("products.new") %></h1>
+<%= form_with model: @product, class: "product-form", data: { turbo: false } do |f| %>
+  <%= f.errors %>
+  <div class="field"><%= f.label :name %><%= f.text_field :name %><%= f.error :name %></div>
+  <div class="field"><%= f.label :price %><%= f.number_field :price, step: "0.01" %></div>
+  <div class="field"><%= f.label :category_id %><%= f.collection_select :category_id, @categories, :id, :name, prompt: true %></div>
+  <div class="field"><%= f.label :kind %><%= f.select :kind, [["Physical", "physical"], ["Digital", "digital"]], include_blank: true %>
+    <%= f.radio_button :kind, "physical" %> <%= f.radio_button :kind, "digital" %></div>
+  <div class="field"><%= f.label :released_on %><%= f.date_field :released_on %></div>
+  <div class="field"><%= f.label :description %><%= f.text_area :description, rows: 3 %></div>
+  <%= f.fields_for :details do |d| %><div class="field"><%= d.label :color %><%= d.text_field :color %></div><% end %>
+  <%= f.submit %>
+<% end %>

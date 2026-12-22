@@ -1,0 +1,1 @@
+<li id="<%= dom_id(product) %>" class="<%= cycle("odd", "even", name: "products") %>"><%= product_counter %>. <%= product.name %> — <%= number_to_currency(product.price) %> · <%= number_to_human_size(product.size_bytes) %></li>
