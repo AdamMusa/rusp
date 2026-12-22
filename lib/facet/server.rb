@@ -338,6 +338,7 @@ module Facet
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      Telemetry.tick(now) if $facet_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
       if sec != @date_sec
         @date_sec = sec
@@ -406,11 +407,13 @@ module Facet
         @streams[stream] = list
       end
       list << channel
+      Telemetry.cable(5, stream) if $facet_telemetry # telemetry hook: subscribers per stream
     end
 
     def cable_unsubscribe(stream, channel)
       list = @streams[stream]
       return if list.nil?
+      Telemetry.cable(6, stream) if $facet_telemetry # telemetry hook
       list.delete(channel)
       @streams.delete(stream) if list.empty?
     end
@@ -502,6 +505,7 @@ module Facet
       conn.facet_setup(c.fd, req)
       c.kind = Connection::KIND_WEBSOCKET
       c.cable = conn
+      Telemetry.cable(1, req.path) if $facet_telemetry # telemetry hook
       begin
         conn.connect
         out << WS.frame(1, "{\"type\":\"welcome\"}")
@@ -648,11 +652,13 @@ module Facet
           c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
         else
           conn.subscriptions[ident] = ch
+          Telemetry.cable(3, klass.name.to_s) if $facet_telemetry # telemetry hook
           c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"confirm_subscription\"}")
         end
       elsif cmd == "unsubscribe"
         ch = conn.subscriptions.delete(ident)
         if ch
+          Telemetry.cable(4, ch.class.name.to_s) if $facet_telemetry # telemetry hook
           ch.stop_all_streams
           begin
             ch.unsubscribed
@@ -669,18 +675,22 @@ module Facet
           nil
         end
         return unless data.is_a?(Hash)
+        Telemetry.message_start(ch, data) if $facet_telemetry # telemetry hook: message trace
         begin
           ch.facet_perform(data)
         rescue => e
           Facet.log_error(e, "#{ch.class.name}##{data["action"]}")
         end
+        Telemetry.message_stop(ch, data) if $facet_telemetry # telemetry hook
       end
     end
 
     def cable_disconnected(c)
       conn = c.cable
       return if conn.nil?
+      Telemetry.cable(2, "") if $facet_telemetry # telemetry hook
       conn.subscriptions.each_value do |ch|
+        Telemetry.cable(4, ch.class.name.to_s) if $facet_telemetry # telemetry hook
         ch.stop_all_streams
         begin
           ch.unsubscribed
@@ -838,6 +848,7 @@ module Facet
         Native.facet_close(mine)
         others.each { |fd| Native.facet_close(fd) }
         $facet_hub_fd = theirs
+        Telemetry.forked(idx) if $facet_telemetry # telemetry hook: this child's shared-memory slot
         Facet.install_signal_handlers
         if idx == JOBS_IDX
           Native.facet_close(lfd) # the job runner serves no HTTP

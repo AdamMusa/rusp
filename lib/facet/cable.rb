@@ -202,6 +202,7 @@ module Facet
   # supervisor, to every other worker's.
   def self.broadcast(stream, message)
     payload = JSON.generate(message)
+    Telemetry.cable(7, stream.to_s) if $facet_telemetry # telemetry hook
     l = $facet_loop
     if l
       # Other workers first, so they deliver while this one does.

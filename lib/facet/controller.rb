@@ -287,6 +287,7 @@ module Facet
       sym = VIEWS[name]
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" if sym.nil?
       content = +""
+      tm = $facet_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
       @rendering_view = true
       send(sym, content)
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
@@ -297,6 +298,7 @@ module Facet
         send(lsym, out, content)
       end
       @rendering_view = false
+      Telemetry.render_stop(tm, name) if tm >= 0 # telemetry hook
       out
     end
 

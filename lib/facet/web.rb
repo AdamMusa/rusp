@@ -574,6 +574,7 @@ module Facet
 
     def fetch(key, expires_in: nil)
       v = read(key)
+      Telemetry.cache(key.to_s, !v.nil?) if $facet_telemetry # telemetry hook: hit/miss
       return v unless v.nil?
       write(key, yield, expires_in: expires_in)
     end
