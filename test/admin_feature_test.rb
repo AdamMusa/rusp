@@ -202,7 +202,7 @@ class AdminFeatureTest < Minitest::Test
   end
 
   def test_generated_code_is_plain_dispatch
-    code = File.read(File.join(APP, "build/admin.rb"))
+    code = File.read(File.join(APP, "build/admin.rb"), encoding: "UTF-8")
     assigns = code.split("class Product\n", 2)[1].to_s[/def facet_admin_assign.*?\n  end\n/m]
     refute_nil assigns
     %w[name sku description category_id price stock status featured released_on lock_version].each do |c|
@@ -222,8 +222,8 @@ class AdminFeatureTest < Minitest::Test
     files = Dir.glob(File.join(ROOT, "lib/facet/admin*"))
     assert_equal 3, files.size
     files.each do |f|
-      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f), f)
-      refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f), f)
+      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)
+      refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f, encoding: "UTF-8"), f)
     end
   end
 
