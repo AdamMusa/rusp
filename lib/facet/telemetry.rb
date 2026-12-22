@@ -25,6 +25,7 @@ require_relative "telemetry_native"
 
 $facet_telemetry = false
 $facet_tm_route = nil
+$facet_tm_req = nil
 $facet_tm_dispatching = false
 $facet_tm_quiet = false
 $facet_tm_next_sample = 0
@@ -45,10 +46,17 @@ module Facet
   end
 
   class Request
-    # Hands the raw header block to the C side, which reads traceparent
-    # and X-Request-Id there without parsing every header.
-    def facet_tm_begin
-      TelemetryNative.facet_tm_req_begin(@raw, @head_off, @head_len)
+    # The raw header block to the C side, which reads traceparent and
+    # X-Request-Id there without parsing every header. Strings passed to C
+    # are copied, so this happens only when the request id or trace context
+    # is needed (a log line, a kept trace), not for every request.
+    def facet_tm_headers
+      TelemetryNative.facet_tm_req_headers(@raw, @head_off, @head_len)
+    end
+
+    # A kept request's text, for its trace and the recent-requests list.
+    def facet_tm_detail
+      TelemetryNative.facet_tm_req_detail(@raw, @head_off, @head_len, @request_method, @path, @query_string)
     end
   end
 
@@ -144,11 +152,16 @@ module Facet
       true
     end
 
+    # Run-time overrides: FACET_TELEMETRY_SAMPLE (0..1), FACET_TELEMETRY_SLOW_MS,
+    # FACET_TELEMETRY_CONSOLE (seconds, 0 = off), FACET_OTLP_ENDPOINT ("" = off).
     def self.apply_settings
       r = ENV["FACET_TELEMETRY_SAMPLE"].to_s
       SETTINGS[0] = r.to_f unless r.empty?
       s = ENV["FACET_TELEMETRY_SLOW_MS"].to_s
       SETTINGS[1] = s.to_f unless s.empty?
+      c = ENV["FACET_TELEMETRY_CONSOLE"].to_s
+      SETTINGS[2] = c.to_f unless c.empty?
+      STRINGS[0] = ENV["FACET_OTLP_ENDPOINT"].to_s if ENV.key?("FACET_OTLP_ENDPOINT")
       TelemetryNative.facet_tm_config(SETTINGS[0], (SETTINGS[1] * 1000.0).to_i)
     end
 
@@ -339,11 +352,21 @@ module Facet
     # The W3C traceparent of the current trace, for outgoing calls
     # ("" outside a trace).
     def self.traceparent
-      $facet_telemetry ? TelemetryNative.facet_tm_traceparent : ""
+      return "" unless $facet_telemetry
+      read_headers
+      TelemetryNative.facet_tm_traceparent
     end
 
     def self.request_id
+      read_headers
       TelemetryNative.facet_tm_rid
+    end
+
+    # The current request's trace context (traceparent, X-Request-Id), read
+    # on first need.
+    def self.read_headers
+      r = $facet_tm_req
+      r.facet_tm_headers unless r.nil?
     end
 
     def self.active?
@@ -393,7 +416,8 @@ module Facet
     #: (Facet::Request) -> void
     def self.request_start(req)
       $facet_tm_route = nil
-      req.facet_tm_begin
+      $facet_tm_req = req
+      TelemetryNative.facet_tm_req_begin
       if WATCH[REQUEST_START]
         meta = Params.table
         meta["method"] = req.request_method
@@ -413,9 +437,11 @@ module Facet
       TelemetryNative.facet_tm_route(id)
     end
 
+    # Counters always; the request's text only when its trace is kept.
     #: (Facet::Request, Facet::Response) -> void
     def self.request_stop(req, res)
-      TelemetryNative.facet_tm_req_end(res.status, req.request_method, req.path, req.query_string)
+      req.facet_tm_detail if TelemetryNative.facet_tm_req_end(res.status) == 1
+      $facet_tm_req = nil
       request_stop_event(req, res) if WATCH[REQUEST_STOP]
     end
 
@@ -629,8 +655,10 @@ module Facet
     # the trace in progress ("" outside one).
     #: (Integer, String) -> String
     def self.log_line(level, msg)
+      active = TelemetryNative.facet_tm_active == 1
+      read_headers if active
       TelemetryNative.facet_tm_log(level, msg, msg.bytesize)
-      TelemetryNative.facet_tm_active == 1 ? TelemetryNative.facet_tm_rid : ""
+      active ? TelemetryNative.facet_tm_rid : ""
     end
 
     # The revision of Spinel this binary was compiled with (build/telemetry.rb).

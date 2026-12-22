@@ -103,7 +103,7 @@ module Facet
 
       typedef struct {
         uint64_t seq; int64_t wall_us; uint32_t dur_us; uint16_t status; uint8_t kind, flags;
-        uint8_t tid[16]; char method[8]; char path[112]; char route[72];
+        uint8_t tid[16]; char method[8]; char path[112]; int32_t route; int32_t pad;
       } tm_recent;
 
       typedef struct { uint64_t seq; int64_t wall_us; int32_t level; int32_t pid; char rid[48]; char msg[200]; } tm_log;
@@ -120,6 +120,7 @@ module Facet
         int64_t req, err5, err4, ws_open, ws_connects, ws_disconnects, ws_msgs, ws_subs, bcast, hit, miss,
                 mails, jobs_enq, jobs_ok, jobs_fail, jobs_retry, db_n, db_us, renders, render_us, kept;
         int64_t status[6];
+        int64_t cur_sec; /* the second the per-second ring was last written for (not yet folded into minutes) */
         uint64_t trace_seq, keep_seq, recent_seq, log_seq, err_seq;
         tm_tick sec[TM_SEC];
         tm_tick min[TM_MIN];
@@ -149,6 +150,11 @@ module Facet
       static int tm_depth = 0;
       static int tm_route_idx = -1;
       static int64_t tm_last_dur = 0;
+      static int64_t tm_wall_off = 0; /* wall clock = monotonic + this (refreshed every second) */
+      static int tm_hdr_done = 0;      /* the request's header block was read (traceparent, X-Request-Id) */
+      static int tm_ids = 0;           /* trace and span ids drawn (lazily: only kept traces need them) */
+      static int tm_unmatched = -1;    /* route-table index of "(unmatched)" */
+      static tm_tick *tm_sec_tick(int64_t sec);
       static char *tm_out = 0;
       static size_t tm_out_len = 0, tm_out_cap = 0;
 
@@ -385,6 +391,7 @@ module Facet
         tm_nslots = nslots; tm_nworkers = nworkers;
         tm_me = tm_slot_at(nslots - 1);
         tm_me->pid = getpid(); tm_me->kind = 3; tm_me->idx = -2; tm_me->started_us = h->created_us;
+        tm_wall_off = tm_wall_us() - tm_mono_us();
         tm_seed();
         return 1;
       }
@@ -402,6 +409,7 @@ module Facet
         if (tm_me->pid != 0 && tm_me->pid != pid) tm_me->restarts++;
         tm_me->pid = pid; tm_me->kind = idx < 0 ? 2 : 1; tm_me->idx = idx;
         tm_me->started_us = tm_wall_us(); tm_me->heartbeat_us = tm_me->started_us;
+        tm_wall_off = tm_wall_us() - tm_mono_us();
         tm_active = 0; tm_depth = 0;
         tm_seed();
         return s;
@@ -430,51 +438,104 @@ module Facet
         if (f) { long a = 0, b = 0; if (fscanf(f, "%ld %ld", &a, &b) == 2) tm_me->rss = (int64_t)b * sysconf(_SC_PAGESIZE); fclose(f); }
       #endif
         tm_me->heartbeat_us = tm_wall_us();
+        tm_wall_off = tm_me->heartbeat_us - tm_mono_us();
+        tm_sec_tick(tm_me->heartbeat_us / 1000000);
         return 1;
       }
 
       /* ---- the time-series rings ----------------------------------------------------- */
-      static tm_tick *tm_tick_now(tm_tick *ring, int n, int64_t res) {
-        int64_t t = tm_wall_us() / 1000000 / res * res;
-        tm_tick *k = &ring[(t / res) % n];
-        if (k->t != t) { memset(k, 0, sizeof *k); k->t = t; }
+      static void tm_tick_add(tm_tick *d, const tm_tick *k) {
+        d->req += k->req; d->err5 += k->err5; d->err4 += k->err4; d->jobs_ok += k->jobs_ok; d->jobs_fail += k->jobs_fail;
+        d->db_n += k->db_n; d->ws_in += k->ws_in; d->bcast += k->bcast; d->hit += k->hit; d->miss += k->miss;
+        d->mail += k->mail; d->renders += k->renders; d->dur_us += k->dur_us; d->db_us += k->db_us;
+        for (int b = 0; b < TM_HB; b++) d->hist[b] += k->hist[b];
+      }
+      /* Second `s` is over: add it to its minute (the per-minute ring is
+         written once a second, not once per event). */
+      static void tm_fold(tm_slot *m, int64_t s) {
+        tm_tick *k = &m->sec[s % TM_SEC];
+        if (k->t != s) return;
+        int64_t t = s / 60 * 60;
+        tm_tick *d = &m->min[(t / 60) % TM_MIN];
+        if (d->t != t) { memset(d, 0, sizeof *d); d->t = t; }
+        tm_tick_add(d, k);
+      }
+      /* This process's tick for second `sec` (wall clock). */
+      static tm_tick *tm_sec_tick(int64_t sec) {
+        tm_slot *m = tm_me;
+        if (m->cur_sec != sec) {
+          if (m->cur_sec && m->cur_sec < sec) tm_fold(m, m->cur_sec);
+          m->cur_sec = sec;
+        }
+        tm_tick *k = &m->sec[sec % TM_SEC];
+        if (k->t != sec) { memset(k, 0, sizeof *k); k->t = sec; }
         return k;
       }
-      #define TM_BUMP(field, v) do { if (tm_me) { tm_tick *a_ = tm_tick_now(tm_me->sec, TM_SEC, 1), *b_ = tm_tick_now(tm_me->min, TM_MIN, 60); a_->field += (v); b_->field += (v); } } while (0)
+      static int64_t tm_now_sec(void) { return (tm_mono_us() + tm_wall_off) / 1000000; }
+      #define TM_BUMP(field, v) do { if (tm_me) { tm_sec_tick(tm_now_sec())->field += (v); } } while (0)
 
       /* ---- traces and spans ------------------------------------------------------- */
+      /* The value of header `name` (lower case) in a raw header block, one
+         line at a time; -1 if absent. */
       static int tm_hdr(const char *h, long n, const char *name, const char **val) {
         size_t nl = strlen(name);
-        long i = 0;
-        while (i < n) {
-          long e = i; while (e < n && h[e] != '\\n') e++;
-          long c = i; while (c < e && h[c] != ':') c++;
-          if (c < e && (size_t)(c - i) == nl) {
-            size_t k = 0; while (k < nl && tm_lower((unsigned char)h[i + k]) == name[k]) k++;
+        const char *p = h, *end = h + n;
+        while (p < end) {
+          const char *e = memchr(p, '\\n', (size_t)(end - p));
+          if (!e) e = end;
+          if ((size_t)(e - p) > nl && p[nl] == ':' && tm_lower((unsigned char)p[0]) == name[0]) {
+            size_t k = 1; while (k < nl && tm_lower((unsigned char)p[k]) == name[k]) k++;
             if (k == nl) {
-              long v = c + 1; while (v < e && (h[v] == ' ' || h[v] == '\\t')) v++;
-              long ve = e; while (ve > v && (h[ve - 1] == '\\r' || h[ve - 1] == ' ')) ve--;
-              *val = h + v; return (int)(ve - v);
+              const char *v = p + nl + 1; while (v < e && (*v == ' ' || *v == '\\t')) v++;
+              const char *ve = e; while (ve > v && (ve[-1] == '\\r' || ve[-1] == ' ')) ve--;
+              *val = v; return (int)(ve - v);
             }
           }
-          i = e + 1;
+          p = e + 1;
         }
         return -1;
       }
       static void tm_begin_trace(int kind) {
-        memset(&tm_cur, 0, offsetof(tm_trace, spans));
-        tm_cur.kind = (uint8_t)kind;
-        tm_cur.wall_us = tm_wall_us();
-        tm_cur.pid = (uint32_t)getpid();
-        tm_t0 = tm_mono_us();
+        int64_t now = tm_mono_us();
+        tm_cur.kind = (uint8_t)kind; tm_cur.flags = 0; tm_cur.nspans = 0; tm_cur.dropped = 0; tm_cur.status = 0;
+        tm_cur.parent_id = 0; tm_cur.error[0] = 0; tm_cur.rid[0] = 0; tm_cur.route[0] = 0; tm_cur.name[0] = 0;
+        tm_cur.path[0] = 0; tm_cur.method[0] = 0;
+        tm_cur.wall_us = now + tm_wall_off;
+        tm_t0 = now;
         tm_depth = 0;
         tm_route_idx = -1;
         tm_active = 1;
+        tm_hdr_done = kind != 1;
+        tm_ids = 0;
+        tm_sampled = tm_rate >= 1.0 || (tm_rate > 0 && (double)(tm_rand() >> 11) / 9007199254740992.0 < tm_rate);
+      }
+      /* The trace and span ids, drawn on first need. */
+      static void tm_need_ids(void) {
+        if (tm_ids) return;
+        tm_ids = 1;
         uint64_t a = tm_rand(), b = tm_rand();
         memcpy(tm_cur.tid, &a, 8); memcpy(tm_cur.tid + 8, &b, 8);
         tm_cur.span_id = tm_rand();
-        tm_sampled = tm_rate >= 1.0 || (tm_rate > 0 && (double)(tm_rand() >> 11) / 9007199254740992.0 < tm_rate);
       }
+      /* The request id: the client's X-Request-Id, else the trace id. */
+      static const char *tm_rid_now(void) {
+        tm_need_ids();
+        if (!tm_cur.rid[0]) tm_hex(tm_cur.tid, 16, tm_cur.rid);
+        return tm_cur.rid;
+      }
+      /* Raw bytes into a fixed field (cleaned when read back). */
+      static void tm_raw(char *dst, size_t cap, const char *src, size_t len) {
+        if (!src) { dst[0] = 0; return; }
+        if (len > cap - 1) len = cap - 1;
+        memcpy(dst, src, len); dst[len] = 0;
+      }
+      /* A field written raw, made valid UTF-8 without separators for output. */
+      static const char *tm_cl(char *buf, size_t cap, const char *src) {
+        tm_copy(buf, cap, src, strnlen(src, cap - 1), 0);
+        return buf;
+      }
+      /* kind 5 (cache keys) and 9 (custom spans) carry user text: filtered;
+         the rest (actions, fingerprinted SQL, template names) is copied raw. */
       static int tm_span_open(int kind, const char *text, size_t len, int64_t start_us) {
         if (!tm_active) return -1;
         if (tm_cur.nspans >= TM_SPANS) { tm_cur.dropped++; return -1; }
@@ -484,38 +545,49 @@ module Facet
         s->parent = (uint16_t)(tm_depth > 0 ? tm_stack[tm_depth - 1] + 1 : 0);
         int64_t st = start_us - tm_t0; if (st < 0) st = 0;
         s->start_us = (uint32_t)st; s->dur_us = 0;
-        tm_copy_redacted(s->text, sizeof s->text, text, len, 0);
+        if (kind == 5 || kind == 9) tm_copy_redacted(s->text, sizeof s->text, text, len, 0);
+        else tm_raw(s->text, sizeof s->text, text, len);
         return i;
       }
 
-      /* A request begins: trace context from the header block (W3C
-         traceparent, X-Request-Id), else a new trace id. */
-      long facet_tm_req_begin(const char *raw, long off, long len) {
+      /* A request begins. Nothing is read from the request here: its
+         header block (traceparent, X-Request-Id), method and path are handed
+         over only when needed (facet_tm_req_headers / facet_tm_req_detail),
+         since every String passed to C is copied. */
+      long facet_tm_req_begin(void) {
         if (!tm_me) return 0;
         tm_begin_trace(1);
-        if (raw && len > 0) {
-          const char *v; int n = tm_hdr(raw + off, len, "traceparent", &v);
-          if (n == 55 && v[0] == '0' && v[1] == '0' && v[2] == '-' && v[35] == '-' && v[52] == '-') {
-            uint8_t tid[16], sid[8], fl[1];
-            if (tm_unhex(v + 3, 16, tid) && tm_unhex(v + 36, 8, sid) && tm_unhex(v + 53, 1, fl)) {
-              int zero = 1; for (int i = 0; i < 16; i++) if (tid[i]) zero = 0;
-              if (!zero) {
-                memcpy(tm_cur.tid, tid, 16);
-                uint64_t p = 0; for (int i = 0; i < 8; i++) p = (p << 8) | sid[i];
-                tm_cur.parent_id = p;
-                tm_cur.flags |= 8;
-                if (fl[0] & 1) tm_sampled = 1;
-              }
+        return 1;
+      }
+
+      /* The trace context from the raw header block (once per request):
+         a W3C traceparent's trace id and parent span, the client's
+         X-Request-Id. */
+      long facet_tm_req_headers(const char *raw, long off, long len) {
+        if (!tm_active || tm_hdr_done) return 0;
+        tm_hdr_done = 1;
+        if (!raw || len <= 0) return 0;
+        const char *v; int n = tm_hdr(raw + off, len, "traceparent", &v);
+        if (n == 55 && v[0] == '0' && v[1] == '0' && v[2] == '-' && v[35] == '-' && v[52] == '-') {
+          uint8_t tid[16], sid[8], fl[1];
+          if (tm_unhex(v + 3, 16, tid) && tm_unhex(v + 36, 8, sid) && tm_unhex(v + 53, 1, fl)) {
+            int zero = 1; for (int i = 0; i < 16; i++) if (tid[i]) zero = 0;
+            if (!zero) {
+              tm_need_ids();
+              memcpy(tm_cur.tid, tid, 16);
+              uint64_t p = 0; for (int i = 0; i < 8; i++) p = (p << 8) | sid[i];
+              tm_cur.parent_id = p;
+              tm_cur.flags |= 8;
+              tm_cur.rid[0] = 0;
             }
           }
-          n = tm_hdr(raw + off, len, "x-request-id", &v);
-          if (n > 0 && n <= 60) {
-            int ok = 1;
-            for (int i = 0; i < n; i++) { char c = v[i]; if (!(tm_word_char((unsigned char)c) || c == '.' || c == ':')) ok = 0; }
-            if (ok) { memcpy(tm_cur.rid, v, n); tm_cur.rid[n] = 0; }
-          }
         }
-        if (!tm_cur.rid[0]) tm_hex(tm_cur.tid, 16, tm_cur.rid);
+        n = tm_hdr(raw + off, len, "x-request-id", &v);
+        if (n > 0 && n <= 60) {
+          int ok = 1;
+          for (int i = 0; i < n; i++) { char c = v[i]; if (!(tm_word_char((unsigned char)c) || c == '.' || c == ':')) ok = 0; }
+          if (ok) { memcpy(tm_cur.rid, v, n); tm_cur.rid[n] = 0; }
+        }
         return 1;
       }
 
@@ -544,15 +616,13 @@ module Facet
       }
 
       /* The router matched `idx` (from facet_tm_route_register): the
-         controller action span opens. */
+         controller action span opens (its text is filled in from the route
+         table only if the trace is kept). */
       long facet_tm_route(long idx) {
         if (!tm_active || !tm_me) return 0;
         tm_route_idx = (int)idx;
         if (idx >= 0 && idx < TM_ROUTES) {
-          tm_route *r = &tm_me->routes[idx];
-          tm_copy(tm_cur.route, sizeof tm_cur.route, r->pattern, strlen(r->pattern), 0);
-          tm_copy(tm_cur.name, sizeof tm_cur.name, r->action, strlen(r->action), 0);
-          int s = tm_span_open(2, r->action, strlen(r->action), tm_mono_us());
+          int s = tm_span_open(2, "", 0, tm_mono_us());
           if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         }
         return 1;
@@ -595,6 +665,16 @@ module Facet
 
       /* A finished, sampled-or-kept trace goes into one of the rings. */
       static void tm_store_trace(int keep) {
+        tm_need_ids();
+        tm_rid_now();
+        tm_cur.pid = (uint32_t)tm_me->pid;
+        if (tm_cur.kind == 1 && tm_route_idx >= 0 && tm_route_idx < TM_ROUTES) {
+          tm_route *r = &tm_me->routes[tm_route_idx];
+          memcpy(tm_cur.route, r->pattern, sizeof tm_cur.route - 1); tm_cur.route[sizeof tm_cur.route - 1] = 0;
+          memcpy(tm_cur.name, r->action, sizeof tm_cur.name - 1); tm_cur.name[sizeof tm_cur.name - 1] = 0;
+          for (int i = 0; i < tm_cur.nspans; i++)
+            if (tm_cur.spans[i].kind == 2 && !tm_cur.spans[i].text[0]) tm_raw(tm_cur.spans[i].text, sizeof tm_cur.spans[i].text, r->action, strlen(r->action));
+        }
         tm_trace *ring = keep ? tm_me->keep : tm_me->traces;
         uint64_t *seqp = keep ? &tm_me->keep_seq : &tm_me->trace_seq;
         int n = keep ? TM_KEEP : TM_TRACES;
@@ -606,8 +686,7 @@ module Facet
         tm_wend(&t->seq);
         tm_me->kept++;
       }
-      static void tm_finish(int64_t dur, int keep_anyway) {
-        int64_t now = tm_mono_us();
+      static void tm_finish(int64_t dur, int64_t now, int keep_anyway) {
         while (tm_depth > 0) tm_span_close(tm_stack[--tm_depth], now, 0);
         tm_cur.dur_us = (uint32_t)(dur > 0xFFFFFFFFLL ? 0xFFFFFFFFLL : dur);
         tm_last_dur = dur;
@@ -622,31 +701,28 @@ module Facet
 
       /* The request is answered: counters, rings, route stats, recent
          requests, and the trace (kept if sampled, an error, or slow). */
-      long facet_tm_req_end(long status, const char *method, const char *path, const char *query) {
+      /* The request is answered: counters, the per-second ring, route
+         stats. Answers 1 when the trace is to be kept (sampled, failed or
+         slow): the caller then hands over the request's text with
+         facet_tm_req_detail, which stores it. */
+      long facet_tm_req_end(long status) {
         if (!tm_active || !tm_me || tm_cur.kind != 1) { tm_active = 0; return 0; }
-        int64_t dur = tm_mono_us() - tm_t0; if (dur < 0) dur = 0;
+        int64_t now = tm_mono_us();
+        int64_t dur = now - tm_t0; if (dur < 0) dur = 0;
         uint64_t d = (uint64_t)dur;
         tm_cur.status = (uint16_t)status;
-        tm_copy(tm_cur.method, sizeof tm_cur.method, method, strlen(method), 0);
-        if (query && query[0]) {
-          char full[512]; snprintf(full, sizeof full, "%s?%s", path, query);
-          tm_copy_redacted(tm_cur.path, sizeof tm_cur.path, full, strlen(full), 0);
-        } else {
-          tm_copy(tm_cur.path, sizeof tm_cur.path, path, strlen(path), 0);
-        }
         if (status >= 500) tm_cur.flags |= 1;
         tm_slot *m = tm_me;
         m->req++;
         int sc = (int)(status / 100); if (sc < 1 || sc > 5) sc = 0;
         m->status[sc]++;
-        if (status >= 500) m->err5++; else if (status >= 400) m->err4++;
-        tm_tick *a = tm_tick_now(m->sec, TM_SEC, 1), *b = tm_tick_now(m->min, TM_MIN, 60);
-        int hb = tm_hb_index(d);
-        a->req++; b->req++; a->dur_us += d; b->dur_us += d; a->hist[hb]++; b->hist[hb]++;
-        if (status >= 500) { a->err5++; b->err5++; } else if (status >= 400) { a->err4++; b->err4++; }
+        tm_tick *a = tm_sec_tick((now + tm_wall_off) / 1000000);
+        a->req++; a->dur_us += d; a->hist[tm_hb_index(d)]++;
+        if (status >= 500) { m->err5++; a->err5++; } else if (status >= 400) { m->err4++; a->err4++; }
         int ri = tm_route_idx;
         if (ri < 0) {
-          ri = (int)facet_tm_route_register(method, "(unmatched)", "-", "-");
+          if (tm_unmatched < 0) tm_unmatched = (int)facet_tm_route_register("*", "(unmatched)", "-", "-");
+          ri = tm_route_idx = tm_unmatched;
         }
         if (ri >= 0) {
           tm_route *r = &m->routes[ri];
@@ -654,21 +730,44 @@ module Facet
           if (status >= 500) r->err5++; else if (status >= 400) r->err4++;
           r->h[tm_fb_index(d, TM_FB)]++;
         }
+        tm_last_dur = dur;
+        tm_cur.dur_us = (uint32_t)(d > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : d);
+        if (dur >= tm_slow_us) tm_cur.flags |= 2;
+        while (tm_depth > 0) tm_span_close(tm_stack[--tm_depth], now, 0);
+        if ((tm_cur.flags & 3) || tm_sampled) return 1;
+        tm_active = 0;
+        return 0;
+      }
+
+      /* A kept request's text: method, path and query string (secret-looking
+         parameters filtered), into the recent-requests ring and its trace. */
+      long facet_tm_req_detail(const char *raw, long off, long len, const char *method, const char *path, const char *query) {
+        if (!tm_active || !tm_me || tm_cur.kind != 1) return 0;
+        facet_tm_req_headers(raw, off, len);
+        tm_slot *m = tm_me;
         tm_recent *rc = &m->recent[m->recent_seq % TM_RECENT];
         m->recent_seq++;
         tm_wbegin(&rc->seq);
-        rc->wall_us = tm_cur.wall_us; rc->dur_us = tm_cur.dur_us = (uint32_t)(d > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : d);
-        rc->status = (uint16_t)status; rc->kind = 1;
+        rc->wall_us = tm_cur.wall_us; rc->dur_us = tm_cur.dur_us;
+        rc->status = tm_cur.status; rc->kind = 1; rc->flags = (uint8_t)((tm_cur.flags & 3) | 4);
+        tm_need_ids();
         memcpy(rc->tid, tm_cur.tid, 16);
-        memcpy(rc->method, tm_cur.method, sizeof rc->method);
-        memcpy(rc->path, tm_cur.path, sizeof rc->path);
-        tm_copy(rc->route, sizeof rc->route, tm_cur.route, strlen(tm_cur.route), 0);
-        int flags = (status >= 500 ? 1 : 0) | (dur >= tm_slow_us ? 2 : 0);
-        int stored = (flags != 0) || tm_sampled;
-        rc->flags = (uint8_t)(flags | (stored ? 4 : 0));
+        tm_raw(rc->method, sizeof rc->method, method, strnlen(method, sizeof rc->method));
+        size_t pl = strnlen(path, sizeof rc->path);
+        tm_raw(rc->path, sizeof rc->path, path, pl);
+        if (query && query[0] && pl + 2 < sizeof rc->path) {
+          char q[512]; size_t qn = tm_redact(query, strnlen(query, 400), q, sizeof q);
+          rc->path[pl] = '?';
+          tm_raw(rc->path + pl + 1, sizeof rc->path - pl - 1, q, qn);
+        }
+        rc->route = tm_route_idx;
         tm_wend(&rc->seq);
-        tm_finish(dur, 0);
-        return stored;
+        memcpy(tm_cur.method, rc->method, sizeof tm_cur.method);
+        memcpy(tm_cur.path, rc->path, sizeof tm_cur.path);
+        if (tm_sampled) tm_cur.flags |= 4;
+        tm_store_trace((tm_cur.flags & 3) != 0);
+        tm_active = 0;
+        return 1;
       }
 
       /* An exception (any process): grouped by class and first frame; the
@@ -704,7 +803,7 @@ module Facet
         tm_copy_redacted(x->msg, sizeof x->msg, msg, strlen(msg), 1);
         tm_copy(x->where, sizeof x->where, where, strlen(where), 0);
         tm_copy_redacted(x->bt, sizeof x->bt, bt, strlen(bt), 1);
-        if (tm_active) memcpy(x->tid, tm_cur.tid, 16); else memset(x->tid, 0, 16);
+        if (tm_active) { tm_need_ids(); memcpy(x->tid, tm_cur.tid, 16); } else memset(x->tid, 0, 16);
         tm_wend(&x->seq);
         tm_me->err_seq++;
         return 1;
@@ -783,7 +882,6 @@ module Facet
         snprintf(tm_cur.route, sizeof tm_cur.route, "queue:%.80s", queue);
         snprintf(tm_cur.path, sizeof tm_cur.path, "%.60s #%ld (attempt %ld)", cls, id, attempt);
         snprintf(tm_cur.method, sizeof tm_cur.method, "JOB");
-        tm_hex(tm_cur.tid, 16, tm_cur.rid);
         int s = tm_span_open(6, cls, strlen(cls), tm_t0);
         if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         return 1;
@@ -794,10 +892,11 @@ module Facet
         if (outcome == 0) { tm_me->jobs_ok++; TM_BUMP(jobs_ok, 1); }
         else { tm_me->jobs_fail++; TM_BUMP(jobs_fail, 1); if (outcome == 1) tm_me->jobs_retry++; }
         if (!tm_active || tm_cur.kind != 2) { tm_active = 0; return 0; }
-        int64_t dur = tm_mono_us() - tm_t0; if (dur < 0) dur = 0;
+        int64_t now = tm_mono_us();
+        int64_t dur = now - tm_t0; if (dur < 0) dur = 0;
         tm_cur.status = (uint16_t)(outcome == 0 ? 200 : 500);
         if (outcome != 0) tm_cur.flags |= 1;
-        tm_finish(dur, 0);
+        tm_finish(dur, now, 0);
         return 1;
       }
 
@@ -845,17 +944,17 @@ module Facet
         tm_copy(tm_cur.route, sizeof tm_cur.route, channel, strlen(channel), 0);
         tm_copy(tm_cur.path, sizeof tm_cur.path, a, strlen(a), 0);
         snprintf(tm_cur.method, sizeof tm_cur.method, "WS");
-        tm_hex(tm_cur.tid, 16, tm_cur.rid);
         int s = tm_span_open(7, a, strlen(a), tm_t0);
         if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         return 1;
       }
       long facet_tm_msg_end(long err) {
         if (!tm_active || tm_cur.kind != 3) { tm_active = 0; return 0; }
-        int64_t dur = tm_mono_us() - tm_t0; if (dur < 0) dur = 0;
+        int64_t now = tm_mono_us();
+        int64_t dur = now - tm_t0; if (dur < 0) dur = 0;
         if (err) tm_cur.flags |= 1;
         tm_cur.status = (uint16_t)(err ? 500 : 200);
-        tm_finish(dur, 0);
+        tm_finish(dur, now, 0);
         return 1;
       }
 
@@ -877,18 +976,19 @@ module Facet
         tm_me->log_seq++;
         tm_wbegin(&l->seq);
         l->wall_us = tm_wall_us(); l->level = (int32_t)level; l->pid = (int32_t)getpid();
-        if (tm_active) tm_copy(l->rid, sizeof l->rid, tm_cur.rid, strlen(tm_cur.rid), 0); else l->rid[0] = 0;
+        if (tm_active) { const char *r = tm_rid_now(); tm_copy(l->rid, sizeof l->rid, r, strlen(r), 0); } else l->rid[0] = 0;
         tm_copy_redacted(l->msg, sizeof l->msg, msg, (size_t)len, 1);
         tm_wend(&l->seq);
         return 1;
       }
 
-      const char *facet_tm_rid(void) { return tm_active ? tm_cur.rid : ""; }
+      const char *facet_tm_rid(void) { return tm_active ? tm_rid_now() : ""; }
       long facet_tm_active(void) { return tm_active; }
 
       const char *facet_tm_traceparent(void) {
         static char tp[64];
         if (!tm_active) return "";
+        tm_need_ids();
         char tid[33]; tm_hex(tm_cur.tid, 16, tid);
         uint64_t sid = tm_cur.span_id;
         if (tm_depth > 0) sid ^= (uint64_t)(tm_stack[tm_depth - 1] + 1) * 0x9E3779B97F4A7C15ULL;
@@ -924,7 +1024,7 @@ module Facet
           s->min = v; s->max = v;
           __atomic_store_n(&s->hash, h, __ATOMIC_RELEASE);
         }
-        s->count++; s->sum += v; s->last = v; s->last_us = tm_wall_us();
+        s->count++; s->sum += v; s->last = v; s->last_us = tm_mono_us() + tm_wall_off;
         if (v < s->min) s->min = v;
         if (v > s->max) s->max = v;
         double sc = v * 1024.0;
@@ -983,7 +1083,13 @@ module Facet
             tm_slot *s = tm_slot_at(i);
             if (!s->pid) continue;
             tm_tick *k = res == 60 ? &s->min[(t / 60) % TM_MIN] : &s->sec[t % TM_SEC];
-            if (k->t != t) continue;
+            tm_tick extra; memset(&extra, 0, sizeof extra);
+            if (res == 60) {
+              /* this process's current second is folded into its minute only when it ends */
+              int64_t cs = s->cur_sec;
+              if (cs >= t && cs < t + 60 && s->sec[cs % TM_SEC].t == cs) tm_tick_add(&extra, &s->sec[cs % TM_SEC]);
+              if (k->t != t) k = &extra; else { tm_tick_add(&extra, k); k = &extra; }
+            } else if (k->t != t) continue;
             req += k->req; e5 += k->err5; e4 += k->err4; dur += k->dur_us; db += k->db_n; dbus += k->db_us;
             jok += k->jobs_ok; jf += k->jobs_fail; wsin += k->ws_in; bc += k->bcast; hit += k->hit; miss += k->miss;
             mail += k->mail; rn += k->renders;
@@ -1168,9 +1274,12 @@ module Facet
           if ((int64_t)c.dur_us < min_dur_us) continue;
           if (only_flags && !(c.flags & only_flags)) continue;
           char tid[33]; tm_hex(c.tid, 16, tid);
-          c.method[sizeof c.method - 1] = 0; c.path[sizeof c.path - 1] = 0; c.route[sizeof c.route - 1] = 0;
+          c.method[sizeof c.method - 1] = 0; c.path[sizeof c.path - 1] = 0;
+          char mb[16], pb[256];
+          const char *route = c.route >= 0 && c.route < TM_ROUTES ? tm_slot_at(refs[k].slot)->routes[c.route].pattern : "";
           tm_put("%lld" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%s" TM_RS,
-                 (long long)c.wall_us, c.dur_us, (unsigned)c.status, (unsigned)c.kind, (unsigned)c.flags, tid, c.method, c.path, c.route);
+                 (long long)c.wall_us, c.dur_us, (unsigned)c.status, (unsigned)c.kind, (unsigned)c.flags, tid,
+                 tm_cl(mb, sizeof mb, c.method), tm_cl(pb, sizeof pb, c.path), route);
           out++;
         }
         free(refs);
@@ -1219,9 +1328,11 @@ module Facet
           if (status_class >= 2 && t.status / 100 != status_class) continue;
           if (text && text[0] && !tm_ci_contains(t.route, text) && !tm_ci_contains(t.path, text) && !tm_ci_contains(t.name, text)) continue;
           char tid[33]; tm_hex(t.tid, 16, tid);
+          char mb[16], pb[256], rb[200], nb[160];
           tm_put("%lld" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%u" TM_US "%s" TM_US "%u" TM_RS,
-                 (long long)t.wall_us, t.dur_us, (unsigned)t.status, (unsigned)t.kind, (unsigned)t.flags, tid, t.method,
-                 t.path, t.route, t.name, (unsigned)t.nspans, t.error, t.pid);
+                 (long long)t.wall_us, t.dur_us, (unsigned)t.status, (unsigned)t.kind, (unsigned)t.flags, tid,
+                 tm_cl(mb, sizeof mb, t.method), tm_cl(pb, sizeof pb, t.path), tm_cl(rb, sizeof rb, t.route),
+                 tm_cl(nb, sizeof nb, t.name), (unsigned)t.nspans, t.error, t.pid);
           out++;
         }
         free(refs);
@@ -1251,14 +1362,17 @@ module Facet
               if (memcmp(t.tid, want, 16) != 0) continue;
               t.path[sizeof t.path - 1] = 0; t.route[sizeof t.route - 1] = 0; t.name[sizeof t.name - 1] = 0;
               t.method[sizeof t.method - 1] = 0; t.error[sizeof t.error - 1] = 0; t.rid[sizeof t.rid - 1] = 0;
+              char mb[16], pb[256], rb[200], nb[160], ib[128];
               tm_put("%lld" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%u" TM_US "%s" TM_US "%u" TM_US "%s" TM_US "%016llx" TM_US "%016llx" TM_US "%u" TM_RS,
-                     (long long)t.wall_us, t.dur_us, (unsigned)t.status, (unsigned)t.kind, (unsigned)t.flags, hex, t.method,
-                     t.path, t.route, t.name, (unsigned)t.nspans, t.error, t.pid, t.rid,
+                     (long long)t.wall_us, t.dur_us, (unsigned)t.status, (unsigned)t.kind, (unsigned)t.flags, hex,
+                     tm_cl(mb, sizeof mb, t.method), tm_cl(pb, sizeof pb, t.path), tm_cl(rb, sizeof rb, t.route),
+                     tm_cl(nb, sizeof nb, t.name), (unsigned)t.nspans, t.error, t.pid, tm_cl(ib, sizeof ib, t.rid),
                      (unsigned long long)t.span_id, (unsigned long long)t.parent_id, (unsigned)t.dropped);
               for (int k = 0; k < t.nspans && k < TM_SPANS; k++) {
                 tm_span *sp = &t.spans[k]; sp->text[sizeof sp->text - 1] = 0;
+                char sb[256];
                 tm_put("%u" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%u" TM_US "%s" TM_US "%016llx" TM_RS, (unsigned)sp->kind, (unsigned)sp->err,
-                       (unsigned)sp->parent, sp->start_us, sp->dur_us, sp->text,
+                       (unsigned)sp->parent, sp->start_us, sp->dur_us, tm_cl(sb, sizeof sb, sp->text),
                        (unsigned long long)(t.span_id ^ ((uint64_t)(k + 1) * 0x9E3779B97F4A7C15ULL)));
               }
               return tm_out;
@@ -1390,13 +1504,15 @@ module Facet
     ffi_func :facet_tm_attach, [:long], :long
     ffi_func :facet_tm_config, [:double, :long], :long
     ffi_func :facet_tm_sample, [], :long
-    ffi_func :facet_tm_req_begin, [:str, :long, :long], :long
+    ffi_func :facet_tm_req_begin, [], :long
+    ffi_func :facet_tm_req_headers, [:str, :long, :long], :long
+    ffi_func :facet_tm_req_detail, [:str, :long, :long, :str, :str, :str], :long
     ffi_func :facet_tm_route_register, [:str, :str, :str, :str], :long
     ffi_func :facet_tm_route, [:long], :long
     ffi_func :facet_tm_span_begin, [:long, :str, :long], :long
     ffi_func :facet_tm_span_end, [:long, :long], :long
     ffi_func :facet_tm_count, [:long], :long
-    ffi_func :facet_tm_req_end, [:long, :str, :str, :str], :long
+    ffi_func :facet_tm_req_end, [:long], :long
     ffi_func :facet_tm_error, [:str, :str, :str, :str], :long
     ffi_func :facet_tm_db, [:str, :long, :long, :long], :long
     ffi_func :facet_tm_job_begin, [:str, :str, :long, :long], :long
