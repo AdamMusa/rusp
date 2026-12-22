@@ -114,8 +114,25 @@ module Facet
   CALLBACKS = []
   RESCUE_RULES = []
 
+  # Controller classes by name ("Api::PostsController" => the class). Filled
+  # with literal assignments: by the code `facet build` generates for the
+  # app's controllers, and by the framework for its own (/up, /facet/jobs).
+  # Routes resolve their controller here at boot; nothing looks a class up
+  # by a computed name.
+  CONTROLLERS = {}
+
+  # Facet.register_controller "Api::PostsController", Api::PostsController
+  def self.register_controller(name, klass)
+    CONTROLLERS[name] = klass
+  end
+
   class Controller
-    attr_reader :request, :params, :response, :action_name
+    attr_reader :request, :response, :action_name
+    # @rbs @request: Facet::Request
+    # @rbs @action_name: String
+    # @rbs @performed: bool
+    # @rbs @rendering_view: bool
+
 
     # ---- class-level DSL ---------------------------------------------------
 
@@ -178,16 +195,104 @@ module Facet
       new
     end
 
+    # ---- dispatch (generated) ------------------------------------------------------
+    #
+    # `facet build` generates, for every controller class, `case`
+    # statements that number its actions, callbacks and rescue_from
+    # handlers (at boot) and call them by number (per request):
+    #
+    #   class PostsController
+    #     def self.facet_action_id(name)     # boot: "show" -> 1, else -1
+    #       case name
+    #       when "index" then 0
+    #       when "show" then 1
+    #       else -1
+    #       end
+    #     end
+    #
+    #     def facet_action(id)               # per request: a C switch
+    #       case id
+    #       when 0 then index
+    #       when 1 then show
+    #       else facet_no_action(id)
+    #       end
+    #     end
+    #     # facet_callback_id / facet_callback(id)       before/after_action
+    #     # facet_rescue_id / facet_rescue(id, error)     rescue_from handlers
+    #   end
+    #
+    # Routes resolve the numbers once, at boot. No action, callback or
+    # handler is ever reached through a computed method name (`send`), so
+    # Spinel compiles each to a direct call. These are the versions a class
+    # without generated dispatch inherits: it has none of the three.
+
+    def self.facet_action_id(name)
+      -1
+    end
+
+    def self.facet_callback_id(name)
+      facet_framework_callback_id(name)
+    end
+
+    # Callbacks a framework macro declares (`verify_authorized`, in
+    # facet/policy, is an after_action :verify_authorized): the app's
+    # source does not name them, so the generated dispatch hands names and
+    # numbers it does not know to these. Numbered from 1_000_000, apart
+    # from the generated ones. facet/policy redefines both.
+    def self.facet_framework_callback_id(name)
+      -1
+    end
+
+    def self.facet_rescue_id(name)
+      -1
+    end
+
+    def facet_action(id)
+      facet_no_action(id)
+    end
+
+    def facet_callback(id)
+      facet_framework_callback(id)
+    end
+
+    def facet_framework_callback(id)
+      facet_no_callback(id)
+    end
+
+    def facet_rescue(id, error)
+      raise error
+    end
+
+    def facet_no_action(id)
+      raise NotFound, "The action '#{@action_name}' could not be found for #{self.class.name}"
+    end
+
+    def facet_no_callback(id)
+      raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `facet build`?)"
+    end
+
     def self.names(list)
       list.nil? ? [] : list.map(&:to_s)
     end
 
     # ---- per-request entry point (called by the server) --------------------
 
-    #: (Facet::Request, Facet::Params, Facet::Route) -> Facet::Response
-    def facet_process(request, params, route)
+    # The request's params, built on first use: an action that never reads
+    # them costs no Params object.
+    #: () -> Facet::Params
+    def params
+      p = @params
+      return p if p
+      p = Params.new(@request, @facet_route_params)
+      @params = p
+      p
+    end
+
+    #: (Facet::Request, Hash[String, String], Facet::Route) -> Facet::Response
+    def facet_process(request, route_params, route)
       @request = request
-      @params = params
+      @params = nil
+      @facet_route_params = route_params
       @response = Response.new
       @performed = false
       @action_name = route.action
@@ -196,47 +301,70 @@ module Facet
       @cookies = nil
       @session = nil
       @flash = nil
+      # No rescue_from for this route: no rescue frame either (the app's
+      # dispatch maps exceptions to error responses).
+      if route.rescues.empty?
+        facet_run(request, route)
+        facet_finalize
+        return @response
+      end
       begin
-        unless BASIC_AUTH_RULES.empty?
-          ba = APP.basic_auth_rule(route)
-          if ba && !facet_basic_auth_ok?(ba)
-            request_http_basic_authentication(ba.realm)
-            facet_finalize
-            return @response
-          end
-        end
-        verify_authenticity_token if route.csrf && !request.get? && !request.head?
-        if !route.rate_limits.empty? && facet_rate_limited?(route)
-          facet_finalize
-          return @response
-        end
-        route.before.each do |cb|
-          send(cb)
-          if @performed # a before_action that renders halts the chain
-            facet_finalize
-            return @response
-          end
-        end
-        send(route.action_sym)
-        route.after.each { |cb| send(cb) }
-        unless @performed
-          # Implicit render, as in Rails: posts#index renders posts/index.
-          if VIEWS.key?(@controller_path + "/" + @action_name)
-            render(@action_name)
-          else
-            head(:no_content)
-          end
-        end
+        facet_run(request, route)
       rescue => e
-        rule = route.rescues.find { |r| e.is_a?(r.klass) }
-        raise e if rule.nil?
+        rules = route.rescues
+        i = 0
+        n = rules.size
+        i += 1 while i < n && !e.is_a?(rules[i].klass)
+        raise e if i >= n
         @response = Response.new
         @performed = false
-        send(rule.handler, e)
+        facet_rescue(route.rescue_ids[i], e)
         head(:internal_server_error) unless @performed
       end
       facet_finalize
       @response
+    end
+
+    # Authentication, CSRF, rate limits, callbacks, the action, and the
+    # implicit render.
+    #: (Facet::Request, Facet::Route) -> void
+    def facet_run(request, route)
+      unless BASIC_AUTH_RULES.empty?
+        ba = APP.basic_auth_rule(route)
+        if ba && !facet_basic_auth_ok?(ba)
+          request_http_basic_authentication(ba.realm)
+          return
+        end
+      end
+      verify_authenticity_token if route.csrf && !request.get? && !request.head?
+      return if !route.rate_limits.empty? && facet_rate_limited?(route)
+      bef = route.before
+      unless bef.empty?
+        j = 0
+        nb = bef.size
+        while j < nb
+          facet_callback(bef[j])
+          return if @performed # a before_action that renders halts the chain
+          j += 1
+        end
+      end
+      facet_action(route.action_id)
+      aft = route.after
+      unless aft.empty?
+        j = 0
+        na = aft.size
+        while j < na
+          facet_callback(aft[j])
+          j += 1
+        end
+      end
+      return if @performed
+      # Implicit render, as in Rails: posts#index renders posts/index.
+      if facet_view?(@controller_path + "/" + @action_name)
+        render(@action_name)
+      else
+        head(:no_content)
+      end
     end
 
     def facet_finalize
@@ -284,18 +412,16 @@ module Facet
     end
 
     def render_template(name, layout)
-      sym = VIEWS[name]
-      raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" if sym.nil?
+      raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless facet_view?(name)
       content = +""
       tm = $facet_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
       @rendering_view = true
-      send(sym, content)
+      facet_view(name, content)
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
-      lsym = lname.empty? ? nil : LAYOUTS[lname]
       out = content
-      if lsym
+      if !lname.empty? && facet_layout?(lname)
         out = +""
-        send(lsym, out, content)
+        facet_layout(lname, out, content)
       end
       @rendering_view = false
       Telemetry.render_stop(tm, name) if tm >= 0 # telemetry hook
@@ -309,7 +435,7 @@ module Facet
         return d if d
         c = c.superclass
       end
-      LAYOUTS.key?("application") ? "application" : ""
+      facet_layout?("application") ? "application" : ""
     end
 
     # head :created, location: post_path(@post)
@@ -383,8 +509,8 @@ module Facet
       blk = c.block_for(fmt)
       if blk
         blk.call
-      elsif fmt == :html || (fmt == :any && VIEWS.key?(@controller_path + "/" + @action_name))
-        render(@action_name) if VIEWS.key?(@controller_path + "/" + @action_name)
+      elsif fmt == :html || (fmt == :any && facet_view?(@controller_path + "/" + @action_name))
+        render(@action_name) if facet_view?(@controller_path + "/" + @action_name)
       end
       nil
     end
@@ -400,10 +526,11 @@ module Facet
         tag = Facet.weak_etag(Facet.record_cache_key(record))
       end
       tag = Facet.weak_etag(etag.to_s) unless etag.nil?
+      # (Strings only into the typed headers table: see Response#deliver.)
       h = @response.headers
-      h["ETag"] = tag unless tag.empty?
+      h["ETag"] = "#{tag}" unless tag.empty?
       lm = last_modified.nil? ? nil : Facet.to_utc_time(last_modified)
-      h["Last-Modified"] = lm.httpdate if lm
+      h["Last-Modified"] = "#{lm.httpdate}" if lm
       h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
       head(:not_modified) if facet_fresh?(tag, lm)
       nil
@@ -656,24 +783,25 @@ module Facet
       end
     end
 
-    # posts_path, post_path(@post), edit_post_path(@post), new_post_path, root_path
-    def method_missing(name, *args)
-      n = name.to_s
-      if n.end_with?("_path") || n.end_with?("_url")
-        base = n.end_with?("_path") ? n[0, n.length - 5] : n[0, n.length - 4]
-        pattern = NAMED_ROUTES[base]
-        if pattern
-          path = Facet.fill_route(pattern, args)
-          return n.end_with?("_url") ? "http://#{request.host}#{path}" : path
-        end
-      end
-      super
+    # Route helpers -- posts_path, post_path(@post), edit_post_path(@post),
+    # root_url -- are real methods: `facet build` generates one for every
+    # `*_path` / `*_url` name the app's code uses, each a call to these.
+    def facet_route_path(name, args)
+      Facet.named_route_path(name, args)
     end
 
-    def respond_to_missing?(name, include_private = false)
-      n = name.to_s
-      ((n.end_with?("_path") || n.end_with?("_url")) && NAMED_ROUTES.key?(n.sub(/_(path|url)\z/, ""))) || super
+    def facet_route_url(name, args)
+      "http://#{request.host}#{Facet.named_route_path(name, args)}"
     end
+  end
+
+  # The path of the named route `name` ("post" -> "/posts/:id") filled
+  # with `args`. A name no route has is a NameError, as an undefined
+  # helper method would be.
+  def self.named_route_path(name, args)
+    pattern = NAMED_ROUTES[name]
+    raise NameError, "undefined route helper #{name}_path / #{name}_url (no route is named #{name.inspect})" if pattern.nil?
+    Facet.fill_route(pattern, args)
   end
 
   # Is `url` a path on this site, or an absolute URL whose authority is

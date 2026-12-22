@@ -328,6 +328,27 @@ module Facet
     end
   end
 
+  # /facet/jobs (the job monitor's JSON API) under the dashboard's rules
+  # when the dashboard is configured; as before (development, or
+  # FACET_JOBS_DASHBOARD=1) when it is not.
+  def self.jobs_api_allowed?(controller)
+    return true unless Dashboard.configured?
+    Telemetry.ignore_request
+    Dashboard.allow?(controller)
+  end
+
+  module Dashboard
+    def self.mount_jobs_api
+      return if $facet_jobs_routes
+      $facet_jobs_routes = true
+      Facet.routes do
+        get "/facet/jobs", to: "facet/jobs#index"
+        post "/facet/jobs/:id/retry", to: "facet/jobs#retry_job"
+        post "/facet/jobs/:id/discard", to: "facet/jobs#discard_job"
+      end
+    end
+  end
+
   class JobsController
     # The /facet/jobs data plus what extensions add (the schedule).
     def facet_dashboard_data(data)

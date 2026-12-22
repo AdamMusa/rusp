@@ -497,7 +497,7 @@ module Facet
           "args" => r["args"].to_s, "attempts" => r["attempts"].to_i, "error" => r["last_error"].to_s,
           "failed_at" => r["failed_at"].to_i }
       end
-      { "counts" => totals, "queues" => queues, "failed" => failed }
+      { "counts" => totals, "queues" => queues, "failed" => failed, "paused" => paused_queues }
     end
 
     def self.retry_job(id)
@@ -685,6 +685,27 @@ module Facet
       render json: { "ok" => ok }, status: ok ? 200 : 404
     end
 
+    # Hand-written dispatch (`facet build` generates it for app controllers).
+    def self.facet_action_id(name)
+      case name
+      when "index" then 0
+      when "retry_job" then 1
+      when "discard_job" then 2
+      else -1
+      end
+    end
+
+    def facet_action(id)
+      return nil unless Facet.jobs_api_allowed?(self) # the dashboard's access rules, when it is compiled in
+      case id
+      when 0 then index
+      when 1 then retry_job
+      when 2 then discard_job
+      else facet_no_action(id)
+      end
+      nil
+    end
+
     private
 
     # Cross-site forms cannot send JSON without a CORS preflight.
@@ -699,7 +720,18 @@ module Facet
     end
   end
 
+  CONTROLLERS["Facet::JobsController"] = JobsController
+
+  # /facet/jobs is the JSON side of the job monitor; with the operations
+  # dashboard compiled in (facet/dashboard_db) it follows the dashboard's
+  # access rules and is mounted with it.
+  def self.jobs_api_allowed?(controller)
+    true
+  end
+
+  $facet_jobs_routes = false
   if ENV["FACET_ENV"] == "development" || ENV["FACET_JOBS_DASHBOARD"] == "1"
+    $facet_jobs_routes = true
     Facet.routes do
       get "/facet/jobs", to: "facet/jobs#index"
       post "/facet/jobs/:id/retry", to: "facet/jobs#retry_job"

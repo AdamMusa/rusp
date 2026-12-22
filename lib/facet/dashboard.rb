@@ -102,10 +102,49 @@ module Facet
         post "/facet/dashboard/queues/:queue/resume", to: "facet/dashboard#resume_queue"
         get "/facet/dashboard/:page", to: "facet/dashboard#page"
       end
+      Dashboard.mount_jobs_api
     end
 
     def self.mounted?
       DASHBOARD_STATE[0] == 1
+    end
+
+    # The access check for every dashboard request (and /facet/jobs):
+    # answers true, or renders the 404 / 401 / 403 on `c` and answers false.
+    #: (Facet::Controller) -> bool
+    def self.allow?(c)
+      unless configured?
+        c.head(:not_found)
+        return false
+      end
+      return true if development? && ENV["FACET_DASHBOARD"] != "0"
+      cred = basic_credentials
+      unless cred[1].to_s.empty?
+        given = c.http_basic_credentials
+        ok = !given.nil? && Facet.secure_compare(given[0].to_s, cred[0].to_s) && Facet.secure_compare(given[1].to_s, cred[1].to_s)
+        unless ok
+          c.request_http_basic_authentication("Facet dashboard")
+          return false
+        end
+      end
+      DASHBOARD_AUTH.each do |a|
+        allowed = begin
+          a.call(c)
+        rescue => e
+          Facet.log_error(e, "Facet.dashboard authorize")
+          false
+        end
+        unless allowed
+          c.render plain: "Forbidden\n", status: 403
+          return false
+        end
+      end
+      true
+    end
+
+    # facet/dashboard_db mounts /facet/jobs with the dashboard.
+    def self.mount_jobs_api
+      nil
     end
 
     # ---- formatting ---------------------------------------------------------------------
@@ -812,7 +851,34 @@ module Facet
 
   class DashboardController < Controller
     protect_from_forgery
-    before_action :facet_dashboard_guard
+
+    # Hand-written dispatch (the framework's controllers are not scanned by
+    # `facet build`); every action passes the access guard first.
+    ACTIONS = %w[index page trace job retry_job discard_job retry_all discard_all pause_queue resume_queue]
+
+    def self.facet_action_id(name)
+      i = ACTIONS.index(name)
+      i.nil? ? -1 : i
+    end
+
+    def facet_action(id)
+      facet_dashboard_guard
+      return nil if performed?
+      case id
+      when 0 then index
+      when 1 then page
+      when 2 then trace
+      when 3 then job
+      when 4 then retry_job
+      when 5 then discard_job
+      when 6 then retry_all
+      when 7 then discard_all
+      when 8 then pause_queue
+      when 9 then resume_queue
+      else facet_no_action(id)
+      end
+      nil
+    end
 
     def index
       facet_dashboard_page("home")
@@ -866,32 +932,7 @@ module Facet
 
     def facet_dashboard_guard
       Telemetry.ignore_request
-      unless Dashboard.configured?
-        head(:not_found)
-        return
-      end
-      return if Dashboard.development? && ENV["FACET_DASHBOARD"] != "0"
-      cred = Dashboard.basic_credentials
-      unless cred[1].to_s.empty?
-        given = http_basic_credentials
-        ok = !given.nil? && Facet.secure_compare(given[0].to_s, cred[0].to_s) && Facet.secure_compare(given[1].to_s, cred[1].to_s)
-        unless ok
-          request_http_basic_authentication("Facet dashboard")
-          return
-        end
-      end
-      DASHBOARD_AUTH.each do |a|
-        allowed = begin
-          a.call(self)
-        rescue => e
-          Facet.log_error(e, "Facet.dashboard authorize")
-          false
-        end
-        unless allowed
-          render plain: "Forbidden\n", status: 403
-          return
-        end
-      end
+      Dashboard.allow?(self)
     end
 
     def facet_dashboard_page(name, key = "", value = "")
@@ -919,4 +960,6 @@ module Facet
       render html: Dashboard.layout(name, live.to_s, csrf, notice)
     end
   end
+
+  CONTROLLERS["Facet::DashboardController"] = DashboardController
 end

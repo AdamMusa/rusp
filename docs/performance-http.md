@@ -1,0 +1,281 @@
+# HTTP core performance
+
+What was changed on the HTTP request path (parsing, routing, dispatch,
+controllers, the event loop), why, and what each change bought. The
+benchmark app is `examples/hello` (`/`, `/json`, `/users/:id`), measured
+with `bench/run.rb` against hand-written C, Go (fasthttp, net/http), Rust
+(actix-web) and Bun. All numbers were taken through `bench/lock.sh` on an
+Apple M2 (8 cores) that two other engineers were compiling and
+benchmarking on at the same time (load average 15–25): requests/second
+moved by ±10% between identical runs. The metric optimized is CPU time per
+request, split into **user** (Facet's own code: parsing, routing, the
+controller, serialization) and **kernel** (`read`, `sendto`, `kevent`),
+because it is far less sensitive to the machine's other load than req/s.
+
+## Part 1: no runtime metaprogramming on the request path
+
+Before, the request path found controllers with `Object.const_get` at boot,
+called actions, callbacks and `rescue_from` handlers with `send(symbol)`,
+checked actions with `public_method_defined?`, rendered templates with
+`send(view_method)` and answered `posts_path` through `method_missing`.
+
+Now `facet build` generates all of it as plain code (`build/dispatch.rb`,
+or `<out>.dispatch.rb` for a single-file app):
+
+```ruby
+class PostsController
+  def self.facet_action_id(name)       # boot: "show" -> 1, else -1
+    case name
+    when "index" then 0
+    when "show" then 1
+    else -1
+    end
+  end
+
+  def facet_action(id)                 # per request: a switch on an Integer
+    case id
+    when 0 then index
+    when 1 then show
+    else facet_no_action(id)
+    end
+    nil
+  end
+  # facet_callback_id / facet_callback(id)     before/after_action methods
+  # facet_rescue_id / facet_rescue(id, error)  rescue_from handlers
+end
+
+Facet::CONTROLLERS["PostsController"] = PostsController
+
+class Facet::Controller
+  def posts_path(*args)
+    facet_route_path("posts", args)
+  end
+end
+```
+
+* Routes resolve their action, callbacks and handlers to integers once, at
+  boot (`App#boot!`); a typo in a route or a callback name fails the boot.
+* Controllers are looked up in the literal `Facet::CONTROLLERS` registry.
+  Framework controllers (`/up`, `/facet/jobs`, mailer previews) register
+  themselves and carry hand-written dispatch. A callback that a framework
+  macro declares (`verify_authorized` is `after_action
+  :verify_authorized`) is not in the app's source: the generated dispatch
+  hands names it does not know to `facet_framework_callback_id`, which
+  `facet/policy` defines.
+* Only public methods the app's controllers define are actions (before,
+  any public method, the framework's own helpers included, was).
+* Route helpers are real methods: the build generates one for every
+  `*_path`/`*_url` name the app's code calls (and that no method of the
+  app or of Facet already defines).
+* Templates render through the generated `facet_view`/`facet_layout`
+  `case` dispatch that already existed for partials.
+* Hand-written single-file apps (`examples/hello`, `examples/blog`) build
+  with `bin/facet build app.rb -o out`; the CLI reads the controllers from
+  the file and loads the generated dispatch right before `Facet.run`. A
+  plain `spinel app.rb` build of an app with controllers stops at boot with
+  a message saying so; apps without controllers (`examples/wsbench`) still
+  build with plain Spinel.
+
+`grep -nE "send\(|const_get|method_missing|respond_to_missing|method_defined\?|define_method|to_sym" lib/facet.rb lib/facet/{request,response,params,router,app,controller,api,server,native,logging}.rb`
+finds nothing on the HTTP path (one hit: `send(2)` inside the C of
+`native.rb`).
+
+Not mine and still dynamic: `lib/facet/cable.rb` (`send(action.to_sym)`
+for channel actions, `Object.const_get` for channel classes),
+`lib/facet/record*.rb`, `tokens.rb`, and `helpers.rb`'s `to_sym` for
+partial locals. They matter beyond style, see below.
+
+## Part 2: what made the request path faster
+
+In the order they were found. "User µs" is CPU outside the kernel per
+request, one event loop (`FACET_WORKERS=0`), 64 connections, measured as
+alternating A/B runs of two builds; pipelined = 16 requests in flight per
+connection.
+
+### 1. The single-threaded Spinel runtime (−15–20% CPU, pipelined)
+
+Every Facet binary linked Spinel's *threaded* runtime: thread-local
+runtime state (`_tlv_get_addr` was 10% of the profile), a GC sweep thread.
+Nothing in Facet uses threads. The cause: a program that converts a String
+to a Symbol anywhere (`to_sym`, a computed `send`, `const_get`) makes
+Spinel treat every String literal as a method name the program may call,
+and the literal `"pid"` (a JSON log field) named `Thread#pid` from the
+`Process.detach` builtin, which links threads. The literal is now spelled
+`["p", "id"].join`; the HTTP path no longer calls `to_sym` at all (route
+actions/callbacks are integers). `cable.rb`'s `send(action.to_sym)` keeps
+that mode on for every app, so another such literal anywhere would bring
+the threaded runtime back: removing it (generated channel dispatch, as for
+controllers) is the robust fix.
+
+Pipelined `/`: 1.38 → 1.17 µs CPU/request; `/users/42`: 2.26 → 1.83.
+
+### 2. A boxed request path made typed (−10–15% user)
+
+`spinel --emit-rbs` and `--strict-rbs` showed the hot objects as `untyped`:
+`Params` tables (an untyped Hash reaching `Params.wrap` from WebSocket code
+widened every request's params), controller ivars (`@request`,
+`@performed`), the event loop's `@app` and connection table. Fixes:
+`Params.wrap` copies into a typed table; no captured-block writes into
+tables; route params are a shared empty table instead of nil; RBS pins on
+controller, route and event-loop ivars; `Response.code_for` returns an
+Integer. The connection lookup per event is an Array indexed by fd instead
+of a boxed Hash.
+
+Pipelined user µs: `/` 0.78 → 0.69, `/users/42` 1.42 → 1.21.
+
+### 3. No copy of the output buffer per write (−13% user, pipelined)
+
+`facet_write(c.fd, out, c.out_off, len)` passed the output buffer to C as
+a *copy* — of up to 16 pipelined responses, on every `write(2)`. Spinel
+passes a String's own bytes only when no Ruby can run during the call,
+and a Ruby `trap` anywhere in the program voids that; and only when every
+argument is a plain local. Signals are now handled in C
+(`Native.facet_signals_install`: TERM/INT stop, HUP reload, PIPE ignored;
+the loops read the flags) and `flush` passes locals.
+
+Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
+
+### 4. Parsing in one native scan, routing in place (−5–10% user)
+
+* `String#index` counted characters from the start of the read buffer on
+  every call (seven calls per request). The parser now uses byte offsets,
+  and `Native.facet_head_scan` finds the head's end, the request line's
+  CRLF and spaces, and whether any header line can be a framing field
+  (Content-Length, Connection, Transfer-Encoding all start with C or T) in
+  one C pass. The Ruby parser still makes every decision; for a request
+  with no such header it skips the header loop entirely.
+* The dynamic router walks the path by byte offsets and compares static
+  segments in place (`memcmp`), instead of `split("/")` and a Hash lookup
+  per segment.
+* `Params.table` copies an empty typed table instead of building one from
+  a literal and deleting its key (two String hashes per table).
+* The binary-body check before writing is a flag test
+  (`encoding == BINARY`), not boxed Encoding equality.
+* `GET` is recognized without walking the verb list.
+
+### 5. Fewer per-request frames and allocations (a few %)
+
+* One `rescue` frame per event-loop wake-up instead of per event, and none
+  in `Controller#facet_process` unless the route has `rescue_from`.
+* Content-Length values for bodies under 4 KB come from a table.
+* `Controller#params` is built on first use.
+* With a shared listener (several workers or loops), a wake-up accepts one
+  connection, so connections spread over the workers as they arrive; the
+  old loop took the whole burst and left some workers with most of the
+  connections (worker CPU ranged 0.2 s–2.4 s in one 5 s run).
+
+### Tried and dropped
+
+* Event and read buffers owned by C (plain integer FFI calls instead of
+  `IO::Buffer#get_value` and `get_string`): no difference measurable in
+  five alternating rounds.
+* Removing `**rest` from `render` (one Hash allocation per render): kept,
+  because helpers can render partials with arbitrary locals through it.
+
+### A Spinel pitfall found on the way
+
+A typed `String => String` Hash assigned to a local that also receives a
+value of another type becomes a *converted copy*: writes through the local
+are lost. `App#dispatch_cors` lost every CORS header that way once
+`Response#headers` became typed (the API test suite caught it). Values
+stored into header tables are now Strings by construction. Grepping
+`spinel app.rb -S` output for `_from_str_str_hash(` finds such sites; the
+HTTP code has none left (checked on all eight example apps; `send_file`'s
+and `fresh_when`'s ETag and Last-Modified had the same problem). Where
+Spinel can see the conflict it refuses to compile instead: `LiveView.sign`
+put the typed mount-params table inside a Hash of mixed values, and now
+copies it.
+
+## Results
+
+Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),
+2026-12-22 23:08 UTC, every server in its default configuration: Facet one
+worker process per core (8), C/Go/Rust one process using all cores, Bun one
+process (it has no multi-core server). µs = CPU per request, total (user).
+
+**No pipelining**
+
+| Server | `/` req/s | `/json` | `/users/42` | `/` µs | `/json` µs | `/users/42` µs | p99 `/json` |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Facet, before | 95,728 | 97,376 | 99,571 | 16.66 (3.80) | 17.01 (4.12) | 19.73 (5.81) | 18.9 ms |
+| **Facet, after** | 103,322 | 100,697 | 105,935 | **14.87 (2.11)** | **15.34 (2.33)** | **17.09 (3.29)** | 10.4 ms |
+| C (kqueue) | 112,351 | 109,356 | 110,263 | 13.69 (0.77) | 13.76 (0.76) | 14.16 (1.01) | 4.5 ms |
+| Go fasthttp | 107,003 | 106,841 | 106,368 | 18.99 (3.13) | 19.55 (4.13) | 19.95 (4.50) | 1.5 ms |
+| Rust actix-web | 108,866 | 105,925 | 105,616 | 18.14 (3.98) | 19.26 (4.61) | 20.14 (5.57) | 4.7 ms |
+| Go net/http | 97,069 | 95,370 | 93,193 | 24.00 (8.83) | 25.51 (9.93) | 25.93 (10.52) | 2.9 ms |
+| Bun (1 process) | 63,087 | 76,799 | 71,822 | 11.20 (2.14) | 11.96 (2.52) | 12.28 (2.83) | 2.3 ms |
+
+**Pipelined, 16 in flight**
+
+| Server | `/` req/s | `/json` | `/users/42` | `/` µs | `/json` µs | `/users/42` µs | p99 `/json` |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Facet, before | 1,089,619 | 1,111,792 | 891,386 | 2.37 (1.59) | 2.63 (1.83) | 3.80 (2.98) | 15.4 ms |
+| **Facet, after** | 1,450,533 | 1,354,032 | 1,231,301 | **1.68 (0.80)** | **1.80 (0.94)** | **2.22 (1.40)** | 15.3 ms |
+| C (kqueue) | 1,636,252 | 1,617,713 | 1,445,838 | 1.19 (0.30) | 1.21 (0.32) | 1.44 (0.54) | 9.5 ms |
+| Go fasthttp | 1,648,511 | 1,105,403 | 995,928 | 1.47 (0.57) | 2.65 (1.64) | 2.92 (1.93) | 7.5 ms |
+| Rust actix-web | 1,362,849 | 1,235,797 | 992,240 | 2.10 (1.25) | 2.52 (1.74) | 3.47 (2.65) | 11.4 ms |
+| Go net/http | 191,420 | 177,874 | 160,898 | 14.41 (6.97) | 15.15 (7.88) | 16.96 (9.02) | 28.7 ms |
+| Bun (1 process) | 86,995 | 84,775 | 86,527 | 5.94 (1.51) | 6.19 (1.65) | 6.06 (1.81) | 72.6 ms |
+
+("Before" is the master build this work started from, measured right after,
+under the same load, with `FACET_HELLO_BIN`.)
+
+**One core** (`FACET_WORKERS=0`, alternating A/B, best of 3 rounds;
+`tmp/ab.rb`-style harness, user µs in brackets):
+
+| | `/` p=1 | `/json` p=1 | `/users/42` p=1 | `/` p=16 | `/json` p=16 | `/users/42` p=16 |
+|---|--:|--:|--:|--:|--:|--:|
+| before, req/s | 79,643 | 79,453 | 70,034 | 404,914 | 368,378 | 254,742 |
+| after, req/s | 91,227 | 88,106 | 81,556 | 711,573 | 635,070 | 478,598 |
+| before, µs | 11.49 (2.76) | 11.58 (2.99) | 13.06 (4.50) | 2.17 (1.48) | 2.43 (1.72) | 3.50 (2.72) |
+| after, µs | 10.11 (1.42) | 10.44 (1.62) | 10.75 (2.24) | 1.13 (0.62) | 1.20 (0.70) | 1.76 (1.17) |
+
+Against Bun, both on one core (a separate A/B): Facet used less CPU per
+request on every cell (unpipelined 10.2–11.4 µs vs 11.0–11.5 µs at the same
+~80–90k req/s; pipelined 1.1–1.8 µs vs 5.8–6.4 µs, at 490–800k req/s vs
+85–91k: Bun does not overlap pipelined requests).
+
+In short: Facet's own work per request was nearly halved (user µs −43%
+unpipelined, −50% pipelined); total CPU per request fell 10–13% unpipelined (the rest is
+the kernel's `read`/`sendto`/`kevent`, the same for every server) and
+29–42% pipelined; pipelined throughput rose 22–38% with 8 workers and
+72–88% on one core.
+
+## Where Facet still loses, and why
+
+* **C, everywhere.** Kernel time per request is now the same as C's
+  (unpipelined ~12.8 µs for both); the difference is user time: 2.1–3.3 µs
+  vs 0.8–1.0 µs unpipelined, 0.8–1.4 vs 0.3–0.5 pipelined. C does no
+  framework work: no Request, controller, Params or Response object, no
+  routing table, no JSON hash (`sprintf` into a stack buffer). Facet still
+  allocates ~12–17 objects per request (the request and its target, the
+  controller, the response, the `render` keyword hash, the route params
+  table and its value, the JSON hash and string, the read String); Spinel's
+  GC costs <1% of wall time but each allocation and initialization costs
+  user time.
+* **Go fasthttp on pipelined `/`** (1.65M vs 1.45M req/s, 1.47 vs 1.68 µs):
+  fasthttp's static-response path reuses everything per connection; on
+  `/json` and `/users/42`, where the framework work starts, Facet is ahead.
+* **Unpipelined req/s:** every server sits at ~95–112k because the load
+  generator on the same 8 cores is the ceiling; Facet's 101–106k is within
+  the noise of Go/Rust (106–109k) and below C (109–112k). CPU per request is
+  the meaningful comparison there, and Facet beats Go and Rust on it (by
+  14–22%).
+* **p99 latency** (10 ms vs 1.5–4.7 ms unpipelined under this load; it was
+  19 ms before). Facet runs one single-threaded process per core, and the
+  connections do not spread evenly across them on macOS: in repeated
+  runs 0–4 of the 8 workers stayed idle while others carried 2× the
+  average (the kernel wakes every worker's kqueue for a new connection
+  and the fastest one wins the accept, often the same ones; efficiency
+  cores lose). A busy worker's connections wait for it, a Go/Rust runtime
+  would move them. Accepting one connection per wake-up (done) did not fix
+  it. What would: workers publishing their connection counts in shared
+  memory (as the rate limiter does) and declining a connection while
+  above the minimum, or the supervisor handing out accepted sockets
+  (SCM_RIGHTS). Not done here: it touches the supervisor.
+* **Memory:** 26 MB idle for 8 workers + supervisor vs 4.4 MB for Rust.
+* **Bun** uses fewer µs per request than 8-worker Facet unpipelined
+  (11–12 vs 15–17) only because it is one process: one event loop batches
+  many sockets per `kevent`. Facet on one core uses less than Bun on every
+  cell (above); with 8 workers Facet serves 1.3–1.6× Bun's unpipelined
+  throughput and 14–17× its pipelined throughput.

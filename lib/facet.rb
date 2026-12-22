@@ -48,8 +48,20 @@ module Facet
     CONFIG
   end
 
+  # TERM or INT arrived (see Native.facet_signals_install), or the
+  # program asked ($facet_stopping).
   def self.stopping?
-    $facet_stopping
+    $facet_stopping || Native.facet_sig_stop != 0
+  end
+
+  # HUP arrived: the supervisor re-executes itself (zero-downtime reload).
+  def self.reload_requested?
+    $facet_reload || Native.facet_sig_reload != 0
+  end
+
+  def self.reload_done
+    $facet_reload = false
+    Native.facet_sig_reload_clear
   end
 
   def self.threaded?
@@ -81,11 +93,10 @@ module Facet
     nil
   end
 
+  # In C (lib/facet/native.rb): no Ruby `trap`, which would make Spinel
+  # copy every String passed to C.
   def self.install_signal_handlers
-    trap("TERM") { $facet_stopping = true }
-    trap("INT") { $facet_stopping = true }
-    trap("PIPE") {}
-    trap("HUP") { $facet_reload = true } # zero-downtime reload (Supervisor#reexec)
+    Native.facet_signals_install
   end
 
   # Leveled, optionally JSON (see facet/logging).

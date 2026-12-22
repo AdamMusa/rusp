@@ -196,6 +196,10 @@ module Facet
   end
 
   class Response
+    # Content-Length values of small bodies, made once: no Integer#to_s
+    # (an allocation) per response.
+    LENGTHS = Array.new(4096) { |i| i.to_s }
+
     attr_accessor :status #: Integer
     attr_accessor :body #: String
     attr_accessor :content_type #: String
@@ -219,10 +223,13 @@ module Facet
     #: (Facet::Request, String?, String?, String, String, String, String) -> void
     def deliver(request, data, path, type, disposition, filename, etag)
       size = data.nil? ? File.size(path.to_s) : data.bytesize
+      # Only Strings go into the (typed) headers table: a local that also
+      # held another type would be a converted copy (Spinel), and these
+      # headers would be lost. Interpolation makes each one a String.
       h = headers
       h["Accept-Ranges"] = "bytes"
-      h["ETag"] = etag unless etag.empty?
-      h["Content-Disposition"] = Facet.content_disposition(disposition, filename) unless disposition.empty?
+      h["ETag"] = "#{etag}" unless etag.empty?
+      h["Content-Disposition"] = "#{Facet.content_disposition(disposition, filename)}" unless disposition.empty?
       @content_type = type
       if Facet.etag_matches?(request["if-none-match"], etag)
         @status = 304
@@ -286,13 +293,10 @@ module Facet
 
     #: (untyped) -> Integer
     def self.code_for(status)
-      if status.is_a?(Integer)
-        status
-      else
-        code = STATUS_CODES[status]
-        raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
-        code
-      end
+      return status.to_i if status.is_a?(Integer)
+      code = STATUS_CODES[status]
+      raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
+      code.to_i
     end
 
     # Serializes the response straight onto the connection's output buffer:
@@ -322,7 +326,8 @@ module Facet
         else
           out << "Content-Type: " << ct << "\r\nContent-Length: "
         end
-        out << @body.bytesize.to_s
+        n = @body.bytesize
+        out << (n < 4096 ? LENGTHS[n] : n.to_s)
       end
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive

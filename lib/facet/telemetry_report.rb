@@ -391,6 +391,15 @@ module Facet
   # config/telemetry.rb or FACET_PROMETHEUS=1; FACET_METRICS_TOKEN, when
   # set, must come as `Authorization: Bearer <token>`.
   class MetricsController < Controller
+    def self.facet_action_id(name)
+      name == "show" ? 0 : -1
+    end
+
+    def facet_action(id)
+      id == 0 ? show : facet_no_action(id)
+      nil
+    end
+
     def show
       token = ENV["FACET_METRICS_TOKEN"].to_s
       unless token.empty?
@@ -407,6 +416,8 @@ module Facet
       render plain: body, content_type: "text/plain; version=0.0.4; charset=utf-8"
     end
   end
+
+  CONTROLLERS["Facet::MetricsController"] = MetricsController
 
   module TelemetryReport
     def self.mount_prometheus

@@ -3,7 +3,7 @@
 # in interleaved rounds through the same load generator as bench/run.rb,
 # recording requests/second and server CPU per request.
 #
-#   spinel examples/hello/app.rb -o build/hello
+#   bin/facet build examples/hello/app.rb -o build/hello
 #   BASE_BIN=/path/to/hello-without-telemetry \
 #     bench/lock.sh run ruby bench/telemetry_run.rb
 #

@@ -109,6 +109,14 @@ module Facet
       Time.now.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")
     end
 
+    # The JSON field name "pid", spelled without that literal. A program
+    # that converts Strings to Symbols anywhere (to_sym, a computed send)
+    # makes Spinel count every String literal as a method name it may call,
+    # and "pid" names Process.detach's Thread#pid: the literal alone linked
+    # the threaded runtime (thread-local runtime state, a GC sweep thread)
+    # into every Facet app, ~15% of the request path's CPU.
+    PID_KEY = ["p", "id"].join
+
     #: (Integer, String) -> void
     def self.write(lvl, msg)
       return if lvl < $facet_log_level
@@ -120,9 +128,10 @@ module Facet
         msg = Telemetry.filter(msg) # no password=/token=/secret= values in the log either
       end
       if $facet_log_json
-        h = { "time" => timestamp, "level" => NAMES[lvl].to_s, "pid" => Native.facet_getpid, "msg" => msg }
+        h = { "time" => timestamp, "level" => NAMES[lvl].to_s, PID_KEY => Native.facet_getpid, "msg" => msg }
         h["request_id"] = rid unless rid.empty?
-        $stderr.write(JSON.generate(h) + "\n")
+        $stderr.write(JSON.generate(h) + "
+")
       else
         tag = lvl == INFO ? "" : NAMES[lvl].to_s.upcase + " "
         tag = "[#{rid}] #{tag}" unless rid.empty?
@@ -149,7 +158,7 @@ module Facet
     def self.request(req, res, ms, rid)
       return if INFO < $facet_log_level
       if $facet_log_json
-        h = { "time" => timestamp, "level" => "info", "pid" => Native.facet_getpid, "request_id" => rid,
+        h = { "time" => timestamp, "level" => "info", PID_KEY => Native.facet_getpid, "request_id" => rid,
               "method" => req.request_method, "path" => req.path, "status" => res.status, "duration_ms" => ms }
         q = req.query_string
         h["query"] = Telemetry.filter(q) unless q.empty?
@@ -198,6 +207,17 @@ module Facet
     def show
       render plain: HEALTH[1].to_s
     end
+
+    # Framework controllers write the dispatch `facet build` generates for
+    # app controllers (see Controller.facet_action_id).
+    def self.facet_action_id(name)
+      name == "show" ? 0 : -1
+    end
+
+    def facet_action(id)
+      id == 0 ? show : facet_no_action(id)
+    end
   end
+  CONTROLLERS["Facet::HealthController"] = HealthController
 
 end
