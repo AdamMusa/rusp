@@ -2,12 +2,10 @@
 # protection, view rendering (templates compiled to Ruby at build time by
 # `facet build`), helpers, a form builder, named-route helpers, embedded
 # static assets and a cache.
-require "openssl"
 require "securerandom"
 require "base64"
 require "digest"
 require "monitor"
-require "time"
 
 module Facet
   class InvalidAuthenticityToken < Error; end
@@ -51,6 +49,32 @@ module Facet
 
   def self.raw(s)
     SafeString.new(s.to_s)
+  end
+
+  # HMAC-SHA256 (RFC 2104) over Digest, so the core does not link OpenSSL.
+  def self.hmac_sha256_hex(key, data)
+    k = key.bytesize > 64 ? Digest::SHA256.digest(key) : key
+    k = k + ("\0" * (64 - k.bytesize))
+    ipad = +""
+    opad = +""
+    k.each_byte do |b|
+      ipad << (b ^ 0x36).chr
+      opad << (b ^ 0x5c).chr
+    end
+    Digest::SHA256.hexdigest(opad + Digest::SHA256.digest(ipad + data))
+  end
+
+  # Constant-time comparison for tokens and MACs.
+  def self.secure_compare(a, b)
+    return false unless a.bytesize == b.bytesize
+    r = 0
+    i = 0
+    n = a.bytesize
+    while i < n
+      r |= a.getbyte(i) ^ b.getbyte(i)
+      i += 1
+    end
+    r == 0
   end
 
   # `<%= value %>`: escaped unless it is already safe HTML.
@@ -126,8 +150,8 @@ module Facet
       return nil unless sep
       data = raw[0, sep]
       mac = raw[(sep + 2)..].to_s
-      expect = OpenSSL::HMAC.hexdigest("SHA256", Facet.secret, data)
-      return nil unless mac.bytesize == expect.bytesize && OpenSSL.fixed_length_secure_compare(mac, expect)
+      expect = Facet.hmac_sha256_hex(Facet.secret, data)
+      return nil unless Facet.secure_compare(mac, expect)
       Base64.urlsafe_decode64(data)
     rescue ArgumentError
       nil
@@ -135,7 +159,7 @@ module Facet
 
     def signed_set(name, value, **opts)
       data = Base64.urlsafe_encode64(value, padding: false)
-      set(name, data + "--" + OpenSSL::HMAC.hexdigest("SHA256", Facet.secret, data), **opts)
+      set(name, data + "--" + Facet.hmac_sha256_hex(Facet.secret, data), **opts)
     end
 
     def self.escape(v)

@@ -287,7 +287,7 @@ module Facet
     def verify_authenticity_token
       expected = session["_csrf_token"].to_s
       given = (params["authenticity_token"] || request["x-csrf-token"]).to_s
-      ok = !expected.empty? && given.bytesize == expected.bytesize && OpenSSL.fixed_length_secure_compare(given, expected)
+      ok = !expected.empty? && Facet.secure_compare(given, expected)
       raise InvalidAuthenticityToken, "Can't verify CSRF token authenticity." unless ok
     end
 
@@ -382,9 +382,10 @@ module Facet
     end
 
     def time_ago_in_words(ts)
-      s = ts.to_s
-      s += " UTC" unless s.end_with?("UTC") || s.include?("+")
-      secs = (Time.now - Time.parse(s)).to_i
+      m = ts.to_s.match(/(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/)
+      return "" unless m
+      t = Time.utc(m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i)
+      secs = (Time.now - t).to_i
       if secs < 60 then "less than a minute"
       elsif secs < 3600 then pluralize(secs / 60, "minute")
       elsif secs < 86_400 then pluralize(secs / 3600, "hour")
