@@ -300,6 +300,11 @@ module Facet
           @status = 400
           return nil
         end
+        # More hex digits than any body limit: too large (and no Bignum).
+        if size_s.bytesize > 15 && size_s.sub(/\A0+/, "").bytesize > 15
+          @status = 413
+          return nil
+        end
         size = size_s.to_i(16)
         pos = nl + 2
         if size == 0
