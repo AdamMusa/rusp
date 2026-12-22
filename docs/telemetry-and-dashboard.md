@@ -207,6 +207,12 @@ left out of the numbers it shows.
 * Recurring entries of `config/schedule.rb` with their next run, run count
   and last error.
 
+`GET /facet/jobs` (JSON: counts, queues, failed jobs, paused queues, the
+schedule) and its `POST /facet/jobs/:id/retry|discard` (JSON bodies only)
+are the monitor's API. With the dashboard configured they are mounted with
+it and answer only to who may see the dashboard; without it they keep
+their old rule (development, or `FACET_JOBS_DASHBOARD=1`).
+
 The same primitives are in `Facet::Jobs`: `pause_queue`, `resume_queue`,
 `paused_queues`, `retry_all_failed(queue = "")`,
 `discard_all_failed(queue = "")`, `list(state, queue, limit)`, `find(id)`,
@@ -287,10 +293,11 @@ per-process xorshift generator; route: an index; end: one clock read,
 per-second counters and latency histogram, route statistics). Only when a
 trace is kept (sampled, failed, slow) are the request's header block,
 method, path and query handed to C, for `traceparent`, `X-Request-Id`, the
-recent-requests list and the trace ring. That split matters: Facet installs
-signal handlers, and Spinel then copies every mutable String passed to a C
-function, so handing over the header block on every request cost more
-than all the rest. Nothing on the per-request path allocates Ruby objects
+recent-requests list and the trace ring. That split was measured to
+matter: while the program had a Ruby `trap`, Spinel copied every mutable
+String passed to a C function, and handing over the header block on every
+request cost more than all the rest; it also keeps all text handling off
+the per-request path now that signals are handled in C. Nothing on the per-request path allocates Ruby objects
 unless a handler or app metric listens to the request events; text is
 copied raw and made valid UTF-8 only when read back.
 
@@ -325,8 +332,16 @@ request ids, filtering), `Supervisor#spawn` (slot), `EventLoop#tick`
 (process stats), `EventLoop#upgrade`, `#cable_message`,
 `#cable_disconnected`, `#cable_subscribe`, `#cable_unsubscribe` (cable),
 `Facet.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
-`Mailer.deliver`, `Jobs.push` and `Jobs.work_one`. `DB.execute` is wrapped
-(`telemetry_db.rb`), as `facet/events` does.
+`Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#facet_action`
+(the dashboard's access rules). `DB.execute` is wrapped
+(`telemetry_db.rb`), as `facet/events` does. Classes reopened (no edits to
+their files): `Route` (`facet_tm_id`), `Request` (`facet_tm_headers`,
+`facet_tm_detail`: read `@raw`, `@head_off`, `@head_len`,
+`@request_method`, `@path`, `@query_string`), `Channel` / `LiveChannel`
+(`facet_tm_quiet?`), `JobsController` (`facet_dashboard_data`). The
+framework's controllers (`Facet::DashboardController`,
+`Facet::MetricsController`) carry hand-written `facet_action_id` /
+`facet_action` dispatch and register in `Facet::CONTROLLERS`.
 
 ## Limits
 
