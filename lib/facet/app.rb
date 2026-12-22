@@ -200,19 +200,25 @@ module Facet
 
     # CORS (Fetch standard): answers preflights and decorates responses for
     # allowed origins. Requests without an Origin header pass straight on.
+    #
+    # Every value stored in the response's headers is a String: the
+    # headers table is a typed String => String Hash, and a local that
+    # also held other values would be a converted copy of it (Spinel), so
+    # the headers set through it would be lost.
     def dispatch_cors(request, cors)
       origin = request["origin"]
       return dispatch(request) if origin.nil? || !cors.allows?(origin)
-      allow = cors.origins.include?("*") && !cors.credentials ? "*" : origin
+      # (Interpolation: each value is a String whatever inference says.)
+      allow = cors.origins.include?("*") && !cors.credentials ? "*" : "#{origin}"
       if request.request_method == "OPTIONS" && request["access-control-request-method"]
         r = Response.new
         r.status = 204
         r.content_type = ""
         h = r.headers
         h["Access-Control-Allow-Origin"] = allow
-        h["Access-Control-Allow-Methods"] = cors.methods
-        h["Access-Control-Allow-Headers"] = cors.headers
-        h["Access-Control-Max-Age"] = cors.max_age.to_s
+        h["Access-Control-Allow-Methods"] = "#{cors.methods}"
+        h["Access-Control-Allow-Headers"] = "#{cors.headers}"
+        h["Access-Control-Max-Age"] = "#{cors.max_age}"
         h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
         h["Vary"] = "Origin"
         return r
@@ -221,7 +227,7 @@ module Facet
       h = r.headers
       h["Access-Control-Allow-Origin"] = allow
       h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
-      h["Access-Control-Expose-Headers"] = cors.expose unless cors.expose.empty?
+      h["Access-Control-Expose-Headers"] = "#{cors.expose}" unless cors.expose.empty?
       h["Vary"] = "Origin"
       r
     end
