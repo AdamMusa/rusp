@@ -73,7 +73,9 @@ class ResponseTest < Facet::TestCase
   def test_plain_200
     r = Facet::Response.new
     r.body = "hi"
-    assert_equal "HTTP/1.1 200 OK\r\n#{DATE}Content-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi", wire(r)
+    # Default security headers (Facet.security_headers) follow the Date line.
+    sec = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n"
+    assert_equal "HTTP/1.1 200 OK\r\n#{DATE}#{sec}Content-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi", wire(r)
   end
 
   def test_content_length_counts_bytes
@@ -114,7 +116,7 @@ class ResponseTest < Facet::TestCase
     assert_match "Location: /x\r\n", w
     assert_match "Set-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; Path=/\r\n", w
     assert_match "Connection: close\r\n\r\n", w
-    refute_match "Content-Type", w
+    refute_match "\r\nContent-Type:", w # (X-Content-Type-Options is a different header)
   end
 
   def test_status_lines_and_codes
