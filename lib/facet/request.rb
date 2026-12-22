@@ -79,12 +79,21 @@ module Facet
         c = line.index(":")
         next unless c
         # Names and values are UTF-8 like the rest of the app's text (the
-        # read buffer is binary); echoed into a response they must not
-        # clash with its UTF-8 body.
-        h[line[0, c].downcase.force_encoding(Encoding::UTF_8)] = line[(c + 1)..].to_s.strip.force_encoding(Encoding::UTF_8)
+        # read buffer is binary), so echoed into a response they do not
+        # clash with its UTF-8 body. Bytes that are not UTF-8 stay binary:
+        # String methods raise on invalid UTF-8.
+        h[Request.text(line[0, c].downcase)] = Request.text(line[(c + 1)..].to_s.strip)
       end
       @headers = h
       h
+    end
+
+    #: (String) -> String
+    def self.text(s)
+      return s if s.ascii_only?
+      s.force_encoding(Encoding::UTF_8)
+      s.force_encoding(Encoding::BINARY) unless s.valid_encoding?
+      s
     end
 
     #: (untyped) -> String?
@@ -154,6 +163,7 @@ module Facet
       sp2 = data.index(" ", sp1 + 1)
       return refuse(400) if sp2.nil? || sp2 > le
       verb = intern_verb(data, off, sp1 - off)
+      return refuse(400) if verb.nil?
       # The read buffer is binary (offsets are bytes); text handed to the
       # app is UTF-8, as Rails does.
       target = data.byteslice(sp1 + 1, sp2 - sp1 - 1).force_encoding(Encoding::UTF_8)
@@ -236,12 +246,16 @@ module Facet
     private
 
     # The common methods come back as literals, so they cost no allocation.
-    #: (String, Integer, Integer) -> String
+    # Any other must be a token (RFC 9110 5.6.2), else nil (a 400): raw
+    # bytes in it would reach routing as a binary, non-UTF-8 String.
+    #: (String, Integer, Integer) -> String?
     def intern_verb(data, off, n)
       VERBS.each do |v|
         return v if v.bytesize == n && same_bytes?(data, off, v)
       end
-      data.byteslice(off, n)
+      m = data.byteslice(off, n).to_s
+      return nil unless m.match?(/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/)
+      m.force_encoding(Encoding::UTF_8)
     end
 
     #: (String, Integer, String) -> bool
