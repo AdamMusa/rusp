@@ -1,0 +1,269 @@
+# Facet
+
+**Rails-style web apps, compiled to one native executable by [Spinel](https://github.com/matz/spinel).**
+
+Facet is an experimental full-stack web framework written entirely in Ruby
+that Spinel (Matz's whole-program Ruby → C compiler) turns into a single
+self-contained binary. There is no Ruby VM at run time: the HTTP server,
+router, controllers, ORM, templates and your app are all C, produced from
+Ruby. Where Facet needs the operating system (sockets, kqueue/epoll) it
+calls C directly through Spinel's FFI.
+
+```ruby
+class PostsController < ApplicationController
+  before_action :set_post, only: [:show, :edit, :update, :destroy]
+
+  def index
+    @posts = Post.where(published: true).order(created_at: :desc).to_a
+  end
+
+  def create
+    @post = Post.new(post_params)
+    if @post.save
+      PostPublishedJob.perform_later("post_id" => @post.id)
+      redirect_to @post, notice: "Post was successfully created."
+    else
+      render :new, status: :unprocessable_entity
+    end
+  end
+
+  private
+
+  def set_post
+    @post = Post.find(params[:id])
+  end
+
+  def post_params
+    params.require(:post).permit(:title, :body)
+  end
+end
+
+Facet.routes do
+  root "pages#home"
+  resources :posts do
+    member { post :publish }
+    resources :comments, only: [:index, :create]
+  end
+  namespace :api do
+    resources :posts, only: [:index, :show]
+  end
+end
+```
+
+```
+$ facet new blog && cd blog
+$ facet generate scaffold Post title:string body:text published:boolean
+$ facet server          # builds bin/blog (one ~6 MB executable) and runs it
+```
+
+## What is in the box
+
+| Area | Facet | Notes |
+|---|---|---|
+| Routing | `root`, `get/post/put/patch/delete`, `match`, `resources`/`resource` (`only:`/`except:`), nested resources, `member`/`collection`, `namespace`, `scope`, `:param` and `*glob` segments | Static routes are one Hash lookup; dynamic ones a segment trie. Typos in the route table fail at boot. |
+| Controllers | actions, `params` (`require`/`permit`/`fetch`), `before_action`/`after_action`/`skip_before_action` (`only:`/`except:`), `rescue_from`, `render` (`json:`, `html:`, `plain:`, templates, `status:`), `head`, `redirect_to` (`notice:`/`alert:`), `redirect_back`, implicit rendering | Only public methods are routable; a missing action is a 404. |
+| Views | ERB templates, layouts, partials (`render "posts/form", form: @post`, `render partial: "posts/post", collection: @posts`), auto-escaping `<%= %>`, `<%== %>`, `form_with model:` + form builder, `link_to`, `button_to`, `csrf_meta_tags`, `stylesheet_link_tag`, `image_tag`, `pluralize`, `truncate`, `simple_format`, `time_ago_in_words`, named route helpers (`posts_path`, `edit_post_path(@post)`) | Templates are compiled to Ruby methods at build time (Spinel has no `eval`). |
+| Models (Facet::Record) | SQLite ORM: `create/find/find_by/where/not/order/limit/offset/first/last/count/pluck/exists?/update_all/delete_all`, chainable lazy relations, `save/update/destroy/reload`, validations (`presence`, `length`, `format`, `numericality`, `inclusion`, `uniqueness`, `confirmation`, custom), callbacks (`before_save`, `after_create`, ...), `has_many` (`dependent: :destroy`), `has_one`, `belongs_to`, timestamps, `has_secure_password` (PBKDF2-SHA256), transactions | Columns come from the schema; `facet build` generates the attribute methods. WAL mode, one connection per process. |
+| Migrations | `create_table` (`string/text/integer/float/boolean/datetime/references/timestamps`), `add_column`, `remove_column`, `add_index`, `drop_table`, `execute`; tracked in `schema_migrations` | Pending migrations run once in the master before workers fork, or with `bin/app db:migrate`. |
+| Sessions & security | cookies, signed session cookie (HMAC-SHA256), flash, CSRF protection (`protect_from_forgery`), constant-time token checks, HTML escaping by default, request smuggling (CL+TE) rejected, header/body limits | |
+| Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
+| Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
+| Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
+| Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
+| CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
+
+## Architecture
+
+```
+                 ┌──────────────── master process ─────────────────┐
+                 │ boots app, checks routes, runs migrations,      │
+                 │ binds the socket, forks + supervises children   │
+                 └──┬──────────┬──────────┬───────────────┬────────┘
+             worker 0     worker 1   ...  worker N-1    job runner
+           ┌──────────┐ ┌──────────┐    ┌──────────┐   ┌──────────┐
+           │event loop│ │event loop│    │event loop│   │ SQLite   │
+           │kqueue/   │ │kqueue/   │    │kqueue/   │   │ queue    │
+           │epoll(FFI)│ │epoll(FFI)│    │epoll(FFI)│   │ poller   │
+           └──────────┘ └──────────┘    └──────────┘   └──────────┘
+```
+
+* **One event loop per core, one process per loop.** Each worker owns a
+  kqueue (macOS/BSD) or epoll (Linux) instance and the connections it
+  accepted: non-blocking sockets, HTTP/1.1 keep-alive and pipelining, all
+  responses of a read batch written with one syscall. Separate processes
+  mean separate heaps, so Spinel's stop-the-world GC in one worker never
+  pauses another (measured: in one process with 8 loop threads, the
+  workers spent most of their time waiting at the GC barrier).
+* **The hot path allocates little.** The parser checks framing headers in
+  place and keeps the rest of the header block unparsed until asked;
+  common methods and versions are interned; params, headers, cookies and
+  sessions are built lazily; GET routes without dynamic segments cost one
+  Hash lookup; each response is serialized straight into the connection's
+  output buffer.
+* **Fault tolerance in layers.**
+  1. A request that raises becomes a 500 (or the `rescue_from` handler's
+     response); the connection and the loop carry on.
+  2. An error at connection level closes that connection only.
+  3. An event loop that fails restarts in place (and its thread is
+     restarted by a watcher in threaded mode).
+  4. A worker process that dies (crash, abort, `kill -9`, OOM) is
+     re-forked by the supervisor, with backoff for crash loops; the job
+     runner likewise.
+  5. Timeouts close idle keep-alive connections, clients that stall
+     mid-headers (slowloris) and writers that never drain; header size,
+     body size and connection count are bounded.
+  6. SIGTERM/SIGINT drain: stop accepting, finish in-flight requests,
+     exit cleanly within a grace period.
+
+Configuration is by environment: `PORT`, `HOST` (default `127.0.0.1`),
+`FACET_WORKERS` (default: one per core; `0` = no supervisor),
+`FACET_THREADS` (event loops per worker, default 1), `FACET_ENV`,
+`DATABASE_PATH`, `SECRET_KEY_BASE`, `FACET_MAIL_DELIVERY`, and limits such
+as `FACET_MAX_BODY_BYTES` and `FACET_HEADER_TIMEOUT_MS`.
+
+## Benchmarks
+
+Same three endpoints on every server (`/` plain text, `/json` serialized
+per request, `/users/:id` dynamic route + JSON), same headers (`Server`,
+`Date`, `Content-Type`, `Content-Length`), the same load generator
+(`bench/loadgen`, Go, keep-alive), 64 connections, 5 s per cell, Apple M2
+(8 cores). The load generator runs on the same machine, and other
+applications were using roughly 3 cores during the run, so absolute
+numbers are lower than on an idle machine; every server ran under the same
+conditions, back to back. Full table: [bench/results.md](bench/results.md).
+
+**No pipelining (the realistic case: one request in flight per connection)**
+
+| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
+|---|--:|--:|--:|--:|
+| **Facet (Spinel)** | **113,454** | **111,847** | **111,704** | **15–17 µs** |
+| C, hand-written kqueue server | 123,379 | 118,257 | 118,965 | 7–8 µs |
+| Go fasthttp | 112,011 | 123,349 | 120,070 | 18–20 µs |
+| Rust actix-web | 99,411 | 98,484 | 99,923 | 20–21 µs |
+| Go net/http | 101,582 | 98,707 | 96,497 | 25–28 µs |
+
+**Pipelined (16 requests in flight per connection; stresses the server, not the network)**
+
+| Server | `/` req/s | `/json` req/s | `/users/:id` req/s |
+|---|--:|--:|--:|
+| **Facet (Spinel)** | **1,575,455** | **1,455,113** | 1,164,818 |
+| C, hand-written kqueue server | 1,478,102 | 1,458,577 | 1,244,786 |
+| Go fasthttp | 1,803,129 | 1,253,844 | 1,060,337 |
+| Rust actix-web | 1,425,096 | 1,406,532 | 1,185,404 |
+| Go net/http | 210,017 | 198,191 | 190,195 |
+
+| Footprint | Binary | RSS idle | RSS under load |
+|---|--:|--:|--:|
+| Facet (9 processes) | 2.7 MB | 52 MB | 42 MB |
+| C | 0.03 MB | 1.7 MB | 3.1 MB |
+| Rust actix-web | 2.6 MB | 4.4 MB | 9.1 MB |
+| Go fasthttp | 7.9 MB | 10.4 MB | 23.9 MB |
+
+What the numbers say, plainly:
+
+* Facet beats **Go net/http** and **Rust actix-web** on every endpoint
+  without pipelining, and uses **less CPU per request than any of the Go
+  and Rust servers** there.
+* Pipelined, Facet is ahead of actix-web on `/` and `/json`, ahead of
+  fasthttp on `/json` and `/users/:id`, and level with the hand-written C
+  server on `/json`.
+* It does **not** beat C on efficiency: the C server does no framework
+  work at all and spends about half the CPU per request. Facet is a full
+  framework (routing, controllers, callbacks, params, sessions) and still
+  lands in the same league.
+* At this load the machine, not the servers, sets the throughput
+  ceiling (the load generator shares the 8 cores), so CPU per request is
+  the fairer comparison.
+* Memory is Facet's weak spot: one process per core (for fault isolation
+  and independent GC) costs ~6 MB per worker. `FACET_WORKERS=1
+  FACET_THREADS=8` trades that isolation for a single ~15 MB process.
+
+Reproduce: build the baselines (see `bench/`), `spinel examples/hello/app.rb
+-o build/hello`, then `ruby bench/run.rb`.
+
+## Building and testing
+
+```sh
+# 1. Spinel (https://github.com/matz/spinel)
+git clone https://github.com/matz/spinel && cd spinel && make deps && make
+
+# 2. The facet CLI (a Spinel binary)
+SPINEL=/path/to/spinel cli/build.sh          # -> bin/facet
+
+# 3. Tests (CRuby drives the compiled binaries as black boxes)
+spinel examples/blog/app.rb -o build/blog
+ruby test/integration_test.rb build/blog     # 33 tests: HTTP, routing, controllers, fault tolerance
+(cd examples/notes && ../../bin/facet build)
+ruby test/fullstack_test.rb examples/notes/bin/notes   # 11 tests: forms, CSRF, ORM, jobs, mail, API
+```
+
+Layout of an app (`facet new`): `app/{models,controllers,views,jobs,mailers}`,
+`config/routes.rb`, `config/app.rb`, `db/migrate/`, `public/`. You never
+write `require`s: `facet build` generates the manifest, compiles the
+templates and assets, and calls Spinel.
+
+## Working within Spinel
+
+Spinel compiles a large subset of Ruby, ahead of time, with whole-program
+type inference. A few of its rules shape Facet's design:
+
+* **No `eval`.** Templates are compiled to Ruby methods by `facet build`;
+  routes are data resolved once at boot.
+* **`method_missing` dispatches only where the receiver's class is known.**
+  `facet build` reads the migrations and generates real attribute methods
+  (`post.title`, `post.title=`, `post.published?`) and association
+  readers, the way Rails defines attribute methods from the schema.
+* **`send` with a computed name resolves among the names the program
+  mentions.** Route targets (`"posts#show"`), callback symbols and the
+  REST action names are all literals, so dispatch works; controller
+  actions are sent as Symbols (3.5× faster than Strings).
+* **A subclass of `String` boxes every String in the program.** Facet's
+  `SafeString` is therefore a wrapper, not a subclass (this one change
+  was worth 3× in throughput).
+* **Types flow globally.** Untyped values (for example from a JSON parse)
+  can widen unrelated methods that share a name; inline RBS pins
+  (`#: (String) -> Integer`) keep the hot path monomorphic.
+
+## Status and roadmap
+
+Facet is an experiment, not a production framework. It covers a large
+part of a Rails/Laravel stack, but not all of it. Not done yet:
+
+* PostgreSQL/MySQL adapters (SQLite only), associations beyond the basics
+  (`has_many :through`, eager loading/`includes`, polymorphic), scopes,
+  enum attributes
+* WebSockets / Action Cable / broadcasting, HTTP/2, TLS termination (put a
+  proxy such as Caddy or nginx in front)
+* Multipart file uploads / storage (Active Storage), image variants
+* `respond_to` content negotiation, streaming responses, CORS middleware,
+  rate limiting, encrypted credentials, i18n
+* An asset pipeline / JS bundling, Turbo-style page updates
+* Console/REPL, a test helper DSL for app tests, seeds, generators for
+  mailers and jobs
+* Encrypted (not only signed) session cookies
+
+Builds take 30–60 s per app (Spinel compiles the whole program, then the C
+compiler optimizes it as one unit).
+
+## Repository
+
+```
+lib/facet.rb            entry point, Facet.run
+lib/facet/native.rb     FFI: sockets, kqueue/epoll (the only C glue)
+lib/facet/request.rb    HTTP/1.x parser, Request
+lib/facet/response.rb   Response serialization
+lib/facet/router.rb     routing DSL, trie, inflections
+lib/facet/controller.rb controllers, callbacks, rendering, helpers
+lib/facet/web.rb        cookies, sessions, flash, CSRF, views, forms, assets, cache
+lib/facet/app.rb        boot-time resolution, dispatch, error mapping
+lib/facet/server.rb     event loop, worker, supervisor
+lib/facet/record.rb     ORM, validations, associations, migrations
+lib/facet/jobs.rb       durable background jobs
+lib/facet/mailer.rb     mailers
+cli/                    the facet command
+examples/hello          benchmark app
+examples/blog           API + HTML example (in-memory store)
+examples/notes          generated full-stack app (scaffold + job + mailer + API)
+bench/                  load generator, C/Go/Rust baselines, runner, results
+test/                   black-box test suites
+```
