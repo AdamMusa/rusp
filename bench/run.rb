@@ -26,6 +26,9 @@ ROOT = File.expand_path("..", __dir__)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 CONNS = (ENV["CONNS"] || "64").to_i
+# The pinned Bun (bench/build.sh installs it), else the one on PATH.
+LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
 
 SERVERS = [
   { name: "Facet (Spinel)", port: 7300, cmd: [File.join(ROOT, "build/hello")], env: { "PORT" => "7300" }, file: File.join(ROOT, "build/hello") },
@@ -33,6 +36,9 @@ SERVERS = [
   { name: "Go fasthttp", port: 3003, cmd: [File.join(BIN, "go-fasthttp")], file: File.join(BIN, "go-fasthttp") },
   { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },
   { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")], file: File.join(BIN, "go-nethttp") },
+  # One process, one JavaScript thread (see bench/bun-hello/server.js).
+  { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")],
+    env: { "PORT" => "3005" }, file: BUN },
 ]
 PATHS = ["/", "/json", "/users/42"]
 PIPES = [1, 16]
@@ -76,7 +82,7 @@ rows = []
 SERVERS.each do |s|
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   t0 = Time.now
-  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], out: File::NULL, err: File::NULL)
+  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL)
   STARTED << pid
   wait_port(s[:port])
   startup_ms = ((Time.now - t0) * 1000).round

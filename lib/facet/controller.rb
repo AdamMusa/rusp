@@ -127,7 +127,7 @@ module Facet
   end
 
   class Controller
-    attr_reader :request, :params, :response, :action_name
+    attr_reader :request, :response, :action_name
     # @rbs @request: Facet::Request
     # @rbs @action_name: String
     # @rbs @performed: bool
@@ -264,10 +264,22 @@ module Facet
 
     # ---- per-request entry point (called by the server) --------------------
 
-    #: (Facet::Request, Facet::Params, Facet::Route) -> Facet::Response
-    def facet_process(request, params, route)
+    # The request's params, built on first use: an action that never reads
+    # them costs no Params object.
+    #: () -> Facet::Params
+    def params
+      p = @params
+      return p if p
+      p = Params.new(@request, @facet_route_params)
+      @params = p
+      p
+    end
+
+    #: (Facet::Request, Hash[String, String], Facet::Route) -> Facet::Response
+    def facet_process(request, route_params, route)
       @request = request
-      @params = params
+      @params = nil
+      @facet_route_params = route_params
       @response = Response.new
       @performed = false
       @action_name = route.action

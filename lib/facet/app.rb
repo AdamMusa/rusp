@@ -289,7 +289,7 @@ module Facet
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
       controller = route.controller_class.facet_build
-      controller.facet_process(request, Params.new(request, route_params), route)
+      controller.facet_process(request, route_params, route)
     rescue InvalidAuthenticityToken => e
       error_response(422, e.message, request)
     rescue NotFound => e

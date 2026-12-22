@@ -261,7 +261,7 @@ data and re-serializes it, as an Action Cable app does. Load generator
   a single write. It took Facet from 140k to 1.3M deliveries/s with 64
   messages in flight.
 
-Reproduce: `bench/build.sh`, `spinel examples/hello/app.rb -o build/hello`, then
+Reproduce: `bench/build.sh`, `bin/facet build examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).
 
 ## Building and testing
@@ -274,7 +274,7 @@ git clone https://github.com/matz/spinel && cd spinel && make deps && make
 SPINEL=/path/to/spinel cli/build.sh          # -> bin/facet
 
 # 3. Tests (CRuby drives the compiled binaries as black boxes)
-spinel examples/blog/app.rb -o build/blog
+bin/facet build examples/blog/app.rb -o build/blog   # a single-file app
 ruby test/integration_test.rb build/blog     # 33 tests: HTTP, routing, controllers, fault tolerance
 (cd examples/notes && ../../bin/facet build)
 ruby test/fullstack_test.rb examples/notes/bin/notes   # 11 tests: forms, CSRF, ORM, jobs, mail, API

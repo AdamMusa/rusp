@@ -27,7 +27,9 @@ Everything lives in `bench/`:
 
 ```sh
 bench/build.sh                                   # all baselines (C, Go, Rust, Bun), seeds bench/page
-spinel examples/hello/app.rb   -o build/hello    # Facet servers (see each harness for the binary it runs)
+bin/facet build examples/hello/app.rb -o build/hello   # Facet servers (see each harness for the binary it runs);
+                                                        # a single-file app with controllers builds through
+                                                        # `facet build app.rb` (it generates their dispatch)
 spinel examples/wsbench/app.rb -o build/wsbench
 # build/page: the Facet room-page app (bench/page/SPEC.md), PORT and PAGE_DB from the environment
 
