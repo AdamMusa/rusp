@@ -121,6 +121,14 @@ class HttpParserTest < Facet::TestCase
     assert_equal 431, pr.status
   end
 
+  def test_huge_chunk_size_is_413
+    pr = parser
+    assert_nil pr.parse(req("POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + ("A" * 40) + "\r\nxx"), 0)
+    assert_equal 413, pr.status
+    r = parser.parse(req("POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000000003\r\nabc\r\n0\r\n\r\n"), 0)
+    assert_equal "abc", r.body
+  end
+
   def test_chunked_body_over_the_limit_is_413
     pr = parser(8192, 8)
     assert_nil pr.parse(req("POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n"), 0)
