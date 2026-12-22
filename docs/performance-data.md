@@ -38,7 +38,46 @@ bench/build.sh                                    # baselines + bench/page/campf
 FACET_PAGE_BIN=$PWD/examples/page/bin/page bench/lock.sh run ruby bench/page_run.rb
 ```
 
-RESULTS_PLACEHOLDER
+## Results
+
+Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
+(64 keep-alive connections, 5 s per cell after 1 s of warm-up, every
+server's output checked byte for byte first). The machine was shared with
+other builds while these ran (load average 20-40), so absolute numbers are
+inflated for every server; CPU µs per request is the comparable figure.
+
+Before (master: Spinel's `sqlite3` package, Hash rows, `Facet.out`; the
+same app with a hand-built JSON action) and after, Facet only:
+
+| | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
+|---|--:|--:|--:|--:|
+| before, 1 in flight | 475 | 6,063 | 416 | 5,668 |
+| before, 16 pipelined | 617 | 7,030 | 662 | 6,758 |
+| after, 1 in flight | 29,029 | 132 | 27,851 | 133 |
+| after, 16 pipelined | 21,219 | 124 | 28,549 | 119 |
+
+All servers, one run (`bench/page_results.md`, before the template
+buffer reservation, which took Facet's HTML from 151 to 132 µs in the
+next run):
+
+| Server | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
+|---|--:|--:|--:|--:|
+| **1 in flight** | | | | |
+| Facet | 20,069 | 151.2 | 21,157 | 142.0 |
+| C (kqueue + sqlite3) | 39,238 | 52.4 | 39,947 | 43.0 |
+| Go (net/http + go-sqlite3) | 18,544 | 138.2 | 20,217 | 127.2 |
+| Rust (axum + rusqlite) | 31,214 | 58.1 | 32,150 | 55.7 |
+| Bun (1 process) | 2,809 | 147.7 | 5,796 | 74.8 |
+| **16 pipelined** | | | | |
+| Facet | 30,514 | 106.7 | 32,959 | 118.5 |
+| C | 65,579 | 36.3 | 74,019 | 29.2 |
+| Go | 13,974 | 165.1 | 17,203 | 144.9 |
+| Rust | 34,105 | 54.8 | 38,952 | 47.1 |
+| Bun (1 process) | 2,934 | 145.4 | 5,272 | 74.0 |
+
+Facet now serves more requests per second than Go and Bun (one process)
+and is within ~10% of Rust pipelined, but it spends ~2.2x Rust's CPU per
+request and ~2.7x C's.
 
 ## What a request does now
 
@@ -75,12 +114,13 @@ the absolute numbers):
 
 | Step | HTML µs/req (multi-worker) | Main effect |
 |---|--:|---|
-| master: `sqlite3` package, Hash rows, `Facet.out` | see below | |
+| master: `sqlite3` package, Hash rows, `Facet.out` | 6,063 | |
 | own binding, slot storage, first page app | 775 | correct but slow: every `<%= %>` copied the whole page buffer (see "pointer slots") |
 | escaping through pointer slots | 212 | the 54% that was buffer copies is gone |
 | typed record lists, `allocate` for rows, COW relations, json_each preload, cached `find` | ~180 | fewer dynamic dispatches and allocations |
 | no `Controller#method_missing` (generated route helpers) | ~150 | every call on an untyped value checked nine controller classes |
 | SIMD escaping, generated ivar storage, allocation-free association cache | ~145 | |
+| templates reserve last render's size (no buffer doubling) | 132 | |
 
 ### Own SQLite binding (`lib/facet/sqlite.rb`, `vendor/sqlite`)
 
@@ -139,8 +179,54 @@ one String per text column.
 
 ## Where the time goes now
 
-PROFILE_PLACEHOLDER
+A `sample(1)` call tree of one Facet process serving the HTML page
+(profile build, 16 connections), by share of the process's CPU:
+
+| Share | What |
+|--:|---|
+| ~18% | SQLite executing the three statements (room, messages, users); C and Rust run two (one JOIN) |
+| ~16% | rows into records: `Statement#value` (a type call and a value call per column), one String per text column (`sp_String_new_inline_len`: the runtime gives a 200-byte body a 416-byte payload), the record object |
+| ~7% | the preload around its query: the id list, the by-id table, caching each message's user |
+| ~26% | the template: escaping in C (~9%), `Facet.out_into` and the dispatch on each value, `m.user` (cached association), `created_at.to_s[11, 5]` (a new String per message) |
+| ~15% | HTTP: reading the request, writing the 22.5 KB response (`facet_write` / `sendto`), the event loop |
+| ~8% | garbage collection (a collection every few requests: the live set is ~1 MB, so the trigger is ~2 MB) |
+| ~7% | thread-local storage lookups (`_tlv_get_addr`): the threaded runtime (see below) |
 
 ## What still loses, and why
 
-LOSSES_PLACEHOLDER
+* **Against C and Rust (~2.2-2.7x CPU per request).** Their row loop reads
+  each column once into a struct or straight into the output buffer
+  (`sqlite3_column_text` pointers are written escaped into the page, no
+  String is made); they run two statements, not three; they allocate
+  nothing per row (C) or a few owned Strings with no collector (Rust).
+  Facet makes a record and a String per text column per row, runs a
+  preload query, and dispatches each value of unknown type through
+  `out_into`. The remaining Facet cost is spread over many small items:
+  there is no single hot spot left in the data path.
+* **The threaded runtime.** Every Facet app, `examples/hello` included,
+  links Spinel's threaded runtime (`spinel --print-build` shows
+  `libspinel_rt_mt.a` for hello as for the database apps; hello's generated
+  C carries `builtins/process_detach.rb`, which reopens `Thread`, and is
+  marked `SPINEL_USES_THREADS`). The data
+  layer no longer adds anything to that: no `Mutex`, no system SQLite
+  (`otool -L` shows no `libsqlite3`), and `nm | grep -c sp_sched` is 19 for
+  hello and 20 for every database app (the one extra, `sp_sched_wait_io`,
+  comes from `sp_net.o`: the mailer's SMTP socket, not SQLite). Finding
+  what makes hello threaded is the HTTP core's: it is ~7% of this page.
+* **Garbage collection (~8%).** Spinel's adaptive trigger is twice the
+  live set; a ~1 MB live set means a collection every few requests.
+  `SPINEL_GC_HEADROOM_KB` only caps the trigger. A larger floor (a runtime
+  option, or the supervisor exporting one before it execs workers) would
+  cut this.
+* **HTTP (~15%)**, the HTTP core's: the response is written from the body
+  String; reading the request allocates a String per read.
+* **Typed views.** A block given to `Relation#each` is compiled as a Proc
+  whose parameter is untyped, so a template that iterates a Relation
+  (rather than `.to_a`) dispatches every call on the record dynamically.
+  Controller ivars read in views are untyped too (`@room.id` costs a
+  dispatch; it is cheap now that no class has a `method_missing`).
+
+Ideas not done: a C row reader that fills a record's ivars in one call;
+creating column Strings at their exact size; a JOIN-based `includes` for
+`belongs_to` (one statement, no preload); a per-request read transaction
+(one WAL lock/unlock instead of one per statement).

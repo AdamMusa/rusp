@@ -29,7 +29,8 @@ Everything lives in `bench/`:
 bench/build.sh                                   # all baselines (C, Go, Rust, Bun), seeds bench/page
 spinel examples/hello/app.rb   -o build/hello    # Facet servers (see each harness for the binary it runs)
 spinel examples/wsbench/app.rb -o build/wsbench
-# build/page: the Facet room-page app (bench/page/SPEC.md), PORT and PAGE_DB from the environment
+(cd examples/page && ../../bin/facet build) && rm -f build/page && cp examples/page/bin/page build/page
+                                                 # the room-page app (bench/page/SPEC.md; PORT, PAGE_DB from the environment)
 
 bench/lock.sh run ruby bench/run.rb
 bench/lock.sh run ruby bench/ws_run.rb
@@ -125,8 +126,8 @@ rendering made from the DB by the harness before anything is timed
 differs is reported INVALID with the first differing bytes and is not
 ranked. Golden files: `bench/page/expected/`.
 
-Servers: Facet (`build/page`, to be written by the Facet team against
-SPEC.md), C (kqueue + sqlite3 C API, hand-written), Go (net/http +
+Servers: Facet (`build/page`: `examples/page`, an ordinary Facet app,
+see docs/performance-data.md), C (kqueue + sqlite3 C API, hand-written), Go (net/http +
 database/sql + mattn/go-sqlite3), Rust (axum + rusqlite), Bun (Bun.serve
 routes + bun:sqlite).
 
