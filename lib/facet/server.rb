@@ -106,7 +106,7 @@ module Facet
           break
         rescue => e
           Facet.log_error(e, "event loop #{@id} crashed; restarting it")
-          close_all
+          close_all(true) # the hub socket pair survives: it cannot be reopened
           Native.facet_close(@pfd) if @pfd >= 0
           @pfd = -1
           @accepting = true
@@ -128,11 +128,15 @@ module Facet
       raise Error, "could not create poller" if @pfd < 0
       Native.facet_watch(@pfd, @lfd, 3)
       hub_fd = $facet_hub_fd
-      if @id == 0 && hub_fd && hub_fd >= 0 && @hub.nil?
-        h = Connection.new(hub_fd, Native.facet_now_ms)
-        h.kind = Connection::KIND_HUB
-        @conns[hub_fd] = h
-        @hub = h
+      if @id == 0 && hub_fd && hub_fd >= 0
+        h = @hub
+        if h.nil?
+          h = Connection.new(hub_fd, Native.facet_now_ms)
+          h.kind = Connection::KIND_HUB
+          @conns[hub_fd] = h
+          @hub = h
+        end
+        h.write_wait = false # a restarted loop has a new poller
         Native.facet_watch(@pfd, hub_fd, 0)
       end
       while true
@@ -311,9 +315,15 @@ module Facet
       @hub = nil if c.kind == Connection::KIND_HUB
     end
 
-    def close_all
-      @conns.each_value { |c| Native.facet_close(c.fd) }
+    def close_all(keep_hub = false)
+      hub = @hub
+      @conns.each_value { |c| Native.facet_close(c.fd) unless keep_hub && c.kind == Connection::KIND_HUB }
       @conns.clear
+      if keep_hub && hub
+        @conns[hub.fd] = hub
+      else
+        @hub = nil
+      end
     end
 
     # Housekeeping, ten times a second: the Date header, idle and slow
