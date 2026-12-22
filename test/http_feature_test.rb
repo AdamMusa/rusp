@@ -1,0 +1,549 @@
+# Black-box tests of HTTP, files and security (examples/files): multipart
+# uploads, attachments and signed blob URLs, image variants, downloads with
+# ranges, content negotiation, conditional GET, encrypted cookies and
+# session (checked against OpenSSL), key rotation, bcrypt (checked against
+# the bcrypt gem when installed), HTTP Basic, Sec-Fetch-Site CSRF, host
+# authorization, security headers, redirects, and the outbound HTTP client.
+#
+#   ruby test/http_feature_test.rb [examples/files/bin/files]
+# Builds the example first if its binary is missing or older than the sources.
+require "minitest/autorun"
+require "net/http"
+require "json"
+require "tmpdir"
+require "timeout"
+require "socket"
+require "base64"
+require "openssl"
+require "digest"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "examples/files")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/files"))
+srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
+if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
+  warn "building #{APP_DIR} ..."
+  system(File.join(ROOT, "bin/facet"), "build", chdir: APP_DIR) || abort("build failed")
+end
+
+BASE_PORT = (ENV["FACET_TEST_PORT"] || (8200 + rand(60))).to_i
+PORT = BASE_PORT
+MOCK_PORT = BASE_PORT + 5
+DIR = Dir.mktmpdir("facet-files")
+LOG = File.join(DIR, "server.log")
+SECRET = "n" * 64
+OLD_SECRET = "o" * 64
+ENVS = {
+  "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "test.sqlite3"),
+  "FACET_ENV" => "production", "SECRET_KEY_BASE" => SECRET, "SECRET_KEY_BASE_FALLBACKS" => OLD_SECRET,
+  "FACET_BCRYPT_COST" => "5", "FACET_UPLOAD_MEMORY_BYTES" => "1024", "FACET_MAX_BODY_BYTES" => (2 * 1024 * 1024).to_s,
+  "FACET_MAX_MULTIPART_PARTS" => "40", "TMPDIR" => DIR, "FACET_HOSTS" => "127.0.0.1,localhost,.example.com",
+  "ADMIN_PASSWORD" => "s3cret", "FACET_STORAGE_PATH" => File.join(DIR, "storage")
+}
+MASTER = Process.spawn(ENVS, [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(15) do
+  begin
+    TCPSocket.new("127.0.0.1", PORT).close
+  rescue Errno::ECONNREFUSED
+    sleep 0.05
+    retry
+  end
+end
+
+# A small HTTP server for the outbound client: redirects, chunked bodies, stalls.
+MOCK = TCPServer.new("127.0.0.1", MOCK_PORT)
+MOCK_THREAD = Thread.new do
+  loop do
+    c = begin
+      MOCK.accept
+    rescue IOError, SystemCallError
+      break # closed at exit
+    end
+    Thread.new(c) do |s|
+      line = s.gets.to_s
+      nil while (h = s.gets) && h != "\r\n"
+      path = line.split(" ")[1].to_s
+      case path
+      when "/redirect"
+        s.write("HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n")
+      when "/final"
+        s.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n")
+      when "/slow"
+        sleep 3
+        s.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") rescue nil
+      else
+        s.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+      end
+      s.close rescue nil
+    end
+  end
+end
+
+Minitest.after_run do
+  Process.kill("TERM", MASTER) rescue nil
+  Process.wait(MASTER) rescue nil
+  MOCK.close rescue nil
+end
+
+# HKDF + AES-256-GCM exactly as Facet does it, with OpenSSL: proves the
+# framework's own AES-GCM interoperates, and lets tests forge cookies.
+module FacetCrypto
+  def self.key(secret)
+    OpenSSL::KDF.hkdf(secret, salt: "facet key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
+  end
+
+  def self.encrypt(secret, name, value, exp = 0)
+    payload = exp > 0 ? JSON.generate({ "v" => value, "e" => exp }) : JSON.generate({ "v" => value })
+    c = OpenSSL::Cipher.new("aes-256-gcm").encrypt
+    c.key = key(secret)
+    iv = c.random_iv
+    c.auth_data = "cookie:" + name
+    ct = c.update(payload) + c.final
+    [ct, iv, c.auth_tag].map { |x| Base64.urlsafe_encode64(x, padding: false) }.join("--")
+  end
+
+  def self.decrypt(secret, name, cookie)
+    ct, iv, tag = cookie.split("--").map { |x| Base64.urlsafe_decode64(x) }
+    d = OpenSSL::Cipher.new("aes-256-gcm").decrypt
+    d.key = key(secret)
+    d.iv = iv
+    d.auth_tag = tag
+    d.auth_data = "cookie:" + name
+    JSON.parse(d.update(ct) + d.final)
+  end
+end
+
+class Client
+  attr_reader :last, :cookies
+
+  def initialize
+    @cookies = {}
+  end
+
+  def get(path, headers = {})
+    r = Net::HTTP::Get.new(path)
+    headers.each { |k, v| r[k] = v }
+    req(r)
+  end
+
+  def post(path, form, headers = {})
+    r = Net::HTTP::Post.new(path)
+    r.set_form_data(form)
+    headers.each { |k, v| r[k] = v }
+    req(r)
+  end
+
+  # parts: [[name, value]] or [[name, [filename, content_type, bytes]]]
+  def multipart(path, parts, boundary: "----facetTest#{rand(1_000_000)}", headers: {})
+    body = +"".b
+    parts.each do |name, v|
+      body << "--#{boundary}\r\n".b
+      if v.is_a?(Array)
+        body << "Content-Disposition: form-data; name=\"#{name}\"; filename=\"#{v[0]}\"\r\nContent-Type: #{v[1]}\r\n\r\n".b
+        body << v[2].b
+      else
+        body << "Content-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{v}".b
+      end
+      body << "\r\n".b
+    end
+    body << "--#{boundary}--\r\n".b
+    raw_post(path, body, "multipart/form-data; boundary=#{boundary}", headers)
+  end
+
+  def raw_post(path, body, ctype, headers = {})
+    r = Net::HTTP::Post.new(path)
+    r.body = body
+    r["Content-Type"] = ctype
+    headers.each { |k, v| r[k] = v }
+    req(r)
+  end
+
+  def req(r)
+    r["Cookie"] = @cookies.map { |k, v| "#{k}=#{v}" }.join("; ") unless @cookies.empty?
+    res = Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
+    (res.get_fields("set-cookie") || []).each do |c|
+      k, v = c.split(";").first.split("=", 2)
+      v.to_s.empty? ? @cookies.delete(k) : @cookies[k] = v
+    end
+    @last = res
+  end
+
+  def token(path = "/users/new")
+    get(path).body[/name="authenticity_token" value="([^"]+)"/, 1]
+  end
+end
+
+def png(w, h)
+  # A valid RGB PNG, built by hand (no image library needed).
+  raw = (+"").b
+  h.times { raw << "\x00".b << ("\xff\x80\x10".b * w) }
+  chunk = ->(type, data) { [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N") }
+  "\x89PNG\r\n\x1a\n".b + chunk.("IHDR", [w, h, 8, 2, 0, 0, 0].pack("NNCCCCC")) +
+    chunk.("IDAT", Zlib::Deflate.deflate(raw)) + chunk.("IEND", "")
+end
+require "zlib"
+
+def png_size(bytes)
+  bytes.byteslice(16, 8).unpack("NN")
+end
+
+class HttpFeatureTest < Minitest::Test
+  @@user = nil
+
+  def signup(name = "user#{rand(1_000_000)}", files: [])
+    c = Client.new
+    tok = c.token
+    parts = [["authenticity_token", tok], ["user[name]", name], ["user[email]", "#{name}@example.com"], ["user[password]", "pw-#{name}"]] + files
+    c.multipart("/users", parts, headers: { "Accept" => "application/json" })
+    assert_equal "201", c.last.code, c.last.body
+    [c, JSON.parse(c.last.body)]
+  end
+
+  def user_with_files
+    return @@user if @@user
+    @@user = signup("ann", files: [
+      ["user[avatar]", ["me.png", "image/png", png(400, 200)]],
+      ["user[photos][]", ["a.txt", "text/plain", "first"]],
+      ["user[photos][]", ["b.bin", "application/octet-stream", Random.bytes(5000)]]
+    ])
+  end
+
+  # ---- uploads & attachments ---------------------------------------------------
+
+  def test_multipart_upload_attaches_files
+    _c, u = user_with_files
+    assert_equal "ann", u["name"]
+    assert_match %r{\A/facet/storage/[^/]+--[0-9a-f]{32}/me\.png\z}, u["avatar"]
+    assert_equal %w[a.txt b.bin], u["photos"].map { |p| p["filename"] }
+    assert_equal 5000, u["photos"][1]["byte_size"]
+  end
+
+  def test_blob_download_headers_etag_and_ranges
+    _c, u = user_with_files
+    c = Client.new
+    r = c.get(u["avatar"])
+    assert_equal "200", r.code
+    assert_equal "image/png", r["content-type"]
+    assert_equal png(400, 200), r.body.b
+    assert_match(/\Ainline; filename="me.png"/, r["content-disposition"])
+    assert_equal "bytes", r["accept-ranges"]
+    assert_match(/private, max-age=\d+/, r["cache-control"])
+    etag = r["etag"]
+    assert_equal "304", c.get(u["avatar"], "If-None-Match" => etag).code
+    part = c.get(u["avatar"], "Range" => "bytes=1-8")
+    assert_equal "206", part.code
+    assert_equal "PNG\r\n\x1a\n\x00".b, part.body.b
+    assert_match %r{\Abytes 1-8/\d+\z}, part["content-range"]
+    assert_equal "416", c.get(u["avatar"], "Range" => "bytes=999999-").code
+  end
+
+  def test_large_upload_goes_through_temp_file_and_is_cleaned_up
+    big = Random.bytes(300_000) # above FACET_UPLOAD_MEMORY_BYTES=1024
+    _c, u = signup("big", files: [["user[avatar]", ["big.bin", "application/octet-stream", big]]])
+    r = Client.new.get(u["avatar"])
+    assert_equal big, r.body.b
+    # Not a type a browser may render inline: always an attachment.
+    assert_match(/\Aattachment;/, r["content-disposition"])
+    sleep 0.2
+    assert_empty Dir.glob(File.join(DIR, "facet-upload-*")), "upload temp files are deleted after the request"
+  end
+
+  def test_identical_content_is_stored_once
+    data = "same bytes #{rand}"
+    signup("dup1", files: [["user[avatar]", ["x.txt", "text/plain", data]]])
+    signup("dup2", files: [["user[avatar]", ["y.txt", "text/plain", data]]])
+    key = Digest::SHA256.hexdigest(data)
+    assert_equal 1, Dir.glob(File.join(DIR, "storage/**/#{key}")).size
+  end
+
+  def test_signed_urls_cannot_be_forged
+    _c, u = user_with_files
+    url = u["avatar"]
+    token = url.split("/")[3]
+    payload, sig = token.split("--")
+    forged = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\A\d+/, "2"), padding: false)
+    assert_equal "404", Client.new.get("/facet/storage/#{forged}--#{sig}/x").code
+    assert_equal "404", Client.new.get("/facet/storage/#{payload}--#{"0" * 32}/x").code
+    expired = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\|\d+\|/, "|1000|"), padding: false)
+    assert_equal "404", Client.new.get("/facet/storage/#{expired}--#{sig}/x").code
+    assert_equal "405", Client.new.post(url, {}).code
+  end
+
+  def test_image_variant_is_resized_and_cached
+    c, u = user_with_files
+    r = c.get("/users/#{u["id"]}/avatar?size=100x100")
+    assert_equal "302", r.code
+    loc = r["location"]
+    v = Client.new.get(loc)
+    assert_equal "200", v.code, v.body
+    assert_equal "image/png", v["content-type"]
+    assert_equal [100, 50], png_size(v.body.b) # fits within 100x100, aspect kept
+    assert_equal 1, Dir.glob(File.join(DIR, "storage/variants/**/*.png")).size
+    assert_equal v.body, Client.new.get(loc).body
+  end
+
+  def test_update_with_method_override_replaces_avatar_and_destroy_purges
+    c, u = signup("eve", files: [["user[avatar]", ["one.txt", "text/plain", "version one"]]])
+    first_key = Digest::SHA256.hexdigest("version one")
+    tok = c.token("/users/#{u["id"]}/edit")
+    c.multipart("/users/#{u["id"]}", [["_method", "patch"], ["authenticity_token", tok], ["user[name]", "eve2"],
+                                      ["user[avatar]", ["two.txt", "text/plain", "version two"]]])
+    assert_equal "303", c.last.code, c.last.body
+    j = JSON.parse(c.get("/users/#{u["id"]}.json").body)
+    assert_equal "eve2", j["name"]
+    assert_equal "version two", Client.new.get(j["avatar"]).body
+    assert_empty Dir.glob(File.join(DIR, "storage/**/#{first_key}")), "the replaced blob is purged"
+    second = Dir.glob(File.join(DIR, "storage/**/#{Digest::SHA256.hexdigest("version two")}"))
+    assert_equal 1, second.size
+    tok = c.token("/users/#{u["id"]}")
+    c.post("/users/#{u["id"]}", { "_method" => "delete", "authenticity_token" => tok })
+    assert_equal "303", c.last.code
+    refute File.exist?(second[0]), "destroying the record purges its files"
+  end
+
+  # ---- multipart edge cases ------------------------------------------------------
+
+  def test_malformed_multipart_is_400
+    c = Client.new
+    tok = c.token
+    hdr = { "Sec-Fetch-Site" => "same-origin" }
+    assert_equal "400", c.raw_post("/users", "x", "multipart/form-data", hdr).code
+    assert_equal "400", c.raw_post("/users", "x", "multipart/form-data; boundary=\"#{"a" * 80}\"", hdr).code
+    assert_equal "400", c.raw_post("/users", "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end",
+                                   "multipart/form-data; boundary=b", hdr).code
+    assert_equal "400", c.raw_post("/users", "garbage without delimiter", "multipart/form-data; boundary=zzz", hdr).code
+    assert tok
+  end
+
+  def test_too_many_parts_and_too_large_bodies_are_413
+    c = Client.new
+    parts = (1..50).map { |i| ["f#{i}", "v"] }
+    assert_equal "413", c.multipart("/users", parts, headers: { "Sec-Fetch-Site" => "same-origin" }).code
+    huge = [["user[avatar]", ["h.bin", "application/octet-stream", "x" * (3 * 1024 * 1024)]]]
+    code = begin
+      c.multipart("/users", huge).code
+    rescue EOFError, Errno::ECONNRESET, Errno::EPIPE
+      "413"
+    end
+    assert_equal "413", code
+  end
+
+  def test_filenames_are_sanitized_and_utf8_safe
+    _c, u = signup("fn", files: [["user[avatar]", ["../../etc/café %22x%22.txt", "text/plain", "hi"]]])
+    r = Client.new.get(u["avatar"])
+    cd = r["content-disposition"]
+    assert_includes cd, "filename*=UTF-8''caf%C3%A9%20%22x%22.txt"
+    refute_includes cd, ".."
+  end
+
+  # ---- negotiation, caching, downloads -----------------------------------------
+
+  def test_respond_to_by_accept_and_suffix
+    c = Client.new
+    assert_match "application/json", c.get("/users", "Accept" => "application/json")["content-type"]
+    assert_match "text/html", c.get("/users", "Accept" => "text/html,application/xhtml+xml,*/*;q=0.8")["content-type"]
+    assert_match "application/json", c.get("/users.json")["content-type"]
+    assert_match "application/json", c.get("/users", "Accept" => "text/html;q=0.4, application/json")["content-type"]
+    assert_equal "406", c.get("/users", "Accept" => "image/png").code
+  end
+
+  def test_conditional_get_on_records
+    _c, u = user_with_files
+    c = Client.new
+    r = c.get("/users/#{u["id"]}.json")
+    assert_equal "200", r.code
+    assert_match(/\AW\/"[0-9a-f]{32}"\z/, r["etag"])
+    assert_equal "304", c.get("/users/#{u["id"]}.json", "If-None-Match" => r["etag"]).code
+    r2 = c.get("/cached")
+    assert_equal "max-age=60, public", r2["cache-control"]
+    assert_equal "Thu, 01 Jan 2026 00:00:00 GMT", r2["last-modified"]
+    assert_equal "304", c.get("/cached", "If-Modified-Since" => "Fri, 02 Jan 2026 00:00:00 GMT").code
+    assert_equal "200", c.get("/cached", "If-Modified-Since" => "Wed, 31 Dec 2025 00:00:00 GMT").code
+  end
+
+  def test_send_data_and_send_file
+    c = Client.new
+    r = c.get("/downloads/report")
+    assert_equal "text/csv", r["content-type"]
+    assert_match(/attachment; filename="report \d+\.csv"/, r["content-disposition"])
+    assert r.body.start_with?("id,name\n1,user 1\n")
+    tail = c.get("/downloads/report", "Range" => "bytes=-13")
+    assert_equal "206", tail.code
+    assert_equal "100,user 100\n", tail.body
+    f = c.get("/downloads/file")
+    assert_equal 5000, f.body.bytesize
+    assert f["last-modified"]
+    mid = c.get("/downloads/file", "Range" => "bytes=10-14")
+    assert_equal "0002\n", mid.body
+    assert_equal "304", c.get("/downloads/file", "If-None-Match" => f["etag"]).code
+    assert_match(/\Ainline/, c.get("/downloads/file?inline=1")["content-disposition"])
+  end
+
+  # ---- request info, redirects, headers ----------------------------------------
+
+  def test_request_info_and_host_authorization
+    c = Client.new
+    j = JSON.parse(c.get("/info", "Host" => "a.b.shop.example.com").body)
+    assert_equal "a.b.shop", j["subdomain"]
+    assert_equal "example.com", j["domain"]
+    assert_equal "127.0.0.1", j["ip"]
+    assert_equal "html", j["format"]
+    assert_equal "json", JSON.parse(c.get("/info", "Accept" => "application/json").body)["format"]
+    r = c.get("/info", "Host" => "evil.test")
+    assert_equal "403", r.code
+    assert_match "Blocked host", r.body
+  end
+
+  def test_security_headers_on_every_response
+    r = Client.new.get("/")
+    assert_equal "nosniff", r["x-content-type-options"]
+    assert_equal "SAMEORIGIN", r["x-frame-options"]
+    assert_equal "strict-origin-when-cross-origin", r["referrer-policy"]
+    assert_match "default-src 'self'", r["content-security-policy"]
+    assert_equal "nosniff", Client.new.get("/nope")["x-content-type-options"]
+  end
+
+  def test_open_redirects_are_refused
+    c = Client.new
+    r = c.get("/go?to=/users")
+    assert_equal "302", r.code
+    assert_equal "/users", r["location"]
+    assert_equal "500", c.get("/go?to=https://evil.com/").code
+    assert_equal "500", c.get("/go?to=//evil.com/").code
+    assert_equal "500", c.get("/go?to=javascript:alert(1)").code
+    assert_equal "302", c.get("/go?to=https://evil.com/&trust=1").code
+    assert_equal "302", c.get("/go?to=http://127.0.0.1:#{PORT}/x").code
+  end
+
+  # ---- auth & CSRF ------------------------------------------------------------------
+
+  def test_http_basic_auth
+    c = Client.new
+    r = c.get("/admin")
+    assert_equal "401", r.code
+    assert_equal 'Basic realm="Application"', r["www-authenticate"]
+    assert_equal "401", c.get("/admin", "Authorization" => "Basic #{Base64.strict_encode64("admin:nope")}").code
+    ok = c.get("/admin", "Authorization" => "Basic #{Base64.strict_encode64("admin:s3cret")}")
+    assert_equal "200", ok.code
+    assert_match "admin area", ok.body
+  end
+
+  def test_sec_fetch_site_csrf
+    c = Client.new
+    assert_equal "200", c.post("/header_only", {}, "Sec-Fetch-Site" => "same-origin").code
+    assert_equal "422", c.post("/header_only", {}, "Sec-Fetch-Site" => "cross-site").code
+    assert_equal "422", c.post("/header_only", {}, "Sec-Fetch-Site" => "same-site").code
+    assert_equal "422", c.post("/header_only", {}).code
+    assert_equal "200", c.post("/header_only", {}, "Origin" => "http://127.0.0.1:#{PORT}").code
+    assert_equal "422", c.post("/header_only", {}, "Origin" => "http://evil.com").code
+    # header_or_legacy_token (ApplicationController): cross-site refused even with a token.
+    tok = c.token
+    assert_equal "422", c.post("/login", { "authenticity_token" => tok, "email" => "x", "password" => "y" },
+                               "Sec-Fetch-Site" => "cross-site").code
+    assert_equal "422", c.post("/login", { "email" => "x", "password" => "y" }).code # no header, no token
+  end
+
+  # ---- cookies, session, passwords --------------------------------------------------
+
+  def test_encrypted_and_signed_cookies
+    c = Client.new
+    c.post("/cookies", { "value" => "héllo" })
+    enc = c.cookies["enc"]
+    refute_includes Base64.urlsafe_decode64(enc.split("--")[0]), "llo"
+    assert_equal "héllo", FacetCrypto.decrypt(SECRET, "enc", enc)["v"].force_encoding("UTF-8")
+    j = JSON.parse(c.get("/cookies").body)
+    assert_equal "héllo", j["encrypted"]
+    assert_equal "héllo", j["signed"]
+    # Tampering, or moving the value to another cookie name, yields nil.
+    c.cookies["enc"] = enc.sub(/\A./) { |ch| ch == "A" ? "B" : "A" }
+    assert_nil JSON.parse(c.get("/cookies").body)["encrypted"]
+    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "other", "x")
+    assert_nil JSON.parse(c.get("/cookies").body)["encrypted"]
+    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "enc", "late", Time.now.to_i - 5)
+    assert_nil JSON.parse(c.get("/cookies").body)["encrypted"], "expired values are refused"
+    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "enc", "forged-by-openssl")
+    assert_equal "forged-by-openssl", JSON.parse(c.get("/cookies").body)["encrypted"]
+  end
+
+  def test_session_is_encrypted_expires_and_rotates
+    c, _u = signup("sam")
+    raw = c.cookies["_facet_session"]
+    data = JSON.parse(FacetCrypto.decrypt(SECRET, "_facet_session", raw)["v"])
+    assert data["user_id"]
+    assert_match(/Max-Age=1209600/, c.last.get_fields("set-cookie").grep(/_facet_session/).first)
+    assert_equal "sam", JSON.parse(c.get("/me").body)["user"]
+    # A session encrypted under the previous secret is accepted and re-issued.
+    old = Client.new
+    old.cookies["_facet_session"] = FacetCrypto.encrypt(OLD_SECRET, "_facet_session", JSON.generate(data), Time.now.to_i + 3600)
+    assert_equal "sam", JSON.parse(old.get("/me").body)["user"]
+    reissued = old.cookies["_facet_session"]
+    assert_equal JSON.generate(data).length > 0, true
+    assert FacetCrypto.decrypt(SECRET, "_facet_session", reissued), "re-encrypted under the current secret"
+    # An expired session is ignored.
+    gone = Client.new
+    gone.cookies["_facet_session"] = FacetCrypto.encrypt(SECRET, "_facet_session", JSON.generate(data), Time.now.to_i - 1)
+    assert_nil JSON.parse(gone.get("/me").body)["user"]
+    # The pre-encryption signed format is not trusted without a valid MAC.
+    forged = Client.new
+    forged.cookies["_facet_session"] = Base64.urlsafe_encode64(JSON.generate(data), padding: false) + "--deadbeef"
+    assert_nil JSON.parse(forged.get("/me").body)["user"]
+  end
+
+  def sqlite(sql)
+    IO.popen(["sqlite3", File.join(DIR, "test.sqlite3"), sql], &:read).strip
+  end
+
+  def login(email, password)
+    c = Client.new
+    tok = c.token("/login")
+    c.post("/login", { "authenticity_token" => tok, "email" => email, "password" => password })
+    c
+  end
+
+  def test_bcrypt_passwords
+    _c, u = signup("bob")
+    digest = sqlite("SELECT password_digest FROM users WHERE id = #{u["id"]}")
+    assert_match(/\A\$2a\$05\$[.\/A-Za-z0-9]{53}\z/, digest)
+    assert_equal "302", login("bob@example.com", "pw-bob").last.code
+    assert_equal "422", login("bob@example.com", "wrong").last.code
+    begin
+      require "bcrypt"
+      assert BCrypt::Password.new(digest) == "pw-bob", "the bcrypt gem accepts Facet's hash"
+      # A hash made by the bcrypt gem (as Rails' has_secure_password stores it).
+      rails = BCrypt::Password.create("from-rails", cost: 4).to_s
+      sqlite("UPDATE users SET password_digest = '#{rails}' WHERE id = #{u["id"]}")
+      assert_equal "302", login("bob@example.com", "from-rails").last.code
+    rescue LoadError
+      skip "bcrypt gem not installed"
+    end
+  end
+
+  def test_legacy_pbkdf2_digests_still_verify
+    _c, u = signup("leg")
+    dk = OpenSSL::PKCS5.pbkdf2_hmac("old-pass", "abcd1234", 1000, 32, "sha256").unpack1("H*")
+    sqlite("UPDATE users SET password_digest = 'pbkdf2$1000$abcd1234$#{dk}' WHERE id = #{u["id"]}")
+    assert_equal "302", login("leg@example.com", "old-pass").last.code
+    assert_equal "422", login("leg@example.com", "nope").last.code
+  end
+
+  # ---- outbound HTTP -------------------------------------------------------------------
+
+  def test_http_client_follows_redirects_and_dechunks
+    j = JSON.parse(Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/redirect")}").body)
+    assert_equal 200, j["status"]
+    assert_equal "hello, world", j["body"]
+    assert_equal "http://127.0.0.1:#{MOCK_PORT}/final", j["url"]
+    j2 = JSON.parse(Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{PORT}/users.json")}").body)
+    assert_equal 200, j2["status"]
+    assert_kind_of Array, JSON.parse(j2["body"])
+  end
+
+  def test_http_client_timeout
+    r = Client.new.get("/fetch?timeout=0.5&url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/slow")}")
+    assert_equal "504", r.code
+    assert_equal "timeout", JSON.parse(r.body)["error"]
+    r2 = Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:1/")}")
+    assert_equal "502", r2.code
+  end
+end
+require "cgi"

@@ -1,0 +1,269 @@
+# HTTP, files and security
+
+This guide covers what Facet does at the HTTP layer beyond routing:
+uploads, stored files, downloads, content negotiation, caching, cookies
+and sessions, passwords, request hardening, and outbound requests. The
+example app `examples/files` uses all of it, and `test/http_feature_test.rb`
+tests it.
+
+Everything here is lazy. A request that doesn't use a feature pays nothing
+for it, apart from one precomputed string of security headers on each
+response.
+
+## Uploads (multipart/form-data)
+
+```erb
+<%= form_with model: @user, multipart: true do |f| %>
+  <%= f.file_field :avatar, accept: "image/*" %>
+  <%= f.file_field :photos, multiple: true %>
+<% end %>
+```
+
+```ruby
+p = params.require(:user)
+file = p.file(:avatar)          # Facet::UploadedFile or nil
+files = p.files(:photos)        # Array (field "user[photos][]")
+file.original_filename          # sanitized: no path, no control characters
+file.content_type               # as the browser sent it
+file.size
+file.read                       # the bytes (binary)
+file.path                       # a temp file holding the bytes
+```
+
+* Text fields of a multipart form go into `params` exactly like
+  urlencoded fields (`post[title]`, `_method`, `authenticity_token`).
+  `require` and `permit` carry the files along with the text.
+* The body is parsed only when something reads params (or
+  `request.multipart`) and the Content-Type is `multipart/form-data`.
+* A file larger than `FACET_UPLOAD_MEMORY_BYTES` (default 1 MiB) goes to
+  a temp file in `$TMPDIR` while parsing. Temp files are deleted once the
+  response is built, so attach or copy anything you keep.
+* Limits: `FACET_MAX_BODY_BYTES` (default 8 MiB) for the whole body (413),
+  `FACET_MAX_MULTIPART_PARTS` (default 128) for the number of parts (413).
+  These are 400s: a missing or malformed boundary, a part without a name,
+  or a body cut short.
+
+## Stored files (Facet::Storage, Active Storage style)
+
+```ruby
+class User < ApplicationRecord
+  has_one_attached :avatar
+  has_many_attached :photos          # dependent: false keeps files on destroy
+end
+
+user.avatar.attach(file)                                   # an UploadedFile
+user.avatar.attach(data: bytes, filename: "a.png", content_type: "image/png")
+user.photos.attach_all(params.require(:user).files(:photos))
+user.avatar.attached?
+user.avatar.url                                            # signed, expires
+user.avatar.url(disposition: "attachment", expires_in: 3600)
+user.avatar.variant(resize: "100x100").url                 # fit within, never enlarge
+user.avatar.variant(resize: "800x800", format: "webp").url
+user.avatar.filename / content_type / byte_size / download
+user.avatar.purge                                          # delete row + file
+user.photos.each { |blob| blob.url }
+```
+
+* `facet build` generates the `avatar`/`photos` readers and writers. It
+  also generates `save` and `destroy` overrides, which attach files given
+  to a new record once it has an id and purge files when the record is
+  destroyed. This happens in `compile_attachments` in `cli/facet.rb`,
+  output in `build/attachments.rb`.
+* The files live under `FACET_STORAGE_PATH` (default `storage/`), keyed
+  by the SHA-256 of their bytes, so identical uploads share one file.
+  The rows live in `storage_blobs` and `storage_attachments`, which a
+  framework migration creates.
+* URLs look like `/facet/storage/<token>/<filename>`. The token is
+  signed with HMAC-SHA256 over the blob id, the variant, the expiry and
+  the disposition, so it can't be forged or extended.
+  `FACET_STORAGE_URL_TTL` (default 300 s) sets how long a URL lasts. The
+  expiry is rounded up to a window, so a page rendered twice gets the
+  same URL and browser caching still works.
+* Responses carry Content-Type, Content-Disposition (an ASCII fallback
+  plus RFC 6266 `filename*`), a strong ETag (304 on a match), a single
+  byte range per request (206, or 416 when the range can't be
+  satisfied), and `Cache-Control: private`.
+* Only images, audio, video, PDF and plain text are ever served inline.
+  HTML, SVG and anything else is sent as an attachment, so an uploaded
+  file can't run script on your origin.
+* Variants run an image tool: `FACET_IMAGE_PROCESSOR` names one
+  (`vips`, `magick`, `convert` or `sips`). Otherwise Facet uses the first
+  of these on `PATH`: `vipsthumbnail`, `magick`, `convert`, `sips` (macOS
+  ships `sips`). A variant is made on its first request and cached under
+  `storage/variants/`. Making it blocks that worker for as long as the
+  tool runs (tens of milliseconds for photos).
+* Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
+  `get`, `exists?`, `delete`, `path`.
+
+## Content negotiation
+
+```ruby
+def show
+  respond_to do |format|
+    format.html                         # renders users/show
+    format.json { render json: @user.as_json }
+  end
+end
+```
+
+* The format comes from a path suffix (`/users/1.json`; routes match
+  without the suffix, as Rails' `(.:format)` does) or from the Accept
+  header, with q-values honoured. `*/*` picks the first format you
+  declared. If the client accepts none of your formats, the response is
+  406.
+* `request.format` returns `:html`, `:json`, `:xml`, `:text`, `:csv` or
+  `:js`. A browser's `*/*` counts as `:html`.
+
+## Caching and downloads
+
+```ruby
+fresh_when @post                           # weak ETag from class/id/updated_at -> 304
+fresh_when etag: [@post.id, current_user.id], last_modified: @post.updated_at, public: true
+return unless stale?(@post)                # same, as a condition
+expires_in 1.hour.to_i, public: true       # Cache-Control: max-age=3600, public
+expires_now
+
+send_data csv, filename: "report.csv", type: "text/csv"           # attachment by default
+send_file "/srv/files/manual.pdf", disposition: "inline"
+```
+
+`send_data` and `send_file` honour Range (206/416) and If-None-Match
+(304). `send_file` reads only the requested range from disk, sets
+Last-Modified, and answers 404 if the file is missing.
+
+## Responses and redirects
+
+* `head :created, location: url, "X-Request-Id" => id`,
+  `self.status = :accepted`. Every RFC 9110 status has a symbol
+  (`:partial_content`, `:range_not_satisfiable`,
+  `:unprocessable_content`, ...).
+* `redirect_to url` raises `Facet::UnsafeRedirectError` (a 500) when
+  the URL points at another host. That covers scheme-relative `//host`,
+  `/\host` tricks and non-http schemes such as `javascript:`. Pass
+  `allow_other_host: true` when you mean it. `redirect_back` uses the
+  Referer only when it's this site.
+
+## Request details
+
+`request.ip` (FACET_TRUST_PROXY=1 uses X-Forwarded-For),
+`request.format`, `request.subdomain` / `subdomains` / `domain`
+(tld_length 1), `request.host_name`, `request.port`, `request.ssl?`
+(X-Forwarded-Proto behind a trusted proxy), `request.url`,
+`request.content_type_param("boundary")`.
+
+## Security defaults
+
+* **Security headers** on every response: `X-Content-Type-Options:
+  nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy:
+  strict-origin-when-cross-origin`. Change them at boot with
+  `Facet.security_headers "X-Frame-Options" => "DENY"` (`nil` removes a
+  header) and `Facet.content_security_policy "default-src 'self'"`
+  (`report_only: true` for the report-only header). A header that an
+  action sets itself replaces the default. `FACET_SECURITY_HEADERS=0`
+  turns them all off.
+* **Host authorization**: with `FACET_HOSTS=example.com,.example.com`
+  (or `Facet.allow_hosts`), a request whose Host isn't listed gets 403.
+  This stops DNS rebinding. A leading dot also matches subdomains, and
+  `*` matches anything.
+* **CSRF without tokens**: `protect_from_forgery using: :header_only`
+  trusts the browser's `Sec-Fetch-Site` header (Rails 8 / Campfire
+  style). `same-origin` passes, `cross-site` and `same-site` are refused,
+  and without the header the Origin must match the Host.
+  `using: :header_or_legacy_token` uses the header when the browser sends
+  it and the authenticity token when it doesn't. The default stays
+  `:token`, and `FACET_CSRF_STRATEGY` changes the default for every
+  controller.
+* **HTTP Basic**: `http_basic_authenticate_with name:, password:,
+  realm:, only:, except:`. Credentials are compared as SHA-256 digests in
+  constant time. Also available: `authenticate_with_http_basic { |u, p| }`,
+  `authenticate_or_request_with_http_basic`,
+  `request_http_basic_authentication`.
+
+## Cookies and the session
+
+```ruby
+cookies.encrypted[:token] = "..."                    # AES-256-GCM
+cookies.encrypted.set(:remember, id, expires_in: 30 * 86_400)
+cookies.signed[:user_id] = 5                         # readable, tamper-proof (HMAC-SHA256)
+cookies.encrypted[:token]                            # nil if absent, forged or expired
+
+Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Strict"
+```
+
+* The session is an encrypted cookie (`_facet_session`). It used to be
+  a signed one; a signed session from before the change is read once and
+  then rewritten encrypted.
+* Encryption is AES-256-GCM with a fresh 96-bit IV per message. The key
+  is derived from `SECRET_KEY_BASE` with HKDF-SHA256. The cookie name is
+  bound in as associated data, so a value can't be moved to another
+  cookie. An expiry is stored inside the encrypted payload and checked on
+  every read, whatever the browser does with Max-Age.
+* `expire_after` (or `FACET_SESSION_EXPIRE_AFTER`) is a sliding expiry.
+  The cookie is refreshed at most once a minute.
+* **Key rotation**: put the old secrets in `SECRET_KEY_BASE_FALLBACKS`
+  (comma-separated). Encrypted cookies, signed cookies and storage URLs
+  made with an old secret are still accepted, and a session read this way
+  is re-encrypted under the current secret.
+* The AES-GCM implementation is Facet's own (`lib/facet/crypto.rb`),
+  because loading Spinel's `openssl` package links the threaded runtime,
+  which costs every request about 0.8 µs. On macOS the AES block cipher
+  is CommonCrypto (hardware AES). Elsewhere it's a portable table-based
+  AES. The GCM mode and GHASH (a constant-time multiply) are in the same
+  file. The test suite decrypts and forges cookies with OpenSSL to check
+  it.
+
+## Passwords (bcrypt)
+
+`include Facet::SecurePassword` (has_secure_password) writes bcrypt
+digests (`$2a$`, cost 12; `FACET_BCRYPT_COST` changes the cost), the
+format Rails and the bcrypt gem use. It verifies `$2a$`, `$2b$` and
+`$2y$` hashes, so a database moved over from Rails keeps working. It also
+verifies Facet's older `pbkdf2$...` digests.
+`user.password_digest_outdated?` tells you when to re-save a password
+after login. The EksBlowfish core is C (Spinel FFI). It is checked against
+the OpenBSD test vectors and the bcrypt gem. Use it directly through
+`Facet::BCrypt.create(pw)` / `Facet::BCrypt.verify(pw, digest)`. A cost-12
+hash takes about 0.25–0.5 s and blocks the worker it runs on, as it
+blocks a Rails thread.
+
+## Outbound HTTP (Facet::HTTP)
+
+```ruby
+require_relative ".../lib/facet/http_client"   # in config/app.rb
+res = Facet::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer #{t}" })
+res.status; res.ok?; res.headers; res["content-type"]; res.body; res.json
+Facet::HTTP.post(url, json: { event: "paid" }, timeout: 5)
+Facet::HTTP.post(url, form: { "a" => "1" })
+Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
+Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
+```
+
+* HTTPS runs through Spinel's openssl package and verifies the peer and
+  the hostname against the system trust store.
+* Redirects are followed (`redirects:`, default 5). 303 becomes a GET,
+  and so do 301 and 302 after a POST. 307 and 308 keep the method. The
+  Authorization and Cookie headers are dropped when a redirect goes to
+  another host.
+* Bodies may be chunked, have a Content-Length, or run until the server
+  closes the connection. `timeout:` bounds connecting and each wait for
+  data. Failures raise `Facet::HTTP::Error`, and timeouts raise
+  `Facet::HTTP::TimeoutError`.
+* The client blocks the calling process. From a web worker it holds up
+  that worker's event loop, so call slow services from a job. It is opt-in
+  because it links OpenSSL.
+
+## Not done (yet)
+
+* **Streaming request bodies to disk as they arrive.** The event loop
+  (`server.rb`) buffers a whole request, up to `FACET_MAX_BODY_BYTES`,
+  before the app sees it. Large uploads therefore cost that much memory
+  per in-flight request. Only the multipart parser moves large parts to
+  temp files.
+* **Streaming responses.** A response body is one string. `send_file`
+  reads the whole file unless the request has a Range header.
+* Multiple byte ranges in one request (`multipart/byteranges`). Facet
+  answers these with the whole body, which RFC 9110 allows.
+* Direct uploads to cloud storage (S3 and similar), mirrors, and
+  analyzers (image dimensions, video previews). Only the disk service
+  exists.
+* Variants are made synchronously in the worker that serves them.

@@ -1,0 +1,5 @@
+build/
+bin/
+db/*.sqlite3*
+tmp/
+storage/

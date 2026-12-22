@@ -1,0 +1,8 @@
+<h1>Files</h1>
+<p>Uploads, attachments, variants, downloads, content negotiation and an encrypted session.</p>
+<ul>
+  <li><%= link_to "Users", users_path %> (<%= link_to "JSON", "/users.json" %>)</li>
+  <li><%= link_to "Sign up", new_user_path %> / <%= link_to "Sign in", "/login" %></li>
+  <li><%= link_to "Download a CSV report", "/downloads/report" %></li>
+  <li><%= link_to "Admin (HTTP Basic: admin / secret)", "/admin" %></li>
+</ul>
