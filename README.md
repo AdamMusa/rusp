@@ -128,6 +128,9 @@ end
   sessions are built lazily; GET routes without dynamic segments cost one
   Hash lookup; each response is serialized straight into the connection's
   output buffer.
+* **Corked writes.** WebSocket frames queued for a socket during one pass
+  of the event loop go out in one `write`, so a burst of broadcasts
+  costs one syscall per socket rather than one per message.
 * **Broadcasts without Redis.** The supervisor keeps a socket pair to
   every child and relays broadcast records between them, so a message
   published by any worker or by the job runner reaches WebSocket
@@ -216,6 +219,38 @@ frame; Facet avoids even `Process.pid`, whose name makes Spinel splice in
 a Thread), controllers are built through a class method instead of a
 boxed `klass.new`, route tables are typed `String => Integer` hashes,
 and status/content-type lines are literals: 575k → 808k req/s per core.
+
+### WebSockets
+
+The same Action Cable JSON workload on every server: Facet, Go
+(gorilla/websocket, hub pattern), Rust (tokio + tokio-tungstenite,
+broadcast channel), Bun (built-in WebSockets, which are uWebSockets in C++,
+with native pub/sub) and Node (`ws`). Every server parses the client's
+data and re-serializes it, as an Action Cable app does. Load generator
+`bench/wsload` (Go) on the same machine, 5 s per cell. Full table:
+[bench/ws_results.md](bench/ws_results.md).
+
+| Server | Echo msg/s (64 clients) | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 messages in flight | CPU per delivery | Memory per idle socket |
+|---|--:|--:|--:|--:|--:|--:|
+| **Facet (Spinel)** | **113,337** | 585,989 | 606,592 | **1,312,665** | 0.59 µs | 12.8 KB |
+| Bun (uWebSockets, C++) | 105,547 | **607,422** | **643,339** | 656,030 | 1.26 µs | **2.0 KB** |
+| Go (gorilla/websocket) | 108,179 | 290,728 | 258,192 | 171,083 | 10.12 µs | 56.4 KB |
+| Rust (tokio-tungstenite) | 98,826 | 298,840 | 310,294 | 246,906 | 8.15 µs | 132.4 KB |
+| Node (ws) | 70,120 | 189,584 | 175,813 | 171,889 | 5.41 µs | 9.5 KB |
+
+* Facet has the fastest echo, and its fan-out is 2–7× that of Go, Rust
+  and Node. Facet's broadcasts also cross processes through the
+  supervisor; the others share one address space.
+* Against Bun (uWebSockets, among the fastest WebSocket servers there
+  are), Facet is level: Bun is 4–6% ahead with few messages in flight,
+  Facet ahead with many. Bun's result in that last column varied between
+  runs (656k–1.19M deliveries/s); Facet's stayed at 1.09–1.31M.
+* Bun uses less memory per socket (2 KB vs 12.8 KB) and less CPU per
+  echo (9 µs vs 17.5 µs).
+* What made Facet's fan-out fast is *corking*, as uWebSockets does:
+  frames queued for a socket during one pass of the event loop leave in
+  a single write. It took Facet from 140k to 1.3M deliveries/s with 64
+  messages in flight.
 
 Reproduce: build the baselines (see `bench/`), `spinel examples/hello/app.rb
 -o build/hello`, then `ruby bench/run.rb`.

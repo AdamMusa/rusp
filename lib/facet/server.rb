@@ -42,6 +42,7 @@ module Facet
     attr_accessor :paused #: bool
     attr_accessor :kind #: Integer
     attr_accessor :cable
+    attr_accessor :corked #: bool
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
@@ -59,6 +60,7 @@ module Facet
       @paused = false
       @kind = 0
       @cable = nil
+      @corked = false
     end
   end
 
@@ -87,6 +89,8 @@ module Facet
       @accepting = true
       @drain_deadline = 0
       @streams = {}
+      @idents = {}
+      @corked = [] # sockets with frames queued this pass (flushed once each)
       @hub = nil
       @next_ping = 0
       $facet_loop = self if id == 0
@@ -156,6 +160,7 @@ module Facet
           end
           i += 1
         end
+        uncork unless @corked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) || now >= @drain_deadline)
       end
     end
@@ -272,7 +277,11 @@ module Facet
         end
         c.out_off += w
       end
-      out.clear
+      if total > 65_536
+        c.out = +"" # let a burst-sized buffer go back to the heap
+      else
+        out.clear
+      end
       c.out_off = 0
       if c.write_wait
         c.write_wait = false
@@ -388,11 +397,29 @@ module Facet
       @streams.delete(stream) if list.empty?
     end
 
-    def cable_transmit(conn, identifier, payload)
+    def cable_transmit(conn, ident_json, payload)
       c = @conns[conn.fd]
       return if c.nil?
-      c.out << WS.message_frame(identifier, payload)
-      flush(c)
+      cork(c)
+      c.out << WS.message_frame(ident_json, payload)
+    end
+
+    # Corking, as uWebSockets does: frames for a socket accumulate during
+    # one pass of the event loop and leave in one write at its end, so a
+    # burst of broadcasts costs one syscall per socket, not one per message.
+    def cork(c)
+      return if c.corked
+      c.corked = true
+      @corked << c
+    end
+
+    def uncork
+      list = @corked
+      @corked = []
+      list.each do |c|
+        c.corked = false
+        flush(c) if @conns.key?(c.fd) && !c.write_wait
+      end
     end
 
     # Fans one broadcast out to this loop's subscribers: the frame is built
@@ -402,26 +429,35 @@ module Facet
       list = @streams[stream]
       return if list.nil?
       frames = {}
-      touched = {}
+      last_ident = nil
+      last_frame = ""
       list.each do |ch|
         c = @conns[ch.connection.fd]
         next if c.nil? || c.kind != Connection::KIND_WEBSOCKET
-        f = frames[ch.identifier]
-        if f.nil?
-          f = WS.message_frame(ch.identifier, payload)
-          frames[ch.identifier] = f
+        id = ch.identifier
+        # Identifiers are interned at subscribe time, so subscribers that
+        # share one compare by identity: no hashing on the common path.
+        if id.equal?(last_ident)
+          f = last_frame
+        else
+          f = frames[id]
+          if f.nil?
+            f = WS.message_frame(ch.ident_json, payload)
+            frames[id] = f
+          end
+          last_ident = id
+          last_frame = f
         end
+        cork(c)
         c.out << f
-        touched[c.fd] = c
       end
-      touched.each_value { |c| flush(c) }
     end
 
     def hub_publish(stream, payload)
       h = @hub
       return if h.nil?
+      cork(h)
       h.out << Hub.record(stream, payload)
-      flush(h)
     end
 
     private
@@ -567,8 +603,14 @@ module Facet
         end
         table = Params.table
         idh.each { |k, v| table[k.to_s] = v.is_a?(String) ? v : v.to_s }
+        canon = @idents[ident]
+        if canon.nil?
+          @idents.clear if @idents.size >= 100_000 # bounded: only an optimization
+          canon = ident
+          @idents[ident] = ident
+        end
         ch = klass.facet_build
-        ch.facet_setup(conn, ident, Params.wrap(table), self)
+        ch.facet_setup(conn, canon, Params.wrap(table), self)
         begin
           ch.subscribed
         rescue => e

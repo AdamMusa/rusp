@@ -91,7 +91,7 @@ module Facet
   end
 
   class Channel
-    attr_reader :params, :connection, :identifier
+    attr_reader :params, :connection, :identifier, :ident_json
 
     # Methods a client may invoke with `perform("speak", {...})`. Spinel
     # resolves computed method names among the names a program spells
@@ -108,10 +108,12 @@ module Facet
     def facet_setup(connection, identifier, params, loop)
       @connection = connection
       @identifier = identifier
+      @ident_json = JSON.generate(identifier) # escaped once, reused for every frame
       @params = params
       @loop = loop
       @rejected = false
       @streams = []
+      @allowed = Facet.channel_actions(self.class)
     end
 
     def subscribed;   end
@@ -143,19 +145,12 @@ module Facet
 
     # Sends to this subscriber only.
     def transmit(data)
-      @loop.cable_transmit(@connection, @identifier, data.is_a?(String) ? data : JSON.generate(data))
+      @loop.cable_transmit(@connection, @ident_json, data.is_a?(String) ? data : JSON.generate(data))
     end
 
     def facet_perform(data)
       action = data["action"].to_s
-      allowed = false
-      c = self.class
-      while c
-        list = CHANNEL_ACTIONS[c.name.to_s]
-        allowed = true if list && list.include?(action)
-        c = c.superclass
-      end
-      if allowed
+      if @allowed.include?(action)
         send(action.to_sym, data)
       else
         receive(data)
@@ -196,8 +191,10 @@ module Facet
     end
 
     # The JSON envelope Action Cable clients expect for a broadcast.
-    def self.message_frame(identifier, payload_json)
-      frame(1, "{\"identifier\":" + JSON.generate(identifier) + ",\"message\":" + payload_json + "}")
+    # `ident_json` is the identifier already JSON-escaped (cached per
+    # subscription).
+    def self.message_frame(ident_json, payload_json)
+      frame(1, "{\"identifier\":" + ident_json + ",\"message\":" + payload_json + "}")
     end
   end
 
@@ -207,8 +204,9 @@ module Facet
     payload = JSON.generate(message)
     l = $facet_loop
     if l
-      l.cable_deliver(stream.to_s, payload)
+      # Other workers first, so they deliver while this one does.
       l.hub_publish(stream.to_s, payload)
+      l.cable_deliver(stream.to_s, payload)
     else
       Hub.publish_blocking(stream.to_s, payload)
     end
@@ -265,6 +263,23 @@ module Facet
   end
 
   CHANNEL_CLASSES = {}
+  CHANNEL_ACTION_CACHE = {}
+
+  # The actions a channel class (and its ancestors) declared, computed once.
+  def self.channel_actions(klass)
+    key = klass.name.to_s
+    list = CHANNEL_ACTION_CACHE[key]
+    return list if list
+    list = []
+    c = klass
+    while c
+      own = CHANNEL_ACTIONS[c.name.to_s]
+      own.each { |a| list << a } if own
+      c = c.superclass
+    end
+    CHANNEL_ACTION_CACHE[key] = list
+    list
+  end
 
   # "ChatChannel" -> the class, only if it is a Facet::Channel.
   def self.channel_class(name)
