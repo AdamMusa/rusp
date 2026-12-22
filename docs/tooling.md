@@ -168,7 +168,8 @@ end
 | `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
 | `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `facet build` | release build: whole program, `bin/<app>` |
+| `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |
+| `facet build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Facet.run` |
 | `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it |
 | `facet test` | above |
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
