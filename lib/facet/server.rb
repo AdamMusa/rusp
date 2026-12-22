@@ -283,10 +283,11 @@ module Facet
         # The output buffer is UTF-8 text; pipelined responses share it. A
         # binary body (a file) is appended as UTF-8-tagged bytes, so it
         # never meets another response's non-ASCII text with a different
-        # encoding. One pointer compare unless the body is binary.
+        # encoding. (`encoding == BINARY` is a flag test; comparing two
+        # Encoding objects went through boxed equality.)
         body = response.body
-        if body.encoding != out.encoding && !body.ascii_only?
-          response.body = body.dup.force_encoding(out.encoding)
+        if body.encoding == Encoding::BINARY && !body.ascii_only?
+          response.body = body.dup.force_encoding(Encoding::UTF_8)
         end
         response.write_to(out, @date, keep, req.head?)
         unless keep

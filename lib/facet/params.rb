@@ -10,12 +10,22 @@ module Facet
     # @rbs @file_keys: Array[String]?
     # @rbs @file_vals: Array[Facet::UploadedFile]?
 
-    # A fresh, typed String => String table.
     #: () -> Hash[String, String]
-    def self.table
+    def self.typed_empty
       t = { "" => "" }
       t.delete("")
       t
+    end
+
+    # Never written to: Params.table copies it.
+    EMPTY_TABLE = Params.typed_empty
+
+    # A fresh, typed String => String table. (A copy of an empty typed
+    # table: building one from a literal and deleting its key hashed and
+    # stored a String twice, for every table.)
+    #: () -> Hash[String, String]
+    def self.table
+      EMPTY_TABLE.dup
     end
 
     # The route params of a route without dynamic segments. Shared and

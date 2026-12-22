@@ -375,18 +375,34 @@ module Facet
       while off + 1 < len && data.getbyte(off) == 13 && data.getbyte(off + 1) == 10
         off += 2
       end
-      e = data.byteindex("\r\n\r\n", off)
-      unless e
+      e = Native.facet_head_end(data, off, len)
+      if e < 0
         @status = (len - off > @max_header) ? 431 : 1
         return nil
       end
       return refuse(431) if e - off > @max_header
 
-      le = data.byteindex("\r\n", off)
-      sp1 = data.byteindex(" ", off)
-      return refuse(400) if sp1.nil? || sp1 > le || sp1 == off # no method
-      sp2 = data.byteindex(" ", sp1 + 1)
-      return refuse(400) if sp2.nil? || sp2 > le
+      # The request line's CRLF and spaces, and whether any header line may
+      # be a framing field, in one native scan (see Native.facet_head_scan).
+      info = Native.facet_head_scan(data, off, e)
+      framing = true
+      if info >= 0
+        le = off + (info & 0xFFFFF)
+        r1 = (info >> 20) & 0xFFFFF
+        r2 = (info >> 40) & 0xFFFFF
+        return refuse(400) if r1 == 0xFFFFF || r1 == 0 || r2 == 0xFFFFF # no method, no target
+        sp1 = off + r1
+        sp2 = off + r2
+        framing = (info >> 60) & 1 == 1
+      else
+        le = data.byteindex("\r\n", off).to_i
+        s1 = data.byteindex(" ", off)
+        return refuse(400) if s1.nil? || s1 > le || s1 == off # no method
+        s2 = data.byteindex(" ", s1 + 1)
+        return refuse(400) if s2.nil? || s2 > le
+        sp1 = s1
+        sp2 = s2
+      end
       verb = intern_verb(data, off, sp1 - off)
       return refuse(400) if verb.nil?
       # The read buffer is binary (offsets are bytes); text handed to the
@@ -406,7 +422,7 @@ module Facet
       keep_alive = minor == 49
       content_length = -1
       chunked = false
-      pos = le + 2
+      pos = framing ? le + 2 : e
       while pos < e
         nl = data.byteindex("\r\n", pos)
         nl = e if nl.nil? || nl > e

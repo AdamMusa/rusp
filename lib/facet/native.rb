@@ -197,6 +197,69 @@ module Facet
         }
       }
 
+      /* Are a[off, n] and b[0, n] the same bytes? (Route matching compares
+         path segments in place.) */
+      long facet_bytes_eq(const char *a, long off, const char *b, long n) {
+        return memcmp(a + off, b, (size_t)n) == 0;
+      }
+
+      /* HTTP head framing, the byte scanning half of Facet::Parser (which
+         makes every decision): one pass in C instead of a String#byteindex
+         call per line. */
+
+      /* Offset of the first CRLF at or after p, below end; NULL if none. */
+      static const char *facet_crlf(const char *p, const char *end) {
+        while (p < end) {
+          const char *r = memchr(p, 13, (size_t)(end - p));
+          if (!r || r + 1 >= end) return NULL;
+          if (r[1] == 10) return r;
+          p = r + 1;
+        }
+        return NULL;
+      }
+
+      /* Offset of the CRLF CRLF ending the head that starts at off, or -1. */
+      long facet_head_end(const char *s, long off, long len) {
+        const char *p = s + off, *end = s + len;
+        while (p < end) {
+          const char *r = facet_crlf(p, end);
+          if (!r || r + 3 >= end) return -1;
+          if (r[2] == 13 && r[3] == 10) return (long)(r - s);
+          p = r + 2;
+        }
+        return -1;
+      }
+
+      /* The request line of the head s[off, e) (e from facet_head_end):
+         bits 0-19 the first CRLF, 20-39 the first space, 40-59 the next
+         space (each relative to off; 0xFFFFF: none before the CRLF), bit
+         60 set when a header line starts with C, c, T or t (the framing
+         fields: Content-Length, Connection, Transfer-Encoding). -1 when the
+         head is too large to encode (the parser then scans it itself). */
+      long facet_head_scan(const char *s, long off, long e) {
+        if (e - off >= 0xFFFFF) return -1;
+        const char *b = s + off, *end = s + e + 2;
+        const char *le = facet_crlf(b, end);
+        if (!le) return -1;
+        long none = 0xFFFFF, sp1 = none, sp2 = none;
+        const char *a = memchr(b, ' ', (size_t)(le - b));
+        if (a) {
+          sp1 = (long)(a - b);
+          const char *c = memchr(a + 1, ' ', (size_t)(le - a - 1));
+          if (c) sp2 = (long)(c - b);
+        }
+        long framing = 0;
+        const char *p = le + 2, *he = s + e;
+        while (p < he) {
+          char c0 = *p;
+          if (c0 == 'C' || c0 == 'c' || c0 == 'T' || c0 == 't') { framing = 1; break; }
+          const char *n = facet_crlf(p, he + 2);
+          if (!n) break;
+          p = n + 2;
+        }
+        return (long)(le - b) | (sp1 << 20) | (sp2 << 40) | (framing << 60);
+      }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -242,6 +305,9 @@ module Facet
     ffi_func :facet_peer_ip, [:long], :long
     ffi_func :facet_rl_create, [], :long
     ffi_func :facet_rl_hit, [:long, :long, :long], :long
+    ffi_func :facet_bytes_eq, [:str, :long, :str, :long], :long
+    ffi_func :facet_head_end, [:str, :long, :long], :long
+    ffi_func :facet_head_scan, [:str, :long, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
     ffi_func :facet_signals_install, [], :long
