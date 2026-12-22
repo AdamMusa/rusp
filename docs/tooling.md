@@ -216,9 +216,11 @@ Spinel's interpreter, Fluxpinel (`make fluxpinel` in the Spinel checkout;
 
 * `spinel irb` and `spinel run` work, and Facet's FFI (`ffi_source`) and
   OpenSSL load in the interpreter.
-* Loading the ORM fails at `require "sqlite3"`: Spinel's sqlite3 package
+* Loading the ORM failed at `require "sqlite3"`: Spinel's sqlite3 package
   is a C extension, and the interpreter has no C-extension support
-  (`undefined method '__cext_extension'`).
+  (`undefined method '__cext_extension'`). (The ORM now uses Facet's own
+  binding, `lib/facet/sqlite.rb`, whose C is an `ffi_source` over the
+  vendored engine; whether Fluxpinel can load that has not been re-checked.)
 * The documented route for C code is a native part (`spin.toml`:
   `[fluxpinel] native_root = ...`, `fluxpinel build`, then
   `<binary> --irb`). With the whole of Facet as the native part, Spinel
