@@ -103,13 +103,11 @@ module Facet
 
   class RescueRule
     attr_reader :owner, :klass, :handler
-    attr_reader :handler_sym #: Symbol
 
     def initialize(owner, klass, handler)
       @owner = owner
       @klass = klass
       @handler = handler
-      @handler_sym = handler.to_sym
     end
   end
 
@@ -194,44 +192,65 @@ module Facet
 
     # ---- dispatch (generated) ------------------------------------------------------
     #
-    # `facet build` generates these for every controller class, as `case`
-    # statements over literal names that call the method directly:
+    # `facet build` generates, for every controller class, `case`
+    # statements that number its actions, callbacks and rescue_from
+    # handlers (at boot) and call them by number (per request):
     #
     #   class PostsController
-    #     def facet_action(name)
+    #     def self.facet_action_id(name)     # boot: "show" -> 1, else -1
     #       case name
-    #       when :index then index
-    #       when :show then show
-    #       else facet_no_action(name)
+    #       when "index" then 0
+    #       when "show" then 1
+    #       else -1
     #       end
     #     end
-    #     def self.facet_action?(name) ... end      # public actions, for boot
-    #     def facet_callback(name) ... end          # before/after_action names
-    #     def facet_rescue(name, error) ... end     # rescue_from handlers
+    #
+    #     def facet_action(id)               # per request: a C switch
+    #       case id
+    #       when 0 then index
+    #       when 1 then show
+    #       else facet_no_action(id)
+    #       end
+    #     end
+    #     # facet_callback_id / facet_callback(id)       before/after_action
+    #     # facet_rescue_id / facet_rescue(id, error)     rescue_from handlers
     #   end
     #
-    # No action, callback or handler is ever reached by a computed method
-    # name (`send`), so Spinel compiles each to a direct call. These are the
-    # versions a class without generated dispatch inherits.
+    # Routes resolve the numbers once, at boot. No action, callback or
+    # handler is ever reached through a computed method name (`send`), so
+    # Spinel compiles each to a direct call. These are the versions a class
+    # without generated dispatch inherits: it has none of the three.
 
-    def self.facet_action?(name)
-      false
+    def self.facet_action_id(name)
+      -1
     end
 
-    def facet_action(name)
-      facet_no_action(name)
+    def self.facet_callback_id(name)
+      -1
     end
 
-    def facet_callback(name)
-      raise Error, "#{self.class.name}: no callback method #{name} (is the app built with `facet build`?)"
+    def self.facet_rescue_id(name)
+      -1
     end
 
-    def facet_rescue(name, error)
-      raise Error, "#{self.class.name}: no rescue_from handler #{name} (is the app built with `facet build`?)"
+    def facet_action(id)
+      facet_no_action(id)
     end
 
-    def facet_no_action(name)
-      raise NotFound, "The action '#{name}' could not be found for #{self.class.name}"
+    def facet_callback(id)
+      facet_no_callback(id)
+    end
+
+    def facet_rescue(id, error)
+      raise error
+    end
+
+    def facet_no_action(id)
+      raise NotFound, "The action '#{@action_name}' could not be found for #{self.class.name}"
+    end
+
+    def facet_no_callback(id)
+      raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `facet build`?)"
     end
 
     def self.names(list)
@@ -276,7 +295,7 @@ module Facet
             end
           end
         end
-        facet_action(route.action_sym)
+        facet_action(route.action_id)
         aft = route.after
         aft.each { |cb| facet_callback(cb) } unless aft.empty?
         unless @performed
@@ -288,11 +307,14 @@ module Facet
           end
         end
       rescue => e
-        rule = route.rescues.find { |r| e.is_a?(r.klass) }
-        raise e if rule.nil?
+        rules = route.rescues
+        i = 0
+        n = rules.size
+        i += 1 while i < n && !e.is_a?(rules[i].klass)
+        raise e if i >= n
         @response = Response.new
         @performed = false
-        facet_rescue(rule.handler_sym, e)
+        facet_rescue(route.rescue_ids[i], e)
         head(:internal_server_error) unless @performed
       end
       facet_finalize

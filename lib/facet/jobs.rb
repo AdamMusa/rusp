@@ -496,16 +496,21 @@ module Facet
     end
 
     # Hand-written dispatch (`facet build` generates it for app controllers).
-    def self.facet_action?(name)
-      name == :index || name == :retry_job || name == :discard_job
+    def self.facet_action_id(name)
+      case name
+      when "index" then 0
+      when "retry_job" then 1
+      when "discard_job" then 2
+      else -1
+      end
     end
 
-    def facet_action(name)
-      case name
-      when :index then index
-      when :retry_job then retry_job
-      when :discard_job then discard_job
-      else facet_no_action(name)
+    def facet_action(id)
+      case id
+      when 0 then index
+      when 1 then retry_job
+      when 2 then discard_job
+      else facet_no_action(id)
       end
       nil
     end

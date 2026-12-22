@@ -112,8 +112,10 @@ module Facet
         end
         route.controller_class = klass
         # Only public methods are actions, as in Rails: a private callback
-        # can never be reached from a URL. (`facet_action?` is generated.)
-        route.action_missing = !klass.facet_action?(route.action_sym)
+        # can never be reached from a URL. (facet_action_id is generated.)
+        aid = klass.facet_action_id(route.action)
+        route.action_id = aid
+        route.action_missing = aid < 0
         chain = []
         c = klass
         while c
@@ -143,8 +145,14 @@ module Facet
         CALLBACKS.each do |cb|
           next unless chain.include?(cb.owner) && cb.applies_to?(action)
           next if skipped.include?(cb.name)
-          route.before << cb.name.to_sym if cb.kind == "before"
-          route.after << cb.name.to_sym if cb.kind == "after"
+          next unless cb.kind == "before" || cb.kind == "after"
+          id = klass.facet_callback_id(cb.name)
+          raise BootError, "#{cname}: #{cb.kind}_action :#{cb.name} names no method of the controller" if id < 0
+          if cb.kind == "before"
+            route.before << id
+          else
+            route.after << id
+          end
         end
         RATE_LIMITS.each { |rl| route.rate_limits << rl if chain.include?(rl.owner) && rl.applies_to?(action) }
         BASIC_AUTH_RULES.reverse_each do |ba|
@@ -159,7 +167,13 @@ module Facet
         end
         # Later declarations win, as in Rails; a subclass body runs after its
         # parent's, so its handlers come first.
-        RESCUE_RULES.reverse_each { |r| route.rescues << r if chain.include?(r.owner) }
+        RESCUE_RULES.reverse_each do |r|
+          next unless chain.include?(r.owner)
+          id = klass.facet_rescue_id(r.handler)
+          raise BootError, "#{cname}: rescue_from #{r.klass} names no handler method #{r.handler}" if id < 0
+          route.rescues << r
+          route.rescue_ids << id
+        end
       end
       hosts = ENV["FACET_HOSTS"]
       allow_hosts(hosts.split(",")) if hosts && !hosts.strip.empty?

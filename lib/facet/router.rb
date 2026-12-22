@@ -11,12 +11,13 @@ module Facet
     attr_accessor :controller_class
     attr_accessor :before
     attr_accessor :after
-    attr_reader :action_sym #: Symbol
+    attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
     attr_accessor :csrf #: bool
     attr_accessor :rate_limits
     attr_accessor :rescues
+    attr_reader :rescue_ids #: Array[Integer]
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -24,7 +25,7 @@ module Facet
       @pattern = pattern
       @controller_path = controller_path
       @action = action
-      @action_sym = action.to_sym
+      @action_id = -1
       @action_missing = false
       @csrf = false
       @rate_limits = []
@@ -39,9 +40,14 @@ module Facet
       @param_keys = keys
       @name = name
       @controller_class = nil
-      @before = []
-      @after = []
+      # Callback numbers (Controller.facet_callback_id), resolved at boot.
+      @before = [0]
+      @before.pop
+      @after = [0]
+      @after.pop
       @rescues = []
+      @rescue_ids = [0]
+      @rescue_ids.pop
     end
 
     def to_s

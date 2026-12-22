@@ -364,25 +364,29 @@ module Facet
     end
 
     # Hand-written dispatch (`facet build` generates it for app controllers).
-    def self.facet_action?(name)
-      name == :index || name == :show
+    def self.facet_action_id(name)
+      case name
+      when "index" then 0
+      when "show" then 1
+      else -1
+      end
     end
 
-    def facet_action(name)
-      case name
-      when :index then index
-      when :show then show
-      else facet_no_action(name)
+    def facet_action(id)
+      case id
+      when 0 then index
+      when 1 then show
+      else facet_no_action(id)
       end
       nil
     end
 
-    def facet_callback(name)
-      if name == :facet_previews_enabled
-        facet_previews_enabled
-      else
-        super
-      end
+    def self.facet_callback_id(name)
+      name == "facet_previews_enabled" ? 0 : -1
+    end
+
+    def facet_callback(id)
+      id == 0 ? facet_previews_enabled : facet_no_callback(id)
     end
 
     private

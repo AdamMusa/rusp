@@ -1391,6 +1391,20 @@ module FacetCLI
     nil
   end
 
+  # A class's `facet_<kind>_id(name)` (boot: a name to its number, -1 for
+  # none) and `facet_<kind>(id)` (per request: a `case` over integer
+  # literals, which C compiles to a jump table, calling the method).
+  def self.dispatch_pair(kind, names, extra, fallback)
+    return "" if names.empty?
+    s = +"  def self.facet_#{kind}_id(name)\n    case name\n"
+    names.each_with_index { |n, i| s << "    when #{n.dump} then #{i}\n" }
+    s << "    else -1\n    end\n  end\n\n"
+    s << "  def facet_#{kind}(id#{extra})\n    case id\n"
+    names.each_with_index { |n, i| s << "    when #{i} then #{yield(n)}\n" }
+    s << "    else #{fallback.empty? ? "facet_no_#{kind}(id)" : fallback}\n    end\n    nil\n  end\n\n"
+    s
+  end
+
   # Ruby for every controller class in `files`: its action, callback and
   # rescue dispatch as `case` statements over literal names, its entry in
   # Facet::CONTROLLERS, and the app's ApplicationConnection if any.
@@ -1425,28 +1439,12 @@ module FacetCLI
       handlers = handlers[0, 0].to_a if info.handlers.empty?
       actions = actions[0, 0].to_a unless own_actions
       code << "class #{info.name}\n"
-      unless actions.empty?
-        code << "  def self.facet_action?(name)\n    case name\n"
-        code << "    when #{actions.map { |a| ":" + a }.join(", ")} then true\n"
-        code << "    else false\n    end\n  end\n\n"
-        code << "  def facet_action(name)\n    case name\n"
-        actions.each { |a| code << "    when :#{a} then #{a}\n" }
-        code << "    else facet_no_action(name)\n    end\n    nil\n  end\n\n"
-      end
-      unless callbacks.empty?
-        code << "  def facet_callback(name)\n    case name\n"
-        callbacks.each { |n| code << "    when :#{n} then #{n}\n" }
-        code << "    else super\n    end\n    nil\n  end\n\n"
-      end
-      unless handlers.empty?
-        code << "  def facet_rescue(name, error)\n    case name\n"
-        handlers.each do |n|
-          ps = def_params(infos, chain, n)
-          # rescue_from handlers take the error, unless declared without parameters.
-          call = !ps.nil? && ps.strip.empty? ? n : "#{n}(error)"
-          code << "    when :#{n} then #{call}\n"
-        end
-        code << "    else super\n    end\n    nil\n  end\n"
+      code << dispatch_pair("action", actions, "", "") { |a| a }
+      code << dispatch_pair("callback", callbacks, "", "") { |n| n }
+      code << dispatch_pair("rescue", handlers, ", error", "raise error") do |n|
+        ps = def_params(infos, chain, n)
+        # rescue_from handlers take the error, unless declared without parameters.
+        !ps.nil? && ps.strip.empty? ? n : "#{n}(error)"
       end
       code << "end\n\n"
       regs << "Facet::CONTROLLERS[#{info.name.dump}] = #{info.name}\n" if info.name.end_with?("Controller")
