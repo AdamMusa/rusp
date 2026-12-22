@@ -1,0 +1,5 @@
+<%= form_with model: message, id: "message_form", data: { facet_stream: true } do |f| %>
+  <%= f.text_field :body, placeholder: t("messages.placeholder"), autocomplete: "off" %>
+  <%= f.error :body %>
+  <%= f.submit t("messages.send") %>
+<% end %>

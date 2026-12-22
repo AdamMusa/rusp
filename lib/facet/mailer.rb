@@ -242,9 +242,8 @@ module Facet
     # A synthetic request so *_url helpers and the rest of the view layer work.
     def facet_mail_setup(action)
       host = $facet_mail_host
-      host = ENV["FACET_MAIL_HOST"] || "localhost" if host.empty?
-      raw = "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n"
-      @request = Request.new("GET", "/", "HTTP/1.1", raw, 0, raw.bytesize, "", false)
+      host = ENV["FACET_MAIL_HOST"] || ENV["FACET_HOST"] || "localhost" if host.empty?
+      @request = Facet.synthetic_request(host)
       @response = Response.new
       @controller_path = Record.underscore(self.class.name.to_s)
       @action_name = action

@@ -1,0 +1,6 @@
+<div class="<%= class_names("card", "card-#{@tone}") %>">
+  <h3><%= @title %></h3>
+  <div class="card-body"><%= yield %></div>
+  <% if content_for?(:never) %>never<% end %>
+  <div class="card-actions"><%= yield :actions %></div>
+</div>

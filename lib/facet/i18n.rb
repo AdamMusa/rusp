@@ -25,6 +25,7 @@ module Facet
     TABLE = Params.table
     LOCALES = []
     $facet_locale = ""
+    $facet_block_locale = ""
     $facet_default_locale = "en"
 
     #: (Hash[String, String]) -> void
@@ -56,6 +57,8 @@ module Facet
     # `Facet.with_locale` or a controller's `self.locale =`, which do not
     # leak into the next request.
     def self.locale
+      b = $facet_block_locale
+      return b unless b.empty?
       l = $facet_locale
       l.empty? ? $facet_default_locale : l
     end
@@ -64,13 +67,19 @@ module Facet
       $facet_locale = l.nil? ? "" : l.to_s
     end
 
+    # The locale of an enclosing with_locale block ("" outside one); it
+    # wins over a request's locale.
+    def self.block_locale
+      $facet_block_locale
+    end
+
     def self.with_locale(l)
-      prev = $facet_locale
-      $facet_locale = l.nil? ? "" : l.to_s
+      prev = $facet_block_locale
+      $facet_block_locale = l.nil? ? "" : l.to_s
       begin
         yield
       ensure
-        $facet_locale = prev
+        $facet_block_locale = prev
       end
     end
 
@@ -123,10 +132,15 @@ module Facet
       cnt = opts[:count]
       str = nil
       if cnt
+        # the first locale of the chain that has the key decides every form
         c = cnt.to_i
-        str = lookup(loc, k + ".zero") if c == 0
-        str ||= lookup(loc, k + "." + plural_key(loc, c))
-        str ||= lookup(loc, k + ".other")
+        chain(loc).each do |l|
+          base = l + "." + k
+          next unless TABLE.key?(base + ".other") || TABLE.key?(base + ".one") || TABLE.key?(base + ".zero")
+          str = TABLE[base + ".zero"] if c == 0
+          str ||= TABLE[base + "." + plural_key(l, c)] || TABLE[base + ".other"]
+          break
+        end
       end
       str ||= lookup(loc, k)
       if str.nil?

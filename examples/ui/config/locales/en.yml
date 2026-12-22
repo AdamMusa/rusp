@@ -1,0 +1,44 @@
+en:
+  nav:
+    home: "Home"
+    helpers: "Helpers"
+    i18n: "i18n"
+    products: "Products"
+    messages: "Messages"
+    live: "Live"
+  home:
+    title: "Facet UI"
+    intro_html: "Everything the view layer of <strong>%{name}</strong> can do."
+    contact: "Write to us"
+    send_mail: "Send welcome mail"
+  pages:
+    i18n:
+      title: "Translations"
+  greeting: "Hello, %{name}!"
+  inbox:
+    zero: "No messages"
+    one: "One message"
+    other: "%{count} messages"
+  only_in_english: "Only in English"
+  welcome_html: "Welcome <em>%{name}</em>"
+  products:
+    created: "Product %{name} was created."
+    new: "New product"
+  messages:
+    placeholder: "Say something"
+    send: "Send"
+  live:
+    connected_for:
+      one: "connected for 1 second"
+      other: "connected for %{count} seconds"
+    search_placeholder: "Search products…"
+    results:
+      zero: "No results"
+      one: "1 result"
+      other: "%{count} results"
+  mail:
+    sent: "Mail sent."
+    welcome:
+      subject: "Welcome, %{name}!"
+      heading: "Hello %{name}, welcome to Facet UI"
+      visit: "Visit the site"

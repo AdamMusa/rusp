@@ -1,0 +1,4 @@
+<% content_for :title, @product.name %>
+<h1 id="<%= dom_id(@product) %>"><%= @product.name %></h1>
+<p><%= number_to_currency(@product.price) %> · <%= l(@product.released_on, format: :long) %></p>
+<%= simple_format(@product.description) %>

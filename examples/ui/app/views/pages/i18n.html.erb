@@ -1,0 +1,14 @@
+<% content_for :title do %><%= t(".title") %><% end %>
+<h1 id="title"><%= t(".title") %></h1>
+<p id="greeting"><%= t("greeting", name: "Ada") %></p>
+<p id="inbox-0"><%= t("inbox", count: 0) %></p>
+<p id="inbox-1"><%= t("inbox", count: 1) %></p>
+<p id="inbox-5"><%= t("inbox", count: 5) %></p>
+<p id="fallback"><%= t("only_in_english") %></p>
+<p id="missing"><%= t("does.not.exist") %></p>
+<p id="html"><%= t("welcome_html", name: "<b>x</b>") %></p>
+<p id="date"><%= l(@t0, format: :long) %></p>
+<p id="day"><%= l("2026-12-22", format: "%A %-d %B") %></p>
+<p id="price"><%= number_to_currency(1234.5) %></p>
+<p id="distance"><%= distance_of_time_in_words(@t0, @t0 + 7200) %></p>
+<p id="block"><% Facet.with_locale("fr") do %><%= t("greeting", name: "Zoé") %><% end %></p>

@@ -327,7 +327,8 @@ module FacetCLI
           default = kv[1].nil? ? "nil" : kv[1].to_s
           pro << "    #{kv[0]} = locals && locals.key?(:#{kv[0]}) ? locals[:#{kv[0]}] : #{default}\n"
         end
-        (keys + [local + "_counter", local + "_iteration"]).each do |k|
+        counters = idents.select { |w| w.end_with?("_counter") }
+        (keys + counters).each do |k|
           next if k == local || !idents.include?(k) || declared.any? { |kv| kv[0] == k }
           pro << "    #{k} = locals ? locals[:#{k}] : nil\n"
         end

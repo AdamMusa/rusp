@@ -1,0 +1,5 @@
+<% content_for :title, t("nav.products") %>
+<h1><%= t("nav.products") %></h1>
+<p><%= link_to t("products.new"), "/products/new", class: "button" %></p>
+<ul id="products"><%= render @products %></ul>
+<%= paginate(@page) %>

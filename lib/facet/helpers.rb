@@ -54,6 +54,15 @@ module Facet
     end
   end
 
+  # A GET / request for rendering outside HTTP (mail, broadcasts), so
+  # *_url helpers, sessions and CSRF helpers have something to read.
+  # Host: FACET_HOST (default localhost).
+  def self.synthetic_request(host = nil)
+    h = host || ENV["FACET_HOST"] || "localhost"
+    raw = "GET / HTTP/1.1\r\nHost: #{h}\r\n\r\n"
+    Request.new("GET", "/", "HTTP/1.1", raw, 0, raw.bytesize, "", false)
+  end
+
   # Anything with current_page/total_pages works with `paginate`; this is
   # a ready-made one: PageInfo.new(current_page: 2, total_pages: 7).
   class PageInfo
@@ -93,7 +102,7 @@ module Facet
       key = k.to_s.tr("_", "-")
       if (key == "data" || key == "aria") && v.is_a?(Hash)
         v.each do |k2, v2|
-          next if v2.nil? || v2 == false
+          next if v2.nil?
           sv = v2.is_a?(Hash) || v2.is_a?(Array) ? JSON.generate(v2) : v2.to_s
           out << " " << key << "-" << k2.to_s.tr("_", "-") << "=\"" << Facet.escape_html(sv) << "\""
         end
@@ -515,7 +524,8 @@ module Facet
 
     # dom_id(@post) -> "post_5"; dom_id(Post.new) -> "new_post"; dom_id(@post, :edit) -> "edit_post_5"
     def dom_id(record, prefix = nil)
-      return dom_class(record, prefix || "new") unless record.persisted?
+      # new_record?, not persisted?: a destroyed record keeps its id (turbo_stream.remove)
+      return dom_class(record, prefix || "new") if record.new_record? || record.to_param.to_s.empty?
       dom_class(record, prefix) + "_" + record.to_param.to_s
     end
 
@@ -812,8 +822,7 @@ module Facet
     def t(key, **opts)
       k = key.to_s
       k = @controller_path.to_s.tr("/", ".") + "." + @action_name.to_s + k if k.start_with?(".")
-      lo = @facet_locale
-      opts[:locale] = lo if lo && !opts.key?(:locale)
+      opts[:locale] = locale unless opts.key?(:locale)
       html = k.end_with?("_html") || k.end_with?(".html")
       if html
         esc = opts.dup
@@ -845,6 +854,8 @@ module Facet
     # The locale of this request (or job/mail): set with `self.locale = x`
     # in a before_action; unknown locales are ignored.
     def locale
+      b = Facet::I18n.block_locale
+      return b unless b.empty?
       lo = @facet_locale
       lo.nil? ? Facet::I18n.locale : lo
     end

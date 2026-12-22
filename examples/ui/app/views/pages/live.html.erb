@@ -1,0 +1,4 @@
+<% content_for :title, t("nav.live") %>
+<h1><%= t("nav.live") %></h1>
+<%= live_render CounterLive, id: "counter", params: { start: 10 } %>
+<%= live_render "SearchLive", id: "search", params: { q: params[:q].to_s } %>

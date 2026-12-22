@@ -1,0 +1,73 @@
+fr:
+  nav:
+    home: "Accueil"
+    helpers: "Assistants"
+    i18n: "i18n"
+    products: "Produits"
+    messages: "Messages"
+    live: "En direct"
+  home:
+    title: "Facet UI"
+    intro_html: "Tout ce que la couche vue de <strong>%{name}</strong> sait faire."
+    contact: "Écrivez-nous"
+    send_mail: "Envoyer le mail de bienvenue"
+  pages:
+    i18n:
+      title: "Traductions"
+  greeting: "Bonjour, %{name} !"
+  inbox:
+    one: "%{count} message"
+    other: "%{count} messages"
+  welcome_html: "Bienvenue <em>%{name}</em>"
+  products:
+    created: "Le produit %{name} a été créé."
+    new: "Nouveau produit"
+  messages:
+    placeholder: "Dites quelque chose"
+    send: "Envoyer"
+  live:
+    connected_for:
+      one: "connecté depuis %{count} seconde"
+      other: "connecté depuis %{count} secondes"
+    search_placeholder: "Chercher des produits…"
+    results:
+      one: "%{count} résultat"
+      other: "%{count} résultats"
+  mail:
+    sent: "Mail envoyé."
+    welcome:
+      subject: "Bienvenue, %{name} !"
+      heading: "Bonjour %{name}, bienvenue sur Facet UI"
+      visit: "Visiter le site"
+  date:
+    formats:
+      default: "%d/%m/%Y"
+      long: "%-d %B %Y"
+    day_names: [dimanche, lundi, mardi, mercredi, jeudi, vendredi, samedi]
+    abbr_day_names: [dim, lun, mar, mer, jeu, ven, sam]
+    month_names: [~, janvier, février, mars, avril, mai, juin, juillet, août, septembre, octobre, novembre, décembre]
+    abbr_month_names: [~, janv., févr., mars, avr., mai, juin, juil., août, sept., oct., nov., déc.]
+  time:
+    formats:
+      default: "%d %B %Y %H:%M"
+      long: "%-d %B %Y %H h %M"
+      short: "%d %b %H:%M"
+  number:
+    currency:
+      format:
+        unit: "€"
+        format: "%n %u"
+        separator: ","
+        delimiter: " "
+        precision: "2"
+  datetime:
+    distance_in_words:
+      about_x_hours:
+        one: "environ une heure"
+        other: "environ %{count} heures"
+      x_minutes:
+        one: "1 minute"
+        other: "%{count} minutes"
+      less_than_x_minutes:
+        one: "moins d'une minute"
+        other: "moins de %{count} minutes"

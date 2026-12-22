@@ -1,0 +1,2 @@
+<%= turbo_stream.remove(@message) %>
+<%= turbo_stream.update("message_count", html: Message.count.to_s) %>

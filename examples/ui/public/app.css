@@ -1,0 +1,19 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
+a { color: #0b5cad; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5e5e5; }
+.notice { background: #e8f5e9; padding: 8px 12px; border-radius: 6px; }
+.alert, .errors { background: #fdecea; padding: 8px 12px; border-radius: 6px; }
+.field { margin-bottom: 12px; } .field label { display: block; font-weight: 600; }
+input[type=text], input[type=email], input[type=password], input[type=number], textarea { width: 100%; padding: 8px; box-sizing: border-box; }
+button, .button { padding: 8px 14px; border-radius: 6px; border: 0; background: #0b5cad; color: #fff; text-decoration: none; cursor: pointer; }
+.button_to { display: inline; }
+nav.top { display: flex; gap: 12px; align-items: center; padding: 10px 20px; background: #fff; border-bottom: 1px solid #e5e5e5; }
+nav.top a.active { font-weight: 700; text-decoration: none; }
+.badge { padding: 2px 8px; border-radius: 10px; background: #eee; } .badge-success { background: #d7f5dd; }
+.card, .panel, .boxed { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 8px 0; }
+.card-warn { border-color: #f0b429; } .field-error { color: #b42318; }
+.counter output { font-size: 2em; margin: 0 12px; } .pagination a, .pagination span { margin-right: 6px; }
+.translation_missing { background: #fdecea; } mark { background: #fff3a3; }
+.message { padding: 6px 0; border-bottom: 1px solid #eee; } .message .remove { color: #b42318; text-decoration: none; }

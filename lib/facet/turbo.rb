@@ -273,6 +273,7 @@ module Facet
       @controller_path = ""
       @action_name = ""
       @rendering_view = true
+      @request = Facet.synthetic_request
       @response = Response.new
     end
   end
