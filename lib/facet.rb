@@ -38,6 +38,19 @@ module Facet
     $facet_stopping
   end
 
+  # Extension points: facet/record and facet/jobs redefine these.
+  def self.boot_database(migrate)
+    0
+  end
+
+  def self.jobs_enabled?
+    false
+  end
+
+  def self.run_job_runner
+    nil
+  end
+
   def self.install_signal_handlers
     trap("TERM") { $facet_stopping = true }
     trap("INT") { $facet_stopping = true }
@@ -83,6 +96,13 @@ module Facet
       puts APP.routes_table
       return
     end
+    if ARGV.include?("db:migrate")
+      n = boot_database(true)
+      puts "#{n} migration(s) applied"
+      return
+    end
+    # Pending migrations run once, in the master, before any worker forks.
+    boot_database(ENV["FACET_MIGRATE"] != "0")
     lfd = Native.facet_listen(cfg.host, cfg.port, cfg.backlog)
     if lfd < 0
       log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")

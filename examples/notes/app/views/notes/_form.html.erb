@@ -1,0 +1,16 @@
+<%= form_with model: form do |f| %>
+  <%= f.errors %>
+  <div class="field">
+    <%= f.label :title %>
+    <%= f.text_field :title %>
+  </div>
+  <div class="field">
+    <%= f.label :body %>
+    <%= f.text_area :body %>
+  </div>
+  <div class="field">
+    <%= f.label :pinned %>
+    <%= f.check_box :pinned %>
+  </div>
+  <div class="actions"><%= f.submit %></div>
+<% end %>

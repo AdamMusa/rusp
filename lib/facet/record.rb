@@ -253,16 +253,17 @@ module Facet
       to_a.each(&:destroy)
     end
 
-    def new(**attrs)
+    def new(attrs = nil, **kw)
       rec = @klass.new
       @eq_defaults.to_a.each { |pair| rec.write_attribute(pair[0], pair[1]) } if @eq_defaults
-      rec.assign_attributes(attrs)
+      rec.assign_attributes(attrs) unless attrs.nil?
+      rec.assign_attributes(kw) unless kw.empty?
       rec
     end
     alias build new
 
-    def create(**attrs)
-      rec = new(**attrs)
+    def create(attrs = nil, **kw)
+      rec = new(attrs, **kw)
       rec.save
       rec
     end
@@ -449,14 +450,14 @@ module Facet
       rec
     end
 
-    def self.create(**attrs)
-      rec = new(**attrs)
+    def self.create(attrs = nil, **kw)
+      rec = new(attrs, **kw)
       rec.save
       rec
     end
 
-    def self.create!(**attrs)
-      rec = new(**attrs)
+    def self.create!(attrs = nil, **kw)
+      rec = new(attrs, **kw)
       rec.save!
       rec
     end
@@ -473,14 +474,16 @@ module Facet
 
     # ---- instance --------------------------------------------------------------
 
-    def initialize(**attrs)
+    # Post.new(title: "x") / Post.new(post_params) / Post.new
+    def initialize(attrs = nil, **kw)
       @attributes = {}
       @persisted = false
       @destroyed = false
       @errors = Errors.new
       @changed = []
       self.class.column_names.each { |c| @attributes[c] = nil }
-      assign_attributes(attrs)
+      assign_attributes(attrs) unless attrs.nil?
+      assign_attributes(kw) unless kw.empty?
     end
 
     def load_row(row)
@@ -494,7 +497,8 @@ module Facet
     end
 
     def assign_attributes(attrs)
-      attrs.each do |k, v|
+      pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
+      pairs.each do |k, v|
         key = k.to_s
         setter = (key + "=").to_sym
         # A model's own writer (`password=`, a virtual attribute) wins.
@@ -614,13 +618,15 @@ module Facet
       true
     end
 
-    def update(**attrs)
-      assign_attributes(attrs)
+    def update(attrs = nil, **kw)
+      assign_attributes(attrs) unless attrs.nil?
+      assign_attributes(kw) unless kw.empty?
       save
     end
 
-    def update!(**attrs)
-      assign_attributes(attrs)
+    def update!(attrs = nil, **kw)
+      assign_attributes(attrs) unless attrs.nil?
+      assign_attributes(kw) unless kw.empty?
       save!
     end
 
@@ -908,5 +914,10 @@ module Facet
     COLUMN_CACHE.clear
     BOOL_CACHE.clear
     ran
+  end
+
+  def self.boot_database(migrate)
+    return 0 if MIGRATIONS.empty? || !migrate
+    migrate!
   end
 end

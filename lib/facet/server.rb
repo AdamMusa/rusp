@@ -339,6 +339,7 @@ module Facet
   # and restarts any that exit unexpectedly (a crash, an abort, an OOM
   # kill), with backoff so a worker that dies at boot cannot spin.
   class Supervisor
+    JOBS_IDX = 1_000
     def initialize(app, lfd, config)
       @app = app
       @lfd = lfd
@@ -350,6 +351,7 @@ module Facet
 
     def run
       @cfg.workers.times { |i| spawn(i) }
+      spawn(JOBS_IDX) if Facet.jobs_enabled?
       backoff = {}
       until @children.empty?
         if Facet.stopping? && !@signalled
@@ -382,12 +384,17 @@ module Facet
       cfg = @cfg
       pid = Process.fork do
         Facet.install_signal_handlers
-        Server.new(app, lfd, cfg).run
+        if idx == JOBS_IDX
+          Native.facet_close(lfd) # the job runner serves no HTTP
+          Facet.run_job_runner
+        else
+          Server.new(app, lfd, cfg).run
+        end
         exit!(0)
       end
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms
-      Facet.log("worker #{idx} booted (pid #{pid})")
+      Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})")
     end
 
     def signal(pid)

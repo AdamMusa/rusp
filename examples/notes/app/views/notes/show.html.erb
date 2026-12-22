@@ -1,0 +1,9 @@
+<p><strong>Title:</strong> <%= @note.title %></p>
+<p><strong>Body:</strong> <%= @note.body %></p>
+<p><strong>Pinned:</strong> <%= @note.pinned %></p>
+
+<p>
+  <%= link_to "Edit", edit_note_path(@note) %> ·
+  <%= link_to "Back", notes_path %>
+</p>
+<%= button_to "Destroy", @note, method: :delete, confirm: "Are you sure?" %>

@@ -9,8 +9,8 @@ module Facet
     attr_reader :action #: String
     attr_reader :name #: String
     attr_accessor :controller_class
-    attr_accessor :before #: Array[Symbol]
-    attr_accessor :after #: Array[Symbol]
+    attr_accessor :before
+    attr_accessor :after
     attr_reader :action_sym #: Symbol
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
