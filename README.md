@@ -155,7 +155,7 @@ conditions, back to back. Full table: [bench/results.md](bench/results.md).
 | Footprint | Binary | RSS idle | RSS under load |
 |---|--:|--:|--:|
 | Facet (9 processes) | 2.7 MB | 52 MB | 42 MB |
-| C | 0.03 MB | 1.7 MB | 3.1 MB |
+| C | 0.05 MB | 1.7 MB | 3.1 MB |
 | Rust actix-web | 2.6 MB | 4.4 MB | 9.1 MB |
 | Go fasthttp | 7.9 MB | 10.4 MB | 23.9 MB |
 
