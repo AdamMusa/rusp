@@ -15,6 +15,7 @@ require_relative "facet/server"
 require_relative "facet/logging"
 
 $facet_stopping = false
+$facet_reload = false
 $facet_hub_fd = -1
 $facet_loop = nil
 
@@ -76,6 +77,7 @@ module Facet
     trap("TERM") { $facet_stopping = true }
     trap("INT") { $facet_stopping = true }
     trap("PIPE") {}
+    trap("HUP") { $facet_reload = true } # zero-downtime reload (Supervisor#reexec)
   end
 
   # Leveled, optionally JSON (see facet/logging).
@@ -118,6 +120,7 @@ module Facet
       puts APP.routes_table
       return
     end
+    return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)
       puts "#{n} migration(s) applied"
@@ -125,7 +128,10 @@ module Facet
     end
     # Pending migrations run once, in the master, before any worker forks.
     boot_database(ENV["FACET_MIGRATE"] != "0")
-    lfd = Native.facet_listen(cfg.host, cfg.port, cfg.backlog)
+    # After a SIGHUP reload the listening socket is inherited, not opened.
+    inherited = ENV["FACET_LISTEN_FD"].to_s
+    ENV.delete("FACET_LISTEN_FD")
+    lfd = inherited.empty? ? Native.facet_listen(cfg.host, cfg.port, cfg.backlog) : inherited.to_i
     if lfd < 0
       log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
       exit(1)

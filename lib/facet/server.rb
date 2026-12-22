@@ -748,8 +748,10 @@ module Facet
       @pfd = Native.facet_poller
       @cfg.workers.times { |i| spawn(i) }
       spawn(JOBS_IDX) if Facet.jobs_enabled?
+      retire_previous_generation
       backoff = {}
       until @children.empty?
+        reexec if $facet_reload && !Facet.stopping?
         if Facet.stopping? && !@signalled
           @signalled = true
           @children.each_key { |pid| signal(pid) }
@@ -780,6 +782,48 @@ module Facet
     end
 
     private
+
+    # Zero-downtime reload (SIGHUP): replace this process's program with
+    # the binary now at $0 (deploy by moving the new build into place
+    # first), keeping the PID and the listening socket. The new program
+    # boots, forks fresh workers on the inherited socket, then asks the
+    # old generation to drain (SIGTERM: finish in-flight requests, exit).
+    # Connections keep being accepted throughout. A binary that does not
+    # boot (`--check`) is not exec'd; the old one keeps serving.
+    def reexec
+      $facet_reload = false
+      bin = $0
+      unless system(bin, "--check")
+        Facet.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
+        return
+      end
+      pids = @children.keys.map(&:to_s).join(",")
+      ENV["FACET_LISTEN_FD"] = @lfd.to_s
+      ENV["FACET_OLD_PIDS"] = pids
+      Facet.log("SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run")
+      $stderr.flush
+      begin
+        exec([bin, bin], *ARGV)
+      rescue SystemCallError => e
+        ENV.delete("FACET_LISTEN_FD")
+        ENV.delete("FACET_OLD_PIDS")
+        Facet.log("SIGHUP: exec failed (#{e.message}); still serving")
+      end
+    end
+
+    # After a reload: the processes the previous program started are our
+    # children still (same PID); they drain and are reaped like any other.
+    def retire_previous_generation
+      old = ENV["FACET_OLD_PIDS"].to_s
+      return if old.empty?
+      ENV.delete("FACET_OLD_PIDS")
+      sleep 0.2 # the new workers are polling the socket by now
+      old.split(",").each do |p|
+        pid = p.to_i
+        signal(pid) if pid > 0
+      end
+      Facet.log("reloaded; asked #{old.split(",").size} previous process(es) to drain")
+    end
 
     def spawn(idx)
       app = @app
