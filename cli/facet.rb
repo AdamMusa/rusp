@@ -478,12 +478,19 @@ module FacetCLI
     writers.uniq
   end
 
+  # Names Facet::Relation already answers (its own methods and
+  # Enumerable's): a scope with one of them gets no relation method.
   def self.gen_reserved_relation_names
     names = gen_strings
-    Dir.glob(File.join(FACET_HOME, "lib/facet/record*.rb")).each do |f|
-      File.read(f).scan(/def\s+(?:self\.)?([a-z_]\w*[?!]?)/).each { |x| names << x[0].to_s }
+    %w[record_relation record_associations record_search].each do |f|
+      path = File.join(FACET_HOME, "lib/facet/#{f}.rb")
+      next unless File.exist?(path)
+      File.read(path).scan(/def\s+([a-z_]\w*[?!]?)/).each { |x| names << x[0].to_s }
     end
-    %w[class new initialize send then tap freeze hash dup clone inspect to_s].each { |n| names << n }
+    %w[class new initialize send then tap freeze hash dup clone inspect to_s map each select reject find
+       find_all detect collect flat_map group_by partition sort sort_by min max min_by max_by sum count
+       include? each_slice each_with_index each_with_object inject reduce first take drop zip to_h
+       tally uniq entries filter_map].each { |n| names << n }
     names.uniq
   end
 
@@ -538,7 +545,7 @@ module FacetCLI
       tm = body.match(/self\.table_name\s*=\s*["':](\w+)/)
       table = tm ? tm[1].to_s : pluralize(underscore(cls.split("::").last.to_s))
       own = body.scan(/^\s*def\s+([a-z_]\w*[?!=]?)/).map { |x| x[0].to_s }
-      own_class = body.scan(/^\s*def\s+self\.([a-z_]\w*[?!]?)\s*(\((.*)\))?/).map { |x| x[0].to_s + "\t" + x[2].to_s }
+      own_class = body.scan(/^\s*def\s+self\.([a-z_]\w*[?!]?)\s*(\(([^)]*)\))?/).map { |x| x[0].to_s + "\t" + x[2].to_s }
       out = +"class #{cls}\n"
       dump = cls.dump
 

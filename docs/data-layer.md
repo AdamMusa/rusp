@@ -82,7 +82,7 @@ loaded records; `book.reviews.size` uses the loaded list.
 
 ```ruby
 Book.where(status: :published, author_id: [1, 2])          # IN; enum labels map to integers
-Book.where(created_at: 1.day_ago..Time.now)                 # BETWEEN; a.. / ..b / a...b
+Book.where(created_at: (Time.now - 86_400)..Time.now)       # BETWEEN; a.. / ..b / a...b
 Book.where("pages > ?", 100).where.not(isbn: nil)
 Book.where(pages: 100).or(Book.where(featured: true))
 Book.where(author_id: Author.where(name: "Ann").select(:id)) # subquery

@@ -17,6 +17,7 @@ module LibraryChecks
     when "locking" then locking
     when "counters" then counters
     when "search" then search
+    when "validator" then validator
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -438,5 +439,23 @@ module LibraryChecks
       "safe" => scoped.search("\"unbalanced ( AND").count,
       "empty" => scoped.search("   ").count
     }
+  end
+
+  def self.validator
+    good = { "code" => "AB-12", "n" => 5, "site" => "https://example.com/x", "id" => "123e4567-e89b-12d3-a456-426614174000",
+             "day" => "2026-12-22", "pin" => "1234", "terms" => "yes", "a" => "same", "b" => "same", "sku" => "SKU-1",
+             "kind" => "book", "score" => "7.5", "flag" => "true", "word" => "abc" }
+    bad = { "code" => "AB 12!", "n" => 50, "site" => "ftp:/nope", "id" => "123", "day" => "yesterday", "pin" => "12a4",
+            "terms" => "no", "a" => "x", "b" => "y", "sku" => "X-1", "kind" => "banned", "score" => "seven", "flag" => "maybe",
+            "word" => "abcdef" }
+    rules = { "code" => "required|alpha_dash|regex:/\\A[A-Z]{2}-\\d+\\z/", "n" => "integer|between:1,10", "site" => "url",
+              "id" => "uuid", "day" => "date", "pin" => "digits:4", "terms" => "accepted", "a" => "same:b",
+              "b" => "different:sku", "sku" => "starts_with:SKU-", "kind" => "not_in:banned,spam", "score" => "numeric|max:10",
+              "flag" => "boolean", "word" => "size:3" }
+    symbol_keys = Facet::Validator.check({ title: "" }, title: "required")
+    { "good" => Facet::Validator.check(good, rules).to_h, "bad" => Facet::Validator.check(bad, rules).to_h,
+      "bad_count" => Facet::Validator.check(bad, rules).attribute_names.size,
+      "symbol_keys" => symbol_keys.to_h, "valid?" => Facet::Validator.valid?(good, rules),
+      "raises" => (begin; Facet::Validator.validate!(bad, rules); "no"; rescue Facet::ValidationFailed => e; e.errors.size; end) }
   end
 end

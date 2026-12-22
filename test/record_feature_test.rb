@@ -370,6 +370,29 @@ class RecordFeatureTest < Minitest::Test
     assert_equal ["must be an integer"], errs["author_id"]
   end
 
+  def test_validator_rules
+    r = check("validator")
+    assert_equal({}, r["good"])
+    assert r["valid?"]
+    bad = r["bad"]
+    assert_equal 13, r["bad_count"]
+    assert_equal ["may only contain letters, numbers, dashes and underscores", "is invalid"], bad["code"]
+    assert_equal ["must be between 1 and 10"], bad["n"]
+    assert_equal ["must be a valid URL"], bad["site"]
+    assert_equal ["must be a valid UUID"], bad["id"]
+    assert_equal ["must be a valid date"], bad["day"]
+    assert_equal ["must be 4 digits"], bad["pin"]
+    assert_equal ["must be accepted"], bad["terms"]
+    assert_equal ["must match b"], bad["a"]
+    assert_equal ["must start with one of: SKU-"], bad["sku"]
+    assert_equal ["is invalid"], bad["kind"]
+    assert_equal ["must be a number"], bad["score"], "a failed numeric skips max"
+    assert_equal ["must be true or false"], bad["flag"]
+    assert_equal ["must be 3 characters"], bad["word"]
+    assert_equal({ "title" => ["is required"] }, r["symbol_keys"])
+    assert_equal 14, r["raises"], "validate! raises ValidationFailed with the errors"
+  end
+
   # ---- seeds and migrations -------------------------------------------------------------------
 
   def test_seeds_are_idempotent
@@ -401,6 +424,7 @@ class RecordFeatureTest < Minitest::Test
     assert_match(/CREATE TABLE "audit_notes"/, full)
     assert_match(/CREATE TABLE "books_categories"/, full)
     assert_match(/"commentable_type" TEXT/, full)
+    assert_match(/"editor_id" INTEGER REFERENCES "authors"\("id"\) ON DELETE SET NULL/, full, "add_foreign_key")
     out = app_command("db:rollback", "2", db: db, dir: dir)
     assert_match "2 migration(s) rolled back", out
     app_command("db:schema:dump", db: db, dir: dir)
@@ -408,6 +432,7 @@ class RecordFeatureTest < Minitest::Test
     assert_match(/"bio" TEXT/, back, "rename_column reversed")
     refute_match(/"biography"/, back)
     refute_match(/isbn/, back, "add_column and add_index reversed")
+    refute_match(/editor_id/, back, "add_foreign_key reversed")
     assert_match(/"pages" INTEGER[,)]/, back, "change_column_default reversed")
     refute_match(/audit_notes/, back, "explicit down block ran")
     assert_match(/"publisher_id" INTEGER REFERENCES "publishers"/, back, "foreign keys survive the table rebuild")

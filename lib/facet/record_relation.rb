@@ -125,8 +125,9 @@ module Facet
     def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : n.to_i); r; end
     def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : n.to_i); r; end
 
-    # select(:id, :title) / select("COUNT(*) AS n")
-    def select(*cols)
+    # select(:id, :title) / select("COUNT(*) AS n") / select { |b| ... } (loads, then filters)
+    def select(*cols, &blk)
+      return to_a.select(&blk) if blk
       r = spawn
       parts = []
       parts << @select unless @select.empty?
@@ -180,7 +181,6 @@ module Facet
     end
     alias load to_a
     alias records to_a
-    alias to_ary to_a
 
     def loaded?
       !@loaded.nil?
@@ -240,7 +240,8 @@ module Facet
 
     # ---- calculations --------------------------------------------------------------
 
-    def count(col = nil)
+    def count(col = nil, &blk)
+      return to_a.count(&blk) if blk
       expr = "*"
       if !col.nil?
         expr = (@distinct ? "DISTINCT " : "") + (col.is_a?(Symbol) ? qcol(col.to_s) : col.to_s)
@@ -280,7 +281,8 @@ module Facet
     def none?;    !exists?; end
     def many?;    size > 1; end
 
-    def sum(col)
+    def sum(col = nil, &blk)
+      return to_a.sum(&blk) if blk
       v = aggregate("SUM", col)
       v.nil? ? 0 : v
     end

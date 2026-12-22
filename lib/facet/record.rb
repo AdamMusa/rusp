@@ -98,7 +98,13 @@ module Facet
       synchronize { conn.execute(sql, binds) }
     end
 
-    # Statements run by this process so far (tests use it to catch N+1s).
+    # Schema lookups (PRAGMA, sqlite_master): not counted in query_count.
+    def self.schema_query(sql, binds = [])
+      synchronize { conn.execute(sql, binds) }
+    end
+
+    # Statements run by this process so far, schema lookups aside (tests
+    # use it to catch N+1s).
     def self.query_count
       @@queries
     end
@@ -113,11 +119,11 @@ module Facet
     end
 
     def self.columns(table)
-      execute("PRAGMA table_info(#{quote_name(table)})").map { |r| r["name"].to_s }
+      schema_query("PRAGMA table_info(#{quote_name(table)})").map { |r| r["name"].to_s }
     end
 
     def self.table_exists?(table)
-      !execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table.to_s]).empty?
+      !schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table.to_s]).empty?
     end
 
     def self.transaction_depth
@@ -292,7 +298,7 @@ module Facet
       @defaults = {}
       @bools = [""]
       @bools.clear
-      DB.execute("PRAGMA table_info(#{DB.quote_name(table)})").each do |r|
+      DB.schema_query("PRAGMA table_info(#{DB.quote_name(table)})").each do |r|
         n = r["name"].to_s
         t = r["type"].to_s.upcase
         @names << n
@@ -674,6 +680,7 @@ module Facet
     end
 
     def load_row(row)
+      @attributes.clear
       bools = self.class.boolean_columns
       row.each do |k, v|
         next unless k.is_a?(String)
