@@ -12,8 +12,9 @@ BASE="${FACET_TEST_PORT:-7400}"
 cd "$ROOT"
 cli/build.sh >/dev/null
 mkdir -p build
-rm -f build/blog # a fresh file: macOS can SIGKILL a binary overwritten in place
-"$SPINEL" examples/blog/app.rb -o build/blog
+# A single-file app: `facet build app.rb` generates its dispatch (and
+# writes a fresh binary file: macOS can SIGKILL one overwritten in place).
+bin/facet build examples/blog/app.rb -o build/blog
 (cd examples/notes && ../../bin/facet build)
 (cd examples/chat && ../../bin/facet build)
 FACET_TEST_PORT=$BASE ruby test/integration_test.rb build/blog

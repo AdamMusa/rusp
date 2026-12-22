@@ -363,6 +363,28 @@ module Facet
       end
     end
 
+    # Hand-written dispatch (`facet build` generates it for app controllers).
+    def self.facet_action?(name)
+      name == :index || name == :show
+    end
+
+    def facet_action(name)
+      case name
+      when :index then index
+      when :show then show
+      else facet_no_action(name)
+      end
+      nil
+    end
+
+    def facet_callback(name)
+      if name == :facet_previews_enabled
+        facet_previews_enabled
+      else
+        super
+      end
+    end
+
     private
 
     def facet_previews_enabled
@@ -377,4 +399,5 @@ module Facet
         "<body><h1>#{Facet.escape_html(title)}</h1>#{body}</body></html>"
     end
   end
+  CONTROLLERS["Facet::MailerPreviewsController"] = MailerPreviewsController
 end

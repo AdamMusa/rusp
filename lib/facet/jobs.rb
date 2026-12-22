@@ -495,6 +495,21 @@ module Facet
       render json: { "ok" => ok }, status: ok ? 200 : 404
     end
 
+    # Hand-written dispatch (`facet build` generates it for app controllers).
+    def self.facet_action?(name)
+      name == :index || name == :retry_job || name == :discard_job
+    end
+
+    def facet_action(name)
+      case name
+      when :index then index
+      when :retry_job then retry_job
+      when :discard_job then discard_job
+      else facet_no_action(name)
+      end
+      nil
+    end
+
     private
 
     # Cross-site forms cannot send JSON without a CORS preflight.
@@ -508,6 +523,8 @@ module Facet
       data
     end
   end
+
+  CONTROLLERS["Facet::JobsController"] = JobsController
 
   if ENV["FACET_ENV"] == "development" || ENV["FACET_JOBS_DASHBOARD"] == "1"
     Facet.routes do

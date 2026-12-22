@@ -188,6 +188,17 @@ module Facet
     def show
       render plain: HEALTH[1].to_s
     end
+
+    # Framework controllers write the dispatch `facet build` generates for
+    # app controllers (see Controller#facet_action).
+    def self.facet_action?(name)
+      name == :show
+    end
+
+    def facet_action(name)
+      name == :show ? show : facet_no_action(name)
+    end
   end
+  CONTROLLERS["Facet::HealthController"] = HealthController
 
 end

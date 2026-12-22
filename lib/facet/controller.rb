@@ -103,16 +103,30 @@ module Facet
 
   class RescueRule
     attr_reader :owner, :klass, :handler
+    attr_reader :handler_sym #: Symbol
 
     def initialize(owner, klass, handler)
       @owner = owner
       @klass = klass
       @handler = handler
+      @handler_sym = handler.to_sym
     end
   end
 
   CALLBACKS = []
   RESCUE_RULES = []
+
+  # Controller classes by name ("Api::PostsController" => the class). Filled
+  # with literal assignments: by the code `facet build` generates for the
+  # app's controllers, and by the framework for its own (/up, /facet/jobs).
+  # Routes resolve their controller here at boot; nothing looks a class up
+  # by a computed name.
+  CONTROLLERS = {}
+
+  # Facet.register_controller "Api::PostsController", Api::PostsController
+  def self.register_controller(name, klass)
+    CONTROLLERS[name] = klass
+  end
 
   class Controller
     attr_reader :request, :params, :response, :action_name
@@ -178,6 +192,48 @@ module Facet
       new
     end
 
+    # ---- dispatch (generated) ------------------------------------------------------
+    #
+    # `facet build` generates these for every controller class, as `case`
+    # statements over literal names that call the method directly:
+    #
+    #   class PostsController
+    #     def facet_action(name)
+    #       case name
+    #       when :index then index
+    #       when :show then show
+    #       else facet_no_action(name)
+    #       end
+    #     end
+    #     def self.facet_action?(name) ... end      # public actions, for boot
+    #     def facet_callback(name) ... end          # before/after_action names
+    #     def facet_rescue(name, error) ... end     # rescue_from handlers
+    #   end
+    #
+    # No action, callback or handler is ever reached by a computed method
+    # name (`send`), so Spinel compiles each to a direct call. These are the
+    # versions a class without generated dispatch inherits.
+
+    def self.facet_action?(name)
+      false
+    end
+
+    def facet_action(name)
+      facet_no_action(name)
+    end
+
+    def facet_callback(name)
+      raise Error, "#{self.class.name}: no callback method #{name} (is the app built with `facet build`?)"
+    end
+
+    def facet_rescue(name, error)
+      raise Error, "#{self.class.name}: no rescue_from handler #{name} (is the app built with `facet build`?)"
+    end
+
+    def facet_no_action(name)
+      raise NotFound, "The action '#{name}' could not be found for #{self.class.name}"
+    end
+
     def self.names(list)
       list.nil? ? [] : list.map(&:to_s)
     end
@@ -210,18 +266,22 @@ module Facet
           facet_finalize
           return @response
         end
-        route.before.each do |cb|
-          send(cb)
-          if @performed # a before_action that renders halts the chain
-            facet_finalize
-            return @response
+        bef = route.before
+        unless bef.empty?
+          bef.each do |cb|
+            facet_callback(cb)
+            if @performed # a before_action that renders halts the chain
+              facet_finalize
+              return @response
+            end
           end
         end
-        send(route.action_sym)
-        route.after.each { |cb| send(cb) }
+        facet_action(route.action_sym)
+        aft = route.after
+        aft.each { |cb| facet_callback(cb) } unless aft.empty?
         unless @performed
           # Implicit render, as in Rails: posts#index renders posts/index.
-          if VIEWS.key?(@controller_path + "/" + @action_name)
+          if facet_view?(@controller_path + "/" + @action_name)
             render(@action_name)
           else
             head(:no_content)
@@ -232,7 +292,7 @@ module Facet
         raise e if rule.nil?
         @response = Response.new
         @performed = false
-        send(rule.handler, e)
+        facet_rescue(rule.handler_sym, e)
         head(:internal_server_error) unless @performed
       end
       facet_finalize
@@ -284,17 +344,15 @@ module Facet
     end
 
     def render_template(name, layout)
-      sym = VIEWS[name]
-      raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" if sym.nil?
+      raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless facet_view?(name)
       content = +""
       @rendering_view = true
-      send(sym, content)
+      facet_view(name, content)
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
-      lsym = lname.empty? ? nil : LAYOUTS[lname]
       out = content
-      if lsym
+      if !lname.empty? && facet_layout?(lname)
         out = +""
-        send(lsym, out, content)
+        facet_layout(lname, out, content)
       end
       @rendering_view = false
       out
@@ -307,7 +365,7 @@ module Facet
         return d if d
         c = c.superclass
       end
-      LAYOUTS.key?("application") ? "application" : ""
+      facet_layout?("application") ? "application" : ""
     end
 
     # head :created, location: post_path(@post)
@@ -381,8 +439,8 @@ module Facet
       blk = c.block_for(fmt)
       if blk
         blk.call
-      elsif fmt == :html || (fmt == :any && VIEWS.key?(@controller_path + "/" + @action_name))
-        render(@action_name) if VIEWS.key?(@controller_path + "/" + @action_name)
+      elsif fmt == :html || (fmt == :any && facet_view?(@controller_path + "/" + @action_name))
+        render(@action_name) if facet_view?(@controller_path + "/" + @action_name)
       end
       nil
     end
@@ -654,24 +712,25 @@ module Facet
       end
     end
 
-    # posts_path, post_path(@post), edit_post_path(@post), new_post_path, root_path
-    def method_missing(name, *args)
-      n = name.to_s
-      if n.end_with?("_path") || n.end_with?("_url")
-        base = n.end_with?("_path") ? n[0, n.length - 5] : n[0, n.length - 4]
-        pattern = NAMED_ROUTES[base]
-        if pattern
-          path = Facet.fill_route(pattern, args)
-          return n.end_with?("_url") ? "http://#{request.host}#{path}" : path
-        end
-      end
-      super
+    # Route helpers -- posts_path, post_path(@post), edit_post_path(@post),
+    # root_url -- are real methods: `facet build` generates one for every
+    # `*_path` / `*_url` name the app's code uses, each a call to these.
+    def facet_route_path(name, args)
+      Facet.named_route_path(name, args)
     end
 
-    def respond_to_missing?(name, include_private = false)
-      n = name.to_s
-      ((n.end_with?("_path") || n.end_with?("_url")) && NAMED_ROUTES.key?(n.sub(/_(path|url)\z/, ""))) || super
+    def facet_route_url(name, args)
+      "http://#{request.host}#{Facet.named_route_path(name, args)}"
     end
+  end
+
+  # The path of the named route `name` ("post" -> "/posts/:id") filled
+  # with `args`. A name no route has is a NameError, as an undefined
+  # helper method would be.
+  def self.named_route_path(name, args)
+    pattern = NAMED_ROUTES[name]
+    raise NameError, "undefined route helper #{name}_path / #{name}_url (no route is named #{name.inspect})" if pattern.nil?
+    Facet.fill_route(pattern, args)
   end
 
   # Is `url` a path on this site, or an absolute URL whose authority is
