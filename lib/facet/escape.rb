@@ -202,6 +202,16 @@ module Facet
         return (long)h->len;
       }
 
+      /* Makes room for n more bytes in one growth (a template reserves what
+         it wrote last time, so the page is not built by repeated doubling
+         and copying). -1 when dst is not a live buffer. */
+      long facet_reserve(const char *dst, long n) {
+        sp_String *h = facet_out_buffer(dst);
+        if (!h) return -1;
+        if (n > 0 && h->len + n > h->cap && !sp_fd_grow(h, h->len + n)) return -1;
+        return (long)h->cap;
+      }
+
       /* Appends an integer in decimal; -1 when dst is not a live buffer. */
       long facet_int_append(const char *dst, long v) {
         sp_String *h = facet_out_buffer(dst);
@@ -226,6 +236,7 @@ module Facet
     ffi_func :facet_html_scan, [:ptr, :long], :long
     ffi_func :facet_json_str_append, [:ptr, :ptr, :long], :long
     ffi_func :facet_int_append, [:ptr, :long], :long
+    ffi_func :facet_reserve, [:ptr, :long], :long
 
     # out << h(s), in place.
     #: (String, String) -> String
@@ -271,6 +282,32 @@ module Facet
       out << n.to_s if Escape.facet_int_append(out, n) < 0
       out
     end
+  end
+
+  # The size each compiled template wrote last (index: its number in
+  # build/views.rb), so the next render reserves it up front.
+  VIEW_SIZES = [0]
+  VIEW_SIZES.clear
+
+  def self.view_slots(n)
+    VIEW_SIZES << 0 while VIEW_SIZES.size < n
+    nil
+  end
+
+  # At the top of a compiled template: room for what it wrote last time;
+  # answers where its output starts.
+  #: (String, Integer) -> Integer
+  def self.view_begin(out, i)
+    n = VIEW_SIZES[i]
+    Escape.facet_reserve(out, n + 256) if n > 0
+    out.bytesize
+  end
+
+  #: (String, Integer, Integer) -> void
+  def self.view_end(out, i, start)
+    n = out.bytesize - start
+    VIEW_SIZES[i] = n if n > VIEW_SIZES[i] && n < 4_194_304
+    nil
   end
 
   # `<%= value %>` as compiled templates write it: appended to the buffer,

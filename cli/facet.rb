@@ -320,6 +320,7 @@ module FacetCLI
     views = []
     partials = []
     layouts = []
+    nslots = 0
     files.each do |f|
       rel = f.delete_prefix("app/views/")
       format = "html"
@@ -343,7 +344,9 @@ module FacetCLI
       if dir == "layouts"
         body = compile_erb(src, f, "layout", "layouts." + base, text)
         m = "__l#{prefix}_" + method_suffix(base)
-        code << "  #: (String, String) -> String\n  def #{m}(__o, __content)\n#{body}    __o\n  end\n\n"
+        code << "  #: (String, String) -> String\n  def #{m}(__o, __content)\n    __s0 = Facet.view_begin(__o, #{nslots})\n#{body}" \
+                "    Facet.view_end(__o, #{nslots}, __s0)\n    __o\n  end\n\n"
+        nslots += 1
         regs << "Facet::LAYOUTS[#{(base + suffix).dump}] = :#{m}"
         layouts << [base + suffix, m]
       elsif base.start_with?("_")
@@ -371,7 +374,9 @@ module FacetCLI
       else
         body = compile_erb(src, f, "view", rel.tr("/", "."), text)
         m = "__v#{prefix}_" + method_suffix(rel)
-        code << "  #: (String) -> String\n  def #{m}(__o)\n#{body}    __o\n  end\n\n"
+        code << "  #: (String) -> String\n  def #{m}(__o)\n    __s0 = Facet.view_begin(__o, #{nslots})\n#{body}" \
+                "    Facet.view_end(__o, #{nslots}, __s0)\n    __o\n  end\n\n"
+        nslots += 1
         regs << "Facet::VIEWS[#{(rel + suffix).dump}] = :#{m}"
         views << [rel + suffix, m]
       end
@@ -392,6 +397,7 @@ module FacetCLI
       code << "  end\n\n"
     end
     code << "end\n\n" << regs.join("\n") << "\n"
+    code << "Facet.view_slots(#{nslots})\n"
     File.write("build/views.rb", code)
     files.size
   end
