@@ -1,8 +1,9 @@
 # Runs every server in the comparison through the same load generator and
-# writes bench/results.md. Run under CRuby from the repository root:
+# writes bench/results.md (or $RESULTS). Run under CRuby from the repository
+# root, through the machine-wide benchmark lock:
 #
-#   ruby bench/run.rb            # full run
-#   DUR=3 ruby bench/run.rb      # shorter
+#   bench/lock.sh run ruby bench/run.rb            # full run
+#   DUR=3 bench/lock.sh run ruby bench/run.rb      # shorter
 #
 # Each server serves the same three endpoints:
 #   /           text/plain "Hello, World!"
@@ -15,6 +16,7 @@
 # load generator, sharing the machine, is the ceiling.
 require "socket"
 require "timeout"
+require_relative "bench_lock"
 Encoding.default_external = Encoding::UTF_8
 
 STARTED = []
@@ -116,7 +118,8 @@ end
 
 cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
 cores = `sysctl -n hw.ncpu 2>/dev/null`.strip
-File.open(File.join(ROOT, "bench/results.md"), "w") do |f|
+OUT = ENV["RESULTS"] || File.join(ROOT, "bench/results.md")
+File.open(OUT, "w") do |f|
   f.puts "# Benchmark results"
   f.puts
   f.puts "#{cpu}, #{cores} cores, #{`sw_vers -productVersion`.strip}. Load generator `bench/loadgen` on the same machine, " \
@@ -145,4 +148,4 @@ File.open(File.join(ROOT, "bench/results.md"), "w") do |f|
   f.puts
   f.puts "Errors across all runs: #{errs}."
 end
-puts File.read(File.join(ROOT, "bench/results.md"))
+puts File.read(OUT)
