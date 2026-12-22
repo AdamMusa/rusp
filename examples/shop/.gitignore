@@ -1,0 +1,7 @@
+build/
+bin/
+db/*.sqlite3*
+tmp/
+.env
+config/master.key
+storage/
