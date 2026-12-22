@@ -197,27 +197,35 @@ module Facet
     def dispatch_cors(request, cors)
       origin = request["origin"]
       return dispatch(request) if origin.nil? || !cors.allows?(origin)
-      allow = cors.origins.include?("*") && !cors.credentials ? "*" : origin
+      allow = cors.origins.include?("*") && !cors.credentials ? "*" : origin.to_s
       if request.request_method == "OPTIONS" && request["access-control-request-method"]
         r = Response.new
         r.status = 204
         r.content_type = ""
-        h = r.headers
-        h["Access-Control-Allow-Origin"] = allow
-        h["Access-Control-Allow-Methods"] = cors.methods
-        h["Access-Control-Allow-Headers"] = cors.headers
-        h["Access-Control-Max-Age"] = cors.max_age.to_s
-        h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
-        h["Vary"] = "Origin"
+        App.cors_headers(r.headers, allow, cors, true)
         return r
       end
       r = dispatch(request)
-      h = r.headers
-      h["Access-Control-Allow-Origin"] = allow
-      h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
-      h["Access-Control-Expose-Headers"] = cors.expose unless cors.expose.empty?
-      h["Vary"] = "Origin"
+      App.cors_headers(r.headers, allow, cors, false)
       r
+    end
+
+    # The CORS headers, into a response's String => String headers (typed
+    # here: a value the compiler could not prove a String would make it
+    # store into a converted copy of the table, and the header would be lost).
+    #: (Hash[String, String], String, Facet::CorsConfig, bool) -> void
+    def self.cors_headers(h, allow, cors, preflight)
+      h["Access-Control-Allow-Origin"] = allow
+      if preflight
+        h["Access-Control-Allow-Methods"] = cors.allow_methods
+        h["Access-Control-Allow-Headers"] = cors.headers.to_s
+        h["Access-Control-Max-Age"] = cors.max_age.to_s
+      end
+      h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
+      expose = cors.expose.to_s
+      h["Access-Control-Expose-Headers"] = expose if !preflight && !expose.empty?
+      h["Vary"] = "Origin"
+      nil
     end
 
     def routes_table
