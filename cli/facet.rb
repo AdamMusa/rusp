@@ -10,6 +10,8 @@
 #   facet server           # build, then run in development mode
 #   facet routes | facet db:migrate
 require_relative "config"
+require "yaml"
+require "digest"
 
 module FacetCLI
   CONTENT_TYPES = {
@@ -72,46 +74,137 @@ module FacetCLI
 
   # ---- ERB -> Ruby -------------------------------------------------------------
 
+  # Block helpers whose `do ... end` body is captured from the output buffer:
+  # `<%= render "card" do %>`, `<% content_for :title do %>`, `<% cache @post do %>`.
+  # The compiler passes the buffer (`__o`) as the first argument.
+  BLOCK_HELPERS = {
+    "render" => "view_render_block", "content_for" => "content_for_block", "cache" => "cache_block",
+    "turbo_frame_tag" => "turbo_frame_tag_block", "link_to" => "link_to_block",
+    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block"
+  }
+  # Of those, the ones that make sense in a non-output tag (`<% ... do %>`).
+  STATEMENT_BLOCK_HELPERS = %w[content_for cache slot]
+  RUBY_WORDS = %w[if unless else elsif end do while until for in and or not then case when begin rescue ensure
+                  return yield self nil true false def class module super next break redo retry defined? alias undef
+                  __o __content locals local_assigns]
+  # Render options that are never partial locals.
+  RENDER_OPTIONS = %w[partial collection locals object as layout status content_type json html plain body location
+                      spacer_template formats template cached target targets method]
+
+  # Rewrites one Ruby snippet from a template, outside string literals:
+  #   render ...        -> view_render ...   (partials with locals, collections, components)
+  #   yield / yield :x  -> layout content / facet_yield(:x)   (content_for, slots)
+  #   t(".key")         -> t("posts.index.key")               (lazy lookup, resolved now)
+  #   tag(:br)          -> facet_tag_legacy(:br)              (tag.div stays the builder)
+  # and collects the bare identifiers it reads (for partial locals).
+  def self.rewrite_code(code, kind, scope, idents)
+    out = +""
+    i = 0
+    n = code.length
+    while i < n
+      c = code[i].to_s
+      if c == "\"" || c == "'"
+        j = i + 1
+        while j < n && code[j].to_s != c
+          j += 1 if code[j].to_s == "\\"
+          j += 1
+        end
+        out << code[i, j - i + 1].to_s
+        i = j + 1
+      elsif c.match?(/[a-z_]/)
+        j = i
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        j += 1 if j < n && (code[j].to_s == "?" || code[j].to_s == "!") && code[j + 1].to_s != "="
+        word = code[i, j - i].to_s
+        prev = i > 0 ? code[i - 1].to_s : ""
+        rest = code[j, n - j].to_s
+        bare = !prev.match?(/[\w.@$:]/) && !(rest.start_with?(":") && !rest.start_with?("::"))
+        if !bare
+          out << word
+        elsif word == "render"
+          out << "view_render"
+        elsif word == "yield"
+          if rest.match?(/\A\s*[(:]/)
+            out << "facet_yield"
+          elsif kind == "layout"
+            out << "Facet.raw(__content)"
+          else
+            out << "facet_yield(nil)"
+          end
+        elsif word == "t" && !scope.empty? && (m = rest.match(/\A(\(\s*|\s+)(["'])\./))
+          out << "t" << m[1].to_s << m[2].to_s << scope << "."
+          j += m[0].to_s.length
+        elsif word == "tag" && rest.match?(/\A(\(\s*|\s+):\w/)
+          out << "facet_tag_legacy"
+        else
+          out << word
+          idents << word unless rest.start_with?("(") || idents.include?(word)
+        end
+        i = j
+      elsif c == "@" || c == "$" || c == ":"
+        # an ivar, global or symbol: copy its name as is
+        j = i + 1
+        j += 1 if c == ":" && code[j].to_s == ":"
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        out << code[i, j - i].to_s
+        i = j
+      elsif c == "#"
+        out << code[i, n - i].to_s # a comment to the end of the snippet
+        i = n
+      else
+        out << c
+        i += 1
+      end
+    end
+    out
+  end
+
   # Compiles one template to the body of a method that appends to `__o`.
   # Rails semantics: <%= %> escapes (unless the value is SafeString),
   # <%== %> does not, <%# %> is a comment, -%> eats the newline after it.
   # `<%= helper ... do |f| %>` becomes `helper(__o, ...) do |f|`, so block
-  # helpers (form_with) write straight into the buffer.
-  def self.compile_erb(src, path)
+  # helpers (form_with) write straight into the buffer. `kind` is one of
+  # view, layout, partial, live, component; text templates (`.text.erb`)
+  # do not escape.
+  def self.compile_erb(src, path, kind = "view", scope = "", text = false, idents = [])
     out = +""
     pos = 0
     n = src.length
     lineno = 1
     while pos < n
       open_at = src.index("<%", pos)
-      text = open_at ? src[pos, open_at - pos] : src[pos..]
-      text = text.to_s
-      out << "    __o << #{text.dump}\n" unless text.empty?
-      lineno += text.count("\n")
+      text_part = open_at ? src[pos, open_at - pos] : src[pos..]
+      text_part = text_part.to_s
+      out << "    __o << #{text_part.dump}\n" unless text_part.empty?
+      lineno += text_part.count("\n")
       break unless open_at
       close_at = src.index("%>", open_at + 2)
       die("#{path}:#{lineno}: unclosed <%") unless close_at
       tag = src[open_at + 2, close_at - open_at - 2].to_s
       trim = tag.end_with?("-")
       tag = tag[0, tag.length - 1] if trim
+      tag_line = lineno
       lineno += tag.count("\n")
       if tag.start_with?("#")
         # comment
       elsif tag.start_with?("==")
-        out << "    __o << (#{tag[2..].to_s.strip}).to_s\n"
+        out << "    __o << (#{rewrite_code(tag[2..].to_s.strip, kind, scope, idents)}).to_s\n"
       elsif tag.start_with?("=")
         code = tag[1..].to_s.strip
-        if code == "yield"
+        block = compile_block_helper(code, kind, scope, idents, path, tag_line, false)
+        if !block.empty?
+          out << block
+        elsif code == "yield" && kind == "layout"
           out << "    __o << __content\n"
-        elsif (m = code.match(/\A([a-z_][a-zA-Z0-9_]*[?!]?)\s*\(?(.*?)\)?\s+do\s*(\|[^|]*\|)?\z/m))
-          args = m[2].to_s.strip
-          out << "    #{m[1]}(__o#{args.empty? ? "" : ", " + args}) do #{m[3]}\n"
+        elsif text
+          out << "    __o << (#{rewrite_code(code, kind, scope, idents)}).to_s\n"
         else
-          out << "    __o << Facet.out(#{code})\n"
+          out << "    __o << Facet.out(#{rewrite_code(code, kind, scope, idents)})\n"
         end
       else
-        code = tag.start_with?("-") ? tag[1..].to_s : tag
-        out << "    #{code.strip}\n"
+        code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
+        block = compile_block_helper(code, kind, scope, idents, path, tag_line, true)
+        out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
       end
       pos = close_at + 2
       pos += 1 if trim && src[pos] == "\n"
@@ -120,55 +213,349 @@ module FacetCLI
     out
   end
 
+  # `helper args do |x|` / `recv.helper(args) do |x|` -> a call that gets the
+  # output buffer first. Answers "" when `code` is not such a block call.
+  def self.compile_block_helper(code, kind, scope, idents, path, line, statement)
+    m = code.match(/\A(?:([a-z_]\w*)\.)?([a-z_]\w*[?!]?)(.*?)\s+do\s*(\|[^|]*\|)?\z/m)
+    return "" unless m
+    recv = m[1].to_s
+    name = m[2].to_s
+    args = m[3].to_s.strip
+    if args.start_with?("(") && args.end_with?(")") && args.count("(") == 1
+      args = args[1, args.length - 2].to_s.strip
+    end
+    params = m[4].to_s
+    if statement
+      return "" unless recv.empty? && STATEMENT_BLOCK_HELPERS.include?(name)
+    end
+    args = rewrite_code(args, kind, scope, idents)
+    if name == "cache" && recv.empty?
+      # the template and line make two `cache @post` blocks distinct
+      site = "#{path.delete_prefix("app/")}:#{line}"
+      return "    cache_block(__o, #{site.dump}#{args.empty? ? "" : ", " + args}) do #{params}\n"
+    end
+    call = if recv == "tag" then "tag_block(__o, :#{name}#{args.empty? ? "" : ", " + args})"
+           elsif !recv.empty? then "#{recv}.#{name}(__o#{args.empty? ? "" : ", " + args})"
+           else "#{BLOCK_HELPERS[name] || name}(__o#{args.empty? ? "" : ", " + args})"
+           end
+    "    #{call} do #{params}\n"
+  end
+
   def self.method_suffix(name)
     name.gsub(/[^a-zA-Z0-9]/, "_")
   end
 
-  # app/views/**.html.erb -> build/views.rb
+  # Every key any `render`, `locals:`, turbo stream or broadcast call in the
+  # app passes, so partials can read them as local variables.
+  def self.local_keys
+    keys = []
+    files = Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")
+    files.each do |f|
+      File.read(f).each_line do |line|
+        next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
+        line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each do |k|
+          key = k[0].to_s
+          keys << key unless keys.include?(key) || RENDER_OPTIONS.include?(key) || RUBY_WORDS.include?(key)
+        end
+        line.scan(/\bas:\s*:(\w+)/).each { |k| keys << k[0].to_s unless keys.include?(k[0].to_s) }
+      end
+    end
+    keys
+  end
+
+  # Strict locals (Rails 7.1): `<%# locals: (title:, compact: false) -%>`
+  # -> [["title", nil], ["compact", "false"]]
+  def self.declared_locals(src)
+    m = src.match(/<%#\s*locals:\s*\((.*?)\)\s*-?%>/m)
+    return [] unless m
+    m[1].to_s.split(",").map do |part|
+      kv = part.split(":", 2)
+      d = kv[1].to_s.strip
+      [kv[0].to_s.strip, d.empty? ? nil : d]
+    end.select { |kv| !kv[0].to_s.empty? }
+  end
+
+  # app/views/**.{html,text,turbo_stream}.erb -> build/views.rb. Every
+  # template becomes a method on Facet::Controller; the build also writes the
+  # dispatch methods (`facet_view`, `facet_partial`, `facet_layout`) as plain
+  # `case` statements over the template names.
   def self.compile_views
-    files = Dir.glob("app/views/**/*.html.erb").sort
+    files = Dir.glob("app/views/**/*.erb").sort
+    keys = local_keys
     code = +"# Generated by `facet build` from app/views. Do not edit.\n"
     code << "class Facet::Controller\n"
     regs = []
+    views = []
+    partials = []
+    layouts = []
     files.each do |f|
-      rel = f.delete_prefix("app/views/").delete_suffix(".html.erb")
+      rel = f.delete_prefix("app/views/")
+      format = "html"
+      if rel.end_with?(".html.erb")
+        rel = rel.delete_suffix(".html.erb")
+      elsif rel.end_with?(".text.erb")
+        rel = rel.delete_suffix(".text.erb")
+        format = "text"
+      elsif rel.end_with?(".turbo_stream.erb")
+        rel = rel.delete_suffix(".turbo_stream.erb")
+        format = "turbo_stream"
+      else
+        next
+      end
       dir = File.dirname(rel)
       base = File.basename(rel)
-      body = compile_erb(File.read(f), f)
+      suffix = format == "html" ? "" : "." + format
+      prefix = format == "html" ? "" : format == "text" ? "t" : "s"
+      src = File.read(f)
+      text = format == "text"
       if dir == "layouts"
-        m = "__l_" + method_suffix(base)
+        body = compile_erb(src, f, "layout", "layouts." + base, text)
+        m = "__l#{prefix}_" + method_suffix(base)
         code << "  def #{m}(__o, __content)\n#{body}    __o\n  end\n\n"
-        regs << "Facet::LAYOUTS[#{base.dump}] = :#{m}"
+        regs << "Facet::LAYOUTS[#{(base + suffix).dump}] = :#{m}"
+        layouts << [base + suffix, m]
       elsif base.start_with?("_")
-        local = base[1..].to_s
-        key = (dir == "." ? "" : dir + "/") + local
-        m = "__p_" + method_suffix(key)
-        code << "  def #{m}(__o, #{local})\n#{body}    __o\n  end\n\n"
-        regs << "Facet::PARTIALS[#{key.dump}] = :#{m}"
+        local = method_suffix(base[1..].to_s)
+        key = (dir == "." ? "" : dir + "/") + base[1..].to_s
+        idents = []
+        body = compile_erb(src, f, "partial", key.tr("/", "."), text, idents)
+        m = "__p#{prefix}_" + method_suffix(key)
+        pro = +""
+        declared = declared_locals(src)
+        declared.each do |kv|
+          next if kv[0] == local
+          default = kv[1].nil? ? "nil" : kv[1].to_s
+          pro << "    #{kv[0]} = locals && locals.key?(:#{kv[0]}) ? locals[:#{kv[0]}] : #{default}\n"
+        end
+        (keys + [local + "_counter", local + "_iteration"]).each do |k|
+          next if k == local || !idents.include?(k) || declared.any? { |kv| kv[0] == k }
+          pro << "    #{k} = locals ? locals[:#{k}] : nil\n"
+        end
+        pro << "    local_assigns = locals\n" if src.include?("local_assigns")
+        code << "  def #{m}(__o, #{local}, locals = nil)\n#{pro}#{body}    __o\n  end\n\n"
+        regs << "Facet::PARTIALS[#{(key + suffix).dump}] = :#{m}"
+        partials << [key + suffix, m]
       else
-        m = "__v_" + method_suffix(rel)
+        body = compile_erb(src, f, "view", rel.tr("/", "."), text)
+        m = "__v#{prefix}_" + method_suffix(rel)
         code << "  def #{m}(__o)\n#{body}    __o\n  end\n\n"
-        regs << "Facet::VIEWS[#{rel.dump}] = :#{m}"
+        regs << "Facet::VIEWS[#{(rel + suffix).dump}] = :#{m}"
+        views << [rel + suffix, m]
       end
+    end
+    code << dispatch_method("facet_view", "name, __o", views, "(__o)", "missing template \#{name} (app/views/\#{name}.html.erb)")
+    code << dispatch_method("facet_partial", "name, __o, obj, locals", partials, "(__o, obj, locals)",
+                            "missing partial \#{name} (app/views/<dir>/_<name>.html.erb)")
+    code << dispatch_method("facet_layout", "name, __o, content", layouts, "(__o, content)", "missing layout \#{name}")
+    [["facet_view?", views], ["facet_partial?", partials], ["facet_layout?", layouts]].each do |pair|
+      list = pair[1]
+      code << "  def #{pair[0]}(name)\n"
+      code << (list.empty? ? "    false\n" : "    case name\n    when #{list.map { |v| v[0].dump }.join(", ")} then true\n    else false\n    end\n")
+      code << "  end\n\n"
     end
     code << "end\n\n" << regs.join("\n") << "\n"
     File.write("build/views.rb", code)
     files.size
   end
 
-  # public/** -> build/assets.rb (embedded in the binary)
+  def self.dispatch_method(name, params, list, args, missing)
+    s = +"  def #{name}(#{params})\n"
+    unless list.empty?
+      s << "    case name\n"
+      list.each { |v| s << "    when #{v[0].dump} then #{v[1]}#{args}\n" }
+      s << "    else\n  "
+    end
+    s << "    raise Facet::Error, \"#{missing}\"\n"
+    s << "    end\n" unless list.empty?
+    s << "  end\n\n"
+    s
+  end
+
+  # Class names and public methods of the classes in `dir`.
+  #   [[class, parent, [[method, arity], ...], file], ...]
+  def self.scan_classes(dir)
+    found = []
+    Dir.glob("#{dir}/**/*.rb").sort.each do |f|
+      cls = ""
+      parent = ""
+      priv = false
+      meths = []
+      File.read(f).each_line do |line|
+        if (m = line.match(/^\s*class\s+([A-Z][\w:]*)\s*(?:<\s*([\w:]+))?/))
+          found << [cls, parent, meths, f] unless cls.empty?
+          cls = m[1].to_s
+          parent = m[2].to_s
+          priv = false
+          meths = []
+        elsif line.match?(/^\s*(private|protected)\s*$/)
+          priv = true
+        elsif !priv && (m = line.match(/^\s*def\s+([a-z_]\w*[?!]?)\s*(\(?)(.*)$/))
+          params = m[3].to_s.sub(/\).*\z/, "").strip
+          params = "" if m[2].to_s.empty? && !params.empty? && !params.match?(/\A[a-z_]/)
+          meths << [m[1].to_s, params]
+        end
+      end
+      found << [cls, parent, meths, f] unless cls.empty?
+    end
+    found
+  end
+
+  # app/live/*.rb (Facet::Live) and app/components/*.rb (Facet::Component)
+  # -> build/live.rb: each class's template as a real method, its event
+  # handlers as a `case` dispatch, and a registry of the live classes.
+  LIVE_RESERVED = %w[mount handle_event handle_info handle_params initialize render terminate]
+  def self.compile_live
+    code = +"# Generated by `facet build` from app/live and app/components. Do not edit.\n"
+    names = []
+    count = 0
+    (scan_classes("app/live") + scan_classes("app/components")).each do |c|
+      cls = c[0].to_s
+      file = c[3].to_s
+      base = File.basename(file, ".rb")
+      live = file.start_with?("app/live/")
+      tpl = [file.sub(/\.rb\z/, ".html.erb"), "app/views/#{live ? "live" : "components"}/#{base}.html.erb"].find { |t| File.exist?(t) }
+      code << "class #{cls}\n"
+      if live
+        names << cls
+        events = c[2].reject { |mm| LIVE_RESERVED.include?(mm[0].to_s) }
+        code << "  events #{events.map { |e| ":" + e[0].to_s }.join(", ")}\n" unless events.empty?
+        code << "  def facet_dispatch(name, params)\n"
+        unless events.empty?
+          code << "    case name\n"
+          events.each { |e| code << "    when #{e[0].to_s.dump} then #{e[0]}#{e[1].to_s.empty? ? "" : "(params)"}\n" }
+          code << "    else\n  "
+        end
+        code << "    handle_event(name, params)\n"
+        code << "    end\n" unless events.empty?
+        code << "  end\n"
+      end
+      if tpl
+        count += 1
+        body = compile_erb(File.read(tpl), tpl, live ? "live" : "component", (live ? "live." : "components.") + base)
+        code << "  def facet_template(__o)\n#{body}    __o\n  end\n"
+      end
+      code << "end\n\n"
+    end
+    code << "module Facet\n  def self.live_build(name)\n"
+    unless names.empty?
+      code << "    case name\n"
+      names.each { |n| code << "    when #{n.dump} then #{n}.new\n" }
+      code << "    end\n"
+    end
+    code << "    nil\n" if names.empty?
+    code << "  end\nend\n"
+    File.write("build/live.rb", code)
+    count
+  end
+
+  # Mailers: `UserMailer.welcome(user)` class-level entry points (they tell
+  # `mail` which templates to render), and the preview registry for
+  # /facet/mailers -> build/mailers.rb.
+  def self.compile_mailers
+    code = +"# Generated by `facet build` from app/mailers. Do not edit.\n"
+    previews = []
+    scan_classes("app/mailers").each do |c|
+      cls = c[0].to_s
+      if cls.end_with?("Preview")
+        c[2].each { |mm| previews << [underscore(cls.delete_suffix("Preview")) + "/" + mm[0].to_s, cls, mm[0].to_s] }
+        next
+      end
+      next if c[2].empty?
+      code << "class #{cls}\n"
+      c[2].each do |mm|
+        name = mm[0].to_s
+        params = mm[1].to_s
+        next if name == "initialize" || name.end_with?("?") || name.end_with?("!")
+        fwd = params.split(",").map do |p|
+          p = p.strip
+          if (km = p.match(/\A(\w+):/)) then "#{km[1]}: #{km[1]}"
+          else p.sub(/\s*=.*\z/, "").sub(/\A&/, "&").sub(/\A\*\*?/) { |s| s }
+          end
+        end.join(", ")
+        code << "  def self.#{name}(#{params})\n    m = new\n    m.facet_mailer_action = #{name.dump}\n    m.#{name}(#{fwd})\n  end\n"
+      end
+      code << "end\n\n"
+    end
+    code << "module Facet\n  def self.mail_previews\n    [#{previews.map { |p| p[0].dump }.join(", ")}]\n  end\n\n"
+    code << "  def self.mail_preview(name)\n"
+    unless previews.empty?
+      code << "    case name\n"
+      previews.each { |p| code << "    when #{p[0].dump} then #{p[1]}.new.#{p[2]}\n" }
+      code << "    end\n"
+    end
+    code << "  end\nend\n"
+    unless previews.empty?
+      code << "\nFacet.routes do\n  get \"/facet/mailers\", to: \"facet/mailer_previews#index\"\n" \
+              "  get \"/facet/mailers/*path\", to: \"facet/mailer_previews#show\"\nend\n"
+    end
+    File.write("build/mailers.rb", code)
+    previews.size
+  end
+
+  # config/locales/*.yml -> build/locales.rb: the translations as one
+  # literal table, flattened to "fr.posts.created" => "...". YAML is read
+  # here, at build time; the app never parses it.
+  def self.compile_locales
+    files = Dir.glob("config/locales/**/*.yml").sort + Dir.glob("config/locales/**/*.yaml").sort
+    pairs = []
+    files.each do |f|
+      data = YAML.load(File.read(f))
+      die("#{f}: expected a mapping of locales") unless data.is_a?(Hash)
+      flatten_locale("", data, pairs)
+    end
+    code = +"# Generated by `facet build` from config/locales. Do not edit.\n"
+    unless pairs.empty?
+      code << "Facet::I18n.load_table({\n"
+      pairs.each { |p| code << "  #{p[0].dump} => #{p[1].dump},\n" }
+      code << "})\n"
+    end
+    File.write("build/locales.rb", code)
+    files.size
+  end
+
+  def self.flatten_locale(prefix, v, out)
+    if v.is_a?(Hash)
+      v.each { |k, x| flatten_locale(prefix.empty? ? k.to_s : prefix + "." + k.to_s, x, out) }
+    elsif v.is_a?(Array)
+      v.each_with_index { |x, i| flatten_locale(prefix + "." + i.to_s, x, out) }
+    elsif !v.nil?
+      out << [prefix, v.to_s]
+    end
+  end
+
+  # public/** -> build/assets.rb (embedded in the binary). Each file is also
+  # served under a fingerprinted name (app-<sha>.css, cached forever); the
+  # tag helpers emit that name. Facet's own client (facet.js, and the
+  # vendored Turbo when the views ask for it) is embedded when used.
   def self.compile_assets
     files = Dir.glob("public/**/*").select { |f| File.file?(f) }.sort
     code = +"# Generated by `facet build` from public/. Do not edit.\n"
-    files.each do |f|
-      url = f.delete_prefix("public")
+    srcs = (Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")).map { |f| File.read(f) }.join("\n")
+    builtin = []
+    if Dir.exist?("app/live") || srcs.match?(/facet_javascript_tag|live_render|turbo_stream_from|data-facet-stream/)
+      builtin << ["/facet.js", File.join(FACET_HOME, "lib/facet/assets/facet.js")]
+    end
+    if srcs.include?("turbo_include_tag")
+      builtin << ["/turbo.min.js", File.join(FACET_HOME, "lib/facet/assets/turbo.min.js")]
+    end
+    entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    entries.each do |e|
+      url = e[0].to_s
+      f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
-      code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{File.binread(f).dump})\n"
-      code << "Facet.asset(\"/\", #{ctype.dump}, #{File.binread(f).dump})\n" if url == "/index.html"
+      body = File.binread(f)
+      code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
+      code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      unless ext == ".html" || url.end_with?("robots.txt") || url.end_with?("favicon.ico")
+        digest = Digest::SHA256.hexdigest(body)[0, 16]
+        dot = url.rindex(".")
+        fp = dot && dot > url.rindex("/").to_i ? url[0, dot].to_s + "-" + digest + url[dot..].to_s : url + "-" + digest
+        code << "Facet.fingerprint(#{url.dump}, #{fp.dump})\n"
+      end
     end
     File.write("build/assets.rb", code)
-    files.size
+    entries.size
   end
 
   def self.singularize(w)
@@ -296,6 +683,7 @@ module FacetCLI
     mkdir_p("bin")
     nviews = compile_views
     nassets = compile_assets
+    compile_locales
     root = Dir.pwd
     lib = File.join(FACET_HOME, "lib")
     models = ruby_files("app/models", "application_record.rb")
@@ -311,7 +699,8 @@ module FacetCLI
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     (models + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
      ruby_files("app/channels", "application_connection.rb") +
-     ruby_files("app/controllers", "application_controller.rb")).each do |f|
+     ruby_files("app/controllers", "application_controller.rb") +
+     ruby_files("app/components") + ruby_files("app/live")).each do |f|
       m << "require_relative #{File.join(root, f).dump}\n"
     end
     if uses_db
@@ -321,6 +710,13 @@ module FacetCLI
     compile_channels
     m << "require_relative #{File.join(root, "build/channels").dump}\n"
     m << "require_relative #{File.join(root, "build/views").dump}\n"
+    nviews += compile_live
+    m << "require_relative #{File.join(root, "build/live").dump}\n"
+    if uses_db
+      compile_mailers
+      m << "require_relative #{File.join(root, "build/mailers").dump}\n"
+    end
+    m << "require_relative #{File.join(root, "build/locales").dump}\n"
     m << "require_relative #{File.join(root, "build/assets").dump}\n"
     migrations.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "require_relative #{File.join(root, "config/routes").dump}\n"

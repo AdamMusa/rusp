@@ -2,38 +2,112 @@
 #
 #   class UserMailer < Facet::Mailer
 #     default from: "hello@example.com"
+#
 #     def welcome(user)
-#       mail to: user.email, subject: "Welcome!", body: "Hi #{user.name}"
+#       @user = user
+#       attachments["terms.txt"] = "Be nice."
+#       mail to: user.email, subject: "Welcome!"
 #     end
 #   end
 #
-#   UserMailer.new.welcome(user).deliver_now
-#   UserMailer.new.welcome(user).deliver_later    # through the job queue
+#   app/views/user_mailer/welcome.html.erb   } both: multipart/alternative
+#   app/views/user_mailer/welcome.text.erb   }
+#   app/views/layouts/mailer.html.erb (+ mailer.text.erb), optional
+#
+#   UserMailer.welcome(user).deliver_now      # templates found by action name
+#   UserMailer.welcome(user).deliver_later    # through the job queue
+#   UserMailer.new.welcome(user)              # works too with body:/html: or template:
+#
+# Previews (development, or FACET_MAIL_PREVIEWS=1): app/mailers/previews/
+#   class UserMailerPreview < Facet::MailerPreview
+#     def welcome
+#       UserMailer.welcome(User.new(name: "Ada", email: "ada@example.com"))
+#     end
+#   end
+# then open /facet/mailers.
 #
 # Delivery (FACET_MAIL_DELIVERY): "log" (default; prints the message),
-# "file" (tmp/mails/*.eml), or "smtp" (SMTP_HOST, SMTP_PORT, SMTP_USER,
-# SMTP_PASSWORD; plain SMTP with AUTH PLAIN).
+# "file" (tmp/mails/*.eml), "test" (Facet::DELIVERIES) or "smtp"
+# (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD; AUTH PLAIN).
 require "socket"
 
 module Facet
   MAILER_DEFAULTS = {}
   DELIVERIES = []
+  $facet_mail_host = ""
 
   class Message
-    attr_reader :from, :to, :subject, :body, :content_type
+    attr_reader :from, :to, :subject, :body, :content_type, :html_body, :text_body, :cc, :bcc, :reply_to,
+                :attachments
 
-    def initialize(from, to, subject, body, content_type)
+    def initialize(from, to, subject, body, content_type, html_body: "", text_body: "", cc: "", bcc: "", reply_to: "",
+                   attachments: nil)
       @from = from
       @to = to
       @subject = subject
       @body = body
       @content_type = content_type
+      @html_body = html_body
+      @text_body = text_body
+      @cc = cc
+      @bcc = bcc
+      @reply_to = reply_to
+      @attachments = attachments || MailAttachments.new
+    end
+
+    def multipart?
+      (!@html_body.empty? && !@text_body.empty?) || !@attachments.empty?
+    end
+
+    # The html part, or the body of an html-only message.
+    def html_part
+      return @html_body unless @html_body.empty?
+      @content_type == "text/html" ? @body : ""
+    end
+
+    def text_part
+      return @text_body unless @text_body.empty?
+      @content_type == "text/plain" ? @body : ""
+    end
+
+    def self.encode_header(v)
+      v.ascii_only? ? v : "=?UTF-8?B?" + Base64.strict_encode64(v) + "?="
+    end
+
+    def self.crlf(s)
+      s.gsub(/\r?\n/, "\r\n")
     end
 
     def to_rfc822
-      "From: #{@from}\r\nTo: #{@to}\r\nSubject: #{@subject}\r\nDate: #{Time.now.httpdate}\r\n" \
-        "Message-ID: <#{SecureRandom.hex(12)}@facet>\r\nMIME-Version: 1.0\r\n" \
-        "Content-Type: #{@content_type}; charset=utf-8\r\n\r\n" + @body.gsub(/\r?\n/, "\r\n")
+      h = +"From: #{@from}\r\nTo: #{@to}\r\n"
+      h << "Cc: #{@cc}\r\n" unless @cc.empty?
+      h << "Reply-To: #{@reply_to}\r\n" unless @reply_to.empty?
+      h << "Subject: #{Message.encode_header(@subject)}\r\nDate: #{Time.now.httpdate}\r\n" \
+           "Message-ID: <#{SecureRandom.hex(12)}@facet>\r\nMIME-Version: 1.0\r\n"
+      return h + "Content-Type: #{@content_type}; charset=utf-8\r\n\r\n" + Message.crlf(@body) unless multipart?
+      text = text_part
+      html = html_part
+      alt = +""
+      if !text.empty? && !html.empty?
+        b = "alt-" + SecureRandom.hex(8)
+        alt << "Content-Type: multipart/alternative; boundary=\"#{b}\"\r\n\r\n"
+        alt << "--#{b}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n#{Message.crlf(text)}\r\n"
+        alt << "--#{b}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n#{Message.crlf(html)}\r\n"
+        alt << "--#{b}--\r\n"
+      else
+        ct = html.empty? ? "text/plain" : "text/html"
+        alt << "Content-Type: #{ct}; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n#{Message.crlf(html.empty? ? text : html)}\r\n"
+      end
+      return h + alt if @attachments.empty?
+      mb = "mixed-" + SecureRandom.hex(8)
+      out = h + "Content-Type: multipart/mixed; boundary=\"#{mb}\"\r\n\r\n--#{mb}\r\n" + alt
+      @attachments.each do |name, ctype, data|
+        out << "--#{mb}\r\nContent-Type: #{ctype}; name=\"#{name}\"\r\nContent-Transfer-Encoding: base64\r\n" \
+               "Content-Disposition: attachment; filename=\"#{name}\"\r\n\r\n"
+        out << Base64.strict_encode64(data).scan(/.{1,76}/).join("\r\n") << "\r\n"
+      end
+      out << "--#{mb}--\r\n"
+      out
     end
 
     def deliver_now
@@ -43,23 +117,138 @@ module Facet
 
     def deliver_later
       MailDeliveryJob.perform_later("from" => @from, "to" => @to, "subject" => @subject,
-                                    "body" => @body, "content_type" => @content_type)
+                                    "body" => @body, "content_type" => @content_type,
+                                    "html" => @html_body, "text" => @text_body, "cc" => @cc, "bcc" => @bcc,
+                                    "reply_to" => @reply_to, "attachments" => @attachments.to_json)
       self
     end
   end
 
-  class Mailer
-    def self.default(from: nil)
-      MAILER_DEFAULTS[name.to_s] = from.to_s unless from.nil?
+  # attachments["report.csv"] = csv_string  (content type from the extension)
+  class MailAttachments
+    TYPES = { ".txt" => "text/plain", ".csv" => "text/csv", ".pdf" => "application/pdf", ".png" => "image/png",
+              ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".html" => "text/html",
+              ".json" => "application/json", ".ics" => "text/calendar", ".zip" => "application/zip" }
+
+    def initialize
+      @names = []
+      @types = []
+      @data = []
     end
 
-    def mail(to:, subject:, body: "", html: nil, from: nil)
-      sender = from || MAILER_DEFAULTS[self.class.name.to_s] || MAILER_DEFAULTS["Facet::Mailer"] || "noreply@localhost"
-      if html
-        Message.new(sender.to_s, to.to_s, subject.to_s, html.to_s, "text/html")
-      else
-        Message.new(sender.to_s, to.to_s, subject.to_s, body.to_s, "text/plain")
+    def []=(name, content)
+      n = name.to_s
+      @names << n
+      @types << (TYPES[File.extname(n).downcase] || "application/octet-stream")
+      @data << content.to_s
+    end
+
+    def add(name, ctype, data)
+      @names << name
+      @types << ctype
+      @data << data
+    end
+
+    def each
+      i = 0
+      while i < @names.size
+        yield @names[i], @types[i], @data[i]
+        i += 1
       end
+    end
+
+    def names;  @names; end
+    def empty?; @names.empty?; end
+    def size;   @names.size; end
+
+    def to_json
+      list = []
+      each { |n, t, d| list << [n, t, Base64.strict_encode64(d)] }
+      JSON.generate(list)
+    end
+
+    def self.from_json(s)
+      a = MailAttachments.new
+      return a if s.nil? || s.empty?
+      parsed = JSON.parse(s)
+      parsed.each { |e| a.add(e[0].to_s, e[1].to_s, Base64.strict_decode64(e[2].to_s)) } if parsed.is_a?(Array)
+      a
+    end
+  end
+
+  # Mailers are controllers without a request: their templates see every
+  # view helper (t, l, link_to, number_to_currency, named routes...).
+  class Mailer < Controller
+    attr_accessor :facet_mailer_action
+
+    def self.default(from: nil, reply_to: nil)
+      MAILER_DEFAULTS[name.to_s] = from.to_s unless from.nil?
+      MAILER_DEFAULTS[name.to_s + "/reply_to"] = reply_to.to_s unless reply_to.nil?
+    end
+
+    # Host for *_url helpers in mail views: Facet::Mailer.default_url_host = "example.com"
+    def self.default_url_host=(h)
+      $facet_mail_host = h.to_s
+    end
+
+    def attachments
+      a = @facet_attachments
+      return a if a
+      a = MailAttachments.new
+      @facet_attachments = a
+      a
+    end
+
+    def mail(to:, subject:, body: nil, html: nil, from: nil, cc: nil, bcc: nil, reply_to: nil, template: nil,
+             layout: nil)
+      cname = self.class.name.to_s
+      sender = from || MAILER_DEFAULTS[cname] || MAILER_DEFAULTS["Facet::Mailer"] || "noreply@localhost"
+      rto = reply_to || MAILER_DEFAULTS[cname + "/reply_to"] || ""
+      atts = @facet_attachments
+      if !html.nil? || !body.nil?
+        if html
+          return Message.new(sender.to_s, to.to_s, subject.to_s, html.to_s, "text/html", html_body: html.to_s,
+                             text_body: body.to_s, cc: cc.to_s, bcc: bcc.to_s, reply_to: rto.to_s, attachments: atts)
+        end
+        return Message.new(sender.to_s, to.to_s, subject.to_s, body.to_s, "text/plain", cc: cc.to_s, bcc: bcc.to_s,
+                           reply_to: rto.to_s, attachments: atts)
+      end
+      action = (template || @facet_mailer_action).to_s
+      raise Error, "#{cname}#mail: no body and no template (call #{cname}.<action>(...) or pass template:)" if action.empty?
+      facet_mail_setup(action)
+      dir = Record.underscore(cname)
+      key = action.include?("/") ? action : dir + "/" + action
+      lname = layout.nil? ? (LAYOUT_DECLS[cname] || "mailer") : layout.to_s
+      html_out = facet_mail_render(key, lname)
+      text_out = facet_mail_render(key + ".text", lname.empty? ? "" : lname + ".text")
+      raise Error, "missing mail template app/views/#{key}.html.erb or .text.erb" if html_out.nil? && text_out.nil?
+      h = html_out.to_s
+      t = text_out.to_s
+      main = h.empty? ? t : h
+      Message.new(sender.to_s, to.to_s, subject.to_s, main, h.empty? ? "text/plain" : "text/html", html_body: h,
+                  text_body: t, cc: cc.to_s, bcc: bcc.to_s, reply_to: rto.to_s, attachments: atts)
+    end
+
+    def facet_mail_render(key, lname)
+      return nil unless facet_view?(key)
+      content = +""
+      facet_view(key, content)
+      return content if lname.empty? || !facet_layout?(lname)
+      out = +""
+      facet_layout(lname, out, content)
+      out
+    end
+
+    # A synthetic request so *_url helpers and the rest of the view layer work.
+    def facet_mail_setup(action)
+      host = $facet_mail_host
+      host = ENV["FACET_MAIL_HOST"] || "localhost" if host.empty?
+      raw = "GET / HTTP/1.1\r\nHost: #{host}\r\n\r\n"
+      @request = Request.new("GET", "/", "HTTP/1.1", raw, 0, raw.bytesize, "", false)
+      @response = Response.new
+      @controller_path = Record.underscore(self.class.name.to_s)
+      @action_name = action
+      @rendering_view = true
     end
 
     def self.deliver(msg)
@@ -91,8 +280,11 @@ module Facet
       end
       s.write("MAIL FROM:<#{msg.from}>\r\n")
       expect(s, "250")
-      s.write("RCPT TO:<#{msg.to}>\r\n")
-      expect(s, "25")
+      rcpts = [msg.to, msg.cc, msg.bcc].join(",").split(",").map(&:strip).reject(&:empty?)
+      rcpts.each do |r|
+        s.write("RCPT TO:<#{r}>\r\n")
+        expect(s, "25")
+      end
       s.write("DATA\r\n")
       expect(s, "354")
       s.write(msg.to_rfc822.gsub("\r\n.", "\r\n..") + "\r\n.\r\n")
@@ -113,7 +305,77 @@ module Facet
 
     def perform(args)
       Mailer.deliver(Message.new(args["from"].to_s, args["to"].to_s, args["subject"].to_s,
-                                 args["body"].to_s, args["content_type"].to_s))
+                                 args["body"].to_s, args["content_type"].to_s,
+                                 html_body: args["html"].to_s, text_body: args["text"].to_s, cc: args["cc"].to_s,
+                                 bcc: args["bcc"].to_s, reply_to: args["reply_to"].to_s,
+                                 attachments: MailAttachments.from_json(args["attachments"].to_s)))
+    end
+  end
+
+  # Base class for app/mailers/previews/*_preview.rb.
+  class MailerPreview
+  end
+
+  # The preview registry; `facet build` redefines these from the preview classes.
+  def self.mail_previews
+    []
+  end
+
+  def self.mail_preview(name)
+    nil
+  end
+
+  # /facet/mailers and /facet/mailers/<mailer>/<action>[?part=html|text]
+  class MailerPreviewsController < Controller
+    layout false
+    before_action :facet_previews_enabled
+
+    def index
+      items = Facet.mail_previews.map do |n|
+        "<li><a href=\"/facet/mailers/#{Facet.escape_html(n)}\">#{Facet.escape_html(n)}</a></li>"
+      end.join
+      render html: facet_preview_page("Mailer previews", "<ul>#{items}</ul>")
+    end
+
+    def show
+      name = params[:path].to_s
+      msg = Facet.mail_preview(name)
+      if msg.nil?
+        render plain: "no preview #{name}\n", status: 404
+        return
+      end
+      part = params[:part].to_s
+      if part == "html"
+        render html: msg.html_part
+      elsif part == "text"
+        render plain: msg.text_part
+      elsif part == "raw"
+        render plain: msg.to_rfc822
+      else
+        hdr = [["From", msg.from], ["To", msg.to], ["Subject", msg.subject]]
+        hdr << ["Cc", msg.cc] unless msg.cc.empty?
+        hdr << ["Attachments", msg.attachments.names.join(", ")] unless msg.attachments.empty?
+        dl = hdr.map { |kv| "<dt>#{kv[0]}</dt><dd>#{Facet.escape_html(kv[1].to_s)}</dd>" }.join
+        base = "/facet/mailers/" + Facet.escape_html(name)
+        parts = +""
+        parts << "<h2>HTML</h2><iframe src=\"#{base}?part=html\" style=\"width:100%;height:420px;border:1px solid #ddd\"></iframe>" unless msg.html_part.empty?
+        parts << "<h2>Text</h2><pre>#{Facet.escape_html(msg.text_part)}</pre>" unless msg.text_part.empty?
+        render html: facet_preview_page(name, "<dl>#{dl}</dl>#{parts}<p><a href=\"#{base}?part=raw\">raw</a> · <a href=\"/facet/mailers\">all previews</a></p>")
+      end
+    end
+
+    private
+
+    def facet_previews_enabled
+      return if ENV["FACET_ENV"] == "development" || ENV["FACET_MAIL_PREVIEWS"] == "1"
+      render plain: "Not Found\n", status: 404
+    end
+
+    def facet_preview_page(title, body)
+      "<!doctype html><html><head><meta charset=\"utf-8\"><title>#{Facet.escape_html(title)}</title>" \
+        "<style>body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px}" \
+        "dt{font-weight:600;float:left;width:110px}dd{margin:0 0 4px 110px}</style></head>" \
+        "<body><h1>#{Facet.escape_html(title)}</h1>#{body}</body></html>"
     end
   end
 end

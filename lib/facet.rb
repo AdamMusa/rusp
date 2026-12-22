@@ -13,6 +13,10 @@ require_relative "facet/cable"
 require_relative "facet/api"
 require_relative "facet/app"
 require_relative "facet/server"
+require_relative "facet/i18n"
+require_relative "facet/helpers"
+require_relative "facet/turbo"
+require_relative "facet/live"
 
 $facet_stopping = false
 $facet_hub_fd = -1
