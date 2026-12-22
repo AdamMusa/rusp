@@ -118,10 +118,9 @@ module Facet
       $facet_assertions += 1
       begin
         yield
-      rescue AssertionFailed, TestSkipped => e
-        raise e
       rescue => e
         return e if e.is_a?(klass)
+        raise e if e.is_a?(AssertionFailed) || e.is_a?(TestSkipped)
         raise AssertionFailed, (msg || "#{klass.name} expected but #{e.class.name} was raised: #{e.message}").to_s
       end
       raise AssertionFailed, (msg || "#{klass.name} expected but nothing was raised.").to_s

@@ -855,7 +855,7 @@ module FacetCLI
     out
   end
 
-  ASSERT_CALL = /\A\s*(assert\w*|refute\w*|flunk|follow_redirect!|get|post|put|patch|delete|head|perform_enqueued_jobs)[\s(!]/
+  ASSERT_CALL = /\A\s*(\w+\s*=\s*)?(assert\w*|refute\w*|flunk|follow_redirect!|get|post|put|patch|delete|head|perform_enqueued_jobs)[\s(!]/
 
   # The copy of a test file that gets compiled. Line numbers are kept:
   # - `require "test_helper"` lines are blanked (the manifest loads it);
