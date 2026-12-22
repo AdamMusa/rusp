@@ -280,7 +280,9 @@ the script's header.
 * Parser: `Content-Length : 5` (whitespace before the colon) was ignored
   instead of rejected -- a request-smuggling vector behind a lenient proxy.
 * Parser: a Content-Length of more than 18 digits overflowed and the
-  connection was dropped unanswered (now 413); an empty method was accepted.
+  connection was dropped unanswered (now 413); an empty method, or one
+  with raw bytes (which then broke routing with an encoding error), was
+  accepted (now 400: a method must be a token).
 * Parser: chunk data not followed by CRLF was accepted (desync); a
   chunk-size line or trailer section that never ended grew the
   connection's buffer without bound (now 400 / 431).
@@ -288,8 +290,9 @@ the script's header.
   1009); invalid UTF-8 in a text frame raised in JSON generation (now 1007).
 * Server: a binary response body pipelined next to non-ASCII UTF-8 text,
   or frames after a pipelined upgrade, raised `Encoding::CompatibilityError`
-  and dropped the connection; request header values are now UTF-8 like the
-  rest of the app's text.
+  and dropped the connection; request header names and values are now
+  UTF-8 like the rest of the app's text (bytes that are not valid UTF-8
+  stay binary, since String methods raise on invalid UTF-8).
 * Server: an event loop restarted after a crash lost its broadcast-hub
   socket (closed, then a stale fd re-registered).
 
