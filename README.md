@@ -87,7 +87,7 @@ $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
            └──────────┘ └──────────┘    └──────────┘   └──────────┘
 ```
 
-* **One event loop per core, one process per loop.** Each worker owns a
+* **One event loop per core, one single-threaded process per loop.** Each worker owns a
   kqueue (macOS/BSD) or epoll (Linux) instance and the connections it
   accepted: non-blocking sockets, HTTP/1.1 keep-alive and pipelining, all
   responses of a read batch written with one syscall. Separate processes
@@ -115,6 +115,9 @@ $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
   6. SIGTERM/SIGINT drain: stop accepting, finish in-flight requests,
      exit cleanly within a grace period.
 
+Several loops sharing one process (for in-memory state) are opt-in:
+`require "facet/threads"`, then `FACET_WORKERS=1 FACET_THREADS=8`.
+
 Configuration is by environment: `PORT`, `HOST` (default `127.0.0.1`),
 `FACET_WORKERS` (default: one per core; `0` = no supervisor),
 `FACET_THREADS` (event loops per worker, default 1), `FACET_ENV`,
@@ -136,47 +139,51 @@ conditions, back to back. Full table: [bench/results.md](bench/results.md).
 
 | Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
 |---|--:|--:|--:|--:|
-| **Facet (Spinel)** | **113,454** | **111,847** | **111,704** | **15–17 µs** |
-| C, hand-written kqueue server | 123,379 | 118,257 | 118,965 | 7–8 µs |
-| Go fasthttp | 112,011 | 123,349 | 120,070 | 18–20 µs |
-| Rust actix-web | 99,411 | 98,484 | 99,923 | 20–21 µs |
-| Go net/http | 101,582 | 98,707 | 96,497 | 25–28 µs |
+| C, hand-written kqueue server | 114,473 | 115,149 | 111,186 | 7.7–8.0 µs |
+| **Facet (Spinel)** | **105,474** | **102,754** | **103,014** | **15.9–17.5 µs** |
+| Go fasthttp | 101,354 | 101,921 | 98,880 | 22.4–23.8 µs |
+| Rust actix-web | 100,257 | 97,537 | 98,828 | 20.0–22.1 µs |
+| Go net/http | 96,978 | 95,239 | 95,316 | 26.6–28.0 µs |
 
 **Pipelined (16 requests in flight per connection; stresses the server, not the network)**
 
-| Server | `/` req/s | `/json` req/s | `/users/:id` req/s |
-|---|--:|--:|--:|
-| **Facet (Spinel)** | **1,575,455** | **1,455,113** | 1,164,818 |
-| C, hand-written kqueue server | 1,478,102 | 1,458,577 | 1,244,786 |
-| Go fasthttp | 1,803,129 | 1,253,844 | 1,060,337 |
-| Rust actix-web | 1,425,096 | 1,406,532 | 1,185,404 |
-| Go net/http | 210,017 | 198,191 | 190,195 |
+| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
+|---|--:|--:|--:|--:|
+| **Facet (Spinel)** | **1,612,334** | **1,500,951** | **1,328,523** | 1.75–2.73 µs |
+| C, hand-written kqueue server | 1,428,133 | 1,391,973 | 1,247,825 | 0.63–0.72 µs |
+| Go fasthttp | 1,589,745 | 1,170,830 | 1,055,171 | 1.66–3.28 µs |
+| Rust actix-web | 1,562,038 | 1,352,967 | 1,167,970 | 2.24–3.61 µs |
+| Go net/http | 223,933 | 202,892 | 194,850 | 15.5–17.9 µs |
 
-| Footprint | Binary | RSS idle | RSS under load |
-|---|--:|--:|--:|
-| Facet (9 processes) | 2.7 MB | 52 MB | 42 MB |
-| C | 0.05 MB | 1.7 MB | 3.1 MB |
-| Rust actix-web | 2.6 MB | 4.4 MB | 9.1 MB |
-| Go fasthttp | 7.9 MB | 10.4 MB | 23.9 MB |
+| Footprint | Binary | Startup | RSS idle | RSS under load |
+|---|--:|--:|--:|--:|
+| Facet (8 workers + supervisor) | 2.5 MB | 53 ms | 22 MB | 38 MB |
+| C | 0.05 MB | 60 ms | 1.7 MB | 3.9 MB |
+| Rust actix-web | 2.6 MB | 57 ms | 4.4 MB | 9.8 MB |
+| Go fasthttp | 7.9 MB | 60 ms | 10.3 MB | 23.8 MB |
 
 What the numbers say, plainly:
 
-* Facet beats **Go net/http** and **Rust actix-web** on every endpoint
-  without pipelining, and uses **less CPU per request than any of the Go
-  and Rust servers** there.
-* Pipelined, Facet is ahead of actix-web on `/` and `/json`, ahead of
-  fasthttp on `/json` and `/users/:id`, and level with the hand-written C
-  server on `/json`.
-* It does **not** beat C on efficiency: the C server does no framework
-  work at all and spends about half the CPU per request. Facet is a full
-  framework (routing, controllers, callbacks, params, sessions) and still
-  lands in the same league.
+* Pipelined, Facet has the highest throughput on all three endpoints,
+  including against the hand-written C server.
+* Without pipelining, Facet beats every Go and Rust server on every
+  endpoint and uses the least CPU per request of the frameworks; only
+  hand-written C is ahead.
+* C still spends about half (unpipelined) to a third (pipelined) of
+  Facet's CPU per request: it does no framework work at all.
 * At this load the machine, not the servers, sets the throughput
   ceiling (the load generator shares the 8 cores), so CPU per request is
   the fairer comparison.
-* Memory is Facet's weak spot: one process per core (for fault isolation
-  and independent GC) costs ~6 MB per worker. `FACET_WORKERS=1
-  FACET_THREADS=8` trades that isolation for a single ~15 MB process.
+* Memory: one single-threaded process per core costs ~2.5 MB each.
+  Still more than one Rust process, in exchange for per-core fault
+  isolation and GC.
+
+What made the difference, measured on one event loop: workers link
+Spinel's single-threaded runtime (no thread-local bookkeeping per call
+frame; Facet avoids even `Process.pid`, whose name makes Spinel splice in
+a Thread), controllers are built through a class method instead of a
+boxed `klass.new`, route tables are typed `String => Integer` hashes,
+and status/content-type lines are literals: 575k → 808k req/s per core.
 
 Reproduce: build the baselines (see `bench/`), `spinel examples/hello/app.rb
 -o build/hello`, then `ruby bench/run.rb`.
