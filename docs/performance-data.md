@@ -42,42 +42,45 @@ FACET_PAGE_BIN=$PWD/examples/page/bin/page bench/lock.sh run ruby bench/page_run
 
 Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
 (64 keep-alive connections, 5 s per cell after 1 s of warm-up, every
-server's output checked byte for byte first). The machine was shared with
-other builds while these ran (load average 20-40), so absolute numbers are
-inflated for every server; CPU µs per request is the comparable figure.
+server's output checked byte for byte first; `bench/page_results.md`).
+The machine was shared with other builds while these ran (load average
+20-40), so absolute numbers are inflated for every server; CPU µs per
+request is the comparable figure. This run is after merging the HTTP core
+work, with which every Facet app, database apps included, links Spinel's
+single-threaded runtime.
+
+| Server | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
+|---|--:|--:|--:|--:|
+| **1 in flight** | | | | |
+| Facet | 26,107 | 115.9 | 23,845 | 117.4 |
+| C (kqueue + sqlite3) | 39,717 | 45.7 | 46,704 | 42.9 |
+| Go (net/http + go-sqlite3) | 21,641 | 144.6 | 23,996 | 134.5 |
+| Rust (axum + rusqlite) | 40,903 | 67.7 | 39,469 | 57.1 |
+| Bun (1 process) | 3,395 | 134.5 | 5,726 | 71.9 |
+| **16 pipelined** | | | | |
+| Facet | 23,927 | 103.6 | 23,840 | 100.9 |
+| C | 71,442 | 36.3 | 103,110 | 33.0 |
+| Go | 23,763 | 136.1 | 25,984 | 130.5 |
+| Rust | 42,758 | 56.7 | 47,129 | 48.7 |
+| Bun (1 process) | 2,908 | 144.4 | 5,776 | 72.7 |
+
+Facet now uses less CPU per request than Go and Bun on the HTML page and
+serves more requests per second than both; it uses ~1.7-2x Rust's CPU per
+request and ~2.5x C's, and Bun's JSON (72 µs) is cheaper than Facet's.
 
 Before (master: Spinel's `sqlite3` package, Hash rows, `Facet.out`; the
-same app with a hand-built JSON action) and after, Facet only:
+same app with a hand-built JSON action, run under the lock the same way,
+before the HTTP merge):
 
 | | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
 |---|--:|--:|--:|--:|
 | before, 1 in flight | 475 | 6,063 | 416 | 5,668 |
 | before, 16 pipelined | 617 | 7,030 | 662 | 6,758 |
-| after, 1 in flight | 29,029 | 132 | 27,851 | 133 |
-| after, 16 pipelined | 21,219 | 124 | 28,549 | 119 |
+| after (this branch before the HTTP merge), 1 in flight | 29,029 | 132 | 27,851 | 133 |
+| after, merged, 1 in flight | 26,107 | 116 | 23,845 | 117 |
 
-All servers, one run (`bench/page_results.md`, before the template
-buffer reservation, which took Facet's HTML from 151 to 132 µs in the
-next run):
-
-| Server | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
-|---|--:|--:|--:|--:|
-| **1 in flight** | | | | |
-| Facet | 20,069 | 151.2 | 21,157 | 142.0 |
-| C (kqueue + sqlite3) | 39,238 | 52.4 | 39,947 | 43.0 |
-| Go (net/http + go-sqlite3) | 18,544 | 138.2 | 20,217 | 127.2 |
-| Rust (axum + rusqlite) | 31,214 | 58.1 | 32,150 | 55.7 |
-| Bun (1 process) | 2,809 | 147.7 | 5,796 | 74.8 |
-| **16 pipelined** | | | | |
-| Facet | 30,514 | 106.7 | 32,959 | 118.5 |
-| C | 65,579 | 36.3 | 74,019 | 29.2 |
-| Go | 13,974 | 165.1 | 17,203 | 144.9 |
-| Rust | 34,105 | 54.8 | 38,952 | 47.1 |
-| Bun (1 process) | 2,934 | 145.4 | 5,272 | 74.0 |
-
-Facet now serves more requests per second than Go and Bun (one process)
-and is within ~10% of Rust pipelined, but it spends ~2.2x Rust's CPU per
-request and ~2.7x C's.
+(The before binary also linked the threaded runtime and the system
+`libsqlite3`.)
 
 ## What a request does now
 
@@ -121,6 +124,7 @@ the absolute numbers):
 | no `Controller#method_missing` (generated route helpers) | ~150 | every call on an untyped value checked nine controller classes |
 | SIMD escaping, generated ivar storage, allocation-free association cache | ~145 | |
 | templates reserve last render's size (no buffer doubling) | 132 | |
+| merged with the HTTP core (single-threaded runtime, faster writes) | 116 | |
 
 ### Own SQLite binding (`lib/facet/sqlite.rb`, `vendor/sqlite`)
 
@@ -180,7 +184,8 @@ one String per text column.
 ## Where the time goes now
 
 A `sample(1)` call tree of one Facet process serving the HTML page
-(profile build, 16 connections), by share of the process's CPU:
+(profile build, 16 connections, before the HTTP merge, so the last two
+rows have since shrunk), by share of the process's CPU:
 
 | Share | What |
 |--:|---|
@@ -194,7 +199,7 @@ A `sample(1)` call tree of one Facet process serving the HTML page
 
 ## What still loses, and why
 
-* **Against C and Rust (~2.2-2.7x CPU per request).** Their row loop reads
+* **Against C and Rust (~1.7-2.5x CPU per request).** Their row loop reads
   each column once into a struct or straight into the output buffer
   (`sqlite3_column_text` pointers are written escaped into the page, no
   String is made); they run two statements, not three; they allocate
@@ -203,16 +208,15 @@ A `sample(1)` call tree of one Facet process serving the HTML page
   preload query, and dispatches each value of unknown type through
   `out_into`. The remaining Facet cost is spread over many small items:
   there is no single hot spot left in the data path.
-* **The threaded runtime.** Every Facet app, `examples/hello` included,
-  links Spinel's threaded runtime (`spinel --print-build` shows
-  `libspinel_rt_mt.a` for hello as for the database apps; hello's generated
-  C carries `builtins/process_detach.rb`, which reopens `Thread`, and is
-  marked `SPINEL_USES_THREADS`). The data
-  layer no longer adds anything to that: no `Mutex`, no system SQLite
-  (`otool -L` shows no `libsqlite3`), and `nm | grep -c sp_sched` is 19 for
-  hello and 20 for every database app (the one extra, `sp_sched_wait_io`,
-  comes from `sp_net.o`: the mailer's SMTP socket, not SQLite). Finding
-  what makes hello threaded is the HTTP core's: it is ~7% of this page.
+* **The threaded runtime: fixed.** Before the merge every Facet app,
+  hello included, linked Spinel's threaded runtime (~7% of this page in
+  `_tlv_get_addr`). With the HTTP core's fix and this branch, database apps
+  link the single-threaded one: `nm bin/app | grep -c sp_sched` is 9 for
+  `examples/hello`, `examples/page` and `examples/library` alike (it was 20
+  for a database app on the `sqlite3` package), and `otool -L` shows no
+  `libsqlite3`. The data layer adds no `Mutex`, `Thread` or `to_sym` (a
+  `to_sym` anywhere lets every String literal name a method, which can pull
+  in `Thread#pid`): model and job callbacks are dispatched by name String.
 * **Garbage collection (~8%).** Spinel's adaptive trigger is twice the
   live set; a ~1 MB live set means a collection every few requests.
   `SPINEL_GC_HEADROOM_KB` only caps the trigger. A larger floor (a runtime
@@ -225,6 +229,9 @@ A `sample(1)` call tree of one Facet process serving the HTML page
   (rather than `.to_a`) dispatches every call on the record dynamically.
   Controller ivars read in views are untyped too (`@room.id` costs a
   dispatch; it is cheap now that no class has a `method_missing`).
+* **Bun's JSON (72 µs vs 117).** Bun builds the JSON with its native
+  serializer over rows the SQLite binding hands out as objects in one
+  call; Facet still makes a record and Strings per row first.
 
 Ideas not done: a C row reader that fills a record's ivars in one call;
 creating column Strings at their exact size; a JOIN-based `includes` for
