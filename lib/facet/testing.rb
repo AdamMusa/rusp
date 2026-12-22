@@ -461,19 +461,20 @@ module Facet
 
     # The session cookie's data, verified with the app's secret.
     #: (String) -> Hash[String, String]
+    # The session cookie is read and written with the framework's own
+    # sealing (Facet.encrypt_message / decrypt_message, as Session does),
+    # so tests never carry a second copy of the cookie format.
     def self.session_data(raw)
       out = Params.table
       return out if raw.empty?
-      v = Params.unescape(raw)
-      sep = v.rindex("--")
-      return out if sep.nil?
-      data = v[0, sep].to_s
-      mac = v[(sep + 2)..].to_s
-      return out unless Facet.secure_compare(mac, Facet.hmac_sha256_hex(Facet.secret, data))
+      plain = Facet.decrypt_message(Params.unescape(raw), "cookie:" + Session::COOKIE)
+      return out if plain.nil?
+      pair = Facet.unwrap_value(plain)
+      return out if pair.nil?
       begin
-        parsed = JSON.parse(Base64.urlsafe_decode64(data))
+        parsed = JSON.parse(pair[0].to_s)
         parsed.each { |k, x| out[k.to_s] = x.to_s } if parsed.is_a?(Hash)
-      rescue JSON::ParserError, ArgumentError
+      rescue JSON::ParserError
         nil
       end
       out
@@ -481,8 +482,7 @@ module Facet
 
     #: (Hash[String, String]) -> String
     def self.session_cookie(data)
-      d = Base64.urlsafe_encode64(JSON.generate(data), padding: false)
-      d + "--" + Facet.hmac_sha256_hex(Facet.secret, d)
+      Facet.encrypt_message(Facet.wrap_value(JSON.generate(data), 0), "cookie:" + Session::COOKIE)
     end
 
     # The session's CSRF token, minting one (into the cookie) if needed.
