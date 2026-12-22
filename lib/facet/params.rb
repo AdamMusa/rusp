@@ -7,6 +7,8 @@ module Facet
     # @rbs @table: Hash[String, String]?
     # @rbs @request: Facet::Request?
     # @rbs @route_params: Hash[String, String]?
+    # @rbs @file_keys: Array[String]?
+    # @rbs @file_vals: Array[Facet::UploadedFile]?
 
     # A fresh, typed String => String table.
     #: () -> Hash[String, String]
@@ -23,6 +25,8 @@ module Facet
       @request = request
       @route_params = route_params
       @table = nil
+      @file_keys = nil
+      @file_vals = nil
     end
 
     #: (Hash[String, String]) -> Facet::Params
@@ -57,6 +61,8 @@ module Facet
             Params.parse_query(body, t)
           elsif ct == "application/json"
             Params.merge_json(body, t)
+          elsif ct == "multipart/form-data"
+            r.multipart.fields.each { |k, v| t[k] = v }
           end
         end
         Params.parse_query(r.query_string, t) unless r.query_string.empty?
@@ -124,27 +130,131 @@ module Facet
       table.keys
     end
 
-    # params.require(:post) -> the `post[...]` keys, unwrapped.
+    # params.require(:post) -> the `post[...]` keys, unwrapped
+    # ("post[title]" -> "title", "post[photos][]" -> "photos[]"), files included.
     def require(key)
       prefix = key.to_s + "["
       sub = Params.table
       table.each do |k, v|
-        if k.start_with?(prefix) && k.end_with?("]")
-          sub[k[prefix.length, k.length - prefix.length - 1]] = v
-        end
+        rel = Params.sub_key(k, prefix)
+        sub[rel] = v if rel
       end
-      raise ParameterMissing, "param is missing or the value is empty: #{key}" if sub.empty?
-      Params.wrap(sub)
+      fk = file_keys
+      fv = file_vals
+      skeys = [""]
+      skeys.pop
+      svals = fv.first(0)
+      fk.each_with_index do |k, i|
+        rel = Params.sub_key(k, prefix)
+        next if rel.nil?
+        skeys << rel
+        svals << fv[i]
+      end
+      raise ParameterMissing, "param is missing or the value is empty: #{key}" if sub.empty? && skeys.empty?
+      p = Params.wrap(sub)
+      p.replace_files(skeys, svals)
+      p
     end
 
-    # params.permit(:title, :body) -> only those keys.
+    #: (String, String) -> String?
+    def self.sub_key(k, prefix)
+      return nil unless k.start_with?(prefix) && k.end_with?("]")
+      rest = k[prefix.length..].to_s
+      close = rest.index("]")
+      return nil if close.nil? || close == 0
+      rest[0, close].to_s + rest[(close + 1)..].to_s
+    end
+
+    # params.permit(:title, :body) -> only those keys (and files).
     def permit(*keys)
       out = Params.table
-      keys.each do |k|
-        s = k.to_s
+      names = keys.map(&:to_s)
+      names.each do |s|
         out[s] = table[s] if table.key?(s)
       end
-      Params.wrap(out)
+      okeys = [""]
+      okeys.pop
+      ovals = file_vals.first(0)
+      file_keys.each_with_index do |k, i|
+        base = k.delete_suffix("[]")
+        next unless names.include?(base)
+        okeys << k
+        ovals << file_vals[i]
+      end
+      p = Params.wrap(out)
+      p.replace_files(okeys, ovals)
+      p
+    end
+
+    # ---- uploaded files (multipart/form-data) ------------------------------------
+
+    #: () -> Array[String]
+    def file_keys
+      k = @file_keys
+      return k if k
+      load_files
+      @file_keys.to_a
+    end
+
+    #: () -> Array[Facet::UploadedFile]
+    def file_vals
+      v = @file_vals
+      return v if v
+      load_files
+      @file_vals.to_a
+    end
+
+    #: () -> void
+    def load_files
+      keys = [""]
+      keys.pop
+      vals = [UploadedFile.new("", "", "", nil, nil, 0)]
+      vals.pop
+      r = @request
+      if r && !r.body.empty? && r.multipart?
+        r.multipart.files.each do |f|
+          keys << f.field_name
+          vals << f
+        end
+      end
+      @file_keys = keys
+      @file_vals = vals
+    end
+
+    #: (Array[String], Array[Facet::UploadedFile]) -> void
+    def replace_files(keys, vals)
+      @file_keys = keys
+      @file_vals = vals
+    end
+
+    # params.file(:avatar) / params.require(:user).file(:avatar): the
+    # upload for that field (the first one, for multiple inputs), or nil.
+    #: (untyped) -> Facet::UploadedFile?
+    def file(key)
+      k = Params.key_s(key)
+      fk = file_keys
+      fv = file_vals
+      fk.each_with_index do |name, i|
+        return fv[i] if name == k || name == k + "[]"
+      end
+      nil
+    end
+
+    # Every upload for a field: params.require(:post).files(:photos)
+    # (the form names the input "post[photos][]" with `multiple`).
+    #: (untyped) -> Array[Facet::UploadedFile]
+    def files(key)
+      k = Params.key_s(key)
+      fk = file_keys
+      fv = file_vals
+      out = fv.first(0)
+      fk.each_with_index { |name, i| out << fv[i] if name == k || name == k + "[]" }
+      out
+    end
+
+    #: () -> bool
+    def files?
+      !file_keys.empty?
     end
 
     def slice(*keys)

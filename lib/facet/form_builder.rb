@@ -67,7 +67,14 @@ module Facet
     def color_field(attr, **o);          input("color", attr, o); end
     def range_field(attr, **o);          input("range", attr, o); end
     def time_field(attr, **o);           input("time", attr, o); end
-    def file_field(attr, **o);           input("file", attr, o); end
+    # <%= f.file_field :avatar %> / <%= f.file_field :photos, multiple: true, accept: "image/*" %>
+    # (the form needs `multipart: true`). A file input carries no value.
+    def file_field(attr, multiple: false, accept: nil)
+      name = field_name(attr) + (multiple ? "[]" : "")
+      extra = multiple ? " multiple" : ""
+      extra += " accept=\"#{Facet.escape_html(accept.to_s)}\"" unless accept.nil?
+      Facet.raw("<input type=\"file\" id=\"#{field_id(attr)}\" name=\"#{name}\"#{extra}>")
+    end
 
     # Stored datetimes ("2026-12-22 10:00:00") show as their date part.
     def date_field(attr, **o)

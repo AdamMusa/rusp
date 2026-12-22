@@ -1,0 +1,9 @@
+<%= form_with model: form, multipart: true do |f| %>
+  <%= f.errors %>
+  <div class="field"><%= f.label :name %><%= f.text_field :name %></div>
+  <div class="field"><%= f.label :email %><%= f.email_field :email %></div>
+  <div class="field"><%= f.label :password %><%= f.password_field :password %></div>
+  <div class="field"><%= f.label :avatar %><%= f.file_field :avatar, accept: "image/*" %></div>
+  <div class="field"><%= f.label :photos %><%= f.file_field :photos, multiple: true %></div>
+  <div class="actions"><%= f.submit %></div>
+<% end %>

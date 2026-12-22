@@ -1,28 +1,36 @@
 module Facet
   STATUS_CODES = {
-    continue: 100, ok: 200, created: 201, accepted: 202, no_content: 204,
-    moved_permanently: 301, found: 302, see_other: 303, not_modified: 304,
+    continue: 100, ok: 200, created: 201, accepted: 202, non_authoritative_information: 203,
+    no_content: 204, reset_content: 205, partial_content: 206,
+    multiple_choices: 300, moved_permanently: 301, found: 302, see_other: 303, not_modified: 304,
     temporary_redirect: 307, permanent_redirect: 308,
     bad_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403,
-    not_found: 404, method_not_allowed: 405, not_acceptable: 406, conflict: 409,
-    gone: 410, length_required: 411, payload_too_large: 413,
-    unprocessable_entity: 422, unprocessable_content: 422, too_many_requests: 429,
-    request_header_fields_too_large: 431,
+    not_found: 404, method_not_allowed: 405, not_acceptable: 406, request_timeout: 408, conflict: 409,
+    gone: 410, length_required: 411, precondition_failed: 412, payload_too_large: 413,
+    content_too_large: 413, uri_too_long: 414, unsupported_media_type: 415,
+    range_not_satisfiable: 416, expectation_failed: 417, misdirected_request: 421,
+    unprocessable_entity: 422, unprocessable_content: 422, locked: 423, precondition_required: 428,
+    too_many_requests: 429, request_header_fields_too_large: 431, unavailable_for_legal_reasons: 451,
     internal_server_error: 500, not_implemented: 501, bad_gateway: 502,
-    service_unavailable: 503, http_version_not_supported: 505
+    service_unavailable: 503, gateway_timeout: 504, http_version_not_supported: 505
   }
 
   REASONS = {
-    100 => "Continue", 200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content",
+    100 => "Continue", 200 => "OK", 201 => "Created", 202 => "Accepted",
+    203 => "Non-Authoritative Information", 204 => "No Content", 205 => "Reset Content",
+    206 => "Partial Content", 300 => "Multiple Choices",
     301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
     307 => "Temporary Redirect", 308 => "Permanent Redirect",
     400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden",
-    404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 409 => "Conflict",
-    410 => "Gone", 411 => "Length Required", 413 => "Content Too Large",
-    422 => "Unprocessable Content", 429 => "Too Many Requests",
-    431 => "Request Header Fields Too Large",
+    404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 408 => "Request Timeout",
+    409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed",
+    413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type",
+    416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request",
+    422 => "Unprocessable Content", 423 => "Locked", 428 => "Precondition Required",
+    429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
+    451 => "Unavailable For Legal Reasons",
     500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
-    503 => "Service Unavailable", 505 => "HTTP Version Not Supported"
+    503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported"
   }
 
   # Status lines for the common codes are literals (no table lookup).
@@ -44,6 +52,149 @@ module Facet
   CT_JSON = "application/json; charset=utf-8"
   CT_HTML = "text/html; charset=utf-8"
 
+  # ---- security headers ----------------------------------------------------------
+  #
+  # Sent on every response, as Rails does by default. They are kept as one
+  # precomputed string that Response#write_to appends with a single `<<`,
+  # so they cost no Hash and no per-request work. Change them at boot:
+  #
+  #   Facet.security_headers "X-Frame-Options" => "DENY", "Referrer-Policy" => nil
+  #   Facet.content_security_policy "default-src 'self'; img-src 'self' data:"
+  #
+  # FACET_SECURITY_HEADERS=0 turns them all off. A header an action sets
+  # itself (response.headers["X-Frame-Options"] = ...) replaces the default.
+  SECURITY_HEADERS = {
+    "X-Content-Type-Options" => "nosniff",
+    "X-Frame-Options" => "SAMEORIGIN",
+    "Referrer-Policy" => "strict-origin-when-cross-origin"
+  }
+
+  #: () -> String
+  def self.security_header_lines
+    return "" if ENV["FACET_SECURITY_HEADERS"] == "0"
+    s = +""
+    SECURITY_HEADERS.each { |k, v| s << k << ": " << v << "\r\n" }
+    s
+  end
+
+  $facet_security_headers = Facet.security_header_lines
+
+  # Facet.security_headers "X-Frame-Options" => "DENY"  (nil removes one)
+  def self.security_headers(changes)
+    changes.each do |k, v|
+      if v.nil?
+        SECURITY_HEADERS.delete(k.to_s)
+      else
+        SECURITY_HEADERS[k.to_s] = v.to_s
+      end
+    end
+    $facet_security_headers = Facet.security_header_lines
+  end
+
+  # Facet.content_security_policy "default-src 'self'", report_only: false
+  def self.content_security_policy(policy, report_only: false)
+    name = report_only ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy"
+    Facet.security_headers({ name => policy.to_s })
+  end
+
+  # ---- files and byte ranges -------------------------------------------------------
+
+  MIME_TYPES = {
+    ".html" => "text/html; charset=utf-8", ".htm" => "text/html; charset=utf-8",
+    ".txt" => "text/plain; charset=utf-8", ".css" => "text/css; charset=utf-8",
+    ".js" => "text/javascript; charset=utf-8", ".json" => "application/json",
+    ".xml" => "application/xml", ".csv" => "text/csv; charset=utf-8", ".pdf" => "application/pdf",
+    ".png" => "image/png", ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif",
+    ".webp" => "image/webp", ".avif" => "image/avif", ".heic" => "image/heic", ".svg" => "image/svg+xml",
+    ".ico" => "image/x-icon", ".bmp" => "image/bmp", ".tif" => "image/tiff", ".tiff" => "image/tiff",
+    ".mp4" => "video/mp4", ".webm" => "video/webm", ".mov" => "video/quicktime",
+    ".mp3" => "audio/mpeg", ".wav" => "audio/wav", ".ogg" => "audio/ogg", ".m4a" => "audio/mp4",
+    ".zip" => "application/zip", ".gz" => "application/gzip", ".tar" => "application/x-tar",
+    ".woff" => "font/woff", ".woff2" => "font/woff2", ".wasm" => "application/wasm",
+    ".md" => "text/markdown; charset=utf-8", ".doc" => "application/msword",
+    ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  }
+
+  #: (String) -> String
+  def self.mime_type(filename)
+    MIME_TYPES[File.extname(filename.to_s).downcase] || "application/octet-stream"
+  end
+
+  # Content types a browser may render in our origin's context. Anything
+  # else uploaded by users is served as an attachment (as Active Storage
+  # does), so an uploaded .html or .svg cannot run script on this origin.
+  #: (String) -> bool
+  def self.inline_safe_type?(type)
+    t = type.split(";").first.to_s.strip.downcase
+    return false if t == "image/svg+xml"
+    t.start_with?("image/") || t.start_with?("video/") || t.start_with?("audio/") ||
+      t == "application/pdf" || t == "text/plain"
+  end
+
+  # Content-Disposition with an ASCII fallback and the RFC 6266/5987
+  # UTF-8 form, so any filename survives and none can inject a header.
+  #: (String, String) -> String
+  def self.content_disposition(disposition, filename)
+    return disposition if filename.empty?
+    ascii = filename.gsub(/[^ -~]/, "_").gsub(/["\\]/, "_")
+    utf = filename.b.gsub(/[^A-Za-z0-9!$&#+\-.^_`|~]/n) { |c| "%%%02X" % c.ord }
+    "#{disposition}; filename=\"#{ascii}\"; filename*=UTF-8''#{utf}"
+  end
+
+  # Does an If-None-Match header match this ETag? (weak comparison, RFC 9110 13.1.2)
+  #: (String?, String) -> bool
+  def self.etag_matches?(header, etag)
+    return false if header.nil? || header.empty? || etag.empty?
+    return true if header.strip == "*"
+    want = etag.delete_prefix("W/")
+    header.split(",").any? { |t| t.strip.delete_prefix("W/") == want }
+  end
+
+  # "bytes=a-b" -> [first, last] within `size`; [] when there is no usable
+  # single range (serve the whole body); [-1, -1] when it cannot be satisfied.
+  #: (String?, Integer) -> Array[Integer]
+  def self.byte_range(header, size)
+    none = [0]
+    none.pop
+    return none if header.nil?
+    h = header.strip
+    return none unless h.start_with?("bytes=")
+    spec = h[6..].to_s.strip
+    return none if spec.include?(",") # several ranges: answer with the whole body
+    m = spec.match(/\A(\d*)-(\d*)\z/)
+    return none if m.nil?
+    a = m[1].to_s
+    b = m[2].to_s
+    return none if a.empty? && b.empty?
+    if a.empty?
+      n = b.to_i
+      return [-1, -1] if n == 0 || size == 0
+      n = size if n > size
+      return [size - n, size - 1]
+    end
+    first = a.to_i
+    last = b.empty? ? size - 1 : b.to_i
+    last = size - 1 if last >= size
+    return [-1, -1] if first >= size || last < first
+    [first, last]
+  end
+
+  MONTHS = %w[jan feb mar apr may jun jul aug sep oct nov dec]
+
+  # "Tue, 22 Dec 2026 16:40:00 GMT" (IMF-fixdate, RFC 9110 5.6.7) -> Time.
+  # (Not Time.httpdate: `require "time"` measurably slows the hot path.)
+  #: (String) -> Time?
+  def self.parse_httpdate(s)
+    m = s.match(/(\d{1,2})[ -]([A-Za-z]{3})[ -](\d{2,4}) (\d\d):(\d\d):(\d\d)/)
+    return nil if m.nil?
+    mon = MONTHS.index(m[2].to_s.downcase)
+    return nil if mon.nil?
+    year = m[3].to_s.to_i
+    year += 1900 if year < 100
+    Time.utc(year, mon + 1, m[1].to_s.to_i, m[4].to_s.to_i, m[5].to_s.to_i, m[6].to_s.to_i)
+  end
+
   class Response
     attr_accessor :status #: Integer
     attr_accessor :body #: String
@@ -58,6 +209,59 @@ module Facet
       @content_type = "text/plain; charset=utf-8"
       @headers = nil
       @set_cookies = nil
+    end
+
+    # Fills the response with bytes (`data`, or the file at `path`), with
+    # the headers a download needs: Content-Type, Content-Disposition,
+    # ETag (If-None-Match -> 304), Accept-Ranges and single byte ranges
+    # (Range -> 206, or 416 when unsatisfiable). A range is read from the
+    # file alone, not the whole file.
+    #: (Facet::Request, String?, String?, String, String, String, String) -> void
+    def deliver(request, data, path, type, disposition, filename, etag)
+      size = data.nil? ? File.size(path.to_s) : data.bytesize
+      h = headers
+      h["Accept-Ranges"] = "bytes"
+      h["ETag"] = etag unless etag.empty?
+      h["Content-Disposition"] = Facet.content_disposition(disposition, filename) unless disposition.empty?
+      @content_type = type
+      if Facet.etag_matches?(request["if-none-match"], etag)
+        @status = 304
+        @body = ""
+        return
+      end
+      first = 0
+      last = size - 1
+      range = request["range"]
+      if range && (request.get? || request.head?)
+        # If-Range: only honour the range if the client's copy is current.
+        ir = request["if-range"]
+        r = (ir.nil? || ir == etag) ? Facet.byte_range(range, size) : Facet.byte_range(nil, size)
+        if r.size == 2
+          if r[0] < 0
+            @status = 416
+            @body = ""
+            @content_type = ""
+            h["Content-Range"] = "bytes */#{size}"
+            return
+          end
+          first = r[0]
+          last = r[1]
+          @status = 206
+          h["Content-Range"] = "bytes #{first}-#{last}/#{size}"
+        end
+      end
+      len = last - first + 1
+      len = 0 if len < 0
+      bytes = if data
+                (first == 0 && len == size) ? data : data.byteslice(first, len).to_s
+              elsif len == 0
+                ""
+              else
+                IO.binread(path.to_s, len, first).to_s
+              end
+      # Bodies join the (UTF-8) output buffer: label the bytes UTF-8 so a
+      # binary String with high bytes never meets UTF-8 text.
+      @body = bytes.encoding == Encoding::UTF_8 ? bytes : bytes.dup.force_encoding(Encoding::UTF_8)
     end
 
     #: (String) -> void
@@ -98,6 +302,12 @@ module Facet
       code = @status
       out << Facet.status_line(code)
       out << date # "Server: Facet\r\nDate: ...\r\n", rebuilt once a second
+      hs = @headers
+      if hs.nil?
+        out << $facet_security_headers # one precomputed string
+      else
+        Response.security_lines_to(out, hs)
+      end
       bodyless = code == 204 || code == 304 || code < 200
       unless bodyless
         ct = @content_type
@@ -114,7 +324,6 @@ module Facet
         end
         out << @body.bytesize.to_s
       end
-      hs = @headers
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive
         out << (bodyless ? "\r\n" : "\r\n\r\n")
@@ -127,6 +336,19 @@ module Facet
       end
       out << @body unless head_only || bodyless
       out
+    end
+
+    # The default security headers, minus any this response sets itself.
+    #: (String, Hash[String, String]) -> void
+    def self.security_lines_to(out, hs)
+      return if $facet_security_headers.empty?
+      clash = false
+      SECURITY_HEADERS.each_key { |k| clash = true if hs.key?(k) }
+      unless clash
+        out << $facet_security_headers
+        return
+      end
+      SECURITY_HEADERS.each { |k, v| out << k << ": " << v << "\r\n" unless hs.key?(k) }
     end
   end
 end

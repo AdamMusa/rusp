@@ -3,6 +3,8 @@
 require "json"
 require_relative "facet/native"
 require_relative "facet/params"
+require_relative "facet/uploads"
+require_relative "facet/crypto"
 require_relative "facet/request"
 require_relative "facet/response"
 require_relative "facet/router"

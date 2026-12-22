@@ -1,6 +1,22 @@
 module Facet
   class BootError < Error; end
 
+  # A framework endpoint that answers some paths before routing (Active
+  # Storage's blob URLs, for one). facet/storage installs a subclass; the
+  # base answers nothing, so apps without storage pay one nil check.
+  class RequestHook
+    # The path prefix this hook owns.
+    #: () -> String
+    def prefix
+      "/"
+    end
+
+    #: (Facet::Request) -> Facet::Response?
+    def call(request)
+      nil
+    end
+  end
+
   # The application: routes in, Responses out. `call` never raises -- any
   # error becomes an HTTP error response, so one bad request can never take
   # down the connection loop it runs on.
@@ -9,6 +25,8 @@ module Facet
     attr_accessor :log_requests, :show_exceptions
     attr_reader :cable_enabled #: bool
     attr_accessor :cors, :json_errors
+    attr_accessor :hook #: Facet::RequestHook?
+    attr_accessor :allowed_hosts #: Array[String]?
 
     def initialize
       @router = Router.new
@@ -19,6 +37,55 @@ module Facet
       @cable_conn_class = nil
       @cors = nil
       @json_errors = false
+      @hook = nil
+      @allowed_hosts = nil
+      @basic_auth = nil
+      @csrf_strategies = Params.table
+    end
+
+    # The CSRF strategy of a controller ("token", "header_only",
+    # "header_or_legacy_token"), resolved at boot; FACET_CSRF_STRATEGY
+    # sets the default.
+    #: (String) -> String
+    def csrf_strategy(controller_path)
+      st = @csrf_strategies[controller_path]
+      return st if st
+      d = ENV["FACET_CSRF_STRATEGY"]
+      d.nil? || d.empty? ? "token" : d
+    end
+
+    # Host authorization (Rails' config.hosts): with FACET_HOSTS (or
+    # Facet.allow_hosts) set, a request whose Host is not listed gets 403,
+    # which defeats DNS rebinding. "example.com" matches itself,
+    # ".example.com" also its subdomains, "*" anything.
+    #: (Array[String]) -> void
+    def allow_hosts(list)
+      ah = @allowed_hosts
+      if ah.nil?
+        ah = [""]
+        ah.pop
+        @allowed_hosts = ah
+      end
+      list.each { |h| ah << h.strip.downcase unless h.strip.empty? }
+    end
+
+    #: (String, Array[String]) -> bool
+    def self.host_allowed?(host, list)
+      return false if host.empty?
+      list.each do |a|
+        return true if a == "*" || a == host
+        return true if a.start_with?(".") && (host == a[1..] || host.end_with?(a))
+      end
+      false
+    end
+
+    # Routes behind http_basic_authenticate_with, resolved at boot:
+    # "controller_path#action" -> the rule. nil when no controller uses it,
+    # so the common case costs one nil check.
+    def basic_auth_rule(route)
+      t = @basic_auth
+      return nil if t.nil?
+      t[route.controller_path + "#" + route.action]
     end
 
     #: (String) -> bool
@@ -69,6 +136,13 @@ module Facet
             break
           end
         end
+        chain.each do |n|
+          st = CSRF_STRATEGY[n]
+          unless st.nil?
+            @csrf_strategies[route.controller_path] = st.to_s
+            break
+          end
+        end
         skipped = []
         CALLBACKS.each do |cb|
           next unless chain.include?(cb.owner) && cb.kind == "skip" && cb.applies_to?(action)
@@ -81,18 +155,35 @@ module Facet
           route.after << cb.name.to_sym if cb.kind == "after"
         end
         RATE_LIMITS.each { |rl| route.rate_limits << rl if chain.include?(rl.owner) && rl.applies_to?(action) }
+        BASIC_AUTH_RULES.reverse_each do |ba|
+          next unless chain.include?(ba.owner) && ba.applies_to?(action)
+          t = @basic_auth
+          if t.nil?
+            t = {}
+            @basic_auth = t
+          end
+          key = route.controller_path + "#" + action
+          t[key] = ba unless t.key?(key)
+        end
         # Later declarations win, as in Rails; a subclass body runs after its
         # parent's, so its handlers come first.
         RESCUE_RULES.reverse_each { |r| route.rescues << r if chain.include?(r.owner) }
       end
+      hosts = ENV["FACET_HOSTS"]
+      allow_hosts(hosts.split(",")) if hosts && !hosts.strip.empty?
       @booted = true
     end
 
     #: (Facet::Request) -> Facet::Response
     def call(request)
       t0 = @log_requests ? Native.facet_now_ms : 0
+      ah = @allowed_hosts
+      if ah && !App.host_allowed?(request.host_name, ah)
+        return error_response(403, "Blocked host: #{request.host_name}", request)
+      end
       cors = @cors
       response = cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
+      request.cleanup_uploads
       if @log_requests
         Facet.log("#{request.request_method} #{request.target} -> #{response.status} (#{Native.facet_now_ms - t0}ms)")
       end
@@ -137,12 +228,22 @@ module Facet
     def dispatch(request)
       verb = request.request_method
       # HTML forms tunnel PATCH/PUT/DELETE through POST with `_method`.
-      if verb == "POST" && !request.body.empty? && request.content_type == "application/x-www-form-urlencoded"
-        form = Params.parse_query(request.body, Params.table)
-        override = form["_method"]
+      if verb == "POST" && !request.body.empty?
+        ct = request.content_type
+        override = nil
+        if ct == "application/x-www-form-urlencoded"
+          override = Params.parse_query(request.body, Params.table)["_method"]
+        elsif ct == "multipart/form-data"
+          override = request.multipart.fields["_method"]
+        end
         verb = override.upcase if override && %w[PATCH PUT DELETE].include?(override.upcase)
       end
       path = request.path
+      hook = @hook
+      if hook && path.start_with?(hook.prefix)
+        hr = hook.call(request)
+        return hr if hr
+      end
       unless ASSETS.empty?
         asset = ASSETS[path]
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
@@ -151,7 +252,20 @@ module Facet
       route_params = nil
       if route.nil?
         rp = Params.table
-        route = @router.dynamic_route(verb, path, rp)
+        # "/posts/1.json": route without the format suffix, as Rails'
+        # "(.:format)" does, and remember the format for respond_to.
+        fmt = Request.path_format(path)
+        if fmt
+          bare = path[0, path.rindex(".").to_i].to_s
+          route = @router.static_route(verb, bare)
+          route = @router.dynamic_route(verb, bare, rp) if route.nil?
+          if route
+            request.format = fmt
+          else
+            rp = Params.table
+          end
+        end
+        route = @router.dynamic_route(verb, path, rp) if route.nil?
         if route.nil?
           spa = @router.spa
           if !spa.empty? && (verb == "GET" || verb == "HEAD") && !request.wants_json?
@@ -174,6 +288,8 @@ module Facet
       error_response(404, e.message.empty? ? "Not Found" : e.message, request)
     rescue BadRequest => e
       error_response(400, e.message, request)
+    rescue PayloadTooLarge => e
+      error_response(413, e.message, request)
     rescue Unauthorized => e
       error_response(401, e.message.empty? ? "Unauthorized" : e.message, request)
     rescue Forbidden => e
@@ -210,5 +326,10 @@ module Facet
       end
       r
     end
+  end
+
+  # Facet.allow_hosts "example.com", ".example.com"  (see App#allow_hosts)
+  def self.allow_hosts(*hosts)
+    APP.allow_hosts(hosts.map(&:to_s))
   end
 end

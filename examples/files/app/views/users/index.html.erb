@@ -1,0 +1,10 @@
+<h1>Users</h1>
+<ul>
+<% @users.each do |u| %>
+  <li>
+    <% if u.avatar.attached? %><img src="<%= u.avatar.variant(resize: "32x32").url %>" alt="" width="32"><% end %>
+    <%= link_to u.name, user_path(u) %> (<%= pluralize(u.photos.count, "photo") %>)
+  </li>
+<% end %>
+</ul>
+<p><%= link_to "New user", new_user_path %></p>

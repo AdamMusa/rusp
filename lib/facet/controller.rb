@@ -7,6 +7,78 @@ module Facet
   class Unauthorized < Error; end
   class Forbidden < Error; end
   class DoubleRenderError < Error; end
+  class UnsafeRedirectError < Error; end
+  class PayloadTooLarge < Error; end
+
+  # http_basic_authenticate_with name:, password: -- resolved per route at boot.
+  class BasicAuthRule
+    attr_reader :owner, :name, :password, :realm
+
+    def initialize(owner, name, password, realm, only, except)
+      @owner = owner
+      @name = name
+      @password = password
+      @realm = realm
+      @only = only
+      @except = except
+    end
+
+    def applies_to?(action)
+      return false if !@only.empty? && !@only.include?(action)
+      return false if @except.include?(action)
+      true
+    end
+  end
+
+  BASIC_AUTH_RULES = []
+  # Controller name -> "token" | "header_only" | "header_or_legacy_token"
+  CSRF_STRATEGY = {}
+
+  # respond_to's collector: records each declared format and its block;
+  # the controller then runs the one the client prefers.
+  class FormatCollector
+    attr_reader :formats
+
+    def initialize
+      @formats = [:html]
+      @formats.pop
+      @blocks = []
+    end
+
+    def html(&block); add(:html, block); end
+    def json(&block); add(:json, block); end
+    def xml(&block);  add(:xml, block); end
+    def text(&block); add(:text, block); end
+    def csv(&block);  add(:csv, block); end
+    def js(&block);   add(:js, block); end
+    def any(&block);  add(:any, block); end
+
+    def add(fmt, block)
+      @formats << fmt
+      @blocks << block
+      nil
+    end
+
+    def block_for(fmt)
+      i = @formats.index(fmt)
+      i.nil? ? nil : @blocks[i]
+    end
+
+    # The first format the client accepts, in the client's order of
+    # preference; */* takes the first one declared.
+    def pick(wanted)
+      wanted.each do |w|
+        if w == :any
+          return @formats.first unless @formats.empty?
+        elsif @formats.include?(w)
+          return w
+        elsif @formats.include?(:any)
+          return :any
+        end
+      end
+      nil
+    end
+  end
 
   # A callback declared in a controller body (before_action and friends).
   # Declarations are recorded here and resolved per route at boot, so a
@@ -75,8 +147,27 @@ module Facet
       CSRF_PROTECTED[self.name.to_s] = true
     end
 
+    #
+    # using: :token (default) checks the authenticity token;
+    # using: :header_only trusts the browser's Sec-Fetch-Site header instead
+    # (same-origin passes; cross-site and same-site are refused; without the
+    # header, the Origin header must match the Host) -- no tokens in forms,
+    # as in Rails 8 and Campfire;
+    # using: :header_or_legacy_token uses the header when the browser sends
+    # it and falls back to the token when it does not.
+    def self.protect_from_forgery(with: :exception, using: :token)
+      CSRF_PROTECTED[self.name.to_s] = true
+      CSRF_STRATEGY[self.name.to_s] = using.to_s
+    end
+
     def self.skip_forgery_protection
       CSRF_PROTECTED[self.name.to_s] = false
+    end
+
+    # http_basic_authenticate_with name: "admin", password: ENV["ADMIN_PASSWORD"], except: [:index]
+    def self.http_basic_authenticate_with(name:, password:, realm: "Application", only: nil, except: nil)
+      BASIC_AUTH_RULES << BasicAuthRule.new(self.name.to_s, name.to_s, password.to_s, realm.to_s,
+                                            Controller.names(only), Controller.names(except))
     end
 
     # Builds a controller for one request. Called on the route's class as a
@@ -106,6 +197,14 @@ module Facet
       @session = nil
       @flash = nil
       begin
+        unless BASIC_AUTH_RULES.empty?
+          ba = APP.basic_auth_rule(route)
+          if ba && !facet_basic_auth_ok?(ba)
+            request_http_basic_authentication(ba.realm)
+            facet_finalize
+            return @response
+          end
+        end
         verify_authenticity_token if route.csrf && !request.get? && !request.head?
         if !route.rate_limits.empty? && facet_rate_limited?(route)
           facet_finalize
@@ -227,26 +326,209 @@ module Facet
       SafeString.new(out)
     end
 
-    def head(status, location: nil)
+    # head :created, location: post_path(@post)
+    # head :no_content, "X-Request-Id" => id
+    def head(status, location: nil, **extra)
       raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
       @response.status = Response.code_for(status)
       @response.body = ""
       @response.content_type = ""
       @response.headers["Location"] = location.to_s unless location.nil?
+      extra.each { |k, v| @response.headers[k.to_s] = v.to_s }
       @performed = true
       @response
     end
 
+    # The response status, settable before (or instead of) rendering:
+    #   self.status = :accepted
+    def status
+      @response.status
+    end
+
+    def status=(code)
+      @response.status = Response.code_for(code)
+    end
+
+    def response_body
+      @response.body
+    end
+
     # redirect_to posts_path, notice: "Saved"
-    def redirect_to(url, status: :found, notice: nil, alert: nil)
+    # A URL on another host raises UnsafeRedirectError (an open redirect)
+    # unless allow_other_host: true says it is meant.
+    def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false)
+      target = url.is_a?(Record) ? Facet.path_for(url) : url.to_s
+      if !allow_other_host && !Facet.same_host_url?(target, request.host.to_s)
+        raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
+      end
       flash[:notice] = notice unless notice.nil?
       flash[:alert] = alert unless alert.nil?
-      target = url.is_a?(Record) ? Facet.path_for(url) : url.to_s
       head(status, location: target)
     end
 
-    def redirect_back(fallback_location: "/", **opts)
-      redirect_to(request["referer"] || fallback_location, **opts)
+    # Back to the Referer when it is this site, else to the fallback.
+    def redirect_back(fallback_location: "/", allow_other_host: false, **opts)
+      ref = request["referer"].to_s
+      target = ref.empty? || (!allow_other_host && !Facet.same_host_url?(ref, request.host.to_s)) ? fallback_location : ref
+      redirect_to(target, allow_other_host: allow_other_host, **opts)
+    end
+
+    def redirect_back_or_to(fallback_location, **opts)
+      redirect_back(fallback_location: fallback_location, **opts)
+    end
+
+    # ---- content negotiation -------------------------------------------------------
+
+    # respond_to do |format|
+    #   format.html                          # renders the action's template
+    #   format.json { render json: @post }
+    # end
+    # The format comes from a path suffix (/posts/1.json) or the Accept
+    # header; one nobody declared is a 406.
+    def respond_to
+      c = FormatCollector.new
+      yield c
+      fmt = c.pick(request.path_format_or_accept)
+      if fmt.nil?
+        head(:not_acceptable)
+        return nil
+      end
+      @facet_format = fmt
+      blk = c.block_for(fmt)
+      if blk
+        blk.call
+      elsif fmt == :html || (fmt == :any && VIEWS.key?(@controller_path + "/" + @action_name))
+        render(@action_name) if VIEWS.key?(@controller_path + "/" + @action_name)
+      end
+      nil
+    end
+
+    # ---- HTTP caching ----------------------------------------------------------------
+
+    # fresh_when @post  /  fresh_when etag: [@post, current_user.id], last_modified: @post.updated_at
+    # Sets ETag / Last-Modified and answers 304 Not Modified (with no body)
+    # when the client's cached copy is still current.
+    def fresh_when(record = nil, etag: nil, last_modified: nil, public: false)
+      tag = ""
+      unless record.nil?
+        tag = Facet.weak_etag(Facet.record_cache_key(record))
+      end
+      tag = Facet.weak_etag(etag.to_s) unless etag.nil?
+      h = @response.headers
+      h["ETag"] = tag unless tag.empty?
+      lm = last_modified.nil? ? nil : Facet.to_utc_time(last_modified)
+      h["Last-Modified"] = lm.httpdate if lm
+      h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
+      head(:not_modified) if facet_fresh?(tag, lm)
+      nil
+    end
+
+    # if stale?(@post) ... render ... end   (false after answering 304)
+    def stale?(record = nil, etag: nil, last_modified: nil, public: false)
+      fresh_when(record, etag: etag, last_modified: last_modified, public: public)
+      !@performed
+    end
+
+    def facet_fresh?(tag, lm)
+      inm = request["if-none-match"]
+      if inm
+        return !tag.empty? && Facet.etag_matches?(inm, tag)
+      end
+      ims = request["if-modified-since"]
+      return false if ims.nil? || lm.nil?
+      t = Facet.parse_httpdate(ims)
+      !t.nil? && lm.to_i <= t.to_i
+    end
+
+    # expires_in 3600, public: true  -> Cache-Control: max-age=3600, public
+    def expires_in(seconds, public: false, must_revalidate: false, immutable: false)
+      v = "max-age=#{seconds.to_i}, #{public ? "public" : "private"}"
+      v += ", must-revalidate" if must_revalidate
+      v += ", immutable" if immutable
+      @response.headers["Cache-Control"] = v
+    end
+
+    def expires_now
+      @response.headers["Cache-Control"] = "no-cache, no-store"
+    end
+
+    # ---- files ------------------------------------------------------------------------
+
+    # send_data csv, filename: "report.csv", type: "text/csv"
+    # Supports Range (206) and If-None-Match (304) like send_file.
+    def send_data(data, filename: nil, type: nil, disposition: "attachment", status: 200)
+      raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
+      fname = filename.nil? ? "" : filename.to_s
+      ctype = type.nil? ? (fname.empty? ? "application/octet-stream" : Facet.mime_type(fname)) : Facet.content_type_for(type.to_s)
+      bytes = data.to_s
+      @response.status = Response.code_for(status)
+      etag = "\"" + Digest::SHA256.hexdigest(bytes)[0, 32] + "\""
+      @response.deliver(request, bytes, nil, ctype, disposition.to_s, fname, etag)
+      @performed = true
+      @response
+    end
+
+    # send_file "/srv/reports/q3.pdf", disposition: "inline"
+    # Missing files are a 404. Only the requested range is read from disk.
+    def send_file(path, filename: nil, type: nil, disposition: "attachment", status: 200)
+      raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
+      p = path.to_s
+      raise NotFound, "file not found" unless File.file?(p)
+      fname = filename.nil? ? File.basename(p) : filename.to_s
+      ctype = type.nil? ? Facet.mime_type(fname) : Facet.content_type_for(type.to_s)
+      etag = "\"" + File.size(p).to_s(16) + "-" + File.mtime(p).to_i.to_s(16) + "\""
+      @response.status = Response.code_for(status)
+      @response.headers["Last-Modified"] = File.mtime(p).httpdate
+      @response.deliver(request, nil, p, ctype, disposition.to_s, fname, etag)
+      @performed = true
+      @response
+    end
+
+    # ---- HTTP Basic authentication -----------------------------------------------------
+
+    def facet_basic_auth_ok?(rule)
+      cred = http_basic_credentials
+      return false if cred.nil?
+      # Compare digests so neither the length nor the content leaks.
+      u = Facet.secure_compare(Digest::SHA256.hexdigest(cred[0]), Digest::SHA256.hexdigest(rule.name))
+      p = Facet.secure_compare(Digest::SHA256.hexdigest(cred[1]), Digest::SHA256.hexdigest(rule.password))
+      u && p
+    end
+
+    # [user, password] from an "Authorization: Basic" header, or nil.
+    #: () -> Array[String]?
+    def http_basic_credentials
+      auth = request["authorization"].to_s
+      return nil unless auth[0, 6].to_s.downcase == "basic "
+      decoded = begin
+        Base64.decode64(auth[6..].to_s.strip)
+      rescue ArgumentError
+        ""
+      end
+      decoded = decoded.force_encoding(Encoding::UTF_8)
+      colon = decoded.index(":")
+      return nil if colon.nil?
+      [decoded[0, colon].to_s, decoded[(colon + 1)..].to_s]
+    end
+
+    # authenticate_with_http_basic { |user, password| User.find_by(...)&.authenticate(password) }
+    # Yields the decoded credentials; nil when the request carries none.
+    def authenticate_with_http_basic
+      cred = http_basic_credentials
+      return nil if cred.nil?
+      yield cred[0], cred[1]
+    end
+
+    def request_http_basic_authentication(realm = "Application", message = nil)
+      @response.headers["WWW-Authenticate"] = "Basic realm=\"#{realm.to_s.gsub("\"", "")}\""
+      render plain: (message || "HTTP Basic: Access denied.\n").to_s, status: :unauthorized
+    end
+
+    def authenticate_or_request_with_http_basic(realm = "Application", message = nil)
+      ok = authenticate_with_http_basic { |u, p| yield u, p }
+      return ok if ok
+      request_http_basic_authentication(realm, message)
+      false
     end
 
     def performed?
@@ -297,6 +579,21 @@ module Facet
     end
 
     def verify_authenticity_token
+      strategy = APP.csrf_strategy(@controller_path)
+      if strategy != "token"
+        site = request["sec-fetch-site"]
+        if site
+          return if site == "same-origin" || site == "none"
+          raise InvalidAuthenticityToken, "Cross-origin request refused (Sec-Fetch-Site: #{site})."
+        end
+        if strategy == "header_only" || strategy == "header"
+          origin = request["origin"]
+          if origin && Facet.same_host_url?(origin + "/", request.host.to_s)
+            return
+          end
+          raise InvalidAuthenticityToken, "Can't verify the request's origin (no Sec-Fetch-Site or matching Origin header)."
+        end
+      end
       expected = session["_csrf_token"].to_s
       given = (params["authenticity_token"] || request["x-csrf-token"]).to_s
       ok = !expected.empty? && Facet.secure_compare(given, expected)
@@ -334,7 +631,7 @@ module Facet
 
     # <%= form_with model: @post do |f| %> ... <% end %>
     # (the template compiler passes the output buffer as the first argument)
-    def form_with(__o, model: nil, url: nil, method: nil, scope: nil)
+    def form_with(__o, model: nil, url: nil, method: nil, scope: nil, multipart: false)
       target = url
       verb = method
       if model
@@ -343,7 +640,8 @@ module Facet
       end
       verb ||= :post
       m = verb.to_s.downcase
-      __o << "<form method=\"#{m == "get" ? "get" : "post"}\" action=\"#{Facet.escape_html(target.to_s)}\">"
+      enc = multipart ? " enctype=\"multipart/form-data\"" : ""
+      __o << "<form method=\"#{m == "get" ? "get" : "post"}\" action=\"#{Facet.escape_html(target.to_s)}\"#{enc}>"
       __o << "<input type=\"hidden\" name=\"_method\" value=\"#{m}\">" unless m == "get" || m == "post"
       __o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{form_authenticity_token}\">" unless m == "get"
       sc = scope ? scope.to_s : (model ? Record.underscore(model.class.name.to_s.split("::").last.to_s) : "")
@@ -422,6 +720,70 @@ module Facet
     def respond_to_missing?(name, include_private = false)
       n = name.to_s
       ((n.end_with?("_path") || n.end_with?("_url")) && NAMED_ROUTES.key?(n.sub(/_(path|url)\z/, ""))) || super
+    end
+  end
+
+  # Is `url` a path on this site, or an absolute URL whose authority is
+  # `host`? Scheme-relative ("//evil.com"), backslash tricks ("/\\evil.com")
+  # and other schemes (javascript:) count as other hosts.
+  #: (String, String) -> bool
+  def self.same_host_url?(url, host)
+    u = url.strip
+    return true if u.empty?
+    if u.start_with?("/")
+      return false if u.start_with?("//") || u.start_with?("/\\")
+      return true
+    end
+    m = u.match(/\A([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\\]*)/)
+    if m
+      scheme = m[1].to_s.downcase
+      return false unless scheme == "http" || scheme == "https"
+      auth = m[2].to_s.downcase
+      at = auth.rindex("@")
+      auth = auth[(at + 1)..].to_s if at
+      return auth == host.downcase && !host.empty?
+    end
+    # A relative path ("edit") or anything with a scheme but no authority.
+    !u.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*:/)
+  end
+
+  # A Record's cache key: "Post/5-2026-12-22 10:00:00".
+  def self.record_cache_key(record)
+    "#{record.class.name}/#{record.to_param}-#{record.read_attribute("updated_at")}"
+  end
+
+  #: (String) -> String
+  def self.weak_etag(source)
+    "W/\"" + Digest::MD5.hexdigest(source) + "\""
+  end
+
+  # A Time, or a database timestamp ("2026-12-22 10:00:00", UTC), as UTC.
+  def self.to_utc_time(v)
+    s = v.to_s
+    m = s.match(/(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)(?:\.\d+)?\s*(Z|UTC|[+-]\d\d:?\d\d)?/)
+    return nil if m.nil?
+    t = Time.utc(m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i)
+    off = m[7].to_s
+    if off.start_with?("+") || off.start_with?("-")
+      digits = off.delete(":")
+      secs = digits[1, 2].to_s.to_i * 3600 + digits[3, 2].to_s.to_i * 60
+      t = off.start_with?("+") ? t - secs : t + secs
+    end
+    t
+  end
+
+  # :json -> "application/json; charset=utf-8"; a full type passes through.
+  #: (String) -> String
+  def self.content_type_for(type)
+    return type if type.include?("/")
+    case type
+    when "json" then CT_JSON
+    when "html" then CT_HTML
+    when "text" then CT_PLAIN
+    when "csv" then "text/csv; charset=utf-8"
+    when "xml" then "application/xml"
+    when "pdf" then "application/pdf"
+    else Facet.mime_type("x." + type)
     end
   end
 
