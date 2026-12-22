@@ -10,6 +10,8 @@
 #
 # Helpers here are only ever called from views (and actions), never on the
 # HTTP hot path.
+require_relative "escape"
+
 module Facet
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
   ASSET_PATHS = Params.table

@@ -592,7 +592,7 @@ module Facet
         next if !drop.empty? && sql.include?(drop)
         begin
           DB.execute(sql)
-        rescue SQLite3::SQLException
+        rescue SQLError
           nil # an index on a column that no longer exists
         end
       end
@@ -720,6 +720,7 @@ module Facet
       run_db_command(cmd)
       exit(0)
     end
+    return 0 if DB.readonly?
     n = 0
     n = migrate! if migrate && !MIGRATIONS.empty?
     Record.ensure_search_indexes! if migrate

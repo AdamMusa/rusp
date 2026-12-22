@@ -518,6 +518,7 @@ module Facet
   end
 
   def self.jobs_enabled?
+    return false if DB.readonly? # nowhere to keep a queue
     !JOB_CLASSES.empty? || !RUNNER_HOOKS.empty?
   end
 
@@ -534,7 +535,7 @@ module Facet
 
   def self.boot_database(migrate)
     n = facet_boot_database_without_jobs(migrate)
-    Jobs.setup!
+    Jobs.setup! unless DB.readonly? # a read-only database holds no job queue
     n
   end
 end

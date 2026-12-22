@@ -1,0 +1,600 @@
+# Facet::SQLite -- Facet's own binding to SQLite's C API.
+#
+# The database engine is the SQLite amalgamation vendored in
+# vendor/sqlite (public domain), compiled once into
+# build/sqlite/libfacet_sqlite3.a by the `facet` CLI (cli/build.sh, or the
+# first `facet build`) and linked into every database app with
+# `spinel --link`. It is built with SQLITE_THREADSAFE=0 (each worker
+# process is single-threaded; multi-loop workers serialize every call with
+# Facet.synchronize), FTS5, WAL with synchronous=NORMAL by default, no
+# double-quoted string literals, no memory statistics and no loadable
+# extensions.
+#
+# Why not Spinel's bundled `sqlite3` package (the gem's API):
+# * it holds a Mutex (fork tracking), so every database app linked the
+#   threaded Spinel runtime, whose per-frame thread bookkeeping cost ~9% of
+#   request CPU;
+# * it links the system libsqlite3, which on macOS calls Apple's
+#   os_signpost logging -- not fork-safe: workers forked from a master
+#   that had opened a database crashed in openDatabase;
+# * every row came back as a Hash; here the ORM reads typed columns
+#   straight off the statement into a record's slots.
+#
+# Handles (sqlite3 *, sqlite3_stmt *) cross into Ruby as Integers, so they
+# can live in ordinary ivars and Hashes (the statement cache).
+module Facet
+  # Errors from SQLite, by primary result code.
+  class SQLiteError < Error
+    attr_reader :code
+    def initialize(msg = "SQLite error", code = 1)
+      super(msg)
+      @code = code
+    end
+  end
+  # UNIQUE / NOT NULL / CHECK / FOREIGN KEY violations (SQLITE_CONSTRAINT).
+  class ConstraintError < SQLiteError; end
+  # The database is locked by another connection (SQLITE_BUSY / SQLITE_LOCKED)
+  # for longer than the busy timeout.
+  class BusyError < SQLiteError; end
+  # A statement SQLite cannot prepare: a syntax error, an unknown table or column.
+  class SQLError < SQLiteError; end
+  # A database file that cannot be opened (SQLITE_CANTOPEN), or is not one.
+  class CantOpenError < SQLiteError; end
+
+  module SQLite
+    ffi_lib "facet_sqlite3"
+    ffi_source <<~C
+      #include <stdint.h>
+      #include <string.h>
+      #include <stdlib.h>
+      /* The parts of sqlite3.h this binding uses, declared here so the
+         generated program needs no include path (vendor/sqlite/sqlite3.h
+         is the reference). */
+      typedef struct sqlite3 sqlite3;
+      typedef struct sqlite3_stmt sqlite3_stmt;
+      typedef long long facet_sq_i64;
+      extern int sqlite3_open_v2(const char *, sqlite3 **, int, const char *);
+      extern int sqlite3_close_v2(sqlite3 *);
+      extern int sqlite3_extended_result_codes(sqlite3 *, int);
+      extern int sqlite3_busy_timeout(sqlite3 *, int);
+      extern int sqlite3_exec(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **);
+      extern int sqlite3_prepare_v3(sqlite3 *, const char *, int, unsigned int, sqlite3_stmt **, const char **);
+      extern int sqlite3_step(sqlite3_stmt *);
+      extern int sqlite3_reset(sqlite3_stmt *);
+      extern int sqlite3_clear_bindings(sqlite3_stmt *);
+      extern int sqlite3_finalize(sqlite3_stmt *);
+      extern int sqlite3_bind_int64(sqlite3_stmt *, int, facet_sq_i64);
+      extern int sqlite3_bind_double(sqlite3_stmt *, int, double);
+      extern int sqlite3_bind_text(sqlite3_stmt *, int, const char *, int, void (*)(void *));
+      extern int sqlite3_bind_blob(sqlite3_stmt *, int, const void *, int, void (*)(void *));
+      extern int sqlite3_bind_null(sqlite3_stmt *, int);
+      extern int sqlite3_bind_parameter_count(sqlite3_stmt *);
+      extern int sqlite3_column_count(sqlite3_stmt *);
+      extern int sqlite3_column_type(sqlite3_stmt *, int);
+      extern facet_sq_i64 sqlite3_column_int64(sqlite3_stmt *, int);
+      extern double sqlite3_column_double(sqlite3_stmt *, int);
+      extern const unsigned char *sqlite3_column_text(sqlite3_stmt *, int);
+      extern const void *sqlite3_column_blob(sqlite3_stmt *, int);
+      extern int sqlite3_column_bytes(sqlite3_stmt *, int);
+      extern const char *sqlite3_column_name(sqlite3_stmt *, int);
+      extern const char *sqlite3_column_decltype(sqlite3_stmt *, int);
+      extern int sqlite3_stmt_readonly(sqlite3_stmt *);
+      extern int sqlite3_changes(sqlite3 *);
+      extern facet_sq_i64 sqlite3_last_insert_rowid(sqlite3 *);
+      extern int sqlite3_errcode(sqlite3 *);
+      extern int sqlite3_extended_errcode(sqlite3 *);
+      extern const char *sqlite3_errmsg(sqlite3 *);
+      extern int sqlite3_get_autocommit(sqlite3 *);
+      extern const char *sqlite3_libversion(void);
+      extern int sqlite3_threadsafe(void);
+      extern int sqlite3_compileoption_used(const char *);
+
+      #define FACET_SQ_TRANSIENT ((void (*)(void *))-1)
+      #define FACET_SQ_DB(h) ((sqlite3 *)(intptr_t)(h))
+      #define FACET_SQ_ST(h) ((sqlite3_stmt *)(intptr_t)(h))
+
+      /* Opens a database; answers the handle, or 0 when SQLite could not
+         even allocate one. A failed open still answers a handle: the caller
+         reads the error from it, then closes it. */
+      long facet_sq_open(const char *path, long flags) {
+        sqlite3 *db = NULL;
+        sqlite3_open_v2(path, &db, (int)flags, NULL);
+        if (db) sqlite3_extended_result_codes(db, 1);
+        return (long)(intptr_t)db;
+      }
+      long facet_sq_close(long db) { return sqlite3_close_v2(FACET_SQ_DB(db)); }
+      long facet_sq_busy_timeout(long db, long ms) { return sqlite3_busy_timeout(FACET_SQ_DB(db), (int)ms); }
+      long facet_sq_exec(long db, const char *sql) { return sqlite3_exec(FACET_SQ_DB(db), sql, NULL, NULL, NULL); }
+      long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
+      const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
+      long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
+      long facet_sq_last_insert_rowid(long db) { return (long)sqlite3_last_insert_rowid(FACET_SQ_DB(db)); }
+      long facet_sq_autocommit(long db) { return sqlite3_get_autocommit(FACET_SQ_DB(db)); }
+
+      /* A persistent prepared statement (it is cached for the life of the
+         connection), or 0; *tail is not needed: one statement per call. */
+      long facet_sq_prepare(long db, const char *sql, long len) {
+        sqlite3_stmt *st = NULL;
+        int rc = sqlite3_prepare_v3(FACET_SQ_DB(db), sql, (int)len, 0x01 /* SQLITE_PREPARE_PERSISTENT */, &st, NULL);
+        if (rc != 0 || !st) { if (st) sqlite3_finalize(st); return 0; }
+        return (long)(intptr_t)st;
+      }
+      long facet_sq_step(long st) { return sqlite3_step(FACET_SQ_ST(st)); }
+      /* Ready for the next execution: reset, and bindings cleared. */
+      long facet_sq_reset(long st) {
+        int rc = sqlite3_reset(FACET_SQ_ST(st));
+        sqlite3_clear_bindings(FACET_SQ_ST(st));
+        return rc;
+      }
+      long facet_sq_finalize(long st) { return sqlite3_finalize(FACET_SQ_ST(st)); }
+      long facet_sq_bind_int(long st, long i, long v) { return sqlite3_bind_int64(FACET_SQ_ST(st), (int)i, (facet_sq_i64)v); }
+      long facet_sq_bind_double(long st, long i, double v) { return sqlite3_bind_double(FACET_SQ_ST(st), (int)i, v); }
+      long facet_sq_bind_text(long st, long i, const char *s, long n) {
+        return sqlite3_bind_text(FACET_SQ_ST(st), (int)i, s, (int)n, FACET_SQ_TRANSIENT);
+      }
+      long facet_sq_bind_blob(long st, long i, const char *s, long n) {
+        return sqlite3_bind_blob(FACET_SQ_ST(st), (int)i, s, (int)n, FACET_SQ_TRANSIENT);
+      }
+      long facet_sq_bind_null(long st, long i) { return sqlite3_bind_null(FACET_SQ_ST(st), (int)i); }
+      long facet_sq_param_count(long st) { return sqlite3_bind_parameter_count(FACET_SQ_ST(st)); }
+      long facet_sq_column_count(long st) { return sqlite3_column_count(FACET_SQ_ST(st)); }
+      long facet_sq_readonly(long st) { return sqlite3_stmt_readonly(FACET_SQ_ST(st)); }
+      const char *facet_sq_column_name(long st, long i) {
+        const char *n = sqlite3_column_name(FACET_SQ_ST(st), (int)i);
+        return n ? n : "";
+      }
+      const char *facet_sq_column_decltype(long st, long i) {
+        const char *n = sqlite3_column_decltype(FACET_SQ_ST(st), (int)i);
+        return n ? n : "";
+      }
+      /* 1 INTEGER, 2 FLOAT, 3 TEXT, 4 BLOB, 5 NULL */
+      long facet_sq_column_type(long st, long i) { return sqlite3_column_type(FACET_SQ_ST(st), (int)i); }
+      long facet_sq_column_int(long st, long i) { return (long)sqlite3_column_int64(FACET_SQ_ST(st), (int)i); }
+      double facet_sq_column_double(long st, long i) { return sqlite3_column_double(FACET_SQ_ST(st), (int)i); }
+      /* TEXT is NUL-terminated and UTF-8: a :str return copies it. */
+      const char *facet_sq_column_text(long st, long i) {
+        const unsigned char *p = sqlite3_column_text(FACET_SQ_ST(st), (int)i);
+        return p ? (const char *)p : "";
+      }
+      /* A BLOB, binary-safe (its length rides sp_ffi_bin_len). */
+      const char *facet_sq_column_blob(long st, long i) {
+        const void *p = sqlite3_column_blob(FACET_SQ_ST(st), (int)i);
+        int n = sqlite3_column_bytes(FACET_SQ_ST(st), (int)i);
+        sp_ffi_bin_len = p ? n : 0;
+        return p ? (const char *)p : "";
+      }
+      const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
+      long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
+      long facet_sq_option(const char *name) { return sqlite3_compileoption_used(name); }
+    C
+
+    ffi_func :facet_sq_open, [:str, :long], :long
+    ffi_func :facet_sq_close, [:long], :long
+    ffi_func :facet_sq_busy_timeout, [:long, :long], :long
+    ffi_func :facet_sq_exec, [:long, :str], :long
+    ffi_func :facet_sq_errcode, [:long], :long
+    ffi_func :facet_sq_errmsg, [:long], :str
+    ffi_func :facet_sq_changes, [:long], :long
+    ffi_func :facet_sq_last_insert_rowid, [:long], :long
+    ffi_func :facet_sq_autocommit, [:long], :long
+    ffi_func :facet_sq_prepare, [:long, :str, :long], :long
+    ffi_func :facet_sq_step, [:long], :long
+    ffi_func :facet_sq_reset, [:long], :long
+    ffi_func :facet_sq_finalize, [:long], :long
+    ffi_func :facet_sq_bind_int, [:long, :long, :long], :long
+    ffi_func :facet_sq_bind_double, [:long, :long, :double], :long
+    ffi_func :facet_sq_bind_text, [:long, :long, :str, :long], :long
+    ffi_func :facet_sq_bind_blob, [:long, :long, :str, :long], :long
+    ffi_func :facet_sq_bind_null, [:long, :long], :long
+    ffi_func :facet_sq_param_count, [:long], :long
+    ffi_func :facet_sq_column_count, [:long], :long
+    ffi_func :facet_sq_readonly, [:long], :long
+    ffi_func :facet_sq_column_name, [:long, :long], :str
+    ffi_func :facet_sq_column_decltype, [:long, :long], :str
+    ffi_func :facet_sq_column_type, [:long, :long], :long
+    ffi_func :facet_sq_column_int, [:long, :long], :long
+    ffi_func :facet_sq_column_double, [:long, :long], :double
+    ffi_func :facet_sq_column_text, [:long, :long], :str
+    ffi_func :facet_sq_column_blob, [:long, :long], :binstr
+    ffi_func :facet_sq_libversion, [], :str
+    ffi_func :facet_sq_threadsafe, [], :long
+    ffi_func :facet_sq_option, [:str], :long
+
+    OK = 0
+    ROW = 100
+    DONE = 101
+    # sqlite3_open_v2 flags
+    OPEN_READONLY = 0x01
+    OPEN_READWRITE = 0x02
+    OPEN_CREATE = 0x04
+    OPEN_URI = 0x40
+    OPEN_NOMUTEX = 0x8000
+    OPEN_EXRESCODE = 0x02000000
+    # column types
+    INTEGER = 1
+    FLOAT = 2
+    TEXT = 3
+    BLOB = 4
+    NULL = 5
+
+    def self.version
+      SQLite.facet_sq_libversion
+    end
+
+    # The Facet exception for a result code (primary code = low byte).
+    #: (Integer, String) -> Facet::SQLiteError
+    def self.error_for(code, msg)
+      case code & 0xff
+      when 19 then ConstraintError.new(msg, code)
+      when 5, 6 then BusyError.new(msg, code)
+      when 14, 26 then CantOpenError.new(msg, code)
+      when 1 then SQLError.new(msg, code)
+      else SQLiteError.new(msg, code)
+      end
+    end
+
+    # One prepared statement, cached by its connection for the connection's
+    # life. Not re-entrant: a statement is stepped to the end (or reset)
+    # before it runs again; Database#prepare hands out a fresh one while the
+    # cached one is busy (a query run from inside another's row loop).
+    class Statement
+      attr_reader :handle, :sql, :db
+      attr_accessor :busy
+      # What the ORM worked out about this statement's columns, for the
+      # model (by its TableInfo serial) that last loaded rows from it.
+      attr_accessor :load_key, :load_map
+
+      # @rbs @names: Array[String]?
+      # @rbs @load_map: Array[Integer]?
+
+      #: (Facet::SQLite::Database, Integer, String) -> void
+      def initialize(db, handle, sql)
+        @db = db
+        @handle = handle
+        @sql = sql
+        @busy = false
+        @ncols = -1
+        @names = nil
+        @load_key = -1
+        @load_map = nil
+      end
+
+      #: () -> Integer
+      def column_count
+        n = @ncols
+        if n < 0
+          n = SQLite.facet_sq_column_count(@handle)
+          @ncols = n
+        end
+        n
+      end
+
+      # Column names (as the result set has them), read once.
+      #: () -> Array[String]
+      def columns
+        l = @names
+        return l if l
+        out = [""]
+        out.clear
+        n = column_count
+        i = 0
+        while i < n
+          out << SQLite.facet_sq_column_name(@handle, i)
+          i += 1
+        end
+        @names = out
+        out
+      end
+
+      def readonly?
+        SQLite.facet_sq_readonly(@handle) != 0
+      end
+
+      # Binds positional values (1-based in SQLite): Integer, Float, String
+      # (an ASCII-8BIT String binds as a BLOB), true/false (1/0), nil, or
+      # anything else as its to_s.
+      def bind_all(values)
+        h = @handle
+        i = 0
+        n = values.size
+        while i < n
+          bind(i + 1, values[i])
+          i += 1
+        end
+        nil
+      end
+
+      def bind(i, v)
+        h = @handle
+        rc = 0
+        if v.nil?
+          rc = SQLite.facet_sq_bind_null(h, i)
+        elsif v.is_a?(Integer)
+          rc = SQLite.facet_sq_bind_int(h, i, v)
+        elsif v.is_a?(String)
+          rc = if v.encoding == Encoding::BINARY && !v.ascii_only?
+                 SQLite.facet_sq_bind_blob(h, i, v, v.bytesize)
+               else
+                 SQLite.facet_sq_bind_text(h, i, v, v.bytesize)
+               end
+        elsif v.is_a?(Float)
+          rc = SQLite.facet_sq_bind_double(h, i, v)
+        elsif v == true
+          rc = SQLite.facet_sq_bind_int(h, i, 1)
+        elsif v == false
+          rc = SQLite.facet_sq_bind_int(h, i, 0)
+        else
+          s = v.to_s
+          rc = SQLite.facet_sq_bind_text(h, i, s, s.bytesize)
+        end
+        @db.check(rc) if rc != 0
+        nil
+      end
+
+      # Advances to the next row: true for a row, false when done; raises
+      # the mapped Facet::SQLiteError on failure (the statement is reset).
+      #: () -> bool
+      def step
+        rc = SQLite.facet_sq_step(@handle)
+        return true if rc == ROW
+        return false if rc == DONE
+        SQLite.facet_sq_reset(@handle)
+        @busy = false
+        raise @db.error(rc)
+      end
+
+      def reset
+        SQLite.facet_sq_reset(@handle)
+        @busy = false
+        nil
+      end
+
+      #: (Integer) -> Integer
+      def type(i)
+        SQLite.facet_sq_column_type(@handle, i)
+      end
+
+      #: (Integer) -> Integer
+      def int(i)
+        SQLite.facet_sq_column_int(@handle, i)
+      end
+
+      #: (Integer) -> Float
+      def float(i)
+        SQLite.facet_sq_column_double(@handle, i)
+      end
+
+      #: (Integer) -> String
+      def text(i)
+        SQLite.facet_sq_column_text(@handle, i)
+      end
+
+      #: (Integer) -> String
+      def blob(i)
+        SQLite.facet_sq_column_blob(@handle, i)
+      end
+
+      # The column as the Ruby value SQLite's type says it is.
+      def value(i)
+        case SQLite.facet_sq_column_type(@handle, i)
+        when INTEGER then SQLite.facet_sq_column_int(@handle, i)
+        when FLOAT then SQLite.facet_sq_column_double(@handle, i)
+        when TEXT then SQLite.facet_sq_column_text(@handle, i)
+        when BLOB then SQLite.facet_sq_column_blob(@handle, i)
+        else nil
+        end
+      end
+
+      # Integer column, nil for NULL (a TEXT holding digits is converted).
+      #: (Integer) -> Integer?
+      def int_or_nil(i)
+        t = SQLite.facet_sq_column_type(@handle, i)
+        return nil if t == NULL
+        SQLite.facet_sq_column_int(@handle, i)
+      end
+
+      # TEXT column (or anything as its text), nil for NULL.
+      #: (Integer) -> String?
+      def text_or_nil(i)
+        t = SQLite.facet_sq_column_type(@handle, i)
+        return nil if t == NULL
+        SQLite.facet_sq_column_text(@handle, i)
+      end
+
+      def finalize
+        SQLite.facet_sq_finalize(@handle)
+        @handle = 0
+        nil
+      end
+    end
+
+    # A connection. Statements are prepared once per distinct SQL text and
+    # kept (SQLITE_PREPARE_PERSISTENT) until the connection closes.
+    class Database
+      attr_reader :path, :handle
+
+      # readonly: opens without write access (the file must exist).
+      def initialize(path, readonly: false, busy_timeout: 5000, wal: true, foreign_keys: true)
+        @path = path
+        @stmts = Database.stmt_table
+        flags = readonly ? OPEN_READONLY : (OPEN_READWRITE | OPEN_CREATE)
+        flags |= OPEN_URI if path.start_with?("file:")
+        h = SQLite.facet_sq_open(path, flags)
+        raise CantOpenError.new("out of memory opening #{path}", 7) if h == 0
+        @handle = h
+        rc = SQLite.facet_sq_errcode(h)
+        if rc != 0
+          e = SQLite.error_for(rc, "unable to open database file #{path}: " + SQLite.facet_sq_errmsg(h))
+          SQLite.facet_sq_close(h)
+          @handle = 0
+          raise e
+        end
+        SQLite.facet_sq_busy_timeout(h, busy_timeout)
+        unless readonly
+          exec("PRAGMA journal_mode = WAL") if wal
+          exec("PRAGMA synchronous = NORMAL")
+        end
+        exec("PRAGMA foreign_keys = ON") if foreign_keys
+      end
+
+      #: () -> Hash[String, Facet::SQLite::Statement]
+      def self.stmt_table
+        {}
+      end
+
+      def closed?
+        @handle == 0
+      end
+
+      # Finalizes every cached statement and closes the connection.
+      def close
+        return nil if @handle == 0
+        @stmts.each_value { |s| s.finalize }
+        @stmts.clear
+        SQLite.facet_sq_close(@handle)
+        @handle = 0
+        nil
+      end
+
+      # The cached statement for `sql` (prepared on first use). A statement
+      # still being stepped (nested use of the same SQL) gets a one-off
+      # copy, which `release` finalizes.
+      #: (String) -> Facet::SQLite::Statement
+      def prepare(sql)
+        s = @stmts[sql]
+        if s
+          return s unless s.busy
+          return Statement.new(self, prepare_handle(sql), sql)
+        end
+        s = Statement.new(self, prepare_handle(sql), sql)
+        @stmts[sql] = s
+        s
+      end
+
+      # Done with a statement from prepare: reset (cached) or finalized (one-off).
+      def release(st)
+        if @stmts[st.sql].equal?(st)
+          st.reset
+        else
+          st.finalize
+        end
+        nil
+      end
+
+      # Finalizes the cached statements (those not being stepped) once the
+      # cache holds more than `limit`.
+      def trim_cache(limit)
+        return nil if @stmts.size <= limit
+        keep = Database.stmt_table
+        @stmts.each do |sql, s|
+          if s.busy
+            keep[sql] = s
+          else
+            s.finalize
+          end
+        end
+        @stmts = keep
+        nil
+      end
+
+      def cached_statements
+        @stmts.size
+      end
+
+      #: (String) -> Integer
+      def prepare_handle(sql)
+        raise SQLiteError.new("database is closed", 21) if @handle == 0
+        h = SQLite.facet_sq_prepare(@handle, sql, sql.bytesize)
+        raise error(SQLite.facet_sq_errcode(@handle)) if h == 0
+        h
+      end
+
+      # Runs one or more statements (no binds, no rows).
+      def exec(sql)
+        rc = SQLite.facet_sq_exec(@handle, sql)
+        raise error(rc) if rc != 0
+        nil
+      end
+
+      # The SQLite exception for `rc` with this connection's message.
+      #: (Integer) -> Facet::SQLiteError
+      def error(rc)
+        code = SQLite.facet_sq_errcode(@handle)
+        code = rc if code == 0
+        SQLite.error_for(code, SQLite.facet_sq_errmsg(@handle))
+      end
+
+      def check(rc)
+        raise error(rc) if rc != 0
+        nil
+      end
+
+      def changes
+        SQLite.facet_sq_changes(@handle)
+      end
+
+      def last_insert_row_id
+        SQLite.facet_sq_last_insert_rowid(@handle)
+      end
+
+      # Not inside an explicit transaction.
+      def autocommit?
+        SQLite.facet_sq_autocommit(@handle) != 0
+      end
+
+      # Rows as Hashes keyed by column name (the generic, slower form; the
+      # ORM reads statements directly).
+      #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
+      def execute(sql, binds = [])
+        st = prepare(sql)
+        st.busy = true
+        out = Database.row_list
+        begin
+          st.bind_all(binds) unless binds.empty?
+          names = st.columns
+          n = names.size
+          while st.step
+            row = Database.new_row
+            i = 0
+            while i < n
+              row[names[i]] = st.value(i)
+              i += 1
+            end
+            out << row
+          end
+        ensure
+          release(st)
+        end
+        out
+      end
+
+      #: () -> Array[Hash[String, untyped]]
+      def self.row_list
+        l = [new_row]
+        l.clear
+        l
+      end
+
+      #: () -> Hash[String, untyped]
+      def self.new_row
+        h = { "" => nil }
+        h.delete("")
+        h
+      end
+
+      # The first column of the first row (or nil).
+      def get_first_value(sql, binds = [])
+        st = prepare(sql)
+        st.busy = true
+        v = nil
+        begin
+          st.bind_all(binds) unless binds.empty?
+          v = st.value(0) if st.step
+        ensure
+          release(st)
+        end
+        v
+      end
+    end
+  end
+end

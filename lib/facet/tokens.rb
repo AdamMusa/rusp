@@ -48,7 +48,7 @@ module Facet
     end
 
     def owner
-      Object.const_get(read_attribute("owner_type").to_s).find(read_attribute("owner_id"))
+      Record.model_class(read_attribute("owner_type").to_s).find(read_attribute("owner_id"))
     end
   end
 

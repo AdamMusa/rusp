@@ -173,8 +173,7 @@ module Facet
     def to_a
       l = @loaded
       return l if l
-      rows = DB.execute(to_sql(select_clause), query_binds)
-      out = rows.map { |row| @klass.instantiate(row) }
+      out = @klass.load_records(to_sql(select_clause), query_binds)
       Record.preload(out, @includes) unless @includes.empty?
       @loaded = out
       out
@@ -248,13 +247,13 @@ module Facet
       elsif @distinct
         expr = "DISTINCT " + (@select.empty? ? qcol("id") : @select)
       end
-      if @limit >= 0 || @offset >= 0 || @page > 0
-        inner = to_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1", false)
-        rows = DB.execute("SELECT COUNT(*) AS n FROM (" + inner + ")", query_binds)
-      else
-        rows = DB.execute(to_sql("COUNT(" + expr + ") AS n", false, false), query_binds)
-      end
-      rows[0]["n"].to_i
+      v = if @limit >= 0 || @offset >= 0 || @page > 0
+            inner = to_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1", false)
+            DB.value("SELECT COUNT(*) AS n FROM (" + inner + ")", query_binds)
+          else
+            DB.value(to_sql("COUNT(" + expr + ") AS n", false, false), query_binds)
+          end
+      v.to_i
     end
 
     # The loaded size when loaded (an eager-loaded association), else COUNT.
@@ -273,7 +272,7 @@ module Facet
       return where(**kw).exists? unless kw.empty?
       l = @loaded
       return !l.empty? if l
-      !DB.execute(to_sql("1 AS one", true, false, 1), query_binds).empty?
+      !DB.value(to_sql("1 AS one", true, false, 1), query_binds).nil?
     end
 
     def empty?;   !exists?; end
@@ -298,8 +297,7 @@ module Facet
     def aggregate(fn, col)
       e = col.is_a?(Symbol) ? qcol(col.to_s) : col.to_s
       e = "DISTINCT " + e if @distinct
-      rows = DB.execute(to_sql(fn + "(" + e + ") AS v", false, false), query_binds)
-      rows.empty? ? nil : rows[0]["v"]
+      DB.value(to_sql(fn + "(" + e + ") AS v", false, false), query_binds)
     end
 
     # pluck(:title) -> ["a", "b"];  pluck(:id, :title) -> [[1, "a"], [2, "b"]]
@@ -556,10 +554,6 @@ module Facet
 
     def as_json(only: nil, except: nil, include: nil)
       to_a.map { |r| r.as_json(only: only, except: except, include: include) }
-    end
-
-    def to_json(*_a)
-      JSON.generate(as_json)
     end
 
     def inspect

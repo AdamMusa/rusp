@@ -203,7 +203,7 @@ module FacetCLI
         elsif text
           out << "    __o << (#{rewrite_code(code, kind, scope, idents)}).to_s\n"
         else
-          out << "    __o << Facet.out(#{rewrite_code(code, kind, scope, idents)})\n"
+          out << "    Facet.out_into(__o, #{rewrite_code(code, kind, scope, idents)})\n"
         end
       else
         code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
@@ -970,16 +970,25 @@ module FacetCLI
         end
       end
 
-      # Attributes, from the schema.
+      # Attributes, from the schema. A record keeps its column values in
+      # slots laid out in this order (Facet::TableInfo), so readers index
+      # the slot Array directly and writers skip the name lookup.
       cols = tables[table]
+      unless abstract
+        out << "  def self.table_name; #{table.dump}; end\n" unless tm
+        out << "  def self.quoted_table; #{("\"" + table + "\"").dump}; end\n" unless tm
+      end
       if cols && !abstract
-        cols.each do |col|
+        cnames = cols.map { |c| c.split(":")[0].to_s }
+        out << "  FACET_COLUMNS = [#{cnames.map(&:dump).join(", ")}]\n"
+        out << "  def self.facet_columns; FACET_COLUMNS; end\n"
+        cols.each_with_index do |col, slot|
           n = col.split(":")[0].to_s
           type = col.split(":")[1].to_s
           next if n == "id"
           unless enum_attrs.include?(n)
-            out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
-            out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=")
+            out << "  def #{n}; @vals[#{slot}]; end\n" unless own.include?(n)
+            out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=")
           end
           out << "  def #{n}?; Facet::Record.truthy?(read_attribute(#{n.dump})); end\n" if type == "boolean" && !own.include?(n + "?")
           out << "  def #{n}_changed?; attribute_changed?(#{n.dump}); end\n"
@@ -2122,7 +2131,7 @@ module FacetCLI
       # Run:   docker run -p 3000:3000 -v #{name}-data:/data -e SECRET_KEY_BASE=... #{name}
       FROM debian:bookworm AS build
       RUN apt-get update && apt-get install -y --no-install-recommends \\
-            build-essential git ca-certificates ruby libsqlite3-dev libssl-dev zlib1g-dev pkg-config \\
+            build-essential git ca-certificates ruby libssl-dev zlib1g-dev pkg-config \\
        && rm -rf /var/lib/apt/lists/*
       ARG SPINEL_REV=#{rev.empty? ? "master" : rev}
       RUN git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout $SPINEL_REV \\
@@ -2134,7 +2143,7 @@ module FacetCLI
       RUN rm -rf bin build && /facet/bin/facet build && cp bin/#{name} /#{name}
 
       FROM debian:bookworm-slim
-      RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libssl3 ca-certificates curl \\
+      RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
        && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
       COPY --from=build /#{name} /usr/local/bin/#{name}
       USER app
@@ -2304,11 +2313,27 @@ module FacetCLI
     # in place can get its next launch SIGKILLed (the kernel still holds
     # the old file's code signature).
     File.delete(out) if File.exist?(out)
-    if incremental && ENV["FACET_INCREMENTAL"] != "0"
-      system(SPINEL, src, "-o", out, "--incremental")
-    else
-      system(SPINEL, src, "-o", out)
+    argv = [SPINEL, src, "-o", out]
+    argv << "--incremental" if incremental && ENV["FACET_INCREMENTAL"] != "0"
+    # A database app links Facet's own SQLite (lib/facet/sqlite.rb), built
+    # once from vendor/sqlite. --link quotes the path (spaces are fine).
+    if File.read(src).include?("facet/record\"")
+      lib = sqlite_archive
+      return false if lib.empty?
+      argv << "--link" << lib
     end
+    system(*argv)
+  end
+
+  # build/sqlite/libfacet_sqlite3.a under FACET_HOME, compiled from the
+  # vendored amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
+  def self.sqlite_archive
+    script = File.join(FACET_HOME, "vendor/sqlite/build.sh")
+    unless system("sh", script)
+      $stderr.puts "facet: could not compile vendor/sqlite (see the error above)"
+      return ""
+    end
+    File.join(FACET_HOME, "build/sqlite/libfacet_sqlite3.a")
   end
 
   # config/credentials.yml.enc -> build/credentials.rb (the ciphertext is
@@ -2776,13 +2801,10 @@ module FacetCLI
     end
     cc = capture(["cc", "--version"]).lines.first.to_s.strip
     good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found" : cc)
-    mkdir_p("tmp")
-    c_src = "tmp/facet-doctor.c"
-    File.write(c_src, "#include <sqlite3.h>\nint main(void) { return sqlite3_libversion_number() > 0 ? 0 : 1; }\n")
-    out = capture(["cc", c_src, "-lsqlite3", "-o", "tmp/facet-doctor"])
-    good &= check(out.empty?, "SQLite (headers + library)", out.empty? ? "links" : out.lines.first.to_s.strip)
-    File.delete(c_src) if File.exist?(c_src)
-    File.delete("tmp/facet-doctor") if File.exist?("tmp/facet-doctor")
+    sq = File.join(FACET_HOME, "vendor/sqlite/sqlite3.c")
+    built = File.exist?(File.join(FACET_HOME, "build/sqlite/libfacet_sqlite3.a"))
+    good &= check(File.exist?(sq), "SQLite (vendored)",
+                  File.exist?(sq) ? (built ? "build/sqlite/libfacet_sqlite3.a" : "compiled on the first database build") : "#{sq} is missing")
     ossl = capture(["pkg-config", "--modversion", "openssl"]).strip
     if ossl.empty?
       warn_line("OpenSSL", "pkg-config does not know openssl (needed for has_secure_password, tokens, credentials)")
