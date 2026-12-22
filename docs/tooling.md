@@ -279,7 +279,7 @@ the script's header.
   (negative header-block length).
 * Parser: `Content-Length : 5` (whitespace before the colon) was ignored
   instead of rejected -- a request-smuggling vector behind a lenient proxy.
-* Parser: a Content-Length of more than 18 digits overflowed and the
+* Parser: a Content-Length (or chunk size) of more digits than any limit overflowed and the
   connection was dropped unanswered (now 413); an empty method, or one
   with raw bytes (which then broke routing with an encoding error), was
   accepted (now 400: a method must be a token).
