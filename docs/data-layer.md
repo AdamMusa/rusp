@@ -14,6 +14,43 @@ on the relation's model), a `case` dispatch for callbacks and virtual
 writers, and the model registry (`Facet::MODEL_CLASSES["Post"] = Post`).
 No `send`, `const_get` or `method_missing` is involved for any of it.
 
+## The engine: Facet's own SQLite binding
+
+The ORM talks to SQLite through `Facet::SQLite` (`lib/facet/sqlite.rb`), a
+direct binding to the C API, and the engine is the SQLite amalgamation in
+`vendor/sqlite` (3.53.4, public domain), compiled once into
+`build/sqlite/libfacet_sqlite3.a` (by `cli/build.sh`, or the first
+`facet build`, ~15 s) and linked into every database app. Nothing else is
+needed at run time: no system `libsqlite3`, no Spinel `sqlite3` package.
+It is built single-threaded (`SQLITE_THREADSAFE=0`: a worker is one
+process; multi-loop workers serialize every call), with FTS5, WAL and
+`synchronous=NORMAL`, no double-quoted string literals, no memory
+statistics, no loadable extensions.
+
+* One connection per worker process, opened on first use (never across a
+  fork), WAL, busy timeout 5 s, foreign keys on.
+* Every statement is prepared once per SQL text and kept for the life of
+  the connection (flushed past 1,000 distinct texts).
+* Errors are Facet exceptions: `Facet::ConstraintError` (UNIQUE, NOT NULL,
+  CHECK, FOREIGN KEY), `Facet::BusyError`, `Facet::SQLError` (syntax,
+  unknown table/column), `Facet::CantOpenError`, all `Facet::SQLiteError`
+  (with `#code`, the extended result code). A constraint violation during
+  `save` becomes a validation error on `:base` and `save` answers false.
+* `Facet::DB.readonly = true` (or `DATABASE_READONLY=1`) opens the
+  database without write access and skips migrations and the job tables.
+* `Facet::DB.execute(sql, binds)` answers rows as Hashes;
+  `Facet::DB.query(sql, binds) { |st| ... }` yields the prepared statement
+  (`st.step`, `st.int(i)`, `st.text(i)`, `st.value(i)`, ...); `DB.value`
+  answers the first column of the first row.
+
+Rows never become Hashes on their way into records: `Record.load_records`
+reads each column off the statement into the record. A model `facet build`
+compiled keeps its columns in generated instance variables (one per
+column, in migration order, with a generated `read_slot`/`slot_set` and
+row fill), so `post.title` is an ivar read; columns the database has beyond
+the migrations, and the columns of framework models, live in a slot Array.
+`record.attributes` builds a fresh Hash each time.
+
 ## Models
 
 ```ruby
@@ -133,6 +170,21 @@ Book.published; Book.not_published; Book.where(status: :published); Book.statuse
 ```
 
 `as_json`, `pluck` and `group(...).count` give labels.
+
+### JSON
+
+```ruby
+render json: book.to_json                         # every loaded column (as as_json)
+render json: Book.recent.limit(20).to_json_with(only: [:id, :title], include: { author: { only: [:id, :name] } })
+book.as_json(only: [:id], include: [:author, :tags])   # a Hash, for embedding
+```
+
+`to_json_with(only:, except:, include:)` is Rails' `to_json(options)` (the
+options form has its own name because Spinel's json package routes every
+`x.to_json(...)` call through its generator). It writes straight into one
+String: keys rendered once per call, Strings, Integers, nil and booleans
+appended in place (no Hash per record). `*_digest` columns are never
+included; enums give their label; `include:` nests with its own options.
 
 ## Records
 

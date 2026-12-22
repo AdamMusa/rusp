@@ -41,9 +41,9 @@ for) Linux: on the server itself (install Spinel at the revision in
 Facet's `SPINEL_VERSION`), in CI, or with the Dockerfile `facet new`
 writes (its first stage builds Spinel and Facet, the second holds only the
 binary). From macOS, `script/linux-test.sh` shows the whole Linux setup in
-a Colima VM. The binary needs `libsqlite3` and, if the app uses
-`has_secure_password`, tokens or credentials, OpenSSL 3 (`libssl3`) at run
-time.
+a Colima VM. SQLite is compiled into the binary (vendor/sqlite); if the
+app uses `has_secure_password`, tokens or credentials, it needs OpenSSL 3
+(`libssl3`) at run time.
 
 ## systemd
 
@@ -122,8 +122,8 @@ docker build -t shop --build-context facet=/path/to/facet .
 docker run -d -p 3000:3000 -v shop-data:/data -e SECRET_KEY_BASE=$(openssl rand -hex 64) shop
 ```
 
-The runtime image is `debian:bookworm-slim` with `libsqlite3-0`, `libssl3`
-and the binary, running as an unprivileged user with the database on the
+The runtime image is `debian:bookworm-slim` with `libssl3` and the binary
+(SQLite is compiled in), running as an unprivileged user with the database on the
 `/data` volume and `HEALTHCHECK` on `/up`. `docker stop` sends SIGTERM:
 in-flight requests finish.
 

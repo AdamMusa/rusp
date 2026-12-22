@@ -1,0 +1,250 @@
+# JSON for records, written straight into one String.
+#
+#   render json: post.to_json
+#   render json: Post.recent.limit(20).to_json_with(only: [:id, :title], include: { author: { only: [:id, :name] } })
+#
+# (`to_json_with(...)` is Rails' `to_json(options)`: Spinel's json package routes
+# every `x.to_json(...)` call through its own generator, so the options
+# form has a name of its own.)
+#
+# The shape is as_json's (Rails'): the loaded columns in table order (only:
+# / except: filter them, *_digest columns are left out, enums give their
+# label), then each included association, nested with its own options.
+# Nothing is built on the way: no Hash per record, no intermediate Strings
+# for keys (they are rendered once per call) or values (Strings, Integers,
+# nil and booleans are appended in place, Facet::Escape).
+module Facet
+  # One `include:` entry: the association and its own options.
+  class JsonInclude
+    attr_reader :name, :only, :except, :nested
+
+    # @rbs @plan: Facet::JsonPlan?
+    # @rbs @owner_info: Facet::TableInfo?
+    # @rbs @assoc: Facet::Association?
+
+    def initialize(name, only, except, nested)
+      @name = name
+      @only = only
+      @except = except
+      @nested = nested
+      @plan = nil
+      @owner_info = nil
+      @assoc = nil
+    end
+
+    # The plan for the included records of `rec`'s model (made once per
+    # call and model).
+    #: (Facet::Record) -> Facet::JsonPlan
+    def plan_for(rec)
+      p = @plan
+      return p if p && p.info.equal?(rec.table_info)
+      p = JsonPlan.new(rec.class, rec.table_info, @only, @except, @nested)
+      @plan = p
+      p
+    end
+
+    # The association on `owner`'s model (looked up once per model).
+    #: (Facet::Record) -> Facet::Association
+    def association_of(owner)
+      a = @assoc
+      return a if a && @owner_info.equal?(owner.table_info)
+      a = Record.association_for!(owner.class, @name)
+      @assoc = a
+      @owner_info = owner.table_info
+      a
+    end
+  end
+
+  # What to write for the records of one model under one set of options.
+  class JsonPlan
+    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes
+
+    # @rbs @info: Facet::TableInfo
+    # @rbs @slots: Array[Integer]
+    # @rbs @keys: Array[String]
+    # @rbs @enum_at: Array[bool]
+    # @rbs @includes: Array[Facet::JsonInclude]
+
+    def initialize(klass, info, only, except, include)
+      @info = info
+      @only = JsonPlan.names(only)
+      @except = JsonPlan.names(except)
+      @slots = [0]
+      @slots.clear
+      @keys = [""]
+      @keys.clear
+      @enums = [EnumDef.new("", "")]
+      @enums.clear
+      @enum_at = [false]
+      @enum_at.clear
+      names = info.names
+      s = 0
+      while s < names.size
+        n = names[s]
+        if wants?(n)
+          @slots << s
+          @keys << JSON.generate(n) + ":"
+          e = ENUMS.empty? ? nil : Record.enum_for(klass, n)
+          @enum_at << !e.nil?
+          @enums << (e.nil? ? EnumDef.new("", "") : e)
+        end
+        s += 1
+      end
+      @includes = JsonPlan.includes_of(include)
+    end
+
+    # The column/attribute names an only:/except: option lists.
+    #: (untyped) -> Array[String]?
+    def self.names(v)
+      return nil if v.nil?
+      out = [""]
+      out.clear
+      if v.is_a?(Array)
+        v.each { |x| out << x.to_s }
+      else
+        out << v.to_s
+      end
+      out
+    end
+
+    def wants?(n)
+      return false if n.end_with?("_digest")
+      o = @only
+      return false if o && !o.include?(n)
+      e = @except
+      return false if e && e.include?(n)
+      true
+    end
+
+    # include: :author / [:author, :tags] / { author: { only: [:name] }, tags: nil }
+    def self.includes_of(v)
+      out = [JsonInclude.new("", nil, nil, nil)]
+      out.clear
+      return out if v.nil?
+      list = v.is_a?(Array) ? v : [v]
+      list.each do |x|
+        if x.is_a?(Hash)
+          x.each do |k, opts|
+            if opts.is_a?(Hash)
+              out << JsonInclude.new(k.to_s, opts[:only], opts[:except], opts[:include])
+            else
+              out << JsonInclude.new(k.to_s, nil, nil, nil)
+            end
+          end
+        else
+          out << JsonInclude.new(x.to_s, nil, nil, nil)
+        end
+      end
+      out
+    end
+  end
+
+  class Record
+    # post.to_json: as_json, generated.
+    def to_json(*_a)
+      JSON.generate(as_json)
+    end
+
+    # post.to_json_with(only: [...], except: [...], include: ...): the JSON text.
+    def to_json_with(only: nil, except: nil, include: nil)
+      out = +""
+      facet_json_into(out, JsonPlan.new(self.class, @info, only, except, include))
+      out
+    end
+
+    # Records (an Array or a loaded Relation) as a JSON array.
+    def self.json_array(records, only: nil, except: nil, include: nil)
+      out = +"["
+      list = records.to_a
+      return out << "]" if list.empty?
+      plan = JsonPlan.new(list[0].class, list[0].table_info, only, except, include)
+      i = 0
+      while i < list.size
+        r = list[i]
+        out << "," if i > 0
+        plan = JsonPlan.new(r.class, r.table_info, only, except, include) unless plan.info.equal?(r.table_info)
+        r.facet_json_into(out, plan)
+        i += 1
+      end
+      out << "]"
+    end
+
+    #: (String, Facet::JsonPlan) -> void
+    def facet_json_into(out, plan)
+      out << "{"
+      first = true
+      slots = plan.slots
+      keys = plan.keys
+      enum_at = plan.enum_at
+      i = 0
+      n = slots.size
+      while i < n
+        s = slots[i]
+        if slot_present?(s)
+          out << "," unless first
+          first = false
+          out << keys[i]
+          if enum_at[i]
+            Facet.json_value_into(out, plan.enums[i].label_for(read_slot(s)))
+          else
+            Facet.json_value_into(out, read_slot(s))
+          end
+        end
+        i += 1
+      end
+      ex = @extra
+      if ex
+        ex.each do |k, v|
+          next unless plan.wants?(k)
+          out << "," unless first
+          first = false
+          Escape.json_str_into(out, k)
+          out << ":"
+          Facet.json_value_into(out, v)
+        end
+      end
+      incs = plan.includes
+      k = 0
+      while k < incs.size
+        inc = incs[k]
+        k += 1
+        a = inc.association_of(self)
+        out << "," unless first
+        first = false
+        Escape.json_str_into(out, a.name)
+        out << ":"
+        if a.collection?
+          out << "["
+          list = facet_collection(a.name).to_a
+          j = 0
+          while j < list.size
+            out << "," if j > 0
+            r = list[j]
+            r.facet_json_into(out, inc.plan_for(r))
+            j += 1
+          end
+          out << "]"
+        else
+          v = singular_reader(a)
+          if v.nil?
+            out << "null"
+          else
+            v.facet_json_into(out, inc.plan_for(v))
+          end
+        end
+      end
+      out << "}"
+    end
+  end
+
+  class Relation
+    def to_json(*_a)
+      JSON.generate(as_json)
+    end
+
+    # Post.recent.to_json_with(only: [:id, :title], include: :author)
+    def to_json_with(only: nil, except: nil, include: nil)
+      Record.json_array(to_a, only: only, except: except, include: include)
+    end
+  end
+end

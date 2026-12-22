@@ -73,7 +73,10 @@ module Facet
         v = params[field]
       elsif params.is_a?(Hash)
         v = params[field]
-        v = params[field.to_sym] if v.nil? && !params.key?(field)
+        if v.nil? && !params.key?(field)
+          # a Hash with Symbol keys: compared by name (no Symbol is made)
+          params.each { |k, x| v = x if k.is_a?(Symbol) && k.to_s == field }
+        end
       end
       return nil if v.nil?
       v.to_s

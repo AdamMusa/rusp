@@ -21,6 +21,7 @@ FACET_HOME = "$ROOT"
 SPINEL = "$SPINEL"
 FACET_VERSION = "0.1.0"
 RUBY
+sh "$ROOT/vendor/sqlite/build.sh" # Facet's SQLite, compiled once for database apps
 mkdir -p "$ROOT/bin"
 rm -f "$ROOT/bin/facet" # a fresh file: macOS can SIGKILL a binary overwritten in place
 "$SPINEL" "$ROOT/cli/facet.rb" -o "$ROOT/bin/facet"
