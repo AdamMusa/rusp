@@ -72,6 +72,9 @@ module Facet
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
 
+    # @rbs @conns: Hash[Integer, Facet::Connection]
+
+    #: (Integer, Facet::App, Integer, Facet::Config) -> void
     def initialize(id, app, lfd, config)
       @id = id
       @app = app
@@ -93,6 +96,14 @@ module Facet
       @corked = [] # sockets with frames queued this pass (flushed once each)
       @hub = nil
       @next_ping = 0
+      # The hot path finds a connection by its fd in a plain array (fds are
+      # small integers); @conns, keyed the same, is for iteration and size.
+      @by_fd = [Connection.new(-1, 0)]
+      @by_fd.pop
+      # Sharing one listener with other loops or processes, accept one
+      # connection per wake-up, so they spread over the loops as they
+      # arrive (the kernel wakes every loop); alone, take the whole burst.
+      @accept_batch = config.workers > 1 || config.threads > 1 ? 1 : 64
       $facet_loop = self if id == 0
     end
 
@@ -133,7 +144,7 @@ module Facet
         if h.nil?
           h = Connection.new(hub_fd, Native.facet_now_ms)
           h.kind = Connection::KIND_HUB
-          @conns[hub_fd] = h
+          track(h)
           @hub = h
         end
         h.write_wait = false # a restarted loop has a new poller
@@ -144,17 +155,19 @@ module Facet
         now = Native.facet_now_ms
         tick(now) if now >= @next_tick
         i = 0
+        ev = @events
+        bf = @by_fd
         while i < n
-          fd = @events.get_value(:s32, i * 8)
-          kind = @events.get_value(:s32, i * 8 + 4)
+          fd = ev.get_value(:s32, i * 8)
+          kind = ev.get_value(:s32, i * 8 + 4)
           if fd == @lfd
             accept_all(now) if @accepting
-          else
-            c = @conns[fd]
+          elsif fd >= 0 && fd < bf.size
+            c = bf[fd]
             if c
               begin
                 flush(c) if (kind & 2) != 0 && c.write_wait
-                readable(c, now) if (kind & 5) != 0 && @conns.key?(fd)
+                readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
               rescue => e
                 # Fault isolation: one connection's failure is its own.
                 Facet.log_error(e, "connection #{fd}")
@@ -169,17 +182,29 @@ module Facet
       end
     end
 
+    #: (Integer) -> void
     def accept_all(now)
-      while true
+      left = @accept_batch
+      while left > 0
         fd = Native.facet_accept(@lfd)
         return if fd < 0
+        left -= 1
         if @conns.size >= @cfg.max_connections
           Native.facet_close(fd)
           next
         end
-        @conns[fd] = Connection.new(fd, now)
+        track(Connection.new(fd, now))
         Native.facet_watch(@pfd, fd, 0)
       end
+    end
+
+    #: (Facet::Connection) -> void
+    def track(c)
+      fd = c.fd
+      bf = @by_fd
+      bf << nil while bf.size <= fd
+      bf[fd] = c
+      @conns[fd] = c
     end
 
     #: (Facet::Connection, Integer) -> void
@@ -237,7 +262,7 @@ module Facet
             rest = off < len ? data.byteslice(off, len - off) : ""
             c.inbuf = ""
             flush(c)
-            ws_process(c, rest) if !rest.empty? && @conns.key?(c.fd)
+            ws_process(c, rest) if !rest.empty? && live?(c)
             return
           end
           error_to(out, 400)
@@ -315,9 +340,18 @@ module Facet
       r.write_to(out, @date, false, false)
     end
 
+    # Is `c` still one of this loop's open connections? (Its fd may have
+    # been closed and reused by a newer connection.)
+    #: (Facet::Connection) -> bool
+    def live?(c)
+      fd = c.fd
+      fd >= 0 && fd < @by_fd.size && @by_fd[fd].equal?(c)
+    end
+
     def close(c)
-      return unless @conns.key?(c.fd)
+      return unless live?(c)
       @conns.delete(c.fd)
+      @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
       cable_disconnected(c) if c.kind == Connection::KIND_WEBSOCKET
       @hub = nil if c.kind == Connection::KIND_HUB
@@ -327,8 +361,9 @@ module Facet
       hub = @hub
       @conns.each_value { |c| Native.facet_close(c.fd) unless keep_hub && c.kind == Connection::KIND_HUB }
       @conns.clear
+      @by_fd.clear
       if keep_hub && hub
-        @conns[hub.fd] = hub
+        track(hub)
       else
         @hub = nil
       end
@@ -700,6 +735,7 @@ module Facet
   # A worker process: one event loop thread per core, watched by the main
   # thread, which restarts any loop thread that dies.
   class Server
+    #: (Facet::App, Integer, Facet::Config) -> void
     def initialize(app, lfd, config)
       @app = app
       @lfd = lfd

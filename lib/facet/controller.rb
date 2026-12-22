@@ -128,6 +128,11 @@ module Facet
 
   class Controller
     attr_reader :request, :params, :response, :action_name
+    # @rbs @request: Facet::Request
+    # @rbs @action_name: String
+    # @rbs @performed: bool
+    # @rbs @rendering_view: bool
+
 
     # ---- class-level DSL ---------------------------------------------------
 

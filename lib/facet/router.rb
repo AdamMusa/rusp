@@ -9,8 +9,8 @@ module Facet
     attr_reader :action #: String
     attr_reader :name #: String
     attr_accessor :controller_class
-    attr_accessor :before
-    attr_accessor :after
+    attr_accessor :before #: Array[Integer]
+    attr_accessor :after #: Array[Integer]
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
@@ -59,8 +59,11 @@ module Facet
   # `/files/*path`). Static patterns never reach it: they are answered
   # from one Hash lookup keyed by "VERB path".
   class RouteNode
-    attr_reader :children
-    attr_accessor :param_child, :glob_name, :glob_routes, :routes
+    attr_reader :children #: Hash[String, Facet::RouteNode]
+    attr_accessor :param_child #: Facet::RouteNode?
+    attr_accessor :glob_name #: String
+    attr_accessor :glob_routes #: Hash[String, Facet::Route]
+    attr_accessor :routes #: Hash[String, Facet::Route]
 
     def initialize
       @children = {}

@@ -6,7 +6,7 @@ module Facet
   class Params
     # @rbs @table: Hash[String, String]?
     # @rbs @request: Facet::Request?
-    # @rbs @route_params: Hash[String, String]?
+    # @rbs @route_params: Hash[String, String]
     # @rbs @file_keys: Array[String]?
     # @rbs @file_vals: Array[Facet::UploadedFile]?
 
@@ -18,9 +18,13 @@ module Facet
       t
     end
 
+    # The route params of a route without dynamic segments. Shared and
+    # never written to: Params#table copies it before anything can.
+    NONE = Params.table
+
     # Built lazily: an action that never reads params never pays for
     # parsing the query string or body.
-    #: (Facet::Request?, Hash[String, String]?) -> void
+    #: (Facet::Request?, Hash[String, String]) -> void
     def initialize(request, route_params)
       @request = request
       @route_params = route_params
@@ -29,10 +33,21 @@ module Facet
       @file_vals = nil
     end
 
-    #: (Hash[String, String]) -> Facet::Params
+    # Params over a table from elsewhere (a WebSocket message, a live
+    # view event). The entries are copied into a typed String => String
+    # table: an untyped Hash reaching @table would make every request's
+    # params a boxed, dynamically dispatched Hash.
     def self.wrap(table)
-      p = Params.new(nil, nil)
-      p.replace_table(table)
+      t = Params.table
+      ks = table.keys
+      i = 0
+      while i < ks.size
+        k = ks[i]
+        t["#{k}"] = "#{table[k]}" # interpolation: always a String
+        i += 1
+      end
+      p = Params.new(nil, NONE)
+      p.replace_table(t)
       p
     end
 
@@ -48,7 +63,7 @@ module Facet
       r = @request
       rp = @route_params
       # Only path params: use their table as is, no copy.
-      if rp && (r.nil? || (r.body.empty? && r.query_string.empty?))
+      if !rp.equal?(NONE) && (r.nil? || (r.body.empty? && r.query_string.empty?))
         @table = rp
         return rp
       end
@@ -62,12 +77,12 @@ module Facet
           elsif ct == "application/json"
             Params.merge_json(body, t)
           elsif ct == "multipart/form-data"
-            r.multipart.fields.each { |k, v| t[k] = v }
+            t.merge!(r.multipart.fields)
           end
         end
         Params.parse_query(r.query_string, t) unless r.query_string.empty?
       end
-      rp.each { |k, v| t[k] = v } if rp
+      t.merge!(rp) unless rp.empty?
       @table = t
       t
     end
@@ -267,7 +282,8 @@ module Facet
     end
 
     def merge!(other)
-      other.each { |k, v| table[k] = v }
+      t = table
+      other.each { |k, v| t[k.to_s] = v.to_s }
       self
     end
 
@@ -308,19 +324,18 @@ module Facet
     # {"post": {"title": "x"}} -> "post[title]" = "x", so params.require
     # works the same for JSON bodies as for forms. Scalars become Strings;
     # arrays stay JSON text.
+    #: (untyped, String, Hash[String, String]) -> void
     def self.flatten_json(h, prefix, table)
       h.each do |k, v|
-        key = prefix.empty? ? k.to_s : "#{prefix}[#{k}]"
+        key = prefix.empty? ? "#{k}" : "#{prefix}[#{k}]"
         if v.is_a?(Hash)
           Params.flatten_json(v, key, table)
-        elsif v.is_a?(String)
-          table[key] = v
         elsif v.nil?
           table[key] = ""
         elsif v.is_a?(Array)
-          table[key] = JSON.generate(v)
+          table[key] = JSON.generate(v).to_s
         else
-          table[key] = v.to_s
+          table[key] = "#{v}" # interpolation: a String whatever v is
         end
       end
     end

@@ -257,7 +257,7 @@ module Facet
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
       end
       route = @router.static_route(verb, path)
-      route_params = nil
+      route_params = Params::NONE
       if route.nil?
         rp = Params.table
         # "/posts/1.json": route without the format suffix, as Rails'

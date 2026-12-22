@@ -286,13 +286,10 @@ module Facet
 
     #: (untyped) -> Integer
     def self.code_for(status)
-      if status.is_a?(Integer)
-        status
-      else
-        code = STATUS_CODES[status]
-        raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
-        code
-      end
+      return status.to_i if status.is_a?(Integer)
+      code = STATUS_CODES[status]
+      raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
+      code.to_i
     end
 
     # Serializes the response straight onto the connection's output buffer:
