@@ -41,6 +41,20 @@ module Facet
     # Answers the entry's ref (pass it to untrack_ref, or let the channel
     # subscription end).
     def self.track(stream, key, meta = {}, channel = nil)
+      track_replacing(stream, key, meta, channel, [])
+    end
+
+    # Replaces this process's metas for key on stream: one diff that
+    # leaves the old metas and joins the new one (as Phoenix does).
+    def self.update(stream, key, meta = {})
+      setup
+      rows = DB.execute("SELECT ref, meta FROM facet_presence WHERE stream = ? AND key = ? AND owner = ?",
+                        [stream.to_s, key.to_s, Native.facet_getpid])
+      rows.each { |r| DB.execute("DELETE FROM facet_presence WHERE ref = ?", [r["ref"].to_s]) }
+      track_replacing(stream, key, meta, nil, rows.map { |r| r["meta"].to_s })
+    end
+
+    def self.track_replacing(stream, key, meta, channel, old_metas)
       setup
       ch = channel || $facet_presence_channel
       ref = SecureRandom.hex(8)
@@ -53,14 +67,10 @@ module Facet
       ch.facet_presence_refs << ref if ch
       joins = {}
       joins[key.to_s] = { "metas" => [m] }
-      Facet.broadcast(stream.to_s, { "type" => "presence_diff", "joins" => joins, "leaves" => {} })
+      leaves = {}
+      leaves[key.to_s] = { "metas" => old_metas.map { |x| JSON.parse(x) } } unless old_metas.empty?
+      Facet.broadcast(stream.to_s, { "type" => "presence_diff", "joins" => joins, "leaves" => leaves })
       ref
-    end
-
-    # Replaces this process's metas for key on stream (a leave + a join).
-    def self.update(stream, key, meta = {})
-      untrack(stream, key)
-      track(stream, key, meta)
     end
 
     # Removes every entry for key on stream that this process tracked.

@@ -72,18 +72,18 @@ module Facet
       nil
     end
 
-    # Atomic: one UPSERT, whichever process runs it. An expired counter
-    # starts again from `by`. The expiry is set when the counter is created.
+    # Atomic: one UPSERT that also answers the new value (RETURNING), so
+    # concurrent processes never see each other's result. An expired
+    # counter starts again from `by`; the expiry is set when it is created.
     def increment(key, by = 1, expires_in: nil)
       setup
       now = now_ms
       n = by.to_i
       k = key.to_s
-      DB.execute("INSERT INTO facet_cache (key, value, expires_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET " \
+      rows = DB.execute("INSERT INTO facet_cache (key, value, expires_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET " \
                  "value = CASE WHEN expires_at <> 0 AND expires_at <= ? THEN ? ELSE CAST(value AS INTEGER) + ? END, " \
-                 "expires_at = CASE WHEN expires_at <> 0 AND expires_at <= ? THEN ? ELSE expires_at END",
+                 "expires_at = CASE WHEN expires_at <> 0 AND expires_at <= ? THEN ? ELSE expires_at END RETURNING value",
                  [k, n.to_s, expiry(expires_in), now, n.to_s, n, now, expiry(expires_in)])
-      rows = DB.execute("SELECT value FROM facet_cache WHERE key = ?", [k])
       rows.empty? ? n : rows[0]["value"].to_s.to_i
     end
 
