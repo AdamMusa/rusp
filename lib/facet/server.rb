@@ -106,7 +106,7 @@ module Facet
           break
         rescue => e
           Facet.log_error(e, "event loop #{@id} crashed; restarting it")
-          close_all
+          close_all(true) # the hub socket pair survives: it cannot be reopened
           Native.facet_close(@pfd) if @pfd >= 0
           @pfd = -1
           @accepting = true
@@ -128,11 +128,15 @@ module Facet
       raise Error, "could not create poller" if @pfd < 0
       Native.facet_watch(@pfd, @lfd, 3)
       hub_fd = $facet_hub_fd
-      if @id == 0 && hub_fd && hub_fd >= 0 && @hub.nil?
-        h = Connection.new(hub_fd, Native.facet_now_ms)
-        h.kind = Connection::KIND_HUB
-        @conns[hub_fd] = h
-        @hub = h
+      if @id == 0 && hub_fd && hub_fd >= 0
+        h = @hub
+        if h.nil?
+          h = Connection.new(hub_fd, Native.facet_now_ms)
+          h.kind = Connection::KIND_HUB
+          @conns[hub_fd] = h
+          @hub = h
+        end
+        h.write_wait = false # a restarted loop has a new poller
         Native.facet_watch(@pfd, hub_fd, 0)
       end
       while true
@@ -243,6 +247,14 @@ module Facet
         end
         response = @app.call(req)
         keep = req.keep_alive && !draining
+        # The output buffer is UTF-8 text; pipelined responses share it. A
+        # binary body (a file) is appended as UTF-8-tagged bytes, so it
+        # never meets another response's non-ASCII text with a different
+        # encoding. One pointer compare unless the body is binary.
+        body = response.body
+        if body.encoding != out.encoding && !body.ascii_only?
+          response.body = body.dup.force_encoding(out.encoding)
+        end
         response.write_to(out, @date, keep, req.head?)
         unless keep
           c.closing = true
@@ -311,9 +323,15 @@ module Facet
       @hub = nil if c.kind == Connection::KIND_HUB
     end
 
-    def close_all
-      @conns.each_value { |c| Native.facet_close(c.fd) }
+    def close_all(keep_hub = false)
+      hub = @hub
+      @conns.each_value { |c| Native.facet_close(c.fd) unless keep_hub && c.kind == Connection::KIND_HUB }
       @conns.clear
+      if keep_hub && hub
+        @conns[hub.fd] = hub
+      else
+        @hub = nil
+      end
     end
 
     # Housekeeping, ten times a second: the Date header, idle and slow
@@ -475,6 +493,9 @@ module Facet
       return false unless req.get? && key && h["upgrade"].to_s.downcase == "websocket" &&
                           h["connection"].to_s.downcase.include?("upgrade") && h["sec-websocket-version"] == "13"
       proto = h["sec-websocket-protocol"].to_s.include?("actioncable-v1-json") ? "Sec-WebSocket-Protocol: actioncable-v1-json\r\n" : ""
+      # From here the buffer carries binary frames; responses pipelined
+      # before the upgrade may hold UTF-8 text, so make it plain bytes.
+      out.force_encoding(Encoding::BINARY)
       out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " <<
              WS.accept_key(key) << "\r\n" << proto << "\r\n"
       conn = @app.build_cable_connection
@@ -519,6 +540,7 @@ module Facet
           k = 2
           while k < 10
             plen = (plen << 8) | data.getbyte(off + k)
+            break if plen > WS_MAX_MESSAGE # too big anyway; shifting on would overflow
             k += 1
           end
           hdr = 10
@@ -580,6 +602,10 @@ module Facet
     # The Action Cable command protocol: subscribe / unsubscribe / message.
     def cable_message(c, text)
       text.force_encoding(Encoding::UTF_8)
+      unless text.valid_encoding?
+        ws_fail(c, 1007) # RFC 6455 8.1: text must be UTF-8
+        return
+      end
       conn = c.cable
       msg = begin
         JSON.parse(text)
@@ -722,8 +748,10 @@ module Facet
       @pfd = Native.facet_poller
       @cfg.workers.times { |i| spawn(i) }
       spawn(JOBS_IDX) if Facet.jobs_enabled?
+      retire_previous_generation
       backoff = {}
       until @children.empty?
+        reexec if $facet_reload && !Facet.stopping?
         if Facet.stopping? && !@signalled
           @signalled = true
           @children.each_key { |pid| signal(pid) }
@@ -754,6 +782,48 @@ module Facet
     end
 
     private
+
+    # Zero-downtime reload (SIGHUP): replace this process's program with
+    # the binary now at $0 (deploy by moving the new build into place
+    # first), keeping the PID and the listening socket. The new program
+    # boots, forks fresh workers on the inherited socket, then asks the
+    # old generation to drain (SIGTERM: finish in-flight requests, exit).
+    # Connections keep being accepted throughout. A binary that does not
+    # boot (`--check`) is not exec'd; the old one keeps serving.
+    def reexec
+      $facet_reload = false
+      bin = $0
+      unless system(bin, "--check")
+        Facet.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
+        return
+      end
+      pids = @children.keys.map(&:to_s).join(",")
+      ENV["FACET_LISTEN_FD"] = @lfd.to_s
+      ENV["FACET_OLD_PIDS"] = pids
+      Facet.log("SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run")
+      $stderr.flush
+      begin
+        exec([bin, bin], *ARGV)
+      rescue SystemCallError => e
+        ENV.delete("FACET_LISTEN_FD")
+        ENV.delete("FACET_OLD_PIDS")
+        Facet.log("SIGHUP: exec failed (#{e.message}); still serving")
+      end
+    end
+
+    # After a reload: the processes the previous program started are our
+    # children still (same PID); they drain and are reaped like any other.
+    def retire_previous_generation
+      old = ENV["FACET_OLD_PIDS"].to_s
+      return if old.empty?
+      ENV.delete("FACET_OLD_PIDS")
+      sleep 0.2 # the new workers are polling the socket by now
+      old.split(",").each do |p|
+        pid = p.to_i
+        signal(pid) if pid > 0
+      end
+      Facet.log("reloaded; asked #{old.split(",").size} previous process(es) to drain")
+    end
 
     def spawn(idx)
       app = @app

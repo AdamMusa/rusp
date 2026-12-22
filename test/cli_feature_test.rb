@@ -1,0 +1,136 @@
+# The facet command end to end, in a scratch app: new, generators (and
+# the tests they write), `facet test` (passing and failing), build, the
+# db: tasks, runner, credentials, destroy, doctor, help.
+#
+#   ruby test/cli_feature_test.rb
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require "open3"
+
+ROOT = File.expand_path("..", __dir__)
+FACET = File.join(ROOT, "bin/facet")
+WORK = Dir.mktmpdir("facet-cli")
+APP = File.join(WORK, "shop")
+Minitest.after_run { FileUtils.rm_rf(WORK) }
+
+def facet(*args, env: {}, dir: APP)
+  out, st = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }.merge(env), FACET, *args, chdir: dir)
+  [out.lines.reject { |l| l.include?("define_method") }.join, st]
+end
+
+out, st = facet("new", "shop", dir: WORK)
+raise "facet new failed:\n#{out}" unless st.success?
+facet("generate", "scaffold", "Product", "name:string", "price:integer", "available:boolean")
+facet("generate", "migration", "AddSkuToProducts", "sku:string")
+facet("generate", "mailer", "Orders", "confirmation")
+facet("generate", "job", "Restock")
+File.write(File.join(APP, "db/seeds.rb"), "Product.create!(name: \"Seeded\", price: 3)\nputs \"seeded \#{Product.count}\"\n")
+
+class CliTest < Minitest::Test
+  i_suck_and_my_tests_are_order_dependent!
+
+  def test_a_new_app_layout
+    %w[Dockerfile .dockerignore test/test_helper.rb test/integration/pages_test.rb db/seeds.rb
+       test/models/product_test.rb test/fixtures/products.yml test/integration/products_test.rb
+       app/mailers/orders_mailer.rb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb].each do |f|
+      assert File.exist?(File.join(APP, f)), f
+    end
+    assert_match "config/master.key", File.read(File.join(APP, ".gitignore"))
+    mig = Dir.glob(File.join(APP, "db/migrate/*_add_sku_to_products.rb")).first
+    assert_match "add_column :products, :sku, :string", File.read(mig)
+  end
+
+  def test_b_generated_tests_pass
+    out, st = facet("test")
+    assert st.success?, out
+    assert_match(/(\d+) runs, \d+ assertions, 0 failures, 0 errors/, out)
+    assert_operator out[/(\d+) runs/, 1].to_i, :>=, 10
+  end
+
+  def test_c_failures_are_reported_with_file_and_line
+    path = File.join(APP, "test/models/broken_test.rb")
+    File.write(path, "class BrokenTest < Facet::TestCase\n  def test_fails\n    x = 1\n    assert_equal 2, x\n  end\n\n" \
+                     "  test \"raises\" do\n    raise ArgumentError, \"boom\"\n  end\nend\n")
+    out, st = facet("test", "test/models/broken_test.rb")
+    refute st.success?
+    assert_match "BrokenTest#test_fails [test/models/broken_test.rb:4]", out
+    assert_match "Expected: 2", out
+    assert_match "BrokenTest#test_raises", out
+    assert_match "ArgumentError: boom", out
+    assert_match "2 runs, 1 assertions, 1 failures, 1 errors", out
+    out, st = facet("test", "-n", "test_fails")
+    assert_match "1 runs", out
+    refute st.success?
+  ensure
+    File.delete(path) if File.exist?(path)
+  end
+
+  def test_d_db_tasks
+    out, st = facet("build")
+    assert st.success?, out
+    env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
+    bin = File.join(APP, "bin/shop")
+    run = ->(*a) { Open3.capture2e(env, bin, *a, chdir: APP) }
+    out, = run.call("db:migrate")
+    assert_match "2 migration(s) applied", out
+    out, = run.call("db:rollback")
+    assert_match "rolled back", out
+    assert_match "add sku to products", out
+    out, = run.call("db:status")
+    assert_match(/up\s+\d+\s+create products/, out)
+    assert_match(/down\s+\d+\s+add sku to products/, out)
+    out, = run.call("db:seed")
+    assert_match "seeded 1", out
+    out, = run.call("db:reset")
+    assert_match "dropped", out
+    assert_match "seeded 1", out
+    out, st = run.call("db:rollback", "STEP=2")
+    assert st.success?, out
+    out, = run.call("db:version")
+    assert_match "Current version: 0", out
+  end
+
+  def test_e_credentials_and_runner
+    editor = File.join(WORK, "editor.sh")
+    File.write(editor, "#!/bin/sh\nprintf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
+    File.chmod(0o755, editor)
+    out, st = facet("credentials:edit", env: { "EDITOR" => editor })
+    assert st.success?, out
+    assert File.exist?(File.join(APP, "config/master.key"))
+    refute_match "sk_123", File.read(File.join(APP, "config/credentials.yml.enc"))
+    out, = facet("credentials:show")
+    assert_match "api_key: sk_123", out
+    env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
+    out, st = facet("runner", "Facet.migrate!; puts \"n=\#{Product.count} key=\#{Facet.credentials[:api_key]} " \
+                              "pw=\#{Facet.credentials.dig(:smtp, :password)} argv=\#{ARGV.join('-')}\"", "x", "y", env: env)
+    assert st.success?, out
+    assert_match "n=0 key=sk_123 pw=pw argv=x-y", out
+    out, = facet("credentials:show", env: { "FACET_MASTER_KEY" => "0" * 64 })
+    assert_match "wrong master key", out
+  end
+
+  def test_f_destroy
+    facet("destroy", "job", "Restock")
+    facet("destroy", "scaffold", "Product")
+    refute File.exist?(File.join(APP, "app/models/product.rb"))
+    refute File.exist?(File.join(APP, "app/views/products"))
+    refute File.exist?(File.join(APP, "test/integration/products_test.rb"))
+    refute File.exist?(File.join(APP, "app/jobs/restock_job.rb"))
+    assert Dir.exist?(File.join(APP, "app/jobs")), "standard directories stay"
+    refute_match "resources :products", File.read(File.join(APP, "config/routes.rb"))
+  end
+
+  def test_g_doctor_and_help
+    out, st = facet("doctor", env: { "PORT" => ((ENV["FACET_TEST_PORT"] || "8590").to_i + 9).to_s })
+    assert st.success?, out
+    assert_match "ok    spinel", out
+    assert_match "SQLite", out
+    out, = facet("help", "test")
+    assert_match "facet test [FILE[:LINE]", out
+    out, = facet("db:rollback", "--help")
+    assert_match "STEP=n", out
+    _out, st = facet("no-such-command")
+    refute st.success?
+  end
+end

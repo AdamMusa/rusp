@@ -1,0 +1,140 @@
+# Facet::Params and Facet::Response serialization.
+class ParamsTest < Facet::TestCase
+  def request(raw)
+    Facet::Parser.new(65536, 65536).parse(raw.b, 0)
+  end
+
+  def test_parse_query_and_unescape
+    t = Facet::Params.parse_query("a=1&b=two+words&c=%E2%9C%93&d&&e=%zz&f=", Facet::Params.table)
+    assert_equal "1", t["a"]
+    assert_equal "two words", t["b"]
+    assert_equal "✓", t["c"]
+    assert_equal "", t["d"]
+    assert_equal "%zz", t["e"]
+    assert_equal "", t["f"]
+    assert_equal "100%", Facet::Params.unescape("100%")
+    assert_equal "a%2", Facet::Params.unescape("a%2")
+  end
+
+  def test_escape_round_trip
+    s = "a b/c?d=e&fé"
+    assert_equal s, Facet::Params.unescape(Facet::Params.escape(s))
+    assert_equal "a%20b", Facet::Params.escape("a b")
+  end
+
+  def test_form_body_query_and_path_params_merge
+    r = request("POST /x?q=search&id=fromquery HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\npost%5Btitle%5D=Hi&post%5Bn%5D=3")
+    rp = Facet::Params.table
+    rp["id"] = "7"
+    p = Facet::Params.new(r, rp)
+    assert_equal "search", p[:q]
+    assert_equal "7", p["id"], "path params win"
+    post = p.require(:post)
+    assert_equal "Hi", post[:title]
+    allowed = post.permit(:title)
+    assert_equal "Hi", allowed[:title]
+    assert_nil allowed[:n]
+  end
+
+  def test_json_body_is_flattened
+    body = "{\"post\":{\"title\":\"T\",\"n\":3,\"ok\":true,\"tags\":[\"a\"],\"none\":null}}"
+    r = request("POST /x HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+    p = Facet::Params.new(r, nil)
+    post = p.require(:post)
+    assert_equal "T", post[:title]
+    assert_equal "3", post[:n]
+    assert_equal "true", post[:ok]
+    assert_equal "[\"a\"]", post[:tags]
+    assert_equal "", post[:none]
+  end
+
+  def test_malformed_json_is_a_bad_request
+    r = request("POST /x HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\n{nope")
+    assert_raises(Facet::BadRequest) { Facet::Params.new(r, nil)[:x] }
+  end
+
+  def test_require_missing_and_fetch
+    p = Facet::Params.wrap(Facet::Params.table)
+    assert_raises(Facet::ParameterMissing) { p.require(:post) }
+    assert_raises(Facet::ParameterMissing) { p.fetch(:x) }
+    assert_equal "d", p.fetch(:x, "d")
+  end
+end
+
+class ResponseTest < Facet::TestCase
+  DATE = "Server: Facet\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
+
+  def wire(r, keep = true, head = false)
+    out = +"".b
+    r.write_to(out, DATE, keep, head)
+    out
+  end
+
+  def test_plain_200
+    r = Facet::Response.new
+    r.body = "hi"
+    assert_equal "HTTP/1.1 200 OK\r\n#{DATE}Content-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi", wire(r)
+  end
+
+  def test_content_length_counts_bytes
+    r = Facet::Response.new
+    r.body = "café"
+    assert_match "Content-Length: 5\r\n", wire(r)
+  end
+
+  def test_head_omits_the_body_but_keeps_the_length
+    r = Facet::Response.new
+    r.body = "hello"
+    w = wire(r, true, true)
+    assert_match "Content-Length: 5", w
+    assert w.end_with?("\r\n\r\n")
+  end
+
+  def test_bodyless_statuses
+    [204, 304].each do |code|
+      r = Facet::Response.new
+      r.status = code
+      r.body = "ignored"
+      w = wire(r)
+      refute_match "Content-Length", w
+      refute_match "ignored", w
+      assert w.end_with?("\r\n\r\n"), code.to_s
+    end
+  end
+
+  def test_headers_cookies_and_close
+    r = Facet::Response.new
+    r.status = 302
+    r.content_type = ""
+    r.headers["Location"] = "/x"
+    r.add_cookie("a=1; Path=/")
+    r.add_cookie("b=2; Path=/")
+    w = wire(r, false)
+    assert w.start_with?("HTTP/1.1 302 Found\r\n")
+    assert_match "Location: /x\r\n", w
+    assert_match "Set-Cookie: a=1; Path=/\r\nSet-Cookie: b=2; Path=/\r\n", w
+    assert_match "Connection: close\r\n\r\n", w
+    refute_match "Content-Type", w
+  end
+
+  def test_status_lines_and_codes
+    assert_equal "HTTP/1.1 422 Unprocessable Content\r\n", Facet.status_line(422)
+    assert_equal "HTTP/1.1 599 Unknown\r\n", Facet.status_line(599)
+    assert_equal 422, Facet::Response.code_for(:unprocessable_entity)
+    assert_equal 201, Facet::Response.code_for(201)
+    assert_raises(ArgumentError) { Facet::Response.code_for(:no_such_status) }
+  end
+
+  def test_test_response_parses_the_wire_format
+    r = Facet::Response.new
+    r.status = 201
+    r.body = "{\"a\":1}"
+    r.content_type = Facet::CT_JSON
+    r.add_cookie("s=v; HttpOnly")
+    tr = Facet::TestResponse.new(wire(r), false)
+    assert_equal 201, tr.status
+    assert_equal "{\"a\":1}", tr.body
+    assert_equal Facet::CT_JSON, tr.content_type
+    assert_equal ["s=v; HttpOnly"], tr.set_cookies
+  end
+end

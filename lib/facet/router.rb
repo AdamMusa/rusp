@@ -93,7 +93,21 @@ module Facet
 
     def draw(&block)
       instance_eval(&block)
+      add_health_route
       self
+    end
+
+    # GET /up -> 200 "OK" unless the app routes that path itself or turned
+    # it off (Facet.health_check, in facet/logging).
+    def add_health_route
+      hp = HEALTH[0].to_s
+      return if hp.empty? || @static_get.key?(hp)
+      add("GET", hp, "facet/health#show", nil)
+    end
+
+    # Inside Facet.routes: health_check "/healthz" (or false).
+    def health_check(path, body: "OK")
+      Facet.health_check(path, body: body)
     end
 
     # WebSocket endpoint speaking the Action Cable protocol.

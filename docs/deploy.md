@@ -1,0 +1,159 @@
+# Deploying a Facet app
+
+A Facet app is one executable (`bin/<app>`) plus a SQLite database file.
+Deploying is copying the binary to a Linux server and running it under a
+supervisor; TLS is a reverse proxy's job.
+
+## Production settings
+
+Set `FACET_ENV=production`. What changes:
+
+| | development | production |
+|---|---|---|
+| request logs | every request | off; `FACET_LOG=1` turns them on (one write per request) |
+| error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
+| `.env` | loaded | ignored |
+| `SECRET_KEY_BASE` | a fixed development secret | **required**: without it a random secret is made per boot, so sessions and CSRF tokens break on every restart |
+| database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |
+
+Environment (all optional except the secret):
+
+| Variable | Default | |
+|---|---|---|
+| `PORT`, `HOST` | `3000`, `127.0.0.1` | keep `127.0.0.1` behind a proxy on the same host; `0.0.0.0` in a container |
+| `FACET_WORKERS` | one per core | worker processes; `0` = no supervisor (no reload, no restarts) |
+| `SECRET_KEY_BASE` | | 64+ random hex chars (`openssl rand -hex 64`), or `Facet.credentials[:secret_key_base]` copied into the environment |
+| `FACET_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
+| `DATABASE_PATH` | `db/<env>.sqlite3` | |
+| `FACET_LOG`, `FACET_LOG_FORMAT=json`, `FACET_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
+| `FACET_TRUST_PROXY=1` | | use `X-Forwarded-For` for `request.remote_ip` (rate limits) -- only behind a proxy you control |
+| `FACET_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
+| `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, ... | `log` | |
+| limits: `FACET_MAX_BODY_BYTES`, `FACET_MAX_HEADER_BYTES`, `FACET_MAX_CONNECTIONS`, `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`, `FACET_WRITE_TIMEOUT_MS`, `FACET_SHUTDOWN_GRACE_MS` | | |
+
+Pending migrations run once in the master before workers fork.
+`bin/app db:rollback`, `db:seed`, `db:status` work on the server too.
+
+## Building for Linux
+
+Spinel produces a native binary for the machine it runs on, so build on (or
+for) Linux: on the server itself (install Spinel at the revision in
+Facet's `SPINEL_VERSION`), in CI, or with the Dockerfile `facet new`
+writes (its first stage builds Spinel and Facet, the second holds only the
+binary). From macOS, `script/linux-test.sh` shows the whole Linux setup in
+a Colima VM. The binary needs `libsqlite3` and, if the app uses
+`has_secure_password`, tokens or credentials, OpenSSL 3 (`libssl3`) at run
+time.
+
+## systemd
+
+`/etc/systemd/system/shop.service`:
+
+```ini
+[Unit]
+Description=shop (Facet)
+After=network.target
+
+[Service]
+User=shop
+WorkingDirectory=/srv/shop
+ExecStart=/srv/shop/shop
+# Zero-downtime reload: see below.
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=always
+RestartSec=1
+Environment=FACET_ENV=production PORT=3000 HOST=127.0.0.1
+Environment=DATABASE_PATH=/srv/shop/db/production.sqlite3
+Environment=FACET_LOG=1 FACET_LOG_FORMAT=json
+EnvironmentFile=/srv/shop/env          # SECRET_KEY_BASE=..., FACET_MASTER_KEY=... (mode 600)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/shop/db /srv/shop/tmp
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+systemctl daemon-reload && systemctl enable --now shop
+journalctl -u shop -f        # the JSON request log
+```
+
+## Zero-downtime deploys (SIGHUP)
+
+```sh
+scp bin/shop server:/srv/shop/shop.new
+ssh server 'mv /srv/shop/shop.new /srv/shop/shop && systemctl reload shop'
+```
+
+`mv` replaces the file atomically (the running program keeps its old
+inode). On SIGHUP the master:
+
+1. runs `<binary> --check` (boots the new build -- routes, controllers,
+   callbacks -- without listening); if it fails the reload is abandoned and
+   the running version keeps serving;
+2. re-executes the new binary in place: same PID (so systemd keeps
+   tracking it), and the listening socket is inherited
+   (`FACET_LISTEN_FD`), never closed;
+3. the new program runs pending migrations, forks its workers on that
+   socket, then sends SIGTERM to the previous workers and job runner, which
+   stop accepting, finish their in-flight requests and exit (within
+   `FACET_SHUTDOWN_GRACE_MS`). WebSocket clients get Action Cable's
+   `reconnect` hint and reconnect to the new workers.
+
+Connections are accepted throughout: `test/ops_feature_test.rb` reloads
+under load and checks that no request fails. Migrations must be compatible
+with the old code for the few seconds both run (add columns before using
+them; drop them a release later).
+
+SIGTERM/SIGINT stop gracefully; a crashed worker or job runner is
+restarted by the master with backoff.
+
+## Docker
+
+`facet new` writes a two-stage `Dockerfile`:
+
+```sh
+docker build -t shop --build-context facet=/path/to/facet .
+docker run -d -p 3000:3000 -v shop-data:/data -e SECRET_KEY_BASE=$(openssl rand -hex 64) shop
+```
+
+The runtime image is `debian:bookworm-slim` with `libsqlite3-0`, `libssl3`
+and the binary, running as an unprivileged user with the database on the
+`/data` volume and `HEALTHCHECK` on `/up`. `docker stop` sends SIGTERM:
+in-flight requests finish.
+
+## TLS with Caddy
+
+`/etc/caddy/Caddyfile`:
+
+```
+shop.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000 {
+		health_uri /up
+		health_interval 10s
+		header_up X-Request-Id {http.request.uuid}
+	}
+}
+```
+
+Caddy obtains and renews the certificate, terminates TLS and HTTP/2/3, and
+proxies HTTP/1.1 (with WebSocket upgrades) to Facet. Run the app with
+`HOST=127.0.0.1` and `FACET_TRUST_PROXY=1` so `request.remote_ip` is the
+client's address, and set `FACET_LOG=1`: the `X-Request-Id` Caddy sends is
+the id in Facet's log line and in the response.
+
+nginx works the same way (`proxy_pass`, plus `proxy_set_header Upgrade
+$http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
+
+## Health and backups
+
+* `GET /up` is 200 once the app booted (see docs/tooling.md to rename it).
+* SQLite runs in WAL mode. Back up with `sqlite3 production.sqlite3
+  ".backup '/backups/shop-$(date +%F).sqlite3'"` (safe while serving), or
+  stream it with Litestream.

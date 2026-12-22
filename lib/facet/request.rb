@@ -303,10 +303,22 @@ module Facet
       @raw.byteslice(@head_off, @head_len).split("\r\n").each do |line|
         c = line.index(":")
         next unless c
-        h[line[0, c].downcase] = line[(c + 1)..].to_s.strip
+        # Names and values are UTF-8 like the rest of the app's text (the
+        # read buffer is binary), so echoed into a response they do not
+        # clash with its UTF-8 body. Bytes that are not UTF-8 stay binary:
+        # String methods raise on invalid UTF-8.
+        h[Request.text(line[0, c].downcase)] = Request.text(line[(c + 1)..].to_s.strip)
       end
       @headers = h
       h
+    end
+
+    #: (String) -> String
+    def self.text(s)
+      return s if s.ascii_only?
+      s.force_encoding(Encoding::UTF_8)
+      s.force_encoding(Encoding::BINARY) unless s.valid_encoding?
+      s
     end
 
     #: (untyped) -> String?
@@ -340,6 +352,7 @@ module Facet
   #   4xx/5xx  the bytes are not an acceptable request (answer and close)
   class Parser
     VERBS = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    MAX_CHUNK_LINE = 4096
 
     attr_reader :status #: Integer
     attr_reader :next_off #: Integer
@@ -371,10 +384,11 @@ module Facet
 
       le = data.index("\r\n", off)
       sp1 = data.index(" ", off)
-      return refuse(400) if sp1.nil? || sp1 > le
+      return refuse(400) if sp1.nil? || sp1 > le || sp1 == off # no method
       sp2 = data.index(" ", sp1 + 1)
       return refuse(400) if sp2.nil? || sp2 > le
       verb = intern_verb(data, off, sp1 - off)
+      return refuse(400) if verb.nil?
       # The read buffer is binary (offsets are bytes); text handed to the
       # app is UTF-8, as Rails does.
       target = data.byteslice(sp1 + 1, sp2 - sp1 - 1).force_encoding(Encoding::UTF_8)
@@ -401,9 +415,17 @@ module Facet
           colon = data.index(":", pos)
           if colon && colon < nl
             name = data.byteslice(pos, colon - pos).downcase
+            if name.end_with?(" ") || name.end_with?("\t")
+              # "Content-Length : 5" must be rejected (RFC 9112 5.1): a
+              # proxy that reads it differently would desync with us.
+              bare = name.rstrip
+              return refuse(400) if bare == "content-length" || bare == "transfer-encoding"
+            end
             if name == "content-length"
               v = data.byteslice(colon + 1, nl - colon - 1).strip
               return refuse(400) unless v.match?(/\A\d+\z/)
+              # More digits than any body limit: too large (and no Bignum).
+              return refuse(413) if v.bytesize > 15 && v.sub(/\A0+/, "").bytesize > 15
               return refuse(400) if content_length >= 0 && content_length != v.to_i
               content_length = v.to_i
             elsif name == "connection"
@@ -442,18 +464,23 @@ module Facet
       else
         @next_off = body_start
       end
-      Request.new(verb, target, version, data, le + 2, e - le - 2, body, keep_alive)
+      # No header fields at all ("GET / HTTP/1.0\r\n\r\n"): an empty block.
+      Request.new(verb, target, version, data, le + 2, e > le ? e - le - 2 : 0, body, keep_alive)
     end
 
     private
 
     # The common methods come back as literals, so they cost no allocation.
-    #: (String, Integer, Integer) -> String
+    # Any other must be a token (RFC 9110 5.6.2), else nil (a 400): raw
+    # bytes in it would reach routing as a binary, non-UTF-8 String.
+    #: (String, Integer, Integer) -> String?
     def intern_verb(data, off, n)
       VERBS.each do |v|
         return v if v.bytesize == n && same_bytes?(data, off, v)
       end
-      data.byteslice(off, n)
+      m = data.byteslice(off, n).to_s
+      return nil unless m.match?(/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/)
+      m.force_encoding(Encoding::UTF_8)
     end
 
     #: (String, Integer, String) -> bool
@@ -480,6 +507,12 @@ module Facet
       len = data.bytesize
       while true
         nl = data.index("\r\n", pos)
+        # A chunk-size line (with extensions) is short; one that never ends
+        # would otherwise grow the connection's buffer without bound.
+        if (nl.nil? && len - pos > MAX_CHUNK_LINE) || (nl && nl - pos > MAX_CHUNK_LINE)
+          @status = 400
+          return nil
+        end
         unless nl
           @status = 1
           return nil
@@ -492,10 +525,20 @@ module Facet
           @status = 400
           return nil
         end
+        # More hex digits than any body limit: too large (and no Bignum).
+        if size_s.bytesize > 15 && size_s.sub(/\A0+/, "").bytesize > 15
+          @status = 413
+          return nil
+        end
         size = size_s.to_i(16)
         pos = nl + 2
         if size == 0
           t = data.index("\r\n\r\n", pos - 2)
+          # Trailer fields count against the header limit.
+          if (t.nil? && len - pos > @max_header) || (t && t - pos > @max_header)
+            @status = 431
+            return nil
+          end
           unless t
             @status = 1
             return nil
@@ -509,6 +552,12 @@ module Facet
         end
         if len < pos + size + 2
           @status = 1
+          return nil
+        end
+        # The chunk data must be followed by CRLF; anything else means the
+        # framing is not what the client meant (or a smuggling attempt).
+        unless data.getbyte(pos + size) == 13 && data.getbyte(pos + size + 1) == 10
+          @status = 400
           return nil
         end
         out << data.byteslice(pos, size)

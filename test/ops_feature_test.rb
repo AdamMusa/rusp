@@ -1,0 +1,188 @@
+# Production features of a built app (examples/notes): the /up health
+# check, JSON request logs with request ids, log levels, .env loading,
+# `--check`, and zero-downtime reload on SIGHUP.
+#
+#   ruby test/ops_feature_test.rb [examples/notes/bin/notes]
+require "minitest/autorun"
+require "net/http"
+require "json"
+require "socket"
+require "timeout"
+require "tmpdir"
+require "fileutils"
+
+ROOT = File.expand_path("..", __dir__)
+BIN = File.expand_path(ARGV.shift || File.join(ROOT, "examples/notes/bin/notes"))
+BASE = (ENV["FACET_TEST_PORT"] || 8530).to_i
+
+class OpsTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir("facet-ops")
+    @pids = []
+  end
+
+  def teardown
+    @pids.each do |pid|
+      Process.kill("TERM", pid) rescue nil
+      Timeout.timeout(15) { Process.wait(pid) } rescue nil
+    end
+    FileUtils.rm_rf(@dir)
+  end
+
+  def start(env, port, bin: BIN)
+    log = File.join(@dir, "server-#{port}.log")
+    base = { "PORT" => port.to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "FACET_ENV" => "production",
+             "SECRET_KEY_BASE" => "s" * 64, "FACET_WORKERS" => "1" }
+    pid = Process.spawn(base.merge(env), [bin, bin], out: log, err: log, chdir: @dir)
+    @pids << pid
+    wait_port(port)
+    [pid, log]
+  end
+
+  def wait_port(port)
+    Timeout.timeout(15) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+  end
+
+  def get(port, path, headers = {})
+    Net::HTTP.start("127.0.0.1", port) do |h|
+      r = Net::HTTP::Get.new(path)
+      headers.each { |k, v| r[k] = v }
+      h.request(r)
+    end
+  end
+
+  def test_health_check
+    port = BASE
+    start({}, port)
+    r = get(port, "/up")
+    assert_equal "200", r.code
+    assert_equal "OK", r.body
+    assert_match "text/plain", r["content-type"]
+  end
+
+  def test_json_request_logs_with_request_ids
+    port = BASE + 1
+    _pid, log = start({ "FACET_LOG" => "1", "FACET_LOG_FORMAT" => "json" }, port)
+    r = get(port, "/notes?x=1", "User-Agent" => "ops-test")
+    rid = r["x-request-id"]
+    refute_nil rid
+    assert_equal "abc-123", get(port, "/up", "X-Request-Id" => "abc-123")["x-request-id"]
+    lines = []
+    Timeout.timeout(5) do
+      sleep 0.05 until (lines = File.readlines(log).select { |l| l.include?("\"request_id\"") }).size >= 2
+    end
+    first = JSON.parse(lines[0])
+    assert_equal rid, first["request_id"]
+    assert_equal "GET", first["method"]
+    assert_equal "/notes", first["path"]
+    assert_equal "x=1", first["query"]
+    assert_equal 200, first["status"]
+    assert_equal "ops-test", first["user_agent"]
+    assert_kind_of Integer, first["duration_ms"]
+    assert_equal "abc-123", JSON.parse(lines[1])["request_id"]
+    boot = File.readlines(log).find { |l| l.include?("listening on") }
+    assert_equal "info", JSON.parse(boot)["level"], "every line is JSON"
+  end
+
+  def test_request_ids_off_without_logging
+    port = BASE + 2
+    start({}, port)
+    assert_nil get(port, "/up")["x-request-id"], "no per-request cost unless logging"
+  end
+
+  def test_log_level_warn_hides_info
+    port = BASE + 3
+    _pid, log = start({ "FACET_LOG_LEVEL" => "warn", "FACET_LOG" => "1" }, port)
+    get(port, "/up")
+    sleep 0.2
+    refute_match "listening on", File.read(log)
+    refute_match "GET /up", File.read(log)
+  end
+
+  def test_dotenv_in_development_only
+    port = BASE + 4
+    File.write(File.join(@dir, ".env"), "# local settings\nPORT=#{port}\nFACET_WORKERS=1\nexport GREETING=\"hi there\"\n")
+    log = File.join(@dir, "dotenv.log")
+    env = { "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "FACET_ENV" => "development", "PORT" => nil, "FACET_WORKERS" => nil }
+    pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
+    @pids << pid
+    wait_port(port)
+    assert_equal "200", get(port, "/up").code
+    # production ignores .env: it would listen on the default port instead
+    prod = Process.spawn(env.merge("FACET_ENV" => "production", "PORT" => (port + 1).to_s), [BIN, BIN],
+                         out: File::NULL, err: File::NULL, chdir: @dir)
+    @pids << prod
+    wait_port(port + 1)
+  end
+
+  def test_check_boots_without_listening
+    out = IO.popen([BIN, "--check"], err: [:child, :out], &:read)
+    assert $?.success?, out
+  end
+
+  def test_sighup_reload_drops_no_request
+    port = BASE + 5
+    bin = File.join(@dir, "app")
+    FileUtils.cp(BIN, bin)
+    master, log = start({ "FACET_WORKERS" => "2" }, port, bin: bin)
+    sleep 0.3
+    before = `pgrep -P #{master}`.split.map(&:to_i).sort
+    assert_equal 3, before.size, "2 workers + the job runner"
+    stop = false
+    errors = []
+    ok = 0
+    clients = Array.new(4) do
+      Thread.new do
+        until stop
+          begin
+            r = Net::HTTP.start("127.0.0.1", port, open_timeout: 2, read_timeout: 5) { |h| h.get("/up") }
+            r.code == "200" ? ok += 1 : errors << r.code
+          rescue StandardError => e
+            errors << e.class.name
+          end
+        end
+      end
+    end
+    sleep 0.5
+    FileUtils.cp(BIN, bin + ".new")
+    File.rename(bin + ".new", bin) # deploy: the new build replaces the file
+    Process.kill("HUP", master)
+    Timeout.timeout(20) { sleep 0.1 until File.read(log).include?("reloaded; asked") }
+    after = []
+    Timeout.timeout(20) do
+      loop do
+        after = `pgrep -P #{master}`.split.map(&:to_i).sort
+        break if after.size == 3 && (after & before).empty?
+        sleep 0.1
+      end
+    end
+    sleep 0.5
+    stop = true
+    clients.each(&:join)
+    assert_empty errors, "requests failed during the reload"
+    assert ok > 50, "requests kept flowing (#{ok})"
+    assert_equal 0, Process.waitpid(master, Process::WNOHANG).to_i, "the master (same PID) is still running"
+    assert_equal "200", get(port, "/up").code
+    assert_match "SIGHUP: reloading", File.read(log)
+  end
+
+  def test_sighup_with_a_broken_binary_keeps_serving
+    port = BASE + 6
+    bin = File.join(@dir, "app")
+    FileUtils.cp(BIN, bin)
+    master, log = start({ "FACET_WORKERS" => "1" }, port, bin: bin)
+    File.write(bin + ".new", "#!/bin/sh\nexit 1\n")
+    File.chmod(0o755, bin + ".new")
+    File.rename(bin + ".new", bin)
+    Process.kill("HUP", master)
+    Timeout.timeout(10) { sleep 0.1 until File.read(log).include?("--check failed") }
+    assert_equal "200", get(port, "/up").code
+  end
+end

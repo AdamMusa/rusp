@@ -1,0 +1,10 @@
+# Loaded before every test; read with notes(:groceries).
+groceries:
+  title: Groceries
+  body: Milk, eggs
+  pinned: true
+
+ideas:
+  title: "Ideas: a list"
+  body: Build a thing
+  pinned: false
