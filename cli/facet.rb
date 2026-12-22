@@ -8,9 +8,12 @@
 #   facet generate controller Pages home about
 #   facet build            # -> bin/<app>, one self-contained executable
 #   facet server           # build, then run in development mode
-#   facet routes | facet db:migrate
+#   facet test             # compile and run test/**/*_test.rb
+#   facet routes | facet db:migrate | facet db:rollback | facet doctor
+#   facet help COMMAND     # every command
 require_relative "config"
 require_relative "../lib/facet/credentials"
+require "socket"
 
 module FacetCLI
   CONTENT_TYPES = {
@@ -329,7 +332,13 @@ module FacetCLI
     migrations.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "require_relative #{File.join(root, "config/routes").dump}\n"
     m << "require_relative #{File.join(root, "build/credentials").dump}\n" if compile_credentials
+    if uses_db
+      compile_db_tasks
+      m << "require_relative #{File.join(root, "build/db_tasks").dump}\n"
+    end
     return build_tests(m, uses_db) if mode == "test"
+    return build_runner(m, uses_db) if mode == "runner"
+    m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
     out = "bin/#{app_name}"
@@ -376,6 +385,36 @@ module FacetCLI
     version = migration_version
     write("db/migrate/#{version}_create_#{table}.rb",
           "Facet.migration #{version}, \"create #{table}\" do\n  create_table :#{table} do |t|\n#{cols}    t.timestamps\n  end\nend\n")
+    gen_model_test(cls, file, table, fields)
+  end
+
+  # A sample value per field type, for generated fixtures and tests.
+  def self.sample_value(f, i)
+    case f[1]
+    when "integer" then (i + 1).to_s
+    when "float" then "#{i + 1}.5"
+    when "boolean" then i.even? ? "true" : "false"
+    when "datetime" then "2026-01-0#{i + 1} 12:00:00"
+    else "#{humanize(f[0])} #{i + 1}"
+    end
+  end
+
+  def self.gen_model_test(cls, file, table, fields)
+    plain = fields.reject { |f| f[1] == "references" || f[1] == "belongs_to" }
+    unless plain.empty?
+      rows = [0, 1].map { |i| "#{["one", "two"][i]}:\n" + plain.map { |f| "  #{f[0]}: #{sample_value(f, i)}\n" }.join }.join("\n")
+      write("test/fixtures/#{table}.yml", rows) if fields.none? { |f| f[1] == "references" || f[1] == "belongs_to" }
+    end
+    v = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
+    body = +"class #{cls}Test < Facet::TestCase\n"
+    if v && fields.none? { |f| f[1] == "references" || f[1] == "belongs_to" }
+      body << "  def test_fixtures\n    assert_equal 2, #{cls}.count\n    assert_equal #{sample_value(v, 0).dump}, #{table}(:one).#{v[0]}.to_s\n  end\n\n"
+      body << "  def test_#{v[0]}_is_required\n    record = #{cls}.new\n    refute record.valid?\n    assert_includes record.errors.full_messages, \"#{humanize(v[0])} can't be blank\"\n  end\n"
+    else
+      body << "  def test_truth\n    assert true\n  end\n"
+    end
+    body << "end\n"
+    write("test/models/#{file}_test.rb", body)
   end
 
   def self.add_route(line)
@@ -497,6 +536,30 @@ module FacetCLI
     write("app/views/#{plural}/new.html.erb", "<h1>New #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Back\", #{plural}_path %></p>\n")
     write("app/views/#{plural}/edit.html.erb", "<h1>Editing #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Show\", @#{sing} %> · <%= link_to \"Back\", #{plural}_path %></p>\n")
     add_route("  resources :#{plural}\n")
+    gen_scaffold_test(cls, sing, plural, fields)
+  end
+
+  def self.gen_scaffold_test(cls, sing, plural, fields)
+    refs = fields.any? { |f| f[1] == "references" || f[1] == "belongs_to" }
+    v = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
+    form = fields.reject { |f| f[1] == "references" }.map { |f| "#{f[0]}: #{(f[1] == "boolean" ? "1" : sample_value(f, 2)).dump}" }.join(", ")
+    t = +"class #{camelize(plural)}Test < Facet::IntegrationTest\n"
+    t << "  def test_index\n    get \"/#{plural}\"\n    assert_response :success\n    assert_select_text \"#{camelize(plural)}\"\n  end\n\n"
+    t << "  def test_new\n    get \"/#{plural}/new\"\n    assert_response :success\n  end\n"
+    unless refs || v.nil?
+      t << "\n  def test_create\n    assert_difference(-> { #{cls}.count }) do\n"
+      t << "      post \"/#{plural}\", params: { #{sing}: { #{form} } }\n    end\n"
+      t << "    assert_redirected_to \"/#{plural}/\#{#{cls}.last.id}\"\n    follow_redirect!\n"
+      t << "    assert_select_text \"#{cls} was successfully created.\"\n  end\n\n"
+      t << "  def test_invalid_create_rerenders_the_form\n    post \"/#{plural}\", params: { #{sing}: { #{v[0]}: \"\" } }\n"
+      t << "    assert_response :unprocessable_entity\n  end\n\n"
+      t << "  def test_update_and_destroy\n    record = #{plural}(:one)\n"
+      t << "    patch \"/#{plural}/\#{record.id}\", params: { #{sing}: { #{form} } }\n    assert_response :see_other\n"
+      t << "    assert_difference(-> { #{cls}.count }, -1) { delete \"/#{plural}/\#{record.id}\" }\n"
+      t << "    assert_redirected_to \"/#{plural}\"\n  end\n"
+    end
+    t << "end\n"
+    write("test/integration/#{plural}_test.rb", t)
   end
 
   def self.gen_channel(name, actions)
@@ -629,11 +692,69 @@ module FacetCLI
       button, .button { padding: 8px 14px; border-radius: 6px; border: 0; background: #0b5cad; color: #fff; text-decoration: none; cursor: pointer; }
       .button_to { display: inline; }
     CSS
-    write(".gitignore", "build/\nbin/\ndb/*.sqlite3*\ntmp/\n")
+    write(".gitignore", GITIGNORE)
+    write("db/seeds.rb", "# Runs with `facet db:seed` / `facet db:reset` (and bin/<app> db:seed).\n# Note.create!(title: \"Welcome\")\n")
+    write("test/test_helper.rb", TEST_HELPER)
+    write("test/integration/pages_test.rb", <<~RUBY)
+      # Run with `facet test`. See docs/tooling.md in Facet for the full DSL.
+      class PagesTest < Facet::IntegrationTest
+        def test_home
+          get "/"
+          assert_response :success
+          assert_select_text "Welcome to #{camelize(name)}"
+        end
+
+        def test_health_check
+          get "/up"
+          assert_response :success
+        end
+      end
+    RUBY
+    write_deploy_files(name)
     mkdir_p("db/migrate")
     mkdir_p("app/jobs")
     mkdir_p("app/mailers")
     say "\nCreated #{name}. Next:\n  cd #{name}\n  facet generate scaffold Post title:string body:text\n  facet server"
+  end
+
+  GITIGNORE = "build/\nbin/\ndb/*.sqlite3*\ntmp/\n.env\nconfig/master.key\n"
+
+  TEST_HELPER = "# Loaded before every test file by `facet test`. Shared helpers go in\n" \
+                "# Facet::TestCase (model tests) or Facet::IntegrationTest (requests).\n" \
+                "class Facet::TestCase\nend\n"
+
+  # Dockerfile (a Linux build stage with Spinel at the verified revision,
+  # then a slim runtime image holding only the binary) and .dockerignore.
+  def self.write_deploy_files(name)
+    rev = pinned_spinel
+    write("Dockerfile", <<~DOCKER)
+      # Build: docker build -t #{name} --build-context facet=/path/to/facet .
+      # Run:   docker run -p 3000:3000 -v #{name}-data:/data -e SECRET_KEY_BASE=... #{name}
+      FROM debian:bookworm AS build
+      RUN apt-get update && apt-get install -y --no-install-recommends \\
+            build-essential git ca-certificates ruby libsqlite3-dev libssl-dev zlib1g-dev pkg-config \\
+       && rm -rf /var/lib/apt/lists/*
+      ARG SPINEL_REV=#{rev.empty? ? "master" : rev}
+      RUN git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout $SPINEL_REV \\
+       && gem install --no-document prism && make deps && make -j"$(nproc)"
+      COPY --from=facet . /facet
+      RUN rm -rf /facet/bin /facet/build && SPINEL=/spinel/spinel /facet/cli/build.sh
+      WORKDIR /app
+      COPY . .
+      RUN rm -rf bin build && /facet/bin/facet build && cp bin/#{name} /#{name}
+
+      FROM debian:bookworm-slim
+      RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libssl3 ca-certificates curl \\
+       && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
+      COPY --from=build /#{name} /usr/local/bin/#{name}
+      USER app
+      WORKDIR /data
+      ENV FACET_ENV=production HOST=0.0.0.0 PORT=3000 DATABASE_PATH=/data/production.sqlite3
+      EXPOSE 3000
+      HEALTHCHECK --interval=10s --timeout=3s CMD curl -fsS http://127.0.0.1:3000/up || exit 1
+      CMD ["#{name}"]
+    DOCKER
+    write(".dockerignore", "bin/\nbuild/\ntmp/\ndb/*.sqlite3*\n.env\nconfig/master.key\n.git/\n")
   end
 
   # A backend for a decoupled frontend (React, Vue, Svelte, mobile...):
@@ -720,7 +841,28 @@ module FacetCLI
       </body>
       </html>
     HTML
-    write(".gitignore", "build/\nbin/\ndb/*.sqlite3*\ntmp/\n")
+    write(".gitignore", GITIGNORE)
+    write("test/test_helper.rb", TEST_HELPER)
+    write("test/integration/sessions_test.rb", <<~RUBY)
+      # Run with `facet test`.
+      class SessionsTest < Facet::IntegrationTest
+        def test_login_and_me
+          User.create!(email: "ada@example.com", password: "password123")
+          post "/api/login", json: { email: "ada@example.com", password: "password123" }
+          assert_response :created
+          token = json_response["token"]
+          get "/api/me", headers: { "Authorization" => "Bearer \#{token}" }
+          assert_response :success
+          assert_equal "ada@example.com", json_response["email"]
+        end
+
+        def test_bad_password
+          post "/api/login", json: { email: "nobody@example.com", password: "x" }
+          assert_response :unauthorized
+        end
+      end
+    RUBY
+    write_deploy_files(name)
     mkdir_p("app/channels")
     mkdir_p("app/jobs")
     say "\nCreated #{name} (API mode). Next:\n  cd #{name}\n  facet generate api Post title:string body:text\n  facet generate channel Chat speak\n  facet server"
@@ -1000,8 +1142,420 @@ module FacetCLI
     exec([bin, bin], *args)
   end
 
-  def self.run_app(args, env = {})
-    bin = build
+  # ---- db tasks, runner ---------------------------------------------------------------
+
+  # build/db_tasks.rb: the reverse SQL of every migration (for
+  # db:rollback; Spinel has no eval, so it is derived from the sources
+  # here) and db/seeds.rb wrapped in a method (for db:seed / db:reset).
+  def self.compile_db_tasks
+    lib = File.join(FACET_HOME, "lib")
+    code = +"# Generated by `facet build` from db/migrate and db/seeds.rb. Do not edit.\n"
+    code << "require_relative #{File.join(lib, "facet/db_tasks").dump}\n"
+    Dir.glob("db/migrate/*.rb").sort.each do |f|
+      src = File.read(f)
+      vm = src.match(/Facet\.migration\s+(\d+)/)
+      next unless vm
+      version = vm[1].to_s
+      downs = []
+      explicit = []
+      bad = ""
+      src.each_line do |line|
+        if (m = line.match(/^\s*#\s*down:\s*(.+)$/))
+          explicit << m[1].to_s.strip
+        elsif (m = line.match(/\bcreate_table\s+:(\w+)/))
+          downs << "DROP TABLE IF EXISTS #{sql_name(m[1].to_s)}"
+        elsif (m = line.match(/\badd_column\s+:(\w+),\s*:(\w+)/))
+          downs << "ALTER TABLE #{sql_name(m[1].to_s)} DROP COLUMN #{sql_name(m[2].to_s)}"
+        elsif (m = line.match(/\badd_index\s+:(\w+),\s*(\[[^\]]*\]|:\w+)/))
+          cols = m[2].to_s.scan(/:(\w+)/).map { |c| c[0].to_s }
+          downs << "DROP INDEX IF EXISTS #{sql_name("index_#{m[1]}_on_#{cols.join("_and_")}")}"
+        elsif (m = line.match(/\b(remove_column|drop_table|execute|rename_column|rename_table|change_column)\b/))
+          bad = "#{m[1]} has no automatic reverse (add `# down: <SQL>` lines to the migration)" if bad.empty?
+        end
+      end
+      if !explicit.empty?
+        code << "Facet::DbTasks.down(#{version}, #{explicit.inspect})\n"
+      elsif !bad.empty?
+        code << "Facet::DbTasks.irreversible(#{version}, #{bad.dump})\n"
+      else
+        code << "Facet::DbTasks.down(#{version}, #{downs.reverse.inspect})\n"
+      end
+    end
+    code << "\nmodule FacetSeeds\n  def self.run\n"
+    if File.exist?("db/seeds.rb")
+      code << File.read("db/seeds.rb").gsub(/^/, "    ") << "\n    true\n"
+    else
+      code << "    false\n"
+    end
+    code << "  end\nend\n"
+    File.write("build/db_tasks.rb", code)
+  end
+
+  def self.sql_name(n)
+    "\"" + n.gsub("\"", "\"\"") + "\""
+  end
+
+  # `facet runner 'Note.count'` / `facet runner script.rb args...`: the app
+  # (models, jobs, mailers, config) plus the script, compiled and run once.
+  def self.build_runner(app_manifest, uses_db)
+    root = Dir.pwd
+    m = +"# Generated by `facet runner`. Do not edit.\n"
+    m << app_manifest.sub("# Generated by `facet build`. Do not edit.\n", "")
+    m << "Facet::APP.boot!\n"
+    m << "require_relative #{File.join(root, "build/runner_script").dump}\n"
+    File.write("build/runner_main.rb", m)
+    out = "build/runner_#{app_name}"
+    say "     compile  runner -> #{out}"
+    die("compilation failed (the script is build/runner_script.rb)") unless spinel_compile("build/runner_main.rb", out, true)
+    out
+  end
+
+  def self.run_runner(args)
+    arg = args[0].to_s
+    die("usage: facet runner 'Ruby code' | facet runner script.rb [args]") if arg.empty?
+    src = arg.end_with?(".rb") && File.exist?(arg) ? File.read(arg) : arg
+    mkdir_p("build")
+    File.write("build/runner_script.rb", "# Generated by `facet runner`.\n" + src + "\n")
+    bin = build("runner")
+    exec([bin, bin], *args[1..].to_a)
+  end
+
+  # ---- more generators -----------------------------------------------------------------
+
+  # facet generate migration AddPinnedToNotes pinned:boolean
+  #                          RemoveBodyFromNotes body:text
+  #                          CreateTags name:string
+  def self.gen_migration(name, fields)
+    version = migration_version
+    file = underscore(name)
+    body = +""
+    if (m = name.match(/\AAdd\w*To([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      fields.each do |f|
+        if f[1] == "references"
+          body << "  add_column :#{table}, :#{f[0]}_id, :integer\n  add_index :#{table}, :#{f[0]}_id\n"
+        else
+          body << "  add_column :#{table}, :#{f[0]}, :#{f[1]}\n"
+        end
+      end
+    elsif (m = name.match(/\ARemove\w*From([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      fields.each do |f|
+        body << "  remove_column :#{table}, :#{f[0]}\n"
+        body << "  # down: ALTER TABLE \"#{table}\" ADD COLUMN \"#{f[0]}\" #{sql_type(f[1])}\n"
+      end
+    elsif (m = name.match(/\ACreate([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      cols = fields.map { |f| "    t.#{f[1] == "belongs_to" ? "references" : f[1]} :#{f[0]}\n" }.join
+      body << "  create_table :#{table} do |t|\n#{cols}    t.timestamps\n  end\n"
+    else
+      body << "  # create_table, add_column, add_index, remove_column, execute ...\n"
+    end
+    words = file.tr("_", " ")
+    write("db/migrate/#{version}_#{file}.rb", "Facet.migration #{version}, #{words.dump} do\n#{body}end\n")
+  end
+
+  def self.sql_type(t)
+    case t
+    when "boolean" then "BOOLEAN"
+    when "integer", "references" then "INTEGER"
+    when "float", "decimal" then "REAL"
+    else "TEXT"
+    end
+  end
+
+  def self.gen_mailer(name, actions)
+    base = underscore(name).delete_suffix("_mailer")
+    cls = camelize(base) + "Mailer"
+    acts = actions.empty? ? ["notify"] : actions
+    methods = acts.map do |a|
+      "  def #{a}(to)\n    mail to: to, subject: #{(camelize(base) + " " + a.tr("_", " ")).dump}, body: \"Hello from #{cls}##{a}\"\n  end\n"
+    end.join("\n")
+    write("app/mailers/#{base}_mailer.rb", "class #{cls} < Facet::Mailer\n  default from: \"noreply@example.com\"\n\n#{methods}end\n")
+    tests = acts.map do |a|
+      "  def test_#{a}\n    msg = #{cls}.new.#{a}(\"someone@example.com\")\n    assert_equal \"someone@example.com\", msg.to\n" \
+        "    assert_emails(1) { msg.deliver_now }\n  end\n"
+    end.join("\n")
+    write("test/mailers/#{base}_mailer_test.rb", "class #{cls}Test < Facet::TestCase\n#{tests}end\n")
+  end
+
+  def self.gen_job(name)
+    base = underscore(name).delete_suffix("_job")
+    cls = camelize(base) + "Job"
+    write("app/jobs/#{base}_job.rb", <<~RUBY)
+      # Runs in the job-runner process: #{cls}.perform_later("id" => 1)
+      class #{cls} < Facet::Job
+        retry_on attempts: 5
+
+        def perform(args)
+          # args is a Hash with String keys (it went through JSON)
+        end
+      end
+    RUBY
+    write("test/jobs/#{base}_job_test.rb", <<~RUBY)
+      class #{cls}Test < Facet::TestCase
+        def test_enqueue_and_perform
+          #{cls}.perform_later("id" => 1)
+          assert_enqueued #{cls}, count: 1
+          assert_equal 1, perform_enqueued_jobs
+        end
+      end
+    RUBY
+  end
+
+  # ---- destroy ------------------------------------------------------------------------
+
+  def self.remove(path)
+    if File.file?(path)
+      File.delete(path)
+      say "      remove  #{path}"
+      prune_dirs(File.dirname(path))
+    end
+  end
+
+  # Removes directories the generator made that are now empty.
+  def self.prune_dirs(dir)
+    d = dir
+    # Only below the standard directories (app/views/posts, app/controllers/api).
+    while d.count("/") >= 2 && Dir.exist?(d) && Dir.children(d).empty?
+      Dir.rmdir(d)
+      say "      remove  #{d}/"
+      d = File.dirname(d)
+    end
+  end
+
+  def self.remove_route(line)
+    return unless File.exist?("config/routes.rb")
+    src = File.read("config/routes.rb")
+    return unless src.include?(line)
+    File.write("config/routes.rb", src.sub(line, ""))
+    say "       route  removed #{line.strip}"
+  end
+
+  def self.remove_migrations(suffix)
+    Dir.glob("db/migrate/*_#{suffix}.rb").each { |f| remove(f) }
+  end
+
+  # facet destroy scaffold|model|controller|api|channel|mailer|job|migration NAME
+  def self.destroy(kind, name, rest)
+    case kind
+    when "model"
+      file = underscore(name)
+      remove("app/models/#{file}.rb")
+      remove_migrations("create_#{pluralize(file)}")
+      remove("test/models/#{file}_test.rb")
+      remove("test/fixtures/#{pluralize(file)}.yml")
+    when "scaffold"
+      destroy("model", name, rest)
+      plural = pluralize(underscore(name))
+      remove("app/controllers/#{plural}_controller.rb")
+      %w[index show new edit _form].each { |v| remove("app/views/#{plural}/#{v}.html.erb") }
+      remove("test/integration/#{plural}_test.rb")
+      remove_route("  resources :#{plural}\n")
+    when "api"
+      destroy("model", name, rest)
+      plural = pluralize(underscore(name))
+      remove("app/controllers/api/#{plural}_controller.rb")
+      remove_route("    resources :#{plural}\n")
+    when "controller"
+      plural = underscore(name)
+      remove("app/controllers/#{plural}_controller.rb")
+      Dir.glob("app/views/#{plural}/*.html.erb").each { |f| remove(f) }
+      src = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
+      src.scan(/^  get "\/#{plural}\/\w+", to: "#{plural}#\w+"\n/).each { |l| remove_route(l) }
+    when "channel"
+      remove("app/channels/#{underscore(name).delete_suffix("_channel")}_channel.rb")
+    when "mailer"
+      base = underscore(name).delete_suffix("_mailer")
+      remove("app/mailers/#{base}_mailer.rb")
+      remove("test/mailers/#{base}_mailer_test.rb")
+    when "job"
+      base = underscore(name).delete_suffix("_job")
+      remove("app/jobs/#{base}_job.rb")
+      remove("test/jobs/#{base}_job_test.rb")
+    when "migration"
+      remove_migrations(underscore(name))
+    else
+      die("unknown generator #{kind} (scaffold model controller api channel mailer job migration)")
+    end
+  end
+
+  # ---- doctor --------------------------------------------------------------------------
+
+  def self.check(ok, label, detail)
+    say "  #{ok ? "ok  " : "FAIL"}  #{label}#{detail.empty? ? "" : ": " + detail}"
+    ok
+  end
+
+  def self.warn_line(label, detail)
+    say "  warn  #{label}: #{detail}"
+  end
+
+  def self.port_free?(port)
+    s = TCPServer.new("127.0.0.1", port)
+    s.close
+    true
+  rescue SystemCallError
+    false
+  end
+
+  def self.doctor
+    say "Facet #{FACET_VERSION} at #{FACET_HOME}"
+    good = true
+    have = File.exist?(SPINEL) ? spinel_revision : ""
+    good &= check(!have.empty?, "spinel", have.empty? ? "#{SPINEL} does not run (set SPINEL when building the CLI)" : "#{SPINEL} (#{have})")
+    want = pinned_spinel
+    if !have.empty? && !spinel_matches?(have, want)
+      warn_line("spinel revision", "#{have} is not the verified #{want[0, 12]} (SPINEL_VERSION); builds may fail or differ")
+    elsif !have.empty?
+      check(true, "spinel revision", "matches SPINEL_VERSION")
+    end
+    cc = capture(["cc", "--version"]).lines.first.to_s.strip
+    good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found" : cc)
+    mkdir_p("tmp")
+    c_src = "tmp/facet-doctor.c"
+    File.write(c_src, "#include <sqlite3.h>\nint main(void) { return sqlite3_libversion_number() > 0 ? 0 : 1; }\n")
+    out = capture(["cc", c_src, "-lsqlite3", "-o", "tmp/facet-doctor"])
+    good &= check(out.empty?, "SQLite (headers + library)", out.empty? ? "links" : out.lines.first.to_s.strip)
+    File.delete(c_src) if File.exist?(c_src)
+    File.delete("tmp/facet-doctor") if File.exist?("tmp/facet-doctor")
+    ossl = capture(["pkg-config", "--modversion", "openssl"]).strip
+    if ossl.empty?
+      warn_line("OpenSSL", "pkg-config does not know openssl (needed for has_secure_password, tokens, credentials)")
+    else
+      check(true, "OpenSSL", ossl)
+    end
+    port = (ENV["PORT"] || "3000").to_i
+    if port_free?(port)
+      check(true, "port #{port}", "free")
+    else
+      warn_line("port #{port}", "in use (set PORT for `facet server`)")
+    end
+    if File.exist?("config/routes.rb")
+      say "app #{app_name}:"
+      if File.exist?("config/credentials.yml.enc")
+        key = !ENV["FACET_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
+        good &= check(key, "credentials key", key ? "present" : "no config/master.key and no FACET_MASTER_KEY")
+      end
+      gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
+      if File.exist?("config/master.key") && !gi.include?("master.key")
+        warn_line("config/master.key", "not in .gitignore -- never commit it")
+      end
+      tests = test_files.size
+      tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (facet generate scaffold writes some)")
+      warn_line(".env", "present; loaded in development only") if File.exist?(".env")
+    end
+    say good ? "\nEverything Facet needs is here." : "\nSome checks failed."
+    exit(good ? 0 : 1)
+  end
+
+  # ---- credentials ---------------------------------------------------------------------
+
+  CREDENTIALS_TEMPLATE = "# Secrets for this app, encrypted in config/credentials.yml.enc.\n" \
+                         "# Read them with Facet.credentials[:secret_key_base] or\n" \
+                         "# Facet.credentials.dig(:smtp, :password).\n" \
+                         "#\n# smtp:\n#   password: ...\n"
+
+  def self.credentials_key(create)
+    k = Facet::Credentials.master_key
+    return k unless k.empty?
+    die("no key: set FACET_MASTER_KEY or create config/master.key") unless create
+    die("config/credentials.yml.enc exists but config/master.key is missing") if File.exist?("config/credentials.yml.enc")
+    k = Facet::Credentials.generate_key
+    mkdir_p("config")
+    File.write("config/master.key", k + "\n")
+    File.chmod(0o600, "config/master.key")
+    say "      create  config/master.key (keep it secret; it is in .gitignore)"
+    gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
+    File.write(".gitignore", gi + (gi.empty? || gi.end_with?("\n") ? "" : "\n") + "config/master.key\n") unless gi.include?("config/master.key")
+    k
+  end
+
+  def self.credentials_plain(key)
+    return "" unless File.exist?("config/credentials.yml.enc")
+    Facet::Credentials.decrypt(File.read("config/credentials.yml.enc"), key)
+  rescue Facet::CredentialsError => e
+    die(e.message)
+  end
+
+  def self.credentials_edit
+    key = credentials_key(true)
+    plain = credentials_plain(key)
+    plain = CREDENTIALS_TEMPLATE + "secret_key_base: #{Facet::Credentials.generate_key}#{Facet::Credentials.generate_key}\n" if plain.empty?
+    mkdir_p("tmp")
+    tmp = "tmp/credentials-#{Facet::Credentials.generate_key[0, 12]}.yml"
+    File.write(tmp, plain)
+    File.chmod(0o600, tmp)
+    editor = (ENV["VISUAL"] || ENV["EDITOR"] || "vi").to_s.split(" ")
+    ok = system(*editor, tmp)
+    edited = File.exist?(tmp) ? File.read(tmp) : plain
+    File.delete(tmp) if File.exist?(tmp)
+    die("the editor failed; nothing changed") unless ok
+    begin
+      Facet::Credentials.parse(edited)
+    rescue Facet::CredentialsError => e
+      die("#{e.message}; nothing changed")
+    end
+    if edited == plain && File.exist?("config/credentials.yml.enc")
+      say "No changes."
+      return
+    end
+    File.write("config/credentials.yml.enc", Facet::Credentials.encrypt(edited, key) + "\n")
+    say "      update  config/credentials.yml.enc"
+  end
+
+  def self.credentials_show
+    key = credentials_key(false)
+    die("no config/credentials.yml.enc (facet credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
+    print credentials_plain(key)
+  end
+
+  # ---- help ------------------------------------------------------------------------------
+
+  HELP = {
+    "new" => "facet new NAME [--api]\n\nCreates an app: app/, config/, db/, public/, test/ (with a sample test),\na Dockerfile and .gitignore. --api makes a JSON backend (token auth, CORS,\nWebSockets, SPA fallback) for a separate JavaScript frontend.",
+    "generate" => "facet generate KIND NAME [args]   (alias: g)\n\n" \
+                  "  scaffold NAME field:type...   model, migration, controller, views, route, tests\n" \
+                  "  model NAME field:type...      model, migration, model test\n" \
+                  "  controller NAME action...     controller, views, routes\n" \
+                  "  api NAME field:type...        model, migration, Api:: JSON controller, routes\n" \
+                  "  channel NAME action...        WebSocket channel (Action Cable protocol)\n" \
+                  "  migration NAME field:type...  AddXToTable / RemoveXFromTable / CreateTable / empty\n" \
+                  "  mailer NAME action...         mailer + test\n" \
+                  "  job NAME                      background job + test\n\n" \
+                  "Field types: string text integer float boolean datetime references",
+    "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration.\nRoll the migration back first if it was applied (facet db:rollback).",
+    "build" => "facet build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
+    "server" => "facet server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with FACET_ENV=development: request logs, exception pages, .env.\nPORT, HOST, FACET_WORKERS etc. are read from the environment.",
+    "test" => "facet test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
+    "routes" => "facet routes\n\nBuilds the app and lists every route.",
+    "db:migrate" => "facet db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<FACET_ENV>.sqlite3).",
+    "db:rollback" => "facet db:rollback [STEP=n]\n\nUndoes the last n migrations (default 1). create_table, add_column and\nadd_index reverse automatically; for anything else add `# down: <SQL>` lines.",
+    "db:seed" => "facet db:seed\n\nRuns db/seeds.rb (after pending migrations).",
+    "db:reset" => "facet db:reset\n\nDeletes the database, applies every migration, runs db/seeds.rb.",
+    "db:status" => "facet db:status\n\nLists migrations, up or down.",
+    "runner" => "facet runner 'CODE' | facet runner SCRIPT.rb [args...]\n\nCompiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. facet runner 'puts Note.count'.",
+    "console" => "facet console\n\nNot available: see docs/tooling.md (Spinel's interpreter, Fluxpinel, cannot\nload SQLite yet). Use `facet runner 'CODE'` for one-off code.",
+    "credentials:edit" => "facet credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Facet.credentials[:key].",
+    "credentials:show" => "facet credentials:show\n\nPrints the decrypted credentials.",
+    "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, OpenSSL, the port, and the app's credentials key and tests.",
+    "version" => "facet version\n\nPrints Facet's version and the Spinel revision it was verified with."
+  }
+
+  ALIASES = { "g" => "generate", "d" => "destroy", "s" => "server", "t" => "test" }
+
+  def self.help(cmd)
+    c = ALIASES[cmd] || cmd
+    text = HELP[c]
+    if text.nil?
+      usage
+    else
+      say text
+    end
+  end
+
+  def self.run_app(args, env = {}, dev = false)
+    bin = build("app", dev)
     env.each { |k, v| ENV[k] = v }
     exec([bin, bin], *args)
   end
@@ -1011,17 +1565,20 @@ module FacetCLI
       Facet #{FACET_VERSION} -- Rails-style web apps compiled to one native binary by Spinel.
 
       Usage:
-        facet new NAME                              create an app (HTML + JSON)
-        facet new NAME --api                        API backend for any JS frontend
-        facet generate api NAME field:type...       model + JSON API controller + routes
-        facet generate channel NAME action...       WebSocket channel (Action Cable protocol)
-        facet generate scaffold NAME field:type...  model + migration + controller + views + route
-        facet generate model NAME field:type...     model + migration
-        facet generate controller NAME action...    controller + views + routes
-        facet build                                 compile to bin/<app>
-        facet server                                build and run (development)
+        facet new NAME [--api]                      create an app (--api: JSON backend for a JS frontend)
+        facet generate KIND NAME ...                scaffold model controller api channel migration mailer job
+        facet destroy KIND NAME                     undo a generator
+        facet build                                 compile to bin/<app> (release, whole program)
+        facet server                                build incrementally and run (development)
+        facet test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
         facet routes                                list routes
-        facet db:migrate                            apply pending migrations
+        facet db:migrate | db:rollback [STEP=n]     apply / undo migrations
+        facet db:seed | db:reset | db:status        seeds, rebuild the database, migration status
+        facet runner 'CODE' | SCRIPT.rb             run code against the app
+        facet credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
+        facet doctor                                check the toolchain and the app
+        facet console                               (not available yet; see facet console --help)
+        facet help COMMAND | facet COMMAND --help   details
 
       Field types: string text integer float boolean datetime references
     TXT
@@ -1029,6 +1586,10 @@ module FacetCLI
 
   def self.main(argv)
     cmd = argv[0].to_s
+    if argv.include?("--help") || argv.include?("-h")
+      help(cmd)
+      return
+    end
     case cmd
     when "new"
       die("usage: facet new NAME [--api]") if argv[1].nil?
@@ -1040,7 +1601,7 @@ module FacetCLI
     when "generate", "g"
       kind = argv[1].to_s
       name = argv[2].to_s
-      die("usage: facet generate scaffold|model|controller NAME ...") if name.empty?
+      die("usage: facet generate KIND NAME ... (facet generate --help)") if name.empty?
       rest = argv[3..].to_a
       case kind
       when "scaffold" then gen_scaffold(name, parse_fields(rest))
@@ -1048,22 +1609,42 @@ module FacetCLI
       when "controller" then gen_controller(name, rest)
       when "channel" then gen_channel(name, rest)
       when "api" then gen_api(name, parse_fields(rest))
-      else die("unknown generator #{kind}")
+      when "migration" then gen_migration(name, parse_fields(rest))
+      when "mailer" then gen_mailer(name, rest)
+      when "job" then gen_job(name)
+      else die("unknown generator #{kind} (facet generate --help)")
       end
+    when "destroy", "d"
+      die("usage: facet destroy KIND NAME (facet destroy --help)") if argv[2].nil?
+      destroy(argv[1].to_s, argv[2].to_s, argv[3..].to_a)
     when "build"
       build
     when "test", "t"
       run_tests(argv[1..].to_a)
     when "server", "s"
-      run_app([], { "FACET_ENV" => ENV["FACET_ENV"] || "development" })
+      run_app([], { "FACET_ENV" => ENV["FACET_ENV"] || "development" }, true)
     when "routes"
-      run_app(["routes"])
-    when "db:migrate"
-      run_app(["db:migrate"])
+      run_app(["routes"], {}, true)
+    when "db:migrate", "db:rollback", "db:seed", "db:reset", "db:status", "db:version"
+      run_app(argv, {}, true)
+    when "runner", "r"
+      run_runner(argv[1..].to_a)
+    when "console", "c"
+      die("console is not available: Spinel's interpreter (Fluxpinel) cannot load the sqlite3 package yet.\n" \
+          "  Use `facet runner 'puts Note.count'`. Details: facet console --help, docs/tooling.md")
+    when "credentials:edit"
+      credentials_edit
+    when "credentials:show"
+      credentials_show
+    when "doctor"
+      doctor
+    when "help"
+      help(argv[1].to_s)
     when "version", "-v", "--version"
-      say "Facet #{FACET_VERSION}"
+      say "Facet #{FACET_VERSION} (verified with Spinel #{pinned_spinel[0, 12]})"
     else
       usage
+      exit(1) unless cmd.empty?
     end
   end
 end
