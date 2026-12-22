@@ -78,7 +78,10 @@ module Facet
       @raw.byteslice(@head_off, @head_len).split("\r\n").each do |line|
         c = line.index(":")
         next unless c
-        h[line[0, c].downcase] = line[(c + 1)..].to_s.strip
+        # Names and values are UTF-8 like the rest of the app's text (the
+        # read buffer is binary); echoed into a response they must not
+        # clash with its UTF-8 body.
+        h[line[0, c].downcase.force_encoding(Encoding::UTF_8)] = line[(c + 1)..].to_s.strip.force_encoding(Encoding::UTF_8)
       end
       @headers = h
       h

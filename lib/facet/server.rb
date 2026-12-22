@@ -247,13 +247,13 @@ module Facet
         end
         response = @app.call(req)
         keep = req.keep_alive && !draining
-        # Pipelined responses share one buffer: a binary body (a file) and
-        # a UTF-8 one with non-ASCII text cannot be concatenated as they
-        # are. Only when the encodings differ (rare): append raw bytes.
+        # The output buffer is UTF-8 text; pipelined responses share it. A
+        # binary body (a file) is appended as UTF-8-tagged bytes, so it
+        # never meets another response's non-ASCII text with a different
+        # encoding. One pointer compare unless the body is binary.
         body = response.body
-        if body.encoding != out.encoding && !body.ascii_only? && !out.ascii_only?
-          out.force_encoding(Encoding::BINARY)
-          response.body = body.b
+        if body.encoding != out.encoding && !body.ascii_only?
+          response.body = body.dup.force_encoding(out.encoding)
         end
         response.write_to(out, @date, keep, req.head?)
         unless keep
