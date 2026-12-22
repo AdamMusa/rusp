@@ -192,8 +192,12 @@ module Facet
           s = OpenSSL::SSL::SSLSocket.new(sock, ctx)
           s.hostname = bare
           s.sync_close = true
-          s.connect
-          s.post_connection_check(bare)
+          begin
+            s.connect
+            s.post_connection_check(bare)
+          rescue OpenSSL::SSL::SSLError => e
+            raise Error, "TLS handshake with #{host} failed: #{e.message}"
+          end
           ssl = s
         end
         hostline = (scheme == "https" && port == 443) || (scheme == "http" && port == 80) ? host : "#{host}:#{port}"

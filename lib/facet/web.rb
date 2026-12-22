@@ -140,15 +140,16 @@ module Facet
 
   ENCRYPTED_COOKIE_SALT = "authenticated encrypted cookie"
 
-  # -> "ciphertext--iv--tag", each URL-safe Base64.
+  # -> "ciphertext.iv.tag", each URL-safe Base64 ("." is outside that
+  # alphabet; "--" is not a safe separator, since Base64url uses "-").
   #: (String, String) -> String
   def self.encrypt_message(plain, purpose)
     key = Facet.derive_key(Facet.secret, ENCRYPTED_COOKIE_SALT)
     iv = SecureRandom.random_bytes(12).b
     sealed = Crypto.seal(key, iv, purpose, plain.b)
     n = sealed.bytesize - 16
-    Base64.urlsafe_encode64(sealed.byteslice(0, n).to_s, padding: false) + "--" +
-      Base64.urlsafe_encode64(iv, padding: false) + "--" +
+    Base64.urlsafe_encode64(sealed.byteslice(0, n).to_s, padding: false) + "." +
+      Base64.urlsafe_encode64(iv, padding: false) + "." +
       Base64.urlsafe_encode64(sealed.byteslice(n, 16).to_s, padding: false)
   end
 
@@ -158,7 +159,7 @@ module Facet
   #: (String, String) -> String?
   def self.decrypt_message(msg, purpose)
     $facet_decrypted_with_fallback = false
-    parts = msg.split("--")
+    parts = msg.split(".")
     return nil unless parts.size == 3
     begin
       ct = Base64.urlsafe_decode64(parts[0].to_s).b
@@ -401,7 +402,7 @@ module Facet
             # Sliding expiry: refresh the cookie once a minute at most.
             @dirty = true if ea > 0 && pair[1].to_i - Time.now.to_i < ea - 60
           end
-        elsif cookie.split("--").size == 2
+        elsif cookie.include?("--")
           raw = @cookies.signed_get(COOKIE) # legacy signed session
           @dirty = true unless raw.nil?
         end

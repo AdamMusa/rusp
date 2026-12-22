@@ -197,11 +197,13 @@ module Facet
       @session = nil
       @flash = nil
       begin
-        ba = APP.basic_auth_rule(route)
-        if ba && !facet_basic_auth_ok?(ba)
-          request_http_basic_authentication(ba.realm)
-          facet_finalize
-          return @response
+        unless BASIC_AUTH_RULES.empty?
+          ba = APP.basic_auth_rule(route)
+          if ba && !facet_basic_auth_ok?(ba)
+            request_http_basic_authentication(ba.realm)
+            facet_finalize
+            return @response
+          end
         end
         verify_authenticity_token if route.csrf && !request.get? && !request.head?
         if !route.rate_limits.empty? && facet_rate_limited?(route)

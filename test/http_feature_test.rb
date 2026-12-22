@@ -19,7 +19,7 @@ require "digest"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/files")
-BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/files"))
+BIN = File.expand_path(ARGV.first.to_s.start_with?("-") || ARGV.empty? ? File.join(APP_DIR, "bin/files") : ARGV.shift)
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
 if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
   warn "building #{APP_DIR} ..."
@@ -99,11 +99,11 @@ module FacetCrypto
     iv = c.random_iv
     c.auth_data = "cookie:" + name
     ct = c.update(payload) + c.final
-    [ct, iv, c.auth_tag].map { |x| Base64.urlsafe_encode64(x, padding: false) }.join("--")
+    [ct, iv, c.auth_tag].map { |x| Base64.urlsafe_encode64(x, padding: false) }.join(".")
   end
 
   def self.decrypt(secret, name, cookie)
-    ct, iv, tag = cookie.split("--").map { |x| Base64.urlsafe_decode64(x) }
+    ct, iv, tag = cookie.split(".").map { |x| Base64.urlsafe_decode64(x) }
     d = OpenSSL::Cipher.new("aes-256-gcm").decrypt
     d.key = key(secret)
     d.iv = iv
@@ -260,8 +260,8 @@ class HttpFeatureTest < Minitest::Test
     _c, u = user_with_files
     url = u["avatar"]
     token = url.split("/")[3]
-    payload, sig = token.split("--")
-    forged = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\A\d+/, "2"), padding: false)
+    payload, _sep, sig = token.rpartition("--")
+    forged = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\A\d+/) { |id| (id.to_i + 1).to_s }, padding: false)
     assert_equal "404", Client.new.get("/facet/storage/#{forged}--#{sig}/x").code
     assert_equal "404", Client.new.get("/facet/storage/#{payload}--#{"0" * 32}/x").code
     expired = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\|\d+\|/, "|1000|"), padding: false)
@@ -449,7 +449,7 @@ class HttpFeatureTest < Minitest::Test
     c = Client.new
     c.post("/cookies", { "value" => "héllo" })
     enc = c.cookies["enc"]
-    refute_includes Base64.urlsafe_decode64(enc.split("--")[0]), "llo"
+    refute_includes Base64.urlsafe_decode64(enc.split(".")[0]), "llo"
     assert_equal "héllo", FacetCrypto.decrypt(SECRET, "enc", enc)["v"].force_encoding("UTF-8")
     j = JSON.parse(c.get("/cookies").body)
     assert_equal "héllo", j["encrypted"]
