@@ -111,9 +111,10 @@ before the HTTP merge):
 
 ## The changes, and why each mattered
 
-Measured as CPU per request on the room page (single process,
-`sample(1)` call trees; the machine was shared, so read the shares, not
-the absolute numbers):
+HTML CPU per request at each step (`bench/page_run.rb`, 1 in flight;
+the machine was shared and its load varied between runs, so the steps are
+indicative), with `sample(1)` call trees of one process to find each
+next cost:
 
 | Step | HTML µs/req (multi-worker) | Main effect |
 |---|--:|---|
@@ -163,10 +164,12 @@ class that could answer it. Two things made that expensive:
   with a `method_missing` is a candidate for every call, so each call on
   an untyped value (a record from the ORM, a controller ivar read in a
   view) first compared the receiver against nine controller classes
-  (`sp_class_eq`, ~20% of the page). `facet build` now generates the route
-  helpers the app's code names (`notes_path`, `edit_note_path`,
-  `root_url`, ...) as plain methods, and the `method_missing` is gone (the
-  generated C of the chat app halved).
+  (`sp_class_eq`, ~20% of the page). The route helpers the app's code
+  names (`notes_path`, `edit_note_path`, `root_url`, ...) are now
+  generated as plain methods and the `method_missing` is gone (the
+  generated C of the chat app halved). This branch did it in the view
+  generator; the HTTP core did the same in `build/dispatch.rb`, and the
+  merge keeps theirs.
 * Records in untyped containers. `Relation#to_a` answers a list of
   `Facet::Record`s and the preload works on such lists, so calls on them
   dispatch over the models only. A block given to `Relation#each` is
