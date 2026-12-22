@@ -298,10 +298,14 @@ type inference. A few of its rules shape Facet's design:
   `facet build` reads the migrations and generates real attribute methods
   (`post.title`, `post.title=`, `post.published?`) and association
   readers, the way Rails defines attribute methods from the schema.
-* **`send` with a computed name resolves among the names the program
-  mentions.** Route targets (`"posts#show"`), callback symbols and the
-  REST action names are all literals, so dispatch works; controller
-  actions are sent as Symbols (3.5× faster than Strings).
+* **No runtime metaprogramming on the request path.** `facet build`
+  generates each controller's dispatch (a `case` over integer action,
+  callback and `rescue_from` ids, resolved once at boot), a literal
+  controller registry and real `*_path`/`*_url` methods: no `send`,
+  `const_get` or `method_missing` per request. A single-file app builds
+  the same way: `facet build app.rb -o out`. A computed `send` or `to_sym`
+  anywhere also makes Spinel treat every String literal as a possible
+  method name (see `docs/performance-http.md`).
 * **A subclass of `String` boxes every String in the program.** Facet's
   `SafeString` is therefore a wrapper, not a subclass (this one change
   was worth 3× in throughput).
