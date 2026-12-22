@@ -1,5 +1,12 @@
-/* Hand-written C baseline: one kqueue event loop per core, SO_REUSEPORT,
- * HTTP/1.1 keep-alive + pipelining. No framework: the "raw C" ceiling. */
+/* Hand-written C baseline: one kqueue event loop per core, all sharing one
+ * listening socket, HTTP/1.1 keep-alive + pipelining. No framework: the
+ * "raw C" ceiling.
+ *
+ * The listener is shared (bound once, registered in every loop's kqueue)
+ * and each wake-up accepts a single connection, so connections spread over
+ * the loops. Per-thread SO_REUSEPORT listeners do NOT balance on macOS:
+ * the kernel hands every connection to one socket, which left this server
+ * running on a single core. */
 #include <sys/event.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -28,7 +35,6 @@ typedef struct { int fd; size_t len; char in[BUF]; } conn_t;
 static int listener(int port) {
   int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   if (bind(fd, (void *)&a, sizeof a) < 0) { perror("bind"); exit(1); }
@@ -50,7 +56,7 @@ static size_t respond(const char *path, size_t plen, char *out) {
 }
 
 static void *loop(void *arg) {
-  int port = *(int *)arg, lfd = listener(port), kq = kqueue();
+  int lfd = *(int *)arg, kq = kqueue();
   struct kevent ev; EV_SET(&ev, lfd, EVFILT_READ, EV_ADD, 0, 0, NULL); kevent(kq, &ev, 1, NULL, 0, NULL);
   struct kevent evs[256]; char *out = malloc(BUF * 4);
   for (;;) {
@@ -58,7 +64,7 @@ static void *loop(void *arg) {
     for (int i = 0; i < n; i++) {
       if ((int)evs[i].ident == lfd) {
         int c;
-        while ((c = accept(lfd, NULL, NULL)) >= 0) {
+        if ((c = accept(lfd, NULL, NULL)) >= 0) { /* one per wake-up: lets the other loops take the next */
           int one = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
           fcntl(c, F_SETFL, O_NONBLOCK);
           conn_t *cn = malloc(sizeof *cn); cn->fd = c; cn->len = 0;
@@ -89,9 +95,11 @@ static void *loop(void *arg) {
 }
 
 int main(void) {
-  static int port = 3001;
+  static int lfd;
+  lfd = listener(3001);
   long n = sysconf(_SC_NPROCESSORS_ONLN);
+  if (n > 64) n = 64;
   pthread_t t[64];
-  for (long i = 0; i < n; i++) pthread_create(&t[i], NULL, loop, &port);
+  for (long i = 0; i < n; i++) pthread_create(&t[i], NULL, loop, &lfd);
   for (long i = 0; i < n; i++) pthread_join(t[i], NULL);
 }
