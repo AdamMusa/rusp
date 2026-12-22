@@ -99,6 +99,43 @@ end
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
+| Admin panel | `facet generate admin`: resource tables (search, filters, scope tabs, sorting, pagination, bulk actions, CSV export), show pages with associated records, forms (validation errors, belongs_to selects, uploads), custom actions, dashboard widgets, global search, audit log; access through `Facet::Admin.authorize`, policies and CSRF | Generated dispatch, no reflection; see [docs/admin.md](docs/admin.md). |
+
+## Admin panel
+
+```
+$ facet generate admin            # app/admin/<model>_admin.rb for every model + config/admin.rb
+$ facet build                     # then open /admin
+```
+
+```ruby
+class ProductAdmin < Facet::Admin::Resource
+  columns :id, :name, :category, :price, :status, :featured, :created_at
+  search :name, :description                 # FTS5 when the model is `searchable`
+  filters :category, :status, :featured, :created_at
+  scopes :published, :draft
+  form :name, :description, :category, :price, :status, :featured, :image
+  action :publish, label: "Publish"
+
+  def publish(product)
+    product.update(status: "published") && "Published."
+  end
+end
+
+# config/admin.rb
+Facet::Admin.authorize { |request, user| !user.nil? && user.admin? }
+```
+
+A Filament/ActiveAdmin-style back office with no gem: tables with search,
+filters, scope tabs, sorting, pagination, bulk delete and bulk actions, CSV
+export and inline toggles (Turbo Streams); show pages with has_many
+records; forms with validation errors, searchable belongs_to selects,
+file uploads and optimistic locking; a dashboard with widgets; global
+search; and an audit log of who changed what. Access goes through your
+`current_user` (the authentication generator's), model policies and CSRF;
+forms write only declared fields. `facet build` reads `app/admin` and the
+schema and writes the dispatch as plain Ruby. Example: `examples/shop`.
+Details: [docs/admin.md](docs/admin.md).
 
 ## Architecture
 
@@ -349,11 +386,13 @@ lib/facet/cable.rb      WebSockets, channels, broadcast hub records
 lib/facet/api.rb        CORS, rate limiting, API-only errors
 lib/facet/tokens.rb     personal access tokens (Sanctum-style)
 lib/facet/threads.rb    opt-in: several event loops per process
+lib/facet/admin*.rb     the admin panel (cli/admin.rb generates its dispatch)
 cli/                    the facet command
 examples/hello          benchmark app
 examples/blog           API + HTML example (in-memory store)
 examples/notes          generated full-stack app (scaffold + job + mailer + API)
 examples/chat           generated API-mode app: tokens, WebSockets, plain-JS SPA
+examples/shop           generated app with authentication, policies and the admin panel
 bench/                  load generator, C/Go/Rust baselines, runner, results
 test/                   black-box test suites
 ```
