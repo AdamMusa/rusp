@@ -1,0 +1,8 @@
+<p><strong>Name:</strong> <%= @author.name %></p>
+<p><strong>Biography:</strong> <%= @author.biography %></p>
+
+<p>
+  <%= link_to "Edit", edit_author_path(@author) %> ·
+  <%= link_to "Back", authors_path %>
+</p>
+<%= button_to "Destroy", @author, method: :delete, confirm: "Are you sure?" %>

@@ -1,0 +1,18 @@
+<h1>Authors</h1>
+<p><%= link_to "New author", new_author_path, class: "button" %></p>
+<table>
+  <thead><tr>
+      <th>Name</th>
+      <th>Bio</th>
+      <th></th>
+  </tr></thead>
+  <tbody>
+  <% @authors.each do |author| %>
+    <tr>
+      <td><%= author.name %></td>
+      <td><%= author.biography %></td>
+      <td><%= link_to "Show", author %> · <%= link_to "Edit", edit_author_path(author) %></td>
+    </tr>
+  <% end %>
+  </tbody>
+</table>
