@@ -10,6 +10,8 @@ module Facet
   class Relation
     include Enumerable
 
+    # @rbs @loaded: Array[Facet::Record]?
+
     def initialize(klass)
       @klass = klass
       @wheres = [""]
@@ -36,6 +38,7 @@ module Facet
       @total = -1
       @assoc = nil
       @owner = nil
+      @shared = false
     end
 
     def klass;      @klass; end
@@ -170,6 +173,7 @@ module Facet
 
     # ---- loading ------------------------------------------------------------------
 
+    #: () -> Array[Facet::Record]
     def to_a
       l = @loaded
       return l if l
@@ -191,10 +195,14 @@ module Facet
       self
     end
 
-    def each(&block)
-      to_a.each(&block)
+    # (yield, not &block: the block's parameter keeps the records' type,
+    # so calls on it in a template dispatch over the models only)
+    def each
+      to_a.each { |r| yield r }
+      self
     end
 
+    #: () -> Facet::Record?
     def first
       l = @loaded
       return l.first if l
@@ -208,12 +216,14 @@ module Facet
       rec
     end
 
+    #: () -> Facet::Record?
     def take
       l = @loaded
       return l.first if l
       limit(1).to_a.first
     end
 
+    #: () -> Facet::Record?
     def last
       l = @loaded
       return l.last if l
@@ -221,6 +231,7 @@ module Facet
       r.limit(1).to_a.first
     end
 
+    #: (untyped) -> Facet::Record
     def find(id)
       rec = where(id: id.to_i).first
       raise RecordNotFound, "Couldn't find #{model_name} with 'id'=#{id}" if rec.nil?
@@ -566,30 +577,53 @@ module Facet
 
     # ---- internals ------------------------------------------------------------------
 
+    # A copy to build on. Its condition lists are the parent's until it
+    # first changes one (own_arrays): most builders (order, limit,
+    # includes, page) never touch them.
     def spawn
-      r = Relation.new(@klass)
+      r = Relation.allocate
       r.copy_from(self)
       r
     end
 
     def copy_from(o)
-      @wheres = o.wheres.dup
-      @binds = o.binds.dup
+      @klass = o.klass
+      @wheres = o.wheres
+      @binds = o.binds
       @order = o.order_sql
       @limit = o.limit_n
       @offset = o.offset_n
-      d = o.eq_defaults
-      @eq_defaults = d ? d.dup : nil
-      @joins = o.joins_list.dup
+      @loaded = nil
+      @eq_defaults = o.eq_defaults
+      @joins = o.joins_list
       @select = o.select_sql
       @distinct = o.distinct?
       @group = o.group_sql
-      @havings = o.havings.dup
-      @having_binds = o.having_binds.dup
-      @includes = o.includes_list.dup
+      @havings = o.havings
+      @having_binds = o.having_binds
+      @includes = o.includes_list
       @page = o.page_n
       @per = o.per_n
       @rank = o.rank_sql
+      @total = -1
+      @assoc = nil
+      @owner = nil
+      @shared = true
+    end
+
+    # Copies the lists shared with the relation this one was spawned from,
+    # before the first change to any of them.
+    def own_arrays
+      return unless @shared
+      @wheres = @wheres.dup
+      @binds = @binds.dup
+      @joins = @joins.dup
+      @havings = @havings.dup
+      @having_binds = @having_binds.dup
+      @includes = @includes.dup
+      d = @eq_defaults
+      @eq_defaults = d.dup if d
+      @shared = false
     end
 
     def order_sql;     @order; end
@@ -616,8 +650,17 @@ module Facet
     def set_page(n);     @page = n; end
     def set_per(n);      @per = n; end
     def set_rank(s);     @rank = s; end
-    def add_join(sql);   @joins << sql unless @joins.include?(sql); end
-    def add_include(n);  @includes << n unless @includes.include?(n); end
+    def add_join(sql)
+      return if @joins.include?(sql)
+      own_arrays
+      @joins << sql
+    end
+
+    def add_include(n)
+      return if @includes.include?(n)
+      own_arrays
+      @includes << n
+    end
 
     def replace_wheres(w, b)
       @wheres = w
@@ -645,16 +688,19 @@ module Facet
     end
 
     def add_where(sql, binds)
+      own_arrays
       @wheres << sql
       binds.each { |b| @binds << Record.to_db(b) }
     end
 
     def add_having(sql, binds)
+      own_arrays
       @havings << sql
       binds.each { |b| @having_binds << Record.to_db(b) }
     end
 
     def add_eq_default(col, v)
+      own_arrays
       d = @eq_defaults
       if d.nil?
         d = []
@@ -688,6 +734,7 @@ module Facet
     end
 
     def add_cond(c, v, negate, plain)
+      own_arrays
       if v.nil?
         @wheres << c + (negate ? " IS NOT NULL" : " IS NULL")
         add_eq_default(plain, nil) if !negate && !plain.empty?
@@ -764,26 +811,35 @@ module Facet
     end
 
     def to_sql(select, with_order = true, with_limit = true, force_limit = -1, with_group = true)
-      sql = "SELECT " + select + " FROM " + @klass.quoted_table
-      @joins.each { |j| sql += " " + j }
-      sql += where_sql
+      sql = +"SELECT "
+      sql << select << " FROM " << @klass.quoted_table
+      @joins.each { |j| sql << " " << j }
+      unless @wheres.empty?
+        sql << " WHERE "
+        i = 0
+        @wheres.each do |w|
+          sql << " AND " if i > 0
+          sql << w
+          i += 1
+        end
+      end
       if with_group || !@group.empty?
-        sql += " GROUP BY " + @group unless @group.empty?
-        sql += " HAVING " + @havings.join(" AND ") unless @havings.empty?
+        sql << " GROUP BY " << @group unless @group.empty?
+        sql << " HAVING " << @havings.join(" AND ") unless @havings.empty?
       end
       if with_order
         o = @order.empty? ? @rank : @order
-        sql += " ORDER BY " + o unless o.empty?
+        sql << " ORDER BY " << o unless o.empty?
       end
       if force_limit >= 0
-        sql += " LIMIT " + force_limit.to_s
+        sql << " LIMIT " << force_limit.to_s
       elsif with_limit
         if @page > 0
-          sql += " LIMIT " + @per.to_s + " OFFSET " + ((@page - 1) * @per).to_s
+          sql << " LIMIT " << @per.to_s << " OFFSET " << ((@page - 1) * @per).to_s
         else
-          sql += " LIMIT " + @limit.to_s if @limit >= 0
-          sql += " LIMIT -1" if @limit < 0 && @offset >= 0
-          sql += " OFFSET " + @offset.to_s if @offset >= 0
+          sql << " LIMIT " << @limit.to_s if @limit >= 0
+          sql << " LIMIT -1" if @limit < 0 && @offset >= 0
+          sql << " OFFSET " << @offset.to_s if @offset >= 0
         end
       end
       sql

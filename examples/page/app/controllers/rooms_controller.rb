@@ -3,7 +3,7 @@ class RoomsController < ApplicationController
 
   # GET /rooms/:id -- the page (app/views/rooms/show.html.erb).
   def show
-    @messages = @room.latest_messages
+    @messages = @room.latest_messages.to_a
   end
 
   # GET /rooms/:id/messages.json

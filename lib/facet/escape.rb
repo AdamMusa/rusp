@@ -152,10 +152,13 @@ module Facet
       }
     C
 
-    ffi_func :facet_html_append, [:str, :str, :long], :long
-    ffi_func :facet_html_scan, [:str, :long], :long
-    ffi_func :facet_json_str_append, [:str, :str, :long], :long
-    ffi_func :facet_int_append, [:str, :long], :long
+    # The Strings go in pointer slots: Spinel hands C the bytes of a
+    # String there as they are (a :str argument may be a copy, which for
+    # the output buffer would mean copying the whole page on every value).
+    ffi_func :facet_html_append, [:ptr, :ptr, :long], :long
+    ffi_func :facet_html_scan, [:ptr, :long], :long
+    ffi_func :facet_json_str_append, [:ptr, :ptr, :long], :long
+    ffi_func :facet_int_append, [:ptr, :long], :long
 
     # out << h(s), in place.
     #: (String, String) -> String
@@ -205,6 +208,7 @@ module Facet
 
   # `<%= value %>` as compiled templates write it: appended to the buffer,
   # HTML-escaped unless it is a SafeString (helpers' output).
+  #: (String, untyped) -> String
   def self.out_into(out, v)
     if v.is_a?(String)
       Escape.html_into(out, v)
@@ -221,6 +225,7 @@ module Facet
 
   # A value as JSON, appended to `out` without building an intermediate
   # String for Strings, Integers, nil and booleans.
+  #: (String, untyped) -> String
   def self.json_value_into(out, v)
     if v.is_a?(String)
       Escape.json_str_into(out, v)

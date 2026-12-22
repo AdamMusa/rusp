@@ -27,8 +27,6 @@
 require "securerandom"
 require_relative "sqlite"
 
-$facet_loading_row = false
-
 module Facet
   class RecordNotSaved < Error; end
   class RecordNotDestroyed < Error; end
@@ -340,7 +338,8 @@ module Facet
   # database has beyond those get slots after them. Framework models take
   # the database's order.
   class TableInfo
-    attr_reader :names, :columns, :types, :defaults, :bools, :lock, :created_at, :updated_at, :serial, :id_slot
+    attr_reader :names, :columns, :types, :defaults, :bools, :lock, :created_at, :updated_at, :serial, :id_slot,
+                :find_sql, :by_ids_sql
 
     # @rbs @bool_at: Array[bool]
     # @rbs @present: Array[bool]
@@ -385,6 +384,9 @@ module Facet
       @id_slot = @index["id"] || -1
       @@serials += 1
       @serial = @@serials
+      q = DB.quote_name(table)
+      @find_sql = "SELECT * FROM " + q + " WHERE \"id\" = ? LIMIT 1"
+      @by_ids_sql = "SELECT " + q + ".* FROM json_each(?) AS facet_ids CROSS JOIN " + q + " ON " + q + ".\"id\" = facet_ids.value"
       n = @names.size
       @full_mask = n >= 62 ? -1 : (1 << n) - 1
     end
@@ -743,7 +745,14 @@ module Facet
       kw.empty? ? all.exists? : all.where(**kw).exists?
     end
 
+    #: (untyped) -> Facet::Record
     def self.find(id)
+      if SCOPE_STACK.empty?
+        # No scope to apply: one cached statement, no Relation.
+        found = load_records(table_info.find_sql, [id.to_i])
+        raise RecordNotFound, "Couldn't find #{name} with 'id'=#{id}" if found.empty?
+        return found[0]
+      end
       rec = all.where(id: id.to_i).first
       raise RecordNotFound, "Couldn't find #{name} with 'id'=#{id}" if rec.nil?
       rec
@@ -762,15 +771,16 @@ module Facet
 
     # Runs a query and builds a record from each row, reading the columns
     # straight off the statement into the records' slots.
+    #: (String, Array[untyped]) -> Array[Facet::Record]
     def self.load_records(sql, binds)
       info = table_info
-      out = [] # of this model
+      out = Record.record_list
       DB.query(sql, binds) do |st|
         map = info.load_map(st)
         mask = 0
         map.each { |s| mask |= info.bit(s) if s >= 0 }
         while st.step
-          rec = facet_blank
+          rec = facet_blank(info)
           rec.facet_fill(st, map, mask, info)
           out << rec
         end
@@ -778,11 +788,23 @@ module Facet
       out
     end
 
-    # A record to fill from a row: no defaults, no attribute assignment.
-    def self.facet_blank
-      $facet_loading_row = true
-      rec = new
-      $facet_loading_row = false
+    #: () -> Array[Facet::Record]
+    def self.record_list
+      []
+    end
+
+    # A value the association cache holds, as the record (or nil) it is.
+    #: (untyped) -> Facet::Record?
+    def self.as_record(v)
+      v
+    end
+
+    # A record to fill from a row: no defaults, no attribute assignment
+    # (and no `initialize`, which takes options a row does not need).
+    #: (Facet::TableInfo) -> Facet::Record
+    def self.facet_blank(info)
+      rec = allocate
+      rec.facet_init(info)
       rec
     end
 
@@ -821,7 +843,7 @@ module Facet
     # A record from a row Hash (DB.execute's form): only the row's columns
     # (select(:id, :title) gives records with those two).
     def self.instantiate(row)
-      rec = facet_blank
+      rec = facet_blank(table_info)
       rec.load_row(row)
       rec
     end
@@ -857,17 +879,28 @@ module Facet
     # tracking, the association cache) is made on first use, so loading a
     # row allocates the record and its slot Array, nothing more.
 
+    # @rbs @info: Facet::TableInfo
     # @rbs @vals: Array[untyped]
     # @rbs @extra: Hash[String, untyped]?
     # @rbs @errors: Facet::Errors?
     # @rbs @changed: Array[String]?
     # @rbs @original: Hash[String, untyped]?
     # @rbs @previous_changes: Hash[String, untyped]?
-    # @rbs @assoc_cache: Hash[String, untyped]?
+    # @rbs @assoc_cache: Array[untyped]?
 
     # Post.new(title: "x") / Post.new(post_params) / Post.new
     def initialize(attrs = nil, **kw)
       info = self.class.table_info
+      facet_init(info)
+      facet_defaults(info)
+      assign_attributes(attrs) unless attrs.nil?
+      assign_attributes(kw) unless kw.empty?
+    end
+
+    # Every ivar a record has, nothing assigned (Record.facet_blank and
+    # initialize).
+    #: (Facet::TableInfo) -> void
+    def facet_init(info)
       @info = info
       @vals = Record.new_slots(info.slot_count)
       @mask = 0
@@ -884,16 +917,22 @@ module Facet
       @snap_extra = nil
       @snap_changed = nil
       @snap_original = nil
-      return if $facet_loading_row
+    end
+
+    # The columns' defaults, as a new record starts.
+    #: (Facet::TableInfo) -> void
+    def facet_defaults(info)
       d = info.defaults
       vals = @vals
-      info.columns.each do |c|
-        s = info.slot(c)
+      cols = info.columns
+      i = 0
+      n = cols.size
+      while i < n
+        s = info.slot(cols[i])
         vals[s] = d[s]
         @mask |= info.bit(s)
+        i += 1
       end
-      assign_attributes(attrs) unless attrs.nil?
-      assign_attributes(kw) unless kw.empty?
     end
 
     #: (Integer) -> Array[untyped]
@@ -909,6 +948,7 @@ module Facet
     end
 
     # Fills the record from the current row of a statement (Record.load_records).
+    #: (Facet::SQLite::Statement, Array[Integer], Integer, Facet::TableInfo) -> void
     def facet_fill(st, map, mask, info)
       vals = @vals
       i = 0
@@ -926,7 +966,6 @@ module Facet
       end
       @mask = mask
       @persisted = true
-      self
     end
 
     # From a row Hash (Record.instantiate).

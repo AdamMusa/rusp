@@ -14,28 +14,52 @@ module Facet
   class JsonInclude
     attr_reader :name, :only, :except, :nested
 
+    # @rbs @plan: Facet::JsonPlan?
+    # @rbs @owner_info: Facet::TableInfo?
+    # @rbs @assoc: Facet::Association?
+
     def initialize(name, only, except, nested)
       @name = name
       @only = only
       @except = except
       @nested = nested
-      @plans = {}
+      @plan = nil
+      @owner_info = nil
+      @assoc = nil
     end
 
-    # The plan for the included records of `rec`'s class (made once per call).
+    # The plan for the included records of `rec`'s model (made once per
+    # call and model).
+    #: (Facet::Record) -> Facet::JsonPlan
     def plan_for(rec)
-      k = rec.class.name.to_s
-      p = @plans[k]
-      return p if p
+      p = @plan
+      return p if p && p.info.equal?(rec.table_info)
       p = JsonPlan.new(rec.class, rec.table_info, @only, @except, @nested)
-      @plans[k] = p
+      @plan = p
       p
+    end
+
+    # The association on `owner`'s model (looked up once per model).
+    #: (Facet::Record) -> Facet::Association
+    def association_of(owner)
+      a = @assoc
+      return a if a && @owner_info.equal?(owner.table_info)
+      a = Record.association_for!(owner.class, @name)
+      @assoc = a
+      @owner_info = owner.table_info
+      a
     end
   end
 
   # What to write for the records of one model under one set of options.
   class JsonPlan
-    attr_reader :info, :slots, :keys, :enums, :includes
+    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes
+
+    # @rbs @info: Facet::TableInfo
+    # @rbs @slots: Array[Integer]
+    # @rbs @keys: Array[String]
+    # @rbs @enum_at: Array[bool]
+    # @rbs @includes: Array[Facet::JsonInclude]
 
     def initialize(klass, info, only, except, include)
       @info = info
@@ -47,11 +71,20 @@ module Facet
       @keys.clear
       @enums = [EnumDef.new("", "")]
       @enums.clear
-      info.names.each_with_index do |n, s|
-        next unless wants?(n)
-        @slots << s
-        @keys << JSON.generate(n) + ":"
-        @enums << (ENUMS.empty? ? nil : Record.enum_for(klass, n))
+      @enum_at = [false]
+      @enum_at.clear
+      names = info.names
+      s = 0
+      while s < names.size
+        n = names[s]
+        if wants?(n)
+          @slots << s
+          @keys << JSON.generate(n) + ":"
+          e = ENUMS.empty? ? nil : Record.enum_for(klass, n)
+          @enum_at << !e.nil?
+          @enums << (e.nil? ? EnumDef.new("", "") : e)
+        end
+        s += 1
       end
       @includes = JsonPlan.includes_of(include)
     end
@@ -113,27 +146,27 @@ module Facet
     # Records (an Array or a loaded Relation) as a JSON array.
     def self.json_array(records, only: nil, except: nil, include: nil)
       out = +"["
-      plan = nil
-      first = true
-      records.each do |r|
-        out << "," unless first
-        first = false
-        p = plan
-        if p.nil? || !p.info.equal?(r.table_info)
-          p = JsonPlan.new(r.class, r.table_info, only, except, include)
-          plan = p
-        end
-        r.facet_json_into(out, p)
+      list = records.to_a
+      return out << "]" if list.empty?
+      plan = JsonPlan.new(list[0].class, list[0].table_info, only, except, include)
+      i = 0
+      while i < list.size
+        r = list[i]
+        out << "," if i > 0
+        plan = JsonPlan.new(r.class, r.table_info, only, except, include) unless plan.info.equal?(r.table_info)
+        r.facet_json_into(out, plan)
+        i += 1
       end
       out << "]"
     end
 
+    #: (String, Facet::JsonPlan) -> void
     def facet_json_into(out, plan)
       out << "{"
       first = true
       slots = plan.slots
       keys = plan.keys
-      enums = plan.enums
+      enum_at = plan.enum_at
       vals = @vals
       i = 0
       n = slots.size
@@ -143,10 +176,11 @@ module Facet
           out << "," unless first
           first = false
           out << keys[i]
-          v = vals[s]
-          e = enums[i]
-          v = e.label_for(v) if e
-          Facet.json_value_into(out, v)
+          if enum_at[i]
+            Facet.json_value_into(out, plan.enums[i].label_for(vals[s]))
+          else
+            Facet.json_value_into(out, vals[s])
+          end
         end
         i += 1
       end
@@ -161,19 +195,25 @@ module Facet
           Facet.json_value_into(out, v)
         end
       end
-      plan.includes.each do |inc|
-        a = Record.association_for!(self.class, inc.name)
+      incs = plan.includes
+      k = 0
+      while k < incs.size
+        inc = incs[k]
+        k += 1
+        a = inc.association_of(self)
         out << "," unless first
         first = false
         Escape.json_str_into(out, a.name)
         out << ":"
         if a.collection?
           out << "["
+          list = facet_collection(a.name).to_a
           j = 0
-          facet_collection(a.name).to_a.each do |r|
+          while j < list.size
             out << "," if j > 0
-            j += 1
+            r = list[j]
             r.facet_json_into(out, inc.plan_for(r))
+            j += 1
           end
           out << "]"
         else
