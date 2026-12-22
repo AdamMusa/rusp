@@ -1,0 +1,341 @@
+# Facet tooling: tests, the CLI, and how Facet itself is tested
+
+## Testing your app: `facet test`
+
+```ruby
+# test/integration/notes_test.rb
+class NotesTest < Facet::IntegrationTest
+  def test_create
+    assert_difference(-> { Note.count }) do
+      post "/notes", params: { note: { title: "Hello" } }
+    end
+    assert_redirected_to "/notes/#{Note.last.id}"
+    follow_redirect!
+    assert_select_text "Note was successfully created."
+    assert_enqueued NoteCreatedJob
+  end
+end
+
+# test/models/note_test.rb
+class NoteTest < Facet::TestCase
+  def test_title_is_required
+    refute Note.new.valid?
+  end
+
+  test "fixtures are loaded" do        # Rails' declarative form works too
+    assert_equal "Groceries", notes(:groceries).title
+  end
+end
+```
+
+```
+$ facet test                                   # every test/**/*_test.rb
+$ facet test test/models/note_test.rb          # one file
+$ facet test test/models/note_test.rb:12       # the test defined on line 12
+$ facet test -n test_create                    # names containing test_create
+$ facet test -n "/Notes.*create/" -v           # a regexp; one line per test
+```
+
+`facet test` writes `build/test_main.rb` (the app as `facet build` loads it,
+minus `Facet.run`, plus `lib/facet/testing.rb`, `test/test_helper.rb`, the
+test files and a generated list of tests), compiles it to
+`build/test_<app>` with Spinel (incrementally) and runs it. The exit status
+is non-zero if any test fails or errors. Output is Minitest's:
+
+```
+Running 16 tests from 2 files, 1 fixture sets
+.........F......
+
+  1) Failure:
+NotesFlowTest#test_create [test/integration/notes_test.rb:21]:
+Expected response to be :redirect, but was 422.
+       Body: ...
+     (test defined at test/integration/notes_test.rb:17)
+
+16 runs, 50 assertions, 1 failures, 0 errors, 0 skips
+```
+
+### How it works (and why)
+
+* **In process.** Integration tests make no sockets: each request is
+  written out as HTTP bytes, parsed by the real `Facet::Parser`, dispatched
+  with `Facet::APP.call`, and the `Response` is serialized exactly as the
+  server would put it on the wire and parsed back (`TestResponse`). So a
+  test exercises the parser, routing, CSRF, sessions and serialization.
+* **Cookies carry across requests** of one test (a jar of
+  `Set-Cookie`s), so the signed session and the flash work across
+  `post` / `follow_redirect!`. `reset!` forgets them (a new visitor).
+* **CSRF is checked, not disabled.** Non-GET requests send the session's
+  token in `X-CSRF-Token` (minting one into the session cookie if needed),
+  so `protect_from_forgery` runs as in production. Pass `csrf: false` to
+  test that forged requests are refused.
+* **No reflection.** Spinel resolves `send` only for literal names and has
+  no `instance_methods`, so `facet test` reads the `def test_...` lines
+  (and `test "..." do` lines, rewritten to `def test_...`) of each class
+  and generates plain code that instantiates the class and calls each test
+  method by name. A test method must be defined (by `def test_x` with no
+  arguments) in the class that runs it: test methods inherited from a
+  parent test class are not run for the subclass.
+* **file:line.** A compiled program's backtrace names only the frame that
+  raised (methods are inlined), so the copies of your test files that get
+  compiled (`build/test/...`, same line numbers) have
+  `$facet_at = "file:line";` prefixed to each assertion and request line.
+  Failures report that line; errors also show the raising frame.
+* **A fresh database per run**, in memory (`FACET_TEST_DATABASE=path` to use
+  a file), with every migration applied and the job table created.
+* **Isolation per test:** before each test every table is emptied (ids
+  restart at 1) and the fixtures are inserted again. A transaction per test
+  (Rails' default) is not used because SQLite cannot nest `BEGIN`, and the
+  app's own `transaction` blocks must keep working inside tests.
+* Tests run in file order, one process, `FACET_ENV=test` (log level
+  `warn`), `FACET_MAIL_DELIVERY=test`.
+
+### The DSL
+
+`Facet::TestCase` (models, plain Ruby):
+
+| | |
+|---|---|
+| `setup` / `teardown` | override per class |
+| `assert x`, `refute x`, `flunk msg`, `skip msg` | |
+| `assert_equal exp, act`, `refute_equal`, `assert_nil`, `refute_nil` | |
+| `assert_includes coll, x`, `refute_includes`, `assert_empty`, `refute_empty` | |
+| `assert_match /re/ or "text", str`, `refute_match`, `assert_in_delta` | |
+| `e = assert_raises(Klass) { ... }`, `assert_nothing_raised { }` | |
+| `assert_difference(-> { Note.count }, 1) { ... }`, `assert_no_difference(-> { ... }) { }` | a lambda, not a string: there is no eval |
+| `notes(:label)` | fixture reader per `test/fixtures/notes.yml` |
+| `assert_enqueued Job`, `assert_enqueued Job, count: 2, args: {"id" => 1}`, `assert_no_enqueued`, `enqueued_jobs` | the durable queue (`facet_jobs`) |
+| `perform_enqueued_jobs` | runs every waiting job (and the jobs they enqueue) now |
+| `deliveries`, `assert_emails(n) { }`, `assert_no_emails { }` | `Facet::DELIVERIES` (mail is captured, not sent) |
+| `sequence("user")` | `"user-1"`, `"user-2"`, ... for unique data |
+
+`Facet::IntegrationTest < Facet::TestCase` adds:
+
+| | |
+|---|---|
+| `get/head path, params:, headers:` | params become the query string |
+| `post/patch/put/delete path, params:, json:, headers:, csrf: true` | `params:` nests (`{ note: { title: "x" } }` -> `note[title]=x`); `json:` sends a JSON body |
+| `response` (`status`, `body`, `headers`, `content_type`, `location`, `set_cookies`), `status`, `body` | |
+| `follow_redirect!` | |
+| `assert_response :success / :redirect / :missing / :error / :created / 422` | |
+| `assert_redirected_to "/notes/1"` | compares paths |
+| `assert_select_text "Saved"`, `refute_select_text` | the page's visible text (tags stripped, entities decoded) |
+| `assert_body_includes "<h1>"` | raw body |
+| `json_response`, `assert_json_content_type`, `assert_header name, value` | |
+| `cookies`, `session`, `flash_notice`, `reset!` | the decoded signed session |
+
+Helpers shared by all tests go in `test/test_helper.rb`, reopening
+`Facet::TestCase` (or `Facet::IntegrationTest`).
+
+### Fixtures
+
+`test/fixtures/<table>.yml`, the common YAML subset:
+
+```yaml
+groceries:
+  title: Groceries
+  pinned: true          # true/false -> 1/0
+  body: "quoted: ok"
+first_comment:          # in comments.yml
+  note: groceries       # -> note_id = id of groceries in notes.yml
+```
+
+Rows get ids 1, 2, ... in file order; `created_at`/`updated_at` are filled
+in when the table has them. `notes(:groceries)` reads one back.
+
+### Factories
+
+There is no factory DSL (it would need reflection); write methods:
+
+```ruby
+class Facet::TestCase
+  def create_user(email: sequence("user") + "@example.com", **attrs)
+    User.create!(email: email, password: "password123", **attrs)
+  end
+end
+```
+
+## The CLI
+
+`facet help` lists everything; `facet help COMMAND` or `facet COMMAND
+--help` explains one.
+
+| Command | |
+|---|---|
+| `facet new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
+| `facet generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
+| `facet generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
+| `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
+| `facet build` | release build: whole program, `bin/<app>` |
+| `facet server` | development build with Spinel's `--incremental`, then runs it |
+| `facet test` | above |
+| `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
+| `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
+| `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
+| `facet doctor` | Spinel and its revision, `cc`, SQLite, OpenSSL, the port, the app's key and tests |
+| `facet console` | not available, see below |
+
+### Rollbacks
+
+Migrations are blocks with no `down`, and Spinel has no eval, so `facet
+build` derives the reverse of each migration from its source and compiles
+it into the binary: `create_table` -> `DROP TABLE`, `add_column` -> `DROP
+COLUMN`, `add_index` -> `DROP INDEX`, in reverse order. For anything else
+(`remove_column`, `drop_table`, `execute`), write the reverse as comments;
+without them a rollback stops with an error:
+
+```ruby
+Facet.migration 20261222160000, "remove body from notes" do
+  remove_column :notes, :body
+  # down: ALTER TABLE "notes" ADD COLUMN "body" TEXT
+end
+```
+
+### Seeds
+
+`db/seeds.rb` is compiled into the binary as the body of a method (so it
+cannot define classes) and runs with `db:seed` and after `db:reset`.
+
+### Incremental builds
+
+`facet server`, `facet test` and `facet runner` pass `--incremental` to
+Spinel: the generated C is cut into units and unchanged units come from
+`~/.cache/spinel`. Measured on examples/notes' test binary (85 units): a
+rebuild after editing one test hit the cache for all 85 units, and the C
+step took 2.6 s instead of ~20 s. Spinel's front end (type inference and C
+generation over the whole program) still runs in full, 25–60 s depending on
+machine load, so a rebuild is not instant. `FACET_INCREMENTAL=0` turns it
+off; `facet build` (release) never uses it, since units do not inline
+across each other.
+
+### `facet console`: why it is not there
+
+Spinel's interpreter, Fluxpinel (`make fluxpinel` in the Spinel checkout;
+`spinel irb`), was evaluated at Spinel 76523c459:
+
+* `spinel irb` and `spinel run` work, and Facet's FFI (`ffi_source`) and
+  OpenSSL load in the interpreter.
+* Loading the ORM fails at `require "sqlite3"`: Spinel's sqlite3 package
+  is a C extension, and the interpreter has no C-extension support
+  (`undefined method '__cext_extension'`).
+* The documented route for C code is a native part (`spin.toml`:
+  `[fluxpinel] native_root = ...`, `fluxpinel build`, then
+  `<binary> --irb`). With the whole of Facet as the native part, Spinel
+  refuses two `**opts` forwards in `controller.rb` under the
+  `--ext-class all` that `fluxpinel build` uses. With a web-free kernel
+  (models, jobs, mailers, migrations) it compiles, but `fluxpinel build`
+  fails to link: it does not add Spinel's `include/` directory, the sqlite3
+  package's C-extension archive, or the C-extension runtime
+  (`ruby.h not found`). Re-running that link by hand with those three
+  changes produced a working console: `Note.count`, `Note.create(...)`,
+  `where/order/find/save`, validations all worked from IRB, against the
+  app's database.
+
+So a console needs a fix in Fluxpinel's link step (honour
+`SPINEL_LINK_OBJ` lines, add `-I<spinel>/include`, link
+`libspinel_cext_rt*.a` when the kernel uses C extensions) plus a
+`lib/facet/core.rb` split so the ORM loads without the web stack. Until
+then `facet console` says so and points at `facet runner`.
+
+## Testing Facet itself
+
+`test/run_all.sh` (with `FACET_TEST_PORT`, ports BASE..BASE+49) runs:
+
+1. the black-box HTTP suites: `integration_test.rb` (examples/blog),
+   `fullstack_test.rb` (notes), `api_cable_test.rb` (chat);
+2. `facet test` in examples/notes (its `test/` folder);
+3. `test/unit_framework_test.rb`: Spinel-compiled unit tests of the
+   framework in `test/unit/` -- the HTTP parser (pipelining, every split
+   point, chunked bodies, trailers, limits, smuggling vectors), the router
+   (static table, trie, globs, params, HEAD, `/up`), Params, Response
+   serialization, WebSocket framing and the RFC 6455 accept key, hub
+   records, inflections, escaping and HMAC vectors, credentials, logging,
+   `.env`, and the test DSL. The driver generates the list of tests (as
+   `facet test` does), compiles, runs;
+4. the feature suites `test/*_feature_test.rb`: `ops_feature_test.rb`
+   (`/up`, JSON logs and request ids, log levels, `.env`, `--check`, SIGHUP
+   reload with no failed request) and `cli_feature_test.rb` (a scratch app
+   through new, generators, `facet test` passing and failing, db tasks,
+   runner, credentials, destroy, doctor);
+5. `test/fuzz/fuzz.rb`: random and mutated HTTP requests (bit flips,
+   inserted tokens such as `Transfer-Encoding: chunked` or huge
+   Content-Lengths, truncation, splicing, pipelining, sent in random
+   fragments) and WebSocket sessions (reserved opcodes, unmasked frames,
+   fragments, huge or truncated lengths, oversized control frames, invalid
+   UTF-8, random Action Cable commands) against examples/chat. It fails if
+   a worker restarts or logs a connection-level exception, if a connection
+   neither answers nor closes in time, or if any response is not
+   well-formed HTTP/1.1 (status line, header syntax, exact Content-Length
+   framing) or WebSocket. `FUZZ_SEED` reproduces a run; failing inputs are
+   saved in `tmp/fuzz/`.
+
+`script/linux-test.sh` runs all of it on Linux (epoll) in a Colima VM; see
+the script's header.
+
+### Bugs these found (fixed)
+
+* Parser: a request with no header fields crashed `Request#headers`
+  (negative header-block length).
+* Parser: `Content-Length : 5` (whitespace before the colon) was ignored
+  instead of rejected -- a request-smuggling vector behind a lenient proxy.
+* Parser: a Content-Length of more than 18 digits overflowed and the
+  connection was dropped unanswered (now 413); an empty method was accepted.
+* Parser: chunk data not followed by CRLF was accepted (desync); a
+  chunk-size line or trailer section that never ended grew the
+  connection's buffer without bound (now 400 / 431).
+* WebSockets: a 64-bit frame length with high bits set overflowed (now
+  1009); invalid UTF-8 in a text frame raised in JSON generation (now 1007).
+* Server: a binary response body pipelined next to non-ASCII UTF-8 text,
+  or frames after a pipelined upgrade, raised `Encoding::CompatibilityError`
+  and dropped the connection; request header values are now UTF-8 like the
+  rest of the app's text.
+* Server: an event loop restarted after a crash lost its broadcast-hub
+  socket (closed, then a stale fd re-registered).
+
+## Pinned Spinel
+
+`SPINEL_VERSION` holds the Spinel commit Facet is verified against.
+`cli/build.sh` and every `facet build` warn when the compiler in use is
+another revision (`FACET_SKIP_SPINEL_CHECK=1` silences it); `facet doctor`
+reports it.
+
+## Encrypted credentials
+
+`facet credentials:edit` creates `config/master.key` (32 random bytes, hex;
+git-ignored) on first use and opens the decrypted
+`config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
+(through Spinel's openssl package): `base64(ciphertext)--base64(iv)--base64(tag)`,
+the layout Rails uses; a wrong key or a modified file is refused. `facet
+build` embeds the encrypted file in the binary; at run time the key comes
+from `FACET_MASTER_KEY` (or `config/master.key`, or the file named by
+`FACET_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
+of nesting:
+
+```ruby
+Facet.credentials[:api_key]
+Facet.credentials.dig(:smtp, :password)
+Facet.credentials.fetch(:stripe_key)   # raises if missing
+```
+
+Only apps with credentials link OpenSSL for it; the default runtime does not.
+
+## Logging, health check, .env
+
+* `FACET_LOG_LEVEL=debug|info|warn|error` (default `info`, `warn` under
+  test). `Facet.logger.info("...")` from app code.
+* `FACET_LOG_FORMAT=json`: one JSON object per line
+  (`time`, `level`, `pid`, `msg`; request lines add `request_id`, `method`,
+  `path`, `query`, `status`, `duration_ms`, `user_agent`).
+* Request logging is on in development and with `FACET_LOG=1`. A logged
+  request gets an id: the client's `X-Request-Id` if it is a short safe
+  token (so a proxy's id carries through), else a new one; the response
+  echoes it in `X-Request-Id`.
+* `GET /up` answers `200 OK` once the app has booted, for load balancers
+  and container health checks. `Facet.health_check "/healthz", body: "ok"`
+  in `config/app.rb` (or `health_check ...` inside `Facet.routes`) changes
+  it; `Facet.health_check false` removes it; an app route for the same path
+  wins.
+* `.env` in the working directory is loaded at boot when `FACET_ENV` is
+  unset or `development` (never in production), without overriding
+  variables already set. `FACET_DOTENV=0` disables it.

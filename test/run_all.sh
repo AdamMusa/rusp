@@ -1,12 +1,16 @@
 #!/bin/sh
-# Builds every example app and runs every black-box suite.
-#   SPINEL=/path/to/spinel FACET_TEST_PORT=8100 test/run_all.sh
+# Builds every example app and runs every suite: the black-box HTTP suites,
+# the app tests of examples/notes (`facet test`), the Spinel-compiled
+# framework unit tests, the feature suites (ops, CLI, ...) and the fuzzer.
+#   SPINEL=/path/to/spinel FACET_TEST_PORT=8500 test/run_all.sh
+# Ports used: FACET_TEST_PORT .. FACET_TEST_PORT+49.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SPINEL="${SPINEL:-$HOME/spinel-src-dl/spinel/spinel}"
+export SPINEL
 BASE="${FACET_TEST_PORT:-7400}"
 cd "$ROOT"
-[ -x bin/facet ] || SPINEL="$SPINEL" cli/build.sh
+cli/build.sh >/dev/null
 mkdir -p build
 "$SPINEL" examples/blog/app.rb -o build/blog
 (cd examples/notes && ../../bin/facet build)
@@ -14,9 +18,13 @@ mkdir -p build
 FACET_TEST_PORT=$BASE ruby test/integration_test.rb build/blog
 FACET_TEST_PORT=$((BASE + 10)) ruby test/fullstack_test.rb examples/notes/bin/notes
 FACET_TEST_PORT=$((BASE + 20)) ruby -ruri test/api_cable_test.rb examples/chat/bin/chat
+echo "== facet test (examples/notes)"
+(cd examples/notes && ../../bin/facet test)
 for t in test/unit_*.rb test/*_feature_test.rb; do
   [ -f "$t" ] || continue
   echo "== $t"
   FACET_TEST_PORT=$((BASE + 30)) ruby "$t"
 done
+echo "== fuzz (seed: FUZZ_SEED; size: FUZZ_HTTP, FUZZ_WS)"
+FACET_TEST_PORT=$((BASE + 40)) ruby test/fuzz/fuzz.rb examples/chat/bin/chat
 echo "all suites passed"

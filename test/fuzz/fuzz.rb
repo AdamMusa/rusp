@@ -401,8 +401,8 @@ end
 puts "fuzzing #{BIN} (seed #{SEED}): #{HTTP_CASES} HTTP cases, #{WS_CASES} WebSocket sessions"
 log_from = File.size(LOG)
 t0 = Time.now
-threads = 8
-per = (HTTP_CASES + threads - 1) / threads
+threads = (ENV["FUZZ_THREADS"] || 8).to_i
+threads = 1 if threads < 1
 queue = Queue.new
 HTTP_CASES.times do |i|
   base = SEEDS[i % SEEDS.size]
@@ -412,10 +412,16 @@ lock = Mutex.new
 workers = Array.new(threads) do
   Thread.new do
     while (data = (queue.pop(true) rescue nil))
+      mark = File.size(LOG)
       why = begin
         http_case(data)
       rescue Errno::ECONNREFUSED => e
         "server refused connections: #{e.message}"
+      end
+      if threads == 1 && why.nil?
+        # One case at a time (FUZZ_THREADS=1): a new exception line is this case's.
+        logged = log_problems(mark)
+        why = "server logged: #{logged.first.to_s.strip}" unless logged.empty?
       end
       lock.synchronize do
         $cases += 1
