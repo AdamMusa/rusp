@@ -529,6 +529,7 @@ module Facet
           k = 2
           while k < 10
             plen = (plen << 8) | data.getbyte(off + k)
+            break if plen > WS_MAX_MESSAGE # too big anyway; shifting on would overflow
             k += 1
           end
           hdr = 10
@@ -590,6 +591,10 @@ module Facet
     # The Action Cable command protocol: subscribe / unsubscribe / message.
     def cable_message(c, text)
       text.force_encoding(Encoding::UTF_8)
+      unless text.valid_encoding?
+        ws_fail(c, 1007) # RFC 6455 8.1: text must be UTF-8
+        return
+      end
       conn = c.cable
       msg = begin
         JSON.parse(text)
