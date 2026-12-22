@@ -34,7 +34,6 @@ module Facet
       @log_requests = false
       @show_exceptions = false
       @cable_enabled = false
-      @cable_conn_class = nil
       @cors = nil
       @json_errors = false
       @hook = nil
@@ -93,24 +92,13 @@ module Facet
       @router.cable_path?(path)
     end
 
-    def build_cable_connection
-      k = @cable_conn_class
-      k.nil? ? CableConnection.facet_build : k.facet_build
-    end
-
     # Resolves every route's controller class and callback chain once, and
     # fails fast (before serving anything) on a typo in the route table.
     def boot!
       return if @booted
+      # The WebSocket connection class and channels come from
+      # Facet.cable_connection / Facet.channels (see facet/cable).
       @cable_enabled = @router.cable_any?
-      if @cable_enabled
-        # An app-defined ApplicationConnection authenticates sockets.
-        @cable_conn_class = begin
-          Object.const_get("ApplicationConnection")
-        rescue NameError
-          nil
-        end
-      end
       @router.routes.each do |route|
         cname = Inflect.camelize(route.controller_path) + "Controller"
         klass = begin

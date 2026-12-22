@@ -41,7 +41,7 @@ module Facet
     attr_accessor :write_wait #: bool
     attr_accessor :paused #: bool
     attr_accessor :kind #: Integer
-    attr_accessor :cable
+    attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
 
     KIND_HTTP = 0
@@ -89,8 +89,12 @@ module Facet
       @accepting = true
       @drain_deadline = 0
       @streams = {}
-      @idents = {}
+      @idents = {} # identifier -> Facet::CableIdent, while subscribed
       @corked = [] # sockets with frames queued this pass (flushed once each)
+      @out_pool = [+""] # drained WebSocket output buffers, reused
+      @out_pool.pop
+      @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
+      @scanner = CableScanner.new
       @hub = nil
       @next_ping = 0
       $facet_loop = self if id == 0
@@ -191,12 +195,13 @@ module Facet
         return
       end
       c.last_ms = now
+      if c.kind == Connection::KIND_WEBSOCKET
+        ws_read(c, r)
+        return
+      end
       chunk = @rbuf.get_string(0, r)
       data = c.inbuf.empty? ? chunk : c.inbuf + chunk
-      if c.kind == Connection::KIND_WEBSOCKET
-        ws_process(c, data)
-        return
-      elsif c.kind == Connection::KIND_HUB
+      if c.kind == Connection::KIND_HUB
         hub_process(c, data)
         return
       end
@@ -234,10 +239,11 @@ module Facet
         req.fd = c.fd
         if @app.cable_enabled && @app.cable_path?(req.path)
           if upgrade(c, req, out)
-            rest = off < len ? data.byteslice(off, len - off) : ""
-            c.inbuf = ""
+            # Frames pipelined behind the handshake are read as if they
+            # had arrived on their own.
+            c.inbuf = off < len ? data.byteslice(off, len - off).to_s : ""
             flush(c)
-            ws_process(c, rest) if !rest.empty? && @conns.key?(c.fd)
+            ws_read(c, 0) if !c.inbuf.empty? && @conns[c.fd].equal?(c)
             return
           end
           error_to(out, 400)
@@ -272,6 +278,7 @@ module Facet
 
     #: (Facet::Connection) -> void
     def flush(c)
+      return ws_flush(c) if c.kind == Connection::KIND_WEBSOCKET
       out = c.out
       total = out.bytesize
       while c.out_off < total
@@ -351,10 +358,10 @@ module Facet
         @conns.each_value do |c|
           if c.kind == Connection::KIND_WEBSOCKET
             # Tell Action Cable clients to reconnect (to the next process).
-            c.out << WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"server_restart\",\"reconnect\":true}")
-            c.out << WS.frame(8, "\x03\xE9")
+            out = ws_out(c)
+            out << WS_RESTART
+            out << WS_GOING_AWAY
             c.closing = true
-            flush(c)
           elsif c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty?
             doomed << c
           end
@@ -365,12 +372,8 @@ module Facet
         # Action Cable's heartbeat: lets clients notice dead connections.
         @next_ping = now + 3000
         ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
-        socks = []
-        @conns.each_value { |c| socks << c if c.kind == Connection::KIND_WEBSOCKET }
-        socks.each do |c|
-          c.out << ping
-          flush(c)
-        end
+        # Queued (corked): written with anything else due this pass.
+        @conns.each_value { |c| ws_out(c) << ping if c.kind == Connection::KIND_WEBSOCKET && !c.closing }
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
@@ -397,34 +400,69 @@ module Facet
 
     # ---- WebSockets ----------------------------------------------------------------
 
+    WS_WELCOME = WS.frame(1, "{\"type\":\"welcome\"}")
+    WS_RESTART = WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"server_restart\",\"reconnect\":true}")
+    WS_UNAUTHORIZED = WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"unauthorized\",\"reconnect\":false}")
+    WS_GOING_AWAY = WS.frame(8, "\x03\xE9")
+    WS_CLOSE_NORMAL = WS.frame(8, "\x03\xE8")
+    # The output buffer of a socket with nothing queued: shared, never
+    # written to (ws_out swaps in a real buffer first), so an idle socket
+    # holds no buffer of its own.
+    WS_IDLE_OUT = "".b.freeze
+
     public
 
+    # Adds a subscriber to a stream; answers the stream's entry (the
+    # channel keeps it, so leaving needs no lookup).
+    #: (String, Facet::Channel) -> Facet::CableStream
     def cable_subscribe(stream, channel)
-      list = @streams[stream]
-      if list.nil?
-        list = []
-        @streams[stream] = list
+      st = @streams[stream]
+      if st.nil?
+        st = CableStream.new(stream.frozen? ? stream : stream.dup.freeze)
+        @streams[st.name] = st
       end
-      list << channel
+      st.subs << channel
+      st
     end
 
-    def cable_unsubscribe(stream, channel)
-      list = @streams[stream]
-      return if list.nil?
-      list.delete(channel)
-      @streams.delete(stream) if list.empty?
+    #: (Facet::CableStream, Facet::Channel) -> void
+    def cable_unsubscribe(st, channel)
+      subs = st.subs
+      subs.delete(channel)
+      @streams.delete(st.name) if subs.empty? && @streams[st.name].equal?(st)
     end
 
-    def cable_transmit(conn, ident_json, payload)
-      c = @conns[conn.fd]
-      return if c.nil?
-      cork(c)
-      c.out << WS.message_frame(ident_json, payload)
+    # One message frame to one subscriber, built in its output buffer.
+    #: (Facet::CableConnection, Facet::CableIdent, String) -> void
+    def cable_send(conn, ident, payload)
+      return if conn.facet_closed?
+      out = ws_out(conn.facet_sock)
+      prefix = ident.prefix
+      WS.header_into(out, 1, prefix.bytesize + payload.bytesize + 1)
+      out << prefix
+      out << payload
+      out << 125 # }
     end
 
+    # The socket's output buffer, registered for the end-of-pass write.
+    #
     # Corking, as uWebSockets does: frames for a socket accumulate during
     # one pass of the event loop and leave in one write at its end, so a
     # burst of broadcasts costs one syscall per socket, not one per message.
+    #: (Facet::Connection) -> String
+    def ws_out(c)
+      unless c.corked
+        c.corked = true
+        @corked << c
+      end
+      out = c.out
+      if out.equal?(WS_IDLE_OUT)
+        out = @out_pool.pop || "".b
+        c.out = out
+      end
+      out
+    end
+
     def cork(c)
       return if c.corked
       c.corked = true
@@ -432,45 +470,56 @@ module Facet
     end
 
     def uncork
-      list = @corked
-      @corked = []
-      list.each do |c|
-        c.corked = false
-        flush(c) if @conns.key?(c.fd) && !c.write_wait
+      until @corked.empty?
+        list = @corked
+        @corked = []
+        list.each do |c|
+          c.corked = false
+          flush(c) if !c.write_wait && @conns[c.fd].equal?(c)
+        end
       end
     end
 
     # Fans one broadcast out to this loop's subscribers: the frame is built
     # once per distinct subscription identifier, and each socket gets one
-    # write for the whole batch.
+    # write for the whole batch (see ws_out).
+    #: (String, String) -> void
     def cable_deliver(stream, payload)
-      list = @streams[stream]
-      return if list.nil?
-      frames = {}
-      last_ident = nil
-      last_frame = ""
-      list.each do |ch|
-        c = @conns[ch.connection.fd]
-        next if c.nil? || c.kind != Connection::KIND_WEBSOCKET
-        id = ch.identifier
-        # Identifiers are interned at subscribe time, so subscribers that
-        # share one compare by identity: no hashing on the common path.
-        if id.equal?(last_ident)
-          f = last_frame
-        else
-          f = frames[id]
-          if f.nil?
-            f = WS.message_frame(ch.ident_json, payload)
-            frames[id] = f
+      st = @streams[stream]
+      return if st.nil?
+      subs = st.subs
+      last = nil
+      frame = WS_IDLE_OUT
+      frames = nil
+      i = 0
+      n = subs.size
+      while i < n
+        ch = subs[i]
+        i += 1
+        id = ch.facet_ident
+        unless id.equal?(last)
+          # Identifiers are interned, so subscribers that share one
+          # compare by identity: no hashing on the common path.
+          if last.nil?
+            frame = WS.prefixed_frame(id.prefix, payload)
+          else
+            if frames.nil?
+              frames = { last.name => frame }
+            end
+            f = frames[id.name]
+            if f.nil?
+              f = WS.prefixed_frame(id.prefix, payload)
+              frames[id.name] = f
+            end
+            frame = f
           end
-          last_ident = id
-          last_frame = f
+          last = id
         end
-        cork(c)
-        c.out << f
+        ws_out(ch.connection.facet_sock) << frame
       end
     end
 
+    #: (String, String) -> void
     def hub_publish(stream, payload)
       h = @hub
       return if h.nil?
@@ -486,7 +535,7 @@ module Facet
     end
 
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the
-    # connection's own `connect` (authentication) runs.
+    # connection's own `connect` (authentication).
     def upgrade(c, req, out)
       h = req.headers
       key = h["sec-websocket-key"]
@@ -498,48 +547,72 @@ module Facet
       out.force_encoding(Encoding::BINARY)
       out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " <<
              WS.accept_key(key) << "\r\n" << proto << "\r\n"
-      conn = @app.build_cable_connection
-      conn.facet_setup(c.fd, req)
+      conn = Facet.cable_connection_build
+      conn.facet_setup(c, req, self)
       c.kind = Connection::KIND_WEBSOCKET
       c.cable = conn
       begin
         conn.connect
-        out << WS.frame(1, "{\"type\":\"welcome\"}")
+        out << WS_WELCOME
       rescue UnauthorizedConnection
-        out << WS.frame(1, "{\"type\":\"disconnect\",\"reason\":\"unauthorized\",\"reconnect\":false}")
-        out << WS.frame(8, "\x03\xE8")
+        out << WS_UNAUTHORIZED
+        out << WS_CLOSE_NORMAL
         c.closing = true
       end
+      conn.facet_connected
       true
     end
 
-    # Client frames (always masked). Handles fragmentation, ping/pong,
-    # close, and the 1 MiB message cap; text messages go to the channels.
-    def ws_process(c, data)
+    # Bytes arrived on a WebSocket: r new bytes in the read buffer, after
+    # whatever partial frame the socket held. Frames are parsed and
+    # unmasked where they lie; only a partial frame is copied out.
+    #: (Facet::Connection, Integer) -> void
+    def ws_read(c, r)
+      pre = c.inbuf
+      if pre.empty?
+        b = @rbuf
+        len = r
+      else
+        n = pre.bytesize
+        len = n + r
+        b = @wbuf
+        b = IO::Buffer.new(len) if len > READ_SIZE # one big message: a buffer of its own
+        b.set_string(pre, 0)
+        b.copy(@rbuf, n, r, 0) if r > 0
+      end
+      used = ws_frames(c, b, len)
+      return unless @conns[c.fd].equal?(c)
+      c.inbuf = used >= len ? "" : b.get_string(used, len - used)
+    end
+
+    # Client frames (always masked) in b[0, len): fragmentation, ping/pong,
+    # close, the 1 MiB message cap; messages go to the channels. Answers
+    # how many bytes were consumed.
+    #: (Facet::Connection, IO::Buffer, Integer) -> Integer
+    def ws_frames(c, b, len)
       conn = c.cable
       off = 0
-      len = data.bytesize
       while len - off >= 2 && !c.closing
-        b0 = data.getbyte(off)
-        b1 = data.getbyte(off + 1)
+        b0 = b.get_value(:U8, off)
+        b1 = b.get_value(:U8, off + 1)
         fin = (b0 & 0x80) != 0
         op = b0 & 0x0f
-        if (b1 & 0x80) == 0
-          ws_fail(c, 1002) # clients must mask
-          return
+        if (b1 & 0x80) == 0 || (b0 & 0x70) != 0
+          ws_fail(c, 1002) # clients must mask; no extension was negotiated
+          return len
         end
         plen = b1 & 0x7f
         hdr = 2
         if plen == 126
           break if len - off < 4
-          plen = (data.getbyte(off + 2) << 8) | data.getbyte(off + 3)
+          plen = (b.get_value(:U8, off + 2) << 8) | b.get_value(:U8, off + 3)
           hdr = 4
         elsif plen == 127
           break if len - off < 10
           plen = 0
           k = 2
           while k < 10
-            plen = (plen << 8) | data.getbyte(off + k)
+            plen = (plen << 8) | b.get_value(:U8, off + k)
             break if plen > WS_MAX_MESSAGE # too big anyway; shifting on would overflow
             k += 1
           end
@@ -547,59 +620,136 @@ module Facet
         end
         if plen > WS_MAX_MESSAGE
           ws_fail(c, 1009)
-          return
+          return len
+        end
+        if op >= 8 && (plen > 125 || !fin)
+          ws_fail(c, 1002) # control frames are short and never fragmented
+          return len
         end
         need = hdr + 4 + plen
         break if len - off < need
         m = off + hdr
-        payload = data.byteslice(m + 4, plen)
-        i = 0
-        while i < plen
-          payload.setbyte(i, payload.getbyte(i) ^ data.getbyte(m + (i & 3)))
-          i += 1
-        end
+        p = m + 4
+        WS.unmask(b, m, p, plen) if plen > 0
         off += need
-        if op == 0x8
-          c.out << WS.frame(8, payload.bytesize >= 2 ? payload.byteslice(0, 2) : "")
-          c.closing = true
-        elsif op == 0x9
-          c.out << WS.frame(0xA, payload)
-        elsif op == 0xA
-          nil
-        elsif op == 0x1 || op == 0x2
+        if op == 0x1 || op == 0x2
+          unless conn.frag.nil?
+            ws_fail(c, 1002) # a new message inside a fragmented one
+            return len
+          end
           if fin
-            cable_message(c, payload)
+            ws_message(c, b, p, plen)
           else
-            conn.frag = payload
+            conn.frag = b.get_string(p, plen)
             conn.frag_op = op
           end
         elsif op == 0x0
-          conn.frag << payload
-          if conn.frag.bytesize > WS_MAX_MESSAGE
+          f = conn.frag
+          if f.nil?
+            ws_fail(c, 1002) # a continuation of nothing
+            return len
+          end
+          f << b.get_string(p, plen)
+          if f.bytesize > WS_MAX_MESSAGE
             ws_fail(c, 1009)
-            return
+            return len
           end
           if fin
-            whole = conn.frag
-            conn.frag = +""
-            cable_message(c, whole)
+            conn.frag = nil
+            cable_message(c, f)
           end
+        elsif op == 0x8
+          ws_out(c) << WS.frame(8, plen >= 2 ? b.get_string(p, 2) : "")
+          c.closing = true
+        elsif op == 0x9
+          ws_out(c) << WS.frame(0xA, b.get_string(p, plen))
+        elsif op == 0xA
+          nil
         else
           ws_fail(c, 1002)
-          return
+          return len
         end
       end
-      c.inbuf = off >= len ? "" : data.byteslice(off, len - off)
-      flush(c) if @conns.key?(c.fd)
+      off
     end
 
     def ws_fail(c, code)
-      c.out << WS.frame(8, ((code >> 8) & 255).chr + (code & 255).chr)
+      ws_out(c) << WS.frame(8, ((code >> 8) & 255).chr + (code & 255).chr)
       c.closing = true
-      flush(c)
+    end
+
+    # The output of a WebSocket. Once drained, its buffer goes back to
+    # the pool and the socket holds the shared empty one.
+    #: (Facet::Connection) -> void
+    def ws_flush(c)
+      out = c.out
+      total = out.bytesize
+      off = c.out_off
+      while off < total
+        w = Native.facet_write(c.fd, out, off, total - off)
+        if w == -1
+          c.out_off = off
+          unless c.write_wait
+            c.write_wait = true
+            Native.facet_watch(@pfd, c.fd, 1)
+          end
+          return
+        end
+        if w < 0
+          close(c)
+          return
+        end
+        off += w
+      end
+      c.out_off = 0
+      unless out.equal?(WS_IDLE_OUT)
+        c.out = WS_IDLE_OUT
+        if total <= 16_384 && @out_pool.size < 256
+          out.clear
+          @out_pool << out
+        end
+      end
+      if c.write_wait
+        c.write_wait = false
+        Native.facet_watch(@pfd, c.fd, 2)
+      end
+      close(c) if c.closing
+    end
+
+    # One complete text/binary message in b[p, p + n). The common
+    # "message" command goes through the scanner straight to the action;
+    # anything else through JSON (cable_message).
+    #: (Facet::Connection, IO::Buffer, Integer, Integer) -> void
+    def ws_message(c, b, p, n)
+      sc = @scanner
+      if sc.message(b, p, p + n)
+        subs = c.cable.facet_subs
+        if subs
+          io = sc.id_off
+          il = sc.id_len
+          i = 0
+          while i < subs.size
+            ch = subs[i]
+            if sc.same?(b, io, il, ch.facet_ident.raw)
+              cable_perform(ch, sc.action, sc.data)
+              return
+            end
+            i += 1
+          end
+        end
+      end
+      cable_message(c, b.get_string(p, n))
+    end
+
+    #: (Facet::Channel, String, Hash[String, untyped]) -> void
+    def cable_perform(ch, action, data)
+      ch.facet_perform(action, data)
+    rescue => e
+      Facet.log_error(e, "#{ch.class.name}##{action}")
     end
 
     # The Action Cable command protocol: subscribe / unsubscribe / message.
+    #: (Facet::Connection, String) -> void
     def cable_message(c, text)
       text.force_encoding(Encoding::UTF_8)
       unless text.valid_encoding?
@@ -616,52 +766,15 @@ module Facet
       cmd = msg["command"].to_s
       ident = msg["identifier"].to_s
       if cmd == "subscribe"
-        return if conn.subscriptions.key?(ident)
-        idh = begin
-          JSON.parse(ident)
-        rescue JSON::ParserError
-          nil
-        end
-        klass = idh.is_a?(Hash) ? Facet.channel_class(idh["channel"].to_s) : nil
-        if klass.nil?
-          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
-          return
-        end
-        table = Params.table
-        idh.each { |k, v| table[k.to_s] = v.is_a?(String) ? v : v.to_s }
-        canon = @idents[ident]
-        if canon.nil?
-          @idents.clear if @idents.size >= 100_000 # bounded: only an optimization
-          canon = ident
-          @idents[ident] = ident
-        end
-        ch = klass.facet_build
-        ch.facet_setup(conn, canon, Params.wrap(table), self)
-        begin
-          ch.subscribed
-        rescue => e
-          Facet.log_error(e, "#{klass.name}#subscribed")
-          ch.reject
-        end
-        if ch.rejected?
-          ch.stop_all_streams
-          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
-        else
-          conn.subscriptions[ident] = ch
-          c.out << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"confirm_subscription\"}")
-        end
+        cable_subscribe_command(c, conn, ident)
       elsif cmd == "unsubscribe"
-        ch = conn.subscriptions.delete(ident)
+        ch = conn.facet_sub(ident)
         if ch
-          ch.stop_all_streams
-          begin
-            ch.unsubscribed
-          rescue => e
-            Facet.log_error(e, "#{ch.class.name}#unsubscribed")
-          end
+          conn.facet_remove_sub(ch)
+          cable_drop(ch)
         end
       elsif cmd == "message"
-        ch = conn.subscriptions[ident]
+        ch = conn.facet_sub(ident)
         return if ch.nil?
         data = begin
           JSON.parse(msg["data"].to_s)
@@ -669,26 +782,81 @@ module Facet
           nil
         end
         return unless data.is_a?(Hash)
-        begin
-          ch.facet_perform(data)
-        rescue => e
-          Facet.log_error(e, "#{ch.class.name}##{data["action"]}")
-        end
+        cable_perform(ch, data["action"].to_s, data)
       end
     end
 
+    #: (Facet::Connection, Facet::CableConnection, String) -> void
+    def cable_subscribe_command(c, conn, ident)
+      return if conn.facet_sub(ident)
+      idh = begin
+        JSON.parse(ident)
+      rescue JSON::ParserError
+        nil
+      end
+      name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
+      ch = name.empty? ? nil : Facet.channel_build(name)
+      if ch.nil?
+        ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
+        return
+      end
+      id = cable_ident(ident)
+      ch.facet_setup(conn, id)
+      begin
+        ch.subscribed
+      rescue => e
+        Facet.log_error(e, "#{name}#subscribed")
+        ch.reject
+      end
+      if ch.rejected?
+        ch.stop_all_streams
+        cable_release_ident(id)
+        ws_out(c) << WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"reject_subscription\"}")
+      else
+        conn.facet_add_sub(ch)
+        ws_out(c) << WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"confirm_subscription\"}")
+      end
+    end
+
+    # Interned per loop while anything is subscribed with it.
+    #: (String) -> Facet::CableIdent
+    def cable_ident(name)
+      id = @idents[name]
+      if id.nil?
+        id = CableIdent.new(name.freeze)
+        @idents[name] = id
+      end
+      id.refs += 1
+      id
+    end
+
+    #: (Facet::CableIdent) -> void
+    def cable_release_ident(id)
+      id.refs -= 1
+      @idents.delete(id.name) if id.refs <= 0
+    end
+
+    #: (Facet::Channel) -> void
+    def cable_drop(ch)
+      ch.stop_all_streams
+      begin
+        ch.unsubscribed
+      rescue => e
+        Facet.log_error(e, "#{ch.class.name}#unsubscribed")
+      end
+      cable_release_ident(ch.facet_ident)
+    end
+
+    #: (Facet::Connection) -> void
     def cable_disconnected(c)
       conn = c.cable
       return if conn.nil?
-      conn.subscriptions.each_value do |ch|
-        ch.stop_all_streams
-        begin
-          ch.unsubscribed
-        rescue => e
-          Facet.log_error(e, "#{ch.class.name}#unsubscribed")
-        end
+      conn.facet_close
+      subs = conn.facet_subs
+      if subs
+        subs.each { |ch| cable_drop(ch) }
+        conn.facet_clear_subs
       end
-      conn.subscriptions.clear
       begin
         conn.disconnect
       rescue => e

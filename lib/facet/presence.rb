@@ -191,8 +191,8 @@ module Facet
     # facet_perform for actions. Presence.track called meanwhile belongs
     # to this subscription.
     alias facet_setup_without_presence facet_setup
-    def facet_setup(connection, identifier, params, loop)
-      facet_setup_without_presence(connection, identifier, params, loop)
+    def facet_setup(connection, ident)
+      facet_setup_without_presence(connection, ident)
       $facet_presence_channel = self
     end
 
@@ -203,10 +203,10 @@ module Facet
     end
 
     alias facet_perform_without_presence facet_perform
-    def facet_perform(data)
+    def facet_perform(action, data)
       $facet_presence_channel = self
       begin
-        facet_perform_without_presence(data)
+        facet_perform_without_presence(action, data)
       ensure
         $facet_presence_channel = nil
       end
