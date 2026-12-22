@@ -247,6 +247,14 @@ module Facet
         end
         response = @app.call(req)
         keep = req.keep_alive && !draining
+        # Pipelined responses share one buffer: a binary body (a file) and
+        # a UTF-8 one with non-ASCII text cannot be concatenated as they
+        # are. Only when the encodings differ (rare): append raw bytes.
+        body = response.body
+        if body.encoding != out.encoding && !body.ascii_only? && !out.ascii_only?
+          out.force_encoding(Encoding::BINARY)
+          response.body = body.b
+        end
         response.write_to(out, @date, keep, req.head?)
         unless keep
           c.closing = true
@@ -485,6 +493,9 @@ module Facet
       return false unless req.get? && key && h["upgrade"].to_s.downcase == "websocket" &&
                           h["connection"].to_s.downcase.include?("upgrade") && h["sec-websocket-version"] == "13"
       proto = h["sec-websocket-protocol"].to_s.include?("actioncable-v1-json") ? "Sec-WebSocket-Protocol: actioncable-v1-json\r\n" : ""
+      # From here the buffer carries binary frames; responses pipelined
+      # before the upgrade may hold UTF-8 text, so make it plain bytes.
+      out.force_encoding(Encoding::BINARY)
       out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " <<
              WS.accept_key(key) << "\r\n" << proto << "\r\n"
       conn = @app.build_cable_connection
