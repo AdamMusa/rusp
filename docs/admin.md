@@ -182,7 +182,8 @@ Facet::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # optional; alone, or in 
 * A signed-out visitor is redirected to `/sign_in` (when the app has it;
   `Facet::Admin.sign_in_path` otherwise) and comes back to the page they
   asked for. Without a sign-in page the answer is 401; a signed-in user
-  the rule refuses gets 403.
+  the rule refuses gets 403. With neither a rule nor `http_basic` (or an
+  empty password) every request gets 403 "Admin panel locked".
 * `http_basic` alone guards the panel with HTTP Basic (401 with a
   challenge); with `authorize` too, both must pass.
 * `facet generate admin` writes `config/admin.rb` with a rule that fits

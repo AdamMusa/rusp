@@ -40,14 +40,16 @@ module Facet
           redirect_to cfg.sign_in, alert: "Please sign in to continue."
           return
         end
-        msg = if rule.nil?
-                "The admin panel is locked: allow access with Facet::Admin.authorize in config/admin.rb."
-              elsif user.nil?
-                "Sign in to use the admin panel."
-              else
-                "Your account may not use the admin panel."
-              end
-        render html: adm_bare_page(user.nil? ? "Sign in required" : "Not allowed", msg), status: user.nil? ? 401 : 403
+        if rule.nil? && !cfg.basic?
+          render html: adm_bare_page("Admin panel locked", "Allow access with Facet::Admin.authorize or Facet::Admin.http_basic " \
+                                     "(with a password) in config/admin.rb."), status: 403
+          return
+        end
+        if user.nil?
+          render html: adm_bare_page("Sign in required", "Sign in to use the admin panel."), status: 401
+        else
+          render html: adm_bare_page("Not allowed", "Your account may not use the admin panel."), status: 403
+        end
       end
 
       def adm_bare_page(title, msg)

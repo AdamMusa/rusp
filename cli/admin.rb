@@ -938,6 +938,7 @@ module FacetCLI
       write(file, body)
     end
     unless File.exist?("config/admin.rb")
+      example = picked.empty? ? models[0] : picked[0]
       users = admin_find_model(models, "User")
       auth = File.exist?("app/controllers/concerns/authentication.rb") ||
              Dir.glob("app/controllers/**/*.rb").any? { |f| File.read(f).include?("def current_user") }
@@ -949,14 +950,16 @@ module FacetCLI
                "Facet::Admin.authorize do |request, user|\n" \
                "  !user.nil? && ENV[\"FACET_ADMIN_EMAILS\"].to_s.split(\",\").map(&:strip).include?(user.email.to_s)\nend\n"
              else
-               "# HTTP Basic until the app has users (facet generate authentication):\n" \
+               "# HTTP Basic until the app has users (facet generate authentication).\n" \
+               "# Without FACET_ADMIN_PASSWORD the panel stays locked.\n" \
                "Facet::Admin.http_basic ENV[\"FACET_ADMIN_USER\"] || \"admin\", ENV[\"FACET_ADMIN_PASSWORD\"].to_s\n"
              end
       write("config/admin.rb", "# The admin panel (docs/admin.md in Facet). Without an authorize rule or\n" \
                                "# http_basic credentials it refuses everyone.\n" \
                                "Facet::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n" \
                                "# Facet::Admin.mount \"/admin\"\n#{rule}\n" \
-                               "# Dashboard widgets:\n# Facet::Admin.metric(\"Signups today\") { User.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n")
+                               "# Dashboard widgets:\n# Facet::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
+                               "# Facet::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
     end
     say "\nAdmin resources are in app/admin. `facet build`, then open /admin." unless picked.empty?
   end
