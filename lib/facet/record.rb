@@ -1314,11 +1314,12 @@ module Facet
   end
 
   # has_secure_password lives in facet/bcrypt (bcrypt digests, with
-  # verification of older pbkdf2 ones), in C: `facet build` loads it when
-  # a model uses SecurePassword. It is kept out of here so database apps
-  # do not link Spinel's openssl package, which pulls in the threaded
-  # runtime.
+  # verification of older pbkdf2 ones), in C, required below so the module
+  # exists before any model includes it. It replaces an OpenSSL-based
+  # version: Spinel's openssl package pulls in the threaded runtime.
 end
+
+require_relative "bcrypt"
 
 require_relative "record_relation"
 require_relative "record_associations"
