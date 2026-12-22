@@ -170,6 +170,15 @@ applications were using roughly 3 cores during the run, so absolute
 numbers are lower than on an idle machine; every server ran under the same
 conditions, back to back. Full table: [bench/results.md](bench/results.md).
 
+> **Correction (pending re-measurement).** The C rows below came from a
+> baseline that, on macOS, ran on a single core: each thread had its own
+> `SO_REUSEPORT` listener and macOS sends every connection to one of them.
+> It now shares one listener across all cores. The WebSocket rows compared
+> against Bun 1.0.1 (2023); the harness now uses Bun 1.5. Claims of beating
+> C, and the Bun comparison, do not stand until the suite is re-run on a
+> quiet machine with `bench/lock.sh run ruby bench/run.rb` (and
+> `bench/ws_run.rb`, `bench/page_run.rb`). See `docs/benchmarks.md`.
+
 **No pipelining (the realistic case: one request in flight per connection)**
 
 | Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request |
@@ -199,8 +208,8 @@ conditions, back to back. Full table: [bench/results.md](bench/results.md).
 
 What the numbers say, plainly:
 
-* Pipelined, Facet has the highest throughput on all three endpoints,
-  including against the hand-written C server.
+* Pipelined, Facet led all three endpoints, but against a C baseline that
+  was using one core (see the correction above).
 * Without pipelining, Facet beats every Go and Rust server on every
   endpoint and uses the least CPU per request of the frameworks; only
   hand-written C is ahead.
@@ -252,8 +261,8 @@ data and re-serializes it, as an Action Cable app does. Load generator
   a single write. It took Facet from 140k to 1.3M deliveries/s with 64
   messages in flight.
 
-Reproduce: build the baselines (see `bench/`), `spinel examples/hello/app.rb
--o build/hello`, then `ruby bench/run.rb`.
+Reproduce: `bench/build.sh`, `spinel examples/hello/app.rb -o build/hello`, then
+`bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).
 
 ## Building and testing
 
