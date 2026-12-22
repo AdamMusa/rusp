@@ -70,6 +70,7 @@ module Facet
       done = Facet.applied_versions.reverse.first(steps)
       n = Facet.rollback!(steps)
       done.first(n).each { |v| puts "rolled back #{v} #{name_of(v)}" }
+      puts "#{n} migration(s) rolled back"
     end
 
     # db/seeds.rb may hold plain statements and/or `Facet.seed do ... end`
@@ -81,6 +82,7 @@ module Facet
       file = FacetSeeds.run
       blocks = Facet.seed!
       puts file || blocks > 0 ? "seeded" : "no db/seeds.rb"
+      puts "#{blocks} seed block(s) run" if blocks > 0
     end
 
     def self.reset
