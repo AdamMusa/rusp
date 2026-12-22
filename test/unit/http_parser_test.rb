@@ -213,6 +213,24 @@ class HttpParserTest < Facet::TestCase
     assert_equal 400, pr.status
   end
 
+  def test_a_method_must_be_a_token
+    pr = parser
+    assert_nil pr.parse(req("PA\x04\xABTCH /x HTTP/1.1\r\n\r\n"), 0)
+    assert_equal 400, pr.status
+    pr2 = parser
+    assert_nil pr2.parse(req("G(T /x HTTP/1.1\r\n\r\n"), 0)
+    assert_equal 400, pr2.status
+    assert_equal Encoding::UTF_8, parser.parse(req("M-SEARCH * HTTP/1.1\r\n\r\n"), 0).request_method.encoding
+  end
+
+  def test_header_values_are_utf8_unless_invalid
+    r = parser.parse(req("GET / HTTP/1.1\r\nX-A: caf\xC3\xA9\r\nX-B: \xff\xfe\r\n\r\n"), 0)
+    assert_equal "caf\u00e9", r["x-a"]
+    assert_equal Encoding::UTF_8, r["x-a"].encoding
+    assert_equal Encoding::BINARY, r["x-b"].encoding
+    assert_equal "\xff\xfe".b, r["x-b"]
+  end
+
   def test_asterisk_target_and_unusual_verbs
     r = parser.parse(req("OPTIONS * HTTP/1.1\r\n\r\n"), 0)
     assert_equal "*", r.target

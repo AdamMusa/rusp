@@ -62,5 +62,5 @@ unless ok
   abort "unit_framework_test: compilation failed (spinel #{src})"
 end
 puts "compiled #{tests.size} unit tests in #{(Time.now - t0).round(1)}s"
-system(bin, *ARGV)
+system([bin, bin], *ARGV)
 exit($?.exitstatus || 1)

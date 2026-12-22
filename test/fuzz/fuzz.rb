@@ -29,6 +29,10 @@ SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 HTTP_CASES = (ENV["FUZZ_HTTP"] || 1500).to_i
 WS_CASES = (ENV["FUZZ_WS"] || 150).to_i
 HEADER_TIMEOUT_MS = 800
+THREADS = [(ENV["FUZZ_THREADS"] || 8).to_i, 1].max
+# One case at a time (FUZZ_THREADS=1) attributes each server-side
+# exception to the input that caused it (and always half-closes, to be fast).
+SEQUENTIAL = THREADS == 1
 HANG_LIMIT = 6.0 # seconds a connection may stay silent before it counts as a hang
 OUT_DIR = File.join(ROOT, "tmp/fuzz")
 srand(SEED)
@@ -176,7 +180,7 @@ def http_case(data)
     off += n
     sleep(0.001 * rand(3)) if rand(8) == 0
   end
-  half = rand(3) != 0
+  half = SEQUENTIAL || rand(3) != 0
   begin
     s.close_write if half
   rescue IOError, SystemCallError
@@ -401,8 +405,7 @@ end
 puts "fuzzing #{BIN} (seed #{SEED}): #{HTTP_CASES} HTTP cases, #{WS_CASES} WebSocket sessions"
 log_from = File.size(LOG)
 t0 = Time.now
-threads = (ENV["FUZZ_THREADS"] || 8).to_i
-threads = 1 if threads < 1
+threads = THREADS
 queue = Queue.new
 HTTP_CASES.times do |i|
   base = SEEDS[i % SEEDS.size]
@@ -418,8 +421,8 @@ workers = Array.new(threads) do
       rescue Errno::ECONNREFUSED => e
         "server refused connections: #{e.message}"
       end
-      if threads == 1 && why.nil?
-        # One case at a time (FUZZ_THREADS=1): a new exception line is this case's.
+      if SEQUENTIAL && why.nil?
+        sleep 0.03
         logged = log_problems(mark)
         why = "server logged: #{logged.first.to_s.strip}" unless logged.empty?
       end
@@ -444,7 +447,7 @@ WS_CASES.times do
   ws_done += 1
   fail_case("ws", sent.to_s.b, why) if why
   # Sessions run one at a time, so a new exception line is this one's.
-  sleep 0.02
+  sleep 0.1
   logged = log_problems(mark)
   fail_case("ws", sent.to_s.b, "server logged: #{logged.first.to_s.strip}") unless logged.empty?
   print "." if (ws_done % 25).zero?
