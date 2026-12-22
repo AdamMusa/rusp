@@ -103,6 +103,13 @@ module Facet
       @prefix = ("{\"identifier\":" + q + ",\"message\":").b
       @refs = 0
     end
+
+    #: () -> Hash[String, Facet::CableIdent]
+    def self.table
+      t = { "" => CableIdent.new("") }
+      t.delete("")
+      t
+    end
   end
 
   # A stream's subscribers on one event loop.
@@ -115,19 +122,43 @@ module Facet
       @name = name
       @subs = []
     end
+
+    #: () -> Hash[String, Facet::CableStream]
+    def self.table
+      t = { "" => CableStream.new("") }
+      t.delete("")
+      t
+    end
   end
 
   # One WebSocket client: its subscriptions and identifiers. Kept small:
   # the upgrade request is dropped once `connect` returns (a compact copy
-  # of its target and headers rebuilds one if a channel asks), and every
-  # table is allocated only when first used.
+  # of its target and headers rebuilds one if a channel asks), the first
+  # subscription is held directly, and every table is allocated only when
+  # first used.
   class CableConnection
-    def facet_setup(sock, request, loop)
-      @sock = sock
-      @loop = loop
-      @request = request
+    # @rbs @sock: Facet::Connection?
+    # @rbs @loop: Facet::EventLoop?
+    # @rbs @request: Facet::Request?
+    # @rbs @head: String?
+    # @rbs @sub: Facet::Channel?
+    # @rbs @more_subs: Array[Facet::Channel]?
+    # @rbs @identifiers: Hash[String, untyped]?
+    # @rbs @frag: String?
+    # @rbs @frag_op: Integer
+    # @rbs @cookies: Facet::Cookies?
+    # @rbs @session: Facet::Session?
+    # @rbs @closed: bool
+
+    # Every field is set here, in one order, so the object is a plain
+    # struct (no per-field bookkeeping).
+    def initialize
+      @sock = nil
+      @loop = nil
+      @request = nil
       @head = nil
-      @subs = nil
+      @sub = nil
+      @more_subs = nil
       @identifiers = nil
       @frag = nil
       @frag_op = 0
@@ -136,12 +167,19 @@ module Facet
       @closed = false
     end
 
+    #: (Facet::Connection, Facet::Request, Facet::EventLoop) -> void
+    def facet_setup(sock, request, loop)
+      @sock = sock
+      @loop = loop
+      @request = request
+    end
+
     # After `connect`: keep the request target and the headers a channel
     # could want (cookies, host, ...), not the handshake or the read buffer.
     def facet_connected
       r = @request
       return if r.nil?
-      @head = CableConnection.compact_head(r)
+      @head = facet_loop.cable_intern_head(CableConnection.compact_head(r))
       @request = nil
       @cookies = nil
       @session = nil
@@ -159,17 +197,24 @@ module Facet
     end
 
     def fd
-      @sock.fd
+      facet_sock.fd
     end
 
+    #: () -> Facet::Connection
     def facet_sock
-      @sock
+      s = @sock
+      raise Error, "connection not set up" if s.nil?
+      s
     end
 
+    #: () -> Facet::EventLoop
     def facet_loop
-      @loop
+      l = @loop
+      raise Error, "connection not set up" if l.nil?
+      l
     end
 
+    #: () -> bool
     def facet_closed?
       @closed
     end
@@ -180,6 +225,7 @@ module Facet
 
     # The upgrade request (during `connect`), or one rebuilt from its
     # target and headers.
+    #: () -> Facet::Request
     def request
       r = @request
       return r if r
@@ -188,44 +234,71 @@ module Facet
       target = head[0, nl].to_s
       raw = head.byteslice(nl + 1, head.bytesize - nl - 1).to_s
       r = Request.new("GET", target, "HTTP/1.1", raw, 0, raw.bytesize, "", false)
-      r.fd = @sock.fd
+      r.fd = facet_sock.fd
       r
     end
 
-    # The channels this socket subscribed to (nil until the first).
-    def facet_subs
-      @subs
+    # Subscriptions: the first held directly, more (rare) in an Array.
+    #: () -> Facet::Channel?
+    def facet_first_sub
+      @sub
     end
 
+    #: () -> Array[Facet::Channel]?
+    def facet_more_subs
+      @more_subs
+    end
+
+    #: (Facet::Channel) -> void
     def facet_add_sub(ch)
-      s = @subs
-      if s.nil?
-        s = [ch]
-        @subs = s
+      if @sub.nil?
+        @sub = ch
+        return
+      end
+      more = @more_subs
+      if more.nil?
+        @more_subs = [ch]
       else
-        s << ch
+        more << ch
       end
     end
 
-    def facet_clear_subs
-      @subs = nil
+    #: (Facet::Channel) -> void
+    def facet_remove_sub(ch)
+      more = @more_subs
+      if @sub.equal?(ch)
+        @sub = more.nil? || more.empty? ? nil : more.shift
+      elsif more
+        more.delete(ch)
+      end
+      @more_subs = nil if more && more.empty?
     end
 
-    def facet_remove_sub(ch)
-      s = @subs
-      return if s.nil?
-      s.delete(ch)
-      @subs = nil if s.empty?
+    # Every subscription, emptied out (the socket closed).
+    #: () -> Array[Facet::Channel]
+    def facet_take_subs
+      first = @sub
+      list = [first]
+      list.pop
+      list << first if first
+      more = @more_subs
+      more.each { |ch| list << ch } if more
+      @sub = nil
+      @more_subs = nil
+      list
     end
 
     # The subscription for an identifier name, or nil.
-    #: (String) -> untyped
+    #: (String) -> Facet::Channel?
     def facet_sub(name)
-      s = @subs
-      return nil if s.nil?
+      first = @sub
+      return nil if first.nil?
+      return first if first.identifier == name
+      more = @more_subs
+      return nil if more.nil?
       i = 0
-      while i < s.size
-        ch = s[i]
+      while i < more.size
+        ch = more[i]
         return ch if ch.identifier == name
         i += 1
       end
@@ -258,7 +331,7 @@ module Facet
     def []=(k, v)
       t = @identifiers
       if t.nil?
-        t = {}
+        t = CableScanner.table
         @identifiers = t
       end
       t[k.to_s] = v
@@ -286,33 +359,59 @@ module Facet
   end
 
   class Channel
-    attr_reader :connection
+    # @rbs @connection: Facet::CableConnection?
+    # @rbs @ident: Facet::CableIdent?
+    # @rbs @params: Facet::Params?
+    # @rbs @rejected: bool
+    # @rbs @stream: Facet::CableStream?
+    # @rbs @more_streams: Array[Facet::CableStream]?
+    # @rbs @facet_presence_refs: Array[String]?
 
-    def facet_setup(connection, ident)
-      @connection = connection
-      @ident = ident
+    # Every field is set here, in one order: a plain struct.
+    def initialize
+      @connection = nil
+      @ident = nil
       @params = nil
       @rejected = false
       @stream = nil
       @more_streams = nil
+      @facet_presence_refs = nil # Facet::Presence entries of this subscription
     end
 
+    #: () -> Facet::CableConnection
+    def connection
+      c = @connection
+      raise Error, "channel not set up" if c.nil?
+      c
+    end
+
+    #: (Facet::CableConnection, Facet::CableIdent) -> void
+    def facet_setup(connection, ident)
+      @connection = connection
+      @ident = ident
+    end
+
+    #: () -> Facet::CableIdent
     def facet_ident
-      @ident
+      i = @ident
+      raise Error, "channel not set up" if i.nil?
+      i
     end
 
+    #: () -> String
     def identifier
-      @ident.name
+      facet_ident.name
     end
 
-    # The identifier's keys (other than nothing: "channel" included), as
-    # strings. Parsed on first use.
+    # The identifier's keys ("channel" included), as strings. Parsed on
+    # first use.
+    #: () -> Facet::Params
     def params
       p = @params
       return p if p
       table = Params.table
       idh = begin
-        JSON.parse(@ident.name)
+        JSON.parse(facet_ident.name)
       rescue JSON::ParserError
         nil
       end
@@ -329,8 +428,10 @@ module Facet
       @rejected = true
     end
 
+    #: () -> bool
     def rejected?; @rejected; end
 
+    #: () -> Array[String]
     def streams
       list = [""]
       list.pop
@@ -346,7 +447,7 @@ module Facet
       s = stream.to_s
       first = @stream
       if first.nil?
-        @stream = @connection.facet_loop.cable_subscribe(s, self)
+        @stream = connection.facet_loop.cable_subscribe(s, self)
         return
       end
       return if first.name == s
@@ -362,7 +463,7 @@ module Facet
           i += 1
         end
       end
-      more << @connection.facet_loop.cable_subscribe(s, self)
+      more << connection.facet_loop.cable_subscribe(s, self)
     end
 
     # stream_for @room -> "Room:5"
@@ -371,7 +472,7 @@ module Facet
     end
 
     def stop_all_streams
-      l = @connection.facet_loop
+      l = connection.facet_loop
       s = @stream
       l.cable_unsubscribe(s, self) if s
       @stream = nil
@@ -387,7 +488,8 @@ module Facet
                 else
                   JSON.generate(data).force_encoding(Encoding::BINARY)
                 end
-      @connection.facet_loop.cable_send(@connection, @ident, payload)
+      c = connection
+      c.facet_loop.cable_send(c, facet_ident, payload)
     end
 
     # An action from the client: the server parsed the envelope and the

@@ -175,6 +175,12 @@ module Facet
 
   # The channel every live component runs on.
   class LiveChannel < Channel
+    def initialize
+      super
+      @live = nil
+      @last_html = ""
+    end
+
     def subscribed
       data = LiveView.verify(params["token"].to_s)
       if data.nil?

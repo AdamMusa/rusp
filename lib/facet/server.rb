@@ -64,6 +64,71 @@ module Facet
     end
   end
 
+  # fd -> Connection: an Array indexed by descriptor (a process's fds are
+  # small and dense), so a connection costs one 8-byte slot here, not a
+  # Hash entry (~160 bytes), and finding it is an index, not a hash.
+  class ConnTable
+    # @rbs @count: Integer
+
+    def initialize
+      @slots = ConnTable.slots
+      @count = 0
+    end
+
+    def self.slots
+      a = [Connection.new(-1, 0)]
+      a[0] = nil
+      a
+    end
+
+    #: (Integer) -> Facet::Connection?
+    def [](fd)
+      fd >= 0 && fd < @slots.size ? @slots[fd] : nil
+    end
+
+    #: (Integer, Facet::Connection) -> void
+    def []=(fd, c)
+      s = @slots
+      s << nil while s.size <= fd
+      @count += 1 if s[fd].nil?
+      s[fd] = c
+    end
+
+    #: (Integer) -> bool
+    def key?(fd)
+      !self[fd].nil?
+    end
+
+    #: (Integer) -> Facet::Connection?
+    def delete(fd)
+      c = self[fd]
+      return nil if c.nil?
+      @slots[fd] = nil
+      @count -= 1
+      c
+    end
+
+    #: () -> Integer
+    def size
+      @count
+    end
+
+    def each_value
+      s = @slots
+      i = 0
+      while i < s.size
+        c = s[i]
+        yield c if c
+        i += 1
+      end
+    end
+
+    def clear
+      @slots = ConnTable.slots
+      @count = 0
+    end
+  end
+
   # One event loop per core. Each owns a kqueue/epoll instance and the
   # connections it accepted; nothing is shared between loops but the
   # listening socket and the (read-only) app, so loops never take locks.
@@ -72,12 +137,18 @@ module Facet
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
 
+    # WebSocket state (see "WebSockets" below)
+    # @rbs @streams: Hash[String, Facet::CableStream]
+    # @rbs @idents: Hash[String, Facet::CableIdent]
+    # @rbs @out_pool: Array[String]
+    # @rbs @heads: Hash[String, String]
+
     def initialize(id, app, lfd, config)
       @id = id
       @app = app
       @lfd = lfd
       @cfg = config
-      @conns = {}
+      @conns = ConnTable.new
       @events = IO::Buffer.new(MAX_EVENTS * 8)
       @rbuf = IO::Buffer.new(READ_SIZE)
       @parser = Parser.new(config.max_header_bytes, config.max_body_bytes)
@@ -88,13 +159,15 @@ module Facet
       @next_sweep = 0
       @accepting = true
       @drain_deadline = 0
-      @streams = {}
-      @idents = {} # identifier -> Facet::CableIdent, while subscribed
-      @corked = [] # sockets with frames queued this pass (flushed once each)
+      @streams = CableStream.table # stream name -> its subscribers on this loop
+      @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
+      @corked = [Connection.new(-1, 0)] # sockets with frames queued this pass (flushed once each)
+      @corked.pop
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
       @scanner = CableScanner.new
+      @heads = Params.table # interned request heads of WebSockets (see cable_intern_head)
       @hub = nil
       @next_ping = 0
       $facet_loop = self if id == 0
@@ -241,7 +314,7 @@ module Facet
           if upgrade(c, req, out)
             # Frames pipelined behind the handshake are read as if they
             # had arrived on their own.
-            c.inbuf = off < len ? data.byteslice(off, len - off).to_s : ""
+            c.inbuf = off < len ? data.byteslice(off, len - off).to_s : WS_NO_INPUT
             flush(c)
             ws_read(c, 0) if !c.inbuf.empty? && @conns[c.fd].equal?(c)
             return
@@ -409,6 +482,7 @@ module Facet
     # written to (ws_out swaps in a real buffer first), so an idle socket
     # holds no buffer of its own.
     WS_IDLE_OUT = "".b.freeze
+    WS_NO_INPUT = "".b.freeze
 
     public
 
@@ -430,6 +504,20 @@ module Facet
       subs = st.subs
       subs.delete(channel)
       @streams.delete(st.name) if subs.empty? && @streams[st.name].equal?(st)
+    end
+
+    # A WebSocket's request head (target + headers), interned while small
+    # and few: clients that send the same ones (an API client, a health
+    # check, a load generator) share one String instead of one each.
+    #: (String) -> String
+    def cable_intern_head(h)
+      return h if h.bytesize > 512
+      t = @heads
+      x = t[h]
+      return x if x
+      h.freeze
+      t[h] = h if t.size < 256
+      h
     end
 
     # One message frame to one subscriber, built in its output buffer.
@@ -472,7 +560,8 @@ module Facet
     def uncork
       until @corked.empty?
         list = @corked
-        @corked = []
+        @corked = [list[0]]
+        @corked.pop
         list.each do |c|
           c.corked = false
           flush(c) if !c.write_wait && @conns[c.fd].equal?(c)
@@ -582,7 +671,11 @@ module Facet
       end
       used = ws_frames(c, b, len)
       return unless @conns[c.fd].equal?(c)
-      c.inbuf = used >= len ? "" : b.get_string(used, len - used)
+      if used < len
+        c.inbuf = b.get_string(used, len - used)
+      elsif !pre.empty?
+        c.inbuf = WS_NO_INPUT
+      end
     end
 
     # Client frames (always masked) in b[0, len): fragmentation, ping/pong,
@@ -704,7 +797,7 @@ module Facet
       c.out_off = 0
       unless out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 256
+        if total <= 4096 && @out_pool.size < 128
           out.clear
           @out_pool << out
         end
@@ -722,14 +815,20 @@ module Facet
     #: (Facet::Connection, IO::Buffer, Integer, Integer) -> void
     def ws_message(c, b, p, n)
       sc = @scanner
-      if sc.message(b, p, p + n)
-        subs = c.cable.facet_subs
-        if subs
-          io = sc.id_off
-          il = sc.id_len
+      conn = c.cable
+      if conn && sc.message(b, p, p + n)
+        io = sc.id_off
+        il = sc.id_len
+        ch = conn.facet_first_sub
+        if ch && sc.same?(b, io, il, ch.facet_ident.raw)
+          cable_perform(ch, sc.action, sc.data)
+          return
+        end
+        more = conn.facet_more_subs
+        if more
           i = 0
-          while i < subs.size
-            ch = subs[i]
+          while i < more.size
+            ch = more[i]
             if sc.same?(b, io, il, ch.facet_ident.raw)
               cable_perform(ch, sc.action, sc.data)
               return
@@ -852,11 +951,7 @@ module Facet
       conn = c.cable
       return if conn.nil?
       conn.facet_close
-      subs = conn.facet_subs
-      if subs
-        subs.each { |ch| cable_drop(ch) }
-        conn.facet_clear_subs
-      end
+      conn.facet_take_subs.each { |ch| cable_drop(ch) }
       begin
         conn.disconnect
       rescue => e
