@@ -18,6 +18,7 @@
 # COPY, LISTEN/NOTIFY, cancel requests.
 require "base64"
 require "digest"
+require_relative "db_remote"
 require "securerandom"
 
 module Facet
@@ -108,7 +109,7 @@ module Facet
       end
     end
 
-    class Connection < RemoteDB
+    class Connection < RemoteBase
       # @rbs @sock: Facet::DBSocket
       # @rbs @params: Hash[String, String]
 
@@ -601,7 +602,7 @@ module Facet
         h = q[0, 6].to_s.upcase
         if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("TRUNCA")
           @stmts.each_value { |s| s.rready = false }
-          @stmts = RemoteDB.stmt_table
+          @stmts = RemoteBase.stmt_table
           forget_tables
           body = "DEALLOCATE ALL".b + 0.chr
           @sock.send_bytes("Q".b + Wire.be32(body.bytesize + 4) + body)

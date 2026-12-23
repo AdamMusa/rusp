@@ -19,6 +19,7 @@
 # strict mode, time_zone +00:00 and utf8mb4, so the ORM's SQL is the same
 # on all three databases. Not done: TLS, compression, LOCAL INFILE.
 require "digest"
+require_relative "db_remote"
 require "securerandom"
 require "base64"
 
@@ -185,7 +186,7 @@ module Facet
       t
     end
 
-    class Connection < RemoteDB
+    class Connection < RemoteBase
       # @rbs @sock: Facet::DBSocket
       # @rbs @pkt: String
 

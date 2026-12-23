@@ -6,10 +6,6 @@
 # calling process for at most the timeout they are given, the way a SQLite
 # call blocks today: a worker waits for its database.
 module Facet
-  # The connection to the database server failed or was lost (the adapters
-  # reconnect between requests: see Facet::DB.conn).
-  class ConnectionNotEstablished < Error; end
-
   module DBNet
     ffi_source <<~C
       #include <sys/types.h>
