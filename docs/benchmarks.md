@@ -349,7 +349,13 @@ Phoenix: Phoenix 1.8, Bandit 1.16, Ecto 3.15 / ecto_sqlite3 (Exqlite
 compiles its bundled SQLite), Jason, pinned by each project's `mix.lock`;
 built with the Elixir/OTP on the machine (Elixir 1.20, OTP 29 here). Each
 endpoint adds a `server: Phoenix` header; Bandit sends `date` and
-`content-length` (and `vary`/`cache-control`, which Phoenix adds).
+`content-length` (and `vary`/`cache-control`, which Phoenix adds). The
+"binary" in `run.rb`'s footprint table is the release directory (ERTS,
+compiled BEAM files, start script). The VM's resident set peaks while it
+boots (~200 MB) and falls over the next ~15 s as boot-time memory is given
+back (on a busy macOS machine it keeps falling as idle pages are
+compressed), so every harness waits `PHOENIX_SETTLE` seconds (default 15)
+before taking Phoenix's idle RSS.
 
 Rust page server: the rusqlite connection lives in a `thread_local!` on
 each tokio worker and queries run inline (tens of microseconds), the same

@@ -23,6 +23,8 @@ ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
+# The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
+PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
   { name: "Facet (Spinel)", port: 7310, cmd: [File.join(ROOT, "build/wsbench")], env: { "PORT" => "7310" } },
   { name: "C (hand-written)", port: 7315, cmd: [File.join(BIN, "c-ws")] },
@@ -31,7 +33,8 @@ SERVERS = [
   { name: "Bun (uWebSockets)", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
   { name: "Node (ws)", port: 7314, cmd: ["node", File.join(ROOT, "bench/ws-node/server.js")] },
   # Phoenix 1.8 on Bandit: a WebSock handler speaking Action Cable, fan-out via Phoenix.PubSub (bench/build.sh phoenix).
-  { name: "Phoenix (Bandit + PubSub)", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"] },
+  { name: "Phoenix (Bandit + PubSub)", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
+    settle: PHOENIX_SETTLE },
 ]
 
 def tree(pid)
@@ -128,7 +131,8 @@ SERVERS.each do |s|
       retry
     end
   end
-  sleep 1
+  # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
+  sleep(s[:settle] || 1)
   r[:idle] = settled_rss(pid)
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
   sleep 1 while `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 2000

@@ -39,13 +39,15 @@ NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip
 
 FACET_BIN = ENV["FACET_CRUD_BIN"] || File.join(ROOT, "build/crud")
 PHOENIX_REL = File.join(ROOT, "bench/crud-phoenix/_build/prod/rel/crud/bin/crud")
+# The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
+PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
   { name: "Facet (Spinel)", port: 8700, cmd: [FACET_BIN] },
   { name: "C (kqueue/epoll + sqlite3, hand-written)", port: 8701, cmd: [File.join(BIN, "crud-c")] },
   { name: "Go (net/http + go-sqlite3)", port: 8702, cmd: [File.join(BIN, "crud-go")] },
   { name: "Rust (axum + rusqlite)", port: 8703, cmd: [File.join(BIN, "crud-rust")] },
   { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8704, cmd: [BUN, File.join(ROOT, "bench/crud-bun/server.js")] },
-  { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8705, cmd: [PHOENIX_REL, "start"] },
+  { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8705, cmd: [PHOENIX_REL, "start"], settle: PHOENIX_SETTLE },
 ].each do |s|
   s[:db] = File.join(ROOT, "bench/crud/work-#{s[:port]}.sqlite3")
   s[:env] = { "PORT" => s[:port].to_s, "CRUD_DB" => s[:db], "BUN_BIN" => BUN, "RELEASE_DISTRIBUTION" => "none" }
@@ -398,7 +400,8 @@ servers.each do |s|
   sleep 0.5
   reset_db(s)
   pid, r[:startup_ms] = start(s)
-  sleep 1
+  # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
+  sleep(s[:settle] || 1)
   r[:idle_rss] = rss_mb(tree(pid))
   c0 = cpu_seconds(tree(pid))
   out = IO.popen([File.join(BIN, "crudload"), "-addr", "127.0.0.1:#{s[:port]}", "-c", CONNS.to_s, "-d", "#{DUR}s", "-w", "1s"],

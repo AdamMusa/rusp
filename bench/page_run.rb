@@ -37,6 +37,8 @@ LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
 
+# The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
+PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 FACET_BIN = ENV["FACET_PAGE_BIN"] || File.join(ROOT, "build/page")
 SERVERS = [
   { name: "Facet (Spinel)", port: 8600, cmd: [FACET_BIN] },
@@ -51,7 +53,7 @@ SERVERS = [
     linux_only: true },
   # Phoenix 1.8 on Bandit, Ecto + ecto_sqlite3, HEEx (bench/build.sh phoenix).
   { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8606,
-    cmd: [File.join(ROOT, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"] },
+    cmd: [File.join(ROOT, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"], settle: PHOENIX_SETTLE },
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]
@@ -281,7 +283,8 @@ servers.each do |s|
     stop(pid)
     next
   end
-  sleep 0.5
+  # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
+  sleep(s[:settle] || 0.5)
   r[:idle_rss] = rss_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
