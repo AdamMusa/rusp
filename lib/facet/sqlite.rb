@@ -33,6 +33,12 @@ module Facet
   end
   # UNIQUE / NOT NULL / CHECK / FOREIGN KEY violations (SQLITE_CONSTRAINT).
   class ConstraintError < SQLiteError; end
+  # The kinds of constraint violation, by extended result code (Active
+  # Record's names: ActiveRecord::RecordNotUnique is Facet::RecordNotUnique).
+  class RecordNotUnique < ConstraintError; end
+  class NotNullViolation < ConstraintError; end
+  class InvalidForeignKey < ConstraintError; end
+  class CheckViolation < ConstraintError; end
   # The database is locked by another connection (SQLITE_BUSY / SQLITE_LOCKED)
   # for longer than the busy timeout.
   class BusyError < SQLiteError; end
@@ -225,7 +231,14 @@ module Facet
     #: (Integer, String) -> Facet::SQLiteError
     def self.error_for(code, msg)
       case code & 0xff
-      when 19 then ConstraintError.new(msg, code)
+      when 19
+        case code
+        when 2067, 1555 then RecordNotUnique.new(msg, code)   # SQLITE_CONSTRAINT_UNIQUE / _PRIMARYKEY
+        when 1299 then NotNullViolation.new(msg, code)        # SQLITE_CONSTRAINT_NOTNULL
+        when 787 then InvalidForeignKey.new(msg, code)        # SQLITE_CONSTRAINT_FOREIGNKEY
+        when 275 then CheckViolation.new(msg, code)           # SQLITE_CONSTRAINT_CHECK
+        else ConstraintError.new(msg, code)
+        end
       when 5, 6 then BusyError.new(msg, code)
       when 14, 26 then CantOpenError.new(msg, code)
       when 1 then SQLError.new(msg, code)
