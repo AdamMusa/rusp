@@ -49,6 +49,9 @@ SERVERS = [
   # connection, so this row only runs on Linux.
   { name: "Bun (#{NCPU} processes, reusePort)", port: 8605, cmd: [BUN, File.join(ROOT, "bench/page-bun/cluster.js")],
     linux_only: true },
+  # Phoenix 1.8 on Bandit, Ecto + ecto_sqlite3, HEEx (bench/build.sh phoenix).
+  { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8606,
+    cmd: [File.join(ROOT, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"] },
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]

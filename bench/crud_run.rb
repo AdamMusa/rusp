@@ -38,7 +38,7 @@ BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
 
 FACET_BIN = ENV["FACET_CRUD_BIN"] || File.join(ROOT, "build/crud")
-PHOENIX_REL = File.join(ROOT, "bench/crud-phoenix/_build/prod/rel/crud_phoenix/bin/crud_phoenix")
+PHOENIX_REL = File.join(ROOT, "bench/crud-phoenix/_build/prod/rel/crud/bin/crud")
 SERVERS = [
   { name: "Facet (Spinel)", port: 8700, cmd: [FACET_BIN] },
   { name: "C (kqueue/epoll + sqlite3, hand-written)", port: 8701, cmd: [File.join(BIN, "crud-c")] },

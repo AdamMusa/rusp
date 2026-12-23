@@ -1,6 +1,6 @@
 # WebSocket benchmark: the same Action Cable-protocol workload against
 # Facet, hand-written C, Go (gorilla/websocket), Rust (tokio-tungstenite),
-# Bun (built-in, uWebSockets) and Node (ws). Writes bench/ws_results.md.
+# Bun (built-in, uWebSockets), Node (ws) and Phoenix (Bandit + PubSub). Writes bench/ws_results.md.
 #
 #   bench/lock.sh run ruby bench/ws_run.rb
 #   DUR=2 HOLD=1000 bench/lock.sh run ruby bench/ws_run.rb -only C,Bun   # quick subset
@@ -30,6 +30,8 @@ SERVERS = [
   { name: "Rust (tokio-tungstenite)", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
   { name: "Bun (uWebSockets)", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
   { name: "Node (ws)", port: 7314, cmd: ["node", File.join(ROOT, "bench/ws-node/server.js")] },
+  # Phoenix 1.8 on Bandit: a WebSock handler speaking Action Cable, fan-out via Phoenix.PubSub (bench/build.sh phoenix).
+  { name: "Phoenix (Bandit + PubSub)", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"] },
 ]
 
 def tree(pid)

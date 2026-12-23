@@ -32,6 +32,7 @@ FACET_HELLO = ENV["FACET_HELLO_BIN"] || File.join(ROOT, "build/hello")
 # The pinned Bun (bench/build.sh installs it), else the one on PATH.
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
+PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 
 # ONLY="Facet,C" runs only the servers whose names contain one of these.
 ONLY = (ENV["ONLY"] || "").split(",").map(&:strip).reject(&:empty?)
@@ -44,8 +45,16 @@ SERVERS = [
   # One process, one JavaScript thread (see bench/bun-hello/server.js).
   { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")],
     env: { "PORT" => "3005" }, file: BUN },
+  # Phoenix 1.8 on Bandit, a MIX_ENV=prod release (bench/build.sh phoenix).
+  { name: "Phoenix (Bandit)", port: 3006, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => "3006" }, file: PHOENIX_HELLO },
 ]
 SERVERS.select! { |s| ONLY.any? { |o| s[:name].include?(o) } } unless ONLY.empty?
+# Servers that are not built are skipped (bench/build.sh builds the baselines).
+SERVERS.reject! do |s|
+  missing = !File.executable?(s[:cmd][0])
+  $stderr.puts "#{s[:name]}: not built (#{s[:cmd][0]}), skipped" if missing
+  missing
+end
 PATHS = ["/", "/json", "/users/42"]
 PIPES = [1, 16]
 
