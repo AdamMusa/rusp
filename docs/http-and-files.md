@@ -253,8 +253,9 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   client certificates, session resumption, revocation checks (OCSP/CRL).
   `test/tls_feature_test.rb` runs it against local servers (expired,
   wrong-host, untrusted and incomplete chains are refused).
-* Sockets are Facet's own too (`lib/facet/net.rb`: getaddrinfo, a
-  non-blocking connect and poll(2) waits under the timeout).
+* Sockets are Facet's own too: `Facet::TCPClient` (`lib/facet/net.rb`)
+  on the PostgreSQL/MySQL clients' socket layer (`lib/facet/db_net.rb`:
+  getaddrinfo, a non-blocking connect, poll(2) waits under the timeout).
 * Redirects are followed (`redirects:`, default 5). 303 becomes a GET,
   and so do 301 and 302 after a POST. 307 and 308 keep the method. The
   Authorization and Cookie headers are dropped when a redirect goes to

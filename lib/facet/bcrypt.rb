@@ -371,10 +371,30 @@ module Facet
         memcpy(out, t, (size_t)dklen);
         return dklen;
       }
+
+      /* The same for an interpreter (facet server on Fluxpinel), whose FFI
+         passes no buffer to C: results come back as :binstr, and
+         facet_bc_res says what the call returned. */
+      static char facet_bc_out[64];
+      static long facet_bc_last;
+      const char *facet_bcrypt_bin(const char *pw, long pwlen, const char *setting) {
+        facet_bc_last = facet_bcrypt(pw, pwlen, setting, facet_bc_out);
+        sp_ffi_bin_len = facet_bc_last < 0 ? 0 : 60;
+        return facet_bc_out;
+      }
+      const char *facet_pbkdf2_sha256_bin(const char *pw, long pwlen, const char *salt, long saltlen, long iters) {
+        facet_bc_last = facet_pbkdf2_sha256(pw, pwlen, salt, saltlen, iters, facet_bc_out, 32);
+        sp_ffi_bin_len = facet_bc_last < 0 ? 0 : 32;
+        return facet_bc_out;
+      }
+      long facet_bc_res(void) { return facet_bc_last; }
     C
 
     ffi_func :facet_bcrypt, [:str, :long, :str, :ptr], :long
     ffi_func :facet_pbkdf2_sha256, [:str, :long, :str, :long, :long, :ptr, :long], :long
+    ffi_func :facet_bcrypt_bin, [:str, :long, :str], :binstr
+    ffi_func :facet_pbkdf2_sha256_bin, [:str, :long, :str, :long, :long], :binstr
+    ffi_func :facet_bc_res, [], :long
 
     ALPHABET = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -419,6 +439,11 @@ module Facet
     # or a whole existing hash), or nil if the setting is malformed.
     #: (String, String) -> String?
     def self.hash_secret(secret, setting)
+      if Native::INTERPRETED
+        h = BCrypt.facet_bcrypt_bin(secret, secret.bytesize, setting[0, 29].to_s)
+        return nil if BCrypt.facet_bc_res < 0
+        return h.force_encoding(Encoding::UTF_8)
+      end
       buf = IO::Buffer.new(64)
       n = BCrypt.facet_bcrypt(secret, secret.bytesize, setting[0, 29].to_s, buf)
       return nil if n < 0
@@ -455,6 +480,11 @@ module Facet
     # PBKDF2-HMAC-SHA256 (hex), for Facet's older "pbkdf2$<iter>$<salt>$<hex>" digests.
     #: (String, String, Integer) -> String
     def self.pbkdf2_hex(secret, salt, iterations)
+      if Native::INTERPRETED
+        dk = BCrypt.facet_pbkdf2_sha256_bin(secret, secret.bytesize, salt, salt.bytesize, iterations)
+        return "" if BCrypt.facet_bc_res < 0
+        return dk.unpack1("H*").to_s
+      end
       buf = IO::Buffer.new(32)
       n = BCrypt.facet_pbkdf2_sha256(secret, secret.bytesize, salt, salt.bytesize, iterations, buf, 32)
       return "" if n < 0

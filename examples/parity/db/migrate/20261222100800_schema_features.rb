@@ -15,8 +15,9 @@ class SchemaFeatures < ActiveRecord::Migration[8.0]
       t.timestamps
     end
     add_check_constraint :books, "length(title) > 0", name: "title_present"
+    # "rank" quoted: a reserved word in MySQL 8
     reversible do |dir|
-      dir.up { execute "UPDATE authors SET rank = 1" }
+      dir.up { execute 'UPDATE authors SET "rank" = 1' }
       dir.down { }
     end
   end

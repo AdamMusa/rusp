@@ -183,9 +183,9 @@ module Facet
       sock = begin
         TCPClient.connect(bare, port, timeout)
       rescue Net::TimeoutError => e
-        raise TimeoutError, "cannot connect to #{host}:#{port}: #{e.message}"
+        raise TimeoutError, e.message
       rescue Net::Error => e
-        raise Error, "cannot connect to #{host}:#{port}: #{e.message}"
+        raise Error, e.message
       end
       begin
         conn = if scheme == "https"

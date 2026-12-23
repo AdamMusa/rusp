@@ -35,6 +35,14 @@ module ActiveRecord
   UnknownAttributeReference = Facet::UnknownAttributeReference
   PreparedStatementInvalid = Facet::PreparedStatementInvalid
   ConfigurationError = Facet::ConfigurationError
+  ConnectionNotEstablished = Facet::ConnectionNotEstablished
+  NoDatabaseError = Facet::NoDatabaseError
+  Deadlocked = Facet::Deadlocked
+  LockWaitTimeout = Facet::LockWaitTimeout
+  SerializationFailure = Facet::SerializationFailure
+  ValueTooLong = Facet::ValueTooLong
+  RangeError = Facet::ValueOutOfRange
+  QueryCanceled = Facet::QueryCanceled
 
   module NestedAttributes
     TooManyRecords = Facet::TooManyRecords

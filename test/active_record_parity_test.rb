@@ -35,7 +35,13 @@ def stale_binary?
   sources.any? { |f| File.mtime(f) > built }
 end
 
-if ENV["FACET_SKIP_BUILD"] != "1" && stale_binary?
+# FACET_PARITY_DATABASE_URL=postgres://... (or mysql2://...) runs the same
+# checks against PostgreSQL / MySQL: the app must be built with that
+# adapter (test/database_adapters_test.rb does it, with FACET_PARITY_BIN);
+# the test drops and creates <database>, <database>_s and <database>_fresh.
+REMOTE_URL = ENV["FACET_PARITY_DATABASE_URL"].to_s
+
+if ENV["FACET_SKIP_BUILD"] != "1" && REMOTE_URL.empty? && stale_binary?
   File.delete(BIN) if File.exist?(BIN)
   ok = system(FACET, "build", chdir: APP, out: File::NULL)
   abort "facet build failed for examples/parity" unless ok
@@ -43,16 +49,33 @@ end
 
 PORT = (ENV["FACET_TEST_PORT"] || (7900 + rand(90))).to_i
 DIR = Dir.mktmpdir("facet-parity")
-DB_PATH = File.join(DIR, "test.sqlite3")
+DB_PATH = REMOTE_URL.empty? ? File.join(DIR, "test.sqlite3") : REMOTE_URL
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "DATABASE_PATH" => DB_PATH, "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }
+ENV_VARS = { "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }.merge(REMOTE_URL.empty? ? { "DATABASE_PATH" => DB_PATH } : { "DATABASE_URL" => DB_PATH })
 
-def app_command(*args, db: DB_PATH, dir: DIR, ok: true)
-  out, status = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => db), BIN, *args, chdir: dir)
+def db_vars(db)
+  REMOTE_URL.empty? ? { "DATABASE_PATH" => db } : { "DATABASE_URL" => db }
+end
+
+def app_command(*args, db: DB_PATH, dir: DIR, ok: true, bin: BIN)
+  out, status = Open3.capture2e(ENV_VARS.merge(db_vars(db)), bin, *args, chdir: dir)
   raise "#{args.join(" ")} failed: #{out}" if ok && !status.success?
   out
 end
 
+# A database for one test: a file in dir, or a fresh remote database.
+def scratch_db(dir, name)
+  return File.join(dir, name + ".sqlite3") if REMOTE_URL.empty?
+  url = REMOTE_URL + "_" + name
+  app_command("db:drop", db: url, dir: dir)
+  app_command("db:create", db: url, dir: dir)
+  url
+end
+
+unless REMOTE_URL.empty?
+  app_command("db:drop")
+  app_command("db:create")
+end
 app_command("db:migrate:status")
 MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "1"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(20) do
@@ -494,7 +517,7 @@ class ActiveRecordParityTest < Minitest::Test
   # db:schema:load recreates a database from it.
   def test_schema_dump_and_load
     dir = Dir.mktmpdir("facet-parity-schema")
-    db = File.join(dir, "s.sqlite3")
+    db = scratch_db(dir, "s")
     app_command("db:migrate", db: db, dir: dir)
     app_command("db:schema:dump", db: db, dir: dir)
     rb = File.read(File.join(dir, "db/schema.rb"))
@@ -523,11 +546,11 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.rm_rf(File.join(copy, "build"))
     FileUtils.cp(File.join(dir, "db/schema.rb"), File.join(copy, "db/schema.rb"))
     assert system(FACET, "build", chdir: copy, out: File::NULL), "facet build with db/schema.rb"
-    fresh = File.join(dir, "fresh.sqlite3")
-    out, st = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => fresh), File.join(copy, "bin/app"), "db:schema:load", chdir: dir)
+    fresh = scratch_db(dir, "fresh")
+    out, st = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), File.join(copy, "bin/app"), "db:schema:load", chdir: dir)
     assert st.success?, out
     assert_match(/loaded db\/schema.rb \(version 20261222101000\)/, out)
-    out, = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => fresh), File.join(copy, "bin/app"), "db:migrate:status", chdir: dir)
+    out, = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), File.join(copy, "bin/app"), "db:migrate:status", chdir: dir)
     refute_match(/down/, out, "db:schema:load marks the migrations as run")
   ensure
     FileUtils.rm_rf(dir) if dir

@@ -764,7 +764,7 @@ module Facet
             res.search_fields.each do |n|
               f = res.field(n)
               next if f.nil? || f.computed? || f.file?
-              conds << res.qcol(f.column) + " LIKE ? ESCAPE '\\'"
+              conds << res.qcol(f.column) + " " + DB.like_op + " ? ESCAPE '\\'"
               binds << pat
             end
             rel = rel.where(conds.join(" OR "), *binds) unless conds.empty?
@@ -807,7 +807,7 @@ module Facet
             next unless f.choices.include?(v)
             rel = rel.where(col + " = ?", v)
           else
-            rel = rel.where(col + " LIKE ? ESCAPE '\\'", "%" + Admin.like_escape(v) + "%")
+            rel = rel.where(col + " " + DB.like_op + " ? ESCAPE '\\'", "%" + Admin.like_escape(v) + "%")
           end
           @active[f.name] = v
         end

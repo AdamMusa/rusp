@@ -339,9 +339,9 @@ module Facet
       key = Storage.upload(bytes)
       now = Storage.now_s
       id = DB.synchronize do
-        DB.conn.execute("INSERT INTO storage_blobs (key, filename, content_type, byte_size, checksum, created_at) " \
-                        "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, bytes.bytesize, key, now])
-        DB.conn.last_insert_row_id
+        DB.execute("INSERT INTO storage_blobs (key, filename, content_type, byte_size, checksum, created_at) " \
+                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, bytes.bytesize, key, now])
+        DB.last_insert_row_id
       end
       Blob.new(id.to_i, key, fname, ct, bytes.bytesize, now)
     end

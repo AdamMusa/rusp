@@ -265,3 +265,40 @@ it was:
   69 MB and its CPU per request by ~15% before this was fixed);
 * `blank?`/`present?`/`5.minutes` (reopened core classes) are compiled in
   only when the app uses them.
+
+## PostgreSQL and MySQL adapters
+
+The adapters (docs/data-layer.md, "PostgreSQL and MySQL") reuse the SQLite
+row loop: a network adapter buffers its rows in `Facet::SQLite::Statement`
+(remote mode), and each reader (`step`, `type`, `value`, ...) first tests a
+boolean ivar. The adapter is picked once per statement (`DB.kind`), never
+per row, and record loading stays monomorphic.
+
+SQLite page benchmark, A/B under `bench/lock.sh` on a machine shared with
+other sessions (hence above the quiet-machine 117 µs), three alternating
+rounds of 5 s cells, µs CPU per request, mean of the three:
+
+| | master (3864f11) | adapters branch |
+|---|--:|--:|
+| HTML, 1 in flight | 132.4 (131.4 / 134.0 / 131.8) | 132.2 (140.7 / 130.0 / 125.8) |
+| JSON, 1 in flight | 130.1 (133.1 / 132.3 / 125.0) | 128.7 (121.4 / 128.7 / 136.1) |
+| HTML, 16 pipelined | 99.4 (96.4 / 98.3 / 103.5) | 102.2 (103.6 / 96.7 / 106.2) |
+| JSON, 16 pipelined | 106.0 (101.0 / 100.8 / 116.1) | 102.2 (100.6 / 100.8 / 105.2) |
+
+No difference beyond the round-to-round noise (±5% here). A SQLite app's
+binary grows by ~0.2 MB (8.17 -> 8.37 MB for `examples/page`): the
+configuration, the abstract `Facet::RemoteDB` and the migration branches;
+the protocol clients (`pg.rb`, `mysql.rb`, `db_remote.rb`, `db_net.rb`) are
+compiled in only when database.yml names them (`examples/page` with both:
+9.13 MB). Every app still links the single-threaded runtime
+(`nm bin/app | grep -c sp_sched` = 9 for SQLite, PostgreSQL and MySQL
+builds alike).
+
+On a server (`bench/page_results_postgresql.md`, `bench/page_results_mysql.md`;
+same page, same machine, the database on the same host) Facet's CPU per
+request is in the range of Go's and Rust's clients (PostgreSQL, HTML, one
+in flight: Facet 176 µs, Go/pgx 145, Rust/sqlx 167, Bun.sql 144; plus the
+server's own ~95-145 µs), but its throughput is lower (13.3k req/s against
+Go's 17.4k): a Facet worker blocks on its database socket while the query
+runs, so at most one query per worker is in flight, where Go and Rust keep
+many going. Non-blocking database I/O in the event loop is the next step.

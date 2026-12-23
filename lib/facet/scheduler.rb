@@ -365,7 +365,7 @@ module Facet
       DB.execute("INSERT OR IGNORE INTO facet_schedule (name, last_tick, runs) VALUES (?, 0, 0)", [name])
       DB.execute("UPDATE facet_schedule SET last_tick = ?, last_run_at = ?, runs = runs + 1 WHERE name = ? AND last_tick < ?",
                  [t, now, name, t])
-      DB.synchronize { DB.conn.changes } == 1
+      DB.changes == 1
     end
 
     def self.run(e, t)

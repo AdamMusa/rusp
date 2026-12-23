@@ -9,6 +9,15 @@
 #   ruby bench/page_run.rb -only C,Go                   # subset (substring match on the name)
 #   ruby bench/page_run.rb -write-expected              # golden files in bench/page/expected/
 #
+# The same page against a PostgreSQL or MySQL server (the database loaded
+# by bench/page/load_server.rb; Facet built with the adapters into
+# build/page-remote, see docs/benchmarks.md):
+#   PAGE_DATABASE_URL=postgres://u:p@127.0.0.1:5432/campfire PAGE_DB_PID=<postmaster pid> \
+#     bench/lock.sh run ruby bench/page_run.rb -db postgresql     # -> bench/page_results_postgresql.md
+#   PAGE_DATABASE_URL=mysql://u:p@127.0.0.1:3306/campfire PAGE_DB_PID=<mysqld pid> \
+#     bench/lock.sh run ruby bench/page_run.rb -db mysql          # -> bench/page_results_mysql.md
+# PAGE_DB_PID (optional) adds the database server's CPU per request.
+#
 # Requires CRuby with the sqlite3 gem (for the reference rendering) and the
 # servers built: bench/build.sh. A server whose binary is missing is
 # skipped; one whose output differs is reported INVALID and not ranked.
@@ -26,6 +35,11 @@ CONNS = (ENV["CONNS"] || "64").to_i
 VALIDATE_ONLY = ARGV.include?("-validate-only")
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 WRITE_EXPECTED = ARGV.include?("-write-expected")
+DBKIND = (i = ARGV.index("-db")) ? ARGV[i + 1].to_s : ""
+abort "-db postgresql|mysql" unless DBKIND.empty? || %w[postgresql mysql].include?(DBKIND)
+DB_URL = ENV["PAGE_DATABASE_URL"].to_s
+abort "-db needs PAGE_DATABASE_URL" if !DBKIND.empty? && DB_URL.empty?
+DB_PID = ENV["PAGE_DB_PID"].to_i
 require_relative "bench_lock" unless VALIDATE_ONLY || WRITE_EXPECTED
 
 STARTED = []
@@ -50,6 +64,20 @@ SERVERS = [
   { name: "Bun (#{NCPU} processes, reusePort)", port: 8605, cmd: [BUN, File.join(ROOT, "bench/page-bun/cluster.js")],
     linux_only: true },
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
+unless DBKIND.empty?
+  pg = DBKIND == "postgresql"
+  SERVERS.replace([
+    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: 8620,
+      cmd: [ENV["FACET_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
+    { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: 8622, cmd: [File.join(BIN, "page-go-sql")] },
+    { name: "Rust (axum + sqlx)", port: 8623, cmd: [File.join(BIN, "page-rust-sqlx")] },
+    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: 8624, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
+  ])
+  SERVERS.each do |s|
+    s[:env] = { "PORT" => s[:port].to_s, "PAGE_DATABASE_URL" => DB_URL, "DATABASE_URL" => DB_URL, "FACET_ENV" => "production",
+                "PAGE_POOL" => NCPU.to_s, "BUN_BIN" => BUN }
+  end
+end
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]
 
@@ -283,16 +311,19 @@ servers.each do |s|
   PIPES.each do |p|
     PATHS.each do |path|
       c0 = cpu_seconds(tree(pid))
+      d0 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
                       "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
       c1 = cpu_seconds(tree(pid))
+      d1 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
       raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
       # CPU includes the 1 s warm-up; scale requests to match.
       us = (c1 - c0) * 1e6 / (m[1].to_i * (DUR + 1.0) / DUR)
-      rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5], us: us }
-      $stderr.puts format("%-42s p=%-2d %-24s %8d rps  p50=%-12s p99=%-12s %7.1f µs CPU/req  errors=%s",
-                          s[:name], p, path, m[3].to_i, m[4], m[5], us, m[2])
+      dbus = (d1 - d0) * 1e6 / (m[1].to_i * (DUR + 1.0) / DUR)
+      rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5], us: us, dbus: dbus }
+      $stderr.puts format("%-42s p=%-2d %-24s %8d rps  p50=%-12s p99=%-12s %7.1f µs CPU/req  %s errors=%s",
+                          s[:name], p, path, m[3].to_i, m[4], m[5], us, DB_PID > 0 ? format("(+%.1f µs DB)", dbus) : "", m[2])
     end
   end
   r[:busy_rss] = rss_mb(tree(pid))
@@ -309,11 +340,12 @@ end
 fmt = ->(n) { n.to_s.reverse.scan(/\d{1,3}/).join(",").reverse }
 cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
 timed = servers.select { |s| results.dig(s[:name], :status) == "valid" }
-OUT = ENV["RESULTS"] || File.join(ROOT, "bench/page_results.md")
+OUT = ENV["RESULTS"] || File.join(ROOT, DBKIND.empty? ? "bench/page_results.md" : "bench/page_results_#{DBKIND}.md")
+ENGINE = DBKIND.empty? ? "SQLite" : (DBKIND == "postgresql" ? "PostgreSQL" : "MySQL")
 File.open(OUT, "w") do |f|
   f.puts "# Room page benchmark results"
   f.puts
-  f.puts "#{cpu}, #{NCPU} cores. `GET /rooms/1` (two SQLite queries, 40 rows, #{fmt.(EXPECTED["/rooms/1"].bytesize)}-byte HTML page) " \
+  f.puts "#{cpu}, #{NCPU} cores. `GET /rooms/1` (two #{ENGINE} queries, 40 rows, #{fmt.(EXPECTED["/rooms/1"].bytesize)}-byte HTML page) " \
          "and `GET /rooms/1/messages.json` (same rows, #{fmt.(EXPECTED["/rooms/1/messages.json"].bytesize)}-byte JSON); see bench/page/SPEC.md. " \
          "Load generator `bench/loadgen` on the same machine, #{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. " \
          "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
@@ -321,11 +353,12 @@ File.open(OUT, "w") do |f|
   PIPES.each do |p|
     f.puts "## #{p == 1 ? "One request in flight per connection" : "#{p} requests pipelined per connection"}"
     f.puts
-    f.puts "| Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |"
-    f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|"
+    dbcol = DB_PID > 0
+    f.puts "| Server | HTML req/s | HTML µs CPU/req |#{dbcol ? " HTML DB µs/req |" : ""} HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req |#{dbcol ? " JSON DB µs/req |" : ""} JSON p50 | JSON p99 |"
+    f.puts "|---|--:|--:|" + (dbcol ? "--:|" : "") + "--:|--:|--:|--:|" + (dbcol ? "--:|" : "") + "--:|--:|"
     timed.each do |s|
       c = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x } }
-      f.puts "| #{s[:name]} | " + c.map { |x| "#{fmt.(x[:rps])} | #{format("%.1f", x[:us])} | #{x[:p50]} | #{x[:p99]}" }.join(" | ") + " |"
+      f.puts "| #{s[:name]} | " + c.map { |x| "#{fmt.(x[:rps])} | #{format("%.1f", x[:us])} |#{dbcol ? format(" %.1f |", x[:dbus]) : ""} #{x[:p50]} | #{x[:p99]}" }.join(" | ") + " |"
     end
     f.puts
   end

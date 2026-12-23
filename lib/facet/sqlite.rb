@@ -26,9 +26,13 @@ module Facet
   # Errors from SQLite, by primary result code.
   class SQLiteError < Error
     attr_reader :code
+    # The SQLSTATE of a PostgreSQL error ("23505"), the SQL state of a
+    # MySQL one, "" for SQLite.
+    attr_accessor :sql_state
     def initialize(msg = "SQLite error", code = 1)
       super(msg)
       @code = code
+      @sql_state = ""
     end
   end
   # UNIQUE / NOT NULL / CHECK / FOREIGN KEY violations (SQLITE_CONSTRAINT).
@@ -259,8 +263,9 @@ module Facet
 
       # @rbs @names: Array[String]?
       # @rbs @load_map: Array[Integer]?
+      # @rbs @db: Facet::SQLite::Database?
 
-      #: (Facet::SQLite::Database, Integer, String) -> void
+      #: (Facet::SQLite::Database?, Integer, String) -> void
       def initialize(db, handle, sql)
         @db = db
         @handle = handle
@@ -271,6 +276,7 @@ module Facet
         @load_key = -1
         @load_map = nil
         @load_full = false
+        @remote = false
       end
 
       #: () -> Integer
@@ -349,6 +355,7 @@ module Facet
       # the mapped Facet::SQLiteError on failure (the statement is reset).
       #: () -> bool
       def step
+        return remote_step if @remote
         rc = SQLite.facet_sq_step(@handle)
         return true if rc == ROW
         return false if rc == DONE
@@ -358,38 +365,45 @@ module Facet
       end
 
       def reset
-        SQLite.facet_sq_reset(@handle)
         @busy = false
+        return remote_done if @remote
+        SQLite.facet_sq_reset(@handle)
         nil
       end
 
       #: (Integer) -> Integer
       def type(i)
+        return @rtypes[@rbase + i] if @remote
         SQLite.facet_sq_column_type(@handle, i)
       end
 
       #: (Integer) -> Integer
       def int(i)
+        return remote_int(i) if @remote
         SQLite.facet_sq_column_int(@handle, i)
       end
 
       #: (Integer) -> Float
       def float(i)
+        return @rcells[@rbase + i].to_f if @remote
         SQLite.facet_sq_column_double(@handle, i)
       end
 
       #: (Integer) -> String
       def text(i)
+        return @rcells[@rbase + i] if @remote
         SQLite.facet_sq_column_text(@handle, i)
       end
 
       #: (Integer) -> String
       def blob(i)
+        return @rcells[@rbase + i] if @remote
         SQLite.facet_sq_column_blob(@handle, i)
       end
 
       # The column as the Ruby value SQLite's type says it is.
       def value(i)
+        return remote_value(i) if @remote
         case SQLite.facet_sq_column_type(@handle, i)
         when INTEGER then SQLite.facet_sq_column_int(@handle, i)
         when FLOAT then SQLite.facet_sq_column_double(@handle, i)
@@ -402,23 +416,168 @@ module Facet
       # Integer column, nil for NULL (a TEXT holding digits is converted).
       #: (Integer) -> Integer?
       def int_or_nil(i)
-        t = SQLite.facet_sq_column_type(@handle, i)
+        t = type(i)
         return nil if t == NULL
-        SQLite.facet_sq_column_int(@handle, i)
+        int(i)
       end
 
       # TEXT column (or anything as its text), nil for NULL.
       #: (Integer) -> String?
       def text_or_nil(i)
-        t = SQLite.facet_sq_column_type(@handle, i)
+        t = type(i)
         return nil if t == NULL
-        SQLite.facet_sq_column_text(@handle, i)
+        text(i)
       end
 
       def finalize
-        SQLite.facet_sq_finalize(@handle)
+        SQLite.facet_sq_finalize(@handle) unless @remote
         @handle = 0
         nil
+      end
+
+      # ---- remote mode: a statement of the PostgreSQL or MySQL adapter ----
+      #
+      # The same object the ORM reads rows from, so record loading stays one
+      # monomorphic loop for every adapter: the adapter runs the statement,
+      # buffers the whole result here (one String per cell, flattened row
+      # by row, with a SQLite type code per cell: INTEGER, FLOAT, TEXT, BLOB
+      # or NULL), and step/type/value read it back. On SQLite every reader
+      # costs one extra test of a boolean ivar.
+
+      # @rbs @rcells: Array[String]
+      # @rbs @rtypes: Array[Integer]
+      # @rbs @rparams: Array[Integer]
+      # @rbs @rctypes: Array[Integer]
+      # @rbs @rcflags: Array[Integer]
+
+      # Protocol state the adapter keeps on its cached statement: the
+      # server-side statement (PostgreSQL name / MySQL id), parameter types,
+      # column types and flags (OIDs, or MySQL type codes and flags).
+      attr_accessor :rname, :rid, :rnparams, :rready, :rtranslated, :rcount
+      attr_reader :rparams, :rctypes, :rcflags, :rcells, :rtypes
+
+      #: (String, String) -> Facet::SQLite::Statement
+      def self.remote(sql, translated)
+        st = Statement.new(nil, 0, sql)
+        st.remote_init(translated)
+        st
+      end
+
+      #: (String) -> void
+      def remote_init(translated)
+        @remote = true
+        @rtranslated = translated
+        @rname = ""
+        @rid = 0
+        @rnparams = -1
+        @rready = false
+        @rcount = 0
+        @rparams = [0]
+        @rparams.clear
+        @rctypes = [0]
+        @rctypes.clear
+        @rcflags = [0]
+        @rcflags.clear
+        @rcells = [""]
+        @rcells.clear
+        @rtypes = [0]
+        @rtypes.clear
+        @rrows = 0
+        @rrow = -1
+        @rbase = 0
+        @ncols = 0
+        @names = [""].first(0)
+        nil
+      end
+
+      #: () -> bool
+      def remote?
+        @remote
+      end
+
+      # The result's columns (names), as the adapter describes them; types
+      # and flags go to rctypes/rcflags.
+      #: (Array[String]) -> void
+      def remote_columns(names)
+        # MySQL sends the columns with every execution: the same ones keep
+        # the ORM's column map
+        cur = @names
+        return nil if !cur.nil? && @ncols == names.size && cur == names
+        @names = names
+        @ncols = names.size
+        @load_key = -1
+        @load_map = nil
+        nil
+      end
+
+      # A fresh result: no rows yet.
+      #: () -> void
+      def remote_begin
+        @rcells.clear
+        @rtypes.clear
+        @rrows = 0
+        @rrow = -1
+        @rbase = 0
+        nil
+      end
+
+      # One cell of the row being added (type: INTEGER, FLOAT, TEXT, BLOB, NULL).
+      #: (String, Integer) -> void
+      def remote_cell(v, t)
+        @rcells << v
+        @rtypes << t
+        nil
+      end
+
+      #: () -> void
+      def remote_row_done
+        @rrows += 1
+        nil
+      end
+
+      #: () -> Integer
+      def remote_rows
+        @rrows
+      end
+
+      #: () -> bool
+      def remote_step
+        r = @rrow + 1
+        if r >= @rrows
+          @rrow = @rrows
+          return false
+        end
+        @rrow = r
+        @rbase = r * @ncols
+        true
+      end
+
+      #: () -> void
+      def remote_done
+        @rcells.clear
+        @rtypes.clear
+        @rrows = 0
+        @rrow = -1
+        @rbase = 0
+        nil
+      end
+
+      #: (Integer) -> Integer
+      def remote_int(i)
+        k = @rbase + i
+        return 0 if @rtypes[k] == NULL
+        c = @rcells[k]
+        @rtypes[k] == FLOAT ? c.to_f.to_i : c.to_i
+      end
+
+      def remote_value(i)
+        k = @rbase + i
+        case @rtypes[k]
+        when INTEGER then @rcells[k].to_i
+        when FLOAT then @rcells[k].to_f
+        when TEXT, BLOB then @rcells[k]
+        else nil
+        end
       end
     end
 
