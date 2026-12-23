@@ -1353,6 +1353,7 @@ module Facet
         else
           Server.new(app, lfd, cfg).run
         end
+        Facet.child_exiting
         exit!(0)
       end
       @children[pid] = idx
