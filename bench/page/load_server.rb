@@ -57,7 +57,7 @@ else
   dbname = ENV["PAGE_MYSQL_DATABASE"] || "campfire"
   args = [bin("MYSQL_BIN", "mysql"), "--no-defaults", "-h", ENV["MYSQL_HOST"] || "127.0.0.1", "-P", ENV["MYSQL_PORT"] || "3306",
           "-u", ENV["MYSQL_USER"] || "root"]
-  system(*args, "-e", "DROP DATABASE IF EXISTS #{dbname}; CREATE DATABASE #{dbname} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin") or abort "mysql failed"
+  system(*args, "-e", "DROP DATABASE IF EXISTS #{dbname}; CREATE DATABASE #{dbname} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci") or abort "mysql failed"
   out, st = Open3.capture2e(*args, dbname, stdin_data: "SET NAMES utf8mb4;\n" + sql)
 end
 abort out unless st.success?
