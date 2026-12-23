@@ -274,7 +274,7 @@ module Facet
     # (facet build passes the block as facet_fn:)
     def self.generates_token_for(purpose, expires_in: nil, facet_fn: nil, &blk)
       raise Error, "#{name}.generates_token_for with a block needs `facet build`" if blk
-      TOKEN_DEFS << [name.to_s, purpose.to_s, expires_in.nil? ? "0" : expires_in.to_i.to_s, facet_fn.nil? ? "" : facet_fn.to_s]
+      TOKEN_DEFS << [name.to_s, purpose.to_s, expires_in.nil? ? "0" : expires_in.to_i.to_s, facet_fn.nil? ? "" : Record.fn_name(facet_fn)]
       nil
     end
 
@@ -347,14 +347,16 @@ module Facet
     # A row was read into this record: deserialize, decrypt, defaults of
     # virtual attributes, after_find and after_initialize.
     def facet_after_load
-      facet_deserialize unless ATTR_SPECS.empty?
+      facet_deserialize(false) unless ATTR_SPECS.empty?
       run_callbacks("after_find", "find")
       run_callbacks("after_initialize", "initialize")
       nil
     end
 
-    # The typed/serialized/encrypted attributes from their stored form.
-    def facet_deserialize
+    # The typed/serialized/encrypted attributes from their stored form. Their
+    # Ruby values live beside the record's slots (facet_more.typed), which
+    # keep what the database holds; only_missing: those not assigned yet.
+    def facet_deserialize(only_missing)
       specs = Record.attr_specs_of(self.class)
       specs.each do |s|
         n = s.name
@@ -364,41 +366,91 @@ module Facet
         end
         sl = @info.slot(n)
         next if sl < 0 || !slot_present?(sl)
-        raw = read_slot(sl)
-        v = raw
-        v = Record.decrypt_value(self.class, n, v) if s.encrypted
-        if !s.coder.empty?
-          raw_table[n] = v.nil? ? nil : v.to_s
-          v = Record.deserialize_json(s, v)
-        elsif !s.type_obj.nil?
-          v = s.type_obj.deserialize(v)
-        elsif !s.type_name.empty?
-          v = Record.cast_named(s.type_name, v)
-        end
-        slot_set(sl, v)
+        next if only_missing && facet_typed_key?(n)
+        facet_more.typed_set(n, Record.load_spec(self.class, s, read_slot(sl)))
       end
       nil
     end
 
-    #: () -> Hash[String, untyped]
-    def raw_table
-      r = @facet_raw
-      return r if r
-      r = Record.new_table
-      @facet_raw = r
-      r
+    # A stored value -> the attribute's Ruby value.
+    def self.load_spec(klass, s, raw)
+      v = raw
+      v = Record.decrypt_value(klass, s.name, v) if s.encrypted
+      if !s.coder.empty?
+        return Record.deserialize_json(s, v)
+      elsif !s.type_obj.nil?
+        return s.type_obj.deserialize(v)
+      elsif !s.type_name.empty?
+        return Record.cast_named(s.type_name, v)
+      end
+      v
+    end
+
+    def facet_typed_key?(n)
+      m = @facet_more
+      !m.nil? && m.typed_key?(n)
+    end
+
+    # Is n a column with a declared type/serialization/encryption/default?
+    def facet_typed_attr?(n)
+      return false if ATTR_SPECS.empty?
+      sp = Record.attr_spec_for(self.class, n)
+      !sp.nil? && !sp.virtual && @info.slot(n) >= 0
+    end
+
+    # Assigning a typed column: normalized and cast, kept as the Ruby
+    # value; the slot gets what the database will hold.
+    def facet_write_typed(s, sp, n, value)
+      v = facet_write_spec(sp, value)
+      m = facet_more
+      present = m.typed_key?(n)
+      old = present ? m.typed_get(n) : (slot_present?(s) ? Record.load_spec(self.class, sp, read_slot(s)) : nil)
+      ch = @changed
+      if !ch.nil? && ch.include?(n)
+        if m.orig_get(n) == v
+          ch.delete(n)
+          m.orig_delete(n)
+        end
+      elsif old != v || !slot_present?(s)
+        m.orig_set(n, old)
+        changed_list << n
+      end
+      m.typed_set(n, v)
+      slot_set(s, Record.db_scalar(Record.serialize_spec(self.class, sp, v)))
+      @mask |= @info.bit(s)
+      v
+    end
+
+    def facet_restore_typed(n)
+      m = facet_more
+      v = m.orig_get(n)
+      m.typed_set(n, v)
+      sp = Record.attr_spec_for(self.class, n)
+      s = @info.slot(n)
+      slot_set(s, Record.db_scalar(Record.serialize_spec(self.class, sp, v))) if s >= 0 && !sp.nil?
+      m.orig_delete(n)
+    end
+
+    # A value a slot can hold (what SQLite returns): String, Integer, Float,
+    # true/false or nil -- typed values never reach the slots themselves.
+    def self.db_scalar(v)
+      return nil if v.nil?
+      return v.to_s if v.is_a?(String)
+      return v.to_i if v.is_a?(Integer)
+      return v.to_f if v.is_a?(Float)
+      return true if v == true
+      return false if v == false
+      v.to_s
     end
 
     def facet_apply_default(s)
       v = s.default_fn.empty? ? s.default : facet_call(s.default_fn)
       v = v.dup if v.is_a?(String) || v.is_a?(Array) || v.is_a?(Hash)
-      v = Record.cast_spec(s, v)
       sl = @info.slot(s.name)
       if sl >= 0
-        slot_set(sl, v)
-        @mask |= @info.bit(sl)
+        facet_write_typed(sl, s, s.name, v)
       else
-        extra_table[s.name] = v
+        extra_table[s.name] = Record.cast_spec(s, v)
       end
     end
 
@@ -409,7 +461,7 @@ module Facet
         if s.has_default
           facet_apply_default(s)
         elsif !s.coder.empty? && read_attribute(s.name).nil? && !s.serial_type.empty?
-          set_loaded_value(s.name, s.serial_type == "Array" ? [] : {})
+          facet_more.typed_set(s.name, s.serial_type == "Array" ? [] : {})
         end
       end
     end
@@ -459,11 +511,9 @@ module Facet
 
     # The value to write to the database for column n.
     def db_value(n)
-      v = read_attribute(n)
-      return Record.to_db(v) if ATTR_SPECS.empty?
-      s = Record.attr_spec_for(self.class, n)
-      return Record.to_db(v) if s.nil? || !s.save_hook?
-      Record.to_db(Record.serialize_spec(self.class, s, v))
+      sl = @info.slot(n)
+      return Record.to_db(read_slot(sl)) if sl >= 0
+      Record.to_db(read_attribute(n))
     end
 
     def self.serialize_spec(klass, s, v)
@@ -489,19 +539,18 @@ module Facet
 
     # A serialized attribute changed in place (prefs["x"] = 1) is a change.
     def facet_detect_inplace_changes
-      return if ATTR_SPECS.empty?
+      return if ATTR_SPECS.empty? || @facet_more.nil?
       Record.attr_specs_of(self.class).each do |s|
-        next if s.coder.empty? || attribute_changed?(s.name)
-        r = @facet_raw
-        before = r.nil? ? nil : r[s.name]
-        now = read_attribute(s.name)
+        next if s.coder.empty? || s.virtual || attribute_changed?(s.name)
+        sl = @info.slot(s.name)
+        next if sl < 0 || !facet_typed_key?(s.name)
+        before = read_slot(sl)
+        now = facet_more.typed_get(s.name)
         now_s = now.nil? ? nil : JSON.generate(now)
-        if new_record?
-          next
-        end
-        if before != now_s
-          original_table[s.name] = before.nil? ? nil : JSON.parse(before)
+        if before.to_s != now_s.to_s
+          facet_more.orig_set(s.name, Record.deserialize_json(s, before))
           changed_list << s.name
+          slot_set(sl, Record.db_scalar(now_s))
         end
       end
     end
@@ -536,7 +585,13 @@ module Facet
       nh = {}
       h.each { |k, x| nh[k] = x } if h.is_a?(Hash)
       nh[key] = v
-      write_attribute(store, nh)
+      sp = Record.attr_spec_for(self.class, store)
+      s = @info.slot(store)
+      if sp.nil? || s < 0
+        extra_table[store] = nh
+      else
+        facet_write_typed(s, sp, store, nh)
+      end
       v
     end
 
@@ -579,7 +634,8 @@ module Facet
 
     # The stored (encrypted) text of an attribute.
     def ciphertext_for(n)
-      Record.serialize_spec(self.class, Record.attr_spec_for(self.class, n.to_s), read_attribute(n.to_s))
+      s = @info.slot(n.to_s)
+      s >= 0 ? read_slot(s) : nil
     end
 
     def encrypted_attribute?(n)

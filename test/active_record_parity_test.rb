@@ -73,7 +73,7 @@ class ActiveRecordParityTest < Minitest::Test
     r = Net::HTTP.get_response("127.0.0.1", "/checks/#{name}", PORT)
     assert_equal "200", r.code, "GET /checks/#{name}: #{r.body}"
     res = JSON.parse(r.body)
-    refute res.key?("error"), "#{name}: #{res["error"]}\n#{File.read(LOG)[-3000..]}"
+    refute res.key?("error"), "#{name}: #{res["error"]}\n#{res["backtrace"]}"
     res
   end
 

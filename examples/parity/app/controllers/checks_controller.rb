@@ -8,6 +8,6 @@ class ChecksController < ApplicationController
   def show
     render json: ParityChecks.run(params[:name].to_s)
   rescue StandardError => e
-    render json: { "error" => e.class.name.to_s + ": " + e.message }
+    render json: { "error" => e.class.name.to_s + ": " + e.message, "backtrace" => (e.backtrace || []).first(8) }
   end
 end

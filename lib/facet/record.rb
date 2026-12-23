@@ -27,7 +27,6 @@
 require "securerandom"
 require_relative "sqlite"
 
-require_relative "core_ext"
 require_relative "record_errors"
 
 module Facet
@@ -316,6 +315,17 @@ module Facet
     # from it, "" for none), set by Record.table_info.
     attr_accessor :default_scope_fn
 
+    # Whether rows of `klass` (this table's only class: no STI) need
+    # facet_after_load, worked out on the first load.
+    def load_hooks(klass)
+      h = @load_hooks
+      if h < 0
+        h = Record.load_hooks?(klass) ? 1 : 0
+        @load_hooks = h
+      end
+      h == 1
+    end
+
     #: (String, Array[String], Array[Integer]) -> void
     def initialize(table, compiled, compiled_bools)
       @names = [""]   # slot names
@@ -335,6 +345,7 @@ module Facet
       @generated = [""]
       @generated.clear
       @default_scope_fn = ""
+      @load_hooks = -1
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
@@ -483,7 +494,7 @@ module Facet
   # enum :status, { draft: "draft", live: "live" } (strings).
   class EnumDef
     attr_reader :owner, :attr, :names, :values, :strings
-    attr_accessor :validate, :prefix, :suffix
+    attr_accessor :validate
 
     def initialize(owner, attr)
       @owner = owner
@@ -496,8 +507,6 @@ module Facet
       @svalues.clear
       @strings = false
       @validate = false
-      @prefix = ""
-      @suffix = ""
     end
 
     def add(name, value)
@@ -638,12 +647,11 @@ module Facet
     # The model's TableInfo (kept once the table exists). Subclasses of a
     # single-table-inheritance hierarchy share their base class's.
     def self.table_info
-      k = base_class.name.to_s
+      k = name.to_s
       i = TABLE_INFO[k]
       return i if i
-      b = base_class
-      i = TableInfo.new(b.table_name, b.facet_columns, b.facet_bool_slots)
-      i.default_scope_fn = Record.default_scope_name(b)
+      i = TableInfo.new(table_name, facet_columns, facet_bool_slots)
+      i.default_scope_fn = Record.default_scope_name(self)
       TABLE_INFO[k] = i unless i.columns.empty?
       i
     end
@@ -699,7 +707,20 @@ module Facet
     end
 
     def self.reset_column_information
+      Record.reset_table_infos
+    end
+
+    @@ti_gen = 0
+
+    # Forgets every model's TableInfo (the schema changed).
+    def self.reset_table_infos
       TABLE_INFO.clear
+      @@ti_gen += 1
+      nil
+    end
+
+    def self.ti_gen
+      @@ti_gen
     end
 
     def self.table_exists?
@@ -720,8 +741,8 @@ module Facet
     def self.default_scope(scope = nil, facet_fn: nil, all_queries: nil, &blk)
       fn = facet_fn.nil? ? scope : facet_fn
       raise Error, "#{name}.default_scope needs `facet build` (its block becomes a method)" unless fn.is_a?(FnRef)
-      DEFAULT_SCOPES << [name.to_s, fn.to_s]
-      TABLE_INFO.clear
+      DEFAULT_SCOPES << [name.to_s, Record.fn_name(fn)]
+      Record.reset_table_infos
       nil
     end
 
@@ -858,8 +879,9 @@ module Facet
 
     # A fresh relation with the default scope applied (no scoping block).
     def self.scoped_relation(klass)
-      r = Record.base_relation(klass)
-      fn = klass.table_info.default_scope_fn
+      info = klass.table_info
+      r = info.type_slot < 0 ? Relation.new(klass) : Record.base_relation(klass)
+      fn = info.default_scope_fn
       fn.empty? ? r : r.facet_rcall(fn, nil)
     end
 
@@ -1026,9 +1048,12 @@ module Facet
     # Runs a query and builds a record from each row (after_find and
     # after_initialize run, serialized/encrypted/typed attributes are read).
     def self.load_records(sql, binds)
-      out = load_rows(sql, binds)
-      if Record.load_hooks?(self) || table_info.type_slot >= 0
+      info = table_info
+      out = load_rows_with(info, sql, binds)
+      if info.type_slot >= 0
         out.each { |r| r.facet_after_load if Record.load_hooks?(r.class) }
+      elsif info.load_hooks(self)
+        out.each { |r| r.facet_after_load }
       end
       out
     end
@@ -1036,7 +1061,11 @@ module Facet
     # The rows as records, the columns read straight off the statement into
     # the records' slots (nothing else runs).
     def self.load_rows(sql, binds)
-      info = table_info
+      load_rows_with(table_info, sql, binds)
+    end
+
+    #: (Facet::TableInfo, String, Array[untyped]) -> Array[Facet::Record]
+    def self.load_rows_with(info, sql, binds)
       out = Record.record_list
       sti = info.type_slot >= 0
       DB.query(sql, binds) do |st|
@@ -1044,17 +1073,18 @@ module Facet
         mask = 0
         map.each { |s| mask |= info.bit(s) if s >= 0 }
         if sti
-          tcol = map.index(info.type_slot) || -1
+          # single-table inheritance: each row as the class its type names
+          me = name.to_s
+          ts = info.type_slot
           while st.step
-            k = tcol >= 0 ? Record.sti_class(self, st.text_or_nil(tcol)) : self
-            rec = k.facet_blank(info)
-            if st.load_full
-              rec.facet_fill_cols(st)
-              rec.facet_loaded(mask)
+            rec = facet_blank(info)
+            rec.facet_fill(st, map, mask, info)
+            t = rec.read_slot(ts)
+            if t.nil? || t.to_s.empty? || t.to_s == me
+              out << rec
             else
-              rec.facet_fill(st, map, mask, info)
+              out << Record.sti_convert(self, rec, t.to_s)
             end
-            out << rec
           end
         elsif st.load_full
           # SELECT * of a compiled model whose table matches its migrations
@@ -1079,8 +1109,17 @@ module Facet
     # (Car.all: WHERE type IN ('Car', 'SportsCar')).
     def self.base_relation(klass)
       r = Relation.new(klass)
-      return r if klass.base_class.name.to_s == klass.name.to_s || klass.table_info.type_slot < 0
+      return r if klass.table_info.type_slot < 0 || klass.base_class.name.to_s == klass.name.to_s
       r.where(klass.inheritance_column => Record.sti_names(klass))
+    end
+
+    # A row read as the base class, as the subclass its type column names.
+    #: (untyped, Facet::Record, String) -> Facet::Record
+    def self.sti_convert(klass, rec, t)
+      k = Record.sti_class(klass, t)
+      r = k.facet_blank(rec.table_info)
+      r.facet_copy_loaded(rec)
+      r
     end
 
     # The class a row's type column names (a descendant of `klass`), or klass.
@@ -1358,8 +1397,7 @@ module Facet
     # @rbs @previous_changes: Hash[String, untyped]?
     # @rbs @assoc_cache: Array[untyped]?
     # @rbs @assoc1_name: String?
-    # @rbs @facet_raw: Hash[String, untyped]?
-    # @rbs @facet_bct: Hash[String, untyped]?
+    # @rbs @facet_more: Facet::RecordMore?
 
     # Post.new(title: "x") / Post.new(post_params) / Post.new { |p| p.title = "x" }
     def initialize(attrs = nil, **kw)
@@ -1373,8 +1411,7 @@ module Facet
       end
       assign_attributes(attrs) unless attrs.nil?
       assign_attributes(kw) unless kw.empty?
-      @readonly = false
-      @strict_loading = self.class.strict_loading_by_default unless STRICT_CLASSES.empty?
+      facet_set_flag(F_STRICT, true) if !STRICT_CLASSES.empty? && self.class.strict_loading_by_default
       facet_secure_tokens("initialize") unless SECURE_TOKENS.empty?
       yield self if block_given?
       run_callbacks("after_initialize", "initialize") unless CALLBACKS.empty?
@@ -1444,6 +1481,14 @@ module Facet
     # columns are exactly the model's). Generated per model.
     def facet_fill_cols(st)
       nil
+    end
+
+    # Takes a freshly loaded record's row (same table).
+    #: (Facet::Record) -> void
+    def facet_copy_loaded(other)
+      copy_slots_from(other)
+      @mask = other.loaded_mask
+      @persisted = true
     end
 
     # Marks a record as loaded from a row (after facet_fill_cols).
@@ -1568,7 +1613,11 @@ module Facet
     def read_attribute(name)
       n = name.to_s
       s = @info.slot(n)
-      return read_slot(s) if s >= 0
+      if s >= 0
+        m = @facet_more
+        return m.typed_get(n) if !m.nil? && m.typed_key?(n)
+        return read_slot(s)
+      end
       e = @extra
       return e[n] if !e.nil? && e.key?(n)
       a = Record.resolve_alias(self.class, n)
@@ -1595,19 +1644,22 @@ module Facet
 
     # write_attribute with the slot already known (generated writers pass it).
     def write_slot(s, n, value)
-      raise FrozenError, "can't modify frozen #{self.class.name}: #{inspect}" if @facet_frozen
+      raise FrozenError, "can't modify frozen #{self.class.name}: #{inspect}" if !@facet_more.nil? && facet_flag?(F_FROZEN)
       v = value
       unless ENUMS.empty?
         e = Record.enum_for(self.class, n)
         v = e.value_for(value) if e
       end
-      unless ATTR_SPECS.empty?
-        sp = Record.attr_spec_for(self.class, n)
-        v = facet_write_spec(sp, v) if sp
-      end
       unless READONLY_ATTRS.empty?
         if persisted? && Record.readonly_attribute?(self.class, n)
           raise ReadonlyAttributeError, n
+        end
+      end
+      unless ATTR_SPECS.empty?
+        sp = Record.attr_spec_for(self.class, n)
+        unless sp.nil?
+          return facet_write_typed(s, sp, n, v) if s >= 0
+          v = facet_write_spec(sp, v)
         end
       end
       typed = false
@@ -1644,11 +1696,36 @@ module Facet
 
     #: () -> Hash[String, untyped]
     def raw_cast_table
-      r = @facet_bct
-      return r if r
-      r = Record.new_table
-      @facet_bct = r
-      r
+      facet_more.bct
+    end
+
+    # Record flags (@facet_flags).
+    F_READONLY = 1
+    F_STRICT = 2
+    F_FROZEN = 4
+    F_PREVIOUSLY_NEW = 8
+    F_MARKED = 16
+    F_NO_TOUCH = 32
+
+    #: () -> Facet::RecordMore
+    def facet_more
+      m = @facet_more
+      return m if m
+      m = RecordMore.new
+      @facet_more = m
+      m
+    end
+
+    def facet_flag?(f)
+      m = @facet_more
+      !m.nil? && (m.flags & f) != 0
+    end
+
+    def facet_set_flag(f, on)
+      m = @facet_more
+      return if m.nil? && !on
+      m = facet_more
+      m.flags = on ? (m.flags | f) : (m.flags & ~f)
     end
 
     def self.readonly_attribute?(klass, n)
@@ -1688,6 +1765,8 @@ module Facet
       end
       e = @extra
       e.each { |k, v| h[k] = v } if e
+      m = @facet_more
+      m.typed_names.each { |k| h[k] = m.typed_get(k) if h.key?(k) } unless m.nil?
       h
     end
 
@@ -1695,7 +1774,8 @@ module Facet
     # integer column).
     def attribute_before_type_cast(n)
       k = n.to_s
-      r = @facet_bct
+      m = @facet_more
+      r = m.nil? ? nil : m.bct
       return r[k] if !r.nil? && r.key?(k)
       read_attribute(k)
     end
@@ -1703,7 +1783,8 @@ module Facet
 
     def attributes_before_type_cast
       h = attributes
-      r = @facet_bct
+      m = @facet_more
+      r = m.nil? ? nil : m.bct
       r.each { |k, v| h[k] = v } if r
       h
     end
@@ -1716,7 +1797,7 @@ module Facet
     def attributes_in_database
       h = attributes
       c = @changed
-      c.each { |n| h[n] = original_table[n] } if c
+      c.each { |n| h[n] = facet_original(n) } if c
       h
     end
 
@@ -1783,38 +1864,38 @@ module Facet
     def persisted?;     @persisted && !@destroyed; end
     def new_record?;    !@persisted; end
     def destroyed?;     @destroyed; end
-    def previously_new_record?; @previously_new == true; end
+    def previously_new_record?; facet_flag?(F_PREVIOUSLY_NEW); end
     def previously_persisted?;  !@persisted && @destroyed; end
 
     # Destroyed (or deleted) records are frozen, as in Active Record.
     def frozen?
-      @facet_frozen == true
+      facet_flag?(F_FROZEN)
     end
 
     def readonly?
-      @readonly == true
+      facet_flag?(F_READONLY)
     end
 
     def readonly!
-      @readonly = true
+      facet_set_flag(F_READONLY, true)
       self
     end
 
     def strict_loading?
-      @strict_loading == true
+      facet_flag?(F_STRICT)
     end
 
     def strict_loading!(v = true, mode: :all)
-      @strict_loading = v ? true : false
+      facet_set_flag(F_STRICT, v ? true : false)
       self
     end
 
     def mark_for_destruction
-      @marked_for_destruction = true
+      facet_set_flag(F_MARKED, true)
     end
 
     def marked_for_destruction?
-      @marked_for_destruction == true
+      facet_flag?(F_MARKED)
     end
 
     def destroyed_by_association
@@ -1896,19 +1977,25 @@ module Facet
       h = Record.new_table
       c = @changed
       return h if c.nil?
-      o = original_table
-      c.each { |n| h[n] = [o[n], read_attribute(n)] }
+      c.each { |n| h[n] = [facet_original(n), read_attribute(n)] }
       h
     end
     alias changes_to_save changes
+
+    # The value before the unsaved change of n.
+    def facet_original(n)
+      m = @facet_more
+      return m.orig_get(n) if !m.nil? && m.orig_key?(n)
+      o = @original
+      o.nil? ? nil : o[n]
+    end
 
     # { "title" => "old" }
     def changed_attributes
       h = Record.new_table
       c = @changed
       return h if c.nil?
-      o = original_table
-      c.each { |n| h[n] = o[n] }
+      c.each { |n| h[n] = facet_original(n) }
       h
     end
 
@@ -1917,7 +2004,7 @@ module Facet
       k = n.to_s
       c = @changed
       return false if c.nil? || !c.include?(k)
-      return false if from != :facet_any && original_table[k] != from
+      return false if from != :facet_any && facet_original(k) != from
       return false if to != :facet_any && read_attribute(k) != to
       true
     end
@@ -1926,12 +2013,12 @@ module Facet
     def attribute_was(n)
       k = n.to_s
       c = @changed
-      !c.nil? && c.include?(k) ? original_table[k] : read_attribute(k)
+      !c.nil? && c.include?(k) ? facet_original(k) : read_attribute(k)
     end
 
     def attribute_change(n)
       k = n.to_s
-      attribute_changed?(k) ? [original_table[k], read_attribute(k)] : nil
+      attribute_changed?(k) ? [facet_original(k), read_attribute(k)] : nil
     end
     alias attribute_change_to_be_saved attribute_change
 
@@ -1980,7 +2067,11 @@ module Facet
         list = names.nil? ? c.dup : names.map(&:to_s)
         list.each do |n|
           next unless c.include?(n)
-          restore_value(n, o[n])
+          if facet_typed_attr?(n)
+            facet_restore_typed(n)
+          else
+            restore_value(n, o[n])
+          end
           c.delete(n)
           o.delete(n)
         end
@@ -2068,7 +2159,7 @@ module Facet
       return false if validate && !valid?(context.nil? ? (creating ? "create" : "update") : context.to_s)
       take_snapshot
       ok = false
-      @facet_touch = touch ? true : false
+      facet_set_flag(F_NO_TOUCH, !touch)
       begin
         DB.transaction do
           ok = create_or_update(creating)
@@ -2084,7 +2175,7 @@ module Facet
         return false
       end
       @snapshot = nil
-      @previously_new = creating
+      facet_set_flag(F_PREVIOUSLY_NEW, creating)
       DB.after_commit(self, creating ? "create" : "update")
       true
     end
@@ -2225,7 +2316,7 @@ module Facet
         raise
       end
       return false unless ok
-      @facet_frozen = true
+      facet_set_flag(F_FROZEN, true)
       DB.after_commit(self, "destroy")
       self
     end
@@ -2240,7 +2331,7 @@ module Facet
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id]) if persisted?
       @destroyed = true
-      @facet_frozen = true
+      facet_set_flag(F_FROZEN, true)
       self
     end
 
@@ -2248,14 +2339,15 @@ module Facet
       found = self.class.unscoped.where(id: id).limit(1).to_a
       raise RecordNotFound, "Couldn't find #{self.class.name} with 'id'=#{id}" if found.empty?
       copy_row_from(found[0])
-      @facet_raw = found[0].raw_snapshot
+      m = @facet_more
+      unless m.nil?
+        m.typed_clear
+        m.orig_clear
+      end
+      facet_deserialize(false) unless ATTR_SPECS.empty?
       self
     end
 
-    #: () -> Hash[String, untyped]?
-    def raw_snapshot
-      @facet_raw
-    end
 
     # SQLite takes the write lock when a transaction begins (BEGIN
     # IMMEDIATE), so lock! is a reload inside it (no SELECT ... FOR UPDATE).
@@ -2287,15 +2379,37 @@ module Facet
     end
 
     def facet_take_state(other)
-      other.attributes.each { |k, v| set_loaded_value(k, v) }
+      oi = other.table_info
+      oi.names.each_with_index do |k, i|
+        next unless other.slot_present?(i)
+        s = @info.slot(k)
+        if s >= 0
+          slot_set(s, other.read_slot(i))
+          @mask |= @info.bit(s)
+        end
+      end
+      oe = other.extra_or_nil
+      oe.each { |k, v| extra_table[k] = v } unless oe.nil?
+      om = other.facet_more_or_nil
+      om.typed_names.each { |k| facet_more.typed_set(k, om.typed_get(k)) } unless om.nil?
       @persisted = !other.new_record?
       @destroyed = other.destroyed?
       @errors = other.errors
       oc = other.changed
       oc.each do |n|
-        original_table[n] = other.attribute_was(n)
         changed_list << n
+        oo = other.original_or_nil
+        original_table[n] = oo[n] if !oo.nil? && oo.key?(n)
       end
+    end
+
+    #: () -> Hash[String, untyped]?
+    def extra_or_nil; @extra; end
+    #: () -> Hash[String, untyped]?
+    def original_or_nil; @original; end
+    #: () -> Facet::RecordMore?
+    def facet_more_or_nil
+      @facet_more
     end
 
     # A new record with this one's attributes (no id; the timestamps are kept).
@@ -2303,7 +2417,13 @@ module Facet
       r = self.class.new
       @info.columns.each do |c|
         next if c == "id"
-        r.write_attribute(c, read_attribute(c)) if has_attribute?(c)
+        s = @info.slot(c)
+        next unless s >= 0 && slot_present?(s)
+        if facet_typed_attr?(c)
+          r.write_attribute(c, read_attribute(c))
+        else
+          r.write_slot(s, c, read_slot(s))
+        end
       end
       r
     end
@@ -2322,7 +2442,7 @@ module Facet
         set_loaded_value("id", nil)
       elsif kind == "destroy"
         @destroyed = false
-        @facet_frozen = false
+        facet_set_flag(F_FROZEN, false)
       end
       run_callbacks("after_rollback", kind)
     end
@@ -2377,8 +2497,8 @@ module Facet
 
     # Marks a record loaded by a readonly / strict_loading relation.
     def facet_flags(readonly, strict)
-      @readonly = true if readonly
-      @strict_loading = true if strict
+      facet_set_flag(F_READONLY, true) if readonly
+      facet_set_flag(F_STRICT, true) if strict
     end
 
     def serializable_hash(only: nil, except: nil, include: nil, methods: nil)
@@ -2460,7 +2580,7 @@ module Facet
     def insert_row
       info = @info
       now = Record.now
-      if @facet_touch != false
+      if !facet_flag?(F_NO_TOUCH)
         write_attribute("updated_at", now) if info.updated_at && read_attribute("updated_at").nil?
         write_attribute("created_at", now) if info.created_at && read_attribute("created_at").nil?
       end
@@ -2480,7 +2600,7 @@ module Facet
         # Keep the change list (for previous_changes) across the reload.
         copy_slots_from(found[0])
         @mask |= found[0].loaded_mask
-        facet_deserialize unless ATTR_SPECS.empty?
+        facet_deserialize(true) unless ATTR_SPECS.empty?
         changed_list << "id" unless attribute_changed?("id")
       end
       @persisted = true
@@ -2494,7 +2614,7 @@ module Facet
         names = names.reject { |c| Record.readonly_attribute?(self.class, c) }
       end
       return if names.empty?
-      if info.updated_at && !attribute_changed?("updated_at") && @facet_touch != false
+      if info.updated_at && !attribute_changed?("updated_at") && !facet_flag?(F_NO_TOUCH)
         write_attribute("updated_at", Record.now)
         names << "updated_at"
       end
@@ -2627,6 +2747,61 @@ module Facet
   STRICT_CLASSES = [""]
   STRICT_CLASSES.clear
 
+  # What a record needs only sometimes (kept off the record itself, so a
+  # row read from the database stays small): the stored text of its
+  # serialized attributes, the values as assigned before the column's cast,
+  # the records built through its associations, the validation context.
+  class RecordMore
+    # (the tables are made with the object and never replaced: a typed
+    # Array or Hash assigned across objects can be copied by Spinel)
+    attr_reader :bct, :pend_names, :pend_recs
+    attr_accessor :validation_context, :flags
+
+    # @rbs @typed: Hash[String, Facet::AttrBox]
+    # @rbs @typed_orig: Hash[String, Facet::AttrBox]
+
+    def initialize
+      @flags = 0
+      @typed = RecordMore.box_table
+      @typed_orig = RecordMore.box_table
+      @bct = Record.new_table
+      @pend_names = [""]
+      @pend_names.clear
+      @pend_recs = Record.record_list
+      @validation_context = nil
+    end
+  end
+
+  # One typed attribute value (values of any class, held in one-class
+  # tables so no store is ever converted).
+  class AttrBox
+    attr_accessor :value
+    def initialize(v)
+      @value = v
+    end
+  end
+
+  class RecordMore
+    #: () -> Hash[String, Facet::AttrBox]
+    def self.box_table
+      h = { "" => AttrBox.new(nil) }
+      h.delete("")
+      h
+    end
+
+    def typed_key?(n); @typed.key?(n); end
+    def typed_get(n); b = @typed[n]; b.nil? ? nil : b.value; end
+    def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
+    def typed_clear; @typed.clear; end
+    def typed_empty?; @typed.empty?; end
+    def typed_names; @typed.keys; end
+    def orig_key?(n); @typed_orig.key?(n); end
+    def orig_get(n); b = @typed_orig[n]; b.nil? ? nil : b.value; end
+    def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
+    def orig_delete(n); @typed_orig.delete(n); nil; end
+    def orig_clear; @typed_orig.clear; end
+  end
+
   # A column, as Post.columns_hash describes it.
   class Column
     attr_reader :name, :sql_type, :null, :default
@@ -2677,9 +2852,6 @@ module Facet
       @collection
     end
 
-    def to_s; @name; end
-    def to_str; @name; end
-    def ==(other); other.to_s == @name; end
   end
 
   # What insert_all/upsert_all (and connection.exec_query) answer:
@@ -2702,7 +2874,6 @@ module Facet
     end
 
     def to_a; @hashes; end
-    alias to_ary to_a
     def each(&block); @hashes.each(&block); self; end
     def length; @hashes.size; end
     alias size length

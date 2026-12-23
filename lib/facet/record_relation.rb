@@ -20,6 +20,31 @@ module Facet
     end
   end
 
+  # The rarely used parts of a relation.
+  class RelationMore
+    attr_accessor :none, :flags, :prefix, :from, :pre_binds, :annotation, :create_with
+
+    def initialize
+      @none = false
+      @flags = 0
+      @prefix = ""
+      @from = ""
+      @pre_binds = []
+      @annotation = ""
+      @create_with = nil
+    end
+
+    def copy(o)
+      @none = o.none
+      @flags = o.flags
+      @prefix = o.prefix
+      @from = o.from
+      @pre_binds = o.pre_binds
+      @annotation = o.annotation
+      @create_with = o.create_with
+    end
+  end
+
   class Relation
     include Enumerable
 
@@ -52,13 +77,7 @@ module Facet
       @assoc = nil
       @owner = nil
       @shared = false
-      @none = false
-      @flags = 0
-      @prefix = ""
-      @from = ""
-      @pre_binds = []
-      @annotation = ""
-      @create_with = nil
+      @more = nil
     end
 
     FLAG_READONLY = 1
@@ -401,7 +420,7 @@ module Facet
       when "includes", "preload", "eager_load"
         own_arrays
         @includes = [""].first(0)
-      when "readonly" then @flags &= ~FLAG_READONLY
+      when "readonly" then clear_flag(FLAG_READONLY)
       when "distinct" then @distinct = false
       end
     end
@@ -418,7 +437,7 @@ module Facet
     def annotate(*comments)
       r = spawn
       add = comments.map { |c| " /* " + c.to_s.gsub("*/", "* /") + " */" }.join
-      r.set_annotation(@annotation + add)
+      r.set_annotation(annotation + add)
       r
     end
 
@@ -537,16 +556,17 @@ module Facet
     def to_a
       l = @loaded
       return l if l
-      if @none
+      if none_flag
         out = Record.record_list
         @loaded = out
         return out
       end
       out = @klass.load_records(build_sql(select_clause), query_binds)
       Record.preload(out, @includes) unless @includes.empty?
-      if @flags != 0
-        ro = (@flags & FLAG_READONLY) != 0
-        st = (@flags & FLAG_STRICT) != 0
+      fl = flags
+      if fl != 0
+        ro = (fl & FLAG_READONLY) != 0
+        st = (fl & FLAG_STRICT) != 0
         out.each { |x| x.facet_flags(ro, st) }
       end
       o = @owner
@@ -559,7 +579,6 @@ module Facet
     end
     alias load to_a
     alias records to_a
-    alias to_ary to_a
     alias load_async to_a
 
     def loaded?
@@ -732,7 +751,7 @@ module Facet
     # count / count(:col) / count(:all) / distinct.count(:col) / count("DISTINCT col")
     def count(col = nil, &blk)
       return to_a.count(&blk) if blk
-      return 0 if @none
+      return 0 if none_flag
       expr = "*"
       if !col.nil? && col.to_s != "all"
         expr = (@distinct ? "DISTINCT " : "") + (col.is_a?(Symbol) ? qcol(Record.resolve_alias(@klass, col.to_s)) : col.to_s)
@@ -741,7 +760,7 @@ module Facet
       end
       v = if @limit >= 0 || @offset >= 0 || @page > 0
             inner = build_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1", false)
-            DB.value(@prefix + "SELECT COUNT(*) AS n FROM (" + inner.delete_prefix(@prefix) + ")", query_binds)
+            DB.value(prefix_sql + "SELECT COUNT(*) AS n FROM (" + inner.delete_prefix(prefix_sql) + ")", query_binds)
           else
             DB.value(build_sql("COUNT(" + expr + ") AS n", false, false), query_binds)
           end
@@ -782,7 +801,7 @@ module Facet
         return where(cond).exists? if cond.is_a?(Hash) || cond.is_a?(Array)
         return where(id: Record.id_value(cond)).exists?
       end
-      return false if @none
+      return false if none_flag
       l = @loaded
       return !l.empty? if l
       !DB.value(build_sql("1 AS one", true, false, 1), query_binds).nil?
@@ -813,7 +832,7 @@ module Facet
 
     def sum(col = nil, &blk)
       return to_a.sum(&blk) if blk
-      return 0 if @none
+      return 0 if none_flag
       v = aggregate("SUM", col)
       v.nil? ? 0 : v
     end
@@ -827,7 +846,7 @@ module Facet
     def maximum(col); aggregate("MAX", col); end
 
     def aggregate(fn, col)
-      return nil if @none
+      return nil if none_flag
       e = col.is_a?(Symbol) ? qcol(Record.resolve_alias(@klass, col.to_s)) : col.to_s
       e = "DISTINCT " + e if @distinct
       DB.value(build_sql(fn + "(" + e + ") AS v", false, false), query_binds)
@@ -835,7 +854,7 @@ module Facet
 
     # pluck(:title) -> ["a", "b"];  pluck(:id, :title) -> [[1, "a"], [2, "b"]]
     def pluck(*cols)
-      return [] if @none
+      return [] if none_flag
       exprs = [""]
       exprs.clear
       cols.each do |c|
@@ -873,7 +892,7 @@ module Facet
 
     # One DELETE (no callbacks); answers the number of rows.
     def delete_all
-      return 0 if @none
+      return 0 if none_flag
       a = @assoc
       o = @owner
       return Record.association_delete_all(a, o, self) if a && o
@@ -884,7 +903,7 @@ module Facet
 
     # update_all(status: 1) / update_all("views = views + 1") / update_all(["views = ?", 0])
     def update_all(sets = nil, *sbinds, **kw)
-      return 0 if @none
+      return 0 if none_flag
       parts = [""]
       parts.clear
       vals = []
@@ -957,8 +976,8 @@ module Facet
 
     def new(attrs = nil, **kw, &blk)
       rec = @klass.new
-      cw = @create_with
-      rec.assign_attributes(cw) if cw
+      cw = create_with_attrs
+      rec.assign_attributes(cw) unless cw.nil?
       d = @eq_defaults
       d.each { |pair| rec.write_attribute(pair[0], pair[1]) } if d
       rec.assign_attributes(attrs) unless attrs.nil? || attrs.is_a?(Array)
@@ -1165,11 +1184,6 @@ module Facet
       "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
     end
 
-    def ==(other)
-      return to_a == other if other.is_a?(Array)
-      equal?(other)
-    end
-
     # The SELECT this relation runs, with its values inlined (for logs and tests).
     def to_sql
       Record.inline_binds(build_sql(select_clause), query_binds)
@@ -1219,13 +1233,7 @@ module Facet
       @assoc = o.association_info
       @owner = o.association_owner
       @shared = true
-      @none = o.none_flag
-      @flags = o.flags
-      @prefix = o.prefix_sql
-      @from = o.from_sql
-      @pre_binds = o.pre_binds
-      @annotation = o.annotation
-      @create_with = o.create_with_attrs
+      @more = o.relation_more
     end
 
     # Copies the lists shared with the relation this one was spawned from,
@@ -1257,15 +1265,34 @@ module Facet
     def page_n;        @page; end
     def per_n;         @per; end
     def rank_sql;      @rank; end
-    def none_flag;     @none; end
-    def flags;         @flags; end
-    def prefix_sql;    @prefix; end
-    def from_sql;      @from; end
-    def pre_binds;     @pre_binds; end
-    def annotation;    @annotation; end
-    def create_with_attrs; @create_with; end
-    def readonly_value; (@flags & FLAG_READONLY) != 0; end
-    def strict_loading_value; (@flags & FLAG_STRICT) != 0; end
+    # The rarely used parts (none, readonly/strict flags, WITH, FROM,
+    # annotations, create_with) live in one object, shared until changed.
+    #: () -> Facet::RelationMore?
+    def relation_more; @more; end
+    def none_flag;     m = @more; !m.nil? && m.none; end
+    def flags;         m = @more; m.nil? ? 0 : m.flags; end
+    def prefix_sql;    m = @more; m.nil? ? "" : m.prefix; end
+    def from_sql;      m = @more; m.nil? ? "" : m.from; end
+    def annotation;    m = @more; m.nil? ? "" : m.annotation; end
+    def create_with_attrs; m = @more; m.nil? ? nil : m.create_with; end
+    def readonly_value; (flags & FLAG_READONLY) != 0; end
+    def strict_loading_value; (flags & FLAG_STRICT) != 0; end
+
+    #: () -> Array[untyped]
+    def pre_binds
+      m = @more
+      m.nil? ? [] : m.pre_binds
+    end
+
+    # A copy of the extras to change (the parent keeps its own).
+    #: () -> Facet::RelationMore
+    def more_w
+      m = RelationMore.new
+      o = @more
+      m.copy(o) unless o.nil?
+      @more = m
+      m
+    end
 
     def set_order(o);    @order = o; end
     def set_limit(n);    @limit = n; end
@@ -1276,20 +1303,22 @@ module Facet
     def set_page(n);     @page = n; end
     def set_per(n);      @per = n; end
     def set_rank(s);     @rank = s; end
-    def set_none;        @none = true; end
-    def add_flags(f);    @flags |= f; end
-    def clear_flag(f);   @flags &= ~f; end
-    def set_annotation(a); @annotation = a; end
-    def set_create_with(h); @create_with = h; end
+    def set_none;        more_w.none = true; end
+    def add_flags(f);    m = more_w; m.flags = m.flags | f; end
+    def clear_flag(f);   m = more_w; m.flags = m.flags & ~f; end
+    def set_annotation(a); more_w.annotation = a; end
+    def set_create_with(h); more_w.create_with = h; end
 
     def set_from(sql, binds)
-      @from = sql
-      @pre_binds = @pre_binds + binds
+      m = more_w
+      m.from = sql
+      m.pre_binds = m.pre_binds + binds
     end
 
     def set_with(sql, binds)
-      @prefix = sql
-      @pre_binds = binds + @pre_binds
+      m = more_w
+      m.prefix = sql
+      m.pre_binds = binds + m.pre_binds
     end
 
     def add_join(sql)
@@ -1464,14 +1493,15 @@ module Facet
 
     #: () -> Array[untyped]
     def query_binds
-      b = @pre_binds.empty? ? @binds : @pre_binds + @binds
+      m = @more
+      b = m.nil? || m.pre_binds.empty? ? @binds : m.pre_binds + @binds
       @having_binds.empty? ? b : b + @having_binds
     end
 
     # DELETE/UPDATE go through the id subquery when there are joins (its
     # binds include the CTE/FROM ones); else the plain conditions.
     def query_binds_for_write
-      return @binds if @joins.empty? && @prefix.empty? && @from.empty?
+      return @binds if @joins.empty? && @more.nil?
       query_binds
     end
 
@@ -1495,26 +1525,27 @@ module Facet
 
     # DELETE/UPDATE cannot join in SQLite: go through the ids.
     def write_where_sql
-      return where_sql if @joins.empty? && @prefix.empty? && @from.empty?
+      return where_sql if @joins.empty? && prefix_sql.empty? && from_sql.empty?
       " WHERE " + @klass.quoted_table + ".\"id\" IN (" + build_sql(qcol("id"), false, false) + ")"
     end
 
     def select_clause
       s = @select
       if s.empty?
-        s = @joins.empty? && @from.empty? ? "*" : @klass.quoted_table + ".*"
+        s = @joins.empty? && from_sql.empty? ? "*" : @klass.quoted_table + ".*"
       end
       @distinct ? "DISTINCT " + s : s
     end
 
     def build_sql(select, with_order = true, with_limit = true, force_limit = -1, with_group = true)
       sql = +""
-      sql << @prefix unless @prefix.empty?
+      m = @more
+      sql << m.prefix unless m.nil? || m.prefix.empty?
       sql << "SELECT " << select << " FROM "
-      if @from.empty?
+      if m.nil? || m.from.empty?
         sql << @klass.quoted_table
       else
-        sql << @from
+        sql << m.from
       end
       @joins.each { |j| sql << " " << j }
       unless @wheres.empty?
@@ -1545,7 +1576,7 @@ module Facet
           sql << " OFFSET " << @offset.to_s if @offset >= 0
         end
       end
-      sql << @annotation unless @annotation.empty?
+      sql << m.annotation unless m.nil? || m.annotation.empty?
       sql
     end
   end

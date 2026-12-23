@@ -24,10 +24,10 @@
 # literal assignments.
 module Facet
   class Association
-    attr_reader :owner, :name, :kind, :foreign_key
+    attr_reader :owner, :name, :kind, :foreign_key, :primary_key, :pk_id
     attr_accessor :dependent, :through, :source, :as, :polymorphic, :join_table,
                   :association_foreign_key, :counter_cache, :touch, :type_column,
-                  :inverse_of, :primary_key, :source_type, :scope_fn, :optional, :autosave,
+                  :inverse_of, :source_type, :scope_fn, :optional, :autosave,
                   :nested, :allow_destroy, :reject_if, :nested_limit, :update_only, :touch_column,
                   :validate_children
     attr_writer :class_name
@@ -51,6 +51,7 @@ module Facet
       @type_column = ""
       @inverse_of = ""
       @primary_key = "id"
+      @pk_id = true
       @source_type = ""
       @scope_fn = ""
       @optional = false
@@ -61,6 +62,11 @@ module Facet
       @nested_limit = -1
       @update_only = false
       @validate_children = true
+    end
+
+    def primary_key=(k)
+      @primary_key = k
+      @pk_id = k == "id"
     end
 
     # The target class's name (for a :through association, found through
@@ -161,6 +167,7 @@ module Facet
       raise StrictLoadingViolationError, "`#{o.class.name}` is marked for strict_loading. The #{a.class_name} association named `:#{a.name}` cannot be lazily loaded." if o.strict_loading?
       inv = a.inverse_of
       out.each { |r| r.set_assoc_cache(inv, o) } unless inv.empty?
+      return if o.pending_names_or_nil.nil?
       o.facet_pending_for(a.name).each { |r| out << r if r.new_record? }
     end
 
@@ -647,7 +654,7 @@ module Facet
         write_attribute(a.foreign_key, nil)
         write_attribute(a.type_column, nil) if a.polymorphic
       else
-        write_attribute(a.foreign_key, a.primary_key == "id" ? rec.id : rec.read_attribute(a.primary_key))
+        write_attribute(a.foreign_key, a.pk_id ? rec.id : rec.read_attribute(a.primary_key))
         write_attribute(a.type_column, rec.class.base_class.name.to_s) if a.polymorphic
       end
       set_assoc_cache(n, rec)
@@ -684,7 +691,7 @@ module Facet
 
     # The owner's value the association's foreign key holds (its id, or primary_key:).
     def owner_key(a)
-      a.primary_key == "id" ? id : read_attribute(a.primary_key)
+      a.pk_id ? id : read_attribute(a.primary_key)
     end
 
     # build_author(attrs) / build_profile(attrs): a new associated record
@@ -821,26 +828,31 @@ module Facet
       i >= 0 ? @assoc_cache[i + 1] : nil
     end
 
-    # Forgets one cached association.
+    # Forgets one cached association (the others are cached again).
     def forget_assoc(n)
-      if @assoc1_name == n
-        @assoc1_name = nil
-        @assoc1_val = nil
-        c = @assoc_cache
-        if c && c.size >= 2
-          @assoc1_name = c[0]
-          @assoc1_val = c[1]
-          c.shift
-          c.shift
+      return unless association_cached?(n)
+      names = [""]
+      names.clear
+      vals = []
+      a1 = @assoc1_name
+      if !a1.nil? && a1 != n
+        names << a1
+        vals << @assoc1_val
+      end
+      c = @assoc_cache
+      unless c.nil?
+        i = 0
+        while i + 1 < c.size
+          k = c[i].to_s
+          if k != n
+            names << k
+            vals << c[i + 1]
+          end
+          i += 2
         end
-        return
       end
-      i = assoc_index(n)
-      if i >= 0
-        c = @assoc_cache
-        c.delete_at(i)
-        c.delete_at(i)
-      end
+      clear_assoc_cache
+      names.each_with_index { |k, j| set_assoc_cache(k, vals[j]) }
     end
 
     def clear_assoc_cache
@@ -869,7 +881,7 @@ module Facet
         return v unless a.belongs_to?
         fk = read_attribute(a.foreign_key)
         return v if v.nil? && fk.nil?
-        return v if !v.nil? && (v.new_record? ? fk.nil? : (a.primary_key == "id" ? v.id : v.read_attribute(a.primary_key)) == fk)
+        return v if !v.nil? && (a.pk_id ? v.id == fk || (fk.nil? && v.new_record?) : v.read_attribute(a.primary_key) == fk)
       end
       if a.kind == "belongs_to"
         fk = read_attribute(a.foreign_key)
@@ -1106,21 +1118,21 @@ module Facet
 
     #: () -> Array[String]
     def pending_names
-      l = @facet_pend_names
-      return l if l
-      l = [""]
-      l.clear
-      @facet_pend_names = l
-      l
+      facet_more.pend_names
+    end
+
+    # The names of the records built through associations, or nil for none.
+    #: () -> Array[String]?
+    def pending_names_or_nil
+      m = @facet_more
+      return nil if m.nil?
+      l = m.pend_names
+      l.empty? ? nil : l
     end
 
     #: () -> Array[Facet::Record]
     def pending_recs
-      l = @facet_pend_recs
-      return l if l
-      l = Record.record_list
-      @facet_pend_recs = l
-      l
+      facet_more.pend_recs
     end
 
     def facet_add_pending(n, rec)
@@ -1136,7 +1148,7 @@ module Facet
     end
 
     def facet_remove_pending(n, rec)
-      names = @facet_pend_names
+      names = pending_names_or_nil
       return if names.nil?
       recs = pending_recs
       i = 0
@@ -1153,7 +1165,7 @@ module Facet
     #: (String) -> Array[Facet::Record]
     def facet_pending_for(n)
       out = Record.record_list
-      names = @facet_pend_names
+      names = pending_names_or_nil
       return out if names.nil?
       recs = pending_recs
       i = 0
@@ -1189,7 +1201,7 @@ module Facet
         next if p.nil?
         if p.new_record? || (a.autosave && p.changed?)
           raise Rollback unless p.save
-          write_attribute(a.foreign_key, a.primary_key == "id" ? p.id : p.read_attribute(a.primary_key))
+          write_attribute(a.foreign_key, a.pk_id ? p.id : p.read_attribute(a.primary_key))
           write_attribute(a.type_column, p.class.base_class.name.to_s) if a.polymorphic
         end
       end
@@ -1198,7 +1210,7 @@ module Facet
     # The built records (and, with autosave/nested attributes, the changed
     # or marked ones) are saved with the owner.
     def facet_save_children
-      names = @facet_pend_names
+      names = pending_names_or_nil
       unless names.nil?
         list_n = names.dup
         list_r = pending_recs.dup
@@ -1252,7 +1264,7 @@ module Facet
     # Validation of the records that would be saved with this one:
     # "Comments is invalid", or with nested attributes "Comments body can't be blank".
     def facet_validate_nested(ctx)
-      return if @facet_pend_names.nil? && @assoc1_name.nil?
+      return if pending_names_or_nil.nil? && @assoc1_name.nil?
       Record.associations_of(self.class).each do |a|
         next if a.kind == "belongs_to" && !a.autosave
         next unless a.validate_children || a.nested
@@ -1381,7 +1393,14 @@ module Facet
       # One group per model (a polymorphic parent's children can be several).
       groups = [records]
       first_info = records[0].table_info
-      if records.any? { |r| !r.table_info.equal?(first_info) }
+      mixed = false
+      fs = first_info.serial
+      ri = 1
+      while ri < records.size
+        mixed = true if records[ri].table_info.serial != fs
+        ri += 1
+      end
+      if mixed
         groups = [records.first(0)]
         groups.clear
         by_class = {}
@@ -1434,7 +1453,7 @@ module Facet
         v = s >= 0 ? r.read_slot(s) : r.read_attribute(a.foreign_key)
         fks << v unless v.nil?
       end
-      found = if a.primary_key == "id" && a.scope_fn.empty? && a.target.table_info.default_scope_fn.empty?
+      found = if a.pk_id && a.scope_fn.empty? && a.target.table_info.default_scope_fn.empty?
                 Record.find_all_by_ids(a.target, fks.uniq)
               else
                 rel = Record.scoped_relation(a.target).where(a.primary_key => fks.uniq)
@@ -1583,7 +1602,7 @@ module Facet
     end
 
     def after_write_associations(creating)
-      facet_save_children unless @facet_pend_names.nil? && @assoc1_name.nil?
+      facet_save_children unless pending_names_or_nil.nil? && @assoc1_name.nil?
       Record.associations_of(self.class).each do |a|
         next unless a.kind == "belongs_to"
         unless a.counter_cache.empty?

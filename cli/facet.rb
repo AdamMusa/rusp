@@ -1318,6 +1318,14 @@ module FacetCLI
     out.join
   end
 
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+
+  def self.gen_uses_core_ext?
+    (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
+      File.read(f).each_line.any? { |l| CORE_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
+
   # app/models in load order: application_record.rb, then the files that
   # define no model (custom types, plain classes a model's body uses, as
   # `attribute :price, MoneyType.new` does), then the models.
@@ -1388,7 +1396,10 @@ module FacetCLI
       src = File.read(f)
       cm = src.match(/^\s*class\s+([A-Z]\w*)\s*<\s*ActiveRecord::Migration(\[[\d.]+\])?/)
       if cm.nil?
-        files << f
+        # Facet.migration V, "name" do ... end -> a class (no instance_eval at run time)
+        dest = "build/migrate/" + File.basename(f)
+        File.write(dest, gen_class_form_migrations(src))
+        files << dest
         next
       end
       base = File.basename(f, ".rb")
@@ -1402,11 +1413,52 @@ module FacetCLI
       files << dest
     end
     if File.exist?("db/schema.rb")
-      File.write("build/schema.rb", gen_rewrite_migration_source(File.read("db/schema.rb")))
+      File.write("build/schema.rb", gen_class_form_schema(gen_rewrite_migration_source(File.read("db/schema.rb"))))
     elsif File.exist?("build/schema.rb")
       File.delete("build/schema.rb")
     end
     files
+  end
+
+  # `Facet.migration 2026..., "name" do` ... `end` (at the left margin) as a
+  # Facet::Migration subclass whose `change` is the block.
+  def self.gen_class_form_migrations(src)
+    out = +""
+    open = ""
+    src.each_line do |line|
+      m = line.match(/\AFacet\.migration\s*\(?\s*([\d_]+)\s*,\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\)?\s+do\s*\z/)
+      if m && open.empty?
+        v = m[1].to_s.delete("_")
+        open = "Facet::MIGRATIONS << FacetMigration#{v}.new(#{v}, #{m[2]})"
+        out << "class FacetMigration#{v} < Facet::Migration; def change\n"
+      elsif !open.empty? && line.match?(/\Aend\s*\z/)
+        out << "end; end; " << open << "\n"
+        open = ""
+      else
+        out << line
+      end
+    end
+    out
+  end
+
+  # db/schema.rb's `ActiveRecord::Schema.define(version: V) do ... end` as a class.
+  def self.gen_class_form_schema(src)
+    out = +""
+    open = ""
+    src.each_line do |line|
+      m = line.match(/\AActiveRecord::Schema\.define\(version:\s*([\d_]+)\)\s*do\s*\z/)
+      if m && open.empty?
+        v = m[1].to_s.delete("_")
+        open = "Facet::Schema::DEFINITIONS << FacetCompiledSchema.new(#{v}, \"schema\")"
+        out << "class FacetCompiledSchema < Facet::Migration; def change\n"
+      elsif !open.empty? && line.match?(/\Aend\s*\z/)
+        out << "end; end; " << open << "\n"
+        open = ""
+      else
+        out << line
+      end
+    end
+    out
   end
 
   def self.gen_rewrite_migration_source(src)
@@ -1647,9 +1699,21 @@ module FacetCLI
       dump = cls.dump
       cols = tables[table]
       colnames = cols.nil? ? gen_strings : cols.map { |c| c.split(":")[0].to_s }
+      # Columns whose Ruby value is kept beside the record's slots (typed,
+      # serialized, encrypted, normalized, with a declared default): their
+      # readers and writers go through read_attribute/write_attribute.
+      typed_cols = gen_strings
+      clines.each do |line|
+        if (tm2 = line.match(/\A\s*(serialize|store|store_accessor|attribute)\s+:(\w+)/))
+          typed_cols << tm2[2].to_s
+        elsif (tm2 = line.match(/\A\s*(encrypts|normalizes)\s+(.*)\z/))
+          tm2[2].to_s.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+)/).each { |x| typed_cols << x[0].to_s }
+        end
+      end
 
       if sti_sub
         out << "  def self.base_class; #{root}; end\n"
+        out << "  def self.table_info; #{root}.table_info; end\n"
         out << "  def self.table_name; #{table.dump}; end\n"
         out << "  def self.quoted_table; #{("\"" + table + "\"").dump}; end\n"
       end
@@ -1717,7 +1781,10 @@ module FacetCLI
           n = col.split(":")[0].to_s
           type = col.split(":")[1].to_s
           next if n == "id"
-          unless enum_attrs.include?(n)
+          if typed_cols.include?(n) && !enum_attrs.include?(n)
+            out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
+            out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
+          elsif !enum_attrs.include?(n)
             out << "  def #{n}; @facet_v#{slot}; end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
           end
@@ -2539,7 +2606,7 @@ module FacetCLI
     end
     main << "\nrequire_relative #{gen.dump}\n" unless loaded
     src = out + ".main.rb"
-    File.write(src, main)
+    File.write(src, gen_class_form_migrations(main))
     say "     compile  #{app} -> #{out}"
     t0 = Time.now
     die("compilation failed") unless spinel_compile(src, out, false)
@@ -2581,6 +2648,11 @@ module FacetCLI
     migrations = gen_rewrite_migrations if uses_db
     m = +"# Generated by `facet build`. Do not edit.\n"
     m << "require_relative #{File.join(lib, "facet").dump}\n"
+    # Active Support's blank?/present?/presence/squish and 5.minutes, only
+    # when the app uses them (reopening core classes widens every dynamic call).
+    if gen_uses_core_ext?
+      m << "require_relative #{File.join(lib, "facet/core_ext").dump}\n"
+    end
     m << "require_relative #{File.join(lib, "facet/record").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "facet/jobs").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "facet/mailer").dump}\n" if uses_db

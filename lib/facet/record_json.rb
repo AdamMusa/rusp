@@ -55,6 +55,9 @@ module Facet
     end
   end
 
+  # The placeholder enum of a JsonPlan column that is not an enum.
+  NO_ENUM = EnumDef.new("", "")
+
   # What to write for the records of one model under one set of options.
   class JsonPlan
     attr_reader :info, :slots, :keys, :enums, :enum_at, :includes
@@ -86,7 +89,7 @@ module Facet
           @keys << JSON.generate(n) + ":"
           e = ENUMS.empty? ? nil : Record.enum_for(klass, n)
           @enum_at << !e.nil?
-          @enums << (e.nil? ? EnumDef.new("", "") : e)
+          @enums << (e.nil? ? NO_ENUM : e)
         end
         s += 1
       end
@@ -176,6 +179,7 @@ module Facet
       slots = plan.slots
       keys = plan.keys
       enum_at = plan.enum_at
+      typed = @facet_more
       i = 0
       n = slots.size
       while i < n
@@ -184,7 +188,9 @@ module Facet
           out << "," unless first
           first = false
           out << keys[i]
-          if enum_at[i]
+          if !typed.nil? && typed.typed_key?(@info.names[s])
+            out << JSON.generate([typed.typed_get(@info.names[s])])[1..-2].to_s
+          elsif enum_at[i]
             Facet.json_value_into(out, plan.enums[i].label_for(read_slot(s)))
           else
             Facet.json_value_into(out, read_slot(s))

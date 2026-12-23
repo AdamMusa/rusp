@@ -64,10 +64,6 @@ module Facet
       opts.all? { |k, v| @options[k] == v }
     end
 
-    def ==(other)
-      other.is_a?(ErrorEntry) && other.attr_name == @attr_s && other.type.to_s == @type.to_s && other.message == @message
-    end
-
     def inspect
       "#<ActiveModel::Error attribute=#{@attr_s}, type=#{@type}, options=#{@options.inspect}>"
     end
@@ -575,7 +571,7 @@ module Facet
     def self.validate(*names, **opts, &blk)
       raise Error, "#{name}.validate with a block needs `facet build`" if blk
       names.each do |m|
-        add_validation(m.to_s, "method", {}, opts)
+        add_validation(Record.fn_name(m), "method", {}, opts)
       end
       nil
     end
@@ -603,7 +599,7 @@ module Facet
     # (facet build passes the block as facet_fn:)
     def self.validates_each(*attrs, facet_fn: nil, **opts, &blk)
       raise Error, "#{name}.validates_each needs `facet build` (its block becomes a method)" if facet_fn.nil?
-      attrs.each { |a| add_validation(a, "each_fn", { fn: facet_fn.to_s }, opts) }
+      attrs.each { |a| add_validation(a, "each_fn", { fn: Record.fn_name(facet_fn) }, opts) }
       nil
     end
 
@@ -644,11 +640,11 @@ module Facet
       out = [""]
       out.clear
       if v.is_a?(Array)
-        v.each { |x| out << x.to_s unless x.nil? }
+        v.each { |x| out << Record.fn_name(x) unless x.nil? }
       elsif v.is_a?(Proc)
         raise Error, "a lambda or proc condition needs `facet build` (it turns it into a method)"
       elsif !v.nil?
-        out << v.to_s
+        out << Record.fn_name(v)
       end
       out
     end
@@ -691,7 +687,7 @@ module Facet
     # context: :create / :update (what save uses) or one of your own.
     def valid?(context = nil)
       ctx = context.nil? ? (new_record? ? "create" : "update") : context.to_s
-      @validation_context = ctx
+      facet_more.validation_context = ctx
       errors.clear
       halted = true
       catch(:abort) do
@@ -699,7 +695,7 @@ module Facet
         halted = false
       end
       if halted
-        @validation_context = nil
+        facet_more.validation_context = nil
         return false
       end
       Record.validations_of(self.class).each do |v|
@@ -708,7 +704,7 @@ module Facet
       end
       facet_validate_nested(ctx)
       run_callbacks("after_validation", ctx)
-      @validation_context = nil
+      facet_more.validation_context = nil
       errors.empty?
     end
     alias validate valid?
@@ -723,7 +719,8 @@ module Facet
     end
 
     def validation_context
-      @validation_context
+      m = @facet_more
+      m.nil? ? nil : m.validation_context
     end
 
     # The value a validator sees: a column, an association (presence of
@@ -959,7 +956,7 @@ module Facet
     # record (comparison: { greater_than: :starts_on }); a FnRef is a lambda
     # facet build turned into a method.
     def self.option_value(rec, x)
-      return rec.facet_value_of(x.to_s) if x.is_a?(Symbol) || x.is_a?(FnRef)
+      return rec.facet_value_of(Record.fn_name(x)) if x.is_a?(Symbol) || x.is_a?(FnRef)
       x
     end
 
@@ -1009,7 +1006,7 @@ module Facet
         (sc.is_a?(Array) ? sc : [sc]).each { |s| rel = rel.where(s.to_s => read_attribute(s.to_s)) }
       end
       cond = o[:conditions]
-      rel = rel.facet_rcall(cond.to_s, self) unless cond.nil?
+      rel = rel.facet_rcall(Record.fn_name(cond), self) unless cond.nil?
       rel = rel.where.not(id: id) if persisted?
       add_error(v, :taken, { value: value }) if rel.exists?
     end

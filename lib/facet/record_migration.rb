@@ -40,9 +40,6 @@ module Facet
       @sql = sql
     end
 
-    def to_s
-      @sql
-    end
   end
 
   def self.sql_default(s)
@@ -371,29 +368,16 @@ module Facet
 
     def run
       @recording = false
-      if @block
-        instance_eval(&@block)
-      else
-        up
-      end
+      up
+      nil
     end
 
-    # Undoes the migration: the `change` operations are recorded, then
-    # their inverses run in reverse order (with the `down` blocks).
+    # Undoes the migration: `down`, which (unless the migration defines
+    # its own) records the `change` operations and runs their inverses in
+    # reverse order (with the `down` blocks).
     def facet_rollback
-      if @block.nil?
-        down
-        return
-      end
-      @ops.clear
-      @recording = true
-      begin
-        instance_eval(&@block)
-      ensure
-        @recording = false
-      end
-      @ops.reverse.each { |op| replay(op) }
-      @ops.clear
+      down
+      nil
     end
 
     def reverting?
@@ -405,10 +389,10 @@ module Facet
       nil
     end
 
-    # up { ... } in a block migration; in a subclass, `up` runs `change`
-    # unless the subclass defines its own up.
+    # up { ... } inside a migration; without a block, `up` runs `change`
+    # (unless the subclass defines its own up).
     def up(&block)
-      if block
+      unless block.nil?
         run_block(block) unless @recording
         return nil
       end
@@ -416,10 +400,10 @@ module Facet
       nil
     end
 
-    # down { ... } in a block migration; in a subclass, `down` reverts
-    # `change` unless the subclass defines its own down.
+    # down { ... } inside a migration; without a block, `down` reverts
+    # `change` (unless the subclass defines its own down).
     def down(&block)
-      if block
+      unless block.nil?
         record_down(block) if @recording
         return nil
       end
@@ -435,16 +419,11 @@ module Facet
       nil
     end
 
-    # Blocks inside a migration (up/down/reversible) run with the
-    # migration as self, like the migration's own block.
+    # Blocks inside a migration (up/down/reversible): their self is the
+    # migration already (they are written inside its methods; facet build
+    # turns `Facet.migration ... do` files into classes too).
     def run_block(block)
-      saved = @inner
-      @inner = block
-      begin
-        instance_eval(&@inner)
-      ensure
-        @inner = saved
-      end
+      block.call
       nil
     end
 
@@ -530,7 +509,7 @@ module Facet
     end
 
     def schema_changed(table)
-      TABLE_INFO.clear
+      Record.reset_table_infos
     end
 
     # ---- operations ----------------------------------------------------------------
@@ -538,7 +517,7 @@ module Facet
     def create_table(name, id: true, primary_key: nil, force: false, if_not_exists: false, **_o, &block)
       return record(MigrationOp.new("drop_table", name.to_s)) if @recording
       t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
-      block.call(t) if block
+      block.call(t) unless block.nil?
       DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name)) if force
       DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
       t.indexes.each_with_index do |cols, i|
@@ -1017,19 +996,34 @@ module Facet
           nil # an index on a column that no longer exists
         end
       end
-      TABLE_INFO.clear
+      Record.reset_table_infos
+    end
+  end
+
+  # `Facet.migration 2026..., "name" do |m| ... end` in code facet build did
+  # not rewrite: the block gets the migration (m.create_table ...). Files
+  # in db/migrate (and single-file apps) are rewritten into classes, whose
+  # bodies call the methods directly.
+  class BlockMigration < Migration
+    def initialize(version, name, block)
+      super(version, name, block)
+    end
+
+    def change
+      @block.call(self)
+      nil
     end
   end
 
   # db/schema.rb: ActiveRecord::Schema[8.0].define(version: ...) do ... end.
   # facet build compiles the file into the binary (as Facet::Schema), so
   # `db:schema:load` loads the schema the app was built with.
+  # (facet build rewrites it as a class; define is for code it did not)
   class Schema < Migration
-    DEFINITIONS = [Migration.new(0, "", nil)]
-    DEFINITIONS.clear
+    DEFINITIONS = []
 
     def self.define(version: 0, **_o, &block)
-      DEFINITIONS << Schema.new(version.to_s.delete("_").to_i, "schema", block)
+      DEFINITIONS << BlockMigration.new(version.to_s.delete("_").to_i, "schema", block)
       nil
     end
 
@@ -1045,7 +1039,7 @@ module Facet
   #   create_table :posts do |t| t.string :title, null: false; t.timestamps end
   # end
   def self.migration(version, name, &block)
-    MIGRATIONS << Migration.new(version.to_i, name.to_s, block)
+    MIGRATIONS << BlockMigration.new(version.to_i, name.to_s, block)
   end
 
   def self.ensure_schema_migrations
@@ -1088,7 +1082,7 @@ module Facet
       Facet.log("migrated #{m.version} #{m.name}")
       ran += 1
     end
-    TABLE_INFO.clear
+    Record.reset_table_infos
     ran
   end
 
@@ -1104,7 +1098,7 @@ module Facet
       Facet.log("rolled back #{m.version} #{m.name}")
       n += 1
     end
-    TABLE_INFO.clear
+    Record.reset_table_infos
     n
   end
 
@@ -1116,7 +1110,7 @@ module Facet
     return 0 if done == up
     run_migration(m, up)
     Facet.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
-    TABLE_INFO.clear
+    Record.reset_table_infos
     1
   end
 
@@ -1147,7 +1141,7 @@ module Facet
     ensure
       DB.execute("PRAGMA foreign_keys = ON")
     end
-    TABLE_INFO.clear
+    Record.reset_table_infos
   end
 
   # db:schema:load: the db/schema.rb this binary was built with (every
@@ -1168,7 +1162,7 @@ module Facet
     ensure
       DB.execute("PRAGMA foreign_keys = ON")
     end
-    TABLE_INFO.clear
+    Record.reset_table_infos
     s.version
   end
 

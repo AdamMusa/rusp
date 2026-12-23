@@ -22,9 +22,6 @@ module Facet
       @name = name
     end
 
-    def to_s
-      @name
-    end
   end
 
   class RecordCallback
@@ -60,6 +57,11 @@ module Facet
   NO_CALLBACKS.clear
 
   class Record
+    # A callback/condition given as a Symbol, a String or a FnRef -> its method name.
+    def self.fn_name(x)
+      x.is_a?(FnRef) ? x.name : x.to_s
+    end
+
     CALLBACK_KINDS = %w[before_validation after_validation before_save around_save after_save before_create
                         around_create after_create before_update around_update after_update before_destroy
                         around_destroy after_destroy after_commit after_rollback after_initialize after_find after_touch]
@@ -70,7 +72,7 @@ module Facet
       raise Error, "#{name}.#{kind} with a block needs `facet build` (it turns the block into a method)" if blk
       pre = opts[:prepend] ? true : false
       names.each do |m|
-        cb = RecordCallback.new(name.to_s, kind, m.to_s, pre)
+        cb = RecordCallback.new(name.to_s, kind, Record.fn_name(m), pre)
         opts.each do |k, v|
           case k.to_s
           when "if" then Record.names_of(v).each { |x| cb.ifs << x }

@@ -40,17 +40,20 @@
 # notify is called (so nothing needs serializing) and deliver them in the
 # job runner; mail goes through the mail queue.
 module Facet
-  Facet.migration 120, "create notifications" do
-    create_table :notifications do |t|
-      t.string :type, null: false
-      t.string :notifiable_type, null: false
-      t.integer :notifiable_id, null: false
-      t.text :data
-      t.datetime :read_at
-      t.timestamps
+  class CreateFacetNotifications < Migration
+    def change
+      create_table :notifications do |t|
+        t.string :type, null: false
+        t.string :notifiable_type, null: false
+        t.integer :notifiable_id, null: false
+        t.text :data
+        t.datetime :read_at
+        t.timestamps
+      end
+      add_index :notifications, [:notifiable_type, :notifiable_id]
     end
-    add_index :notifications, [:notifiable_type, :notifiable_id]
   end
+  MIGRATIONS << CreateFacetNotifications.new(120, "create notifications")
 
   NOTIFICATION_QUEUED = {}
 
