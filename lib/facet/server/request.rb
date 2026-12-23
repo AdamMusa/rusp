@@ -1,3 +1,5 @@
+require_relative "../security/http_guard"
+
 module Facet
   # One parsed HTTP/1.x request. Headers are kept as the raw header block
   # and parsed into a Hash only when a handler asks for them, so the hot
@@ -381,6 +383,10 @@ module Facet
         return nil
       end
       return refuse(431) if e - off > @max_header
+      # Bare CR/LF, obs-fold, control bytes, malformed field lines: 400
+      # (smuggling and response splitting; see Facet::HttpGuard).
+      g = HttpGuard.facet_head_valid(data, off, e, HttpGuard::MAX_FIELDS)
+      return refuse(g == 0 ? 400 : 431) if g != 1
 
       # The request line's CRLF and spaces, and whether any header line may
       # be a framing field, in one native scan (see Native.facet_head_scan).
