@@ -62,6 +62,12 @@ module Facet
                 headers: %w[Content-Type Authorization X-CSRF-Token X-Requested-With Accept],
                 credentials: false, max_age: 600, expose: [])
     list = origins.is_a?(Array) ? origins.map(&:to_s) : [origins.to_s]
+    # "*" with credentials would reflect every Origin with
+    # Allow-Credentials: any site could read logged-in responses (and the
+    # CSRF token in them). rack-cors refuses the same combination.
+    if credentials && list.include?("*")
+      raise ArgumentError, "Facet.cors: credentials: true needs an explicit list of origins, not \"*\""
+    end
     APP.cors = CorsConfig.new(list, methods.join(", "), headers.join(", "), credentials, max_age.to_i, expose.join(", "))
   end
 
