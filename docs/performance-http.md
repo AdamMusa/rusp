@@ -192,8 +192,8 @@ Pipelined, alternating base (C json) and Facet's, two rounds each on a
 busy machine: `/json` 1.66 and 1.72 µs CPU/req (0.86 and 0.90 user) vs
 1.72 and 1.70 (0.91 and 0.93); `/users/42` 2.06 and 2.12 (1.31, 1.33) vs
 2.21 and 2.04 (1.39, 1.32). The parser is about 2.4x the C one in a
-microbenchmark (it allocates each String twice: `byteslice`, then the
-Hash's own copy); no benchmark parses JSON per request, and Action Cable
+microbenchmark (byte loops with bounds checks, and every value boxed); no
+benchmark parses JSON per request, and Action Cable
 messages of the common shape skip it (`CableScanner`).
 
 ### Tried and dropped
