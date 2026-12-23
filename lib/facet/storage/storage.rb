@@ -243,6 +243,11 @@ module Facet
       # Absolute paths: vipsthumbnail reads a relative -o against the input's directory.
       src = File.expand_path(blob.path)
       return nil unless File.exist?(src)
+      # Only raster images, recognized by their bytes (the content type is
+      # the uploader's claim): an image tool also reads SVG, MVG, PostScript
+      # (Ghostscript) or PDF, each an attack surface of its own.
+      coder = Storage.raster_coder(src)
+      return nil if coder.empty?
       m = spec.match(/resize=(\d+)x(\d+)/)
       return nil if m.nil?
       w = m[1].to_s.to_i
@@ -255,7 +260,11 @@ module Facet
       if base == "vipsthumbnail"
         ok = system(tool, src, "--size", "#{w}x#{h}>", "-o", tmp, out: File::NULL, err: File::NULL)
       elsif base == "magick" || base == "convert"
-        ok = system(tool, src, "-auto-orient", "-resize", "#{w}x#{h}>", tmp, out: File::NULL, err: File::NULL)
+        # The decoder named explicitly, and resource limits against
+        # decompression bombs (a tiny PNG of 50000 x 50000 pixels).
+        ok = system(tool, "-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-limit", "area", "64MP",
+                    "-limit", "width", "16KP", "-limit", "height", "16KP", coder + ":" + src,
+                    "-auto-orient", "-resize", "#{w}x#{h}>", tmp, out: File::NULL, err: File::NULL)
       elsif base == "sips"
         ok = Storage.sips_resize(tool, src, tmp, w, h)
       end
@@ -266,6 +275,24 @@ module Facet
         File.delete(tmp) if File.exist?(tmp)
         nil
       end
+    end
+
+    # The ImageMagick coder of the raster image at path, from its first
+    # bytes: png, jpeg, gif, webp or heic ("" for anything else).
+    #: (String) -> String
+    def self.raster_coder(path)
+      head = File.binread(path, 16).to_s.b
+      return "" if head.bytesize < 12
+      return "png" if head.start_with?("\x89PNG\r\n\x1a\n".b)
+      return "jpeg" if head.getbyte(0) == 0xff && head.getbyte(1) == 0xd8 && head.getbyte(2) == 0xff
+      return "gif" if head.start_with?("GIF87a".b) || head.start_with?("GIF89a".b)
+      return "webp" if head.start_with?("RIFF".b) && head.byteslice(8, 4) == "WEBP".b
+      if head.byteslice(4, 4) == "ftyp".b
+        brand = head.byteslice(8, 4).to_s
+        return "avif" if brand == "avif"
+        return "heic" if brand == "heic" || brand == "heix" || brand == "mif1"
+      end
+      ""
     end
 
     # sips fits to one maximum dimension (-Z), so a box like 200x100 is

@@ -287,6 +287,16 @@ class HttpFeatureTest < Minitest::Test
     assert_equal v.body, Client.new.get(loc).body
   end
 
+  # A variant used to hand any blob to the image tool (which also reads
+  # SVG, MVG, PostScript...): only raster images, recognized by their bytes.
+  def test_variants_only_of_raster_images
+    c, u = signup("svg#{rand(100_000)}", files: [["user[avatar]", ["x.png", "image/png", "<svg xmlns='http://www.w3.org/2000/svg'/>"]]])
+    r = c.get("/users/#{u["id"]}/avatar?size=50x50")
+    assert_equal "302", r.code
+    v = Client.new.get(r["location"])
+    refute_equal "200", v.code
+  end
+
   def test_update_with_method_override_replaces_avatar_and_destroy_purges
     c, u = signup("eve", files: [["user[avatar]", ["one.txt", "text/plain", "version one"]]])
     first_key = Digest::SHA256.hexdigest("version one")
