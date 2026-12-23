@@ -294,11 +294,21 @@ books.each { |b| b.author.name; b.tags.map(&:name) }   # 1 query per association
 Author.includes(books: [:tags, :reviews])              # nested
 ```
 
-`preload` and `eager_load` are aliases. Each association costs one query
+`preload` and `eager_load` are aliases. A plain `belongs_to` (not
+polymorphic, no scope, a target with an `id` and no default scope or STI)
+is loaded in the records' own query, by `LEFT OUTER JOIN` of its table
+(aliased, so a model that belongs to its own table works too): no extra
+query, which matters most on PostgreSQL and MySQL, where each query is a
+round trip. That happens only when every condition and ordering of the
+relation names its columns with their table, as the hash forms do
+(`where(status: 1)`, `order(created_at: :desc)`); a string fragment
+(`where("title LIKE ?", q)`), `select`, `group`, `joins` or `from`
+keeps the separate query. Every other association costs one query
 whatever the number of records (`belongs_to` loads by id, `has_many` by
 foreign key, `through`/habtm with one JOIN that also returns the owner's
 id; polymorphic `belongs_to` one query per type). Readers then return the
-loaded records; `book.reviews.size` uses the loaded list.
+loaded records, one object per id; `book.reviews.size` uses the loaded
+list.
 `Facet::DB.query_count` counts statements, for tests that guard against N+1.
 
 ## Querying

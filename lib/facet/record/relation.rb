@@ -568,8 +568,13 @@ module Facet
         @loaded = out
         return out
       end
-      out = @klass.load_records(build_sql(select_clause), query_binds)
-      Record.preload(out, @includes) unless @includes.empty?
+      heads = @includes.empty? ? Record.association_list : join_includes
+      if heads.empty?
+        out = @klass.load_records(build_sql(select_clause), query_binds)
+        Record.preload(out, @includes) unless @includes.empty?
+      else
+        out = Record.load_joined(self, heads)
+      end
       fl = flags
       if fl != 0
         ro = (fl & FLAG_READONLY) != 0
@@ -590,6 +595,112 @@ module Facet
 
     def loaded?
       !@loaded.nil?
+    end
+
+    # The includes this relation loads in its own query (Record.load_joined:
+    # one LEFT OUTER JOIN per association, as hand-written SQL would):
+    # plain belongs_to associations, and only when nothing in the relation
+    # could read differently with another table joined (a select list,
+    # GROUP BY, joins, FROM, a condition or ordering that names a column
+    # without its table). Empty: preload every include, as before.
+    #: () -> Array[Facet::Association]
+    def join_includes
+      heads = Record.association_list
+      return heads unless @select.empty? && !@distinct && @group.empty? && @havings.empty? && @joins.empty?
+      m = @more
+      return heads unless m.nil? || (m.prefix.empty? && m.from.empty? && m.lock_sql.empty?)
+      return heads if @klass.table_info.type_slot >= 0
+      return heads unless Relation.qualified_sql?(@order.empty? ? @rank : @order)
+      i = 0
+      while i < @wheres.size
+        return heads unless Relation.qualified_sql?(@wheres[i])
+        i += 1
+      end
+      cols = @klass.table_info.columns
+      @includes.each do |p|
+        d = p.index(".")
+        h = d ? p[0, d].to_s : p
+        a = Record.association_for!(@klass, h)
+        heads << a if Record.joinable?(a, cols) && !heads.include?(a)
+      end
+      heads
+    end
+
+    SQL_WORDS = ["AND", "OR", "NOT", "IN", "IS", "NULL", "BETWEEN", "LIKE", "GLOB", "ESCAPE", "ASC", "DESC",
+                 "NULLS", "FIRST", "LAST", "TRUE", "FALSE", "COLLATE", "NOCASE", "BINARY", "RTRIM"].freeze
+
+    # Does this WHERE / ORDER BY fragment name every column with its table
+    # ("posts"."title", as the hash forms write them)? Then a joined table
+    # cannot make it ambiguous. Literals, numbers, operators, ? and a few
+    # keywords may appear; any other word, or a quoted name on its own,
+    # answers false.
+    #: (String) -> bool
+    def self.qualified_sql?(s)
+      n = s.bytesize
+      i = 0
+      while i < n
+        c = s.getbyte(i)
+        if c == 34 || c == 96
+          j = Relation.past_quoted(s, i, c)
+          return false if j + 1 >= n || s.getbyte(j) != 46 || s.getbyte(j + 1) != c
+          i = Relation.past_quoted(s, j + 1, c)
+        elsif c == 39
+          i = Relation.past_quoted(s, i, c)
+        elsif (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+          j = i + 1
+          while j < n
+            d = s.getbyte(j)
+            break unless (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d == 95 || (d >= 48 && d <= 57)
+            j += 1
+          end
+          return false unless Relation.sql_word?(s, i, j - i)
+          i = j
+        elsif c >= 48 && c <= 57
+          # a number (and any letters glued to it, 1e5 or 0x1f)
+          i += 1
+          while i < n
+            d = s.getbyte(i)
+            break unless (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d == 95 || (d >= 48 && d <= 57) || d == 46
+            i += 1
+          end
+        else
+          i += 1
+        end
+      end
+      true
+    end
+
+    # Is the word of s at i (len bytes) one of SQL_WORDS, in any case?
+    #: (String, Integer, Integer) -> bool
+    def self.sql_word?(s, i, len)
+      x = 0
+      while x < SQL_WORDS.size
+        w = SQL_WORDS[x]
+        if w.bytesize == len
+          k = 0
+          k += 1 while k < len && (s.getbyte(i + k) & 0xdf) == w.getbyte(k)
+          return true if k == len
+        end
+        x += 1
+      end
+      false
+    end
+
+    # The index just past the quoted token that opens at i (a doubled
+    # quote inside it is part of it); the end of s when it is not closed.
+    #: (String, Integer, Integer) -> Integer
+    def self.past_quoted(s, i, q)
+      n = s.bytesize
+      j = i + 1
+      while j < n
+        if s.getbyte(j) == q
+          return j + 1 unless j + 1 < n && s.getbyte(j + 1) == q
+          j += 2
+        else
+          j += 1
+        end
+      end
+      n
     end
 
     def reset
@@ -1549,7 +1660,7 @@ module Facet
       @distinct ? "DISTINCT " + s : s
     end
 
-    def build_sql(select, with_order = true, with_limit = true, force_limit = -1, with_group = true)
+    def build_sql(select, with_order = true, with_limit = true, force_limit = -1, with_group = true, extra_join = "")
       sql = +""
       m = @more
       sql << m.prefix unless m.nil? || m.prefix.empty?
@@ -1560,6 +1671,7 @@ module Facet
         sql << m.from
       end
       @joins.each { |j| sql << " " << j }
+      sql << extra_join unless extra_join.empty?
       unless @wheres.empty?
         sql << " WHERE "
         i = 0

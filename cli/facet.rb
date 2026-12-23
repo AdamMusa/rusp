@@ -1857,9 +1857,10 @@ module FacetCLI
         out << "  def slot_set(s, v)\n    case s\n"
         cnames.each_index { |i| out << "    when #{i} then @facet_v#{i} = v\n" }
         out << "    else @vals[s] = v\n    end\n  end\n"
-        out << "  def facet_fill_cols(st)\n"
+        out << "  #: (Facet::SQLite::Statement, Integer) -> void\n  def facet_fill_cols(st, o)\n"
         cnames.each_index do |i|
-          out << (ctypes[i] == "boolean" ? "    @facet_v#{i} = Facet::Record.bool_cell(st.value(#{i}))\n" : "    @facet_v#{i} = st.value(#{i})\n")
+          at = i.zero? ? "o" : "o + #{i}"
+          out << (ctypes[i] == "boolean" ? "    @facet_v#{i} = Facet::Record.bool_cell(st.value(#{at}))\n" : "    @facet_v#{i} = st.value(#{at})\n")
         end
         out << "  end\n"
         idslot = cnames.index("id")

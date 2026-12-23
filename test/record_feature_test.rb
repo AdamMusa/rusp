@@ -138,11 +138,28 @@ class RecordFeatureTest < Minitest::Test
     assert_equal 3, r["nested_queries"], "authors + books + books.tags"
   end
 
+  def test_includes_joins_belongs_to
+    r = check("joined_includes")
+    u = r["uid"]
+    assert_equal 1, r["joined_queries"], "books with authors and publishers in one query"
+    assert_equal 0, r["reads_after"]
+    assert_equal ["Joined A #{u}", "Joined A #{u}", "Joined B #{u}"], r["authors"]
+    assert_equal ["Pub #{u}", "", "Pub #{u}"], r["publishers"], "a NULL publisher_id caches nil"
+    assert r["shared"], "one object per id, as preload"
+    assert r["clean"], "joined records are persisted and unchanged"
+    assert_equal ["J2:Joined A", "J1:Joined A"], r["paged"]
+    assert_equal 1, r["paged_queries"]
+    assert_equal ["Joined A #{u}", "Joined A #{u}", "Joined B #{u}"], r["fallback_names"]
+    assert_equal 2, r["fallback_queries"], "a string condition keeps the separate preload query"
+    assert_equal [2, 2, 1], r["nested"]
+    assert_equal 2, r["nested_queries"], "books joined with authors, then the authors' books"
+  end
+
   def test_api_query_count_does_not_grow_with_page_size
     small = get_json("/api/books?per=2")
     large = get_json("/api/books?per=20")
     assert_equal small["queries"], large["queries"]
-    assert_equal 4, large["queries"], "count + books + authors + tags"
+    assert_equal 3, large["queries"], "count + books joined with their authors + tags"
     assert large["books"].all? { |b| b["author"].is_a?(String) && b["tags"].is_a?(Array) }
   end
 

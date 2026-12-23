@@ -1147,7 +1147,7 @@ module Facet
           ts = info.type_slot
           while st.step
             rec = facet_blank(info)
-            rec.facet_fill(st, map, mask, info)
+            rec.facet_fill(st, map, 0, mask, info)
             t = rec.read_slot(ts)
             if t.nil? || t.to_s.empty? || t.to_s == me
               out << rec
@@ -1159,14 +1159,14 @@ module Facet
           # SELECT * of a compiled model whose table matches its migrations
           while st.step
             rec = facet_blank(info)
-            rec.facet_fill_cols(st)
+            rec.facet_fill_cols(st, 0)
             rec.facet_loaded(mask)
             out << rec
           end
         else
           while st.step
             rec = facet_blank(info)
-            rec.facet_fill(st, map, mask, info)
+            rec.facet_fill(st, map, 0, mask, info)
             out << rec
           end
         end
@@ -1547,8 +1547,10 @@ module Facet
 
     # The whole row in the table's column order, straight into the
     # generated ivars (Record.load_records uses it when the statement's
-    # columns are exactly the model's). Generated per model.
-    def facet_fill_cols(st)
+    # columns are exactly the model's), from result column `o` on (a row of
+    # a JOIN holds several records). Generated per model.
+    #: (Facet::SQLite::Statement, Integer) -> void
+    def facet_fill_cols(st, o)
       nil
     end
 
@@ -1579,19 +1581,20 @@ module Facet
       h
     end
 
-    # Fills the record from the current row of a statement (Record.load_records).
-    #: (Facet::SQLite::Statement, Array[Integer], Integer, Facet::TableInfo) -> void
-    def facet_fill(st, map, mask, info)
+    # Fills the record from the current row of a statement (Record.load_records):
+    # map[i] is the slot of result column o + i.
+    #: (Facet::SQLite::Statement, Array[Integer], Integer, Integer, Facet::TableInfo) -> void
+    def facet_fill(st, map, o, mask, info)
       i = 0
       n = map.size
       while i < n
         s = map[i]
         if s >= 0
-          v = st.value(i)
+          v = st.value(o + i)
           v = Record.truthy?(v) if !v.nil? && info.bool_at?(s)
           slot_set(s, v)
         else
-          extra_table[st.columns[i]] = st.value(i)
+          extra_table[st.columns[o + i]] = st.value(o + i)
         end
         i += 1
       end

@@ -7,6 +7,7 @@ module LibraryChecks
     when "associations" then associations
     when "dependents" then dependents
     when "eager_loading" then eager_loading
+    when "joined_includes" then joined_includes
     when "scopes" then scopes
     when "enums" then enums
     when "dirty" then dirty
@@ -148,6 +149,55 @@ module LibraryChecks
       "queries_without" => without,
       "nested" => nested,
       "nested_queries" => nested_queries
+    }
+  end
+
+  # includes of plain belongs_to associations by LEFT OUTER JOIN (all
+  # conditions qualified), the fallback to a separate query when a string
+  # fragment is present, and nested paths below a joined association.
+  def self.joined_includes
+    u = uid
+    a = author("Joined A " + u)
+    a2 = author("Joined B " + u)
+    pub = Publisher.create!(name: "Pub " + u)
+    b1 = book(a, "J1 " + u, publisher_id: pub.id)
+    b2 = book(a, "J2 " + u)
+    b3 = book(a2, "J3 " + u, publisher_id: pub.id)
+    ids = [b1.id, b2.id, b3.id]
+    q0 = Facet::DB.query_count
+    books = Book.where(id: ids).includes(:author, :publisher).order(:id).to_a
+    joined = Facet::DB.query_count - q0
+    q1 = Facet::DB.query_count
+    authors = books.map { |b| b.author.name }
+    publishers = books.map { |b| b.publisher.nil? ? "" : b.publisher.name }
+    shared = books[0].publisher.equal?(books[2].publisher) && books[0].author.equal?(books[1].author)
+    clean = books.all? { |b| b.persisted? && !b.changed? && b.author.persisted? && !b.author.changed? }
+    reads = Facet::DB.query_count - q1
+    q2 = Facet::DB.query_count
+    page = Book.where(id: ids).includes(:author).order(id: :desc).limit(2).offset(1).to_a
+    paged = Facet::DB.query_count - q2
+    q3 = Facet::DB.query_count
+    fb = Book.where("title LIKE ?", "J% " + u).includes(:author).order(:id).to_a
+    fb_names = fb.map { |b| b.author.name }
+    fallback = Facet::DB.query_count - q3
+    q4 = Facet::DB.query_count
+    nested = Book.where(id: ids).includes(author: :books).order(:id).to_a
+    nested_counts = nested.map { |b| b.author.books.size }
+    nested_queries = Facet::DB.query_count - q4
+    {
+      "joined_queries" => joined,
+      "reads_after" => reads,
+      "authors" => authors,
+      "publishers" => publishers,
+      "shared" => shared,
+      "clean" => clean,
+      "paged" => page.map { |b| b.title[0, 2] + ":" + b.author.name[0, 8] },
+      "paged_queries" => paged,
+      "fallback_names" => fb_names,
+      "fallback_queries" => fallback,
+      "nested" => nested_counts,
+      "nested_queries" => nested_queries,
+      "uid" => u
     }
   end
 

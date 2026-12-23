@@ -260,6 +260,10 @@ module Facet
       # What the ORM worked out about this statement's columns, for the
       # model (by its TableInfo serial) that last loaded rows from it.
       attr_accessor :load_key, :load_map, :load_full
+      # Record.load_joined's column segments for this statement's rows.
+      attr_accessor :join_segs
+
+      # @rbs @join_segs: Array[Facet::JoinSeg]
 
       # @rbs @names: Array[String]?
       # @rbs @load_map: Array[Integer]?
@@ -276,6 +280,7 @@ module Facet
         @load_key = -1
         @load_map = nil
         @load_full = false
+        @join_segs = Record.join_seg_list
         @remote = false
       end
 
@@ -402,6 +407,7 @@ module Facet
       end
 
       # The column as the Ruby value SQLite's type says it is.
+      #: (Integer) -> untyped
       def value(i)
         return remote_value(i) if @remote
         case SQLite.facet_sq_column_type(@handle, i)

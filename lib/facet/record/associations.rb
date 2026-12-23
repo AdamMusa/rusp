@@ -23,13 +23,168 @@
 # classes are found in Facet::MODEL_CLASSES, which `facet build` writes as
 # literal assignments.
 module Facet
+  # One table's columns in a row of Record.load_joined: the records' own
+  # (assoc nil) or a joined belongs_to target's, from result column
+  # `offset` on. The column map is worked out once per statement (the
+  # segments stay on it, reset for each query); the joined records are
+  # kept one per id in a small open-addressed table of Integers.
+  class JoinSeg
+    attr_reader :found, :assoc_name
+    attr_accessor :busy
+
+    # @rbs @assoc: Facet::Association?
+    # @rbs @info: Facet::TableInfo
+    # @rbs @offset: Integer
+    # @rbs @width: Integer
+    # @rbs @id_col: Integer
+    # @rbs @used: Integer
+    # @rbs @by_id: Hash[untyped, Facet::Record]
+    # @rbs @keys: Array[Integer]
+    # @rbs @at: Array[Integer]
+    # @rbs @found: Array[Facet::Record]
+
+    #: (Facet::Association?, Facet::TableInfo, Integer, untyped) -> void
+    def initialize(assoc, info, offset, target)
+      @assoc = assoc
+      @assoc_name = assoc.nil? ? "" : assoc.name
+      @target = target
+      @info = info
+      @offset = offset
+      @width = info.columns.size
+      @id_col = offset + info.columns.index("id").to_i
+      @map = [0]
+      @map.clear
+      @mask = 0
+      @full = false
+      @busy = false
+      @found = Record.record_list
+      @by_id = {}
+      @keys = [0]
+      @at = [0]
+      @used = 0
+      clear_table(16)
+    end
+
+    # The column map of this segment of st's columns (slot per column).
+    #: (Facet::SQLite::Statement) -> void
+    def prepare(st)
+      names = st.columns
+      info = @info
+      @full = info.fast_fill && names[@offset, @width] == info.columns
+      seen = 0
+      mask = 0
+      @map.clear
+      i = 0
+      while i < @width
+        s = info.slot(names[@offset + i])
+        if s >= 0 && s < 62
+          b = 1 << s
+          s = -1 if (seen & b) != 0
+          seen |= b
+        end
+        mask |= info.bit(s) if s >= 0
+        @map << s
+        i += 1
+      end
+      @mask = mask
+    end
+
+    # Ready for the next query on the same statement (a new found list:
+    # the last query's caller may still hold the old one).
+    def reset
+      @found = Record.record_list
+      @by_id.clear unless @by_id.empty?
+      clear_table(@keys.size) if @used > 0
+      nil
+    end
+
+    #: (Integer) -> void
+    def clear_table(n)
+      @keys = Array.new(n, 0)
+      @at = Array.new(n, -1)
+      @used = 0
+    end
+
+    #: (Facet::Record, Facet::SQLite::Statement) -> void
+    def fill(rec, st)
+      if @full
+        rec.facet_fill_cols(st, @offset)
+        rec.facet_loaded(@mask)
+      else
+        rec.facet_fill(st, @map, @offset, @mask, @info)
+      end
+    end
+
+    # Where Integer id k is (or would go) in the table.
+    #: (Integer) -> Integer
+    def probe(k)
+      m = @keys.size - 1
+      h = (k ^ (k >> 17)) & m
+      while @at[h] >= 0 && @keys[h] != k
+        h = (h + 1) & m
+      end
+      h
+    end
+
+    #: (Integer, Integer) -> void
+    def put(k, i)
+      if (@used + 1) * 2 > @keys.size
+        keys = @keys
+        at = @at
+        clear_table(keys.size * 2)
+        j = 0
+        while j < keys.size
+          put(keys[j], at[j]) if at[j] >= 0
+          j += 1
+        end
+      end
+      h = probe(k)
+      @keys[h] = k
+      @at[h] = i
+      @used += 1
+    end
+
+    # The joined record of the current row (nil for no match), one object
+    # per id.
+    #: (Facet::SQLite::Statement) -> Facet::Record?
+    def read(st)
+      t = st.type(@id_col)
+      return nil if t == SQLite::NULL
+      if t == SQLite::INTEGER
+        k = st.int(@id_col)
+        i = @at[probe(k)]
+        return @found[i] if i >= 0
+        r = @target.facet_blank(@info)
+        fill(r, st)
+        put(k, @found.size)
+      else
+        v = st.value(@id_col)
+        r = @by_id[v]
+        return r unless r.nil?
+        r = @target.facet_blank(@info)
+        fill(r, st)
+        @by_id[v] = r
+      end
+      @found << r
+      r
+    end
+
+    # after_find / after_initialize of these joined records.
+    #: (Array[Facet::Record]) -> void
+    def after_load(found)
+      return nil if @assoc.nil? || found.empty?
+      found.each { |r| r.facet_after_load } if @info.load_hooks(@target)
+      nil
+    end
+  end
+
   class Association
     attr_reader :owner, :name, :kind, :foreign_key, :primary_key, :pk_id
     attr_accessor :dependent, :through, :source, :as, :polymorphic, :join_table,
                   :association_foreign_key, :counter_cache, :touch, :type_column,
                   :inverse_of, :source_type, :scope_fn, :optional, :autosave,
                   :nested, :allow_destroy, :reject_if, :nested_limit, :update_only, :touch_column,
-                  :validate_children
+                  :validate_children, :joinable
     attr_writer :class_name
 
     def initialize(owner, name, kind, class_name, foreign_key)
@@ -62,6 +217,7 @@ module Facet
       @nested_limit = -1
       @update_only = false
       @validate_children = true
+      @joinable = -1 # Record.joinable?: -1 not worked out yet, 0 no, 1 yes
     end
 
     def primary_key=(k)
@@ -1469,6 +1625,140 @@ module Facet
         r.set_assoc_cache(name, by_id[v])
       end
       found
+    end
+
+    #: () -> Array[Facet::Association]
+    def self.association_list
+      []
+    end
+
+    #: () -> Array[Facet::JoinSeg]
+    def self.join_seg_list
+      []
+    end
+
+    # klass.table_info for a model class held as a value.
+    #: (untyped) -> Facet::TableInfo
+    def self.info_of(klass)
+      klass.table_info
+    end
+
+    # Can includes(a) be read off a LEFT OUTER JOIN of the records' own
+    # query (a plain belongs_to: one row of the target per record)?
+    # (worked out once per association: it depends only on the models)
+    #: (Facet::Association, Array[String]) -> bool
+    def self.joinable?(a, cols)
+      j = a.joinable
+      return j == 1 if j >= 0
+      ok = a.kind == "belongs_to" && !a.polymorphic && a.pk_id && a.scope_fn.empty? && cols.include?(a.foreign_key)
+      if ok
+        ti = Record.info_of(a.target)
+        ok = ti.default_scope_fn.empty? && ti.type_slot < 0 && ti.columns.include?("id")
+      end
+      a.joinable = ok ? 1 : 0
+      ok
+    end
+
+    # rel.to_a when some of its includes are joined (Relation#join_includes):
+    #   SELECT "messages".*, "facet_j0".* FROM "messages"
+    #     LEFT OUTER JOIN "users" "facet_j0" ON "facet_j0"."id" = "messages"."user_id" WHERE ... ORDER BY ... LIMIT 40
+    # Each row fills the record and, from the columns after it, the
+    # associated record (one object per id, shared like preload's), cached
+    # on the association; a NULL id caches nil. The other includes, and the
+    # paths below a joined one, are preloaded as usual.
+    #: (Facet::Relation, Array[Facet::Association]) -> Array[Facet::Record]
+    def self.load_joined(rel, heads)
+      klass = rel.klass
+      info = klass.table_info
+      q = klass.quoted_table
+      sel = +""
+      sel << q << ".*"
+      joins = +""
+      at = info.columns.size
+      hi = 0
+      while hi < heads.size
+        a = heads[hi]
+        t = a.target
+        al = DB.quote_name("facet_j" + hi.to_s)
+        sel << ", " << al << ".*"
+        joins << " LEFT OUTER JOIN " << t.quoted_table << " " << al << " ON " << al << "." << DB.quote_name(a.primary_key) <<
+          " = " << q << "." << DB.quote_name(a.foreign_key)
+        at += Record.info_of(t).columns.size
+        hi += 1
+      end
+      out = Record.record_list
+      segs = Record.join_seg_list
+      found = [out]
+      found.clear
+      DB.query(rel.build_sql(sel, true, true, -1, true, joins), rel.query_binds) do |st|
+        raise Error, "includes: the joined query has #{st.column_count} columns, expected #{at}" if st.column_count != at
+        segs = st.join_segs
+        if segs.empty? || segs[0].busy
+          # first run of this statement (or a run inside one: its own segments)
+          fresh = Record.join_seg_list
+          fresh << JoinSeg.new(nil, info, 0, klass)
+          o = info.columns.size
+          hi = 0
+          while hi < heads.size
+            a = heads[hi]
+            t = a.target
+            ti = Record.info_of(t)
+            fresh << JoinSeg.new(a, ti, o, t)
+            o += ti.columns.size
+            hi += 1
+          end
+          fresh.each { |g| g.prepare(st) }
+          st.join_segs = fresh if segs.empty?
+          segs = fresh
+        else
+          segs.each { |g| g.reset }
+        end
+        base = segs[0]
+        base.busy = true
+        begin
+          n = segs.size
+          while st.step
+            rec = klass.facet_blank(info)
+            base.fill(rec, st)
+            i = 1
+            while i < n
+              g = segs[i]
+              rec.set_assoc_cache(g.assoc_name, g.read(st))
+              i += 1
+            end
+            out << rec
+          end
+        ensure
+          base.busy = false
+        end
+        segs.each { |g| found << g.found }
+      end
+      out.each { |r| r.facet_after_load } if info.load_hooks(klass)
+      rest = [""]
+      rest.clear
+      i = 1
+      while i < segs.size
+        g = segs[i]
+        f = found[i]
+        g.after_load(f)
+        sub = [""]
+        sub.clear
+        rel.includes_list.each do |p|
+          d = p.index(".")
+          sub << p[(d + 1)..].to_s if d && p[0, d].to_s == g.assoc_name
+        end
+        preload(f, sub) unless sub.empty? || f.empty?
+        i += 1
+      end
+      rel.includes_list.each do |p|
+        d = p.index(".")
+        h = d ? p[0, d].to_s : p
+        joined = false
+        segs.each { |x| joined = true if x.assoc_name == h }
+        rest << p unless joined
+      end
+      preload(out, rest) unless rest.empty? || out.empty?
+      out
     end
 
     # The records of `klass` with these ids, in no particular order. Integer
