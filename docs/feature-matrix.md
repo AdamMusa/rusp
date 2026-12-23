@@ -42,7 +42,7 @@ since carry the commit's feature name in the note.
 | Flash | yes | `session()->flash` | `put_flash` | present | |
 | Sessions and cookies (signed, encrypted) | yes | yes | yes | present | AES-256-GCM, key rotation |
 | CSRF | yes | yes | yes | present | token, Sec-Fetch-Site header strategy |
-| Global middleware (app-wide request hooks) | Rack middleware | middleware | endpoint plugs | missing | only framework-internal hooks |
+| Global middleware (app-wide request hooks) | Rack middleware | middleware | endpoint plugs | present | `Facet.use` with `before`/`after` hooks (app/middleware) |
 
 ## Views
 
@@ -214,6 +214,14 @@ since carry the commit's feature name in the note.
 
 ## Counts
 
+Rows of the tables above (108).
+
 | | present | partial | missing |
 |---|--:|--:|--:|
-| Audit (2026-12-23, before this work) | 82 | 8 | 21 |
+| Audit (2026-12-23, before this work) | 81 | 7 | 20 |
+| After this work | 100 | 4 | 4 |
+
+Still missing: streaming responses, `around_action`, multiple databases,
+an interactive console. Partial: request/subdomain route constraints, JS
+bundling, full-text search on PostgreSQL/MySQL, header-based API
+versioning.

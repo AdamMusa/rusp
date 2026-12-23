@@ -2,7 +2,8 @@
 # maintenance mode (bin/<app> down/up and facet down/up), health probes,
 # feature flags (resolvers, overrides, percentages, the features command),
 # routing (redirect routes, constraints, concerns, shallow nesting), the
-# OpenAPI document (GET /openapi.json and bin/<app> openapi), API resources.
+# OpenAPI document (GET /openapi.json and bin/<app> openapi), API resources,
+# app-wide middleware (Facet.use).
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -135,14 +136,21 @@ class PlatformFeatureTest < Minitest::Test
     assert_match(/search_v2\s+off/, out)
   end
 
+  # The actors for whom a flag is on (one keep-alive connection).
+  def actors_with(name, actors)
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      actors.select { |a| JSON.parse(h.get("/flags/#{name}?actor=#{a}").body)["active"] }
+    end
+  end
+
   def test_feature_flag_percentages_are_stable_per_actor
     app_command("features:percentage", "new_checkout", "30")
-    actors = (1..400).map { |i| "User:#{i}" }
-    on = actors.select { |a| flag("new_checkout", a)["active"] }
-    assert_includes 80..160, on.size, "about 30% of actors"
-    assert_equal on, actors.select { |a| flag("new_checkout", a)["active"] }, "the same actors each time"
+    actors = (1..300).map { |i| "User:#{i}" }
+    on = actors_with("new_checkout", actors)
+    assert_includes 55..125, on.size, "about 30% of actors"
+    assert_equal on, actors_with("new_checkout", actors), "the same actors each time"
     app_command("features:percentage", "new_checkout", "60")
-    more = actors.select { |a| flag("new_checkout", a)["active"] }
+    more = actors_with("new_checkout", actors)
     assert((on - more).empty?, "raising the percentage keeps everyone who had it")
     assert_equal false, flag("new_checkout")["active"], "nobody (no actor) is never in a percentage"
   end
@@ -222,6 +230,18 @@ class PlatformFeatureTest < Minitest::Test
     assert_equal 1, page["meta"]["current_page"]
     assert page["meta"]["total"] >= 2
     assert page["data"].all? { |d| d.key?("label") && d.key?("links") }
+  end
+
+  def test_middleware
+    r = get("/")
+    assert_equal "yes", r["x-platform"]
+    assert_equal "order,stamp", r["x-order"], "after hooks run in reverse order"
+    assert_equal "yes", get("/no-such-page")["x-platform"], "404s too"
+    assert_equal "yes", get("/app.css")["x-platform"], "static files too"
+    r = get("/wp-login.php")
+    assert_equal "403", r.code
+    assert_equal "blocked by middleware\n", r.body
+    assert_equal "stamp", r["x-order"], "a before hook's answer goes back through the after hooks of those that ran"
   end
 
   def test_zz_maintenance_mode

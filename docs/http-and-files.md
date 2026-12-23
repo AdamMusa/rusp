@@ -127,6 +127,35 @@ and `Facet::S3.presigned_url(key, seconds, disposition:, content_type:)`
 can be used directly. `test/http_feature_test.rb` runs a second server
 against a fake S3 that checks every signature.
 
+## App-wide middleware
+
+```ruby
+# app/middleware/request_stamp.rb
+class RequestStamp < Facet::Middleware
+  def before(request)                 # nil: go on; a Response: answer with it
+    return respond(403, "Blocked\n") if request.path.start_with?("/wp-admin")
+    nil
+  end
+
+  def after(request, response)        # change the response in place
+    response.headers["X-Served-By"] = "shop"
+  end
+end
+
+# config/app.rb
+Facet.use RequestStamp.new
+```
+
+Rack middleware, Laravel's global middleware, Phoenix's endpoint plugs:
+code that sees every request before routing and every response after it
+(static files, 404s, CORS and the controller included). `before` hooks run
+in the order middleware was added; the `after` hooks of those whose
+`before` ran then run in reverse order, also for a response a `before`
+returned. Host authorization and maintenance mode come first. An exception
+in a hook is a 500. `app/middleware/` is loaded before `config/app.rb`;
+with no middleware a request pays one empty-array check. For per-controller
+logic, use `before_action`.
+
 ## Content negotiation
 
 ```ruby

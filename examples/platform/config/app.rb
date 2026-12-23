@@ -13,3 +13,7 @@ Facet.feature(:new_checkout)
 
 # OpenAPI document of the /api routes, at GET /openapi.json (and `facet openapi`).
 Facet.openapi title: "Platform API", version: "2.1.0", description: "Projects of the platform example."
+
+# App-wide middleware (app/middleware/stamp_middleware.rb).
+Facet.use StampMiddleware.new
+Facet.use OrderMiddleware.new

@@ -2943,6 +2943,7 @@ module FacetCLI
     tm_cfg = compile_telemetry(dashboard, uses_db)
     telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
     admin_requires(m, lib) if uses_db
+    ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Facet.use (before config/app)
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << "Facet::Dashboard.mount!\n" if dashboard
     m << "Facet::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
