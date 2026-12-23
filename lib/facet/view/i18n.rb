@@ -153,14 +153,37 @@ module Facet
       interpolate(str, opts)
     end
 
+    # "%{name}" -> the option's value (to_s); a name no option has stays as
+    # written. One byte scan (a name is letters, digits, "_" or non-ASCII,
+    # as /%\{(\w+)\}/ reads it for names an option can have).
     def self.interpolate(str, opts)
-      return str unless str.include?("%{")
-      str.gsub(/%\{(\w+)\}/) do |m|
-        name = $1.to_s
-        v = nil
-        opts.each { |k, x| v = x if k.to_s == name } # (no Symbol made from the name)
-        v.nil? ? m : v.to_s
+      pos = str.byteindex("%{", 0)
+      return str if pos.nil?
+      n = str.bytesize
+      out = String.new(capacity: n + 16)
+      out.force_encoding(str.encoding)
+      i = 0
+      while pos
+        j = pos + 2
+        while j < n
+          c = str.getbyte(j).to_i
+          break unless (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c >= 128
+          j += 1
+        end
+        if j > pos + 2 && j < n && str.getbyte(j) == 125 # "}"
+          name = str.byteslice(pos + 2, j - pos - 2).to_s.force_encoding(str.encoding)
+          v = nil
+          opts.each { |k, x| v = x if k.to_s == name } # (no Symbol made from the name)
+          out << str.byteslice(i, pos - i).to_s
+          out << (v.nil? ? str.byteslice(pos, j + 1 - pos).to_s : v.to_s)
+          i = j + 1
+          pos = str.byteindex("%{", i)
+        else
+          pos = str.byteindex("%{", pos + 1)
+        end
       end
+      out << str.byteslice(i, n - i).to_s
+      out
     end
 
     def self.t(key, **opts)

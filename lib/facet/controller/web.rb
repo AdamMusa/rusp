@@ -12,13 +12,46 @@ module Facet
   # Facet::Record's class-level helpers live here so views and forms work
   # in apps that do not load the ORM (facet/record reopens this class).
   class Record
+    # "Admin::BlogPost" -> "admin/blog_post": an "_" before each capital
+    # that follows a lowercase letter or digit (the regexp
+    # /([a-z\d])([A-Z])/ of ActiveSupport, as one byte scan), "::" -> "/".
+    #: (String) -> String
     def self.underscore(s)
-      s.gsub(/([a-z\d])([A-Z])/, "\\1_\\2").gsub("::", "/").downcase
+      n = s.bytesize
+      out = String.new(capacity: n + 4)
+      i = 0
+      prev = 0
+      while i < n
+        c = s.getbyte(i).to_i
+        if c >= 65 && c <= 90 && ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57))
+          out << 95
+        end
+        if c == 58 && s.getbyte(i + 1) == 58
+          out << 47
+          i += 2
+          prev = 47
+          next
+        end
+        out << c
+        prev = c
+        i += 1
+      end
+      out.force_encoding(s.encoding).downcase
     end
 
+    # "author_id" -> "Author", "first_name" -> "First name". Names repeat
+    # (labels, error messages), so up to 512 answers are kept (a copy is
+    # answered: callers may append to it).
+    #: (String) -> String
     def self.humanize(s)
-      s.delete_suffix("_id").tr("_", " ").capitalize
+      c = HUMANIZED[s]
+      return c.dup if c
+      h = s.delete_suffix("_id").tr("_", " ").capitalize
+      Facet.synchronize { HUMANIZED[s] = h.dup } if HUMANIZED.size < 512
+      h
     end
+
+    HUMANIZED = Params.table
 
     def self.truthy?(v)
       !(v.nil? || v == false || v == 0 || v == "0" || v == "" || v == "false" || v == "f" || v == "off")
