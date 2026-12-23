@@ -7,6 +7,12 @@
 #   db:reset              delete the database, migrate, seed
 #   db:version            the current schema version
 #   db:status             every migration, up or down
+#   db:migrate VERSION=x  migrate (or roll back) to version x
+#   db:migrate:redo       roll back STEP=n (default 1) and migrate again
+#   db:migrate:up VERSION=x / db:migrate:down VERSION=x   one migration
+#   db:schema:dump        db/schema.rb (Rails' format) and db/schema.sql
+#   db:schema:load        the db/schema.rb compiled into this build
+#   db:structure:dump     db/structure.sql
 #
 # Rollbacks use facet/record's migration engine: `change` blocks are
 # reverted from their recorded inverse operations, `up`/`down` migrations
@@ -20,6 +26,11 @@ module Facet
     # argument list falls through to Facet.run.
     def self.dispatch(argv)
       task = argv.find { |a| a.start_with?("db:") && a != "db:migrate" }
+      if task.nil? && argv.include?("db:migrate") && Facet.version_arg >= 0
+        Facet.migrate!(Facet.version_arg)
+        puts "migrated to #{Facet.version_arg}"
+        exit(0)
+      end
       return if task.nil?
       $stdout.sync = true # interleave with the (stderr) migration log
       code = 0
@@ -30,10 +41,22 @@ module Facet
         when "db:reset" then reset
         when "db:version" then puts "Current version: #{Facet.applied_versions.last || 0}"
         when "db:status" then status
-        when "db:setup", "db:prepare", "db:migrate:status", "db:schema:dump" then Facet.run_db_command(task)
+        when "db:setup", "db:prepare", "db:migrate:status", "db:schema:dump", "db:structure:dump" then Facet.run_db_command(task)
+        when "db:migrate:redo"
+          rollback(step_arg(argv))
+          n = Facet.migrate!
+          puts "#{n} migration(s) applied"
+        when "db:migrate:up", "db:migrate:down"
+          v = Facet.version_arg
+          raise Facet::Error, "#{task} needs VERSION=" if v < 0
+          n = Facet.migrate_one!(v, task == "db:migrate:up")
+          puts n == 0 ? "#{v} was already #{task == "db:migrate:up" ? "up" : "down"}" : "#{task == "db:migrate:up" ? "migrated" : "rolled back"} #{v} #{name_of(v)}"
+        when "db:schema:load"
+          v = Facet.load_schema!
+          puts "loaded db/schema.rb (version #{v})"
         else
           $stderr.puts "unknown task #{task} (db:migrate, db:rollback, db:seed, db:reset, db:version, db:status, " \
-                       "db:setup, db:migrate:status, db:schema:dump)"
+                       "db:setup, db:migrate:status, db:migrate:redo, db:migrate:up, db:migrate:down, db:schema:dump, db:schema:load, db:structure:dump)"
           code = 1
         end
       rescue Facet::Error => e
@@ -68,6 +91,7 @@ module Facet
         return
       end
       done = Facet.applied_versions.reverse.first(steps)
+      steps = done.size
       n = Facet.rollback!(steps)
       done.first(n).each { |v| puts "rolled back #{v} #{name_of(v)}" }
       puts "#{n} migration(s) rolled back"
