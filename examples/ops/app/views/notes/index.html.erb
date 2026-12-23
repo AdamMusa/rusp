@@ -1,0 +1,18 @@
+<h1>Notes</h1>
+<p><%= link_to "New note", new_note_path, class: "button" %></p>
+<table>
+  <thead><tr>
+      <th>Title</th>
+      <th>Body</th>
+      <th></th>
+  </tr></thead>
+  <tbody>
+  <% @notes.each do |note| %>
+    <tr>
+      <td><%= note.title %></td>
+      <td><%= note.body %></td>
+      <td><%= link_to "Show", note %> · <%= link_to "Edit", edit_note_path(note) %></td>
+    </tr>
+  <% end %>
+  </tbody>
+</table>

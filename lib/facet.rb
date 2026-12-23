@@ -20,6 +20,7 @@ require_relative "facet/i18n"
 require_relative "facet/helpers"
 require_relative "facet/turbo"
 require_relative "facet/live"
+require_relative "facet/telemetry" # telemetry: events, metrics, traces (off unless enabled)
 
 $facet_stopping = false
 $facet_reload = false
@@ -104,6 +105,7 @@ module Facet
   end
 
   def self.log_error(e, context)
+    Telemetry.error_seen(e, context) if $facet_telemetry # telemetry hook: grouped errors, failed trace
     bt = (e.backtrace || []).first(5).join("\n    ")
     Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
   end

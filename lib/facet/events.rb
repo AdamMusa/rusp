@@ -110,7 +110,8 @@ module Facet
 
     def refresh
       @watched = {}
-      $facet_sql_watched = listening?("sql.query")
+      $facet_sql_events = listening?("sql.query")
+      $facet_sql_watched = $facet_sql_events || $facet_telemetry # telemetry hook: it times the ORM's SQL too
       $facet_request_watched = listening?("http.request")
     end
 
@@ -154,6 +155,7 @@ module Facet
 
   EVENTS = EventBus.new
   $facet_sql_watched = false
+  $facet_sql_events = false
   $facet_request_watched = false
   $facet_instrumenting = false
 
@@ -238,7 +240,7 @@ module Facet
     end
 
     def self.execute(sql, binds = [])
-      return facet_execute_uninstrumented(sql, binds) unless $facet_sql_watched && !$facet_instrumenting
+      return facet_execute_uninstrumented(sql, binds) unless $facet_sql_events && !$facet_instrumenting
       t0 = Time.now.to_f
       rows = facet_execute_uninstrumented(sql, binds)
       ev = Event.new("sql.query", { "sql" => sql.to_s })
@@ -253,7 +255,7 @@ module Facet
 
     # The ORM's reads (DB.query, DB.value) report here when watched.
     def self.sql_done(sql, t0)
-      return nil if $facet_instrumenting
+      return nil if $facet_instrumenting || !$facet_sql_events
       ev = Event.new("sql.query", { "sql" => sql.to_s })
       ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
       ev.payload["duration_ms"] = ev.duration_ms

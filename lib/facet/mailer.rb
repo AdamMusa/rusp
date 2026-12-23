@@ -251,6 +251,7 @@ module Facet
     end
 
     def self.deliver(msg)
+      tm = $facet_telemetry ? Telemetry.mail_start(msg.subject.to_s) : -2 # telemetry hook: mail span
       mode = ENV["FACET_MAIL_DELIVERY"] || "log"
       case mode
       when "test"
@@ -264,6 +265,7 @@ module Facet
       else
         Facet.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
       end
+      Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
     end
 
     def self.smtp(msg)

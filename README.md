@@ -99,6 +99,7 @@ end
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
+| Telemetry & dashboard | `Facet::Telemetry.attach/emit/span`, metrics declared in `config/telemetry.rb` (counter, sum, last_value, summary, distribution with p50/p95/p99), request/job/WebSocket traces with W3C `traceparent`, request ids in logs, `/facet/dashboard` (processes, metrics, requests, traces with waterfalls, database, WebSockets, cache, logs, errors, a Horizon-style job monitor with retry/discard/pause), Prometheus `/facet/metrics`, OpenTelemetry (OTLP/HTTP JSON) export | Aggregated across every worker through shared memory; off (one global read per hook) unless enabled; see below. |
 | Admin panel | `facet generate admin`: resource tables (search, filters, scope tabs, sorting, pagination, bulk actions, CSV export), show pages with associated records, forms (validation errors, belongs_to selects, uploads), custom actions, dashboard widgets, global search, audit log; access through `Facet::Admin.authorize`, policies and CSRF | Generated dispatch, no reflection; see [docs/admin.md](docs/admin.md). |
 
 ## Admin panel
@@ -197,6 +198,35 @@ Configuration is by environment: `PORT`, `HOST` (default `127.0.0.1`),
 `FACET_THREADS` (event loops per worker, default 1), `FACET_ENV`,
 `DATABASE_PATH`, `SECRET_KEY_BASE`, `FACET_MAIL_DELIVERY`, and limits such
 as `FACET_MAX_BODY_BYTES` and `FACET_HEADER_TIMEOUT_MS`.
+
+## Telemetry and the operations dashboard
+
+```ruby
+# config/telemetry.rb -- compiled by `facet build` into plain Ruby
+Facet.telemetry do
+  enabled true
+  dashboard true                       # /facet/dashboard in release builds too
+  prometheus true                      # GET /facet/metrics
+  event "orders.placed"
+  counter "orders.count", event: "orders.placed", tags: [:plan]
+  distribution "http.latency", event: "facet.request.stop", measurement: :duration, unit: "ms", tags: [:route]
+end
+
+# config/app.rb -- who may see the dashboard in production (development: everyone)
+Facet.dashboard authorize: ->(c) { User.find_by(id: c.session[:user_id])&.admin? }
+
+Facet::Telemetry.emit("orders.placed", { "total" => 12.5 }, { "plan" => "pro" })
+Facet::Telemetry.attach("facet.request.stop") { |m, meta| Facet.log(meta["route"]) if m["duration"] > 250 }
+```
+
+Every process writes its own slot of a shared-memory region mapped before
+the workers fork, so the dashboard, Prometheus and the OpenTelemetry
+exporter see the whole server; counters survive a worker restart. The
+dashboard updates live over Facet's own WebSockets, with hand-written
+CSS/JS embedded in the binary. Secrets (cookies, `Authorization`, values of
+`password`/`token`/`secret`-like parameters) are never recorded. Details,
+the events table and measured overhead:
+[docs/telemetry-and-dashboard.md](docs/telemetry-and-dashboard.md).
 
 ## Benchmarks
 
@@ -397,12 +427,15 @@ lib/facet/cable.rb      WebSockets, channels, broadcast hub records
 lib/facet/api.rb        CORS, rate limiting, API-only errors
 lib/facet/tokens.rb     personal access tokens (Sanctum-style)
 lib/facet/threads.rb    opt-in: several event loops per process
+lib/facet/telemetry*.rb events, metrics, traces (shared memory), Prometheus, OTLP
+lib/facet/dashboard*.rb /facet/dashboard and the job monitor
 lib/facet/admin*.rb     the admin panel (cli/admin.rb generates its dispatch)
 cli/                    the facet command
 examples/hello          benchmark app
 examples/blog           API + HTML example (in-memory store)
 examples/notes          generated full-stack app (scaffold + job + mailer + API)
 examples/chat           generated API-mode app: tokens, WebSockets, plain-JS SPA
+examples/ops            telemetry, dashboard and job monitor (test/telemetry_feature_test.rb)
 examples/shop           generated app with authentication, policies and the admin panel
 bench/                  load generator, C/Go/Rust baselines, runner, results
 test/                   black-box test suites

@@ -179,6 +179,7 @@ module Facet
     #: (Facet::Request) -> Facet::Response
     def call(request)
       t0 = @log_requests ? Native.facet_now_ms : 0
+      Telemetry.request_start(request) if $facet_telemetry # telemetry hook
       ah = @allowed_hosts
       if ah && !App.host_allowed?(request.host_name, ah)
         return error_response(403, "Blocked host: #{request.host_name}", request)
@@ -191,6 +192,7 @@ module Facet
         response.headers["X-Request-Id"] = rid
         Logging.request(request, response, Native.facet_now_ms - t0, rid)
       end
+      Telemetry.request_stop(request, response) if $facet_telemetry # telemetry hook
       response
     end
 
@@ -290,6 +292,7 @@ module Facet
       if route.action_missing
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
+      Telemetry.route_matched(route) if $facet_telemetry # telemetry hook: route stats, action span
       controller = route.controller_class.facet_build
       controller.facet_process(request, route_params, route)
     rescue InvalidAuthenticityToken => e

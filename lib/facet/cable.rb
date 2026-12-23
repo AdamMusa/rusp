@@ -625,6 +625,7 @@ module Facet
   def self.broadcast(stream, message)
     payload = JSON.generate(message)
     s = stream.to_s
+    Telemetry.cable(7, s) if $facet_telemetry # telemetry hook
     l = $facet_loop
     if l
       # Other workers first, so they deliver while this one does.
