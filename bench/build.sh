@@ -20,7 +20,7 @@ CC=${CC:-cc}
 CFLAGS=${CFLAGS:--O2}
 case "$(uname)" in Linux) CLIBS="-lpthread" ;; *) CLIBS="" ;; esac
 
-all="loadgen wsload crudload c-kqueue c-ws page-c crud-c go-nethttp go-fasthttp ws-go page-go crud-go rust-actix ws-rust page-rust crud-rust bun phoenix page-db crud-db"
+all="loadgen wsload crudload c-kqueue c-ws page-c crud-c go-nethttp go-fasthttp ws-go page-go crud-go rust-actix ws-rust page-rust crud-rust bun ws-node phoenix page-db crud-db"
 # The PostgreSQL/MySQL page servers are built only when asked:
 #   bench/build.sh page-go-sql page-rust-sqlx
 [ $# -gt 0 ] && all="$*"
@@ -51,6 +51,7 @@ for t in $all; do
     phoenix) for p in phoenix-hello page-phoenix ws-phoenix crud-phoenix; do echo "   $p"; mixrelease "$p"; done ;;
     phoenix-hello|page-phoenix|ws-phoenix|crud-phoenix) mixrelease "$t" ;;
     bun) (cd bun-runtime && npm install --no-audit --no-fund --silent) && bun-runtime/node_modules/.bin/bun --version ;;
+    ws-node) (cd ws-node && npm ci --no-audit --no-fund --silent) ;;
     page-db) [ -f page/campfire.sqlite3 ] || ruby page/seed.rb ;;
     crud-db) [ -f crud/seed.sqlite3 ] || ruby crud/seed.rb ;;
     crud-facet)
