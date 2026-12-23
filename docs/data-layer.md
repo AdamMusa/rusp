@@ -252,24 +252,45 @@ book.title_before_last_save
 
 ### Callbacks
 
-`before/after_validation`, `before/after_save`, `before/after_create`,
-`before/after_update`, `before/after_destroy`, `after_touch`,
-`after_commit`, `after_create_commit`, `after_update_commit`,
-`after_destroy_commit`, `after_rollback`. `throw :abort` in a `before_*`
-callback halts the save (returns false) or destroy.
+```ruby
+before_validation :normalize, on: :create
+before_save :slugify, if: :title_changed?
+before_save { self.slug = title.parameterize }        # blocks and lambdas work as in Rails
+around_save :timed                                    # def timed; ...; yield; ...; end
+after_create_commit -> { NotifyJob.perform_later("id" => id) }
+after_save_commit :reindex, unless: -> { draft? }
+after_initialize :defaults                            # new records and records read from the database
+after_find :remember
+before_destroy :check_permission, prepend: true
+```
+
+`before/after/around_validation|save|create|update|destroy`,
+`after_initialize`, `after_find`, `after_touch`, `after_commit` (`on:`),
+`after_create/update/destroy/save_commit`, `after_rollback`, with
+`if:`/`unless:`/`on:`/`prepend:`. `throw :abort` in a `before_*` callback
+halts the save (`save` returns false, `save!` raises
+`ActiveRecord::RecordNotSaved`) or the destroy. `facet build` turns
+blocks and lambdas into methods of the model.
 
 ## Transactions and locking
 
 ```ruby
-Facet.transaction do                     # also Book.transaction
+ActiveRecord::Base.transaction do        # also Book.transaction, Facet.transaction
   order.save!
-  Facet.transaction do                   # nested: a SAVEPOINT
+  Book.transaction(requires_new: true) do  # a SAVEPOINT
     charge!                              # if this raises, only the inner block is undone
   end
-  raise Facet::Rollback if suspicious?   # rolls back silently
+  Book.transaction do                    # no requires_new: joins the outer transaction
+    raise ActiveRecord::Rollback         # ...so this is swallowed here and undoes nothing (as in Rails)
+  end
+  raise ActiveRecord::Rollback if suspicious?   # rolls the whole transaction back silently
 end
+order.with_lock { order.update!(paid: true) }  # a transaction that reloads the row first
 ```
 
+Nested transactions follow Active Record: without `requires_new: true`
+they join the enclosing one. A record created in a transaction that rolls
+back is new again (`new_record?`, no id) and gets `after_rollback`.
 An exception rolls the transaction back and propagates. Each `save`
 and `destroy` is itself a transaction (a savepoint when nested), so an
 exception in an `after_save` undoes the write, re-raises, and leaves the
@@ -285,6 +306,11 @@ the version the client saw:
 ```ruby
 rescue_from Facet::StaleObjectError, with: :conflict   # render 409
 ```
+
+SQLite has no row locks: a write transaction (`BEGIN IMMEDIATE`) holds the
+database's write lock, so `relation.lock` is accepted and changes nothing,
+`record.lock!` reloads the record, and `with_lock` is a transaction that
+reloads it first. Isolation levels (`isolation:`) are ignored.
 
 ## Pagination
 
@@ -344,6 +370,32 @@ stops that field's other rules. The result is the same `Facet::Errors` a
 model has (`to_h`, `full_messages`, `[]`, `any?`, `as_json`).
 
 ## Migrations
+
+Migrations are written as in Rails 8, one class per file named
+`<version>_<name>.rb`:
+
+```ruby
+class CreateBooks < ActiveRecord::Migration[8.0]
+  def change
+    create_table :books do |t|
+      t.string :title, null: false, limit: 120
+      t.references :author, foreign_key: true
+      t.virtual :slug, type: :string, as: "lower(title)", stored: true
+      t.check_constraint "length(title) > 0", name: "title_present"
+      t.timestamps
+    end
+    change_table :authors do |t|
+      t.rename :bio, :biography
+      t.integer :rank, default: 0
+    end
+  end
+end
+```
+
+`facet build` drops the `[8.0]` and registers each class with the version
+from its file name (and turns Facet's older block form, below, into the
+same kind of class). `db:schema:dump` writes Rails' `db/schema.rb`; the
+next `facet build` compiles it in, for `db:schema:load`.
 
 ```ruby
 Facet.migration 20261222120000, "create books" do      # reversible: db:rollback undoes it
@@ -420,18 +472,123 @@ runs each `Facet.seed` block in a transaction. Write seeds with
 `find_or_create_by` (and `exists?` before `<<`) and running them twice
 changes nothing.
 
-## Limitations
+## Active Record compatibility
 
-* SQLite only. One connection per process (WAL mode).
-* `has_one :through`, `source_type:` on polymorphic through, and
-  `default_scope` are not implemented; scopes declared in a parent class
-  are not inherited by subclasses (declare them on the model).
-* A scope whose body returns `nil` returns `nil` (not `all`).
-* `joins` does not alias tables, so joining the same table twice (or a
-  self-referential association) needs a string join.
-* `includes` always preloads with separate queries (no single-query
-  `eager_load` with conditions on the included table; use `joins` for
-  conditions and `includes` for loading).
-* Enum `changes` report the stored integers, not the labels.
-* Records loaded with `select` simply lack the other attributes (no
-  MissingAttributeError).
+What Facet::Record does of Active Record's public API (Rails 8), checked
+by `test/active_record_parity_test.rb` against `examples/parity` (a
+Rails-style app) and by `test/record_feature_test.rb` against
+`examples/library`. "Done" means the Rails code works as written and
+behaves as in Rails (on SQLite); notes give the differences.
+
+| Area | API | Status | Notes |
+|---|---|---|---|
+| Models | `class ApplicationRecord < ActiveRecord::Base; primary_abstract_class; end`, `self.abstract_class = true`, `self.table_name =` | Done | `ActiveRecord::Base` is `Facet::Record`. |
+| Querying | `where` with values, ranges (`a..b`, `a..`, `...b`), arrays (with `nil`), `nil`, records and associations (`where(author: a)`, polymorphic), joined-table hashes (`where(posts: { published: true })`), SQL with `?` (arrays expand) or `:named` binds, `["sql", binds]` | Done | `normalizes` and deterministic `encrypts` apply to hash conditions. |
+| | `where.not` (NAND: `NOT (a AND b)`), `where.missing`, `where.associated`, `or`, `and`, `merge`, `excluding`/`without`, `invert_where`, `rewhere` | Done | `merge` replaces equality conditions on the same column (Rails 7+). |
+| | `order` (symbols, hashes, strings, `Arel.sql`), `reorder`, `reverse_order`, `in_order_of` (`filter:`), `limit`, `offset`, `distinct`, `none`, `select` (aliases give readers: `select("... AS n").first.n`), `reselect`, `group`/`regroup`, `having`, `unscope`, `only`, `from`, `with`/`with_recursive` (CTEs), `annotate`, `create_with`, `references`, `optimizer_hints` | Done | `none` runs no query. `optimizer_hints` is accepted and ignored. |
+| | `first`/`last`/`take` (with `n`), `second`…`fifth`, `forty_two`, `second_to_last`, `third_to_last`, `!` forms, `sole`, `find_sole_by`, `find(id)`, `find(*ids)`, `find([ids])`, `find("12-slug")`, `find_by(hash or sql)`, `find_by!`, `exists?(id / hash / array / false)` | Done | |
+| | `count`, `count(:col)`, `distinct.count(:col)`, `sum`, `average`, `minimum`, `maximum`, `calculate`, `pluck` (several columns), `pick`, `ids`, `group(...).count/sum/...` (a Hash; `order("count_all DESC")`) | Done | |
+| | `to_sql`, `explain`, `load`/`reload`/`loaded?`, `scoping`, `find_each`/`find_in_batches`/`in_batches` (`start:`, `finish:`, `order:`), `page`/`per` | Done | `explain` is SQLite's `EXPLAIN QUERY PLAN`. |
+| | `readonly`, `strict_loading` | Done | Readonly records raise `ReadOnlyRecord` on save/destroy; strict ones raise `StrictLoadingViolationError` on a lazy association load. |
+| | `lock`, `lock!`, `with_lock` | Done (SQLite) | No row locks in SQLite: see "Transactions and locking". |
+| | `extending` | Not possible | Adds methods to one relation at run time (see below). |
+| Persistence | `new`/`create`/`create!` (attribute hashes, arrays, blocks), `save`/`save!` (`validate:`, `context:`, `touch:`), `update`/`update!`, `update_attribute`, `update_column(s)`, `destroy`/`destroy!`, `delete`, `reload`, `touch` (`time:`), `toggle!`, `increment!`/`decrement!` (`touch:`) | Done | |
+| | `Model.update(id, attrs)`, `Model.destroy(id)`, `Model.delete(id)`, `update_all` (hash, SQL, `["sql", binds]`), `delete_all`, `destroy_all`, `delete_by`, `destroy_by`, `touch_all`, `update_counters`, `increment_counter`, `reset_counters` | Done | |
+| | `insert`, `insert!`, `insert_all`, `insert_all!`, `upsert`, `upsert_all` (`unique_by:`, `returning:`, `update_only:`, `record_timestamps:`) | Done | Return an `ActiveRecord::Result`; `on_duplicate:` with raw SQL is not supported. |
+| | `becomes`/`becomes!`, `dup`, `clone`, `frozen?` after destroy (writes raise `FrozenError`), `readonly?`/`readonly!`, `new_record?`, `persisted?`, `destroyed?`, `previously_new_record?`, `previously_persisted?` | Done | |
+| | `attributes`, `attributes=`/`assign_attributes` (unknown keys raise `UnknownAttributeError`), `read_attribute`/`write_attribute`/`[]`, `attribute_before_type_cast`/`x_before_type_cast`, `slice`, `values_at`, `has_attribute?`, `attribute_present?`, `attribute_names`, `column_names`, `columns_hash`, `human_attribute_name`, `model_name` | Done | |
+| | `cache_key`, `cache_version`, `cache_key_with_version`, `to_param`, `to_key`, `==`/`eql?`/`hash` | Done | `cache_version` has second precision (timestamps are stored to the second). |
+| Dirty tracking | `changed?`, `changed`, `changes`, `x_changed?(from:, to:)`, `x_was`, `x_change`, `x_in_database`, `will_save_change_to_x?`, `saved_change_to_x?`, `saved_changes`, `x_before_last_save`, `x_previously_changed?`, `restore_attributes`, `clear_changes_information`, in-place changes of serialized attributes | Done | Enum `changes` report the stored values, not the labels. |
+| Attributes | `attribute :x, :type, default:` (value or lambda), virtual attributes, custom types (`ActiveRecord::Type::Value` with `cast`/`serialize`/`deserialize`, `ActiveRecord::Type.register`) | Done | |
+| | `serialize :x, coder: JSON` (`type: Hash/Array`), `store :x, accessors:`, `store_accessor` (`prefix:`/`suffix:`), `normalizes` (`apply_to_nil:`, `normalize_value_for`), `alias_attribute`, `attr_readonly` | Done | Coders: JSON only (no YAML in the binary). |
+| | `has_secure_password` (`password_challenge`, `authenticate_x`, `password_reset_token`), `has_secure_token` (`regenerate_x`), `generates_token_for`/`find_by_token_for`, `signed_id`/`find_signed`/`find_signed!` | Done | bcrypt digests. Tokens are signed with SECRET_KEY_BASE (Rails' MessageVerifier format is not reproduced). |
+| | `encrypts` (`deterministic:`), `encrypted_attribute?`, `ciphertext_for` | Done | AES-256-GCM with a key derived from SECRET_KEY_BASE; the stored format is Facet's, not Rails' (`facet1:iv.ciphertext`). |
+| | `enum` (array/hash, integer or string values, `prefix:`, `suffix:`, `scopes: false`, `instance_methods: false`, `default:`, `validate: true`) | Done | |
+| Associations | `belongs_to` (required by default, `optional:`, polymorphic, `counter_cache:`, `touch:` incl. a column, `primary_key:`, `foreign_key:`, `class_name:`, `inverse_of:`, `dependent:`, scope lambdas), `has_one`, `has_many`, `has_and_belongs_to_many`, `through:` chains, `has_one :through`, `source:`, `source_type:`, `as:` | Done | `inverse_of` must be declared (no automatic inverse detection). `dependent: :destroy_async` destroys at once. |
+| | `dependent:` `:destroy`, `:delete_all`, `:delete`, `:nullify`, `:restrict_with_error`, `:restrict_with_exception` | Done | `dependent:` runs after the model's own `before_destroy` callbacks (as Rails does with `prepend: true` on them). |
+| | Collections: `<<`/`push`/`concat`, `build`/`new`, `create`/`create!`, `delete`, `destroy`, `delete_all`, `destroy_all`, `clear`, `replace`, `x=`, `x_ids`/`x_ids=`, `size`/`count`/`length`/`empty?`/`any?`/`exists?`/`include?`, `find`, `where` and scopes, `reload`, `reset` | Done | Records built on an unsaved owner are saved with it. |
+| | Singular: `build_x`, `create_x`, `create_x!`, `reload_x`, `reset_x`, `x_changed?`, `x_previously_changed?`; `AssociationTypeMismatch` | Done | |
+| | `accepts_nested_attributes_for` (`allow_destroy:`, `reject_if:` incl. `:all_blank`, `limit:`, `update_only:`), autosave, `validates_associated` | Done | Child errors appear as `comments.body`, as in Rails. |
+| | `delegated_type`, single-table inheritance (`type`, `sti_name`, `base_class`, subclass scoping, `becomes`) | Done | |
+| | Association extensions (`has_many :x do ... end`, `extend:`) | Not possible | See below. |
+| Scopes | `scope` (with arguments), class methods chained on relations, `default_scope` (also on `new`), `unscoped` (with a block), `scoping` | Done | `default_scope` `all_queries:` is ignored. |
+| Callbacks | `before/after/around` `_validation/_save/_create/_update/_destroy`, `after_initialize`, `after_find`, `after_touch`, `after_commit` (`on:`), `after_create/update/destroy/save_commit`, `after_rollback`; symbols, blocks and lambdas; `if:`/`unless:` (symbols, lambdas, arrays), `on:`, `prepend: true`, `throw :abort`, `skip_callback` | Done | `after_commit` runs once per save (Rails runs it once per record per transaction). |
+| Validations | `presence`, `absence`, `length` (`in:`/`within:`/`is:`, custom messages), `format` (`with:`/`without:`), `numericality` (all options, raw value), `inclusion`, `exclusion`, `uniqueness` (`scope:`, `case_sensitive:`, `conditions:`), `confirmation`, `acceptance`, `comparison`, `validates_associated`, `validates_with`, `validates_each`, `validate :m` / `validate do`, custom `EachValidator`s (`validates :x, email: true`), `validates!` | Done | |
+| | Options `on:`, `if:`, `unless:`, `allow_nil:`, `allow_blank:`, `strict:`, `message:` (String/Symbol with `%{value}`, `%{count}`, `%{attribute}`) | Done | `message:` as a Proc is not supported. |
+| | `errors.add/[]/messages/details/full_messages/full_messages_for/where/of_kind?/added?/each/delete/import/merge!/to_hash`, I18n (`activerecord.errors.models...`, `activerecord.attributes...`, `errors.format`) | Done | `errors.messages`/`details` are keyed as the attributes were declared (Symbols); `errors.to_h` keeps Facet's String keys. |
+| Transactions | `transaction` (`requires_new:`), `ActiveRecord::Rollback`, savepoints, `after_commit`/`after_rollback`, optimistic locking (`lock_version`, `StaleObjectError`) | Done | `isolation:` is ignored (SQLite is serializable). |
+| Migrations | `class X < ActiveRecord::Migration[8.0]` with `change`, `up`/`down`, `reversible`, `revert` (block or migration); `create_table` (`id:`, `primary_key:`, `force:`), every column type and `null`/`default` (incl. SQL lambdas)/`limit`/`index:`/`unique:`/`collation:`, `t.references` (`polymorphic:`, `foreign_key:`), `t.timestamps`, `t.index`, `t.check_constraint`, `t.virtual` (generated columns), `change_table` (`t.remove/rename/change/...`), `add/remove/rename_column`, `add/remove/rename_index` (`where:`), `add/remove_reference`, `add/remove_timestamps`, `add/remove_foreign_key`, `add/remove_check_constraint`, `change_column(_default/_null)`, `create/drop_join_table`, `rename_table`, `execute`, `say_with_time` | Done | `comment:`/`precision:`/`scale:` are accepted and ignored (SQLite); decimals are REAL (Float). |
+| | `db:migrate` (`VERSION=`), `db:rollback` (`STEP=`), `db:migrate:redo`, `db:migrate:up/down VERSION=`, `db:migrate:status`, `db:schema:dump` (Rails' `db/schema.rb`, and `db/schema.sql`), `db:schema:load`, `db:structure:dump`, `db:seed`, `db:setup`, `db:reset`, `db:version` | Done | `db:schema:load` loads the `db/schema.rb` that was compiled into the binary (run `facet build` after dumping). |
+| Errors | `RecordNotFound`, `RecordInvalid` (`#record`), `RecordNotSaved`, `RecordNotDestroyed`, `RecordNotUnique`, `NotNullViolation`, `InvalidForeignKey`, `CheckViolation`, `StatementInvalid`, `StaleObjectError`, `ReadOnlyRecord`, `StrictLoadingViolationError`, `AssociationTypeMismatch`, `DeleteRestrictionError`, `SoleRecordExceeded`, `UnknownAttributeError`, `NestedAttributes::TooManyRecords`, `ActiveModel::StrictValidationFailed`, `ActiveRecord::Rollback` | Done | All `ActiveRecord::*` names are constant aliases of `Facet::*` classes. A UNIQUE violation during `save` raises `RecordNotUnique` (as in Rails). |
+| Connection | `ActiveRecord::Base.connection.execute/exec_query/select_value/select_values/select_rows/select_one/quote/tables/table_exists?/transaction` | Done | A thin adapter over `Facet::DB`. |
+| Active Support | `blank?`, `present?`, `presence`, `squish`, `5.minutes`/`1.hour`/... | Done | Loaded only when app code uses them (reopening core classes widens every dynamic call). |
+
+## Differences from Active Record
+
+What cannot work under Spinel's whole-program, ahead-of-time compilation,
+or works differently on purpose. `facet build` refuses the first group
+in app code (`app/`, `lib/`) with a `file:line` message, rather than
+letting it fail at run time.
+
+Not possible (the build fails with `file:line`):
+
+* **Methods made or looked up at run time**: `send`/`public_send`/`__send__`
+  with a computed name (`Model.send(params[:x])`), `method_missing`,
+  `respond_to_missing?`, `define_method`, `instance_variable_get/set`,
+  `const_get`, `constantize`, `eval`, `class_eval`/`module_eval`,
+  `instance_eval` with a string, `class << obj`. Spinel compiles every
+  method call ahead of time; a computed name, a method that does not exist
+  in the source, or code in a string has nothing to compile to. A
+  computed `send` (or `to_sym`, below) would also switch the whole program
+  to dynamic dispatch. Rails' own uses of these (attribute methods,
+  dynamic finders, association methods, callbacks by name, scopes) are
+  generated as plain Ruby by `facet build` instead.
+* **`String#to_sym`/`intern` on run-time strings**: every String literal
+  would become a possible method name (and Spinel links its slower
+  threaded runtime). Facet keys errors, attributes and callbacks by
+  String; Symbols given in model code are kept as given.
+* **Relation and association extensions**: `relation.extending(Module)`,
+  `extending do ... end`, `has_many :x do ... end`, `has_many :x,
+  extend: M` add methods to one object at run time. Write a scope or a
+  class method (they chain on relations and associations).
+* **Reopening a model or framework class at run time** (outside the
+  source): the program is fixed when it is compiled.
+
+Works differently:
+
+* **Dates and times are Strings.** `datetime`/`date`/`time` columns are
+  read as the UTC text SQLite stores (`"2026-12-22 10:00:00"`), not
+  `ActiveSupport::TimeWithZone`; assigning a `Time` stores it as UTC
+  text. Parsing every timestamp into a Time on read would cost a
+  measurable share of a page (and `require "time"` is excluded from
+  Facet); comparisons, ordering and `where(created_at: a..b)` work on
+  the text form. Use `Facet::I18n.l` / `Facet.to_time` to format or parse.
+* **Decimals are Floats** (SQLite REAL); there is no BigDecimal.
+* **SQLite only**, one connection per worker process; no multiple
+  databases, sharding, replicas or `connects_to`. No row locks (see
+  "Transactions and locking"); isolation levels are ignored.
+* **Integer primary keys named `id`.** `primary_key:` works on
+  associations, but a model's own primary key is `id` (no composite keys,
+  no `self.primary_key = "uuid"`).
+* **`inverse_of:` must be declared**: Active Record's automatic inverse
+  detection is not done (it would add work to every association read in
+  the hot path).
+* **Unselected attributes read as `nil`** (no `MissingAttributeError`).
+* **Blocks and lambdas in models become methods at build time**: the
+  block's body is copied into a generated method (its `self` is the
+  record, or the relation for association scopes and `default_scope`), so
+  it cannot close over local variables of the class body.
+* **Migrations** in the block form (`Facet.migration ... do`) and in the
+  class form are both compiled into the binary; there is no `db/migrate`
+  directory read at run time. `db:schema:load` loads the `db/schema.rb` of
+  the build.
+* **`t.references`** defaults to `null: false` with a cascading foreign
+  key, and `t.timestamps` to nullable columns (Facet's defaults).
+* **Encryption and token formats** are Facet's own (AES-256-GCM,
+  HMAC-SHA256 keyed by SECRET_KEY_BASE): values encrypted by a Rails app
+  cannot be read, nor the other way round.
+* **`includes`** always preloads with separate queries (`eager_load`
+  with conditions on the included table needs `joins` for the conditions);
+  `joins` does not alias tables (joining a table twice needs a string join).
+* **A scope body that returns `nil`** returns `nil` (Rails returns `all`).
+
