@@ -120,11 +120,21 @@ module Facet
     #: (Integer, String) -> void
     def self.write(lvl, msg)
       return if lvl < $facet_log_level
+      # Telemetry: the line also goes to the shared log ring (the
+      # dashboard's Logs page), and carries the current request id.
+      rid = ""
+      if $facet_telemetry
+        rid = Telemetry.log_line(lvl, msg)
+        msg = Telemetry.filter_secrets(msg) # no password=/token=/secret= values in the log either
+      end
       if $facet_log_json
-        line = JSON.generate({ "time" => timestamp, "level" => NAMES[lvl].to_s, PID_KEY => Native.facet_getpid, "msg" => msg })
-        $stderr.write(line + "\n")
+        h = { "time" => timestamp, "level" => NAMES[lvl].to_s, PID_KEY => Native.facet_getpid, "msg" => msg }
+        h["request_id"] = rid unless rid.empty?
+        $stderr.write(JSON.generate(h) + "
+")
       else
         tag = lvl == INFO ? "" : NAMES[lvl].to_s.upcase + " "
+        tag = "[#{rid}] #{tag}" unless rid.empty?
         $stderr.write("#{Time.now.strftime("%H:%M:%S")} [facet #{Native.facet_getpid}] #{tag}#{msg}\n")
       end
     end
@@ -133,6 +143,7 @@ module Facet
     # token of safe characters, else "<random per process>-<counter>".
     #: (Facet::Request) -> String
     def self.request_id(req)
+      return Telemetry.request_id if $facet_telemetry && Telemetry.active? # telemetry hook: one id for logs and traces
       given = req["x-request-id"]
       return given if given && !given.empty? && given.size <= 128 && given.match?(/\A[A-Za-z0-9_.:\-]+\z/)
       if $facet_rid_prefix.empty?
@@ -150,12 +161,12 @@ module Facet
         h = { "time" => timestamp, "level" => "info", PID_KEY => Native.facet_getpid, "request_id" => rid,
               "method" => req.request_method, "path" => req.path, "status" => res.status, "duration_ms" => ms }
         q = req.query_string
-        h["query"] = q unless q.empty?
+        h["query"] = Telemetry.filter_secrets(q) unless q.empty?
         ua = req["user-agent"]
         h["user_agent"] = ua unless ua.nil?
         $stderr.write(JSON.generate(h) + "\n")
       else
-        write(INFO, "#{req.request_method} #{req.target} -> #{res.status} (#{ms}ms) [#{rid}]")
+        write(INFO, "#{req.request_method} #{req.query_string.empty? ? req.target : req.path + "?" + Telemetry.filter_secrets(req.query_string)} -> #{res.status} (#{ms}ms) [#{rid}]")
       end
     end
   end

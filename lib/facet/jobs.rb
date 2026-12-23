@@ -215,7 +215,9 @@ module Facet
 
   module Jobs
     COLUMNS = [["queue", "TEXT NOT NULL DEFAULT 'default'"], ["priority", "INTEGER NOT NULL DEFAULT 0"],
-               ["unique_key", "TEXT"], ["failed_at", "INTEGER"]]
+               ["unique_key", "TEXT"], ["failed_at", "INTEGER"], ["started_at", "INTEGER"], ["backtrace", "TEXT"]]
+    # Finished jobs kept for the dashboard (while telemetry is on).
+    DONE_KEEP = 1000
 
     def self.setup!
       DB.execute(<<~SQL)
@@ -238,6 +240,14 @@ module Facet
       end
       DB.execute("CREATE INDEX IF NOT EXISTS index_facet_jobs_ready ON facet_jobs (status, run_at)")
       DB.execute("CREATE TABLE IF NOT EXISTS facet_job_locks (key TEXT PRIMARY KEY, job_id INTEGER, expires_at INTEGER NOT NULL)")
+      # Paused queues (the runner skips them) and recently finished jobs.
+      DB.execute("CREATE TABLE IF NOT EXISTS facet_job_queues (queue TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0)")
+      DB.execute(<<~SQL)
+        CREATE TABLE IF NOT EXISTS facet_jobs_done (
+          id INTEGER PRIMARY KEY, class_name TEXT NOT NULL, queue TEXT NOT NULL, args TEXT NOT NULL,
+          attempts INTEGER NOT NULL, created_at INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
+        )
+      SQL
       $facet_jobs_ready = true
     end
 
@@ -284,6 +294,7 @@ module Facet
                  [class_name, json, run_at, now, queue.to_s, priority.to_i, key])
       id = DB.synchronize { DB.conn.last_insert_row_id }
       DB.execute("UPDATE facet_job_locks SET job_id = ? WHERE key = ?", [id, key]) if key
+      Telemetry.job_enqueued(class_name, queue.to_s) if $facet_telemetry # telemetry hook
       id
     end
 
@@ -343,7 +354,8 @@ module Facet
 
     def self.claim_sql
       order = queue_order
-      sql = +"SELECT id, class_name, args, attempts, queue, unique_key FROM facet_jobs WHERE status = 'ready' AND run_at <= ?"
+      sql = +"SELECT id, class_name, args, attempts, queue, unique_key, created_at FROM facet_jobs WHERE status = 'ready' AND run_at <= ?"
+      sql << " AND queue NOT IN (SELECT queue FROM facet_job_queues WHERE paused = 1)"
       return sql + " ORDER BY priority, run_at, id LIMIT 1" if order.empty?
       named = order.reject { |q| q == "*" }
       quoted = named.map { |q| "'" + q.gsub("'", "''") + "'" }
@@ -355,14 +367,18 @@ module Facet
     end
 
     # Claims and runs one due job; answers false when there was none.
+    # (The runner's own bookkeeping SQL is kept out of the telemetry:
+    # $facet_tm_quiet; the job's queries are in its trace.)
     def self.work_one
       now = Time.now.to_i
+      $facet_tm_quiet = true
       rows = DB.execute(claim_sql, [now])
       return false if rows.empty?
       row = rows[0]
       id = row["id"].to_i
       # The claim is a compare-and-set, so two runners never take one job.
-      DB.execute("UPDATE facet_jobs SET status = 'running' WHERE id = ? AND status = 'ready'", [id])
+      started = (Time.now.to_f * 1000).to_i
+      DB.execute("UPDATE facet_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
       claimed = DB.synchronize { DB.conn.changes }
       return true if claimed == 0
       cname = row["class_name"].to_s
@@ -370,35 +386,61 @@ module Facet
       ukey = row["unique_key"].to_s
       attempts = row["attempts"].to_i + 1
       job = Facet.facet_job_for(cname)
+      Telemetry.job_start(cname, queue, id, attempts) if $facet_telemetry # telemetry hook: job trace
+      $facet_tm_quiet = false
       begin
         raise Error, "unknown job class #{cname} (not compiled into this binary)" if job.nil?
         execute(job, JSON.parse(row["args"].to_s), id, queue, attempts)
+        $facet_tm_quiet = true
         DB.execute("DELETE FROM facet_jobs WHERE id = ?", [id])
         unlock(ukey)
+        if $facet_telemetry
+          begin
+            record_done(id, cname, queue, row["args"].to_s, attempts, row["created_at"].to_i, started)
+          rescue => e2
+            Facet.log_error(e2, "job history")
+          end
+          Telemetry.job_stop(cname, queue, attempts, 0) # telemetry hook
+        end
       rescue => e
+        $facet_tm_quiet = true
         rule = job.nil? ? ["retry", 1, 0] : job.facet_rule_for(e)
         msg = "#{e.class}: #{e.message}"
+        bt = (e.backtrace || []).first(15).join("\n")
         max = rule[1].to_i
         if rule[0] == "discard"
           DB.execute("DELETE FROM facet_jobs WHERE id = ?", [id])
           unlock(ukey)
           Facet.log("job #{cname}##{id} discarded: #{msg}")
+          Telemetry.job_failed(e, cname, queue, attempts, 3, 0) if $facet_telemetry # telemetry hook
         elsif attempts >= max
-          DB.execute("UPDATE facet_jobs SET status = 'dead', attempts = ?, last_error = ?, failed_at = ? WHERE id = ?",
-                     [attempts, msg, Time.now.to_i, id])
+          DB.execute("UPDATE facet_jobs SET status = 'dead', attempts = ?, last_error = ?, failed_at = ?, backtrace = ? WHERE id = ?",
+                     [attempts, msg, Time.now.to_i, bt, id])
           unlock(ukey)
           Facet.log("job #{cname}##{id} failed for good after #{attempts} attempts: #{msg}")
+          Telemetry.job_failed(e, cname, queue, attempts, 2, 0) if $facet_telemetry # telemetry hook
         else
           delay = backoff(rule[2].to_i, attempts)
-          DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = ?, last_error = ?, run_at = ? WHERE id = ?",
-                     [attempts, msg, Time.now.to_i + delay, id])
+          DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = ?, last_error = ?, run_at = ?, backtrace = ? WHERE id = ?",
+                     [attempts, msg, Time.now.to_i + delay, bt, id])
           Facet.log("job #{cname}##{id} failed (attempt #{attempts}/#{max}), retrying in #{delay}s: #{msg}")
+          Telemetry.job_failed(e, cname, queue, attempts, 1, delay) if $facet_telemetry # telemetry hook
         end
       end
       true
+    ensure
+      $facet_tm_quiet = false
+    end
+
+    # A finished job, kept (the newest DONE_KEEP) for the dashboard.
+    def self.record_done(id, cname, queue, args, attempts, created_at, started_ms)
+      DB.execute("INSERT OR REPLACE INTO facet_jobs_done (id, class_name, queue, args, attempts, created_at, started_at, finished_at) " \
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [id, cname, queue, args, attempts, created_at, started_ms, (Time.now.to_f * 1000).to_i])
+      DB.execute("DELETE FROM facet_jobs_done WHERE id <= ?", [id - DONE_KEEP]) if id % 100 == 0
     end
 
     def self.run_hooks
+      $facet_tm_quiet = true # framework bookkeeping, not app SQL (telemetry)
       RUNNER_HOOKS.each do |h|
         begin
           h.call
@@ -455,7 +497,7 @@ module Facet
           "args" => r["args"].to_s, "attempts" => r["attempts"].to_i, "error" => r["last_error"].to_s,
           "failed_at" => r["failed_at"].to_i }
       end
-      { "counts" => totals, "queues" => queues, "failed" => failed }
+      { "counts" => totals, "queues" => queues, "failed" => failed, "paused" => paused_queues }
     end
 
     def self.retry_job(id)
@@ -467,6 +509,154 @@ module Facet
     def self.discard_job(id)
       DB.execute("DELETE FROM facet_jobs WHERE id = ? AND status <> 'running'", [id.to_i])
       DB.synchronize { DB.conn.changes } > 0
+    end
+
+    # Every failed job (of one queue, or all) back to ready; answers how many.
+    def self.retry_all_failed(queue = "")
+      if queue.to_s.empty?
+        DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = 0, run_at = ?, failed_at = NULL WHERE status = 'dead'", [Time.now.to_i])
+      else
+        DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = 0, run_at = ?, failed_at = NULL WHERE status = 'dead' AND queue = ?",
+                   [Time.now.to_i, queue.to_s])
+      end
+      DB.synchronize { DB.conn.changes }
+    end
+
+    # Every failed job (of one queue, or all) deleted; answers how many.
+    def self.discard_all_failed(queue = "")
+      if queue.to_s.empty?
+        DB.execute("DELETE FROM facet_jobs WHERE status = 'dead'")
+      else
+        DB.execute("DELETE FROM facet_jobs WHERE status = 'dead' AND queue = ?", [queue.to_s])
+      end
+      DB.synchronize { DB.conn.changes }
+    end
+
+    # A paused queue keeps its jobs; the runner takes none of them until
+    # it is resumed. Jobs already running finish.
+    def self.pause_queue(queue)
+      ensure_setup
+      DB.execute("INSERT INTO facet_job_queues (queue, paused) VALUES (?, 1) ON CONFLICT(queue) DO UPDATE SET paused = 1", [queue.to_s])
+      true
+    end
+
+    def self.resume_queue(queue)
+      ensure_setup
+      DB.execute("UPDATE facet_job_queues SET paused = 0 WHERE queue = ?", [queue.to_s])
+      true
+    end
+
+    def self.paused_queues
+      ensure_setup
+      DB.execute("SELECT queue FROM facet_job_queues WHERE paused = 1 ORDER BY queue").map { |r| r["queue"].to_s }
+    end
+
+    STATES = %w[ready scheduled running failed done]
+
+    # Jobs in one state (ready, scheduled, running, failed, done), newest
+    # first, optionally of one queue.
+    def self.list(state, queue = "", limit = 50)
+      ensure_setup
+      now = Time.now.to_i
+      q = queue.to_s
+      qsql = q.empty? ? "" : " AND queue = ?"
+      if state == "done"
+        sql = "SELECT id, class_name, queue, args, attempts, created_at, started_at, finished_at FROM facet_jobs_done WHERE 1 = 1" + qsql +
+              " ORDER BY finished_at DESC LIMIT #{limit.to_i}"
+        rows = q.empty? ? DB.execute(sql) : DB.execute(sql, [q])
+        return rows.map { |r| job_row(r, "done") }
+      end
+      cond = case state
+             when "scheduled" then "status = 'ready' AND run_at > #{now}"
+             when "running" then "status = 'running'"
+             when "failed" then "status = 'dead'"
+             else "status = 'ready' AND run_at <= #{now}"
+             end
+      order = state == "failed" ? "failed_at DESC, id DESC" : state == "scheduled" ? "run_at, id" : "priority, run_at, id"
+      sql = "SELECT id, class_name, queue, args, attempts, created_at, run_at, started_at, failed_at, last_error, priority, status " \
+            "FROM facet_jobs WHERE #{cond}#{qsql} ORDER BY #{order} LIMIT #{limit.to_i}"
+      rows = q.empty? ? DB.execute(sql) : DB.execute(sql, [q])
+      rows.map { |r| job_row(r, state) }
+    end
+
+    # One job by id (waiting, running, failed or recently done), or nil.
+    def self.find(id)
+      ensure_setup
+      rows = DB.execute("SELECT id, class_name, queue, args, attempts, created_at, run_at, started_at, failed_at, last_error, " \
+                        "backtrace, priority, status FROM facet_jobs WHERE id = ?", [id.to_i])
+      unless rows.empty?
+        r = rows[0]
+        st = r["status"].to_s
+        state = st == "dead" ? "failed" : st == "running" ? "running" : r["run_at"].to_i > Time.now.to_i ? "scheduled" : "ready"
+        h = job_row(r, state)
+        h["backtrace"] = r["backtrace"].to_s
+        return h
+      end
+      rows = DB.execute("SELECT id, class_name, queue, args, attempts, created_at, started_at, finished_at FROM facet_jobs_done WHERE id = ?", [id.to_i])
+      rows.empty? ? nil : job_row(rows[0], "done")
+    end
+
+    # A row as a Hash of Strings (the dashboard's view of a job).
+    def self.job_row(r, state)
+      h = { "state" => state }
+      h["id"] = r["id"].to_s
+      h["class"] = r["class_name"].to_s
+      h["queue"] = r["queue"].to_s
+      h["args"] = r["args"].to_s
+      h["attempts"] = r["attempts"].to_s
+      h["created_at"] = r["created_at"].to_s
+      h["run_at"] = r["run_at"].to_s
+      h["started_at"] = r["started_at"].to_s
+      h["failed_at"] = r["failed_at"].to_s
+      h["finished_at"] = r["finished_at"].to_s
+      h["error"] = r["last_error"].to_s
+      h["priority"] = r["priority"].to_s
+      h["backtrace"] = ""
+      h
+    end
+
+    # Per queue: [ready, scheduled, running, failed, done in the last hour,
+    # paused (0/1)], every queue that has jobs or is paused.
+    def self.queue_stats
+      ensure_setup
+      now = Time.now.to_i
+      out = { "" => [0] }
+      out.clear
+      DB.execute("SELECT queue, status, run_at > ? AS later, COUNT(*) AS n FROM facet_jobs GROUP BY queue, status, later", [now]).each do |r|
+        q = r["queue"].to_s
+        a = out[q] || [0, 0, 0, 0, 0, 0]
+        out[q] = a
+        st = r["status"].to_s
+        i = st == "dead" ? 3 : st == "running" ? 2 : r["later"].to_i == 1 ? 1 : 0
+        a[i] = a[i] + r["n"].to_i
+      end
+      DB.execute("SELECT queue, COUNT(*) AS n FROM facet_jobs_done WHERE finished_at > ? GROUP BY queue", [(now - 3600) * 1000]).each do |r|
+        q = r["queue"].to_s
+        a = out[q] || [0, 0, 0, 0, 0, 0]
+        out[q] = a
+        a[4] = r["n"].to_i
+      end
+      paused_queues.each do |q|
+        a = out[q] || [0, 0, 0, 0, 0, 0]
+        out[q] = a
+        a[5] = 1
+      end
+      out
+    end
+
+    # Jobs finished per minute over the last hour (oldest first).
+    def self.done_per_minute(queue = "")
+      ensure_setup
+      now_min = Time.now.to_i / 60
+      counts = Array.new(60, 0)
+      sql = "SELECT finished_at / 60000 AS m, COUNT(*) AS n FROM facet_jobs_done WHERE finished_at > ?" +
+            (queue.to_s.empty? ? "" : " AND queue = ?") + " GROUP BY m"
+      binds = queue.to_s.empty? ? [(now_min - 59) * 60_000] : [(now_min - 59) * 60_000, queue.to_s]
+      DB.execute(sql, binds).each do |r|
+        i = r["m"].to_i - (now_min - 59)
+        counts[i] = r["n"].to_i if i >= 0 && i < 60
+      end
+      counts
     end
   end
 
@@ -506,6 +696,7 @@ module Facet
     end
 
     def facet_action(id)
+      return nil unless Facet.jobs_api_allowed?(self) # the dashboard's access rules, when it is compiled in
       case id
       when 0 then index
       when 1 then retry_job
@@ -531,7 +722,16 @@ module Facet
 
   CONTROLLERS["Facet::JobsController"] = JobsController
 
+  # /facet/jobs is the JSON side of the job monitor; with the operations
+  # dashboard compiled in (facet/dashboard_db) it follows the dashboard's
+  # access rules and is mounted with it.
+  def self.jobs_api_allowed?(controller)
+    true
+  end
+
+  $facet_jobs_routes = false
   if ENV["FACET_ENV"] == "development" || ENV["FACET_JOBS_DASHBOARD"] == "1"
+    $facet_jobs_routes = true
     Facet.routes do
       get "/facet/jobs", to: "facet/jobs#index"
       post "/facet/jobs/:id/retry", to: "facet/jobs#retry_job"

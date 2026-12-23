@@ -1,0 +1,418 @@
+# Telemetry, tracing and the operations dashboard
+
+Facet has Phoenix-style telemetry (events, handlers, `Telemetry.Metrics`
+metric definitions), request tracing with W3C `traceparent`, a
+LiveDashboard-style operations dashboard at `/facet/dashboard`, and a
+Horizon / Oban Web-style job monitor, all built in: no gem, no agent, no
+external service, no CDN.
+
+Everything shown is **for the whole server**: every worker process, the
+job runner and the master write their own slot of one shared-memory
+region (mapped before the supervisor forks), and whichever worker serves
+the dashboard reads and merges all of them.
+
+- [Turning it on](#turning-it-on)
+- [Events and handlers](#events-and-handlers)
+- [Metrics (`config/telemetry.rb`)](#metrics-configtelemetryrb)
+- [Tracing](#tracing)
+- [The dashboard](#the-dashboard)
+- [Jobs](#jobs)
+- [Exporters: Prometheus, console, OpenTelemetry](#exporters)
+- [Security](#security)
+- [Overhead](#overhead)
+- [How it works](#how-it-works)
+- [Limits](#limits)
+
+## Turning it on
+
+| Where | Telemetry | Dashboard |
+|---|---|---|
+| `facet server` (development build, `FACET_ENV=development`) | on | on, no login |
+| release build (`facet build`), no configuration | off | not compiled in |
+| `enabled true` in `config/telemetry.rb` | on | as below |
+| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Facet.dashboard` (or basic-auth credentials) allows, otherwise 404 |
+| `FACET_TELEMETRY=1` / `FACET_TELEMETRY=0` | forces on / off at run time | - |
+
+`facet new` writes a fully commented `config/telemetry.rb` and the
+`Facet.dashboard` lines in `config/app.rb`. `facet doctor` reports what is
+on.
+
+## Events and handlers
+
+```ruby
+# config/app.rb (or anywhere that runs at boot)
+Facet::Telemetry.attach("facet.request.stop") do |measurements, meta|
+  Facet.log("slow: #{meta["route"]}") if measurements["duration"] > 250
+end
+
+# anywhere
+Facet::Telemetry.emit("orders.placed", { "total" => 12.5 }, { "plan" => "pro" })
+Facet::Telemetry.span("charge card") { gateway.charge(order) }   # a span in the current trace
+Facet::Telemetry.traceparent    # "00-<trace id>-<span id>-01" for an outgoing call ("" outside a trace)
+Facet::Telemetry.request_id     # the current request id (X-Request-Id or the trace id)
+```
+
+Measurements are Floats (durations in milliseconds), metadata Strings.
+A handler that raises is logged and never breaks the request. Handlers run
+in the process where the event happened. When no handler and no metric is
+attached to an event, the framework does not even build its Hashes.
+
+Framework events (ids are fixed, `lib/facet/telemetry_events.rb`):
+
+| Event | Measurements | Metadata |
+|---|---|---|
+| `facet.request.start` | - | method, path |
+| `facet.request.stop` | duration | method, path, route (`GET /posts/:id`), controller, action, status, status_class |
+| `facet.request.exception` | - | kind (class), reason (filtered message), context |
+| `facet.db.query` | duration, rows | sql, operation (`SELECT`, ...) |
+| `facet.job.enqueue` | - | job, queue |
+| `facet.job.start` | attempt | job, queue |
+| `facet.job.stop` | duration, attempt | job, queue, result (`ok`, `retry`, `failed`, `discarded`) |
+| `facet.job.exception` | attempt | job, queue, kind, reason |
+| `facet.job.retry` | attempt, wait (s) | job, queue |
+| `facet.cable.connect` / `facet.cable.disconnect` | - | channel (the socket's path on connect) |
+| `facet.cable.subscribe` | - | channel |
+| `facet.cable.message` | duration | channel, action |
+| `facet.cable.broadcast` | - | stream |
+| `facet.mailer.deliver` | duration | subject |
+| `facet.cache.hit` / `facet.cache.miss` | - | key |
+| `facet.render` | duration | template |
+
+App events are declared in `config/telemetry.rb` (`event "orders.placed"`)
+or created by the first `attach` that names them.
+
+## Metrics (`config/telemetry.rb`)
+
+```ruby
+Facet.telemetry do
+  enabled true                 # default: development only
+  sample_rate 0.1              # share of traces kept (errors and slow ones always are)
+  slow_ms 500                  # "slow" request threshold
+  dashboard true               # compile the dashboard into release builds
+  prometheus true              # GET /facet/metrics
+  console every: 10            # summary line on stderr (worker 0)
+  otlp "http://127.0.0.1:4318", service: "shop", every: 10
+
+  event "orders.placed"
+  counter      "orders.count",   event: "orders.placed", tags: [:plan]
+  sum          "orders.revenue", event: "orders.placed", measurement: :total, unit: "usd"
+  last_value   "orders.last",    event: "orders.placed", measurement: :total
+  summary      "orders.items",   event: "orders.placed", measurement: :items, tags: [:plan]
+  distribution "http.latency",   event: "facet.request.stop", measurement: :duration, unit: "ms", tags: [:route]
+end
+```
+
+`facet build` reads these lines (it does not run the file: Spinel has no
+`eval`) and writes `build/telemetry.rb`: the settings, the event and metric
+tables, and one generated `case` per event that updates its metrics, for
+example
+
+```ruby
+def self.facet_metric_dispatch(id, m, meta)
+  case id
+  when 1
+    Telemetry.record_sample(5, "route=" + Telemetry.tag_value(meta, "route"), Telemetry.measurement(m, "duration"))
+  when 32
+    Telemetry.record_sample(0, "plan=" + Telemetry.tag_value(meta, "plan"), 1.0)
+  ...
+```
+
+A line it cannot read, an unknown event or a bad tag fails the build with
+`config/telemetry.rb:LINE: ...`.
+
+Kinds: `counter` (count of events), `sum`, `last_value` (newest across all
+processes), `summary` (count, sum, min, max, p50/p95/p99) and
+`distribution` (the same, exported as a histogram). Every series keeps a
+log-scale histogram with buckets √2 wide (96 buckets from 0.001 to ~2·10¹¹
+in the metric's unit); percentiles are interpolated inside the bucket and
+clamped to the observed min and max, so they are within one bucket (±19%)
+of the exact value and usually much closer (for 1..100: p50 50.4, p95
+95.3, p99 99.1). Tags: up to 4 per metric, values cut at 48 characters,
+at most 256 series per process; past that, new series are dropped.
+
+## Tracing
+
+Every request, job and WebSocket message is traced; whether its trace is
+*kept* is decided per trace:
+
+* kept if a `sample_rate` coin says so (default 10%);
+* always kept if it failed (5xx, an exception, a failed job) or took longer
+  than `slow_ms`.
+
+Every request is counted in the metrics whether or not its trace is kept.
+(An incoming `traceparent`'s sampled flag does not force keeping: reading
+it would mean handing every request's headers to C, see
+[Overhead](#overhead).)
+
+Spans: the request (root), the controller action, every SQL statement
+(fingerprinted: literals and bound values become `?`), template renders,
+cache fetches (hit or miss, with the key), mail deliveries, custom
+`Telemetry.span` blocks; for jobs the `perform` and its SQL; for cable
+messages the channel action. At most 32 spans per trace are recorded (more
+are counted as dropped).
+
+**W3C trace context.** An incoming `traceparent: 00-<trace id>-<span
+id>-<flags>` is honoured: the trace takes its id and records the caller's
+span as parent (read when the trace is kept, when a log line is written or
+when the request id or `traceparent` is asked for); `Facet::Telemetry.traceparent` gives the header to send
+downstream. **Request ids:** the client's `X-Request-Id` (letters, digits,
+`_ - . :`, up to 60 characters) or else the trace id; every log line
+written while a request is being served carries it (`[id]` in text logs,
+`"request_id"` in JSON logs), and so does `X-Request-Id` in responses when
+request logging is on.
+
+Each process keeps its newest 48 sampled traces and 32 error/slow ones.
+
+## The dashboard
+
+`/facet/dashboard` (development, or configured access in production).
+Pages, each updated once a second while open:
+
+| Page | Shows |
+|---|---|
+| Home | Facet and Spinel versions, uptime, environment, OS and load, binary size, every process (pid, state, uptime, RSS, CPU time and %, requests, 5xx, sockets, restarts, heartbeat), throughput and latency charts |
+| Metrics | windows 5 min / 15 min / 1 h (1 s points) and 24 h (1 min points): requests/s, p50/p95/p99 latency, 4xx/5xx per second, SQL/s; per-route table sortable by count, errors, time, p50/p95/p99, max; the app's metrics |
+| Requests | slow requests, failed requests, the most recent kept requests, each linked to its trace |
+| Traces | filter by route/path/name, status (errors, 2xx..5xx), kind (request, job, cable), minimum duration; detail = waterfall with nested spans |
+| Database | statement count and time, statements/s, fingerprints sortable by count/total/max/rows, SQLite file and WAL size, page size, page and free-page counts, journal mode, tables with row counts, migrations (up / pending) |
+| WebSockets | open connections and subscriptions per worker, connects, messages, broadcasts, messages/s, streams with subscriber and broadcast counts |
+| Cache | hits, misses, ratio, per-second chart, store |
+| Logs | newest lines of every process, level and text filter, with request ids |
+| Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
+| Jobs | see below |
+
+Pages are server-rendered (charts are inline SVG) and kept current by a
+`Facet::Live` component on the dashboard's own cable endpoint
+(`/facet/dashboard/cable`); the assets are `lib/facet/assets/dashboard.css`,
+`dashboard.js` and `facet.js`, embedded in the binary. If the socket is
+refused (an `ApplicationConnection#connect` that rejects anonymous sockets
+does, for example) `dashboard.js` falls back to fetching the page fragment
+every 2 seconds. The dashboard's own requests, scrapes and refreshes are
+left out of the numbers it shows.
+
+## Jobs
+
+* Runner: pid, heartbeat, jobs done and failed (all time), enqueued.
+* Jobs/s chart (done, failed), and per queue: ready, scheduled, running,
+  failed, done in the last hour, a per-minute throughput sparkline, paused
+  or running, and actions.
+* Jobs by state: ready, scheduled, running, failed, done (the newest 1,000
+  finished jobs are kept while telemetry is on), filterable by queue.
+* Job detail: class, queue, priority, attempts, arguments (secret-looking
+  keys filtered), enqueue / run-at / start / failure / finish times, wait
+  and run time, error and backtrace.
+* Actions (POST, CSRF token, confirmation): retry, discard, retry all
+  failed (all or one queue), discard all failed, pause / resume a queue (a
+  paused queue keeps its jobs; the runner takes none until it is resumed).
+* Recurring entries of `config/schedule.rb` with their next run, run count
+  and last error.
+
+`GET /facet/jobs` (JSON: counts, queues, failed jobs, paused queues, the
+schedule) and its `POST /facet/jobs/:id/retry|discard` (JSON bodies only)
+are the monitor's API. With the dashboard configured they are mounted with
+it and answer only to who may see the dashboard; without it they keep
+their old rule (development, or `FACET_JOBS_DASHBOARD=1`).
+
+The same primitives are in `Facet::Jobs`: `pause_queue`, `resume_queue`,
+`paused_queues`, `retry_all_failed(queue = "")`,
+`discard_all_failed(queue = "")`, `list(state, queue, limit)`, `find(id)`,
+`queue_stats`, `done_per_minute(queue)`.
+
+## Exporters
+
+**Prometheus** (`prometheus true` or `FACET_PROMETHEUS=1`): `GET
+/facet/metrics`, text format 0.0.4. Per process: RSS, CPU seconds,
+restarts, requests. Per route: `facet_http_requests_total`,
+`facet_http_request_errors_total{status_class}`,
+`facet_http_request_duration_seconds` (histogram, buckets at powers of two
+from 16 µs to 16.8 s). Totals: responses by status class, SQL statements
+and time, render time, jobs (enqueued, ok, failed, retries), WebSocket
+connections, subscriptions, messages, broadcasts, cache hits and misses,
+mails, uptime, versions. App metrics: counter → counter, sum → counter,
+last_value → gauge, summary → summary (0.5, 0.95, 0.99), distribution →
+histogram (powers-of-two buckets over the observed range). With
+`FACET_METRICS_TOKEN` set, scrapes need `Authorization: Bearer <token>`.
+
+**Console** (`console every: 10`): worker 0 logs one line every 10 s:
+`telemetry: 1234.5 req/s, p50<=0.21ms p95<=0.80ms p99<=1.90ms (worst second), 5xx 0, 3.2 SQL/s`.
+
+**OpenTelemetry** (`otlp "http://collector:4318", service: "shop",
+every: 10`): OTLP over HTTP with JSON bodies (`/v1/traces`, `/v1/metrics`,
+cumulative temporality), sent from the **job runner** (never from a
+request worker) every `every` seconds: the traces kept since the last
+export (spans with their parents, attributes `http.request.method`,
+`url.path`, `http.route`, `http.response.status_code`, `db.query.text`,
+`facet.request_id`) and the metrics above. It uses `facet/http_client`,
+which links OpenSSL, so only apps that configure `otlp` carry it; the
+exporter needs the job runner, so an app with no database exports nothing
+(`facet doctor` says so).
+
+## Security
+
+* **Off in production unless configured.** Release builds include the
+  dashboard only with `dashboard true`; even then it answers 404 unless one
+  of these is set, and then requires it:
+  * `Facet.dashboard authorize: ->(c) { ... }` (or a block): called with
+    the dashboard controller (`c.session`, `c.cookies`, `c.request`) on
+    every request; false → 403. Several rules must all pass.
+  * HTTP basic auth: `Facet.dashboard username:, password:`, or
+    `FACET_DASHBOARD_USER` / `FACET_DASHBOARD_PASSWORD`, or `dashboard:
+    username:/password:` in the encrypted credentials.
+  * `FACET_DASHBOARD=0` turns it off everywhere, development included.
+* Every change (job retry/discard, bulk actions, queue pause/resume) is a
+  POST with the session's CSRF token, and the page asks for confirmation.
+  The live socket only mounts what a page the user was allowed to open
+  signed (HMAC, 12-hour lifetime).
+* **Nothing secret is recorded.** No request headers are kept except
+  `traceparent` and `X-Request-Id`; no cookies, no `Authorization`, no
+  bodies, no params except the query string, in which the values of keys
+  that look secret (`password`, `passwd`, `secret`, `token`,
+  `authorization`, `api_key`, `apikey`, `cookie`, `session`, `credential`,
+  `private_key`, `otp`, as whole words or suffixes: `csrf_token`,
+  `password_confirmation`) are replaced by `[FILTERED]`. The same filter
+  runs over log lines (the dashboard's and, while telemetry is on, stderr),
+  exception messages and backtraces, custom span names, cache keys, job
+  arguments shown in the dashboard, and the `query` field of JSON request
+  logs. SQL is recorded only as fingerprints. `Facet::Telemetry.filter_secrets(s)`
+  is the filter, for your own logging.
+
+## Overhead
+
+Measured with `bench/telemetry_run.rb` (through `bench/lock.sh`) on
+`examples/hello` built by `bin/facet build examples/hello/app.rb`, 4
+workers, the Go load generator on the same machine (Apple M2, 8 cores,
+shared with other agents' work), 64 connections, 4 s cells, medians of 5
+interleaved rounds. "master" is the same app built from master (commit
+71acceb) without any telemetry code. CPU µs per request (all server
+processes) is the steadier number on a shared machine; req/s swings with
+the machine's load.
+
+Merged code, before the macOS clock change (all variants):
+
+| Variant | Pipelining | Path | req/s | CPU µs/req |
+|---|--:|---|--:|--:|
+| master (no telemetry code) | 1 | `/` | 100,131 | 14.41 |
+| telemetry off | 1 | `/` | 100,345 | 15.34 |
+| telemetry on (10% sampled) | 1 | `/` | 97,756 | 15.41 |
+| telemetry on (100% sampled) | 1 | `/` | 102,635 | 15.16 |
+| master (no telemetry code) | 1 | `/users/42` | 96,723 | 16.65 |
+| telemetry off | 1 | `/users/42` | 93,623 | 17.78 |
+| telemetry on (10% sampled) | 1 | `/users/42` | 98,750 | 16.91 |
+| telemetry on (100% sampled) | 1 | `/users/42` | 99,327 | 17.18 |
+| master (no telemetry code) | 16 | `/` | 1,295,620 | 1.75 |
+| telemetry off | 16 | `/` | 940,045 | 1.63 |
+| telemetry on (10% sampled) | 16 | `/` | 1,249,283 | 1.91 |
+| telemetry on (100% sampled) | 16 | `/` | 1,096,102 | 2.09 |
+| master (no telemetry code) | 16 | `/users/42` | 872,889 | 2.33 |
+| telemetry off | 16 | `/users/42` | 919,032 | 2.50 |
+| telemetry on (10% sampled) | 16 | `/users/42` | 902,370 | 2.90 |
+| telemetry on (100% sampled) | 16 | `/users/42` | 661,517 | 2.99 |
+
+Final code (monotonic clock from `mach_absolute_time` on macOS), pipelined:
+
+| Variant | Pipelining | Path | req/s | CPU µs/req |
+|---|--:|---|--:|--:|
+| master (no telemetry code) | 16 | `/` | 1,298,645 | 1.69 |
+| telemetry off | 16 | `/` | 1,307,106 | 1.55 |
+| telemetry on (10% sampled) | 16 | `/` | 1,049,348 | 1.76 |
+| master (no telemetry code) | 16 | `/users/42` | 915,159 | 2.61 |
+| telemetry off | 16 | `/users/42` | 878,055 | 2.56 |
+| telemetry on (10% sampled) | 16 | `/users/42` | 872,506 | 2.68 |
+
+Reading them plainly:
+
+* **Off:** the hot-path C is the same as master's but for one
+  predicted branch per hook; measured off-vs-master differences go both
+  ways (−8% to +7%), which is this machine's run-to-run noise, not a
+  cost.
+* **On, one request in flight per connection:** within that noise
+  (≈ ±1 µs on 15–17 µs).
+* **On, pipelined (the worst case: ~1.6–2.6 µs of total work per
+  request):** about +0.1–0.2 µs per request with the final code, i.e.
+  +5–14% over "off" (+3–4% over master's binary). The 3% target is met
+  for ordinary (unpipelined) traffic and not for this synthetic
+  pipelined case.
+* Keeping every trace (100% sampling) costs a further ~0.1–0.2 µs.
+
+When off, each instrumentation point is a read of one global. When on, a
+request costs three C calls into the shared region, all with integer
+arguments only (begin: one monotonic clock read, a trace id from a
+per-process xorshift generator; route: an index; end: one clock read,
+per-second counters and latency histogram, route statistics). Only when a
+trace is kept (sampled, failed, slow) are the request's header block,
+method, path and query handed to C, for `traceparent`, `X-Request-Id`, the
+recent-requests list and the trace ring. That split was measured to
+matter: while the program had a Ruby `trap`, Spinel copied every mutable
+String passed to a C function, and handing over the header block on every
+request cost more than all the rest; it also keeps all text handling off
+the per-request path now that signals are handled in C. Nothing on the per-request path allocates Ruby objects
+unless a handler or app metric listens to the request events; text is
+copied raw and made valid UTF-8 only when read back.
+
+## How it works
+
+* `lib/facet/telemetry_native.rb`: the C half, in its own `ffi_source`
+  block. One `mmap(MAP_SHARED | MAP_ANON)` region created when telemetry
+  is enabled in the master, before the supervisor forks: a header, then one
+  ~2 MB slot per worker, one for the job runner, one for the master (pages
+  are touched only as they are used). A forked child takes over its slot
+  (`Telemetry.forked`); a restarted worker gets its predecessor's slot
+  back, so counters and time series continue (its restart count goes up).
+* A slot is written only by its process: no locks, no atomics on the hot
+  path. Multi-field records (traces, recent requests, logs, errors) carry a
+  sequence number that is odd while being written; a reader copies a
+  record and keeps it only if the number did not move.
+* Per slot: counters; a per-second ring (one hour) and a per-minute ring
+  (one day, folded from the seconds once a second) of request, error, SQL,
+  job, cable, cache, mail and render counts with a latency histogram
+  (factor-2 buckets from 16 µs); per-route stats with a √2-step histogram;
+  SQL fingerprints; app metric series; two trace rings; recent requests;
+  log lines; error groups; WebSocket streams.
+* Readers (`TelemetryNative.facet_tm_*` dumps) merge all slots in C and
+  return text records; `lib/facet/telemetry_report.rb` parses them for the
+  dashboard and the exporters.
+
+Instrumentation points added to framework files (each one line, guarded
+by `$facet_telemetry`): `App#call` (start, stop), `App#dispatch` (route),
+`Controller#render_template` (render span), `Facet.log_error` (errors),
+`Logging.write` / `Logging.request_id` / `Logging.request` (log ring,
+request ids, filtering), `Supervisor#spawn` (slot), `EventLoop#tick`
+(process stats), `EventLoop#upgrade`, `#cable_subscribe_command` (confirm),
+`#cable_perform` (message traces), `#cable_drop`, `#cable_disconnected`,
+`#cable_subscribe`, `#cable_unsubscribe` (cable),
+`Facet.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
+`Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#facet_action`
+(the dashboard's access rules). SQL: `DB.execute` is wrapped
+(`telemetry_db.rb`), as `facet/events` does, and the ORM's `DB.query` /
+`DB.value` report through `DB.sql_done` once telemetry sets
+`$facet_sql_watched` (`EventBus#refresh` keeps it set; `facet/events`
+publishes only while something listens, `$facet_sql_events`). Classes reopened (no edits to
+their files): `Route` (`facet_tm_id`), `Request` (`facet_tm_headers`,
+`facet_tm_detail`: read `@raw`, `@head_off`, `@head_len`,
+`@request_method`, `@path`, `@query_string`), `Channel` / `LiveChannel`
+(`facet_tm_quiet?`), `JobsController` (`facet_dashboard_data`). The
+framework's controllers (`Facet::DashboardController`,
+`Facet::MetricsController`) carry hand-written `facet_action_id` /
+`facet_action` dispatch and register in `Facet::CONTROLLERS`.
+
+## Limits
+
+* Telemetry assumes Facet's default single-threaded workers; it is not
+  supported with `require "facet/threads"` (several event loops in one
+  process would share one slot).
+* The shared region is per server generation: a SIGHUP reload (re-exec)
+  starts from zero.
+* Traces live in memory only (per process: 48 sampled + 32 error/slow);
+  export them with OTLP to keep them.
+* The OpenTelemetry exporter runs in the job runner, so it needs an app
+  with a database; it sends JSON over HTTP (no gRPC, no protobuf).
+* App metric values are kept for the process lifetime of the master (no
+  reset), and their histograms are per series, not per time window; the
+  dashboard's time-series charts cover the framework's counters.
+* Prometheus histogram boundaries are exact powers of two; a value exactly
+  on a boundary counts in the next bucket up.
+* Presence now lives in each worker's memory, so the dashboard does not
+  list presence (it showed the old SQLite table).
+* SQL issued through `DB.execute`, `DB.query` and `DB.value` is timed;
+  schema lookups (`DB.schema_query`) and statements run directly on a
+  connection object are not.
