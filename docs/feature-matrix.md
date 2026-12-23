@@ -162,7 +162,7 @@ since carry the commit's feature name in the note.
 |---|---|---|---|---|---|
 | Unit / model tests | Minitest | PHPUnit | ExUnit | present | `facet test` |
 | Integration tests | yes | HTTP tests | ConnTest | present | in-process, real parser, CSRF checked |
-| System tests (form-driving) | Capybara | Dusk | LiveViewTest | missing | no `visit`/`fill_in`/`click_button` |
+| System tests (form-driving) | Capybara | Dusk | LiveViewTest | present | `Facet::SystemTest`: visit, fill_in, click_button, within, assert_selector (no JS) |
 | Fixtures | yes | no | no | present | YAML, associations by label |
 | Factories | gem (factory_bot) | factories | ExMachina | missing | plain helper methods only |
 

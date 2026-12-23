@@ -127,6 +127,40 @@ Expected response to be :redirect, but was 422.
 Helpers shared by all tests go in `test/test_helper.rb`, reopening
 `Facet::TestCase` (or `Facet::IntegrationTest`).
 
+### System tests (pages driven like a user, no browser)
+
+```ruby
+# test/system/notes_test.rb
+class NotesSystemTest < Facet::SystemTest
+  def test_create_a_note
+    visit "/notes"
+    click_link "New note"
+    fill_in "Title", with: "From the form"       # label text, name, id or placeholder
+    fill_in "note[body]", with: "typed"
+    check "Pinned"                               # uncheck, choose (radio), select "x", from: "Kind"
+    click_button "Create Note"                   # or click_on (a link or a button)
+    assert_current_path "/notes/#{Note.last.id}"
+    assert_text "Note was successfully created."
+    within("tbody") { click_link "Edit" }        # #id, .class, tag, [attr="v"] selectors
+    assert_selector "h1", text: "Edit", count: 1
+    assert_field "Title", with: "From the form"
+  end
+end
+```
+
+Capybara's `rack_test` driver, in Facet: `Facet::SystemTest` (an
+`IntegrationTest`, so every request helper and assertion above works too)
+reads the HTML of the current page, finds links, fields and buttons the way
+a user would (by label, text, name, id, placeholder), and submits forms
+with every field they carry: hidden fields (the form's own CSRF token and
+`_method`), text inputs, textareas, selects, checked checkboxes and radio
+buttons, and the clicked button's name. Redirects are followed, cookies
+kept. JavaScript does not run (links with `data-turbo-method` /
+`data-method` are sent with that verb, as Turbo would); test JS behaviour in
+a real browser. Also: `click_on`, `uncheck`, `choose`, `select`,
+`assert_no_text`, `assert_no_selector`, `assert_link "x", href:`,
+`assert_button`, `current_path`, `current_url`, `page_html`.
+
 ### Fixtures
 
 `test/fixtures/<table>.yml`, the common YAML subset:
