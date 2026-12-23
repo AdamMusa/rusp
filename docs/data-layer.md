@@ -1,18 +1,48 @@
 # The data layer (Facet::Record)
 
-Facet's ORM covers what Active Record, Eloquent and Ecto give you on
-SQLite. Everything below works in an app compiled by `facet build`; the
-example app `examples/library` uses all of it, and
-`test/record_feature_test.rb` drives it over HTTP.
+Facet's ORM is Active Record on SQLite: models, queries, associations,
+validations, callbacks and migrations are written exactly as in Rails 8
+(`class Post < ApplicationRecord`, `class ApplicationRecord <
+ActiveRecord::Base`, `class CreatePosts < ActiveRecord::Migration[8.0]`,
+`rescue ActiveRecord::RecordNotFound`) and behave as they do there.
+`examples/parity` is a Rails-style app covering the API, checked by
+`test/active_record_parity_test.rb`; `examples/library` and
+`test/record_feature_test.rb` cover the rest. The "Active Record
+compatibility" table at the end lists every area, and "Differences from
+Active Record" what is not possible under Spinel, and why.
 
-Spinel compiles the whole program ahead of time and has no `eval` or
-`define_method`, so `facet build` reads `db/migrate` and `app/models` and
-writes plain Ruby to `build/attributes.rb`: attribute readers/writers and
-dirty helpers, association readers/writers, enum predicates/bang
-methods/scopes, scope methods, the scope methods on relations (a dispatch
-on the relation's model), a `case` dispatch for callbacks and virtual
-writers, and the model registry (`Facet::MODEL_CLASSES["Post"] = Post`).
-No `send`, `const_get` or `method_missing` is involved for any of it.
+Spinel compiles the whole program ahead of time and has no `eval`,
+`define_method` or `instance_exec` of arbitrary blocks, so `facet build`
+does Rails' metaprogramming at build time, as plain Ruby:
+
+* it copies `app/models` to `build/models`, replacing every block or
+  lambda Active Record would run with `instance_exec` (`before_save { ... }`,
+  `if: -> { ... }`, `has_many :comments, -> { order(:id) }`,
+  `default_scope { ... }`, `validates_each ... do`, `normalizes ..., with:`,
+  `generates_token_for ... do`, `attribute ..., default: -> { ... }`,
+  `reject_if:`, uniqueness `conditions:`) with a `Facet::FnRef` naming a
+  method it generates (line numbers stay the same);
+* it reads `db/migrate` and `app/models` and writes `build/attributes.rb`:
+  attribute readers/writers/predicates and dirty helpers
+  (`title_changed?`, `title_was`, `saved_change_to_title?`,
+  `title_before_type_cast`, ...), association readers, writers and
+  builders (`build_author`, `create_author!`, `reload_author`,
+  `author_changed?`, `comment_ids=`, `comments_attributes=`), enum
+  predicates/bangs/scopes, store accessors, `alias_attribute`,
+  `has_secure_password`/`has_secure_token` methods, `delegated_type` and
+  `delegate` methods, scope methods (also on relations), readers for
+  `select("... AS alias")`, `case` dispatches for callbacks, conditions
+  and virtual writers, and the model registry
+  (`Facet::MODEL_CLASSES["Post"] = Post`);
+* it rewrites `ActiveRecord::Migration[8.0]` classes into `build/migrate`
+  (registered with the version from the file name) and compiles
+  `db/schema.rb` in, for `db:schema:load`;
+* it refuses runtime metaprogramming in app code (`send` with a computed
+  name, `method_missing`, `define_method`, `instance_variable_get`,
+  `const_get`, `constantize`, `eval`/`class_eval`, `extending`,
+  association extension blocks, `to_sym`) with a `file:line` message.
+
+No `send`, `const_get` or `method_missing` is involved at run time.
 
 ## The engine: Facet's own SQLite binding
 
