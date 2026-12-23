@@ -40,7 +40,9 @@ module LibraryChecks
     a = Author.new(pr.require(:author).permit(:name))
     nul = Author.create!(name: "admin\0x" + uid)
     back = Author.find(nul.id).name.to_s
-    { "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
+    t0 = Time.now
+    dummy = Facet::BCrypt.dummy_verify("whatever")
+    { "dummy_verify" => dummy, "dummy_cost" => Facet::BCrypt.cost($facet_bcrypt_dummy), "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
       "permitted?" => pr.require(:author).permitted?, "permit_bang" => pr.require(:author).permit!.permitted? }
   end
 

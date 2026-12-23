@@ -265,6 +265,11 @@ bytes at a time over values).
   umask, in a shared /tmp), and a request whose body fails to parse after
   large parts removes those files (they used to stay forever: a way to
   fill the disk).
+* Image variants: only raster images recognized by their first bytes
+  (PNG, JPEG, GIF, WebP, HEIC/AVIF) reach the image tool -- it also reads
+  SVG, MVG, PostScript or PDF -- with the decoder named explicitly and
+  ImageMagick resource limits (256 MiB, 64 megapixels, 16K per side)
+  against decompression bombs. Anything else answers 422.
 * Storage: blob paths are SHA-256 based, named paths drop `..`; signed
   blob URLs (HMAC from `derive_key`, expiry and disposition bound,
   constant-time check); HTML, SVG and anything not inline-safe is served
@@ -420,3 +425,15 @@ Fixed: the path search tried every ordering of the server's certificates;
 nine that sign each other meant about a million signature checks (a CPU
 attack from any server the app contacts). A chain now gets 100 signature
 checks; RSA public exponents must be odd and at most 2^33.
+
+### Passwords and login
+
+bcrypt at cost 12 (`FACET_BCRYPT_COST`), 16-byte salts from the OS CSPRNG,
+constant-time comparison; `has_secure_password` refuses passwords over 72
+bytes (bcrypt ignores the rest), as Rails 7.1. `Facet::BCrypt.dummy_verify`
+spends a bcrypt and answers false: the generated sessions controllers (and
+the examples) call it when no account matches, so a login for an unknown
+email takes as long as a wrong password and timing does not reveal which
+emails have accounts (Rails' `authenticate_by`). A digest-less account
+costs a bcrypt too. Generated login actions are rate limited.
+`SecureRandom` reads `arc4random_buf` (macOS/BSD) or `getrandom(2)`.

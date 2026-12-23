@@ -373,6 +373,9 @@ class RecordFeatureTest < Minitest::Test
     assert_equal true, c["permit_bang"]
     # a NUL inside a value survives the round trip (TEXT stopped at it)
     assert_equal true, c["nul_kept"]
+    # login timing: an unknown account still costs a bcrypt (dummy_verify)
+    assert_equal false, c["dummy_verify"]
+    assert_operator c["dummy_cost"], :>=, 4
   end
 
   def test_validator
