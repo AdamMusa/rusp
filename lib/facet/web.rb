@@ -312,6 +312,9 @@ module Facet
   end
 
   class SignedCookieJar
+    # @rbs @cookies: Facet::Cookies
+
+    #: (Facet::Cookies) -> void
     def initialize(cookies)
       @cookies = cookies
     end
@@ -335,6 +338,9 @@ module Facet
   end
 
   class EncryptedCookieJar
+    # @rbs @cookies: Facet::Cookies
+
+    #: (Facet::Cookies) -> void
     def initialize(cookies)
       @cookies = cookies
     end
@@ -457,6 +463,9 @@ module Facet
 
   # flash[:notice] = "Saved" survives exactly one redirect.
   class Flash
+    # @rbs @session: Facet::Session
+
+    #: (Facet::Session) -> void
     def initialize(session)
       @session = session
       @now = nil
