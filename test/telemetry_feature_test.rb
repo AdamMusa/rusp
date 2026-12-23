@@ -572,6 +572,7 @@ class TelemetryTest < Minitest::Test
 
   def test_o_otlp_export_from_the_job_runner
     tid = SecureRandom.hex(16)
+    hit("/ops/order?plan=otlp&total=1&items=1&latency=1")
     hit("/ops/work?k=otlp", "traceparent" => "00-#{tid}-#{SecureRandom.hex(8)}-01")
     traces = nil
     metrics = nil
