@@ -4,6 +4,8 @@ module Facet
   class RecordNotFound < NotFound; end
   class BadRequest < Error; end
   class ParameterMissing < BadRequest; end
+  # Mass assignment of Params that were not `permit`ted (strong parameters).
+  class ForbiddenAttributesError < BadRequest; end
   class Unauthorized < Error; end
   class Forbidden < Error; end
   class DoubleRenderError < Error; end

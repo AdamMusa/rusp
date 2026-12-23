@@ -9,6 +9,7 @@ module Facet
     # @rbs @route_params: Hash[String, String]
     # @rbs @file_keys: Array[String]?
     # @rbs @file_vals: Array[Facet::UploadedFile]?
+    # @rbs @permitted: bool
 
     #: () -> Hash[String, String]
     def self.typed_empty
@@ -43,6 +44,22 @@ module Facet
       @table = nil
       @file_keys = nil
       @file_vals = nil
+      @permitted = false
+    end
+
+    # Strong parameters, as in Rails: only the result of `permit` (or a
+    # table marked with `permit!`) may be mass-assigned to a record
+    # (`Model.new(params.require(:user))` raises ForbiddenAttributesError,
+    # so a client cannot write `admin`, `id` or `type` by adding fields).
+    #: () -> bool
+    def permitted?
+      @permitted
+    end
+
+    # Every key may be assigned (only for tables the app built itself).
+    def permit!
+      @permitted = true
+      self
     end
 
     # Params over a table from elsewhere (a WebSocket message, a live
@@ -236,6 +253,7 @@ module Facet
       end
       p = Params.wrap(out)
       p.replace_files(okeys, ovals)
+      p.permit!
       p
     end
 

@@ -1656,6 +1656,9 @@ module Facet
     # raises Facet::UnknownAttributeError, as in Active Record.
     def assign_attributes(attrs)
       return self if attrs.nil?
+      if attrs.is_a?(Params) && !attrs.permitted?
+        raise ForbiddenAttributesError, "unpermitted parameters for #{self.class.name}: use params.require(...).permit(...)"
+      end
       pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
       pairs.each do |k, raw|
         key = k.to_s

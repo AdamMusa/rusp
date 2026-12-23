@@ -362,6 +362,17 @@ class RecordFeatureTest < Minitest::Test
 
   # ---- validator ---------------------------------------------------------------------------
 
+  # Strong parameters were not enforced: Model.new(params.require(:x))
+  # assigned every field the client sent (id, admin, type...).
+  def test_unpermitted_params_cannot_be_mass_assigned
+    c = check("mass_assignment")
+    assert_equal "yes", c["unpermitted_raises"]
+    assert_equal "Mass", c["permitted_name"]
+    assert_equal false, c["id_assigned"]
+    assert_equal false, c["permitted?"]
+    assert_equal true, c["permit_bang"]
+  end
+
   def test_validator
     req = Net::HTTP::Post.new("/validate")
     req.set_form_data("title" => "", "email" => "nope", "age" => "12", "role" => "boss",
