@@ -164,6 +164,38 @@ Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
   old loop took the whole burst and left some workers with most of the
   connections (worker CPU ranged 0.2 s–2.4 s in one 5 s run).
 
+### 6. JSON in Ruby at the C generator's speed
+
+`JSON.generate` used to be Spinel's json package (C, `sp_json.c`). Facet
+now generates and parses JSON itself (`lib/facet/json.rb`, see "Facet
+over the OS" in the README). Written plainly, the Ruby generator cost
+`/json` about 0.15 µs of user CPU per request more than the C one,
+because a value of unknown type is a boxed Hash to Spinel: iterating it
+copies its keys into a fresh array first (`sp_hash_snapshot_begin`), looks
+each value up again, and wraps each key and value in a String handle.
+What brought it back to parity:
+
+* `render json:` walks the top-level Hash in `Controller#facet_json_body`
+  (`Channel#facet_json_body` for `transmit`). That method's parameter sees
+  only what an app passes to `render json:` -- one Hash type in the hello
+  app -- so Spinel iterates it directly, without the copy; nested values
+  still go through `JSON.generate`'s generic walk.
+* The output String is made with room for a small document up front
+  (`Escape.facet_reserve`): `String.new(capacity: n)` is not honoured by
+  Spinel (it gives an empty binary String, grown append by append).
+* Symbol keys are written from `Symbol#name` (the Symbol's own frozen
+  String), not `to_s` (a new String per key).
+* Strings and Integers inside containers are written without a call to
+  the generic `emit`.
+
+Pipelined, alternating base (C json) and Facet's, two rounds each on a
+busy machine: `/json` 1.66 and 1.72 µs CPU/req (0.86 and 0.90 user) vs
+1.72 and 1.70 (0.91 and 0.93); `/users/42` 2.06 and 2.12 (1.31, 1.33) vs
+2.21 and 2.04 (1.39, 1.32). The parser is about 2.4x the C one in a
+microbenchmark (it allocates each String twice: `byteslice`, then the
+Hash's own copy); no benchmark parses JSON per request, and Action Cable
+messages of the common shape skip it (`CableScanner`).
+
 ### Tried and dropped
 
 * Event and read buffers owned by C (plain integer FFI calls instead of
