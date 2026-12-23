@@ -248,3 +248,25 @@ bytes at a time over values).
 * Memory safety: the C escapers decline (and the Ruby path copies first)
   when the source lies inside the destination buffer (`out << h(out)`),
   where growing the buffer could free the source mid-copy.
+
+### Uploads and storage
+
+* Multipart: at most `FACET_MAX_MULTIPART_PARTS` (128) parts, 16 KB of
+  part headers, a validated boundary; file names are reduced to their last
+  component without control bytes; a part's Content-Type is kept only if
+  it is a plain media type. Parts over `FACET_UPLOAD_MEMORY_BYTES` go to a
+  temp file created with `O_EXCL` and mode 600 (it was 666 minus the
+  umask, in a shared /tmp), and a request whose body fails to parse after
+  large parts removes those files (they used to stay forever: a way to
+  fill the disk).
+* Storage: blob paths are SHA-256 based, named paths drop `..`; signed
+  blob URLs (HMAC from `derive_key`, expiry and disposition bound,
+  constant-time check); HTML, SVG and anything not inline-safe is served
+  as an attachment with `nosniff`.
+
+### Job monitor
+
+`/facet/jobs` (failed jobs' arguments and errors, retry, discard) needs
+HTTP Basic with `FACET_JOBS_PASSWORD` outside development, else 403; with
+the operations dashboard configured it follows the dashboard's rules.
+`FACET_JOBS_DASHBOARD=1` used to open it to anyone.

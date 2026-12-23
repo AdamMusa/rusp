@@ -48,7 +48,7 @@ DIR = Dir.mktmpdir("facet-services")
 LOG = File.join(DIR, "server.log")
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
-                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_LOG_SQL" => "1",
+                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_JOBS_PASSWORD" => "jobs-secret", "FACET_LOG_SQL" => "1",
                          "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
@@ -64,8 +64,9 @@ Minitest.after_run do
   Process.wait(MASTER) rescue nil
 end
 
-def http(verb, path, body: nil, headers: {})
+def http(verb, path, body: nil, headers: {}, auth: true)
   r = Net::HTTP.const_get(verb.capitalize).new(path)
+  r.basic_auth("ops", "jobs-secret") if auth && path.start_with?("/facet/jobs")
   headers.each { |k, v| r[k] = v }
   if body
     r["Content-Type"] = "application/json"
@@ -486,6 +487,9 @@ class ServicesTest < Minitest::Test
     assert_equal "DoomedJob", j["class"]
     assert_match "broken on purpose", j["error"]
     assert_equal "415", http("Post", "/facet/jobs/#{a}/retry").code, "JSON requests only"
+    # outside development the monitor needs FACET_JOBS_PASSWORD (it used to be open)
+    assert_equal "401", http("Get", "/facet/jobs", auth: false).code
+    assert_equal "401", http("Post", "/facet/jobs/#{b}/discard", body: {}, auth: false).code
     assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{b}/discard"))
     refute dashboard["failed"].any? { |x| x["id"] == b }
     json("Post", "/api/demo/jobs?kind=fix_doomed")

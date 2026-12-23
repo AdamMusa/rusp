@@ -78,7 +78,7 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
 
 ### Dashboard
 
-In development (or with `FACET_JOBS_DASHBOARD=1`) the framework mounts:
+In development (or with `FACET_JOBS_DASHBOARD=1`; outside development it then needs HTTP Basic with `FACET_JOBS_PASSWORD`, else 403) the framework mounts:
 
 | | |
 |---|---|

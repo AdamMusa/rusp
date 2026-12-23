@@ -352,7 +352,7 @@ module Facet
   # when the dashboard is configured; as before (development, or
   # FACET_JOBS_DASHBOARD=1) when it is not.
   def self.jobs_api_allowed?(controller)
-    return true unless Dashboard.configured?
+    return Facet.jobs_api_basic_ok?(controller) unless Dashboard.configured?
     Telemetry.ignore_request
     Dashboard.allow?(controller)
   end
