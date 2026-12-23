@@ -2,9 +2,9 @@
 # protection, view rendering (templates compiled to Ruby at build time by
 # `facet build`), helpers, a form builder, named-route helpers, embedded
 # static assets and a cache.
-require "securerandom"
-require "base64"
-require "digest"
+require_relative "secure_random"
+require_relative "base64"
+require_relative "digest"
 
 module Facet
   class InvalidAuthenticityToken < Error; end

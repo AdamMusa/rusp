@@ -1,6 +1,9 @@
 # Facet: a Rails-flavoured web framework that Spinel compiles to one
 # native executable. See README.md.
-require "json"
+require_relative "facet/base64"
+require_relative "facet/digest"
+require_relative "facet/secure_random"
+require_relative "facet/json"
 require_relative "facet/native"
 require_relative "facet/params"
 require_relative "facet/uploads"
@@ -21,6 +24,14 @@ require_relative "facet/helpers"
 require_relative "facet/turbo"
 require_relative "facet/live"
 require_relative "facet/telemetry" # telemetry: events, metrics, traces (off unless enabled)
+
+# Facet implements these itself (lib/facet/{json,base64,digest,secure_random}.rb,
+# Ruby over OS APIs, no Spinel packages); application code reaches them
+# under the names it knows.
+JSON = Facet::JSON
+Base64 = Facet::Base64
+Digest = Facet::Digest
+SecureRandom = Facet::SecureRandom
 
 $facet_stopping = false
 $facet_reload = false

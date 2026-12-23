@@ -366,8 +366,9 @@ book.as_json(only: [:id], include: [:author, :tags])   # a Hash, for embedding
 ```
 
 `to_json_with(only:, except:, include:)` is Rails' `to_json(options)` (the
-options form has its own name because Spinel's json package routes every
-`x.to_json(...)` call through its generator). It writes straight into one
+options form has its own name, kept from when Spinel's json package routed
+every `x.to_json(...)` call through its generator; Facet's own
+`JSON.generate` calls a record's `to_json`). It writes straight into one
 String: keys rendered once per call, Strings, Integers, nil and booleans
 appended in place (no Hash per record). `*_digest` columns are never
 included; enums give their label; `include:` nests with its own options.

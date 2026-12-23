@@ -9,6 +9,9 @@
 # portable table-based AES elsewhere; the GCM mode and GHASH are below,
 # GHASH as a constant-time bitwise multiply. Verified against OpenSSL in
 # test/http_feature_test.rb.
+require_relative "digest"
+require_relative "native"
+
 module Facet
   module Crypto
     ffi_source <<~C
@@ -41,33 +44,35 @@ module Facet
 
       static uint8_t facet_xt(uint8_t x) { return (uint8_t)((x << 1) ^ (((x >> 7) & 1) * 0x1b)); }
 
-      /* AES-256 key schedule: 15 round keys of 16 bytes. */
-      static void facet_aes_expand(const uint8_t *key, uint8_t *rk) {
-        static const uint8_t rcon[8] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80};
-        memcpy(rk, key, 32);
-        for (int i = 8; i < 60; i++) {
+      /* AES key schedule (FIPS 197 5.2) for a 16- or 32-byte key: 11 or 15
+         round keys of 16 bytes. */
+      static void facet_aes_expand(const uint8_t *key, int nk, uint8_t *rk) {
+        static const uint8_t rcon[10] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36};
+        int words = 4 * (nk + 7);
+        memcpy(rk, key, (size_t)(4 * nk));
+        for (int i = nk; i < words; i++) {
           uint8_t t[4];
           memcpy(t, rk + 4 * (i - 1), 4);
-          if (i % 8 == 0) {
+          if (i % nk == 0) {
             uint8_t u = t[0];
-            t[0] = facet_sbox[t[1]] ^ rcon[i / 8 - 1];
+            t[0] = facet_sbox[t[1]] ^ rcon[i / nk - 1];
             t[1] = facet_sbox[t[2]]; t[2] = facet_sbox[t[3]]; t[3] = facet_sbox[u];
-          } else if (i % 8 == 4) {
+          } else if (nk > 6 && i % nk == 4) {
             for (int j = 0; j < 4; j++) t[j] = facet_sbox[t[j]];
           }
-          for (int j = 0; j < 4; j++) rk[4 * i + j] = rk[4 * (i - 8) + j] ^ t[j];
+          for (int j = 0; j < 4; j++) rk[4 * i + j] = rk[4 * (i - nk) + j] ^ t[j];
         }
       }
 
-      static void facet_aes_block(const uint8_t *rk, const uint8_t *in, uint8_t *out) {
+      static void facet_aes_block(const uint8_t *rk, int rounds, const uint8_t *in, uint8_t *out) {
         uint8_t s[16], t[16];
         for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
-        for (int r = 1; r <= 14; r++) {
+        for (int r = 1; r <= rounds; r++) {
           /* SubBytes + ShiftRows (state is column-major) */
           for (int c = 0; c < 4; c++)
             for (int row = 0; row < 4; row++)
               t[4 * c + row] = facet_sbox[s[4 * ((c + row) & 3) + row]];
-          if (r != 14) {
+          if (r != rounds) {
             for (int c = 0; c < 4; c++) {
               uint8_t a0 = t[4*c], a1 = t[4*c+1], a2 = t[4*c+2], a3 = t[4*c+3];
               uint8_t all = a0 ^ a1 ^ a2 ^ a3;
@@ -85,17 +90,19 @@ module Facet
       }
       #endif
 
-      /* Encrypts n 16-byte blocks in place (ECB) under a 32-byte key. */
-      static int facet_aes_ecb(const uint8_t *key, uint8_t *blocks, size_t n) {
+      /* Encrypts n 16-byte blocks in place (ECB) under a 16- or 32-byte key. */
+      static int facet_aes_ecb(const uint8_t *key, long keylen, uint8_t *blocks, size_t n) {
+        if (keylen != 16 && keylen != 32) return -1;
       #ifdef FACET_CC_AES
         size_t moved = 0;
-        CCCryptorStatus st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, key, 32, NULL,
+        CCCryptorStatus st = CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, key, (size_t)keylen, NULL,
                                      blocks, n * 16, blocks, n * 16, &moved);
         return st == kCCSuccess && moved == n * 16 ? 0 : -1;
       #else
         uint8_t rk[240];
-        facet_aes_expand(key, rk);
-        for (size_t i = 0; i < n; i++) facet_aes_block(rk, blocks + 16 * i, blocks + 16 * i);
+        int nk = (int)(keylen / 4);
+        facet_aes_expand(key, nk, rk);
+        for (size_t i = 0; i < n; i++) facet_aes_block(rk, nk + 6, blocks + 16 * i, blocks + 16 * i);
         memset(rk, 0, sizeof rk);
         return 0;
       #endif
@@ -136,7 +143,7 @@ module Facet
 
       /* GCTR keystream for n bytes starting at counter block J0+1, plus E(K, J0)
          in ks0. Returns NULL on failure. */
-      static uint8_t *facet_gcm_keystream(const uint8_t *key, const uint8_t *iv, size_t n,
+      static uint8_t *facet_gcm_keystream(const uint8_t *key, long keylen, const uint8_t *iv, size_t n,
                                           uint8_t *ks0, uint64_t *hh, uint64_t *hl) {
         size_t nb = (n + 15) / 16;
         uint8_t *b = malloc((nb + 2) * 16);
@@ -149,7 +156,7 @@ module Facet
           c[12] = (uint8_t)(ctr >> 24); c[13] = (uint8_t)(ctr >> 16);
           c[14] = (uint8_t)(ctr >> 8);  c[15] = (uint8_t)ctr;
         }
-        if (facet_aes_ecb(key, b, nb + 2) != 0) { free(b); return NULL; }
+        if (facet_aes_ecb(key, keylen, b, nb + 2) != 0) { free(b); return NULL; }
         *hh = facet_be64(b); *hl = facet_be64(b + 8);
         memcpy(ks0, b + 16, 16);
         return b;
@@ -168,10 +175,10 @@ module Facet
       }
 
       /* out <- ciphertext (ptlen bytes) || tag (16). Returns ptlen + 16, or -1. */
-      long facet_gcm_seal(const char *key, const char *iv, const char *aad, long aadlen,
+      long facet_gcm_seal(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
                           const char *pt, long ptlen, void *out) {
         uint8_t ks0[16]; uint64_t hh, hl;
-        uint8_t *ks = facet_gcm_keystream((const uint8_t *)key, (const uint8_t *)iv, (size_t)ptlen, ks0, &hh, &hl);
+        uint8_t *ks = facet_gcm_keystream((const uint8_t *)key, keylen, (const uint8_t *)iv, (size_t)ptlen, ks0, &hh, &hl);
         if (!ks) return -1;
         uint8_t *o = out;
         for (long i = 0; i < ptlen; i++) o[i] = (uint8_t)pt[i] ^ ks[32 + i];
@@ -181,10 +188,10 @@ module Facet
       }
 
       /* out <- plaintext. Returns ctlen, or -1 if the tag does not verify. */
-      long facet_gcm_open(const char *key, const char *iv, const char *aad, long aadlen,
+      long facet_gcm_open(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
                           const char *ct, long ctlen, const char *tag, void *out) {
         uint8_t ks0[16], want[16]; uint64_t hh, hl;
-        uint8_t *ks = facet_gcm_keystream((const uint8_t *)key, (const uint8_t *)iv, (size_t)ctlen, ks0, &hh, &hl);
+        uint8_t *ks = facet_gcm_keystream((const uint8_t *)key, keylen, (const uint8_t *)iv, (size_t)ctlen, ks0, &hh, &hl);
         if (!ks) return -1;
         facet_gcm_tag(hh, hl, (const uint8_t *)aad, (size_t)aadlen, (const uint8_t *)ct, (size_t)ctlen, ks0, want);
         uint8_t d = 0;
@@ -210,73 +217,85 @@ module Facet
         }
         return facet_gcm_tmp;
       }
-      const char *facet_gcm_seal_bin(const char *key, const char *iv, const char *aad, long aadlen,
+      const char *facet_gcm_seal_bin(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
                                      const char *pt, long ptlen) {
         char *o = facet_gcm_room(ptlen + 16);
-        facet_gcm_last = o ? facet_gcm_seal(key, iv, aad, aadlen, pt, ptlen, o) : -1;
+        facet_gcm_last = o ? facet_gcm_seal(key, keylen, iv, aad, aadlen, pt, ptlen, o) : -1;
         sp_ffi_bin_len = facet_gcm_last > 0 ? (int)facet_gcm_last : 0;
         return o ? o : "";
       }
-      const char *facet_gcm_open_bin(const char *key, const char *iv, const char *aad, long aadlen,
+      const char *facet_gcm_open_bin(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
                                      const char *ct, long ctlen, const char *tag) {
         char *o = facet_gcm_room(ctlen > 0 ? ctlen : 1);
-        facet_gcm_last = o ? facet_gcm_open(key, iv, aad, aadlen, ct, ctlen, tag, o) : -1;
+        facet_gcm_last = o ? facet_gcm_open(key, keylen, iv, aad, aadlen, ct, ctlen, tag, o) : -1;
         sp_ffi_bin_len = facet_gcm_last > 0 ? (int)facet_gcm_last : 0;
         return o ? o : "";
       }
       long facet_gcm_res(void) { return facet_gcm_last; }
     C
 
-    ffi_func :facet_gcm_seal, [:str, :str, :str, :long, :str, :long, :ptr], :long
-    ffi_func :facet_gcm_open, [:str, :str, :str, :long, :str, :long, :str, :ptr], :long
-    ffi_func :facet_gcm_seal_bin, [:str, :str, :str, :long, :str, :long], :binstr
-    ffi_func :facet_gcm_open_bin, [:str, :str, :str, :long, :str, :long, :str], :binstr
+    ffi_func :facet_gcm_seal, [:str, :long, :str, :str, :long, :str, :long, :ptr], :long
+    ffi_func :facet_gcm_open, [:str, :long, :str, :str, :long, :str, :long, :str, :ptr], :long
+    ffi_func :facet_gcm_seal_bin, [:str, :long, :str, :str, :long, :str, :long], :binstr
+    ffi_func :facet_gcm_open_bin, [:str, :long, :str, :str, :long, :str, :long, :str], :binstr
     ffi_func :facet_gcm_res, [], :long
 
-    # -> ciphertext || 16-byte tag (binary).
+    # -> ciphertext || 16-byte tag (binary). AES-256-GCM with a 32-byte
+    # key, AES-128-GCM with a 16-byte one (TLS); the IV is 12 bytes.
     #: (String, String, String, String) -> String
     def self.seal(key, iv, aad, plain)
-      raise ArgumentError, "AES-256-GCM needs a 32-byte key and a 12-byte IV" unless key.bytesize == 32 && iv.bytesize == 12
+      raise ArgumentError, "AES-GCM needs a 16- or 32-byte key and a 12-byte IV" unless (key.bytesize == 32 || key.bytesize == 16) && iv.bytesize == 12
       if Native::INTERPRETED
-        out = Crypto.facet_gcm_seal_bin(key, iv, aad, aad.bytesize, plain, plain.bytesize)
-        raise Error, "encryption failed" if Crypto.facet_gcm_res < 0
+        out = Crypto.facet_gcm_seal_bin(key, key.bytesize, iv, aad, aad.bytesize, plain, plain.bytesize)
+        raise ArgumentError, "encryption failed" if Crypto.facet_gcm_res < 0
         return out.b
       end
       buf = IO::Buffer.new(plain.bytesize + 16)
-      n = Crypto.facet_gcm_seal(key, iv, aad, aad.bytesize, plain, plain.bytesize, buf)
-      raise Error, "encryption failed" if n < 0
+      n = Crypto.facet_gcm_seal(key, key.bytesize, iv, aad, aad.bytesize, plain, plain.bytesize, buf)
+      raise ArgumentError, "encryption failed" if n < 0
       buf.get_string(0, n).b
     end
 
     # -> the plaintext (binary), or nil if the message was tampered with.
     #: (String, String, String, String) -> String?
     def self.open(key, iv, aad, sealed)
-      return nil unless key.bytesize == 32 && iv.bytesize == 12 && sealed.bytesize >= 16
+      return nil unless (key.bytesize == 32 || key.bytesize == 16) && iv.bytesize == 12 && sealed.bytesize >= 16
       n = sealed.bytesize - 16
       ct = sealed.byteslice(0, n).to_s
       tag = sealed.byteslice(n, 16).to_s
       if Native::INTERPRETED
-        out = Crypto.facet_gcm_open_bin(key, iv, aad, aad.bytesize, ct, n, tag)
+        out = Crypto.facet_gcm_open_bin(key, key.bytesize, iv, aad, aad.bytesize, ct, n, tag)
         return nil if Crypto.facet_gcm_res < 0
         return out.b
       end
       buf = IO::Buffer.new(n > 0 ? n : 1)
-      r = Crypto.facet_gcm_open(key, iv, aad, aad.bytesize, ct, n, tag, buf)
+      r = Crypto.facet_gcm_open(key, key.bytesize, iv, aad, aad.bytesize, ct, n, tag, buf)
       return nil if r < 0
       r == 0 ? "".b : buf.get_string(0, r).b
     end
 
     #: (String, String) -> String
     def self.hmac_sha256(key, data)
-      k = key.bytesize > 64 ? Digest::SHA256.digest(key) : key.b
-      k = k + ("\0" * (64 - k.bytesize)).b
+      Crypto.hmac(2, key, data)
+    end
+
+    # HMAC (RFC 2104) over Facet::Digest: alg 2 SHA-256, 3 SHA-384,
+    # 4 SHA-512 (Facet::Digest.facet_digest's numbering).
+    #: (Integer, String, String) -> String
+    def self.hmac(alg, key, data)
+      size = alg == 2 ? 32 : (alg == 3 ? 48 : 64)
+      block = alg == 2 ? 64 : 128
+      k = key.bytesize > block ? Digest.raw(alg, key, size) : key.b
       ipad = "".b
       opad = "".b
-      k.each_byte do |b|
-        ipad << (b ^ 0x36).chr
-        opad << (b ^ 0x5c).chr
+      i = 0
+      while i < block
+        b = i < k.bytesize ? k.getbyte(i).to_i : 0
+        ipad << (b ^ 0x36)
+        opad << (b ^ 0x5c)
+        i += 1
       end
-      Digest::SHA256.digest(opad + Digest::SHA256.digest(ipad + data.b)).b
+      Digest.raw(alg, opad + Digest.raw(alg, ipad + data.b, size), size)
     end
 
     # HKDF-SHA256 (RFC 5869): extract, then expand to `length` bytes.

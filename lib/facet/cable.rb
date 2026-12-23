@@ -44,8 +44,8 @@
 # Broadcasts reach subscribers in every worker process (see Facet::Hub).
 # Optional `class ApplicationConnection < Facet::CableConnection` with a
 # `connect` method authenticates connections (cookies, session, params).
-require "digest"
-require "base64"
+require_relative "digest"
+require_relative "base64"
 
 module Facet
   WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -525,10 +525,27 @@ module Facet
       payload = if data.is_a?(String)
                   data.ascii_only? ? data : data.b
                 else
-                  JSON.generate(data).force_encoding(Encoding::BINARY)
+                  facet_json_body(data).force_encoding(Encoding::BINARY)
                 end
       c = connection
       c.facet_loop.cable_send(c, facet_ident, payload)
+    end
+
+    # As Controller#facet_json_body: a Hash's entries walked here, where
+    # Spinel knows which Hash types channels transmit.
+    def facet_json_body(v)
+      return JSON.generate(v) unless v.is_a?(Hash)
+      out = JSON.buffer
+      out << "{"
+      first = true
+      v.each_pair do |k, x|
+        out << "," unless first
+        first = false
+        JSON.string_into(out, JSON.key_text(k))
+        out << ":"
+        JSON.value_into(out, x, 1)
+      end
+      out << "}"
     end
 
     # An action from the client: the server parsed the envelope and the

@@ -242,8 +242,8 @@ cumulative temporality), sent from the **job runner** (never from a
 request worker) every `every` seconds: the traces kept since the last
 export (spans with their parents, attributes `http.request.method`,
 `url.path`, `http.route`, `http.response.status_code`, `db.query.text`,
-`facet.request_id`) and the metrics above. It uses `facet/http_client`,
-which links OpenSSL, so only apps that configure `otlp` carry it; the
+`facet.request_id`) and the metrics above. It uses `facet/http_client`
+(Facet's own HTTP and TLS client), so only apps that configure `otlp` carry it; the
 exporter needs the job runner, so an app with no database exports nothing
 (`facet doctor` says so).
 

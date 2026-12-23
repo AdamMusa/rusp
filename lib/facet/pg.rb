@@ -16,10 +16,10 @@
 #
 # Not done: TLS (sslmode other than disable/prefer/allow is refused),
 # COPY, LISTEN/NOTIFY, cancel requests.
-require "base64"
-require "digest"
+require_relative "base64"
+require_relative "digest"
 require_relative "db_remote"
-require "securerandom"
+require_relative "secure_random"
 
 module Facet
   module PG

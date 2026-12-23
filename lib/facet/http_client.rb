@@ -11,8 +11,10 @@
 #   Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 #   Facet::HTTP.delete(url)
 #
-# HTTPS goes through Spinel's openssl package (OpenSSL::SSL::SSLSocket,
-# peer and hostname verified against the system trust store). Redirects
+# HTTPS goes through Facet's own TLS 1.3 client (facet/tls: X25519,
+# AES-GCM / ChaCha20-Poly1305, the server's certificate chain verified
+# against the system trust store, hostname and validity dates checked).
+# Sockets are Facet's own (facet/net). Redirects
 # are followed (up to `redirects:`, default 5): 303 (and 301/302 after a
 # POST) become a GET without a body, 307/308 keep method and body, and an
 # Authorization header is not carried to another host. `timeout:` (seconds,
@@ -20,13 +22,13 @@
 # Facet::HTTP::Error (Facet::HTTP::TimeoutError for timeouts).
 #
 # Calls block the calling process, so from a web worker they hold up its
-# event loop: call slow services from a background job. Loading this file
-# links OpenSSL, and with it Spinel's threaded runtime, which is why it is
-# not part of the default framework: `require "facet/http_client"` (in
-# config/app.rb) where it is used.
-require "socket"
-require "openssl"
-require "json"
+# event loop: call slow services from a background job. The client (and its
+# TLS stack) is not part of the default framework, to keep binaries that
+# do not call out small: `require "facet/http_client"` (in config/app.rb)
+# where it is used.
+require_relative "json"
+require_relative "net"
+require_relative "tls"
 
 module Facet
   class HTTPResponse
@@ -178,28 +180,23 @@ module Facet
       port = parts[2].to_i
       path = parts[3]
       bare = host.start_with?("[") ? host[1, host.length - 2].to_s : host
-      deadline = Time.now.to_f + timeout
       sock = begin
-        TCPSocket.new(bare, port, connect_timeout: timeout)
-      rescue SystemCallError, SocketError => e
-        raise Error, "cannot connect to #{host}:#{port}: #{e.message}"
+        TCPClient.connect(bare, port, timeout)
+      rescue Net::TimeoutError => e
+        raise TimeoutError, e.message
+      rescue Net::Error => e
+        raise Error, e.message
       end
-      ssl = nil
       begin
-        if scheme == "https"
-          ctx = OpenSSL::SSL::SSLContext.new
-          ctx.set_params(verify_mode: OpenSSL::SSL::VERIFY_PEER)
-          s = OpenSSL::SSL::SSLSocket.new(sock, ctx)
-          s.hostname = bare
-          s.sync_close = true
-          begin
-            s.connect
-            s.post_connection_check(bare)
-          rescue OpenSSL::SSL::SSLError => e
-            raise Error, "TLS handshake with #{host} failed: #{e.message}"
-          end
-          ssl = s
-        end
+        conn = if scheme == "https"
+                 begin
+                   TLS::Connection.handshake(sock, bare, TLS.trust_store)
+                 rescue TLS::Error => e
+                   raise Error, "TLS handshake with #{host} failed: #{e.message}"
+                 end
+               else
+                 HTTP::Plain.new(sock)
+               end
         hostline = (scheme == "https" && port == 443) || (scheme == "http" && port == 80) ? host : "#{host}:#{port}"
         req = +"#{verb} #{path} HTTP/1.1\r\nHost: #{hostline}\r\n"
         req << "User-Agent: Facet/#{Facet::VERSION}\r\n" unless HTTP.header?(hdrs, "user-agent")
@@ -211,32 +208,43 @@ module Facet
         end
         req << "Content-Length: #{payload.bytesize}\r\n" if !payload.empty? || %w[POST PUT PATCH].include?(verb)
         req << "\r\n"
-        wire = req.b + payload.b
-        if ssl
-          ssl.syswrite(wire)
-        else
-          sock.write(wire)
-        end
-        HTTP.read_response(sock, ssl, verb, url, deadline)
+        sock.deadline_in(timeout)
+        conn.write(req.b + payload.b)
+        HTTP.read_response(conn, sock, verb, url, timeout)
+      rescue Net::TimeoutError
+        raise TimeoutError, "timed out waiting for the response"
+      rescue Net::Error => e
+        raise Error, "#{host}: #{e.message}"
+      rescue TLS::Error => e
+        raise Error, "TLS error from #{host}: #{e.message}"
       ensure
-        if ssl
-          begin
-            ssl.sysclose
-          rescue StandardError
-            nil
-          end
-        end
-        begin
-          sock.close unless sock.closed?
-        rescue StandardError
-          nil
-        end
+        sock.close
+      end
+    end
+
+    # Plain TCP behind the same two calls as a TLS connection.
+    class Plain
+      # @rbs @sock: Facet::TCPClient
+
+      #: (Facet::TCPClient) -> void
+      def initialize(sock)
+        @sock = sock
+      end
+
+      #: (String) -> void
+      def write(data)
+        @sock.write(data)
+      end
+
+      #: () -> String?
+      def read_some
+        @sock.read_some(16_384)
       end
     end
 
     # Reads until the response is complete (Content-Length, chunked, or
-    # the server closing), waiting at most until `deadline` for data.
-    def self.read_response(sock, ssl, verb, url, deadline)
+    # the server closing); each wait for data is bounded by `timeout`.
+    def self.read_response(conn, sock, verb, url, timeout)
       buf = "".b
       head_end = -1
       status = 0
@@ -251,7 +259,8 @@ module Facet
           break if need >= 0 && have >= need
           break if chunked && HTTP.chunked_complete?(buf, head_end + 4)
         end
-        chunk = HTTP.read_some(sock, ssl, deadline)
+        sock.deadline_in(timeout)
+        chunk = conn.read_some
         break if chunk.nil? # closed
         buf << chunk
         if head_end < 0
@@ -295,23 +304,6 @@ module Facet
                raw
              end
       HTTPResponse.new(status, headers, body.force_encoding(Encoding::UTF_8), url)
-    end
-
-    # nil when the peer closed the connection.
-    def self.read_some(sock, ssl, deadline)
-      if ssl.nil? || ssl.pending == 0
-        left = deadline - Time.now.to_f
-        raise TimeoutError, "timed out waiting for the response" if left <= 0
-        ready = IO.select([sock], nil, nil, left)
-        raise TimeoutError, "timed out waiting for the response" if ready.nil?
-      end
-      begin
-        ssl ? ssl.sysread(16_384).b : sock.readpartial(16_384).b
-      rescue EOFError
-        nil
-      rescue SystemCallError => e
-        raise Error, "read failed: #{e.message}"
-      end
     end
 
     #: (String, Integer) -> bool

@@ -285,7 +285,7 @@ module Facet
     #: (String, String) -> String
     def self.json_str_into(out, s)
       if Native::INTERPRETED || Escape.facet_json_str_append(out, s, s.bytesize) < 0
-        out << JSON.generate(s)
+        out << JSON.quote(s)
       end
       out
     end

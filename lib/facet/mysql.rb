@@ -18,10 +18,10 @@
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and
 # strict mode, time_zone +00:00 and utf8mb4, so the ORM's SQL is the same
 # on all three databases. Not done: TLS, compression, LOCAL INFILE.
-require "digest"
+require_relative "digest"
 require_relative "db_remote"
-require "securerandom"
-require "base64"
+require_relative "secure_random"
+require_relative "base64"
 
 module Facet
   module MySQL

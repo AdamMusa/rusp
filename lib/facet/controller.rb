@@ -376,6 +376,25 @@ module Facet
 
     # ---- rendering -----------------------------------------------------------
 
+    # render json: obj -- JSON.generate, except that a Hash's own entries
+    # are walked here: this method sees only the values apps pass to
+    # `render json:` (often one Hash type), so Spinel iterates that Hash
+    # directly instead of through the generic, any-Hash path.
+    def facet_json_body(v)
+      return JSON.generate(v) unless v.is_a?(Hash)
+      out = JSON.buffer
+      out << "{"
+      first = true
+      v.each_pair do |k, x|
+        out << "," unless first
+        first = false
+        JSON.string_into(out, JSON.key_text(k))
+        out << ":"
+        JSON.value_into(out, x, 1)
+      end
+      out << "}"
+    end
+
     # render :new, status: :unprocessable_entity
     # render "posts/show" / render json: {...} / render plain: "..." / render html: "..."
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
@@ -388,7 +407,7 @@ module Facet
       r = @response
       r.status = Response.code_for(status)
       if !json.nil?
-        r.body = json.is_a?(String) ? json : JSON.generate(json)
+        r.body = json.is_a?(String) ? json : facet_json_body(json)
         r.content_type = "application/json; charset=utf-8"
       elsif !html.nil?
         r.body = html.to_s

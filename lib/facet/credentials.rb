@@ -5,20 +5,23 @@
 #   Facet.credentials[:api_key]   # in the app
 #   Facet.credentials.dig(:aws, :access_key_id)
 #
-# The file is AES-256-GCM (OpenSSL, through Spinel's openssl package):
+# The file is AES-256-GCM (Facet::Crypto: CommonCrypto's AES on macOS, the
+# portable AES elsewhere, GCM in Facet's own code; no OpenSSL):
 # base64(ciphertext)--base64(iv)--base64(auth tag), the same layout Rails
-# uses. The key is 32 random bytes in hex, from FACET_MASTER_KEY or
-# config/master.key (never commit it). `facet build` embeds the encrypted
-# file in the binary, so a deploy is still one file plus the key.
+# uses, and the one earlier (OpenSSL-based) Facet versions wrote, so
+# existing files still open. The key is 32 random bytes in hex, from
+# FACET_MASTER_KEY or config/master.key (never commit it). `facet build`
+# embeds the encrypted file in the binary, so a deploy is still one file
+# plus the key.
 #
 # The plaintext is a YAML subset: `key: value` lines, and one level of
 # nesting (`aws:` then indented `access_key_id: ...`), read as
 # "aws.access_key_id". Values are Strings.
 #
-# This file is loaded only by apps that have credentials (and by the CLI),
-# so the default runtime does not link OpenSSL.
-require "openssl"
-require "base64"
+# This file is loaded only by apps that have credentials (and by the CLI).
+require_relative "base64"
+require_relative "secure_random"
+require_relative "crypto"
 
 module Facet
   class CredentialsError < StandardError; end
@@ -84,25 +87,23 @@ module Facet
 
     #: () -> String
     def self.generate_key
-      OpenSSL::Random.random_bytes(32).unpack1("H*")
+      SecureRandom.hex(32)
     end
 
     #: (String) -> String
     def self.key_bytes(hex)
       raise CredentialsError, "the master key must be 64 hex characters" unless hex.match?(/\A[0-9a-fA-F]{64}\z/)
-      [hex].pack("H*")
+      [hex].pack("H*").b
     end
 
     #: (String, String) -> String
     def self.encrypt(plain, key_hex)
-      c = OpenSSL::Cipher.new(CIPHER)
-      c.encrypt
-      c.key = key_bytes(key_hex)
-      iv = OpenSSL::Random.random_bytes(12)
-      c.iv = iv
-      c.auth_data = ""
-      ct = c.update(plain) + c.final
-      Base64.strict_encode64(ct) + "--" + Base64.strict_encode64(iv) + "--" + Base64.strict_encode64(c.auth_tag)
+      iv = SecureRandom.random_bytes(12)
+      sealed = Crypto.seal(key_bytes(key_hex), iv, "", plain.b)
+      n = sealed.bytesize - 16
+      ct = sealed.byteslice(0, n).to_s
+      tag = sealed.byteslice(n, 16).to_s
+      Base64.strict_encode64(ct) + "--" + Base64.strict_encode64(iv) + "--" + Base64.strict_encode64(tag)
     end
 
     #: (String, String) -> String
@@ -116,17 +117,10 @@ module Facet
       rescue ArgumentError
         raise CredentialsError, "credentials are not valid base64"
       end
-      c = OpenSSL::Cipher.new(CIPHER)
-      c.decrypt
-      c.key = key_bytes(key_hex)
-      c.iv = iv
-      c.auth_tag = tag
-      c.auth_data = ""
-      begin
-        (c.update(ct) + c.final).force_encoding(Encoding::UTF_8)
-      rescue OpenSSL::Cipher::CipherError
-        raise CredentialsError, "cannot decrypt the credentials: wrong master key, or the file was modified"
-      end
+      raise CredentialsError, "credentials: the IV must be 12 bytes and the tag 16" unless iv.bytesize == 12 && tag.bytesize == 16
+      plain = Crypto.open(key_bytes(key_hex), iv, "", ct + tag)
+      raise CredentialsError, "cannot decrypt the credentials: wrong master key, or the file was modified" if plain.nil?
+      plain.force_encoding(Encoding::UTF_8)
     end
 
     # "a: 1\nb:\n  c: x\n" -> {"a" => "1", "b.c" => "x"}

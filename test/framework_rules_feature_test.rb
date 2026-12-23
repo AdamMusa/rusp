@@ -7,8 +7,12 @@
 # - The single-threaded runtime: no Thread/Mutex/Monitor/Queue outside the
 #   opt-in lib/facet/threads.rb, no Process.pid, no method named `pid`
 #   (each makes Spinel link its threaded runtime).
-# - Heavy packages only where opted in: no `require "time"` or "sqlite3";
-#   "openssl" only for credentials and the HTTP client.
+# - No packages at all: lib/ requires nothing but Facet's own files
+#   (require_relative; the one exception is `require "io/buffer"` in
+#   native.rb, for the interpreter). JSON, Base64, digests, random bytes, sockets, TLS
+#   and the shared-state lock are Facet's own Ruby over OS APIs (Spinel's
+#   FFI); the only C library is the vendored SQLite (ffi_lib in
+#   lib/facet/sqlite.rb, the one allowed).
 # - cli/: a module method defined twice silently replaces the first.
 #
 #   ruby test/framework_rules_feature_test.rb
@@ -95,12 +99,31 @@ class FrameworkRulesTest < Minitest::Test
                 "Process.pid or a method named pid (use Native.facet_getpid)"
   end
 
-  def test_heavy_requires_only_where_opted_in
-    assert_none FrameworkSource.offenders(/require\s+["'](time|sqlite3)["']/),
-                "require \"time\" (about 1 MB, slower hot path) / \"sqlite3\" (Facet has its own binding)"
-    openssl_ok = ->(l) { %w[lib/facet/http_client.rb lib/facet/credentials.rb].include?(l[0]) }
-    assert_none FrameworkSource.offenders(/require\s+["']openssl["']/, allow: [openssl_ok]),
-                "OpenSSL outside the opt-in credentials and HTTP client"
+  # Facet does its own work over the OS: no Spinel package (json, digest,
+  # base64, securerandom, socket, openssl, monitor, time, sqlite3, ...) and
+  # no third-party C library but the vendored SQLite. The allow-list is one
+  # line: `require "io/buffer"` in lib/facet/native.rb, because IO::Buffer
+  # is built into compiled Spinel but Spinel's interpreter (`facet server`
+  # on Fluxpinel) must load it; it is the runtime's own class, not a
+  # package doing Facet's work. Every other require in lib/ is a
+  # require_relative of a file of lib/.
+  def test_lib_requires_only_facets_own_files
+    io_buffer = ->(l) { l[0] == "lib/facet/native.rb" && l[2].strip == 'require "io/buffer"' }
+    assert_none FrameworkSource.offenders(/(\A|;)\s*(Kernel\.)?(require|load|autoload)\s*\(?\s*[:"']/, allow: [io_buffer]),
+                "a package required in lib/ (implement it in Facet over the OS API, or require_relative a Facet file)"
+    missing = FrameworkSource.lines.filter_map do |path, n, code|
+      m = code.match(/\brequire_relative\s*\(?\s*["']([^"']+)["']/)
+      next unless m
+      target = File.expand_path(m[1] + ".rb", File.dirname(File.join(ROOT, path)))
+      "#{path}:#{n}: #{m[1]}" unless target.start_with?(File.join(ROOT, "lib") + "/") && File.file?(target)
+    end
+    assert_none missing, "require_relative of something that is not a file of lib/"
+  end
+
+  def test_only_the_vendored_sqlite_is_linked
+    sqlite_ok = ->(l) { l[0] == "lib/facet/sqlite.rb" && l[2].strip == 'ffi_lib "facet_sqlite3"' }
+    assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),
+                "a C library linked from lib/ (Facet's C is ffi_source glue to OS APIs; the one library is vendor/sqlite)"
   end
 
   def test_no_string_subclass
