@@ -104,9 +104,54 @@ module Facet
     #: (String) -> String
     def self.upload(bytes)
       key = Digest::SHA256.hexdigest(bytes)
+      if Storage.remote?
+        Storage.remote_put(key, bytes)
+        return key
+      end
       path = Storage.path_for(key)
       Storage.write_file(path, bytes) unless File.exist?(path)
       key
+    end
+
+    # ---- remote services (facet/storage/s3 redefines these) ---------------------
+
+    # Is a remote service (S3) in use? Only when facet/storage/s3 is compiled
+    # in (Facet.storage_service in config/app.rb) and selected.
+    def self.remote?
+      false
+    end
+
+    def self.remote_put(key, bytes)
+      raise Error, "no remote storage service"
+    end
+
+    def self.remote_get(key)
+      nil
+    end
+
+    def self.remote_exists?(key)
+      false
+    end
+
+    def self.remote_delete(key)
+      nil
+    end
+
+    # A short-lived direct URL of the stored bytes (presigned).
+    def self.remote_url(key, expires_in, disposition, content_type)
+      ""
+    end
+
+    # A local copy of a remote blob (variants are made from it): under
+    # storage/cache, fetched once.
+    #: (String) -> String
+    def self.local_copy(key)
+      path = "#{Storage.root}/cache/#{key[0, 2]}/#{key[2, 2]}/#{key}"
+      unless File.exist?(path)
+        bytes = Storage.remote_get(key)
+        Storage.write_file(path, bytes.to_s) unless bytes.nil?
+      end
+      path
     end
 
     # ---- keyed files (Laravel's Storage::put / get) ------------------------------
@@ -118,21 +163,37 @@ module Facet
       "#{Storage.root}/files/#{clean}"
     end
 
+    # The key of a named file in a remote bucket: "files/<path>".
+    #: (String) -> String
+    def self.remote_name(name)
+      "files/" + Storage.named_path(name).delete_prefix(Storage.root + "/files/")
+    end
+
     def self.put(name, bytes)
+      if Storage.remote?
+        Storage.remote_put(Storage.remote_name(name), bytes.to_s)
+        return true
+      end
       Storage.write_file(Storage.named_path(name), bytes.to_s)
       true
     end
 
     def self.get(name)
+      return Storage.remote_get(Storage.remote_name(name)) if Storage.remote?
       p = Storage.named_path(name)
       File.exist?(p) ? File.binread(p) : nil
     end
 
     def self.exists?(name)
+      return Storage.remote_exists?(Storage.remote_name(name)) if Storage.remote?
       File.exist?(Storage.named_path(name))
     end
 
     def self.delete(name)
+      if Storage.remote?
+        Storage.remote_delete(Storage.remote_name(name))
+        return true
+      end
       p = Storage.named_path(name)
       File.delete(p) if File.exist?(p)
       true
@@ -170,6 +231,13 @@ module Facet
       token = Base64.urlsafe_encode64(payload, padding: false) + "--" + Storage.sign(payload)
       name = variant.empty? ? blob.filename : Storage.variant_filename(blob, variant)
       PREFIX + token + "/" + Params.escape(name)
+    end
+
+    # `inline; filename="a.png"; filename*=UTF-8''a.png` (RFC 6266)
+    #: (String, String) -> String
+    def self.content_disposition(disposition, filename)
+      ascii = filename.gsub(/[^\x20-\x7e]/, "_").gsub("\"", "'")
+      "#{disposition}; filename=\"#{ascii}\"; filename*=UTF-8''#{Params.escape(filename)}"
     end
 
     # ---- variants --------------------------------------------------------------------
@@ -351,12 +419,14 @@ module Facet
       Blob.create_from_bytes(file.read, file.original_filename, file.content_type)
     end
 
+    # A local file with the bytes (for a remote service: a cached copy).
     #: () -> String
     def path
-      Storage.path_for(@key)
+      Storage.remote? ? Storage.local_copy(@key) : Storage.path_for(@key)
     end
 
     def download
+      return Storage.remote_get(@key).to_s if Storage.remote?
       File.binread(path)
     end
 
@@ -392,8 +462,14 @@ module Facet
       DB.execute("DELETE FROM storage_blobs WHERE id = ?", [@id])
       others = DB.execute("SELECT COUNT(*) AS n FROM storage_blobs WHERE key = ?", [@key])
       return nil unless others.empty? || others[0]["n"].to_i == 0
-      p = path
-      File.delete(p) if File.exist?(p)
+      if Storage.remote?
+        Storage.remote_delete(@key)
+        cached = "#{Storage.root}/cache/#{@key[0, 2]}/#{@key[2, 2]}/#{@key}"
+        File.delete(cached) if File.exist?(cached)
+      else
+        p = path
+        File.delete(p) if File.exist?(p)
+      end
       vdir = "#{Storage.root}/variants/#{@key[0, 2]}/#{@key}"
       if Dir.exist?(vdir)
         Dir.glob(vdir + "/*").each { |f| File.delete(f) if File.file?(f) }
@@ -666,6 +742,17 @@ module Facet
       return StorageHook.not_found(r) if blob.nil?
       spec = parts[1].to_s
       disposition = parts[3].to_s == "attachment" ? "attachment" : "inline"
+      if spec.empty? && Storage.remote?
+        # the bytes come straight from the bucket: a presigned URL for the
+        # rest of this URL's lifetime (at least a minute)
+        disp = Facet.inline_safe_type?(blob.content_type) ? disposition : "attachment"
+        url = Storage.remote_url(blob.key, [exp - now, 60].max, Storage.content_disposition(disp, blob.filename), blob.content_type)
+        r.status = 302
+        r.headers["Location"] = url
+        r.headers["Cache-Control"] = "private, max-age=#{[exp - now - 5, 0].max}"
+        r.body = ""
+        return r
+      end
       path = blob.path
       ctype = blob.content_type
       fname = blob.filename

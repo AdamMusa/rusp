@@ -2275,6 +2275,10 @@ module FacetCLI
     lines << "require_relative #{File.join(lib, "facet/crypto/bcrypt").dump}\n" if uses_bcrypt
     lines << "require_relative #{File.join(lib, "facet/storage/storage").dump}\n" if uses_storage
     lines << "require_relative #{File.join(root, "build/attachments").dump}\n" if uses_storage
+    if uses_storage && Dir.glob("config/*.rb").any? { |f| File.read(f).lines.any? { |l| !l.lstrip.start_with?("#") && l.include?("storage_service") } }
+      lines << "require_relative #{File.join(lib, "facet/net/http_client").dump}\n" # the S3 service (after storage: it redefines the remote hooks)
+      lines << "require_relative #{File.join(lib, "facet/storage/s3").dump}\n"
+    end
     lines
   end
 

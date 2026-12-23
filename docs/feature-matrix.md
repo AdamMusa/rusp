@@ -127,7 +127,7 @@ since carry the commit's feature name in the note.
 |---|---|---|---|---|---|
 | Uploads and attachments | Active Storage | Storage | lib | present | signed URLs, range requests |
 | Image variants | yes | package | lib | present | vips/ImageMagick/sips |
-| S3-compatible service | yes | yes | lib | missing | disk only |
+| S3-compatible service | yes | yes | lib | present | SigV4 over Facet's HTTP/TLS; presigned redirects; R2/MinIO via endpoint |
 
 ## Realtime
 

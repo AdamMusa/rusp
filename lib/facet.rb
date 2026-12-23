@@ -53,6 +53,13 @@ module Facet
     APP.router.draw(&block)
   end
 
+  # config/app.rb: Facet.storage_service :s3 (or :disk) compiles the S3
+  # service in (facet/storage/s3) and makes it the default;
+  # FACET_STORAGE_SERVICE overrides it at run time.
+  def self.storage_service(name)
+    $facet_storage_service = name.to_s
+  end
+
   def self.app
     APP
   end
