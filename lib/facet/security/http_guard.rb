@@ -20,6 +20,7 @@ module Facet
   module HttpGuard
     ffi_source <<~C
       #include <stdint.h>
+      #include <string.h>
 
       /* RFC 9110 5.6.2 tchar: the bytes a field name may hold. */
       static const unsigned char facet_tchar[256] = {
@@ -34,6 +35,25 @@ module Facet
         ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
       };
 
+      /* The first byte at or after p (below end) that is a control byte
+         (< 0x20) or DEL, or end. Eight bytes at a time: the lowest flagged
+         byte of the classic "has less than" word test is exact. */
+      static inline const unsigned char *facet_ctl(const unsigned char *p, const unsigned char *end) {
+      #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        while (p + 8 <= end) {
+          uint64_t x; memcpy(&x, p, 8);
+          uint64_t lo = (x - 0x2020202020202020ULL) & ~x & 0x8080808080808080ULL;
+          uint64_t y = x ^ 0x7f7f7f7f7f7f7f7fULL;
+          uint64_t del = (y - 0x0101010101010101ULL) & ~y & 0x8080808080808080ULL;
+          uint64_t m = lo | del;
+          if (m) return p + (__builtin_ctzll(m) >> 3);
+          p += 8;
+        }
+      #endif
+        while (p < end && *p >= 32 && *p != 127) p++;
+        return p;
+      }
+
       /* Is the head s[off, e + 2) well formed? e is the offset of the CRLF
          CRLF that ends it (Native.facet_head_end), so s[e .. e + 3] are in
          bounds and every read below stays below s + e + 2.
@@ -42,11 +62,8 @@ module Facet
         const unsigned char *p = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + e + 2;
         /* the request line: no control bytes (SP separates its parts) */
-        while (p < end && *p != 13) {
-          if (*p < 32 || *p == 127) return 0;
-          p++;
-        }
-        if (p >= end || p[1] != 10) return 0;
+        p = facet_ctl(p, end);
+        if (p >= end || *p != 13 || p[1] != 10) return 0;
         p += 2;
         long fields = 0;
         while (p < end) {
@@ -55,12 +72,13 @@ module Facet
           while (p < end && facet_tchar[*p]) p++;
           if (p == name || p >= end || *p != ':') return 0; /* obs-fold, bad name, no colon */
           p++;
-          while (p < end && *p != 13) {
-            unsigned char c = *p;
-            if ((c < 32 && c != 9) || c == 127) return 0; /* bare LF, NUL, other controls */
-            p++;
+          for (;;) {
+            p = facet_ctl(p, end);
+            if (p < end && *p == 9) { p++; continue; } /* HTAB is allowed in a value */
+            break;
           }
-          if (p >= end || p[1] != 10) return 0; /* bare CR */
+          /* bare LF, NUL, other controls, DEL, or a bare CR */
+          if (p >= end || *p != 13 || p[1] != 10) return 0;
           p += 2;
         }
         return 1;

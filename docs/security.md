@@ -213,3 +213,12 @@ it stopped when the same buffer grows. Measured on one connection, 8 MB
 sent in 100-byte writes cost the server 23 s of CPU before (quadratic),
 1.8 s after; a 4 MB chunked body in 100-byte chunks 0.9 s (it was
 re-walked from the first chunk on every read).
+
+### Cost on the hot path
+
+Measured with the interleaved A/B harness (CPU µs per request, loadgen
+`-c 64 -p 16`, base commit vs this branch, under `bench/lock.sh`):
+`examples/hello` `/` 1.481 -> 1.507 µs (+0.03 µs, inside the run-to-run
+spread); `examples/page` `/rooms/1` 93.4 -> 94.8 µs (inside the spread).
+`facet_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
+bytes at a time over values).
