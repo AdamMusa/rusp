@@ -189,4 +189,31 @@ class SecurityTest < Facet::TestCase
     Facet::Escape.html_into(out, out)
     assert_equal "<a&b>&lt;a&amp;b&gt;", out
   end
+
+  # ---- uploads: temp files ------------------------------------------------------
+
+  def test_multipart_temp_files_are_private_and_removed_on_errors
+    dir = "/private/tmp/facet-unit-uploads-" + SecureRandom.hex(4)
+    Dir.mkdir(dir)
+    old = ENV["TMPDIR"]
+    ENV["TMPDIR"] = dir
+    ENV["FACET_UPLOAD_MEMORY_BYTES"] = "16"
+    big = "x" * 100
+    ok = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B--\r\n"
+    m = Facet::Multipart.parse(ok, "B")
+    files = Dir.children(dir)
+    assert_equal 1, files.size
+    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8)
+    m.cleanup
+    bad = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B\r\nX: y\r\n\r\nno name\r\n--B--\r\n"
+    assert_raises(Facet::BadRequest) { Facet::Multipart.parse(bad, "B") }
+    assert_equal 0, Dir.children(dir).size
+    ENV.delete("FACET_UPLOAD_MEMORY_BYTES")
+    if old
+      ENV["TMPDIR"] = old
+    else
+      ENV.delete("TMPDIR")
+    end
+    Dir.rmdir(dir)
+  end
 end
