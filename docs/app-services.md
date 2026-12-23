@@ -319,30 +319,82 @@ store gained `increment`/`decrement`/`exist?` too, so code runs on either.
 $ facet generate authentication
 ```
 
-Creates (Rails 8 style, server-rendered):
+Creates (Rails 8 / phx.gen.auth style, server-rendered, all of it code
+the app owns):
 
-* `User` (`email`, `password_digest`, PBKDF2 via `Facet::SecurePassword`,
-  email normalized, password length and confirmation validated) and
-  `Session` (one row per signed-in browser: user, random token, IP, user
-  agent) with their migrations.
+* `User` (`email`, `password_digest` (bcrypt via `Facet::SecurePassword`),
+  `email_confirmed_at`, the two-factor columns `otp_secret` (encrypted with
+  `encrypts`), `otp_required`, `otp_last_step`, `otp_recovery_codes`; email
+  normalized, password length and confirmation validated) and `Session`
+  (one row per signed-in browser: user, random token, IP, user agent) with
+  their migrations.
 * `app/controllers/concerns/authentication.rb`, included in
   `ApplicationController`: `current_user`, `authenticated?`,
   `require_authentication` (a before_action: redirects to `/sign_in` and
-  back afterwards), `start_new_session_for(user)`, `terminate_session`.
+  back afterwards), `require_confirmed_email` (Laravel's `verified`
+  middleware), `start_new_session_for(user, remember:)`, `terminate_session`.
   The browser holds the session token in a signed, HttpOnly, SameSite=Lax
-  cookie; signing in rotates the CSRF token.
+  cookie (Secure behind HTTPS); signing in rotates the CSRF token. A
+  session row older than 30 days is refused and deleted.
 * Sign up (`/sign_up`), sign in (`/sign_in`, rate limited: 10 attempts per
   3 minutes per IP, across workers), sign out (`DELETE /sign_out`).
-* Password reset: `/passwords/new` mails (`PasswordsMailer`, through the
-  job queue) a link with a signed token that expires after 15 minutes and
-  stops working once the password changes; resetting signs the user out
-  everywhere.
-* Views with CSRF-protected forms, and the routes.
+* **Remember me**: a checkbox on the sign-in form. Ticked, the cookie lasts
+  30 days; otherwise it ends with the browser session.
+* **Email confirmation**: sign-up mails (`AuthenticationMailer`, through the
+  job queue) a signed link valid for 3 days and bound to the address
+  (changing the email invalidates it). `GET /confirmations/:token`
+  confirms; `/confirmations/new` asks for another link (rate limited).
+  Unconfirmed users can sign in; put `before_action :require_confirmed_email`
+  on what needs a confirmed address. `user.email_confirmed?`,
+  `user.confirm_email!`.
+* **Password reset**: `/passwords/new` mails a link with a signed token that
+  expires after 15 minutes and stops working once the password changes;
+  resetting signs the user out everywhere and confirms the address.
+* **Two-factor sign-in (TOTP)**: `/two_factor` shows a QR code
+  (`Facet::QRCode`, an inline SVG) and the key for an authenticator app;
+  the first valid code turns it on and shows ten single-use recovery codes
+  (stored as SHA-256 digests). From then on the password alone leads to
+  `/two_factor/challenge`, which takes a code (each one is accepted once:
+  the last used time step is stored) or a recovery code, within 5 minutes
+  of the password. Turning it off asks for the password; new recovery codes
+  can be made at any time.
+* Views with CSRF-protected forms, the routes, and
+  `test/integration/authentication_test.rb`.
+
+Mailed links use `FACET_HOST` (e.g. `https://shop.example.com`) when set,
+so a forged `Host` header cannot point them elsewhere; set it in production
+(or restrict hosts with `FACET_HOSTS`).
 
 `require_authentication` is opt-in per controller
 (`before_action :require_authentication, except: [:index, :show]`), so
 existing pages keep working. WebSocket connections can authenticate with
 the same cookie (see `examples/services/app/channels/application_connection.rb`).
+`test/auth_feature_test.rb` generates an app, builds it and drives every
+flow over HTTP.
+
+### TOTP and QR codes in your own code
+
+```ruby
+secret = Facet::TOTP.random_secret                         # Base32, 160 bits
+Facet::TOTP.provisioning_uri(secret, user.email, issuer: "Shop")
+step = Facet::TOTP.verify(secret, params[:code], after: user.otp_last_step)  # nil, or the step to store
+codes = Facet::TOTP.recovery_codes                         # 10 x "xxxxx-xxxxx"
+stored = Facet::TOTP.digest_codes(codes)
+rest = Facet::TOTP.use_recovery_code(stored, params[:code]) # nil, or the remaining digests
+```
+
+```erb
+<%= qr_code_svg(@uri, size: 200) %>
+```
+
+`Facet::TOTP` is RFC 6238 (HMAC-SHA1, 6 digits, 30 s, one step of clock
+drift either side), checked against the RFC's vectors in
+`test/unit/auth_test.rb`. `Facet::QRCode` encodes byte mode at error
+correction level M, versions 1-40, choosing the mask by the standard's
+penalty rules. Both load only when the app mentions them.
+
+`flash.now[:notice] = "..."` sets a message for the page being rendered
+(not the next request), as in Rails.
 
 ## Not done (yet)
 

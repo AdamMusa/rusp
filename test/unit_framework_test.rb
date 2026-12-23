@@ -26,6 +26,7 @@ main << "require_relative #{File.join(ROOT, "lib/facet").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/testing/test_case").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/crypto/credentials").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}\n" # X25519, X.509 (test/unit/crypto_test.rb)
+main << "require_relative #{File.join(ROOT, "lib/facet/auth/totp").dump}\n" # test/unit/auth_test.rb
 Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""
