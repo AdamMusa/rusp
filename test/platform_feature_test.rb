@@ -1,6 +1,7 @@
 # Black-box tests of platform features against examples/platform:
 # maintenance mode (bin/<app> down/up and facet down/up), health probes,
-# feature flags (resolvers, overrides, percentages, the features command).
+# feature flags (resolvers, overrides, percentages, the features command),
+# routing (redirect routes, constraints, concerns, shallow nesting).
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -143,6 +144,22 @@ class PlatformFeatureTest < Minitest::Test
     more = actors.select { |a| flag("new_checkout", a)["active"] }
     assert((on - more).empty?, "raising the percentage keeps everyone who had it")
     assert_equal false, flag("new_checkout")["active"], "nobody (no actor) is never in a percentage"
+  end
+
+  def test_routing_redirects_constraints_concerns_shallow
+    r = get("/old-flags/dark_mode")
+    assert_equal "301", r.code
+    assert_equal "/flags/dark_mode", r["location"]
+    r = get("/legacy")
+    assert_equal "302", r.code
+    assert_equal "https://example.com/new", r["location"]
+    assert_equal "project 42", get("/projects/42").body
+    assert_equal "project slug acme-rockets", get("/projects/acme-rockets").body, "constraint failed: the next route"
+    assert_equal "board 3 /boards/3/cards /boards/3/tags", get("/boards/3").body, "nested helper names"
+    assert_equal "tags of board 3", get("/boards/3/tags").body, "concerns:"
+    assert_equal "cards of board 3", get("/boards/3/cards").body
+    assert_equal "card 9 at /cards/9", get("/cards/9").body, "shallow member route"
+    assert_equal "404", get("/boards/3/cards/9").code
   end
 
   def test_zz_maintenance_mode

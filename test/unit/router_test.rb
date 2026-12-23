@@ -134,4 +134,113 @@ class RouterTest < Facet::TestCase
     assert_equal "boxes", Facet::Inflect.pluralize("box")
     assert_equal "Admin::UserProfiles", Facet::Inflect.camelize("admin/user_profiles")
   end
+
+  # ---- constraints, concerns, redirects, shallow nesting, options ----------
+
+  def router2
+    r = Facet::Router.new
+    r.draw do
+      root to: "home#index"
+      get "/items/:id", to: "items#show", constraints: { id: /\d+/ }
+      get "/items/:slug", to: "items#by_slug"
+      constraints(year: /\d{4}/) do
+        get "/archive/:year", to: "archive#year"
+      end
+      concern :commentable do
+        resources :remarks, only: [:index, :create]
+      end
+      resources :articles, concerns: :commentable, param: :slug
+      resources :photos, concerns: [:commentable], only: :index
+      resources :boards do
+        resources :cards, shallow: true do
+          member { post :archive }
+        end
+      end
+      resources :teams, shallow: true do
+        resources :players do
+          resources :goals, only: [:index, :show]
+        end
+      end
+      namespace :ops do
+        resources :jobs, only: [:show], constraints: { id: /[0-9a-f]+/ }
+      end
+      scope path: "/v2", module: "v2", as: "v2" do
+        resources :widgets, only: [:index, :show], path: "gadgets", controller: "things"
+      end
+      get "/old", to: redirect("/new")
+      get "/stories/:name", to: redirect("/articles/%{name}", status: 302), as: :story
+      match "/anything", to: "pages#any", via: :all
+    end
+    r
+  end
+
+  def test_segment_constraints_fall_through
+    r = router2
+    hit = find(r, "GET", "/items/42")
+    assert_equal "items#show", hit[0]
+    assert_equal "42", hit[1]["id"]
+    hit = find(r, "GET", "/items/blue-shoes")
+    assert_equal "items#by_slug", hit[0], "the constraint failed: the next route with that shape"
+    assert_equal "blue-shoes", hit[1]["slug"]
+    assert_equal "items#show", find(r, "HEAD", "/items/7")[0]
+    assert_equal "archive#year", find(r, "GET", "/archive/2026")[0]
+    assert_nil find(r, "GET", "/archive/26"), "the whole segment must match"
+    assert_nil find(r, "GET", "/archive/20261"), "anchored at both ends"
+    assert_equal "ops/jobs#show", find(r, "GET", "/ops/jobs/beef")[0]
+    assert_nil find(r, "GET", "/ops/jobs/xyz")
+  end
+
+  def test_concerns_param_and_only_symbol
+    r = router2
+    hit = find(r, "GET", "/articles/hello-world/remarks")
+    assert_equal "remarks#index", hit[0]
+    assert_equal "hello-world", hit[1]["article_id"]
+    assert_equal "articles#show", find(r, "GET", "/articles/hello-world")[0]
+    assert_equal "hello-world", find(r, "GET", "/articles/hello-world")[1]["slug"], "param: :slug"
+    assert_equal "remarks#create", find(r, "POST", "/photos/3/remarks")[0]
+    assert_equal "photos#index", find(r, "GET", "/photos")[0]
+    assert_nil find(r, "GET", "/photos/3"), "only: :index (a Symbol)"
+    assert_equal "/articles/:article_id/remarks", Facet::NAMED_ROUTES["article_remarks"]
+  end
+
+  def test_shallow_nesting
+    r = router2
+    assert_equal "cards#index", find(r, "GET", "/boards/1/cards")[0]
+    assert_equal "cards#new", find(r, "GET", "/boards/1/cards/new")[0]
+    assert_equal "cards#create", find(r, "POST", "/boards/1/cards")[0]
+    assert_equal "cards#show", find(r, "GET", "/cards/9")[0]
+    assert_equal "cards#edit", find(r, "GET", "/cards/9/edit")[0]
+    assert_equal "cards#destroy", find(r, "DELETE", "/cards/9")[0]
+    assert_nil find(r, "GET", "/boards/1/cards/9"), "members leave the parent out"
+    assert_equal "cards#archive", find(r, "POST", "/cards/9/archive")[0]
+    assert_equal "/cards/:id", Facet::NAMED_ROUTES["card"]
+    assert_equal "/boards/:board_id/cards", Facet::NAMED_ROUTES["board_cards"]
+    # shallow: true on the parent applies to every level below it
+    assert_equal "players#index", find(r, "GET", "/teams/1/players")[0]
+    assert_equal "players#show", find(r, "GET", "/players/2")[0]
+    assert_equal "goals#index", find(r, "GET", "/players/2/goals")[0]
+    assert_equal "goals#show", find(r, "GET", "/goals/3")[0]
+    assert_equal "teams#show", find(r, "GET", "/teams/1")[0]
+  end
+
+  def test_scope_options_and_helper_names
+    r = router2
+    assert_equal "v2/things#index", find(r, "GET", "/v2/gadgets")[0]
+    assert_equal "v2/things#show", find(r, "GET", "/v2/gadgets/4")[0]
+    assert_equal "/v2/gadgets", Facet::NAMED_ROUTES["v2_widgets"]
+    assert_equal "/v2/gadgets/:id", Facet::NAMED_ROUTES["v2_widget"]
+    assert_equal "home#index", find(r, "GET", "/")[0], "root to:"
+    assert_equal "pages#any", find(r, "DELETE", "/anything")[0], "via: :all"
+  end
+
+  def test_redirect_routes
+    r = router2
+    hit = r.recognize("GET", "/old", Facet::Params.table)
+    assert_equal "facet/redirect#show", hit.controller_path + "#" + hit.action
+    assert_equal "/new", hit.redirect_to
+    assert_equal 301, hit.redirect_status
+    st = r.recognize("GET", "/stories/x", Facet::Params.table)
+    assert_equal 302, st.redirect_status
+    assert_match "redirect(302) /articles/%{name}", st.to_s
+  end
 end

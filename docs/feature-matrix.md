@@ -20,11 +20,11 @@ since carry the commit's feature name in the note.
 |---|---|---|---|---|---|
 | Resources, singular resources, member/collection | yes | `Route::resource` | `resources` | present | `resources`/`resource`, `only:`/`except:`, `member`/`collection` |
 | Nested resources | yes | yes | yes | present | `/posts/:post_id/comments` |
-| Shallow nesting | `shallow: true` | `->shallow()` | no | missing | |
+| Shallow nesting | `shallow: true` | `->shallow()` | no | present | on a nested resource or a parent; Rails' helper names |
 | Namespaces and scopes | `namespace`, `scope` | `prefix`, `group` | `scope` | present | path + controller module; named helpers prefixed |
-| Constraints (segment patterns, subdomain) | `constraints:` | `->where()` | no (plugs) | missing | |
-| Routing concerns | `concern`/`concerns:` | no | no | missing | |
-| Redirect routes | `redirect("/x")` | `Route::redirect` | no | missing | |
+| Constraints (segment patterns, subdomain) | `constraints:` | `->where()` | no (plugs) | partial | segment patterns with fall-through (`constraints:`, blocks); no request/subdomain constraints |
+| Routing concerns | `concern`/`concerns:` | no | no | present | `concern`, `concerns:`, `concerns` in blocks |
+| Redirect routes | `redirect("/x")` | `Route::redirect` | no | present | `to: redirect("/new/%{id}", status:)` |
 | Named route helpers | `posts_path` | `route('posts.index')` | `~p` | present | generated methods |
 | Route listing | `bin/rails routes` | `route:list` | `mix phx.routes` | present | `facet routes` |
 | Health check route | `/up` | `/up` | no | present | `Facet.health_check` renames or removes it |
