@@ -264,6 +264,8 @@ for an API that wants the bytes back.
 * `button_to confirm:` writes the message as a JSON string literal inside
   the handler: HTML escaping alone let `');alert(1);('` out, since the
   browser decodes `&#39;` before running the handler.
+* `t("..._html", ...)` escapes every interpolated value, `count:` too
+  unless it is a number, and a String `default:` (both were raw).
 * Attribute names from a Hash (`tag_attributes`, `link_to` extras, `data:`
   and `aria:` keys) are dropped unless they are valid names, so a key from
   user data cannot add `onmouseover=`.

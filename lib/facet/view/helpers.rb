@@ -846,7 +846,15 @@ module Facet
       html = k.end_with?("_html") || k.end_with?(".html")
       if html
         esc = opts.dup
-        opts.each { |kk, vv| esc[kk] = Facet.out(vv) unless kk == :count || kk == :locale || kk == :default || kk == :scope }
+        # Every interpolated value escaped -- count too unless it is a number
+        # (t("x_html", count: params[:n]) interpolated it raw), and a String
+        # default (one of fallback keys stays as is).
+        opts.each do |kk, vv|
+          next if kk == :locale || kk == :scope
+          next if kk == :count && (vv.is_a?(Integer) || vv.is_a?(Float))
+          next if kk == :default && !vv.is_a?(String)
+          esc[kk] = Facet.out(vv)
+        end
         v = Facet::I18n.translate_or_nil(k, esc)
         return Facet.raw(v) unless v.nil?
       end
