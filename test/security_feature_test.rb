@@ -71,7 +71,13 @@ module Servers
       end
     end
     @running[key] = port
+    @logs ||= {}
+    @logs[port] = log
     port
+  end
+
+  def self.log_of(port)
+    File.read(@logs[port])
   end
 
   def self.stop
