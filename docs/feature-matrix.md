@@ -164,7 +164,7 @@ since carry the commit's feature name in the note.
 | Integration tests | yes | HTTP tests | ConnTest | present | in-process, real parser, CSRF checked |
 | System tests (form-driving) | Capybara | Dusk | LiveViewTest | present | `Facet::SystemTest`: visit, fill_in, click_button, within, assert_selector (no JS) |
 | Fixtures | yes | no | no | present | YAML, associations by label |
-| Factories | gem (factory_bot) | factories | ExMachina | missing | plain helper methods only |
+| Factories | gem (factory_bot) | factories | ExMachina | present | `Facet.factory` in test/factories.rb: build/create/create_list/attributes_for, parents, associations |
 
 ## Security
 

@@ -179,15 +179,41 @@ in when the table has them. `notes(:groceries)` reads one back.
 
 ### Factories
 
-There is no factory DSL (it would need reflection); write methods:
-
 ```ruby
-class Facet::TestCase
-  def create_user(email: sequence("user") + "@example.com", **attrs)
-    User.create!(email: email, password: "password123", **attrs)
-  end
+# test/factories.rb (or test/factories/*.rb)
+Facet.factory :user do
+  email { |n| "user#{n}@example.com" }      # n counts builds of this factory: 1, 2, ...
+  password "password123"
+  admin false
+end
+
+Facet.factory :admin, class: "User", parent: :user do
+  admin true
+end
+
+Facet.factory :post do
+  title { "Hello" }
+  user                                        # an association: create(:user) unless given
+  association :editor, factory: :admin
 end
 ```
+
+```ruby
+user = create(:user, email: "ada@example.com")   # saved (save!)
+post = build(:post, user: user)                   # not saved
+posts = create_list(:post, 3, title: "Same")
+attrs = attributes_for(:user)                      # {"email" => "user3@example.com", ...}
+```
+
+FactoryBot's everyday DSL. Spinel has no `send`, so `facet test` reads
+the factories and generates a typed method per factory (`build_user`,
+`create_user`, `create_user_list`, `attributes_for_user`), and rewrites
+`build(:user, ...)`-style calls in the test files to them; each returns
+its own model class. A value in braces is evaluated for every build (with
+`n`), a bare value is a literal, a bare name or `association` builds the
+associated record with its factory unless the test passes the record or
+its `_id`. Keys a factory does not declare go through
+`assign_attributes`. Fixtures and factories mix freely.
 
 ## The CLI
 
