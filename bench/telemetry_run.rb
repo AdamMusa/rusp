@@ -80,8 +80,15 @@ ROUNDS.times do |round|
         $stderr.puts format("round %d  %-30s p=%-2d %-10s %9d rps  %.2f µs CPU/req  errors=%s", round + 1, name, p, path, m[3].to_i, us, m[2])
       end
     end
+    kids = tree(pid)
     Process.kill("TERM", pid)
-    Process.wait(pid)
+    begin
+      Timeout.timeout(5) { Process.wait(pid) }
+    rescue Timeout::Error
+      $stderr.puts "  (#{name}: still running 5 s after TERM; killed)"
+      kids.each { |k| Process.kill("KILL", k) rescue nil }
+      Process.wait(pid) rescue nil
+    end
     STARTED.delete(pid)
     sleep 0.5
   end
