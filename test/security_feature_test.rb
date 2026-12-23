@@ -261,3 +261,21 @@ class ParserDosTest < Minitest::Test
     refute_equal "a=", get("/echo_param?a=%00null").body
   end
 end
+
+class CsrfDefaultTest < Minitest::Test
+  include Http
+
+  # A controller that declared nothing used to accept cross-site POSTs.
+  def test_csrf_protection_is_on_by_default
+    r = raw("POST /forms HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=1")
+    assert_match(/\AHTTP\/1.1 422/, r)
+  end
+
+  def test_a_valid_token_passes
+    secret_session = Forge.session(SECRET, { "_csrf_token" => "tok123" })
+    body = "authenticity_token=tok123"
+    r = raw("POST /forms HTTP/1.1\r\nHost: a\r\nConnection: close\r\nCookie: _facet_session=#{secret_session}\r\n" \
+            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+    assert_match(/\AHTTP\/1.1 200/, r)
+  end
+end

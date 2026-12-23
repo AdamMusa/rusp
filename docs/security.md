@@ -155,3 +155,21 @@ their address and step around `rate_limit`.
   to exactly that (`?t=%00null`) used to read as nil too, so
   `find_by(token: params[:t])` matched rows whose token IS NULL; such
   values now stay text.
+
+### Mass assignment (strong parameters)
+
+`Params` carries a permitted flag, set by `permit` (and `permit!`).
+`assign_attributes` (so `new`, `create`, `update`) raises
+`Facet::ForbiddenAttributesError` (a 400) for a `Params` that was not
+permitted. Before this audit `Model.new(params.require(:user))` assigned
+every field the client sent -- `admin`, `id`, the STI `type`.
+
+### CSRF
+
+On by default for every controller since this audit (it used to need
+`protect_from_forgery`), as in Rails, Laravel and Phoenix; APIs that
+authenticate with tokens say `skip_forgery_protection`. Strategies:
+`:token` (default: the session's token in `authenticity_token` or
+`X-CSRF-Token`, compared in constant time), `:header_only` (Sec-Fetch-Site,
+else Origin = Host), `:header_or_legacy_token`. Cross-site WebSockets are
+handled by the Origin check above.

@@ -27,7 +27,10 @@ module Facet
       @action = action
       @action_id = -1
       @action_missing = false
-      @csrf = false
+      # CSRF protection is on unless the controller chain says
+      # skip_forgery_protection (as ActionController::Base, Laravel's web
+      # group and Phoenix's browser pipeline); App#boot! settles it.
+      @csrf = true
       @rate_limits = []
       # Names of the dynamic segments, in order: "/posts/:post_id/c/*rest"
       # -> ["post_id", "rest"]. Kept per route, since routes that share a

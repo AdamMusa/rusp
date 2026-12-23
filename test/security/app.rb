@@ -62,7 +62,15 @@ class EchoChannel < Facet::Channel
   end
 end
 
+# Declares nothing about CSRF: protection must be on by default.
+class FormsController < ApplicationController
+  def create
+    render plain: "created"
+  end
+end
+
 Facet.routes do
+  post "/forms", to: "forms#create"
   cable "/cable"
   get "/ping", to: "sec#ping"
   get "/whoami", to: "sec#whoami"
