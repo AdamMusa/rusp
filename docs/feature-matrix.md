@@ -109,7 +109,7 @@ since carry the commit's feature name in the note.
 | Retries with backoff, discard | yes | yes | Oban | present | |
 | Scheduling / cron | Solid Queue recurring | scheduler | Oban cron | present | time zones, at-most-once |
 | Unique jobs | Solid Queue concurrency | `ShouldBeUnique` | Oban unique | present | |
-| Batches | no (gem) | `Bus::batch` | Oban Pro | missing | |
+| Batches | no (gem) | `Bus::batch` | Oban Pro | present | `Facet::Batch`: progress, on_success/on_failure/on_complete, cancel |
 | Jobs dashboard | Mission Control | Horizon | Oban Web | present | in `/facet/dashboard` |
 
 ## Mail

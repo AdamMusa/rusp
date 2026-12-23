@@ -26,6 +26,9 @@ Facet.routes do
     get "/demo/presence", to: "demo#presence"
     post "/demo/make_admin", to: "demo#make_admin"
     get "/demo/instrumented", to: "demo#instrumented"
+    post "/demo/batch", to: "demo#batch"
+    get "/demo/batch/:id", to: "demo#batch_status"
+    post "/demo/batch/:id/cancel", to: "demo#batch_cancel"
   end
   cable "/cable"
 end

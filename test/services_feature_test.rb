@@ -4,8 +4,8 @@
 # queued), notifications (database, mail, broadcast), instrumentation,
 # queues/priorities/unique jobs/retries/discards/callbacks, the jobs
 # dashboard, the scheduler (at most once per tick across a runner crash,
-# time zones, overlap prevention), presence across worker processes, and
-# the SQLite cache shared by every worker.
+# time zones, overlap prevention), presence across worker processes, the
+# SQLite cache shared by every worker, and job batches.
 #
 #   ruby test/services_feature_test.rb [examples/services/bin/services]
 #
@@ -646,6 +646,40 @@ class ServicesTest < Minitest::Test
   end
 
   # ---- last: rate limit -------------------------------------------------------------------------
+
+  # ---- job batches ---------------------------------------------------------------------
+
+  def batch_status(id)
+    json("Get", "/api/demo/batch/#{id}")
+  end
+
+  def test_batch_success_runs_on_success_and_on_complete
+    id = json("Post", "/api/demo/batch?n=3")["id"]
+    st = wait_for("batch #{id} to finish") { b = batch_status(id); b["runs"].size >= 2 ? b : nil }
+    assert_equal 3, st["items"]
+    assert_equal({ "total_jobs" => 3, "pending_jobs" => 0, "failed_jobs" => 0, "progress" => 100, "finished" => true },
+                 st["batch"].slice("total_jobs", "pending_jobs", "failed_jobs", "progress", "finished"))
+    assert_equal ["batch:success:#{id}:L", "batch:complete:#{id}"].sort, st["runs"].sort, "callbacks get the batch's args"
+  end
+
+  def test_batch_failure_runs_on_failure_and_on_complete_but_not_on_success
+    id = json("Post", "/api/demo/batch?n=3&fail=2")["id"]
+    st = wait_for("batch #{id} to finish") { b = batch_status(id); b["batch"]["finished"] && b["runs"].size >= 2 ? b : nil }
+    sleep 0.5
+    st = batch_status(id)
+    assert_equal 2, st["items"]
+    assert_equal 1, st["batch"]["failed_jobs"]
+    assert_equal ["batch:complete:#{id}", "batch:failure:#{id}"], st["runs"].sort
+  end
+
+  def test_batch_cancel
+    id = json("Post", "/api/demo/batch?n=4&slow=1")["id"]
+    st = json("Post", "/api/demo/batch/#{id}/cancel")["batch"]
+    assert_equal true, st["cancelled"]
+    st = wait_for("on_complete after cancel") { b = batch_status(id); b["runs"].include?("batch:complete:#{id}") ? b : nil }
+    assert st["items"] < 4, "waiting jobs were dropped"
+    refute st["runs"].any? { |r| r.start_with?("batch:success") }
+  end
 
   def test_zz_sign_in_is_rate_limited
     codes = 14.times.map { Browser.new.sign_in("nobody@example.com", "x").code }

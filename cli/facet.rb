@@ -3308,6 +3308,7 @@ module FacetCLI
     when "health", "health_db", "features" then "support/" + s
     when "oauth" then "auth/oauth"
     when "openapi" then "support/openapi"
+    when "batch" then "jobs/batch"
     when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
@@ -3337,6 +3338,7 @@ module FacetCLI
       used << "oauth"
     end
     used << "openapi" if src.include?("Facet.openapi")
+    used << "batch" if src.include?("Facet::Batch")
     used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end

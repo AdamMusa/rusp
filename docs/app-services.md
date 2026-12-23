@@ -76,6 +76,38 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
   are added to `facet_jobs`); the job tables are created in the master
   before workers fork.
 
+### Batches
+
+```ruby
+batch = Facet::Batch.new("import", args: { "import_id" => 7 })
+          .add(ImportRowJob, "row" => 1)
+          .add(ImportRowJob, "row" => 2)
+          .on_success(ImportDoneJob)        # every job succeeded            (Laravel's then)
+          .on_failure(ImportFailedJob)      # the first job that failed for good (catch)
+          .on_complete(ImportCleanupJob)    # finished or cancelled, either way (finally)
+          .dispatch
+
+b = Facet::Batch.find(batch.id)
+b.total_jobs; b.pending_jobs; b.processed_jobs; b.failed_jobs; b.progress   # 0..100
+b.finished?; b.cancelled?; b.cancel; b.as_json; Facet::Batch.recent(20)
+
+class ImportRowJob < Facet::Job
+  def perform(args)
+    return if batch&.cancelled?     # batch / batch_id inside a job
+  end
+end
+```
+
+The batch and its jobs are written in one transaction (a runner never
+sees half a batch), in `facet_batches`. A job counts once: when it
+succeeds, or when it fails for good (its retries used up, or
+`discard_on`). When the last one is done the batch is finished: the
+success job runs if none failed, then the complete job; the failure job
+runs as soon as the first job fails. Callback jobs receive the batch's
+`args` plus `"batch_id"`. `cancel` deletes the jobs still waiting and runs
+the complete job. Retrying a dead job from the dashboard later does not
+change the counts.
+
 ### Dashboard
 
 In development (or with `FACET_JOBS_DASHBOARD=1`) the framework mounts:
@@ -493,7 +525,7 @@ penalty rules. Both load only when the app mentions them.
 
 ## Not done (yet)
 
-* **Job batches** and multi-tenancy: not implemented.
+* Multi-tenancy: not implemented.
 * **Scheduler** entries run in the single job-runner process, between
   jobs: a long job delays the scheduler, and a tick that comes due while
   it runs is skipped (by design, at most once). Use job targets for heavy
