@@ -1813,7 +1813,7 @@ module Facet
       rel = rel.facet_rcall(a.scope_fn, nil) unless a.scope_fn.empty?
       rel = rel.where(owner_col + " IN (" + owner_ids.map { "?" }.join(", ") + ")", *owner_ids)
                .select(t.quoted_table + ".*", owner_col + " AS __facet_owner")
-      rel = rel.order(t.quoted_table + ".\"id\" ASC") if rel.order_sql.empty?
+      rel = rel.order(Facet.sql(t.quoted_table + ".\"id\" ASC")) if rel.order_sql.empty?
       children = rel.to_a
       owners = children.map { |c| c.take_extra("__facet_owner") }
       assign_preloaded(recs, a, children, owners)
