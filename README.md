@@ -283,27 +283,27 @@ and where it loses: [docs/performance-websockets.md](docs/performance-websockets
 
 | Server | Echo msg/s (64 clients) | Echo CPU per message | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 in flight | CPU per delivery | Memory per idle socket |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| **Facet (Spinel)** | 88,638 | 13.7 µs | **504,018** | **555,546** | **985,527** | 0.67 µs | 5.1 KB |
-| C (hand-written) | 66,846 | **11.3 µs** | 342,720 | 402,916 | 620,306 | 0.51 µs | **0.3 KB** |
-| Bun 1.5 (uWebSockets, C++) | 76,065 | 11.9 µs | 462,742 | 517,583 | 957,330 | **0.37 µs** | 3.5 KB |
-| Go (gorilla/websocket) | **90,697** | 25.6 µs | 237,277 | 250,012 | 140,946 | 9.67 µs | 56.6 KB |
-| Rust (tokio-tungstenite) | 60,041 | 20.2 µs | 168,203 | 181,309 | 275,088 | 5.58 µs | 132.5 KB |
-| Node (ws) | 27,531 | 19.7 µs | 65,909 | 110,335 | 115,048 | 8.01 µs | 11.2 KB |
+| **Facet (Spinel)** | 102,178 | 16.6 µs | **551,474** | **596,084** | **1,229,372** | 0.53 µs | 4.4 KB |
+| C (hand-written) | **103,351** | 14.5 µs | 531,525 | 587,467 | 1,071,125 | 0.61 µs | **0.3 KB** |
+| Bun 1.5 (uWebSockets, C++) | 64,271 | **11.2 µs** | 390,972 | 551,390 | 1,112,901 | **0.35 µs** | 3.5 KB |
+| Go (gorilla/websocket) | 76,746 | 25.4 µs | 273,299 | 270,773 | 184,466 | 8.12 µs | 56.1 KB |
+| Rust (tokio-tungstenite) | 88,028 | 27.2 µs | 261,385 | 292,425 | 296,767 | 7.56 µs | 132.5 KB |
+| Node (ws) | 59,938 | 14.7 µs | 157,966 | 157,229 | 159,781 | 5.71 µs | 10.8 KB |
 
-* Facet has the highest fan-out of all six in every column, and uses less
-  CPU and memory than Go, Rust and Node everywhere. Its broadcasts also
-  cross eight processes (through shared-memory rings); Bun's and Node's
-  sockets share one thread.
-* Bun and the hand-written C server use less CPU per message (11–12 µs
-  vs 13.7 µs; about 80% of Facet's is the same syscalls they make) and
-  per delivery (0.37 / 0.51 µs vs 0.67 µs), and less memory per socket
-  (most of Facet's 5.1 KB is ~2 MB of runtime pages each of its eight
-  workers touches on its first WebSocket; with one worker it is 1.4 KB).
-* The machine was busy with other compiles during these runs; throughput
-  (especially echo, where Go's thread count helps) moved ±30% between
-  runs, CPU per message much less.
-* Against `master` in the same session: echo +45% (CPU per message −26%),
-  fan-out +23–51%, CPU per delivery −19%, memory per socket 15.0 → 5.1 KB.
+* Facet has the highest fan-out of all six in every column and less CPU
+  per delivery than the hand-written C server; it uses less CPU and memory
+  than Go and Rust everywhere. Its broadcasts also cross eight processes
+  (through shared-memory rings); Bun's and Node's sockets share one thread.
+* Bun uses less CPU per message (11.2 µs vs 16.6 µs; about 80% of Facet's
+  is the same syscalls Bun makes) and per delivery (0.35 vs 0.53 µs), and
+  less memory per socket. Most of Facet's 4.4 KB is ~2 MB of runtime pages
+  each of its eight workers touches on its first WebSocket; with one worker
+  it is 1.4 KB. C and (in this run) Node also use less CPU per echo.
+* The machine was busy with other compiles during these runs: echo
+  throughput moved up to ±40% between runs for every server; CPU per
+  message much less.
+* Against the code before this work, same session: CPU per echo −24%,
+  per delivery −21%, memory per socket 15.1 → 4.4 KB.
 
 Reproduce: `bench/build.sh`, `bin/facet build examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).
