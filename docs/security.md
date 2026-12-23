@@ -98,3 +98,24 @@ check, starting with `/`), an echoed header, or an uploaded file's
 Content-Type could add header lines or end the head. A multipart part's
 Content-Type is kept only when it is a plain media type
 (`Multipart.media_type?`), since storage serves it back.
+
+### WebSockets (Action Cable)
+
+* **Origin** (cross-site WebSocket hijacking): the handshake is refused
+  with 403 when the browser's `Origin` is not the request's own host, an
+  origin in `FACET_CABLE_ORIGINS` / `Facet.cable_allowed_origins`, or one
+  of an explicit CORS allow-list. No `Origin` (a non-browser client) is
+  allowed; `Origin: null` is not. Before this audit any page could open
+  the cable with the visitor's cookies (`lib/facet/security/origin.rb`).
+* Frames: clients must mask; RSV bits refused (no extension is
+  negotiated, so no permessage-deflate and no compression bombs); control
+  frames are at most 125 bytes and never fragmented; a new data frame
+  inside a fragmented message, or a continuation of nothing, is a 1002;
+  messages are capped at 1 MiB (frame and reassembled, 1009); text that
+  is not UTF-8 is a 1007 on the generic path.
+* Slow consumers: a socket whose queue passes 8 MB, or that does not drain
+  for `FACET_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
+  ping's pong is queued like any frame).
+* Authorization: `connect` (reject_unauthorized_connection) and each
+  channel's `subscribed` (reject) decide; actions are only the channel's
+  public methods (generated `case`, no `send`).

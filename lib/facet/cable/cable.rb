@@ -46,6 +46,7 @@
 # `connect` method authenticates connections (cookies, session, params).
 require_relative "../crypto/digest"
 require_relative "../crypto/base64"
+require_relative "../security/origin"
 
 module Facet
   WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

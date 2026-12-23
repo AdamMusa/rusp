@@ -40,7 +40,26 @@ class SecController < ApplicationController
   end
 end
 
+# A cookie-authenticated WebSocket: exactly what a hostile page would
+# like to open in a victim's browser.
+class ApplicationConnection < Facet::CableConnection
+  def connect
+    self[:user_id] = session[:user_id].to_s
+  end
+end
+
+class EchoChannel < Facet::Channel
+  def subscribed
+    stream_from "echo"
+  end
+
+  def say(data)
+    transmit({ "user" => connection[:user_id].to_s, "said" => data["text"].to_s })
+  end
+end
+
 Facet.routes do
+  cable "/cable"
   get "/ping", to: "sec#ping"
   get "/whoami", to: "sec#whoami"
   get "/login", to: "sec#login"

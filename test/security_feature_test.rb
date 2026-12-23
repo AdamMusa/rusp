@@ -199,3 +199,35 @@ class HeaderInjectionTest < Minitest::Test
     assert_match(/\AHTTP\/1.1 400/, r)
   end
 end
+
+class WebSocketOriginTest < Minitest::Test
+  include Http
+
+  def handshake(origin, host = nil)
+    h = host || "127.0.0.1:#{port}"
+    req = +"GET /cable HTTP/1.1\r\nHost: #{h}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    req << "Origin: #{origin}\r\n" if origin
+    req << "\r\n"
+    raw(req, default_env, 0.5)
+  end
+
+  # Cross-site WebSocket hijacking: a page on another site opening the
+  # app's cable with the victim's cookies used to be accepted.
+  def test_cross_site_origin_is_refused
+    assert_match(/\AHTTP\/1.1 403/, handshake("https://evil.example"))
+    assert_match(/\AHTTP\/1.1 403/, handshake("null"))
+  end
+
+  def test_same_origin_and_non_browser_clients_are_accepted
+    assert_match(/\AHTTP\/1.1 101/, handshake("http://127.0.0.1:#{port}"))
+    assert_match(/\AHTTP\/1.1 101/, handshake(nil))
+  end
+
+  def test_listed_origins_are_accepted
+    env = default_env.merge("FACET_CABLE_ORIGINS" => "https://app.example.com")
+    r = raw("GET /cable HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example.com\r\n\r\n", env, 0.5)
+    assert_match(/\AHTTP\/1.1 101/, r)
+  end
+end

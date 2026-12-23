@@ -402,6 +402,12 @@ module Facet
         off = @parser.next_off
         req.fd = c.fd
         if @app.cable_enabled && @app.cable_path?(req.path)
+          unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
+            error_to(out, 403) # cross-site WebSocket hijacking (lib/facet/security/origin.rb)
+            c.closing = true
+            off = len
+            break
+          end
           if upgrade(c, req, out)
             # Frames pipelined behind the handshake are read as if they
             # had arrived on their own.
