@@ -9,44 +9,60 @@ Everything lives in `bench/`:
 
 | Path | What |
 |---|---|
-| `bench/build.sh` | builds every baseline into `bench/bin/`, installs the pinned Bun, seeds the page DB |
+| `bench/build.sh` | builds every baseline into `bench/bin/` (Phoenix: releases under each project's `_build/prod/rel/`), installs the pinned Bun, seeds the page and CRUD DBs |
 | `bench/lock.sh` | machine-wide benchmark lock; every harness refuses to run without it |
 | `bench/run.rb` | HTTP micro-benchmark (`/`, `/json`, `/users/:id`) → `bench/results.md` |
 | `bench/ws_run.rb` | WebSocket benchmark (Action Cable protocol) → `bench/ws_results.md` |
 | `bench/page_run.rb` | room-page benchmark (SQLite + HTML) → `bench/page_results.md` |
+| `bench/crud_run.rb` | CRUD benchmark (JSON API, SQLite reads and writes) → `bench/crud_results.md` |
 | `bench/loadgen` | HTTP/1.1 keep-alive load generator (Go), used for every HTTP server |
 | `bench/wsload` | WebSocket load generator (Go, gorilla/websocket), used for every WS server |
+| `bench/crudload` | the CRUD read/write mix over keep-alive connections (Go) |
 | `bench/page/` | page workload: `SPEC.md`, `seed.rb`, golden outputs in `expected/` |
-| `bench/c-kqueue`, `bench/c-ws`, `bench/page-c` | the hand-written C ceilings |
-| `bench/go-*`, `bench/ws-go`, `bench/page-go` | Go |
-| `bench/rust-actix`, `bench/ws-rust`, `bench/page-rust` | Rust |
-| `bench/bun-hello`, `bench/ws-bun`, `bench/page-bun`, `bench/bun-runtime` | Bun (pinned version) |
+| `bench/crud/` | CRUD workload: `SPEC.md`, `seed.rb` (the pristine `seed.sqlite3`; servers get a fresh copy each) |
+| `bench/crud-facet` | the Facet CRUD app (an ordinary Facet app: models, controller, `resources :articles`, migrations) |
+| `bench/c-kqueue`, `bench/c-ws`, `bench/page-c`, `bench/crud-c` | the hand-written C ceilings |
+| `bench/go-*`, `bench/ws-go`, `bench/page-go`, `bench/crud-go` | Go |
+| `bench/rust-actix`, `bench/ws-rust`, `bench/page-rust`, `bench/crud-rust` | Rust |
+| `bench/bun-hello`, `bench/ws-bun`, `bench/page-bun`, `bench/crud-bun`, `bench/bun-runtime` | Bun (pinned version) |
 | `bench/ws-node` | Node |
+| `bench/phoenix-hello`, `bench/ws-phoenix`, `bench/page-phoenix`, `bench/crud-phoenix` | Phoenix 1.8 on Bandit (Elixir; hex packages pinned by each `mix.lock`) |
 
 ## Reproducing
 
 ```sh
-bench/build.sh                                   # all baselines (C, Go, Rust, Bun), seeds bench/page
+bench/build.sh                                   # all baselines (C, Go, Rust, Bun, Phoenix), seeds bench/page and bench/crud
 bin/facet build examples/hello/app.rb -o build/hello   # Facet servers (see each harness for the binary it runs);
                                                         # a single-file app with controllers builds through
                                                         # `facet build app.rb` (it generates their dispatch)
 spinel examples/wsbench/app.rb -o build/wsbench
 (cd examples/page && ../../bin/facet build) && rm -f build/page && cp examples/page/bin/page build/page
                                                  # the room-page app (bench/page/SPEC.md; PORT, PAGE_DB from the environment)
+bench/build.sh crud-facet                        # the CRUD app: (cd bench/crud-facet && ../../bin/facet build) -> build/crud
+                                                 # (bench/crud/SPEC.md; PORT, CRUD_DB from the environment)
 
 bench/lock.sh run ruby bench/run.rb
 bench/lock.sh run ruby bench/ws_run.rb
 bench/lock.sh run ruby bench/page_run.rb
+bench/lock.sh run ruby bench/crud_run.rb
 ```
+
+The Phoenix baselines need Elixir and Erlang/OTP (`mix`); `bench/build.sh
+phoenix` runs `mix deps.get --only prod` and `mix release` with
+`MIX_ENV=prod` in each of the four projects (or name one:
+`bench/build.sh crud-phoenix`). The harnesses run the release's start
+script (`_build/prod/rel/<app>/bin/<app> start`).
 
 Useful knobs: `DUR=2` (seconds per cell, default 5), `CONNS=64`,
 `HOLD=5000` (WebSocket idle-socket count), `RESULTS=/tmp/x.md` (write the
-table elsewhere, e.g. for a smoke run), `-only C,Facet` (ws_run.rb and
-page_run.rb: substring filter on server names). Servers whose binaries are
-missing are skipped (ws_run.rb, page_run.rb).
+table elsewhere, e.g. for a smoke run), `-only C,Facet` (ws_run.rb,
+page_run.rb and crud_run.rb: substring filter on server names; run.rb takes
+`ONLY=C,Facet` from the environment). Servers whose binaries are missing
+are skipped.
 
-Ports: `run.rb` 7300 (Facet), 3001–3005; `ws_run.rb` 7310–7315;
-`page_run.rb` 8600–8605. A harness aborts if a port is already taken.
+Ports: `run.rb` 7300 (Facet), 3001–3006; `ws_run.rb` 7310–7316;
+`page_run.rb` 8600–8606; `crud_run.rb` 8700–8705. A harness aborts if a
+port is already taken.
 
 ## The benchmark lock
 
@@ -65,10 +81,10 @@ macOS has no `flock(1)`), containing `owner` (`<pid> <process start time>`)
 and `cmd`. A lock whose owner is dead, or whose PID was reused by another
 process (start time differs), is stale and taken over. While the command
 runs, `FACET_BENCH_LOCK=<pid>` is exported; `bench/bench_lock.rb`, required
-by all three harnesses, aborts unless that PID is the current owner.
+by every harness, aborts unless that PID is the current owner.
 Humans who know the machine is quiet can bypass it with
-`FACET_BENCH_NOLOCK=1`. `bench/page_run.rb -validate-only` needs no lock
-(it measures nothing). The lock serializes *benchmarks*; it cannot stop
+`FACET_BENCH_NOLOCK=1`. `bench/page_run.rb -validate-only` and
+`bench/crud_run.rb -validate-only` need no lock (they measure nothing). The lock serializes *benchmarks*; it cannot stop
 other work (compiles, browsers) from running, so check the machine is
 quiet before a run whose numbers you intend to publish.
 
@@ -81,14 +97,16 @@ request), `/users/:id` (dynamic route + JSON). It measures the per-request
 overhead of the HTTP stack: parsing, routing, response writing. With 16
 requests pipelined per connection the network round trip is amortized and
 the server's own cost dominates. Facet vs C (kqueue), Go fasthttp, Go
-net/http, Rust actix-web and Bun (`bench/bun-hello`: one process, one
-JavaScript thread; Bun has no in-process multi-core HTTP server). CPU per
+net/http, Rust actix-web, Bun (`bench/bun-hello`: one process, one
+JavaScript thread; Bun has no in-process multi-core HTTP server) and
+Phoenix (`bench/phoenix-hello`: a router and one controller on Bandit,
+`text/2` and `json/2` with Jason, no request logging). CPU per
 request is reported in total and as user time alone (the server's own
 code, outside the kernel), which is the least noisy signal on a shared
 machine. `FACET_HELLO_BIN=path` measures another Facet build and
 `ONLY=Facet,C` runs a subset. The C, Go and Rust servers use all cores
 (threads sharing one listener), Facet its default of one worker process
-per core. How the HTTP path got its numbers: `docs/performance-http.md`.
+per core, Phoenix one BEAM scheduler per core. How the HTTP path got its numbers: `docs/performance-http.md`.
 
 ### 2. WebSockets (`bench/ws_run.rb`)
 
@@ -108,14 +126,28 @@ the envelope **and** the inner data JSON and re-serializes
 
 Servers: Facet, C (hand-written, below), Go (gorilla/websocket, hub
 pattern), Rust (tokio-tungstenite, broadcast channel), Bun (built-in
-uWebSockets with native pub/sub), Node (`ws`).
+uWebSockets with native pub/sub), Node (`ws`), Phoenix (below).
+
+**`bench/ws-phoenix`** (port 7316): Phoenix Channels have their own wire
+protocol, so the Action Cable protocol is a raw WebSocket handler: a
+Phoenix controller upgrades `/cable` with `WebSockAdapter.upgrade` (Bandit,
+`actioncable-v1-json` subprotocol selected, no compression) to a
+`WebSock` module, one BEAM process per socket. Envelope and data are
+decoded and re-encoded with Jason. Broadcasts go through `Phoenix.PubSub`
+(the way a Phoenix app broadcasts; its local registry is partitioned one
+per scheduler): the frame is encoded once and the same binary is
+delivered to every subscribed socket process, which pushes it. It checks
+the channel (`BenchChannel`, else `reject_subscription`) and honours
+`message` only for a subscribed identifier, like the C server, and passes
+all of `bench/c-ws/protocol_test.rb`.
 
 `ruby bench/c-ws/protocol_test.rb [port]` checks a server's RFC 6455 and
 Action Cable behaviour over raw sockets (handshake accept key, ping/pong,
 fragmentation with an interleaved ping, 64-bit lengths, pipelined
 messages, close codes, broadcast across all loops). The C server passes
 all of it; the last four checks (rejecting unknown channels, unmasked
-frames, invalid UTF-8) are strictness the other baselines need not share.
+frames, invalid UTF-8) are strictness the other baselines need not share
+(Phoenix on Bandit passes all of it too).
 
 ### 3. Room page (`bench/page_run.rb`, spec in `bench/page/SPEC.md`)
 
@@ -138,7 +170,58 @@ ranked. Golden files: `bench/page/expected/`.
 Servers: Facet (`build/page`: `examples/page`, an ordinary Facet app,
 see docs/performance-data.md), C (kqueue + sqlite3 C API, hand-written), Go (net/http +
 database/sql + mattn/go-sqlite3), Rust (axum + rusqlite), Bun (Bun.serve
-routes + bun:sqlite).
+routes + bun:sqlite), Phoenix (`bench/page-phoenix`: Bandit, Ecto +
+ecto_sqlite3 with `preload: [:user]`, i.e. the messages then their users,
+a HEEx template for the page, `Jason.OrderedObject` for the JSON so the
+keys keep the spec's order; a read-only Ecto pool of 2 connections per
+scheduler).
+
+### 4. CRUD (`bench/crud_run.rb`, spec in `bench/crud/SPEC.md`)
+
+A Rails-style JSON API over one resource, the thing most apps are made of:
+`resources :articles` with `index` (20 per page, newest first, each with
+its author's name), `show`, `create` (validations: title present and at
+most 200 characters, author must exist; 201, or 422 with
+`{"errors":{"title":["can't be blank"]}}`), `update` (PATCH, partial),
+`destroy` (204), 404s; timestamps set by the server. The load
+(`bench/crudload`, 64 keep-alive connections, one request in flight each)
+is 60% index, 25% show, 10% create, 4% update, 1% delete (of an article the
+same connection created), so every server **writes** to one SQLite file in
+WAL mode while it serves reads. Each server starts from a fresh copy of
+the deterministic seed (50 authors, 10,000 articles); after the run the
+harness checks that the article count equals 10,000 + creates − deletes.
+
+Before timing, every server runs a 34-step script on one keep-alive
+connection (plus 4 pipelined GETs) against a reference model of the spec:
+pagination, escapes, NULLs, `\uXXXX` request escapes, a 200-character title
+of 2- and 4-byte characters (valid) and a 201-character one (422),
+blank/whitespace titles, missing authors, partial updates, delete then 404,
+ids not reused. Bodies must match byte for byte, except that timestamps the
+server sets are matched by format (`YYYY-MM-DD HH:MM:SS` UTC) and by clock
+(within 2 s of the request) and then must be repeated exactly. Reported:
+req/s, p50/p99 overall and for writes alone, CPU µs per request, RSS idle
+and after the load, startup.
+
+All servers use WAL, `synchronous = NORMAL`, `foreign_keys = ON` and a
+5 s busy timeout. SQLite has one writer at a time; how each server holds
+its connections is its own idiomatic choice:
+
+| Server | Connections and writes |
+|---|---|
+| Facet (`bench/crud-facet`, `build/crud`) | the app as `facet generate api` writes it (`validates`, `belongs_to`, `params.require(:article).permit(...)`, `render json: ..., status: :created`, `head :no_content`); one SQLite connection per worker process (one worker per core); Active Record semantics: the author is loaded for the presence check and the JSON, `includes(:author)` on the index |
+| C (`bench/crud-c`) | one read-write connection per event-loop thread, six statements prepared once; each write one autocommit statement; responses rendered from the values in hand; a loop waiting for the write lock blocks its own sockets |
+| Go (`bench/crud-go`) | net/http (1.22 patterns), one `database/sql` pool of 2×GOMAXPROCS go-sqlite3 connections, prepared statements; encoding/json in and out (structs in the spec's key order, HTML escaping off) |
+| Rust (`bench/crud-rust`) | axum on tokio (one worker per core); one rusqlite connection per worker thread in a `thread_local`, `prepare_cached`, queries inline on the worker (as page-rust); serde_json in and out |
+| Bun (`bench/crud-bun`) | `Bun.serve` routes, one bun:sqlite connection, `db.query()` statements; one process, one JavaScript thread |
+| Phoenix (`bench/crud-phoenix`) | laid out as `mix phx.gen.json` does: a `Blog` context, an `Article` changeset (`validate_required`, `validate_length(count: :codepoints)`, an author-exists check with Rails' messages), `ArticleJSON` view, `FallbackController`; Ecto + ecto_sqlite3 pool of 2 connections per scheduler (Exqlite runs queries on dirty schedulers), `preload: [:author]`, timestamps stored as text (`datetime_type: :text_datetime`) |
+
+What the Facet app could not say as Rails would: Facet's params are
+strings (form-style, also for JSON bodies), so `"body": null` arrives as
+`""` and is stored as an empty string where Rails stores NULL. The spec
+therefore does not send a JSON null for a string column (a null
+`author_id` works: it casts to nil). Everything else in the app is what
+`facet generate api` produces plus `includes(:author)`, `page`/`offset`
+and `to_json_with(include: { author: { only: [:id, :name] } })`.
 
 ## The hand-written C servers
 
@@ -207,6 +290,27 @@ a single core; the numbers in `bench/results.md` from before
   buffer).
 * Links the system SQLite (`/usr/lib/libsqlite3.dylib` on macOS).
 
+**`bench/crud-c`** (port 8701)
+* page-c's event loops, listener and output path. Requests with
+  `Content-Length` bodies up to 1 MB are parsed from the per-loop read
+  buffer (413 beyond, 400 for chunked or malformed requests).
+* Each loop owns one read-write SQLite connection (`SQLITE_OPEN_NOMUTEX`,
+  WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` 5000 ms) and
+  six statements prepared once with `SQLITE_PREPARE_PERSISTENT`: index
+  page and show (articles JOIN authors), author name, INSERT, UPDATE of all
+  columns, DELETE. Every write is one autocommit statement: a create is the
+  author lookup (validation, and the name for the response) then the
+  INSERT (`sqlite3_last_insert_rowid`); an update loads the row, applies
+  the keys present, looks up the author, UPDATEs; a delete tells 204 from
+  404 by `sqlite3_changes()`. Responses are rendered from the values in
+  hand. A loop that finds the write lock taken waits in SQLite's busy
+  handler, blocking its own sockets meanwhile, as a single-threaded Facet
+  worker does.
+* JSON bodies go through a small validating parser (every escape,
+  `\uXXXX` surrogate pairs to UTF-8, unknown keys and nested values
+  skipped); malformed JSON or no `article` object is a 400. The `Date`
+  header and the timestamp are cached once per second per loop.
+
 **`bench/c-kqueue`** (port 3001): the HTTP micro-benchmark ceiling, kqueue
 only; one write per read, assumes small responses.
 
@@ -222,6 +326,7 @@ Every server uses all cores by default:
 | Rust | tokio multi-threaded runtime, one worker thread per core (actix-web: one worker per core) |
 | Bun | **one process, one JavaScript thread** (uWebSockets/IO in native code). Bun has no in-process multi-core HTTP server |
 | Node | one process, one thread |
+| Phoenix | one BEAM VM, one scheduler per core (the default), plus dirty schedulers for the SQLite NIF; a MIX_ENV=prod release with code reloading off and no per-request or query logging, distribution off (no epmd); the VM's scheduler flags are left at their defaults (its schedulers spin briefly before sleeping, which shows up in CPU per request) |
 
 Bun multi-process: `bench/page-bun/cluster.js` starts one Bun process per
 core on the same port with `Bun.serve({ reusePort: true })`. Only Linux
@@ -239,6 +344,12 @@ Bun 1.0.1 (2023). `bench/ws_run.rb` records the machine's load average in
 the results file, and measures idle and held memory once RSS has settled. Go
 modules and Cargo lockfiles are committed. SQLite: C, Rust and Bun use the
 OS's SQLite on macOS; mattn/go-sqlite3 always compiles its bundled copy.
+
+Phoenix: Phoenix 1.8, Bandit 1.16, Ecto 3.15 / ecto_sqlite3 (Exqlite
+compiles its bundled SQLite), Jason, pinned by each project's `mix.lock`;
+built with the Elixir/OTP on the machine (Elixir 1.20, OTP 29 here). Each
+endpoint adds a `server: Phoenix` header; Bandit sends `date` and
+`content-length` (and `vary`/`cache-control`, which Phoenix adds).
 
 Rust page server: the rusqlite connection lives in a `thread_local!` on
 each tokio worker and queries run inline (tens of microseconds), the same
