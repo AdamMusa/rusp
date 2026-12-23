@@ -315,6 +315,11 @@ module Facet
     # from it, "" for none), set by Record.table_info.
     attr_accessor :default_scope_fn
 
+    # The table's `type` column is not single-table inheritance.
+    def no_sti
+      @type_slot = -1
+    end
+
     # Whether rows of `klass` (this table's only class: no STI) need
     # facet_after_load, worked out on the first load.
     def load_hooks(klass)
@@ -620,7 +625,14 @@ module Facet
     end
 
     def self.inheritance_column
-      "type"
+      NO_STI.include?(name.to_s) ? "" : "type"
+    end
+
+    # self.inheritance_column = nil (or :_type_disabled): a `type` column
+    # that is not single-table inheritance.
+    def self.inheritance_column=(v)
+      NO_STI << name.to_s if v.nil? || v.to_s.start_with?("_") || v.to_s.empty?
+      nil
     end
 
     # What the type column holds for this class.
@@ -655,6 +667,7 @@ module Facet
       return i if i
       i = TableInfo.new(table_name, facet_columns, facet_bool_slots)
       i.default_scope_fn = Record.default_scope_name(self)
+      i.no_sti if NO_STI.include?(name.to_s)
       TABLE_INFO[k] = i unless i.columns.empty?
       i
     end
@@ -2741,6 +2754,8 @@ module Facet
     end
   end
 
+  NO_STI = [""]
+  NO_STI.clear
   ABSTRACT_CLASSES = [""]
   ABSTRACT_CLASSES.clear
   DEFAULT_SCOPES = [[""]]

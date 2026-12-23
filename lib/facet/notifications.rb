@@ -115,6 +115,8 @@ module Facet
   # A row of the `notifications` table.
   class DatabaseNotification < Record
     self.table_name = "notifications"
+    # `type` names the notification class, not a subclass (no STI)
+    self.inheritance_column = nil
 
     def data
       raw = read_attribute("data").to_s
