@@ -219,7 +219,7 @@ class AdminFeatureTest < Minitest::Test
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
-    files = Dir.glob(File.join(ROOT, "lib/facet/admin*"))
+    files = Dir.glob(File.join(ROOT, "lib/facet/admin/*.rb"))
     assert_equal 3, files.size
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)

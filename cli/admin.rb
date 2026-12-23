@@ -1,4 +1,4 @@
-# The admin panel's build-time half (see lib/facet/admin.rb, docs/admin.md):
+# The admin panel's build-time half (see lib/facet/admin/admin.rb, docs/admin.md):
 #
 #   facet generate admin [Model]   app/admin/<model>_admin.rb (+ config/admin.rb)
 #   facet destroy admin Model
@@ -872,7 +872,7 @@ module FacetCLI
   # Manifest lines: the library before config/app.rb ...
   def self.admin_requires(m, lib)
     return unless admin_used?
-    m << "require_relative #{File.join(lib, "facet/admin").dump}\n"
+    m << "require_relative #{File.join(lib, "facet/admin/admin").dump}\n"
   end
 
   # ... and, after the models and controllers, app/admin, config/admin.rb

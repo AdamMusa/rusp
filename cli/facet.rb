@@ -13,10 +13,10 @@
 #   facet help COMMAND     # every command
 require_relative "config"
 require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
-require_relative "../lib/facet/digest"
-require_relative "../lib/facet/native"
-require_relative "../lib/facet/credentials"
-require_relative "../lib/facet/telemetry_events"
+require_relative "../lib/facet/crypto/digest"
+require_relative "../lib/facet/server/native"
+require_relative "../lib/facet/crypto/credentials"
+require_relative "../lib/facet/telemetry/events"
 
 module FacetCLI
   CONTENT_TYPES = {
@@ -1685,7 +1685,7 @@ module FacetCLI
   # Enumerable's): a scope with one of them gets no relation method.
   def self.gen_reserved_relation_names
     names = gen_strings
-    %w[record_relation record_associations record_search].each do |f|
+    %w[record/relation record/associations record/search].each do |f|
       path = File.join(FACET_HOME, "lib/facet/#{f}.rb")
       next unless File.exist?(path)
       File.read(path).scan(/def\s+([a-z_]\w*[?!]?)/).each { |x| names << x[0].to_s }
@@ -1701,7 +1701,7 @@ module FacetCLI
   # name gets no reader).
   def self.gen_record_method_names
     names = gen_strings
-    %w[record record_associations record_callbacks record_validations record_attributes record_json record_search web].each do |f|
+    %w[record/base record/associations record/callbacks record/validations record/attributes record/json record/search controller/web].each do |f|
       path = File.join(FACET_HOME, "lib/facet/#{f}.rb")
       next unless File.exist?(path)
       File.read(path).scan(/^\s*def\s+([a-z_]\w*[?!=]?)/).each { |x| names << x[0].to_s }
@@ -2271,8 +2271,8 @@ module FacetCLI
     code << classes
     File.write("build/attachments.rb", code)
     lines = +""
-    lines << "require_relative #{File.join(lib, "facet/bcrypt").dump}\n" if uses_bcrypt
-    lines << "require_relative #{File.join(lib, "facet/storage").dump}\n" if uses_storage
+    lines << "require_relative #{File.join(lib, "facet/crypto/bcrypt").dump}\n" if uses_bcrypt
+    lines << "require_relative #{File.join(lib, "facet/storage/storage").dump}\n" if uses_storage
     lines << "require_relative #{File.join(root, "build/attachments").dump}\n" if uses_storage
     lines
   end
@@ -2454,16 +2454,16 @@ module FacetCLI
   # Manifest lines for telemetry, after the service libraries.
   def self.telemetry_requires(m, lib, root, uses_db, dashboard, cfg)
     m << "require_relative #{File.join(root, "build/telemetry").dump}\n"
-    m << "require_relative #{File.join(lib, "facet/telemetry_db").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "facet/telemetry/db").dump}\n" if uses_db
     report = dashboard || cfg["prometheus"] == "true" || !cfg["console"].empty? || !cfg["otlp"].empty?
-    m << "require_relative #{File.join(lib, "facet/telemetry_report").dump}\n" if report
+    m << "require_relative #{File.join(lib, "facet/telemetry/report").dump}\n" if report
     if !cfg["otlp"].empty? && uses_db
-      m << "require_relative #{File.join(lib, "facet/http_client").dump}\n"
-      m << "require_relative #{File.join(lib, "facet/telemetry_otlp").dump}\n"
+      m << "require_relative #{File.join(lib, "facet/net/http_client").dump}\n"
+      m << "require_relative #{File.join(lib, "facet/telemetry/otlp").dump}\n"
     end
     if dashboard
-      m << "require_relative #{File.join(lib, "facet/dashboard").dump}\n"
-      m << "require_relative #{File.join(lib, "facet/dashboard_db").dump}\n" if uses_db
+      m << "require_relative #{File.join(lib, "facet/telemetry/dashboard").dump}\n"
+      m << "require_relative #{File.join(lib, "facet/telemetry/dashboard_db").dump}\n" if uses_db
     end
   end
 
@@ -2920,20 +2920,20 @@ module FacetCLI
     # Active Support's blank?/present?/presence/squish and 5.minutes, only
     # when the app uses them (reopening core classes widens every dynamic call).
     if gen_uses_core_ext?
-      m << "require_relative #{File.join(lib, "facet/core_ext").dump}\n"
+      m << "require_relative #{File.join(lib, "facet/support/core_ext").dump}\n"
     end
-    m << "require_relative #{File.join(lib, "facet/record").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "facet/record/base").dump}\n" if uses_db
     if uses_db
       # config/database.yml: the PostgreSQL / MySQL clients only when named
       db_adapters = compile_database_config
-      m << "require_relative #{File.join(lib, "facet/pg").dump}\n" if db_adapters.include?("postgresql")
-      m << "require_relative #{File.join(lib, "facet/mysql").dump}\n" if db_adapters.include?("mysql2")
+      m << "require_relative #{File.join(lib, "facet/record/adapters/postgresql").dump}\n" if db_adapters.include?("postgresql")
+      m << "require_relative #{File.join(lib, "facet/record/adapters/mysql").dump}\n" if db_adapters.include?("mysql2")
       m << "require_relative #{File.join(root, "build/database").dump}\n"
     end
-    m << "require_relative #{File.join(lib, "facet/jobs").dump}\n" if uses_db
-    m << "require_relative #{File.join(lib, "facet/mailer").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "facet/jobs/jobs").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "facet/mailer/mailer").dump}\n" if uses_db
     model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join
-    m << "require_relative #{File.join(lib, "facet/tokens").dump}\n" if model_src.include?("HasApiTokens")
+    m << "require_relative #{File.join(lib, "facet/controller/tokens").dump}\n" if model_src.include?("HasApiTokens")
     services_requires(m, lib, uses_db)
     tm_cfg = compile_telemetry(dashboard, uses_db)
     telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
@@ -3291,6 +3291,17 @@ module FacetCLI
   # ---- application services: scheduler, events, notifications, policies, presence, cache ----
 
   # The service libraries (lib/facet/<name>.rb) an app uses, from its sources.
+  # Where each optional service lives under lib/facet.
+  #: (String) -> String
+  def self.service_path(s)
+    case s
+    when "scheduler" then "jobs/scheduler"
+    when "policy" then "controller/policy"
+    when "presence" then "cable/presence"
+    else "support/" + s # events, notifications, cache_store
+    end
+  end
+
   def self.services_used
     files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
     src = files.map { |f| File.read(f) }.join("\n")
@@ -3309,7 +3320,7 @@ module FacetCLI
   # and app/controllers/concerns (modules ApplicationController includes).
   def self.services_requires(m, lib, uses_db)
     return unless uses_db
-    services_used.each { |s| m << "require_relative #{File.join(lib, "facet/" + s).dump}\n" }
+    services_used.each { |s| m << "require_relative #{File.join(lib, "facet/" + service_path(s)).dump}\n" }
     ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.join(Dir.pwd, f).dump}\n" }
   end
 
@@ -4055,9 +4066,9 @@ module FacetCLI
     File.delete(out) if File.exist?(out)
     argv = [SPINEL, src, "-o", out]
     argv << "--incremental" if incremental && ENV["FACET_INCREMENTAL"] != "0"
-    # A database app links Facet's own SQLite (lib/facet/sqlite.rb), built
+    # A database app links Facet's own SQLite (lib/facet/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
-    if File.read(src).include?("facet/record\"")
+    if File.read(src).include?("facet/record/base\"")
       lib = sqlite_archive
       return false if lib.empty?
       argv << "--link" << lib
@@ -4083,7 +4094,7 @@ module FacetCLI
     return false unless File.exist?("config/credentials.yml.enc")
     lib = File.join(FACET_HOME, "lib")
     code = +"# Generated by `facet build` from config/credentials.yml.enc. Do not edit.\n"
-    code << "require_relative #{File.join(lib, "facet/credentials").dump}\n"
+    code << "require_relative #{File.join(lib, "facet/crypto/credentials").dump}\n"
     code << "Facet::Credentials.embed(#{File.read("config/credentials.yml.enc").strip.dump})\n"
     File.write("build/credentials.rb", code)
     true
@@ -4107,8 +4118,8 @@ module FacetCLI
     m = +"# Generated by `facet test`. Do not edit.\n"
     m << "ENV[\"FACET_ENV\"] = \"test\"\nENV[\"FACET_MAIL_DELIVERY\"] = \"test\"\n"
     m << app_manifest.sub("# Generated by `facet build`. Do not edit.\n", "")
-    m << "require_relative #{File.join(lib, "facet/testing").dump}\n"
-    m << "require_relative #{File.join(lib, "facet/testing_db").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "facet/testing/test_case").dump}\n"
+    m << "require_relative #{File.join(lib, "facet/testing/db").dump}\n" if uses_db
     tests = []
     helper = "test/test_helper.rb"
     sources = files.dup
@@ -4309,7 +4320,7 @@ module FacetCLI
   def self.compile_db_tasks
     lib = File.join(FACET_HOME, "lib")
     code = +"# Generated by `facet build` from db/seeds.rb. Do not edit.\n"
-    code << "require_relative #{File.join(lib, "facet/db_tasks").dump}\n"
+    code << "require_relative #{File.join(lib, "facet/record/db_tasks").dump}\n"
     code << "\nmodule FacetSeeds\n  def self.run\n"
     if File.exist?("db/seeds.rb")
       code << File.read("db/seeds.rb").gsub(/^/, "    ") << "\n    true\n"

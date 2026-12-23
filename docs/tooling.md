@@ -37,7 +37,7 @@ $ facet test -n "/Notes.*create/" -v           # a regexp; one line per test
 ```
 
 `facet test` writes `build/test_main.rb` (the app as `facet build` loads it,
-minus `Facet.run`, plus `lib/facet/testing.rb`, `test/test_helper.rb`, the
+minus `Facet.run`, plus `lib/facet/testing/test_case.rb`, `test/test_helper.rb`, the
 test files and a generated list of tests), compiles it to
 `build/test_<app>` with Spinel (incrementally) and runs it. The exit status
 is non-zero if any test fails or errors. Output is Minitest's:
@@ -221,7 +221,7 @@ Spinel's interpreter, Fluxpinel (`make fluxpinel` in the Spinel checkout;
 * Loading the ORM failed at `require "sqlite3"`: Spinel's sqlite3 package
   is a C extension, and the interpreter has no C-extension support
   (`undefined method '__cext_extension'`). (The ORM now uses Facet's own
-  binding, `lib/facet/sqlite.rb`, whose C is an `ffi_source` over the
+  binding, `lib/facet/record/adapters/sqlite.rb`, whose C is an `ffi_source` over the
   vendored engine; whether Fluxpinel can load that has not been re-checked.)
 * The documented route for C code is a native part (`spin.toml`:
   `[fluxpinel] native_root = ...`, `fluxpinel build`, then

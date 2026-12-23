@@ -80,7 +80,7 @@ end
 finds nothing on the HTTP path (one hit: `send(2)` inside the C of
 `native.rb`).
 
-Not mine and still dynamic: `lib/facet/cable.rb` (`send(action.to_sym)`
+Not mine and still dynamic: `lib/facet/cable/cable.rb` (`send(action.to_sym)`
 for channel actions, `Object.const_get` for channel classes),
 `lib/facet/record*.rb`, `tokens.rb`, and `helpers.rb`'s `to_sym` for
 partial locals. They matter beyond style, see below.
@@ -167,7 +167,7 @@ Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
 ### 6. JSON in Ruby at the C generator's speed
 
 `JSON.generate` used to be Spinel's json package (C, `sp_json.c`). Facet
-now generates and parses JSON itself (`lib/facet/json.rb`, see "Facet
+now generates and parses JSON itself (`lib/facet/support/json.rb`, see "Facet
 over the OS" in the README). Written plainly, the Ruby generator cost
 `/json` about 0.15 µs of user CPU per request more than the C one,
 because a value of unknown type is a boxed Hash to Spinel: iterating it

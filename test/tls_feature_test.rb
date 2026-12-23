@@ -1,4 +1,4 @@
-# Facet's TLS 1.3 client (lib/facet/tls.rb, x509.rb, x25519.rb), the HTTP
+# Facet's TLS 1.3 client (lib/facet/net/tls.rb, x509.rb, x25519.rb), the HTTP
 # client over it, and the mailer's STARTTLS, against local servers that
 # use a throwaway CA made here (CRuby's OpenSSL is only the other side of
 # the wire and the certificate factory):
@@ -203,10 +203,10 @@ src = File.join(ROOT, "build/tls_client.rb")
 FileUtils.mkdir_p(File.dirname(src))
 File.write(src, <<~RUBY)
   require_relative #{File.join(ROOT, "lib/facet").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record").dump}
-  require_relative #{File.join(ROOT, "lib/facet/jobs").dump}
-  require_relative #{File.join(ROOT, "lib/facet/mailer").dump}
-  require_relative #{File.join(ROOT, "lib/facet/http_client").dump}
+  require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
+  require_relative #{File.join(ROOT, "lib/facet/jobs/jobs").dump}
+  require_relative #{File.join(ROOT, "lib/facet/mailer/mailer").dump}
+  require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}
   cmd = ARGV[0].to_s
   begin
     if cmd == "tls"

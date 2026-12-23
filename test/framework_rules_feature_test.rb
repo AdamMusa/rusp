@@ -5,14 +5,14 @@
 #   as plain Ruby. A single computed `send` or `to_sym` also puts Spinel in
 #   its "any String literal may name a method" mode for the whole app.
 # - The single-threaded runtime: no Thread/Mutex/Monitor/Queue outside the
-#   opt-in lib/facet/threads.rb, no Process.pid, no method named `pid`
+#   opt-in lib/facet/server/threads.rb, no Process.pid, no method named `pid`
 #   (each makes Spinel link its threaded runtime).
 # - No packages at all: lib/ requires nothing but Facet's own files
 #   (require_relative; the one exception is `require "io/buffer"` in
 #   native.rb, for the interpreter). JSON, Base64, digests, random bytes, sockets, TLS
 #   and the shared-state lock are Facet's own Ruby over OS APIs (Spinel's
 #   FFI); the only C library is the vendored SQLite (ffi_lib in
-#   lib/facet/sqlite.rb, the one allowed).
+#   lib/facet/record/adapters/sqlite.rb, the one allowed).
 # - cli/: a module method defined twice silently replaces the first.
 #
 #   ruby test/framework_rules_feature_test.rb
@@ -92,9 +92,9 @@ class FrameworkRulesTest < Minitest::Test
   end
 
   def test_single_threaded_runtime
-    threads_ok = ->(l) { l[0] == "lib/facet/threads.rb" }
+    threads_ok = ->(l) { l[0] == "lib/facet/server/threads.rb" }
     assert_none FrameworkSource.offenders(/\b(Thread|Mutex|Monitor|Queue|ConditionVariable)\b/, allow: [threads_ok]),
-                "threading primitives outside lib/facet/threads.rb link Spinel's threaded runtime"
+                "threading primitives outside lib/facet/server/threads.rb link Spinel's threaded runtime"
     assert_none FrameworkSource.offenders(/\bProcess\.pid\b|\bdef (self\.)?pid\b/),
                 "Process.pid or a method named pid (use Native.facet_getpid)"
   end
@@ -102,13 +102,13 @@ class FrameworkRulesTest < Minitest::Test
   # Facet does its own work over the OS: no Spinel package (json, digest,
   # base64, securerandom, socket, openssl, monitor, time, sqlite3, ...) and
   # no third-party C library but the vendored SQLite. The allow-list is one
-  # line: `require "io/buffer"` in lib/facet/native.rb, because IO::Buffer
+  # line: `require "io/buffer"` in lib/facet/server/native.rb, because IO::Buffer
   # is built into compiled Spinel but Spinel's interpreter (`facet server`
   # on Fluxpinel) must load it; it is the runtime's own class, not a
   # package doing Facet's work. Every other require in lib/ is a
   # require_relative of a file of lib/.
   def test_lib_requires_only_facets_own_files
-    io_buffer = ->(l) { l[0] == "lib/facet/native.rb" && l[2].strip == 'require "io/buffer"' }
+    io_buffer = ->(l) { l[0] == "lib/facet/server/native.rb" && l[2].strip == 'require "io/buffer"' }
     assert_none FrameworkSource.offenders(/(\A|;)\s*(Kernel\.)?(require|load|autoload)\s*\(?\s*[:"']/, allow: [io_buffer]),
                 "a package required in lib/ (implement it in Facet over the OS API, or require_relative a Facet file)"
     missing = FrameworkSource.lines.filter_map do |path, n, code|
@@ -121,7 +121,7 @@ class FrameworkRulesTest < Minitest::Test
   end
 
   def test_only_the_vendored_sqlite_is_linked
-    sqlite_ok = ->(l) { l[0] == "lib/facet/sqlite.rb" && l[2].strip == 'ffi_lib "facet_sqlite3"' }
+    sqlite_ok = ->(l) { l[0] == "lib/facet/record/adapters/sqlite.rb" && l[2].strip == 'ffi_lib "facet_sqlite3"' }
     assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),
                 "a C library linked from lib/ (Facet's C is ffi_source glue to OS APIs; the one library is vendor/sqlite)"
   end

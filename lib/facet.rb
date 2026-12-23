@@ -1,29 +1,29 @@
 # Facet: a Rails-flavoured web framework that Spinel compiles to one
 # native executable. See README.md.
-require_relative "facet/base64"
-require_relative "facet/digest"
-require_relative "facet/secure_random"
-require_relative "facet/json"
-require_relative "facet/native"
-require_relative "facet/params"
-require_relative "facet/uploads"
-require_relative "facet/crypto"
-require_relative "facet/request"
-require_relative "facet/response"
-require_relative "facet/router"
-require_relative "facet/controller"
-require_relative "facet/web"
-require_relative "facet/form_builder"
-require_relative "facet/cable"
-require_relative "facet/api"
-require_relative "facet/app"
-require_relative "facet/server"
-require_relative "facet/logging"
-require_relative "facet/i18n"
-require_relative "facet/helpers"
-require_relative "facet/turbo"
-require_relative "facet/live"
-require_relative "facet/telemetry" # telemetry: events, metrics, traces (off unless enabled)
+require_relative "facet/crypto/base64"
+require_relative "facet/crypto/digest"
+require_relative "facet/crypto/secure_random"
+require_relative "facet/support/json"
+require_relative "facet/server/native"
+require_relative "facet/server/params"
+require_relative "facet/controller/uploads"
+require_relative "facet/crypto/aes_gcm"
+require_relative "facet/server/request"
+require_relative "facet/server/response"
+require_relative "facet/routing/router"
+require_relative "facet/controller/controller"
+require_relative "facet/controller/web"
+require_relative "facet/view/form_builder"
+require_relative "facet/cable/cable"
+require_relative "facet/controller/api"
+require_relative "facet/controller/app"
+require_relative "facet/server/server"
+require_relative "facet/support/logging"
+require_relative "facet/view/i18n"
+require_relative "facet/view/helpers"
+require_relative "facet/view/turbo"
+require_relative "facet/view/live"
+require_relative "facet/telemetry/telemetry" # telemetry: events, metrics, traces (off unless enabled)
 
 # Facet implements these itself (lib/facet/{json,base64,digest,secure_random}.rb,
 # Ruby over OS APIs, no Spinel packages); application code reaches them
@@ -112,7 +112,7 @@ module Facet
     nil
   end
 
-  # In C (lib/facet/native.rb): no Ruby `trap`, which would make Spinel
+  # In C (lib/facet/server/native.rb): no Ruby `trap`, which would make Spinel
   # copy every String passed to C.
   def self.install_signal_handlers
     Native.facet_signals_install

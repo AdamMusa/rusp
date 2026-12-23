@@ -289,7 +289,7 @@ Facet.routes do
 ```
 
 At run time the class-body calls (`columns :id, ...`) are no-ops; the
-library (`lib/facet/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
+library (`lib/facet/admin/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
 works only with that data and those methods, and with the public Record
 API (relations, `where`/`reorder`/`limit`/`offset`/`count`, `search`,
 `save`, `destroy`, `errors`, `changes`, `previous_changes`). Pages are

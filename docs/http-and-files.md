@@ -204,7 +204,7 @@ Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Stric
   (comma-separated). Encrypted cookies, signed cookies and storage URLs
   made with an old secret are still accepted, and a session read this way
   is re-encrypted under the current secret.
-* The AES-GCM implementation is Facet's own (`lib/facet/crypto.rb`), as
+* The AES-GCM implementation is Facet's own (`lib/facet/crypto/aes_gcm.rb`), as
   is everything else Facet needs (JSON, Base64, digests, random bytes,
   sockets, TLS: see "Facet over the OS" in the README); no Spinel package
   is loaded (loading `openssl` alone would link the threaded runtime,
@@ -231,7 +231,7 @@ blocks a Rails thread.
 ## Outbound HTTP (Facet::HTTP)
 
 ```ruby
-require_relative ".../lib/facet/http_client"   # in config/app.rb
+require_relative ".../lib/facet/net/http_client"   # in config/app.rb
 res = Facet::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer #{t}" })
 res.status; res.ok?; res.headers; res["content-type"]; res.body; res.json
 Facet::HTTP.post(url, json: { event: "paid" }, timeout: 5)
@@ -240,7 +240,7 @@ Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 ```
 
-* HTTPS runs through Facet's own TLS 1.3 client (`lib/facet/tls.rb`,
+* HTTPS runs through Facet's own TLS 1.3 client (`lib/facet/net/tls.rb`,
   `x509.rb`, `x25519.rb`, all Ruby): X25519 key exchange,
   TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384, the server's chain
   verified up to a root of the system trust store (`/etc/ssl/cert.pem` on
@@ -253,8 +253,8 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   client certificates, session resumption, revocation checks (OCSP/CRL).
   `test/tls_feature_test.rb` runs it against local servers (expired,
   wrong-host, untrusted and incomplete chains are refused).
-* Sockets are Facet's own too: `Facet::TCPClient` (`lib/facet/net.rb`)
-  on the PostgreSQL/MySQL clients' socket layer (`lib/facet/db_net.rb`:
+* Sockets are Facet's own too: `Facet::TCPClient` (`lib/facet/net/tcp_client.rb`)
+  on the PostgreSQL/MySQL clients' socket layer (`lib/facet/net/socket.rb`:
   getaddrinfo, a non-blocking connect, poll(2) waits under the timeout).
 * Redirects are followed (`redirects:`, default 5). 303 becomes a GET,
   and so do 301 and 302 after a POST. 307 and 308 keep the method. The

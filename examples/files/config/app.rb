@@ -1,5 +1,5 @@
 # Runs before your models and controllers load.
-require_relative "../../../lib/facet/http_client"   # Facet::HTTP (outbound requests)
+require_relative "../../../lib/facet/net/http_client"   # Facet::HTTP (outbound requests)
 
 # Sessions live in an encrypted cookie; this one expires after two weeks
 # of inactivity (FACET_SESSION_EXPIRE_AFTER overrides).

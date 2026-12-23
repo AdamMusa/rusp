@@ -127,7 +127,7 @@ next cost:
 | templates reserve last render's size (no buffer doubling) | 132 | |
 | merged with the HTTP core (single-threaded runtime, faster writes) | 116 | |
 
-### Own SQLite binding (`lib/facet/sqlite.rb`, `vendor/sqlite`)
+### Own SQLite binding (`lib/facet/record/adapters/sqlite.rb`, `vendor/sqlite`)
 
 Spinel's bundled `sqlite3` package (the gem's API) had three costs:
 its fork tracking holds a `Mutex`, which links the threaded Spinel runtime

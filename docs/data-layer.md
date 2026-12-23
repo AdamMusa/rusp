@@ -46,7 +46,7 @@ No `send`, `const_get` or `method_missing` is involved at run time.
 
 ## The engine: Facet's own SQLite binding
 
-The ORM talks to SQLite through `Facet::SQLite` (`lib/facet/sqlite.rb`), a
+The ORM talks to SQLite through `Facet::SQLite` (`lib/facet/record/adapters/sqlite.rb`), a
 direct binding to the C API, and the engine is the SQLite amalgamation in
 `vendor/sqlite` (3.53.4, public domain), compiled once into
 `build/sqlite/libfacet_sqlite3.a` (by `cli/build.sh`, or the first
@@ -136,13 +136,13 @@ columns and foreign keys; `db/schema.sql` is the server's DDL).
 ### How it works
 
 Everything is Ruby compiled by Spinel. The adapters speak the wire
-protocols themselves over Facet's own sockets (`lib/facet/db_net.rb`:
+protocols themselves over Facet's own sockets (`lib/facet/net/socket.rb`:
 `getaddrinfo`, `connect`, `poll`, `read`, `write` through Spinel's FFI, the
-way `lib/facet/native.rb` does the HTTP server): no libpq, no
+way `lib/facet/server/native.rb` does the HTTP server): no libpq, no
 libmysqlclient, no Spinel `socket` or `openssl` package, so a PostgreSQL
 or MySQL app links the same single-threaded runtime as a SQLite one.
 
-* **PostgreSQL** (`lib/facet/pg.rb`): protocol v3; SCRAM-SHA-256, md5 and
+* **PostgreSQL** (`lib/facet/record/adapters/postgresql.rb`): protocol v3; SCRAM-SHA-256, md5 and
   cleartext authentication (HMAC-SHA256 from `Facet::Crypto`, PBKDF2 from
   `Facet::BCrypt`, MD5 from `Digest`); the extended query protocol, each
   distinct SQL text parsed once per connection into a named server-side
@@ -153,10 +153,10 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   once per statement; `ErrorResponse` SQLSTATEs map to the Active Record
   errors; NOTICE/WARNING messages are kept (`Facet::DB.notices`, printed
   with `FACET_DB_NOTICES=1`).
-* **MySQL** (`lib/facet/mysql.rb`): handshake v10; caching_sha2_password
+* **MySQL** (`lib/facet/record/adapters/mysql.rb`): handshake v10; caching_sha2_password
   (the fast path from the server's cache; the full authentication sends
   the password over a Unix socket, or RSA-OAEP-encrypted with the server's
-  public key over TCP: `lib/facet/mysql_rsa.rb` parses the key and does
+  public key over TCP: `lib/facet/record/adapters/mysql_rsa.rb` parses the key and does
   the modular exponentiation in Ruby, on 28-bit limbs) and
   mysql_native_password; statements with binds use
   `COM_STMT_PREPARE`/`COM_STMT_EXECUTE` and the binary protocol (prepared

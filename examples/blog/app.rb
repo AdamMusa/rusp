@@ -3,7 +3,7 @@
 #   bin/facet build examples/blog/app.rb -o build/blog && FACET_ENV=development build/blog
 #   (`facet build` generates the controllers' dispatch: no send, no const_get)
 require_relative "../../lib/facet"
-require_relative "../../lib/facet/threads" # in-memory store shared by several loops
+require_relative "../../lib/facet/server/threads" # in-memory store shared by several loops
 
 # ---- models ----------------------------------------------------------------
 

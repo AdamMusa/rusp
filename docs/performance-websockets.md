@@ -1,7 +1,7 @@
 # WebSocket performance
 
-How Facet's WebSocket server (Action Cable protocol, `lib/facet/cable.rb`
-and the WebSocket half of `lib/facet/server.rb`) is built for speed, what
+How Facet's WebSocket server (Action Cable protocol, `lib/facet/cable/cable.rb`
+and the WebSocket half of `lib/facet/server/server.rb`) is built for speed, what
 it measures against hand-written C, Bun (uWebSockets), Rust, Go and Node,
 and where it still loses.
 

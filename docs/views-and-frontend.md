@@ -276,7 +276,7 @@ rejects anything else. Broadcasts reach every worker process.
 renders `<turbo-frame>`.
 
 **`render turbo_stream:`** — the Rails spelling needs one branch in
-`Facet::Controller#render` (lib/facet/controller.rb, outside this work):
+`Facet::Controller#render` (lib/facet/controller/controller.rb, outside this work):
 
 ```ruby
 # in render's signature: turbo_stream: nil

@@ -1,0 +1,847 @@
+# Facet::PG -- a PostgreSQL client in Ruby: the frontend/backend protocol
+# v3 over Facet's own sockets (lib/facet/net/socket.rb), no libpq.
+#
+# * startup with SCRAM-SHA-256, md5 or cleartext password authentication
+#   (SHA-256/HMAC from Facet::Crypto, PBKDF2 from Facet::BCrypt, MD5 from
+#   Digest: no OpenSSL);
+# * the extended query protocol: each distinct SQL text is parsed once per
+#   connection into a named server-side statement (Parse + Describe), then
+#   every execution is one Bind + Execute + Sync round trip;
+# * results in text format, decoded by column type OID into the cells of a
+#   Facet::SQLite::Statement in remote mode (integers, floats, numerics,
+#   booleans as 1/0, bytea as binary, everything else as UTF-8 text);
+# * ErrorResponse fields mapped to Active Record's error classes by
+#   SQLSTATE; NOTICE/WARNING kept (Facet::DB.notices) and, with
+#   FACET_DB_NOTICES=1, printed.
+#
+# Not done: TLS (sslmode other than disable/prefer/allow is refused),
+# COPY, LISTEN/NOTIFY, cancel requests.
+require_relative "../../crypto/base64"
+require_relative "../../crypto/digest"
+require_relative "remote"
+require_relative "../../crypto/secure_random"
+
+module Facet
+  module PG
+    # Type OIDs decoded specially.
+    BOOL = 16
+    BYTEA = 17
+    INT8 = 20
+    INT2 = 21
+    INT4 = 23
+    OID = 26
+    XID = 28
+    FLOAT4 = 700
+    FLOAT8 = 701
+    NUMERIC = 1700
+
+    # How a column's text is turned into a cell (per column, from its OID).
+    K_TEXT = 0
+    K_INT = 1
+    K_FLOAT = 2
+    K_BOOL = 3
+    K_NUMERIC = 4
+    K_BYTEA = 5
+
+    #: (Integer) -> Integer
+    def self.kind_of(oid)
+      case oid
+      when INT8, INT2, INT4, OID, XID then K_INT
+      when FLOAT4, FLOAT8 then K_FLOAT
+      when BOOL then K_BOOL
+      when NUMERIC then K_NUMERIC
+      when BYTEA then K_BYTEA
+      else K_TEXT
+      end
+    end
+
+    # The Facet exception for an ErrorResponse.
+    #: (String, String, String) -> Facet::SQLiteError
+    def self.error_for(state, msg, detail)
+      full = detail.empty? ? msg : msg + "\nDETAIL:  " + detail
+      e = case state
+          when "23505" then RecordNotUnique.new(full, 2067)
+          when "23502" then NotNullViolation.new(full, 1299)
+          when "23503" then InvalidForeignKey.new(full, 787)
+          when "23514" then CheckViolation.new(full, 275)
+          when "40P01" then Deadlocked.new(full, 5)
+          when "40001" then SerializationFailure.new(full, 5)
+          when "55P03" then LockWaitTimeout.new(full, 5)
+          when "57014" then QueryCanceled.new(full, 9)
+          when "22001" then ValueTooLong.new(full, 18)
+          when "22003" then ValueOutOfRange.new(full, 20)
+          else
+            if state.start_with?("23")
+              ConstraintError.new(full, 19)
+            else
+              SQLError.new(full, 1)
+            end
+          end
+      e.sql_state = state
+      e
+    end
+
+    #: (String) -> String
+    def self.bytea_decode(s)
+      if s.start_with?("\\x")
+        [s.byteslice(2, s.bytesize - 2).to_s].pack("H*").b
+      else
+        # escape format (bytea_output = escape): \\ and \ooo
+        out = "".b
+        i = 0
+        n = s.bytesize
+        while i < n
+          c = s.getbyte(i).to_i
+          if c == 92 && i + 1 < n
+            if s.getbyte(i + 1).to_i == 92
+              out << 92.chr
+              i += 2
+            else
+              out << s.byteslice(i + 1, 3).to_s.to_i(8).chr
+              i += 4
+            end
+          else
+            out << c.chr
+            i += 1
+          end
+        end
+        out
+      end
+    end
+
+    class Connection < RemoteBase
+      # @rbs @sock: Facet::DBSocket
+      # @rbs @params: Hash[String, String]
+
+      #: (Facet::DBConfig) -> void
+      def initialize(cfg)
+        super(cfg)
+        @params = DBConfig.str_table
+        @status = 73 # 'I'
+        @backend_pid = 0
+        @tag = ""
+        @sock = DBSocket.new(-1, 1000)
+        connect_now
+      end
+
+      #: () -> Integer
+      def kind
+        1
+      end
+
+      def adapter_name
+        "PostgreSQL"
+      end
+
+      def parameter_status(name)
+        @params[name]
+      end
+
+      def backend_pid
+        @backend_pid
+      end
+
+      # ---- connection ---------------------------------------------------
+
+      #: () -> void
+      def connect_now
+        c = @config
+        port = c.port > 0 ? c.port : 5432
+        unix = ""
+        host = c.host
+        if !c.socket.empty?
+          unix = c.socket.end_with?(".s.PGSQL.#{port}") ? c.socket : c.socket.chomp("/") + "/.s.PGSQL.#{port}"
+        elsif host.start_with?("/")
+          unix = host.chomp("/") + "/.s.PGSQL.#{port}"
+        elsif host.empty?
+          host = "localhost"
+        end
+        mode = c.sslmode
+        unless mode.empty? || mode == "disable" || mode == "allow" || mode == "prefer"
+          raise ConnectionNotEstablished, "sslmode=#{mode}: Facet's PostgreSQL client does not speak TLS (use disable/prefer, or a local socket/tunnel)"
+        end
+        @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
+        user = c.username.empty? ? (ENV["USER"] || "postgres") : c.username
+        db = c.database.empty? ? user : c.database
+        body = "".b
+        body << Wire.be32(196608)
+        PG.kv(body, "user", user)
+        PG.kv(body, "database", db)
+        PG.kv(body, "client_encoding", "UTF8")
+        PG.kv(body, "DateStyle", "ISO")
+        PG.kv(body, "application_name", ENV["FACET_APP_NAME"] || "facet")
+        c.variables.each do |k, v|
+          next if k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "schema_search_path"
+          PG.kv(body, k, v)
+        end
+        body << 0.chr
+        @sock.send_bytes(Wire.be32(body.bytesize + 4) + body)
+        authenticate(user, c.password)
+        # ParameterStatus, BackendKeyData ... ReadyForQuery (an error here
+        # is FATAL: the server closes the connection after it)
+        while true
+          t = read_message
+          case t
+          when 90 # Z
+            @status = @msg.getbyte(0).to_i
+            break
+          when 75 # K
+            @backend_pid = Wire.u32be(@msg, 0)
+          when 69 # E
+            e = startup_error
+            @sock.shut
+            raise e
+          end
+        end
+        sp = c.variables["schema_search_path"]
+        exec("SET search_path TO " + sp) if sp && !sp.empty?
+        @sock.timeout_ms = c.read_timeout * 1000
+        @server_version = @params["server_version"] || ""
+        nil
+      end
+
+      #: (String, String) -> void
+      def authenticate(user, password)
+        while true
+          t = read_message
+          if t == 69 # E
+            raise startup_error
+          end
+          raise ConnectionNotEstablished, "PostgreSQL: unexpected message #{t.chr} during authentication" unless t == 82 # R
+          code = Wire.u32be(@msg, 0)
+          case code
+          when 0
+            return nil
+          when 3 # cleartext
+            send_password(password)
+          when 5 # md5
+            salt = @msg.byteslice(4, 4).to_s
+            inner = Digest::MD5.hexdigest(password + user)
+            send_password("md5" + Digest::MD5.hexdigest(inner.b + salt))
+          when 10 # SASL
+            mechs = @msg.byteslice(4, @msg.bytesize - 4).to_s
+            raise ConnectionNotEstablished, "PostgreSQL: no supported SASL mechanism (#{mechs.tr("\0", " ").strip})" unless mechs.include?("SCRAM-SHA-256\0")
+            scram(password)
+          else
+            raise ConnectionNotEstablished, "PostgreSQL: unsupported authentication method #{code}"
+          end
+        end
+      end
+
+      #: (String) -> void
+      def send_password(pw)
+        body = pw.b + 0.chr
+        @sock.send_bytes("p".b + Wire.be32(body.bytesize + 4) + body)
+        nil
+      end
+
+      # RFC 5802/7677 SCRAM-SHA-256 (without channel binding).
+      #: (String) -> void
+      def scram(password)
+        nonce = Base64.strict_encode64(SecureRandom.random_bytes(18))
+        first_bare = "n=,r=" + nonce
+        first = "n,," + first_bare
+        mech = "SCRAM-SHA-256".b + 0.chr
+        body = mech + Wire.be32(first.bytesize) + first.b
+        @sock.send_bytes("p".b + Wire.be32(body.bytesize + 4) + body)
+        t = read_message
+        raise startup_error if t == 69
+        raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM exchange" unless t == 82 && Wire.u32be(@msg, 0) == 11
+        server_first = @msg.byteslice(4, @msg.bytesize - 4).to_s
+        r = ""
+        salt = ""
+        iters = 0
+        server_first.split(",").each do |part|
+          if part.start_with?("r=") then r = part[2..].to_s
+          elsif part.start_with?("s=") then salt = Base64.decode64(part[2..].to_s)
+          elsif part.start_with?("i=") then iters = part[2..].to_s.to_i
+          end
+        end
+        raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM server nonce" unless r.start_with?(nonce) && iters > 0
+        salted = PG.pbkdf2(password, salt, iters)
+        client_key = Crypto.hmac_sha256(salted, "Client Key")
+        stored_key = Digest::SHA256.digest(client_key)
+        without_proof = "c=biws,r=" + r
+        auth_message = first_bare + "," + server_first.force_encoding(Encoding::UTF_8) + "," + without_proof
+        sig = Crypto.hmac_sha256(stored_key, auth_message)
+        proof = Wire.xor(client_key, sig)
+        final = without_proof + ",p=" + Base64.strict_encode64(proof)
+        @sock.send_bytes("p".b + Wire.be32(final.bytesize + 4) + final.b)
+        t = read_message
+        raise startup_error if t == 69
+        raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM final message" unless t == 82 && Wire.u32be(@msg, 0) == 12
+        server_final = @msg.byteslice(4, @msg.bytesize - 4).to_s
+        server_key = Crypto.hmac_sha256(salted, "Server Key")
+        want = "v=" + Base64.strict_encode64(Crypto.hmac_sha256(server_key, auth_message))
+        unless Facet.secure_compare(server_final.b, want.b)
+          raise ConnectionNotEstablished, "PostgreSQL: the server's SCRAM signature does not match"
+        end
+        nil
+      end
+
+      #: () -> Facet::Error
+      def startup_error
+        f = PG.fields(@msg)
+        state = f["C"] || ""
+        msg = "PostgreSQL: " + (f["M"] || "connection failed")
+        return NoDatabaseError.new(msg) if state == "3D000"
+        ConnectionNotEstablished.new(msg)
+      end
+
+      #: () -> bool
+      def alive?
+        @sock.alive?
+      end
+
+      #: () -> bool
+      def usable?
+        @sock.open?
+      end
+
+      #: () -> void
+      def abandon
+        @sock.shut
+        nil
+      end
+
+      #: () -> void
+      def shut
+        if @sock.open?
+          begin
+            @sock.send_bytes("X".b + Wire.be32(4))
+          rescue ConnectionNotEstablished
+            nil
+          end
+        end
+        @sock.shut
+        nil
+      end
+
+      # ---- messages -----------------------------------------------------
+
+      # Reads one backend message: answers its type byte; the body is in @msg
+      # (asynchronous ones -- notices, parameter status, notifications --
+      # are handled here and skipped).
+      #: () -> Integer
+      def read_message
+        while true
+          @sock.fill_to(5)
+          b = @sock.inbuf
+          p = @sock.rpos
+          t = b.getbyte(p).to_i
+          len = Wire.u32be(b, p + 1)
+          @sock.skip_bytes(5)
+          @msg = len > 4 ? @sock.take_bytes(len - 4) : "".b
+          case t
+          when 78 # N notice
+            f = PG.fields(@msg)
+            add_notice((f["S"] || "NOTICE") + ": " + (f["M"] || ""))
+          when 83 # S parameter status
+            k = Wire.cstr(@msg, 0)
+            v = Wire.cstr(@msg, k.bytesize + 1)
+            @params[Wire.utf8(k)] = Wire.utf8(v)
+          when 65 # A notification
+            nil
+          else
+            return t
+          end
+        end
+      end
+
+      # Reads until ReadyForQuery; answers the first error seen (or nil).
+      #: () -> Facet::SQLiteError?
+      def drain
+        err = nil
+        while true
+          t = read_message
+          if t == 90
+            @status = @msg.getbyte(0).to_i
+            @in_txn = @status != 73
+            return err
+          end
+          err = error_from_msg if t == 69 && err.nil?
+        end
+      end
+
+      #: () -> Facet::SQLiteError
+      def error_from_msg
+        f = PG.fields(@msg)
+        PG.error_for(f["C"] || "XX000", f["M"] || "error", f["D"] || "")
+      end
+
+      # ---- statements -----------------------------------------------------
+
+      #: (String) -> String
+      def translate(sql)
+        s = SQLText.dialect(sql, 1)
+        if s.match?(/\AINSERT\s+INTO\s/i) && !s.match?(/\sRETURNING\s/i)
+          m = s.match(/\AINSERT\s+INTO\s+"?([\w.]+)"?/i)
+          if m && serial_table?(m[1].to_s)
+            s = s + " RETURNING \"id\" /*facet:id*/"
+          end
+        end
+        SQLText.dollar_params(s)
+      end
+
+      #: (String) -> bool
+      def lookup_serial(table)
+        rows = execute("SELECT 1 AS x FROM pg_attribute a WHERE a.attrelid = to_regclass(?) AND a.attname = 'id' AND NOT a.attisdropped " \
+                       "AND (a.attidentity <> '' OR EXISTS (SELECT 1 FROM pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum " \
+                       "AND pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval%'))", [DB.quote_name(table)])
+        !rows.empty?
+      end
+
+      #: (Facet::SQLite::Statement) -> void
+      def forget_statement(st)
+        return nil unless st.rready && !st.rname.empty? && @sock.open?
+        body = "S".b + st.rname.b + 0.chr
+        msg = "C".b + Wire.be32(body.bytesize + 4) + body + "S".b + Wire.be32(4)
+        st.rready = false
+        @sock.send_bytes(msg)
+        err = drain
+        nil
+      end
+
+      #: () -> void
+      def clear_statements
+        super
+        exec("DEALLOCATE ALL") if @sock.open?
+        nil
+      end
+
+      # Parse + Describe, once per statement and connection.
+      #: (Facet::SQLite::Statement) -> void
+      def describe(st)
+        @counter += 1
+        name = "f" + @counter.to_s
+        q = st.rtranslated
+        body = "".b
+        body << name.b << 0.chr << q.b << 0.chr << Wire.be16(0)
+        msg = "P".b + Wire.be32(body.bytesize + 4) + body
+        d = "S".b + name.b + 0.chr
+        msg << "D".b << Wire.be32(d.bytesize + 4) << d
+        msg << "S".b << Wire.be32(4)
+        @sock.send_bytes(msg)
+        err = nil
+        params = st.rparams
+        params.clear
+        ctypes = st.rctypes
+        ctypes.clear
+        kinds = st.rcflags
+        kinds.clear
+        names = [""]
+        names.clear
+        while true
+          t = read_message
+          case t
+          when 90
+            @status = @msg.getbyte(0).to_i
+            @in_txn = @status != 73
+            break
+          when 69
+            err = error_from_msg if err.nil?
+          when 116 # t ParameterDescription
+            n = Wire.u16be(@msg, 0)
+            i = 0
+            while i < n
+              params << Wire.u32be(@msg, 2 + 4 * i)
+              i += 1
+            end
+          when 84 # T RowDescription
+            n = Wire.u16be(@msg, 0)
+            p = 2
+            i = 0
+            while i < n
+              nm = Wire.cstr(@msg, p)
+              p += nm.bytesize + 1
+              oid = Wire.u32be(@msg, p + 6)
+              p += 18
+              names << Wire.utf8(nm)
+              ctypes << oid
+              kinds << PG.kind_of(oid)
+              i += 1
+            end
+          end
+        end
+        raise err if err
+        st.rname = name
+        st.rnparams = params.size
+        st.remote_columns(names)
+        st.rid = q.end_with?("/*facet:id*/") ? 1 : 0
+        st.rready = true
+        nil
+      end
+
+      #: (Facet::SQLite::Statement, Array[untyped]) -> void
+      def run(st, binds)
+        run_once(st, binds, true)
+      end
+
+      #: (Facet::SQLite::Statement, Array[untyped], bool) -> void
+      def run_once(st, binds, retry_stale)
+        describe(st) unless st.rready
+        n = st.rnparams
+        if binds.size != n
+          raise SQLError.new("PostgreSQL: the statement takes #{n} bind values, #{binds.size} given: #{st.sql[0, 200]}", 25)
+        end
+        msg = "".b
+        body = "".b
+        body << 0.chr << st.rname.b << 0.chr << Wire.be16(0) << Wire.be16(n)
+        types = st.rparams
+        i = 0
+        while i < n
+          v = PG.encode(binds[i], types[i])
+          if v.nil?
+            body << Wire.be32(-1)
+          else
+            body << Wire.be32(v.bytesize) << v.b
+          end
+          i += 1
+        end
+        body << Wire.be16(0)
+        msg << "B".b << Wire.be32(body.bytesize + 4) << body
+        msg << "E".b << Wire.be32(9) << 0.chr << Wire.be32(0)
+        msg << "S".b << Wire.be32(4)
+        @sock.send_bytes(msg)
+        st.remote_begin
+        err = read_rows(st)
+        if err
+          # A statement prepared before the schema changed: parse it again
+          # (outside a transaction, where nothing is lost by retrying).
+          if retry_stale && (err.sql_state == "0A000" || err.sql_state == "26000") && !@in_txn
+            st.rready = false
+            return run_once(st, binds, false)
+          end
+          raise err
+        end
+        if st.rid == 1
+          @last_id = st.int(0) if st.remote_step
+          st.remote_done
+        end
+        q = st.rtranslated
+        h = q[0, 6].to_s.upcase
+        if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("TRUNCA")
+          clear_statements
+          forget_tables
+        end
+        nil
+      end
+
+      # BindComplete, DataRows, CommandComplete ... ReadyForQuery, the rows
+      # decoded into `st`. Answers the error, if the server sent one.
+      #: (Facet::SQLite::Statement) -> Facet::SQLiteError?
+      def read_rows(st)
+        err = nil
+        kinds = st.rcflags
+        sock = @sock
+        while true
+          sock.fill_to(5)
+          b = sock.inbuf
+          p = sock.rpos
+          t = b.getbyte(p).to_i
+          len = Wire.u32be(b, p + 1)
+          if t == 68 # D DataRow, parsed in place
+            sock.fill_to(len + 1)
+            b = sock.inbuf
+            p = sock.rpos + 5
+            n = Wire.u16be(b, p)
+            p += 2
+            i = 0
+            while i < n
+              l = Wire.i32be(b, p)
+              p += 4
+              if l < 0
+                st.remote_cell("", SQLite::NULL)
+              else
+                k = i < kinds.size ? kinds[i] : K_TEXT
+                v = b.byteslice(p, l).to_s
+                p += l
+                case k
+                when K_INT then st.remote_cell(v, SQLite::INTEGER)
+                when K_FLOAT then st.remote_cell(v, SQLite::FLOAT)
+                when K_BOOL then st.remote_cell(v == "t" ? "1" : "0", SQLite::INTEGER)
+                when K_NUMERIC
+                  st.remote_cell(v, v.include?(".") || v.include?("e") || v.include?("N") || v.include?("I") ? SQLite::FLOAT : SQLite::INTEGER)
+                when K_BYTEA then st.remote_cell(PG.bytea_decode(v), SQLite::BLOB)
+                else st.remote_cell(v.force_encoding(Encoding::UTF_8), SQLite::TEXT)
+                end
+              end
+              i += 1
+            end
+            st.remote_row_done
+            sock.skip_bytes(len + 1)
+            next
+          end
+          t = read_message
+          case t
+          when 90
+            @status = @msg.getbyte(0).to_i
+            @in_txn = @status != 73
+            return err
+          when 69
+            err = error_from_msg if err.nil?
+          when 67 # C CommandComplete
+            tag = Wire.cstr(@msg, 0)
+            sp = tag.rindex(" ")
+            if sp
+              w = tag[0, 6].to_s
+              @changes = tag[(sp + 1)..].to_s.to_i if w == "INSERT" || w == "UPDATE" || w == "DELETE" || w == "MERGE " || w.start_with?("COPY")
+            end
+          end
+        end
+      end
+
+      # Simple query protocol: any number of statements, rows ignored.
+      #: (String) -> void
+      def exec(sql)
+        q = SQLText.dialect(sql, 1)
+        body = q.b + 0.chr
+        @sock.send_bytes("Q".b + Wire.be32(body.bytesize + 4) + body)
+        err = drain
+        raise err if err
+        h = q[0, 6].to_s.upcase
+        if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("TRUNCA")
+          @stmts.each_value { |s| s.rready = false }
+          @stmts = RemoteBase.stmt_table
+          forget_tables
+          body = "DEALLOCATE ALL".b + 0.chr
+          @sock.send_bytes("Q".b + Wire.be32(body.bytesize + 4) + body)
+          drain
+        end
+        nil
+      end
+
+      #: (String, Array[untyped]) -> Array[Hash[String, untyped]]
+      def execute(sql, binds)
+        # several statements in one string (a migration's execute): the
+        # simple protocol, which allows them
+        if binds.empty? && PG.multi_statement?(sql)
+          exec(sql)
+          return SQLite::Database.row_list
+        end
+        super(sql, binds)
+      end
+
+      # ---- catalog --------------------------------------------------------
+
+      #: (String) -> Array[Hash[String, untyped]]
+      def table_xinfo(table)
+        rows = execute("SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS sql_type, a.attnotnull AS notnull, " \
+                       "pg_get_expr(d.adbin, d.adrelid) AS dflt, a.attgenerated AS gen, " \
+                       "(SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)) AS pk " \
+                       "FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum " \
+                       "WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", [DB.quote_name(table)])
+        out = SQLite::Database.row_list
+        rows.each do |r|
+          st = r["sql_type"].to_s
+          d = r["dflt"]
+          gen = r["gen"].to_s
+          h = SQLite::Database.new_row
+          h["name"] = r["name"].to_s
+          h["type"] = PG.facet_type(st)
+          h["sql_type"] = st
+          h["notnull"] = r["notnull"].to_i
+          h["pk"] = r["pk"].nil? ? 0 : 1
+          h["hidden"] = gen.empty? ? 0 : 3
+          h["generated"] = gen.empty? ? "" : SQLText.unwrap(d.to_s)
+          h["dflt_value"] = gen.empty? ? PG.default_literal(d.nil? ? "" : d.to_s, d.nil?) : nil
+          out << h
+        end
+        out
+      end
+
+      #: () -> Array[String]
+      def table_names
+        execute("SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename", [""].first(0)).map { |r| r["name"].to_s }
+      end
+
+      #: (String) -> Array[Array[String]]
+      def index_list(table)
+        out = [[""]].first(0)
+        execute("SELECT ic.relname AS name, ix.indisunique AS uniq, pg_get_expr(ix.indpred, ix.indrelid) AS pred, " \
+                "array_to_string(ARRAY(SELECT a.attname FROM unnest(ix.indkey) WITH ORDINALITY k(n, o) " \
+                "JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.n ORDER BY k.o), ',') AS cols " \
+                "FROM pg_index ix JOIN pg_class ic ON ic.oid = ix.indexrelid " \
+                "WHERE ix.indrelid = to_regclass(?) AND NOT ix.indisprimary ORDER BY ic.relname", [DB.quote_name(table)]).each do |r|
+          row = [r["name"].to_s, r["uniq"].to_i == 1 ? "1" : "0", r["pred"].to_s]
+          r["cols"].to_s.split(",").each { |c| row << c }
+          out << row
+        end
+        out
+      end
+
+      #: (String) -> Array[Hash[String, untyped]]
+      def foreign_keys(table)
+        rows = execute("SELECT con.conname AS name, a.attname AS from_col, cl.relname AS to_table, af.attname AS to_col, con.confdeltype AS del " \
+                       "FROM pg_constraint con JOIN pg_class cl ON cl.oid = con.confrelid " \
+                       "JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1] " \
+                       "JOIN pg_attribute af ON af.attrelid = con.confrelid AND af.attnum = con.confkey[1] " \
+                       "WHERE con.contype = 'f' AND con.conrelid = to_regclass(?) ORDER BY con.conname", [DB.quote_name(table)])
+        out = SQLite::Database.row_list
+        rows.each do |r|
+          h = SQLite::Database.new_row
+          h["name"] = r["name"].to_s
+          h["from"] = r["from_col"].to_s
+          h["table"] = r["to_table"].to_s
+          h["to"] = r["to_col"].to_s
+          h["on_delete"] = case r["del"].to_s
+                           when "c" then "CASCADE"
+                           when "n" then "SET NULL"
+                           when "r" then "RESTRICT"
+                           when "d" then "SET DEFAULT"
+                           else "NO ACTION"
+                           end
+          out << h
+        end
+        out
+      end
+
+      #: (String) -> Array[Array[String]]
+      def check_constraints(table)
+        out = [[""]].first(0)
+        execute("SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE contype = 'c' AND conrelid = to_regclass(?) ORDER BY conname",
+                [DB.quote_name(table)]).each do |r|
+          d = SQLText.unwrap(SQLText.unwrap(r["def"].to_s.sub(/\ACHECK\s*/, "")))
+          out << [r["name"].to_s, d]
+        end
+        out
+      end
+    end
+
+    #: (String, String, String) -> void
+    def self.kv(body, k, v)
+      body << k.b << 0.chr << v.b << 0.chr
+      nil
+    end
+
+    # ErrorResponse / NoticeResponse fields by their one-letter codes.
+    #: (String) -> Hash[String, String]
+    def self.fields(msg)
+      out = DBConfig.str_table
+      p = 0
+      n = msg.bytesize
+      while p < n
+        c = msg.getbyte(p).to_i
+        break if c == 0
+        v = Wire.cstr(msg, p + 1)
+        out[c.chr] = Wire.utf8(v.dup)
+        p += v.bytesize + 2
+      end
+      out
+    end
+
+    # PBKDF2-HMAC-SHA256, 32 bytes: Facet::BCrypt's C loop when compiled,
+    # HMACs in Ruby under an interpreter (whose FFI passes no buffers).
+    #: (String, String, Integer) -> String
+    def self.pbkdf2(password, salt, iters)
+      if Native::INTERPRETED
+        u = Crypto.hmac_sha256(password, salt.b + Wire.be32(1))
+        t = u
+        i = 1
+        while i < iters
+          u = Crypto.hmac_sha256(password, u)
+          t = Wire.xor(t, u)
+          i += 1
+        end
+        return t
+      end
+      buf = IO::Buffer.new(32)
+      BCrypt.facet_pbkdf2_sha256(password, password.bytesize, salt, salt.bytesize, iters, buf, 32)
+      buf.get_string(0, 32).b
+    end
+
+    # A bind value as the text the server parses for a parameter of type `oid`.
+    def self.encode(v, oid)
+      return nil if v.nil?
+      if v == true
+        return oid == BOOL ? "t" : "1"
+      elsif v == false
+        return oid == BOOL ? "f" : "0"
+      elsif v.is_a?(Integer)
+        return (v != 0 ? "t" : "f") if oid == BOOL
+        return v.to_s
+      elsif v.is_a?(Float)
+        return v.to_i.to_s if (oid == INT8 || oid == INT4 || oid == INT2) && v == v.floor && v.abs < 9.0e18
+        return v.to_s
+      elsif v.is_a?(String)
+        return "\\x" + v.unpack1("H*").to_s if oid == BYTEA
+        return v
+      elsif v.is_a?(Time)
+        return v.utc.strftime("%Y-%m-%d %H:%M:%S")
+      end
+      v.to_s
+    end
+
+    # Several statements in one string? (a ';' with more SQL after it,
+    # outside quotes)
+    #: (String) -> bool
+    def self.multi_statement?(sql)
+      return false unless sql.include?(";")
+      s = sql.strip
+      i = 0
+      n = s.bytesize
+      while i < n
+        c = s.getbyte(i).to_i
+        if c == 39 || c == 34
+          j = s.index(c.chr, i + 1)
+          i = j.nil? ? n : j + 1
+          next
+        end
+        if c == 36 # $$ bodies (functions): do not split
+          return true if s.index("$$", i)
+        end
+        return true if c == 59 && i < n - 1 && !s.byteslice(i + 1, n - i - 1).to_s.strip.empty?
+        i += 1
+      end
+      false
+    end
+
+    # PostgreSQL's format_type as Facet's column type names (the ones
+    # SQLite migrations declare), which the ORM casts by.
+    #: (String) -> String
+    def self.facet_type(t)
+      case t
+      when "integer", "bigint", "smallint" then "INTEGER"
+      when "boolean" then "BOOLEAN"
+      when "double precision", "real" then "REAL"
+      when "bytea" then "BLOB"
+      when "text" then "TEXT"
+      when "date" then "date"
+      when "json", "jsonb" then "json"
+      when "character varying" then "varchar"
+      else
+        return "REAL" if t.start_with?("numeric")
+        return "datetime" if t.start_with?("timestamp")
+        return "time" if t.start_with?("time")
+        return "varchar(" + t[18..].to_s.delete(")") + ")" if t.start_with?("character varying(")
+        return "varchar" if t.start_with?("character")
+        t
+      end
+    end
+
+    # A column default from pg_get_expr as the SQL literal PRAGMA table_info
+    # would show: '...'::type -> '...', true -> 1, nextval(...) -> nil.
+    def self.default_literal(d, none)
+      return nil if none || d.empty?
+      return nil if d.start_with?("nextval(")
+      return "1" if d == "true"
+      return "0" if d == "false"
+      s = d
+      if s.start_with?("'")
+        e = s.rindex("'::")
+        s = s[0, e + 1].to_s if e && e > 0
+        return s
+      end
+      s = s[1, s.size - 2].to_s if s.start_with?("(") && s.end_with?(")") && s.match?(/\A\(-?[\d.]+\)\z/)
+      s = s.sub(/::[a-z ]+\z/, "") if s.match?(/\A-?[\d.]+::/)
+      s
+    end
+  end
+
+  module DB
+    #: (Facet::DBConfig) -> Facet::RemoteDB
+    def self.open_postgresql(cfg)
+      PG::Connection.new(cfg)
+    end
+  end
+end

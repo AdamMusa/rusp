@@ -192,7 +192,7 @@ Details: [docs/admin.md](docs/admin.md).
      exit cleanly within a grace period.
 
 Several loops sharing one process (for in-memory state) are opt-in:
-`require "facet/threads"`, then `FACET_WORKERS=1 FACET_THREADS=8`.
+`require "facet/server/threads"`, then `FACET_WORKERS=1 FACET_THREADS=8`.
 
 Configuration is by environment: `PORT`, `HOST` (default `127.0.0.1`),
 `FACET_WORKERS` (default: one per core; `0` = no supervisor),
@@ -388,17 +388,17 @@ on any `require` of anything but Facet's own files):
 
 | Need | Facet's | Over |
 |---|---|---|
-| JSON | `lib/facet/json.rb` (parser + generator, Ruby) | nothing |
-| Base64 | `lib/facet/base64.rb` (Ruby) | nothing |
-| SHA-1/256/384/512, MD5 | `lib/facet/digest.rb` | CommonCrypto on macOS; portable C elsewhere |
-| random bytes, tokens, UUIDs | `lib/facet/secure_random.rb` | `arc4random_buf` (macOS/BSD), `getrandom(2)` (Linux) |
-| AES-GCM, HMAC, HKDF | `lib/facet/crypto.rb` | CommonCrypto AES on macOS; portable AES elsewhere |
-| client sockets (PostgreSQL, MySQL, HTTP client, SMTP) | `lib/facet/db_net.rb` (+ `net.rb`'s `TCPClient`) | getaddrinfo, non-blocking connect, poll(2) |
-| PostgreSQL / MySQL clients | `lib/facet/pg.rb`, `mysql.rb` (Ruby wire protocols) | the sockets above; SCRAM/caching_sha2 over Facet's digests |
-| server sockets, kqueue/epoll | `lib/facet/native.rb` | the syscalls |
-| TLS 1.3 client | `lib/facet/tls.rb`, `x509.rb`, `x25519.rb` (Ruby) | the system CA bundle |
-| shared-state lock (opt-in threads) | `lib/facet/threads.rb` | Ruby's core Mutex (Spinel's scheduler must see the wait) |
-| database | `lib/facet/sqlite.rb` | **the one embedded C library**: SQLite, vendored in `vendor/sqlite` |
+| JSON | `lib/facet/support/json.rb` (parser + generator, Ruby) | nothing |
+| Base64 | `lib/facet/crypto/base64.rb` (Ruby) | nothing |
+| SHA-1/256/384/512, MD5 | `lib/facet/crypto/digest.rb` | CommonCrypto on macOS; portable C elsewhere |
+| random bytes, tokens, UUIDs | `lib/facet/crypto/secure_random.rb` | `arc4random_buf` (macOS/BSD), `getrandom(2)` (Linux) |
+| AES-GCM, HMAC, HKDF | `lib/facet/crypto/aes_gcm.rb` | CommonCrypto AES on macOS; portable AES elsewhere |
+| client sockets (PostgreSQL, MySQL, HTTP client, SMTP) | `lib/facet/net/socket.rb` (+ `net.rb`'s `TCPClient`) | getaddrinfo, non-blocking connect, poll(2) |
+| PostgreSQL / MySQL clients | `lib/facet/record/adapters/postgresql.rb`, `mysql.rb` (Ruby wire protocols) | the sockets above; SCRAM/caching_sha2 over Facet's digests |
+| server sockets, kqueue/epoll | `lib/facet/server/native.rb` | the syscalls |
+| TLS 1.3 client | `lib/facet/net/tls.rb`, `x509.rb`, `x25519.rb` (Ruby) | the system CA bundle |
+| shared-state lock (opt-in threads) | `lib/facet/server/threads.rb` | Ruby's core Mutex (Spinel's scheduler must see the wait) |
+| database | `lib/facet/record/adapters/sqlite.rb` | **the one embedded C library**: SQLite, vendored in `vendor/sqlite` |
 
 Application code still writes `JSON.parse`, `Digest::SHA256`,
 `SecureRandom.hex` and `Base64`: lib/facet.rb points those names at
@@ -430,42 +430,46 @@ compiler optimizes it as one unit).
 
 ## Repository
 
+One folder per component. `server/native.rb` and the other files with
+`ffi_source` blocks are where Facet calls C and the OS directly; the rest
+is the Rails-style surface, compiled by Spinel.
+
 ```
-lib/facet.rb            entry point, Facet.run
-lib/facet/native.rb     FFI: server sockets, kqueue/epoll, signals
-lib/facet/net.rb        TCPClient for the HTTP client and SMTP (on db_net.rb's sockets)
-lib/facet/json.rb       JSON parser and generator
-lib/facet/base64.rb     Base64 (standard and URL-safe)
-lib/facet/digest.rb     SHA-1/256/384/512, MD5 (CommonCrypto / portable C)
-lib/facet/secure_random.rb  random bytes from the OS
-lib/facet/crypto.rb     AES-GCM, HMAC, HKDF
-lib/facet/tls.rb        TLS 1.3 client; x509.rb certificates, RSA/ECDSA; x25519.rb
-lib/facet/request.rb    HTTP/1.x parser, Request
-lib/facet/response.rb   Response serialization
-lib/facet/router.rb     routing DSL, trie, inflections
-lib/facet/controller.rb controllers, callbacks, rendering, helpers
-lib/facet/web.rb        cookies, sessions, flash, CSRF, views, forms, assets, cache
-lib/facet/app.rb        boot-time resolution, dispatch, error mapping
-lib/facet/server.rb     event loop, worker, supervisor
-lib/facet/record.rb     ORM, validations, associations, migrations
-lib/facet/pg.rb         PostgreSQL client (protocol v3), lib/facet/mysql.rb MySQL client, lib/facet/db_net.rb their sockets
-lib/facet/jobs.rb       durable background jobs
-lib/facet/mailer.rb     mailers, SMTP (STARTTLS)
-lib/facet/cable.rb      WebSockets, channels, broadcast hub records
-lib/facet/api.rb        CORS, rate limiting, API-only errors
-lib/facet/tokens.rb     personal access tokens (Sanctum-style)
-lib/facet/threads.rb    opt-in: several event loops per process
-lib/facet/sqlite.rb     the SQLite binding (vendor/sqlite: the one embedded C library)
-lib/facet/telemetry*.rb events, metrics, traces (shared memory), Prometheus, OTLP
-lib/facet/dashboard*.rb /facet/dashboard and the job monitor
-lib/facet/admin*.rb     the admin panel (cli/admin.rb generates its dispatch)
-cli/                    the facet command
-examples/hello          benchmark app
-examples/blog           API + HTML example (in-memory store)
-examples/notes          generated full-stack app (scaffold + job + mailer + API)
-examples/chat           generated API-mode app: tokens, WebSockets, plain-JS SPA
-examples/ops            telemetry, dashboard and job monitor (test/telemetry_feature_test.rb)
-examples/shop           generated app with authentication, policies and the admin panel
-bench/                  load generator, C/Go/Rust baselines, runner, results
-test/                   black-box test suites
+lib/facet.rb              entry point, Facet.run
+lib/facet/
+  server/                 the HTTP server
+    native.rb             FFI: sockets, kqueue/epoll, signals, time
+    server.rb             event loop, workers, supervisor, zero-downtime reload
+    request.rb            HTTP/1.x parser, Request
+    response.rb           Response serialization
+    params.rb             params (require/permit, nested, JSON bodies)
+    threads.rb            opt-in: several event loops per process
+  routing/router.rb       routing DSL, trie, inflections
+  controller/             controllers, callbacks, rendering; app.rb (boot, dispatch),
+                          web.rb (cookies, sessions, flash, CSRF), api.rb (CORS, rate
+                          limits), tokens.rb (Sanctum-style), policy.rb, uploads.rb
+  view/                   helpers, form builder, escaping (C), Turbo, live views, i18n
+  record/                 Active Record: base, relation, associations, attributes,
+                          callbacks, validations, errors, json, migration, search, db_tasks
+    adapters/             sqlite.rb (vendor/sqlite: the one embedded C library),
+                          postgresql.rb, mysql.rb (+ mysql_rsa.rb): wire protocols in Ruby
+  net/                    socket.rb (outbound FFI sockets), tcp_client.rb, http_client.rb,
+                          tls.rb (TLS 1.3 client), x509.rb, x25519.rb
+  crypto/                 aes_gcm.rb (AES-GCM, HMAC, HKDF), bcrypt.rb, digest.rb (SHA, MD5),
+                          secure_random.rb, base64.rb, credentials.rb
+  cable/                  WebSockets, channels, the shared-memory broadcast hub; presence
+  jobs/                   durable background jobs; scheduler
+  mailer/                 mailers, SMTP (STARTTLS)
+  storage/                Active Storage-style attachments, variants
+  telemetry/              metrics, traces, events (shared memory), Prometheus, OTLP,
+                          /facet/dashboard and the job monitor
+  admin/                  the admin panel (cli/admin.rb generates its dispatch)
+  testing/                Facet::TestCase and IntegrationTest, for apps' own tests
+  support/                JSON, core extensions, logging, events, notifications, cache store
+  assets/                 the dashboard's and admin's CSS/JS, Turbo
+cli/                      the facet command
+examples/                 hello (benchmark), blog, notes, chat, ops, shop, page, parity, adapters, ...
+bench/                    load generators, C/Go/Rust/Bun/Phoenix baselines, runners, results
+test/                     the framework's own test suites (black-box)
+vendor/sqlite/            the SQLite amalgamation
 ```

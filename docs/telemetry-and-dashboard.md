@@ -57,7 +57,7 @@ A handler that raises is logged and never breaks the request. Handlers run
 in the process where the event happened. When no handler and no metric is
 attached to an event, the framework does not even build its Hashes.
 
-Framework events (ids are fixed, `lib/facet/telemetry_events.rb`):
+Framework events (ids are fixed, `lib/facet/telemetry/events.rb`):
 
 | Event | Measurements | Metadata |
 |---|---|---|
@@ -351,7 +351,7 @@ copied raw and made valid UTF-8 only when read back.
 
 ## How it works
 
-* `lib/facet/telemetry_native.rb`: the C half, in its own `ffi_source`
+* `lib/facet/telemetry/native.rb`: the C half, in its own `ffi_source`
   block. One `mmap(MAP_SHARED | MAP_ANON)` region created when telemetry
   is enabled in the master, before the supervisor forks: a header, then one
   ~2 MB slot per worker, one for the job runner, one for the master (pages
@@ -369,7 +369,7 @@ copied raw and made valid UTF-8 only when read back.
   SQL fingerprints; app metric series; two trace rings; recent requests;
   log lines; error groups; WebSocket streams.
 * Readers (`TelemetryNative.facet_tm_*` dumps) merge all slots in C and
-  return text records; `lib/facet/telemetry_report.rb` parses them for the
+  return text records; `lib/facet/telemetry/report.rb` parses them for the
   dashboard and the exporters.
 
 Instrumentation points added to framework files (each one line, guarded
@@ -398,7 +398,7 @@ framework's controllers (`Facet::DashboardController`,
 ## Limits
 
 * Telemetry assumes Facet's default single-threaded workers; it is not
-  supported with `require "facet/threads"` (several event loops in one
+  supported with `require "facet/server/threads"` (several event loops in one
   process would share one slot).
 * The shared region is per server generation: a SIGHUP reload (re-exec)
   starts from zero.
