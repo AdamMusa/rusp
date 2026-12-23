@@ -33,6 +33,16 @@ module Facet
     class GeneratorError < JSONError; end
 
     MAX_NESTING = 100
+    # A number token longer than this is refused: Integer accumulation is
+    # quadratic in the digit count (an 8 MB body of digits held a worker
+    # for minutes), and no real number needs it (Python caps at 4300 too).
+    MAX_NUMBER_LENGTH = 4300
+    # JSON from clients (JSON.parse_untrusted: request bodies, WebSocket
+    # messages): at most this many members per object, and in all. Spinel's
+    # String hash is not seeded, so colliding keys are easy to make and
+    # each one costs a walk of the whole cluster (hash flooding).
+    UNTRUSTED_MAX_OBJECT_KEYS = (ENV["FACET_MAX_PARAMS"] || "1000").to_i
+    UNTRUSTED_MAX_KEYS = (ENV["FACET_MAX_JSON_KEYS"] || "10000").to_i
 
     # ---- parsing --------------------------------------------------------------
 
@@ -46,11 +56,17 @@ module Facet
       # @rbs @i: Integer
       # @rbs @n: Integer
 
-      #: (String) -> void
-      def initialize(source)
+      # @rbs @max_obj: Integer
+      # @rbs @keys_left: Integer
+
+      # max_obj / max_keys: member limits per object and in all (0: none).
+      #: (String, ?Integer, ?Integer) -> void
+      def initialize(source, max_obj = 0, max_keys = 0)
         @s = source
         @i = 0
         @n = source.bytesize
+        @max_obj = max_obj
+        @keys_left = max_keys > 0 ? max_keys : -1
       end
 
       #: () -> untyped
@@ -180,8 +196,15 @@ module Facet
           @i = i + 1
           return h
         end
+        members = 0
         while true
           fail_at(i, "expected object key") unless c == 34
+          if @max_obj > 0
+            members += 1
+            fail_at(i, "too many object members (limit #{@max_obj})") if members > @max_obj
+            @keys_left -= 1
+            fail_at(i, "too many object members in the document") if @keys_left == 0
+          end
           k = string(i)
           i = @i
           c = s.getbyte(i).to_i
@@ -372,6 +395,7 @@ module Facet
         end
         nd = i - ds
         fail_at(start, "unexpected character") if nd == 0 || (nd > 1 && s.getbyte(ds) == 48)
+        fail_at(start, "number too long") if nd > MAX_NUMBER_LENGTH
         if c == 46 || c == 101 || c == 69 # . e E
           if c == 46
             i += 1
@@ -398,6 +422,7 @@ module Facet
             fail_at(start, "unexpected character") if i == es
           end
           @i = i
+          fail_at(start, "number too long") if i - start > MAX_NUMBER_LENGTH
           return s.byteslice(start, i - start).to_s.to_f
         end
         @i = i
@@ -492,6 +517,13 @@ module Facet
     #: (String, ?untyped) -> untyped
     def self.parse(source, opts = nil)
       Parser.new(source.to_s).parse
+    end
+
+    # JSON from a client: as parse, with member limits (see
+    # UNTRUSTED_MAX_KEYS) against hash flooding.
+    #: (String) -> untyped
+    def self.parse_untrusted(source)
+      Parser.new(source.to_s, UNTRUSTED_MAX_OBJECT_KEYS, UNTRUSTED_MAX_KEYS).parse
     end
 
     # ---- generating -----------------------------------------------------------
