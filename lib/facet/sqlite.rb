@@ -499,6 +499,10 @@ module Facet
       # and flags go to rctypes/rcflags.
       #: (Array[String]) -> void
       def remote_columns(names)
+        # MySQL sends the columns with every execution: the same ones keep
+        # the ORM's column map
+        cur = @names
+        return nil if !cur.nil? && @ncols == names.size && cur == names
         @names = names
         @ncols = names.size
         @load_key = -1

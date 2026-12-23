@@ -515,26 +515,30 @@ module Facet
       h == "SELECT" || h.start_with?("WITH") || h.start_with?("SHOW") || h.start_with?("PRAGMA")
     end
 
+    # (Under DB.synchronize, like every SQLite call: multi-loop workers
+    # share the connection.)
     #: (String, Array[untyped]) -> Array[Hash[String, untyped]]
     def self.remote_execute(sql, binds)
-      t0 = $facet_sql_watched ? Time.now.to_f : 0.0
-      rows = begin
-        DB.remote.execute(sql, binds)
-      rescue ConnectionNotEstablished
-        raise unless DB.retryable?(sql)
-        DB.disconnect_remote
-        DB.remote.execute(sql, binds)
+      DB.synchronize do
+        begin
+          DB.remote.execute(sql, binds)
+        rescue ConnectionNotEstablished
+          raise unless DB.retryable?(sql)
+          DB.disconnect_remote
+          DB.remote.execute(sql, binds)
+        end
       end
-      rows
     end
 
     def self.remote_value(sql, binds)
-      begin
-        DB.remote.get_first_value(sql, binds)
-      rescue ConnectionNotEstablished
-        raise unless DB.retryable?(sql)
-        DB.disconnect_remote
-        DB.remote.get_first_value(sql, binds)
+      DB.synchronize do
+        begin
+          DB.remote.get_first_value(sql, binds)
+        rescue ConnectionNotEstablished
+          raise unless DB.retryable?(sql)
+          DB.disconnect_remote
+          DB.remote.get_first_value(sql, binds)
+        end
       end
     end
 

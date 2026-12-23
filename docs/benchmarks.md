@@ -140,6 +140,32 @@ see docs/performance-data.md), C (kqueue + sqlite3 C API, hand-written), Go (net
 database/sql + mattn/go-sqlite3), Rust (axum + rusqlite), Bun (Bun.serve
 routes + bun:sqlite).
 
+### The same page on PostgreSQL and MySQL
+
+`bench/page/load_server.rb` copies the page database into a PostgreSQL or
+MySQL server (same rows; timestamps stay text, as SPEC.md has them), and
+`bench/page_run.rb -db postgresql|mysql` runs the page against it: Facet
+(`examples/page` built with `FACET_DB_ADAPTERS=postgresql,mysql2` into
+`build/page-remote`: its own protocol clients, one connection per worker),
+Go (net/http + database/sql with jackc/pgx or go-sql-driver/mysql,
+`bench/page-go-sql`), Rust (axum + sqlx, `bench/page-rust-sqlx`) and Bun
+(Bun.serve + Bun.sql, `bench/page-bun/server-sql.js`), all checked byte
+for byte against the same golden files. Every pool has one connection per
+core (`PAGE_POOL`). With `PAGE_DB_PID` (the postmaster's or mysqld's pid)
+the table also has the database server's CPU per request.
+
+```sh
+bench/build.sh page-go-sql page-rust-sqlx bun
+PGHOST=127.0.0.1 PGPORT=5432 PGUSER=me ruby bench/page/load_server.rb postgresql
+MYSQL_PORT=3306 MYSQL_USER=me MYSQL_PWD=... ruby bench/page/load_server.rb mysql
+mkdir -p tmp/page-remote && cp -R examples/page/{app,config,db} tmp/page-remote/
+(cd tmp/page-remote && FACET_DB_ADAPTERS=postgresql,mysql2 ../../bin/facet build) && cp tmp/page-remote/bin/page-remote build/page-remote
+PAGE_DATABASE_URL=postgres://me:pw@127.0.0.1:5432/campfire PAGE_DB_PID=$(head -1 $PGDATA/postmaster.pid) \
+  bench/lock.sh run ruby bench/page_run.rb -db postgresql      # bench/page_results_postgresql.md
+PAGE_DATABASE_URL=mysql://me:pw@127.0.0.1:3306/campfire PAGE_DB_PID=<mysqld pid> \
+  bench/lock.sh run ruby bench/page_run.rb -db mysql           # bench/page_results_mysql.md
+```
+
 ## The hand-written C servers
 
 They exist to answer "how far is Facet from the machine?" Each is what a
