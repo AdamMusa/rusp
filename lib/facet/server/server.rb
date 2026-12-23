@@ -1150,7 +1150,7 @@ module Facet
       end
       conn = c.cable
       msg = begin
-        JSON.parse(text)
+        JSON.parse_untrusted(text)
       rescue JSON::ParserError
         nil
       end
@@ -1169,7 +1169,7 @@ module Facet
         ch = conn.facet_sub(ident)
         return if ch.nil?
         data = begin
-          JSON.parse(msg["data"].to_s)
+          JSON.parse_untrusted(msg["data"].to_s)
         rescue JSON::ParserError
           nil
         end
@@ -1182,7 +1182,7 @@ module Facet
     def cable_subscribe_command(c, conn, ident)
       return if conn.facet_sub(ident)
       idh = begin
-        JSON.parse(ident)
+        JSON.parse_untrusted(ident)
       rescue JSON::ParserError
         nil
       end

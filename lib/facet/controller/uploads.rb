@@ -234,7 +234,8 @@ module Facet
       raise BadRequest, "multipart part without a name" if name.nil?
       key = name.to_s
       if filename.nil?
-        m.fields[key] = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8)
+        v = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8)
+        m.fields[key] = v == Params::NULL ? Params::NULL_TEXT : v # never nil from a form
         return
       end
       # An empty file input: browsers send filename="" and no bytes.

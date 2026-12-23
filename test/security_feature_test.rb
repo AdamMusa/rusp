@@ -231,3 +231,33 @@ class WebSocketOriginTest < Minitest::Test
     assert_match(/\AHTTP\/1.1 101/, r)
   end
 end
+
+class ParserDosTest < Minitest::Test
+  include Http
+
+  def post_raw(path, ctype, body)
+    raw("POST #{path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Type: #{ctype}\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}", default_env, 5)
+  end
+
+  # A JSON integer of 300k digits used to take minutes (quadratic Bignum
+  # accumulation) on one worker.
+  def test_huge_json_number_is_refused_fast
+    t = Time.now
+    r = post_raw("/echo_param", "application/json", "{\"a\":1#{"7" * 300_000}}")
+    assert_match(/\AHTTP\/1.1 400/, r)
+    assert_operator Time.now - t, :<, 2
+  end
+
+  # Hash flooding: thousands of parameters in one request.
+  def test_too_many_params_is_400
+    r = post_raw("/echo_param", "application/x-www-form-urlencoded", (0...5000).map { |i| "k#{i}=v" }.join("&"))
+    assert_match(/\AHTTP\/1.1 400/, r)
+    r = post_raw("/echo_param", "application/json", "{" + (0...5000).map { |i| "\"k#{i}\":1" }.join(",") + "}")
+    assert_match(/\AHTTP\/1.1 400/, r)
+    assert_equal "a=1", get("/echo_param?a=1").body
+  end
+
+  def test_nul_null_in_a_query_is_not_nil
+    refute_equal "a=", get("/echo_param?a=%00null").body
+  end
+end

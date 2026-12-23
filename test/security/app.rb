@@ -35,6 +35,10 @@ class SecController < ApplicationController
     render plain: "ok"
   end
 
+  def echo_param
+    render plain: "a=#{params[:a]}"
+  end
+
   def echo_type
     render plain: "ok", content_type: params[:t].to_s
   end
@@ -66,6 +70,8 @@ Facet.routes do
   get "/redirect", to: "sec#redirect"
   get "/echo_header", to: "sec#echo_header"
   get "/echo_type", to: "sec#echo_type"
+  post "/echo_param", to: "sec#echo_param"
+  get "/echo_param", to: "sec#echo_param"
 end
 
 Facet.run

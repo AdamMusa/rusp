@@ -263,6 +263,9 @@ module Facet
   # ---- cookies & sessions ------------------------------------------------------
 
   class Cookies
+    # Cookies read from one request (browsers keep ~180 per site).
+    MAX_COOKIES = 256
+
     def initialize(request, response)
       @request = request
       @response = response
@@ -274,6 +277,7 @@ module Facet
       return j if j
       j = {}
       (@request["cookie"] || "").split(";").each do |pair|
+        break if j.size >= MAX_COOKIES # hash flooding (see Params::MAX_PARAMS)
         eq = pair.index("=")
         next unless eq
         j[pair[0, eq].strip] = Params.unescape(pair[(eq + 1)..].to_s.strip)

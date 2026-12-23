@@ -134,3 +134,24 @@ entry the trusted proxy appended -- the last one, or the
 `FACET_PROXY_HOPS`-th from the end behind several proxies. It used to be
 the first entry, which the client writes itself, so anyone could choose
 their address and step around `rate_limit`.
+
+### Denial of service in the parsers
+
+* **JSON numbers**: a number token over 4300 characters is a parse error
+  (`JSON::MAX_NUMBER_LENGTH`). Bignum accumulation is quadratic in the
+  digit count: one 8 MB body of digits held a worker for minutes.
+* **Hash flooding**: Spinel's String hash is fast but not seeded, and its
+  tables probe linearly, so keys that collide are cheap to compute offline
+  and each costs a walk of the whole cluster. Every place request data
+  becomes a Hash is bounded: `FACET_MAX_PARAMS` (1000) parameters per
+  request (query + form or JSON body, as PHP's max_input_vars), JSON from
+  clients (`JSON.parse_untrusted`: request bodies, WebSocket commands) at
+  most 1000 members per object and `FACET_MAX_JSON_KEYS` (10000) in all,
+  100 header fields, 256 cookies, 128 multipart parts; the WebSocket fast
+  path hands messages with many keys to the limited generic path. Over a
+  limit: 400 (431 for header fields, 413 for parts).
+* **JSON null from a URL**: `params[:x]` is nil for a JSON `null`, kept
+  internally as the marker `"\0null"`. A query or form value that decodes
+  to exactly that (`?t=%00null`) used to read as nil too, so
+  `find_by(token: params[:t])` matched rows whose token IS NULL; such
+  values now stay text.

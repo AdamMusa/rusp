@@ -94,4 +94,36 @@ class SecurityTest < Facet::TestCase
     ENV.delete("FACET_PROXY_HOPS")
     ENV.delete("FACET_TRUST_PROXY")
   end
+
+  # ---- JSON and params DoS ----------------------------------------------------
+
+  def test_json_numbers_too_long_are_refused
+    assert_raises(JSON::ParserError) { JSON.parse("[1" + "1" * 5000 + "]") }
+    assert_raises(JSON::ParserError) { JSON.parse("[1." + "1" * 5000 + "]") }
+    assert_equal 12_345_678_901_234_567_890_123, JSON.parse("[12345678901234567890123]")[0]
+  end
+
+  def test_untrusted_json_member_limits
+    big = "{" + (0...1500).map { |i| "\"k#{i}\":1" }.join(",") + "}"
+    assert_equal 1500, JSON.parse(big).size # trusted JSON: no limit
+    assert_raises(JSON::ParserError) { JSON.parse_untrusted(big) }
+    many = "[" + (0...12).map { "{" + (0...999).map { |i| "\"k#{i}\":1" }.join(",") + "}" }.join(",") + "]"
+    assert_raises(JSON::ParserError) { JSON.parse_untrusted(many) }
+    assert_equal 1, JSON.parse_untrusted("{\"a\":{\"b\":1}}").size
+  end
+
+  def test_too_many_query_params_is_a_bad_request
+    qs = (0...1200).map { |i| "k#{i}=v" }.join("&")
+    assert_raises(Facet::BadRequest) { Facet::Params.parse_query(qs, Facet::Params.table) }
+    assert_equal 900, Facet::Params.parse_query((0...900).map { |i| "k#{i}=v" }.join("&"), Facet::Params.table).size
+  end
+
+  def test_a_form_value_never_reads_as_json_null
+    r = Facet::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\n\r\n".b, 0)
+    pr = Facet::Params.new(r, nil)
+    refute_nil pr[:t]
+    assert_equal "x", pr[:u]
+    j = Facet::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
+    assert_nil Facet::Params.new(j, nil)[:t] # JSON null still is nil, as in Rails
+  end
 end

@@ -99,9 +99,21 @@ module Facet
       t
     end
 
+    # Parameters one request may carry (query + body), as PHP's
+    # max_input_vars and Rack's params_limit: Spinel's String hash is not
+    # seeded, so a request of colliding keys (easy to make) would cost a
+    # walk of the whole cluster per key -- quadratic (hash flooding).
+    MAX_PARAMS = (ENV["FACET_MAX_PARAMS"] || "1000").to_i
+
+    # A form or query value that decodes to exactly NULL (the JSON-null
+    # marker) is kept as this instead: only a JSON body may produce nil,
+    # never a URL (find_by(token: params[:t]) with ?t=%00null would match
+    # the rows whose token IS NULL).
+    NULL_TEXT = "\uFFFDnull"
+
     #: (String, Hash[String, String]) -> void
     def self.merge_json(body, table)
-      data = JSON.parse(body)
+      data = JSON.parse_untrusted(body)
       Params.flatten_json(data, "", table) if data.is_a?(Hash)
     rescue JSON::ParserError
       raise BadRequest, "malformed JSON body"
@@ -354,6 +366,7 @@ module Facet
     def self.flatten_json(h, prefix, table)
       h.each do |k, v|
         key = prefix.empty? ? "#{k}" : "#{prefix}[#{k}]"
+        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if table.size >= MAX_PARAMS
         if v.is_a?(Hash)
           Params.flatten_json(v, key, table)
         elsif v.nil?
@@ -377,9 +390,12 @@ module Facet
       return into if qs.nil? || qs.empty?
       qs.split("&").each do |pair|
         next if pair.empty?
+        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
         eq = pair.index("=")
         if eq
-          into[unescape(pair[0, eq])] = unescape(pair[(eq + 1)..] || "")
+          v = unescape(pair[(eq + 1)..] || "")
+          v = NULL_TEXT if v == NULL
+          into[unescape(pair[0, eq])] = v
         else
           into[unescape(pair)] = ""
         end
