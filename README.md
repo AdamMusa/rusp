@@ -95,7 +95,7 @@ end
 | Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
 | Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
-| WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through the supervisor (no Redis). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
+| WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through shared-memory rings (no Redis). The channel registry and action dispatch are generated code (no `const_get`/`send`). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
 | Static files | everything in `public/` is embedded in the binary, served with ETag/304 | Deploy is copying one file. |
 | CLI | `facet new`, `generate scaffold/model/controller`, `build`, `server`, `routes`, `db:migrate` | The CLI is itself a Spinel binary. |
@@ -168,10 +168,12 @@ Details: [docs/admin.md](docs/admin.md).
 * **Corked writes.** WebSocket frames queued for a socket during one pass
   of the event loop go out in one `write`, so a burst of broadcasts
   costs one syscall per socket rather than one per message.
-* **Broadcasts without Redis.** The supervisor keeps a socket pair to
-  every child and relays broadcast records between them, so a message
-  published by any worker or by the job runner reaches WebSocket
-  subscribers on all workers.
+* **Broadcasts without Redis.** The master maps a block of shared memory
+  before it forks: one ring per (sender, receiver) pair of workers and a
+  wake pipe per worker, so a message published by any worker or by the
+  job runner reaches WebSocket subscribers on all workers without a hop
+  through the master. See
+  [docs/performance-websockets.md](docs/performance-websockets.md).
 * **Fault tolerance in layers.**
   1. A request that raises becomes a 500 (or the `rescue_from` handler's
      response); the connection and the loop carry on.
@@ -270,35 +272,38 @@ What the numbers say, plainly:
 
 ### WebSockets
 
-The same Action Cable JSON workload on every server: Facet, Go
-(gorilla/websocket, hub pattern), Rust (tokio + tokio-tungstenite,
-broadcast channel), Bun (built-in WebSockets, which are uWebSockets in C++,
-with native pub/sub) and Node (`ws`). Every server parses the client's
-data and re-serializes it, as an Action Cable app does. Load generator
-`bench/wsload` (Go) on the same machine, 5 s per cell. Full table:
-[bench/ws_results.md](bench/ws_results.md).
+The same Action Cable JSON workload on every server: Facet, hand-written
+C, Go (gorilla/websocket, hub pattern), Rust (tokio + tokio-tungstenite,
+broadcast channel), Bun 1.5 (built-in WebSockets, which are uWebSockets in
+C++, with native pub/sub) and Node (`ws`). Every server parses the
+client's data and re-serializes it, as an Action Cable app does. Load
+generator `bench/wsload` (Go) on the same machine, 5 s per cell. Full
+table: [bench/ws_results.md](bench/ws_results.md); how Facet gets there
+and where it loses: [docs/performance-websockets.md](docs/performance-websockets.md).
 
-| Server | Echo msg/s (64 clients) | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 messages in flight | CPU per delivery | Memory per idle socket |
-|---|--:|--:|--:|--:|--:|--:|
-| **Facet (Spinel)** | **113,337** | 585,989 | 606,592 | **1,312,665** | 0.59 µs | 12.8 KB |
-| Bun (uWebSockets, C++) | 105,547 | **607,422** | **643,339** | 656,030 | 1.26 µs | **2.0 KB** |
-| Go (gorilla/websocket) | 108,179 | 290,728 | 258,192 | 171,083 | 10.12 µs | 56.4 KB |
-| Rust (tokio-tungstenite) | 98,826 | 298,840 | 310,294 | 246,906 | 8.15 µs | 132.4 KB |
-| Node (ws) | 70,120 | 189,584 | 175,813 | 171,889 | 5.41 µs | 9.5 KB |
+| Server | Echo msg/s (64 clients) | Echo CPU per message | Fan-out deliveries/s, 100 subscribers | Fan-out, 1,000 subscribers | Fan-out, 1,000 subscribers, 64 in flight | CPU per delivery | Memory per idle socket |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| **Facet (Spinel)** | 102,178 | 16.6 µs | **551,474** | **596,084** | **1,229,372** | 0.53 µs | 4.4 KB |
+| C (hand-written) | **103,351** | 14.5 µs | 531,525 | 587,467 | 1,071,125 | 0.61 µs | **0.3 KB** |
+| Bun 1.5 (uWebSockets, C++) | 64,271 | **11.2 µs** | 390,972 | 551,390 | 1,112,901 | **0.35 µs** | 3.5 KB |
+| Go (gorilla/websocket) | 76,746 | 25.4 µs | 273,299 | 270,773 | 184,466 | 8.12 µs | 56.1 KB |
+| Rust (tokio-tungstenite) | 88,028 | 27.2 µs | 261,385 | 292,425 | 296,767 | 7.56 µs | 132.5 KB |
+| Node (ws) | 59,938 | 14.7 µs | 157,966 | 157,229 | 159,781 | 5.71 µs | 10.8 KB |
 
-* Facet has the fastest echo, and its fan-out is 2–7× that of Go, Rust
-  and Node. Facet's broadcasts also cross processes through the
-  supervisor; the others share one address space.
-* Against Bun (uWebSockets, among the fastest WebSocket servers there
-  are), Facet is level: Bun is 4–6% ahead with few messages in flight,
-  Facet ahead with many. Bun's result in that last column varied between
-  runs (656k–1.19M deliveries/s); Facet's stayed at 1.09–1.31M.
-* Bun uses less memory per socket (2 KB vs 12.8 KB) and less CPU per
-  echo (9 µs vs 17.5 µs).
-* What made Facet's fan-out fast is *corking*, as uWebSockets does:
-  frames queued for a socket during one pass of the event loop leave in
-  a single write. It took Facet from 140k to 1.3M deliveries/s with 64
-  messages in flight.
+* Facet has the highest fan-out of all six in every column and less CPU
+  per delivery than the hand-written C server; it uses less CPU and memory
+  than Go and Rust everywhere. Its broadcasts also cross eight processes
+  (through shared-memory rings); Bun's and Node's sockets share one thread.
+* Bun uses less CPU per message (11.2 µs vs 16.6 µs; about 80% of Facet's
+  is the same syscalls Bun makes) and per delivery (0.35 vs 0.53 µs), and
+  less memory per socket. Most of Facet's 4.4 KB is ~2 MB of runtime pages
+  each of its eight workers touches on its first WebSocket; with one worker
+  it is 1.4 KB. C and (in this run) Node also use less CPU per echo.
+* The machine was busy with other compiles during these runs: echo
+  throughput moved up to ±40% between runs for every server; CPU per
+  message much less.
+* Against the code before this work, same session: CPU per echo −24%,
+  per delivery −21%, memory per socket 15.1 → 4.4 KB.
 
 Reproduce: `bench/build.sh`, `bin/facet build examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).

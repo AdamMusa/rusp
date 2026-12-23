@@ -278,14 +278,18 @@ Subscribers receive Phoenix-style diffs as broadcasts on the stream,
 `{"type":"presence_state","state":{...}}`. A key with several connections
 (two tabs) has several metas.
 
-How it stays consistent across worker processes: each worker owns the
-entries it tracked (SQLite rows tagged with its process id); joins and
-leaves go out through `Facet.broadcast`, which the supervisor's hub relays
-to every worker. An entry tracked from a channel (in `subscribed` or an
-action) belongs to that subscription and is untracked when it ends
-(unsubscribe, socket closed, rejection). When a worker dies, `list` stops
-returning its entries at once (the process is gone), and the job runner's
-sweeper deletes them within a second and broadcasts their leaves.
+How it stays consistent across worker processes: every worker holds a
+replica of every entry, in memory -- no database write per join or leave.
+An entry belongs to the process that tracked it; joins and leaves travel
+over the broadcast hub (shared-memory rings between the workers) just
+ahead of the `presence_diff` they cause, so a worker has applied a change
+before any of its clients hears of it. A worker that starts or restarts
+asks the others for their entries. An entry tracked from a channel (in
+`subscribed` or an action) belongs to that subscription and is untracked
+when it ends (unsubscribe, socket closed, rejection). When a worker dies,
+`list` stops returning its entries at once (the process is gone), and the
+master tells the other workers, which drop the entries and send their own
+subscribers the leaves.
 `Facet::Presence.untrack(stream, key)`, `untrack_ref(ref)` and
 `count(stream)` complete the API; `track_presence(key, meta, stream:)` in a
 channel ties an entry to that subscription explicitly.
@@ -348,8 +352,9 @@ the same cookie (see `examples/services/app/channels/application_connection.rb`)
   it runs is skipped (by design, at most once). Use job targets for heavy
   work.
 * **Presence** liveness is the operating system's process table (the
-  supervisor runs every worker on one host), not network heartbeats; it
-  needs the app's SQLite database.
+  supervisor runs every worker on one host), not network heartbeats. The
+  job runner can track entries (they reach every worker) but keeps no
+  replica, so it cannot answer a restarted worker's request for state.
 * Job classes, listeners and policies must be defined in `app/` (or in
   `lib/facet`) for `facet build` to put them in the dispatch tables.
 * Request and SQL instrumentation wrap `App#call` and `DB.execute` (only in
