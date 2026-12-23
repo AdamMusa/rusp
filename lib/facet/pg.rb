@@ -730,8 +730,21 @@ module Facet
       out
     end
 
+    # PBKDF2-HMAC-SHA256, 32 bytes: Facet::BCrypt's C loop when compiled,
+    # HMACs in Ruby under an interpreter (whose FFI passes no buffers).
     #: (String, String, Integer) -> String
     def self.pbkdf2(password, salt, iters)
+      if Native::INTERPRETED
+        u = Crypto.hmac_sha256(password, salt.b + Wire.be32(1))
+        t = u
+        i = 1
+        while i < iters
+          u = Crypto.hmac_sha256(password, u)
+          t = Wire.xor(t, u)
+          i += 1
+        end
+        return t
+      end
       buf = IO::Buffer.new(32)
       BCrypt.facet_pbkdf2_sha256(password, password.bytesize, salt, salt.bytesize, iters, buf, 32)
       buf.get_string(0, 32).b

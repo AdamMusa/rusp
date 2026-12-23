@@ -138,12 +138,29 @@ module Facet
         return 0;
       }
 
+      /* A read into this file's own buffer, the bytes answered as a binary
+         String (:binstr): no Ruby buffer crosses into C, so the same call
+         works compiled and under an interpreter (Fluxpinel). One buffer per
+         process: database calls never overlap (one per worker, under
+         Facet.synchronize with several loops). */
+      static char facet_dbn_buf[65536];
+      static long facet_dbn_res;
+      const char *facet_dbn_read_bin(long fd, long cap, long timeout_ms) {
+        if (cap > (long)sizeof facet_dbn_buf) cap = (long)sizeof facet_dbn_buf;
+        facet_dbn_res = facet_dbn_read(fd, facet_dbn_buf, cap, timeout_ms);
+        sp_ffi_bin_len = facet_dbn_res > 0 ? (int)facet_dbn_res : 0;
+        return facet_dbn_buf;
+      }
+      /* What the last facet_dbn_read_bin returned (bytes, 0, -1, -2). */
+      long facet_dbn_read_res(void) { return facet_dbn_res; }
+
       long facet_dbn_close(long fd) { return close((int)fd); }
     C
 
     ffi_func :facet_dbn_tcp, [:str, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_unix, [:str, :long], :long, blocking: true
-    ffi_func :facet_dbn_read, [:long, :ptr, :long, :long], :long, blocking: true
+    ffi_func :facet_dbn_read_bin, [:long, :long, :long], :binstr, blocking: true
+    ffi_func :facet_dbn_read_res, [], :long
     ffi_func :facet_dbn_write, [:long, :str, :long, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_alive, [:long], :long
     ffi_func :facet_dbn_close, [:long], :long
@@ -158,7 +175,6 @@ module Facet
     attr_reader :fd
 
     # @rbs @in: String
-    # @rbs @rbuf: IO::Buffer
 
     #: (Integer, Integer) -> void
     def initialize(fd, timeout_ms)
@@ -166,7 +182,6 @@ module Facet
       @timeout = timeout_ms
       @in = "".b
       @pos = 0
-      @rbuf = IO::Buffer.new(READ_SIZE)
     end
 
     # host "/path/to/dir-or-socket" (or a path ending in .sock / starting
@@ -240,21 +255,22 @@ module Facet
     def fill_to(n)
       while @in.bytesize - @pos < n
         raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
-        r = DBNet.facet_dbn_read(@fd, @rbuf, READ_SIZE, @timeout)
+        chunk = DBNet.facet_dbn_read_bin(@fd, READ_SIZE, @timeout)
+        r = DBNet.facet_dbn_read_res
         if r <= 0
           shut
           msg = r == -1 ? "timed out waiting for the database" : "lost the connection to the database"
           raise ConnectionNotEstablished, msg
         end
         if @pos > 0 && @pos >= @in.bytesize
-          @in = @rbuf.get_string(0, r).b
+          @in = chunk.b
           @pos = 0
         else
           if @pos > 65536
             @in = @in.byteslice(@pos, @in.bytesize - @pos).to_s.b
             @pos = 0
           end
-          @in << @rbuf.get_string(0, r).b
+          @in << chunk
         end
       end
       nil
