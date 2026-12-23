@@ -1135,17 +1135,19 @@ module Facet
             neg = c == 45
             i += 1 if neg
             ds = i
-            n = 0
             while i < e
               d = b.get_value(:U8, i)
               break unless d >= 48 && d <= 57
-              # 19 digits fit an Integer only up to 2**63 - 1
-              return -1 if i - ds > 18 || (i - ds == 18 && (n > 922_337_203_685_477_580 || (n == 922_337_203_685_477_580 && d > 55)))
-              n = n * 10 + (d - 48)
               i += 1
             end
             nd = i - ds
-            return -1 if nd == 0 || (nd > 1 && b.get_value(:U8, ds) == 48)
+            return -1 if nd == 0 || nd > 19 || (nd > 1 && b.get_value(:U8, ds) == 48)
+            # (String#to_i, not a digit loop: Spinel types a value grown
+            # n * 10 + d in a loop as a Bignum.) 19 digits fit only up to
+            # 2**63 - 1; same-length digit strings compare as numbers.
+            digits = b.get_string(ds, nd)
+            return -1 if nd == 19 && digits > "9223372036854775807"
+            n = digits.to_i
             if i < e
               d = b.get_value(:U8, i)
               return -1 if d == 46 || d == 101 || d == 69 # a float: the generic path

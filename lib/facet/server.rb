@@ -930,13 +930,15 @@ module Facet
           hdr = 4
         elsif plen == 127
           break if len - off < 10
-          plen = 0
-          k = 2
-          while k < 10
-            plen = (plen << 8) | b.get_value(:U8, off + k)
-            break if plen > WS_MAX_MESSAGE # too big anyway; shifting on would overflow
-            k += 1
+          # A 64-bit length: anything with its top five bytes set is far
+          # past the cap. (No shift loop: Spinel would type a value grown
+          # by shifting in a loop as a Bignum.)
+          if b.get_value(:U8, off + 2) != 0 || b.get_value(:U8, off + 3) != 0 || b.get_value(:U8, off + 4) != 0 ||
+             b.get_value(:U8, off + 5) != 0 || b.get_value(:U8, off + 6) != 0
+            ws_fail(c, 1009)
+            return len
           end
+          plen = (b.get_value(:U8, off + 7) << 16) | (b.get_value(:U8, off + 8) << 8) | b.get_value(:U8, off + 9)
           hdr = 10
         end
         if plen > WS_MAX_MESSAGE
