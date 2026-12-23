@@ -3304,6 +3304,8 @@ module FacetCLI
     when "totp" then "auth/totp"
     when "qr_code" then "view/qr_code"
     when "health", "health_db", "features" then "support/" + s
+    when "oauth" then "auth/oauth"
+    when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
   end
@@ -3327,12 +3329,16 @@ module FacetCLI
       used << "health"
       used << "health_db"
     end
+    if src.include?("Facet::OAuth") || views.include?("Facet::OAuth") || src.include?("oauth_profile")
+      used << "http_client"
+      used << "oauth"
+    end
     used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -4412,7 +4418,8 @@ module FacetCLI
                   "  job NAME                      background job + test\n" \
                   "  admin [MODEL]                 admin panel resources (app/admin) for every model, or one\n" \
                   "  authentication                users, sessions, sign in/up/out (remember me), email\n" \
-                  "                                confirmation, password reset, two-factor (TOTP)\n\n" \
+                  "                                confirmation, password reset, two-factor (TOTP)\n" \
+                  "  oauth PROVIDER...             \"Sign in with\" github google gitlab microsoft (or any)\n\n" \
                   "Field types: string text integer float boolean datetime references",
     "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin.\nRoll the migration back first if it was applied (facet db:rollback).",
     "build" => "facet build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
@@ -4640,6 +4647,7 @@ module FacetCLI
       kind = argv[1].to_s
       name = argv[2].to_s
       return gen_authentication if kind == "authentication"
+      return gen_oauth(argv[2..].to_a.map(&:to_s)) if kind == "oauth"
       return gen_admin(name) if kind == "admin"
       die("usage: facet generate KIND NAME ... (facet generate --help)") if name.empty?
       rest = argv[3..].to_a

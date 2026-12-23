@@ -3,6 +3,7 @@
 #   facet generate authentication     users, sessions, sign up/in/out, remember me,
 #                                     email confirmation, password reset, TOTP
 #                                     two-factor with recovery codes, rate limits
+#   facet generate oauth github google   "Sign in with ..." (Facet::OAuth) on top of it
 #
 # Everything is written into the app as ordinary code the developer owns
 # (Rails 8 / phx.gen.auth style), compiled like the rest of the app.
@@ -677,4 +678,147 @@ module FacetCLI
       end
     end
   RUBY
+
+  # facet generate oauth github [google gitlab microsoft NAME...]
+  def self.gen_oauth(providers)
+    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    die("run `facet generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
+    die("usage: facet generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
+    unless File.exist?("app/models/identity.rb")
+      v = migration_version
+      write("db/migrate/#{v}_create_identities.rb", <<~RUBY)
+        Facet.migration #{v}, "create identities" do
+          create_table :identities do |t|
+            t.references :user
+            t.string :provider, null: false
+            t.string :uid, null: false
+            t.string :email
+            t.timestamps
+          end
+          add_index :identities, [:provider, :uid], unique: true
+        end
+      RUBY
+      write("app/models/identity.rb", <<~'RUBY')
+        # An account at an OAuth provider ("github", uid) linked to a user.
+        class Identity < ApplicationRecord
+          belongs_to :user
+        end
+      RUBY
+      if File.exist?("app/models/user.rb")
+        src = File.read("app/models/user.rb")
+        unless src.include?("has_many :identities")
+          src = src.sub(/^(\s*)has_many :sessions.*\n/) { |m| m + m[/\A\s*/].to_s + "has_many :identities, dependent: :destroy\n" }
+          File.write("app/models/user.rb", src)
+          say "      update  app/models/user.rb (has_many :identities)"
+        end
+      end
+      write("app/controllers/oauth_controller.rb", OAUTH_CONTROLLER)
+      add_route("  get \"/auth/:provider\", to: \"oauth#start\", as: \"oauth\"\n" \
+                "  get \"/auth/:provider/callback\", to: \"oauth#callback\"\n")
+      view = "app/views/sessions/new.html.erb"
+      if File.exist?(view) && !File.read(view).include?("Facet::OAuth")
+        File.write(view, File.read(view) + OAUTH_BUTTONS)
+        say "      update  #{view} (sign-in buttons)"
+      end
+    end
+    cfg = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
+    providers.each do |pr|
+      name = underscore(pr)
+      next if cfg.include?("Facet::OAuth.provider :#{name},")
+      up = name.upcase
+      cfg << "\n# Sign in with #{camelize(name)} (facet generate oauth): register the app at the provider with the\n" \
+             "# callback URL https://YOUR-HOST/auth/#{name}/callback, then set #{up}_CLIENT_ID / #{up}_CLIENT_SECRET.\n" \
+             "Facet::OAuth.provider :#{name}, client_id: ENV[\"#{up}_CLIENT_ID\"].to_s, client_secret: ENV[\"#{up}_CLIENT_SECRET\"].to_s"
+      cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
+              ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
+              "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
+      say "      update  config/app.rb (Facet::OAuth.provider :#{name})"
+    end
+    File.write("config/app.rb", cfg)
+    say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `facet build`."
+  end
+
+  OAUTH_CONTROLLER = <<~'RUBY'
+    # "Sign in with ..." (facet generate oauth). The provider's account is an
+    # Identity of a user: found again on the next sign-in, linked to the
+    # signed-in user, or to the user with the same address when the
+    # provider says the address is verified, or a new user.
+    class OauthController < ApplicationController
+      rate_limit to: 20, within: 180, only: [:callback]
+
+      def start
+        provider = params[:provider].to_s
+        if Facet::OAuth.find(provider).nil?
+          redirect_to "/sign_in", alert: "Unknown sign-in provider."
+          return
+        end
+        redirect_to oauth_authorize_url(provider, auth_url("/auth/#{provider}/callback")), allow_other_host: true
+      end
+
+      def callback
+        provider = params[:provider].to_s
+        prov = Facet::OAuth.find(provider)
+        if prov.nil?
+          redirect_to "/sign_in", alert: "Unknown sign-in provider."
+          return
+        end
+        profile = nil
+        begin
+          profile = oauth_profile(provider, auth_url("/auth/#{provider}/callback"))
+        rescue Facet::OAuth::Error => e
+          redirect_to "/sign_in", alert: e.message
+          return
+        rescue Facet::HTTP::Error => e
+          redirect_to "/sign_in", alert: "#{prov.label} could not be reached (#{e.message})."
+          return
+        end
+        identity = Identity.find_by(provider: provider, uid: profile.uid)
+        user = identity.nil? ? nil : User.find_by(id: identity.user_id)
+        if authenticated?
+          if user && user.id != current_user.id
+            redirect_to "/", alert: "That #{prov.label} account is linked to another user."
+            return
+          end
+          Identity.create!(user_id: current_user.id, provider: provider, uid: profile.uid, email: profile.email) if user.nil?
+          redirect_to "/", notice: "#{prov.label} account linked."
+          return
+        end
+        if user.nil?
+          user = User.find_by(email: profile.email) if profile.email_verified && !profile.email.empty?
+          if user.nil?
+            if profile.email.empty?
+              redirect_to "/sign_in", alert: "#{prov.label} did not share an email address."
+              return
+            end
+            user = User.new(email: profile.email, password: SecureRandom.urlsafe_base64(24))
+            unless user.save
+              redirect_to "/sign_in", alert: "Could not sign up with #{prov.label}: #{user.errors.full_messages.join(", ")}."
+              return
+            end
+            if profile.email_verified
+              user.confirm_email!
+            else
+              send_email_confirmation(user)
+            end
+          end
+          Identity.create!(user_id: user.id, provider: provider, uid: profile.uid, email: profile.email)
+        end
+        if user.two_factor_enabled?
+          start_two_factor_challenge(user, false)
+          redirect_to "/two_factor/challenge"
+          return
+        end
+        start_new_session_for(user)
+        redirect_to after_authentication_url, notice: "Signed in with #{prov.label}."
+      end
+    end
+  RUBY
+
+  OAUTH_BUTTONS = <<~'ERB'
+    <div class="oauth">
+      <% Facet::OAuth.providers.each do |p| %>
+        <p><%= link_to "Sign in with " + p.label, "/auth/" + p.name, class: "button" %></p>
+      <% end %>
+    </div>
+  ERB
 end

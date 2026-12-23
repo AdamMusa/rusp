@@ -417,6 +417,56 @@ the same cookie (see `examples/services/app/channels/application_connection.rb`)
 `test/auth_feature_test.rb` generates an app, builds it and drives every
 flow over HTTP.
 
+### Sign in with GitHub, Google, ... (OAuth)
+
+```
+$ facet generate oauth github google      # after `facet generate authentication`
+```
+
+Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
+provider + uid) and `Identity` model, `has_many :identities` on `User`,
+`OauthController` with `GET /auth/:provider` and
+`GET /auth/:provider/callback`, "Sign in with ..." buttons on the sign-in
+page, and one line per provider in `config/app.rb`:
+
+```ruby
+Facet::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s
+Facet::OAuth.provider :acme, client_id: "...", client_secret: "...",      # any OAuth 2 / OpenID Connect provider
+                      authorize_url: "https://id.acme.test/oauth/authorize", token_url: "https://id.acme.test/oauth/token",
+                      userinfo_url: "https://id.acme.test/oauth/userinfo", scope: "openid email profile"
+```
+
+Presets: `github` (the primary address and its verified flag from
+`/user/emails`), `google`, `gitlab`, `microsoft` (OpenID Connect userinfo);
+every URL, the scope and the field names (`uid_field:`, `email_field:`,
+`name_field:`, `avatar_field:`) can be overridden. Register the app at the
+provider with the callback URL `https://YOUR-HOST/auth/<provider>/callback`
+(the host comes from `FACET_HOST`, else the request).
+
+The flow is the authorization-code grant with PKCE (S256) and a random
+`state`, both kept in the encrypted session between the two requests; a
+callback with a missing or different state, a provider error
+(`?error=access_denied`) or a failed token exchange goes back to the
+sign-in page with the reason. The callback then:
+
+1. signs in the user an existing identity belongs to;
+2. when someone is signed in, links the provider account to them (or
+   refuses, if it belongs to another user);
+3. links to the user with the same email address **only if the provider
+   says the address is verified** (no account takeover through an
+   unverified address), else
+4. creates a user (a random password; the address is confirmed when the
+   provider verified it, otherwise a confirmation mail goes out).
+
+Users with two-factor sign-in still go through `/two_factor/challenge`.
+In your own controllers: `redirect_to oauth_authorize_url(provider,
+callback_url), allow_other_host: true`, then `profile =
+oauth_profile(provider, callback_url)` (`uid`, `email`, `email_verified`,
+`name`, `avatar_url`, `access_token`, `raw`; raises `Facet::OAuth::Error`).
+The token and user requests go through `Facet::HTTP` (Facet's own TLS
+client) and block the worker for their duration. `test/auth_feature_test.rb`
+runs the whole flow against a fake GitHub that checks the PKCE verifier.
+
 ### TOTP and QR codes in your own code
 
 ```ruby

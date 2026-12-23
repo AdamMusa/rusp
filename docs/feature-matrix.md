@@ -90,7 +90,7 @@ since carry the commit's feature name in the note.
 | Email confirmation | gem (devise) | `MustVerifyEmail` | `phx.gen.auth` | present | signed 3-day link, `require_confirmed_email` (auth generator) |
 | Remember me | gem (devise) | `remember` | `phx.gen.auth` | present | checkbox: 30-day cookie, else a browser-session cookie (auth generator) |
 | Rate-limited login | `rate_limit` | throttle | lib | present | across workers |
-| OAuth / social login | gem (omniauth) | Socialite | lib (ueberauth) | missing | |
+| OAuth / social login | gem (omniauth) | Socialite | lib (ueberauth) | present | `facet generate oauth github google`; PKCE + state, presets, identities |
 | Two-factor (TOTP) | gem | Fortify | lib | present | `Facet::TOTP`, QR code, recovery codes, replay refused (auth generator) |
 | API tokens | gem | Sanctum | `phx.gen.auth` tokens | present | abilities, expiry |
 | Authorization policies and gates | gem (pundit) | policies, gates | lib | present | |

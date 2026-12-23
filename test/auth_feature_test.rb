@@ -2,8 +2,10 @@
 # `facet new` + the generator (plus one page behind require_confirmed_email),
 # built and driven over HTTP: sign up, email confirmation, remember me,
 # password reset, two-factor sign-in (TOTP codes computed here with
-# OpenSSL, recovery codes, replay refused), and the generated app's own
-# tests (`facet test`).
+# OpenSSL, recovery codes, replay refused), "Sign in with GitHub"
+# (`facet generate oauth github`, against a fake provider in this process
+# that checks the PKCE verifier), and the generated app's own tests
+# (`facet test`).
 #
 #   ruby test/auth_feature_test.rb
 require "minitest/autorun"
@@ -16,6 +18,8 @@ require "securerandom"
 require "openssl"
 require "uri"
 require "fileutils"
+require "base64"
+require "digest"
 
 ROOT = File.expand_path("..", __dir__)
 FACET = File.join(ROOT, "bin/facet")
@@ -30,6 +34,14 @@ FileUtils.rm_rf(APP)
 FileUtils.mkdir_p(WORK)
 abort "facet new failed" unless system(FACET, "new", "authapp", chdir: WORK, out: File::NULL)
 abort "generate authentication failed" unless system(FACET, "generate", "authentication", chdir: APP, out: File::NULL)
+abort "generate oauth failed" unless system(FACET, "generate", "oauth", "github", chdir: APP, out: File::NULL)
+# The GitHub preset, pointed at the fake provider below.
+File.write(File.join(APP, "config/app.rb"), File.read(File.join(APP, "config/app.rb")) + <<~'RUBY')
+  fake = ENV["FAKE_OAUTH"].to_s
+  Facet::OAuth.provider :github, client_id: "cid", client_secret: "csecret",
+                                 authorize_url: fake + "/login/oauth/authorize", token_url: fake + "/login/oauth/access_token",
+                                 userinfo_url: fake + "/user", emails_url: fake + "/user/emails"
+RUBY
 File.write(File.join(APP, "app/controllers/dashboard_controller.rb"), <<~RUBY)
   class DashboardController < ApplicationController
     before_action :require_confirmed_email
@@ -47,10 +59,71 @@ abort "facet build failed" unless system(FACET, "build", chdir: APP, out: File.j
 BIN = File.join(APP, "bin/authapp")
 
 PORT = (ENV["FACET_TEST_PORT"] || (8560 + rand(30))).to_i
+FAKE_PORT = PORT + 1
 DIR = Dir.mktmpdir("facet-auth")
 LOG = File.join(DIR, "server.log")
+
+# A fake OAuth provider (GitHub's endpoints): codes are registered by the
+# test with the PKCE challenge it saw in the authorization URL; the token
+# endpoint checks client credentials, redirect_uri and the verifier.
+module FakeOAuth
+  CODES = {}   # code -> [challenge, redirect_uri, user]
+  TOKENS = {}  # token -> user
+  USERS = {
+    "octo" => { "user" => { "id" => 4242, "login" => "octo", "name" => nil, "email" => nil, "avatar_url" => "http://x/a.png" },
+                "emails" => [{ "email" => "other@example.com", "primary" => false, "verified" => true },
+                             { "email" => "Octo@Example.com", "primary" => true, "verified" => true }] },
+    "mona" => { "user" => { "id" => 77, "login" => "mona", "name" => "Mona", "email" => "mona@example.com" },
+                "emails" => [{ "email" => "mona@example.com", "primary" => true, "verified" => false }] }
+  }
+  @server = TCPServer.new("127.0.0.1", FAKE_PORT)
+  Thread.new do
+    loop do
+      c = @server.accept
+      begin
+        line = c.gets.to_s
+        verb, target = line.split(" ")
+        headers = {}
+        while (h = c.gets) && h != "\r\n"
+          k, v = h.split(":", 2)
+          headers[k.downcase] = v.to_s.strip
+        end
+        body = headers["content-length"] ? c.read(headers["content-length"].to_i) : ""
+        status, out = FakeOAuth.handle(verb, target, headers, body)
+        c.write("HTTP/1.1 #{status} X\r\nContent-Type: application/json\r\nContent-Length: #{out.bytesize}\r\nConnection: close\r\n\r\n#{out}")
+      rescue StandardError => e
+        warn "fake oauth: #{e.class}: #{e.message}"
+      ensure
+        c.close
+      end
+    end
+  end
+
+  def self.handle(verb, target, headers, body)
+    path = target.split("?").first
+    if verb == "POST" && path == "/login/oauth/access_token"
+      f = URI.decode_www_form(body).to_h
+      return [401, '{"error":"bad_client"}'] unless f["client_id"] == "cid" && f["client_secret"] == "csecret"
+      reg = CODES.delete(f["code"])
+      return [200, '{"error":"bad_verification_code"}'] if reg.nil?
+      challenge = Base64.urlsafe_encode64(Digest::SHA256.digest(f["code_verifier"].to_s)).delete("=")
+      return [200, '{"error":"invalid_pkce"}'] unless challenge == reg[0]
+      return [200, '{"error":"redirect_uri_mismatch"}'] unless f["redirect_uri"] == reg[1]
+      tok = SecureRandom.hex(8)
+      TOKENS[tok] = reg[2]
+      return [200, JSON.generate("access_token" => tok, "token_type" => "bearer")]
+    end
+    user = TOKENS[headers["authorization"].to_s.delete_prefix("Bearer ")]
+    return [401, '{"message":"Bad credentials"}'] if user.nil? || headers["user-agent"].to_s.empty?
+    return [200, JSON.generate(USERS[user]["user"])] if path == "/user"
+    return [200, JSON.generate(USERS[user]["emails"])] if path == "/user/emails"
+    [404, "{}"]
+  end
+end
+
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "auth.sqlite3"),
-                         "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64 },
+                         "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
+                         "FAKE_OAUTH" => "http://127.0.0.1:#{FAKE_PORT}" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -257,6 +330,65 @@ class AuthFeatureTest < Minitest::Test
     refute_match "is <strong>on</strong>", b.get("/two_factor").body
     b.sign_out
     assert_equal "/", URI(b.sign_in(email)["location"]).path, "off: the password signs in again"
+  end
+
+  # GET /auth/github -> the provider's URL; the "provider" approves and
+  # sends the browser back with a code for that state.
+  def github_sign_in(b, user, tamper_state: false)
+    r = b.get("/auth/github")
+    assert_equal "302", r.code
+    loc = URI(r["location"])
+    assert_equal "/login/oauth/authorize", loc.path
+    q = URI.decode_www_form(loc.query).to_h
+    assert_equal "cid", q["client_id"]
+    assert_equal "code", q["response_type"]
+    assert_equal "S256", q["code_challenge_method"]
+    assert_equal "read:user user:email", q["scope"]
+    assert_equal "http://127.0.0.1:#{PORT}/auth/github/callback", q["redirect_uri"]
+    code = SecureRandom.hex(6)
+    FakeOAuth::CODES[code] = [q["code_challenge"], q["redirect_uri"], user]
+    state = tamper_state ? q["state"].reverse : q["state"]
+    b.get("/auth/github/callback?code=#{code}&state=#{URI.encode_www_form_component(state)}")
+  end
+
+  def test_oauth_sign_up_link_and_sign_in_again
+    assert_match "Sign in with GitHub", Browser.new.get("/sign_in").body
+    b = Browser.new
+    r = github_sign_in(b, "octo")
+    assert_equal "302", r.code
+    assert_equal "/", URI(r["location"]).path
+    assert_match "Signed in as octo@example.com", b.home, "the primary, verified address (from /user/emails)"
+    assert_equal "200", b.get("/dashboard").code, "a verified address counts as confirmed"
+    b.sign_out
+    r = github_sign_in(b, "octo")
+    assert_match "Signed in as octo@example.com", b.home, "the identity is found again"
+
+    c = Browser.new
+    r = github_sign_in(c, "octo", tamper_state: true)
+    assert_equal "/sign_in", URI(r["location"]).path, "a forged state is refused"
+    assert_match "Guest", c.home
+    r = c.get("/auth/github/callback?code=x&state=y")
+    assert_equal "/sign_in", URI(r["location"]).path, "no flow started here"
+    r = c.get("/auth/github/callback?error=access_denied&error_description=The+user+said+no")
+    assert_equal "/sign_in", URI(r["location"]).path
+    assert_match "The user said no", c.get("/sign_in").body
+    assert_equal "/sign_in", URI(c.get("/auth/nope")["location"]).path
+  end
+
+  def test_oauth_links_only_verified_addresses
+    # mona@example.com exists with a password; GitHub says it is not verified
+    owner = Browser.new
+    owner.sign_up("mona@example.com")
+    b = Browser.new
+    r = github_sign_in(b, "mona")
+    assert_equal "/sign_in", URI(r["location"]).path, "no takeover through an unverified address"
+    assert_match "Guest", b.home
+    # signed in, the account can be linked explicitly
+    r = github_sign_in(owner, "mona")
+    assert_match "GitHub account linked", owner.get("/").body
+    owner.sign_out
+    github_sign_in(owner, "mona")
+    assert_match "Signed in as mona@example.com", owner.home
   end
 
   def test_generated_app_tests_pass
