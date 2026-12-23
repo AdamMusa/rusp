@@ -333,8 +333,11 @@ request ids, filtering), `Supervisor#spawn` (slot), `EventLoop#tick`
 `#cable_disconnected`, `#cable_subscribe`, `#cable_unsubscribe` (cable),
 `Facet.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
 `Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#facet_action`
-(the dashboard's access rules). `DB.execute` is wrapped
-(`telemetry_db.rb`), as `facet/events` does. Classes reopened (no edits to
+(the dashboard's access rules). SQL: `DB.execute` is wrapped
+(`telemetry_db.rb`), as `facet/events` does, and the ORM's `DB.query` /
+`DB.value` report through `DB.sql_done` once telemetry sets
+`$facet_sql_watched` (`EventBus#refresh` keeps it set; `facet/events`
+publishes only while something listens, `$facet_sql_events`). Classes reopened (no edits to
 their files): `Route` (`facet_tm_id`), `Request` (`facet_tm_headers`,
 `facet_tm_detail`: read `@raw`, `@head_off`, `@head_len`,
 `@request_method`, `@path`, `@query_string`), `Channel` / `LiveChannel`
