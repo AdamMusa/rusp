@@ -508,9 +508,33 @@ module Facet
     #: () -> String
     def self.buffer
       out = +""
-      Escape.facet_reserve(out, 120)
+      Escape.facet_reserve(out, 120) unless Native::INTERPRETED # an interpreter passes no String to C
       out
     end
+
+    # s as a JSON string literal, in Ruby (Escape.json_str_into's fallback,
+    # and its whole job under an interpreter).
+    #: (String) -> String
+    def self.quote(s)
+      out = +"\""
+      n = s.bytesize
+      from = 0
+      i = 0
+      while i < n
+        c = s.getbyte(i).to_i
+        if c == 34 || c == 92 || c < 32
+          out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
+          out << (c == 34 ? "\\\"" : c == 92 ? "\\\\" : c == 10 ? "\\n" : c == 13 ? "\\r" : c == 9 ? "\\t" :
+                  c == 8 ? "\\b" : c == 12 ? "\\f" : "\\u00" + HEX[c >> 4].to_s + HEX[c & 15].to_s)
+          from = i + 1
+        end
+        i += 1
+      end
+      out << s.byteslice(from, n - from).to_s.force_encoding(Encoding::UTF_8) if n > from
+      out << "\""
+    end
+
+    HEX = "0123456789abcdef"
 
     #: (untyped, ?untyped) -> String
     def self.dump(obj, opts = nil)

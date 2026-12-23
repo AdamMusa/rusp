@@ -206,16 +206,23 @@ module Facet
         return -1;
       #endif
       }
+
+      /* The digest as a binary String (:binstr): no buffer crosses the
+         FFI, so the same call works compiled and under an interpreter. */
+      static char facet_digest_out[64];
+      const char *facet_digest_bin(long alg, const char *data, long n) {
+        long k = facet_digest(alg, data, n, facet_digest_out);
+        sp_ffi_bin_len = k > 0 ? (int)k : 0;
+        return facet_digest_out;
+      }
     C
 
-    ffi_func :facet_digest, [:long, :str, :long, :ptr], :long
+    ffi_func :facet_digest_bin, [:long, :str, :long], :binstr
 
     # The raw digest of `data` under algorithm `alg` (see facet_digest).
     #: (Integer, String, Integer) -> String
     def self.raw(alg, data, size)
-      buf = IO::Buffer.new(size)
-      Digest.facet_digest(alg, data, data.bytesize, buf)
-      buf.get_string(0, size).b
+      Digest.facet_digest_bin(alg, data, data.bytesize).b
     end
 
     #: (String) -> String

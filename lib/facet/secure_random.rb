@@ -41,18 +41,36 @@ module Facet
         return 0;
       #endif
       }
+
+      /* n random bytes as a binary String (:binstr; nothing is passed to C
+         to fill, so it works compiled and under an interpreter). */
+      #include <stdlib.h>
+      static char *facet_rand_buf;
+      static long facet_rand_cap, facet_rand_res;
+      const char *facet_random_bin(long n) {
+        if (n > facet_rand_cap) {
+          free(facet_rand_buf);
+          facet_rand_buf = malloc((size_t)n);
+          facet_rand_cap = facet_rand_buf ? n : 0;
+        }
+        facet_rand_res = facet_rand_buf ? facet_random_fill(facet_rand_buf, n) : -1;
+        sp_ffi_bin_len = facet_rand_res == 0 ? (int)n : 0;
+        return facet_rand_buf ? facet_rand_buf : "";
+      }
+      long facet_random_res(void) { return facet_rand_res; }
     C
 
-    ffi_func :facet_random_fill, [:ptr, :long], :long
+    ffi_func :facet_random_bin, [:long], :binstr
+    ffi_func :facet_random_res, [], :long
 
     ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
     #: (?Integer) -> String
     def self.random_bytes(n = 16)
       return "".b if n <= 0
-      buf = IO::Buffer.new(n)
-      raise RuntimeError, "the OS random source failed" if SecureRandom.facet_random_fill(buf, n) != 0
-      buf.get_string(0, n).b
+      out = SecureRandom.facet_random_bin(n)
+      raise RuntimeError, "the OS random source failed" if SecureRandom.facet_random_res != 0 || out.bytesize != n
+      out.b
     end
 
     #: (?Integer) -> String

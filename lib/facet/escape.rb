@@ -25,12 +25,23 @@ module Facet
         ['&'] = 4, ['<'] = 3, ['>'] = 3, ['"'] = 5, ['\\''] = 4,
       };
 
+      #ifdef SP_RUNTIME_H
       /* The String whose live, mutable bytes `dst` is, or NULL. */
       static sp_String *facet_out_buffer(const char *dst) {
         sp_String *h = sp_str_fd_owner(dst);
         if (!h || h->data != dst || sp_String_is_immutable(h)) return NULL;
         return h;
       }
+      #else
+      /* Run by an interpreter (facet server on Fluxpinel): the fragment is
+         compiled without Spinel's runtime, so there is no String to append
+         to in place. Every in-place helper declines (-1) and the Ruby
+         fallbacks below do the work; compiled builds keep the fast path. */
+      typedef struct { char *data; int64_t len, cap; } sp_String;
+      static sp_String *facet_out_buffer(const char *dst) { (void)dst; return NULL; }
+      static int sp_fd_grow(sp_String *h, int64_t n) { (void)h; (void)n; return 0; }
+      static void sp_fd_publish(sp_String *h) { (void)h; }
+      #endif
 
       /* The index of the next byte at or after i that needs an HTML escape,
          or n: 16 bytes at a time with NEON (arm64) or SSE2 (x86-64). */
@@ -241,7 +252,9 @@ module Facet
     # out << h(s), in place.
     #: (String, String) -> String
     def self.html_into(out, s)
-      if Escape.facet_html_append(out, s, s.bytesize) < 0
+      if Native::INTERPRETED # an interpreter passes no String to C
+        out << Escape.html_copy(s)
+      elsif Escape.facet_html_append(out, s, s.bytesize) < 0
         out << Escape.html_copy(s)
       end
       out
@@ -250,6 +263,7 @@ module Facet
     # An escaped copy of s (s itself when nothing needs escaping).
     #: (String) -> String
     def self.html(s)
+      return Escape.html_copy(s) if Native::INTERPRETED
       i = Escape.facet_html_scan(s, s.bytesize)
       return s if i < 0
       out = +""
@@ -270,8 +284,8 @@ module Facet
     # out << s as a JSON string literal, in place.
     #: (String, String) -> String
     def self.json_str_into(out, s)
-      if Escape.facet_json_str_append(out, s, s.bytesize) < 0
-        out << JSON.generate(s)
+      if Native::INTERPRETED || Escape.facet_json_str_append(out, s, s.bytesize) < 0
+        out << JSON.quote(s)
       end
       out
     end
@@ -279,7 +293,7 @@ module Facet
     # out << n.to_s, in place.
     #: (String, Integer) -> String
     def self.int_into(out, n)
-      out << n.to_s if Escape.facet_int_append(out, n) < 0
+      out << n.to_s if Native::INTERPRETED || Escape.facet_int_append(out, n) < 0
       out
     end
   end
@@ -299,7 +313,7 @@ module Facet
   #: (String, Integer) -> Integer
   def self.view_begin(out, i)
     n = VIEW_SIZES[i]
-    Escape.facet_reserve(out, n + 256) if n > 0
+    Escape.facet_reserve(out, n + 256) if n > 0 && !Native::INTERPRETED
     out.bytesize
   end
 

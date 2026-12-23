@@ -380,6 +380,9 @@ static void *loop_main(void *arg) {
   loop_t *l = arg;
   l->rbuf = malloc(RBUF);
   if (sqlite3_open_v2(db_path, &l->db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
+      /* wait out another thread's wal-index recovery at startup instead of
+         failing with "database is locked" (Facet opens with 5000 ms too) */
+      sqlite3_busy_timeout(l->db, 5000) != SQLITE_OK ||
       sqlite3_prepare_v3(l->db, ROOM_SQL, -1, SQLITE_PREPARE_PERSISTENT, &l->room, NULL) != SQLITE_OK ||
       sqlite3_prepare_v3(l->db, MSGS_SQL, -1, SQLITE_PREPARE_PERSISTENT, &l->msgs, NULL) != SQLITE_OK) {
     fprintf(stderr, "sqlite %s: %s\n", db_path, sqlite3_errmsg(l->db));

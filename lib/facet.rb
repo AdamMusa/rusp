@@ -100,6 +100,14 @@ module Facet
     nil
   end
 
+  # Called in a worker or the job runner after it has drained, just before
+  # it exits (facet/record closes its database connection, so SQLite
+  # checkpoints the WAL and the next process to open the file finds it
+  # clean instead of having to recover the wal-index).
+  def self.child_exiting
+    nil
+  end
+
   def self.run_job_runner
     nil
   end

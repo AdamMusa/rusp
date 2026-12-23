@@ -117,6 +117,19 @@ module Facet
         return -2;
       }
 
+      /* A read whose bytes come back as a binary String (:binstr), so no
+         buffer crosses the FFI (compiled or interpreted alike);
+         facet_net_read_res says what read returned. */
+      static char facet_net_rd[16384];
+      static long facet_net_rd_res;
+      const char *facet_net_read_bin(long fd, long cap) {
+        if (cap > (long)sizeof facet_net_rd) cap = (long)sizeof facet_net_rd;
+        facet_net_rd_res = facet_net_read(fd, facet_net_rd, cap);
+        sp_ffi_bin_len = facet_net_rd_res > 0 ? (int)facet_net_rd_res : 0;
+        return facet_net_rd;
+      }
+      long facet_net_read_res(void) { return facet_net_rd_res; }
+
       long facet_net_close(long fd) { return close((int)fd); }
 
       long facet_net_now_ms(void) {
@@ -129,7 +142,8 @@ module Facet
     ffi_func :facet_tcp_connect, [:str, :long, :long], :long, blocking: true
     ffi_func :facet_net_errno, [], :long
     ffi_func :facet_net_strerror, [:long, :long], :str
-    ffi_func :facet_net_read, [:long, :ptr, :long], :long
+    ffi_func :facet_net_read_bin, [:long, :long], :binstr
+    ffi_func :facet_net_read_res, [], :long
     ffi_func :facet_net_write, [:long, :str, :long, :long], :long
     ffi_func :facet_net_close, [:long], :long
     ffi_func :facet_net_now_ms, [], :long
@@ -147,7 +161,6 @@ module Facet
 
     # @rbs @deadline: Integer
     # @rbs @timeout_ms: Integer
-    # @rbs @buf: IO::Buffer
     # @rbs @closed: bool
 
     #: (String, Integer, Float) -> Facet::TCPClient
@@ -169,7 +182,6 @@ module Facet
       @fd = fd
       @timeout_ms = timeout_ms
       @deadline = Net.now_ms + timeout_ms
-      @buf = IO::Buffer.new(16_384)
       @closed = false
     end
 
@@ -218,9 +230,10 @@ module Facet
     def read_some(max = 16_384)
       max = 16_384 if max > 16_384
       while true
-        r = Net.facet_net_read(@fd, @buf, max)
+        data = Net.facet_net_read_bin(@fd, max)
+        r = Net.facet_net_read_res
         return nil if r == 0
-        return @buf.get_string(0, r).b if r > 0
+        return data.b if r > 0
         raise Net::Error, "read failed: #{Net.facet_net_strerror(0, Net.facet_net_errno)}" if r < -1
         wait_for(1)
       end
