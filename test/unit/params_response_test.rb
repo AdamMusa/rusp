@@ -45,7 +45,8 @@ class ParamsTest < Facet::TestCase
     assert_equal "3", post[:n]
     assert_equal "true", post[:ok]
     assert_equal "[\"a\"]", post[:tags]
-    assert_equal "", post[:none]
+    assert_nil post[:none] # JSON null reads as nil, as in Rails
+    assert post.key?(:none)
   end
 
   def test_malformed_json_is_a_bad_request

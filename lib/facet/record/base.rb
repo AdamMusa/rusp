@@ -1654,8 +1654,9 @@ module Facet
     def assign_attributes(attrs)
       return self if attrs.nil?
       pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
-      pairs.each do |k, v|
+      pairs.each do |k, raw|
         key = k.to_s
+        v = Params.null?(raw) ? nil : raw # JSON null in a request body
         next if facet_assign_virtual(key, v)
         if @info.slot(key) >= 0 || key.end_with?("_confirmation")
           write_attribute(key, v)

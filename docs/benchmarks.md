@@ -215,11 +215,11 @@ its connections is its own idiomatic choice:
 | Bun (`bench/crud-bun`) | `Bun.serve` routes, one bun:sqlite connection, `db.query()` statements; one process, one JavaScript thread |
 | Phoenix (`bench/crud-phoenix`) | laid out as `mix phx.gen.json` does: a `Blog` context, an `Article` changeset (`validate_required`, `validate_length(count: :codepoints)`, an author-exists check with Rails' messages), `ArticleJSON` view, `FallbackController`; Ecto + ecto_sqlite3 pool of 2 connections per scheduler (Exqlite runs queries on dirty schedulers), `preload: [:author]`, timestamps stored as text (`datetime_type: :text_datetime`) |
 
-What the Facet app could not say as Rails would: Facet's params are
-strings (form-style, also for JSON bodies), so `"body": null` arrives as
-`""` and is stored as an empty string where Rails stores NULL. The spec
-therefore does not send a JSON null for a string column (a null
-`author_id` works: it casts to nil). Everything else in the app is what
+The Facet app is written as in Rails. (When this benchmark was written,
+Facet stored a JSON `null` for a string column as `""`; it now stores
+NULL as Rails does, and `params[:x]` reads nil. The script still sends no
+JSON null for a string column, so every server is checked on the same
+requests.) Everything else in the app is what
 `facet generate api` produces plus `includes(:author)`, `page`/`offset`
 and `to_json_with(include: { author: { only: [:id, :name] } })`.
 

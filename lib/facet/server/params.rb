@@ -107,9 +107,22 @@ module Facet
       raise BadRequest, "malformed JSON body"
     end
 
+    # JSON `null` in a request body. The table holds Strings only (a typed
+    # String => String table drops anything else), so null is kept as this
+    # marker: `params[:x]` answers nil for it and mass assignment writes nil,
+    # as Rails does. (A form field cannot be null; a NUL byte followed by
+    # "null" sent by hand also reads as nil.)
+    NULL = "\u0000null"
+
+    #: (untyped) -> bool
+    def self.null?(v)
+      v.is_a?(String) && v == NULL
+    end
+
     #: (untyped) -> String?
     def [](key)
-      table[Params.key_s(key)]
+      v = table[Params.key_s(key)]
+      v.nil? || v == NULL ? nil : v
     end
 
     # Symbol#name is the Symbol's own frozen String: no allocation.
@@ -126,7 +139,8 @@ module Facet
     def fetch(key, default = nil)
       k = Params.key_s(key)
       if table.key?(k)
-        table[k]
+        v = table[k]
+        v == NULL ? nil : v
       elsif default.nil?
         raise ParameterMissing, "param is missing or the value is empty: #{k}"
       else
@@ -343,7 +357,7 @@ module Facet
         if v.is_a?(Hash)
           Params.flatten_json(v, key, table)
         elsif v.nil?
-          table[key] = ""
+          table[key] = NULL
         elsif v.is_a?(Array)
           table[key] = JSON.generate(v).to_s
         else

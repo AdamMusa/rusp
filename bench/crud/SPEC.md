@@ -107,8 +107,8 @@ expects:
 `title` and `body` are strings, `author_id` an integer (or `null`),
 `published` a boolean. Strings may use any JSON escape, including
 `\uXXXX` surrogate pairs. A `body` of `""` is stored as `""` (not NULL).
-(`"body": null` is not sent: Rails would store NULL, but Facet's params are
-strings, as form params are, and a JSON `null` arrives as `""`.) Keys other than these four are ignored. The
+(`"body": null` is not sent by the script; it stores NULL in Rails and,
+since 2026-12-23, in Facet too.) Keys other than these four are ignored. The
 harness always sends valid JSON with the `article` wrapper (anything else
 is unspecified; Rails answers 400).
 
