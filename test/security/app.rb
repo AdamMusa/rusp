@@ -47,6 +47,23 @@ class SecController < ApplicationController
     render html: link_to("site", params[:url].to_s) + button_to("Delete", "/forms", confirm: params[:c].to_s)
   end
 
+  def sign
+    cookies.signed[params[:name].to_s] = params[:v].to_s
+    render plain: "ok"
+  end
+
+  def signed
+    render plain: "v=#{cookies.signed[params[:name].to_s]}"
+  end
+
+  def nonce
+    render plain: "nonce=#{content_security_policy_nonce}"
+  end
+
+  def boom
+    raise "boom"
+  end
+
   def echo_type
     render plain: "ok", content_type: params[:t].to_s
   end
@@ -87,6 +104,10 @@ Facet.routes do
   get "/echo_header", to: "sec#echo_header"
   get "/echo_type", to: "sec#echo_type"
   get "/links", to: "sec#links"
+  get "/sign", to: "sec#sign"
+  get "/nonce", to: "sec#nonce"
+  get "/boom", to: "sec#boom"
+  get "/signed", to: "sec#signed"
   post "/echo_param", to: "sec#echo_param"
   post "/echo_size", to: "sec#echo_size"
   get "/echo_param", to: "sec#echo_param"

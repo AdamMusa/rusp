@@ -317,8 +317,16 @@ module Facet
       @response.add_cookie(c)
     end
 
-    # Tamper-proof: value--HMAC(value). Old secrets
+    # Tamper-proof: value--HMAC(key, name=value), the key derived from the
+    # secret for this purpose and the cookie's name bound into the MAC (as
+    # Rails' cookie metadata): a value signed for one cookie -- perhaps one
+    # holding user input -- is not valid under another name. Old secrets
     # (SECRET_KEY_BASE_FALLBACKS) still verify.
+    #: (String, String, String) -> String
+    def self.signed_mac(secret, name, data)
+      Facet.hmac_sha256_hex(Facet.derive_key(secret, "signed cookie"), name + "=" + data)
+    end
+
     def signed_get(name)
       raw = self[name]
       return nil if raw.nil?
@@ -328,7 +336,7 @@ module Facet
       mac = raw[(sep + 2)..].to_s
       ok = false
       Facet.secrets.each do |sec|
-        ok = true if !ok && Facet.secure_compare(mac, Facet.hmac_sha256_hex(sec, data))
+        ok = true if !ok && Facet.secure_compare(mac, Cookies.signed_mac(sec, name, data))
       end
       return nil unless ok
       Base64.urlsafe_decode64(data).force_encoding(Encoding::UTF_8)
@@ -366,7 +374,7 @@ module Facet
 
     def signed_set(name, value, **opts)
       data = Base64.urlsafe_encode64(value, padding: false)
-      set(name, data + "--" + Facet.hmac_sha256_hex(Facet.secret, data), **opts)
+      set(name, data + "--" + Cookies.signed_mac(Facet.secret, name, data), **opts)
     end
 
     def self.escape(v)
@@ -443,8 +451,8 @@ module Facet
   end
 
   # session[:user_id] = 5 -- stored in an encrypted cookie (AES-256-GCM),
-  # values as Strings. A cookie from before encryption (signed only) is
-  # read once and rewritten encrypted.
+  # values as Strings. (The pre-encryption signed format is no longer read:
+  # its MAC bound no cookie name.)
   class Session
     COOKIE = "_facet_session"
 
@@ -471,9 +479,6 @@ module Facet
             # Sliding expiry: refresh the cookie once a minute at most.
             @dirty = true if ea > 0 && pair[1].to_i - Time.now.to_i < ea - 60
           end
-        elsif cookie.include?("--")
-          raw = @cookies.signed_get(COOKIE) # legacy signed session
-          @dirty = true unless raw.nil?
         end
       end
       if raw

@@ -290,3 +290,54 @@ Spinel then passes a copy); reads stay below the offsets the caller
 checked (`facet_head_end` returns the CRLFCRLF offset, so `e + 3` is in
 bounds); `:binstr` results live in static buffers sized for the largest
 request; shared-memory ring indexes are masked with the ring size.
+
+### SQL and the database protocols
+
+* Values are always bound: hash conditions, ranges, `IN` lists,
+  subqueries, `?` placeholders (PostgreSQL extended protocol, MySQL
+  COM_STMT_EXECUTE, SQLite `sqlite3_bind_*`); `quote_name` doubles `"`;
+  `limit`/`offset` are integers; LIKE patterns from `search`/admin are
+  escaped.
+* **`order` / `pluck` with a String** accept column names only (with
+  ASC/DESC and NULLS FIRST/LAST, optionally table-qualified), as Rails
+  6.1+: anything else raises `Facet::UnknownAttributeReference`.
+  `Arel.sql("LOWER(title)")` / `Facet.sql(...)` vouch for trusted SQL.
+  Before, `order(params[:sort])` was an injection point.
+* **No stacked statements** from queries a Relation builds: PostgreSQL
+  used the simple protocol (which runs `a; b`) for any bind-less SQL with a
+  `;`, and MySQL connected with CLIENT_MULTI_STATEMENTS for every query.
+  Now several statements run only from a migration's `execute` or
+  `connection.execute` (raw SQL the app wrote); MySQL switches
+  multi-statements on (COM_SET_OPTION) just for those.
+* **Quoting assumptions are enforced**: PostgreSQL connects with
+  `standard_conforming_strings=on`; a configured MySQL `sql_mode` keeps
+  `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` (a `sql_mode` without them made
+  `'...\'` break out of a quoted literal).
+* **Authentication downgrades**: PostgreSQL refuses to send a cleartext
+  password over TCP unless `allow_cleartext_password: true` (a man in the
+  middle can ask for it); MySQL's caching_sha2_password full
+  authentication over TCP trusts the RSA key the server sends only with
+  `get_server_public_key: true` (as libmysqlclient), else use a Unix
+  socket; a MySQL `ssl_mode` asking for TLS (any case) is refused, never
+  silently downgraded. Facet's database clients do not speak TLS: across
+  untrusted networks use a Unix socket or a tunnel.
+* **SQLite NUL bytes**: a String holding NUL is stored as a BLOB (TEXT is
+  read back up to the first NUL, so `"admin\0x"` read back as `"admin"`,
+  past a uniqueness check).
+
+### Cookies and sessions
+
+* The session is an AES-256-GCM encrypted cookie (`_facet_session`;
+  HttpOnly, SameSite=Lax; Secure with `FACET_SESSION_SECURE=1` or
+  `FACET_FORCE_SSL=1`); `encrypted` cookies likewise, the cookie name bound
+  as associated data and an expiry enforced inside the payload; keys come
+  from HKDF-SHA256 of the secret; `SECRET_KEY_BASE_FALLBACKS` rotates.
+* **Signed cookies** now MAC `name=value` with a key derived for that
+  purpose (Rails' cookie metadata). The MAC used to cover the value alone,
+  keyed by the raw secret, so a value signed for one cookie (perhaps one
+  holding user input) was valid under any other name. The legacy
+  pre-encryption session format, whose MAC bound no name, is no longer
+  read.
+* Cookie jars ignore cookies that are not UTF-8 and stop at 256 cookies.
+* `reset_session` clears the session (and so the CSRF token); call it on
+  login and logout (fixation).

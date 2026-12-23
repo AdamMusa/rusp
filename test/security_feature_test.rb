@@ -322,3 +322,67 @@ class ViewXssTest < Minitest::Test
     assert_includes body, "return confirm(&quot;&#39;);alert(1);(&#39;&quot;)"
   end
 end
+
+class SignedCookieTest < Minitest::Test
+  include Http
+
+  # A signed value used to be valid under any cookie name: an app that
+  # signs user input in one cookie (a theme) handed out values an attacker
+  # could replay as another (a user id).
+  def test_a_signed_value_is_bound_to_its_cookie_name
+    r = get("/sign?name=theme&v=1")
+    v = cookie_value(r, "theme")
+    refute_nil v
+    assert_equal "v=1", get("/signed?name=theme", { "Cookie" => "theme=#{v}" }).body
+    assert_equal "v=", get("/signed?name=user_id", { "Cookie" => "user_id=#{v}" }).body
+  end
+end
+
+class SecureHeadersTest < Minitest::Test
+  include Http
+
+  def test_default_security_headers
+    r = get("/ping")
+    assert_equal "nosniff", r["x-content-type-options"]
+    assert_equal "SAMEORIGIN", r["x-frame-options"]
+    assert_equal "strict-origin-when-cross-origin", r["referrer-policy"]
+    assert_equal "base-uri 'self'; object-src 'none'", r["content-security-policy"]
+    assert_match(/camera=\(\)/, r["permissions-policy"])
+    assert_nil r["strict-transport-security"]
+  end
+
+  def test_force_ssl_adds_hsts_and_secure_session_cookies
+    env = default_env.merge("FACET_FORCE_SSL" => "1")
+    r = get("/login?id=1", {}, env)
+    assert_match(/max-age=63072000/, r["strict-transport-security"])
+    assert_match(/; Secure/, Array(r.get_fields("set-cookie")).grep(/_facet_session/).first)
+  end
+
+  def test_csp_dsl_and_nonce
+    env = default_env.merge("SEC_CSP_DSL" => "1")
+    r = get("/ping", {}, env)
+    assert_equal "default-src 'self'; img-src 'self' data: https://cdn.example.com; object-src 'none'; script-src 'self'",
+                 r["content-security-policy"]
+    assert_equal "camera=(), geolocation=(self)", r["permissions-policy"]
+    n = get("/nonce", {}, env)
+    nonce = n.body[/nonce=(.+)/, 1]
+    assert_equal "default-src 'self'; img-src 'self' data: https://cdn.example.com; object-src 'none'; script-src 'self' 'nonce-#{nonce}'",
+                 n["content-security-policy"]
+  end
+end
+
+class LogFilterTest < Minitest::Test
+  include Http
+
+  # An error's log line names the request target, query string included:
+  # secrets in it used to reach the log unless telemetry was on.
+  def test_secrets_never_reach_the_log
+    r = get("/boom?password=hunter2&api_token=tok-123456&q=ok")
+    assert_equal "500", r.code
+    sleep 0.2
+    log = Servers.log_of(port)
+    assert_includes log, "/boom?"
+    refute_includes log, "hunter2"
+    refute_includes log, "tok-123456"
+  end
+end
