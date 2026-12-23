@@ -64,20 +64,15 @@ module Facet
     SafeString.new(s.to_s)
   end
 
-  # HMAC-SHA256 (RFC 2104) over Digest, so the core does not link OpenSSL.
+  # HMAC-SHA256 (RFC 2104) as hex, in C (Digest.hmac), so the core does not
+  # link OpenSSL.
+  #: (String, String) -> String
   def self.hmac_sha256_hex(key, data)
-    k = key.bytesize > 64 ? Digest::SHA256.digest(key) : key
-    k = k + ("\0" * (64 - k.bytesize))
-    ipad = +""
-    opad = +""
-    k.each_byte do |b|
-      ipad << (b ^ 0x36).chr
-      opad << (b ^ 0x5c).chr
-    end
-    Digest::SHA256.hexdigest(opad + Digest::SHA256.digest(ipad + data))
+    Digest.hex(Digest.hmac(2, key, data))
   end
 
   # Constant-time comparison for tokens and MACs.
+  #: (String, String) -> bool
   def self.secure_compare(a, b)
     return false unless a.bytesize == b.bytesize
     r = 0
@@ -261,7 +256,7 @@ module Facet
       return nil if raw.nil?
       sep = raw.rindex("--")
       return nil unless sep
-      data = raw[0, sep]
+      data = raw[0, sep].to_s
       mac = raw[(sep + 2)..].to_s
       ok = false
       Facet.secrets.each do |sec|

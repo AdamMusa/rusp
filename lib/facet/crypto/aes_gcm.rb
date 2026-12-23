@@ -207,8 +207,8 @@ module Facet
          passes no buffer to C: the output stays in C and comes back as a
          :binstr; facet_gcm_res says what the call returned. */
       #include <stdlib.h>
-      static char *facet_gcm_tmp;
-      static long facet_gcm_cap, facet_gcm_last;
+      static _Thread_local char *facet_gcm_tmp;
+      static _Thread_local long facet_gcm_cap, facet_gcm_last;
       static char *facet_gcm_room(long n) {
         if (n > facet_gcm_cap) {
           free(facet_gcm_tmp);
@@ -279,23 +279,11 @@ module Facet
       Crypto.hmac(2, key, data)
     end
 
-    # HMAC (RFC 2104) over Facet::Digest: alg 2 SHA-256, 3 SHA-384,
+    # HMAC (RFC 2104), in C (Facet::Digest.hmac): alg 2 SHA-256, 3 SHA-384,
     # 4 SHA-512 (Facet::Digest.facet_digest's numbering).
     #: (Integer, String, String) -> String
     def self.hmac(alg, key, data)
-      size = alg == 2 ? 32 : (alg == 3 ? 48 : 64)
-      block = alg == 2 ? 64 : 128
-      k = key.bytesize > block ? Digest.raw(alg, key, size) : key.b
-      ipad = "".b
-      opad = "".b
-      i = 0
-      while i < block
-        b = i < k.bytesize ? k.getbyte(i).to_i : 0
-        ipad << (b ^ 0x36)
-        opad << (b ^ 0x5c)
-        i += 1
-      end
-      Digest.raw(alg, opad + Digest.raw(alg, ipad + data.b, size), size)
+      Digest.hmac(alg, key, data)
     end
 
     # HKDF-SHA256 (RFC 5869): extract, then expand to `length` bytes.
