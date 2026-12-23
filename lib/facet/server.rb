@@ -189,6 +189,8 @@ module Facet
       @pfd = -1
       @date = EventLoop.date_lines
       @date_sec = Time.now.to_i
+      @worked = false # requests answered in the current second
+      @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
       @next_tick = 0
       @next_sweep = 0
       @accepting = true
@@ -367,6 +369,7 @@ module Facet
     # writing all responses with a single write.
     #: (Facet::Connection, String) -> void
     def process(c, data)
+      @worked = true
       off = 0
       out = c.out
       len = data.bytesize
@@ -515,6 +518,24 @@ module Facet
       if sec != @date_sec
         @date_sec = sec
         @date = EventLoop.date_lines
+        if @worked
+          @worked = false
+          @release_step = 3
+        elsif @release_step == 3
+          # Quiet after a burst. Dead Strings still own their (page-sized)
+          # buffers until the GC sweeps them, and nothing allocates while
+          # idle, so ask for a collection now (it runs at the next allocation)...
+          @release_step = 2
+          GC.start
+        elsif @release_step == 2
+          @release_step = 1
+        elsif @release_step == 1
+          # ...and two seconds later hand the freed pages back to the OS, so
+          # RSS falls back instead of staying at the burst's peak (glibc:
+          # malloc_trim; macOS 27's allocator keeps them, see native.rb).
+          @release_step = 0
+          Native.facet_malloc_release
+        end
       end
       if @accepting && Facet.stopping?
         @accepting = false

@@ -265,6 +265,27 @@ module Facet
         return n > 0 ? n : 1;
       }
 
+      /* Hand pages the allocator holds for freed blocks back to the OS.
+         glibc: malloc_trim returns them. macOS: malloc_zone_pressure_relief
+         is the call, but on macOS 27 (xzone malloc) it returns 0 and frees
+         nothing, even in a plain C program -- freed small blocks stay
+         resident ("Malloc Small (empty)" in vmmap) and are reused by the
+         next burst. Kept so a later macOS that honours it benefits. */
+      #if defined(__APPLE__)
+      #include <malloc/malloc.h>
+      #elif defined(__GLIBC__)
+      #include <malloc.h>
+      #endif
+      long facet_malloc_release(void) {
+      #if defined(__APPLE__)
+        return (long)malloc_zone_pressure_relief(NULL, 0);
+      #elif defined(__GLIBC__)
+        return (long)malloc_trim(0);
+      #else
+        return 0;
+      #endif
+      }
+
       long facet_now_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -310,6 +331,7 @@ module Facet
     ffi_func :facet_head_scan, [:str, :long, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
+    ffi_func :facet_malloc_release, [], :long
     ffi_func :facet_signals_install, [], :long
     ffi_func :facet_sig_stop, [], :long
     ffi_func :facet_sig_reload, [], :long
