@@ -30,6 +30,8 @@ Environment (all optional except the secret):
 | `FACET_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
 | `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `FACET_MAX_BODY_BYTES`, `FACET_MAX_HEADER_BYTES`, `FACET_MAX_CONNECTIONS`, `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`, `FACET_WRITE_TIMEOUT_MS`, `FACET_SHUTDOWN_GRACE_MS` | | |
+| `FACET_RECYCLE_MB`, `FACET_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `FACET_RECYCLE_MB=0` = off (docs/performance-memory.md) |
+| `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |
 
 Pending migrations run once in the master before workers fork.
 `bin/app db:rollback`, `db:seed`, `db:status` work on the server too.

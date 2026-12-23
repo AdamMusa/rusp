@@ -18,6 +18,8 @@
 #     the same CPU per request (the mark of a 1 MB heap is cheap). An app
 #     that keeps a large heap per worker (an in-memory cache of hundreds
 #     of MB) may want the adaptive cadence back: SPINEL_GC_FULL_INTERVAL=8.
+$facet_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
+
 module Facet
   module Memory
     ffi_source <<~C
@@ -53,6 +55,10 @@ module Facet
       }
     C
     ffi_func :facet_footprint_kb, [], :long
+
+    # A worker that exits to hand its memory back (Config#recycle_mb) exits
+    # with this status; the supervisor replaces it without backoff.
+    RECYCLE_STATUS = 75
 
     # This process's footprint in KB (see facet_footprint_kb).
     def self.footprint_kb
