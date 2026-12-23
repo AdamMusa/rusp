@@ -341,3 +341,26 @@ request; shared-memory ring indexes are masked with the ring size.
 * Cookie jars ignore cookies that are not UTF-8 and stop at 256 cookies.
 * `reset_session` clears the session (and so the CSRF token); call it on
   login and logout (fixation).
+
+### Invalid UTF-8 from clients
+
+Found by the parser fuzzer (`test/fuzz/parsers.rb`): raw non-UTF-8 bytes
+in a query string, a form body, a multipart part's headers or a
+`filename*`, or a cookie made String methods raise `ArgumentError` deep in
+request handling -- a 500 (and an error log line) for any client that
+sent one. Query and form parameters that do not decode to UTF-8 are now a
+400 (as Rails), multipart headers and fields likewise, an undecodable
+`filename*` falls back to `filename`, and such cookies are ignored.
+
+## Fuzzing
+
+* `test/fuzz/fuzz.rb` (black box, over sockets): random and mutated HTTP
+  requests and WebSocket sessions against a running app, in random
+  fragments; the server must never crash, hang or answer malformed HTTP.
+* `test/fuzz/parsers.rb` (in process, compiled by Spinel): mutation
+  fuzzing of the request parser (with the C head scanners and HttpGuard),
+  JSON, multipart, query strings, cookie jars and the signed/encrypted
+  cookie readers, the Action Cable scanner and unmasking; and of the
+  PostgreSQL and MySQL protocol readers against fake servers that answer
+  with mutated transcripts. Only the errors a caller handles may escape.
+  `--asan` compiles the driver's C with `-fsanitize=address,undefined`.

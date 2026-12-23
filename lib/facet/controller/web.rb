@@ -218,7 +218,7 @@ module Facet
   #: (String, String) -> String?
   def self.decrypt_message(msg, purpose)
     $facet_decrypted_with_fallback = false
-    parts = msg.split(".")
+    parts = msg.b.split(".") # (as bytes: a forged value need not be UTF-8)
     return nil unless parts.size == 3
     begin
       ct = Base64.urlsafe_decode64(parts[0].to_s).b
@@ -280,7 +280,11 @@ module Facet
         break if j.size >= MAX_COOKIES # hash flooding (see Params::MAX_PARAMS)
         eq = pair.index("=")
         next unless eq
-        j[pair[0, eq].strip] = Params.unescape(pair[(eq + 1)..].to_s.strip)
+        k = pair[0, eq].to_s.strip.force_encoding(Encoding::UTF_8)
+        v = Params.unescape(pair[(eq + 1)..].to_s.strip)
+        # (a cookie that is not UTF-8 is dropped: String methods would raise on it)
+        next unless k.valid_encoding? && v.valid_encoding?
+        j[k] = v
       end
       @jar = j
       j

@@ -1,0 +1,545 @@
+# In-process fuzzers for Facet's parsers, compiled by Spinel (fast: no
+# sockets, millions of inputs): the HTTP/1.1 request parser (with the C
+# head scanners and Facet::HttpGuard), JSON (parse, parse_untrusted,
+# generate), multipart bodies, query strings and percent-decoding, cookie
+# jars and the signed/encrypted cookie readers, the Action Cable message
+# scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
+# protocol readers, driven by fake servers (CRuby, below) that answer with
+# mutated protocol transcripts.
+#
+# A target must never crash or hang, and may only raise the errors its
+# callers handle (e.g. JSON::ParserError, Facet::BadRequest); any other
+# exception is reported with the input that caused it.
+#
+#   ruby test/fuzz/parsers.rb              # every target
+#   ruby test/fuzz/parsers.rb --asan       # compiled with -fsanitize=address,undefined
+#   FUZZ_SEED=1 FUZZ_ITERS=200000 FUZZ_DB_ITERS=3000 ruby test/fuzz/parsers.rb http json
+#
+# A failing input is written to tmp/fuzz/<target>-<n>.bin.
+require "socket"
+require "fileutils"
+require "timeout"
+
+ROOT = File.expand_path("../..", __dir__)
+SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
+ASAN = ARGV.delete("--asan")
+SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
+ITERS = (ENV["FUZZ_ITERS"] || 30_000).to_i
+DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 1500).to_i
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable pg mysql] : ARGV.dup
+BUILD = File.join(ROOT, "build/fuzz")
+OUT = File.join(ROOT, "tmp/fuzz")
+FileUtils.mkdir_p(BUILD)
+$stdout.sync = true
+puts "parser fuzz: seed #{SEED}, #{ITERS} inputs per target, #{DB_ITERS} per database protocol#{ASAN ? ", ASan+UBSan" : ""}"
+
+# ---- corpus -----------------------------------------------------------------------
+
+CORPUS = {
+  "http" => [
+    "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+    "GET /posts?a=1&b=%20&c[]=2 HTTP/1.1\r\nHost: example.com:8080\r\nAccept: text/html;q=0.9, application/json\r\nCookie: a=1; b=2\r\n\r\n",
+    "POST /p HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=1&b=2",
+    "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n0\r\nTrailer: x\r\n\r\n",
+    "GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.1\r\nConnection: close\r\n\r\n",
+    "PUT /u HTTP/1.1\r\nContent-Length: 3\r\nContent-Type: multipart/form-data; boundary=XB\r\n\r\nabc",
+    "OPTIONS * HTTP/1.1\r\nHost: x\r\nOrigin: http://o\r\nAccess-Control-Request-Method: POST\r\n\r\n",
+    "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+  ],
+  "json" => [
+    "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"},\"f\":-1.5e10}",
+    "[1,2,3,{\"x\":\"\\ud83d\\ude00\"},\"<script>\"]",
+    "{\"user\":{\"name\":\"a\",\"tags\":[\"x\",\"y\"],\"age\":12345678901234567890}}",
+    "\"just a string\"", "123", "[[[[[[[]]]]]]]", "{\"a\":{\"b\":{\"c\":{}}}} ", "/* c */ [1] // x"
+  ],
+  "multipart" => [
+    "--XB\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--XB--\r\n",
+    "preamble\r\n--XB\r\nContent-Disposition: form-data; name=\"u[name]\"; filename*=UTF-8''%E2%9C%93.txt\r\n\r\nv\r\n--XB--",
+    "--XB\r\n\r\nnoheaders\r\n--XB--\r\n"
+  ],
+  "query" => [
+    "a=1&b=2&c=%20%2F%zz&d&&e=+x+", "post[title]=x&post[tags][]=1&post[tags][]=2", "%00null=%00null&x=%E2%9C%93", "=&==&a=%"
+  ],
+  "cookies" => [
+    "a=1; b=2; _facet_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_facet_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
+  ],
+  "cable" => [
+    "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"ChatChannel\\\",\\\"room\\\":\\\"a\\\"}\",\"data\":\"{\\\"action\\\":\\\"speak\\\",\\\"body\\\":\\\"hi\\\",\\\"n\\\":5,\\\"t\\\":true,\\\"z\\\":null}\"}",
+    "{\"identifier\":\"{\\\"channel\\\":\\\"X\\\"}\",\"command\":\"subscribe\"}",
+    "{\"command\":\"message\",\"data\":\"{\\\"action\\\":\\\"a\\\",\\\"x\\\":-12}\",\"identifier\":\"i\"}"
+  ]
+}.freeze
+
+# ---- the Spinel driver --------------------------------------------------------------
+
+def lit(list)
+  "[" + list.map { |s| s.b.dump }.join(", ") + "].map { |s| s.b }"
+end
+
+driver = <<~RUBY
+  require_relative #{File.join(ROOT, "lib/facet").dump}
+  require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
+  require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
+  require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
+
+  # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
+  $fz = 1
+  def fz_seed(s)
+    $fz = (s & 0x7fffffff) | 1
+  end
+
+  def fz_rand(n)
+    $fz = ($fz * 1103515245 + 12345) & 0x7fffffff
+    n <= 1 ? 0 : ($fz >> 4) % n
+  end
+
+  FZ_BYTES = "\\r\\n\\0:;=&%\\"{}[],\\\\/ \\t-+.0123456789abcxyz\\xff\\xc3\\xa9\\xe2\\x80\\xa8".b
+  FZ_TOKENS = ["\\r\\n", "\\r\\n\\r\\n", "Content-Length: ", "Transfer-Encoding: chunked\\r\\n", "%00", "%0d%0a", "\\\\u0000",
+               "\\\\ud800", "99999999999999999999", "-1", "1e999", "--XB\\r\\n", "--XB--", "\\n", "\\r", " ", "\\x00", "\\xff\\xfe",
+               "{\\"a\\":", "[", "]]]]", "\\"", "\\\\\\"", "filename=\\"../../etc/passwd\\"", "name=\\"a[b][c]\\"", "0\\r\\n\\r\\n",
+               "fffffffffffffffff\\r\\n", "Host: \\r\\n", " Transfer-Encoding: chunked\\r\\n"].map { |s| s.b }
+
+  def fz_mutate(s, corpus)
+    out = s.b
+    k = 1 + fz_rand(4)
+    while k > 0
+      k -= 1
+      n = out.bytesize
+      case fz_rand(9)
+      when 0 # flip a byte
+        if n > 0
+          i = fz_rand(n)
+          out = out.byteslice(0, i).to_s + (fz_rand(256)).chr.b + out.byteslice(i + 1, n - i - 1).to_s
+        end
+      when 1 # insert an interesting byte
+        i = fz_rand(n + 1)
+        out = out.byteslice(0, i).to_s + FZ_BYTES.byteslice(fz_rand(FZ_BYTES.bytesize), 1).to_s + out.byteslice(i, n - i).to_s
+      when 2 # insert a token
+        i = fz_rand(n + 1)
+        out = out.byteslice(0, i).to_s + FZ_TOKENS[fz_rand(FZ_TOKENS.size)] + out.byteslice(i, n - i).to_s
+      when 3 # delete a range
+        if n > 0
+          i = fz_rand(n)
+          l = 1 + fz_rand(16)
+          l = n - i if i + l > n
+          out = out.byteslice(0, i).to_s + out.byteslice(i + l, n - i - l).to_s
+        end
+      when 4 # duplicate a range
+        if n > 0
+          i = fz_rand(n)
+          l = 1 + fz_rand(64)
+          l = n - i if i + l > n
+          piece = out.byteslice(i, l).to_s
+          r = 1 + fz_rand(8)
+          out = out.byteslice(0, i).to_s + (piece * r) + out.byteslice(i, n - i).to_s
+        end
+      when 5 # splice another input
+        o = corpus[fz_rand(corpus.size)]
+        i = fz_rand(n + 1)
+        j = fz_rand(o.bytesize + 1)
+        out = out.byteslice(0, i).to_s + o.byteslice(j, o.bytesize - j).to_s
+      when 6 # truncate
+        out = out.byteslice(0, fz_rand(n + 1)).to_s
+      when 7 # a run of one byte
+        i = fz_rand(n + 1)
+        out = out.byteslice(0, i).to_s + (FZ_BYTES.byteslice(fz_rand(FZ_BYTES.bytesize), 1).to_s * (1 + fz_rand(300))) + out.byteslice(i, n - i).to_s
+      else # swap two bytes
+        if n > 1
+          i = fz_rand(n)
+          j = fz_rand(n)
+          a = out.getbyte(i).to_i
+          b = out.getbyte(j).to_i
+          out.setbyte(i, b)
+          out.setbyte(j, a)
+        end
+      end
+    end
+    out.bytesize > 70_000 ? out.byteslice(0, 70_000).to_s : out
+  end
+
+  $fz_bad = 0
+  def fz_fail(target, data, e)
+    $fz_bad += 1
+    path = #{OUT.dump} + "/" + target + "-" + $fz_bad.to_s + ".bin"
+    Dir.mkdir(#{File.dirname(OUT).dump}) unless Dir.exist?(#{File.dirname(OUT).dump})
+    Dir.mkdir(#{OUT.dump}) unless Dir.exist?(#{OUT.dump})
+    File.binwrite(path, data)
+    puts "UNEXPECTED " + target + ": " + e.class.name.to_s + ": " + e.message.to_s[0, 200] + " -> " + path
+  end
+
+  def fz_http(data)
+    pr = Facet::Parser.new(8192, 65_536)
+    off = 0
+    n = 0
+    while n < 64
+      n += 1
+      r = pr.parse(data, off)
+      if r.nil?
+        st = pr.status
+        raise "bad status " + st.to_s unless [1, 400, 413, 431, 501, 505].include?(st)
+        break
+      end
+      no = pr.next_off
+      raise "next_off went backwards" if no <= off
+      raise "next_off past the data" if no > data.bytesize
+      off = no
+      r.headers.each { |k, v| k.bytesize + v.bytesize }
+      r.host_name
+      r.format
+      r.content_type_param("boundary")
+      r.accept_formats_safe if false
+      begin
+        r.query_params
+      rescue Facet::BadRequest
+        nil
+      end
+      break if off >= data.bytesize
+    end
+  end
+
+  def fz_json(data)
+    v = nil
+    begin
+      v = JSON.parse(data)
+    rescue JSON::ParserError
+      return
+    end
+    begin
+      JSON.parse(JSON.generate(v))
+    rescue JSON::GeneratorError
+      nil
+    end
+    begin
+      JSON.parse_untrusted(data)
+    rescue JSON::ParserError
+      nil
+    end
+  end
+
+  def fz_multipart(data)
+    m = nil
+    begin
+      m = Facet::Multipart.parse(data, "XB")
+    rescue Facet::BadRequest, Facet::PayloadTooLarge
+      return
+    end
+    m.fields.each { |k, v| k.bytesize + v.bytesize }
+    m.files.each { |f| f.original_filename.bytesize + f.size }
+    m.cleanup
+  end
+
+  def fz_query(data)
+    t = Facet::Params.table
+    begin
+      Facet::Params.parse_query(data.dup.force_encoding(Encoding::UTF_8), t)
+    rescue Facet::BadRequest
+      nil
+    end
+    Facet::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
+  end
+
+  def fz_cookies(data)
+    head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
+    r = Facet::Parser.new(70_000, 1024).parse(head, 0)
+    return if r.nil?
+    c = Facet::Cookies.new(r, Facet::Response.new)
+    c.jar.each { |k, v| k.bytesize + v.to_s.bytesize }
+    c.signed_get("theme")
+    c.encrypted_get("_facet_session")
+    Facet::Session.new(c).data
+    Facet.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
+  end
+
+  def fz_cable(data)
+    b = IO::Buffer.new(data.bytesize + 8)
+    b.set_string(data, 0)
+    sc = Facet::CableScanner.new
+    sc.message(b, 0, data.bytesize)
+    if data.bytesize >= 4
+      Facet::WS.unmask(b, 0, 4, data.bytesize - 4)
+    end
+    begin
+      Facet::JSON.parse_untrusted(data)
+    rescue JSON::ParserError
+      nil
+    end
+  end
+
+  def fz_run(target, corpus, iters)
+    i = 0
+    while i < iters
+      base = corpus[fz_rand(corpus.size)]
+      data = fz_rand(10) == 0 ? base : fz_mutate(base, corpus)
+      begin
+        case target
+        when "http" then fz_http(data)
+        when "json" then fz_json(data)
+        when "multipart" then fz_multipart(data)
+        when "query" then fz_query(data)
+        when "cookies" then fz_cookies(data)
+        when "cable" then fz_cable(data)
+        end
+      rescue StandardError => e
+        fz_fail(target, data, e)
+      end
+      i += 1
+    end
+  end
+
+  # One connection to a fake server and a few statements; anything a
+  # broken server can cause must surface as an exception, never a crash.
+  def fz_db(kind, port, iters)
+    i = 0
+    odd = 0
+    ok = 0
+    while i < iters
+      cfg = Facet::DBConfig.new
+      url = (kind == "pg" ? "postgres://u:pw@127.0.0.1:" : "mysql2://u:pw@127.0.0.1:") + port.to_s + "/db"
+      url += "?get_server_public_key=true&allow_cleartext_password=true&connect_timeout=2&read_timeout=2"
+      Facet::DBConfig.merge_url(cfg, url)
+      c = nil
+      begin
+        c = kind == "pg" ? Facet::PG::Connection.new(cfg) : Facet::MySQL::Connection.new(cfg)
+        c.execute("SELECT a, b FROM t", [])
+        c.execute("SELECT a FROM t WHERE id = ?", [i])
+        c.execute("SELECT 1", [])
+        ok += 1
+      rescue Facet::ConnectionNotEstablished, Facet::SQLiteError
+        nil
+      rescue StandardError => e
+        odd += 1
+        puts "UNEXPECTED " + kind + ": " + e.class.name.to_s + ": " + e.message.to_s[0, 160] if odd <= 20
+      end
+      begin
+        c.shut if c
+      rescue StandardError
+        nil
+      end
+      i += 1
+    end
+    puts "db " + kind + ": " + iters.to_s + " sessions (" + ok.to_s + " ran every statement), " + odd.to_s + " unexpected exceptions"
+    $fz_bad += odd
+  end
+
+  target = ARGV[0].to_s
+  fz_seed(ARGV[1].to_i)
+  iters = ARGV[2].to_i
+  corpora = {
+    "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
+    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])}
+  }
+  if target == "pg" || target == "mysql"
+    fz_db(target, ARGV[3].to_i, iters)
+  else
+    fz_run(target, corpora[target], iters)
+    puts target + ": " + iters.to_s + " inputs, " + $fz_bad.to_s + " unexpected"
+  end
+  exit($fz_bad == 0 ? 0 : 1)
+RUBY
+driver = driver.sub("      r.accept_formats_safe if false\n", "")
+src = File.join(BUILD, "driver.rb")
+File.write(src, driver)
+bin = File.join(BUILD, ASAN ? "driver_asan" : "driver")
+sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
+log = File.join(BUILD, "compile.log")
+t0 = Time.now
+if ASAN
+  # Spinel's C, compiled with the sanitizers (its runtime archive as is).
+  csrc = File.join(BUILD, "driver.c")
+  ok = system(SPINEL, src, "-c", "-o", csrc, "--force", out: log, err: log)
+  abort "fuzz: spinel -c failed:\n" + File.read(log).lines.last(20).join unless ok
+  ing = IO.popen([SPINEL, src, "--print-build"], err: File::NULL, &:read).lines.map(&:strip)
+  cflags = ing.grep(/\Acflag /).map { |l| l.split(" ", 2)[1] }.reject { |f| f.start_with?("-O") }
+  incs = ing.grep(/\Ainclude /).map { |l| "-I" + l.split(" ", 2)[1] }
+  defs = ing.grep(/\Adefine /).map { |l| l.split(" ", 2)[1] }
+  rt = ing.grep(/\Aruntime /).map { |l| l.split(" ", 2)[1] }
+  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }
+  cmd = ["cc", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+         *cflags, *incs, *defs, csrc, *rt, sqlite, "-L" + File.dirname(sqlite), *libs, "-o", bin]
+  ok = system(*cmd, out: log, err: log)
+  abort "fuzz: the ASan build failed:\n" + File.read(log).lines.last(30).join unless ok
+else
+  ok = system(SPINEL, src, "-o", bin, "--link", sqlite, out: log, err: log)
+  abort "fuzz: compiling the driver failed:\n" + File.read(log).lines.reject { |l| l.include?("warning: inline RBS") }.last(30).join unless ok
+end
+puts "compiled the driver in #{(Time.now - t0).round(1)}s"
+
+# ---- fake database servers (CRuby) ----------------------------------------------------
+
+# Answers every connection with a mutated transcript of a valid session.
+class FakeDB
+  attr_reader :port
+
+  def initialize(kind, seed)
+    @kind = kind
+    @rng = Random.new(seed)
+    @srv = TCPServer.new("127.0.0.1", 0)
+    @port = @srv.addr[1]
+    @thread = Thread.new { serve }
+  end
+
+  def stop
+    @srv.close rescue nil
+    @thread.kill
+  end
+
+  def serve
+    loop do
+      c = @srv.accept
+      Thread.new(c, @rng.rand(1 << 30)) do |s, seed|
+        session(s, Random.new(seed))
+      rescue StandardError
+        nil
+      ensure
+        s.close rescue nil
+      end
+    end
+  rescue IOError, SystemCallError
+    nil
+  end
+
+  def mutate(bytes, rng)
+    b = bytes.b
+    return b if rng.rand(4) == 0
+    rng.rand(1..4).times do
+      next if b.empty?
+      i = rng.rand(b.bytesize)
+      case rng.rand(6)
+      when 0 then b.setbyte(i, rng.rand(256))
+      when 1 then b = b.byteslice(0, i)
+      when 2 then b.insert(i, [rng.rand(1 << 32)].pack("N"))
+      when 3 then b.insert(i, ["\xff\xff\xff\xff", "\x7f\xff\xff\xff", "\x00\x00\x00\x00", "\xfe\xff\xff\xff\xff\xff\xff\xff\xff", "\xfc\xff\xff"].sample(random: rng).b)
+      when 4 then b << b.byteslice(i, rng.rand(1..40)).to_s * rng.rand(1..5)
+      else b.setbyte(i, b.getbyte(i) ^ (1 << rng.rand(8)))
+      end
+    end
+    b
+  end
+
+  def session(s, rng)
+    @kind == "pg" ? pg(s, rng) : mysql(s, rng)
+  end
+
+  # PostgreSQL: startup -> auth -> params -> ready; queries -> rows.
+  def pgmsg(t, body)
+    t + [body.bytesize + 4].pack("N") + body
+  end
+
+  def pg(s, rng)
+    return unless IO.select([s], nil, nil, 0.3)
+    s.readpartial(4096)
+    auth = [pgmsg("R", [0].pack("N")), pgmsg("R", [3].pack("N")), pgmsg("R", [5].pack("N") + "salt"),
+            pgmsg("R", [10].pack("N") + "SCRAM-SHA-256\0\0")].sample(random: rng)
+    s.write(mutate(auth, rng))
+    if auth.getbyte(8) != 0 || auth.bytesize > 9
+      return unless IO.select([s], nil, nil, 0.3)
+      s.readpartial(4096) rescue return
+      s.write(mutate(pgmsg("R", [0].pack("N")), rng)) if rng.rand(3) > 0
+    end
+    s.write(mutate(pgmsg("S", "server_version\x0016.1\x00") + pgmsg("K", [42, 7].pack("NN")) + pgmsg("Z", "I"), rng))
+    6.times do
+      break unless IO.select([s], nil, nil, 0.3)
+      s.readpartial(65_536) rescue break
+      cols = [["a", 23], ["b", 25]]
+      rd = [cols.size].pack("n") + cols.map { |n, oid| n + "\0" + [0, 0, oid, -1, -1, 0].pack("Nnnnnn").byteslice(0, 18) }.join
+      rows = Array.new(rng.rand(0..3)) do
+        vals = ["123", "hello"].map { |v| [v.bytesize].pack("N") + v }
+        pgmsg("D", [2].pack("n") + vals.join)
+      end
+      reply = pgmsg("1", "") + pgmsg("2", "") + pgmsg("T", rd) + rows.join + pgmsg("C", "SELECT 1\0") + pgmsg("Z", "I")
+      reply = pgmsg("E", "SERROR\0C42601\0Msyntax\0\0") + pgmsg("Z", "I") if rng.rand(8) == 0
+      s.write(mutate(reply, rng))
+    end
+  end
+
+  # MySQL: handshake v10 -> auth result -> COM_QUERY/STMT replies.
+  def mypkt(seq, body)
+    [body.bytesize].pack("V").byteslice(0, 3) + seq.chr + body
+  end
+
+  def lenenc(s)
+    (s.bytesize < 251 ? s.bytesize.chr : "\xfc".b + [s.bytesize].pack("v")) + s
+  end
+
+  def mysql(s, rng)
+    scramble = "abcdefghij0123456789"
+    plugin = rng.rand(2) == 0 ? "caching_sha2_password" : "mysql_native_password"
+    caps = 0xffffffff & ~0x800 & ~0x20 # no SSL, no compression
+    hs = "\x0a8.0.0-fake\x00".b + [7].pack("V") + scramble[0, 8] + "\0" + [caps & 0xffff].pack("v") + "\x21" +
+         [2].pack("v") + [caps >> 16].pack("v") + "\x15" + ("\0" * 10) + scramble[8, 12] + "\0" + plugin + "\0"
+    s.write(mutate(mypkt(0, hs), rng))
+    return unless IO.select([s], nil, nil, 0.3)
+    s.readpartial(4096) rescue return
+    ok = "\x00\x00\x00\x02\x00\x00\x00".b
+    case rng.rand(5)
+    when 0 then s.write(mutate(mypkt(2, "\x01\x03".b) + mypkt(3, ok), rng)) # fast auth
+    when 1 then s.write(mutate(mypkt(2, "\xfe".b + "mysql_native_password\0" + scramble + "\0"), rng))
+    when 2 then s.write(mutate(mypkt(2, "\xff\x15\x04#28000Access denied".b), rng))
+    else s.write(mutate(mypkt(2, ok), rng))
+    end
+    8.times do
+      break unless IO.select([s], nil, nil, 0.3)
+      got = (s.readpartial(65_536) rescue break)
+      cmd = got.getbyte(4)
+      col = lenenc("def") + lenenc("db") + lenenc("t") + lenenc("t") + lenenc("a") + lenenc("a") +
+            "\x0c\x21\x00\x0b\x00\x00\x00\x03\x00\x00\x00\x00".b
+      reply = if cmd == 0x16 # COM_STMT_PREPARE
+                mypkt(1, "\x00".b + [1].pack("V") + [1].pack("v") + [1].pack("v") + "\x00\x00\x00".b) + mypkt(2, col) + mypkt(3, col)
+              elsif cmd == 0x17 # COM_STMT_EXECUTE: a binary row
+                mypkt(1, "\x01".b) + mypkt(2, col) + mypkt(3, "\x00\x00".b + [rng.rand(1 << 31)].pack("V")) + mypkt(4, "\xfe\x00\x00\x02\x00".b)
+              elsif cmd == 0x1b # COM_SET_OPTION
+                mypkt(1, "\xfe\x00\x00\x02\x00".b)
+              else
+                rows = Array.new(rng.rand(0..3)) { |k| mypkt(3 + k, lenenc((k * 7).to_s)) }
+                mypkt(1, "\x01".b) + mypkt(2, col) + rows.join + mypkt(3 + rows.size, "\xfe\x00\x00\x02\x00".b)
+              end
+      reply = mypkt(1, "\xff\x28\x04#42000syntax".b) if rng.rand(8) == 0
+      s.write(mutate(reply, rng))
+    end
+  end
+end
+
+# ---- run ----------------------------------------------------------------------------------
+
+failed = []
+TARGETS.each_with_index do |t, i|
+  seed = SEED + i * 7919
+  db = nil
+  args = [bin, t, seed.to_s]
+  limit = 600
+  if t == "pg" || t == "mysql"
+    db = FakeDB.new(t, seed)
+    args += [DB_ITERS.to_s, db.port.to_s]
+  else
+    args << ITERS.to_s
+  end
+  t0 = Time.now
+  out = +""
+  status = nil
+  begin
+    Timeout.timeout(limit) do
+      IO.popen({ "FACET_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
+        out << io.read.to_s
+      end
+      status = $?
+    end
+  rescue Timeout::Error
+    failed << "#{t}: hung (no exit after #{limit}s)"
+  end
+  db&.stop
+  last = out.lines.last.to_s.strip
+  puts "  #{t}: #{last} (#{(Time.now - t0).round(1)}s)"
+  out.lines.grep(/UNEXPECTED|ERROR: AddressSanitizer|runtime error:/).first(5).each { |l| puts "    " + l.strip }
+  if status && !status.success?
+    why = status.signaled? ? "signal #{status.termsig}" : "exit #{status.exitstatus}"
+    failed << "#{t}: #{why}"
+    File.write(File.join(BUILD, "#{t}.log"), out)
+  end
+end
+if failed.empty?
+  puts "parser fuzz: no failures (seed #{SEED})"
+else
+  puts "parser fuzz FAILED (seed #{SEED}):", failed.map { |f| "  " + f }
+  exit 1
+end

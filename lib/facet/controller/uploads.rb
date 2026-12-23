@@ -214,6 +214,7 @@ module Facet
         end
         raise BadRequest, "multipart part headers too large" if he - pos > 16 * 1024
         head = he > pos ? data.byteslice(pos, he - pos).to_s.force_encoding(Encoding::UTF_8) : ""
+        raise BadRequest, "invalid UTF-8 in multipart part headers" unless head.valid_encoding?
         bstart = he + 4
         bend = data.index(sep, bstart)
         raise BadRequest, "malformed multipart body (truncated)" if bend.nil?
@@ -248,6 +249,7 @@ module Facet
       key = name.to_s
       if filename.nil?
         v = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8)
+        raise BadRequest, "invalid UTF-8 in multipart field #{key[0, 60]}" unless v.valid_encoding?
         m.fields[key] = v == Params::NULL ? Params::NULL_TEXT : v # never nil from a form
         return
       end
@@ -306,6 +308,7 @@ module Facet
           q = v.index("'")
           q2 = q ? v.index("'", q + 1) : nil
           v = Multipart.pct_decode(v[(q2 + 1)..].to_s) if q2
+          next unless v.valid_encoding? # not UTF-8: keep the plain filename= instead
         elsif pname == "filename" || pname == "name"
           # HTML's encoding of ", CR and LF in names.
           v = v.gsub("%22", "\"").gsub("%0D", "\r").gsub("%0A", "\n") if v.include?("%")

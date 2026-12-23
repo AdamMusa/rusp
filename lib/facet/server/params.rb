@@ -350,8 +350,9 @@ module Facet
 
     # Percent-decoding for query strings and form bodies ("+" is a space).
     #: (String) -> String
-    def self.unescape(s)
-      return s unless s.include?("%") || s.include?("+")
+    def self.unescape(s0)
+      s = s0.b # bytes: the input need not be valid UTF-8
+      return s.force_encoding(Encoding::UTF_8) unless s.include?("%") || s.include?("+")
       out = "".b
       i = 0
       n = s.bytesize
@@ -406,17 +407,24 @@ module Facet
     #: (String, Hash[String, String]) -> Hash[String, String]
     def self.parse_query(qs, into)
       return into if qs.nil? || qs.empty?
-      qs.split("&").each do |pair|
+      # Split as bytes (String methods raise on invalid UTF-8, which a
+      # client may send raw), then refuse names or values that do not
+      # decode to UTF-8: a 400, as Rails does, not a 500 later on.
+      qs.b.split("&").each do |pair|
         next if pair.empty?
         raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
         eq = pair.index("=")
+        k = ""
+        v = ""
         if eq
+          k = unescape(pair[0, eq].to_s)
           v = unescape(pair[(eq + 1)..] || "")
           v = NULL_TEXT if v == NULL
-          into[unescape(pair[0, eq])] = v
         else
-          into[unescape(pair)] = ""
+          k = unescape(pair)
         end
+        raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
+        into[k] = v
       end
       into
     end
