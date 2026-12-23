@@ -91,6 +91,19 @@ class Api::DemoController < ApplicationController
     render json: { "batch" => b.nil? ? nil : b.as_json }
   end
 
+  # POST /api/demo/hook?email=...: webhook + slack + sms notification, now
+  def hook
+    u = User.find_by(email: params[:email].to_s)
+    u.notify_now(HookNotification.new(params[:text].to_s)) if u
+    render json: { "ok" => !u.nil?, "sms" => Facet.cache.read("sms:last") }
+  end
+
+  # POST /api/demo/webhook: Facet::Webhook.deliver directly
+  def webhook
+    id = Facet::Webhook.deliver(ENV["HOOK_URL"].to_s + params[:path].to_s, { "event" => "direct", "n" => 1 }, secret: "hook-secret")
+    render json: { "job" => id }
+  end
+
   private
 
   # These endpoints exist for the test-suite only.

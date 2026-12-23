@@ -230,6 +230,38 @@ user.notifications.first.data["body"]
 user.notifications.first.mark_as_read / read? / notification_type
 ```
 
+### More channels: webhooks, Slack, your own
+
+```ruby
+class OrderShipped < Facet::Notification
+  def via
+    [:database, :webhook, :slack, :sms]
+  end
+
+  def to_webhook        # a signed JSON POST (see "Outgoing webhooks")
+    webhook notifiable.webhook_url, { "event" => "order.shipped", "id" => @order.id }, secret: notifiable.webhook_secret
+  end
+
+  def to_slack          # a Slack incoming webhook
+    slack "Order #{@order.id} shipped", blocks: [{ "type" => "section", "text" => { "type" => "mrkdwn", "text" => "*Shipped*" } }]
+  end
+
+  def to_channel(name)  # the payload for channels registered by the app
+    { "to" => notifiable.phone, "text" => "Your order shipped" }
+  end
+end
+
+# config/app.rb
+Facet.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["to"], payload["text"]) }
+```
+
+* `:webhook` and `:slack` always deliver through the job runner (an HTTP
+  call each, retried). Slack's URL is `slack url:`, else the notifiable's
+  `slack_webhook_url` (define it in the model), else `SLACK_WEBHOOK_URL`.
+* A custom channel's block gets the notifiable and the payload (a Hash
+  that went through JSON); for queued notifications it runs in the job
+  runner (`NotificationChannelJob`), which finds the notifiable again by
+  class and id.
 * The `notifications` table comes from a framework migration (applied
   with the app's own).
 * The broadcast channel sends `{"type":"notification","id":..,"notification_type":..,"data":{..}}`
@@ -240,6 +272,25 @@ user.notifications.first.mark_as_read / read? / notification_type
   `deliver_now`, or `deliver_later` for queued notifications.
 * Queued notifications render their payloads when `notify` runs (so no
   object needs serializing) and are delivered by `NotificationDeliveryJob`.
+
+## Outgoing webhooks
+
+```ruby
+Facet::Webhook.deliver("https://example.com/hooks", { "event" => "order.paid", "id" => 5 },
+                       secret: ENV["HOOK_SECRET"].to_s, headers: { "X-Tenant" => "acme" })
+
+# the receiving side (in a Facet app; other frameworks check the same header)
+Facet::Webhook.verify(ENV["HOOK_SECRET"].to_s, request["facet-signature"], request.body)  # true / false
+```
+
+Deliveries are jobs (`WebhookDeliveryJob`, queue `webhooks`): JSON POSTed
+from the job runner, retried with exponential backoff (6 attempts) until
+the receiver answers 2xx. With a secret, each request carries
+`Facet-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">`
+(Stripe's scheme; `verify` refuses signatures older than five minutes,
+`tolerance:` changes it), and every request a `Facet-Webhook-Id` that
+stays the same across retries, so receivers can drop duplicates. Loaded
+only by apps that use `Facet::Webhook`, `to_webhook` or `to_slack`.
 
 ## Authorization
 

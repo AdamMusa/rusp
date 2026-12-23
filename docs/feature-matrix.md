@@ -207,7 +207,7 @@ since carry the commit's feature name in the note.
 | Feature | Rails | Laravel | Phoenix | Facet | Note |
 |---|---|---|---|---|---|
 | Dev-mode reload | yes | yes | code reloader | present | `facet server` rebuilds on change |
-| Multi-channel notifications | Noticed (gem) | Notifications | lib | partial | database, mail, broadcast; no webhook/Slack/SMS |
+| Multi-channel notifications | Noticed (gem) | Notifications | lib | present | database, mail, broadcast, webhook, Slack, app-defined channels |
 | Events and listeners | `ActiveSupport::Notifications` | events | PubSub | present | sync and queued listeners |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
