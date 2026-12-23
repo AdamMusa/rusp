@@ -181,6 +181,12 @@ module Facet
 
   # The channel every live component runs on.
   class LiveChannel < Channel
+    def initialize
+      super
+      @live = nil
+      @last_html = ""
+    end
+
     def subscribed
       data = LiveView.verify(params["token"].to_s)
       if data.nil?
@@ -202,8 +208,7 @@ module Facet
     end
 
     # Explicit dispatch of the two client commands.
-    def facet_perform(data)
-      action = data["action"].to_s
+    def facet_perform_action(action, data)
       if action == "event"
         event(data)
       elsif action == "info"

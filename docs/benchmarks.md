@@ -216,7 +216,7 @@ Every server uses all cores by default:
 
 | Server | How it uses the cores |
 |---|---|
-| Facet | one single-threaded worker process per core (`FACET_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through the supervisor hub |
+| Facet | one single-threaded worker process per core (`FACET_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through shared-memory rings between the workers |
 | C | one event-loop thread per core (`THREADS=n` to override) |
 | Go | goroutines on `GOMAXPROCS` OS threads, default = cores |
 | Rust | tokio multi-threaded runtime, one worker thread per core (actix-web: one worker per core) |
@@ -233,8 +233,10 @@ instead, which balances everywhere.
 
 Versions: Bun is pinned in `bench/bun-runtime/package.json` (1.5.0) and
 installed per project by `bench/build.sh`; the harnesses prefer it over a
-global `bun`. The WebSocket results in `bench/ws_results.md` dated
-2026-12-22 16:28 UTC were taken with a global Bun **1.0.1** (2023). Go
+global `bun`. The WebSocket results in `bench/ws_results.md` (22:55 UTC)
+use that Bun 1.5.0; an earlier table (16:28 UTC) was taken with a global
+Bun 1.0.1 (2023). `bench/ws_run.rb` records the machine's load average in
+the results file, and measures idle and held memory once RSS has settled. Go
 modules and Cargo lockfiles are committed. SQLite: C, Rust and Bun use the
 OS's SQLite on macOS; mattn/go-sqlite3 always compiles its bundled copy.
 

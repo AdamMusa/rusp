@@ -92,16 +92,12 @@ module Facet
       @router.cable_path?(path)
     end
 
-    # The app's ApplicationConnection when it has one: `facet build`
-    # redefines Facet.facet_cable_connection to build it.
-    def build_cable_connection
-      Facet.facet_cable_connection
-    end
-
     # Resolves every route's controller class and callback chain once, and
     # fails fast (before serving anything) on a typo in the route table.
     def boot!
       return if @booted
+      # The WebSocket connection class and channels come from
+      # Facet.cable_connection / Facet.channels (see facet/cable).
       @cable_enabled = @router.cable_any?
       @router.routes.each do |route|
         cname = Inflect.camelize(route.controller_path) + "Controller"
@@ -329,13 +325,6 @@ module Facet
       end
       r
     end
-  end
-
-  # The connection object for a new WebSocket: the app's
-  # ApplicationConnection (authentication) when it defines one -- `facet
-  # build` then redefines this to build it -- else the default.
-  def self.facet_cable_connection
-    CableConnection.facet_build
   end
 
   # Facet.allow_hosts "example.com", ".example.com"  (see App#allow_hosts)

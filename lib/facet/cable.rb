@@ -5,14 +5,12 @@
 #   Facet.routes { cable "/cable" }
 #
 #   class ChatChannel < Facet::Channel
-#     actions :speak                     # client-callable methods
-#
 #     def subscribed
 #       reject unless params[:room]
 #       stream_from "room:#{params[:room]}"
 #     end
 #
-#     def speak(data)
+#     def speak(data)                    # public methods are client actions
 #       Facet.broadcast("room:#{params[:room]}", { body: data["body"] })
 #     end
 #   end
@@ -20,39 +18,336 @@
 #   Facet.broadcast("room:1", { body: "hi" })   # from anywhere: a controller,
 #                                               # a job, another worker
 #
-# Broadcasts reach subscribers in every worker process: each worker is
-# connected to the supervisor by a socket pair, and the supervisor relays.
+# Nothing is looked up at run time. `facet build` reads app/channels and
+# writes plain Ruby (build/channels.rb): the registry of channel classes
+# (`Facet.channels { |name| case name when "ChatChannel" then ChatChannel.new ... }`),
+# each channel's `facet_perform_action` (a `case` over its public methods)
+# and the connection factory. A program compiled without `facet build`
+# spells the same three things out:
+#
+#   Facet.channels do |name|
+#     case name
+#     when "ChatChannel" then ChatChannel.new
+#     end
+#   end
+#   Facet.cable_connection { ApplicationConnection.new }   # optional
+#
+#   class ChatChannel < Facet::Channel
+#     def facet_perform_action(action, data)
+#       case action
+#       when "speak" then speak(data)
+#       else super
+#       end
+#     end
+#   end
+#
+# Broadcasts reach subscribers in every worker process (see Facet::Hub).
 # Optional `class ApplicationConnection < Facet::CableConnection` with a
 # `connect` method authenticates connections (cookies, session, params).
 require "digest"
 require "base64"
 
 module Facet
-  CHANNEL_ACTIONS = {}
   WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
   WS_MAX_MESSAGE = 1024 * 1024
 
   class UnauthorizedConnection < Error; end
 
-  # One WebSocket client: its upgrade request and its subscriptions.
-  class CableConnection
-    attr_reader :fd, :request, :subscriptions
-    attr_accessor :frag, :frag_op
+  $facet_channel_factory = nil
+  $facet_connection_factory = nil
 
-    def self.facet_build
-      new
+  # The channel registry: a block answering a new channel for a class
+  # name (or nil). `facet build` writes this call; hand-written programs
+  # write it themselves.
+  def self.channels(&block)
+    $facet_channel_factory = block
+    nil
+  end
+
+  # The connection factory (default: a plain Facet::CableConnection).
+  def self.cable_connection(&block)
+    $facet_connection_factory = block
+    nil
+  end
+
+  def self.channel_build(name)
+    f = $facet_channel_factory
+    return nil if f.nil?
+    f.call(name)
+  end
+
+  def self.cable_connection_build
+    f = $facet_connection_factory
+    return CableConnection.new if f.nil?
+    f.call
+  end
+
+  # A subscription identifier, interned per event loop: subscribers that
+  # share one share these strings, and a broadcast builds its frame once
+  # per identifier.
+  class CableIdent
+    attr_reader :name    #: String
+    attr_reader :quoted  #: String
+    attr_reader :raw     #: String
+    attr_reader :prefix  #: String
+    attr_accessor :refs  #: Integer
+
+    #: (String) -> void
+    def initialize(name)
+      @name = name
+      q = JSON.generate(name)
+      @quoted = q
+      # The identifier as it appears between the quotes of a client's
+      # envelope (when the client escapes it the usual way).
+      @raw = q.byteslice(1, q.bytesize - 2).to_s.b
+      @prefix = ("{\"identifier\":" + q + ",\"message\":").b
+      @refs = 0
     end
 
-    def facet_setup(fd, request)
-      @fd = fd
-      @request = request
-      @subscriptions = {}
-      @identifiers = {}
-      @frag = +""
+    #: () -> Hash[String, Facet::CableIdent]
+    def self.table
+      t = { "" => CableIdent.new("") }
+      t.delete("")
+      t
+    end
+  end
+
+  # A stream's subscribers on one event loop.
+  # Parallel lists: the channels (to find one when it leaves) and, for the
+  # delivery loop, each one's socket and identifier -- plain objects of
+  # one class each, so fanning out makes no dynamic dispatch.
+  class CableStream
+    attr_reader :name   #: String
+    attr_reader :subs
+
+    #: (String) -> void
+    def initialize(name)
+      @name = name
+      @subs = [Channel.new]
+      @subs.pop
+      @socks = [Connection.new(-1, 0)]
+      @socks.pop
+      @idents = [CableIdent.new("")]
+      @idents.pop
+    end
+
+    #: () -> Integer
+    def size
+      @socks.size
+    end
+
+    #: (Integer) -> Facet::Connection
+    def sock_at(i)
+      @socks[i]
+    end
+
+    #: (Integer) -> Facet::CableIdent
+    def ident_at(i)
+      @idents[i]
+    end
+
+    #: (Facet::Channel) -> void
+    def add(ch)
+      @subs << ch
+      @socks << ch.connection.facet_sock
+      @idents << ch.facet_ident
+    end
+
+    #: (Facet::Channel) -> void
+    def remove(ch)
+      i = @subs.index(ch)
+      return if i.nil?
+      @subs.delete_at(i)
+      @socks.delete_at(i)
+      @idents.delete_at(i)
+    end
+
+    #: () -> Hash[String, Facet::CableStream]
+    def self.table
+      t = { "" => CableStream.new("") }
+      t.delete("")
+      t
+    end
+  end
+
+  # One WebSocket client: its subscriptions and identifiers. Kept small:
+  # the upgrade request is dropped once `connect` returns (a compact copy
+  # of its target and headers rebuilds one if a channel asks), the first
+  # subscription is held directly, and every table is allocated only when
+  # first used.
+  class CableConnection
+    # @rbs @sock: Facet::Connection?
+    # @rbs @loop: Facet::EventLoop?
+    # @rbs @request: Facet::Request?
+    # @rbs @head: String?
+    # @rbs @sub: Facet::Channel?
+    # @rbs @more_subs: Array[Facet::Channel]?
+    # @rbs @identifiers: Hash[String, untyped]?
+    # @rbs @frag: String?
+    # @rbs @frag_op: Integer
+    # @rbs @cookies: Facet::Cookies?
+    # @rbs @session: Facet::Session?
+    # @rbs @closed: bool
+
+    # Every field is set here, in one order, so the object is a plain
+    # struct (no per-field bookkeeping).
+    def initialize
+      @sock = nil
+      @loop = nil
+      @request = nil
+      @head = nil
+      @sub = nil
+      @more_subs = nil
+      @identifiers = nil
+      @frag = nil
       @frag_op = 0
       @cookies = nil
       @session = nil
+      @closed = false
     end
+
+    #: (Facet::Connection, Facet::Request, Facet::EventLoop) -> void
+    def facet_setup(sock, request, loop)
+      @sock = sock
+      @loop = loop
+      @request = request
+    end
+
+    # After `connect`: keep the request target and the headers a channel
+    # could want (cookies, host, ...), not the handshake or the read buffer.
+    def facet_connected
+      r = @request
+      return if r.nil?
+      @head = facet_loop.cable_intern_head(CableConnection.compact_head(r))
+      @request = nil
+      @cookies = nil
+      @session = nil
+    end
+
+    #: (Facet::Request) -> String
+    def self.compact_head(r)
+      h = +""
+      h << r.target << "\n"
+      r.headers.each do |k, v|
+        next if k.start_with?("sec-websocket-") || k == "upgrade" || k == "connection"
+        h << k << ": " << v << "\r\n"
+      end
+      h
+    end
+
+    def fd
+      facet_sock.fd
+    end
+
+    #: () -> Facet::Connection
+    def facet_sock
+      s = @sock
+      raise Error, "connection not set up" if s.nil?
+      s
+    end
+
+    #: () -> Facet::EventLoop
+    def facet_loop
+      l = @loop
+      raise Error, "connection not set up" if l.nil?
+      l
+    end
+
+    #: () -> bool
+    def facet_closed?
+      @closed
+    end
+
+    def facet_close
+      @closed = true
+    end
+
+    # The upgrade request (during `connect`), or one rebuilt from its
+    # target and headers.
+    #: () -> Facet::Request
+    def request
+      r = @request
+      return r if r
+      head = @head.to_s
+      nl = head.index("\n") || head.bytesize
+      target = head[0, nl].to_s
+      raw = head.byteslice(nl + 1, head.bytesize - nl - 1).to_s
+      r = Request.new("GET", target, "HTTP/1.1", raw, 0, raw.bytesize, "", false)
+      r.fd = facet_sock.fd
+      r
+    end
+
+    # Subscriptions: the first held directly, more (rare) in an Array.
+    #: () -> Facet::Channel?
+    def facet_first_sub
+      @sub
+    end
+
+    #: () -> Array[Facet::Channel]?
+    def facet_more_subs
+      @more_subs
+    end
+
+    #: (Facet::Channel) -> void
+    def facet_add_sub(ch)
+      if @sub.nil?
+        @sub = ch
+        return
+      end
+      more = @more_subs
+      if more.nil?
+        @more_subs = [ch]
+      else
+        more << ch
+      end
+    end
+
+    #: (Facet::Channel) -> void
+    def facet_remove_sub(ch)
+      more = @more_subs
+      if @sub.equal?(ch)
+        @sub = more.nil? || more.empty? ? nil : more.shift
+      elsif more
+        more.delete(ch)
+      end
+      @more_subs = nil if more && more.empty?
+    end
+
+    # Every subscription, emptied out (the socket closed).
+    #: () -> Array[Facet::Channel]
+    def facet_take_subs
+      first = @sub
+      list = [first]
+      list.pop
+      list << first if first
+      more = @more_subs
+      more.each { |ch| list << ch } if more
+      @sub = nil
+      @more_subs = nil
+      list
+    end
+
+    # The subscription for an identifier name, or nil.
+    #: (String) -> Facet::Channel?
+    def facet_sub(name)
+      first = @sub
+      return nil if first.nil?
+      return first if first.identifier == name
+      more = @more_subs
+      return nil if more.nil?
+      i = 0
+      while i < more.size
+        ch = more[i]
+        return ch if ch.identifier == name
+        i += 1
+      end
+      nil
+    end
+
+    def frag;           @frag;    end
+    def frag=(v);       @frag = v; end
+    def frag_op;        @frag_op; end
+    def frag_op=(v);    @frag_op = v; end
 
     # Override in ApplicationConnection: authenticate, then set identifiers
     # (`self[:user_id] = user.id`) or call reject_unauthorized_connection.
@@ -66,17 +361,29 @@ module Facet
       raise UnauthorizedConnection, "unauthorized"
     end
 
-    def [](k);      @identifiers[k.to_s]; end
-    def []=(k, v);  @identifiers[k.to_s] = v; end
+    def [](k)
+      t = @identifiers
+      return nil if t.nil?
+      t[k.to_s]
+    end
+
+    def []=(k, v)
+      t = @identifiers
+      if t.nil?
+        t = CableScanner.table
+        @identifiers = t
+      end
+      t[k.to_s] = v
+    end
 
     def params
-      Params.wrap(@request.query_params)
+      Params.wrap(request.query_params)
     end
 
     def cookies
       c = @cookies
       return c if c
-      c = Cookies.new(@request, Response.new)
+      c = Cookies.new(request, Response.new)
       @cookies = c
       c
     end
@@ -91,29 +398,66 @@ module Facet
   end
 
   class Channel
-    attr_reader :params, :connection, :identifier, :ident_json
+    # @rbs @connection: Facet::CableConnection?
+    # @rbs @ident: Facet::CableIdent?
+    # @rbs @params: Facet::Params?
+    # @rbs @rejected: bool
+    # @rbs @stream: Facet::CableStream?
+    # @rbs @more_streams: Array[Facet::CableStream]?
+    # @rbs @facet_presence_refs: Array[String]?
 
-    # Methods a client may invoke with `perform("speak", {...})`. Spinel
-    # resolves computed method names among the names a program spells
-    # out, so they are listed (`facet build` writes this line for you).
-    def self.actions(*names)
-      list = (CHANNEL_ACTIONS[name.to_s] ||= [])
-      names.each { |n| list << n.to_s unless list.include?(n.to_s) }
-    end
-
-    def self.facet_build
-      new
-    end
-
-    def facet_setup(connection, identifier, params, loop)
-      @connection = connection
-      @identifier = identifier
-      @ident_json = JSON.generate(identifier) # escaped once, reused for every frame
-      @params = params
-      @loop = loop
+    # Every field is set here, in one order: a plain struct.
+    def initialize
+      @connection = nil
+      @ident = nil
+      @params = nil
       @rejected = false
-      @streams = []
-      @allowed = Facet.channel_actions(self.class)
+      @stream = nil
+      @more_streams = nil
+      @facet_presence_refs = nil # Facet::Presence entries of this subscription
+    end
+
+    #: () -> Facet::CableConnection
+    def connection
+      c = @connection
+      raise Error, "channel not set up" if c.nil?
+      c
+    end
+
+    #: (Facet::CableConnection, Facet::CableIdent) -> void
+    def facet_setup(connection, ident)
+      @connection = connection
+      @ident = ident
+    end
+
+    #: () -> Facet::CableIdent
+    def facet_ident
+      i = @ident
+      raise Error, "channel not set up" if i.nil?
+      i
+    end
+
+    #: () -> String
+    def identifier
+      facet_ident.name
+    end
+
+    # The identifier's keys ("channel" included), as strings. Parsed on
+    # first use.
+    #: () -> Facet::Params
+    def params
+      p = @params
+      return p if p
+      table = Params.table
+      idh = begin
+        JSON.parse(facet_ident.name)
+      rescue JSON::ParserError
+        nil
+      end
+      idh.each { |k, v| table[k.to_s] = v.is_a?(String) ? v : v.to_s } if idh.is_a?(Hash)
+      p = Params.wrap(table)
+      @params = p
+      p
     end
 
     def subscribed;   end
@@ -123,14 +467,42 @@ module Facet
       @rejected = true
     end
 
+    #: () -> bool
     def rejected?; @rejected; end
-    def streams;   @streams; end
 
+    #: () -> Array[String]
+    def streams
+      list = [""]
+      list.pop
+      s = @stream
+      list << s.name if s
+      more = @more_streams
+      more.each { |x| list << x.name } if more
+      list
+    end
+
+    # The first stream is held directly; more (rare) in an Array.
     def stream_from(stream)
       s = stream.to_s
-      return if @streams.include?(s)
-      @streams << s
-      @loop.cable_subscribe(s, self)
+      first = @stream
+      if first.nil?
+        @stream = connection.facet_loop.cable_subscribe(s, self)
+        return
+      end
+      return if first.name == s
+      more = @more_streams
+      if more.nil?
+        more = [first]
+        more.pop
+        @more_streams = more
+      else
+        i = 0
+        while i < more.size
+          return if more[i].name == s
+          i += 1
+        end
+      end
+      more << connection.facet_loop.cable_subscribe(s, self)
     end
 
     # stream_for @room -> "Room:5"
@@ -139,27 +511,42 @@ module Facet
     end
 
     def stop_all_streams
-      @streams.each { |s| @loop.cable_unsubscribe(s, self) }
-      @streams = []
+      l = connection.facet_loop
+      s = @stream
+      l.cable_unsubscribe(s, self) if s
+      @stream = nil
+      more = @more_streams
+      more.each { |x| l.cable_unsubscribe(x, self) } if more
+      @more_streams = nil
     end
 
-    # Sends to this subscriber only.
+    # Sends to this subscriber only (a String is sent as JSON text).
     def transmit(data)
-      @loop.cable_transmit(@connection, @ident_json, data.is_a?(String) ? data : JSON.generate(data))
+      payload = if data.is_a?(String)
+                  data.ascii_only? ? data : data.b
+                else
+                  JSON.generate(data).force_encoding(Encoding::BINARY)
+                end
+      c = connection
+      c.facet_loop.cable_send(c, facet_ident, payload)
     end
 
-    def facet_perform(data)
-      action = data["action"].to_s
-      if @allowed.include?(action)
-        send(action.to_sym, data)
-      else
-        receive(data)
-      end
+    # An action from the client: the server parsed the envelope and the
+    # data; this runs the channel's own method.
+    #: (String, Hash[String, untyped]) -> void
+    def facet_perform(action, data)
+      facet_perform_action(action, data)
     end
 
-    # Messages without a declared action land here.
+    # `facet build` generates the override: a `case` over the channel's
+    # public methods (build/channels.rb). Unknown actions land in receive.
+    def facet_perform_action(action, data)
+      receive(data)
+    end
+
+    # Messages without a matching action land here.
     def receive(data)
-      Facet.log("#{self.class.name}: no action #{data["action"].inspect} (declare it with `actions`)")
+      Facet.log("#{self.class.name}: no action #{data["action"].inspect}")
     end
   end
 
@@ -168,22 +555,29 @@ module Facet
     #: (Integer, String) -> String
     def self.frame(opcode, payload)
       out = "".b
-      out << (0x80 | opcode).chr
-      n = payload.bytesize
+      header_into(out, opcode, payload.bytesize)
+      out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
+      out
+    end
+
+    # A frame header for an n-byte payload, appended to `out` (binary).
+    #: (String, Integer, Integer) -> void
+    def self.header_into(out, opcode, n)
+      out << (0x80 | opcode)
       if n < 126
-        out << n.chr
+        out << n
       elsif n < 65_536
-        out << 126.chr << ((n >> 8) & 255).chr << (n & 255).chr
+        out << 126
+        out << ((n >> 8) & 255)
+        out << (n & 255)
       else
-        out << 127.chr
+        out << 127
         sh = 56
         while sh >= 0
-          out << ((n >> sh) & 255).chr
+          out << ((n >> sh) & 255)
           sh -= 8
         end
       end
-      out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
-      out
     end
 
     def self.accept_key(key)
@@ -196,47 +590,150 @@ module Facet
     def self.message_frame(ident_json, payload_json)
       frame(1, "{\"identifier\":" + ident_json + ",\"message\":" + payload_json + "}")
     end
+
+    # A message frame from a cached prefix (`{"identifier":...,"message":`).
+    #: (String, String) -> String
+    def self.prefixed_frame(prefix, payload)
+      out = "".b
+      header_into(out, 1, prefix.bytesize + payload.bytesize + 1)
+      out << prefix
+      out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
+      out << 125 # }
+      out
+    end
+
+    # Unmasks payload bytes [p, p + n) of `b` in place; the 4-byte key is
+    # at m. Four bytes at a time.
+    #: (IO::Buffer, Integer, Integer, Integer) -> void
+    def self.unmask(b, m, p, n)
+      key = b.get_value(:u32, m)
+      i = 0
+      n4 = n - 3
+      while i < n4
+        b.set_value(:u32, p + i, b.get_value(:u32, p + i) ^ key)
+        i += 4
+      end
+      while i < n
+        b.set_value(:U8, p + i, b.get_value(:U8, p + i) ^ b.get_value(:U8, m + (i & 3)))
+        i += 1
+      end
+    end
   end
 
-  # From anywhere: delivers to local subscribers and, through the
-  # supervisor, to every other worker's.
+  # From anywhere: delivers to local subscribers and, through the hub, to
+  # every other worker's.
   def self.broadcast(stream, message)
     payload = JSON.generate(message)
-    Telemetry.cable(7, stream.to_s) if $facet_telemetry # telemetry hook
+    s = stream.to_s
+    Telemetry.cable(7, s) if $facet_telemetry # telemetry hook
     l = $facet_loop
     if l
       # Other workers first, so they deliver while this one does.
-      l.hub_publish(stream.to_s, payload)
-      l.cable_deliver(stream.to_s, payload)
+      l.hub_publish(s, payload)
+      l.cable_deliver(s, payload)
     else
-      Hub.publish_blocking(stream.to_s, payload)
+      Hub.publish_blocking(s, payload)
     end
     nil
   end
 
-  # Records between a worker and the supervisor:
+  # A record for every other worker: from an event loop at the end of this
+  # pass, elsewhere at once.
+  #: (String, String) -> void
+  def self.hub_send(stream, payload)
+    l = $facet_loop
+    if l
+      l.hub_publish(stream, payload)
+    else
+      Hub.publish_blocking(stream, payload)
+    end
+  end
+
+  # Hub records whose stream starts with a NUL byte are the framework's
+  # own (presence replicas); facet/presence redefines these.
+  def self.hub_control(stream, payload)
+    nil
+  end
+
+  # A worker's event loop joined the hub (facet/presence asks the others
+  # for their state).
+  def self.hub_joined
+    nil
+  end
+
+  $facet_hub_base = 0    # the shared mapping (0: no hub: one process)
+  $facet_hub_slot = -1   # this process's producer slot
+  $facet_hub_workers = 0 # consumer slots (one per worker)
+  $facet_hub_rfds = [-1] # each worker's wake pipe (read end), by slot
+  $facet_hub_rfds.pop
+
+  # The broadcast hub: worker processes exchange broadcasts directly,
+  # through memory the master maps before it forks them -- one ring per
+  # (sender, receiver) pair and a wake pipe per worker, so a broadcast
+  # costs a copy into each ring and at most one pipe write per receiver
+  # that is not already awake; the master is not on the path. Records:
   #   "<stream bytes>:<payload bytes>\n<stream><payload>"
   module Hub
+    RING = 256 * 1024 # bytes per (sender, receiver) ring; a power of two
+    MAX_BACKLOG = 64 * 1024 * 1024 # queued for one stalled receiver, then dropped
+
+    # In the master, before any fork: slots 0..workers-1 are the workers,
+    # `workers` the job runner, `workers + 1` the master itself.
+    #: (Integer) -> void
+    def self.setup(workers)
+      return if workers <= 0
+      base = CableNative.facet_hub_create(workers + 2, workers, RING)
+      return if base == 0
+      pair = IO::Buffer.new(8)
+      rfds = [-1]
+      rfds.pop
+      i = 0
+      while i < workers
+        return if CableNative.facet_pipe(pair) < 0
+        rfds << pair.get_value(:s32, 0)
+        CableNative.facet_hub_set_wake(base, i, pair.get_value(:s32, 4))
+        i += 1
+      end
+      $facet_hub_base = base
+      $facet_hub_workers = workers
+      $facet_hub_rfds = rfds
+      $facet_hub_slot = workers + 1
+    end
+
+    #: () -> bool
+    def self.enabled?
+      $facet_hub_base != 0
+    end
+
+    #: (String, String) -> String
     def self.record(stream, payload)
       "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
     end
 
-    # For processes without an event loop (the job runner).
+    # For processes without an event loop (the job runner, the master):
+    # waits (briefly) for room in each worker's ring.
+    #: (String, String) -> void
     def self.publish_blocking(stream, payload)
-      fd = $facet_hub_fd
-      return if fd.nil? || fd < 0
+      base = $facet_hub_base
+      return if base == 0
       rec = record(stream, payload)
-      off = 0
-      tries = 0
-      while off < rec.bytesize
-        w = Native.facet_write(fd, rec, off, rec.bytesize - off)
-        if w < 0
-          break if w == -2 || tries > 2000
-          tries += 1
-          sleep 0.001
-        else
-          off += w
+      len = rec.bytesize
+      me = $facet_hub_slot
+      j = 0
+      while j < $facet_hub_workers
+        if j != me && CableNative.facet_hub_alive(base, j) == 1
+          off = 0
+          tries = 0
+          while off < len && tries <= 2000
+            left = len - off
+            off += CableNative.facet_hub_put(base, me, j, rec, off, left)
+            if off < len
+              tries += 1
+              sleep 0.001
+            end
+          end
         end
+        j += 1
       end
     end
 
@@ -263,44 +760,436 @@ module Facet
     end
   end
 
-  CHANNEL_CLASSES = {}
-  CHANNEL_ACTION_CACHE = {}
+  module CableNative
+    ffi_source <<~C
+      #include <sys/types.h>
+      #include <sys/socket.h>
+      #include <sys/mman.h>
+      #include <unistd.h>
+      #include <fcntl.h>
+      #include <errno.h>
+      #include <string.h>
+      #include <stdint.h>
 
-  # The actions a channel class (and its ancestors) declared, computed once.
-  def self.channel_actions(klass)
-    key = klass.name.to_s
-    list = CHANNEL_ACTION_CACHE[key]
-    return list if list
-    list = []
-    c = klass
-    while c
-      own = CHANNEL_ACTIONS[c.name.to_s]
-      own.each { |a| list << a } if own
-      c = c.superclass
-    end
-    CHANNEL_ACTION_CACHE[key] = list
-    list
+      /* The broadcast hub's shared memory, mapped by the master before it
+         forks anything, so every worker (and every restarted one) sees the
+         same pages. One single-producer/single-consumer byte ring per
+         (producer slot, consumer slot); each consumer has a wake pipe and a
+         "wake pending" flag, so a producer writes to the pipe only when the
+         consumer is not already due to look. Rings carry Hub records; a
+         producer publishes `head` only after whole records, so a producer
+         killed mid-write leaves nothing visible. */
+      typedef struct { uint64_t magic, nprod, ncons, ring; } facet_hub_hdr;
+      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad[13]; } facet_hub_cons;
+      typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } facet_hub_ring;
+
+      static facet_hub_hdr *facet_hub_h(long base) { return (facet_hub_hdr *)(intptr_t)base; }
+      static facet_hub_cons *facet_hub_c(long base, long cons) {
+        return (facet_hub_cons *)((char *)(intptr_t)base + 64) + cons;
+      }
+      static facet_hub_ring *facet_hub_r(long base, long prod, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        return (facet_hub_ring *)((char *)(intptr_t)base + 64 + 64 * h->ncons) + prod * h->ncons + cons;
+      }
+      static char *facet_hub_d(long base, long prod, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        char *rings = (char *)(intptr_t)base + 64 + 64 * h->ncons + sizeof(facet_hub_ring) * h->nprod * h->ncons;
+        size_t off = (size_t)(prod * h->ncons + cons) * h->ring;
+        return rings + ((size_t)(((uintptr_t)rings + 16383) & ~(uintptr_t)16383) - (size_t)(uintptr_t)rings) + off;
+      }
+
+      long facet_hub_create(long nprod, long ncons, long ring) {
+        size_t meta = 64 + 64 * (size_t)ncons + sizeof(facet_hub_ring) * (size_t)(nprod * ncons) + 16384;
+        size_t total = meta + (size_t)(nprod * ncons) * (size_t)ring;
+        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) return 0;
+        facet_hub_hdr *h = p;
+        h->magic = 0x46616365744875ULL; h->nprod = (uint64_t)nprod; h->ncons = (uint64_t)ncons; h->ring = (uint64_t)ring;
+        for (long i = 0; i < ncons; i++) facet_hub_c((long)(intptr_t)p, i)->wake_fd = -1;
+        return (long)(intptr_t)p;
+      }
+
+      long facet_hub_set_wake(long base, long cons, long fd) { facet_hub_c(base, cons)->wake_fd = (int32_t)fd; return 0; }
+      long facet_hub_set_alive(long base, long cons, long v) {
+        __atomic_store_n(&facet_hub_c(base, cons)->alive, (uint32_t)v, __ATOMIC_SEQ_CST); return 0;
+      }
+      long facet_hub_alive(long base, long cons) { return __atomic_load_n(&facet_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
+
+      /* Makes sure consumer `cons` looks at its rings soon. */
+      long facet_hub_wake(long base, long cons) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        if (__atomic_exchange_n(&c->pending, 1, __ATOMIC_SEQ_CST)) return 0;
+        if (c->wake_fd < 0) return 0;
+        char x = 1;
+        ssize_t w = write(c->wake_fd, &x, 1);
+        (void)w;
+        return 1;
+      }
+
+      /* The consumer is about to look: producers that publish from now on wake it again. */
+      long facet_hub_awake(long base, long cons) {
+        __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* Copies as much of s[off, len) as fits; answers the bytes taken. Wakes
+         the consumer when anything was written; when not everything fit the
+         ring is marked blocked, and the consumer wakes the producer once it
+         has made room. */
+      long facet_hub_put(long base, long prod, long cons, const char *s, long off, long len) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        facet_hub_ring *r = facet_hub_r(base, prod, cons);
+        uint64_t size = h->ring;
+        uint64_t head = r->head;
+        uint64_t tail = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
+        uint64_t room = size - (head - tail);
+        uint64_t n = (uint64_t)len < room ? (uint64_t)len : room;
+        if (n < (uint64_t)len) __atomic_store_n(&r->blocked, 1, __ATOMIC_SEQ_CST);
+        if (n == 0) return 0;
+        char *d = facet_hub_d(base, prod, cons);
+        uint64_t at = head & (size - 1);
+        uint64_t first = size - at < n ? size - at : n;
+        memcpy(d + at, s + off, first);
+        if (n > first) memcpy(d, s + off + first, n - first);
+        __atomic_store_n(&r->head, head + n, __ATOMIC_SEQ_CST);
+        facet_hub_wake(base, cons);
+        return (long)n;
+      }
+
+      /* Copies up to cap waiting bytes of ring (prod -> cons) into buf. */
+      long facet_hub_get(long base, long cons, long prod, void *buf, long cap) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        facet_hub_ring *r = facet_hub_r(base, prod, cons);
+        uint64_t size = h->ring;
+        uint64_t tail = r->tail;
+        uint64_t head = __atomic_load_n(&r->head, __ATOMIC_SEQ_CST);
+        uint64_t n = head - tail;
+        if (n == 0) return 0;
+        if (n > (uint64_t)cap) n = (uint64_t)cap;
+        char *d = facet_hub_d(base, prod, cons);
+        uint64_t at = tail & (size - 1);
+        uint64_t first = size - at < n ? size - at : n;
+        memcpy(buf, d + at, first);
+        if (n > first) memcpy((char *)buf + first, d, n - first);
+        __atomic_store_n(&r->tail, tail + n, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&r->blocked, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&r->blocked, 0, __ATOMIC_SEQ_CST) &&
+            prod < (long)h->ncons)
+          facet_hub_wake(base, prod);
+        return (long)n;
+      }
+
+      /* A (re)started consumer: whatever its predecessor left unread is stale. */
+      long facet_hub_reset(long base, long cons) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        for (long p = 0; p < (long)h->nprod; p++) {
+          facet_hub_ring *r = facet_hub_r(base, p, cons);
+          __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+        }
+        __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
+      long facet_pipe(void *out) {
+        int fds[2];
+        if (pipe(fds) < 0) return -1;
+        for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
+        ((int32_t *)out)[0] = fds[0]; ((int32_t *)out)[1] = fds[1];
+        return 0;
+      }
+    C
+
+    ffi_func :facet_hub_create, [:long, :long, :long], :long
+    ffi_func :facet_hub_set_wake, [:long, :long, :long], :long
+    ffi_func :facet_hub_set_alive, [:long, :long, :long], :long
+    ffi_func :facet_hub_alive, [:long, :long], :long
+    ffi_func :facet_hub_wake, [:long, :long], :long
+    ffi_func :facet_hub_awake, [:long, :long], :long
+    ffi_func :facet_hub_put, [:long, :long, :long, :str, :long, :long], :long
+    ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
+    ffi_func :facet_hub_reset, [:long, :long], :long
+    ffi_func :facet_pipe, [:ptr], :long
   end
 
-  # "ChatChannel" -> the class, only if it is a Facet::Channel.
-  def self.channel_class(name)
-    return nil if name.empty?
-    k = CHANNEL_CLASSES[name]
-    return k if k
-    k = begin
-      Object.const_get(name)
-    rescue NameError
-      nil
+  # The Action Cable fast path: a small scanner over the unmasked frame in
+  # the read buffer that recognizes the common message shape
+  #   {"command":"message","identifier":"...","data":"{\"action\":\"x\",...}"}
+  # (keys in any order) without building the envelope: it finds the
+  # identifier's bytes and parses the data object (string, integer,
+  # true/false/null values) straight from its escaped form into the Hash
+  # the action receives. Anything else -- other commands, nested data,
+  # escapes inside strings, floats, non-ASCII bytes (which need UTF-8
+  # validation) -- answers false, and the caller takes the generic path
+  # (JSON.parse), so behaviour never depends on which path ran.
+  class CableScanner
+    attr_reader :id_off  #: Integer
+    attr_reader :id_len  #: Integer
+    attr_reader :action  #: String
+    attr_reader :data    #: Hash[String, untyped]
+
+    KEYS_MAX = 64
+
+    def initialize
+      @id_off = 0
+      @id_len = 0
+      @action = ""
+      @data = CableScanner.table
+      @keys = [""]
+      @keys.pop
     end
-    return nil if k.nil?
-    c = k
-    ok = false
-    while c
-      ok = true if c.name.to_s == "Facet::Channel"
-      c = c.superclass
+
+    # A fresh Hash of the type JSON.parse gives an object.
+    #: () -> Hash[String, untyped]
+    def self.table
+      {}
     end
-    return nil unless ok
-    CHANNEL_CLASSES[name] = k
-    k
+
+    #: (IO::Buffer, Integer, Integer) -> Integer
+    def ws(b, i, e)
+      while i < e
+        c = b.get_value(:U8, i)
+        break unless c == 32 || c == 9 || c == 10 || c == 13
+        i += 1
+      end
+      i
+    end
+
+    # Bytes [p, p + n) of b equal the string s?
+    #: (IO::Buffer, Integer, Integer, String) -> bool
+    def same?(b, p, n, s)
+      return false unless s.bytesize == n
+      i = 0
+      while i < n
+        return false unless b.get_value(:U8, p + i) == s.getbyte(i)
+        i += 1
+      end
+      true
+    end
+
+    # An interned (frozen) key: data objects repeat the same few keys.
+    #: (IO::Buffer, Integer, Integer) -> String
+    def key(b, p, n)
+      keys = @keys
+      i = 0
+      first = n > 0 ? b.get_value(:U8, p) : -1
+      while i < keys.size
+        k = keys[i]
+        return k if k.bytesize == n && (n == 0 || k.getbyte(0) == first) && same?(b, p, n, k)
+        i += 1
+      end
+      k = b.get_string(p, n).force_encoding(Encoding::UTF_8).freeze
+      @keys << k if @keys.size < KEYS_MAX
+      k
+    end
+
+    # The envelope [p, e): true when it is a "message" command this
+    # scanner can take whole.
+    #: (IO::Buffer, Integer, Integer) -> bool
+    def message(b, p, e)
+      i = p
+      i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
+      return false unless i < e && b.get_value(:U8, i) == 123 # {
+      i += 1
+      cmd = false
+      data = false
+      @id_off = -1
+      while true
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
+        return false unless i < e && b.get_value(:U8, i) == 34 # "
+        ks = i + 1
+        i = ks
+        while i < e
+          c = b.get_value(:U8, i)
+          break if c == 34
+          return false if c == 92 || c >= 128 || c < 32
+          i += 1
+        end
+        return false unless i < e
+        kn = i - ks
+        i += 1
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
+        return false unless i < e && b.get_value(:U8, i) == 58 # :
+        i += 1
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
+        return false unless i < e && b.get_value(:U8, i) == 34 # string values only
+        vs = i + 1
+        if kn == 4 && same?(b, ks, 4, "data")
+          # Parsed in place: the data object's own scan finds the end.
+          i = data_object(b, vs, e)
+          return false if i < 0
+          data = true
+        else
+          i = vs
+          while i < e
+            c = b.get_value(:U8, i)
+            break if c == 34
+            return false if c >= 128 || c < 32
+            if c == 92 # an escape: a valid one, skipped
+              i = escape_end(b, i + 1, e)
+              return false if i < 0
+            else
+              i += 1
+            end
+          end
+          return false unless i < e
+          vn = i - vs
+          i += 1
+          if kn == 7 && same?(b, ks, 7, "command")
+            return false unless same?(b, vs, vn, "message")
+            cmd = true
+          elsif kn == 10 && same?(b, ks, 10, "identifier")
+            @id_off = vs
+            @id_len = vn
+          else
+            return false
+          end
+        end
+        i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
+        return false unless i < e
+        c = b.get_value(:U8, i)
+        i += 1
+        next if c == 44 # ,
+        return false unless c == 125 # }
+        break
+      end
+      ws(b, i, e) == e && cmd && data && @id_off >= 0
+    end
+
+    # The escape whose letter is at i: answers the offset after it, or -1.
+    #: (IO::Buffer, Integer, Integer) -> Integer
+    def escape_end(b, i, e)
+      return -1 unless i < e
+      c = b.get_value(:U8, i)
+      if c == 117 # \uXXXX
+        return -1 unless i + 4 < e
+        k = 1
+        while k <= 4
+          h = b.get_value(:U8, i + k)
+          return -1 unless (h >= 48 && h <= 57) || (h >= 97 && h <= 102) || (h >= 65 && h <= 70)
+          k += 1
+        end
+        return i + 5
+      end
+      return i + 1 if c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116
+      -1
+    end
+
+    # Spaces inside the data string (other whitespace would be escaped).
+    #: (IO::Buffer, Integer, Integer) -> Integer
+    def sp(b, i, e)
+      i += 1 while i < e && b.get_value(:U8, i) == 32
+      i
+    end
+
+    # A \"-quoted name or value with no other escapes and plain ASCII:
+    # answers the offset of its closing backslash, or -1.
+    #: (IO::Buffer, Integer, Integer) -> Integer
+    def inner_string_end(b, i, e)
+      while i < e
+        c = b.get_value(:U8, i)
+        if c == 92
+          return i + 1 < e && b.get_value(:U8, i + 1) == 34 ? i : -1
+        end
+        return -1 if c >= 128 || c < 32 || c == 34 # a bare quote ends the data string
+        i += 1
+      end
+      -1
+    end
+
+    # The data string from just after its opening quote, still escaped: a
+    # flat object whose quotes appear as \". Fills @data and @action and
+    # answers the offset just past the string's closing quote (-1: not a
+    # shape this scanner takes).
+    #: (IO::Buffer, Integer, Integer) -> Integer
+    def data_object(b, p, e)
+      i = p
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+      return -1 unless i < e && b.get_value(:U8, i) == 123
+      h = CableScanner.table
+      i += 1
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+      if i < e && b.get_value(:U8, i) == 125
+        i += 1
+      else
+        while true
+          # key: \"name\"
+          return -1 unless i + 1 < e && b.get_value(:U8, i) == 92 && b.get_value(:U8, i + 1) == 34
+          ks = i + 2
+          i = inner_string_end(b, ks, e)
+          return -1 if i < 0
+          k = key(b, ks, i - ks)
+          i += 2
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+          return -1 unless i < e && b.get_value(:U8, i) == 58
+          i += 1
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+          return -1 unless i < e
+          c = b.get_value(:U8, i)
+          if c == 92 # a string
+            return -1 unless i + 1 < e && b.get_value(:U8, i + 1) == 34
+            vs = i + 2
+            i = inner_string_end(b, vs, e)
+            return -1 if i < 0
+            h[k] = b.get_string(vs, i - vs).force_encoding(Encoding::UTF_8)
+            i += 2
+          elsif c == 45 || (c >= 48 && c <= 57) # an integer
+            neg = c == 45
+            i += 1 if neg
+            ds = i
+            while i < e
+              d = b.get_value(:U8, i)
+              break unless d >= 48 && d <= 57
+              i += 1
+            end
+            nd = i - ds
+            return -1 if nd == 0 || nd > 19 || (nd > 1 && b.get_value(:U8, ds) == 48)
+            # (String#to_i, not a digit loop: Spinel types a value grown
+            # n * 10 + d in a loop as a Bignum.) 19 digits fit only up to
+            # 2**63 - 1; same-length digit strings compare as numbers.
+            digits = b.get_string(ds, nd)
+            return -1 if nd == 19 && digits > "9223372036854775807"
+            n = digits.to_i
+            if i < e
+              d = b.get_value(:U8, i)
+              return -1 if d == 46 || d == 101 || d == 69 # a float: the generic path
+            end
+            h[k] = neg ? -n : n
+          elsif c == 116 && i + 3 < e && same?(b, i, 4, "true")
+            h[k] = true
+            i += 4
+          elsif c == 102 && i + 4 < e && same?(b, i, 5, "false")
+            h[k] = false
+            i += 5
+          elsif c == 110 && i + 3 < e && same?(b, i, 4, "null")
+            h[k] = nil
+            i += 4
+          else
+            return -1
+          end
+          i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+          return -1 unless i < e
+          c = b.get_value(:U8, i)
+          i += 1
+          if c == 44
+            i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+            next
+          end
+          return -1 unless c == 125
+          break
+        end
+      end
+      i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
+      return -1 unless i < e && b.get_value(:U8, i) == 34 # the data string's closing quote
+      a = h["action"]
+      if a.nil?
+        @action = ""
+      elsif a.is_a?(String)
+        @action = a
+      else
+        return -1 # data["action"].to_s: the generic path
+      end
+      @data = h
+      i + 1
+    end
   end
 end

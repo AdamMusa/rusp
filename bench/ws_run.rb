@@ -47,6 +47,19 @@ def rss_mb(pids)
   `ps -o rss= -p #{pids.join(",")} 2>/dev/null`.split.sum(&:to_i) / 1024.0
 end
 
+# RSS once it has stopped moving (a server that forks workers, or warms up
+# after its port opens, is measured idle, not half-booted).
+def settled_rss(pid)
+  prev = rss_mb(tree(pid))
+  10.times do
+    sleep 0.5
+    cur = rss_mb(tree(pid))
+    return cur if (cur - prev).abs < 0.2
+    prev = cur
+  end
+  prev
+end
+
 def wsload(port, *args)
   IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{port}", *args], err: [:child, :out], &:read).force_encoding("UTF-8")
 end
@@ -65,6 +78,7 @@ SERVERS.reject! do |s|
   missing
 end
 
+LOAD_BEFORE = `sysctl -n vm.loadavg 2>/dev/null`.strip
 rows = {}
 SERVERS.each do |s|
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
@@ -113,13 +127,13 @@ SERVERS.each do |s|
     end
   end
   sleep 1
-  r[:idle] = rss_mb(tree(pid))
+  r[:idle] = settled_rss(pid)
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
   sleep 1 while `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 2000
-  hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "8s"], err: [:child, :out])
+  hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "12s"], err: [:child, :out])
   Timeout.timeout(120) { sleep 0.2 until (hold.gets.to_s.include?("holding")) }
   sleep 1
-  r[:held] = rss_mb(tree(pid))
+  r[:held] = settled_rss(pid)
   r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
   $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
   hold.read
@@ -144,7 +158,9 @@ File.open(OUT, "w") do |f|
   f.puts
   f.puts "#{cpu}, #{`sysctl -n hw.ncpu`.strip} cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, " \
          "#{DUR}s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and " \
-         "re-serializes it. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+         "re-serializes it. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}; load average " \
+         "#{LOAD_BEFORE} at the start, #{`sysctl -n vm.loadavg 2>/dev/null`.strip} at the end (other work on the machine skews " \
+         "throughput far more than CPU per message)."
   f.puts
   f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
   f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"

@@ -573,27 +573,30 @@ module Facet
 
     # A client message to a channel: a trace of its own (not for the
     # dashboard's own refreshes).
-    def self.message_start(ch, data)
+    #: (Facet::Channel, String) -> void
+    def self.message_start(ch, action)
       quiet = ch.facet_tm_quiet?
       $facet_tm_quiet = quiet
       return if quiet
       name = ch.class.name.to_s
       TelemetryNative.facet_tm_cable(8, name)
-      TelemetryNative.facet_tm_msg_begin(name, data["action"].to_s)
+      TelemetryNative.facet_tm_msg_begin(name, action)
     end
 
-    def self.message_stop(ch, data)
+    #: (Facet::Channel, String) -> void
+    def self.message_stop(ch, action)
       if $facet_tm_quiet
         $facet_tm_quiet = false
         return
       end
+      return if TelemetryNative.facet_tm_active == 0
       TelemetryNative.facet_tm_msg_end(0)
       return unless WATCH[CABLE_MESSAGE]
       m = Telemetry.floats(nil)
       m["duration"] = TelemetryNative.facet_tm_last_dur / 1000.0
       meta = Params.table
       meta["channel"] = ch.class.name.to_s
-      meta["action"] = data["action"].to_s
+      meta["action"] = action
       dispatch(CABLE_MESSAGE, m, meta)
     end
 
