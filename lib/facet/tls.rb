@@ -355,7 +355,12 @@ module Facet
         transcript = ch.dup
 
         # ServerHello
-        sh = next_message
+        sh = begin
+          next_message
+        rescue Error => e
+          raise e unless e.message.include?("alert")
+          raise Error, "#{e.message} (Facet's client needs TLS 1.3 with X25519 and AES-GCM)"
+        end
         raise Error, "expected ServerHello" unless sh.getbyte(0) == 2
         b = sh.byteslice(4, sh.bytesize - 4).to_s
         raise Error, "malformed ServerHello" if b.bytesize < 38

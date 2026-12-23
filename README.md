@@ -94,7 +94,7 @@ end
 | Sessions & security | cookies (signed and encrypted, AES-GCM), encrypted session cookie, flash, CSRF protection (`protect_from_forgery`, including Sec-Fetch-Site checks), HTTP basic/digest auth, security headers and CSP, host allow-list, bcrypt passwords, encrypted credentials, constant-time token checks, HTML escaping by default, request smuggling (CL+TE) rejected, header/body limits | |
 | Files & HTTP | multipart uploads, Active Storage-style attachments (`has_one_attached`/`has_many_attached`, disk storage, signed URLs, image variants), `respond_to` content negotiation, range requests, an outbound HTTP/HTTPS client (`Facet::HTTP.get/post/...`) | See [docs/http-and-files.md](docs/http-and-files.md). |
 | Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
-| Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
+| Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP (STARTTLS or implicit TLS through Facet's own TLS 1.3 client) | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
 | WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through shared-memory rings (no Redis). The channel registry and action dispatch are generated code (no `const_get`/`send`). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. |
@@ -378,6 +378,32 @@ type inference. A few of its rules shape Facet's design:
   can widen unrelated methods that share a name; inline RBS pins
   (`#: (String) -> Integer`) keep the hot path monomorphic.
 
+### Facet over the OS
+
+Facet's own Ruby does the work, calling the OS directly through Spinel's
+FFI (`ffi_func`; the `ffi_source` C is glue to OS APIs plus the crypto
+kernels: AES, GHASH, bcrypt, the hashes). lib/ loads no Spinel package and
+links no C library but one (`test/framework_rules_feature_test.rb` fails
+on any `require` of anything but Facet's own files):
+
+| Need | Facet's | Over |
+|---|---|---|
+| JSON | `lib/facet/json.rb` (parser + generator, Ruby) | nothing |
+| Base64 | `lib/facet/base64.rb` (Ruby) | nothing |
+| SHA-1/256/384/512, MD5 | `lib/facet/digest.rb` | CommonCrypto on macOS; portable C elsewhere |
+| random bytes, tokens, UUIDs | `lib/facet/secure_random.rb` | `arc4random_buf` (macOS/BSD), `getrandom(2)` (Linux) |
+| AES-GCM, HMAC, HKDF | `lib/facet/crypto.rb` | CommonCrypto AES on macOS; portable AES elsewhere |
+| sockets (HTTP client, SMTP) | `lib/facet/net.rb` | getaddrinfo, non-blocking connect, poll(2) |
+| server sockets, kqueue/epoll | `lib/facet/native.rb` | the syscalls |
+| TLS 1.3 client | `lib/facet/tls.rb`, `x509.rb`, `x25519.rb` (Ruby) | the system CA bundle |
+| shared-state lock (opt-in threads) | `lib/facet/threads.rb` | Ruby's core Mutex (Spinel's scheduler must see the wait) |
+| database | `lib/facet/sqlite.rb` | **the one embedded C library**: SQLite, vendored in `vendor/sqlite` |
+
+Application code still writes `JSON.parse`, `Digest::SHA256`,
+`SecureRandom.hex` and `Base64`: lib/facet.rb points those names at
+Facet's modules. (The `facet` CLI, a build tool that never ships inside an
+app, still uses Spinel's `yaml` package to read `config/locales/*.yml`.)
+
 ## Status and roadmap
 
 Facet is an experiment, not a production framework. It covers a large
@@ -388,7 +414,8 @@ yet:
   detection, `relation.extending` and association extensions (they add
   methods at run time, which Spinel cannot compile)
 * HTTP/2, TLS termination (put a proxy such as Caddy or nginx in front),
-  WebSocket compression (permessage-deflate)
+  WebSocket compression (permessage-deflate); the outbound TLS client is
+  TLS 1.3 only (X25519, AES-GCM; no resumption, no revocation checks)
 * Streaming responses and streaming large request bodies to disk (only
   multipart file parts go to temp files)
 * An interactive console (`facet console` is disabled; `facet runner`
@@ -403,7 +430,14 @@ compiler optimizes it as one unit).
 
 ```
 lib/facet.rb            entry point, Facet.run
-lib/facet/native.rb     FFI: sockets, kqueue/epoll (the only C glue)
+lib/facet/native.rb     FFI: server sockets, kqueue/epoll, signals
+lib/facet/net.rb        FFI: outbound TCP (getaddrinfo, connect, poll)
+lib/facet/json.rb       JSON parser and generator
+lib/facet/base64.rb     Base64 (standard and URL-safe)
+lib/facet/digest.rb     SHA-1/256/384/512, MD5 (CommonCrypto / portable C)
+lib/facet/secure_random.rb  random bytes from the OS
+lib/facet/crypto.rb     AES-GCM, HMAC, HKDF
+lib/facet/tls.rb        TLS 1.3 client; x509.rb certificates, RSA/ECDSA; x25519.rb
 lib/facet/request.rb    HTTP/1.x parser, Request
 lib/facet/response.rb   Response serialization
 lib/facet/router.rb     routing DSL, trie, inflections
@@ -413,11 +447,12 @@ lib/facet/app.rb        boot-time resolution, dispatch, error mapping
 lib/facet/server.rb     event loop, worker, supervisor
 lib/facet/record.rb     ORM, validations, associations, migrations
 lib/facet/jobs.rb       durable background jobs
-lib/facet/mailer.rb     mailers
+lib/facet/mailer.rb     mailers, SMTP (STARTTLS)
 lib/facet/cable.rb      WebSockets, channels, broadcast hub records
 lib/facet/api.rb        CORS, rate limiting, API-only errors
 lib/facet/tokens.rb     personal access tokens (Sanctum-style)
 lib/facet/threads.rb    opt-in: several event loops per process
+lib/facet/sqlite.rb     the SQLite binding (vendor/sqlite: the one embedded C library)
 lib/facet/telemetry*.rb events, metrics, traces (shared memory), Prometheus, OTLP
 lib/facet/dashboard*.rb /facet/dashboard and the job monitor
 lib/facet/admin*.rb     the admin panel (cli/admin.rb generates its dispatch)

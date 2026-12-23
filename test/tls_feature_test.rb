@@ -1,0 +1,328 @@
+# Facet's TLS 1.3 client (lib/facet/tls.rb, x509.rb, x25519.rb), the HTTP
+# client over it, and the mailer's STARTTLS, against local servers that
+# use a throwaway CA made here (CRuby's OpenSSL is only the other side of
+# the wire and the certificate factory):
+#
+# - handshakes with AES-128-GCM and AES-256-GCM, RSA and ECDSA (P-256,
+#   P-384) server keys, an intermediate CA, RSA-PSS and ECDSA certificate
+#   signatures, an IP-address certificate;
+# - refusals: an expired certificate, a wrong host, an untrusted
+#   (self-signed) server, a missing intermediate, a CA certificate without
+#   the CA flag, a server that only speaks TLS 1.2;
+# - Facet::HTTP.get over https, and SMTP STARTTLS delivery (plus a server
+#   whose certificate does not verify, which must not get the message);
+# - with FACET_TLS_NETWORK=1, a few public HTTPS sites (skipped otherwise).
+#
+#   ruby test/tls_feature_test.rb
+require "minitest/autorun"
+require "openssl"
+require "socket"
+require "tmpdir"
+require "timeout"
+require "fileutils"
+
+ROOT = File.expand_path("..", __dir__)
+SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
+BASE = (ENV["FACET_TEST_PORT"] || (7600 + rand(100))).to_i
+DIR = Dir.mktmpdir("facet-tls")
+BIN = File.join(ROOT, "build/tls_client")
+
+module PKI
+  NOW = Time.now
+
+  def self.cert(cn, key, issuer: nil, issuer_key: nil, ca: false, san: nil, digest: "SHA256",
+                not_before: NOW - 3600, not_after: NOW + 86_400 * 30, ca_flag: ca)
+    c = OpenSSL::X509::Certificate.new
+    c.version = 2
+    c.serial = rand(2**62)
+    c.subject = OpenSSL::X509::Name.parse("/CN=#{cn}")
+    c.issuer = issuer ? issuer.subject : c.subject
+    c.public_key = key
+    c.not_before = not_before
+    c.not_after = not_after
+    ef = OpenSSL::X509::ExtensionFactory.new
+    ef.subject_certificate = c
+    ef.issuer_certificate = issuer || c
+    if ca
+      c.add_extension(ef.create_extension("basicConstraints", ca_flag ? "CA:TRUE" : "CA:FALSE", true))
+      c.add_extension(ef.create_extension("keyUsage", "keyCertSign,cRLSign", true))
+    else
+      c.add_extension(ef.create_extension("basicConstraints", "CA:FALSE", false))
+      c.add_extension(ef.create_extension("keyUsage", "digitalSignature,keyEncipherment", true))
+      c.add_extension(ef.create_extension("extendedKeyUsage", "serverAuth", false))
+      c.add_extension(ef.create_extension("subjectAltName", san, false)) if san
+    end
+    c.sign(issuer_key || key, OpenSSL::Digest.new(digest))
+    c
+  end
+
+  ROOT_KEY = OpenSSL::PKey::RSA.new(2048)
+  ROOT = cert("Facet TLS Test Root", ROOT_KEY, ca: true)
+  ROOT_EC_KEY = OpenSSL::PKey::EC.generate("secp384r1")
+  ROOT_EC = cert("Facet TLS Test Root EC", ROOT_EC_KEY, ca: true, digest: "SHA384")
+  INTER_KEY = OpenSSL::PKey::EC.generate("prime256v1")
+  INTER = cert("Facet TLS Test Intermediate", INTER_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true)
+  SAN = "DNS:localhost,DNS:*.facet.test,IP:127.0.0.1"
+  LEAF_KEY = OpenSSL::PKey::RSA.new(2048)
+  LEAF = cert("localhost", LEAF_KEY, issuer: INTER, issuer_key: INTER_KEY, san: SAN)
+  LEAF_EC_KEY = OpenSSL::PKey::EC.generate("prime256v1")
+  LEAF_EC = cert("localhost", LEAF_EC_KEY, issuer: ROOT_EC, issuer_key: ROOT_EC_KEY, san: SAN, digest: "SHA384")
+  LEAF_384_KEY = OpenSSL::PKey::EC.generate("secp384r1")
+  LEAF_384 = cert("localhost", LEAF_384_KEY, issuer: ROOT, issuer_key: ROOT_KEY, san: SAN, digest: "SHA512")
+  EXPIRED = cert("localhost", LEAF_KEY, issuer: ROOT, issuer_key: ROOT_KEY, san: SAN,
+                 not_before: NOW - 86_400 * 400, not_after: NOW - 86_400 * 30)
+  WRONG = cert("other.example", LEAF_KEY, issuer: ROOT, issuer_key: ROOT_KEY, san: "DNS:other.example")
+  SELF_KEY = OpenSSL::PKey::RSA.new(2048)
+  SELF = cert("localhost", SELF_KEY, san: SAN)
+  NOTCA_KEY = OpenSSL::PKey::RSA.new(2048)
+  NOTCA = cert("Not A CA", NOTCA_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true, ca_flag: false)
+  UNDER_NOTCA = cert("localhost", LEAF_KEY, issuer: NOTCA, issuer_key: NOTCA_KEY, san: SAN)
+
+  BUNDLE = File.join(DIR, "roots.pem")
+  File.write(BUNDLE, ROOT.to_pem + ROOT_EC.to_pem)
+end
+
+# A TLS server on `port` answering every request with a small HTTP response.
+def tls_server(port, cert, key, chain: [], suites: nil, max: OpenSSL::SSL::TLS1_3_VERSION, min: OpenSSL::SSL::TLS1_2_VERSION)
+  ctx = OpenSSL::SSL::SSLContext.new
+  ctx.cert = cert
+  ctx.key = key
+  ctx.extra_chain_cert = chain unless chain.empty?
+  ctx.min_version = min
+  ctx.max_version = max
+  ctx.ciphersuites = suites if suites
+  tcp = TCPServer.new("127.0.0.1", port)
+  ssl = OpenSSL::SSL::SSLServer.new(tcp, ctx)
+  ssl.start_immediately = true
+  Thread.new do
+    loop do
+      s = begin
+        ssl.accept
+      rescue OpenSSL::SSL::SSLError, SystemCallError, IOError
+        next unless tcp.closed?
+        break
+      end
+      Thread.new(s) do |c|
+        begin
+          c.gets
+          nil while (h = c.gets) && h != "\r\n"
+          body = "hello over #{c.cipher[0]}"
+          c.write("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+        rescue StandardError
+          nil
+        ensure
+          c.close rescue nil
+        end
+      end
+    end
+  end
+  tcp
+end
+
+PORTS = {}
+def server(name, *args, **kw)
+  PORTS[name] = BASE + PORTS.size
+  tls_server(PORTS[name], *args, **kw)
+end
+
+server(:chain, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER])
+server(:aes256, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], suites: "TLS_AES_256_GCM_SHA384")
+server(:aes128, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], suites: "TLS_AES_128_GCM_SHA256")
+server(:ec, PKI::LEAF_EC, PKI::LEAF_EC_KEY)
+server(:ec384, PKI::LEAF_384, PKI::LEAF_384_KEY)
+server(:expired, PKI::EXPIRED, PKI::LEAF_KEY)
+server(:wrong, PKI::WRONG, PKI::LEAF_KEY)
+server(:self, PKI::SELF, PKI::SELF_KEY)
+server(:nochain, PKI::LEAF, PKI::LEAF_KEY)
+server(:notca, PKI::UNDER_NOTCA, PKI::LEAF_KEY, chain: [PKI::NOTCA])
+server(:tls12, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: OpenSSL::SSL::TLS1_2_VERSION)
+
+# A small SMTP server with STARTTLS; what it received, per connection.
+SMTP_LOG = Queue.new
+def smtp_server(port, cert, key, chain)
+  ctx = OpenSSL::SSL::SSLContext.new
+  ctx.cert = cert
+  ctx.key = key
+  ctx.extra_chain_cert = chain unless chain.empty?
+  ctx.min_version = OpenSSL::SSL::TLS1_3_VERSION
+  tcp = TCPServer.new("127.0.0.1", port)
+  Thread.new do
+    loop do
+      c = tcp.accept rescue break
+      Thread.new(c) do |raw|
+        io = raw
+        got = { tls: false, data: +"", auth: nil }
+        begin
+          io.write("220 test ESMTP\r\n")
+          while (line = io.gets)
+            cmd = line.strip
+            case cmd
+            when /\AEHLO/i
+              io.write(got[:tls] ? "250-test\r\n250 AUTH PLAIN\r\n" : "250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+            when /\ASTARTTLS/i
+              io.write("220 go ahead\r\n")
+              s = OpenSSL::SSL::SSLSocket.new(raw, ctx)
+              s.sync_close = true
+              s.accept
+              io = s
+              got[:tls] = true
+            when /\AAUTH PLAIN (.*)/i
+              got[:auth] = Regexp.last_match(1).unpack1("m").split("\0")
+              io.write("235 ok\r\n")
+            when /\ADATA/i
+              io.write("354 go\r\n")
+              while (l = io.gets) && l != ".\r\n"
+                got[:data] << l
+              end
+              io.write("250 queued\r\n")
+            when /\AQUIT/i
+              io.write("221 bye\r\n")
+              break
+            else
+              io.write("250 ok\r\n")
+            end
+          end
+        rescue StandardError => e
+          got[:error] = e.message
+        ensure
+          SMTP_LOG << got
+          io.close rescue nil
+        end
+      end
+    end
+  end
+  tcp
+end
+PORTS[:smtp] = BASE + PORTS.size
+smtp_server(PORTS[:smtp], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER])
+PORTS[:smtp_bad] = BASE + PORTS.size
+smtp_server(PORTS[:smtp_bad], PKI::SELF, PKI::SELF_KEY, [])
+
+# The Spinel-compiled client: raw TLS, Facet::HTTP, and the mailer.
+src = File.join(ROOT, "build/tls_client.rb")
+FileUtils.mkdir_p(File.dirname(src))
+File.write(src, <<~RUBY)
+  require_relative #{File.join(ROOT, "lib/facet").dump}
+  require_relative #{File.join(ROOT, "lib/facet/record").dump}
+  require_relative #{File.join(ROOT, "lib/facet/jobs").dump}
+  require_relative #{File.join(ROOT, "lib/facet/mailer").dump}
+  require_relative #{File.join(ROOT, "lib/facet/http_client").dump}
+  cmd = ARGV[0].to_s
+  begin
+    if cmd == "tls"
+      sock = Facet::TCPClient.connect(ARGV[1].to_s, ARGV[2].to_i, 10.0)
+      begin
+        tls = Facet::TLS::Connection.handshake(sock, ARGV[3].to_s, Facet::TLS.trust_store)
+        tls.write("GET / HTTP/1.1\\r\\nHost: " + ARGV[3].to_s + "\\r\\nConnection: close\\r\\n\\r\\n")
+        out = "".b
+        while (c = tls.read_some)
+          out << c
+        end
+        tls.close
+        puts "OK " + out.lines.first.to_s.strip + " | " + out.split("\\r\\n\\r\\n", 2)[1].to_s
+      ensure
+        sock.close
+      end
+    elsif cmd == "get"
+      r = Facet::HTTP.get(ARGV[1].to_s, timeout: 10)
+      puts "OK " + r.status.to_s + " " + r.body
+    elsif cmd == "smtp"
+      Facet::Mailer.smtp(Facet::Message.new("app@example.com", "ada@example.com", "Hi", "Hello over TLS", "text/plain"))
+      puts "OK sent"
+    end
+  rescue Facet::TLS::Error, Facet::HTTP::Error, Facet::Error, Facet::Net::Error => e
+    puts "ERROR " + e.message
+  end
+RUBY
+sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
+FileUtils.rm_f(BIN)
+log = File.join(DIR, "compile.log")
+unless system(SPINEL, src, "-o", BIN, "--link", sqlite, out: log, err: log)
+  abort "tls_feature_test: compiling the client failed:\n" + File.read(log).lines.last(30).join
+end
+
+class TLSFeatureTest < Minitest::Test
+  def client(*args, env: {})
+    out = IO.popen({ "SSL_CERT_FILE" => PKI::BUNDLE }.merge(env), [BIN, *args.map(&:to_s)], err: [:child, :out], &:read)
+    out.force_encoding(Encoding::UTF_8).scrub.strip
+  end
+
+  def tls(name, host = "localhost")
+    client("tls", "127.0.0.1", PORTS[name], host)
+  end
+
+  def test_handshake_through_an_intermediate_rsa_leaf
+    out = tls(:chain)
+    assert_match(/\AOK HTTP\/1.1 200 OK \| hello over TLS_AES_/, out)
+  end
+
+  def test_both_aes_gcm_suites
+    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_256_GCM_SHA384", tls(:aes256)
+    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_128_GCM_SHA256", tls(:aes128)
+  end
+
+  def test_ecdsa_leaves
+    assert_match(/\AOK .*hello over/, tls(:ec))
+    assert_match(/\AOK .*hello over/, tls(:ec384))
+  end
+
+  def test_ip_address_and_wildcard_names
+    assert_match(/\AOK /, client("tls", "127.0.0.1", PORTS[:chain], "127.0.0.1"))
+    assert_match(/\AOK /, tls(:chain, "api.facet.test"))
+    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:chain, "a.b.facet.test"))
+  end
+
+  def test_expired_certificate_is_refused
+    assert_match(/\AERROR certificate verify failed: certificate expired/, tls(:expired))
+  end
+
+  def test_wrong_host_is_refused
+    assert_match(/\AERROR certificate verify failed: certificate is for other.example, not localhost/, tls(:wrong))
+  end
+
+  def test_untrusted_and_incomplete_chains_are_refused
+    assert_match(/\AERROR certificate verify failed: unable to get local issuer certificate/, tls(:self))
+    assert_match(/\AERROR certificate verify failed: unable to get local issuer certificate/, tls(:nochain))
+    assert_match(/\AERROR certificate verify failed: Not A CA is not a CA/, tls(:notca))
+    # the right chain, but a trust store without its root
+    other = File.join(DIR, "other.pem")
+    File.write(other, PKI::ROOT_EC.to_pem)
+    assert_match(/\AERROR certificate verify failed/, client("tls", "127.0.0.1", PORTS[:chain], "localhost", env: { "SSL_CERT_FILE" => other }))
+  end
+
+  def test_tls_1_2_only_server_is_refused
+    assert_match(/\AERROR .*protocol_version/, tls(:tls12))
+  end
+
+  def test_http_client_over_https
+    assert_match(/\AOK 200 hello over TLS_AES/, client("get", "https://localhost:#{PORTS[:chain]}/x"))
+    assert_match(/\AERROR TLS handshake with 127.0.0.1 failed: certificate verify failed: certificate expired/,
+                 client("get", "https://127.0.0.1:#{PORTS[:expired]}/"))
+  end
+
+  def test_smtp_starttls
+    SMTP_LOG.clear
+    env = { "SMTP_HOST" => "localhost", "SMTP_PORT" => PORTS[:smtp].to_s, "SMTP_USER" => "u", "SMTP_PASSWORD" => "pw" }
+    assert_equal "OK sent", client("smtp", env: env)
+    got = Timeout.timeout(5) { SMTP_LOG.pop }
+    assert got[:tls], "the session switched to TLS"
+    assert_equal ["", "u", "pw"], got[:auth], "AUTH went over TLS"
+    assert_includes got[:data], "Hello over TLS"
+    # a server whose certificate does not verify gets no credentials and no message
+    SMTP_LOG.clear
+    out = client("smtp", env: env.merge("SMTP_PORT" => PORTS[:smtp_bad].to_s))
+    assert_match(/\AERROR SMTP: TLS with localhost failed: certificate verify failed/, out)
+    bad = Timeout.timeout(5) { SMTP_LOG.pop }
+    assert_nil bad[:auth]
+    assert_equal "", bad[:data]
+  end
+
+  def test_public_sites
+    skip "set FACET_TLS_NETWORK=1 to try public HTTPS sites" unless ENV["FACET_TLS_NETWORK"] == "1"
+    %w[example.com www.google.com github.com letsencrypt.org].each do |h|
+      out = IO.popen([BIN, "tls", h, "443", h], err: [:child, :out], &:read).force_encoding(Encoding::UTF_8).scrub
+      assert_match(/\AOK HTTP\/1.1 [23]\d\d /, out, h)
+    end
+  end
+end

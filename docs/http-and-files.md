@@ -204,9 +204,11 @@ Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Stric
   (comma-separated). Encrypted cookies, signed cookies and storage URLs
   made with an old secret are still accepted, and a session read this way
   is re-encrypted under the current secret.
-* The AES-GCM implementation is Facet's own (`lib/facet/crypto.rb`),
-  because loading Spinel's `openssl` package links the threaded runtime,
-  which costs every request about 0.8 µs. On macOS the AES block cipher
+* The AES-GCM implementation is Facet's own (`lib/facet/crypto.rb`), as
+  is everything else Facet needs (JSON, Base64, digests, random bytes,
+  sockets, TLS: see "Facet over the OS" in the README); no Spinel package
+  is loaded (loading `openssl` alone would link the threaded runtime,
+  which costs every request about 0.8 µs). On macOS the AES block cipher
   is CommonCrypto (hardware AES). Elsewhere it's a portable table-based
   AES. The GCM mode and GHASH (a constant-time multiply) are in the same
   file. The test suite decrypts and forges cookies with OpenSSL to check
@@ -238,8 +240,21 @@ Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 ```
 
-* HTTPS runs through Spinel's openssl package and verifies the peer and
-  the hostname against the system trust store.
+* HTTPS runs through Facet's own TLS 1.3 client (`lib/facet/tls.rb`,
+  `x509.rb`, `x25519.rb`, all Ruby): X25519 key exchange,
+  TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384, the server's chain
+  verified up to a root of the system trust store (`/etc/ssl/cert.pem` on
+  macOS, the distribution's CA bundle on Linux; `SSL_CERT_FILE` names
+  another), with validity dates, CA constraints, name constraints and the
+  hostname (subjectAltName, IP addresses included) checked, and its
+  ECDSA (P-256/P-384) or RSA-PSS CertificateVerify signature and Finished
+  MAC verified before anything is sent. Not supported: TLS 1.2 servers,
+  servers without X25519 or AES-GCM (ChaCha20-only, FIPS-mode P-256-only),
+  client certificates, session resumption, revocation checks (OCSP/CRL).
+  `test/tls_feature_test.rb` runs it against local servers (expired,
+  wrong-host, untrusted and incomplete chains are refused).
+* Sockets are Facet's own too (`lib/facet/net.rb`: getaddrinfo, a
+  non-blocking connect and poll(2) waits under the timeout).
 * Redirects are followed (`redirects:`, default 5). 303 becomes a GET,
   and so do 301 and 302 after a POST. 307 and 308 keep the method. The
   Authorization and Cookie headers are dropped when a redirect goes to
@@ -250,7 +265,8 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   `Facet::HTTP::TimeoutError`.
 * The client blocks the calling process. From a web worker it holds up
   that worker's event loop, so call slow services from a job. It is opt-in
-  because it links OpenSSL.
+  to keep apps that do not call out small (the TLS stack and the trust
+  store parser are about 0.3 MB of code).
 
 ## Not done (yet)
 

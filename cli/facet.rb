@@ -12,11 +12,11 @@
 #   facet routes | facet db:migrate | facet db:rollback | facet doctor
 #   facet help COMMAND     # every command
 require_relative "config"
-require "yaml"
-require "digest"
+require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
+require_relative "../lib/facet/digest"
+require_relative "../lib/facet/native"
 require_relative "../lib/facet/credentials"
 require_relative "../lib/facet/telemetry_events"
-require "socket"
 
 module FacetCLI
   CONTENT_TYPES = {
@@ -620,7 +620,7 @@ module FacetCLI
       code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
       code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
       unless ext == ".html" || url.end_with?("robots.txt") || url.end_with?("favicon.ico")
-        digest = Digest::SHA256.hexdigest(body)[0, 16]
+        digest = Facet::Digest::SHA256.hexdigest(body)[0, 16]
         dot = url.rindex(".")
         fp = dot && dot > url.rindex("/").to_i ? url[0, dot].to_s + "-" + digest + url[dot..].to_s : url + "-" + digest
         code << "Facet.fingerprint(#{url.dump}, #{fp.dump})\n"
@@ -4432,11 +4432,10 @@ module FacetCLI
   end
 
   def self.port_free?(port)
-    s = TCPServer.new("127.0.0.1", port)
-    s.close
+    fd = Facet::Native.facet_listen("127.0.0.1", port, 1)
+    return false if fd < 0
+    Facet::Native.facet_close(fd)
     true
-  rescue SystemCallError
-    false
   end
 
   # What `facet doctor` says about telemetry, the dashboard and exporters.
@@ -4461,7 +4460,7 @@ module FacetCLI
     unless cfg["otlp"].empty?
       uses_db = !Dir.glob("app/models/**/*.rb").empty? || !Dir.glob("db/migrate/*.rb").empty?
       if uses_db
-        check(true, "OpenTelemetry", "OTLP/HTTP JSON to #{cfg["otlp"]} from the job runner (links OpenSSL through facet/http_client)")
+        check(true, "OpenTelemetry", "OTLP/HTTP JSON to #{cfg["otlp"]} from the job runner (through facet/http_client)")
       else
         warn_line("OpenTelemetry", "the exporter runs in the job runner, which needs a database; #{cfg["otlp"]} gets nothing")
       end
@@ -4487,12 +4486,6 @@ module FacetCLI
     built = File.exist?(File.join(FACET_HOME, "build/sqlite/libfacet_sqlite3.a"))
     good &= check(File.exist?(sq), "SQLite (vendored)",
                   File.exist?(sq) ? (built ? "build/sqlite/libfacet_sqlite3.a" : "compiled on the first database build") : "#{sq} is missing")
-    ossl = capture(["pkg-config", "--modversion", "openssl"]).strip
-    if ossl.empty?
-      warn_line("OpenSSL", "pkg-config does not know openssl (needed for has_secure_password, tokens, credentials)")
-    else
-      check(true, "OpenSSL", ossl)
-    end
     port = (ENV["PORT"] || "3000").to_i
     if port_free?(port)
       check(true, "port #{port}", "free")
@@ -4610,7 +4603,7 @@ module FacetCLI
     "console" => "facet console\n\nNot available: see docs/tooling.md (Spinel's interpreter, Fluxpinel, cannot\nload SQLite yet). Use `facet runner 'CODE'` for one-off code.",
     "credentials:edit" => "facet credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Facet.credentials[:key].",
     "credentials:show" => "facet credentials:show\n\nPrints the decrypted credentials.",
-    "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, OpenSSL, the port, and the app's credentials key and tests.",
+    "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
     "version" => "facet version\n\nPrints Facet's version and the Spinel revision it was verified with."
   }
 

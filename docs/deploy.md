@@ -28,7 +28,7 @@ Environment (all optional except the secret):
 | `FACET_LOG`, `FACET_LOG_FORMAT=json`, `FACET_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
 | `FACET_TRUST_PROXY=1` | | use `X-Forwarded-For` for `request.remote_ip` (rate limits) -- only behind a proxy you control |
 | `FACET_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
-| `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, ... | `log` | |
+| `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `FACET_MAX_BODY_BYTES`, `FACET_MAX_HEADER_BYTES`, `FACET_MAX_CONNECTIONS`, `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`, `FACET_WRITE_TIMEOUT_MS`, `FACET_SHUTDOWN_GRACE_MS` | | |
 
 Pending migrations run once in the master before workers fork.
@@ -41,9 +41,11 @@ for) Linux: on the server itself (install Spinel at the revision in
 Facet's `SPINEL_VERSION`), in CI, or with the Dockerfile `facet new`
 writes (its first stage builds Spinel and Facet, the second holds only the
 binary). From macOS, `script/linux-test.sh` shows the whole Linux setup in
-a Colima VM. SQLite is compiled into the binary (vendor/sqlite); if the
-app uses `has_secure_password`, tokens or credentials, it needs OpenSSL 3
-(`libssl3`) at run time.
+a Colima VM. SQLite is compiled into the binary (vendor/sqlite), and the
+binary needs nothing else at run time: no OpenSSL (Facet carries its own
+AES-GCM, digests and TLS client). Apps that make HTTPS calls
+(`facet/http_client`) or send mail over STARTTLS read the system CA bundle
+(`ca-certificates` on Debian/Ubuntu; `SSL_CERT_FILE` names another file).
 
 ## systemd
 

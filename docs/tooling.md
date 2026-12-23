@@ -175,7 +175,7 @@ end
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
-| `facet doctor` | Spinel and its revision, `cc`, SQLite, OpenSSL, the port, the app's key and tests, the admin panel's resources and access rule |
+| `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console` | not available, see below |
 
 ### Rollbacks
@@ -216,8 +216,8 @@ across each other.
 Spinel's interpreter, Fluxpinel (`make fluxpinel` in the Spinel checkout;
 `spinel irb`), was evaluated at Spinel 76523c459:
 
-* `spinel irb` and `spinel run` work, and Facet's FFI (`ffi_source`) and
-  OpenSSL load in the interpreter.
+* `spinel irb` and `spinel run` work, and Facet's FFI (`ffi_source`)
+  loads in the interpreter.
 * Loading the ORM failed at `require "sqlite3"`: Spinel's sqlite3 package
   is a C extension, and the interpreter has no C-extension support
   (`undefined method '__cext_extension'`). (The ORM now uses Facet's own
@@ -312,8 +312,10 @@ reports it.
 `facet credentials:edit` creates `config/master.key` (32 random bytes, hex;
 git-ignored) on first use and opens the decrypted
 `config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
-(through Spinel's openssl package): `base64(ciphertext)--base64(iv)--base64(tag)`,
-the layout Rails uses; a wrong key or a modified file is refused. `facet
+(Facet::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
+the layout Rails uses and the one earlier OpenSSL-based Facet versions
+wrote, so existing files open unchanged (`test/unit/crypto_test.rb` opens
+one OpenSSL wrote); a wrong key or a modified file is refused. `facet
 build` embeds the encrypted file in the binary; at run time the key comes
 from `FACET_MASTER_KEY` (or `config/master.key`, or the file named by
 `FACET_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
@@ -325,7 +327,7 @@ Facet.credentials.dig(:smtp, :password)
 Facet.credentials.fetch(:stripe_key)   # raises if missing
 ```
 
-Only apps with credentials link OpenSSL for it; the default runtime does not.
+Only apps with credentials load `facet/credentials`.
 
 ## Logging, health check, .env
 

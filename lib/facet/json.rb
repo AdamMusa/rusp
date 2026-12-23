@@ -498,14 +498,37 @@ module Facet
 
     #: (untyped, ?untyped) -> String
     def self.generate(obj, opts = nil)
-      out = String.new(capacity: 128)
+      out = JSON.buffer
       JSON.emit(out, obj, 0)
+      out
+    end
+
+    # A fresh UTF-8 output String with room for a small document (one
+    # allocation instead of growing step by step).
+    #: () -> String
+    def self.buffer
+      out = +""
+      Escape.facet_reserve(out, 120)
       out
     end
 
     #: (untyped, ?untyped) -> String
     def self.dump(obj, opts = nil)
       JSON.generate(obj)
+    end
+
+    # A value inside a container: Strings and Integers without the call
+    # to emit.
+    #: (String, untyped, Integer) -> void
+    def self.value_into(out, x, depth)
+      if x.is_a?(String)
+        JSON.string_into(out, x)
+      elsif x.is_a?(Integer) && x.bit_length < 63
+        Escape.int_into(out, x)
+      else
+        JSON.emit(out, x, depth)
+      end
+      nil
     end
 
     #: (String, untyped, Integer) -> void
@@ -523,12 +546,12 @@ module Facet
         raise NestingError, "nesting of #{d} is too deep" if d > MAX_NESTING
         out << "{"
         first = true
-        v.each do |k, x|
+        v.each_pair do |k, x|
           out << "," unless first
           first = false
-          JSON.string_into(out, k.is_a?(String) ? k : k.to_s)
+          JSON.string_into(out, JSON.key_text(k))
           out << ":"
-          JSON.emit(out, x, d)
+          JSON.value_into(out, x, d)
         end
         out << "}"
       elsif v.is_a?(Array)
@@ -553,13 +576,21 @@ module Facet
         raise GeneratorError, "#{v} not allowed in JSON" unless v.finite?
         out << v.to_s
       elsif v.is_a?(Symbol)
-        JSON.string_into(out, v.to_s)
+        JSON.string_into(out, v.name)
       elsif v.respond_to?(:to_json)
         out << v.to_json.to_s
       else
         JSON.string_into(out, v.to_s)
       end
       nil
+    end
+
+    # A Hash key as text (a Symbol's own frozen name: no allocation).
+    #: (untyped) -> String
+    def self.key_text(k)
+      return k if k.is_a?(String)
+      return k.name if k.is_a?(Symbol)
+      k.to_s
     end
 
     # A JSON string literal; the bytes must be UTF-8 (a binary String is
@@ -601,7 +632,7 @@ module Facet
           out << ",\n" unless first
           first = false
           out << ("  " * d)
-          JSON.string_into(out, k.is_a?(String) ? k : k.to_s)
+          JSON.string_into(out, JSON.key_text(k))
           out << ": "
           JSON.pretty_emit(out, x, d)
         end
