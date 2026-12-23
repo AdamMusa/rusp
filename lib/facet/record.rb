@@ -26,6 +26,7 @@
 #   validator.rb           Facet::Validator (Laravel-style param validation)
 require "securerandom"
 require_relative "sqlite"
+require_relative "db_adapter"
 
 require_relative "record_errors"
 
@@ -48,7 +49,11 @@ module Facet
     STATEMENT_CACHE_LIMIT = 1000
 
     def self.path
-      @@path.empty? ? (ENV["DATABASE_PATH"] || "db/#{ENV["FACET_ENV"] || "development"}.sqlite3") : @@path
+      return @@path unless @@path.empty?
+      e = ENV["DATABASE_PATH"]
+      return e if e && !e.empty?
+      d = DB.config.database
+      DB.config.kind == 0 && !d.empty? ? d : "db/#{ENV["FACET_ENV"] || "development"}.sqlite3"
     end
 
     def self.path=(p)
@@ -71,6 +76,9 @@ module Facet
     def self.conn
       c = @@conn
       return c if c && @@pid == Native.facet_getpid
+      if DB.kind > 0
+        raise ConnectionNotEstablished, "DB.conn is the SQLite connection; this app uses #{DB.config.adapter} (use DB.execute / DB.remote)"
+      end
       p = path
       dir = File.dirname(p)
       Dir.mkdir(dir) if !dir.empty? && dir != "." && !Dir.exist?(dir) && !p.start_with?("file:")
@@ -93,6 +101,7 @@ module Facet
       @@conn = nil
       @@pid = 0
       @@depth = 0
+      DB.disconnect_remote
     end
 
     # Rows as Hashes keyed by column name (migrations, framework tables,
@@ -100,12 +109,14 @@ module Facet
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
       @@queries += 1
+      return DB.remote_execute(sql, binds) if DB.kind > 0
       synchronize { conn.execute(sql, binds) }
     end
 
     # Schema lookups (PRAGMA, sqlite_master): not counted in query_count.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.schema_query(sql, binds = [])
+      return DB.remote_execute(sql, binds) if DB.kind > 0
       synchronize { conn.execute(sql, binds) }
     end
 
@@ -115,16 +126,42 @@ module Facet
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       synchronize do
-        c = conn
-        st = c.prepare(sql)
-        st.busy = true
-        begin
-          st.bind_all(binds) unless binds.empty?
-          yield st
-        ensure
-          c.release(st)
+        if DB.kind > 0
+          # PostgreSQL / MySQL: the adapter runs the statement and buffers
+          # its rows in the same Statement class the loop below reads
+          r = DB.remote
+          st = r.prepare(sql)
+          st.busy = true
+          begin
+            begin
+              r.run(st, binds)
+            rescue ConnectionNotEstablished
+              # the server went away: a read outside a transaction is
+              # simply sent again on a new connection
+              raise unless DB.retryable?(sql)
+              DB.disconnect_remote
+              r = DB.remote
+              st = r.prepare(sql)
+              st.busy = true
+              r.run(st, binds)
+            end
+            yield st
+          ensure
+            r.release(st)
+          end
+          r.trim_cache(STATEMENT_CACHE_LIMIT)
+        else
+          c = conn
+          st = c.prepare(sql)
+          st.busy = true
+          begin
+            st.bind_all(binds) unless binds.empty?
+            yield st
+          ensure
+            c.release(st)
+          end
+          c.trim_cache(STATEMENT_CACHE_LIMIT)
         end
-        c.trim_cache(STATEMENT_CACHE_LIMIT)
       end
       DB.sql_done(sql, t0) if $facet_sql_watched
       nil
@@ -134,7 +171,7 @@ module Facet
     def self.value(sql, binds = [])
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
-      v = synchronize { conn.get_first_value(sql, binds) }
+      v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
       DB.sql_done(sql, t0) if $facet_sql_watched
       v
     end
@@ -153,23 +190,30 @@ module Facet
 
     # Rows changed by the last INSERT/UPDATE/DELETE.
     def self.changes
+      return remote.changes if DB.kind > 0
       synchronize { conn.changes }
     end
 
     def self.last_insert_row_id
+      return remote.last_insert_row_id if DB.kind > 0
       synchronize { conn.last_insert_row_id }
     end
 
     def self.columns(table)
-      schema_query("PRAGMA table_info(#{quote_name(table)})").map { |r| r["name"].to_s }
+      table_xinfo(table.to_s).select { |r| r["hidden"].to_i != 1 }.map { |r| r["name"].to_s }
     end
 
     def self.table_exists?(table)
+      return table_names.include?(table.to_s) if DB.kind > 0
       !schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table.to_s]).empty?
     end
 
     def self.transaction_depth
       @@depth
+    end
+
+    def self.reset_depth
+      @@depth = 0
     end
 
     def self.in_transaction?
@@ -185,12 +229,13 @@ module Facet
     # unless requires_new: true.)
     def self.transaction(&block)
       synchronize do
-        c = conn
+        c = DB.kind > 0 ? nil : conn
+        DB.remote if DB.kind > 0 && @@depth == 0
         depth = @@depth
         if depth == 0
-          c.exec("BEGIN IMMEDIATE")
+          DB.exec_on(c, "BEGIN IMMEDIATE")
         else
-          c.exec("SAVEPOINT facet_sp_" + depth.to_s)
+          DB.exec_on(c, "SAVEPOINT facet_sp_" + depth.to_s)
         end
         @@depth = depth + 1
         result = nil
@@ -207,10 +252,10 @@ module Facet
         end
         @@depth = depth
         if depth == 0
-          c.exec("COMMIT")
+          DB.exec_on(c, "COMMIT")
           run_commit_callbacks
         else
-          c.exec("RELEASE SAVEPOINT facet_sp_" + depth.to_s)
+          DB.exec_on(c, "RELEASE SAVEPOINT facet_sp_" + depth.to_s)
         end
         result
       end
@@ -218,11 +263,15 @@ module Facet
 
     def self.rollback_level(c, depth)
       if depth == 0
-        c.exec("ROLLBACK") unless c.autocommit?
+        if c
+          c.exec("ROLLBACK") unless c.autocommit?
+        else
+          DB.remote_rollback
+        end
         run_rollback_callbacks
       else
-        c.exec("ROLLBACK TO SAVEPOINT facet_sp_" + depth.to_s)
-        c.exec("RELEASE SAVEPOINT facet_sp_" + depth.to_s)
+        DB.exec_on(c, "ROLLBACK TO SAVEPOINT facet_sp_" + depth.to_s)
+        DB.exec_on(c, "RELEASE SAVEPOINT facet_sp_" + depth.to_s)
       end
     end
 
@@ -270,8 +319,8 @@ module Facet
 
     def self.quote(v)
       if v.nil? then "NULL"
-      elsif v == true then "1"
-      elsif v == false then "0"
+      elsif v == true then DB.kind == 1 ? "TRUE" : "1"
+      elsif v == false then DB.kind == 1 ? "FALSE" : "0"
       elsif v.is_a?(Integer) || v.is_a?(Float) then v.to_s
       else "'" + v.to_s.gsub("'", "''") + "'"
       end
@@ -354,7 +403,7 @@ module Facet
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
-      DB.schema_query("PRAGMA table_xinfo(#{DB.quote_name(table)})").each do |r|
+      DB.table_xinfo(table).each do |r|
         hid = r["hidden"].to_i
         next if hid == 1
         n = r["name"].to_s
@@ -381,7 +430,11 @@ module Facet
       @serial = @@serials
       q = DB.quote_name(table)
       @find_sql = "SELECT * FROM " + q + " WHERE \"id\" = ? LIMIT 1"
-      @by_ids_sql = "SELECT " + q + ".* FROM json_each(?) AS facet_ids CROSS JOIN " + q + " ON " + q + ".\"id\" = facet_ids.value"
+      @by_ids_sql = case DB.kind
+                    when 1 then "SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" IN (SELECT (jsonb_array_elements_text(?::jsonb))::bigint)"
+                    when 2 then "SELECT " + q + ".* FROM JSON_TABLE(?, '$[*]' COLUMNS (value BIGINT PATH '$')) AS facet_ids JOIN " + q + " ON " + q + ".\"id\" = facet_ids.value"
+                    else "SELECT " + q + ".* FROM json_each(?) AS facet_ids CROSS JOIN " + q + " ON " + q + ".\"id\" = facet_ids.value"
+                    end
       n = @names.size
       @full_mask = n >= 62 ? -1 : (1 << n) - 1
       @compiled_count = compiled.size
@@ -706,7 +759,7 @@ module Facet
     # { "title" => #<Column name="title" type=:string null=false default=nil>, ... }
     def self.columns_hash
       h = {}
-      DB.schema_query("PRAGMA table_xinfo(#{quoted_table})").each do |r|
+      DB.table_xinfo(table_name).each do |r|
         next if r["hidden"].to_i == 1
         c = Column.new(r["name"].to_s, r["type"].to_s, r["notnull"].to_i == 0, TableInfo.parse_default(r["dflt_value"]), r["pk"].to_i > 0)
         h[c.name] = c
@@ -2367,8 +2420,20 @@ module Facet
 
     # SQLite takes the write lock when a transaction begins (BEGIN
     # IMMEDIATE), so lock! is a reload inside it (no SELECT ... FOR UPDATE).
-    def lock!(_lock = true)
-      reload if persisted?
+    # PostgreSQL and MySQL reload with SELECT ... FOR UPDATE (or the clause
+    # given: lock!("FOR SHARE")).
+    def lock!(lock = true)
+      return self unless persisted?
+      return reload if DB.kind == 0
+      found = self.class.unscoped.where(id: id).limit(1).lock(lock).to_a
+      raise RecordNotFound, "Couldn't find #{self.class.name} with 'id'=#{id}" if found.empty?
+      copy_row_from(found[0])
+      m = @facet_more
+      unless m.nil?
+        m.typed_clear
+        m.orig_clear
+      end
+      facet_deserialize(false) unless ATTR_SPECS.empty?
       self
     end
 
@@ -2942,7 +3007,7 @@ module Facet
     end
 
     def tables
-      DB.schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map { |r| r["name"].to_s }
+      DB.table_names
     end
 
     def columns(t)
@@ -2958,7 +3023,7 @@ module Facet
     end
 
     def adapter_name
-      "SQLite"
+      DB.adapter_name
     end
   end
 

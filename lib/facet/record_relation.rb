@@ -22,7 +22,7 @@ module Facet
 
   # The rarely used parts of a relation.
   class RelationMore
-    attr_accessor :none, :flags, :prefix, :from, :pre_binds, :annotation, :create_with
+    attr_accessor :none, :flags, :prefix, :from, :pre_binds, :annotation, :create_with, :lock_sql
 
     def initialize
       @none = false
@@ -32,6 +32,7 @@ module Facet
       @pre_binds = []
       @annotation = ""
       @create_with = nil
+      @lock_sql = ""
     end
 
     def copy(o)
@@ -42,6 +43,7 @@ module Facet
       @pre_binds = o.pre_binds
       @annotation = o.annotation
       @create_with = o.create_with
+      @lock_sql = o.lock_sql
     end
   end
 
@@ -466,9 +468,14 @@ module Facet
 
     # SQLite has no row locks (SELECT ... FOR UPDATE): a write transaction
     # (BEGIN IMMEDIATE, what Facet.transaction starts) holds the database's
-    # write lock, so lock is accepted and changes nothing.
-    def lock(_v = true)
-      spawn
+    # write lock, so lock is accepted and changes nothing. On PostgreSQL and
+    # MySQL it is SELECT ... FOR UPDATE, or the clause given
+    # (lock("FOR SHARE SKIP LOCKED")).
+    def lock(v = true)
+      r = spawn
+      return r if DB.kind == 0 || v == false || v.nil?
+      r.more_w.lock_sql = v == true ? " FOR UPDATE" : " " + v.to_s
+      r
     end
 
     # Attributes for records this relation creates (find_or_create_by, new).
@@ -760,7 +767,7 @@ module Facet
       end
       v = if @limit >= 0 || @offset >= 0 || @page > 0
             inner = build_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1", false)
-            DB.value(prefix_sql + "SELECT COUNT(*) AS n FROM (" + inner.delete_prefix(prefix_sql) + ")", query_binds)
+            DB.value(prefix_sql + "SELECT COUNT(*) AS n FROM (" + inner.delete_prefix(prefix_sql) + ") AS facet_count", query_binds)
           else
             DB.value(build_sql("COUNT(" + expr + ") AS n", false, false), query_binds)
           end
@@ -1572,10 +1579,11 @@ module Facet
           sql << " LIMIT " << @per.to_s << " OFFSET " << ((@page - 1) * @per).to_s
         else
           sql << " LIMIT " << @limit.to_s if @limit >= 0
-          sql << " LIMIT -1" if @limit < 0 && @offset >= 0
+          sql << DB.no_limit_sql if @limit < 0 && @offset >= 0
           sql << " OFFSET " << @offset.to_s if @offset >= 0
         end
       end
+      sql << m.lock_sql if with_order && !m.nil? && !m.lock_sql.empty?
       sql << m.annotation unless m.nil? || m.annotation.empty?
       sql
     end

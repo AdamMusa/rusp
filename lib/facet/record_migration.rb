@@ -55,7 +55,7 @@ module Facet
       @columns.clear
       pk = primary_key.nil? ? "id" : primary_key.to_s
       if id == true || id.nil?
-        @columns << DB.quote_name(pk) + " INTEGER PRIMARY KEY AUTOINCREMENT"
+        @columns << DB.quote_name(pk) + " " + DB.pk_sql
       elsif id != false
         @columns << DB.quote_name(pk) + " " + TableBuilder.sql_type(id) + " PRIMARY KEY NOT NULL"
       end
@@ -79,7 +79,7 @@ module Facet
       sql += " NOT NULL" unless null
       sql += " UNIQUE" if unique
       sql += " COLLATE " + collation.to_s unless collation.nil?
-      sql += " DEFAULT " + TableBuilder.literal(default) unless default == :facet_none || default.nil?
+      sql += " DEFAULT " + TableBuilder.default_sql(type, default) unless default == :facet_none || default.nil?
       @columns << sql
       if index
         if index.is_a?(Hash)
@@ -103,7 +103,7 @@ module Facet
     def date(*n, **o);      n.each { |x| column(x, :date, **o) }; end
     def time(*n, **o);      n.each { |x| column(x, :time, **o) }; end
     def json(*n, **o);      n.each { |x| column(x, :json, **o) }; end
-    def jsonb(*n, **o);     n.each { |x| column(x, :json, **o) }; end
+    def jsonb(*n, **o);     n.each { |x| column(x, :jsonb, **o) }; end
     def binary(*n, **o);    n.each { |x| column(x, :binary, **o) }; end
     def blob(*n, **o);      n.each { |x| column(x, :binary, **o) }; end
     def uuid(*n, **o);      n.each { |x| column(x, :string, **o) }; end
@@ -128,12 +128,12 @@ module Facet
                    type: nil, default: :facet_none, **_o)
       col = n.to_s + "_id"
       if polymorphic
-        @columns << DB.quote_name(n.to_s + "_type") + " varchar" + (null ? "" : " NOT NULL")
-        @columns << DB.quote_name(col) + " INTEGER" + (null ? "" : " NOT NULL")
+        @columns << DB.quote_name(n.to_s + "_type") + " " + TableBuilder.sql_type(:string) + (null ? "" : " NOT NULL")
+        @columns << DB.quote_name(col) + " " + DB.fk_type + (null ? "" : " NOT NULL")
         index([n.to_s + "_type", col]) if index
         return
       end
-      sql = DB.quote_name(col) + " " + (type.nil? ? "INTEGER" : TableBuilder.sql_type(type))
+      sql = DB.quote_name(col) + " " + (type.nil? ? DB.fk_type : TableBuilder.sql_type(type))
       sql += " NOT NULL" unless null
       sql += " DEFAULT " + TableBuilder.literal(default) unless default == :facet_none || default.nil?
       if foreign_key
@@ -145,7 +145,12 @@ module Facet
           oo = foreign_key[:on_delete]
           od = oo unless oo.nil?
         end
-        sql += TableBuilder.references_sql(target, od)
+        if DB.kind == 2
+          # MySQL ignores REFERENCES in a column definition: a table constraint
+          @checks << "CONSTRAINT " + DB.quote_name("fk_" + @table + "_" + col) + " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, od)
+        else
+          sql += TableBuilder.references_sql(target, od)
+        end
       end
       @columns << sql
       if index
@@ -160,8 +165,9 @@ module Facet
 
     def timestamps(null: true, precision: nil, default: :facet_none, **_o)
       d = default == :facet_none || default.nil? ? "" : " DEFAULT " + TableBuilder.literal(default)
-      @columns << "\"created_at\" datetime" + (null ? "" : " NOT NULL") + d
-      @columns << "\"updated_at\" datetime" + (null ? "" : " NOT NULL") + d
+      dt = TableBuilder.sql_type(:datetime, nil, precision)
+      @columns << "\"created_at\" " + dt + (null ? "" : " NOT NULL") + d
+      @columns << "\"updated_at\" " + dt + (null ? "" : " NOT NULL") + d
     end
 
     # t.index :email, unique: true / t.index [:a, :b], name: "x", where: "deleted_at IS NULL"
@@ -202,6 +208,7 @@ module Facet
     # the schema dump reads back): varchar, TEXT, INTEGER, REAL, BOOLEAN,
     # datetime, date, time, json, BLOB.
     def self.sql_type(t, limit = nil, precision = nil, scale = nil)
+      return DB.native_type(t.to_s, limit, precision, scale) if DB.kind > 0
       case t.to_s
       when "boolean" then "BOOLEAN"
       when "integer", "references", "bigint", "primary_key" then "INTEGER"
@@ -216,10 +223,18 @@ module Facet
       end
     end
 
+    # A DEFAULT clause's value (MySQL wants an expression in parentheses
+    # for TEXT, BLOB and JSON columns).
+    def self.default_sql(type, v)
+      lit = TableBuilder.literal(v)
+      return "(" + lit + ")" if DB.kind == 2 && !lit.start_with?("(") && ["text", "json", "jsonb", "binary", "blob"].include?(type.to_s)
+      lit
+    end
+
     def self.literal(v)
       if v.is_a?(SqlLiteral) then "(" + v.sql + ")"
-      elsif v == true then "1"
-      elsif v == false then "0"
+      elsif v == true then DB.kind == 1 ? "TRUE" : "1"
+      elsif v == false then DB.kind == 1 ? "FALSE" : "0"
       elsif v.is_a?(Integer) || v.is_a?(Float) then v.to_s
       else "'" + v.to_s.gsub("'", "''") + "'"
       end
@@ -518,7 +533,7 @@ module Facet
       return record(MigrationOp.new("drop_table", name.to_s)) if @recording
       t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
       block.call(t) unless block.nil?
-      DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name)) if force
+      DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name) + (DB.kind == 1 ? " CASCADE" : "")) if force
       DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
       t.indexes.each_with_index do |cols, i|
         add_index(name, cols, unique: t.index_uniques[i], name: t.index_names[i], where: t.index_wheres[i].empty? ? nil : t.index_wheres[i])
@@ -540,9 +555,16 @@ module Facet
       return record(MigrationOp.new("drop_join_table", jt, ta, tb)) if @recording
       ca = Inflect.singularize(ta) + "_id"
       cb = Inflect.singularize(tb) + "_id"
-      DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
-                 DB.quote_name(ca) + " INTEGER NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
-                 DB.quote_name(cb) + " INTEGER NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
+      if DB.kind == 2
+        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+                   DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
+                   "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
+                   "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
+      else
+        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+                   DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
+                   DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
+      end
       add_index(jt, [ca, cb], unique: true)
       add_index(jt, cb)
       schema_changed(jt)
@@ -614,6 +636,13 @@ module Facet
       list = TableBuilder.names(cols)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list) : name.to_s
       return record(MigrationOp.new("remove_index", table.to_s, iname)) if @recording
+      if DB.kind == 2
+        # MySQL: no IF NOT EXISTS and no partial indexes
+        return nil if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+        DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + DB.quote_name(iname) +
+                   " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")")
+        return nil
+      end
       DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + DB.quote_name(iname) +
                  " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" +
                  (where.nil? ? "" : " WHERE " + where.to_s))
@@ -628,11 +657,22 @@ module Facet
         irreversible("remove_index without columns") if list.nil?
         return record(MigrationOp.new("add_index", table.to_s, iname, "", list, unique))
       end
+      if DB.kind == 2
+        DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table)) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+        return nil
+      end
       DB.execute("DROP INDEX IF EXISTS " + DB.quote_name(iname))
     end
 
     def rename_index(table, from, to)
       return record(MigrationOp.new("rename_index", table.to_s, to.to_s, from.to_s)) if @recording
+      if DB.kind == 1
+        DB.execute("ALTER INDEX " + DB.quote_name(from.to_s) + " RENAME TO " + DB.quote_name(to.to_s))
+        return nil
+      elsif DB.kind == 2
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " RENAME INDEX " + DB.quote_name(from.to_s) + " TO " + DB.quote_name(to.to_s))
+        return nil
+      end
       row = DB.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [from.to_s]).first
       return if row.nil?
       sql = row["sql"].to_s.sub(DB.quote_name(from.to_s), DB.quote_name(to.to_s))
@@ -643,6 +683,7 @@ module Facet
     def index_exists?(table, cols, name: nil, unique: nil, **_o)
       list = TableBuilder.names(cols)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list) : name.to_s
+      return DB.index_list(table.to_s).any? { |ix| ix[0] == iname } if DB.kind > 0
       !DB.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [iname]).empty?
     end
 
@@ -651,11 +692,11 @@ module Facet
       return record(MigrationOp.new("remove_reference", table.to_s, ref.to_s, "", nil, polymorphic)) if @recording
       col = ref.to_s + "_id"
       if polymorphic
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(ref.to_s + "_type") + " varchar")
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(col) + " INTEGER")
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(ref.to_s + "_type") + " " + TableBuilder.sql_type(:string))
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(col) + " " + DB.fk_type)
         add_index(table, [ref.to_s + "_type", col]) if index
       else
-        sql = DB.quote_name(col) + " INTEGER"
+        sql = DB.quote_name(col) + " " + DB.fk_type
         sql += " NOT NULL DEFAULT 0" unless null
         if foreign_key
           target = to_table.nil? ? Inflect.pluralize(ref.to_s) : to_table.to_s
@@ -663,9 +704,16 @@ module Facet
             tt = foreign_key[:to_table]
             target = tt.to_s unless tt.nil?
           end
-          sql += TableBuilder.references_sql(target, null ? :nullify : :cascade)
+          if DB.kind == 2
+            DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
+            sql = ""
+            DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name("fk_" + table.to_s + "_" + col) +
+                       " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, null ? :nullify : :cascade))
+          else
+            sql += TableBuilder.references_sql(target, null ? :nullify : :cascade)
+          end
         end
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql) unless sql.empty?
         add_index(table, col) if index
       end
       schema_changed(table)
@@ -682,8 +730,8 @@ module Facet
 
     def add_timestamps(table, **_o)
       return record(MigrationOp.new("remove_timestamps", table.to_s)) if @recording
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" datetime")
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" datetime")
+      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" " + TableBuilder.sql_type(:datetime))
+      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" " + TableBuilder.sql_type(:datetime))
       schema_changed(table)
     end
 
@@ -703,6 +751,10 @@ module Facet
         irreversible("change_column_default without from:/to:") unless has_from_to
         return record(MigrationOp.new("change_column_default", table.to_s, col.to_s, "", nil, false, from))
       end
+      if DB.kind > 0
+        Migration.alter_column(table.to_s, col.to_s, "", value.nil? ? "DROP DEFAULT" : "SET DEFAULT " + TableBuilder.literal(value), value)
+        return schema_changed(table)
+      end
       Migration.rebuild_table(table.to_s) do |cols|
         cols.each { |c| c.default_sql = (value.nil? ? "" : TableBuilder.literal(value)) if c.name == col.to_s }
       end
@@ -712,6 +764,10 @@ module Facet
     def change_column_null(table, col, null, default = nil)
       return record(MigrationOp.new("change_column_null", table.to_s, col.to_s, "", nil, !null)) if @recording
       DB.execute("UPDATE " + DB.quote_name(table) + " SET " + DB.quote_name(col) + " = ? WHERE " + DB.quote_name(col) + " IS NULL", [Record.to_db(default)]) if !null && !default.nil?
+      if DB.kind > 0
+        Migration.alter_column(table.to_s, col.to_s, "", null ? "DROP NOT NULL" : "SET NOT NULL", nil)
+        return schema_changed(table)
+      end
       Migration.rebuild_table(table.to_s) do |cols|
         cols.each { |c| c.notnull = !null if c.name == col.to_s }
       end
@@ -721,6 +777,10 @@ module Facet
     # change_column :books, :pages, :integer, null: false  (not reversible)
     def change_column(table, col, type, null: nil, default: :facet_none, limit: nil, **_o)
       irreversible("change_column") if @recording
+      if DB.kind > 0
+        Migration.change_column_remote(table.to_s, col.to_s, TableBuilder.sql_type(type, limit, _o[:precision], _o[:scale]), null, default)
+        return schema_changed(table)
+      end
       Migration.rebuild_table(table.to_s) do |cols|
         cols.each do |c|
           next unless c.name == col.to_s
@@ -745,6 +805,11 @@ module Facet
            when "restrict" then "RESTRICT"
            else ""
            end
+      if DB.kind > 0
+        DB.execute("ALTER TABLE " + DB.quote_name(from) + " ADD CONSTRAINT " + DB.quote_name("fk_" + from.to_s + "_" + col) +
+                   " FOREIGN KEY (" + DB.quote_name(col) + ") REFERENCES " + DB.quote_name(to) + " (\"id\")" + (od.empty? ? "" : " ON DELETE " + od))
+        return schema_changed(from)
+      end
       Migration.rebuild_table(from.to_s) do |cols|
         cols.each do |c|
           if c.name == col
@@ -762,6 +827,10 @@ module Facet
         irreversible("remove_foreign_key without the target table") if to.nil?
         return record(MigrationOp.new("add_foreign_key", from.to_s, to.to_s, col))
       end
+      if DB.kind > 0
+        Migration.drop_foreign_keys(from.to_s, col)
+        return schema_changed(from)
+      end
       Migration.rebuild_table(from.to_s) do |cols|
         cols.each { |c| c.ref_table = "" if c.name == col }
       end
@@ -770,7 +839,7 @@ module Facet
 
     def foreign_key_exists?(from, to = nil, column: nil, **_o)
       col = column.nil? ? Inflect.singularize(to.to_s) + "_id" : column.to_s
-      DB.execute("PRAGMA foreign_key_list(#{DB.quote_name(from.to_s)})").any? { |r| r["from"].to_s == col }
+      DB.foreign_keys(from.to_s).any? { |r| r["from"].to_s == col }
     end
 
     # add_check_constraint :books, "price >= 0", name: "price_positive"
@@ -778,6 +847,10 @@ module Facet
     def add_check_constraint(table, expr, name: nil, **_o)
       n = name.nil? ? "chk_" + table.to_s + "_" + Digest::SHA256.hexdigest(expr.to_s)[0, 10].to_s : name.to_s
       return record(MigrationOp.new("remove_check_constraint", table.to_s, n, expr.to_s)) if @recording
+      if DB.kind > 0
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name(n) + " CHECK (" + expr.to_s + ")")
+        return schema_changed(table)
+      end
       Migration.rebuild_table(table.to_s, "", n, expr.to_s) { |_c| nil }
       schema_changed(table)
     end
@@ -788,11 +861,16 @@ module Facet
         irreversible("remove_check_constraint without its expression") if expr.nil?
         return record(MigrationOp.new("add_check_constraint", table.to_s, n, expr.to_s))
       end
+      if DB.kind > 0
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + (DB.kind == 2 ? " DROP CHECK " : " DROP CONSTRAINT ") + DB.quote_name(n))
+        return schema_changed(table)
+      end
       Migration.rebuild_table(table.to_s, "", "-" + n, "") { |_c| nil }
       schema_changed(table)
     end
 
     def check_constraints(table)
+      return DB.remote.check_constraints(table.to_s).map { |c| c[0] } if DB.kind > 0
       Migration.table_checks(table.to_s).map { |c| c[0] }
     end
 
@@ -856,6 +934,11 @@ module Facet
     # use the column), a table rebuild when it does not (foreign keys,
     # unique constraints).
     def self.drop_column(table, col)
+      if DB.kind > 0
+        Migration.drop_foreign_keys(table, col) if DB.kind == 2
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " DROP COLUMN " + DB.quote_name(col))
+        return nil
+      end
       fks = DB.execute("PRAGMA foreign_key_list(#{DB.quote_name(table)})").map { |r| r["from"].to_s }
       DB.execute("PRAGMA index_list(#{DB.quote_name(table)})").each do |ix|
         cols = DB.execute("PRAGMA index_info(#{DB.quote_name(ix["name"].to_s)})").map { |r| r["name"].to_s }
@@ -871,6 +954,65 @@ module Facet
       else
         DB.execute("ALTER TABLE " + DB.quote_name(table) + " DROP COLUMN " + DB.quote_name(col))
       end
+    end
+
+    # ---- PostgreSQL / MySQL: ALTER TABLE does it directly ---------------------------
+
+    # The foreign keys of table.col dropped (by constraint name).
+    def self.drop_foreign_keys(table, col)
+      DB.foreign_keys(table).each do |fk|
+        next unless fk["from"].to_s == col
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + (DB.kind == 2 ? " DROP FOREIGN KEY " : " DROP CONSTRAINT ") + DB.quote_name(fk["name"].to_s))
+      end
+      nil
+    end
+
+    # One column property changed: ALTER COLUMN (PostgreSQL) or MODIFY with
+    # the column's whole definition (MySQL).
+    def self.alter_column(table, col, _type, action, value)
+      if DB.kind == 1
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ALTER COLUMN " + DB.quote_name(col) + " " + action)
+        return nil
+      end
+      info = DB.table_xinfo(table).find { |r| r["name"].to_s == col }
+      raise Error, "no column #{col} in #{table}" if info.nil?
+      t = info["sql_type"].to_s
+      notnull = info["notnull"].to_i == 1
+      dflt = info["dflt_value"]
+      if action.start_with?("SET DEFAULT ")
+        dflt = TableBuilder.literal(value)
+      elsif action == "DROP DEFAULT"
+        dflt = nil
+      elsif action == "SET NOT NULL"
+        notnull = true
+      elsif action == "DROP NOT NULL"
+        notnull = false
+      end
+      Migration.mysql_modify(table, col, t, notnull, dflt.nil? ? "" : dflt.to_s)
+    end
+
+    def self.mysql_modify(table, col, type, notnull, dflt)
+      text = type.match?(/text|blob|json/i)
+      d = dflt.empty? ? "" : (" DEFAULT " + (text && !dflt.start_with?("(") ? "(" + dflt + ")" : dflt))
+      DB.execute("ALTER TABLE " + DB.quote_name(table) + " MODIFY " + DB.quote_name(col) + " " + type + (notnull ? " NOT NULL" : " NULL") + d)
+      nil
+    end
+
+    def self.change_column_remote(table, col, type, null, default)
+      if DB.kind == 1
+        q = DB.quote_name(table)
+        c = DB.quote_name(col)
+        DB.execute("ALTER TABLE " + q + " ALTER COLUMN " + c + " TYPE " + type + " USING " + c + "::" + type)
+        DB.execute("ALTER TABLE " + q + " ALTER COLUMN " + c + (null ? " DROP NOT NULL" : " SET NOT NULL")) unless null.nil?
+        unless default == :facet_none
+          DB.execute("ALTER TABLE " + q + " ALTER COLUMN " + c + (default.nil? ? " DROP DEFAULT" : " SET DEFAULT " + TableBuilder.literal(default)))
+        end
+        return nil
+      end
+      info = DB.table_xinfo(table).find { |r| r["name"].to_s == col }
+      notnull = null.nil? ? (!info.nil? && info["notnull"].to_i == 1) : !null
+      dflt = default == :facet_none ? (info.nil? || info["dflt_value"].nil? ? "" : info["dflt_value"].to_s) : (default.nil? ? "" : TableBuilder.literal(default))
+      Migration.mysql_modify(table, col, type, notnull, dflt)
     end
 
     # The table's CHECK constraints ([name, expression]) and generated
@@ -1135,8 +1277,10 @@ module Facet
           m.facet_rollback
           DB.execute("DELETE FROM schema_migrations WHERE version = ?", [m.version])
         end
-        bad = DB.execute("PRAGMA foreign_key_check")
-        raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
+        if DB.kind == 0
+          bad = DB.execute("PRAGMA foreign_key_check")
+          raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
+        end
       end
     ensure
       DB.execute("PRAGMA foreign_keys = ON")
