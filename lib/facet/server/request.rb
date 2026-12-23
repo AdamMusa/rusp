@@ -272,12 +272,22 @@ module Facet
     end
 
     # The client's IP. Behind a proxy, set FACET_TRUST_PROXY=1 to use the
-    # first X-Forwarded-For address instead of the socket peer.
+    # X-Forwarded-For address the proxy appended instead of the socket
+    # peer: the last entry, or the FACET_PROXY_HOPS-th from the end behind
+    # a chain of trusted proxies. (The first entry is whatever the client
+    # wrote: taking it let anyone pick their IP and walk around rate limits.)
     #: () -> String
     def remote_ip
       if ENV["FACET_TRUST_PROXY"] == "1"
         fwd = headers["x-forwarded-for"]
-        return fwd.split(",").first.to_s.strip if fwd && !fwd.empty?
+        if fwd && !fwd.empty?
+          list = fwd.split(",")
+          hops = ENV["FACET_PROXY_HOPS"].to_i
+          hops = 1 if hops < 1
+          i = list.size - hops
+          i = 0 if i < 0
+          return list[i].to_s.strip
+        end
       end
       n = @fd >= 0 ? Native.facet_peer_ip(@fd) : 0
       "#{(n >> 24) & 255}.#{(n >> 16) & 255}.#{(n >> 8) & 255}.#{n & 255}"

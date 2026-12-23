@@ -119,3 +119,18 @@ Content-Type is kept only when it is a plain media type
 * Authorization: `connect` (reject_unauthorized_connection) and each
   channel's `subscribed` (reject) decide; actions are only the channel's
   public methods (generated `case`, no `send`).
+
+### CORS
+
+`Facet.cors origins: "*", credentials: true` raises at boot: it would
+reflect any Origin with `Access-Control-Allow-Credentials` and let every
+site read logged-in responses (rack-cors refuses the same pair). A `"*"`
+list answers `Access-Control-Allow-Origin: *`, never the reflected Origin.
+
+### Client IP behind a proxy
+
+With `FACET_TRUST_PROXY=1`, `request.remote_ip` is the `X-Forwarded-For`
+entry the trusted proxy appended -- the last one, or the
+`FACET_PROXY_HOPS`-th from the end behind several proxies. It used to be
+the first entry, which the client writes itself, so anyone could choose
+their address and step around `rate_limit`.

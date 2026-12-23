@@ -74,4 +74,24 @@ class SecurityTest < Facet::TestCase
     refute out.include?("X-Evil")
     assert out.include?("X-Ok: fine\r\n")
   end
+
+  # ---- CORS -----------------------------------------------------------------
+
+  def test_cors_wildcard_with_credentials_is_refused
+    assert_raises(ArgumentError) { Facet.cors(origins: "*", credentials: true) }
+    assert_nil Facet::APP.cors
+  end
+
+  # ---- client IP behind a proxy ----------------------------------------------
+
+  def test_remote_ip_takes_the_entry_the_trusted_proxy_appended
+    ENV["FACET_TRUST_PROXY"] = "1"
+    r = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
+    # the client wrote "6.6.6.6"; the proxy appended the address it saw
+    assert_equal "203.0.113.9", r.remote_ip
+    ENV["FACET_PROXY_HOPS"] = "2"
+    assert_equal "6.6.6.6", r.remote_ip
+    ENV.delete("FACET_PROXY_HOPS")
+    ENV.delete("FACET_TRUST_PROXY")
+  end
 end

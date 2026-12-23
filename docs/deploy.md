@@ -26,7 +26,7 @@ Environment (all optional except the secret):
 | `FACET_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
 | `DATABASE_PATH` | `db/<env>.sqlite3` | |
 | `FACET_LOG`, `FACET_LOG_FORMAT=json`, `FACET_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
-| `FACET_TRUST_PROXY=1` | | use `X-Forwarded-For` for `request.remote_ip` (rate limits) -- only behind a proxy you control |
+| `FACET_TRUST_PROXY=1`, `FACET_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
 | `FACET_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
 | `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `FACET_MAX_BODY_BYTES`, `FACET_MAX_HEADER_BYTES`, `FACET_MAX_CONNECTIONS`, `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`, `FACET_WRITE_TIMEOUT_MS`, `FACET_SHUTDOWN_GRACE_MS` | | |
