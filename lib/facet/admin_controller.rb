@@ -231,7 +231,7 @@ module Facet
           if res.search_fields.empty?
             tf = res.field(res.title_field)
             if tf && !tf.computed?
-              rel = rel.where(res.qcol(tf.column) + " LIKE ? ESCAPE '\\'", "%" + Admin.like_escape(term) + "%")
+              rel = rel.where(res.qcol(tf.column) + " " + DB.like_op + " ? ESCAPE '\\'", "%" + Admin.like_escape(term) + "%")
             end
           else
             t = Admin.table

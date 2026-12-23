@@ -1,0 +1,235 @@
+# The scenarios test/database_adapters_test.rb runs against SQLite,
+# PostgreSQL and MySQL: plain Rails model code, the same on every adapter.
+module AdapterChecks
+  def self.run(name, id, ms)
+    case name
+    when "info" then info
+    when "crud" then crud
+    when "assoc" then assoc
+    when "validations" then validations
+    when "transactions" then transactions
+    when "upsert" then upsert
+    when "types" then types
+    when "errors" then errors
+    when "locking" then locking
+    when "hold_lock" then hold_lock(id.to_i, ms.to_i)
+    when "bump_lock" then bump_lock(id.to_i)
+    when "new_counter" then { "id" => Counter.create!(name: "c#{uid}").id }
+    when "enqueue" then enqueue
+    when "job_done" then { "done" => JobLog.where(message: id).exists? }
+    when "columns" then columns
+    else { "error" => "unknown check #{name}" }
+    end
+  end
+
+  def self.uid
+    (Time.now.to_f * 1_000_000).to_i.to_s(36) + rand(1_000_000).to_s(36)
+  end
+
+  def self.info
+    { "adapter" => Facet::DB.adapter_name, "connection_adapter" => ActiveRecord::Base.connection.adapter_name,
+      "tables" => ActiveRecord::Base.connection.tables.include?("books") }
+  end
+
+  def self.crud
+    u = uid
+    a = Author.create!(name: "Crud #{u}", email: "c#{u}@mail.test")
+    created = a.persisted? && a.id.to_i > 0
+    a.update!(email: "new#{u}@mail.test")
+    found = Author.find(a.id)
+    by = Author.find_by(name: "Crud #{u}")
+    n = Author.where("name LIKE ?", "Crud #{u}%").count
+    a.destroy
+    {
+      "created" => created, "email" => found.email, "find_by" => !by.nil? && by.id == a.id, "count" => n,
+      "gone" => !Author.exists?(a.id), "order" => Author.order(:id).limit(1).to_a.size <= 1
+    }
+  end
+
+  def self.assoc
+    u = uid
+    a = Author.create!(name: "Assoc #{u}")
+    b = Author.create!(name: "Assoc2 #{u}")
+    3.times { |i| a.books.create!(title: "A#{i} #{u}", pages: 10 + i, in_print: i.odd?) }
+    b.books.create!(title: "B #{u}", pages: 99)
+    q0 = Facet::DB.query_count
+    authors = Author.includes(:books).where(id: [a.id, b.id]).order(:id).to_a
+    sizes = authors.map { |x| x.books.size }
+    queries = Facet::DB.query_count - q0
+    {
+      "sizes" => sizes, "queries" => queries,
+      "joined" => Author.joins(:books).where(books: { in_print: true }).where(id: [a.id, b.id]).distinct.count,
+      "grouped" => Book.where(author_id: [a.id, b.id]).group(:author_id).count.values.sort,
+      "sum" => a.books.sum(:pages), "avg" => a.books.average(:pages).to_f.round(2), "max" => Book.where(author_id: b.id).maximum(:pages),
+      "pluck" => a.books.order(:pages).pluck(:pages), "scope" => a.books.in_print.count,
+      "belongs_to" => Book.where(author_id: b.id).first.author.name == "Assoc2 #{u}",
+      "offset" => a.books.order(:pages).offset(1).pluck(:pages)
+    }
+  end
+
+  def self.validations
+    u = uid
+    Author.create!(name: "Val #{u}")
+    dup = Author.new(name: "Val #{u}")
+    ok = dup.save
+    { "saved" => ok, "errors" => dup.errors.full_messages, "blank" => Author.new(name: "").valid? }
+  end
+
+  def self.transactions
+    u = uid
+    ActiveRecord::Base.transaction do
+      Author.create!(name: "T1 #{u}")
+      ActiveRecord::Base.transaction(requires_new: true) do
+        Author.create!(name: "T2 #{u}")
+        raise ActiveRecord::Rollback
+      end
+      Author.create!(name: "T3 #{u}")
+    end
+    failed = begin
+      ActiveRecord::Base.transaction do
+        Author.create!(name: "T4 #{u}")
+        raise "boom"
+      end
+      "no error"
+    rescue RuntimeError => e
+      e.message
+    end
+    # a failed statement inside a savepoint does not poison the transaction
+    inner = nil
+    ActiveRecord::Base.transaction do
+      Author.create!(name: "T5 #{u}")
+      begin
+        ActiveRecord::Base.transaction(requires_new: true) do
+          Author.new(name: "T5 #{u}").save(validate: false)
+        end
+      rescue ActiveRecord::RecordNotUnique
+        inner = "rolled back to the savepoint"
+      end
+      Author.create!(name: "T6 #{u}")
+    end
+    names = Author.where("name LIKE ?", "T_ #{u}").order(:name).pluck(:name).map { |n| n.split.first }
+    { "names" => names, "failed" => failed, "inner" => inner, "open" => ActiveRecord::Base.connection.transaction_open? }
+  end
+
+  def self.upsert
+    u = uid
+    r1 = Item.upsert_all([{ sku: "a#{u}", qty: 1 }, { sku: "b#{u}", qty: 2 }], unique_by: :sku)
+    Item.upsert_all([{ sku: "a#{u}", qty: 5 }], unique_by: :sku)
+    Item.insert_all([{ sku: "a#{u}", qty: 9 }, { sku: "c#{u}", qty: 3 }])
+    one = Item.upsert({ sku: "d#{u}", qty: 4 }, unique_by: :sku)
+    {
+      "a" => Item.find_by(sku: "a#{u}").qty, "b" => Item.find_by(sku: "b#{u}").qty, "c" => Item.find_by(sku: "c#{u}").qty,
+      "count" => Item.where("sku LIKE ?", "%#{u}").count, "first_rows" => r1.length, "upsert_one" => one.length,
+      "stamped" => !Item.find_by(sku: "c#{u}").created_at.nil?
+    }
+  end
+
+  NOTES = "line one\nline 'two' \"quoted\" \\ backslash, unicode: héllo ✓ 日本"
+
+  def self.types
+    u = uid
+    a = Author.create!(name: "Types #{u}")
+    cover = (0..255).map { |i| i.chr }.join.b
+    b = a.books.create!(title: "Types #{u}", pages: 321, big: 9_007_199_254_740_993, rating: 4.25, price: 12.5, in_print: true,
+                        notes: NOTES, published_on: "2024-02-29", released_at: "2024-02-29 13:14:15",
+                        meta: "{\"tags\":[\"a\",\"b\"],\"n\":1}", cover: cover)
+    r = Book.find(b.id)
+    e = a.books.create!(title: "Nil #{u}")
+    n = Book.find(e.id)
+    {
+      "pages" => [r.pages, r.pages.class.name], "big" => [r.big, r.big.class.name], "rating" => [r.rating, r.rating.class.name],
+      "price" => [r.price, r.price.class.name], "in_print" => [r.in_print, r.in_print?], "notes" => r.notes == NOTES,
+      "published_on" => r.published_on.to_s, "released_at" => r.released_at.to_s,
+      "meta" => JSON.parse(r.meta.to_s), "cover" => r.cover.to_s.b == cover, "cover_size" => r.cover.to_s.bytesize,
+      "nils" => [n.pages, n.big, n.rating, n.price, n.notes, n.published_on, n.released_at, n.meta, n.cover],
+      "default_false" => n.in_print, "where_bool" => Book.where(id: [b.id, e.id], in_print: true).count,
+      "where_date" => Book.where(id: b.id).where("published_on >= ?", "2024-01-01").count,
+      "where_float" => Book.where(id: b.id, rating: 4.25).count,
+      "id_class" => r.id.class.name, "fk" => r.author_id == a.id
+    }
+  end
+
+  def self.errors
+    u = uid
+    a = Author.create!(name: "Err #{u}")
+    unique = begin
+      Author.new(name: "Err #{u}").save(validate: false)
+      "saved"
+    rescue ActiveRecord::RecordNotUnique => e
+      e.class.name
+    end
+    notnull = begin
+      Book.new(author_id: a.id, title: nil).save(validate: false)
+      "saved"
+    rescue ActiveRecord::NotNullViolation => e
+      e.class.name
+    end
+    fk = begin
+      Book.new(author_id: 987_654_321, title: "orphan").save(validate: false)
+      "saved"
+    rescue ActiveRecord::InvalidForeignKey => e
+      e.class.name
+    end
+    invalid = begin
+      Author.connection.execute("SELECT nope FROM authors")
+      "ran"
+    rescue ActiveRecord::StatementInvalid => e
+      e.class.name
+    end
+    bulk = begin
+      Item.insert_all!([{ sku: "dup#{u}" }, { sku: "dup#{u}" }])
+      "inserted"
+    rescue ActiveRecord::RecordNotUnique => e
+      e.class.name
+    end
+    { "unique" => unique, "not_null" => notnull, "foreign_key" => fk, "statement_invalid" => invalid, "insert_all!" => bulk,
+      "still_works" => Author.exists?(a.id) }
+  end
+
+  def self.locking
+    c = Counter.create!(name: "L #{uid}")
+    other = Counter.find(c.id)
+    c.update!(value: 1)
+    stale = begin
+      other.update!(value: 2)
+      "updated"
+    rescue ActiveRecord::StaleObjectError => e
+      e.class.name
+    end
+    c.with_lock { c.update!(value: c.value + 10) }
+    locked = Counter.lock.where(id: c.id).to_a.size
+    c.lock!
+    { "stale" => stale, "value" => Counter.find(c.id).value, "lock_version" => Counter.find(c.id).lock_version, "locked" => locked,
+      "lock_sql" => Counter.lock.where(id: c.id).to_sql }
+  end
+
+  # Holds the row lock for ms milliseconds (another request's bump_lock
+  # waits for it on PostgreSQL and MySQL).
+  def self.hold_lock(id, ms)
+    t0 = Time.now.to_f
+    c = Counter.find(id)
+    c.with_lock do
+      sleep(ms / 1000.0)
+      c.update!(value: c.value + 1)
+    end
+    { "held_ms" => ((Time.now.to_f - t0) * 1000).to_i }
+  end
+
+  def self.bump_lock(id)
+    t0 = Time.now.to_f
+    c = Counter.find(id)
+    c.with_lock { c.update!(value: c.value + 100) }
+    { "waited_ms" => ((Time.now.to_f - t0) * 1000).to_i, "value" => Counter.find(id).value }
+  end
+
+  def self.enqueue
+    u = uid
+    LogJob.perform_later("message" => u)
+    { "message" => u }
+  end
+
+  def self.columns
+    h = Book.columns_hash
+    { "names" => Book.column_names, "types" => h.keys.sort.map { |k| k + ":" + h[k].type.to_s }, "isbn" => Book.column_names.include?("isbn") }
+  end
+end

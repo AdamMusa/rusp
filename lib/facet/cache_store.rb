@@ -81,11 +81,27 @@ module Facet
       now = now_ms
       n = by.to_i
       k = key.to_s
+      return increment_locked(k, n, now, expiry(expires_in)) if DB.kind == 2
       rows = DB.execute("INSERT INTO facet_cache (key, value, expires_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET " \
                  "value = CASE WHEN expires_at <> 0 AND expires_at <= ? THEN ? ELSE CAST(value AS INTEGER) + ? END, " \
                  "expires_at = CASE WHEN expires_at <> 0 AND expires_at <= ? THEN ? ELSE expires_at END RETURNING value",
                  [k, n.to_s, expiry(expires_in), now, n.to_s, n, now, expiry(expires_in)])
       rows.empty? ? n : rows[0]["value"].to_s.to_i
+    end
+
+    # MySQL has no RETURNING: the row is read and written under its lock.
+    #: (String, Integer, Integer, Integer) -> Integer
+    def increment_locked(k, n, now, exp)
+      v = n
+      DB.transaction do
+        DB.execute("INSERT IGNORE INTO facet_cache (key, value, expires_at) VALUES (?, '0', ?)", [k, exp])
+        row = DB.execute("SELECT value, expires_at FROM facet_cache WHERE key = ? FOR UPDATE", [k])[0]
+        at = row["expires_at"].to_i
+        expired = at != 0 && at <= now
+        v = (expired ? 0 : row["value"].to_s.to_i) + n
+        DB.execute("UPDATE facet_cache SET value = ?, expires_at = ? WHERE key = ?", [v.to_s, expired ? exp : at, k])
+      end
+      v
     end
 
     def decrement(key, by = 1, expires_in: nil)
@@ -126,6 +142,21 @@ module Facet
         end
         n
       end
+    end
+
+    # MySQL has no RETURNING: the row is read and written under its lock.
+    #: (String, Integer, Integer, Integer) -> Integer
+    def increment_locked(k, n, now, exp)
+      v = n
+      DB.transaction do
+        DB.execute("INSERT IGNORE INTO facet_cache (key, value, expires_at) VALUES (?, '0', ?)", [k, exp])
+        row = DB.execute("SELECT value, expires_at FROM facet_cache WHERE key = ? FOR UPDATE", [k])[0]
+        at = row["expires_at"].to_i
+        expired = at != 0 && at <= now
+        v = (expired ? 0 : row["value"].to_s.to_i) + n
+        DB.execute("UPDATE facet_cache SET value = ?, expires_at = ? WHERE key = ?", [v.to_s, expired ? exp : at, k])
+      end
+      v
     end
 
     def decrement(key, by = 1, expires_in: nil)

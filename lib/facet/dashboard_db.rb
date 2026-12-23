@@ -41,20 +41,24 @@ module Facet
       procs = hp[1]
       n = TelemetryReport.total(procs, TelemetryReport::P_DB)
       us = TelemetryReport.total(procs, TelemetryReport::P_DB_US)
-      path = DB.path
-      size = File.exist?(path) ? File.size(path) : 0
-      wal = File.exist?(path + "-wal") ? File.size(path + "-wal") : 0
       out = +"<h1>Database</h1><div class=\"cards\">"
       out << card("Statements", num(n))
       out << card("Time in SQL", dur(us.to_f))
       out << card("Mean", n > 0 ? dur(us.to_f / n) : "-")
-      out << card("File", bytes(size))
-      out << card("WAL", bytes(wal))
-      out << card("Page size", bytes(pragma("page_size").to_i))
-      out << card("Pages", num(pragma("page_count").to_i))
-      out << card("Free pages", num(pragma("freelist_count").to_i))
-      out << card("Journal", pragma("journal_mode"))
-      out << "</div><p class=\"muted\"><code>#{h(path)}</code> · SQLite #{h(DB.schema_query("SELECT sqlite_version() AS v")[0]["v"].to_s)}</p>"
+      if DB.kind > 0
+        out << Dashboard.remote_database_cards
+      else
+        path = DB.path
+        size = File.exist?(path) ? File.size(path) : 0
+        wal = File.exist?(path + "-wal") ? File.size(path + "-wal") : 0
+        out << card("File", bytes(size))
+        out << card("WAL", bytes(wal))
+        out << card("Page size", bytes(pragma("page_size").to_i))
+        out << card("Pages", num(pragma("page_count").to_i))
+        out << card("Free pages", num(pragma("freelist_count").to_i))
+        out << card("Journal", pragma("journal_mode"))
+        out << "</div><p class=\"muted\"><code>#{h(path)}</code> · SQLite #{h(DB.schema_query("SELECT sqlite_version() AS v")[0]["v"].to_s)}</p>"
+      end
       win = opt(o, "window", "300").to_i
       win = 300 if win <= 0
       rp = window_res(win)
@@ -83,8 +87,7 @@ module Facet
                "<td class=\"n\">#{num(TelemetryReport.int(r, 2))}</td></tr>"
       end
       out << "</table><h2>Tables</h2><table><tr><th>Table</th><th class=\"n\">Rows</th></tr>"
-      DB.schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").each do |r|
-        t = r["name"].to_s
+      DB.table_names.each do |t|
         cnt = DB.schema_query("SELECT COUNT(*) AS n FROM #{DB.quote_name(t)}")[0]["n"].to_i
         out << "<tr><td><code>#{h(t)}</code></td><td class=\"n\">#{num(cnt)}</td></tr>"
       end
@@ -101,6 +104,23 @@ module Facet
         end
         out << "</table>"
       end
+      out
+    end
+
+    # PostgreSQL / MySQL: the database's size and the server's connections.
+    def self.remote_database_cards
+      out = +""
+      if DB.kind == 1
+        size = DB.schema_query("SELECT pg_database_size(current_database()) AS n")[0]["n"].to_i
+        conns = DB.schema_query("SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = current_database()")[0]["n"].to_i
+      else
+        size = DB.schema_query("SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()")[0]["n"].to_i
+        conns = DB.schema_query("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE DB = DATABASE()")[0]["n"].to_i
+      end
+      out << card("Size", bytes(size))
+      out << card("Connections", num(conns))
+      out << card("Statements cached", num(DB.remote.cached_statements))
+      out << "</div><p class=\"muted\"><code>#{h(DB.config.describe)}</code> · #{h(DB.adapter_name)} #{h(DB.remote.server_version)}</p>"
       out
     end
 
@@ -358,6 +378,6 @@ module Facet
 
   # Which cache Facet.cache is.
   def self.cache_store_label
-    $facet_cache_sqlite == true ? "SQLite (shared by all processes)" : "memory (per process)"
+    $facet_cache_sqlite == true ? "#{DB.adapter_name} (shared by all processes)" : "memory (per process)"
   end
 end
