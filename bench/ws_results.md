@@ -1,12 +1,12 @@
 # WebSocket benchmark results
 
-Apple M2, 8 cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, 5s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and re-serializes it. Generated 2026-12-23 00:18 UTC; load average { 17.73 22.54 29.12 } at the start, { 14.19 19.24 25.96 } at the end (other work on the machine skews throughput far more than CPU per message).
+Apple M2, 8 cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, 5s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and re-serializes it. Generated 2026-12-23 04:17 UTC; load average { 12.98 13.77 13.52 } at the start, { 7.27 11.15 12.47 } at the end (other work on the machine skews throughput far more than CPU per message).
 
 | Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with 5,000 sockets | KB per socket |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 102,178 | 3.307667ms | 16.6 | 551,474 | 596,084 | 17.675ms | 1,229,372 | 0.53 | 27.1 MB | 48.6 MB | 4.4 |
-| C (hand-written) | 103,351 | 2.610583ms | 14.5 | 531,525 | 587,467 | 17.722ms | 1,071,125 | 0.61 | 1.7 MB | 3.0 MB | 0.3 |
-| Go (gorilla/websocket) | 76,746 | 14.694167ms | 25.4 | 273,299 | 270,773 | 46.089ms | 184,466 | 8.12 | 9.7 MB | 283.5 MB | 56.1 |
-| Rust (tokio-tungstenite) | 88,028 | 1.937125ms | 27.2 | 261,385 | 292,425 | 29.935ms | 296,767 | 7.56 | 2.7 MB | 649.5 MB | 132.5 |
-| Bun (uWebSockets) | 64,271 | 6.427708ms | 11.2 | 390,972 | 551,390 | 19.514ms | 1,112,901 | 0.35 | 12.2 MB | 29.4 MB | 3.5 |
-| Node (ws) | 59,938 | 2.584792ms | 14.7 | 157,966 | 157,229 | 69.072ms | 159,781 | 5.71 | 53.0 MB | 105.7 MB | 10.8 |
+| Facet (Spinel) | 118,919 | 2.156834ms | 12.1 | 627,836 | 653,205 | 30.803ms | 1,463,550 | 0.48 | 27.0 MB | 46.9 MB | 4.1 |
+| C (hand-written) | 124,819 | 1.160958ms | 10.3 | 615,210 | 494,923 | 38.362ms | 1,491,592 | 0.42 | 1.8 MB | 2.9 MB | 0.2 |
+| Go (gorilla/websocket) | 112,311 | 5.618833ms | 24.8 | 326,562 | 216,986 | 43.249ms | 123,852 | 13.93 | 9.7 MB | 292.5 MB | 57.9 |
+| Rust (tokio-tungstenite) | 106,962 | 1.433084ms | 26.3 | 296,176 | 314,238 | 30.469ms | 191,779 | 9.71 | 2.7 MB | 649.6 MB | 132.5 |
+| Bun (uWebSockets) | 125,895 | 965.584µs | 7.8 | 689,659 | 760,993 | 12.821ms | 1,503,505 | 0.29 | 12.2 MB | 29.4 MB | 3.5 |
+| Node (ws) | 91,798 | 1.359584ms | 11.0 | 214,288 | 212,680 | 43.866ms | 214,905 | 4.66 | 53.1 MB | 108.1 MB | 11.3 |
