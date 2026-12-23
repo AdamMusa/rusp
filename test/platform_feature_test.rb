@@ -2,7 +2,7 @@
 # maintenance mode (bin/<app> down/up and facet down/up), health probes,
 # feature flags (resolvers, overrides, percentages, the features command),
 # routing (redirect routes, constraints, concerns, shallow nesting), the
-# OpenAPI document (GET /openapi.json and bin/<app> openapi).
+# OpenAPI document (GET /openapi.json and bin/<app> openapi), API resources.
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -167,7 +167,8 @@ class PlatformFeatureTest < Minitest::Test
     doc = JSON.parse(get("/openapi.json").body)
     assert_equal "3.1.0", doc["openapi"]
     assert_equal({ "title" => "Platform API", "version" => "2.1.0", "description" => "Projects of the platform example." }, doc["info"])
-    assert_equal ["/api/projects", "/api/projects/{id}"], doc["paths"].keys.sort, "only the /api routes"
+    assert_equal ["/api/project_cards", "/api/project_cards/{id}", "/api/projects", "/api/projects/{id}"], doc["paths"].keys.sort,
+                 "only the /api routes"
     list = doc["paths"]["/api/projects"]["get"]
     assert_equal "List projects", list["summary"]
     assert_equal({ "type" => "array", "items" => { "$ref" => "#/components/schemas/Project" } },
@@ -195,6 +196,32 @@ class PlatformFeatureTest < Minitest::Test
     end
     assert_equal "201", r.code
     assert_equal 9.5, JSON.parse(r.body)["budget"]
+  end
+
+  def test_api_resources
+    post = lambda do |attrs|
+      r = Net::HTTP.start("127.0.0.1", PORT) do |h|
+        h.post("/api/projects", JSON.generate("project" => attrs), "Content-Type" => "application/json",
+               "Authorization" => "Bearer platform-token")
+      end
+      JSON.parse(r.body)["id"]
+    end
+    a = post.call("name" => "Alpha", "budget" => 10.0, "active" => true)
+    b = post.call("name" => "Beta", "budget" => 20.0, "active" => false)
+    one = JSON.parse(get("/api/project_cards/#{a}").body)
+    assert_equal({ "id" => a, "name" => "Alpha", "label" => "Alpha (active)", "budget" => 10.0,
+                   "links" => { "self" => "/api/projects/#{a}" } }, one)
+    two = JSON.parse(get("/api/project_cards/#{b}").body)
+    refute two.key?("budget"), "if: leaves the field out"
+    assert_equal "Beta (archived)", two["label"]
+    assert_equal %w[id name label links created_at], JSON.parse(get("/api/project_cards/#{b}?admin=1").body).keys,
+                 "a subclass adds fields after its parent's"
+    assert_equal "Alpha", JSON.parse(get("/api/project_cards/#{a}?wrap=1").body)["project"]["name"]
+    page = JSON.parse(get("/api/project_cards?page=1").body)
+    assert_equal 2, page["data"].size
+    assert_equal 1, page["meta"]["current_page"]
+    assert page["meta"]["total"] >= 2
+    assert page["data"].all? { |d| d.key?("label") && d.key?("links") }
   end
 
   def test_zz_maintenance_mode

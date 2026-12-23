@@ -70,6 +70,34 @@ JSON body `{"error": "...", "status": 404}`; without it, requests that ask
 for JSON (Accept, a JSON body, or a path under `/api/`) get JSON errors and
 the others plain text.
 
+## Resources (serializers)
+
+```ruby
+# app/resources/post_resource.rb
+class PostResource < Facet::Resource
+  attributes :id, :title, :published_at
+  attribute(:author) { |post| AuthorResource.new(post.author) }
+  attribute(:comments) { |post| CommentResource.collection(post.comments) }
+  attribute :body, if: ->(post) { post.published? }        # left out unless true
+end
+
+class AdminPostResource < PostResource                     # the parent's fields, then these
+  attributes :created_at, :updated_at
+end
+
+render json: PostResource.new(@post)                        # {"id":1,"title":"...",...}
+render json: PostResource.new(@post, wrap: "post")          # {"post":{...}}
+render json: PostResource.collection(@posts)                # [{...}, {...}]
+render json: PostResource.collection(page, meta: page.pagination)   # {"data":[...],"meta":{"current_page":1,...}}
+```
+
+Laravel's API resources: the JSON shape of a model, apart from the
+model. Plain attributes are read with `read_attribute` (columns,
+`attribute`s, enums as stored); a block gets the record and returns any
+JSON value, another resource or a collection. `app/resources/` is loaded
+by `facet build`; the blocks are kept as procs, so nothing is looked up
+by name.
+
 ## OpenAPI documents
 
 ```ruby

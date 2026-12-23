@@ -151,7 +151,7 @@ since carry the commit's feature name in the note.
 |---|---|---|---|---|---|
 | API-only apps | `--api` | yes | `--no-html` | present | `facet new --api` |
 | Versioning | namespaces | prefixes | scopes | partial | by namespace only; no header-based version |
-| Serializers / resources | jbuilder, gems | API Resources | views | partial | `as_json(only:, except:, include:)`; no resource classes |
+| Serializers / resources | jbuilder, gems | API Resources | views | present | `Facet::Resource` (attributes, blocks, `if:`, collections with meta) |
 | Rate limiting | `rate_limit` | throttle | lib | present | shared memory across workers |
 | CORS | gem | built in | lib | present | `Facet.cors` |
 | OpenAPI documents | gem | package | lib | present | `Facet.openapi`: from routes, strong params, columns; `/openapi.json`, `facet openapi` |

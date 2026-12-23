@@ -4,6 +4,7 @@ Facet.routes do
   get "/webhooks/ping", to: "pages#ping"
   namespace :api do
     resources :projects
+    resources :project_cards, only: [:index, :show]
   end
 
   # routing: redirects, constraints with fall-through, concerns, shallow nesting

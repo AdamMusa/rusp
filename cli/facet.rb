@@ -2946,7 +2946,7 @@ module FacetCLI
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << "Facet::Dashboard.mount!\n" if dashboard
     m << "Facet::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
-    (ruby_files("app/validators") + models + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
      ruby_files("app/channels", "application_connection.rb") +
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
@@ -3314,6 +3314,7 @@ module FacetCLI
     when "openapi" then "support/openapi"
     when "webhooks" then "support/webhooks"
     when "batch" then "jobs/batch"
+    when "resource" then "controller/resource"
     when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
@@ -3348,6 +3349,7 @@ module FacetCLI
       used << "webhooks"
     end
     used << "batch" if src.include?("Facet::Batch")
+    used << "resource" if src.include?("Facet::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
     used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end
