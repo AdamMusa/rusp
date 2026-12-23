@@ -89,11 +89,11 @@ end
 | Routing | `root`, `get/post/put/patch/delete`, `match`, `resources`/`resource` (`only:`/`except:`), nested resources, `member`/`collection`, `namespace`, `scope`, `:param` and `*glob` segments | Static routes are one Hash lookup; dynamic ones a segment trie. Typos in the route table fail at boot. |
 | Controllers | actions, `params` (`require`/`permit`/`fetch`), `before_action`/`after_action`/`skip_before_action` (`only:`/`except:`), `rescue_from`, `render` (`json:`, `html:`, `plain:`, templates, `status:`), `head`, `redirect_to` (`notice:`/`alert:`), `redirect_back`, implicit rendering | Only public methods are routable; a missing action is a 404. |
 | Views | ERB templates, layouts, partials (`render "posts/form", form: @post`, `render partial: "posts/post", collection: @posts`), auto-escaping `<%= %>`, `<%== %>`, `form_with model:` + form builder, `link_to`, `button_to`, `csrf_meta_tags`, `stylesheet_link_tag`, `image_tag`, `pluralize`, `truncate`, `simple_format`, `time_ago_in_words`, named route helpers (`posts_path`, `edit_post_path(@post)`) | Templates are compiled to Ruby methods at build time (Spinel has no `eval`). |
-| Models (Facet::Record) | Active Record on SQLite, written as in Rails 8 (`class ApplicationRecord < ActiveRecord::Base`): the query interface (`where`/`not`/`missing`/`or`/`merge`/`group`/`with`/`in_order_of`/...), persistence (`insert_all`/`upsert_all`, `update_all`, `becomes`, ...), associations (through, polymorphic, `source_type`, `inverse_of`, autosave, nested attributes, STI, `delegated_type`), callbacks with blocks/`if:`/`on:`, every validator, `ActiveModel::Errors`, the attributes API (custom types, `serialize`, `store`, `normalizes`, `encrypts`), `has_secure_password`, `generates_token_for`, `signed_id`, transactions with savepoints, optimistic locking | `facet build` turns Rails' metaprogramming (attribute methods, blocks, lambdas) into plain Ruby; see the compatibility table in [docs/data-layer.md](docs/data-layer.md). WAL mode, one connection per process. |
+| Models (Facet::Record) | Active Record on SQLite, PostgreSQL or MySQL (`config/database.yml` / `DATABASE_URL`), written as in Rails 8 (`class ApplicationRecord < ActiveRecord::Base`): the query interface (`where`/`not`/`missing`/`or`/`merge`/`group`/`with`/`in_order_of`/...), persistence (`insert_all`/`upsert_all`, `update_all`, `becomes`, ...), associations (through, polymorphic, `source_type`, `inverse_of`, autosave, nested attributes, STI, `delegated_type`), callbacks with blocks/`if:`/`on:`, every validator, `ActiveModel::Errors`, the attributes API (custom types, `serialize`, `store`, `normalizes`, `encrypts`), `has_secure_password`, `generates_token_for`, `signed_id`, transactions with savepoints, optimistic locking | `facet build` turns Rails' metaprogramming (attribute methods, blocks, lambdas) into plain Ruby; see the compatibility table in [docs/data-layer.md](docs/data-layer.md). SQLite in WAL mode; PostgreSQL (protocol v3, SCRAM) and MySQL (caching_sha2, binary protocol) clients written in Ruby over Facet's own sockets, no libpq/libmysqlclient; one connection per process. |
 | Migrations | Rails 8 migration classes (`change`, `up`/`down`, `reversible`, `revert`, `change_table`, check constraints, generated columns, every column type and option); `db:migrate` (`VERSION=`), `db:rollback`, `db:migrate:redo`, `db:schema:dump` (Rails' `schema.rb`) and `db:schema:load` | Pending migrations run once in the master before workers fork, or with `bin/app db:migrate`. |
 | Sessions & security | cookies (signed and encrypted, AES-GCM), encrypted session cookie, flash, CSRF protection (`protect_from_forgery`, including Sec-Fetch-Site checks), HTTP basic/digest auth, security headers and CSP, host allow-list, bcrypt passwords, encrypted credentials, constant-time token checks, HTML escaping by default, request smuggling (CL+TE) rejected, header/body limits | |
 | Files & HTTP | multipart uploads, Active Storage-style attachments (`has_one_attached`/`has_many_attached`, disk storage, signed URLs, image variants), `respond_to` content negotiation, range requests, an outbound HTTP/HTTPS client (`Facet::HTTP.get/post/...`) | See [docs/http-and-files.md](docs/http-and-files.md). |
-| Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in SQLite | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
+| Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention; durable in the app's database | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
 | Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
 | WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through shared-memory rings (no Redis). The channel registry and action dispatch are generated code (no `const_get`/`send`). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
@@ -197,7 +197,7 @@ Several loops sharing one process (for in-memory state) are opt-in:
 Configuration is by environment: `PORT`, `HOST` (default `127.0.0.1`),
 `FACET_WORKERS` (default: one per core; `0` = no supervisor),
 `FACET_THREADS` (event loops per worker, default 1), `FACET_ENV`,
-`DATABASE_PATH`, `SECRET_KEY_BASE`, `FACET_MAIL_DELIVERY`, and limits such
+`DATABASE_PATH`, `DATABASE_URL`, `SECRET_KEY_BASE`, `FACET_MAIL_DELIVERY`, and limits such
 as `FACET_MAX_BODY_BYTES` and `FACET_HEADER_TIMEOUT_MS`.
 
 ## Telemetry and the operations dashboard
@@ -384,7 +384,8 @@ Facet is an experiment, not a production framework. It covers a large
 part of a Rails/Laravel/Phoenix stack; see the table at the top. Not done
 yet:
 
-* PostgreSQL/MySQL adapters (SQLite only); automatic `inverse_of`
+* TLS to PostgreSQL/MySQL, non-blocking database I/O (a query blocks its
+  worker, as SQLite calls do), FTS on the servers; automatic `inverse_of`
   detection, `relation.extending` and association extensions (they add
   methods at run time, which Spinel cannot compile)
 * HTTP/2, TLS termination (put a proxy such as Caddy or nginx in front),
@@ -412,6 +413,7 @@ lib/facet/web.rb        cookies, sessions, flash, CSRF, views, forms, assets, ca
 lib/facet/app.rb        boot-time resolution, dispatch, error mapping
 lib/facet/server.rb     event loop, worker, supervisor
 lib/facet/record.rb     ORM, validations, associations, migrations
+lib/facet/pg.rb         PostgreSQL client (protocol v3), lib/facet/mysql.rb MySQL client, lib/facet/db_net.rb their sockets
 lib/facet/jobs.rb       durable background jobs
 lib/facet/mailer.rb     mailers
 lib/facet/cable.rb      WebSockets, channels, broadcast hub records

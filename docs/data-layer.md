@@ -1,6 +1,6 @@
 # The data layer (Facet::Record)
 
-Facet's ORM is Active Record on SQLite: models, queries, associations,
+Facet's ORM is Active Record on SQLite, PostgreSQL or MySQL: models, queries, associations,
 validations, callbacks and migrations are written exactly as in Rails 8
 (`class Post < ApplicationRecord`, `class ApplicationRecord <
 ActiveRecord::Base`, `class CreatePosts < ActiveRecord::Migration[8.0]`,
@@ -80,6 +80,162 @@ column, in migration order, with a generated `read_slot`/`slot_set` and
 row fill), so `post.title` is an ivar read; columns the database has beyond
 the migrations, and the columns of framework models, live in a slot Array.
 `record.attributes` builds a fresh Hash each time.
+
+## PostgreSQL and MySQL
+
+The same models, migrations and queries run on PostgreSQL and MySQL.
+`config/database.yml` (Rails' format) picks the database per environment;
+`FACET_ENV` names the environment (default `development`) and
+`DATABASE_URL`, when set, overrides the entry:
+
+```yaml
+default: &default
+  pool: 5
+  timeout: 5000
+
+development:
+  <<: *default
+  adapter: sqlite3
+  database: db/development.sqlite3
+
+production:
+  <<: *default
+  adapter: postgresql            # or mysql2 (also: postgres, mysql, trilogy)
+  host: <%= ENV.fetch("DB_HOST", "127.0.0.1") %>
+  port: 5432
+  database: myapp
+  username: myapp
+  password: <%= ENV["DB_PASSWORD"] %>
+  # socket: /var/run/postgresql   (a Unix socket directory; MySQL: the socket file)
+  # schema_search_path: app       (PostgreSQL); sql_mode: ... (MySQL); other keys are session settings
+```
+
+```
+DATABASE_URL=postgres://user:pass@db.internal:5432/myapp
+DATABASE_URL=postgres://user:pass@/myapp?host=/var/run/postgresql
+DATABASE_URL=mysql2://user:pass@127.0.0.1:3306/myapp
+DATABASE_URL=mysql2://user:pass@localhost/myapp?socket=/tmp/mysql.sock
+```
+
+`facet build` compiles database.yml into the app (`build/database.rb`;
+the YAML is not read at run time). ERB is limited to
+`<%= ENV["X"] %>`, `<%= ENV.fetch("X", "default") %>` and
+`<%= ENV.fetch("X") { "default" } %>`, looked up when the app starts;
+`<<: *default` merges and a multi-database entry's `primary` are read.
+The PostgreSQL and MySQL clients are compiled in only when an entry names
+them (or `FACET_DB_ADAPTERS=postgresql,mysql2` at build time), so a SQLite
+app's binary is unchanged; a `DATABASE_URL` naming an adapter that is not
+compiled in fails at startup with that message.
+
+`bin/app db:create` and `db:drop` create and drop the server's database;
+`db:migrate`, `db:rollback`, `db:migrate:redo`, `db:schema:dump` and
+`db:schema:load` work as on SQLite (`db/schema.rb` keeps `t.bigint`,
+`t.decimal precision:, scale:`, `t.jsonb`, check constraints, generated
+columns and foreign keys; `db/schema.sql` is the server's DDL).
+
+### How it works
+
+Everything is Ruby compiled by Spinel. The adapters speak the wire
+protocols themselves over Facet's own sockets (`lib/facet/db_net.rb`:
+`getaddrinfo`, `connect`, `poll`, `read`, `write` through Spinel's FFI, the
+way `lib/facet/native.rb` does the HTTP server): no libpq, no
+libmysqlclient, no Spinel `socket` or `openssl` package, so a PostgreSQL
+or MySQL app links the same single-threaded runtime as a SQLite one.
+
+* **PostgreSQL** (`lib/facet/pg.rb`): protocol v3; SCRAM-SHA-256, md5 and
+  cleartext authentication (HMAC-SHA256 from `Facet::Crypto`, PBKDF2 from
+  `Facet::BCrypt`, MD5 from `Digest`); the extended query protocol, each
+  distinct SQL text parsed once per connection into a named server-side
+  statement and executed with one Bind/Execute/Sync round trip (the
+  statement cache is the SQLite one's: flushed past 1,000 texts, cleared
+  after DDL, re-prepared when the server says the plan is stale); text
+  results decoded by column type OID; `?` placeholders become `$1, $2, ...`
+  once per statement; `ErrorResponse` SQLSTATEs map to the Active Record
+  errors; NOTICE/WARNING messages are kept (`Facet::DB.notices`, printed
+  with `FACET_DB_NOTICES=1`).
+* **MySQL** (`lib/facet/mysql.rb`): handshake v10; caching_sha2_password
+  (the fast path from the server's cache; the full authentication sends
+  the password over a Unix socket, or RSA-OAEP-encrypted with the server's
+  public key over TCP: `lib/facet/mysql_rsa.rb` parses the key and does
+  the modular exponentiation in Ruby, on 28-bit limbs) and
+  mysql_native_password; statements with binds use
+  `COM_STMT_PREPARE`/`COM_STMT_EXECUTE` and the binary protocol (prepared
+  once per SQL text), the others `COM_QUERY`; column definitions give each
+  value its type. The session runs with `sql_mode` `ANSI_QUOTES`,
+  `PIPES_AS_CONCAT`, `NO_BACKSLASH_ESCAPES` and strict mode,
+  `time_zone '+00:00'` and utf8mb4, so identifiers are double-quoted and
+  strings single-quoted on all three databases.
+* **Record loading is the SQLite loop.** An adapter runs the statement,
+  buffers the rows (one String per value, with a type per value) in the
+  same `Facet::SQLite::Statement` class the ORM reads SQLite rows from, and
+  the generated row fill reads them through the same `step`/`value` calls.
+  The adapter is chosen with a plain `case` on `Facet::DB.kind` once per
+  statement, never per row; on SQLite each column read costs one test of a
+  boolean (measured: no change in the page benchmark, see
+  docs/performance-data.md).
+* **One connection per worker process**, opened on first use after the
+  fork (the master runs migrations in a short-lived child and never holds
+  one). A connection idle for more than a second is checked with one
+  `poll` (no round trip) before it is used, and replaced if the server
+  closed it (a restart, an idle timeout); a read that meets a dead
+  connection outside a transaction is sent again on a new one, anything
+  else raises `ActiveRecord::ConnectionNotEstablished` once and the next
+  request reconnects.
+* **`facet server` (Fluxpinel).** The clients pass no Ruby buffer to C
+  (reads come back from a C-side buffer as binary Strings), so they run
+  under Spinel's interpreter as well as compiled; SCRAM's PBKDF2 then runs
+  in Ruby (once per connection).
+* **Blocking I/O.** A query blocks its worker until the server answers,
+  as a SQLite call does today (each worker is one single-threaded event
+  loop, one per core). Slow queries hold up the other requests of that
+  worker; run long reports in jobs. TLS to the database is not
+  implemented (use a Unix socket, a private network or a tunnel);
+  `sslmode=require` is refused rather than silently ignored.
+
+### What differs per database
+
+| | SQLite | PostgreSQL | MySQL (8.0.19+) |
+|---|---|---|---|
+| primary key | `INTEGER PRIMARY KEY AUTOINCREMENT` | `bigserial` | `bigint AUTO_INCREMENT` |
+| `t.references` | `INTEGER` | `bigint` | `bigint` (the foreign key as a table constraint) |
+| `string` / `text` | `varchar(n)` / `TEXT` | `character varying(n)` / `text` | `varchar(n or 255)` / `text` |
+| `boolean` | `BOOLEAN` (0/1) | `boolean` | `tinyint(1)` |
+| `decimal` | `REAL` (Float) | `numeric(p,s)` (read as Float) | `decimal(p,s)`, `decimal(10,0)` without precision (Rails' default) |
+| `datetime` | text | `timestamp(6)` | `datetime(6)` |
+| `json` / `jsonb` | text | `json` / `jsonb` | `json` |
+| `binary` | `BLOB` | `bytea` | `blob` |
+| transactions | `BEGIN IMMEDIATE` (database write lock) | `BEGIN`, savepoints | `BEGIN`, savepoints; DDL commits implicitly (a failed migration is not rolled back) |
+| `lock` / `lock!` / `with_lock` | the write transaction is the lock | `SELECT ... FOR UPDATE` (or the clause given: `lock("FOR SHARE")`) | `SELECT ... FOR UPDATE` |
+| `insert_all`/`upsert_all` | `ON CONFLICT` | `ON CONFLICT` | `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` with the `AS excluded` row alias |
+| `returning:` | `RETURNING` | `RETURNING` | the ids of a plain INSERT (consecutive in one statement) and of a one-row upsert; other columns read back by id; none for a multi-row upsert (as Rails) |
+| `find(ids)`/`includes` by id | `json_each(?)` | `jsonb_array_elements_text(?)` | `JSON_TABLE(?)` |
+| partial indexes (`where:`) | yes | yes | ignored (MySQL has none) |
+| full-text `searchable` | FTS5 | not available | not available |
+| `explain` | `EXPLAIN QUERY PLAN` | `EXPLAIN` | `EXPLAIN` |
+| errors | extended result codes | SQLSTATE (`#sql_state`) | error number (`#code`) and SQLSTATE |
+
+Errors map to the same classes everywhere: `ActiveRecord::RecordNotUnique`,
+`NotNullViolation`, `InvalidForeignKey`, `CheckViolation`,
+`StatementInvalid` (`Facet::SQLError`), plus `Deadlocked`,
+`LockWaitTimeout`, `SerializationFailure`, `ValueTooLong`, `RangeError`,
+`QueryCanceled`, `ConnectionNotEstablished` and `NoDatabaseError`.
+
+The framework's own tables (jobs, cache, schedule, admin audit, storage)
+are created on every database; their SQL is written once, in SQLite's
+dialect, and the adapters rewrite the few SQLite-only forms (`INSERT OR
+IGNORE`/`OR REPLACE`, `BEGIN IMMEDIATE`, SQLite type names in DDL, `PRAGMA
+foreign_keys`, MySQL's reserved `key`) once per statement text. SQL you
+write yourself is passed through as is (apart from `?` becoming `$n` on
+PostgreSQL): write it for the database you use (MySQL reserves words such
+as `rank` and `key`: quote them with double quotes, which work on all
+three).
+
+`examples/adapters` is one app with sqlite3, postgresql and mysql2
+entries; `test/database_adapters_test.rb` starts its own PostgreSQL and
+MySQL servers (throwaway data directories under `tmp/`, non-default
+ports), runs it against all three, and runs the whole Active Record
+parity suite against both servers. It skips the servers that are not
+installed.
 
 ## Models
 
@@ -310,7 +466,11 @@ rescue_from Facet::StaleObjectError, with: :conflict   # render 409
 SQLite has no row locks: a write transaction (`BEGIN IMMEDIATE`) holds the
 database's write lock, so `relation.lock` is accepted and changes nothing,
 `record.lock!` reloads the record, and `with_lock` is a transaction that
-reloads it first. Isolation levels (`isolation:`) are ignored.
+reloads it first. On PostgreSQL and MySQL they are real row locks:
+`relation.lock` adds `FOR UPDATE` (or the clause given, `lock("FOR UPDATE
+SKIP LOCKED")`), and `lock!`/`with_lock` reload with `SELECT ... FOR
+UPDATE`, so a second worker's `with_lock` on the same row waits for the
+first transaction to finish. Isolation levels (`isolation:`) are ignored.
 
 ## Pagination
 
@@ -563,10 +723,12 @@ Works differently:
   measurable share of a page (and `require "time"` is excluded from
   Facet); comparisons, ordering and `where(created_at: a..b)` work on
   the text form. Use `Facet::I18n.l` / `Facet.to_time` to format or parse.
-* **Decimals are Floats** (SQLite REAL); there is no BigDecimal.
-* **SQLite only**, one connection per worker process; no multiple
-  databases, sharding, replicas or `connects_to`. No row locks (see
-  "Transactions and locking"); isolation levels are ignored.
+* **Decimals are Floats** (SQLite REAL; PostgreSQL and MySQL `numeric`/`decimal` values are read as Floats too); there is no BigDecimal.
+* **One database**, SQLite, PostgreSQL or MySQL, one connection per
+  worker process; no multiple databases, sharding, replicas or
+  `connects_to`, no connection pool (a worker is single-threaded). No row
+  locks on SQLite (see "Transactions and locking"); isolation levels are
+  ignored. See "PostgreSQL and MySQL" for what differs per database.
 * **Integer primary keys named `id`.** `primary_key:` works on
   associations, but a model's own primary key is `id` (no composite keys,
   no `self.primary_key = "uuid"`).

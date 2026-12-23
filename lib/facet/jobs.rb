@@ -234,7 +234,7 @@ module Facet
       SQL
       # Columns added after the first release: databases created by an
       # older Facet get them here.
-      have = DB.execute("PRAGMA table_info(facet_jobs)").map { |r| r["name"].to_s }
+      have = DB.columns("facet_jobs")
       COLUMNS.each do |c|
         DB.execute("ALTER TABLE facet_jobs ADD COLUMN #{c[0]} #{c[1]}") unless have.include?(c[0])
       end
@@ -292,7 +292,7 @@ module Facet
       end
       DB.execute("INSERT INTO facet_jobs (class_name, args, run_at, created_at, queue, priority, unique_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
                  [class_name, json, run_at, now, queue.to_s, priority.to_i, key])
-      id = DB.synchronize { DB.conn.last_insert_row_id }
+      id = DB.last_insert_row_id
       DB.execute("UPDATE facet_job_locks SET job_id = ? WHERE key = ?", [id, key]) if key
       Telemetry.job_enqueued(class_name, queue.to_s) if $facet_telemetry # telemetry hook
       id
@@ -304,7 +304,7 @@ module Facet
       ensure_setup
       DB.execute("DELETE FROM facet_job_locks WHERE key = ? AND expires_at <= ?", [key, Time.now.to_i])
       DB.execute("INSERT OR IGNORE INTO facet_job_locks (key, job_id, expires_at) VALUES (?, 0, ?)", [key, expires_at])
-      DB.synchronize { DB.conn.changes } == 1
+      DB.changes == 1
     end
 
     def self.unlock(key)
@@ -379,7 +379,7 @@ module Facet
       # The claim is a compare-and-set, so two runners never take one job.
       started = (Time.now.to_f * 1000).to_i
       DB.execute("UPDATE facet_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
-      claimed = DB.synchronize { DB.conn.changes }
+      claimed = DB.changes
       return true if claimed == 0
       cname = row["class_name"].to_s
       queue = row["queue"].to_s
@@ -503,12 +503,12 @@ module Facet
     def self.retry_job(id)
       DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = 0, run_at = ?, failed_at = NULL WHERE id = ? AND status = 'dead'",
                  [Time.now.to_i, id.to_i])
-      DB.synchronize { DB.conn.changes } > 0
+      DB.changes > 0
     end
 
     def self.discard_job(id)
       DB.execute("DELETE FROM facet_jobs WHERE id = ? AND status <> 'running'", [id.to_i])
-      DB.synchronize { DB.conn.changes } > 0
+      DB.changes > 0
     end
 
     # Every failed job (of one queue, or all) back to ready; answers how many.
@@ -519,7 +519,7 @@ module Facet
         DB.execute("UPDATE facet_jobs SET status = 'ready', attempts = 0, run_at = ?, failed_at = NULL WHERE status = 'dead' AND queue = ?",
                    [Time.now.to_i, queue.to_s])
       end
-      DB.synchronize { DB.conn.changes }
+      DB.changes
     end
 
     # Every failed job (of one queue, or all) deleted; answers how many.
@@ -529,7 +529,7 @@ module Facet
       else
         DB.execute("DELETE FROM facet_jobs WHERE status = 'dead' AND queue = ?", [queue.to_s])
       end
-      DB.synchronize { DB.conn.changes }
+      DB.changes
     end
 
     # A paused queue keeps its jobs; the runner takes none of them until
