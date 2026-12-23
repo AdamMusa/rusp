@@ -83,8 +83,7 @@ module Facet
           when 1406 then ValueTooLong.new(msg, code)
           when 1264, 1690 then ValueOutOfRange.new(msg, code)
           when 3024, 1317 then QueryCanceled.new(msg, code)
-          else
-            state.start_with?("23") ? ConstraintError.new(msg, code) : SQLError.new(msg, code)
+          else SQLError.new(msg, code)
           end
       e.sql_state = state
       e
@@ -597,6 +596,15 @@ module Facet
 
       #: (Facet::SQLite::Statement, Array[untyped]) -> void
       def run(st, binds)
+        run_inner(st, binds)
+      rescue SQLError => e
+        # CREATE INDEX IF NOT EXISTS (translated): the index is there
+        raise unless e.code == 1061 && st.rtranslated.end_with?("/*facet:ifne*/")
+        nil
+      end
+
+      #: (Facet::SQLite::Statement, Array[untyped]) -> void
+      def run_inner(st, binds)
         parts = returning_split(st.rtranslated)
         q = parts[0]
         ret = parts[1]
@@ -631,10 +639,16 @@ module Facet
         return nil if ret.empty?
         st.remote_begin
         return nil unless q.match?(/\AINSERT\s/i) && @changes > 0 && @last_id > 0
-        # an upsert's insert id is not meaningful for updated rows
-        return nil if q.match?(/ON DUPLICATE KEY/i) && @changes != 1
         cols = ret.split(",").map { |c| c.strip }
         n = @changes
+        if q.match?(/ON DUPLICATE KEY/i)
+          # one row upserted: its id (the update sets LAST_INSERT_ID(id));
+          # several: an upsert's insert id says nothing about updated rows
+          v = q.index(/\sVALUES\s/i)
+          tail = v.nil? ? "" : q[v..].to_s.sub(/\sAS excluded\s.*\z/im, "")
+          return nil if tail.match?(/\)\s*,\s*\(/)
+          n = 1
+        end
         if cols.size == 1 && cols[0].delete("\"").delete("`") == "id"
           st.remote_columns(["id"])
           i = 0
@@ -933,7 +947,9 @@ module Facet
           end
           break if (@status & SERVER_MORE_RESULTS) == 0
         end
-        raise err if err
+        if err
+          raise err unless err.code == 1061 && q.end_with?("/*facet:ifne*/")
+        end
         h = q.lstrip[0, 6].to_s.upcase
         if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("RENAME")
           clear_statements
@@ -961,7 +977,7 @@ module Facet
           h["notnull"] = r["nullable"].to_s == "NO" ? 1 : 0
           h["pk"] = r["ckey"].to_s == "PRI" ? 1 : 0
           h["hidden"] = gen ? (extra.include?("STORED") ? 3 : 2) : 0
-          h["generated"] = gen ? r["gen"].to_s : ""
+          h["generated"] = gen ? MySQL.expr(r["gen"].to_s) : ""
           d = r["dflt"]
           h["dflt_value"] = gen ? nil : MySQL.default_literal(d.nil? ? "" : d.to_s, d.nil?, r["dtype"].to_s, extra)
           h["auto_increment"] = extra.include?("auto_increment") ? 1 : 0
@@ -1021,9 +1037,7 @@ module Facet
         execute("SELECT c.CONSTRAINT_NAME AS name, c.CHECK_CLAUSE AS expr FROM information_schema.CHECK_CONSTRAINTS c " \
                 "JOIN information_schema.TABLE_CONSTRAINTS t ON t.CONSTRAINT_SCHEMA = c.CONSTRAINT_SCHEMA AND t.CONSTRAINT_NAME = c.CONSTRAINT_NAME " \
                 "WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = ? ORDER BY c.CONSTRAINT_NAME", [table]).each do |r|
-          e = r["expr"].to_s
-          e = e[1, e.size - 2].to_s if e.start_with?("(") && e.end_with?(")")
-          out << [r["name"].to_s, e.gsub("`", "\"")]
+          out << [r["name"].to_s, MySQL.expr(r["expr"].to_s)]
         end
         out
       end
@@ -1069,6 +1083,15 @@ module Facet
       s = v.to_s
       return "X'" + s.unpack1("H*").to_s + "'" if s.encoding == Encoding::BINARY && !s.ascii_only?
       "'" + s.gsub("'", "''") + "'"
+    end
+
+    # A stored expression (CHECK, generated column) as written:
+    # (`price` * `quantity`) -> price * quantity.
+    #: (String) -> String
+    def self.expr(e)
+      x = e.gsub(/`([A-Za-z_][A-Za-z0-9_]*)`/) { |m| m[1, m.size - 2].to_s }
+      x = x.gsub("`", "\"")
+      SQLText.unwrap(SQLText.unwrap(x))
     end
 
     # information_schema's COLUMN_DEFAULT as a SQL literal.

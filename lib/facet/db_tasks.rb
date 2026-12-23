@@ -4,6 +4,7 @@
 #   db:migrate            apply pending migrations (handled by Facet.run)
 #   db:rollback [STEP=n]  undo the last n migrations (default 1)
 #   db:seed               run db/seeds.rb
+#   db:create / db:drop   the PostgreSQL/MySQL database (SQLite: the file)
 #   db:reset              delete the database, migrate, seed
 #   db:version            the current schema version
 #   db:status             every migration, up or down
@@ -36,6 +37,15 @@ module Facet
       code = 0
       begin
         case task
+        when "db:create"
+          if DB.kind == 0
+            puts "#{DB.path} is created on first use"
+          else
+            DB.create_database!
+            puts "created database #{DB.config.database}"
+          end
+        when "db:drop"
+          drop
         when "db:rollback" then rollback(step_arg(argv))
         when "db:seed" then seed
         when "db:reset" then reset
@@ -56,7 +66,7 @@ module Facet
           puts "loaded db/schema.rb (version #{v})"
         else
           $stderr.puts "unknown task #{task} (db:migrate, db:rollback, db:seed, db:reset, db:version, db:status, " \
-                       "db:setup, db:migrate:status, db:migrate:redo, db:migrate:up, db:migrate:down, db:schema:dump, db:schema:load, db:structure:dump)"
+                       "db:create, db:drop, db:setup, db:migrate:status, db:migrate:redo, db:migrate:up, db:migrate:down, db:schema:dump, db:schema:load, db:structure:dump)"
           code = 1
         end
       rescue Facet::Error => e
@@ -109,13 +119,25 @@ module Facet
       puts "#{blocks} seed block(s) run" if blocks > 0
     end
 
-    def self.reset
-      path = DB.path
+    # db:drop: the SQLite file, or the PostgreSQL/MySQL database.
+    def self.drop
       DB.disconnect!
+      if DB.kind > 0
+        DB.drop_database!
+        puts "dropped database #{DB.config.database}"
+        return nil
+      end
+      path = DB.path
       if path != ":memory:"
         [path, path + "-wal", path + "-shm"].each { |f| File.delete(f) if File.exist?(f) }
       end
       puts "dropped #{path}"
+      nil
+    end
+
+    def self.reset
+      drop
+      DB.create_database! if DB.kind > 0
       n = Facet.migrate!
       puts "#{n} migration(s) applied"
       seed
@@ -123,7 +145,7 @@ module Facet
 
     def self.status
       done = Facet.applied_versions
-      puts "database: #{DB.path}"
+      puts "database: #{DB.kind == 0 ? DB.path : DB.config.describe}"
       puts " Status   Migration ID    Migration Name"
       puts "-" * 50
       all = MIGRATIONS.map(&:version)

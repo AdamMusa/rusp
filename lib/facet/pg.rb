@@ -636,7 +636,7 @@ module Facet
           h["notnull"] = r["notnull"].to_i
           h["pk"] = r["pk"].nil? ? 0 : 1
           h["hidden"] = gen.empty? ? 0 : 3
-          h["generated"] = gen.empty? ? "" : d.to_s
+          h["generated"] = gen.empty? ? "" : SQLText.unwrap(d.to_s)
           h["dflt_value"] = gen.empty? ? PG.default_literal(d.nil? ? "" : d.to_s, d.nil?) : nil
           out << h
         end
@@ -694,8 +694,7 @@ module Facet
         out = [[""]].first(0)
         execute("SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE contype = 'c' AND conrelid = to_regclass(?) ORDER BY conname",
                 [DB.quote_name(table)]).each do |r|
-          d = r["def"].to_s.sub(/\ACHECK\s*/, "")
-          d = d[1, d.size - 2].to_s if d.start_with?("(") && d.end_with?(")")
+          d = SQLText.unwrap(SQLText.unwrap(r["def"].to_s.sub(/\ACHECK\s*/, "")))
           out << [r["name"].to_s, d]
         end
         out

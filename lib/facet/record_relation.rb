@@ -1200,8 +1200,13 @@ module Facet
       to_sql
     end
 
-    # SQLite's EXPLAIN QUERY PLAN for this query.
+    # SQLite's EXPLAIN QUERY PLAN for this query (PostgreSQL's and MySQL's
+    # EXPLAIN, one line per row, on those).
     def explain(*_o)
+      if DB.kind > 0
+        rows = DB.execute("EXPLAIN " + build_sql(select_clause), query_binds)
+        return "EXPLAIN QUERY PLAN " + to_sql + "\n" + rows.map { |r| r.values.map { |v| v.to_s }.join(" | ") }.join("\n")
+      end
       rows = DB.execute("EXPLAIN QUERY PLAN " + build_sql(select_clause), query_binds)
       "EXPLAIN QUERY PLAN " + to_sql + "\n" + rows.map { |r| "|--" + r["detail"].to_s }.join("\n")
     end
