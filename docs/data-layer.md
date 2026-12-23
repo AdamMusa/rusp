@@ -181,6 +181,10 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   connection outside a transaction is sent again on a new one, anything
   else raises `ActiveRecord::ConnectionNotEstablished` once and the next
   request reconnects.
+* **`facet server` (Fluxpinel).** The clients pass no Ruby buffer to C
+  (reads come back from a C-side buffer as binary Strings), so they run
+  under Spinel's interpreter as well as compiled; SCRAM's PBKDF2 then runs
+  in Ruby (once per connection).
 * **Blocking I/O.** A query blocks its worker until the server answers,
   as a SQLite call does today (each worker is one single-threaded event
   loop, one per core). Slow queries hold up the other requests of that
