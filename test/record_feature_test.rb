@@ -371,6 +371,8 @@ class RecordFeatureTest < Minitest::Test
     assert_equal false, c["id_assigned"]
     assert_equal false, c["permitted?"]
     assert_equal true, c["permit_bang"]
+    # a NUL inside a value survives the round trip (TEXT stopped at it)
+    assert_equal true, c["nul_kept"]
   end
 
   def test_validator

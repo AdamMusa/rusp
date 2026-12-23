@@ -337,7 +337,10 @@ module Facet
         elsif v.is_a?(Integer)
           rc = SQLite.facet_sq_bind_int(h, i, v)
         elsif v.is_a?(String)
-          rc = if v.encoding == Encoding::BINARY && !v.ascii_only?
+          # A NUL inside a String: TEXT is read back up to the first NUL
+          # ("admin\0x" would come back as "admin" -- past a uniqueness
+          # check), so such a value is stored as a BLOB, read back whole.
+          rc = if (v.encoding == Encoding::BINARY && !v.ascii_only?) || !v.index("\0").nil?
                  SQLite.facet_sq_bind_blob(h, i, v, v.bytesize)
                else
                  SQLite.facet_sq_bind_text(h, i, v, v.bytesize)

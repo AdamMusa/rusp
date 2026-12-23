@@ -38,7 +38,9 @@ module LibraryChecks
       "yes"
     end
     a = Author.new(pr.require(:author).permit(:name))
-    { "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
+    nul = Author.create!(name: "admin\0x" + uid)
+    back = Author.find(nul.id).name.to_s
+    { "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
       "permitted?" => pr.require(:author).permitted?, "permit_bang" => pr.require(:author).permit!.permitted? }
   end
 
