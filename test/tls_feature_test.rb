@@ -78,6 +78,13 @@ module PKI
   NOTCA = cert("Not A CA", NOTCA_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true, ca_flag: false)
   UNDER_NOTCA = cert("localhost", LEAF_KEY, issuer: NOTCA, issuer_key: NOTCA_KEY, san: SAN)
 
+  # Nine "CA" certificates with one name and one key: each verifies under
+  # every other, so a naive path search tries every ordering of them.
+  LOOP_KEY = OpenSSL::PKey::EC.generate("prime256v1")
+  LOOP_SEED = cert("Loop CA", LOOP_KEY, ca: true)
+  LOOP = Array.new(9) { cert("Loop CA", LOOP_KEY, issuer: LOOP_SEED, issuer_key: LOOP_KEY, ca: true) }
+  UNDER_LOOP = cert("localhost", LEAF_KEY, issuer: LOOP_SEED, issuer_key: LOOP_KEY, san: SAN)
+
   BUNDLE = File.join(DIR, "roots.pem")
   File.write(BUNDLE, ROOT.to_pem + ROOT_EC.to_pem)
 end
@@ -136,6 +143,8 @@ server(:self, PKI::SELF, PKI::SELF_KEY)
 server(:nochain, PKI::LEAF, PKI::LEAF_KEY)
 server(:notca, PKI::UNDER_NOTCA, PKI::LEAF_KEY, chain: [PKI::NOTCA])
 server(:tls12, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: OpenSSL::SSL::TLS1_2_VERSION)
+# a pool of certificates for the path search to churn through
+server(:loop, PKI::UNDER_LOOP, PKI::LEAF_KEY, chain: PKI::LOOP)
 
 # A small SMTP server with STARTTLS; what it received, per connection.
 SMTP_LOG = Queue.new
@@ -290,6 +299,15 @@ class TLSFeatureTest < Minitest::Test
 
   def test_wrong_host_is_refused
     assert_match(/\AERROR certificate verify failed: certificate is for other.example, not localhost/, tls(:wrong))
+  end
+
+  # The path search tried every ordering of the server's certificates
+  # (nine that all sign each other: ~a million signature checks, a CPU
+  # attack from any server the app contacts); now each chain gets a budget.
+  def test_certificate_loops_are_cut_short
+    t = Time.now
+    assert_match(/\AERROR certificate verify failed: certificate chain too complex/, tls(:loop))
+    assert_operator Time.now - t, :<, 5
   end
 
   def test_untrusted_and_incomplete_chains_are_refused

@@ -402,3 +402,21 @@ A policy naming `:nonce` is sent without the nonce source until a view
 calls `content_security_policy_nonce`; that response carries the policy
 with its own random nonce. Sources with `;`, `,` or line breaks are
 refused at boot. A header an action sets itself replaces the default.
+
+### TLS client and X.509
+
+Checked and correct: every chain link's signature, CA:TRUE and keyCertSign
+and pathLen on issuers, validity of every certificate, unknown critical
+extensions refused, SHA-1 refused, the leaf's serverAuth EKU and
+digitalSignature usage, SAN-only hostname matching (one leftmost wildcard
+label, IPs only against IP SANs), CertificateVerify over the transcript,
+constant-time Finished, TLS 1.3 only (no downgrade), HelloRetryRequest
+aborts, records capped at 2^14+256, no switch to turn verification off.
+RSA PKCS#1 v1.5 compares the whole encoding (no Bleichenbacher e=3
+forgery); ECDSA checks 0 < r, s < n and points on the curve; X25519
+refuses an all-zero shared secret.
+
+Fixed: the path search tried every ordering of the server's certificates;
+nine that sign each other meant about a million signature checks (a CPU
+attack from any server the app contacts). A chain now gets 100 signature
+checks; RSA public exponents must be odd and at most 2^33.
