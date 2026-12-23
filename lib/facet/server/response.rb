@@ -63,11 +63,23 @@ module Facet
   #
   # FACET_SECURITY_HEADERS=0 turns them all off. A header an action sets
   # itself (response.headers["X-Frame-Options"] = ...) replaces the default.
+  #
+  # Beyond Rails' defaults: a baseline Content-Security-Policy that cannot
+  # break a page's own scripts or styles (no <base> injection, no plugin
+  # content) and a Permissions-Policy that turns off the powerful device
+  # features until the app asks for them (Facet.content_security_policy /
+  # Facet.permissions_policy, lib/facet/security/csp.rb). With
+  # FACET_FORCE_SSL=1 (TLS terminated in front of the app), HSTS too.
   SECURITY_HEADERS = {
     "X-Content-Type-Options" => "nosniff",
     "X-Frame-Options" => "SAMEORIGIN",
-    "Referrer-Policy" => "strict-origin-when-cross-origin"
+    "Referrer-Policy" => "strict-origin-when-cross-origin",
+    "Content-Security-Policy" => "base-uri 'self'; object-src 'none'",
+    "Permissions-Policy" => "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
   }
+  if ENV["FACET_FORCE_SSL"] == "1"
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+  end
 
   #: () -> String
   def self.security_header_lines
@@ -91,11 +103,8 @@ module Facet
     $facet_security_headers = Facet.security_header_lines
   end
 
-  # Facet.content_security_policy "default-src 'self'", report_only: false
-  def self.content_security_policy(policy, report_only: false)
-    name = report_only ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy"
-    Facet.security_headers({ name => policy.to_s })
-  end
+  # Facet.content_security_policy / Facet.permissions_policy: see
+  # lib/facet/security/csp.rb (a string, or Rails' DSL).
 
   # ---- files and byte ranges -------------------------------------------------------
 
@@ -381,3 +390,5 @@ module Facet
     end
   end
 end
+
+require_relative "../security/csp"

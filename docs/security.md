@@ -364,3 +364,35 @@ sent one. Query and form parameters that do not decode to UTF-8 are now a
   PostgreSQL and MySQL protocol readers against fake servers that answer
   with mutated transcripts. Only the errors a caller handles may escape.
   `--asan` compiles the driver's C with `-fsanitize=address,undefined`.
+
+### Security headers and Content-Security-Policy
+
+Every response carries (one precomputed string, no per-request work):
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+`Referrer-Policy: strict-origin-when-cross-origin` (as Rails), and, beyond
+Rails' defaults, a baseline `Content-Security-Policy: base-uri 'self';
+object-src 'none'` (it cannot break a page's own scripts or styles; it
+stops `<base>` injection and plugin content) and `Permissions-Policy:
+camera=(), microphone=(), geolocation=(), payment=(), usb=()`.
+`FACET_FORCE_SSL=1` (TLS terminated in front) adds
+`Strict-Transport-Security: max-age=63072000; includeSubDomains` and makes
+the session cookie Secure.
+
+Rails' DSL (`lib/facet/security/csp.rb`):
+
+```ruby
+Facet.content_security_policy do |p|
+  p.default_src :self, :https
+  p.img_src     :self, :data
+  p.object_src  :none
+  p.script_src  :self, :nonce     # <script nonce="<%= content_security_policy_nonce %>">
+end
+Facet.content_security_policy(report_only: true) { |p| ... }
+Facet.permissions_policy { |p| p.camera :none; p.geolocation :self }
+Facet.security_headers "X-Frame-Options" => "DENY"   # nil removes one
+```
+
+A policy naming `:nonce` is sent without the nonce source until a view
+calls `content_security_policy_nonce`; that response carries the policy
+with its own random nonce. Sources with `;`, `,` or line breaks are
+refused at boot. A header an action sets itself replaces the default.

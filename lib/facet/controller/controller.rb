@@ -777,6 +777,19 @@ module Facet
                 "<button type=\"submit\">#{Facet.escape_html(text.to_s)}</button></form>")
     end
 
+    # A per-response nonce for inline <script nonce="..."> / <style>: the
+    # response then carries the policy (Facet.content_security_policy with
+    # :nonce) with this nonce in it.
+    def content_security_policy_nonce
+      n = @csp_nonce
+      return n if n
+      n = SecureRandom.base64(16)
+      @csp_nonce = n
+      t = $facet_csp_nonce_policy
+      @response.headers[$facet_csp_header] = t.gsub("{{nonce}}", "nonce-" + n) unless t.empty?
+      n
+    end
+
     def csrf_meta_tags
       Facet.raw("<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"#{form_authenticity_token}\">")
     end

@@ -444,7 +444,7 @@ module Facet
   # expire_after (FACET_SESSION_EXPIRE_AFTER seconds) is a sliding expiry,
   # enforced inside the encrypted cookie as well as by Max-Age.
   $facet_session_expire_after = ENV["FACET_SESSION_EXPIRE_AFTER"].to_i
-  $facet_session_secure = ENV["FACET_SESSION_SECURE"] == "1"
+  $facet_session_secure = ENV["FACET_SESSION_SECURE"] == "1" || ENV["FACET_FORCE_SSL"] == "1"
   $facet_session_same_site = "Lax"
 
   def self.session_options(expire_after: nil, secure: nil, same_site: nil)

@@ -94,6 +94,20 @@ class FormsController < ApplicationController
   end
 end
 
+# The CSP DSL (Rails' content_security_policy), when the test asks for it.
+if ENV["SEC_CSP_DSL"] == "1"
+  Facet.content_security_policy do |p|
+    p.default_src :self
+    p.img_src :self, :data, "https://cdn.example.com"
+    p.object_src :none
+    p.script_src :self, :nonce
+  end
+  Facet.permissions_policy do |p|
+    p.camera :none
+    p.geolocation :self
+  end
+end
+
 Facet.routes do
   post "/forms", to: "forms#create"
   cable "/cable"
