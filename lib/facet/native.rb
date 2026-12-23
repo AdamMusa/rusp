@@ -6,6 +6,7 @@
 # setup and a portable readiness API over kqueue (macOS/BSD) and epoll
 # (Linux), the same job Go's runtime netpoller does. Every decision (HTTP
 # parsing, routing, buffering, timeouts, supervision) is made in Ruby.
+require "io/buffer" # built into compiled Spinel; an interpreter loads it
 module Facet
   module Native
     ffi_source <<~C
@@ -125,6 +126,38 @@ module Facet
         ssize_t r = read((int)fd, buf, (size_t)cap);
         if (r >= 0) return (long)r;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+      }
+
+      /* The same calls for an interpreter (facet server on Fluxpinel), whose
+         FFI passes no buffer to C: the bytes stay in C's own buffers and
+         come back as a binary String (:binstr) or packed integers. The
+         compiled build reads into IO::Buffers as before (no extra copy). */
+      static int32_t facet_ev_out[2 * 1024];
+      long facet_wait_ev(long pfd, long max, long timeout_ms) {
+        return facet_wait(pfd, facet_ev_out, max, timeout_ms);
+      }
+      /* Event i of the last facet_wait_ev: fd in the low 32 bits, kind above. */
+      long facet_ev(long i) {
+        return (long)(((uint64_t)(uint32_t)facet_ev_out[2 * i + 1] << 32) | (uint32_t)facet_ev_out[2 * i]);
+      }
+      static char facet_rd_buf[65536];
+      static long facet_rd_res;
+      const char *facet_read_bin(long fd, long cap) {
+        if (cap > (long)sizeof facet_rd_buf) cap = (long)sizeof facet_rd_buf;
+        facet_rd_res = facet_read(fd, facet_rd_buf, cap);
+        sp_ffi_bin_len = facet_rd_res > 0 ? (int)facet_rd_res : 0;
+        return facet_rd_buf;
+      }
+      /* What the last facet_read_bin's read returned (bytes, -1 again, -2 error). */
+      long facet_read_res(void) { return facet_rd_res; }
+      /* 1 when this code runs under an interpreter rather than compiled by
+         Spinel (whose runtime header defines SP_RUNTIME_H before it). */
+      long facet_interpreted(void) {
+      #ifdef SP_RUNTIME_H
+        return 0;
+      #else
+        return 1;
+      #endif
       }
 
       /* >= 0 bytes written from offset `off`, -1 try again later, -2 error. */
@@ -336,5 +369,14 @@ module Facet
     ffi_func :facet_sig_stop, [], :long
     ffi_func :facet_sig_reload, [], :long
     ffi_func :facet_sig_reload_clear, [], :long
+    ffi_func :facet_wait_ev, [:long, :long, :long], :long, blocking: true
+    ffi_func :facet_ev, [:long], :long
+    ffi_func :facet_read_bin, [:long, :long], :binstr
+    ffi_func :facet_read_res, [], :long
+    ffi_func :facet_interpreted, [], :long
+
+    # True under an interpreter (`facet server` on Fluxpinel): buffers then
+    # stay on the C side (facet_wait_ev, facet_read_bin). Compiled: false.
+    INTERPRETED = Native.facet_interpreted == 1
   end
 end

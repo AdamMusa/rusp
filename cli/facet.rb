@@ -2815,7 +2815,7 @@ module FacetCLI
 
   # mode: "app" (bin/<app>, development builds incremental when dev is
   # true) or "test" (build/test_main.rb + the app's tests, see build_tests).
-  def self.build(mode = "app", dev = false)
+  def self.build(mode = "app", dev = false, compile = true)
     die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     check_spinel_version
     mkdir_p("build")
@@ -2892,6 +2892,7 @@ module FacetCLI
     m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
+    return "build/main.rb" unless compile # facet server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
     out = dev ? "build/#{app_name}-dev" : "bin/#{app_name}"
     say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
@@ -4638,6 +4639,10 @@ module FacetCLI
   def self.dev_server
     die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     cli = File.join(FACET_HOME, "bin/facet")
+    interp = dev_interpreter
+    return dev_server_interpreted(cli, interp) unless interp.empty?
+    say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
+    say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
     built = "build/#{app_name}-dev"
     run = File.join(Dir.pwd, "build/#{app_name}-dev-run")
     stamp = dev_stamp
@@ -4671,6 +4676,66 @@ module FacetCLI
         pid = dev_start(built, run)
       end
     end
+  end
+
+  # Development on Spinel's interpreter (Fluxpinel): `facet build --sources`
+  # writes the app's Ruby (views, routes, models: well under a second) and
+  # the interpreter runs it, Facet's native calls included (their C is
+  # compiled once and cached). A change regenerates the sources and sends
+  # the app SIGHUP: it checks the new code (`--check`), re-runs itself on
+  # the same socket and drains the old workers -- the next request already
+  # sees the change. Code that does not boot leaves the previous version
+  # serving. `facet build` still compiles the release binary.
+  def self.dev_server_interpreted(cli, interp)
+    unless system("sh", File.join(FACET_HOME, "vendor/sqlite/build.sh"), "shared")
+      die("could not compile SQLite as a shared library (see above)")
+    end
+    sq = File.join(FACET_HOME, "build/sqlite")
+    ENV["DYLD_LIBRARY_PATH"] = sq
+    ENV["LD_LIBRARY_PATH"] = sq
+    ENV["FACET_INTERPRETER"] = interp
+    main = File.join(Dir.pwd, "build/main.rb")
+    stamp = dev_stamp
+    pid = 0
+    pid = Process.spawn(interp, main) if system(cli, "build", "--sources")
+    say "    watching  app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)"
+    while true
+      sleep 0.1
+      if pid > 0
+        done = Process.wait(pid, Process::WNOHANG)
+        unless done.nil?
+          say "      server  stopped; it starts again after the next change"
+          pid = 0
+        end
+      end
+      now = dev_stamp
+      next if now == stamp
+      sleep 0.05 # an editor saving several files at once: one reload
+      stamp = dev_stamp
+      t0 = Time.now
+      unless system(cli, "build", "--sources")
+        say "      failed  still serving the previous version; fix the error above and save"
+        next
+      end
+      if pid > 0
+        Process.kill("HUP", pid)
+        say "    reloaded  (sources in #{((Time.now - t0) * 1000).round} ms)"
+      else
+        pid = Process.spawn(interp, main)
+      end
+    end
+  end
+
+  # Fluxpinel: FACET_INTERPRETER, else beside the spinel being used, else "".
+  #: () -> String
+  def self.dev_interpreter
+    e = ENV["FACET_INTERPRETER"].to_s
+    return e if !e.empty? && File.exist?(e)
+    dir = File.dirname(SPINEL)
+    [File.join(dir, "bin/fluxpinel"), File.join(dir, "fluxpinel/build/fluxpinel")].each do |f|
+      return f if File.exist?(f)
+    end
+    ""
   end
 
   # Every watched file with its modification time, as one String: any
@@ -4774,7 +4839,9 @@ module FacetCLI
         o = argv.index("-o")
         build_single(argv[1].to_s, o ? argv[o + 1].to_s : "")
       elsif argv[1].to_s == "--dev"
-        build("app", true) # what `facet server` runs on every change
+        build("app", true) # a compiled development build
+      elsif argv[1].to_s == "--sources"
+        build("app", true, false) # what `facet server` runs on every change: Ruby only, no compile
       else
         build
       end

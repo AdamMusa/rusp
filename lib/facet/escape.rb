@@ -252,7 +252,9 @@ module Facet
     # out << h(s), in place.
     #: (String, String) -> String
     def self.html_into(out, s)
-      if Escape.facet_html_append(out, s, s.bytesize) < 0
+      if Native::INTERPRETED # an interpreter passes no String to C
+        out << Escape.html_copy(s)
+      elsif Escape.facet_html_append(out, s, s.bytesize) < 0
         out << Escape.html_copy(s)
       end
       out
@@ -261,6 +263,7 @@ module Facet
     # An escaped copy of s (s itself when nothing needs escaping).
     #: (String) -> String
     def self.html(s)
+      return Escape.html_copy(s) if Native::INTERPRETED
       i = Escape.facet_html_scan(s, s.bytesize)
       return s if i < 0
       out = +""
@@ -281,7 +284,7 @@ module Facet
     # out << s as a JSON string literal, in place.
     #: (String, String) -> String
     def self.json_str_into(out, s)
-      if Escape.facet_json_str_append(out, s, s.bytesize) < 0
+      if Native::INTERPRETED || Escape.facet_json_str_append(out, s, s.bytesize) < 0
         out << JSON.generate(s)
       end
       out
@@ -290,7 +293,7 @@ module Facet
     # out << n.to_s, in place.
     #: (String, Integer) -> String
     def self.int_into(out, n)
-      out << n.to_s if Escape.facet_int_append(out, n) < 0
+      out << n.to_s if Native::INTERPRETED || Escape.facet_int_append(out, n) < 0
       out
     end
   end
@@ -310,7 +313,7 @@ module Facet
   #: (String, Integer) -> Integer
   def self.view_begin(out, i)
     n = VIEW_SIZES[i]
-    Escape.facet_reserve(out, n + 256) if n > 0
+    Escape.facet_reserve(out, n + 256) if n > 0 && !Native::INTERPRETED
     out.bytesize
   end
 

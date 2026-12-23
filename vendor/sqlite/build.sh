@@ -20,6 +20,25 @@ FLAGS="-O2 -ffunction-sections -fdata-sections \
  -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_USE_ALLOCA -DSQLITE_OMIT_SHARED_CACHE \
  -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_EXPR_DEPTH=0 -DSQLITE_OMIT_PROGRESS_CALLBACK"
 STAMP="$CC $FLAGS $(cksum < "$SRC")"
+# `build.sh shared`: the same SQLite as a shared library, for `facet server`
+# running the app on an interpreter (Fluxpinel dlopens it; a compiled app
+# links the static archive below and needs no shared library).
+if [ "$1" = "shared" ]; then
+  case "$(uname -s)" in
+    Darwin) SO="$OUT/libfacet_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/libfacet_sqlite3.dylib" ;;
+    *) SO="$OUT/libfacet_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
+  esac
+  if [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ]; then
+    exit 0
+  fi
+  mkdir -p "$OUT"
+  echo "facet: compiling SQLite as a shared library (once, for facet server) -> ${SO#$ROOT/}" >&2
+  # shellcheck disable=SC2086
+  $CC $FLAGS $SOFLAGS "$SRC" -o "$SO.tmp.$$"
+  mv -f "$SO.tmp.$$" "$SO"
+  printf '%s' "$STAMP" > "$OUT/stamp.shared"
+  exit 0
+fi
 if [ -f "$LIB" ] && [ "$(cat "$OUT/stamp" 2>/dev/null)" = "$STAMP" ]; then
   exit 0
 fi

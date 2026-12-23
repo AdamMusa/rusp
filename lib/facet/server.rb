@@ -169,6 +169,7 @@ module Facet
     MAX_EVENTS = 1024
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
+    NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
     # @rbs @streams: Hash[String, Facet::CableStream]
@@ -270,7 +271,8 @@ module Facet
         hub_join
       end
       while true
-        n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        interp = Native::INTERPRETED
+        n = interp ? Native.facet_wait_ev(@pfd, MAX_EVENTS, 100) : Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
         now = Native.facet_now_ms
         tick(now) if now >= @next_tick
         i = 0
@@ -283,8 +285,14 @@ module Facet
           fd = -1
           begin
             while i < n
-              fd = ev.get_value(:s32, i * 8)
-              kind = ev.get_value(:s32, i * 8 + 4)
+              if interp
+                e = Native.facet_ev(i)
+                fd = e & 0xffffffff
+                kind = e >> 32
+              else
+                fd = ev.get_value(:s32, i * 8)
+                kind = ev.get_value(:s32, i * 8 + 4)
+              end
               c = nil
               if fd == @lfd
                 accept_all(now) if @accepting
@@ -336,7 +344,13 @@ module Facet
 
     #: (Facet::Connection, Integer) -> void
     def readable(c, now)
-      r = Native.facet_read(c.fd, @rbuf, READ_SIZE)
+      if Native::INTERPRETED
+        got = Native.facet_read_bin(c.fd, READ_SIZE)
+        r = Native.facet_read_res
+      else
+        got = NO_BYTES
+        r = Native.facet_read(c.fd, @rbuf, READ_SIZE)
+      end
       return if r == -1
       if r <= 0
         close(c)
@@ -344,10 +358,11 @@ module Facet
       end
       c.last_ms = now
       if c.kind == Connection::KIND_WEBSOCKET
+        @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
         return
       end
-      chunk = @rbuf.get_string(0, r)
+      chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
       data = c.inbuf.empty? ? chunk : c.inbuf + chunk
       if c.kind == Connection::KIND_HUB
         hub_process(c, data)
@@ -811,9 +826,15 @@ module Facet
         if p != me
           rounds = 0
           while rounds < 16
-            got = CableNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
-            break if got <= 0
-            hub_input(p, @rbuf.get_string(0, got))
+            if Native::INTERPRETED
+              bytes = CableNative.facet_hub_get_bin(base, me, p, READ_SIZE)
+              break if bytes.empty?
+              hub_input(p, bytes)
+            else
+              got = CableNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
+              break if got <= 0
+              hub_input(p, @rbuf.get_string(0, got))
+            end
             rounds += 1
           end
         end
@@ -1319,6 +1340,10 @@ module Facet
     def reexec
       Facet.reload_done
       bin = $0
+      # Under `facet server` the app is a script run by an interpreter
+      # (FACET_INTERPRETER): check and re-run "interpreter script" instead.
+      interp = Native::INTERPRETED ? ENV["FACET_INTERPRETER"].to_s : ""
+      return reexec_interpreted(interp, bin) unless interp.empty?
       unless system(bin, "--check")
         Facet.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
         return
@@ -1334,6 +1359,26 @@ module Facet
         ENV.delete("FACET_LISTEN_FD")
         ENV.delete("FACET_OLD_PIDS")
         Facet.log("SIGHUP: exec failed (#{e.message}); still serving")
+      end
+    end
+
+    # reexec for an interpreted app: `interp script --check`, then exec it.
+    def reexec_interpreted(interp, script)
+      unless system(interp, script, "--check")
+        Facet.log("reload: the new code does not boot (see above); still serving the running version")
+        return
+      end
+      pids = @children.keys.map(&:to_s).join(",")
+      ENV["FACET_LISTEN_FD"] = @lfd.to_s
+      ENV["FACET_OLD_PIDS"] = pids
+      Facet.log("reload: running the new code; the current processes (#{pids}) drain once the new ones run")
+      $stderr.flush
+      begin
+        exec([interp, interp], script, *ARGV)
+      rescue SystemCallError => e
+        ENV.delete("FACET_LISTEN_FD")
+        ENV.delete("FACET_OLD_PIDS")
+        Facet.log("reload: exec failed (#{e.message}); still serving")
       end
     end
 
