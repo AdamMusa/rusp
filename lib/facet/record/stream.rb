@@ -172,6 +172,77 @@ module Facet
     end
   end
 
+  # A streamed template loop (`facet build` writes it for a display-only
+  # `@records.each do |r|` that reads only columns and belongs_to columns,
+  # see cli stream_views): the relation's rows, and where the columns of
+  # each association the loop reads start in a row.
+  class RowStream
+    # @rbs @rel: Facet::Relation
+    # @rbs @heads: Array[Facet::Association]
+    # @rbs @offs: Array[Integer]
+    # @rbs @ids: Array[Integer]
+    # @rbs @infos: Array[Facet::TableInfo]
+
+    # The stream of `v` when it is a relation of `model` that can be
+    # streamed reading the associations `uses`; nil otherwise (the loop
+    # then runs as written).
+    #: (untyped, String, Array[String]) -> Facet::RowStream?
+    def self.open(v, model, uses)
+      return nil unless v.is_a?(Relation)
+      return nil unless v.model_name == model
+      heads = v.facet_stream_heads(uses)
+      return nil if heads.nil?
+      RowStream.new(v, heads, uses)
+    end
+
+    #: (Facet::Relation, Array[Facet::Association], Array[String]) -> void
+    def initialize(rel, heads, uses)
+      @rel = rel
+      @heads = heads
+      all = rel.facet_stream_offsets(heads)
+      @offs = [0]
+      @offs.clear
+      @ids = [0]
+      @ids.clear
+      @infos = [rel.klass.table_info]
+      @infos.clear
+      uses.each do |n|
+        h = 0
+        h += 1 while heads[h].name != n
+        ti = Record.info_of(heads[h].target)
+        @offs << all[h]
+        @ids << all[h] + ti.columns.index("id").to_i
+        @infos << ti
+      end
+    end
+
+    # Yields the statement on each row.
+    def each_row
+      @rel.facet_stream_each(@heads) { |st| yield st }
+      nil
+    end
+
+    # Column s of association k's table in this row (raises as reading it
+    # off a nil association does when the row has none).
+    #: (Facet::SQLite::Statement, Integer, Integer) -> untyped
+    def cell(st, k, s)
+      need(st, k, s)
+      st.value(@offs[k] + s)
+    end
+
+    #: (String, Facet::SQLite::Statement, Integer, Integer) -> void
+    def html_into(out, st, k, s)
+      need(st, k, s)
+      st.html_into(out, @offs[k] + s)
+    end
+
+    #: (Facet::SQLite::Statement, Integer, Integer) -> void
+    def need(st, k, s)
+      return nil if st.type(@ids[k]) != SQLite::NULL
+      raise NoMethodError, "undefined method '#{@infos[k].columns[s]}' for nil"
+    end
+  end
+
   class Record
     # The plan's columns of one table's part of the current row (from
     # result column o), as facet_json_into writes a record loaded from it.

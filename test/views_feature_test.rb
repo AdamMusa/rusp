@@ -291,6 +291,17 @@ class HelpersTest < Minitest::Test
     assert_includes page, '<a href="/helpers" class="nav active">Helpers</a>', "current_page? + class_names in the nav"
   end
 
+  def test_streamed_loops
+    streamed = Net::HTTP.get_response("127.0.0.1", "/catalog", PORT)
+    plain = Net::HTTP.get_response("127.0.0.1", "/catalog?plain=1", PORT)
+    assert_equal "200", streamed.code, streamed.body
+    lists = ->(html) { html[/<ul id="rows">.*<\/ul>\n<ul id="items">.*?<\/ul>/m] }
+    refute_nil lists.call(streamed.body)
+    assert_equal lists.call(plain.body), lists.call(streamed.body), "a loop streamed off the query writes what the records would"
+    assert_includes streamed.body, "Ruby Handbook 39.5 2500000 2025 A &lt;b&gt;big&lt;/b&gt; book 1</li>"
+    assert_match(/<li>\d+ Games 2 SPINEL QUEST<\/li>/, streamed.body)
+  end
+
   def test_text_helpers
     assert_equal '<span class="odd">a</span><span class="even">b</span><span class="odd">c</span>', by_id(page, "cycle")
     assert_equal "...rown fox jump...", by_id(page, "excerpt")
