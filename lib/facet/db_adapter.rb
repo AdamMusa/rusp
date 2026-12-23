@@ -387,6 +387,12 @@ module Facet
       false
     end
 
+    # The socket is still open (no syscall).
+    #: () -> bool
+    def usable?
+      false
+    end
+
     #: () -> void
     def shut
       nil
@@ -843,7 +849,9 @@ module Facet
       if r
         if @@remote_pid == pid
           now = Native.facet_now_ms
-          if now - @@remote_used < IDLE_CHECK_MS || DB.transaction_depth > 0 || r.alive?
+          # a socket closed by an error is replaced at once; an idle one
+          # is checked (one poll) for a server that went away meanwhile
+          if r.usable? && (now - @@remote_used < IDLE_CHECK_MS || DB.transaction_depth > 0 || r.alive?)
             @@remote_used = now
             return r
           end

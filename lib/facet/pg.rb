@@ -176,8 +176,8 @@ module Facet
         body << 0.chr
         @sock.send_bytes(Wire.be32(body.bytesize + 4) + body)
         authenticate(user, c.password)
-        # ParameterStatus, BackendKeyData ... ReadyForQuery
-        err = nil
+        # ParameterStatus, BackendKeyData ... ReadyForQuery (an error here
+        # is FATAL: the server closes the connection after it)
         while true
           t = read_message
           case t
@@ -187,10 +187,11 @@ module Facet
           when 75 # K
             @backend_pid = Wire.u32be(@msg, 0)
           when 69 # E
-            err = startup_error
+            e = startup_error
+            @sock.shut
+            raise e
           end
         end
-        raise err if err
         sp = c.variables["schema_search_path"]
         exec("SET search_path TO " + sp) if sp && !sp.empty?
         @sock.timeout_ms = c.read_timeout * 1000
@@ -289,6 +290,11 @@ module Facet
       #: () -> bool
       def alive?
         @sock.alive?
+      end
+
+      #: () -> bool
+      def usable?
+        @sock.open?
       end
 
       #: () -> void

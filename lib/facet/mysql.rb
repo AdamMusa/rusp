@@ -484,6 +484,11 @@ module Facet
         @sock.alive?
       end
 
+      #: () -> bool
+      def usable?
+        @sock.open?
+      end
+
       #: () -> void
       def abandon
         @sock.shut
