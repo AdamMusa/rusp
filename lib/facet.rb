@@ -19,6 +19,7 @@ require_relative "facet/controller/api"
 require_relative "facet/controller/app"
 require_relative "facet/server/server"
 require_relative "facet/support/logging"
+require_relative "facet/support/maintenance"
 require_relative "facet/view/i18n"
 require_relative "facet/view/helpers"
 require_relative "facet/view/turbo"
@@ -176,6 +177,7 @@ module Facet
       puts APP.routes_table
       return
     end
+    return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)

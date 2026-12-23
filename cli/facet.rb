@@ -2979,6 +2979,7 @@ module FacetCLI
     end
     return build_tests(m, uses_db) if mode == "test"
     return build_runner(m, uses_db) if mode == "runner"
+    m << "Facet::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
     m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
@@ -3302,13 +3303,15 @@ module FacetCLI
     when "presence" then "cable/presence"
     when "totp" then "auth/totp"
     when "qr_code" then "view/qr_code"
+    when "health", "health_db", "features" then "support/" + s
     else "support/" + s # events, notifications, cache_store
     end
   end
 
   def self.services_used
     files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
-    src = files.map { |f| File.read(f) }.join("\n")
+    # (comment lines left out: a commented-out example loads nothing)
+    src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
     used = []
     used << "scheduler" if File.exist?("config/schedule.rb") || src.include?("Facet.schedule")
     used << "events" if !Dir.glob("app/listeners/**/*.rb").empty? ||
@@ -3320,11 +3323,16 @@ module FacetCLI
     views = Dir.glob("app/**/*.erb").sort.map { |f| File.read(f) }.join("\n")
     used << "totp" if src.include?("Facet::TOTP")
     used << "qr_code" if src.include?("QRCode") || src.include?("qr_code_svg") || views.include?("qr_code_svg")
+    if src.include?("health_probe") || src.match?(/health_check[^\n]*database:\s*true/)
+      used << "health"
+      used << "health_db"
+    end
+    used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code]
+  NO_DB_SERVICES = %w[totp qr_code health]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -3506,7 +3514,7 @@ module FacetCLI
     mkdir_p(name)
     Dir.chdir(name)
     write("config/routes.rb", "Facet.routes do\n  root \"pages#home\"\nend\n")
-    write("config/app.rb", "# Runs before your models and controllers load.\n# Facet::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE)
+    write("config/app.rb", "# Runs before your models and controllers load.\n# Facet::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE)
     write("config/telemetry.rb", TM_TEMPLATE)
     write("app/models/application_record.rb", "class ApplicationRecord < Facet::Record\nend\n")
     write("app/controllers/application_controller.rb",
@@ -3577,6 +3585,12 @@ module FacetCLI
                               "# `dashboard true` in config/telemetry.rb so release builds include it):\n" \
                               "# Facet.dashboard authorize: ->(c) { User.find_by(id: c.session[:user_id])&.admin? }\n" \
                               "# Facet.dashboard username: \"ops\", password: ENV[\"DASHBOARD_PASSWORD\"]\n"
+
+  PLATFORM_CONFIG_TEMPLATE = "\n# Health check probes (GET /up answers 503 when one fails):\n" \
+                             "# Facet.health_check \"/up\", database: true\n" \
+                             "# Facet.health_probe(:cache) { Facet.cache.write(\"health\", 1); true }\n" \
+                             "\n# Feature flags (facet features; feature_active?(:new_checkout) in views):\n" \
+                             "# Facet.feature(:new_checkout) { |user| !user.nil? && user.admin? }\n"
 
   TEST_HELPER = "# Loaded before every test file by `facet test`. Shared helpers go in\n" \
                 "# Facet::TestCase (model tests) or Facet::IntegrationTest (requests).\n" \
@@ -4414,6 +4428,11 @@ module FacetCLI
     "console" => "facet console\n\nNot available: see docs/tooling.md (Spinel's interpreter, Fluxpinel, cannot\nload SQLite yet). Use `facet runner 'CODE'` for one-off code.",
     "credentials:edit" => "facet credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Facet.credentials[:key].",
     "credentials:show" => "facet credentials:show\n\nPrints the decrypted credentials.",
+    "down" => "facet down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `facet up` (or `bin/<app> up`) ends it.",
+    "up" => "facet up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
+    "features" => "facet features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
+                  "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
+                  "Lists or switches feature flags (Facet.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
     "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
     "version" => "facet version\n\nPrints Facet's version and the Spinel revision it was verified with."
   }
@@ -4593,6 +4612,8 @@ module FacetCLI
         facet db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         facet runner 'CODE' | SCRIPT.rb             run code against the app
         facet credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
+        facet down [--secret S] | facet up          maintenance mode (503 page, bypass secret)
+        facet features [ :enable NAME [SCOPE] ]     feature flags
         facet doctor                                check the toolchain and the app
         facet console                               (not available yet; see facet console --help)
         facet help COMMAND | facet COMMAND --help   details
@@ -4659,6 +4680,10 @@ module FacetCLI
       run_app(argv, {}, true)
     when "runner", "r"
       run_runner(argv[1..].to_a)
+    when "down", "up"
+      maintenance(argv)
+    when "features", "features:enable", "features:disable", "features:percentage", "features:forget"
+      run_app(argv, {}, true)
     when "console", "c"
       die("console is not available: Spinel's interpreter (Fluxpinel) cannot load the sqlite3 package yet.\n" \
           "  Use `facet runner 'puts Note.count'`. Details: facet console --help, docs/tooling.md")

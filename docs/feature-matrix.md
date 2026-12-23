@@ -181,9 +181,9 @@ since carry the commit's feature name in the note.
 |---|---|---|---|---|---|
 | Telemetry and live dashboard | no (gems) | Pulse/Telescope | LiveDashboard | present | metrics, traces, Prometheus, OTLP |
 | Logging (levels, JSON, request ids) | yes | yes | Logger | present | |
-| Health checks | `/up` | `/up` | no | partial | `/up` answers once booted; no dependency checks |
-| Maintenance mode | no | `artisan down` | no | missing | |
-| Feature flags | no (gem flipper) | Pennant | lib (FunWithFlags) | missing | |
+| Health checks | `/up` | `/up` | no | present | `/up`; `database: true` and `Facet.health_probe` checks, 503 + JSON details |
+| Maintenance mode | no | `artisan down` | no | present | `bin/<app> down/up`: 503 page, Retry-After, bypass secret, allowed paths |
+| Feature flags | no (gem flipper) | Pennant | lib (FunWithFlags) | present | `Facet.feature`, actor/global/percentage overrides, `features` command |
 
 ## CLI
 

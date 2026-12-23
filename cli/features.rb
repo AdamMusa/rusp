@@ -61,4 +61,42 @@ module FacetCLI
     "require_relative #{File.join(lib, "facet/record/soft_deletes").dump}\n" \
       "require_relative #{File.join(root, "build/soft_deletes").dump}\n"
   end
+
+  # facet down [--retry N] [--secret S] [--message M] [--allow /prefix]... / facet up:
+  # writes or removes tmp/maintenance.json in the app directory (the file
+  # `bin/<app> down` writes; running workers pick it up within a second).
+  def self.maintenance(argv)
+    path = ENV["FACET_MAINTENANCE_FILE"].to_s
+    path = "tmp/maintenance.json" if path.empty?
+    if argv[0].to_s == "up"
+      File.delete(path) if File.exist?(path)
+      say "Application is now live."
+      return
+    end
+    retry_after = 0
+    secret = ""
+    message = ""
+    allow = []
+    i = 1
+    while i < argv.size
+      k = argv[i].to_s
+      v = argv[i + 1].to_s
+      case k
+      when "--retry" then retry_after = v.to_i
+      when "--secret" then secret = v
+      when "--message" then message = v
+      when "--allow" then allow << (v.start_with?("/") ? v : "/" + v)
+      else i -= 1
+      end
+      i += 2
+    end
+    dir = File.dirname(path)
+    mkdir_p(dir) unless dir.empty? || dir == "."
+    json = "{\"retry\":#{retry_after},\"secret\":#{secret.dump},\"message\":#{message.dump}," \
+           "\"allow\":[#{allow.map(&:dump).join(",")}],\"since\":#{Time.now.to_i}}"
+    File.write(path + ".tmp", json)
+    File.rename(path + ".tmp", path)
+    say "Application is now in maintenance mode (#{path})."
+    say "Bypass: visit /#{secret} to set the bypass cookie." unless secret.empty?
+  end
 end

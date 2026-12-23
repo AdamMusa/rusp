@@ -1,0 +1,184 @@
+# Black-box tests of platform features against examples/platform:
+# maintenance mode (bin/<app> down/up and facet down/up), health probes,
+# feature flags (resolvers, overrides, percentages, the features command).
+#
+#   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
+#
+# Builds the example first when its binary is missing or older than its
+# sources or the framework.
+require "minitest/autorun"
+require "net/http"
+require "json"
+require "tmpdir"
+require "timeout"
+require "socket"
+require "open3"
+require "fileutils"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "examples/platform")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/platform"))
+FACET = File.join(ROOT, "bin/facet")
+
+def platform_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
+         Dir.glob(File.join(ROOT, "cli/*.rb"))
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+if platform_stale?
+  unless File.exist?(FACET)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/facet" unless ok
+  end
+  abort "facet build failed" unless system(FACET, "build", chdir: APP_DIR, out: File::NULL)
+end
+
+PORT = (ENV["FACET_TEST_PORT"] || (8660 + rand(30))).to_i
+DIR = Dir.mktmpdir("facet-platform")
+LOG = File.join(DIR, "server.log")
+ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }
+
+def app_command(*args)
+  out, status = Open3.capture2e(ENV_VARS, BIN, *args, chdir: DIR)
+  raise "#{args.join(" ")} failed: #{out}" unless status.success?
+  out
+end
+
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(15) do
+  begin
+    TCPSocket.new("127.0.0.1", PORT).close
+  rescue Errno::ECONNREFUSED
+    sleep 0.05
+    retry
+  end
+end
+Minitest.after_run do
+  Process.kill("TERM", MASTER) rescue nil
+  Process.wait(MASTER) rescue nil
+end
+
+def get(path, headers = {})
+  Net::HTTP.start("127.0.0.1", PORT) do |h|
+    r = Net::HTTP::Get.new(path)
+    headers.each { |k, v| r[k] = v }
+    h.request(r)
+  end
+end
+
+def flag(name, actor = nil)
+  JSON.parse(get("/flags/#{name}#{actor ? "?actor=#{actor}" : ""}").body)
+end
+
+# Waits until every worker serves `code` for path (workers read the
+# maintenance file once a second).
+def wait_status(path, code, headers = {})
+  Timeout.timeout(5, Minitest::Assertion, "#{path} never answered #{code}") do
+    sleep 0.1 until 10.times.all? { get(path, headers).code == code }
+  end
+end
+
+class PlatformFeatureTest < Minitest::Test
+  i_suck_and_my_tests_are_order_dependent! # maintenance mode is global; it runs last
+
+  def test_health_probes
+    r = get("/up")
+    assert_equal "200", r.code
+    assert_equal "OK", r.body
+    j = JSON.parse(get("/up", "Accept" => "application/json").body)
+    assert_equal "ok", j["status"]
+    assert_equal %w[database disk], j["checks"].keys
+    assert_equal "ok", j["checks"]["database"]["status"]
+    FileUtils.mkdir_p(File.join(DIR, "tmp"))
+    File.write(File.join(DIR, "tmp/unhealthy"), "")
+    r = get("/up")
+    assert_equal "503", r.code
+    assert_equal "FAILED", r.body
+    j = JSON.parse(get("/up", "Accept" => "application/json").body)
+    assert_equal "failed", j["status"]
+    assert_equal "failed", j["checks"]["disk"]["status"]
+    assert_equal "ok", j["checks"]["database"]["status"]
+  ensure
+    File.delete(File.join(DIR, "tmp/unhealthy")) if File.exist?(File.join(DIR, "tmp/unhealthy"))
+  end
+
+  def test_feature_flag_defaults_and_resolvers
+    assert_equal false, flag("new_checkout")["active"], "off by default"
+    assert_equal true, flag("search_v2")["active"], "default: true"
+    assert_equal true, flag("beta_dashboard", "beta:7")["active"], "the resolver decides"
+    assert_equal false, flag("beta_dashboard", "User:7")["active"]
+    assert_equal true, flag("beta_dashboard", "beta:7")["helper"], "feature_active_for? in controllers"
+    assert_match "light", get("/").body, "feature_active? in views"
+  end
+
+  def test_feature_flag_overrides_and_the_features_command
+    out = app_command("features:enable", "dark_mode")
+    assert_match(/dark_mode\s+on/, out)
+    assert_match "dark", get("/").body
+    assert_equal true, flag("dark_mode", "User:1")["active"]
+    app_command("features:disable", "dark_mode", "User:1")
+    assert_equal false, flag("dark_mode", "User:1")["active"], "an actor's override wins over the global one"
+    assert_equal true, flag("dark_mode", "User:2")["active"]
+    app_command("features:enable", "beta_dashboard", "User:9")
+    assert_equal true, flag("beta_dashboard", "User:9")["active"], "an actor override wins over the resolver"
+    out = app_command("features:forget", "dark_mode")
+    assert_match(/dark_mode\s+default off, 1 actor override/, out)
+    assert_equal false, flag("dark_mode", "User:2")["active"]
+    app_command("features:disable", "search_v2")
+    assert_equal false, flag("search_v2")["active"]
+    out = app_command("features")
+    assert_match(/search_v2\s+off/, out)
+  end
+
+  def test_feature_flag_percentages_are_stable_per_actor
+    app_command("features:percentage", "new_checkout", "30")
+    actors = (1..400).map { |i| "User:#{i}" }
+    on = actors.select { |a| flag("new_checkout", a)["active"] }
+    assert_includes 80..160, on.size, "about 30% of actors"
+    assert_equal on, actors.select { |a| flag("new_checkout", a)["active"] }, "the same actors each time"
+    app_command("features:percentage", "new_checkout", "60")
+    more = actors.select { |a| flag("new_checkout", a)["active"] }
+    assert((on - more).empty?, "raising the percentage keeps everyone who had it")
+    assert_equal false, flag("new_checkout")["active"], "nobody (no actor) is never in a percentage"
+  end
+
+  def test_zz_maintenance_mode
+    out = app_command("down", "--retry", "30", "--secret", "let-me-in", "--allow", "/webhooks", "--message", "Back soon")
+    assert_match "maintenance mode", out
+    wait_status("/", "503")
+    r = get("/")
+    assert_equal "30", r["retry-after"]
+    assert_match "Platform is being upgraded", r.body, "public/503.html"
+    r = get("/flags/x", "Accept" => "application/json")
+    assert_equal "503", r.code
+    assert_equal({ "error" => "Back soon", "status" => 503 }, JSON.parse(r.body))
+    assert_equal "200", get("/up").code, "the health check stays up"
+    assert_equal "pong", get("/webhooks/ping").body, "--allow prefixes pass"
+    r = get("/let-me-in")
+    assert_equal "302", r.code
+    cookie = r["set-cookie"].split(";").first
+    assert_equal "200", get("/", "Cookie" => cookie).code, "the bypass cookie passes"
+    assert_equal "503", get("/", "Cookie" => "facet_maintenance=forged").code
+    app_command("up")
+    wait_status("/", "200")
+
+    # facet down / up from the app directory write the same file
+    cli_dir = File.join(DIR, "cli")
+    FileUtils.mkdir_p(cli_dir)
+    system(FACET, "down", "--retry", "5", chdir: cli_dir, out: File::NULL)
+    st = JSON.parse(File.read(File.join(cli_dir, "tmp/maintenance.json")))
+    assert_equal 5, st["retry"]
+    FileUtils.mkdir_p(File.join(DIR, "tmp"))
+    FileUtils.cp(File.join(cli_dir, "tmp/maintenance.json"), File.join(DIR, "tmp/maintenance.json"))
+    wait_status("/", "503")
+    assert_equal "5", get("/")["retry-after"]
+    assert_match "be back shortly", get("/", "Accept" => "application/json").body
+    system(FACET, "up", chdir: cli_dir, out: File::NULL)
+    refute File.exist?(File.join(cli_dir, "tmp/maintenance.json"))
+    app_command("up")
+    wait_status("/", "200")
+  end
+end

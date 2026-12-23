@@ -115,6 +115,33 @@ them; drop them a release later).
 SIGTERM/SIGINT stop gracefully; a crashed worker or job runner is
 restarted by the master with backoff.
 
+## Maintenance mode
+
+```sh
+bin/shop down --retry 60 --secret let-me-in --message "Back at 10:00" --allow /webhooks
+bin/shop up
+```
+
+(`facet down` / `facet up` do the same from the app's directory in
+development.) `down` writes `tmp/maintenance.json` in the server's working
+directory (`FACET_MAINTENANCE_FILE` names another path); every worker
+checks for it once a second from its event loop's housekeeping tick, so
+requests pay nothing for the feature. While the file exists:
+
+* every request gets **503** with `Retry-After` (from `--retry`) and
+  `Cache-Control: no-store`: `public/503.html` when the app has one, a
+  small built-in page otherwise (showing `--message`), or
+  `{"error": message, "status": 503}` for JSON clients;
+* the health check (`/up`) keeps answering, so a load balancer does not
+  pull the instance;
+* paths under an `--allow` prefix pass (webhooks, a status page);
+* visiting `/<secret>` sets an HttpOnly bypass cookie (an HMAC of the
+  secret, 12 hours) and redirects to `/`: you can check the site before
+  bringing it back.
+
+Use it around a migration that the old code cannot run against: `down`,
+deploy and migrate, `up`. Background jobs keep running.
+
 ## Docker
 
 `facet new` writes a two-stage `Dockerfile`:
@@ -155,7 +182,9 @@ $http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
 
 ## Health and backups
 
-* `GET /up` is 200 once the app booted (see docs/tooling.md to rename it).
+* `GET /up` is 200 once the app booted (see docs/tooling.md to rename it,
+  and for database and custom probes: `Facet.health_check "/up", database: true`,
+  `Facet.health_probe(:name) { ... }`, 503 when one fails).
 * SQLite runs in WAL mode. Back up with `sqlite3 production.sqlite3
   ".backup '/backups/shop-$(date +%F).sqlite3'"` (safe while serving), or
   stream it with Litestream.

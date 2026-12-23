@@ -175,6 +175,8 @@ end
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
+| `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
+| `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console` | not available, see below |
 
@@ -345,6 +347,21 @@ Only apps with credentials load `facet/credentials`.
   in `config/app.rb` (or `health_check ...` inside `Facet.routes`) changes
   it; `Facet.health_check false` removes it; an app route for the same path
   wins.
+* **Health probes** (readiness): `Facet.health_check "/up", database: true`
+  runs `SELECT 1` on every check, and `Facet.health_probe(:name) { ... }`
+  adds checks of your own (a block answering true or false; an exception
+  counts as false and is logged):
+
+  ```ruby
+  Facet.health_check "/up", database: true
+  Facet.health_probe(:cache) { Facet.cache.write("health", 1); true }
+  Facet.health_probe(:disk) { File.writable?("storage") }
+  ```
+
+  All passing: 200 and the body. Any failing: 503 `FAILED`. A client that
+  asks for JSON gets each probe's result and duration:
+  `{"status":"ok","checks":{"database":{"status":"ok","ms":0},"cache":{...}}}`
+  (never the error text). Apps that declare no probe compile none of this.
 * `.env` in the working directory is loaded at boot when `FACET_ENV` is
   unset or `development` (never in production), without overriding
   variables already set. `FACET_DOTENV=0` disables it.

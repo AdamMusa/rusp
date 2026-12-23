@@ -27,6 +27,7 @@ module Facet
     attr_accessor :cors, :json_errors
     attr_accessor :hook #: Facet::RequestHook?
     attr_accessor :allowed_hosts #: Array[String]?
+    attr_accessor :maintenance #: Facet::MaintenanceState?
 
     def initialize
       @router = Router.new
@@ -38,6 +39,7 @@ module Facet
       @json_errors = false
       @hook = nil
       @allowed_hosts = nil
+      @maintenance = nil
       @basic_auth = nil
       @csrf_strategies = Params.table
     end
@@ -173,7 +175,16 @@ module Facet
       end
       hosts = ENV["FACET_HOSTS"]
       allow_hosts(hosts.split(",")) if hosts && !hosts.strip.empty?
+      @maintenance = Maintenance.read
       @booted = true
+    end
+
+    # Once a second, from each event loop's housekeeping tick: picks up
+    # `bin/<app> down` / `up` (facet/support/maintenance) without a file
+    # check per request.
+    #: (Integer) -> void
+    def tick(sec)
+      @maintenance = Maintenance.read
     end
 
     #: (Facet::Request) -> Facet::Response
@@ -183,6 +194,11 @@ module Facet
       ah = @allowed_hosts
       if ah && !App.host_allowed?(request.host_name, ah)
         return error_response(403, "Blocked host: #{request.host_name}", request)
+      end
+      mt = @maintenance
+      if mt
+        mr = Maintenance.response(request, mt)
+        return mr if mr
       end
       cors = @cors
       response = cors.nil? ? dispatch(request) : dispatch_cors(request, cors)

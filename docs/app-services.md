@@ -294,6 +294,51 @@ subscribers the leaves.
 `count(stream)` complete the API; `track_presence(key, meta, stream:)` in a
 channel ties an entry to that subscription explicitly.
 
+## Feature flags
+
+```ruby
+# config/app.rb
+Facet.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver
+Facet.feature(:dark_mode)                                          # off unless switched on
+Facet.feature(:search_v2, default: true)
+```
+
+```ruby
+Facet::Feature.active?(:new_checkout, current_user)
+feature_active?(:new_checkout)              # controllers and views: for current_user (feature_actor)
+feature_active_for?(:new_checkout, team)    # any actor: a record ("Team:3") or a String
+Facet::Feature.activate(:dark_mode)         # on for everyone
+Facet::Feature.activate(:dark_mode, user)   # on for one actor
+Facet::Feature.deactivate(:dark_mode, user) # off for one actor
+Facet::Feature.activate_percentage(:new_checkout, 25)
+Facet::Feature.forget(:dark_mode, user)     # drop one override (the global one without an actor)
+Facet::Feature.purge(:dark_mode)            # drop every override
+Facet::Feature.list                         # each flag with its global state and counts
+```
+
+```erb
+<% if feature_active?(:new_checkout) %><%= render "checkout/v2" %><% end %>
+```
+
+```
+$ bin/shop features                         # or `facet features` in development
+beta_dashboard           default off, resolver
+dark_mode                on, 1 actor override(s)
+new_checkout             default off, 25% of actors
+$ bin/shop features:enable dark_mode User:5
+$ bin/shop features:percentage new_checkout 50
+```
+
+Laravel Pennant's API surface, Flipper's gates. A flag is decided for an
+actor by the first of: an override for that actor; the global on/off
+override; the percentage of actors (SHA-256 of flag and actor, so an actor
+stays in as the percentage grows, and no actor is never in it); the
+resolver block; the default. Overrides live in `facet_features` (a
+framework migration) and so hold across workers, restarts and deploys.
+Each check is one indexed query; `feature_active?` memoizes per request.
+An undeclared flag raises (typos fail loudly). Resolver results are not
+stored: a resolver should be cheap and deterministic.
+
 ## Cache shared by all workers
 
 ```ruby
