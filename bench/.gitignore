@@ -1,3 +1,6 @@
 # Build outputs of the benchmark baselines (bench/build.sh)
 */target/
 bun-runtime/node_modules/
+*/_build/
+*/deps/
+crud-bun/node_modules/

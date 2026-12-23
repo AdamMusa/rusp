@@ -32,6 +32,9 @@ FACET_HELLO = ENV["FACET_HELLO_BIN"] || File.join(ROOT, "build/hello")
 # The pinned Bun (bench/build.sh installs it), else the one on PATH.
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
+PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
+# The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
+PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 
 # ONLY="Facet,C" runs only the servers whose names contain one of these.
 ONLY = (ENV["ONLY"] || "").split(",").map(&:strip).reject(&:empty?)
@@ -44,8 +47,18 @@ SERVERS = [
   # One process, one JavaScript thread (see bench/bun-hello/server.js).
   { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")],
     env: { "PORT" => "3005" }, file: BUN },
+  # Phoenix 1.8 on Bandit, a MIX_ENV=prod release (bench/build.sh phoenix).
+  # Its "binary" is the release directory (ERTS, compiled BEAM files, start script).
+  { name: "Phoenix (Bandit)", port: 3006, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => "3006" }, file: PHOENIX_HELLO,
+    dir: File.expand_path("../..", PHOENIX_HELLO), settle: PHOENIX_SETTLE },
 ]
 SERVERS.select! { |s| ONLY.any? { |o| s[:name].include?(o) } } unless ONLY.empty?
+# Servers that are not built are skipped (bench/build.sh builds the baselines).
+SERVERS.reject! do |s|
+  missing = !File.executable?(s[:cmd][0])
+  $stderr.puts "#{s[:name]}: not built (#{s[:cmd][0]}), skipped" if missing
+  missing
+end
 PATHS = ["/", "/json", "/users/42"]
 PIPES = [1, 16]
 
@@ -102,7 +115,8 @@ SERVERS.each do |s|
   STARTED << pid
   wait_port(s[:port])
   startup_ms = ((Time.now - t0) * 1000).round
-  sleep 0.5
+  # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
+  sleep(s[:settle] || 0.5)
   idle_rss = rss_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
@@ -136,7 +150,7 @@ SERVERS.each do |s|
   s[:startup_ms] = startup_ms
   s[:idle_rss] = idle_rss
   s[:busy_rss] = busy_rss
-  s[:size_mb] = File.size(s[:file]) / 1024.0 / 1024.0
+  s[:size_mb] = s[:dir] ? IO.popen(["du", "-sk", s[:dir]], &:read).to_i / 1024.0 : File.size(s[:file]) / 1024.0 / 1024.0
 end
 
 cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
