@@ -260,7 +260,7 @@ module Facet
         t = read_message
         raise startup_error if t == 69
         raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM exchange" unless t == 82 && Wire.u32be(@msg, 0) == 11
-        server_first = @msg.byteslice(4, @msg.bytesize - 4).to_s
+        server_first = @msg.byteslice(4, @msg.bytesize - 4).to_s.dup # (a fresh String: force_encoding below)
         r = ""
         salt = ""
         iters = 0
@@ -271,6 +271,9 @@ module Facet
           end
         end
         raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM server nonce" unless r.start_with?(nonce) && iters > 0
+        # (the server picks the iteration count: a hostile one would make
+        # PBKDF2 run for hours)
+        raise ConnectionNotEstablished, "PostgreSQL: SCRAM iteration count #{iters} is too high" if iters > 1_000_000
         salted = PG.pbkdf2(password, salt, iters)
         client_key = Crypto.hmac_sha256(salted, "Client Key")
         stored_key = Digest::SHA256.digest(client_key)

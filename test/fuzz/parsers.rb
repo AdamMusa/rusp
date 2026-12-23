@@ -24,8 +24,8 @@ ROOT = File.expand_path("../..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
 ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-ITERS = (ENV["FUZZ_ITERS"] || 30_000).to_i
-DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 1500).to_i
+ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
+DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
 TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
@@ -354,9 +354,15 @@ if ASAN
   incs = ing.grep(/\Ainclude /).map { |l| "-I" + l.split(" ", 2)[1] }
   defs = ing.grep(/\Adefine /).map { |l| l.split(" ", 2)[1] }
   rt = ing.grep(/\Aruntime /).map { |l| l.split(" ", 2)[1] }
-  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }
+  # (the static SQLite archive is linked by path: -lfacet_sqlite3 would pick the dylib)
+  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }.reject { |l| l.include?("facet_sqlite3") }
+  # Stack redzones off: Spinel raises with longjmp from its runtime (not
+  # instrumented), which leaves stale stack poison behind and makes ASan
+  # report overflows in later, innocent frames. Heap checks (every buffer
+  # the C fragments write), UBSan and use-after-free stay on.
   cmd = ["cc", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
-         *cflags, *incs, *defs, csrc, *rt, sqlite, "-L" + File.dirname(sqlite), *libs, "-o", bin]
+         "-mllvm", "-asan-stack=0",
+         *cflags, *incs, *defs, csrc, *rt, sqlite, *libs, "-o", bin]
   ok = system(*cmd, out: log, err: log)
   abort "fuzz: the ASan build failed:\n" + File.read(log).lines.last(30).join unless ok
 else
@@ -367,7 +373,10 @@ puts "compiled the driver in #{(Time.now - t0).round(1)}s"
 
 # ---- fake database servers (CRuby) ----------------------------------------------------
 
-# Answers every connection with a mutated transcript of a valid session.
+# Answers every connection with a mutated transcript of a valid session
+# (FUZZ_DB_CLEAN=1: the valid transcript itself, to check the harness).
+CLEAN = ENV["FUZZ_DB_CLEAN"] == "1"
+
 class FakeDB
   attr_reader :port
 
@@ -401,7 +410,7 @@ class FakeDB
 
   def mutate(bytes, rng)
     b = bytes.b
-    return b if rng.rand(4) == 0
+    return b if CLEAN || rng.rand(3) > 0 # most messages intact, so sessions get deep
     rng.rand(1..4).times do
       next if b.empty?
       i = rng.rand(b.bytesize)
@@ -440,14 +449,20 @@ class FakeDB
     s.write(mutate(pgmsg("S", "server_version\x0016.1\x00") + pgmsg("K", [42, 7].pack("NN")) + pgmsg("Z", "I"), rng))
     6.times do
       break unless IO.select([s], nil, nil, 0.3)
-      s.readpartial(65_536) rescue break
+      got = (s.readpartial(65_536) rescue break)
       cols = [["a", 23], ["b", 25]]
+      nparams = got.scan(/\$\d+/).uniq.size
       rd = [cols.size].pack("n") + cols.map { |n, oid| n + "\0" + [0, 0, oid, -1, -1, 0].pack("Nnnnnn").byteslice(0, 18) }.join
       rows = Array.new(rng.rand(0..3)) do
         vals = ["123", "hello"].map { |v| [v.bytesize].pack("N") + v }
         pgmsg("D", [2].pack("n") + vals.join)
       end
-      reply = pgmsg("1", "") + pgmsg("2", "") + pgmsg("T", rd) + rows.join + pgmsg("C", "SELECT 1\0") + pgmsg("Z", "I")
+      reply = if got.include?("P".b) && got.include?("D".b) && !got.include?("B".b)
+                # Parse + Describe: ParameterDescription and RowDescription
+                pgmsg("1", "") + pgmsg("t", [nparams].pack("n") + ([23].pack("N") * nparams)) + pgmsg("T", rd) + pgmsg("Z", "I")
+              else
+                pgmsg("2", "") + rows.join + pgmsg("C", "SELECT 1\0") + pgmsg("Z", "I")
+              end
       reply = pgmsg("E", "SERROR\0C42601\0Msyntax\0\0") + pgmsg("Z", "I") if rng.rand(8) == 0
       s.write(mutate(reply, rng))
     end
@@ -474,7 +489,11 @@ class FakeDB
     ok = "\x00\x00\x00\x02\x00\x00\x00".b
     case rng.rand(5)
     when 0 then s.write(mutate(mypkt(2, "\x01\x03".b) + mypkt(3, ok), rng)) # fast auth
-    when 1 then s.write(mutate(mypkt(2, "\xfe".b + "mysql_native_password\0" + scramble + "\0"), rng))
+    when 1
+      s.write(mutate(mypkt(2, "\xfe".b + "mysql_native_password\0" + scramble + "\0"), rng))
+      return unless IO.select([s], nil, nil, 0.3)
+      s.readpartial(4096) rescue return
+      s.write(mutate(mypkt(4, ok), rng))
     when 2 then s.write(mutate(mypkt(2, "\xff\x15\x04#28000Access denied".b), rng))
     else s.write(mutate(mypkt(2, ok), rng))
     end
