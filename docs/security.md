@@ -173,3 +173,15 @@ authenticate with tokens say `skip_forgery_protection`. Strategies:
 `X-CSRF-Token`, compared in constant time), `:header_only` (Sec-Fetch-Site,
 else Origin = Host), `:header_or_legacy_token`. Cross-site WebSockets are
 handled by the Origin check above.
+
+### Mail
+
+`Facet::Message` refuses (ArgumentError) a From, To, Cc, Bcc, Reply-To,
+Subject or content type holding CR, LF or NUL, and malformed `Name <addr>`
+forms; the SMTP envelope uses the bare address; attachment names and
+types lose quotes, backslashes and line breaks. Before, `mail(to:
+params[:email])` could inject SMTP commands (more recipients, a whole
+DATA block) and a subject could inject headers or replace the body.
+With `SMTP_USER` set, the mailer refuses to authenticate unless the
+session is TLS (`SMTP_TLS=auto` used to fall back to plaintext AUTH when a
+man in the middle stripped STARTTLS); `SMTP_TLS=off` opts out.
