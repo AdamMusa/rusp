@@ -7,7 +7,7 @@
 # carries its own AEAD: AES block encryption comes from CommonCrypto on
 # macOS (hardware AES, part of libSystem: nothing extra to link) and from a
 # portable table-based AES elsewhere; the GCM mode and GHASH are below,
-# GHASH as a constant-time bitwise multiply. Verified against OpenSSL in
+# GHASH as a constant-time carry-less multiply (PMULL on arm64). Verified against OpenSSL in
 # test/http_feature_test.rb.
 require_relative "digest"
 require_relative "../server/native"
@@ -115,18 +115,77 @@ module Facet
         for (int i = 7; i >= 0; i--) { p[i] = (uint8_t)v; v >>= 8; }
       }
 
-      /* X <- X * H in GF(2^128), GCM bit order, constant time. */
+      /* X <- X * H in GF(2^128), GCM bit order, constant time (no table,
+         no secret-dependent branch). The block's bit 0 (the top bit of xh)
+         is the coefficient of x^0, so both operands are bit-reversed into
+         integers whose bit i is x^i, multiplied carry-less (Karatsuba:
+         three 64x64 products: PMULL on arm64, else multiplications with
+         holes as BearSSL's ghash_ctmul64 does), reduced modulo
+         x^128 + x^7 + x^2 + x + 1 and reversed back. */
+      #ifdef __has_builtin
+      #if __has_builtin(__builtin_bitreverse64)
+      #define facet_rev64(x) __builtin_bitreverse64(x)
+      #endif
+      #endif
+      #ifndef facet_rev64
+      static inline uint64_t facet_rev64(uint64_t x) {
+        x = ((x & 0x5555555555555555ULL) << 1) | ((x >> 1) & 0x5555555555555555ULL);
+        x = ((x & 0x3333333333333333ULL) << 2) | ((x >> 2) & 0x3333333333333333ULL);
+        x = ((x & 0x0f0f0f0f0f0f0f0fULL) << 4) | ((x >> 4) & 0x0f0f0f0f0f0f0f0fULL);
+        x = ((x & 0x00ff00ff00ff00ffULL) << 8) | ((x >> 8) & 0x00ff00ff00ff00ffULL);
+        x = ((x & 0x0000ffff0000ffffULL) << 16) | ((x >> 16) & 0x0000ffff0000ffffULL);
+        return (x << 32) | (x >> 32);
+      }
+      #endif
+      #if defined(__aarch64__) && defined(__ARM_FEATURE_AES) && !defined(FACET_PORTABLE_GHASH)
+      #include <arm_neon.h>
+      /* 64 x 64 -> 128 carry-less: *hi:*lo */
+      static inline void facet_clmul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+        poly128_t p = vmull_p64((poly64_t)a, (poly64_t)b);
+        uint64x2_t v = vreinterpretq_u64_p128(p);
+        *lo = vgetq_lane_u64(v, 0);
+        *hi = vgetq_lane_u64(v, 1);
+      }
+      #else
+      /* The low 64 bits of the carry-less product: each operand split in
+         four with three-bit holes, so integer carries never reach a bit
+         that is kept. */
+      static inline uint64_t facet_bmul64(uint64_t x, uint64_t y) {
+        uint64_t x0 = x & 0x1111111111111111ULL, x1 = x & 0x2222222222222222ULL;
+        uint64_t x2 = x & 0x4444444444444444ULL, x3 = x & 0x8888888888888888ULL;
+        uint64_t y0 = y & 0x1111111111111111ULL, y1 = y & 0x2222222222222222ULL;
+        uint64_t y2 = y & 0x4444444444444444ULL, y3 = y & 0x8888888888888888ULL;
+        uint64_t z0 = (x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1);
+        uint64_t z1 = (x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2);
+        uint64_t z2 = (x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3);
+        uint64_t z3 = (x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0);
+        return (z0 & 0x1111111111111111ULL) | (z1 & 0x2222222222222222ULL) |
+               (z2 & 0x4444444444444444ULL) | (z3 & 0x8888888888888888ULL);
+      }
+      static inline void facet_clmul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+        *lo = facet_bmul64(a, b);
+        /* the high half: the low half of the reversed operands' product, reversed */
+        *hi = facet_rev64(facet_bmul64(facet_rev64(a), facet_rev64(b))) >> 1;
+      }
+      #endif
       static void facet_gmul(uint64_t *xh, uint64_t *xl, uint64_t hh, uint64_t hl) {
-        uint64_t zh = 0, zl = 0, vh = hh, vl = hl, x;
-        for (int i = 0; i < 128; i++) {
-          x = i < 64 ? (*xh >> (63 - i)) : (*xl >> (127 - i));
-          uint64_t m = (uint64_t)0 - (x & 1);
-          zh ^= vh & m; zl ^= vl & m;
-          uint64_t lsb = (uint64_t)0 - (vl & 1);
-          vl = (vl >> 1) | (vh << 63);
-          vh = (vh >> 1) ^ (0xe100000000000000ULL & lsb);
-        }
-        *xh = zh; *xl = zl;
+        uint64_t a0 = facet_rev64(*xh), a1 = facet_rev64(*xl);
+        uint64_t b0 = facet_rev64(hh), b1 = facet_rev64(hl);
+        uint64_t l1, l0, h1, h0, m1, m0;
+        facet_clmul64(a0, b0, &l1, &l0);
+        facet_clmul64(a1, b1, &h1, &h0);
+        facet_clmul64(a0 ^ a1, b0 ^ b1, &m1, &m0);
+        m0 ^= l0 ^ h0;
+        m1 ^= l1 ^ h1;
+        uint64_t c0 = l0, c1 = l1 ^ m0, c2 = h0 ^ m1, c3 = h1;
+        /* x^128 = x^7 + x^2 + x + 1: fold c3:c2 down, then the <= 7 bits
+           that the shifts pushed past x^127 */
+        uint64_t t0 = c2 ^ (c2 << 1) ^ (c2 << 2) ^ (c2 << 7);
+        uint64_t t1 = c3 ^ (c3 << 1) ^ (c3 << 2) ^ (c3 << 7) ^ (c2 >> 63) ^ (c2 >> 62) ^ (c2 >> 57);
+        uint64_t o = (c3 >> 63) ^ (c3 >> 62) ^ (c3 >> 57);
+        t0 ^= o ^ (o << 1) ^ (o << 2) ^ (o << 7);
+        *xh = facet_rev64(c0 ^ t0);
+        *xl = facet_rev64(c1 ^ t1);
       }
 
       static void facet_ghash_bytes(uint64_t *yh, uint64_t *yl, uint64_t hh, uint64_t hl,
