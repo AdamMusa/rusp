@@ -3,7 +3,7 @@ module Facet
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
-                  :shutdown_grace_ms
+                  :shutdown_grace_ms, :header_total_ms
 
     def initialize
       @host = ENV["HOST"] || "127.0.0.1"
@@ -16,6 +16,10 @@ module Facet
       @backlog = 4096
       @keepalive_timeout_ms = env_i("FACET_KEEPALIVE_TIMEOUT_MS", 15_000)
       @header_timeout_ms = env_i("FACET_HEADER_TIMEOUT_MS", 10_000)
+      # A request head must be complete this long after its first byte,
+      # however slowly it trickles in (slowloris resets the idle timer
+      # with a byte every few seconds).
+      @header_total_ms = env_i("FACET_HEADER_TOTAL_MS", 30_000)
       @write_timeout_ms = env_i("FACET_WRITE_TIMEOUT_MS", 30_000)
       @max_header_bytes = env_i("FACET_MAX_HEADER_BYTES", 32 * 1024)
       @max_body_bytes = env_i("FACET_MAX_BODY_BYTES", 8 * 1024 * 1024)
@@ -43,6 +47,7 @@ module Facet
     attr_accessor :kind #: Integer
     attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
+    attr_accessor :head_ms #: Integer
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
@@ -61,6 +66,7 @@ module Facet
       @kind = 0
       @cable = nil
       @corked = false
+      @head_ms = now
     end
   end
 
@@ -357,6 +363,7 @@ module Facet
         return
       end
       c.last_ms = now
+      c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
       if c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
@@ -605,7 +612,9 @@ module Facet
         elsif c.inbuf.empty?
           doomed << c if idle > @cfg.keepalive_timeout_ms || !@accepting
         else
-          doomed << c if idle > @cfg.header_timeout_ms
+          # idle too long, or a head still incomplete long after it began
+          doomed << c if idle > @cfg.header_timeout_ms ||
+                         (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
         end
       end
       doomed.each { |c| close(c) }

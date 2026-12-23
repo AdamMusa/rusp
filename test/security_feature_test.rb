@@ -392,3 +392,65 @@ class LogFilterTest < Minitest::Test
     refute_includes log, "tok-123456"
   end
 end
+
+class SlowClientTest < Minitest::Test
+  include Http
+
+  # Slowloris: one header byte every few seconds reset the idle timer
+  # forever; a head must now be complete FACET_HEADER_TOTAL_MS after it began.
+  def test_a_head_that_never_completes_is_cut_off
+    env = default_env.merge("FACET_HEADER_TIMEOUT_MS" => "1500", "FACET_HEADER_TOTAL_MS" => "2000")
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("GET /ping HTTP/1.1\r\n")
+    t0 = Time.now
+    closed = false
+    20.times do
+      sleep 0.4
+      begin
+        s.write("X-#{rand(1000)}: a\r\n")
+      rescue SystemCallError, IOError
+        closed = true
+        break
+      end
+      if IO.select([s], nil, nil, 0)
+        closed = (s.read_nonblock(100, exception: false).nil? rescue true)
+        break if closed
+      end
+    end
+    s.close rescue nil
+    assert closed, "the connection was still open after #{(Time.now - t0).round(1)}s"
+    assert_operator Time.now - t0, :<, 5
+  end
+end
+
+class CableLimitsTest < Minitest::Test
+  include Http
+
+  def ws_frame(text)
+    mask = Random.bytes(4)
+    data = text.b.bytes.each_with_index.map { |b, i| b ^ mask.getbyte(i % 4) }.pack("C*")
+    head = [0x81].pack("C") + (data.bytesize < 126 ? [0x80 | data.bytesize].pack("C") : [0x80 | 126, data.bytesize].pack("Cn"))
+    head + mask + data
+  end
+
+  # Endless distinct subscriptions on one socket grew memory without bound.
+  def test_subscriptions_per_connection_are_capped
+    env = default_env.merge("FACET_CABLE_MAX_SUBSCRIPTIONS" => "3")
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("GET /cable HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    5.times do |i|
+      ident = JSON.generate({ "channel" => "EchoChannel", "n" => i })
+      s.write(ws_frame(JSON.generate({ "command" => "subscribe", "identifier" => ident })))
+    end
+    got = +""
+    deadline = Time.now + 3
+    while Time.now < deadline && got.scan("subscription").size < 5
+      break unless IO.select([s], nil, nil, 0.5)
+      got << s.readpartial(65_536)
+    end
+    s.close
+    assert_equal 3, got.scan("confirm_subscription").size
+    assert_equal 2, got.scan("reject_subscription").size
+  end
+end

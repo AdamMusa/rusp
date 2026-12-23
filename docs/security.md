@@ -85,7 +85,10 @@ proxy in front could read differently:
   it).
 
 Limits: `FACET_MAX_HEADER_BYTES` (32 KB, 431), `FACET_MAX_BODY_BYTES`
-(8 MB, 413), `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`,
+(8 MB, 413), `FACET_HEADER_TIMEOUT_MS` (10 s of silence),
+`FACET_HEADER_TOTAL_MS` (30 s: a head must be complete this long after
+its first byte -- slowloris used to keep a connection forever with one
+byte every few seconds), `FACET_KEEPALIVE_TIMEOUT_MS`,
 `FACET_WRITE_TIMEOUT_MS`, `FACET_MAX_CONNECTIONS` per event loop.
 
 ### Response splitting and header injection
