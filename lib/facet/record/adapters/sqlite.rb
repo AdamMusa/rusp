@@ -490,6 +490,16 @@ module Facet
         nil
       end
 
+      # value(i).to_s, typed (a TEXT cell is read as it is).
+      #: (Integer) -> String
+      def str_at(i)
+        return value(i).to_s if @remote
+        t = SQLite.facet_sq_column_type(@handle, i)
+        return SQLite.facet_sq_column_text(@handle, i) if t == TEXT
+        return "" if t == NULL
+        value(i).to_s
+      end
+
       # Integer column, nil for NULL (a TEXT holding digits is converted).
       #: (Integer) -> Integer?
       def int_or_nil(i)

@@ -490,7 +490,7 @@ module FacetCLI
   # The streamed twin of one loop (up to and including the `else` before
   # the loop as written), or "" when the loop cannot be streamed.
   def self.stream_loop(ivar, var, body, k)
-    # what the body reads: [column] or [association, column]
+    # what the body reads: "col" or "assoc.col"
     reads = gen_strings
     exprs = gen_strings
     body.each do |l|
@@ -499,27 +499,56 @@ module FacetCLI
       return "" unless em
       e = em[1].to_s
       return "" if e.match?(/["'`%#|\\]/) || e.match?(/\bdo\b/)
-      return "" unless stream_scan(e, var, reads, nil, "")
+      return "" unless stream_scan(e, var, reads, nil, "", gen_typed_table, "")
       exprs << e
     end
     return "" if reads.empty?
     # the one model with every reader
     found = gen_strings
     STREAM_FACTS.each do |f|
-      parts = f.split("|", -1)
+      m = f.split("|", -1)[0].to_s
       ok = true
-      reads.each { |r| ok = false if stream_slot(parts[0].to_s, r).empty? }
-      found << parts[0].to_s if ok
+      reads.each { |r| ok = false if stream_slot(m, r).empty? }
+      found << m if ok
     end
     return "" unless found.size == 1
     model = found[0].to_s
+    # the columns to select: the model's own (in slot order), then per
+    # association its id and the columns read; pos: read -> [position, bool, association index]
     assocs = gen_strings
     reads.each do |r|
       d = r.index(".")
       assocs << r[0, d].to_s if d && !assocs.include?(r[0, d].to_s)
     end
+    pos = gen_typed_table
+    own = reads.select { |r| r.index(".").nil? }.map { |r| stream_slot(model, r).split(":")[0].to_i }.uniq.sort
+    reads.each do |r|
+      next if r.index(".")
+      sl = stream_slot(model, r).split(":")
+      pos[r] = [own.index(sl[0].to_i).to_s, sl[1].to_s, "-1"]
+    end
+    at = own.size
+    heads = gen_strings
+    assocs.each_with_index do |a, ai|
+      idslot = stream_slot(model, a + ".id")
+      return "" if idslot.empty?
+      list = [idslot.split(":")[0].to_i]
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sv = stream_slot(model, r).split(":")[0].to_i
+        list << sv unless list.include?(sv)
+      end
+      list = [list[0]] + list[1..].to_a.sort
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sl = stream_slot(model, r).split(":")
+        pos[r] = [(at + list.index(sl[0].to_i).to_i).to_s, sl[1].to_s, ai.to_s]
+      end
+      heads << "[" + list.join(", ") + "]"
+      at += list.size
+    end
     rs = "__rs#{k}"
-    code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, [#{assocs.map(&:dump).join(", ")}])\n"
+    code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, [#{assocs.map(&:dump).join(", ")}], [#{own.join(", ")}], [#{heads.join(", ")}])\n"
     code << "    if #{rs}\n"
     code << "    #{rs}.each_row do |__st|\n"
     ei = 0
@@ -531,20 +560,18 @@ module FacetCLI
       e = exprs[ei].to_s
       ei += 1
       r = e.match?(/\A#{var}\.\w+(\.\w+)?\z/) ? e.sub("#{var}.", "") : ""
-      if !r.empty? && (reads.include?(r))
-        slot = stream_slot(model, r)
-        sl = slot.split(":")
-        d = r.index(".")
-        if sl[1].to_s == "1"
-          code << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(r, sl[0].to_s, assocs, rs)})))\n"
-        elsif d
-          code << "    #{rs}.html_into(__o, __st, #{assocs.index(r[0, d].to_s)}, #{sl[0]})\n"
+      pr = r.empty? ? nil : pos[r]
+      if pr
+        if pr[1].to_s == "1"
+          code << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(pr, rs)})))\n"
+        elsif pr[2].to_s != "-1"
+          code << "    #{rs}.html_into(__o, __st, #{pr[2]}, #{pr[0]})\n"
         else
-          code << "    __st.html_into(__o, #{sl[0]})\n"
+          code << "    __st.html_into(__o, #{pr[0]})\n"
         end
       else
         rewritten = +""
-        stream_scan(e, var, gen_strings, rewritten, model, assocs, rs)
+        stream_scan(e, var, gen_strings, rewritten, model, pos, rs)
         code << "    Facet.out_into(__o, (#{rewritten}))\n"
       end
     end
@@ -573,18 +600,16 @@ module FacetCLI
     ""
   end
 
-  # The Ruby value of read `r` in a streamed row.
-  def self.stream_value(r, slot, assocs, rs)
-    d = r.index(".")
-    v = d ? "#{rs}.cell(__st, #{assocs.index(r[0, d].to_s)}, #{slot})" : "__st.value(#{slot})"
-    v
+  # The Ruby value of a read at pos [position, bool, association index] in a streamed row.
+  def self.stream_value(pr, rs)
+    pr[2].to_s == "-1" ? "__st.value(#{pr[0]})" : "#{rs}.cell(__st, #{pr[2]}, #{pr[0]})"
   end
 
   # Walks expression `e`: every use of the loop variable must be
   # `var.col` or `var.assoc.col` (collected into reads). With `into`, also
-  # writes `e` with those reads replaced by the streamed cell's value.
-  # False when the variable is used any other way.
-  def self.stream_scan(e, var, reads, into, model, assocs = [""], rs = "")
+  # writes `e` with those reads replaced by the streamed cell's value
+  # (positions from `pos`). False when the variable is used any other way.
+  def self.stream_scan(e, var, reads, into, model, pos, rs)
     i = 0
     n = e.length
     while i < n
@@ -605,7 +630,7 @@ module FacetCLI
             names << e[j + 1, q - j - 1].to_s
             j = q
             # one name if it is a column, two if the first is an association
-            break if names.size == 1 && !into.nil? && model != "" && !stream_slot(model, names[0].to_s).empty?
+            break if names.size == 1 && !into.nil? && !stream_slot(model, names[0].to_s).empty?
             break if names.size == 1 && into.nil? && stream_column_anywhere?(names[0].to_s)
           end
           return false if names.empty?
@@ -618,11 +643,16 @@ module FacetCLI
           if into.nil?
             reads << r unless reads.include?(r)
           else
-            slot = stream_slot(model, r)
-            return false if slot.empty?
-            sl = slot.split(":")
-            v = stream_value(r, sl[0].to_s, assocs, rs)
-            v = "Facet::Record.bool_cell(#{v})" if sl[1].to_s == "1"
+            pr = pos[r]
+            return false if pr.nil?
+            v = stream_value(pr, rs)
+            if pr[1].to_s == "1"
+              v = "Facet::Record.bool_cell(#{v})"
+            elsif e[j, 5] == ".to_s" && !e[j + 5, 1].to_s.match?(/[\w(?!]/)
+              # var.col.to_s: the cell as a String, typed
+              v = pr[2].to_s == "-1" ? "__st.str_at(#{pr[0]})" : "#{rs}.str_at(__st, #{pr[2]}, #{pr[0]})"
+              j += 5
+            end
             into << v
           end
           i = j
