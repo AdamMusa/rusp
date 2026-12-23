@@ -20,6 +20,22 @@ module Facet
     end
   end
 
+  # The ORM's reads (DB.query, DB.value) report through DB.sql_done when
+  # $facet_sql_watched is set: telemetry sets it and chains onto whatever
+  # sql_done is (facet/events' when it is loaded).
+  module DB
+    class << self
+      alias_method :facet_sql_done_untraced, :sql_done
+    end
+
+    def self.sql_done(sql, t0)
+      facet_sql_done_untraced(sql, t0)
+      return nil unless $facet_telemetry && !$facet_tm_quiet
+      Telemetry.db_query(sql.to_s, ((Time.now.to_f - t0) * 1_000_000.0).to_i, 0)
+      nil
+    end
+  end
+
   module Telemetry
     # The job runner's heartbeat and process stats (RUNNER_HOOKS).
     def self.runner_tick
@@ -27,5 +43,8 @@ module Facet
     end
   end
 
-  Telemetry.on_enable { RUNNER_HOOKS << proc { Telemetry.runner_tick } }
+  Telemetry.on_enable do
+    $facet_sql_watched = true
+    RUNNER_HOOKS << proc { Telemetry.runner_tick }
+  end
 end
