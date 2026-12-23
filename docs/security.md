@@ -239,7 +239,13 @@ Measured with the interleaved A/B harness (CPU µs per request, loadgen
 `examples/hello` `/` 1.481 -> 1.507 µs (+0.03 µs, inside the run-to-run
 spread); `examples/page` `/rooms/1` 93.4 -> 94.8 µs (inside the spread).
 `facet_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
-bytes at a time over values).
+bytes at a time over values). With every fix of this audit in, including
+the two default headers (CSP, Permissions-Policy: ~120 more bytes per
+response): `examples/hello` 1.458 -> 1.538 µs (+0.08 µs, the header
+bytes, on an endpoint that does nothing else) and `examples/page`
+89.26 -> 89.22 µs (no difference). `Facet.security_headers
+"Content-Security-Policy" => nil, "Permissions-Policy" => nil` drops them
+for an API that wants the bytes back.
 
 ### Views (XSS)
 
@@ -396,7 +402,7 @@ Every response carries (one precomputed string, no per-request work):
 Rails' defaults, a baseline `Content-Security-Policy: base-uri 'self';
 object-src 'none'` (it cannot break a page's own scripts or styles; it
 stops `<base>` injection and plugin content) and `Permissions-Policy:
-camera=(), microphone=(), geolocation=(), payment=(), usb=()`.
+camera=(), microphone=(), geolocation=()`.
 `FACET_FORCE_SSL=1` (TLS terminated in front) adds
 `Strict-Transport-Security: max-age=63072000; includeSubDomains` and makes
 the session cookie Secure.

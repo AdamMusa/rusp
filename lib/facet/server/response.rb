@@ -75,7 +75,7 @@ module Facet
     "X-Frame-Options" => "SAMEORIGIN",
     "Referrer-Policy" => "strict-origin-when-cross-origin",
     "Content-Security-Policy" => "base-uri 'self'; object-src 'none'",
-    "Permissions-Policy" => "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
   }
   if ENV["FACET_FORCE_SSL"] == "1"
     SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
