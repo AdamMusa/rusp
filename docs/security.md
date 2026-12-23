@@ -45,7 +45,19 @@ memory-unsafe and must check every length they are given.
 | Area | Default |
 |---|---|
 | Secrets | `SECRET_KEY_BASE`, else `credentials[:secret_key_base]`; no public fallback outside `FACET_ENV=test` (see below) |
-| Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data |
+| Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data; Secure with `FACET_FORCE_SSL=1` |
+| Signed cookies | HMAC over `name=value` with a derived key |
+| CSRF | on for every controller (`skip_forgery_protection` for token APIs); WebSocket Origin checked |
+| Strong parameters | mass assignment needs `permit` |
+| Headers | nosniff, X-Frame-Options SAMEORIGIN, strict-origin-when-cross-origin, baseline CSP, Permissions-Policy; HSTS with `FACET_FORCE_SSL=1` |
+| Request limits | 32 KB head, 100 fields, 8 MB body, 1000 params, 10000 JSON members, 30 s to send a head, 1 MiB WebSocket messages, 100 subscriptions per socket |
+| JSON | HTML-safe (`< > &` U+2028/2029 escaped), 4300-character numbers, depth 100 |
+| SQL | values bound; `order`/`pluck` take column names; one statement per query |
+| Redirects | `redirect_to` refuses other hosts unless `allow_other_host: true` |
+| Errors | `text/plain` messages, no backtraces outside development; secrets filtered from logs |
+| Admin, dashboard, job monitor | locked unless credentials are configured (development excepted) |
+| Outbound HTTP | TLS verified, no https->http redirects, `public_only` SSRF guard available |
+| Database clients | no cleartext or unauthenticated-key password exchange over TCP without opt-in |
 
 ## Classes of attack and how they are handled
 
@@ -437,3 +449,57 @@ email takes as long as a wrong password and timing does not reveal which
 emails have accounts (Rails' `authenticate_by`). A digest-less account
 costs a bcrypt too. Generated login actions are rate limited.
 `SecureRandom` reads `arc4random_buf` (macOS/BSD) or `getrandom(2)`.
+
+### Admin, telemetry dashboard and error pages
+
+* The admin UI answers 403 unless `authorize` or `http_basic` is
+  configured; `protect_from_forgery` always; only declared form fields are
+  assignable (digests, tokens excluded by default); sort and filter
+  columns come from the resource definition; values bound; LIKE escaped;
+  CSV output guards against formula injection; every value escaped.
+* The telemetry dashboard is off outside development unless configured
+  (basic credentials, compared in constant time); its actions need CSRF
+  tokens; `Cache-Control: no-store`; SQL shown as fingerprints; no
+  environment, headers or cookies are recorded; secrets (password, token,
+  secret, api_key, ... as words or suffixes) are filtered from errors,
+  logs, job arguments and backtraces. Since this audit the same filter
+  runs on every log line, telemetry or not.
+* Errors: `text/plain` with nosniff; exception class, message and
+  backtrace only with `FACET_ENV=development`; JSON errors for API
+  clients.
+
+### Credentials
+
+`config/credentials.yml.enc` is AES-256-GCM with a random 12-byte IV under
+`FACET_MASTER_KEY` or `config/master.key` (64 hex characters, written mode
+600 by `facet credentials:edit`); `credentials[:secret_key_base]` backs
+`Facet.secret`. Keep the master key out of the repository and the image.
+
+### Denial of service, summary
+
+Linear-time parsing everywhere on request data (resumable chunked
+decoding, in-place buffer growth, no rescans); bounded Hash sizes against
+hash flooding (Spinel's String hash is unseeded); bounded numbers; JSON
+depth 100; head/body/field/part/param/subscription limits; slow-client
+deadlines (head, idle, keep-alive, write); slow WebSocket consumers cut
+off at 8 MB queued; at most `FACET_MAX_CONNECTIONS` per event loop (also
+bounded by the process's file descriptors); regular expressions applied to
+request data are simple (no nested quantifiers).
+
+## What remains (ranked)
+
+1. Facet's PostgreSQL and MySQL clients do not speak TLS: across an
+   untrusted network use a Unix socket or a tunnel.
+2. Spinel's String hash is unseeded; the limits above bound the cost of
+   colliding keys but a seeded hash in the runtime would remove the class.
+3. The rate limiter is a direct-mapped shared table: two clients whose
+   keys collide reset each other's window (fails open), and IPv6 peers
+   behind a proxy need `FACET_TRUST_PROXY`.
+4. Off macOS, AES uses a portable table-based implementation (cache-timing
+   side channels on shared hardware).
+5. CSRF tokens are not masked per response (BREACH needs response
+   compression, which Facet does not do).
+6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
+   rather than `derive_key`, valid for 12 hours, not bound to a session.
+7. The master key file is chmod'ed after it is written (a short window at
+   the umask's mode).
