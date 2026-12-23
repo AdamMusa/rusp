@@ -383,6 +383,12 @@ sent one. Query and form parameters that do not decode to UTF-8 are now a
 400 (as Rails), multipart headers and fields likewise, an undecodable
 `filename*` falls back to `filename`, and such cookies are ignored.
 
+Also found by the long fuzzer run: an `Accept` header with an absurd
+`q=` value (`q=3e300`, `q=33333333333333333333`) made `request.format`
+raise (Float to Integer overflow), and a non-ASCII signed cookie value
+made the HMAC raise `Encoding::CompatibilityError` -- both a 500 for any
+client; both fixed.
+
 ## Fuzzing
 
 * `test/fuzz/fuzz.rb` (black box, over sockets): random and mutated HTTP

@@ -231,4 +231,19 @@ class SecurityTest < Facet::TestCase
     end
     assert ok
   end
+
+  # ---- found by the parser fuzzer -------------------------------------------------
+
+  def test_absurd_accept_q_values_do_not_raise
+    r = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
+    assert_equal :html, r.format
+    r2 = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
+    assert_equal :json, r2.format
+  end
+
+  def test_hmac_of_non_ascii_data
+    a = Facet.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3")
+    assert_equal 64, a.bytesize
+    assert_equal a, Facet.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3".b)
+  end
 end

@@ -66,15 +66,17 @@ module Facet
 
   # HMAC-SHA256 (RFC 2104) over Digest, so the core does not link OpenSSL.
   def self.hmac_sha256_hex(key, data)
-    k = key.bytesize > 64 ? Digest::SHA256.digest(key) : key
-    k = k + ("\0" * (64 - k.bytesize))
-    ipad = +""
-    opad = +""
+    # (all bytes: a non-ASCII UTF-8 value -- a cookie -- mixed with the
+    # binary pads raised Encoding::CompatibilityError; found by the fuzzer)
+    k = key.bytesize > 64 ? Digest::SHA256.digest(key.b) : key.b
+    k = k + ("\0" * (64 - k.bytesize)).b
+    ipad = "".b
+    opad = "".b
     k.each_byte do |b|
       ipad << (b ^ 0x36).chr
       opad << (b ^ 0x5c).chr
     end
-    Digest::SHA256.hexdigest(opad + Digest::SHA256.digest(ipad + data))
+    Digest::SHA256.hexdigest(opad + Digest::SHA256.digest(ipad + data.b).b)
   end
 
   # Constant-time comparison for tokens and MACs.

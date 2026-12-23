@@ -107,7 +107,14 @@ module Facet
         q = 1000
         bits.each do |b|
           b = b.strip
-          q = (b[2..].to_s.to_f * 1000).to_i if b.start_with?("q=")
+          if b.start_with?("q=")
+            # clamped to 0..1 first: "q=3e300" made to_i raise (a 500 for
+            # any client sending it; found by the parser fuzzer)
+            qf = b[2..].to_s.to_f
+            qf = 0.0 unless qf.finite? && qf > 0.0
+            qf = 1.0 if qf > 1.0
+            q = (qf * 1000).to_i
+          end
         end
         next if q <= 0
         sym = Request.format_for_mime(type)
