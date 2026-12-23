@@ -279,12 +279,60 @@ exporter needs the job runner, so an app with no database exports nothing
 ## Overhead
 
 Measured with `bench/telemetry_run.rb` (through `bench/lock.sh`) on
-`examples/hello`, 4 workers, the Go load generator on the same machine,
-64 connections, medians of interleaved rounds. "No telemetry code" is the
-same app built from the framework before telemetry existed. CPU µs per
-request (all server processes) is the steadier number on a shared machine.
+`examples/hello` built by `bin/facet build examples/hello/app.rb`, 4
+workers, the Go load generator on the same machine (Apple M2, 8 cores,
+shared with other agents' work), 64 connections, 4 s cells, medians of 5
+interleaved rounds. "master" is the same app built from master (commit
+71acceb) without any telemetry code. CPU µs per request (all server
+processes) is the steadier number on a shared machine; req/s swings with
+the machine's load.
 
-OVERHEAD_TABLE
+Merged code, before the macOS clock change (all variants):
+
+| Variant | Pipelining | Path | req/s | CPU µs/req |
+|---|--:|---|--:|--:|
+| master (no telemetry code) | 1 | `/` | 100,131 | 14.41 |
+| telemetry off | 1 | `/` | 100,345 | 15.34 |
+| telemetry on (10% sampled) | 1 | `/` | 97,756 | 15.41 |
+| telemetry on (100% sampled) | 1 | `/` | 102,635 | 15.16 |
+| master (no telemetry code) | 1 | `/users/42` | 96,723 | 16.65 |
+| telemetry off | 1 | `/users/42` | 93,623 | 17.78 |
+| telemetry on (10% sampled) | 1 | `/users/42` | 98,750 | 16.91 |
+| telemetry on (100% sampled) | 1 | `/users/42` | 99,327 | 17.18 |
+| master (no telemetry code) | 16 | `/` | 1,295,620 | 1.75 |
+| telemetry off | 16 | `/` | 940,045 | 1.63 |
+| telemetry on (10% sampled) | 16 | `/` | 1,249,283 | 1.91 |
+| telemetry on (100% sampled) | 16 | `/` | 1,096,102 | 2.09 |
+| master (no telemetry code) | 16 | `/users/42` | 872,889 | 2.33 |
+| telemetry off | 16 | `/users/42` | 919,032 | 2.50 |
+| telemetry on (10% sampled) | 16 | `/users/42` | 902,370 | 2.90 |
+| telemetry on (100% sampled) | 16 | `/users/42` | 661,517 | 2.99 |
+
+Final code (monotonic clock from `mach_absolute_time` on macOS), pipelined:
+
+| Variant | Pipelining | Path | req/s | CPU µs/req |
+|---|--:|---|--:|--:|
+| master (no telemetry code) | 16 | `/` | 1,298,645 | 1.69 |
+| telemetry off | 16 | `/` | 1,307,106 | 1.55 |
+| telemetry on (10% sampled) | 16 | `/` | 1,049,348 | 1.76 |
+| master (no telemetry code) | 16 | `/users/42` | 915,159 | 2.61 |
+| telemetry off | 16 | `/users/42` | 878,055 | 2.56 |
+| telemetry on (10% sampled) | 16 | `/users/42` | 872,506 | 2.68 |
+
+Reading them plainly:
+
+* **Off:** the hot-path C is the same as master's but for one
+  predicted branch per hook; measured off-vs-master differences go both
+  ways (−8% to +7%), which is this machine's run-to-run noise, not a
+  cost.
+* **On, one request in flight per connection:** within that noise
+  (≈ ±1 µs on 15–17 µs).
+* **On, pipelined (the worst case: ~1.6–2.6 µs of total work per
+  request):** about +0.1–0.2 µs per request with the final code, i.e.
+  +5–14% over "off" (+3–4% over master's binary). The 3% target is met
+  for ordinary (unpipelined) traffic and not for this synthetic
+  pipelined case.
+* Keeping every trace (100% sampling) costs a further ~0.1–0.2 µs.
 
 When off, each instrumentation point is a read of one global. When on, a
 request costs three C calls into the shared region, all with integer
