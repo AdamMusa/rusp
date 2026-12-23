@@ -566,6 +566,9 @@ module Facet
     end
   end
 
+  # "No argument given" for optional positional parameters (a String, not
+  # a Symbol: a framework method of the same name may declare a String).
+  NO_ARG = "\0facet:no-argument"
   TABLE_NAMES = {}
   TABLE_INFO = {}
   ENUMS = []
@@ -1001,7 +1004,7 @@ module Facet
     def self.first_or_initialize(attrs = nil, **kw, &b); all.first_or_initialize(attrs, **kw, &b); end
 
     # Post.exists?(5) / exists?(title: "x") / exists?(["pages > ?", 100]) / exists?
-    def self.exists?(cond = :facet_none, **kw)
+    def self.exists?(cond = NO_ARG, **kw)
       all.exists?(cond, **kw)
     end
 
@@ -1193,18 +1196,18 @@ module Facet
 
     # Post.update(5, title: "x") / update([1, 2], [{...}, {...}]) -- through
     # save, with validations and callbacks; answers the record(s).
-    def self.update(id = :facet_all, attrs = nil, **kw)
+    def self.update(id = NO_ARG, attrs = nil, **kw)
       if id.is_a?(Array)
         return id.each_with_index.map { |x, i| update(x, attrs.is_a?(Array) ? attrs[i] : attrs) }
       end
-      return all.update(attrs, **kw) if id == :facet_all
+      return all.update(attrs, **kw) if (id.is_a?(String) && id == NO_ARG)
       rec = find(id)
       rec.update(attrs, **kw)
       rec
     end
 
-    def self.update!(id = :facet_all, attrs = nil, **kw)
-      return all.update!(attrs, **kw) if id == :facet_all
+    def self.update!(id = NO_ARG, attrs = nil, **kw)
+      return all.update!(attrs, **kw) if (id.is_a?(String) && id == NO_ARG)
       rec = find(id)
       rec.update!(attrs, **kw)
       rec

@@ -794,10 +794,10 @@ module Facet
     end
 
     # exists? / exists?(5) / exists?(title: "x") / exists?(["pages > ?", 10])
-    def exists?(cond = :facet_none, **kw)
+    def exists?(cond = NO_ARG, **kw)
       return false if cond == false || cond.nil?
       return where(**kw).exists? unless kw.empty?
-      if cond != :facet_none
+      unless (cond.is_a?(String) && cond == NO_ARG)
         return where(cond).exists? if cond.is_a?(Hash) || cond.is_a?(Array)
         return where(id: Record.id_value(cond)).exists?
       end

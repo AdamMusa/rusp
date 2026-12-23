@@ -2177,7 +2177,7 @@ module FacetCLI
           classes << "  def #{n}=(files)\n    #{n}.attach_all(files) unless files.nil?\n  end\n\n"
         end
       end
-      classes << "  def save(validate: true)\n    ok = super\n    if ok\n"
+      classes << "  def save(validate: true, context: nil, touch: true)\n    ok = super\n    if ok\n"
       all.each { |n| classes << "      #{n}.facet_flush\n" }
       classes << "    end\n    ok\n  end\n\n"
       purge = all - keep
