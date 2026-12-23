@@ -40,8 +40,7 @@ class PagesController < ApplicationController
   # Facet::HTTP, for the test suite: only to local servers.
   def fetch
     url = params[:url].to_s
-    return head(:forbidden) unless url.start_with?("http://127.0.0.1:") || url.start_with?("https://127.0.0.1:") ||
-                                   url.start_with?("https://localhost:")
+    return head(:forbidden) unless url.start_with?("http://127.0.0.1:")
     res = Facet::HTTP.get(url, timeout: (params[:timeout] || "5").to_f)
     render json: { status: res.status, body: res.body, type: res.content_type, url: res.url }
   rescue Facet::HTTP::TimeoutError => e
