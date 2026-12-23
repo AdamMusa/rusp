@@ -175,7 +175,7 @@ Pages, each updated once a second while open:
 | Requests | slow requests, failed requests, the most recent kept requests, each linked to its trace |
 | Traces | filter by route/path/name, status (errors, 2xx..5xx), kind (request, job, cable), minimum duration; detail = waterfall with nested spans |
 | Database | statement count and time, statements/s, fingerprints sortable by count/total/max/rows, SQLite file and WAL size, page size, page and free-page counts, journal mode, tables with row counts, migrations (up / pending) |
-| WebSockets | open connections and subscriptions per worker, connects, messages, broadcasts, messages/s, streams with subscriber and broadcast counts, presence (when used) |
+| WebSockets | open connections and subscriptions per worker, connects, messages, broadcasts, messages/s, streams with subscriber and broadcast counts |
 | Cache | hits, misses, ratio, per-second chart, store |
 | Logs | newest lines of every process, level and text filter, with request ids |
 | Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
@@ -329,8 +329,9 @@ by `$facet_telemetry`): `App#call` (start, stop), `App#dispatch` (route),
 `Controller#render_template` (render span), `Facet.log_error` (errors),
 `Logging.write` / `Logging.request_id` / `Logging.request` (log ring,
 request ids, filtering), `Supervisor#spawn` (slot), `EventLoop#tick`
-(process stats), `EventLoop#upgrade`, `#cable_message`,
-`#cable_disconnected`, `#cable_subscribe`, `#cable_unsubscribe` (cable),
+(process stats), `EventLoop#upgrade`, `#cable_subscribe_command` (confirm),
+`#cable_perform` (message traces), `#cable_drop`, `#cable_disconnected`,
+`#cable_subscribe`, `#cable_unsubscribe` (cable),
 `Facet.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
 `Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#facet_action`
 (the dashboard's access rules). SQL: `DB.execute` is wrapped
@@ -362,3 +363,8 @@ framework's controllers (`Facet::DashboardController`,
   dashboard's time-series charts cover the framework's counters.
 * Prometheus histogram boundaries are exact powers of two; a value exactly
   on a boundary counts in the next bucket up.
+* Presence now lives in each worker's memory, so the dashboard does not
+  list presence (it showed the old SQLite table).
+* SQL issued through `DB.execute`, `DB.query` and `DB.value` is timed;
+  schema lookups (`DB.schema_query`) and statements run directly on a
+  connection object are not.
