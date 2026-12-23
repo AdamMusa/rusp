@@ -4,13 +4,23 @@
 # faster (no thread-local bookkeeping, a private GC per core).
 #
 #   require "facet/threads"   # then FACET_WORKERS=1 FACET_THREADS=8
-require "monitor"
-
+#
+# The shared-state lock is Ruby's core Mutex made reentrant with
+# Mutex#owned? (no `monitor` package). It stays the runtime's Mutex rather
+# than a pthread mutex through FFI on purpose: Spinel runs Threads as green
+# threads over a few OS workers, and only a lock the scheduler knows about
+# parks a waiting green thread and lets the others on its worker run; a
+# pthread_mutex_lock would block the whole OS worker, and with it the
+# thread holding the lock if it shares that worker (a deadlock).
 module Facet
-  LOCK = Monitor.new
+  LOCK = Mutex.new
 
-  def self.synchronize(&block)
-    LOCK.synchronize(&block)
+  def self.synchronize
+    if LOCK.owned?
+      yield
+    else
+      LOCK.synchronize { yield }
+    end
   end
 
   def self.threaded?

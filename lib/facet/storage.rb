@@ -32,8 +32,8 @@
 # `facet build` generates the `avatar` / `photos` methods and the save and
 # destroy hooks for each model that declares attachments (see
 # compile_attachments in cli/facet.rb), so nothing here is metaprogrammed.
-require "digest"
-require "securerandom"
+require_relative "digest"
+require_relative "secure_random"
 
 module Facet
   class CreateFacetStorage < Migration

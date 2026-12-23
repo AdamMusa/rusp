@@ -16,8 +16,8 @@
 #       render json: Post.where(user_id: token_owner.id).as_json
 #     end
 #   end
-require "digest"
-require "securerandom"
+require_relative "digest"
+require_relative "secure_random"
 
 module Facet
   class CreateFacetApiTokens < Migration

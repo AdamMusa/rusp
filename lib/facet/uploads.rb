@@ -18,7 +18,7 @@
 # Limits: the whole body is bounded by FACET_MAX_BODY_BYTES (413), the
 # number of parts by FACET_MAX_MULTIPART_PARTS (default 128, 413), and a
 # missing or malformed boundary or a truncated body is a 400.
-require "securerandom"
+require_relative "secure_random"
 
 module Facet
   class UploadedFile

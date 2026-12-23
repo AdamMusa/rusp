@@ -24,7 +24,7 @@
 #   record_migration.rb    migrations (reversible), rollback, seeds, schema dump, db:* commands
 #   record_search.rb       full-text search (SQLite FTS5)
 #   validator.rb           Facet::Validator (Laravel-style param validation)
-require "securerandom"
+require_relative "secure_random"
 require_relative "sqlite"
 
 require_relative "record_errors"

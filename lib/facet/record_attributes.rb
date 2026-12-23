@@ -17,7 +17,7 @@
 # `facet build` generates the reader/writer methods these declare; at run
 # time they register what each attribute does on assignment, on load and
 # on save.
-require "json"
+require_relative "json"
 
 module Facet
   # ActiveRecord::Type::Value: a custom attribute type.

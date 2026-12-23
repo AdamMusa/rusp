@@ -28,8 +28,14 @@
 #
 # Delivery (FACET_MAIL_DELIVERY): "log" (default; prints the message),
 # "file" (tmp/mails/*.eml), "test" (Facet::DELIVERIES) or "smtp"
-# (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD; AUTH PLAIN).
-require "socket"
+# (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD; AUTH PLAIN), over
+# Facet's own sockets (facet/net). SMTP_TLS: "auto" (default: STARTTLS
+# when the server offers it, as Rails' enable_starttls_auto), "starttls"
+# (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
+# Facet's TLS 1.3 client (facet/tls), the server's certificate verified
+# against the system trust store (SSL_CERT_FILE to use another).
+require_relative "net"
+require_relative "tls"
 
 module Facet
   MAILER_DEFAULTS = {}
@@ -269,35 +275,138 @@ module Facet
     end
 
     def self.smtp(msg)
-      s = TCPSocket.new(ENV["SMTP_HOST"] || "127.0.0.1", (ENV["SMTP_PORT"] || "25").to_i)
-      expect(s, "220")
-      s.write("EHLO facet\r\n")
-      expect(s, "250")
-      user = ENV["SMTP_USER"]
-      if user && !user.empty?
-        token = Base64.strict_encode64("\0#{user}\0#{ENV["SMTP_PASSWORD"]}")
-        s.write("AUTH PLAIN #{token}\r\n")
-        expect(s, "235")
+      host = ENV["SMTP_HOST"] || "127.0.0.1"
+      mode = (ENV["SMTP_TLS"] || "auto").downcase
+      port = (ENV["SMTP_PORT"] || (mode == "tls" ? "465" : "25")).to_i
+      s = SMTPConnection.new(TCPClient.connect(host, port, 30.0))
+      begin
+        s.secure(host) if mode == "tls"
+        expect(s, "220")
+        exts = ehlo(s)
+        if mode == "starttls" || (mode == "auto" && exts.include?("STARTTLS"))
+          raise Error, "SMTP: #{host} does not offer STARTTLS" unless exts.include?("STARTTLS")
+          s.write("STARTTLS\r\n")
+          expect(s, "220")
+          s.secure(host)
+          exts = ehlo(s)
+        end
+        user = ENV["SMTP_USER"]
+        if user && !user.empty?
+          token = Base64.strict_encode64("\0#{user}\0#{ENV["SMTP_PASSWORD"]}")
+          s.write("AUTH PLAIN #{token}\r\n")
+          expect(s, "235")
+        end
+        s.write("MAIL FROM:<#{msg.from}>\r\n")
+        expect(s, "250")
+        rcpts = [msg.to, msg.cc, msg.bcc].join(",").split(",").map(&:strip).reject(&:empty?)
+        rcpts.each do |r|
+          s.write("RCPT TO:<#{r}>\r\n")
+          expect(s, "25")
+        end
+        s.write("DATA\r\n")
+        expect(s, "354")
+        s.write(msg.to_rfc822.gsub("\r\n.", "\r\n..") + "\r\n.\r\n")
+        expect(s, "250")
+        s.write("QUIT\r\n")
+      ensure
+        s.close
       end
-      s.write("MAIL FROM:<#{msg.from}>\r\n")
-      expect(s, "250")
-      rcpts = [msg.to, msg.cc, msg.bcc].join(",").split(",").map(&:strip).reject(&:empty?)
-      rcpts.each do |r|
-        s.write("RCPT TO:<#{r}>\r\n")
-        expect(s, "25")
-      end
-      s.write("DATA\r\n")
-      expect(s, "354")
-      s.write(msg.to_rfc822.gsub("\r\n.", "\r\n..") + "\r\n.\r\n")
-      expect(s, "250")
-      s.write("QUIT\r\n")
-      s.close
+    rescue Net::Error => e
+      raise Error, "SMTP: #{e.message}"
+    rescue TLS::Error => e
+      raise Error, "SMTP: TLS with #{ENV["SMTP_HOST"] || "127.0.0.1"} failed: #{e.message}"
     end
 
+    # EHLO; answers the extension keywords the server lists (upcased).
+    #: (Facet::SMTPConnection) -> Array[String]
+    def self.ehlo(s)
+      s.write("EHLO facet\r\n")
+      out = [""]
+      out.clear
+      while true
+        line = s.gets.to_s
+        raise Error, "SMTP: expected 250, got #{line.strip}" unless line.start_with?("250")
+        out << line[4..].to_s.strip.split(" ").first.to_s.upcase
+        break unless line[3] == "-"
+      end
+      out
+    end
+
+    #: (Facet::SMTPConnection, String) -> void
     def self.expect(s, code)
       line = s.gets.to_s
       line = s.gets.to_s while line[3] == "-"
       raise Error, "SMTP: expected #{code}, got #{line.strip}" unless line.start_with?(code)
+    end
+  end
+
+  # The SMTP session's byte stream: lines in, commands out.
+  class SMTPConnection
+    # @rbs @io: Facet::TCPClient
+    # @rbs @tls: Facet::TLS::Connection?
+    # @rbs @buf: String
+
+    #: (Facet::TCPClient) -> void
+    def initialize(io)
+      @io = io
+      @tls = nil
+      @buf = "".b
+    end
+
+    # Switches to TLS (STARTTLS, or SMTPS from the start). Anything the
+    # server sent ahead of the handshake is refused (a command injected
+    # before TLS must not be read as if it came over TLS).
+    #: (String) -> void
+    def secure(host)
+      raise Error, "SMTP: data before the TLS handshake" unless @buf.empty?
+      @io.deadline_in(30.0)
+      @tls = TLS::Connection.handshake(@io, host, TLS.trust_store)
+      nil
+    end
+
+    #: (String) -> void
+    def write(data)
+      @io.deadline_in(30.0)
+      t = @tls
+      if t
+        t.write(data.b)
+      else
+        @io.write(data.b)
+      end
+    end
+
+    #: () -> String?
+    def read_chunk
+      t = @tls
+      t ? t.read_some : @io.read_some
+    end
+
+    # The next line (with its CRLF), or "" once the server closed.
+    #: () -> String
+    def gets
+      @io.deadline_in(30.0)
+      while true
+        nl = @buf.index("\n")
+        if nl
+          line = @buf.byteslice(0, nl + 1).to_s
+          @buf = @buf.byteslice(nl + 1, @buf.bytesize - nl - 1).to_s
+          return line.force_encoding(Encoding::UTF_8)
+        end
+        chunk = read_chunk
+        if chunk.nil?
+          line = @buf
+          @buf = "".b
+          return line.force_encoding(Encoding::UTF_8)
+        end
+        @buf << chunk
+      end
+    end
+
+    #: () -> void
+    def close
+      t = @tls
+      t.close if t
+      @io.close
     end
   end
 

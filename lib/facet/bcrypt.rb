@@ -12,7 +12,7 @@
 # Loading this file also makes Facet::SecurePassword write bcrypt digests
 # (cost 12, FACET_BCRYPT_COST to change) and verify bcrypt as well as the
 # older "pbkdf2$..." digests, so existing users keep logging in.
-require "securerandom"
+require_relative "secure_random"
 
 module Facet
   module BCrypt
