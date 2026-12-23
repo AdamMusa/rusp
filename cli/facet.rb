@@ -381,6 +381,32 @@ module FacetCLI
       code << (list.empty? ? "    false\n" : "    case name\n    when #{list.map { |v| v[0].dump }.join(", ")} then true\n    else false\n    end\n")
       code << "  end\n\n"
     end
+    # name -> Symbol for every local a partial can receive (see
+    # Facet::Controller#facet_local_key): no String#to_sym at run time.
+    lnames = keys.dup
+    partials.each do |pv|
+      b = File.basename(pv[0].split(".").first.to_s)
+      [b, b + "_counter"].each { |n| lnames << n unless lnames.include?(n) }
+    end
+    files.each do |f|
+      declared_locals(File.read(f)).each { |kv| lnames << kv[0] unless lnames.include?(kv[0]) }
+    end
+    # every name can carry a collection's counter (`render @words, as: :word`
+    # -> word_counter)
+    lnames.dup.each do |n|
+      c = n + "_counter"
+      lnames << c unless n.end_with?("_counter") || lnames.include?(c)
+    end
+    lnames = lnames.select { |n| n.match?(/\A[a-z_][a-zA-Z0-9_]*\z/) }
+    code << "  def facet_local_key(name)\n"
+    if lnames.empty?
+      code << "    nil\n"
+    else
+      code << "    case name\n"
+      lnames.each { |n| code << "    when #{n.dump} then :#{n}\n" }
+      code << "    else nil\n    end\n"
+    end
+    code << "  end\n\n"
     code << "end\n\n" << regs.join("\n") << "\n"
     code << "Facet.view_slots(#{nslots})\n"
     File.write("build/views.rb", code)

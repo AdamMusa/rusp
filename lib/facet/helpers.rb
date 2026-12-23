@@ -233,6 +233,11 @@ module Facet
     def facet_view?(name);    false; end
     def facet_partial?(name); false; end
     def facet_layout?(name);  false; end
+    # A local's name as the Symbol partials read it (`locals[:note]`).
+    # `facet build` generates the table from every partial and render call;
+    # no String#to_sym at run time (it would put Spinel into its "any string
+    # may name a method" mode for the whole app). nil: no template reads it.
+    def facet_local_key(name); nil; end
 
     # ---- rendering partials, collections, components, layouts ------------------------
 
@@ -282,7 +287,10 @@ module Facet
       merged = rest
       if locals
         merged = rest.dup
-        locals.each { |k, v| merged[k.to_s.to_sym] = v }
+        locals.each do |k, v|
+          key = k.is_a?(Symbol) ? k : facet_local_key(k.to_s)
+          merged[key] = v unless key.nil?
+        end
       end
       pname = nil
       lay = layout
@@ -310,8 +318,10 @@ module Facet
           n = pname || Facet.partial_for(item)
           h = merged.dup
           lname = as.nil? ? File.basename(n) : as.to_s
-          h[lname.to_sym] = item
-          h[(lname + "_counter").to_sym] = i
+          lk = facet_local_key(lname)
+          h[lk] = item unless lk.nil?
+          ck = facet_local_key(lname + "_counter")
+          h[ck] = i unless ck.nil?
           facet_render_partial_once(out, n, item, h, lay, yields)
           i += 1
         end
@@ -320,9 +330,13 @@ module Facet
       n = pname || Facet.partial_for(obj)
       if obj.nil?
         lname = File.basename(n)
-        obj = merged[lname.to_sym]
+        lk = facet_local_key(lname)
+        obj = lk.nil? ? nil : merged[lk]
         obj = merged.values.first if obj.nil? && !merged.empty? && as.nil?
-        obj = merged[as.to_s.to_sym] unless as.nil?
+        unless as.nil?
+          ak = as.is_a?(Symbol) ? as : facet_local_key(as.to_s)
+          obj = ak.nil? ? nil : merged[ak]
+        end
       end
       facet_render_partial_once(out, n, obj, merged, lay, yields)
       out
