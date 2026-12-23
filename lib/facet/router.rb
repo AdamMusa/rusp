@@ -455,7 +455,16 @@ module Facet
 
   # Just enough inflection for resource names.
   module Inflect
+    # Rails' irregular nouns (and the -f/-fe words), both ways.
+    IRREGULAR = { "person" => "people", "man" => "men", "woman" => "women", "child" => "children", "mouse" => "mice",
+                  "ox" => "oxen", "shelf" => "shelves", "leaf" => "leaves", "half" => "halves", "wolf" => "wolves",
+                  "knife" => "knives", "life" => "lives", "wife" => "wives", "thief" => "thieves", "status" => "statuses",
+                  "bus" => "buses", "alias" => "aliases", "quiz" => "quizzes", "index" => "indices", "matrix" => "matrices",
+                  "vertex" => "vertices", "datum" => "data", "medium" => "media", "analysis" => "analyses", "crisis" => "crises" }
+
     def self.singularize(w)
+      irr = Inflect.singular_irregular(w)
+      return irr unless irr.nil?
       if w.end_with?("ies") then w[0, w.length - 3] + "y"
       elsif w.end_with?("sses") || w.end_with?("xes") || w.end_with?("ches") || w.end_with?("shes") then w[0, w.length - 2]
       elsif w.end_with?("s") && !w.end_with?("ss") then w[0, w.length - 1]
@@ -463,7 +472,20 @@ module Facet
       end
     end
 
+    def self.singular_irregular(w)
+      i = w.rindex("_")
+      head = i ? w[0, i + 1].to_s : ""
+      last = i ? w[(i + 1)..].to_s : w
+      IRREGULAR.each { |s, p| return head + s if last == p }
+      nil
+    end
+
     def self.pluralize(w)
+      i = w.rindex("_")
+      last = i ? w[(i + 1)..].to_s : w
+      head = i ? w[0, i + 1].to_s : ""
+      IRREGULAR.each { |s, p| return head + p if last == s }
+      IRREGULAR.each { |s, p| return w if last == p }
       if w.end_with?("y") && !"aeiou".include?(w[w.length - 2].to_s) then w[0, w.length - 1] + "ies"
       elsif w.end_with?("s") then w # already plural ("stats", "news")
       elsif w.end_with?("x") || w.end_with?("ch") || w.end_with?("sh") then w + "es"

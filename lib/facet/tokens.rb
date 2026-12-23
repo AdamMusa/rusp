@@ -20,19 +20,22 @@ require "digest"
 require "securerandom"
 
 module Facet
-  Facet.migration 0, "create api_tokens" do
-    create_table :api_tokens do |t|
-      t.string :owner_type, null: false
-      t.integer :owner_id, null: false
-      t.string :name, null: false
-      t.string :token_digest, null: false
-      t.text :abilities
-      t.datetime :last_used_at
-      t.datetime :expires_at
-      t.timestamps
+  class CreateFacetApiTokens < Migration
+    def change
+      create_table :api_tokens do |t|
+        t.string :owner_type, null: false
+        t.integer :owner_id, null: false
+        t.string :name, null: false
+        t.string :token_digest, null: false
+        t.text :abilities
+        t.datetime :last_used_at
+        t.datetime :expires_at
+        t.timestamps
+      end
+      add_index :api_tokens, [:owner_type, :owner_id]
     end
-    add_index :api_tokens, [:owner_type, :owner_id]
   end
+  MIGRATIONS << CreateFacetApiTokens.new(0, "create api_tokens")
 
   class ApiToken < Record
     self.table_name = "api_tokens"

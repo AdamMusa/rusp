@@ -36,27 +36,30 @@ require "digest"
 require "securerandom"
 
 module Facet
-  Facet.migration 7_000_100, "create storage blobs and attachments" do
-    create_table :storage_blobs do |t|
-      t.string :key, null: false
-      t.string :filename, null: false
-      t.string :content_type
-      t.integer :byte_size, null: false
-      t.string :checksum, null: false
-      t.text :metadata
-      t.datetime :created_at
+  class CreateFacetStorage < Migration
+    def change
+      create_table :storage_blobs do |t|
+        t.string :key, null: false
+        t.string :filename, null: false
+        t.string :content_type
+        t.integer :byte_size, null: false
+        t.string :checksum, null: false
+        t.text :metadata
+        t.datetime :created_at
+      end
+      add_index :storage_blobs, :key
+      create_table :storage_attachments do |t|
+        t.string :name, null: false
+        t.string :record_type, null: false
+        t.integer :record_id, null: false
+        t.integer :blob_id, null: false
+        t.datetime :created_at
+      end
+      add_index :storage_attachments, [:record_type, :record_id, :name]
+      add_index :storage_attachments, :blob_id
     end
-    add_index :storage_blobs, :key
-    create_table :storage_attachments do |t|
-      t.string :name, null: false
-      t.string :record_type, null: false
-      t.integer :record_id, null: false
-      t.integer :blob_id, null: false
-      t.datetime :created_at
-    end
-    add_index :storage_attachments, [:record_type, :record_id, :name]
-    add_index :storage_attachments, :blob_id
   end
+  MIGRATIONS << CreateFacetStorage.new(7_000_100, "create storage blobs and attachments")
 
   module Storage
     PREFIX = "/facet/storage/"

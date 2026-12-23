@@ -26,18 +26,7 @@
 #
 # Integer helpers: `5.minutes`, `2.hours`, `1.day`, `30.seconds` (Integer
 # is reopened; Spinel compiles that), or Facet.minutes(5) and friends.
-class Integer
-  def seconds; self; end
-  def second; self; end
-  def minutes; self * 60; end
-  def minute; self * 60; end
-  def hours; self * 3600; end
-  def hour; self * 3600; end
-  def days; self * 86_400; end
-  def day; self * 86_400; end
-  def weeks; self * 604_800; end
-  def week; self * 604_800; end
-end
+require_relative "core_ext"
 
 module Facet
   def self.seconds(n); n.to_i; end

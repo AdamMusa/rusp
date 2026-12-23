@@ -419,11 +419,11 @@ class RecordFeatureTest < Minitest::Test
     app_command("db:schema:dump", db: db, dir: dir)
     full = File.read(File.join(dir, "db/schema.sql"))
     assert_match(/"biography" TEXT/, full)
-    assert_match(/"isbn" TEXT/, full)
+    assert_match(/"isbn" varchar/, full)
     assert_match(/"pages" INTEGER DEFAULT 100/, full)
     assert_match(/CREATE TABLE "audit_notes"/, full)
     assert_match(/CREATE TABLE "books_categories"/, full)
-    assert_match(/"commentable_type" TEXT/, full)
+    assert_match(/"commentable_type" varchar/, full)
     assert_match(/"editor_id" INTEGER REFERENCES "authors"\("id"\) ON DELETE SET NULL/, full, "add_foreign_key")
     out = app_command("db:rollback", "2", db: db, dir: dir)
     assert_match "2 migration(s) rolled back", out
@@ -447,7 +447,7 @@ class RecordFeatureTest < Minitest::Test
     app_command("db:schema:dump", db: db, dir: dir)
     again = File.read(File.join(dir, "db/schema.sql"))
     assert_match(/"biography" TEXT/, again)
-    assert_match(/"isbn" TEXT/, again)
+    assert_match(/"isbn" varchar/, again)
     assert_match(/"publisher_id"/, again)
   end
 end

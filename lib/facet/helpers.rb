@@ -544,8 +544,8 @@ module Facet
     # dom_id(@post) -> "post_5"; dom_id(Post.new) -> "new_post"; dom_id(@post, :edit) -> "edit_post_5"
     def dom_id(record, prefix = nil)
       # new_record?, not persisted?: a destroyed record keeps its id (turbo_stream.remove)
-      return dom_class(record, prefix || "new") if record.new_record? || record.to_param.to_s.empty?
-      dom_class(record, prefix) + "_" + record.to_param.to_s
+      return dom_class(record, prefix || "new") if record.new_record? || record.id.nil?
+      dom_class(record, prefix) + "_" + record.id.to_s
     end
 
     def dom_class(record, prefix = nil)

@@ -1,0 +1,11 @@
+en:
+  activerecord:
+    attributes:
+      comment:
+        body: "Text"
+    errors:
+      models:
+        comment:
+          attributes:
+            body:
+              blank: "is required"

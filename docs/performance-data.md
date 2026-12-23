@@ -240,3 +240,28 @@ Ideas not done: a C row reader that fills a record's ivars in one call;
 creating column Strings at their exact size; a JOIN-based `includes` for
 `belongs_to` (one statement, no preload); a per-request read transaction
 (one WAL lock/unlock instead of one per statement).
+
+## After the Active Record parity work
+
+The ORM gained most of Active Record's API (see docs/data-layer.md).
+Measured A/B against master (74e06df) under `bench/lock.sh`, two rounds
+of 5 s cells, CPU µs per request: HTML 1-in-flight 114.7 → 117.7
+(+2.7%), JSON 113.7 → 117.4 (+3.3%), HTML 16-pipelined 91.2 → 94.5
+(+3.6%), JSON 16-pipelined 89.8 → 96.1 (one master cell read 87.2, the
+other 92.4; +4.5% against the higher one). What keeps the hot path where
+it was:
+
+* typed, serialized, encrypted and normalized attribute values live beside
+  the record's slots (`RecordMore`), so the column ivars keep the narrow
+  set of types SQLite returns and the generated readers stay ivar reads;
+* the rarely used parts of a record (flags, built records, validation
+  context) and of a relation (`none`, readonly/strict, WITH, FROM,
+  annotations, `create_with`) sit in side objects created on first use;
+* no `instance_eval` of blocks whose origin Spinel cannot trace: `facet
+  build` rewrites block-form migrations into classes, and the model
+  blocks and lambdas Rails would `instance_exec` become generated
+  methods (an untraced `instance_eval` made every block in the program
+  a dynamically dispatched proc: the page app's C grew from 11 MB to
+  69 MB and its CPU per request by ~15% before this was fixed);
+* `blank?`/`present?`/`5.minutes` (reopened core classes) are compiled in
+  only when the app uses them.

@@ -27,21 +27,9 @@
 require "securerandom"
 require_relative "sqlite"
 
-module Facet
-  class RecordNotSaved < Error; end
-  class RecordNotDestroyed < Error; end
-  # Raised by an update or destroy of a record whose lock_version moved on.
-  class StaleObjectError < Error; end
-  # Raise inside a transaction block to roll it back silently.
-  class Rollback < Error; end
-  class RecordInvalid < Error
-    attr_reader :record
-    def initialize(record)
-      @record = record
-      super("Validation failed: " + record.errors.full_messages.join(", "))
-    end
-  end
+require_relative "record_errors"
 
+module Facet
   # One SQLite connection per process (Facet::SQLite, the vendored
   # engine), opened lazily (so it is never shared across a fork) and guarded
   # by Facet.synchronize for multi-loop workers. Statements are prepared
@@ -191,8 +179,11 @@ module Facet
     # Runs the block in a transaction: committed when it returns, rolled
     # back when it raises (the exception propagates, except
     # Facet::Rollback, which only rolls back). Nested calls use
-    # savepoints, so an inner failure undoes only the inner block.
-    def self.transaction
+    # savepoints, so an inner failure undoes only the inner block. (This
+    # is the framework's own form; Record.transaction / Facet.transaction
+    # follow Active Record: a nested call joins the outer transaction
+    # unless requires_new: true.)
+    def self.transaction(&block)
       synchronize do
         c = conn
         depth = @@depth
@@ -204,7 +195,7 @@ module Facet
         @@depth = depth + 1
         result = nil
         begin
-          result = yield
+          result = block.call
         rescue Rollback
           @@depth = depth
           rollback_level(c, depth)
@@ -228,8 +219,7 @@ module Facet
     def self.rollback_level(c, depth)
       if depth == 0
         c.exec("ROLLBACK") unless c.autocommit?
-        @@commit_records.clear
-        @@commit_kinds.clear
+        run_rollback_callbacks
       else
         c.exec("ROLLBACK TO SAVEPOINT facet_sp_" + depth.to_s)
         c.exec("RELEASE SAVEPOINT facet_sp_" + depth.to_s)
@@ -259,6 +249,21 @@ module Facet
       end
     end
 
+    # The outermost transaction rolled back: the records it saved get
+    # their after_rollback callbacks (and created ones are new again).
+    def self.run_rollback_callbacks
+      return if @@commit_records.empty?
+      recs = @@commit_records.dup
+      kinds = @@commit_kinds.dup
+      @@commit_records.clear
+      @@commit_kinds.clear
+      i = 0
+      while i < recs.size
+        recs[i].facet_rolled_back(kinds[i])
+        i += 1
+      end
+    end
+
     def self.quote_name(n)
       "\"" + n.to_s.gsub("\"", "\"\"") + "\""
     end
@@ -273,71 +278,18 @@ module Facet
     end
   end
 
-  def self.transaction(&block)
+  # Active Record's transaction: a nested call joins the enclosing
+  # transaction (raising Facet::Rollback in it is swallowed there and
+  # rolls nothing back), unless requires_new: true makes it a savepoint.
+  def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+    if DB.in_transaction? && !requires_new
+      begin
+        return block.call
+      rescue Rollback
+        return nil
+      end
+    end
     DB.transaction(&block)
-  end
-
-  # Validation errors, Rails-shaped. Also what Facet::Validator returns.
-  class Errors
-    def initialize
-      @list = []
-    end
-
-    def add(attr, message)
-      @list << [attr.to_s, message.to_s]
-    end
-
-    def [](attr)
-      a = attr.to_s
-      @list.select { |e| e[0] == a }.map { |e| e[1] }
-    end
-
-    def include?(attr)
-      a = attr.to_s
-      @list.any? { |e| e[0] == a }
-    end
-    alias key? include?
-
-    def full_messages
-      @list.map { |e| e[0] == "base" ? e[1] : Facet::Record.humanize(e[0]) + " " + e[1] }
-    end
-
-    def full_messages_for(attr)
-      a = attr.to_s
-      @list.select { |e| e[0] == a }.map { |e| a == "base" ? e[1] : Facet::Record.humanize(e[0]) + " " + e[1] }
-    end
-
-    def attribute_names
-      @list.map { |e| e[0] }.uniq
-    end
-
-    def any?;   !@list.empty?; end
-    def empty?; @list.empty?; end
-    def size;   @list.size; end
-    alias count size
-    def clear;  @list.clear; end
-
-    def to_h
-      h = {}
-      @list.each { |e| (h[e[0]] ||= []) << e[1] }
-      h
-    end
-    alias messages to_h
-    alias as_json to_h
-
-    def to_json(*_a)
-      JSON.generate(to_h)
-    end
-  end
-
-  class Validation
-    attr_reader :owner, :attr, :kind, :opts
-    def initialize(owner, attr, kind, opts)
-      @owner = owner
-      @attr = attr
-      @kind = kind
-      @opts = opts
-    end
   end
 
   # What a model's table looks like, read once per process from PRAGMA
@@ -358,7 +310,26 @@ module Facet
 
     @@serials = 0
 
-    attr_reader :compiled_count, :fast_fill
+    attr_reader :compiled_count, :fast_fill, :generated, :type_slot
+    # The model's default_scope (the name of the method facet build made
+    # from it, "" for none), set by Record.table_info.
+    attr_accessor :default_scope_fn
+
+    # The table's `type` column is not single-table inheritance.
+    def no_sti
+      @type_slot = -1
+    end
+
+    # Whether rows of `klass` (this table's only class: no STI) need
+    # facet_after_load, worked out on the first load.
+    def load_hooks(klass)
+      h = @load_hooks
+      if h < 0
+        h = Record.load_hooks?(klass) ? 1 : 0
+        @load_hooks = h
+      end
+      h == 1
+    end
 
     #: (String, Array[String], Array[Integer]) -> void
     def initialize(table, compiled, compiled_bools)
@@ -376,9 +347,18 @@ module Facet
       @bools = [""]
       @bools.clear
       @index = TableInfo.index_table
+      @generated = [""]
+      @generated.clear
+      @default_scope_fn = ""
+      @load_hooks = -1
       compiled.each { |n| add_slot(n) }
-      DB.schema_query("PRAGMA table_info(#{DB.quote_name(table)})").each do |r|
+      # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
+      # which are read but never written
+      DB.schema_query("PRAGMA table_xinfo(#{DB.quote_name(table)})").each do |r|
+        hid = r["hidden"].to_i
+        next if hid == 1
         n = r["name"].to_s
+        @generated << n if hid >= 2
         t = r["type"].to_s.upcase
         s = @index[n] || add_slot(n)
         @columns << n
@@ -396,6 +376,7 @@ module Facet
       @created_at = present?("created_at")
       @updated_at = present?("updated_at")
       @id_slot = @index["id"] || -1
+      @type_slot = present?("type") ? (@index["type"] || -1) : -1
       @@serials += 1
       @serial = @@serials
       q = DB.quote_name(table)
@@ -514,9 +495,12 @@ module Facet
     end
   end
 
-  # Enum declarations: enum :status, [:draft, :published]
+  # Enum declarations: enum :status, [:draft, :published] (integers) or
+  # enum :status, { draft: "draft", live: "live" } (strings).
   class EnumDef
-    attr_reader :owner, :attr, :names, :values
+    attr_reader :owner, :attr, :names, :values, :strings
+    attr_accessor :validate
+
     def initialize(owner, attr)
       @owner = owner
       @attr = attr
@@ -524,6 +508,10 @@ module Facet
       @names.clear
       @values = [0]
       @values.clear
+      @svalues = [""]
+      @svalues.clear
+      @strings = false
+      @validate = false
     end
 
     def add(name, value)
@@ -531,36 +519,61 @@ module Facet
       @values << value
     end
 
-    # A label, symbol, numeric string or integer -> the stored integer.
+    def add_string(name, value)
+      @strings = true
+      @names << name
+      @svalues << value
+    end
+
+    # A label, symbol, numeric string or integer -> the stored value.
     def value_for(v)
       return nil if v.nil?
-      return v if v.is_a?(Integer) && @values.include?(v)
       s = v.to_s
       i = @names.index(s)
-      return @values[i] if i
-      if s.match?(/\A-?\d+\z/) && @values.include?(s.to_i)
-        return s.to_i
+      if @strings
+        return @svalues[i] if i
+        return s if @svalues.include?(s)
+      else
+        return @values[i] if i
+        return v if v.is_a?(Integer) && @values.include?(v)
+        return s.to_i if s.match?(/\A-?\d+\z/) && @values.include?(s.to_i)
       end
       return nil if s.empty?
+      return s if @validate
       raise ArgumentError, "'#{s}' is not a valid #{@attr}"
+    end
+
+    # Is v one of the enum's labels or values?
+    def valid_value?(v)
+      return true if v.nil?
+      s = v.to_s
+      return true if @names.include?(s)
+      @strings ? @svalues.include?(s) : (s.match?(/\A-?\d+\z/) && @values.include?(s.to_i))
     end
 
     def label_for(v)
       return nil if v.nil?
+      if @strings
+        i = @svalues.index(v.to_s)
+        return i ? @names[i] : v.to_s
+      end
+      if !v.is_a?(Integer) && !v.to_s.match?(/\A-?\d+\z/)
+        return @validate ? v.to_s : nil
+      end
       i = @values.index(v.is_a?(Integer) ? v : v.to_s.to_i)
       i ? @names[i] : nil
     end
 
     def to_h
-      h = { "" => 0 }
-      h.delete("")
-      @names.each_with_index { |n, i| h[n] = @values[i] }
+      h = {}
+      @names.each_with_index { |n, i| h[n] = @strings ? @svalues[i] : @values[i] }
       h
     end
   end
 
-  VALIDATIONS = []
-  RECORD_CALLBACKS = []
+  # "No argument given" for optional positional parameters (a String, not
+  # a Symbol: a framework method of the same name may declare a String).
+  NO_ARG = "\0facet:no-argument"
   TABLE_NAMES = {}
   TABLE_INFO = {}
   ENUMS = []
@@ -583,7 +596,12 @@ module Facet
     def self.table_name
       n = TABLE_NAMES[name.to_s]
       return n if n
-      n = Inflect.pluralize(Record.underscore(name.to_s.split("::").last.to_s))
+      b = base_class
+      if b.name.to_s != name.to_s
+        n = b.table_name
+      else
+        n = Inflect.pluralize(Record.underscore(name.to_s.split("::").last.to_s))
+      end
       TABLE_NAMES[name.to_s] = n
       n
     end
@@ -596,12 +614,60 @@ module Facet
       DB.quote_name(table_name)
     end
 
-    # The model's TableInfo (kept once the table exists).
+    # The class at the top of a single-table-inheritance hierarchy (facet
+    # build generates it for subclasses of a model); the model itself otherwise.
+    def self.base_class
+      self
+    end
+
+    def self.primary_key
+      "id"
+    end
+
+    def self.inheritance_column
+      NO_STI.include?(name.to_s) ? "" : "type"
+    end
+
+    # self.inheritance_column = nil (or :_type_disabled): a `type` column
+    # that is not single-table inheritance.
+    def self.inheritance_column=(v)
+      NO_STI << name.to_s if v.nil? || v.to_s.start_with?("_") || v.to_s.empty?
+      nil
+    end
+
+    # What the type column holds for this class.
+    def self.sti_name
+      name.to_s
+    end
+
+    def self.descends_from_active_record?
+      base_class.name.to_s == name.to_s
+    end
+
+    # Rails' `primary_abstract_class` / `self.abstract_class = true` (the
+    # build reads them; nothing to do at run time).
+    def self.primary_abstract_class
+      ABSTRACT_CLASSES << name.to_s
+      nil
+    end
+
+    def self.abstract_class=(v)
+      ABSTRACT_CLASSES << name.to_s if v
+    end
+
+    def self.abstract_class?
+      ABSTRACT_CLASSES.include?(name.to_s) || name.to_s == "ApplicationRecord" || name.to_s == "Facet::Record"
+    end
+
+    # The model's TableInfo (kept once the table exists). Subclasses of a
+    # single-table-inheritance hierarchy share their base class's.
     def self.table_info
       k = name.to_s
       i = TABLE_INFO[k]
       return i if i
       i = TableInfo.new(table_name, facet_columns, facet_bool_slots)
+      i.default_scope_fn = Record.default_scope_name(self)
+      i.no_sti if NO_STI.include?(name.to_s)
       TABLE_INFO[k] = i unless i.columns.empty?
       i
     end
@@ -624,48 +690,58 @@ module Facet
     end
 
     def self.column_names
-      table_info.names
+      table_info.columns
+    end
+
+    def self.attribute_names
+      out = table_info.columns.dup
+      attr_specs_of(self).each { |s| out << s.name if s.virtual && !out.include?(s.name) }
+      out
+    end
+
+    def self.has_attribute?(n)
+      attribute_names.include?(resolve_alias(self, n.to_s))
+    end
+
+    # { "title" => #<Column name="title" type=:string null=false default=nil>, ... }
+    def self.columns_hash
+      h = {}
+      DB.schema_query("PRAGMA table_xinfo(#{quoted_table})").each do |r|
+        next if r["hidden"].to_i == 1
+        c = Column.new(r["name"].to_s, r["type"].to_s, r["notnull"].to_i == 0, TableInfo.parse_default(r["dflt_value"]), r["pk"].to_i > 0)
+        h[c.name] = c
+      end
+      h
+    end
+
+    def self.columns
+      columns_hash.values
+    end
+
+    def self.column_for_attribute(n)
+      columns_hash[n.to_s]
     end
 
     def self.reset_column_information
+      Record.reset_table_infos
+    end
+
+    @@ti_gen = 0
+
+    # Forgets every model's TableInfo (the schema changed).
+    def self.reset_table_infos
       TABLE_INFO.clear
+      @@ti_gen += 1
+      nil
     end
 
-    def self.validates(*attrs, presence: nil, length: nil, format: nil, numericality: nil,
-                       inclusion: nil, uniqueness: nil, confirmation: nil)
-      attrs.each do |a|
-        VALIDATIONS << Validation.new(name, a.to_s, "presence", {}) if presence
-        VALIDATIONS << Validation.new(name, a.to_s, "length", length) if length
-        VALIDATIONS << Validation.new(name, a.to_s, "format", { with: format[:with], message: format[:message] }) if format
-        VALIDATIONS << Validation.new(name, a.to_s, "numericality", numericality.is_a?(Hash) ? numericality : {}) if numericality
-        VALIDATIONS << Validation.new(name, a.to_s, "inclusion", inclusion) if inclusion
-        VALIDATIONS << Validation.new(name, a.to_s, "uniqueness", uniqueness.is_a?(Hash) ? uniqueness : {}) if uniqueness
-        VALIDATIONS << Validation.new(name, a.to_s, "confirmation", {}) if confirmation
-      end
+    def self.ti_gen
+      @@ti_gen
     end
 
-    # validate :custom_check  (the method adds to errors)
-    def self.validate(meth)
-      VALIDATIONS << Validation.new(name, meth.to_s, "method", {})
+    def self.table_exists?
+      DB.table_exists?(table_name)
     end
-
-    def self.before_validation(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_validation", x.to_s] }; end
-    def self.after_validation(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_validation", x.to_s] }; end
-    def self.before_save(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_save", x.to_s] }; end
-    def self.after_save(*m);        m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_save", x.to_s] }; end
-    def self.before_create(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_create", x.to_s] }; end
-    def self.after_create(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create", x.to_s] }; end
-    def self.before_update(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_update", x.to_s] }; end
-    def self.after_update(*m);      m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update", x.to_s] }; end
-    def self.before_destroy(*m);    m.each { |x| RECORD_CALLBACKS << [name.to_s, "before_destroy", x.to_s] }; end
-    def self.after_destroy(*m);     m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy", x.to_s] }; end
-    def self.after_touch(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_touch", x.to_s] }; end
-    # Run after the outermost transaction commits (never on rollback).
-    def self.after_commit(*m);         m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_commit", x.to_s] }; end
-    def self.after_create_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_create_commit", x.to_s] }; end
-    def self.after_update_commit(*m);  m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_update_commit", x.to_s] }; end
-    def self.after_destroy_commit(*m); m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_destroy_commit", x.to_s] }; end
-    def self.after_rollback(*m);       m.each { |x| RECORD_CALLBACKS << [name.to_s, "after_rollback", x.to_s] }; end
 
     # scope :published, -> { where(published: true) }
     # The scope's methods (Post.published, relation.published) are
@@ -676,28 +752,67 @@ module Facet
       nil
     end
 
+    # default_scope { where(deleted_at: nil) } (facet build passes the
+    # block as facet_fn:, a method of Facet::Relation).
+    def self.default_scope(scope = nil, facet_fn: nil, all_queries: nil, &blk)
+      fn = facet_fn.nil? ? scope : facet_fn
+      raise Error, "#{name}.default_scope needs `facet build` (its block becomes a method)" unless fn.is_a?(FnRef)
+      DEFAULT_SCOPES << [name.to_s, Record.fn_name(fn)]
+      Record.reset_table_infos
+      nil
+    end
+
+    # The generated relation method of a class's default scope ("" for none).
+    def self.default_scope_name(klass)
+      return "" if DEFAULT_SCOPES.empty?
+      chain = Record.chain(klass)
+      found = ""
+      DEFAULT_SCOPES.each { |d| found = d[1] if chain.include?(d[0]) }
+      found
+    end
+
     # enum :status, [:draft, :published]          (stored as 0, 1)
-    # enum :status, { draft: 0, published: 10 }
+    # enum :status, { draft: 0, published: 10 }, prefix: true, scopes: false, default: :draft, validate: true
+    # enum :state, { open: "open", closed: "closed" }  (string column)
     # enum status: [:draft, :published]           (older form)
     # `facet build` generates post.published?, post.published!,
     # Post.published / Post.not_published and Post.statuses.
-    def self.enum(attr = nil, values = nil, prefix: nil, suffix: nil, default: nil, **kw)
+    def self.enum(attr = nil, values = nil, prefix: nil, suffix: nil, default: nil, validate: nil, scopes: nil,
+                  instance_methods: nil, _prefix: nil, _suffix: nil, _default: nil, **kw)
       if attr.nil?
-        kw.each { |k, v| Record.register_enum(name.to_s, k.to_s, v) }
+        kw.each { |k, v| Record.register_enum(self, k.to_s, v, default.nil? ? _default : default, validate) }
       else
-        Record.register_enum(name.to_s, attr.to_s, values)
+        Record.register_enum(self, attr.to_s, values, default, validate)
       end
       nil
     end
 
-    def self.register_enum(owner, attr, values)
+    def self.register_enum(klass, attr, values, default, validate)
+      owner = klass.name.to_s
       e = EnumDef.new(owner, attr)
       if values.is_a?(Hash)
-        values.each { |k, v| e.add(k.to_s, v.to_i) }
+        values.each do |k, v|
+          if v.is_a?(String)
+            e.add_string(k.to_s, v)
+          else
+            e.add(k.to_s, v.to_i)
+          end
+        end
       elsif values.is_a?(Array)
         values.each_with_index { |k, i| e.add(k.to_s, i) }
       end
+      e.validate = validate ? true : false
       ENUMS << e
+      unless default.nil?
+        s = klass.attr_spec!(attr)
+        s.has_default = true
+        s.default = e.value_for(default)
+      end
+      if validate
+        o = validate.is_a?(Hash) ? validate : {}
+        klass.add_validation(attr, "enum", {}, o)
+      end
+      e
     end
 
     def self.enum_for(klass, attr)
@@ -725,81 +840,216 @@ module Facet
       PER_PAGE[name.to_s] || 25
     end
 
+    # attr_readonly :slug -- set on create, never written by an update.
+    def self.attr_readonly(*names)
+      names.each { |n| READONLY_ATTRS << name.to_s + "." + n.to_s }
+      nil
+    end
+
+    def self.readonly_attributes
+      out = [""]
+      out.clear
+      chain(self).each do |c|
+        READONLY_ATTRS.each { |x| out << x[(c.length + 1)..].to_s if x.start_with?(c + ".") }
+      end
+      out
+    end
+
+    # self.strict_loading_by_default = true
+    def self.strict_loading_by_default=(v)
+      STRICT_CLASSES << name.to_s if v
+    end
+
+    def self.strict_loading_by_default
+      chain(self).any? { |c| STRICT_CLASSES.include?(c) }
+    end
+
+    # self.ignored_columns = [...] and other class settings Facet does not need.
+    def self.ignored_columns=(_v); nil; end
+    def self.record_timestamps=(_v); nil; end
+
+    # ActiveModel::Name-like: Post.model_name.human, .param_key, .route_key ...
+    def self.model_name
+      ModelName.new(self)
+    end
+
+    # The connection (ActiveRecord::Base.connection.execute(sql) and friends).
+    def self.connection
+      DatabaseConnection.new
+    end
+
+    def self.lease_connection
+      DatabaseConnection.new
+    end
+
     # ---- class-level queries ----------------------------------------------------
 
     # The relation every query starts from: inside a scope body called on
-    # a relation (Post.where(x).published), that relation.
+    # a relation (Post.where(x).published) or a scoping/unscoped block,
+    # that relation; else the model's default scope.
     def self.all
       s = Record.current_scope(self)
-      s.nil? ? Relation.new(self) : s
+      return s unless s.nil?
+      Record.scoped_relation(self)
     end
 
-    def self.unscoped;                    Relation.new(self); end
+    # A fresh relation with the default scope applied (no scoping block).
+    def self.scoped_relation(klass)
+      info = klass.table_info
+      r = info.type_slot < 0 ? Relation.new(klass) : Record.base_relation(klass)
+      fn = info.default_scope_fn
+      fn.empty? ? r : r.facet_rcall(fn, nil)
+    end
+
+    # Without the default scope; with a block, every query of this model
+    # inside it is unscoped.
+    def self.unscoped
+      r = Record.base_relation(self)
+      return r unless block_given?
+      Record.push_scope(r)
+      begin
+        yield
+      ensure
+        Record.pop_scope
+      end
+    end
+
     def self.none;                        all.none; end
     def self.where(cond = nil, *b, **kw); all.where(cond, *b, **kw); end
-    def self.rewhere(**kw);               all.rewhere(**kw); end
-    def self.order(spec = nil, **kw);     all.order(spec, **kw); end
-    def self.reorder(spec = nil, **kw);   all.reorder(spec, **kw); end
+    def self.rewhere(cond = nil, **kw);   all.rewhere(cond, **kw); end
+    def self.excluding(*recs);            all.excluding(*recs); end
+    def self.without(*recs);              all.excluding(*recs); end
+    def self.invert_where;                all.invert_where; end
+    def self.order(*specs, **kw);         all.order(*specs, **kw); end
+    def self.reorder(*specs, **kw);       all.reorder(*specs, **kw); end
+    def self.in_order_of(col, values, filter: true); all.in_order_of(col, values, filter: filter); end
     def self.limit(n);                    all.limit(n); end
     def self.offset(n);                   all.offset(n); end
-    def self.select(*cols);               all.select(*cols); end
-    def self.distinct;                    all.distinct; end
+    def self.select(*cols, &b);           all.select(*cols, &b); end
+    def self.reselect(*cols);             all.reselect(*cols); end
+    def self.distinct(on = true);         all.distinct(on); end
     def self.joins(*a, **kw);             all.joins(*a, **kw); end
     def self.left_joins(*a, **kw);        all.left_joins(*a, **kw); end
     def self.left_outer_joins(*a, **kw);  all.left_joins(*a, **kw); end
     def self.includes(*a, **kw);          all.includes(*a, **kw); end
     def self.preload(*a, **kw);           all.includes(*a, **kw); end
     def self.eager_load(*a, **kw);        all.includes(*a, **kw); end
+    def self.references(*_a);             all; end
     def self.group(*cols);                all.group(*cols); end
+    def self.regroup(*cols);              all.group(*cols); end
+    def self.having(cond, *b);            all.having(cond, *b); end
+    def self.unscope(*a, **kw);           all.unscope(*a, **kw); end
+    def self.only(*a);                    all.only(*a); end
+    def self.annotate(*c);                all.annotate(*c); end
+    def self.optimizer_hints(*_h);        all; end
+    def self.readonly(v = true);          all.readonly(v); end
+    def self.strict_loading(v = true);    all.strict_loading(v); end
+    def self.lock(v = true);              all.lock(v); end
+    def self.create_with(attrs);          all.create_with(attrs); end
+    def self.from(src, name = nil);       all.from(src, name); end
+    def self.with(**ctes);                all.with(**ctes); end
+    def self.with_recursive(**ctes);      all.with_recursive(**ctes); end
+    def self.missing(*a);                 all.missing(*a); end
+    def self.associated(*a);              all.associated(*a); end
+    def self.merge(other);                all.merge(other); end
+    def self.and(other);                  all.and(other); end
+    def self.or(other);                   all.or(other); end
+    def self.extending(*_m)
+      raise NotSupported, "extending adds methods to a relation at run time, which Spinel cannot compile (write a scope or class method)"
+    end
     def self.page(n = 1);                 all.page(n); end
     def self.paginate(page: 1, per_page: nil); all.paginate(page: page, per_page: per_page); end
-    def self.first;                       all.first; end
+    def self.first(n = nil);              all.first(n); end
     def self.first!;                      all.first!; end
-    def self.last;                        all.last; end
-    def self.take;                        all.take; end
-    def self.count(col = nil);            all.count(col); end
-    def self.sum(col);                    all.sum(col); end
+    def self.second;                      all.second; end
+    def self.second!;                     all.second!; end
+    def self.third;                       all.third; end
+    def self.fourth;                      all.fourth; end
+    def self.fifth;                       all.fifth; end
+    def self.forty_two;                   all.forty_two; end
+    def self.second_to_last;              all.second_to_last; end
+    def self.third_to_last;               all.third_to_last; end
+    def self.last(n = nil);               all.last(n); end
+    def self.last!;                       all.last!; end
+    def self.take(n = nil);               all.take(n); end
+    def self.take!;                       all.take!; end
+    def self.sole;                        all.sole; end
+    def self.find_sole_by(cond = nil, **kw); all.find_sole_by(cond, **kw); end
+    def self.count(col = nil, &b);        all.count(col, &b); end
+    def self.sum(col = nil, &b);          all.sum(col, &b); end
     def self.average(col);                all.average(col); end
     def self.minimum(col);                all.minimum(col); end
     def self.maximum(col);                all.maximum(col); end
+    def self.calculate(op, col = nil);    all.calculate(op, col); end
     def self.pluck(*cols);                all.pluck(*cols); end
     def self.pick(*cols);                 all.pick(*cols); end
     def self.ids;                         all.ids; end
-    def self.find_by(**kw);               all.find_by(**kw); end
+    def self.any?;                        all.any?; end
+    def self.many?;                       all.many?; end
+    def self.none?;                       all.none?; end
+    def self.one?;                        all.one?; end
+    def self.empty?;                      all.empty?; end
+    def self.find_by(cond = nil, *b, **kw); all.find_by(cond, *b, **kw); end
     def self.delete_all;                  all.delete_all; end
     def self.destroy_all;                 all.destroy_all; end
-    def self.update_all(**kw);            all.update_all(**kw); end
-    def self.find_each(batch_size: 1000, &b);       all.find_each(batch_size: batch_size, &b); end
-    def self.find_in_batches(batch_size: 1000, &b); all.find_in_batches(batch_size: batch_size, &b); end
-    def self.in_batches(of: 1000, &b);              all.in_batches(of: of, &b); end
-    def self.find_or_create_by(**kw, &b);     all.find_or_create_by(**kw, &b); end
-    def self.find_or_create_by!(**kw, &b);    all.find_or_create_by!(**kw, &b); end
-    def self.find_or_initialize_by(**kw, &b); all.find_or_initialize_by(**kw, &b); end
-    def self.create_or_find_by(**kw, &b);     all.create_or_find_by(**kw, &b); end
-    def self.first_or_create(**kw);       all.first_or_create(**kw); end
-    def self.first_or_initialize(**kw);   all.first_or_initialize(**kw); end
+    def self.update_all(sets = nil, *b, **kw); all.update_all(sets, *b, **kw); end
+    def self.touch_all(*cols, time: nil); all.touch_all(*cols, time: time); end
+    def self.delete_by(cond = nil, **kw); all.delete_by(cond, **kw); end
+    def self.destroy_by(cond = nil, **kw); all.destroy_by(cond, **kw); end
+    def self.explain;                     all.explain; end
+    def self.load_async;                  all.load; end
+    def self.find_each(batch_size: 1000, start: nil, finish: nil, order: :asc, &b)
+      all.find_each(batch_size: batch_size, start: start, finish: finish, order: order, &b)
+    end
+    def self.find_in_batches(batch_size: 1000, start: nil, finish: nil, order: :asc, &b)
+      all.find_in_batches(batch_size: batch_size, start: start, finish: finish, order: order, &b)
+    end
+    def self.in_batches(of: 1000, start: nil, finish: nil, order: :asc, &b)
+      all.in_batches(of: of, start: start, finish: finish, order: order, &b)
+    end
+    def self.find_or_create_by(attrs = nil, **kw, &b);  all.find_or_create_by(attrs, **kw, &b); end
+    def self.find_or_create_by!(attrs = nil, **kw, &b); all.find_or_create_by!(attrs, **kw, &b); end
+    def self.find_or_initialize_by(attrs = nil, **kw, &b); all.find_or_initialize_by(attrs, **kw, &b); end
+    def self.create_or_find_by(attrs = nil, **kw, &b);  all.create_or_find_by(attrs, **kw, &b); end
+    def self.create_or_find_by!(attrs = nil, **kw, &b); all.create_or_find_by!(attrs, **kw, &b); end
+    def self.first_or_create(attrs = nil, **kw, &b);    all.first_or_create(attrs, **kw, &b); end
+    def self.first_or_create!(attrs = nil, **kw, &b);   all.first_or_create!(attrs, **kw, &b); end
+    def self.first_or_initialize(attrs = nil, **kw, &b); all.first_or_initialize(attrs, **kw, &b); end
 
-    def self.exists?(id = nil, **kw)
-      return all.where(id: id).exists? unless id.nil?
-      kw.empty? ? all.exists? : all.where(**kw).exists?
+    # Post.exists?(5) / exists?(title: "x") / exists?(["pages > ?", 100]) / exists?
+    def self.exists?(cond = NO_ARG, **kw)
+      all.exists?(cond, **kw)
     end
 
-    def self.find(id)
-      if SCOPE_STACK.empty?
-        # No scope to apply: one cached statement, no Relation.
-        found = load_records(table_info.find_sql, [id.to_i])
-        raise RecordNotFound, "Couldn't find #{name} with 'id'=#{id}" if found.empty?
-        return found[0]
+    # Post.find(5) / find("5-slug") -> a record; find(1, 2) / find([1, 2]) -> an Array
+    def self.find(id = nil, *more)
+      if more.empty? && !id.is_a?(Array)
+        return all.find(id) unless SCOPE_STACK.empty? && table_info.default_scope_fn.empty?
+        return find_one(id)
       end
-      rec = all.where(id: id.to_i).first
-      raise RecordNotFound, "Couldn't find #{name} with 'id'=#{id}" if rec.nil?
-      rec
+      all.find(id, *more)
     end
 
-    def self.find_by!(**kw)
-      rec = find_by(**kw)
-      raise RecordNotFound, "Couldn't find #{name}" if rec.nil?
-      rec
+    # find(id) with nothing to scope it: one cached statement, no Relation.
+    #: (untyped) -> Facet::Record
+    def self.find_one(id)
+      raise RecordNotFound, "Couldn't find #{name} without an ID" if id.nil?
+      found = load_records(table_info.find_sql, [Record.id_value(id)])
+      raise RecordNotFound, "Couldn't find #{name} with 'id'=#{id}" if found.empty?
+      found[0]
+    end
+
+    # An id as given (5, "5", "5-dune", a record) -> what the id column holds.
+    def self.id_value(id)
+      return id.id if id.is_a?(Record)
+      return id if id.is_a?(Integer)
+      s = id.to_s
+      return s.to_i if s.match?(/\A-?\d+/)
+      s
+    end
+
+    def self.find_by!(cond = nil, *b, **kw)
+      all.find_by!(cond, *b, **kw)
     end
 
     # Post.find_by_sql("SELECT * FROM posts WHERE ...", [binds])
@@ -807,16 +1057,52 @@ module Facet
       load_records(sql, binds)
     end
 
-    # Runs a query and builds a record from each row, reading the columns
-    # straight off the statement into the records' slots.
+    def self.count_by_sql(sql, binds = [])
+      DB.value(sql, binds).to_i
+    end
+
+    # Runs a query and builds a record from each row (after_find and
+    # after_initialize run, serialized/encrypted/typed attributes are read).
     def self.load_records(sql, binds)
       info = table_info
+      out = load_rows_with(info, sql, binds)
+      if info.type_slot >= 0
+        out.each { |r| r.facet_after_load if Record.load_hooks?(r.class) }
+      elsif info.load_hooks(self)
+        out.each { |r| r.facet_after_load }
+      end
+      out
+    end
+
+    # The rows as records, the columns read straight off the statement into
+    # the records' slots (nothing else runs).
+    def self.load_rows(sql, binds)
+      load_rows_with(table_info, sql, binds)
+    end
+
+    #: (Facet::TableInfo, String, Array[untyped]) -> Array[Facet::Record]
+    def self.load_rows_with(info, sql, binds)
       out = Record.record_list
+      sti = info.type_slot >= 0
       DB.query(sql, binds) do |st|
         map = info.load_map(st)
         mask = 0
         map.each { |s| mask |= info.bit(s) if s >= 0 }
-        if st.load_full
+        if sti
+          # single-table inheritance: each row as the class its type names
+          me = name.to_s
+          ts = info.type_slot
+          while st.step
+            rec = facet_blank(info)
+            rec.facet_fill(st, map, mask, info)
+            t = rec.read_slot(ts)
+            if t.nil? || t.to_s.empty? || t.to_s == me
+              out << rec
+            else
+              out << Record.sti_convert(self, rec, t.to_s)
+            end
+          end
+        elsif st.load_full
           # SELECT * of a compiled model whose table matches its migrations
           while st.step
             rec = facet_blank(info)
@@ -831,6 +1117,42 @@ module Facet
             out << rec
           end
         end
+      end
+      out
+    end
+
+    # Relation.new, plus the type condition of an STI subclass
+    # (Car.all: WHERE type IN ('Car', 'SportsCar')).
+    def self.base_relation(klass)
+      r = Relation.new(klass)
+      return r if klass.table_info.type_slot < 0 || klass.base_class.name.to_s == klass.name.to_s
+      r.where(klass.inheritance_column => Record.sti_names(klass))
+    end
+
+    # A row read as the base class, as the subclass its type column names.
+    #: (untyped, Facet::Record, String) -> Facet::Record
+    def self.sti_convert(klass, rec, t)
+      k = Record.sti_class(klass, t)
+      r = k.facet_blank(rec.table_info)
+      r.facet_copy_loaded(rec)
+      r
+    end
+
+    # The class a row's type column names (a descendant of `klass`), or klass.
+    def self.sti_class(klass, t)
+      return klass if t.nil? || t.empty? || t == klass.name.to_s
+      k = MODEL_CLASSES[t]
+      raise Error, "The single-table inheritance mechanism failed to locate the subclass: '#{t}' (is it in app/models?)" if k.nil?
+      k
+    end
+
+    # The names of a class and every model class below it (STI queries).
+    def self.sti_names(klass)
+      me = klass.name.to_s
+      out = [me]
+      MODEL_CLASSES.each_value do |k|
+        n = k.name.to_s
+        out << n if n != me && Record.chain(k).include?(me)
       end
       out
     end
@@ -859,36 +1181,101 @@ module Facet
       rec
     end
 
-    def self.create(attrs = nil, **kw)
+    # Post.create(title: "x") / create([{...}, {...}]) / create(title: "x") { |p| ... }
+    def self.create(attrs = nil, **kw, &blk)
+      if attrs.is_a?(Array)
+        return attrs.map { |a| create(a, &blk) }
+      end
       rec = new(attrs, **kw)
+      blk.call(rec) if blk
       rec.save
       rec
     end
 
-    def self.create!(attrs = nil, **kw)
+    def self.create!(attrs = nil, **kw, &blk)
+      if attrs.is_a?(Array)
+        return attrs.map { |a| create!(a, &blk) }
+      end
       rec = new(attrs, **kw)
+      blk.call(rec) if blk
       rec.save!
       rec
     end
 
-    # Writes straight to the table (no validations or callbacks).
-    def self.update_counters(id, **counters)
-      sets = counters.map { |k, v| DB.quote_name(k) + " = COALESCE(" + DB.quote_name(k) + ", 0) + " + v.to_i.to_s }.join(", ")
-      DB.execute("UPDATE " + quoted_table + " SET " + sets + " WHERE id = ?", [id])
-      nil
+    def self.build(attrs = nil, **kw)
+      return attrs.map { |a| new(a) } if attrs.is_a?(Array)
+      new(attrs, **kw)
     end
 
-    def self.increment_counter(col, id, by: 1)
-      DB.execute("UPDATE " + quoted_table + " SET " + DB.quote_name(col) + " = COALESCE(" + DB.quote_name(col) + ", 0) + ? WHERE id = ?", [by.to_i, id])
-      nil
+    # Post.update(5, title: "x") / update([1, 2], [{...}, {...}]) -- through
+    # save, with validations and callbacks; answers the record(s).
+    def self.update(id = NO_ARG, attrs = nil, **kw)
+      if id.is_a?(Array)
+        return id.each_with_index.map { |x, i| update(x, attrs.is_a?(Array) ? attrs[i] : attrs) }
+      end
+      return all.update(attrs, **kw) if (id.is_a?(String) && id == NO_ARG)
+      rec = find(id)
+      rec.update(attrs, **kw)
+      rec
     end
 
-    def self.decrement_counter(col, id, by: 1)
-      increment_counter(col, id, by: -by.to_i)
+    def self.update!(id = NO_ARG, attrs = nil, **kw)
+      return all.update!(attrs, **kw) if (id.is_a?(String) && id == NO_ARG)
+      rec = find(id)
+      rec.update!(attrs, **kw)
+      rec
     end
 
-    def self.transaction(&block)
-      DB.transaction(&block)
+    # Post.destroy(5) / destroy([1, 2]): loads and destroys (callbacks run).
+    def self.destroy(id)
+      return id.map { |x| destroy(x) } if id.is_a?(Array)
+      find(id).destroy
+    end
+
+    # Post.delete(5) / delete([1, 2]): one DELETE, no callbacks; answers the row count.
+    def self.delete(id)
+      ids = id.is_a?(Array) ? id : [id]
+      unscoped.where(id: ids).delete_all
+    end
+
+    # Writes straight to the table (no validations or callbacks):
+    # Post.update_counters(5, comments_count: 1, touch: true)
+    def self.update_counters(id, counters = nil, touch: nil, **kw)
+      h = { "" => 0 }
+      h.clear
+      counters.each { |k, v| h[k.to_s] = v.to_i } unless counters.nil?
+      kw.each { |k, v| h[k.to_s] = v.to_i }
+      Record.apply_counters(self, id, h, touch)
+    end
+
+    #: (untyped, untyped, Hash[String, Integer], untyped) -> Integer
+    def self.apply_counters(klass, id, counters, touch)
+      sets = counters.map { |k, v| DB.quote_name(k) + " = COALESCE(" + DB.quote_name(k) + ", 0) + " + v.to_s }
+      binds = []
+      if touch
+        cols = touch == true ? [""].first(0) : Record.names_of(touch)
+        cols << "updated_at" if klass.table_info.updated_at && touch == true
+        cols.each do |c|
+          sets << DB.quote_name(c) + " = ?"
+          binds << Record.now
+        end
+      end
+      ids = id.is_a?(Array) ? id : [id]
+      DB.execute("UPDATE " + klass.quoted_table + " SET " + sets.join(", ") + " WHERE id IN (" + ids.map { "?" }.join(", ") + ")", binds + ids)
+      DB.changes
+    end
+
+    def self.increment_counter(col, id, by: 1, touch: nil)
+      h = { col.to_s => by.to_i }
+      Record.apply_counters(self, id, h, touch)
+    end
+
+    def self.decrement_counter(col, id, by: 1, touch: nil)
+      increment_counter(col, id, by: -by.to_i, touch: touch)
+    end
+
+    def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+      Facet.transaction(requires_new: requires_new, &block)
     end
 
     # A record from a row Hash (DB.execute's form): only the row's columns
@@ -896,7 +1283,94 @@ module Facet
     def self.instantiate(row)
       rec = facet_blank(table_info)
       rec.load_row(row)
+      rec.facet_after_load if Record.load_hooks?(self)
       rec
+    end
+
+    # ---- inserts without models (insert_all / upsert_all) -----------------------------
+
+    # Post.insert_all([{ title: "a" }, ...], unique_by: :slug, returning: [:id], record_timestamps: true)
+    # One INSERT, no validations or callbacks; rows that would violate a
+    # unique index are skipped (ON CONFLICT DO NOTHING).
+    def self.insert_all(rows, returning: nil, unique_by: nil, record_timestamps: true)
+      Record.bulk_insert(self, rows, "skip", returning, unique_by, record_timestamps, nil)
+    end
+
+    # Raises Facet::RecordNotUnique on a duplicate instead of skipping it.
+    def self.insert_all!(rows, returning: nil, record_timestamps: true)
+      Record.bulk_insert(self, rows, "raise", returning, nil, record_timestamps, nil)
+    end
+
+    def self.insert(row, returning: nil, unique_by: nil, record_timestamps: true)
+      insert_all([row], returning: returning, unique_by: unique_by, record_timestamps: record_timestamps)
+    end
+
+    def self.insert!(row, returning: nil, record_timestamps: true)
+      insert_all!([row], returning: returning, record_timestamps: record_timestamps)
+    end
+
+    # Inserts, or updates the row that conflicts (on unique_by, default the
+    # primary key): ON CONFLICT (...) DO UPDATE SET col = excluded.col.
+    def self.upsert_all(rows, returning: nil, unique_by: nil, update_only: nil, on_duplicate: nil, record_timestamps: true)
+      Record.bulk_insert(self, rows, "update", returning, unique_by, record_timestamps, update_only)
+    end
+
+    def self.upsert(row, returning: nil, unique_by: nil, update_only: nil, record_timestamps: true)
+      upsert_all([row], returning: returning, unique_by: unique_by, update_only: update_only, record_timestamps: record_timestamps)
+    end
+
+    def self.bulk_insert(klass, rows, mode, returning, unique_by, record_timestamps, update_only)
+      return Result.empty if rows.empty?
+      info = klass.table_info
+      cols = [""]
+      cols.clear
+      rows.each do |r|
+        r.each_key do |k|
+          c = Record.resolve_alias(klass, k.to_s)
+          cols << c unless cols.include?(c)
+        end
+      end
+      stamp = record_timestamps ? Record.now : nil
+      ts = [""]
+      ts.clear
+      if record_timestamps
+        ts << "created_at" if info.created_at && !cols.include?("created_at")
+        ts << "updated_at" if info.updated_at && !cols.include?("updated_at")
+      end
+      all_cols = cols + ts
+      binds = []
+      groups = [""]
+      groups.clear
+      rows.each do |r|
+        vals = {}
+        r.each { |k, v| vals[Record.resolve_alias(klass, k.to_s)] = v }
+        cols.each do |c|
+          v = vals[c]
+          e = ENUMS.empty? ? nil : Record.enum_for(klass, c)
+          v = e.value_for(v) if e
+          s = Record.attr_spec_for(klass, c)
+          v = Record.serialize_spec(klass, s, Record.cast_spec(s, v)) if s && s.save_hook?
+          binds << Record.to_db(v)
+        end
+        ts.each { binds << stamp }
+        groups << "(" + all_cols.map { "?" }.join(", ") + ")"
+      end
+      sql = +"INSERT INTO " + klass.quoted_table + " (" + all_cols.map { |c| DB.quote_name(c) }.join(", ") + ") VALUES " + groups.join(", ")
+      target = unique_by.nil? ? [""].first(0) : Record.names_of(unique_by)
+      case mode
+      when "skip"
+        sql << " ON CONFLICT DO NOTHING"
+      when "update"
+        target = ["id"] if target.empty?
+        upd = update_only.nil? ? cols.reject { |c| target.include?(c) || c == "created_at" } : Record.names_of(update_only)
+        sets = upd.map { |c| DB.quote_name(c) + " = excluded." + DB.quote_name(c) }
+        sets << "\"updated_at\" = excluded.\"updated_at\"" if record_timestamps && info.updated_at && !upd.include?("updated_at")
+        sql << " ON CONFLICT (" + target.map { |c| DB.quote_name(c) }.join(", ") + ")"
+        sql << (sets.empty? ? " DO NOTHING" : " DO UPDATE SET " + sets.join(", "))
+      end
+      ret = returning.nil? ? ["id"] : (returning == false ? [""].first(0) : Record.names_of(returning))
+      sql << " RETURNING " + ret.map { |c| DB.quote_name(c) }.join(", ") unless ret.empty?
+      Result.new(ret, DB.execute(sql, binds))
     end
 
     # ---- scoping (used by generated scope methods) -------------------------------
@@ -939,14 +1413,31 @@ module Facet
     # @rbs @previous_changes: Hash[String, untyped]?
     # @rbs @assoc_cache: Array[untyped]?
     # @rbs @assoc1_name: String?
+    # @rbs @facet_more: Facet::RecordMore?
 
-    # Post.new(title: "x") / Post.new(post_params) / Post.new
+    # Post.new(title: "x") / Post.new(post_params) / Post.new { |p| p.title = "x" }
     def initialize(attrs = nil, **kw)
       info = self.class.table_info
       facet_init(info)
       facet_defaults(info)
+      facet_spec_defaults unless ATTR_SPECS.empty?
+      facet_scope_defaults unless info.default_scope_fn.empty?
+      if info.type_slot >= 0 && self.class.base_class.name.to_s != self.class.name.to_s
+        write_attribute(self.class.inheritance_column, self.class.sti_name)
+      end
       assign_attributes(attrs) unless attrs.nil?
       assign_attributes(kw) unless kw.empty?
+      facet_set_flag(F_STRICT, true) if !STRICT_CLASSES.empty? && self.class.strict_loading_by_default
+      facet_secure_tokens("initialize") unless SECURE_TOKENS.empty?
+      yield self if block_given?
+      run_callbacks("after_initialize", "initialize") unless CALLBACKS.empty?
+    end
+
+    # The equality conditions of the default scope, on a new record
+    # (default_scope { where(published: true) } -> Post.new.published).
+    def facet_scope_defaults
+      d = Record.scoped_relation(self.class).eq_defaults
+      d.each { |pair| write_attribute(pair[0], pair[1]) } if d
     end
 
     # Every ivar a record has, nothing assigned (Record.facet_blank and
@@ -1006,6 +1497,14 @@ module Facet
     # columns are exactly the model's). Generated per model.
     def facet_fill_cols(st)
       nil
+    end
+
+    # Takes a freshly loaded record's row (same table).
+    #: (Facet::Record) -> void
+    def facet_copy_loaded(other)
+      copy_slots_from(other)
+      @mask = other.loaded_mask
+      @persisted = true
     end
 
     # Marks a record as loaded from a row (after facet_fill_cols).
@@ -1094,15 +1593,26 @@ module Facet
       m == -1 || (@mask & m) != 0
     end
 
+    # assign_attributes(title: "x", author: a, comments_attributes: [...]).
+    # A model's own writer (`password=`, a virtual attribute, an association
+    # writer, nested attributes) wins (facet build generates
+    # facet_assign_virtual with a `case` over them); a key that is neither
+    # raises Facet::UnknownAttributeError, as in Active Record.
     def assign_attributes(attrs)
+      return self if attrs.nil?
       pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
       pairs.each do |k, v|
         key = k.to_s
-        # A model's own writer (`password=`, a virtual attribute, an
-        # association writer) wins; `facet build` generates
-        # facet_assign_virtual with a `case` over those writers.
-        if has_attribute?(key) || key.end_with?("_confirmation") || !facet_assign_virtual(key, v)
+        next if facet_assign_virtual(key, v)
+        if @info.slot(key) >= 0 || key.end_with?("_confirmation")
           write_attribute(key, v)
+        else
+          e = @extra
+          col = Record.resolve_alias(self.class, key)
+          if col == key && (e.nil? || !e.key?(key)) && !@info.columns.empty?
+            raise UnknownAttributeError, "unknown attribute '#{key}' for #{self.class.name}."
+          end
+          write_attribute(col, v)
         end
       end
       self
@@ -1116,44 +1626,65 @@ module Facet
       false
     end
 
-    # Generated per model by `facet build`: `case name when "x" then x end`
-    # over the model's callback and `validate` methods (names are Strings:
-    # no Symbol is made from a String anywhere in the data layer). A
-    # framework model that declares callbacks writes its own.
-    def facet_run_callback(name)
-      raise Error, "#{self.class.name}: no callback method #{name} (callbacks need `facet build`)"
-    end
-
     def read_attribute(name)
       n = name.to_s
       s = @info.slot(n)
-      return read_slot(s) if s >= 0
+      if s >= 0
+        m = @facet_more
+        return m.typed_get(n) if !m.nil? && m.typed_key?(n)
+        return read_slot(s)
+      end
       e = @extra
-      e.nil? ? nil : e[n]
+      return e[n] if !e.nil? && e.key?(n)
+      a = Record.resolve_alias(self.class, n)
+      return read_attribute(a) if a != n
+      nil
     end
     alias [] read_attribute
+    alias _read_attribute read_attribute
 
     # Casts the value to the column's type (as a form would send "42" for
     # an integer column), maps enum labels to their integers, and tracks
     # the change.
     def write_attribute(name, value)
       n = name.to_s
-      write_slot(@info.slot(n), n, value)
+      s = @info.slot(n)
+      if s < 0 && !ATTR_ALIASES.empty?
+        a = Record.resolve_alias(self.class, n)
+        return write_attribute(a, value) if a != n
+      end
+      write_slot(s, n, value)
     end
     alias []= write_attribute
+    alias _write_attribute write_attribute
 
     # write_attribute with the slot already known (generated writers pass it).
     def write_slot(s, n, value)
+      raise FrozenError, "can't modify frozen #{self.class.name}: #{inspect}" if !@facet_more.nil? && facet_flag?(F_FROZEN)
       v = value
       unless ENUMS.empty?
         e = Record.enum_for(self.class, n)
         v = e.value_for(value) if e
       end
+      unless READONLY_ATTRS.empty?
+        if persisted? && Record.readonly_attribute?(self.class, n)
+          raise ReadonlyAttributeError, n
+        end
+      end
+      unless ATTR_SPECS.empty?
+        sp = Record.attr_spec_for(self.class, n)
+        unless sp.nil?
+          return facet_write_typed(s, sp, n, v) if s >= 0
+          v = facet_write_spec(sp, v)
+        end
+      end
       typed = false
       if s >= 0
         t = @info.type_at(s)
         unless t.empty?
-          v = Record.cast(t, v)
+          cv = Record.cast(t, v)
+          raw_cast_table[n] = value if !cv.equal?(v) && cv != value && !value.nil?
+          v = cv
           typed = true
         end
       end
@@ -1177,6 +1708,44 @@ module Facet
         extra_table[n] = v
       end
       v
+    end
+
+    #: () -> Hash[String, untyped]
+    def raw_cast_table
+      facet_more.bct
+    end
+
+    # Record flags (@facet_flags).
+    F_READONLY = 1
+    F_STRICT = 2
+    F_FROZEN = 4
+    F_PREVIOUSLY_NEW = 8
+    F_MARKED = 16
+    F_NO_TOUCH = 32
+
+    #: () -> Facet::RecordMore
+    def facet_more
+      m = @facet_more
+      return m if m
+      m = RecordMore.new
+      @facet_more = m
+      m
+    end
+
+    def facet_flag?(f)
+      m = @facet_more
+      !m.nil? && (m.flags & f) != 0
+    end
+
+    def facet_set_flag(f, on)
+      m = @facet_more
+      return if m.nil? && !on
+      m = facet_more
+      m.flags = on ? (m.flags | f) : (m.flags & ~f)
+    end
+
+    def self.readonly_attribute?(klass, n)
+      chain(klass).any? { |c| READONLY_ATTRS.include?(c + "." + n) }
     end
 
     #: () -> Array[String]
@@ -1212,7 +1781,59 @@ module Facet
       end
       e = @extra
       e.each { |k, v| h[k] = v } if e
+      m = @facet_more
+      m.typed_names.each { |k| h[k] = m.typed_get(k) if h.key?(k) } unless m.nil?
       h
+    end
+
+    # The value as it was assigned, before the column's cast ("12abc" for an
+    # integer column).
+    def attribute_before_type_cast(n)
+      k = n.to_s
+      m = @facet_more
+      r = m.nil? ? nil : m.bct
+      return r[k] if !r.nil? && r.key?(k)
+      read_attribute(k)
+    end
+    alias read_attribute_before_type_cast attribute_before_type_cast
+
+    def attributes_before_type_cast
+      h = attributes
+      m = @facet_more
+      r = m.nil? ? nil : m.bct
+      r.each { |k, v| h[k] = v } if r
+      h
+    end
+
+    # The value the database holds (before unsaved changes).
+    def attribute_in_database(n)
+      attribute_was(n)
+    end
+
+    def attributes_in_database
+      h = attributes
+      c = @changed
+      c.each { |n| h[n] = facet_original(n) } if c
+      h
+    end
+
+    # post.slice(:id, :title) -> { "id" => 1, "title" => "x" }
+    def slice(*names)
+      h = Record.new_table
+      names.flatten.each { |n| h[n.to_s] = facet_public_value(n.to_s) }
+      h
+    end
+
+    def values_at(*names)
+      names.flatten.map { |n| facet_public_value(n.to_s) }
+    end
+
+    # What the attribute's reader answers (an enum's label).
+    def facet_public_value(n)
+      v = read_attribute(n)
+      return v if ENUMS.empty?
+      e = Record.enum_for(self.class, n)
+      e.nil? ? v : e.label_for(v)
     end
 
     def id
@@ -1220,15 +1841,87 @@ module Facet
       s >= 0 ? read_slot(s) : read_attribute("id")
     end
 
-    def to_param;       id.to_s; end
+    def id=(v)
+      write_attribute("id", v)
+    end
+
+    def id?
+      !id.nil?
+    end
+
+    def id_was
+      attribute_was("id")
+    end
+
+    def id_in_database
+      attribute_was("id")
+    end
+
+    # "5" for a saved record, nil for a new one.
+    def to_param
+      return nil unless persisted?
+      id.to_s
+    end
+
+    # [5] (nil for a record without an id).
+    def to_key
+      i = id
+      i.nil? ? nil : [i]
+    end
+
+    def to_model
+      self
+    end
+
+    def model_name
+      self.class.model_name
+    end
+
     def persisted?;     @persisted && !@destroyed; end
     def new_record?;    !@persisted; end
     def destroyed?;     @destroyed; end
+    def previously_new_record?; facet_flag?(F_PREVIOUSLY_NEW); end
+    def previously_persisted?;  !@persisted && @destroyed; end
+
+    # Destroyed (or deleted) records are frozen, as in Active Record.
+    def frozen?
+      facet_flag?(F_FROZEN)
+    end
+
+    def readonly?
+      facet_flag?(F_READONLY)
+    end
+
+    def readonly!
+      facet_set_flag(F_READONLY, true)
+      self
+    end
+
+    def strict_loading?
+      facet_flag?(F_STRICT)
+    end
+
+    def strict_loading!(v = true, mode: :all)
+      facet_set_flag(F_STRICT, v ? true : false)
+      self
+    end
+
+    def mark_for_destruction
+      facet_set_flag(F_MARKED, true)
+    end
+
+    def marked_for_destruction?
+      facet_flag?(F_MARKED)
+    end
+
+    def destroyed_by_association
+      nil
+    end
 
     def errors
       e = @errors
       return e if e
-      e = Errors.new
+      e = Errors.new(self)
       @errors = e
       e
     end
@@ -1238,49 +1931,112 @@ module Facet
       s = @info.slot(k)
       return slot_present?(s) if s >= 0
       e = @extra
-      !e.nil? && e.key?(k)
+      return true if !e.nil? && e.key?(k)
+      a = Record.resolve_alias(self.class, k)
+      a != k && has_attribute?(a)
+    end
+
+    # The attribute holds something (not nil, not blank).
+    def attribute_present?(n)
+      !Record.blank?(read_attribute(n.to_s))
     end
 
     def attribute_names
       attributes.keys
     end
 
+    def attribute_for_inspect(n)
+      read_attribute(n.to_s).inspect
+    end
+
+    # ---- caching keys ---------------------------------------------------------------
+
+    # "posts/5" ("posts/new" for a new record).
+    def cache_key
+      t = self.class.model_name.cache_key_base
+      i = id
+      persisted? && !i.nil? ? t + "/" + i.to_s : t + "/new"
+    end
+
+    # updated_at as "%Y%m%d%H%M%S%6N" (nil without updated_at).
+    def cache_version
+      u = read_attribute("updated_at")
+      return nil if u.nil?
+      digits = u.to_s.gsub(/[^0-9]/, "")
+      digits = digits[0, 14].to_s if digits.length > 14
+      digits + "000000"
+    end
+
+    def cache_key_with_version
+      v = cache_version
+      v.nil? ? cache_key : cache_key + "-" + v
+    end
+
     # ---- dirty tracking ------------------------------------------------------------
 
     def changed?
+      facet_detect_inplace_changes if persisted? && !ATTR_SPECS.empty?
       c = @changed
       !c.nil? && !c.empty?
     end
+    alias has_changes_to_save? changed?
 
     def changed
+      facet_detect_inplace_changes if persisted? && !ATTR_SPECS.empty?
       c = @changed
       c.nil? ? [""].first(0) : c.dup
     end
+    alias changed_attribute_names_to_save changed
 
     # { "title" => ["old", "new"] }
     def changes
       h = Record.new_table
       c = @changed
       return h if c.nil?
-      o = original_table
-      c.each { |n| h[n] = [o[n], read_attribute(n)] }
+      c.each { |n| h[n] = [facet_original(n), read_attribute(n)] }
+      h
+    end
+    alias changes_to_save changes
+
+    # The value before the unsaved change of n.
+    def facet_original(n)
+      m = @facet_more
+      return m.orig_get(n) if !m.nil? && m.orig_key?(n)
+      o = @original
+      o.nil? ? nil : o[n]
+    end
+
+    # { "title" => "old" }
+    def changed_attributes
+      h = Record.new_table
+      c = @changed
+      return h if c.nil?
+      c.each { |n| h[n] = facet_original(n) }
       h
     end
 
-    def attribute_changed?(n)
+    # attribute_changed?(:title) / attribute_changed?(:title, from: "a", to: "b")
+    def attribute_changed?(n, from: :facet_any, to: :facet_any)
+      k = n.to_s
       c = @changed
-      !c.nil? && c.include?(n.to_s)
+      return false if c.nil? || !c.include?(k)
+      return false if from != :facet_any && facet_original(k) != from
+      return false if to != :facet_any && read_attribute(k) != to
+      true
     end
+    alias will_save_change_to_attribute? attribute_changed?
 
     def attribute_was(n)
       k = n.to_s
-      attribute_changed?(k) ? original_table[k] : read_attribute(k)
+      c = @changed
+      !c.nil? && c.include?(k) ? facet_original(k) : read_attribute(k)
     end
 
     def attribute_change(n)
       k = n.to_s
-      attribute_changed?(k) ? [original_table[k], read_attribute(k)] : nil
+      attribute_changed?(k) ? [facet_original(k), read_attribute(k)] : nil
     end
+    alias attribute_change_to_be_saved attribute_change
 
     # What the last save wrote: { "title" => ["old", "new"] }
     def previous_changes
@@ -1292,9 +2048,18 @@ module Facet
     end
     alias saved_changes previous_changes
 
-    def saved_change_to_attribute?(n)
+    def saved_changes?
       p = @previous_changes
-      !p.nil? && p.key?(n.to_s)
+      !p.nil? && !p.empty?
+    end
+
+    def saved_change_to_attribute?(n, from: :facet_any, to: :facet_any)
+      p = @previous_changes
+      return false if p.nil? || !p.key?(n.to_s)
+      ch = p[n.to_s]
+      return false if from != :facet_any && ch[0] != from
+      return false if to != :facet_any && ch[1] != to
+      true
     end
     alias attribute_previously_changed? saved_change_to_attribute?
 
@@ -1302,22 +2067,54 @@ module Facet
       p = @previous_changes
       p.nil? ? nil : p[n.to_s]
     end
+    alias attribute_previous_change saved_change_to_attribute
 
     def attribute_before_last_save(n)
       p = @previous_changes
       c = p.nil? ? nil : p[n.to_s]
       c ? c[0] : read_attribute(n.to_s)
     end
+    alias attribute_previously_was attribute_before_last_save
 
-    def restore_attributes
+    def restore_attributes(names = nil)
       c = @changed
       if c
         o = original_table
-        c.each { |n| restore_value(n, o[n]) }
-        c.clear
-        o.clear
+        list = names.nil? ? c.dup : names.map(&:to_s)
+        list.each do |n|
+          next unless c.include?(n)
+          if facet_typed_attr?(n)
+            facet_restore_typed(n)
+          else
+            restore_value(n, o[n])
+          end
+          c.delete(n)
+          o.delete(n)
+        end
       end
       self
+    end
+
+    def clear_attribute_changes(names)
+      c = @changed
+      return if c.nil?
+      names.each do |x|
+        n = x.to_s
+        c.delete(n)
+        original_table.delete(n)
+      end
+    end
+
+    def clear_changes_information
+      @changed = nil
+      @original = nil
+      @previous_changes = nil
+    end
+
+    def changes_applied
+      @previous_changes = changes
+      @changed = nil
+      @original = nil
     end
 
     # Puts a value back without tracking it as a change.
@@ -1341,46 +2138,52 @@ module Facet
       end
     end
 
+    # Same class and id (or the same object, for new records).
     def ==(other)
+      return true if equal?(other)
       other.is_a?(Record) && other.class == self.class && !id.nil? && other.id == id
     end
 
-    def valid?
-      run_callbacks("before_validation")
-      errors.clear
-      chain = Record.chain(self.class)
-      VALIDATIONS.each do |v|
-        next unless chain.include?(v.owner)
-        validate_one(v)
-      end
-      run_callbacks("after_validation")
-      errors.empty?
+    def eql?(other)
+      self == other
     end
 
-    def invalid?; !valid?; end
+    def hash
+      i = id
+      return object_id.hash if i.nil?
+      (self.class.name.to_s + "#" + i.to_s).hash
+    end
+
+    def <=>(other)
+      a = id
+      b = other.id
+      return 0 if a == b
+      return -1 if a.nil?
+      return 1 if b.nil?
+      a.to_s.to_i <=> b.to_s.to_i
+    end
+
+    # ---- persistence ---------------------------------------------------------------
 
     # Validations, then before_* callbacks, the INSERT/UPDATE, counter
     # caches and touches, after_* callbacks -- all in one transaction, so
     # an exception in an after_save undoes the write (and re-raises). A
     # before_* callback halts the save with `throw :abort`.
-    def save(validate: true)
-      return false if validate && !valid?
+    def save(validate: true, context: nil, touch: true, **_o)
+      raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       creating = new_record?
+      return false if validate && !valid?(context.nil? ? (creating ? "create" : "update") : context.to_s)
       take_snapshot
       ok = false
+      facet_set_flag(F_NO_TOUCH, !touch)
       begin
         DB.transaction do
           ok = create_or_update(creating)
           raise Rollback unless ok
         end
-      rescue ConstraintError => e
-        restore_snapshot(creating)
-        errors.add("base", e.message)
-        run_callbacks("after_rollback")
-        return false
       rescue StandardError
         restore_snapshot(creating)
-        run_callbacks("after_rollback")
+        run_callbacks("after_rollback", creating ? "create" : "update")
         raise
       end
       unless ok
@@ -1388,13 +2191,14 @@ module Facet
         return false
       end
       @snapshot = nil
+      facet_set_flag(F_PREVIOUSLY_NEW, creating)
       DB.after_commit(self, creating ? "create" : "update")
       true
     end
 
-    def save!(validate: true)
-      raise RecordInvalid.new(self) if validate && !valid?
-      raise RecordNotSaved, "Failed to save the record" unless save(validate: false)
+    def save!(validate: true, context: nil, touch: true, **_o)
+      raise RecordInvalid.new(self) if validate && !valid?(context.nil? ? (new_record? ? "create" : "update") : context.to_s)
+      raise RecordNotSaved.new("Failed to save the record", self) unless save(validate: false, touch: touch)
       true
     end
 
@@ -1403,6 +2207,7 @@ module Facet
       assign_attributes(kw) unless kw.empty?
       save
     end
+    alias update_attributes update
 
     def update!(attrs = nil, **kw)
       assign_attributes(attrs) unless attrs.nil?
@@ -1416,13 +2221,19 @@ module Facet
       save(validate: false)
     end
 
+    def update_attribute!(name, value)
+      write_attribute(name.to_s, value)
+      save!(validate: false)
+    end
+
     # Writes columns straight to the database: no validations, callbacks
     # or updated_at.
     def update_columns(attrs = nil, **kw)
       raise Error, "can't update a new record" if new_record?
+      raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       pairs = {}
-      attrs.each { |k, v| pairs[k.to_s] = v } unless attrs.nil?
-      kw.each { |k, v| pairs[k.to_s] = v }
+      attrs.each { |k, v| pairs[Record.resolve_alias(self.class, k.to_s)] = v } unless attrs.nil?
+      kw.each { |k, v| pairs[Record.resolve_alias(self.class, k.to_s)] = v }
       return true if pairs.empty?
       names = [""]
       names.clear
@@ -1430,7 +2241,7 @@ module Facet
       pairs.each do |k, v|
         write_attribute(k, v)
         names << k
-        vals << Record.to_db(read_attribute(k))
+        vals << db_value(k)
         c = @changed
         c.delete(k) if c
         o = @original
@@ -1445,17 +2256,23 @@ module Facet
       update_columns(h)
     end
 
-    # post.increment!(:views) / post.increment!(:views, 5): an atomic
+    # post.increment!(:views) / increment!(:views, 5, touch: true): an atomic
     # UPDATE ... SET views = views + 5 (no validations or callbacks).
-    def increment!(attr, by = 1)
-      n = attr.to_s
-      DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(n) + " = COALESCE(" + DB.quote_name(n) + ", 0) + ? WHERE id = ?", [by, id])
+    def increment!(attr, by = 1, touch: nil)
+      n = Record.resolve_alias(self.class, attr.to_s)
+      h = { n => by.to_i }
+      Record.apply_counters(self.class, id, h, touch)
       set_loaded_value(n, read_attribute(n).to_i + by.to_i)
+      c = @changed
+      c.delete(n) if c
+      if touch && self.class.table_info.updated_at
+        set_loaded_value("updated_at", Record.now)
+      end
       self
     end
 
-    def decrement!(attr, by = 1)
-      increment!(attr, -by.to_i)
+    def decrement!(attr, by = 1, touch: nil)
+      increment!(attr, -by.to_i, touch: touch)
     end
 
     def increment(attr, by = 1)
@@ -1479,24 +2296,30 @@ module Facet
     end
 
     # Sets updated_at (and any given timestamp columns) to now without
-    # validations or save callbacks; runs after_touch.
-    def touch(*cols)
-      raise Error, "can't touch a new record" if new_record?
-      now = Record.now
+    # validations or save callbacks; runs after_touch and touches the
+    # belongs_to parents declared with touch: true.
+    def touch(*cols, time: nil)
+      raise Error, "cannot touch on a new or destroyed record object" if new_record? || destroyed?
+      now = time.nil? ? Record.now : Record.to_db(time)
       names = [""]
       names.clear
       names << "updated_at" if self.class.table_info.updated_at
-      cols.each { |c| names << c.to_s }
+      cols.each { |c| names << Record.resolve_alias(self.class, c.to_s) }
       return false if names.empty?
-      names.each { |c| set_loaded_value(c, now) }
+      names.each do |c|
+        set_loaded_value(c, now)
+        ch = @changed
+        ch.delete(c) if ch
+      end
       DB.execute("UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE id = ?",
                  names.map { now } + [id])
       touch_parents
-      run_callbacks("after_touch")
+      run_callbacks("after_touch", "touch")
       true
     end
 
     def destroy
+      raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       ok = false
       begin
         DB.transaction do
@@ -1505,31 +2328,139 @@ module Facet
         end
       rescue StandardError
         @destroyed = false
-        run_callbacks("after_rollback")
+        run_callbacks("after_rollback", "destroy")
         raise
       end
       return false unless ok
+      facet_set_flag(F_FROZEN, true)
       DB.after_commit(self, "destroy")
       self
     end
 
     def destroy!
-      raise RecordNotDestroyed, "Failed to destroy the record" if destroy == false
+      raise RecordNotDestroyed.new("Failed to destroy #{self.class.name} with id=#{id}", self) if destroy == false
       self
     end
 
     # DELETE without callbacks or dependents.
     def delete
-      DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id])
+      raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
+      DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id]) if persisted?
       @destroyed = true
+      facet_set_flag(F_FROZEN, true)
       self
     end
 
-    def reload
-      found = self.class.load_records("SELECT * FROM " + self.class.quoted_table + " WHERE id = ?", [id])
+    def reload(**_o)
+      found = self.class.unscoped.where(id: id).limit(1).to_a
       raise RecordNotFound, "Couldn't find #{self.class.name} with 'id'=#{id}" if found.empty?
       copy_row_from(found[0])
+      m = @facet_more
+      unless m.nil?
+        m.typed_clear
+        m.orig_clear
+      end
+      facet_deserialize(false) unless ATTR_SPECS.empty?
       self
+    end
+
+
+    # SQLite takes the write lock when a transaction begins (BEGIN
+    # IMMEDIATE), so lock! is a reload inside it (no SELECT ... FOR UPDATE).
+    def lock!(_lock = true)
+      reload if persisted?
+      self
+    end
+
+    # with_lock { ... }: a transaction that reloads the record first.
+    def with_lock(*_a, requires_new: false)
+      Facet.transaction(requires_new: requires_new) do
+        lock!
+        yield
+      end
+    end
+
+    # The same row as another class (STI): post.becomes(Article).
+    def becomes(klass)
+      r = klass.facet_blank(klass.table_info)
+      r.facet_take_state(self)
+      r
+    end
+
+    # becomes, and sets the type column to the new class's name.
+    def becomes!(klass)
+      r = becomes(klass)
+      r.write_attribute(klass.inheritance_column, klass.sti_name)
+      r
+    end
+
+    def facet_take_state(other)
+      oi = other.table_info
+      oi.names.each_with_index do |k, i|
+        next unless other.slot_present?(i)
+        s = @info.slot(k)
+        if s >= 0
+          slot_set(s, other.read_slot(i))
+          @mask |= @info.bit(s)
+        end
+      end
+      oe = other.extra_or_nil
+      oe.each { |k, v| extra_table[k] = v } unless oe.nil?
+      om = other.facet_more_or_nil
+      om.typed_names.each { |k| facet_more.typed_set(k, om.typed_get(k)) } unless om.nil?
+      @persisted = !other.new_record?
+      @destroyed = other.destroyed?
+      @errors = other.errors
+      oc = other.changed
+      oc.each do |n|
+        changed_list << n
+        oo = other.original_or_nil
+        original_table[n] = oo[n] if !oo.nil? && oo.key?(n)
+      end
+    end
+
+    #: () -> Hash[String, untyped]?
+    def extra_or_nil; @extra; end
+    #: () -> Hash[String, untyped]?
+    def original_or_nil; @original; end
+    #: () -> Facet::RecordMore?
+    def facet_more_or_nil
+      @facet_more
+    end
+
+    # A new record with this one's attributes (no id; the timestamps are kept).
+    def dup
+      r = self.class.new
+      @info.columns.each do |c|
+        next if c == "id"
+        s = @info.slot(c)
+        next unless s >= 0 && slot_present?(s)
+        if facet_typed_attr?(c)
+          r.write_attribute(c, read_attribute(c))
+        else
+          r.write_slot(s, c, read_slot(s))
+        end
+      end
+      r
+    end
+
+    # The same record, as another object (same id, persisted).
+    def clone
+      r = self.class.facet_blank(@info)
+      r.facet_take_state(self)
+      r
+    end
+
+    # The record was saved in a transaction that rolled back.
+    def facet_rolled_back(kind)
+      if kind == "create"
+        @persisted = false
+        set_loaded_value("id", nil)
+      elsif kind == "destroy"
+        @destroyed = false
+        facet_set_flag(F_FROZEN, false)
+      end
+      run_callbacks("after_rollback", kind)
     end
 
     # Takes another record's loaded values (reload).
@@ -1580,11 +2511,23 @@ module Facet
     end
     def loaded_mask; @mask; end
 
-    def as_json(only: nil, except: nil, include: nil)
+    # Marks a record loaded by a readonly / strict_loading relation.
+    def facet_flags(readonly, strict)
+      facet_set_flag(F_READONLY, true) if readonly
+      facet_set_flag(F_STRICT, true) if strict
+    end
+
+    def serializable_hash(only: nil, except: nil, include: nil, methods: nil)
+      h = as_json(only: only, except: except, include: include)
+      Record.names_of(methods).each { |m| h[m] = facet_call(m) } unless methods.nil?
+      h
+    end
+
+    def as_json(only: nil, except: nil, include: nil, methods: nil, **_o)
       h = Record.new_table
       attributes.each do |k, v|
-        next if only && !only.map(&:to_s).include?(k)
-        next if except && except.map(&:to_s).include?(k)
+        next if only && !Record.names_of(only).include?(k)
+        next if except && Record.names_of(except).include?(k)
         next if k.end_with?("_digest")
         h[k] = v
       end
@@ -1595,6 +2538,7 @@ module Facet
         end
       end
       include_json(h, include) unless include.nil?
+      Record.names_of(methods).each { |m| h[m] = facet_call(m) } unless methods.nil?
       h
     end
 
@@ -1629,47 +2573,50 @@ module Facet
     end
 
     def create_or_update(creating)
-      aborted = true
-      catch(:abort) do
-        run_callbacks("before_save")
-        run_callbacks(creating ? "before_create" : "before_update")
-        aborted = false
+      kind = creating ? "create" : "update"
+      facet_autosave_parents
+      facet_detect_inplace_changes if !creating && !ATTR_SPECS.empty?
+      facet_callback_chain("save", kind) do
+        facet_callback_chain(kind, kind) do
+          if creating
+            facet_secure_tokens("create") unless SECURE_TOKENS.empty?
+            insert_row
+          else
+            update_row
+          end
+          @previous_changes = changes
+          @changed = nil
+          @original = nil
+          after_write_associations(creating)
+          true
+        end
       end
-      return false if aborted
-      if creating
-        insert_row
-      else
-        update_row
-      end
-      @previous_changes = changes
-      @changed = nil
-      @original = nil
-      after_write_associations(creating)
-      run_callbacks(creating ? "after_create" : "after_update")
-      run_callbacks("after_save")
-      true
     end
 
     def insert_row
       info = @info
       now = Record.now
-      write_attribute("updated_at", now) if info.updated_at && read_attribute("updated_at").nil?
-      write_attribute("created_at", now) if info.created_at && read_attribute("created_at").nil?
+      if !facet_flag?(F_NO_TOUCH)
+        write_attribute("updated_at", now) if info.updated_at && read_attribute("updated_at").nil?
+        write_attribute("created_at", now) if info.created_at && read_attribute("created_at").nil?
+      end
       write_attribute("lock_version", 0) if info.lock && read_attribute("lock_version").nil?
-      names = info.columns.select { |c| c != "id" && attribute_changed?(c) }
+      gen = info.generated
+      names = info.columns.select { |c| c != "id" && attribute_changed?(c) && !gen.include?(c) }
       names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
       if names.empty?
         DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
       else
         DB.execute("INSERT INTO " + self.class.quoted_table + " (" + names.map { |c| DB.quote_name(c) }.join(", ") +
-                   ") VALUES (" + names.map { "?" }.join(", ") + ")", names.map { |c| Record.to_db(read_attribute(c)) })
+                   ") VALUES (" + names.map { "?" }.join(", ") + ")", names.map { |c| db_value(c) })
       end
       new_id = DB.last_insert_row_id
-      found = self.class.load_records("SELECT * FROM " + self.class.quoted_table + " WHERE id = ?", [new_id])
+      found = self.class.load_rows(info.find_sql, [new_id])
       unless found.empty?
         # Keep the change list (for previous_changes) across the reload.
         copy_slots_from(found[0])
         @mask |= found[0].loaded_mask
+        facet_deserialize(true) unless ATTR_SPECS.empty?
         changed_list << "id" unless attribute_changed?("id")
       end
       @persisted = true
@@ -1677,13 +2624,17 @@ module Facet
 
     def update_row
       info = @info
-      names = info.columns.select { |c| c != "id" && c != "lock_version" && attribute_changed?(c) }
+      gen = info.generated
+      names = info.columns.select { |c| c != "id" && c != "lock_version" && attribute_changed?(c) && !gen.include?(c) }
+      unless READONLY_ATTRS.empty?
+        names = names.reject { |c| Record.readonly_attribute?(self.class, c) }
+      end
       return if names.empty?
-      if info.updated_at && !attribute_changed?("updated_at")
+      if info.updated_at && !attribute_changed?("updated_at") && !facet_flag?(F_NO_TOUCH)
         write_attribute("updated_at", Record.now)
         names << "updated_at"
       end
-      vals = names.map { |c| Record.to_db(read_attribute(c)) }
+      vals = names.map { |c| db_value(c) }
       sql = "UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ")
       if info.lock
         # Optimistic locking: the row must still have the version this
@@ -1691,7 +2642,7 @@ module Facet
         expected = read_attribute("lock_version").to_i
         sql += ", \"lock_version\" = ? WHERE id = ? AND \"lock_version\" = ?"
         DB.execute(sql, vals + [expected + 1, id, expected])
-        raise StaleObjectError, "Attempted to update a stale object: #{self.class.name}" if DB.changes == 0
+        raise StaleObjectError.new("Attempted to update a stale object: #{self.class.name}.", self, "update") if DB.changes == 0
         unless attribute_changed?("lock_version")
           original_table["lock_version"] = expected
           changed_list << "lock_version"
@@ -1700,92 +2651,30 @@ module Facet
       else
         DB.execute(sql + " WHERE id = ?", vals + [id])
       end
+      gen.each { |g| reload_generated(g) } unless gen.empty?
+    end
+
+    # A stored generated column after an update.
+    def reload_generated(col)
+      set_loaded_value(col, DB.value("SELECT " + DB.quote_name(col) + " FROM " + self.class.quoted_table + " WHERE id = ?", [id]))
     end
 
     def destroy_row
-      aborted = true
-      catch(:abort) do
-        run_callbacks("before_destroy")
-        aborted = false
-      end
-      return false if aborted
-      return false unless destroy_dependents
-      info = @info
-      if info.lock
-        DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
-        raise StaleObjectError, "Attempted to destroy a stale object: #{self.class.name}" if DB.changes == 0
-      else
-        DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id])
-      end
-      @destroyed = true
-      after_destroy_associations
-      run_callbacks("after_destroy")
-      true
-    end
-
-    def run_callbacks(kind)
-      chain = Record.chain(self.class)
-      RECORD_CALLBACKS.each do |cb|
-        facet_run_callback(cb[2]) if cb[1] == kind && chain.include?(cb[0])
-      end
-    end
-
-    def run_commit_callbacks(kind)
-      run_callbacks("after_" + kind + "_commit")
-      run_callbacks("after_commit")
-    end
-
-    def validate_one(v)
-      value = read_attribute(v.attr)
-      errs = errors
-      msg = v.opts.is_a?(Hash) ? v.opts[:message] : nil
-      case v.kind
-      when "presence"
-        errs.add(v.attr, msg || "can't be blank") if Record.blank?(value)
-      when "length"
-        s = value.to_s
-        o = v.opts
-        if o[:minimum] && s.length < o[:minimum].to_i
-          errs.add(v.attr, msg || "is too short (minimum is #{o[:minimum]} characters)")
-        end
-        if o[:maximum] && s.length > o[:maximum].to_i
-          errs.add(v.attr, msg || "is too long (maximum is #{o[:maximum]} characters)")
-        end
-        if o[:is] && s.length != o[:is].to_i
-          errs.add(v.attr, msg || "is the wrong length (should be #{o[:is]} characters)")
-        end
-      when "format"
-        re = v.opts[:with]
-        errs.add(v.attr, msg || "is invalid") unless !Record.blank?(value) && re.match?(value.to_s)
-      when "numericality"
-        s = value.to_s
-        ok = v.opts[:only_integer] ? s.match?(/\A[+-]?\d+\z/) : s.match?(/\A[+-]?\d+(\.\d+)?\z/)
-        if !ok
-          errs.add(v.attr, msg || "is not a number")
+      facet_callback_chain("destroy", "destroy") do
+        if !destroy_dependents
+          false
         else
-          o = v.opts
-          f = s.to_f
-          errs.add(v.attr, "must be greater than #{o[:greater_than]}") if o[:greater_than] && !(f > o[:greater_than].to_f)
-          errs.add(v.attr, "must be greater than or equal to #{o[:greater_than_or_equal_to]}") if o[:greater_than_or_equal_to] && f < o[:greater_than_or_equal_to].to_f
-          errs.add(v.attr, "must be less than #{o[:less_than]}") if o[:less_than] && !(f < o[:less_than].to_f)
-          errs.add(v.attr, "must be less than or equal to #{o[:less_than_or_equal_to]}") if o[:less_than_or_equal_to] && f > o[:less_than_or_equal_to].to_f
+          info = @info
+          if info.lock
+            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
+            raise StaleObjectError.new("Attempted to destroy a stale object: #{self.class.name}.", self, "destroy") if DB.changes == 0
+          else
+            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id])
+          end
+          @destroyed = true
+          after_destroy_associations
+          true
         end
-      when "inclusion"
-        list = v.opts[:in]
-        errs.add(v.attr, msg || "is not included in the list") unless list.map(&:to_s).include?(value.to_s)
-      when "uniqueness"
-        rel = self.class.unscoped.where(v.attr => value)
-        sc = v.opts[:scope]
-        if sc
-          (sc.is_a?(Array) ? sc : [sc]).each { |s| rel = rel.where(s.to_s => read_attribute(s.to_s)) }
-        end
-        rel = rel.not(id: id) if persisted?
-        errs.add(v.attr, msg || "has already been taken") if !value.nil? && rel.exists?
-      when "confirmation"
-        conf = read_attribute(v.attr + "_confirmation")
-        errs.add(v.attr + "_confirmation", "doesn't match " + Record.humanize(v.attr)) if !conf.nil? && conf != value
-      when "method"
-        facet_run_callback(v.attr)
       end
     end
 
@@ -1825,6 +2714,7 @@ module Facet
       elsif v == false then 0
       elsif v.is_a?(Symbol) then v.to_s
       elsif v.is_a?(Time) then v.utc.strftime("%Y-%m-%d %H:%M:%S")
+      elsif v.is_a?(Record) then v.id
       else v
       end
     end
@@ -1859,8 +2749,216 @@ module Facet
         return nil if v.is_a?(String) && v.strip.empty?
         Record.truthy?(v)
       else
-        v.is_a?(Symbol) ? v.to_s : v
+        v.is_a?(Symbol) ? v.to_s : (v.is_a?(Time) ? Record.to_db(v) : v)
       end
+    end
+  end
+
+  NO_STI = [""]
+  NO_STI.clear
+  ABSTRACT_CLASSES = [""]
+  ABSTRACT_CLASSES.clear
+  DEFAULT_SCOPES = [[""]]
+  DEFAULT_SCOPES.clear
+  READONLY_ATTRS = [""]
+  READONLY_ATTRS.clear
+  STRICT_CLASSES = [""]
+  STRICT_CLASSES.clear
+
+  # What a record needs only sometimes (kept off the record itself, so a
+  # row read from the database stays small): the stored text of its
+  # serialized attributes, the values as assigned before the column's cast,
+  # the records built through its associations, the validation context.
+  class RecordMore
+    # (the tables are made with the object and never replaced: a typed
+    # Array or Hash assigned across objects can be copied by Spinel)
+    attr_reader :bct, :pend_names, :pend_recs
+    attr_accessor :validation_context, :flags
+
+    # @rbs @typed: Hash[String, Facet::AttrBox]
+    # @rbs @typed_orig: Hash[String, Facet::AttrBox]
+
+    def initialize
+      @flags = 0
+      @typed = RecordMore.box_table
+      @typed_orig = RecordMore.box_table
+      @bct = Record.new_table
+      @pend_names = [""]
+      @pend_names.clear
+      @pend_recs = Record.record_list
+      @validation_context = nil
+    end
+  end
+
+  # One typed attribute value (values of any class, held in one-class
+  # tables so no store is ever converted).
+  class AttrBox
+    attr_accessor :value
+    def initialize(v)
+      @value = v
+    end
+  end
+
+  class RecordMore
+    #: () -> Hash[String, Facet::AttrBox]
+    def self.box_table
+      h = { "" => AttrBox.new(nil) }
+      h.delete("")
+      h
+    end
+
+    def typed_key?(n); @typed.key?(n); end
+    def typed_get(n); b = @typed[n]; b.nil? ? nil : b.value; end
+    def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
+    def typed_clear; @typed.clear; end
+    def typed_empty?; @typed.empty?; end
+    def typed_names; @typed.keys; end
+    def orig_key?(n); @typed_orig.key?(n); end
+    def orig_get(n); b = @typed_orig[n]; b.nil? ? nil : b.value; end
+    def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
+    def orig_delete(n); @typed_orig.delete(n); nil; end
+    def orig_clear; @typed_orig.clear; end
+  end
+
+  # A column, as Post.columns_hash describes it.
+  class Column
+    attr_reader :name, :sql_type, :null, :default
+    def initialize(name, sql_type, null, default, primary)
+      @name = name
+      @sql_type = sql_type
+      @null = null
+      @default = default
+      @primary = primary
+    end
+
+    def type
+      case @sql_type.upcase
+      when "INTEGER" then :integer
+      when "REAL" then :float
+      when "BOOLEAN" then :boolean
+      when "BLOB" then :binary
+      else :string
+      end
+    end
+
+    def primary?; @primary; end
+  end
+
+  # Post.model_name: the names Rails derives from a class.
+  class ModelName
+    attr_reader :name, :singular, :plural, :element, :collection, :param_key, :route_key, :singular_route_key, :i18n_key
+
+    def initialize(klass)
+      @klass = klass
+      @name = klass.name.to_s
+      u = Record.underscore(@name)
+      @element = u.split("/").last.to_s
+      @singular = u.tr("/", "_")
+      @plural = Inflect.pluralize(@singular)
+      @collection = Inflect.pluralize(u)
+      @param_key = @singular
+      @route_key = @plural
+      @singular_route_key = @singular
+      @i18n_key = u
+    end
+
+    def human(**_o)
+      Record.human_name_of(@klass)
+    end
+
+    def cache_key_base
+      @collection
+    end
+
+  end
+
+  # What insert_all/upsert_all (and connection.exec_query) answer:
+  # ActiveRecord::Result.
+  class Result
+    include Enumerable
+    attr_reader :columns, :hashes
+
+    def initialize(columns, hashes)
+      @columns = columns
+      @hashes = hashes
+    end
+
+    def self.empty
+      Result.new([""].first(0), Facet::SQLite::Database.row_list)
+    end
+
+    def rows
+      @hashes.map { |h| @columns.map { |c| h[c] } }
+    end
+
+    def to_a; @hashes; end
+    def each(&block); @hashes.each(&block); self; end
+    def length; @hashes.size; end
+    alias size length
+    def empty?; @hashes.empty?; end
+    def first; @hashes.first; end
+  end
+
+  # ActiveRecord::Base.connection: the SQL-level calls app code uses.
+  class DatabaseConnection
+    def execute(sql, binds = [])
+      DB.execute(sql, binds)
+    end
+
+    def exec_query(sql, name = nil, binds = [])
+      rows = DB.execute(sql, binds)
+      cols = rows.empty? ? [""].first(0) : rows[0].keys
+      Result.new(cols, rows)
+    end
+    alias select_all exec_query
+
+    def select_value(sql, name = nil, binds = [])
+      DB.value(sql, binds)
+    end
+
+    def select_values(sql, name = nil, binds = [])
+      DB.execute(sql, binds).map { |r| r.values.first }
+    end
+
+    def select_rows(sql, name = nil, binds = [])
+      DB.execute(sql, binds).map { |r| r.values }
+    end
+
+    def select_one(sql, name = nil, binds = [])
+      DB.execute(sql, binds).first
+    end
+
+    def quote(v)
+      DB.quote(Record.to_db(v))
+    end
+
+    def quote_column_name(n)
+      DB.quote_name(n.to_s)
+    end
+    alias quote_table_name quote_column_name
+
+    def table_exists?(t)
+      DB.table_exists?(t.to_s)
+    end
+
+    def tables
+      DB.schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map { |r| r["name"].to_s }
+    end
+
+    def columns(t)
+      DB.columns(t.to_s)
+    end
+
+    def transaction(requires_new: false, **_o, &block)
+      Facet.transaction(requires_new: requires_new, &block)
+    end
+
+    def transaction_open?
+      DB.in_transaction?
+    end
+
+    def adapter_name
+      "SQLite"
     end
   end
 
@@ -1872,9 +2970,13 @@ end
 
 require_relative "bcrypt"
 
+require_relative "record_callbacks"
+require_relative "record_validations"
+require_relative "record_attributes"
 require_relative "record_relation"
 require_relative "record_associations"
 require_relative "record_migration"
 require_relative "record_search"
 require_relative "record_json"
 require_relative "validator"
+require_relative "active_record"

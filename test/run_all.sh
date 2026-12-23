@@ -29,6 +29,8 @@ for t in test/unit_*.rb test/*_feature_test.rb; do
   echo "== $t"
   FACET_TEST_PORT=$((BASE + 30)) ruby "$t"
 done
+echo "== test/active_record_parity_test.rb"
+FACET_TEST_PORT=$((BASE + 35)) ruby test/active_record_parity_test.rb
 echo "== fuzz (seed: FUZZ_SEED; size: FUZZ_HTTP, FUZZ_WS)"
 FACET_TEST_PORT=$((BASE + 40)) ruby test/fuzz/fuzz.rb examples/chat/bin/chat
 echo "all suites passed"
