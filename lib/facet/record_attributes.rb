@@ -745,9 +745,7 @@ module Facet
     end
 
     def facet_authenticate(a, plain)
-      digest = read_attribute(a + "_digest").to_s
-      return false if digest.empty?
-      Facet::BCrypt.verify(plain.to_s, digest) ? self : false
+      Facet::BCrypt.verify_digest(plain.to_s, read_attribute(a + "_digest").to_s) ? self : false
     end
 
     # The last 10 characters of the bcrypt salt (Rails' password_salt.last(10)),

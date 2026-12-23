@@ -462,6 +462,21 @@ module Facet
     end
   end
 
+  module BCrypt
+    # True when `plain` matches a stored digest: bcrypt ("$2…"), or Facet's
+    # older "pbkdf2$<iter>$<salt>$<hex>". Both password paths (include
+    # Facet::SecurePassword and has_secure_password) verify through this.
+    #: (String, String) -> bool
+    def self.verify_digest(plain, digest)
+      return false if digest.empty?
+      return BCrypt.verify(plain, digest) if digest.start_with?("$2")
+      parts = digest.split("$")
+      return false unless parts.size == 4 && parts[0] == "pbkdf2"
+      dk = BCrypt.pbkdf2_hex(plain, parts[2].to_s, parts[1].to_s.to_i)
+      Facet.secure_compare(dk, parts[3].to_s)
+    end
+  end
+
   # has_secure_password, bcrypt edition (see the top of this file). These
   # definitions replace the PBKDF2-only ones in facet/record.
   module SecurePassword
@@ -472,14 +487,7 @@ module Facet
     end
 
     def authenticate(plain)
-      digest = read_attribute("password_digest").to_s
-      if digest.start_with?("$2")
-        return Facet::BCrypt.verify(plain.to_s, digest) ? self : false
-      end
-      parts = digest.split("$")
-      return false unless parts.size == 4 && parts[0] == "pbkdf2"
-      dk = Facet::BCrypt.pbkdf2_hex(plain.to_s, parts[2].to_s, parts[1].to_s.to_i)
-      Facet.secure_compare(dk, parts[3].to_s) ? self : false
+      Facet::BCrypt.verify_digest(plain.to_s, read_attribute("password_digest").to_s) ? self : false
     end
 
     # True when the stored digest is not bcrypt at the current cost (an
