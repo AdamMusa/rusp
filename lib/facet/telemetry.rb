@@ -264,7 +264,7 @@ module Facet
       return nil unless $facet_telemetry
       id = event_id(event)
       return nil if id < 0 || !WATCH[id]
-      dispatch(id, Telemetry.floats(measurements), Telemetry.strings(meta))
+      dispatch_event(id, Telemetry.floats(measurements), Telemetry.strings(meta))
       nil
     end
 
@@ -288,7 +288,7 @@ module Facet
     end
 
     #: (Integer, Hash[String, Float], Hash[String, String]) -> void
-    def self.dispatch(id, m, meta)
+    def self.dispatch_event(id, m, meta)
       return if $facet_tm_dispatching # a handler's own queries do not re-enter
       $facet_tm_dispatching = true
       begin
@@ -328,20 +328,20 @@ module Facet
 
     # One observation of metric `id` (generated code calls this).
     #: (Integer, String, Float) -> void
-    def self.record(id, tags, value)
+    def self.record_sample(id, tags, value)
       TelemetryNative.facet_tm_metric(id, tags, value)
     end
 
     # A tag value from metadata: bounded, so a series cannot explode.
     #: (Hash[String, String], String) -> String
-    def self.tag(meta, key)
+    def self.tag_value(meta, key)
       v = meta[key]
       return "" if v.nil?
       v.length > 48 ? v[0, 48].to_s : v
     end
 
     #: (Hash[String, Float], String) -> Float
-    def self.measure(m, key)
+    def self.measurement(m, key)
       v = m[key]
       v.nil? ? 0.0 : v
     end
@@ -394,7 +394,7 @@ module Facet
     # Secrets out of free text: values of password/token/secret/... keys
     # (key=value, key: value, "key":"value") become [FILTERED].
     #: (String) -> String
-    def self.filter(s)
+    def self.filter_secrets(s)
       return s if s.empty?
       TelemetryNative.facet_tm_filter(s, s.bytesize).force_encoding(Encoding::UTF_8)
     end
@@ -434,12 +434,12 @@ module Facet
         meta = Params.table
         meta["method"] = req.request_method
         meta["path"] = req.path
-        dispatch(REQUEST_START, Telemetry.floats(nil), meta)
+        dispatch_event(REQUEST_START, Telemetry.floats(nil), meta)
       end
     end
 
     #: (Facet::Route) -> void
-    def self.route(route)
+    def self.route_matched(route)
       $facet_tm_route = route
       id = route.facet_tm_id
       if id.nil?
@@ -477,20 +477,20 @@ module Facet
         meta["controller"] = r.controller_path
         meta["action"] = r.action
       end
-      dispatch(REQUEST_STOP, m, meta)
+      dispatch_event(REQUEST_STOP, m, meta)
     end
 
     # Facet.log_error: an exception somewhere (request, channel, loop).
     #: (Exception, String) -> void
-    def self.error(e, context)
+    def self.error_seen(e, context)
       bt = (e.backtrace || []).first(20).join("\n")
       TelemetryNative.facet_tm_error(e.class.name.to_s, e.message.to_s, context, bt)
       if WATCH[REQUEST_EXCEPTION] && active?
         meta = Params.table
         meta["kind"] = e.class.name.to_s
-        meta["reason"] = Telemetry.filter(e.message.to_s)
+        meta["reason"] = Telemetry.filter_secrets(e.message.to_s)
         meta["context"] = context
-        dispatch(REQUEST_EXCEPTION, Telemetry.floats(nil), meta)
+        dispatch_event(REQUEST_EXCEPTION, Telemetry.floats(nil), meta)
       end
     end
 
@@ -508,7 +508,7 @@ module Facet
       m["duration"] = TelemetryNative.facet_tm_span_dur(span) / 1000.0
       meta = Params.table
       meta["template"] = name
-      dispatch(RENDER, m, meta)
+      dispatch_event(RENDER, m, meta)
     end
 
     # Facet::DB.execute (facet/telemetry_db wraps it).
@@ -523,7 +523,7 @@ module Facet
         meta["sql"] = sql
         sp = sql.lstrip.index(" ")
         meta["operation"] = (sp.nil? ? sql.lstrip : sql.lstrip[0, sp].to_s).upcase
-        dispatch(DB_QUERY, m, meta)
+        dispatch_event(DB_QUERY, m, meta)
       end
     end
 
@@ -543,18 +543,18 @@ module Facet
       m["duration"] = TelemetryNative.facet_tm_span_dur(span) / 1000.0
       meta = Params.table
       meta["subject"] = subject
-      dispatch(MAILER_DELIVER, m, meta)
+      dispatch_event(MAILER_DELIVER, m, meta)
     end
 
     # Cache#fetch: hit or miss.
     #: (String, bool) -> void
-    def self.cache(key, hit)
+    def self.cache_event(key, hit)
       TelemetryNative.facet_tm_cache(hit ? 1 : 0, key, key.bytesize)
       ev = hit ? CACHE_HIT : CACHE_MISS
       if WATCH[ev]
         meta = Params.table
         meta["key"] = key
-        dispatch(ev, Telemetry.floats(nil), meta)
+        dispatch_event(ev, Telemetry.floats(nil), meta)
       end
     end
 
@@ -567,7 +567,7 @@ module Facet
       if ev >= 0 && WATCH[ev]
         meta = Params.table
         meta[kind == 7 ? "stream" : "channel"] = name
-        dispatch(ev, Telemetry.floats(nil), meta)
+        dispatch_event(ev, Telemetry.floats(nil), meta)
       end
     end
 
@@ -597,7 +597,7 @@ module Facet
       meta = Params.table
       meta["channel"] = ch.class.name.to_s
       meta["action"] = action
-      dispatch(CABLE_MESSAGE, m, meta)
+      dispatch_event(CABLE_MESSAGE, m, meta)
     end
 
     # Jobs (the job runner).
@@ -608,7 +608,7 @@ module Facet
         meta = Params.table
         meta["job"] = job
         meta["queue"] = queue
-        dispatch(JOB_ENQUEUE, Telemetry.floats(nil), meta)
+        dispatch_event(JOB_ENQUEUE, Telemetry.floats(nil), meta)
       end
     end
 
@@ -618,7 +618,7 @@ module Facet
       if WATCH[JOB_START]
         m = Telemetry.floats(nil)
         m["attempt"] = attempt.to_f
-        dispatch(JOB_START, m, Telemetry.job_meta(job, queue, ""))
+        dispatch_event(JOB_START, m, Telemetry.job_meta(job, queue, ""))
       end
     end
 
@@ -631,7 +631,7 @@ module Facet
         m["duration"] = TelemetryNative.facet_tm_last_dur / 1000.0
         m["attempt"] = attempt.to_f
         res = outcome == 0 ? "ok" : outcome == 1 ? "retry" : outcome == 2 ? "failed" : "discarded"
-        dispatch(JOB_STOP, m, Telemetry.job_meta(job, queue, res))
+        dispatch_event(JOB_STOP, m, Telemetry.job_meta(job, queue, res))
       end
     end
 
@@ -645,14 +645,14 @@ module Facet
         m["attempt"] = attempt.to_f
         meta = Telemetry.job_meta(job, queue, "")
         meta["kind"] = e.class.name.to_s
-        meta["reason"] = Telemetry.filter(e.message.to_s)
-        dispatch(JOB_EXCEPTION, m, meta)
+        meta["reason"] = Telemetry.filter_secrets(e.message.to_s)
+        dispatch_event(JOB_EXCEPTION, m, meta)
       end
       if outcome == 1 && WATCH[JOB_RETRY]
         m = Telemetry.floats(nil)
         m["attempt"] = attempt.to_f
         m["wait"] = wait.to_f
-        dispatch(JOB_RETRY, m, Telemetry.job_meta(job, queue, ""))
+        dispatch_event(JOB_RETRY, m, Telemetry.job_meta(job, queue, ""))
       end
       job_stop(job, queue, attempt, outcome)
     end

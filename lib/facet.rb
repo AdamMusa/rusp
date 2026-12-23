@@ -105,7 +105,7 @@ module Facet
   end
 
   def self.log_error(e, context)
-    Telemetry.error(e, context) if $facet_telemetry # telemetry hook: grouped errors, failed trace
+    Telemetry.error_seen(e, context) if $facet_telemetry # telemetry hook: grouped errors, failed trace
     bt = (e.backtrace || []).first(5).join("\n    ")
     Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
   end

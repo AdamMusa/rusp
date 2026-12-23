@@ -172,7 +172,7 @@ module Facet
       out << "</div>"
       out << series_charts(TelemetryReport.series(1, 300), 1, ["jobs"])
       # queues
-      out << "<h2>Queues</h2><table><tr><th>Queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th><th class=\"n\">Running</th>" \
+      out << "<h2>Queues</h2><table><tr><th>queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th><th class=\"n\">Running</th>" \
              "<th class=\"n\">Failed</th><th class=\"n\">Done (1 h)</th><th>Throughput (per minute, 1 h)</th><th>State</th><th></th></tr>"
       stats.keys.sort.each do |q|
         a = stats[q] || [0, 0, 0, 0, 0, 0]
@@ -201,7 +201,7 @@ module Facet
         out << "<a#{on} href=\"#{BASE}/jobs?state=#{s}#{queue.empty? ? "" : "&queue=" + uri(queue)}\">#{s} (#{num(labels[s] || 0)}#{s == "done" ? " in 1 h" : ""})</a>"
       end
       out << "</div>"
-      out << "<p>Queue: <code>#{h(queue)}</code> · <a href=\"#{BASE}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
+      out << "<p>queue: <code>#{h(queue)}</code> · <a href=\"#{BASE}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
       if state == "failed" && totals[3] > 0
         hidden = queue.empty? ? "" : "<input type=\"hidden\" name=\"queue\" value=\"#{h(queue)}\">"
         out << "<p>" + post_button("#{BASE}/jobs/retry_all", "Retry all failed", csrf, "Retry every failed job#{queue.empty? ? "" : " of " + queue}?", false, hidden) +
@@ -211,7 +211,7 @@ module Facet
       if jobs.empty?
         out << "<p class=\"muted\">No #{h(state)} jobs.</p>"
       else
-        out << "<table><tr><th class=\"n\">ID</th><th>Job</th><th>Queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
+        out << "<table><tr><th class=\"n\">ID</th><th>Job</th><th>queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
         out << case state
                when "scheduled" then "<th>Runs at</th>"
                when "running" then "<th>Started</th>"
@@ -227,7 +227,7 @@ module Facet
           case state
           when "scheduled" then out << "<td>#{ms_stamp(j["run_at"].to_s)}</td>"
           when "running" then out << "<td>#{ms_stamp(j["started_at"].to_s)}</td>"
-          when "failed" then out << "<td>#{ms_stamp(j["failed_at"].to_s)}</td><td class=\"bad\">#{h(Telemetry.filter(j["error"].to_s)[0, 160].to_s)}</td>"
+          when "failed" then out << "<td>#{ms_stamp(j["failed_at"].to_s)}</td><td class=\"bad\">#{h(Telemetry.filter_secrets(j["error"].to_s)[0, 160].to_s)}</td>"
           when "done"
             started = j["started_at"].to_i
             fin = j["finished_at"].to_i
@@ -299,7 +299,7 @@ module Facet
       end
       state = j["state"].to_s
       out << "<h1><code>#{h(j["class"].to_s)}</code> ##{h(id)} <span class=\"pill #{state == "failed" ? "bad" : state == "done" ? "ok" : ""}\">#{h(state)}</span></h1>"
-      out << "<table><tr><th>Queue</th><td>#{h(j["queue"].to_s)}</td></tr><tr><th>Attempts</th><td>#{h(j["attempts"].to_s)}</td></tr>"
+      out << "<table><tr><th>queue</th><td>#{h(j["queue"].to_s)}</td></tr><tr><th>Attempts</th><td>#{h(j["attempts"].to_s)}</td></tr>"
       out << "<tr><th>Priority</th><td>#{h(j["priority"].to_s)}</td></tr>" unless j["priority"].to_s.empty?
       out << "<tr><th>Enqueued</th><td>#{ms_stamp(j["created_at"].to_s)}</td></tr>"
       out << "<tr><th>Run at</th><td>#{ms_stamp(j["run_at"].to_s)}</td></tr>" unless j["run_at"].to_s.empty?
@@ -312,10 +312,10 @@ module Facet
         out << "<tr><th>Waited</th><td>#{dur(((started - j["created_at"].to_i * 1000) * 1000).to_f)}</td></tr>"
         out << "<tr><th>Ran for</th><td>#{dur(((fin - started) * 1000).to_f)}</td></tr>"
       end
-      out << "<tr><th>Arguments</th><td><pre>#{h(Telemetry.filter(j["args"].to_s))}</pre></td></tr>"
+      out << "<tr><th>Arguments</th><td><pre>#{h(Telemetry.filter_secrets(j["args"].to_s))}</pre></td></tr>"
       unless j["error"].to_s.empty?
-        out << "<tr><th>Error</th><td class=\"bad\">#{h(Telemetry.filter(j["error"].to_s))}</td></tr>"
-        out << "<tr><th>Backtrace</th><td><pre>#{h(Telemetry.filter(j["backtrace"].to_s))}</pre></td></tr>" unless j["backtrace"].to_s.empty?
+        out << "<tr><th>Error</th><td class=\"bad\">#{h(Telemetry.filter_secrets(j["error"].to_s))}</td></tr>"
+        out << "<tr><th>Backtrace</th><td><pre>#{h(Telemetry.filter_secrets(j["backtrace"].to_s))}</pre></td></tr>" unless j["backtrace"].to_s.empty?
       end
       out << "</table><p>"
       out << post_button("#{BASE}/jobs/#{h(id)}/retry", "Retry", csrf, "Retry job #{id}?") + " " if state == "failed"

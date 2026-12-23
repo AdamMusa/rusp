@@ -1376,9 +1376,9 @@ module FacetCLI
         by_event[id].each do |i|
           mt = metrics[i]
           tags = mt[4].to_s.split(",")
-          tag_expr = tags.empty? ? "\"\"" : tags.each_with_index.map { |t, k| "#{(k == 0 ? "" : ",") + t + "="}".dump + " + Telemetry.tag(meta, #{t.dump})" }.join(" + ")
-          value = mt[0] == "counter" ? (mt[3].to_s.empty? ? "1.0" : "Telemetry.measure(m, #{mt[3].to_s.dump})") : "Telemetry.measure(m, #{mt[3].to_s.dump})"
-          code << "        Telemetry.record(#{i}, #{tag_expr}, #{value})\n"
+          tag_expr = tags.empty? ? "\"\"" : tags.each_with_index.map { |t, k| "#{(k == 0 ? "" : ",") + t + "="}".dump + " + Telemetry.tag_value(meta, #{t.dump})" }.join(" + ")
+          value = mt[0] == "counter" ? (mt[3].to_s.empty? ? "1.0" : "Telemetry.measurement(m, #{mt[3].to_s.dump})") : "Telemetry.measurement(m, #{mt[3].to_s.dump})"
+          code << "        Telemetry.record_sample(#{i}, #{tag_expr}, #{value})\n"
         end
       end
       code << "      end\n"

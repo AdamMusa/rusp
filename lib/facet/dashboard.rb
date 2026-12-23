@@ -920,12 +920,12 @@ module Facet
 
     def pause_queue
       Dashboard.queue_action("pause", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs", notice: "Queue #{params[:queue]} paused."
+      redirect_to Dashboard::BASE + "/jobs", notice: "Paused queue #{params[:queue]}."
     end
 
     def resume_queue
       Dashboard.queue_action("resume", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs", notice: "Queue #{params[:queue]} resumed."
+      redirect_to Dashboard::BASE + "/jobs", notice: "Resumed queue #{params[:queue]}."
     end
 
     private

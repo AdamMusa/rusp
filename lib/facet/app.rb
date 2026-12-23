@@ -292,7 +292,7 @@ module Facet
       if route.action_missing
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
-      Telemetry.route(route) if $facet_telemetry # telemetry hook: route stats, action span
+      Telemetry.route_matched(route) if $facet_telemetry # telemetry hook: route stats, action span
       controller = route.controller_class.facet_build
       controller.facet_process(request, route_params, route)
     rescue InvalidAuthenticityToken => e

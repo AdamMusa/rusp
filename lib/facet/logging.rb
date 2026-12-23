@@ -125,7 +125,7 @@ module Facet
       rid = ""
       if $facet_telemetry
         rid = Telemetry.log_line(lvl, msg)
-        msg = Telemetry.filter(msg) # no password=/token=/secret= values in the log either
+        msg = Telemetry.filter_secrets(msg) # no password=/token=/secret= values in the log either
       end
       if $facet_log_json
         h = { "time" => timestamp, "level" => NAMES[lvl].to_s, PID_KEY => Native.facet_getpid, "msg" => msg }
@@ -161,12 +161,12 @@ module Facet
         h = { "time" => timestamp, "level" => "info", PID_KEY => Native.facet_getpid, "request_id" => rid,
               "method" => req.request_method, "path" => req.path, "status" => res.status, "duration_ms" => ms }
         q = req.query_string
-        h["query"] = Telemetry.filter(q) unless q.empty?
+        h["query"] = Telemetry.filter_secrets(q) unless q.empty?
         ua = req["user-agent"]
         h["user_agent"] = ua unless ua.nil?
         $stderr.write(JSON.generate(h) + "\n")
       else
-        write(INFO, "#{req.request_method} #{req.query_string.empty? ? req.target : req.path + "?" + Telemetry.filter(req.query_string)} -> #{res.status} (#{ms}ms) [#{rid}]")
+        write(INFO, "#{req.request_method} #{req.query_string.empty? ? req.target : req.path + "?" + Telemetry.filter_secrets(req.query_string)} -> #{res.status} (#{ms}ms) [#{rid}]")
       end
     end
   end

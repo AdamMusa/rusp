@@ -111,9 +111,9 @@ example
 def self.facet_metric_dispatch(id, m, meta)
   case id
   when 1
-    Telemetry.record(5, "route=" + Telemetry.tag(meta, "route"), Telemetry.measure(m, "duration"))
+    Telemetry.record_sample(5, "route=" + Telemetry.tag_value(meta, "route"), Telemetry.measurement(m, "duration"))
   when 32
-    Telemetry.record(0, "plan=" + Telemetry.tag(meta, "plan"), 1.0)
+    Telemetry.record_sample(0, "plan=" + Telemetry.tag_value(meta, "plan"), 1.0)
   ...
 ```
 
@@ -273,7 +273,7 @@ exporter needs the job runner, so an app with no database exports nothing
   runs over log lines (the dashboard's and, while telemetry is on, stderr),
   exception messages and backtraces, custom span names, cache keys, job
   arguments shown in the dashboard, and the `query` field of JSON request
-  logs. SQL is recorded only as fingerprints. `Facet::Telemetry.filter(s)`
+  logs. SQL is recorded only as fingerprints. `Facet::Telemetry.filter_secrets(s)`
   is the filter, for your own logging.
 
 ## Overhead
