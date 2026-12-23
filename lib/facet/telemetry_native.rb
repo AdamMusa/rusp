@@ -158,10 +158,22 @@ module Facet
       static char *tm_out = 0;
       static size_t tm_out_len = 0, tm_out_cap = 0;
 
+      /* Monotonic microseconds. On macOS mach_absolute_time is a register
+         read (clock_gettime costs several times more), and the hot path
+         reads the clock two or three times per request. */
+      #ifdef __APPLE__
+      #include <mach/mach_time.h>
+      static uint64_t tm_tb_numer = 0, tm_tb_denom = 1;
+      static int64_t tm_mono_us(void) {
+        if (!tm_tb_numer) { mach_timebase_info_data_t tb; mach_timebase_info(&tb); tm_tb_denom = (uint64_t)tb.denom * 1000; tm_tb_numer = tb.numer; }
+        return (int64_t)(mach_absolute_time() * tm_tb_numer / tm_tb_denom);
+      }
+      #else
       static int64_t tm_mono_us(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
       }
+      #endif
       static int64_t tm_wall_us(void) {
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
