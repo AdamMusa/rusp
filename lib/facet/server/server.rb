@@ -633,6 +633,7 @@ module Facet
     WS_IDLE_OUT = "".b.freeze
     WS_NO_INPUT = "".b.freeze
     WS_MAX_QUEUE = 8 * 1024 * 1024 # queued for one socket that is not reading: cut it off
+    WS_MAX_SUBSCRIPTIONS = (ENV["FACET_CABLE_MAX_SUBSCRIPTIONS"] || "100").to_i # per connection
 
     public
 
@@ -1195,6 +1196,12 @@ module Facet
     #: (Facet::Connection, Facet::CableConnection, String) -> void
     def cable_subscribe_command(c, conn, ident)
       return if conn.facet_sub(ident)
+      # Each subscription is a channel object and stream entries: a client
+      # sending endless distinct identifiers would grow memory without bound.
+      if conn.facet_sub_count >= WS_MAX_SUBSCRIPTIONS || ident.bytesize > 4096
+        ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident[0, 256].to_s) + ",\"type\":\"reject_subscription\"}")
+        return
+      end
       idh = begin
         JSON.parse_untrusted(ident)
       rescue JSON::ParserError

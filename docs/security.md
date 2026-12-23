@@ -119,6 +119,9 @@ Content-Type is kept only when it is a plain media type
 * Slow consumers: a socket whose queue passes 8 MB, or that does not drain
   for `FACET_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
   ping's pong is queued like any frame).
+* Subscriptions: at most `FACET_CABLE_MAX_SUBSCRIPTIONS` (100) per
+  connection and identifiers of at most 4 KB (a client sending endless
+  distinct identifiers grew memory without bound).
 * Authorization: `connect` (reject_unauthorized_connection) and each
   channel's `subscribed` (reject) decide; actions are only the channel's
   public methods (generated `case`, no `send`).

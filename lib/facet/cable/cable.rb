@@ -345,6 +345,13 @@ module Facet
       nil
     end
 
+    #: () -> Integer
+    def facet_sub_count
+      return 0 if @sub.nil?
+      more = @more_subs
+      more.nil? ? 1 : 1 + more.size
+    end
+
     def frag;           @frag;    end
     def frag=(v);       @frag = v; end
     def frag_op;        @frag_op; end
