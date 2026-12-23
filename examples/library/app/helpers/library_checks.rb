@@ -19,8 +19,41 @@ module LibraryChecks
     when "counters" then counters
     when "search" then search
     when "validator" then validator
+    when "soft_deletes" then soft_deletes
     else { "error" => "unknown check #{name}" }
     end
+  end
+
+  def self.soft_deletes
+    u = uid
+    m = Member.create!(name: "Soft " + u)
+    keep = Member.create!(name: "Kept " + u)
+    ids = [m.id, keep.id]
+    m.destroy
+    found = true
+    begin
+      Member.find(m.id)
+    rescue Facet::RecordNotFound
+      found = false
+    end
+    out = {
+      "deleted?" => m.deleted?, "trashed?" => m.trashed?, "callbacks" => m.destroy_calls,
+      "visible" => Member.where(id: ids).pluck(:name), "find" => found,
+      "with_deleted" => Member.with_deleted.where(id: ids).count,
+      "only_deleted" => Member.only_deleted.where(id: ids).pluck(:name),
+      "row_kept" => Member.unscoped.where(id: m.id).count
+    }
+    m.destroy
+    out["second_destroy_callbacks"] = m.destroy_calls
+    m.restore
+    out["restored_visible"] = Member.where(id: m.id).count
+    out["restored_deleted?"] = m.deleted?
+    m.really_destroy!
+    out["really_gone"] = Member.with_deleted.where(id: m.id).count
+    keep.destroy
+    Member.restore_all
+    out["restore_all"] = Member.where(id: keep.id).count
+    out
   end
 
   def self.uid

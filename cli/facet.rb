@@ -1469,7 +1469,7 @@ module FacetCLI
     Dir.glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", f.sub(/\Aapp\//, ""))
       mkdir_p(File.dirname(dest))
-      File.write(dest, gen_rewrite_model(File.read(f), f, fns))
+      File.write(dest, gen_rewrite_model(expand_model_macros(File.read(f)), f, fns)) # macros: cli/features.rb
     end
     fns
   end
@@ -2954,6 +2954,7 @@ module FacetCLI
       m << "require_relative #{File.join(root, "build/attributes").dump}\n"
     end
     m << compile_attachments(lib, root) if uses_db
+    m << compile_soft_deletes(lib, root) if uses_db
     admin_app(m, lib, root) if uses_db
     compile_channels
     m << "require_relative #{File.join(root, "build/channels").dump}\n"
@@ -4680,5 +4681,6 @@ end
 
 require_relative "admin"
 require_relative "auth"
+require_relative "features"
 
 FacetCLI.main(ARGV)

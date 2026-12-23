@@ -2,7 +2,7 @@
 # Spinel: associations (through, polymorphic, habtm, dependent), eager
 # loading without N+1, scopes, enums, dirty tracking, conveniences and
 # calculations, batches, pagination, transactions and savepoints,
-# optimistic locking, counter caches and touch, FTS5 search, the param
+# optimistic locking, counter caches and touch, FTS5 search, soft deletes, the param
 # Validator, reversible migrations with db:rollback, and idempotent seeds.
 #
 #   ruby test/record_feature_test.rb [examples/library/bin/library]
@@ -361,6 +361,24 @@ class RecordFeatureTest < Minitest::Test
   end
 
   # ---- validator ---------------------------------------------------------------------------
+
+  def test_soft_deletes
+    r = check("soft_deletes")
+    assert_equal true, r["deleted?"]
+    assert_equal true, r["trashed?"]
+    assert_equal 1, r["callbacks"], "destroy callbacks run"
+    assert_equal 1, r["visible"].size, "the default scope hides deleted rows"
+    assert_match(/\AKept /, r["visible"][0])
+    assert_equal false, r["find"], "find raises RecordNotFound for a deleted row"
+    assert_equal 2, r["with_deleted"]
+    assert_equal 1, r["only_deleted"].size
+    assert_equal 1, r["row_kept"], "the row is still there"
+    assert_equal 1, r["second_destroy_callbacks"], "destroying a deleted record does nothing"
+    assert_equal 1, r["restored_visible"]
+    assert_equal false, r["restored_deleted?"]
+    assert_equal 0, r["really_gone"], "really_destroy! deletes the row"
+    assert_equal 1, r["restore_all"]
+  end
 
   def test_validator
     req = Net::HTTP::Post.new("/validate")

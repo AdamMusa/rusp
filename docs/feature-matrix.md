@@ -77,7 +77,7 @@ since carry the commit's feature name in the note.
 | Seeds | yes | seeders | `seeds.exs` | present | |
 | Multiple databases | `connects_to` | connections | multiple repos | missing | one database per app |
 | Encrypted attributes | `encrypts` | `encrypted` cast | lib | present | AES-256-GCM, deterministic option |
-| Soft deletes | gem (discard) | `SoftDeletes` | lib | missing | |
+| Soft deletes | gem (discard) | `SoftDeletes` | lib | present | `soft_deletes`, `with_deleted`/`only_deleted`, `restore`, `really_destroy!` |
 | Pagination | gem (kaminari/pagy) | `paginate` | lib (scrivener) | present | `page`/`per`, `paginate`, `pagination` meta, view helper |
 | Full-text search | gem | Scout | lib | partial | SQLite FTS5 (`searchable`); not on PostgreSQL/MySQL |
 
