@@ -69,24 +69,29 @@ module Facet
       info = @klass.table_info
       q = @klass.quoted_table
       sel = +""
-      names = info.columns
+      names = info.quoted_columns
       cols.each do |s|
         sel << ", " unless sel.empty?
-        sel << q << "." << DB.quote_name(names[s])
+        sel << q << "." << names[s]
       end
       return build_sql(sel) if heads.empty?
       joins = +""
       hi = 0
       while hi < heads.size
         a = heads[hi]
-        al = DB.quote_name("facet_j" + hi.to_s)
-        tn = Record.info_of(a.target).columns
+        al = hi == 0 ? "\"facet_j0\"" : DB.quote_name("facet_j" + hi.to_s)
+        tn = Record.info_of(a.target).quoted_columns
         head_cols[hi].each do |s|
           sel << ", " unless sel.empty?
-          sel << al << "." << DB.quote_name(tn[s])
+          sel << al << "." << tn[s]
         end
-        joins << " LEFT OUTER JOIN " << a.target.quoted_table << " " << al << " ON " << al << "." << DB.quote_name(a.primary_key) <<
-          " = " << q << "." << DB.quote_name(a.foreign_key)
+        jc = hi == 0 ? a.stream_join : ""
+        if jc.empty?
+          jc = " LEFT OUTER JOIN " + a.target.quoted_table + " " + al + " ON " + al + "." + DB.quote_name(a.primary_key) +
+               " = " + q + "." + DB.quote_name(a.foreign_key)
+          a.stream_join = jc if hi == 0
+        end
+        joins << jc
         hi += 1
       end
       build_sql(sel, true, true, -1, true, joins)
@@ -267,9 +272,10 @@ module Facet
         s = slots[i]
         out << "," if i > 0
         out << keys[i]
-        if info.bool_at?(s) || enum_at[i]
+        b = info.bool_at?(s)
+        if b || enum_at[i]
           v = st.value(o + i)
-          v = Record.truthy?(v) if !v.nil? && info.bool_at?(s)
+          v = Record.truthy?(v) if !v.nil? && b
           v = plan.enums[i].label_for(v) if enum_at[i]
           Facet.json_value_into(out, v)
         else

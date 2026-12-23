@@ -400,6 +400,8 @@ module Facet
       @generated.clear
       @default_scope_fn = ""
       @load_hooks = -1
+      @qnames = [""]
+      @qnames.clear
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
@@ -457,6 +459,17 @@ module Facet
       t = { "" => 0 }
       t.delete("")
       t
+    end
+
+    # The columns, quoted for SQL (made on first use).
+    #: () -> Array[String]
+    def quoted_columns
+      q = @qnames
+      if q.size != @columns.size
+        q.clear
+        @columns.each { |c| q << DB.quote_name(c) }
+      end
+      q
     end
 
     #: (String) -> Integer

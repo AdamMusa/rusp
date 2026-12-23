@@ -58,6 +58,30 @@ module Facet
   # The placeholder enum of a JsonPlan column that is not an enum.
   NO_ENUM = EnumDef.new("", "")
 
+  # The columns a JsonPlan writes (slot, "key": text, enum), per model and
+  # only:/except:.
+  class JsonColumns
+    attr_reader :slots, :keys, :enums, :enum_at
+
+    # @rbs @slots: Array[Integer]
+    # @rbs @keys: Array[String]
+    # @rbs @enum_at: Array[bool]
+
+    def initialize
+      @slots = [0]
+      @slots.clear
+      @keys = [""]
+      @keys.clear
+      @enums = [NO_ENUM]
+      @enums.clear
+      @enum_at = [false]
+      @enum_at.clear
+    end
+  end
+
+  JSON_COLUMNS = { "" => JsonColumns.new }
+  JSON_COLUMNS.clear
+
   # What to write for the records of one model under one set of options.
   class JsonPlan
     attr_reader :info, :slots, :keys, :enums, :enum_at, :includes
@@ -72,28 +96,50 @@ module Facet
       @info = info
       @only = JsonPlan.names(only)
       @except = JsonPlan.names(except)
-      @slots = [0]
-      @slots.clear
-      @keys = [""]
-      @keys.clear
-      @enums = [EnumDef.new("", "")]
-      @enums.clear
-      @enum_at = [false]
-      @enum_at.clear
+      # the columns part depends only on the model and only/except: made
+      # once per process (JSON_COLUMNS), shared by every plan (read-only)
+      key = +""
+      key << info.serial.to_s << "|" << klass.name.to_s
+      o = @only
+      if o
+        key << "|o"
+        o.each { |x| key << "," << x }
+      end
+      e = @except
+      if e
+        key << "|e"
+        e.each { |x| key << "," << x }
+      end
+      c = columns_for(key, klass, info)
+      @slots = c.slots
+      @keys = c.keys
+      @enums = c.enums
+      @enum_at = c.enum_at
+      @includes = JsonPlan.includes_of(include)
+    end
+
+    # The columns part of the plan for `key` (cached).
+    #: (String, untyped, Facet::TableInfo) -> Facet::JsonColumns
+    def columns_for(key, klass, info)
+      have = JSON_COLUMNS[key]
+      return have unless have.nil?
+      c = JsonColumns.new
       names = info.names
       s = 0
       while s < names.size
         n = names[s]
         if wants?(n)
-          @slots << s
-          @keys << JSON.generate(n) + ":"
-          e = ENUMS.empty? ? nil : Record.enum_for(klass, n)
-          @enum_at << !e.nil?
-          @enums << (e.nil? ? NO_ENUM : e)
+          c.slots << s
+          c.keys << JSON.generate(n) + ":"
+          en = ENUMS.empty? ? nil : Record.enum_for(klass, n)
+          c.enum_at << !en.nil?
+          c.enums << (en.nil? ? NO_ENUM : en)
         end
         s += 1
       end
-      @includes = JsonPlan.includes_of(include)
+      # (bounded: options built from request data must not grow it)
+      JSON_COLUMNS[key] = c if JSON_COLUMNS.size < 512
+      c
     end
 
     # The column/attribute names an only:/except: option lists.

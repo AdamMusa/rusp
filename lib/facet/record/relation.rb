@@ -636,6 +636,20 @@ module Facet
     # answers false.
     #: (String) -> bool
     def self.qualified_sql?(s)
+      return true if s.empty?
+      k = QUALIFIED[s]
+      return k == 1 unless k.nil?
+      ok = Relation.scan_qualified(s)
+      # (remembered: the same fragments come back on every request; bounded,
+      # since a fragment can hold values)
+      QUALIFIED[s] = ok ? 1 : 0 if QUALIFIED.size < 1024
+      ok
+    end
+
+    QUALIFIED = { "" => 1 }
+
+    #: (String) -> bool
+    def self.scan_qualified(s)
       n = s.bytesize
       i = 0
       while i < n
