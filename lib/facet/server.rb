@@ -169,6 +169,7 @@ module Facet
     MAX_EVENTS = 1024
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
+    NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
     # @rbs @streams: Hash[String, Facet::CableStream]
@@ -189,6 +190,8 @@ module Facet
       @pfd = -1
       @date = EventLoop.date_lines
       @date_sec = Time.now.to_i
+      @worked = false # requests answered in the current second
+      @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
       @next_tick = 0
       @next_sweep = 0
       @accepting = true
@@ -268,7 +271,8 @@ module Facet
         hub_join
       end
       while true
-        n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        interp = Native::INTERPRETED
+        n = interp ? Native.facet_wait_ev(@pfd, MAX_EVENTS, 100) : Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
         now = Native.facet_now_ms
         tick(now) if now >= @next_tick
         i = 0
@@ -281,8 +285,14 @@ module Facet
           fd = -1
           begin
             while i < n
-              fd = ev.get_value(:s32, i * 8)
-              kind = ev.get_value(:s32, i * 8 + 4)
+              if interp
+                e = Native.facet_ev(i)
+                fd = e & 0xffffffff
+                kind = e >> 32
+              else
+                fd = ev.get_value(:s32, i * 8)
+                kind = ev.get_value(:s32, i * 8 + 4)
+              end
               c = nil
               if fd == @lfd
                 accept_all(now) if @accepting
@@ -334,7 +344,13 @@ module Facet
 
     #: (Facet::Connection, Integer) -> void
     def readable(c, now)
-      r = Native.facet_read(c.fd, @rbuf, READ_SIZE)
+      if Native::INTERPRETED
+        got = Native.facet_read_bin(c.fd, READ_SIZE)
+        r = Native.facet_read_res
+      else
+        got = NO_BYTES
+        r = Native.facet_read(c.fd, @rbuf, READ_SIZE)
+      end
       return if r == -1
       if r <= 0
         close(c)
@@ -342,10 +358,11 @@ module Facet
       end
       c.last_ms = now
       if c.kind == Connection::KIND_WEBSOCKET
+        @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
         return
       end
-      chunk = @rbuf.get_string(0, r)
+      chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
       data = c.inbuf.empty? ? chunk : c.inbuf + chunk
       if c.kind == Connection::KIND_HUB
         hub_process(c, data)
@@ -367,6 +384,7 @@ module Facet
     # writing all responses with a single write.
     #: (Facet::Connection, String) -> void
     def process(c, data)
+      @worked = true
       off = 0
       out = c.out
       len = data.bytesize
@@ -515,6 +533,24 @@ module Facet
       if sec != @date_sec
         @date_sec = sec
         @date = EventLoop.date_lines
+        if @worked
+          @worked = false
+          @release_step = 3
+        elsif @release_step == 3
+          # Quiet after a burst. Dead Strings still own their (page-sized)
+          # buffers until the GC sweeps them, and nothing allocates while
+          # idle, so ask for a collection now (it runs at the next allocation)...
+          @release_step = 2
+          GC.start
+        elsif @release_step == 2
+          @release_step = 1
+        elsif @release_step == 1
+          # ...and two seconds later hand the freed pages back to the OS, so
+          # RSS falls back instead of staying at the burst's peak (glibc:
+          # malloc_trim; macOS 27's allocator keeps them, see native.rb).
+          @release_step = 0
+          Native.facet_malloc_release
+        end
       end
       if @accepting && Facet.stopping?
         @accepting = false
@@ -790,9 +826,15 @@ module Facet
         if p != me
           rounds = 0
           while rounds < 16
-            got = CableNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
-            break if got <= 0
-            hub_input(p, @rbuf.get_string(0, got))
+            if Native::INTERPRETED
+              bytes = CableNative.facet_hub_get_bin(base, me, p, READ_SIZE)
+              break if bytes.empty?
+              hub_input(p, bytes)
+            else
+              got = CableNative.facet_hub_get(base, me, p, @rbuf, READ_SIZE)
+              break if got <= 0
+              hub_input(p, @rbuf.get_string(0, got))
+            end
             rounds += 1
           end
         end
@@ -1298,6 +1340,10 @@ module Facet
     def reexec
       Facet.reload_done
       bin = $0
+      # Under `facet server` the app is a script run by an interpreter
+      # (FACET_INTERPRETER): check and re-run "interpreter script" instead.
+      interp = Native::INTERPRETED ? ENV["FACET_INTERPRETER"].to_s : ""
+      return reexec_interpreted(interp, bin) unless interp.empty?
       unless system(bin, "--check")
         Facet.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
         return
@@ -1313,6 +1359,26 @@ module Facet
         ENV.delete("FACET_LISTEN_FD")
         ENV.delete("FACET_OLD_PIDS")
         Facet.log("SIGHUP: exec failed (#{e.message}); still serving")
+      end
+    end
+
+    # reexec for an interpreted app: `interp script --check`, then exec it.
+    def reexec_interpreted(interp, script)
+      unless system(interp, script, "--check")
+        Facet.log("reload: the new code does not boot (see above); still serving the running version")
+        return
+      end
+      pids = @children.keys.map(&:to_s).join(",")
+      ENV["FACET_LISTEN_FD"] = @lfd.to_s
+      ENV["FACET_OLD_PIDS"] = pids
+      Facet.log("reload: running the new code; the current processes (#{pids}) drain once the new ones run")
+      $stderr.flush
+      begin
+        exec([interp, interp], script, *ARGV)
+      rescue SystemCallError => e
+        ENV.delete("FACET_LISTEN_FD")
+        ENV.delete("FACET_OLD_PIDS")
+        Facet.log("reload: exec failed (#{e.message}); still serving")
       end
     end
 
@@ -1353,6 +1419,7 @@ module Facet
         else
           Server.new(app, lfd, cfg).run
         end
+        Facet.child_exiting
         exit!(0)
       end
       @children[pid] = idx

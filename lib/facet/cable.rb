@@ -684,14 +684,14 @@ module Facet
       return if workers <= 0
       base = CableNative.facet_hub_create(workers + 2, workers, RING)
       return if base == 0
-      pair = IO::Buffer.new(8)
       rfds = [-1]
       rfds.pop
       i = 0
       while i < workers
-        return if CableNative.facet_pipe(pair) < 0
-        rfds << pair.get_value(:s32, 0)
-        CableNative.facet_hub_set_wake(base, i, pair.get_value(:s32, 4))
+        fds = CableNative.facet_pipe2
+        return if fds < 0
+        rfds << (fds & 0xffffffff)
+        CableNative.facet_hub_set_wake(base, i, fds >> 32)
         i += 1
       end
       $facet_hub_base = base
@@ -890,6 +890,24 @@ module Facet
       }
 
       /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
+      /* facet_hub_get for an interpreter: the bytes come back as :binstr. */
+      static char facet_hub_rd[65536];
+      const char *facet_hub_get_bin(long base, long cons, long prod, long cap) {
+        if (cap > (long)sizeof facet_hub_rd) cap = (long)sizeof facet_hub_rd;
+        long n = facet_hub_get(base, cons, prod, facet_hub_rd, cap);
+        sp_ffi_bin_len = n > 0 ? (int)n : 0;
+        return facet_hub_rd;
+      }
+
+      /* A non-blocking, close-on-exec pipe: read end in the low 32 bits,
+         write end above; -1 on failure. */
+      long facet_pipe2(void) {
+        int fds[2];
+        if (pipe(fds) < 0) return -1;
+        for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
+        return (long)(((uint64_t)(uint32_t)fds[1] << 32) | (uint32_t)fds[0]);
+      }
+
       long facet_pipe(void *out) {
         int fds[2];
         if (pipe(fds) < 0) return -1;
@@ -909,6 +927,8 @@ module Facet
     ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :facet_hub_reset, [:long, :long], :long
     ffi_func :facet_pipe, [:ptr], :long
+    ffi_func :facet_pipe2, [], :long
+    ffi_func :facet_hub_get_bin, [:long, :long, :long, :long], :binstr
   end
 
   # The Action Cable fast path: a small scanner over the unmasked frame in

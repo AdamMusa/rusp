@@ -195,15 +195,53 @@ module Facet
         memset(ks, 0, 32 + (size_t)ctlen); free(ks);
         return ctlen;
       }
+
+      /* The same for an interpreter (facet server on Fluxpinel), whose FFI
+         passes no buffer to C: the output stays in C and comes back as a
+         :binstr; facet_gcm_res says what the call returned. */
+      #include <stdlib.h>
+      static char *facet_gcm_tmp;
+      static long facet_gcm_cap, facet_gcm_last;
+      static char *facet_gcm_room(long n) {
+        if (n > facet_gcm_cap) {
+          free(facet_gcm_tmp);
+          facet_gcm_tmp = malloc((size_t)n);
+          facet_gcm_cap = facet_gcm_tmp ? n : 0;
+        }
+        return facet_gcm_tmp;
+      }
+      const char *facet_gcm_seal_bin(const char *key, const char *iv, const char *aad, long aadlen,
+                                     const char *pt, long ptlen) {
+        char *o = facet_gcm_room(ptlen + 16);
+        facet_gcm_last = o ? facet_gcm_seal(key, iv, aad, aadlen, pt, ptlen, o) : -1;
+        sp_ffi_bin_len = facet_gcm_last > 0 ? (int)facet_gcm_last : 0;
+        return o ? o : "";
+      }
+      const char *facet_gcm_open_bin(const char *key, const char *iv, const char *aad, long aadlen,
+                                     const char *ct, long ctlen, const char *tag) {
+        char *o = facet_gcm_room(ctlen > 0 ? ctlen : 1);
+        facet_gcm_last = o ? facet_gcm_open(key, iv, aad, aadlen, ct, ctlen, tag, o) : -1;
+        sp_ffi_bin_len = facet_gcm_last > 0 ? (int)facet_gcm_last : 0;
+        return o ? o : "";
+      }
+      long facet_gcm_res(void) { return facet_gcm_last; }
     C
 
     ffi_func :facet_gcm_seal, [:str, :str, :str, :long, :str, :long, :ptr], :long
     ffi_func :facet_gcm_open, [:str, :str, :str, :long, :str, :long, :str, :ptr], :long
+    ffi_func :facet_gcm_seal_bin, [:str, :str, :str, :long, :str, :long], :binstr
+    ffi_func :facet_gcm_open_bin, [:str, :str, :str, :long, :str, :long, :str], :binstr
+    ffi_func :facet_gcm_res, [], :long
 
     # -> ciphertext || 16-byte tag (binary).
     #: (String, String, String, String) -> String
     def self.seal(key, iv, aad, plain)
       raise ArgumentError, "AES-256-GCM needs a 32-byte key and a 12-byte IV" unless key.bytesize == 32 && iv.bytesize == 12
+      if Native::INTERPRETED
+        out = Crypto.facet_gcm_seal_bin(key, iv, aad, aad.bytesize, plain, plain.bytesize)
+        raise Error, "encryption failed" if Crypto.facet_gcm_res < 0
+        return out.b
+      end
       buf = IO::Buffer.new(plain.bytesize + 16)
       n = Crypto.facet_gcm_seal(key, iv, aad, aad.bytesize, plain, plain.bytesize, buf)
       raise Error, "encryption failed" if n < 0
@@ -217,6 +255,11 @@ module Facet
       n = sealed.bytesize - 16
       ct = sealed.byteslice(0, n).to_s
       tag = sealed.byteslice(n, 16).to_s
+      if Native::INTERPRETED
+        out = Crypto.facet_gcm_open_bin(key, iv, aad, aad.bytesize, ct, n, tag)
+        return nil if Crypto.facet_gcm_res < 0
+        return out.b
+      end
       buf = IO::Buffer.new(n > 0 ? n : 1)
       r = Crypto.facet_gcm_open(key, iv, aad, aad.bytesize, ct, n, tag, buf)
       return nil if r < 0

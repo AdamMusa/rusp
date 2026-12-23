@@ -1509,4 +1509,8 @@ module Facet
   def self.before_fork
     DB.disconnect!
   end
+
+  def self.child_exiting
+    DB.disconnect!
+  end
 end
