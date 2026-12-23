@@ -7,3 +7,10 @@ tmp/
 cli/config.rb
 bin/
 .claude/
+# Build output of the benchmark baselines (rebuilt by bench/build.sh)
+bench/*/target/
+bench/*/node_modules/
+bench/*/_build/
+bench/*/deps/
+bench/bun-runtime/node_modules/
+bench/crud/work-*.sqlite3*
