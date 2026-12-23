@@ -173,6 +173,55 @@ module Facet
         sp_ffi_bin_len = p ? n : 0;
         return p ? (const char *)p : "";
       }
+      /* Cells appended straight to an output buffer (Facet::Escape's
+         writers, in the same program): the column's text is read in place,
+         no String is made. -1 when the cell needs the generic path (a FLOAT
+         or BLOB, a buffer that is not live) or under an interpreter. */
+      #ifdef SP_RUNTIME_H
+      extern long facet_html_append(const char *dst, const char *src, long n);
+      extern long facet_json_str_append(const char *dst, const char *src, long n);
+      extern long facet_int_append(const char *dst, long v);
+      extern long facet_raw_append(const char *dst, const char *src, long n);
+      /* TEXT as a :str return would read it: up to the first NUL. */
+      static long facet_sq_text_len(const unsigned char *p, int n) {
+        const void *z = n > 0 ? memchr(p, 0, (size_t)n) : NULL;
+        return z ? (long)((const unsigned char *)z - p) : (long)n;
+      }
+      /* As Facet.json_value_into(out, value(i)). */
+      long facet_sq_json_col(const char *dst, long st, long i) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        switch (sqlite3_column_type(s, (int)i)) {
+          case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 3: {
+            const unsigned char *p = sqlite3_column_text(s, (int)i);
+            int n = sqlite3_column_bytes(s, (int)i);
+            if (!p) return facet_json_str_append(dst, "", 0);
+            return facet_json_str_append(dst, (const char *)p, facet_sq_text_len(p, n));
+          }
+          case 5: return facet_raw_append(dst, "null", 4);
+          default: return -1;
+        }
+      }
+      /* As Facet.out_into(out, value(i)): HTML-escaped text, an integer in
+         decimal, nothing for NULL. */
+      long facet_sq_html_col(const char *dst, long st, long i) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        switch (sqlite3_column_type(s, (int)i)) {
+          case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 3: {
+            const unsigned char *p = sqlite3_column_text(s, (int)i);
+            int n = sqlite3_column_bytes(s, (int)i);
+            if (!p) return 0;
+            return facet_html_append(dst, (const char *)p, facet_sq_text_len(p, n));
+          }
+          case 5: return 0;
+          default: return -1;
+        }
+      }
+      #else
+      long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
+      long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
+      #endif
       const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
       long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
       long facet_sq_option(const char *name) { return sqlite3_compileoption_used(name); }
@@ -206,6 +255,8 @@ module Facet
     ffi_func :facet_sq_column_double, [:long, :long], :double
     ffi_func :facet_sq_column_text, [:long, :long], :str
     ffi_func :facet_sq_column_blob, [:long, :long], :binstr
+    ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
+    ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
     ffi_func :facet_sq_option, [:str], :long
@@ -417,6 +468,26 @@ module Facet
         when BLOB then SQLite.facet_sq_column_blob(@handle, i)
         else nil
         end
+      end
+
+      # Appends the column as Facet.json_value_into(out, value(i)) would,
+      # without making a String of it (Relation#facet_stream_json).
+      #: (String, Integer) -> void
+      def json_into(out, i)
+        if @remote || SQLite.facet_sq_json_col(out, @handle, i) < 0
+          Facet.json_value_into(out, value(i))
+        end
+        nil
+      end
+
+      # Appends the column as `<%= value(i) %>` would (Facet.out_into),
+      # without making a String of it (a streamed template loop).
+      #: (String, Integer) -> void
+      def html_into(out, i)
+        if @remote || SQLite.facet_sq_html_col(out, @handle, i) < 0
+          Facet.out_into(out, value(i))
+        end
+        nil
       end
 
       # Integer column, nil for NULL (a TEXT holding digits is converted).

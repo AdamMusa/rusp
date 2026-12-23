@@ -249,7 +249,11 @@ module Facet
     end
 
     # Post.recent.to_json_with(only: [:id, :title], include: :author)
+    # (streamed straight off the statement when nothing needs the records:
+    # Relation#facet_stream_json)
     def to_json_with(only: nil, except: nil, include: nil)
+      s = facet_stream_json(only, except, include)
+      return s if s
       Record.json_array(to_a, only: only, except: except, include: include)
     end
   end

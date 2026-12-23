@@ -223,6 +223,17 @@ module Facet
         return (long)h->cap;
       }
 
+      /* Appends n bytes as they are; -1 when dst is not a live buffer. */
+      long facet_raw_append(const char *dst, const char *src, long n) {
+        sp_String *h = facet_out_buffer(dst);
+        if (!h) return -1;
+        int64_t at = h->len;
+        if (!sp_fd_grow(h, at + n)) return -1;
+        memcpy(h->data + at, src, (size_t)n);
+        facet_out_commit(h, at + n);
+        return (long)h->len;
+      }
+
       /* Appends an integer in decimal; -1 when dst is not a live buffer. */
       long facet_int_append(const char *dst, long v) {
         sp_String *h = facet_out_buffer(dst);
