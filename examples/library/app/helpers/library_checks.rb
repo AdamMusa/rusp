@@ -332,7 +332,7 @@ module LibraryChecks
     Book.transaction do
       book(a, "outer " + u)
       begin
-        Book.transaction do
+        Book.transaction(requires_new: true) do
           book(a, "inner " + u)
           raise Facet::Error, "inner fails"
         end

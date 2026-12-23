@@ -419,7 +419,7 @@ class RecordFeatureTest < Minitest::Test
     app_command("db:schema:dump", db: db, dir: dir)
     full = File.read(File.join(dir, "db/schema.sql"))
     assert_match(/"biography" TEXT/, full)
-    assert_match(/"isbn" TEXT/, full)
+    assert_match(/"isbn" varchar/, full)
     assert_match(/"pages" INTEGER DEFAULT 100/, full)
     assert_match(/CREATE TABLE "audit_notes"/, full)
     assert_match(/CREATE TABLE "books_categories"/, full)
