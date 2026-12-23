@@ -216,4 +216,19 @@ class SecurityTest < Facet::TestCase
     end
     Dir.rmdir(dir)
   end
+
+  # ---- telemetry C: SQL fingerprint buffer -----------------------------------------
+
+  # A statement whose fingerprint reaches the end of the 1024-byte buffer
+  # with " (1)" wrote its NUL one byte past it.
+  def test_sql_fingerprint_stays_inside_its_buffer
+    ok = true
+    k = 1000
+    while k < 1040
+      sql = "a" * k + " (1) " + "b" * 50
+      ok = false if Facet::TelemetryNative.facet_tm_sql_norm_check(sql, sql.bytesize) != 1
+      k += 1
+    end
+    assert ok
+  end
 end

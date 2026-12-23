@@ -825,7 +825,10 @@ module Facet
       /* Fingerprint: literals become ?, IN lists one ?, whitespace one space. */
       static size_t tm_sql_norm(const char *s, size_t n, char *out, size_t cap) {
         size_t o = 0, i = 0; int space = 0;
-        while (i < n && o + 2 < cap) {
+        /* one pass writes at most 4 bytes (a space, then "(?)") and the NUL
+           follows: o + 2 < cap let "(?" end at out[cap - 1] and the NUL land
+           at out[cap], one byte past the stack buffer. */
+        while (i < n && o + 5 < cap) {
           unsigned char c = (unsigned char)s[i];
           if (c == ' ' || c == '\\n' || c == '\\t' || c == '\\r') { space = 1; i++; continue; }
           if (space && o > 0) out[o++] = ' ';
@@ -853,6 +856,16 @@ module Facet
         }
         out[o] = 0;
         return o;
+      }
+
+      /* For the regression test: normalizes into a 1024-byte buffer that is
+         followed by canary bytes; 1 when they survived. */
+      long facet_tm_sql_norm_check(const char *sql, long len) {
+        struct { char norm[1024]; char canary[16]; } b;
+        memset(b.canary, 0x5a, sizeof b.canary);
+        tm_sql_norm(sql, (size_t)len, b.norm, sizeof b.norm);
+        for (size_t k = 0; k < sizeof b.canary; k++) if (b.canary[k] != 0x5a) return 0;
+        return 1;
       }
 
       long facet_tm_db(const char *sql, long len, long dur_us, long rows) {
@@ -1527,6 +1540,7 @@ module Facet
     ffi_func :facet_tm_req_end, [:long], :long
     ffi_func :facet_tm_error, [:str, :str, :str, :str], :long
     ffi_func :facet_tm_db, [:str, :long, :long, :long], :long
+    ffi_func :facet_tm_sql_norm_check, [:str, :long], :long
     ffi_func :facet_tm_job_begin, [:str, :str, :long, :long], :long
     ffi_func :facet_tm_job_end, [:long], :long
     ffi_func :facet_tm_cable, [:long, :str], :long

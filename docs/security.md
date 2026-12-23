@@ -270,3 +270,23 @@ bytes at a time over values).
 HTTP Basic with `FACET_JOBS_PASSWORD` outside development, else 403; with
 the operations dashboard configured it follows the dashboard's rules.
 `FACET_JOBS_DASHBOARD=1` used to open it to anyone.
+
+### Memory safety of the C fragments
+
+Every `ffi_source` block was read for buffer sizes, length arithmetic,
+NUL termination and lifetimes (server/native.rb, net/socket.rb,
+cable/cable.rb hub rings, crypto, view/escape.rb, telemetry/native.rb,
+record/adapters/sqlite.rb). Fixed:
+
+* `tm_sql_norm` (telemetry SQL fingerprints) could write its NUL one byte
+  past a 1024-byte stack buffer when a statement's fingerprint ended in
+  `(?)` at the boundary; the loop now keeps room for its largest step.
+  Confirmed with AddressSanitizer before and after.
+* the escapers' aliasing case (see Views).
+
+Rules the fragments follow: every pointer+length pair comes from a Ruby
+String's own `bytesize` (callers pass plain locals, never expressions --
+Spinel then passes a copy); reads stay below the offsets the caller
+checked (`facet_head_end` returns the CRLFCRLF offset, so `e + 3` is in
+bounds); `:binstr` results live in static buffers sized for the largest
+request; shared-memory ring indexes are masked with the ring size.
