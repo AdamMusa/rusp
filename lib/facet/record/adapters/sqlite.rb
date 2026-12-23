@@ -57,6 +57,7 @@ module Facet
       #include <stdint.h>
       #include <string.h>
       #include <stdlib.h>
+      #include <unistd.h>
       /* The parts of sqlite3.h this binding uses, declared here so the
          generated program needs no include path (vendor/sqlite/sqlite3.h
          is the reference). */
@@ -67,6 +68,7 @@ module Facet
       extern int sqlite3_close_v2(sqlite3 *);
       extern int sqlite3_extended_result_codes(sqlite3 *, int);
       extern int sqlite3_busy_timeout(sqlite3 *, int);
+      extern int sqlite3_busy_handler(sqlite3 *, int (*)(void *, int), void *);
       extern int sqlite3_exec(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **);
       extern int sqlite3_prepare_v3(sqlite3 *, const char *, int, unsigned int, sqlite3_stmt **, const char **);
       extern int sqlite3_step(sqlite3_stmt *);
@@ -113,7 +115,25 @@ module Facet
         return (long)(intptr_t)db;
       }
       long facet_sq_close(long db) { return sqlite3_close_v2(FACET_SQ_DB(db)); }
-      long facet_sq_busy_timeout(long db, long ms) { return sqlite3_busy_timeout(FACET_SQ_DB(db), (int)ms); }
+      /* Waiting for a lock another connection holds (another worker's
+         write): SQLite's own handler sleeps 1, 2, 5, 10, ... ms, so a write
+         that meets another one waits milliseconds for a lock that is free
+         again within tens of microseconds, and the worker's other
+         connections wait with it. This one sleeps 25 us, doubling up to
+         1 ms, until the timeout (`arg`, in ms) has passed. */
+      static int facet_sq_busy_wait(void *arg, int count) {
+        long limit = (long)(intptr_t)arg * 1000;
+        long spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (long)(count - 6) * 1000L;
+        long d = count < 6 ? (25L << count) : 1000L;
+        if (spent >= limit) return 0;
+        if (spent + d > limit) d = limit - spent;
+        usleep((useconds_t)d);
+        return 1;
+      }
+      long facet_sq_busy_timeout(long db, long ms) {
+        if (ms <= 0) return sqlite3_busy_timeout(FACET_SQ_DB(db), 0);
+        return sqlite3_busy_handler(FACET_SQ_DB(db), facet_sq_busy_wait, (void *)(intptr_t)ms);
+      }
       long facet_sq_exec(long db, const char *sql) { return sqlite3_exec(FACET_SQ_DB(db), sql, NULL, NULL, NULL); }
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
