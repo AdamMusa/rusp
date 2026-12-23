@@ -25,12 +25,23 @@ module Facet
         ['&'] = 4, ['<'] = 3, ['>'] = 3, ['"'] = 5, ['\\''] = 4,
       };
 
+      #ifdef SP_RUNTIME_H
       /* The String whose live, mutable bytes `dst` is, or NULL. */
       static sp_String *facet_out_buffer(const char *dst) {
         sp_String *h = sp_str_fd_owner(dst);
         if (!h || h->data != dst || sp_String_is_immutable(h)) return NULL;
         return h;
       }
+      #else
+      /* Run by an interpreter (facet server on Fluxpinel): the fragment is
+         compiled without Spinel's runtime, so there is no String to append
+         to in place. Every in-place helper declines (-1) and the Ruby
+         fallbacks below do the work; compiled builds keep the fast path. */
+      typedef struct { char *data; int64_t len, cap; } sp_String;
+      static sp_String *facet_out_buffer(const char *dst) { (void)dst; return NULL; }
+      static int sp_fd_grow(sp_String *h, int64_t n) { (void)h; (void)n; return 0; }
+      static void sp_fd_publish(sp_String *h) { (void)h; }
+      #endif
 
       /* The index of the next byte at or after i that needs an HTML escape,
          or n: 16 bytes at a time with NEON (arm64) or SSE2 (x86-64). */
