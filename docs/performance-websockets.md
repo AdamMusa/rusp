@@ -260,7 +260,7 @@ after the write timeout.
   the machine's load.
 
 Facet beats Go, Rust and Node on fan-out throughput (2–8×), CPU per
-delivery (11–15× less) and memory per socket (2.5–30× less), beats Go
+delivery (10–15× less) and memory per socket (2.5–30× less), beats Go
 and Rust on CPU per echo message (1.5–1.6× less), and has the highest
 fan-out throughput of all six servers in all three fan-out columns.
 
