@@ -64,4 +64,15 @@ class ViewSupportTest < Facet::TestCase
     assert_equal "q", top.field_id(:q)
     assert_equal "<button type=\"submit\">Save</button>", top.submit("Save").to_s
   end
+
+  def test_escape_html_keeps_its_contract
+    clean = "plain text \u00e9"
+    assert clean.equal?(Facet.escape_html(clean)), "nothing to escape: the String itself"
+    assert_equal "a &amp; b &lt;i&gt; &quot;q&quot; &#39;s&#39;", Facet.escape_html("a & b <i> \"q\" 's'")
+    assert_equal "caf\u00e9 &lt;3", Facet.escape_html("caf\u00e9 <3")
+    assert_equal Encoding::UTF_8, Facet.escape_html("<\u00e9>").encoding
+    long = ("x" * 100) + "&" + ("y" * 100)
+    assert_equal ("x" * 100) + "&amp;" + ("y" * 100), Facet.escape_html(long)
+    assert_equal "", Facet.escape_html("")
+  end
 end

@@ -908,7 +908,17 @@ module Facet
     "/" + record.class.table_name.to_s + "/" + record.to_param.to_s
   end
 
+  # ERB::Util.h: & < > " ' escaped; s itself when nothing needs it. A
+  # String goes through the C scanner (Escape.html); no regexp here, so
+  # the method needs no match-state frame.
   def self.escape_html(s)
+    return Escape.html(s) if s.is_a?(String)
+    Facet.escape_html_other(s)
+  end
+
+  # Anything else with match? and gsub (as before: a Symbol without
+  # specials comes back as it is).
+  def self.escape_html_other(s)
     return s unless s.match?(/[&<>"']/)
     s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;").gsub("\"", "&quot;").gsub("'", "&#39;")
   end
