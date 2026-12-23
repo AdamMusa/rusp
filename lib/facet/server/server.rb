@@ -363,7 +363,11 @@ module Facet
         return
       end
       chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
-      data = c.inbuf.empty? ? chunk : c.inbuf + chunk
+      # A partial request grows in place (a non-empty inbuf is always this
+      # connection's own String): `inbuf + chunk` copied the whole buffer on
+      # every read, so a body sent in small segments cost quadratic time
+      # (8 MB in 100-byte writes: 23 s of CPU). See docs/security.md.
+      data = c.inbuf.empty? ? chunk : (c.inbuf << chunk)
       if c.kind == Connection::KIND_HUB
         hub_process(c, data)
         return
@@ -443,7 +447,8 @@ module Facet
           break
         end
       end
-      c.inbuf = off >= len ? "" : data.byteslice(off, len - off)
+      # Nothing consumed: keep the String itself (no copy; it grows in place).
+      c.inbuf = off >= len ? "" : (off == 0 ? data : data.byteslice(off, len - off))
       flush(c)
     end
 

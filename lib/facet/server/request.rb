@@ -370,6 +370,10 @@ module Facet
     attr_reader :next_off #: Integer
     # @rbs @max_header: Integer
     # @rbs @max_body: Integer
+    # @rbs @dk_data: String?
+    # @rbs @dk_start: Integer
+    # @rbs @dk_pos: Integer
+    # @rbs @dk_out: String
 
     #: (Integer, Integer) -> void
     def initialize(max_header_bytes, max_body_bytes)
@@ -377,6 +381,11 @@ module Facet
       @max_body = max_body_bytes
       @status = 0
       @next_off = 0
+      # Where dechunk stopped in a partial chunked body (see dechunk).
+      @dk_data = nil
+      @dk_start = 0
+      @dk_pos = 0
+      @dk_out = ""
     end
 
     #: (String, Integer) -> Facet::Request?
@@ -395,7 +404,10 @@ module Facet
       return refuse(431) if e - off > @max_header
       # Bare CR/LF, obs-fold, control bytes, malformed field lines: 400
       # (smuggling and response splitting; see Facet::HttpGuard).
-      g = HttpGuard.facet_head_valid(data, off, e, HttpGuard::MAX_FIELDS)
+      # (Every argument a plain local: with a constant among them Spinel
+      # handed C a copy of the whole read buffer.)
+      mf = HttpGuard::MAX_FIELDS
+      g = HttpGuard.facet_head_valid(data, off, e, mf)
       return refuse(g == 0 ? 400 : 431) if g != 1
 
       # The request line's CRLF and spaces, and whether any header line may
@@ -542,10 +554,22 @@ module Facet
     # Chunked transfer coding (RFC 9112 7.1). Sets @next_off past the
     # trailer, or @status 1 when more bytes are needed.
     #: (String, Integer) -> String?
+    #
+    # A partial body is resumed where the last call stopped when `data` is
+    # the same (in-place grown) buffer: walking every chunk again on each
+    # read made a body of many small chunks cost quadratic time.
     def dechunk(data, pos)
+      start = pos
       out = +""
+      dk = @dk_data
+      if dk && dk.equal?(data) && @dk_start == start && @dk_pos <= data.bytesize
+        pos = @dk_pos
+        out = @dk_out
+      end
+      @dk_data = nil
       len = data.bytesize
       while true
+        line = pos
         nl = data.byteindex("\r\n", pos)
         # A chunk-size line (with extensions) is short; one that never ends
         # would otherwise grow the connection's buffer without bound.
@@ -555,7 +579,7 @@ module Facet
         end
         unless nl
           @status = 1
-          return nil
+          return dechunk_pause(data, start, line, out)
         end
         size_s = data.byteslice(pos, nl - pos)
         semi = size_s.index(";")
@@ -581,7 +605,7 @@ module Facet
           end
           unless t
             @status = 1
-            return nil
+            return dechunk_pause(data, start, line, out)
           end
           @next_off = t + 4
           return out
@@ -592,7 +616,7 @@ module Facet
         end
         if len < pos + size + 2
           @status = 1
-          return nil
+          return dechunk_pause(data, start, line, out)
         end
         # The chunk data must be followed by CRLF; anything else means the
         # framing is not what the client meant (or a smuggling attempt).
@@ -603,6 +627,17 @@ module Facet
         out << data.byteslice(pos, size)
         pos += size + 2
       end
+    end
+
+    # Remembers where a partial chunked body stopped (the chunk line at
+    # `line`, with `out` decoded so far); answers nil (more bytes needed).
+    #: (String, Integer, Integer, String) -> String?
+    def dechunk_pause(data, start, line, out)
+      @dk_data = data
+      @dk_start = start
+      @dk_pos = line
+      @dk_out = out
+      nil
     end
   end
 end

@@ -204,3 +204,12 @@ man in the middle stripped STARTTLS); `SMTP_TLS=off` opts out.
   multicast and unspecified peers, checked on the connected socket (so
   every redirect and DNS answer is covered). Use it when fetching URLs
   users supply. It is off by default because apps talk to local services.
+
+### Slowly sent bodies (CPU amplification)
+
+A partial request now grows in place (`c.inbuf << chunk`) instead of
+being copied whole on every read, and the chunked decoder resumes where
+it stopped when the same buffer grows. Measured on one connection, 8 MB
+sent in 100-byte writes cost the server 23 s of CPU before (quadratic),
+1.8 s after; a 4 MB chunked body in 100-byte chunks 0.9 s (it was
+re-walked from the first chunk on every read).

@@ -126,4 +126,34 @@ class SecurityTest < Facet::TestCase
     j = Facet::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
     assert_nil Facet::Params.new(j, nil)[:t] # JSON null still is nil, as in Rails
   end
+
+  # ---- slowly sent bodies -------------------------------------------------------
+
+  # A chunked body that arrives a few bytes at a time into one growing
+  # buffer is resumed, not re-walked (and still decodes exactly).
+  def test_chunked_body_grown_in_place_resumes
+    pr = Facet::Parser.new(8192, 1_000_000)
+    full = +"POST /u HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    want = +""
+    200.times do |i|
+      piece = "p#{i};"
+      want << piece
+      full << piece.bytesize.to_s(16) << ";ext=1\r\n" << piece << "\r\n"
+    end
+    full << "0\r\nTrailer: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n"
+    buf = "".b
+    got = nil
+    i = 0
+    while i < full.bytesize
+      buf << full.byteslice(i, 7).to_s
+      i += 7
+      got = pr.parse(buf, 0)
+      break if got
+      assert_equal 1, pr.status
+    end
+    refute_nil got
+    assert_equal want, got.body
+    buf << full.byteslice(i, full.bytesize - i).to_s if i < full.bytesize
+    assert_equal "/next", pr.parse(buf, pr.next_off).path
+  end
 end

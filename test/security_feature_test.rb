@@ -279,3 +279,33 @@ class CsrfDefaultTest < Minitest::Test
     assert_match(/\AHTTP\/1.1 200/, r)
   end
 end
+
+class SlowBodyTest < Minitest::Test
+  include Http
+
+  def dribble(head, pieces)
+    s = TCPSocket.new("127.0.0.1", port)
+    s.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1)
+    s.write(head)
+    pieces.each do |p|
+      s.write(p)
+      sleep 0.002
+    end
+    r = s.readpartial(500)
+    s.close
+    r
+  end
+
+  # A partial request grows in place now (it used to be copied whole on
+  # every read: 8 MB sent in 100-byte writes cost 23 s of CPU), and a
+  # chunked body resumes where it stopped: both must still be exact.
+  def test_a_body_sent_in_small_pieces_arrives_intact
+    body = (0...3000).map { |i| (i % 251).chr }.join.b * 10
+    pieces = body.bytes.each_slice(300).map { |b| b.pack("C*") }
+    r = dribble("POST /echo_size HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: #{body.bytesize}\r\n\r\n", pieces)
+    assert_match(/size=#{body.bytesize} sum=#{body.sum}/, r)
+    chunks = pieces.map { |p| p.bytesize.to_s(16) + "\r\n" + p + "\r\n" } + ["0\r\n\r\n"]
+    r = dribble("POST /echo_size HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n", chunks)
+    assert_match(/size=#{body.bytesize} sum=#{body.sum}/, r)
+  end
+end

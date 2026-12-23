@@ -39,6 +39,10 @@ class SecController < ApplicationController
     render plain: "a=#{params[:a]}"
   end
 
+  def echo_size
+    render plain: "size=#{request.body.bytesize} sum=#{request.body.sum}"
+  end
+
   def echo_type
     render plain: "ok", content_type: params[:t].to_s
   end
@@ -79,6 +83,7 @@ Facet.routes do
   get "/echo_header", to: "sec#echo_header"
   get "/echo_type", to: "sec#echo_type"
   post "/echo_param", to: "sec#echo_param"
+  post "/echo_size", to: "sec#echo_size"
   get "/echo_param", to: "sec#echo_param"
 end
 
