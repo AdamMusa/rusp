@@ -23,12 +23,30 @@ class SecController < ApplicationController
     session[:user_id] = params[:id].to_s
     render plain: "ok"
   end
+
+  # Header injection: request data reaching response header lines.
+  def redirect
+    redirect_to params[:to].to_s
+  end
+
+  def echo_header
+    response.headers["X-Echo"] = params[:v].to_s
+    response.headers[params[:name].to_s] = "1" if params[:name]
+    render plain: "ok"
+  end
+
+  def echo_type
+    render plain: "ok", content_type: params[:t].to_s
+  end
 end
 
 Facet.routes do
   get "/ping", to: "sec#ping"
   get "/whoami", to: "sec#whoami"
   get "/login", to: "sec#login"
+  get "/redirect", to: "sec#redirect"
+  get "/echo_header", to: "sec#echo_header"
+  get "/echo_type", to: "sec#echo_type"
 end
 
 Facet.run

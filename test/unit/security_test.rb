@@ -1,0 +1,77 @@
+# Security regressions at unit level (docs/security.md); the black-box
+# ones are in test/security_feature_test.rb.
+class SecurityTest < Facet::TestCase
+  def parse_status(head)
+    pr = Facet::Parser.new(8192, 1024)
+    r = pr.parse(head.b, 0)
+    r.nil? ? pr.status : 200
+  end
+
+  # ---- HTTP head syntax (request smuggling) ---------------------------------
+
+  def test_well_formed_heads_still_parse
+    assert_equal 200, parse_status("GET / HTTP/1.1\r\nHost: a\r\nX-Tab: a\tb\r\nX-Utf8: \xC3\xA9\r\n\r\n")
+    assert_equal 200, parse_status("GET / HTTP/1.0\r\n\r\n")
+    assert_equal 200, parse_status("GET / HTTP/1.1\r\nEmpty:\r\n\r\n")
+  end
+
+  def test_bare_lf_inside_a_field_is_400
+    # A proxy that ends lines at LF would see a Transfer-Encoding here.
+    assert_equal 400, parse_status("POST / HTTP/1.1\r\nX: a\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\nabc")
+  end
+
+  def test_bare_cr_is_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX: a\rb\r\n\r\n")
+  end
+
+  def test_obs_fold_is_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX: a\r\n Transfer-Encoding: chunked\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX: a\r\n\tb\r\n\r\n")
+  end
+
+  def test_control_bytes_are_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX: a\u0000b\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX: a\u007Fb\r\n\r\n")
+    assert_equal 400, parse_status("GET /a\u0001b HTTP/1.1\r\n\r\n")
+    assert_equal 400, parse_status("GET /a\tb HTTP/1.1\r\n\r\n")
+  end
+
+  def test_malformed_field_lines_are_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nno colon here\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\n: empty name\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX Y: z\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nHost : a\r\n\r\n")
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nX(y): z\r\n\r\n")
+  end
+
+  def test_too_many_header_fields_is_431
+    head = +"GET / HTTP/1.1\r\n"
+    150.times { |i| head << "X-#{i}: v\r\n" }
+    head << "\r\n"
+    assert_equal 431, parse_status(head)
+  end
+
+  # ---- multipart: the client's Content-Type is served back later ------------
+
+  def test_multipart_content_type_must_be_a_plain_media_type
+    body = "--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n" \
+           "Content-Type: image/png\nX-Injected: 1\r\n\r\nPNG\r\n--XB\r\n" \
+           "Content-Disposition: form-data; name=\"g\"; filename=\"b.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhi\r\n--XB--\r\n"
+    m = Facet::Multipart.parse(body, "XB")
+    assert_equal "application/octet-stream", m.files[0].content_type
+    assert_equal "text/plain; charset=utf-8", m.files[1].content_type
+  end
+
+  def test_response_drops_header_fields_with_crlf
+    r = Facet::Response.new
+    r.headers["Location"] = "/x\r\nSet-Cookie: a=1"
+    r.headers["X-Ok"] = "fine"
+    r.headers["X-Bad\r\nX-Evil"] = "1"
+    r.add_cookie("a=1\r\nX-Evil: 2")
+    out = +""
+    r.write_to(out, "", true, false)
+    refute out.include?("Set-Cookie: a=1")
+    refute out.include?("X-Evil")
+    assert out.include?("X-Ok: fine\r\n")
+  end
+end

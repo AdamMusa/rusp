@@ -157,3 +157,45 @@ class SecretTest < Minitest::Test
     assert_equal "user=42", get("/whoami", { "Cookie" => "_facet_session=#{forged}" }).body
   end
 end
+
+class HeaderInjectionTest < Minitest::Test
+  include Http
+
+  def head_of(resp)
+    resp.split("\r\n\r\n", 2).first.to_s
+  end
+
+  # redirect_to params[:return_to] with CR LF in it: the target passed the
+  # same-host check (it starts with "/") and was written as is.
+  def test_crlf_in_a_redirect_target_cannot_add_headers
+    r = raw("GET /redirect?to=/x%0D%0ASet-Cookie:%20pwn=1 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    refute_match(/^Set-Cookie: pwn/i, head_of(r))
+    assert_match(/\AHTTP\/1.1 302/, r)
+  end
+
+  def test_crlf_in_a_header_value_or_name_is_dropped
+    r = raw("GET /echo_header?v=a%0D%0AX-Injected:%201&name=X-Bad%0D%0AX-Injected2:%201 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    refute_match(/^X-Injected/i, head_of(r))
+    assert_match(/\AHTTP\/1.1 200/, r)
+    r = raw("GET /echo_header?v=a%0AX-Injected:%201 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    refute_match(/^X-Injected/i, head_of(r))
+  end
+
+  def test_crlf_in_a_content_type_is_dropped
+    r = raw("GET /echo_type?t=text/html%0D%0A%0D%0A<script>x</script> HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    assert_match(/^Content-Type: application\/octet-stream\r$/, head_of(r))
+    refute_match(/<script>/, head_of(r))
+  end
+
+  # A bare LF in a request header used to survive into Request#headers
+  # (lines are split on CRLF) and so into anything echoing it.
+  def test_bare_lf_in_a_request_header_is_400
+    r = raw("GET /ping HTTP/1.1\r\nHost: a\r\nX-Request-Id: a\nSet-Cookie: x=1\r\n\r\n")
+    assert_match(/\AHTTP\/1.1 400/, r)
+  end
+
+  def test_obs_fold_and_smuggled_te_are_400
+    r = raw("POST /ping HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n")
+    assert_match(/\AHTTP\/1.1 400/, r)
+  end
+end

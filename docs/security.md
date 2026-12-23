@@ -63,3 +63,38 @@ memory-unsafe and must check every length they are given.
   `FACET_ENV` was not exactly `production`, so a binary started without
   it had forgeable sessions.) A `SECRET_KEY_BASE` shorter than 32 bytes
   is logged as a warning.
+
+### HTTP request parsing (smuggling, limits)
+
+The parser (`lib/facet/server/request.rb`) frames a request from
+Content-Length or chunked Transfer-Encoding only, and refuses what a
+proxy in front could read differently:
+
+* both framings, conflicting Content-Lengths, a non-digit Content-Length,
+  whitespace before the colon of a framing field, any coding but
+  `chunked` (501), a chunk size line over 4 KB, chunk data not followed
+  by CRLF, more hex digits than any body limit (413);
+* since this audit, the whole head goes through `Facet::HttpGuard`
+  (`lib/facet/security/http_guard.rb`, one pass of C): a bare LF or bare
+  CR, obs-fold (a line starting with SP/HTAB), NUL or other control bytes
+  (HTAB is allowed in values), a field line that is not `token ":" value`,
+  and control bytes in the request line are a 400; more than
+  `FACET_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
+  inside a value kept a second field hidden from Facet but visible to a
+  LF-tolerant proxy, and reached `request.headers` (and anything echoing
+  it).
+
+Limits: `FACET_MAX_HEADER_BYTES` (32 KB, 431), `FACET_MAX_BODY_BYTES`
+(8 MB, 413), `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`,
+`FACET_WRITE_TIMEOUT_MS`, `FACET_MAX_CONNECTIONS` per event loop.
+
+### Response splitting and header injection
+
+`Response#write_to` drops (and logs) any header field whose name is not a
+token or whose value holds CR, LF or NUL, any such `Set-Cookie` line, and
+writes `application/octet-stream` for such a Content-Type. Before, a
+`redirect_to params[:return_to]` with `%0D%0A` (it passed the same-host
+check, starting with `/`), an echoed header, or an uploaded file's
+Content-Type could add header lines or end the head. A multipart part's
+Content-Type is kept only when it is a plain media type
+(`Multipart.media_type?`), since storage serves it back.

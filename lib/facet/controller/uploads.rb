@@ -225,7 +225,10 @@ module Facet
           name = params["name"]
           filename = params["filename*"] || params["filename"]
         elsif hname == "content-type"
-          ctype = value
+          # The client's claim is kept only if it is a plain media type:
+          # it is served back as Content-Type (Active Storage), so CR/LF
+          # or other bytes in it would inject response headers.
+          ctype = Multipart.media_type?(value) ? value : ""
         end
       end
       raise BadRequest, "multipart part without a name" if name.nil?
@@ -245,6 +248,12 @@ module Facet
       else
         m.files << UploadedFile.new(key, fname, ct, data.byteslice(off, n).to_s, nil, n)
       end
+    end
+
+    # "type/subtype" with optional printable-ASCII parameters, nothing else.
+    #: (String) -> bool
+    def self.media_type?(v)
+      v.bytesize <= 255 && v.match?(/\A[A-Za-z0-9!#$&^_.+\-]+\/[A-Za-z0-9!#$&^_.+\-]+( *;[ -~]*)?\z/)
     end
 
     # form-data; name="post[title]"; filename="a \"b\".txt"; filename*=UTF-8''%E2%9C%93.txt
