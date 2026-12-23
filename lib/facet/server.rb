@@ -100,7 +100,7 @@ module Facet
     end
 
     #: (Integer) -> Facet::Connection?
-    def delete(fd)
+    def remove(fd) # not `delete`: an untyped `x.delete("k")` elsewhere would bind to it
       c = self[fd]
       return nil if c.nil?
       @slots[fd] = nil
@@ -486,7 +486,7 @@ module Facet
 
     def close(c)
       return unless live?(c)
-      @conns.delete(c.fd)
+      @conns.remove(c.fd)
       @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
       cable_disconnected(c) if c.kind == Connection::KIND_WEBSOCKET
