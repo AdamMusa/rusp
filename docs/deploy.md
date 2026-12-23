@@ -13,7 +13,7 @@ Set `FACET_ENV=production`. What changes:
 | request logs | every request | off; `FACET_LOG=1` turns them on (one write per request) |
 | error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
 | `.env` | loaded | ignored |
-| `SECRET_KEY_BASE` | a fixed development secret | **required**: without it a random secret is made per boot, so sessions and CSRF tokens break on every restart |
+| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it a random secret is made per boot (whatever `FACET_ENV` says), so sessions and CSRF tokens break on every restart; see docs/security.md |
 | database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |
 
 Environment (all optional except the secret):

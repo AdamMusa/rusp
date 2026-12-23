@@ -96,10 +96,69 @@ module Facet
     escape_html(v.to_s)
   end
 
+  # The secret every key is derived from: SECRET_KEY_BASE (or FACET_SECRET),
+  # else credentials[:secret_key_base]. Without one, a well-known value is
+  # used only under FACET_ENV=test; development keeps a random secret in
+  # tmp/development_secret.txt (as Rails does), and every other environment
+  # -- an unset FACET_ENV included -- gets a random secret made once per
+  # boot in the master (Facet.run), so no deployment ever signs with a
+  # public key. See docs/security.md.
   def self.secret
     s = ENV["SECRET_KEY_BASE"] || ENV["FACET_SECRET"]
     return s if s && !s.empty?
-    $facet_dev_secret ||= ENV["FACET_ENV"] == "production" ? SecureRandom.hex(32) : "facet-development-secret-change-me"
+    d = $facet_dev_secret
+    return d if d
+    d = Facet.fallback_secret
+    $facet_dev_secret = d
+    d
+  end
+
+  # Redefined by facet/credentials (credentials[:secret_key_base]).
+  #: () -> String
+  def self.credentials_secret_key_base
+    ""
+  end
+
+  #: () -> String
+  def self.fallback_secret
+    c = Facet.credentials_secret_key_base
+    return c unless c.empty?
+    env = ENV["FACET_ENV"].to_s
+    return "facet-test-secret-not-for-production" if env == "test"
+    if env == "development"
+      path = "tmp/development_secret.txt"
+      begin
+        if File.exist?(path)
+          v = File.read(path).strip
+          return v if v.bytesize >= 64
+        end
+        v = SecureRandom.hex(64)
+        Dir.mkdir("tmp") unless Dir.exist?("tmp")
+        File.write(path, v)
+        File.chmod(0o600, path)
+        return v
+      rescue StandardError
+        return SecureRandom.hex(64)
+      end
+    end
+    SecureRandom.hex(64)
+  end
+
+  # At boot, before any worker forks: settles the secret once (so every
+  # worker shares it) and says when there is none.
+  def self.check_secret
+    s = ENV["SECRET_KEY_BASE"] || ENV["FACET_SECRET"]
+    env = ENV["FACET_ENV"].to_s
+    if s.nil? || s.empty?
+      if Facet.credentials_secret_key_base.empty? && env != "development" && env != "test"
+        Facet.log("WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
+                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.")
+      end
+    elsif s.bytesize < 32
+      Facet.log("WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)")
+    end
+    Facet.secret
+    nil
   end
 
   # ---- message encryption (encrypted cookies, the session) -----------------------

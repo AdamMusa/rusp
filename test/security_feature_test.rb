@@ -1,0 +1,159 @@
+# Black-box security regression tests (see docs/security.md): each test
+# attacks the app in test/security/app.rb the way a finding of the audit
+# did, and checks the framework now stops it.
+#
+#   ruby test/security_feature_test.rb [build/security]
+# Builds the app first if its binary is missing or older than the sources.
+require "minitest/autorun"
+require "net/http"
+require "json"
+require "tmpdir"
+require "timeout"
+require "socket"
+require "base64"
+require "openssl"
+require "digest"
+require "fileutils"
+
+ROOT = File.expand_path("..", __dir__)
+APP = File.join(ROOT, "test/security/app.rb")
+BIN = File.expand_path(ARGV.first.to_s.start_with?("-") || ARGV.empty? ? File.join(ROOT, "build/security") : ARGV.shift)
+srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [APP]
+if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
+  warn "building #{APP} ..."
+  system(File.join(ROOT, "bin/facet"), "build", APP, "-o", BIN, chdir: ROOT) || abort("build failed")
+end
+
+BASE = (ENV["FACET_TEST_PORT"] || (8300 + rand(60))).to_i
+SECRET = "k" * 64
+
+# HKDF + AES-256-GCM as Facet does it (test/http_feature_test.rb checks
+# the two agree): lets a test forge the cookies an attacker would.
+module Forge
+  def self.key(secret)
+    OpenSSL::KDF.hkdf(secret, salt: "facet key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
+  end
+
+  def self.session(secret, data)
+    c = OpenSSL::Cipher.new("aes-256-gcm").encrypt
+    c.key = key(secret)
+    iv = c.random_iv
+    c.auth_data = "cookie:_facet_session"
+    ct = c.update(JSON.generate({ "v" => JSON.generate(data) })) + c.final
+    [ct, iv, c.auth_tag].map { |x| Base64.urlsafe_encode64(x, padding: false) }.join(".")
+  end
+end
+
+# One server per distinct environment, started on first use.
+module Servers
+  @running = {}
+  @next = BASE
+  @dirs = []
+
+  def self.port_for(env)
+    key = env.to_a.sort.inspect
+    return @running[key] if @running[key]
+    port = @next
+    @next += 1
+    dir = Dir.mktmpdir("facet-sec")
+    @dirs << dir
+    log = File.join(dir, "server.log")
+    full = { "PORT" => port.to_s, "FACET_WORKERS" => "1", "FACET_ENV" => nil, "SECRET_KEY_BASE" => nil }.merge(env)
+    pid = Process.spawn(full, [BIN, BIN], out: log, err: log, chdir: dir)
+    @pids ||= []
+    @pids << pid
+    Timeout.timeout(15) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    @running[key] = port
+    port
+  end
+
+  def self.stop
+    (@pids || []).each do |pid|
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+    @dirs.each { |d| FileUtils.rm_rf(d) }
+  end
+end
+Minitest.after_run { Servers.stop }
+
+module Http
+  def default_env
+    { "FACET_ENV" => "production", "SECRET_KEY_BASE" => SECRET }
+  end
+
+  def port(env = default_env)
+    Servers.port_for(env)
+  end
+
+  def get(path, headers = {}, env = default_env)
+    Net::HTTP.start("127.0.0.1", port(env)) do |h|
+      r = Net::HTTP::Get.new(path)
+      headers.each { |k, v| r[k] = v }
+      h.request(r)
+    end
+  end
+
+  # Sends raw bytes; answers everything the server wrote before closing
+  # (or before `wait` seconds of silence).
+  def raw(bytes, env = default_env, wait = 1.0)
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write(bytes)
+    out = +""
+    loop do
+      break unless IO.select([s], nil, nil, wait)
+      chunk = begin
+        s.readpartial(65_536)
+      rescue EOFError, Errno::ECONNRESET
+        break
+      end
+      out << chunk
+    end
+    s.close
+    out
+  end
+
+  def cookie_value(resp, name)
+    Array(resp.get_fields("set-cookie")).each do |c|
+      return c.split(";").first.split("=", 2)[1] if c.start_with?("#{name}=")
+    end
+    nil
+  end
+end
+
+class SecretTest < Minitest::Test
+  include Http
+
+  # Without SECRET_KEY_BASE and FACET_ENV, Facet used to sign and encrypt
+  # with the public "facet-development-secret-change-me": anyone could
+  # forge a session. Now that deployment gets a random secret per boot.
+  def test_no_public_fallback_secret_when_env_is_unset
+    env = { "FACET_ENV" => nil, "SECRET_KEY_BASE" => nil }
+    forged = Forge.session("facet-development-secret-change-me", { "user_id" => "1" })
+    r = get("/whoami", { "Cookie" => "_facet_session=#{forged}" }, env)
+    assert_equal "user=", r.body
+    # ... and the secret it uses is one secret for all its workers
+    login = get("/login?id=7", {}, env)
+    c = cookie_value(login, "_facet_session")
+    refute_nil c
+    assert_equal "user=7", get("/whoami", { "Cookie" => "_facet_session=#{c}" }, env).body
+  end
+
+  def test_staging_like_env_without_secret_is_not_forgeable
+    env = { "FACET_ENV" => "staging", "SECRET_KEY_BASE" => nil }
+    forged = Forge.session("facet-development-secret-change-me", { "user_id" => "1" })
+    assert_equal "user=", get("/whoami", { "Cookie" => "_facet_session=#{forged}" }, env).body
+  end
+
+  def test_configured_secret_still_works
+    forged = Forge.session(SECRET, { "user_id" => "42" })
+    assert_equal "user=42", get("/whoami", { "Cookie" => "_facet_session=#{forged}" }).body
+  end
+end

@@ -172,6 +172,7 @@ module Facet
     APP.log_requests = dev || ENV["FACET_LOG"] == "1"
     APP.show_exceptions = dev
     APP.boot!
+    Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
     if ARGV.include?("routes")
       puts APP.routes_table
       return
