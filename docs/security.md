@@ -185,3 +185,22 @@ DATA block) and a subject could inject headers or replace the body.
 With `SMTP_USER` set, the mailer refuses to authenticate unless the
 session is TLS (`SMTP_TLS=auto` used to fall back to plaintext AUTH when a
 man in the middle stripped STARTTLS); `SMTP_TLS=off` opts out.
+
+### Outbound HTTP (Facet::HTTP) and SSRF
+
+* Chunk sizes are strict hex (a negative size, which `to_i(16)` accepted,
+  walked the parser backwards forever: a hostile server hung the worker);
+  a chunked body must end with its last chunk, else it is an error.
+* The response head is capped at 64 KB and the body at
+  `FACET_HTTP_MAX_BODY` (64 MB); the head and chunk scans resume where
+  they stopped instead of rescanning the buffer on every read.
+* URLs with control characters (CR/LF would split the request line) or a
+  backslash, userinfo (`http://evil.com:x@allowed.com/` connected to
+  evil.com while `URI` saw allowed.com) or a malformed authority are
+  refused. Redirects from https to http are refused; Authorization and
+  Cookie are dropped when the scheme, host or port changes.
+* `Facet::HTTP.public_only = true` (or `FACET_HTTP_PUBLIC_ONLY=1`)
+  refuses loopback, private, link-local (cloud metadata), CGNAT,
+  multicast and unspecified peers, checked on the connected socket (so
+  every redirect and DNS answer is covered). Use it when fetching URLs
+  users supply. It is off by default because apps talk to local services.

@@ -68,6 +68,11 @@ MOCK_THREAD = Thread.new do
         s.write("HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n")
       when "/final"
         s.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n")
+      when "/negchunk"
+        s.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-6\r\nxx")
+        sleep 2
+      when "/truncated"
+        s.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
       when "/slow"
         sleep 3
         s.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") rescue nil
@@ -536,6 +541,34 @@ class HttpFeatureTest < Minitest::Test
     j2 = JSON.parse(Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{PORT}/users.json")}").body)
     assert_equal 200, j2["status"]
     assert_kind_of Array, JSON.parse(j2["body"])
+  end
+
+  # A negative chunk size ("-6", which to_i(16) accepted) sent the
+  # client's parser backwards forever: a hostile server hung the worker.
+  def test_http_client_refuses_bad_chunk_sizes_and_truncation
+    t = Time.now
+    r = Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/negchunk")}")
+    assert_equal "502", r.code
+    assert_match(/bad chunk size/, JSON.parse(r.body)["message"])
+    assert_operator Time.now - t, :<, 1.5
+    r = Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/truncated")}")
+    assert_equal "502", r.code
+    assert_match(/truncated/, JSON.parse(r.body)["message"])
+  end
+
+  def test_http_client_refuses_crlf_and_userinfo_in_urls
+    r = Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/x\r\nX-Injected: 1")}")
+    assert_equal "502", r.code
+    assert_match(/control characters/, JSON.parse(r.body)["message"])
+    r = Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}:x@example.com/")}")
+    assert_equal "502", r.code
+  end
+
+  # SSRF: with public_only, loopback/private targets are refused.
+  def test_http_client_public_only
+    r = Client.new.get("/fetch?public_only=1&url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/final")}")
+    assert_equal "502", r.code
+    assert_match(/private or loopback/, JSON.parse(r.body)["message"])
   end
 
   def test_http_client_timeout
