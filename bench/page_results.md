@@ -1,36 +1,39 @@
 # Room page benchmark results
 
-Apple M2, 8 cores. `GET /rooms/1` (two SQLite queries, 40 rows, 22,557-byte HTML page) and `GET /rooms/1/messages.json` (same rows, 12,249-byte JSON); see bench/page/SPEC.md. Load generator `bench/loadgen` on the same machine, 64 keep-alive connections, 5s per cell after a 1s warm-up. Every server's output was checked byte for byte before timing. Generated 2026-12-23 04:21 UTC.
+Apple M2, 8 cores. `GET /rooms/1` (two SQLite queries, 40 rows, 22,557-byte HTML page) and `GET /rooms/1/messages.json` (same rows, 12,249-byte JSON); see bench/page/SPEC.md. Load generator `bench/loadgen` on the same machine, 64 keep-alive connections, 5s per cell after a 1s warm-up. Every server's output was checked byte for byte before timing. Generated 2026-12-23 08:41 UTC.
 
 ## One request in flight per connection
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 48,784 | 117.0 | 678.125µs | 7.541042ms | 51,279 | 117.7 | 754.833µs | 6.121333ms |
-| C (kqueue + sqlite3, hand-written) | 77,754 | 54.5 | 866.375µs | 4.404125ms | 97,889 | 47.9 | 377.042µs | 6.678416ms |
-| Go (net/http + go-sqlite3) | 34,833 | 137.2 | 941.333µs | 9.970084ms | 36,940 | 127.1 | 1.118584ms | 8.946125ms |
-| Rust (axum + rusqlite) | 72,238 | 68.4 | 851.833µs | 2.019417ms | 81,706 | 61.2 | 757.084µs | 1.745083ms |
-| Bun (Bun.serve + bun:sqlite, 1 process) | 12,240 | 85.1 | 5.143458ms | 10.25475ms | 20,842 | 49.6 | 3.038125ms | 6.013209ms |
+| Facet (Spinel) | 49,470 | 116.9 | 1.176084ms | 4.800375ms | 52,655 | 119.4 | 845.708µs | 5.210583ms |
+| C (kqueue + sqlite3, hand-written) | 71,914 | 50.1 | 847.458µs | 3.041041ms | 98,186 | 51.3 | 360µs | 4.404666ms |
+| Go (net/http + go-sqlite3) | 29,494 | 160.5 | 1.182791ms | 11.784625ms | 36,665 | 144.5 | 1.29525ms | 7.64525ms |
+| Rust (axum + rusqlite) | 74,424 | 72.1 | 822.458µs | 2.02575ms | 85,148 | 64.3 | 719.208µs | 1.756541ms |
+| Bun (Bun.serve + bun:sqlite, 1 process) | 12,242 | 84.5 | 5.123208ms | 10.221458ms | 20,868 | 49.3 | 3.021083ms | 5.991792ms |
+| Phoenix (Bandit + Ecto/ecto_sqlite3) | 4,392 | 1573.8 | 14.543ms | 18.507208ms | 4,376 | 1561.5 | 14.610917ms | 17.874541ms |
 
 ## 16 requests pipelined per connection
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 68,991 | 96.4 | 10.501333ms | 58.816375ms | 70,939 | 97.1 | 8.103458ms | 62.684458ms |
-| C (kqueue + sqlite3, hand-written) | 147,261 | 41.3 | 5.828958ms | 23.779125ms | 176,431 | 37.1 | 5.197ms | 16.55475ms |
-| Go (net/http + go-sqlite3) | 38,890 | 127.4 | 26.071375ms | 36.95175ms | 41,529 | 119.0 | 24.431333ms | 34.54725ms |
-| Rust (axum + rusqlite) | 92,634 | 61.0 | 10.929583ms | 21.799667ms | 106,783 | 52.8 | 9.440084ms | 19.23725ms |
-| Bun (Bun.serve + bun:sqlite, 1 process) | 12,070 | 85.9 | 84.882875ms | 94.520208ms | 21,001 | 49.3 | 48.431625ms | 49.666208ms |
+| Facet (Spinel) | 68,647 | 95.3 | 12.887583ms | 41.373667ms | 71,185 | 96.4 | 12.6275ms | 39.286709ms |
+| C (kqueue + sqlite3, hand-written) | 155,720 | 42.6 | 5.438792ms | 22.082542ms | 178,449 | 37.9 | 4.917167ms | 18.902041ms |
+| Go (net/http + go-sqlite3) | 36,336 | 136.0 | 27.149375ms | 48.541542ms | 41,154 | 128.7 | 24.65175ms | 35.290625ms |
+| Rust (axum + rusqlite) | 95,881 | 62.9 | 10.587333ms | 21.242875ms | 110,934 | 54.5 | 9.044208ms | 19.382209ms |
+| Bun (Bun.serve + bun:sqlite, 1 process) | 12,045 | 86.3 | 84.677875ms | 89.172875ms | 20,995 | 49.1 | 48.1305ms | 95.21025ms |
+| Phoenix (Bandit + Ecto/ecto_sqlite3) | 4,384 | 1699.7 | 230.688583ms | 245.366792ms | 4,393 | 1635.3 | 228.978292ms | 250.034042ms |
 
 ## Footprint
 
 | Server | Startup to first accept | RSS idle | RSS after load |
 |---|--:|--:|--:|
-| Facet (Spinel) | 32 ms | 39.5 MB | 261.5 MB |
-| C (kqueue + sqlite3, hand-written) | 32 ms | 4.6 MB | 9.1 MB |
-| Go (net/http + go-sqlite3) | 60 ms | 12.0 MB | 28.6 MB |
-| Rust (axum + rusqlite) | 34 ms | 3.9 MB | 7.5 MB |
-| Bun (Bun.serve + bun:sqlite, 1 process) | 79 ms | 20.3 MB | 50.5 MB |
+| Facet (Spinel) | 26 ms | 47.6 MB | 231.5 MB |
+| C (kqueue + sqlite3, hand-written) | 33 ms | 4.6 MB | 9.2 MB |
+| Go (net/http + go-sqlite3) | 55 ms | 12.1 MB | 25.9 MB |
+| Rust (axum + rusqlite) | 30 ms | 3.8 MB | 7.6 MB |
+| Bun (Bun.serve + bun:sqlite, 1 process) | 112 ms | 20.3 MB | 50.4 MB |
+| Phoenix (Bandit + Ecto/ecto_sqlite3) | 580 ms | 174.0 MB | 214.0 MB |
 
 ## Not ranked
 

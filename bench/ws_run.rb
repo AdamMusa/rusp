@@ -104,9 +104,16 @@ SERVERS.each do |s|
    ["fan1000", ["-mode", "fanout", "-subs", "1000"]],
    ["fan1000w", ["-mode", "fanout", "-subs", "1000", "-w", "64"]]].each do |key, args|
     c0 = cpu_seconds(tree(pid))
-    res = parse(wsload(s[:port], *args, "-d", "#{DUR}s"))
-    c1 = cpu_seconds(tree(pid))
-    res[:us] = (c1 - c0) * 1e6 / (res[:msgs] * (DUR + 1.0) / DUR)
+    begin
+      res = parse(wsload(s[:port], *args, "-d", "#{DUR}s"))
+      c1 = cpu_seconds(tree(pid))
+      res[:us] = (c1 - c0) * 1e6 / (res[:msgs] * (DUR + 1.0) / DUR)
+    rescue RuntimeError => e
+      # A server that cannot keep up (a message not delivered within the
+      # load generator's deadline) fails that cell; the run goes on.
+      $stderr.puts "#{s[:name]} #{key}: FAILED (#{e.message.lines.last.to_s.strip})"
+      res = { msgs: 0, rate: -1, p50: "failed", p99: "failed", us: -1.0 }
+    end
     r[key] = res
     $stderr.puts format("%-26s %-8s %10d msg/s  p50=%-12s p99=%-12s %.2f µs CPU/msg", s[:name], key, res[:rate], res[:p50], res[:p99], res[:us])
   end
@@ -172,8 +179,10 @@ File.open(OUT, "w") do |f|
   f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
   SERVERS.each do |s|
     r = rows[s[:name]]
-    f.puts "| #{s[:name]} | #{fmt.(r["echo"][:rate])} | #{r["echo"][:p99]} | #{format("%.1f", r["echo"][:us])} | #{fmt.(r["fan100"][:rate])} | #{fmt.(r["fan1000"][:rate])} | " \
-           "#{r["fan1000"][:p99]} | #{fmt.(r["fan1000w"][:rate])} | #{format("%.2f", r["fan1000w"][:us])} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
+    rate = ->(c) { c[:rate] < 0 ? "failed" : fmt.(c[:rate]) }
+    us = ->(c, f2) { c[:us] < 0 ? "failed" : format(f2, c[:us]) }
+    f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{rate.(r["fan1000"])} | " \
+           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{us.(r["fan1000w"], "%.2f")} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
   end
 end
 puts File.read(OUT)

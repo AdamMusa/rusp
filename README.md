@@ -231,100 +231,96 @@ the events table and measured overhead:
 
 ## Benchmarks
 
-Every server runs the same workload through the same load generator, on
-an Apple M2 (8 cores) with the load generator on the same machine, 5 s per
-cell, one benchmark at a time through `bench/lock.sh`. These are the runs
-of 2026-12-22 on master after the Active Record merge. The HTTP and page
-runs started on a quiet machine (load average 3.5 and 4.3); the WebSocket
-run started at 13. CPU per request (all of the server's processes, user +
-system) is the steadier figure; "user" is the part outside the kernel.
-Full tables: [bench/results.md](bench/results.md),
-[bench/page_results.md](bench/page_results.md),
-[bench/ws_results.md](bench/ws_results.md).
+Seven servers, the same workloads, the same load generators, one
+benchmark at a time through `bench/lock.sh`, on an Apple M2 (8 cores)
+with the load generator on the same machine. Runs of 2026-12-23 on master
+(after the PostgreSQL/MySQL, native-dependency and folder merges). Each
+run started at load average 4-6; the benchmark itself raises it.
+**CPU per request** (all of a server's processes, user + system) is the
+steadier figure; requests per second move up to ±30% between runs on
+this machine for every server. Every database server's output is
+checked byte for byte before it is timed. Full tables:
+[bench/results.md](bench/results.md), [bench/page_results.md](bench/page_results.md),
+[bench/crud_results.md](bench/crud_results.md), [bench/ws_results.md](bench/ws_results.md);
+method: [docs/benchmarks.md](docs/benchmarks.md).
 
-### HTTP: `/` (plain text), `/json`, `/users/:id` (dynamic route + JSON)
+### CRUD: a JSON API over SQLite (the realistic one)
 
-**No pipelining (one request in flight per connection, 64 connections)**
+60% paginated index (20 articles with their authors), 25% show, 10%
+create (validated), 4% update, 1% delete; 64 connections, one request in
+flight each, all writing to one WAL-mode SQLite file
+([bench/crud/SPEC.md](bench/crud/SPEC.md)).
 
-| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request (user) | p99 `/json` |
-|---|--:|--:|--:|--:|--:|
-| C, hand-written kqueue server | 133,866 | 133,964 | 133,340 | 6.5–6.6 µs (0.5–0.6) | 0.58 ms |
-| Bun (one process) | 121,568 | 126,143 | 128,264 | 7.7–8.0 µs (1.6) | 0.97 ms |
-| **Facet (Spinel)** | **112,661** | **114,076** | **114,411** | **14.4–14.8 µs (2.0–2.8)** | 0.80 ms |
-| Go net/http | 121,489 | 124,107 | 112,475 | 20.8–25.2 µs (7.4–9.3) | 1.67 ms |
-| Rust actix-web | 106,962 | 106,760 | 105,632 | 20.0–22.3 µs (4.3–6.2) | 0.75 ms |
-| Go fasthttp | 105,524 | 104,001 | 105,237 | 26.0–27.5 µs (4.4–5.8) | 0.83 ms |
-
-**Pipelined (16 requests in flight per connection; stresses the server, not the network)**
-
-| Server | `/` req/s | `/json` req/s | `/users/:id` req/s | CPU per request (user) | p99 `/json` |
-|---|--:|--:|--:|--:|--:|
-| C, hand-written kqueue server | 1,937,005 | 1,913,185 | 1,550,017 | 0.51–0.64 µs (0.19–0.36) | 1.0 ms |
-| **Facet (Spinel)** | **1,683,813** | **1,664,162** | **1,624,203** | **1.53–2.15 µs (0.68–1.28)** | 1.7 ms |
-| Rust actix-web | 1,664,435 | 1,668,553 | 1,257,767 | 2.39–3.77 µs (1.37–2.95) | 5.9 ms |
-| Go fasthttp | 1,628,479 | 1,516,351 | 1,419,289 | 1.94–3.07 µs (0.68–1.89) | 3.0 ms |
-| Bun (one process) | 269,948 | 260,901 | 249,414 | 3.73–4.04 µs | 7.6 ms |
-| Go net/http | 266,440 | 242,117 | 229,560 | 13.5–15.1 µs | 20.7 ms |
-
-| Footprint | Binary | Startup | RSS idle | RSS under load |
+| Server | req/s | CPU µs/req | p99 | RSS after load |
 |---|--:|--:|--:|--:|
-| Facet (8 workers + supervisor) | 2.7 MB | 157 ms | 28.8 MB | 56.9 MB |
-| C | <0.1 MB | 62 ms | 1.7 MB | 3.3 MB |
-| Rust actix-web | 2.6 MB | 63 ms | 4.4 MB | 9.3 MB |
-| Go fasthttp | 7.9 MB | 62 ms | 10.4 MB | 25.1 MB |
-| Bun | 132.3 MB | 118 ms | 12.4 MB | 27.8 MB |
+| C (hand-written) | 49,434 | 36.3 | 19.4 ms | 7.7 MB |
+| Rust (axum + rusqlite) | 47,017 | 46.1 | 4.3 ms | 10.0 MB |
+| **Facet** | **44,596** | **60.8** | 19.2 ms | 139.2 MB |
+| Go (net/http + go-sqlite3) | 33,287 | 151.0 | 8.2 ms | 28.0 MB |
+| Bun (one process) | 26,842 | 36.4 | 7.6 ms | 51.2 MB |
+| Phoenix (Bandit + Ecto) | 9,948 | 700.3 | 14.2 ms | 209.5 MB |
 
-### Database page: two SQLite queries, 40 rows, a 22 KB HTML page or 12 KB of JSON
+### Database page: two queries, 40 rows, a 22 KB HTML page
 
-The same Campfire-style room page from the same SQLite file; every
-server's output is checked byte for byte before it is timed
-([bench/page/SPEC.md](bench/page/SPEC.md)).
+| Server | req/s | CPU µs/req | req/s, 16 pipelined | CPU µs/req, 16 pipelined |
+|---|--:|--:|--:|--:|
+| C (hand-written) | 71,914 | 50.1 | 155,720 | 42.6 |
+| Rust (axum + rusqlite) | 74,424 | 72.1 | 95,881 | 62.9 |
+| **Facet** | **49,470** | **116.9** | **68,647** | **95.3** |
+| Go (net/http + go-sqlite3) | 29,494 | 160.5 | 36,336 | 136.0 |
+| Bun (one process) | 12,242 | 84.5 | 12,045 | 86.3 |
+| Phoenix (Bandit + Ecto) | 4,392 | 1,573.8 | 4,384 | 1,699.7 |
 
-| Server | HTML req/s | HTML CPU/req | JSON req/s | JSON CPU/req | HTML req/s, 16 pipelined | HTML CPU/req, 16 pipelined |
-|---|--:|--:|--:|--:|--:|--:|
-| C (kqueue + sqlite3, hand-written) | 77,754 | 54.5 µs | 97,889 | 47.9 µs | 147,261 | 41.3 µs |
-| Rust (axum + rusqlite) | 72,238 | 68.4 µs | 81,706 | 61.2 µs | 92,634 | 61.0 µs |
-| **Facet (Spinel)** | **48,784** | **117.0 µs** | **51,279** | **117.7 µs** | **68,991** | **96.4 µs** |
-| Go (net/http + go-sqlite3) | 34,833 | 137.2 µs | 36,940 | 127.1 µs | 38,890 | 127.4 µs |
-| Bun (bun:sqlite, one process) | 12,240 | 85.1 µs | 20,842 | 49.6 µs | 12,070 | 85.9 µs |
+### HTTP: `/`, `/json`, `/users/:id`
 
-### WebSockets (Action Cable JSON protocol)
+| Server | CPU µs/req, one request in flight | CPU µs/req, 16 pipelined | req/s `/users/:id`, 16 pipelined |
+|---|--:|--:|--:|
+| C (hand-written kqueue) | 11.7-13.6 | 1.13-1.42 | 1,710,425 |
+| **Facet** | **12.7-13.8** | **1.37-2.16** | **1,611,777** |
+| Bun (one process) | 7.4-7.5 | 3.75-4.00 | 251,943 |
+| Rust actix-web | 20.0-22.4 | 2.36-4.03 | 1,356,268 |
+| Go fasthttp | 25.1-26.7 | 1.85-3.15 | 1,393,941 |
+| Go net/http | 33.0-34.3 | 16.8-18.3 | 229,830 |
+| Phoenix (Bandit) | 46.4-48.3 | 26.3-28.4 | 175,468 |
 
-Every server parses the client's data and re-serializes it, as an Action
-Cable app does. Load generator `bench/wsload` (Go). How Facet gets there:
-[docs/performance-websockets.md](docs/performance-websockets.md).
+### WebSockets: the Action Cable protocol
 
-| Server | Echo msg/s (64 clients) | Echo CPU per message | Fan-out deliveries/s, 1,000 subscribers | Same, 64 in flight | CPU per delivery | Memory per idle socket |
-|---|--:|--:|--:|--:|--:|--:|
-| Bun 1.5 (uWebSockets, C++) | 125,895 | 7.8 µs | 760,993 | 1,503,505 | 0.29 µs | 3.5 KB |
-| C (hand-written) | 124,819 | 10.3 µs | 494,923 | 1,491,592 | 0.42 µs | 0.2 KB |
-| **Facet (Spinel)** | **118,919** | **12.1 µs** | **653,205** | **1,463,550** | **0.48 µs** | **4.1 KB** |
-| Go (gorilla/websocket) | 112,311 | 24.8 µs | 216,986 | 123,852 | 13.93 µs | 57.9 KB |
-| Rust (tokio-tungstenite) | 106,962 | 26.3 µs | 314,238 | 191,779 | 9.71 µs | 132.5 KB |
-| Node (ws) | 91,798 | 11.0 µs | 212,680 | 214,905 | 4.66 µs | 11.3 KB |
+| Server | Echo CPU µs/msg | Fan-out/s, 100 subscribers | Fan-out/s, 1,000 subscribers, 64 in flight | CPU µs/delivery | KB per idle socket |
+|---|--:|--:|--:|--:|--:|
+| Bun (uWebSockets, C++) | 8.0 | 692,817 | 1,584,331 | 0.30 | 3.5 |
+| C (hand-written) | 13.0 | 584,027 | 1,612,395 | 0.42 | 0.2 |
+| **Facet** | **12.8** | **576,593** | **1,602,711** | **0.45** | **4.6** |
+| Node (ws) | 11.0 | 209,673 | 206,731 | 4.76 | 10.7 |
+| Rust (tokio-tungstenite) | 31.4 | 232,873 | 145,776 | 11.47 | 132.4 |
+| Go (gorilla/websocket) | 33.1 | 251,115 | 163,145 | 11.39 | 56.0 |
+| Phoenix (Bandit + PubSub) | 40.9 | 215,182 | 93,087 | 15.87 | 33.8 |
 
-### What the numbers say, plainly
+### Where Facet stands, plainly
 
-* **Against Rust and Go, Facet wins on HTTP and WebSockets.** It uses
-  less CPU per HTTP request and per WebSocket message than Rust and both Go
-  servers, and less per database page than Go. Pipelined, its HTTP
-  throughput beats them on every endpoint (it ties Rust on `/json`), and
-  its WebSocket fan-out is 2–3× theirs. The clear loss: on the database
-  page, Rust axum serves 1.5× Facet's requests on 58% of its CPU.
-* **Hand-written C is still ahead** on CPU everywhere. Facet's throughput
-  is higher only on pipelined `/users/:id` and on WebSocket fan-out.
-  Facet's own work per HTTP request (user time) is 3.5–4.5× C's.
-* **Bun beats Facet on CPU without pipelining** (7.7 µs vs 14.4 µs per
-  request) and on every WebSocket number. Bun runs in one process, so
-  Facet serves 6× Bun's pipelined HTTP throughput and 4–6× its database
-  pages.
-* **Memory is Facet's weakest number:** 29 MB idle for 9 processes, 57 MB
-  under HTTP load, and 262 MB after the database page benchmark (Rust:
-  7.5 MB). Startup to first accept is 157 ms, against ~60 ms for the
-  compiled baselines.
+* **Ahead of Go, Rust and Phoenix** on CPU per request in every HTTP
+  and WebSocket test, and of Go and Phoenix on both database
+  benchmarks. Phoenix uses 11-18x Facet's CPU per database request and
+  3-20x per HTTP request.
+* **Behind Rust on the database benchmarks:** Rust axum uses 24% less CPU
+  on CRUD (46 vs 61 µs) and 34-38% less on the page; its throughput is 5%
+  (CRUD) to 50% (page) higher.
+* **Behind hand-written C** almost everywhere: by 0-15% on HTTP with one
+  request in flight (Facet is cheaper on `/users/:id`), 21-52% pipelined
+  (most on dynamic routes), 0-7% on WebSocket fan-out (Facet's echo is
+  slightly cheaper than this C server's), and 1.7-2.3x on the database
+  benchmarks. Closing that gap
+  is the next piece of work: reading rows and rendering straight into
+  the output buffer, as the C server does.
+* **Behind Bun** on CPU per HTTP request without pipelining (7.5 vs 13 µs),
+  on WebSocket echo (8.0 vs 12.8 µs) and fan-out (693k vs 577k deliveries/s
+  to 100 subscribers); Bun runs on one core, so Facet serves 6x its
+  pipelined HTTP and 1.7-5.7x its database throughput.
+* **Memory is Facet's weakest number:** 26-48 MB idle (eight worker
+  processes plus a supervisor) and up to 232 MB after the database page
+  benchmark, against 2-51 MB for C, Rust, Go and Bun. Only Phoenix uses
+  more.
 * **Telemetry** (`bench/telemetry_run.rb`, 10% of traces sampled) costs
-  from nothing to +9% CPU per request depending on the cell; the target
-  is ≤3%.
+  +1.5% to +4.3% CPU per request, +13% on pipelined `/`.
 
 Reproduce: `bench/build.sh`, `bin/facet build examples/hello/app.rb -o build/hello`, then
 `bench/lock.sh run ruby bench/run.rb` (details in `docs/benchmarks.md`).

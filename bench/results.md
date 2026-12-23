@@ -1,38 +1,41 @@
 # Benchmark results
 
-Apple M2, 8 cores, 27.0.1. Load generator `bench/loadgen` on the same machine, 64 keep-alive connections, 5s per cell after a 1s warm-up. Generated 2026-12-23 04:03 UTC. CPU is all of the server's processes (user + system), per request; (user) is the part spent outside the kernel.
+Apple M2, 8 cores, 27.0.1. Load generator `bench/loadgen` on the same machine, 64 keep-alive connections, 5s per cell after a 1s warm-up. Generated 2026-12-23 08:38 UTC. CPU is all of the server's processes (user + system), per request; (user) is the part spent outside the kernel.
 
 ## No pipelining (one request in flight per connection)
 
 | Server | `/` req/s | `/json` req/s | `/users/42` req/s | `/` µs CPU/req (user) | `/json` µs CPU/req (user) | `/users/42` µs CPU/req (user) | p99 `/json` |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 112,661 | 114,076 | 114,411 | 14.38 (1.97) | 14.45 (2.15) | 14.76 (2.83) | 795.417µs |
-| C (kqueue, hand-written) | 133,866 | 133,964 | 133,340 | 6.50 (0.46) | 6.52 (0.47) | 6.64 (0.60) | 582.458µs |
-| Go fasthttp | 105,524 | 104,001 | 105,237 | 26.04 (4.44) | 27.45 (5.54) | 27.11 (5.83) | 831.459µs |
-| Rust actix-web | 106,962 | 106,760 | 105,632 | 20.01 (4.32) | 21.11 (5.34) | 22.33 (6.23) | 746.125µs |
-| Go net/http | 121,489 | 124,107 | 112,475 | 21.29 (7.37) | 20.76 (7.79) | 25.18 (9.26) | 1.66525ms |
-| Bun (1 process) | 121,568 | 126,143 | 128,264 | 7.98 (1.55) | 7.73 (1.60) | 7.72 (1.64) | 972.584µs |
+| Facet (Spinel) | 117,258 | 117,680 | 121,079 | 13.49 (1.69) | 13.79 (2.07) | 12.65 (2.38) | 670.25µs |
+| C (kqueue, hand-written) | 117,939 | 111,833 | 116,509 | 11.74 (0.71) | 13.58 (0.80) | 13.32 (0.99) | 697.208µs |
+| Go fasthttp | 107,320 | 108,536 | 105,130 | 25.07 (4.24) | 25.18 (5.16) | 26.74 (5.72) | 841.875µs |
+| Rust actix-web | 107,418 | 106,742 | 105,549 | 19.95 (4.34) | 21.23 (5.32) | 22.42 (6.28) | 727.792µs |
+| Go net/http | 97,368 | 98,306 | 96,348 | 33.00 (10.00) | 33.62 (10.83) | 34.32 (11.47) | 1.517709ms |
+| Bun (1 process) | 132,701 | 132,711 | 132,202 | 7.44 (1.49) | 7.50 (1.56) | 7.54 (1.63) | 751.334µs |
+| Phoenix (Bandit) | 104,310 | 102,968 | 103,333 | 47.05 (26.30) | 48.28 (27.76) | 46.40 (27.34) | 1.87875ms |
 
 ## Pipelined, 16 requests in flight per connection
 
 | Server | `/` req/s | `/json` req/s | `/users/42` req/s | `/` µs CPU/req (user) | `/json` µs CPU/req (user) | `/users/42` µs CPU/req (user) | p99 `/json` |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 1,683,813 | 1,664,162 | 1,624,203 | 1.53 (0.68) | 1.66 (0.81) | 2.15 (1.28) | 1.728292ms |
-| C (kqueue, hand-written) | 1,937,005 | 1,913,185 | 1,550,017 | 0.51 (0.19) | 0.51 (0.21) | 0.64 (0.36) | 1.041958ms |
-| Go fasthttp | 1,628,479 | 1,516,351 | 1,419,289 | 1.94 (0.68) | 2.70 (1.52) | 3.07 (1.89) | 2.966667ms |
-| Rust actix-web | 1,664,435 | 1,668,553 | 1,257,767 | 2.39 (1.37) | 2.96 (2.06) | 3.77 (2.95) | 5.902958ms |
-| Go net/http | 266,440 | 242,117 | 229,560 | 13.49 (6.04) | 14.74 (7.17) | 15.11 (7.63) | 20.699917ms |
-| Bun (1 process) | 269,948 | 260,901 | 249,414 | 3.73 (1.18) | 3.86 (1.28) | 4.04 (1.38) | 7.638583ms |
+| Facet (Spinel) | 1,704,077 | 1,687,726 | 1,611,777 | 1.37 (0.56) | 1.55 (0.76) | 2.16 (1.30) | 1.686667ms |
+| C (kqueue, hand-written) | 1,773,680 | 1,743,026 | 1,710,425 | 1.13 (0.28) | 1.20 (0.31) | 1.42 (0.51) | 754.792µs |
+| Go fasthttp | 1,663,433 | 1,502,850 | 1,393,941 | 1.85 (0.66) | 2.65 (1.52) | 3.15 (1.95) | 3.320333ms |
+| Rust actix-web | 1,711,372 | 1,603,306 | 1,356,268 | 2.36 (1.37) | 2.90 (2.04) | 4.03 (3.18) | 6.572667ms |
+| Go net/http | 231,176 | 234,403 | 229,830 | 16.79 (7.14) | 17.35 (8.03) | 18.32 (8.70) | 13.844292ms |
+| Bun (1 process) | 267,574 | 262,601 | 251,943 | 3.75 (1.19) | 3.84 (1.27) | 4.00 (1.38) | 7.580292ms |
+| Phoenix (Bandit) | 185,516 | 178,824 | 175,468 | 26.26 (17.84) | 27.36 (19.09) | 28.41 (20.02) | 30.589708ms |
 
 ## Footprint
 
 | Server | Binary | Startup to first accept | RSS idle | RSS under load |
 |---|--:|--:|--:|--:|
-| Facet (Spinel) | 2.7 MB | 157 ms | 28.8 MB | 56.9 MB |
-| C (kqueue, hand-written) | 0.0 MB | 62 ms | 1.7 MB | 3.3 MB |
-| Go fasthttp | 7.9 MB | 62 ms | 10.4 MB | 25.1 MB |
-| Rust actix-web | 2.6 MB | 63 ms | 4.4 MB | 9.3 MB |
-| Go net/http | 7.6 MB | 67 ms | 9.8 MB | 26.2 MB |
-| Bun (1 process) | 132.3 MB | 118 ms | 12.4 MB | 27.8 MB |
+| Facet (Spinel) | 2.2 MB | 338 ms | 28.6 MB | 57.0 MB |
+| C (kqueue, hand-written) | 0.0 MB | 300 ms | 1.7 MB | 3.4 MB |
+| Go fasthttp | 7.9 MB | 240 ms | 10.2 MB | 23.3 MB |
+| Rust actix-web | 2.6 MB | 244 ms | 4.3 MB | 9.7 MB |
+| Go net/http | 7.6 MB | 233 ms | 9.8 MB | 23.6 MB |
+| Bun (1 process) | 132.3 MB | 118 ms | 12.4 MB | 29.6 MB |
+| Phoenix (Bandit) | 22.7 MB | 1321 ms | 155.1 MB | 171.3 MB |
 
 Errors across all runs: 0.
