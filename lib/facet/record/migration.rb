@@ -876,7 +876,13 @@ module Facet
 
     def execute(sql)
       irreversible("execute") if @recording
-      DB.execute(sql)
+      prev = $facet_sql_multi
+      $facet_sql_multi = true # a migration may run several statements
+      begin
+        DB.execute(sql)
+      ensure
+        $facet_sql_multi = prev
+      end
     end
 
     def exec_query(sql, *_a)

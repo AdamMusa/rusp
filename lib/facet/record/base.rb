@@ -2973,8 +2973,16 @@ module Facet
 
   # ActiveRecord::Base.connection: the SQL-level calls app code uses.
   class DatabaseConnection
+    # Raw SQL the app wrote: several statements are allowed here (as in
+    # Rails), unlike in the queries a Relation builds.
     def execute(sql, binds = [])
-      DB.execute(sql, binds)
+      prev = $facet_sql_multi
+      $facet_sql_multi = true
+      begin
+        DB.execute(sql, binds)
+      ensure
+        $facet_sql_multi = prev
+      end
     end
 
     def exec_query(sql, name = nil, binds = [])

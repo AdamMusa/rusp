@@ -161,6 +161,7 @@ module Facet
           raise ConnectionNotEstablished, "sslmode=#{mode}: Facet's PostgreSQL client does not speak TLS (use disable/prefer, or a local socket/tunnel)"
         end
         @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
+        @unix_sock = !unix.empty?
         user = c.username.empty? ? (ENV["USER"] || "postgres") : c.username
         db = c.database.empty? ? user : c.database
         body = "".b
@@ -170,8 +171,14 @@ module Facet
         PG.kv(body, "client_encoding", "UTF8")
         PG.kv(body, "DateStyle", "ISO")
         PG.kv(body, "application_name", ENV["FACET_APP_NAME"] || "facet")
+        # Quoting doubles ' and leaves \ alone: that is only right with
+        # standard_conforming_strings on (the default since 9.1, but a
+        # server or role setting can turn it off).
+        PG.kv(body, "standard_conforming_strings", "on")
+        @allow_cleartext = c.variables["allow_cleartext_password"] == "true"
         c.variables.each do |k, v|
           next if k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "schema_search_path"
+          next if k == "standard_conforming_strings" || k == "allow_cleartext_password"
           PG.kv(body, k, v)
         end
         body << 0.chr
@@ -213,6 +220,12 @@ module Facet
           when 0
             return nil
           when 3 # cleartext
+            # Over TCP without TLS the password would cross the network in
+            # clear (and a man in the middle can ask for it): only on a Unix
+            # socket, or with allow_cleartext_password: true.
+            unless @unix_sock || @allow_cleartext
+              raise ConnectionNotEstablished, "PostgreSQL: refusing to send a cleartext password over TCP (allow_cleartext_password: true allows it)"
+            end
             send_password(password)
           when 5 # md5
             salt = @msg.byteslice(4, 4).to_s
@@ -615,7 +628,9 @@ module Facet
       def execute(sql, binds)
         # several statements in one string (a migration's execute): the
         # simple protocol, which allows them
-        if binds.empty? && PG.multi_statement?(sql)
+        # (only for raw SQL the app wrote: see $facet_sql_multi; anywhere else
+        # the extended protocol refuses a second statement)
+        if binds.empty? && $facet_sql_multi && PG.multi_statement?(sql)
           exec(sql)
           return SQLite::Database.row_list
         end

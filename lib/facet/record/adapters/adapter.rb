@@ -12,6 +12,13 @@
 # lib/facet/record/adapters/mysql.rb replace the open_* stubs below.
 
 module Facet
+  # Several statements in one SQL string are run only from a migration's
+  # `execute` or `connection.execute` (raw SQL the app wrote), never from a
+  # query a Relation built: a fragment injected into it cannot append a
+  # second statement (PostgreSQL's simple protocol and MySQL's
+  # CLIENT_MULTI_STATEMENTS would run it).
+  $facet_sql_multi = false
+
   # The connection to the database server failed or was lost (the network
   # adapters reconnect between requests: see Facet::DB.remote).
   class ConnectionNotEstablished < Error; end
@@ -662,6 +669,11 @@ module Facet
       a.connect_timeout = c.connect_timeout
       a.read_timeout = c.read_timeout
       a.database = c.kind == 1 ? "postgres" : ""
+      # the authentication choices (docs/security.md) carry over
+      %w[get_server_public_key allow_cleartext_password].each do |k|
+        v = c.variables[k]
+        a.variables[k] = v if v
+      end
       a
     end
 

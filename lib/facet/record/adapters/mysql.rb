@@ -353,8 +353,10 @@ module Facet
             host = "127.0.0.1"
           end
         end
-        mode = c.sslmode
-        if mode == "required" || mode == "verify_ca" || mode == "verify_identity" || mode == "REQUIRED"
+        mode = c.sslmode.downcase
+        # Fail closed: any mode that asks for TLS (required, verify_ca,
+        # verify_identity, in any case) is refused, never downgraded.
+        unless mode.empty? || mode == "disabled" || mode == "preferred"
           raise ConnectionNotEstablished, "ssl_mode=#{mode}: Facet's MySQL client does not speak TLS (use a local socket or a tunnel)"
         end
         @unix = !unix.empty?
@@ -362,8 +364,14 @@ module Facet
         handshake(c)
         @sock.timeout_ms = c.read_timeout * 1000
         mode_sql = c.variables["sql_mode"] || SQL_MODE
-        exec("SET NAMES utf8mb4, sql_mode = '" + mode_sql + "', time_zone = '+00:00'")
+        # Quoting relies on these two (' doubled, \ literal, "x" an
+        # identifier): a configured sql_mode keeps them.
+        mode_sql += ",NO_BACKSLASH_ESCAPES" unless mode_sql.upcase.include?("NO_BACKSLASH_ESCAPES")
+        mode_sql += ",ANSI_QUOTES" unless mode_sql.upcase.include?("ANSI_QUOTES")
+        exec("SET NAMES utf8mb4, sql_mode = '" + mode_sql.gsub("'", "''") + "', time_zone = '+00:00'")
+        set_multi(false) # see $facet_sql_multi
         c.variables.each do |k, v|
+          next if k == "get_server_public_key"
           next if k == "sql_mode" || k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "flags" || k == "collation"
           exec("SET SESSION " + k + " = " + (v.match?(/\A-?\d+\z/) ? v : "'" + v.gsub("'", "''") + "'"))
         end
@@ -406,6 +414,7 @@ module Facet
         flags |= CLIENT_DEPRECATE_EOF if (caps & CLIENT_DEPRECATE_EOF) != 0
         flags |= CLIENT_CONNECT_WITH_DB unless c.database.empty?
         @deprecate_eof = (flags & CLIENT_DEPRECATE_EOF) != 0
+        @get_key = c.variables["get_server_public_key"] == "true"
         user = c.username.empty? ? "root" : c.username
         auth = plugin == "caching_sha2_password" ? MySQL.sha2_auth(c.password, scramble) : MySQL.native_auth(c.password, scramble)
         resp = "".b
@@ -470,6 +479,14 @@ module Facet
         if @unix
           write_packet(password.b + 0.chr)
           return nil
+        end
+        # The key comes over the same unauthenticated connection: a man in
+        # the middle could hand over his own and decrypt the password. Only
+        # with get_server_public_key: true (as libmysqlclient), else use a
+        # Unix socket or a cached login.
+        unless @get_key
+          raise ConnectionNotEstablished, "MySQL: the server wants caching_sha2_password full authentication over TCP; " \
+                                          "set get_server_public_key: true to trust the key it sends (or use a Unix socket)"
         end
         write_packet(2.chr.b) # request the public key
         pk = read_packet
@@ -616,7 +633,16 @@ module Facet
         ret = parts[1]
         st.remote_begin
         if binds.empty?
-          query_into(st, q)
+          if $facet_sql_multi && q.include?(";")
+            set_multi(true)
+            begin
+              query_into(st, q)
+            ensure
+              set_multi(false)
+            end
+          else
+            query_into(st, q)
+          end
         else
           unless st.rready
             begin
@@ -921,9 +947,32 @@ module Facet
         end
       end
 
+      # COM_SET_OPTION: several statements per COM_QUERY on or off.
+      #: (bool) -> void
+      def set_multi(on)
+        command(0x1b, Wire.le(on ? 0 : 1, 2))
+        pk = read_packet
+        raise SQLError.new("MySQL: " + err_packet.message, 0) if pk.getbyte(0).to_i == 0xff
+        nil
+      end
+
       # COM_QUERY, results read and dropped (any number of statements).
       #: (String) -> void
       def exec(sql)
+        if sql.include?(";")
+          set_multi(true)
+          begin
+            exec_one(sql)
+          ensure
+            set_multi(false)
+          end
+        else
+          exec_one(sql)
+        end
+      end
+
+      #: (String) -> void
+      def exec_one(sql)
         q = SQLText.dialect(sql, 2)
         command(0x03, q)
         err = nil
