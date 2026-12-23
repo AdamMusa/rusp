@@ -2963,6 +2963,7 @@ module FacetCLI
     m << "require_relative #{File.join(root, "build/live").dump}\n"
     compile_dispatch
     m << "require_relative #{File.join(root, "build/dispatch").dump}\n"
+    m << compile_openapi(root) # Facet.openapi: build/openapi.rb (cli/features.rb)
     if uses_db
       compile_mailers
       m << "require_relative #{File.join(root, "build/mailers").dump}\n"
@@ -2980,6 +2981,7 @@ module FacetCLI
     return build_tests(m, uses_db) if mode == "test"
     return build_runner(m, uses_db) if mode == "runner"
     m << "Facet::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
+    m << "Facet::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
     m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
@@ -3305,6 +3307,7 @@ module FacetCLI
     when "qr_code" then "view/qr_code"
     when "health", "health_db", "features" then "support/" + s
     when "oauth" then "auth/oauth"
+    when "openapi" then "support/openapi"
     when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
@@ -3333,12 +3336,13 @@ module FacetCLI
       used << "http_client"
       used << "oauth"
     end
+    used << "openapi" if src.include?("Facet.openapi")
     used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -4436,6 +4440,7 @@ module FacetCLI
     "credentials:edit" => "facet credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Facet.credentials[:key].",
     "credentials:show" => "facet credentials:show\n\nPrints the decrypted credentials.",
     "down" => "facet down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `facet up` (or `bin/<app> up`) ends it.",
+    "openapi" => "facet openapi > openapi.json\n\nPrints the app's OpenAPI 3.1 document (needs Facet.openapi in config/app.rb;\nthe running app serves it at GET /openapi.json). See docs/api.md.",
     "up" => "facet up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
     "features" => "facet features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
@@ -4621,6 +4626,7 @@ module FacetCLI
         facet credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         facet down [--secret S] | facet up          maintenance mode (503 page, bypass secret)
         facet features [ :enable NAME [SCOPE] ]     feature flags
+        facet openapi                               the API's OpenAPI document (Facet.openapi)
         facet doctor                                check the toolchain and the app
         facet console                               (not available yet; see facet console --help)
         facet help COMMAND | facet COMMAND --help   details
@@ -4690,6 +4696,8 @@ module FacetCLI
       run_runner(argv[1..].to_a)
     when "down", "up"
       maintenance(argv)
+    when "openapi"
+      run_app(["openapi"], {}, true)
     when "features", "features:enable", "features:disable", "features:percentage", "features:forget"
       run_app(argv, {}, true)
     when "console", "c"

@@ -2,6 +2,9 @@ Facet.routes do
   root "pages#home"
   get "/flags/:name", to: "flags#show"
   get "/webhooks/ping", to: "pages#ping"
+  namespace :api do
+    resources :projects
+  end
 
   # routing: redirects, constraints with fall-through, concerns, shallow nesting
   get "/old-flags/:name", to: redirect("/flags/%{name}")

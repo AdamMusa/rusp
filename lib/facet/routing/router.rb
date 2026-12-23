@@ -193,6 +193,8 @@ module Facet
     def draw(&block)
       instance_eval(&block)
       add_health_route
+      op = $facet_openapi_path # Facet.openapi (facet/support/openapi)
+      add("GET", op.to_s, "facet/openapi#show", nil) if !op.nil? && !op.to_s.empty? && !@static_get.key?(op.to_s)
       self
     end
 

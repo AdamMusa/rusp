@@ -1,7 +1,8 @@
 # Black-box tests of platform features against examples/platform:
 # maintenance mode (bin/<app> down/up and facet down/up), health probes,
 # feature flags (resolvers, overrides, percentages, the features command),
-# routing (redirect routes, constraints, concerns, shallow nesting).
+# routing (redirect routes, constraints, concerns, shallow nesting), the
+# OpenAPI document (GET /openapi.json and bin/<app> openapi).
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -160,6 +161,40 @@ class PlatformFeatureTest < Minitest::Test
     assert_equal "cards of board 3", get("/boards/3/cards").body
     assert_equal "card 9 at /cards/9", get("/cards/9").body, "shallow member route"
     assert_equal "404", get("/boards/3/cards/9").code
+  end
+
+  def test_openapi_document
+    doc = JSON.parse(get("/openapi.json").body)
+    assert_equal "3.1.0", doc["openapi"]
+    assert_equal({ "title" => "Platform API", "version" => "2.1.0", "description" => "Projects of the platform example." }, doc["info"])
+    assert_equal ["/api/projects", "/api/projects/{id}"], doc["paths"].keys.sort, "only the /api routes"
+    list = doc["paths"]["/api/projects"]["get"]
+    assert_equal "List projects", list["summary"]
+    assert_equal({ "type" => "array", "items" => { "$ref" => "#/components/schemas/Project" } },
+                 list["responses"]["200"]["content"]["application/json"]["schema"])
+    refute list.key?("security"), "index is public (except: [:index, :show])"
+    create = doc["paths"]["/api/projects"]["post"]
+    body = create["requestBody"]["content"]["application/json"]["schema"]
+    assert_equal({ "name" => { "type" => "string" }, "budget" => { "type" => "number" }, "active" => { "type" => "boolean" } },
+                 body["properties"]["project"]["properties"], "strong parameters, typed by the columns")
+    assert_equal [{ "bearerAuth" => [] }], create["security"]
+    assert_equal %w[201 422], create["responses"].keys
+    one = doc["paths"]["/api/projects/{id}"]
+    assert_equal %w[delete get patch put], one.keys.sort
+    assert_equal [{ "name" => "id", "in" => "path", "required" => true, "schema" => { "type" => "integer" } }], one["get"]["parameters"]
+    assert_equal "Deleted", one["delete"]["responses"]["204"]["description"]
+    props = doc["components"]["schemas"]["Project"]["properties"]
+    assert_equal({ "type" => "string", "format" => "date-time" }, props["created_at"])
+    refute props.key?("api_token"), "token columns stay out of the schema"
+    assert_equal({ "type" => "http", "scheme" => "bearer" }, doc["components"]["securitySchemes"]["bearerAuth"])
+    assert_equal doc, JSON.parse(app_command("openapi")), "bin/<app> openapi prints the same document"
+    # and the API it describes works
+    r = Net::HTTP.start("127.0.0.1", PORT) do |h|
+      h.post("/api/projects", JSON.generate("project" => { "name" => "Rocket", "budget" => 9.5 }),
+             "Content-Type" => "application/json", "Authorization" => "Bearer platform-token")
+    end
+    assert_equal "201", r.code
+    assert_equal 9.5, JSON.parse(r.body)["budget"]
   end
 
   def test_zz_maintenance_mode

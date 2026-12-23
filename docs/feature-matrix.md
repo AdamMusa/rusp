@@ -154,7 +154,7 @@ since carry the commit's feature name in the note.
 | Serializers / resources | jbuilder, gems | API Resources | views | partial | `as_json(only:, except:, include:)`; no resource classes |
 | Rate limiting | `rate_limit` | throttle | lib | present | shared memory across workers |
 | CORS | gem | built in | lib | present | `Facet.cors` |
-| OpenAPI documents | gem | package | lib | missing | |
+| OpenAPI documents | gem | package | lib | present | `Facet.openapi`: from routes, strong params, columns; `/openapi.json`, `facet openapi` |
 
 ## Testing
 
