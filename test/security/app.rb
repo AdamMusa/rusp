@@ -43,6 +43,10 @@ class SecController < ApplicationController
     render plain: "size=#{request.body.bytesize} sum=#{request.body.sum}"
   end
 
+  def links
+    render html: link_to("site", params[:url].to_s) + button_to("Delete", "/forms", confirm: params[:c].to_s)
+  end
+
   def echo_type
     render plain: "ok", content_type: params[:t].to_s
   end
@@ -82,6 +86,7 @@ Facet.routes do
   get "/redirect", to: "sec#redirect"
   get "/echo_header", to: "sec#echo_header"
   get "/echo_type", to: "sec#echo_type"
+  get "/links", to: "sec#links"
   post "/echo_param", to: "sec#echo_param"
   post "/echo_size", to: "sec#echo_size"
   get "/echo_param", to: "sec#echo_param"

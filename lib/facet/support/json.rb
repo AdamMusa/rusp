@@ -554,10 +554,16 @@ module Facet
       i = 0
       while i < n
         c = s.getbyte(i).to_i
-        if c == 34 || c == 92 || c < 32
+        if c == 34 || c == 92 || c < 32 || c == 60 || c == 62 || c == 38
+          # (< > & as \u00XX: JSON stays safe inside <script>, as Rails' to_json)
           out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
           out << (c == 34 ? "\\\"" : c == 92 ? "\\\\" : c == 10 ? "\\n" : c == 13 ? "\\r" : c == 9 ? "\\t" :
                   c == 8 ? "\\b" : c == 12 ? "\\f" : "\\u00" + HEX[c >> 4].to_s + HEX[c & 15].to_s)
+          from = i + 1
+        elsif c == 0xE2 && s.getbyte(i + 1) == 0x80 && (s.getbyte(i + 2) == 0xA8 || s.getbyte(i + 2) == 0xA9)
+          out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
+          out << (s.getbyte(i + 2) == 0xA8 ? "\\u2028" : "\\u2029")
+          i += 2
           from = i + 1
         end
         i += 1

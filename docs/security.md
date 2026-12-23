@@ -222,3 +222,29 @@ Measured with the interleaved A/B harness (CPU µs per request, loadgen
 spread); `examples/page` `/rooms/1` 93.4 -> 94.8 µs (inside the spread).
 `facet_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
 bytes at a time over values).
+
+### Views (XSS)
+
+* `<%= %>` escapes `& < > " '` (C fast path and Ruby fallback agree);
+  helpers return `SafeString`; `SafeString#+` escapes its argument.
+* **JSON is HTML-safe**: every JSON string Facet writes (`render json:`,
+  `to_json`, `JSON.generate`, cable frames) escapes `<`, `>`, `&` as
+  `< > &` and U+2028/U+2029, as Rails' to_json does, so
+  `<script>var d = <%== @post.to_json %></script>` cannot be closed by a
+  `</script>` in the data. `json_escape(s)` does the same for JSON from
+  elsewhere.
+* `link_to`, the block form and `button_to` turn `javascript:`,
+  `vbscript:` and `data:` URLs into `#` (whitespace and control bytes
+  inside the scheme are ignored, as browsers do). Rails leaves this to the
+  app; Phoenix refuses it too.
+* `button_to confirm:` writes the message as a JSON string literal inside
+  the handler: HTML escaping alone let `');alert(1);('` out, since the
+  browser decodes `&#39;` before running the handler.
+* Attribute names from a Hash (`tag_attributes`, `link_to` extras, `data:`
+  and `aria:` keys) are dropped unless they are valid names, so a key from
+  user data cannot add `onmouseover=`.
+* The `Sanitizer` (`sanitize`) is an allowlist; URL attributes must be
+  relative or http/https/mailto/tel.
+* Memory safety: the C escapers decline (and the Ruby path copies first)
+  when the source lies inside the destination buffer (`out << h(out)`),
+  where growing the buffer could free the source mid-copy.

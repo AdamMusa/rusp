@@ -156,4 +156,37 @@ class SecurityTest < Facet::TestCase
     buf << full.byteslice(i, full.bytesize - i).to_s if i < full.bytesize
     assert_equal "/next", pr.parse(buf, pr.next_off).path
   end
+
+  # ---- views: XSS through JSON, URLs and attribute names ------------------------
+
+  def test_json_is_safe_inside_script
+    j = JSON.generate({ "a" => "</script><b>&\u2028\u2029\u201c" })
+    assert_equal "{\"a\":\"\\u003c/script\\u003e\\u003cb\\u003e\\u0026\\u2028\\u2029\u201c\"}", j
+    assert_equal "</script><b>&\u2028\u2029\u201c", JSON.parse(j)["a"]
+    assert_equal "\"a\\u003cb\"", JSON.quote("a<b")
+    assert_equal "x\\u003c/script\\u003e", Facet.json_escape("x</script>")
+  end
+
+  def test_script_urls_never_reach_href
+    assert_equal "#", Facet.safe_href("javascript:alert(1)")
+    assert_equal "#", Facet.safe_href(" JaVa\tScRiPt:alert(1)")
+    assert_equal "#", Facet.safe_href("data:text/html,<script>x</script>")
+    assert_equal "#", Facet.safe_href("vbscript:x")
+    assert_equal "https://example.com/a:b", Facet.safe_href("https://example.com/a:b")
+    assert_equal "/posts/1", Facet.safe_href("/posts/1")
+  end
+
+  def test_attribute_names_from_data_are_dropped
+    out = Facet.tag_attributes({ "x onmouseover=alert(1) y" => "1", "class" => "a", "data" => { "ok" => "1", "a b" => "2" } })
+    refute out.include?("onmouseover")
+    refute out.include?("data-a b")
+    assert out.include?("class=\"a\"")
+    assert out.include?("data-ok=\"1\"")
+  end
+
+  def test_escaping_a_buffer_into_itself
+    out = +"<a&b>"
+    Facet::Escape.html_into(out, out)
+    assert_equal "<a&b>&lt;a&amp;b&gt;", out
+  end
 end

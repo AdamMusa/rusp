@@ -309,3 +309,16 @@ class SlowBodyTest < Minitest::Test
     assert_match(/size=#{body.bytesize} sum=#{body.sum}/, r)
   end
 end
+
+class ViewXssTest < Minitest::Test
+  include Http
+
+  def test_link_to_neutralizes_script_urls_and_confirm_is_js_safe
+    q = URI.encode_www_form("url" => "javascript:alert(document.cookie)", "c" => "');alert(1);('")
+    body = get("/links?#{q}").body
+    refute_match(/javascript:/i, body)
+    assert_match(/href="#"/, body)
+    # the message is a JSON string literal (HTML-escaped): no way out of it
+    assert_includes body, "return confirm(&quot;&#39;);alert(1);(&#39;&quot;)"
+  end
+end

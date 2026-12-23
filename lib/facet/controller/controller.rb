@@ -744,20 +744,34 @@ module Facet
       Facet.raw(text)
     end
 
+    # JSON text made safe to embed in HTML / <script> (ERB::Util.json_escape):
+    # < > & and U+2028/U+2029 as \u escapes. (Facet's own JSON already
+    # escapes them; this is for JSON from elsewhere.)
+    def json_escape(s)
+      Facet.json_escape(s.to_s)
+    end
+
     def link_to(text, url, class: nil, method: nil, **attrs)
-      href = url.is_a?(Record) ? Facet.path_for(url) : url.to_s
+      href = Facet.safe_href(url.is_a?(Record) ? Facet.path_for(url) : url.to_s)
       css = binding.local_variable_get(:class)
       extra = css ? " class=\"#{Facet.escape_html(css.to_s)}\"" : ""
-      attrs.each { |k, v| extra += " #{k.to_s.tr("_", "-")}=\"#{Facet.escape_html(v.to_s)}\"" }
+      attrs.each do |k, v|
+        an = k.to_s.tr("_", "-")
+        extra += " #{an}=\"#{Facet.escape_html(v.to_s)}\"" if Facet.attr_name_ok?(an)
+      end
       Facet.raw("<a href=\"#{Facet.escape_html(href)}\"#{extra}>#{Facet.out(text)}</a>")
     end
 
     # A one-button form: button_to "Delete", post_path(@post), method: :delete
     def button_to(text, url, method: :post, confirm: nil)
-      href = url.is_a?(Record) ? Facet.path_for(url) : url.to_s
+      href = Facet.safe_href(url.is_a?(Record) ? Facet.path_for(url) : url.to_s)
       m = method.to_s.downcase
-      override = m == "post" ? "" : "<input type=\"hidden\" name=\"_method\" value=\"#{m}\">"
-      onsubmit = confirm ? " onsubmit=\"return confirm('#{Facet.escape_html(confirm.to_s)}')\"" : ""
+      override = m == "post" ? "" : "<input type=\"hidden\" name=\"_method\" value=\"#{Facet.escape_html(m)}\">"
+      # The message is a JavaScript string inside an HTML attribute: JSON
+      # (quotes, backslashes, < > & escaped), then HTML-escaped. HTML
+      # escaping alone let `');alert(1);('` out (the browser decodes &#39;
+      # back to ' before running the handler).
+      onsubmit = confirm ? " onsubmit=\"return confirm(#{Facet.escape_html(JSON.generate(confirm.to_s))})\"" : ""
       Facet.raw("<form class=\"button_to\" method=\"post\" action=\"#{Facet.escape_html(href)}\"#{onsubmit}>#{override}" \
                 "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{form_authenticity_token}\">" \
                 "<button type=\"submit\">#{Facet.escape_html(text.to_s)}</button></form>")
@@ -823,6 +837,37 @@ module Facet
     pattern = NAMED_ROUTES[name]
     raise NameError, "undefined route helper #{name}_path / #{name}_url (no route is named #{name.inspect})" if pattern.nil?
     Facet.fill_route(pattern, args)
+  end
+
+  #: (String) -> String
+  def self.json_escape(s)
+    s.gsub("&", "\\u0026").gsub(">", "\\u003e").gsub("<", "\\u003c").gsub("\u2028", "\\u2028").gsub("\u2029", "\\u2029")
+  end
+
+  # An href that cannot run script: javascript:, vbscript: and data: URLs
+  # (a user's "website" field rendered with link_to) become "#". Browsers
+  # ignore ASCII whitespace and control characters inside the scheme.
+  #: (String) -> String
+  def self.safe_href(u)
+    return u unless u.include?(":")
+    t = u.gsub(/[\x00-\x20]/, "").downcase
+    return "#" if t.start_with?("javascript:") || t.start_with?("vbscript:") || t.start_with?("data:")
+    u
+  end
+
+  # Can this be an HTML attribute name? (No whitespace, quotes, <, >, /,
+  # = or control bytes: a key taken from user data would add attributes.)
+  #: (String) -> bool
+  def self.attr_name_ok?(k)
+    n = k.bytesize
+    return false if n == 0
+    i = 0
+    while i < n
+      c = k.getbyte(i).to_i
+      return false if c <= 32 || c == 34 || c == 39 || c == 47 || c == 60 || c == 61 || c == 62 || c == 127
+      i += 1
+    end
+    true
   end
 
   # Is `url` a path on this site, or an absolute URL whose authority is
