@@ -18,6 +18,16 @@ module Facet
     attr_accessor :rate_limits
     attr_accessor :rescues
     attr_reader :rescue_ids #: Array[Integer]
+    # Segment constraints (`constraints: { id: /\d+/ }`): checked only for
+    # routes that have them (`constrained`); a route that shares a trie
+    # node and verb with a constrained one is its `alt`, tried next.
+    attr_accessor :constrained #: bool
+    attr_accessor :constraint_keys #: Array[String]
+    attr_accessor :constraint_res #: Array[Regexp]
+    attr_accessor :alt #: Facet::Route?
+    # `get "/old", to: redirect("/new/%{id}", status: 301)`
+    attr_accessor :redirect_to #: String
+    attr_accessor :redirect_status #: Integer
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -48,10 +58,54 @@ module Facet
       @rescues = []
       @rescue_ids = [0]
       @rescue_ids.pop
+      @constrained = false
+      @constraint_keys = [""]
+      @constraint_keys.pop
+      @constraint_res = [/x/]
+      @constraint_res.pop
+      @alt = nil
+      @redirect_to = ""
+      @redirect_status = 301
     end
 
     def to_s
-      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{@controller_path}##{@action}"
+      target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
+      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target}"
+    end
+
+    # Does path[0, len] satisfy this route's segment constraints? (Only
+    # asked of constrained routes.) Each constrained segment must match
+    # its pattern as a whole, as in Rails.
+    #: (String, Integer) -> bool
+    def constraints_match?(path, len)
+      segs = path[0, len].to_s.split("/")
+      psegs = @pattern.split("/")
+      i = 0
+      while i < psegs.size
+        ps = psegs[i]
+        if ps.start_with?(":")
+          k = ps[1..].to_s
+          j = @constraint_keys.index(k)
+          if j
+            v = Params.unescape(segs[i].to_s)
+            m = v.match(@constraint_res[j.to_i])
+            return false if m.nil? || m[0] != v
+          end
+        end
+        i += 1
+      end
+      true
+    end
+  end
+
+  # What `redirect("/new")` returns inside Facet.routes.
+  class RouteRedirect
+    attr_reader :target #: String
+    attr_reader :status #: Integer
+
+    def initialize(target, status)
+      @target = target
+      @status = status
     end
   end
 
@@ -126,6 +180,12 @@ module Facet
       @module_scope = []
       @resource_stack = []
       @member_mode = []
+      @as_scope = [""]
+      @as_scope.pop
+      @constraint_scope = []
+      @concerns = {}
+      @shallow = [false]
+      @shallow.pop
     end
 
     # ---- the DSL ----------------------------------------------------------
@@ -133,6 +193,8 @@ module Facet
     def draw(&block)
       instance_eval(&block)
       add_health_route
+      op = $facet_openapi_path # Facet.openapi (facet/support/openapi)
+      add("GET", op.to_s, "facet/openapi#show", nil) if !op.nil? && !op.to_s.empty? && !@static_get.key?(op.to_s)
       self
     end
 
@@ -173,69 +235,140 @@ module Facet
       @spa
     end
 
-    def root(to)
-      add("GET", "/", to, "root")
+    # `root "pages#home"` or `root to: "pages#home"`
+    def root(target = nil, to: nil)
+      add("GET", "/", (to || target).to_s, "root")
     end
 
-    def get(path, to: nil, as: nil);    map("GET", path, to, as); end
-    def post(path, to: nil, as: nil);   map("POST", path, to, as); end
-    def put(path, to: nil, as: nil);    map("PUT", path, to, as); end
-    def patch(path, to: nil, as: nil);  map("PATCH", path, to, as); end
-    def delete(path, to: nil, as: nil); map("DELETE", path, to, as); end
+    def get(path, to: nil, as: nil, constraints: nil);    map("GET", path, to, as, constraints); end
+    def post(path, to: nil, as: nil, constraints: nil);   map("POST", path, to, as, constraints); end
+    def put(path, to: nil, as: nil, constraints: nil);    map("PUT", path, to, as, constraints); end
+    def patch(path, to: nil, as: nil, constraints: nil);  map("PATCH", path, to, as, constraints); end
+    def delete(path, to: nil, as: nil, constraints: nil); map("DELETE", path, to, as, constraints); end
 
-    # `match "/x", to: "a#b", via: [:get, :post]`
-    def match(path, to: nil, via: [:get], as: nil)
-      via.each { |v| map(v.to_s.upcase, path, to, as) }
+    # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb)
+    def match(path, to: nil, via: [:get], as: nil, constraints: nil)
+      verbs = via.is_a?(Array) ? via.map(&:to_s) : [via.to_s]
+      verbs = %w[get post put patch delete] if verbs == ["all"]
+      verbs.each { |v| map(v.upcase, path, to, as, constraints) }
     end
 
-    def namespace(name, &block)
-      @path_scope.push("/" + name.to_s)
+    # `get "/old", to: redirect("/new")`; `%{name}` takes a path segment:
+    # `get "/stories/:name", to: redirect("/articles/%{name}", status: 302)`.
+    def redirect(target, status: 301)
+      RouteRedirect.new(target.to_s, status.to_i)
+    end
+
+    # `namespace :admin do ... end`: path, controller module and helper prefix.
+    def namespace(name, path: nil, as: nil, &block)
+      @path_scope.push(normalize(path.nil? ? name.to_s : path.to_s))
       @module_scope.push(name.to_s)
+      @as_scope.push(as.nil? ? name.to_s : as.to_s)
       instance_eval(&block)
+      @as_scope.pop
       @module_scope.pop
       @path_scope.pop
     end
 
-    def scope(path, &block)
-      @path_scope.push(normalize(path))
+    # `scope "/v1" do`, `scope path: "/v1", module: "v1", as: "v1" do`
+    def scope(spath = nil, path: nil, as: nil, constraints: nil, **opts, &block)
+      pth = path.nil? ? spath : path
+      mod = opts[:module]
+      @path_scope.push(pth.nil? ? "" : normalize(pth))
+      @module_scope.push(mod.to_s) unless mod.nil?
+      @as_scope.push(as.to_s) unless as.nil?
+      @constraint_scope.push(constraints) unless constraints.nil?
       instance_eval(&block)
+      @constraint_scope.pop unless constraints.nil?
+      @as_scope.pop unless as.nil?
+      @module_scope.pop unless mod.nil?
       @path_scope.pop
     end
 
-    # `resources :posts, only: [:index, :show] do ... end`
-    def resources(name, only: nil, except: nil, &block)
+    # `constraints(id: /\d+/) do ... end`: every route inside.
+    def constraints(cons, &block)
+      @constraint_scope.push(cons)
+      instance_eval(&block)
+      @constraint_scope.pop
+    end
+
+    # `concern :commentable do resources :comments end`, then
+    # `resources :posts, concerns: :commentable` or `concerns :commentable`.
+    def concern(name, &block)
+      @concerns[name.to_s] = block
+    end
+
+    def concerns(*names)
+      names.flatten.each do |n|
+        blk = @concerns[n.to_s]
+        raise ArgumentError, "no routing concern named #{n} (declare it with `concern :#{n} do ... end` first)" if blk.nil?
+        instance_eval(&blk)
+      end
+    end
+
+    # `resources :posts, only: [:index, :show] do ... end`; also path:,
+    # controller:, param:, as:, constraints:, concerns:, shallow: true.
+    def resources(name, only: nil, except: nil, path: nil, controller: nil, param: nil, as: nil, constraints: nil,
+                  concerns: nil, shallow: false, &block)
       plural = name.to_s
       singular = Inflect.singularize(plural)
-      ctrl = controller_for(plural)
-      base = scoped_path("/" + plural)
+      hname = as.nil? ? plural : as.to_s
+      hsing = as.nil? ? singular : Inflect.singularize(as.to_s)
+      ctrl = controller.nil? ? controller_for(plural) : controller_for(controller.to_s)
+      seg = "/" + (path.nil? ? plural : path.to_s.delete_prefix("/"))
+      key = param.nil? ? "id" : param.to_s
+      base = scoped_path(seg)
+      # shallow: member routes leave the parents out of the path
+      sh = shallow || (!@shallow.empty? && @shallow.last)
+      member_base = sh && !@resource_stack.empty? ? shallow_path(seg) : base
       acts = pick(RESOURCE_ACTIONS, only, except)
       acts.each do |a|
         case a
-        when :index   then add("GET",    base,                  ctrl + "#index",   plural)
-        when :create  then add("POST",   base,                  ctrl + "#create",  nil)
-        when :new     then add("GET",    base + "/new",         ctrl + "#new",     "new_" + singular)
-        when :show    then add("GET",    base + "/:id",         ctrl + "#show",    singular)
-        when :edit    then add("GET",    base + "/:id/edit",    ctrl + "#edit",    "edit_" + singular)
+        when :index   then add("GET",    base,                       ctrl + "#index",   hname, constraints)
+        when :create  then add("POST",   base,                       ctrl + "#create",  nil, constraints)
+        when :new     then add("GET",    base + "/new",              ctrl + "#new",     "new_" + hsing, constraints)
+        when :show    then add("GET",    member_base + "/:" + key,   ctrl + "#show",    hsing, constraints, member_base != base)
+        when :edit    then add("GET",    member_base + "/:" + key + "/edit", ctrl + "#edit", "edit_" + hsing, constraints, member_base != base)
         when :update
-          add("PATCH", base + "/:id", ctrl + "#update", nil)
-          add("PUT",   base + "/:id", ctrl + "#update", nil)
-        when :destroy then add("DELETE", base + "/:id",         ctrl + "#destroy", nil)
+          add("PATCH", member_base + "/:" + key, ctrl + "#update", nil, constraints)
+          add("PUT",   member_base + "/:" + key, ctrl + "#update", nil, constraints)
+        when :destroy then add("DELETE", member_base + "/:" + key,   ctrl + "#destroy", nil, constraints)
         end
       end
-      if block
-        @resource_stack.push([plural, singular, ctrl])
-        @path_scope.push("/" + plural + "/:" + singular + "_id")
-        instance_eval(&block)
+      if block || !concerns.nil?
+        # children of a shallow-nested resource nest under its shallow path
+        child = member_base == base ? seg + "/:" + singular + "_id" : "\0" + member_base + "/:" + singular + "_id"
+        @resource_stack.push([plural, singular, ctrl, seg, key, member_base, child])
+        @path_scope.push(child)
+        @shallow.push(sh)
+        @constraint_scope.push(constraints) unless constraints.nil?
+        unless concerns.nil?
+          list = concerns.is_a?(Array) ? concerns : [concerns]
+          list.each { |c| self.concerns(c) }
+        end
+        instance_eval(&block) if block
+        @constraint_scope.pop unless constraints.nil?
+        @shallow.pop
         @path_scope.pop
         @resource_stack.pop
       end
     end
 
     # Singular resource: `resource :profile` (no :id, no index).
-    def resource(name, only: nil, except: nil)
+    def resource(name, only: nil, except: nil, path: nil, controller: nil, &block)
       singular = name.to_s
-      ctrl = controller_for(Inflect.pluralize(singular))
-      base = scoped_path("/" + singular)
+      ctrl = controller.nil? ? controller_for(Inflect.pluralize(singular)) : controller_for(controller.to_s)
+      base = scoped_path("/" + (path.nil? ? singular : path.to_s.delete_prefix("/")))
+      if block
+        child = "/" + (path.nil? ? singular : path.to_s.delete_prefix("/"))
+        @resource_stack.push([singular, singular, ctrl, child, "", base, child])
+        @path_scope.push(child)
+        @shallow.push(false)
+        instance_eval(&block)
+        @shallow.pop
+        @path_scope.pop
+        @resource_stack.pop
+      end
       pick(SINGULAR_ACTIONS, only, except).each do |a|
         case a
         when :show    then add("GET",    base,           ctrl + "#show",    singular)
@@ -255,10 +388,10 @@ module Facet
       @member_mode.push(true)
       @path_scope.pop
       top = @resource_stack.last
-      @path_scope.push("/" + top[0] + "/:id")
+      @path_scope.push("\0" + top[5] + (top[4].empty? ? "" : "/:" + top[4]))
       instance_eval(&block)
       @path_scope.pop
-      @path_scope.push("/" + top[0] + "/:" + top[1] + "_id")
+      @path_scope.push(top[6])
       @member_mode.pop
     end
 
@@ -267,10 +400,10 @@ module Facet
       @member_mode.push(true)
       @path_scope.pop
       top = @resource_stack.last
-      @path_scope.push("/" + top[0])
+      @path_scope.push(top[3])
       instance_eval(&block)
       @path_scope.pop
-      @path_scope.push("/" + top[0] + "/:" + top[1] + "_id")
+      @path_scope.push(top[6])
       @member_mode.pop
     end
 
@@ -332,9 +465,15 @@ module Facet
 
     private
 
-    def map(verb, path, to, as)
+    def map(verb, path, to, as, cons = nil)
       top = @resource_stack.last
       p = path.to_s
+      if to.is_a?(RouteRedirect)
+        r = add(verb, scoped_path(normalize(p)), "facet/redirect#show", as.nil? ? nil : as.to_s, cons)
+        r.redirect_to = to.target
+        r.redirect_status = to.status
+        return r
+      end
       target = to
       if target.nil?
         # `get :preview` inside member/collection -> posts#preview
@@ -343,16 +482,52 @@ module Facet
       elsif !@module_scope.empty? && !target.include?("/")
         target = @module_scope.join("/") + "/" + target
       end
-      add(verb, scoped_path(normalize(p)), target, as.nil? ? nil : as.to_s)
+      add(verb, scoped_path(normalize(p)), target.to_s, as.nil? ? nil : as.to_s, cons)
     end
 
-    def add(verb, pattern, target, name)
+    # The path of a shallow member route: the scopes outside every
+    # resource (namespace, scope) + this resource's segment.
+    def shallow_path(seg)
+      depth = @path_scope.size - @resource_stack.size
+      (depth > 0 ? @path_scope[0, depth].to_a.join : "") + seg
+    end
+
+    def add(verb, pattern, target, name, cons = nil, shallow_member = false)
       hash = target.index("#")
       raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
+      apply_constraints(route, cons)
       @routes << route
       nm = name.to_s
-      nm = @module_scope.join("_") + "_" + nm if !nm.empty? && !@module_scope.empty? # api_notes_path
+      unless nm.empty?
+        prefix = @as_scope.reject(&:empty?)
+        # the short (Facet 0.1) names, first come: "comments" for nested
+        # comments, "admin_new_user" in a namespace
+        short = prefix.empty? ? nm : prefix.join("_") + "_" + nm
+        NAMED_ROUTES[short] = pattern unless NAMED_ROUTES.key?(short)
+        # Rails' names: nested resources carry their parents (post_comments,
+        # new_post_comment); shallow member routes do not (comment).
+        if !shallow_member && !@resource_stack.empty? && nm != "root"
+          parents = @resource_stack.map { |t| t[1] }.join("_")
+          nm = if nm.start_with?("new_")
+                 "new_" + parents + "_" + nm.delete_prefix("new_")
+               elsif nm.start_with?("edit_")
+                 "edit_" + parents + "_" + nm.delete_prefix("edit_")
+               else
+                 parents + "_" + nm
+               end
+        end
+        unless prefix.empty?
+          pre = prefix.join("_")
+          nm = if nm.start_with?("new_")
+                 "new_" + pre + "_" + nm.delete_prefix("new_")
+               elsif nm.start_with?("edit_")
+                 "edit_" + pre + "_" + nm.delete_prefix("edit_")
+               else
+                 pre + "_" + nm # api_notes_path
+               end
+        end
+      end
       NAMED_ROUTES[nm] = pattern if !nm.empty? && !NAMED_ROUTES.key?(nm)
       if pattern.include?(":") || pattern.include?("*")
         node = @root
@@ -376,7 +551,13 @@ module Facet
           end
           i += 1
         end
-        node.routes[verb] = route
+        prev = node.routes[verb]
+        if prev && prev.constrained
+          prev = prev.alt while prev.alt # first declared wins; this one is tried when the others' constraints fail
+          prev.alt = route
+        else
+          node.routes[verb] = route
+        end
       else
         idx = @routes.size - 1
         @static[verb + " " + pattern] = idx
@@ -394,6 +575,7 @@ module Facet
       if pos >= len # no segment left
         r = node.routes[verb]
         r = node.routes["GET"] if r.nil? && verb == "HEAD"
+        r = r.alt while r && r.constrained && !r.constraints_match?(path, len)
         return r
       end
       e = path.byteindex("/", pos)
@@ -430,9 +612,13 @@ module Facet
       p
     end
 
+    # The scope's path + p. An entry starting with "\0" replaces what comes
+    # before it (shallow and member routes carry their full path).
     def scoped_path(p)
       return p if @path_scope.empty?
-      full = @path_scope.join + (p == "/" ? "" : p)
+      start = 0
+      @path_scope.each_with_index { |e, i| start = i if e.start_with?("\0") }
+      full = @path_scope[start, @path_scope.size - start].to_a.join.delete_prefix("\0") + (p == "/" ? "" : p)
       full.empty? ? "/" : full
     end
 
@@ -440,7 +626,26 @@ module Facet
       @module_scope.empty? ? plural : @module_scope.join("/") + "/" + plural
     end
 
+    # Route + the `constraints:` given here and by enclosing blocks.
+    def apply_constraints(route, cons)
+      all = @constraint_scope.dup
+      all << cons unless cons.nil?
+      return if all.empty?
+      keys = route.param_keys
+      all.each do |c|
+        c.each do |k, re|
+          ks = k.to_s
+          next unless keys.include?(ks)
+          route.constraint_keys << ks
+          route.constraint_res << re
+          route.constrained = true
+        end
+      end
+    end
+
     def pick(all, only, except)
+      only = [only] if !only.nil? && !only.is_a?(Array)
+      except = [except] if !except.nil? && !except.is_a?(Array)
       if only
         o = only.map(&:to_s)
         all.select { |a| o.include?(a.to_s) }

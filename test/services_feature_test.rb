@@ -4,8 +4,10 @@
 # queued), notifications (database, mail, broadcast), instrumentation,
 # queues/priorities/unique jobs/retries/discards/callbacks, the jobs
 # dashboard, the scheduler (at most once per tick across a runner crash,
-# time zones, overlap prevention), presence across worker processes, and
-# the SQLite cache shared by every worker.
+# time zones, overlap prevention), presence across worker processes, the
+# SQLite cache shared by every worker, job batches, outgoing webhooks and
+# the webhook / Slack / custom notification channels (against a receiver
+# in this process that checks the signatures).
 #
 #   ruby test/services_feature_test.rb [examples/services/bin/services]
 #
@@ -21,6 +23,7 @@ require "securerandom"
 require "base64"
 require "digest"
 require "uri"
+require "openssl"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/services")
@@ -44,12 +47,47 @@ if services_stale?
 end
 
 PORT = (ENV["FACET_TEST_PORT"] || (8460 + rand(30))).to_i
+HOOK_PORT = PORT + 1
 DIR = Dir.mktmpdir("facet-services")
+
+# The other end of outgoing webhooks: records every request; /flaky
+# answers 500 the first time.
+module HookReceiver
+  REQUESTS = []
+  FLAKY = { "n" => 0 }
+  SERVER = TCPServer.new("127.0.0.1", HOOK_PORT)
+  Thread.new do
+    loop do
+      c = SERVER.accept
+      begin
+        verb, target = c.gets.to_s.split(" ")
+        headers = {}
+        while (h = c.gets) && h != "\r\n"
+          k, v = h.split(":", 2)
+          headers[k.downcase] = v.to_s.strip
+        end
+        body = headers["content-length"] ? c.read(headers["content-length"].to_i) : ""
+        code = 200
+        if target == "/flaky"
+          FLAKY["n"] += 1
+          code = 500 if FLAKY["n"] == 1
+        end
+        REQUESTS << { "verb" => verb, "path" => target, "headers" => headers, "body" => body, "code" => code }
+        c.write("HTTP/1.1 #{code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+      rescue StandardError => e
+        warn "hook receiver: #{e.message}"
+      ensure
+        c.close
+      end
+    end
+  end
+end
 LOG = File.join(DIR, "server.log")
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
                          "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_LOG_SQL" => "1",
-                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance" },
+                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks",
+                         "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -646,6 +684,74 @@ class ServicesTest < Minitest::Test
   end
 
   # ---- last: rate limit -------------------------------------------------------------------------
+
+  # ---- job batches ---------------------------------------------------------------------
+
+  def batch_status(id)
+    json("Get", "/api/demo/batch/#{id}")
+  end
+
+  def test_batch_success_runs_on_success_and_on_complete
+    id = json("Post", "/api/demo/batch?n=3")["id"]
+    st = wait_for("batch #{id} to finish") { b = batch_status(id); b["runs"].size >= 2 ? b : nil }
+    assert_equal 3, st["items"]
+    assert_equal({ "total_jobs" => 3, "pending_jobs" => 0, "failed_jobs" => 0, "progress" => 100, "finished" => true },
+                 st["batch"].slice("total_jobs", "pending_jobs", "failed_jobs", "progress", "finished"))
+    assert_equal ["batch:success:#{id}:L", "batch:complete:#{id}"].sort, st["runs"].sort, "callbacks get the batch's args"
+  end
+
+  def test_batch_failure_runs_on_failure_and_on_complete_but_not_on_success
+    id = json("Post", "/api/demo/batch?n=3&fail=2")["id"]
+    st = wait_for("batch #{id} to finish") { b = batch_status(id); b["batch"]["finished"] && b["runs"].size >= 2 ? b : nil }
+    sleep 0.5
+    st = batch_status(id)
+    assert_equal 2, st["items"]
+    assert_equal 1, st["batch"]["failed_jobs"]
+    assert_equal ["batch:complete:#{id}", "batch:failure:#{id}"], st["runs"].sort
+  end
+
+  def test_batch_cancel
+    id = json("Post", "/api/demo/batch?n=4&slow=1")["id"]
+    st = json("Post", "/api/demo/batch/#{id}/cancel")["batch"]
+    assert_equal true, st["cancelled"]
+    st = wait_for("on_complete after cancel") { b = batch_status(id); b["runs"].include?("batch:complete:#{id}") ? b : nil }
+    assert st["items"] < 4, "waiting jobs were dropped"
+    refute st["runs"].any? { |r| r.start_with?("batch:success") }
+  end
+
+  # ---- webhooks and notification channels ------------------------------------------
+
+  def facet_signature_ok?(header, body, secret)
+    t = header[/t=(\d+)/, 1]
+    v = header[/v1=(\h+)/, 1]
+    !t.nil? && v == OpenSSL::HMAC.hexdigest("SHA256", secret, "#{t}.#{body}")
+  end
+
+  def test_notification_webhook_slack_and_custom_channels
+    _b, email = new_user("hooked")
+    r = json("Post", "/api/demo/hook?email=#{email}&text=ping")
+    assert_equal true, r["ok"]
+    assert_equal "ping -> #{email}", r["sms"], "the custom channel ran (now, notify_now)"
+    hook = wait_for("the webhook") { HookReceiver::REQUESTS.find { |q| q["path"] == "/hooks" && q["body"].include?(email) } }
+    assert_equal "POST", hook["verb"]
+    assert_equal "application/json", hook["headers"]["content-type"]
+    assert_equal "acme", hook["headers"]["x-tenant"]
+    assert_equal({ "event" => "hook.test", "text" => "ping", "user" => email }, JSON.parse(hook["body"]))
+    assert facet_signature_ok?(hook["headers"]["facet-signature"], hook["body"], "hook-secret"), "signed with the secret"
+    refute_nil hook["headers"]["facet-webhook-id"]
+    slack = wait_for("the slack message") { HookReceiver::REQUESTS.find { |q| q["path"] == "/slack" && q["body"].include?("ping") } }
+    msg = JSON.parse(slack["body"])
+    assert_equal "New: ping", msg["text"]
+    assert_equal "section", msg["blocks"][0]["type"]
+  end
+
+  def test_webhook_deliveries_are_retried_until_accepted
+    json("Post", "/api/demo/webhook?path=/flaky")
+    ok = wait_for("the retried delivery", 20) { HookReceiver::REQUESTS.select { |q| q["path"] == "/flaky" }.then { |l| l.size >= 2 ? l : nil } }
+    assert_equal [500, 200], ok.first(2).map { |q| q["code"] }
+    assert_equal ok[0]["headers"]["facet-webhook-id"], ok[1]["headers"]["facet-webhook-id"], "the same delivery id on retries"
+    assert facet_signature_ok?(ok[1]["headers"]["facet-signature"], ok[1]["body"], "hook-secret")
+  end
 
   def test_zz_sign_in_is_rate_limited
     codes = 14.times.map { Browser.new.sign_in("nobody@example.com", "x").code }

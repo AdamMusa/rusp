@@ -83,6 +83,38 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
   are added to `facet_jobs`); the job tables are created in the master
   before workers fork.
 
+### Batches
+
+```ruby
+batch = Facet::Batch.new("import", args: { "import_id" => 7 })
+          .add(ImportRowJob, "row" => 1)
+          .add(ImportRowJob, "row" => 2)
+          .on_success(ImportDoneJob)        # every job succeeded            (Laravel's then)
+          .on_failure(ImportFailedJob)      # the first job that failed for good (catch)
+          .on_complete(ImportCleanupJob)    # finished or cancelled, either way (finally)
+          .dispatch
+
+b = Facet::Batch.find(batch.id)
+b.total_jobs; b.pending_jobs; b.processed_jobs; b.failed_jobs; b.progress   # 0..100
+b.finished?; b.cancelled?; b.cancel; b.as_json; Facet::Batch.recent(20)
+
+class ImportRowJob < Facet::Job
+  def perform(args)
+    return if batch&.cancelled?     # batch / batch_id inside a job
+  end
+end
+```
+
+The batch and its jobs are written in one transaction (a runner never
+sees half a batch), in `facet_batches`. A job counts once: when it
+succeeds, or when it fails for good (its retries used up, or
+`discard_on`). When the last one is done the batch is finished: the
+success job runs if none failed, then the complete job; the failure job
+runs as soon as the first job fails. Callback jobs receive the batch's
+`args` plus `"batch_id"`. `cancel` deletes the jobs still waiting and runs
+the complete job. Retrying a dead job from the dashboard later does not
+change the counts.
+
 ### Dashboard
 
 In development (or with `FACET_JOBS_DASHBOARD=1`) the framework mounts:
@@ -205,6 +237,38 @@ user.notifications.first.data["body"]
 user.notifications.first.mark_as_read / read? / notification_type
 ```
 
+### More channels: webhooks, Slack, your own
+
+```ruby
+class OrderShipped < Facet::Notification
+  def via
+    [:database, :webhook, :slack, :sms]
+  end
+
+  def to_webhook        # a signed JSON POST (see "Outgoing webhooks")
+    webhook notifiable.webhook_url, { "event" => "order.shipped", "id" => @order.id }, secret: notifiable.webhook_secret
+  end
+
+  def to_slack          # a Slack incoming webhook
+    slack "Order #{@order.id} shipped", blocks: [{ "type" => "section", "text" => { "type" => "mrkdwn", "text" => "*Shipped*" } }]
+  end
+
+  def to_channel(name)  # the payload for channels registered by the app
+    { "to" => notifiable.phone, "text" => "Your order shipped" }
+  end
+end
+
+# config/app.rb
+Facet.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["to"], payload["text"]) }
+```
+
+* `:webhook` and `:slack` always deliver through the job runner (an HTTP
+  call each, retried). Slack's URL is `slack url:`, else the notifiable's
+  `slack_webhook_url` (define it in the model), else `SLACK_WEBHOOK_URL`.
+* A custom channel's block gets the notifiable and the payload (a Hash
+  that went through JSON); for queued notifications it runs in the job
+  runner (`NotificationChannelJob`), which finds the notifiable again by
+  class and id.
 * The `notifications` table comes from a framework migration (applied
   with the app's own).
 * The broadcast channel sends `{"type":"notification","id":..,"notification_type":..,"data":{..}}`
@@ -215,6 +279,25 @@ user.notifications.first.mark_as_read / read? / notification_type
   `deliver_now`, or `deliver_later` for queued notifications.
 * Queued notifications render their payloads when `notify` runs (so no
   object needs serializing) and are delivered by `NotificationDeliveryJob`.
+
+## Outgoing webhooks
+
+```ruby
+Facet::Webhook.deliver("https://example.com/hooks", { "event" => "order.paid", "id" => 5 },
+                       secret: ENV["HOOK_SECRET"].to_s, headers: { "X-Tenant" => "acme" })
+
+# the receiving side (in a Facet app; other frameworks check the same header)
+Facet::Webhook.verify(ENV["HOOK_SECRET"].to_s, request["facet-signature"], request.body)  # true / false
+```
+
+Deliveries are jobs (`WebhookDeliveryJob`, queue `webhooks`): JSON POSTed
+from the job runner, retried with exponential backoff (6 attempts) until
+the receiver answers 2xx. With a secret, each request carries
+`Facet-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">`
+(Stripe's scheme; `verify` refuses signatures older than five minutes,
+`tolerance:` changes it), and every request a `Facet-Webhook-Id` that
+stays the same across retries, so receivers can drop duplicates. Loaded
+only by apps that use `Facet::Webhook`, `to_webhook` or `to_slack`.
 
 ## Authorization
 
@@ -301,6 +384,53 @@ subscribers the leaves.
 `count(stream)` complete the API; `track_presence(key, meta, stream:)` in a
 channel ties an entry to that subscription explicitly.
 
+## Feature flags
+
+```ruby
+# config/app.rb
+Facet.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver
+Facet.feature(:dark_mode)                                          # off unless switched on
+Facet.feature(:search_v2, default: true)
+```
+
+```ruby
+Facet::Feature.active?(:new_checkout, current_user)
+feature_active?(:new_checkout)              # controllers and views: for current_user (feature_actor)
+feature_active_for?(:new_checkout, team)    # any actor: a record ("Team:3") or a String
+Facet::Feature.activate(:dark_mode)         # on for everyone
+Facet::Feature.activate(:dark_mode, user)   # on for one actor
+Facet::Feature.deactivate(:dark_mode, user) # off for one actor
+Facet::Feature.activate_percentage(:new_checkout, 25)
+Facet::Feature.forget(:dark_mode, user)     # drop one override (the global one without an actor)
+Facet::Feature.purge(:dark_mode)            # drop every override
+Facet::Feature.list                         # each flag with its global state and counts
+```
+
+```erb
+<% if feature_active?(:new_checkout) %><%= render "checkout/v2" %><% end %>
+```
+
+```
+$ bin/shop features                         # or `facet features` in development
+beta_dashboard           default off, resolver
+dark_mode                on, 1 actor override(s)
+new_checkout             default off, 25% of actors
+$ bin/shop features:enable dark_mode User:5
+$ bin/shop features:percentage new_checkout 50
+```
+
+Laravel Pennant's API surface, Flipper's gates. A flag is decided for an
+actor by the first of: an override for that actor; the global on/off
+override; the percentage of actors (SHA-256 of flag and actor, so an actor
+stays in as the percentage grows, and no actor is never in it); the
+resolver block; the default. Overrides live in `facet_features` (a
+framework migration) and so hold across workers, restarts and deploys.
+Each check is one indexed query; `feature_active?` memoizes per request.
+Nothing is cached in a worker's memory, so recycled or restarted workers
+never see stale flags.
+An undeclared flag raises (typos fail loudly). Resolver results are not
+stored: a resolver should be cheap and deterministic.
+
 ## Cache shared by all workers
 
 ```ruby
@@ -326,34 +456,136 @@ store gained `increment`/`decrement`/`exist?` too, so code runs on either.
 $ facet generate authentication
 ```
 
-Creates (Rails 8 style, server-rendered):
+Creates (Rails 8 / phx.gen.auth style, server-rendered, all of it code
+the app owns):
 
-* `User` (`email`, `password_digest`, PBKDF2 via `Facet::SecurePassword`,
-  email normalized, password length and confirmation validated) and
-  `Session` (one row per signed-in browser: user, random token, IP, user
-  agent) with their migrations.
+* `User` (`email`, `password_digest` (bcrypt via `Facet::SecurePassword`),
+  `email_confirmed_at`, the two-factor columns `otp_secret` (encrypted with
+  `encrypts`), `otp_required`, `otp_last_step`, `otp_recovery_codes`; email
+  normalized, password length and confirmation validated) and `Session`
+  (one row per signed-in browser: user, random token, IP, user agent) with
+  their migrations.
 * `app/controllers/concerns/authentication.rb`, included in
   `ApplicationController`: `current_user`, `authenticated?`,
   `require_authentication` (a before_action: redirects to `/sign_in` and
-  back afterwards), `start_new_session_for(user)`, `terminate_session`.
+  back afterwards), `require_confirmed_email` (Laravel's `verified`
+  middleware), `start_new_session_for(user, remember:)`, `terminate_session`.
   The browser holds the session token in a signed, HttpOnly, SameSite=Lax
-  cookie; signing in rotates the CSRF token.
+  cookie (Secure behind HTTPS); signing in rotates the CSRF token. A
+  session row older than 30 days is refused and deleted.
 * Sign up (`/sign_up`), sign in (`/sign_in`, rate limited: 10 attempts per
   3 minutes per IP, across workers), sign out (`DELETE /sign_out`).
-* Password reset: `/passwords/new` mails (`PasswordsMailer`, through the
-  job queue) a link with a signed token that expires after 15 minutes and
-  stops working once the password changes; resetting signs the user out
-  everywhere.
-* Views with CSRF-protected forms, and the routes.
+* **Remember me**: a checkbox on the sign-in form. Ticked, the cookie lasts
+  30 days; otherwise it ends with the browser session.
+* **Email confirmation**: sign-up mails (`AuthenticationMailer`, through the
+  job queue) a signed link valid for 3 days and bound to the address
+  (changing the email invalidates it). `GET /confirmations/:token`
+  confirms; `/confirmations/new` asks for another link (rate limited).
+  Unconfirmed users can sign in; put `before_action :require_confirmed_email`
+  on what needs a confirmed address. `user.email_confirmed?`,
+  `user.confirm_email!`.
+* **Password reset**: `/passwords/new` mails a link with a signed token that
+  expires after 15 minutes and stops working once the password changes;
+  resetting signs the user out everywhere and confirms the address.
+* **Two-factor sign-in (TOTP)**: `/two_factor` shows a QR code
+  (`Facet::QRCode`, an inline SVG) and the key for an authenticator app;
+  the first valid code turns it on and shows ten single-use recovery codes
+  (stored as SHA-256 digests). From then on the password alone leads to
+  `/two_factor/challenge`, which takes a code (each one is accepted once:
+  the last used time step is stored) or a recovery code, within 5 minutes
+  of the password. Turning it off asks for the password; new recovery codes
+  can be made at any time.
+* Views with CSRF-protected forms, the routes, and
+  `test/integration/authentication_test.rb`.
+
+Mailed links use `FACET_HOST` (e.g. `https://shop.example.com`) when set,
+so a forged `Host` header cannot point them elsewhere; set it in production
+(or restrict hosts with `FACET_HOSTS`).
 
 `require_authentication` is opt-in per controller
 (`before_action :require_authentication, except: [:index, :show]`), so
 existing pages keep working. WebSocket connections can authenticate with
 the same cookie (see `examples/services/app/channels/application_connection.rb`).
+`test/auth_feature_test.rb` generates an app, builds it and drives every
+flow over HTTP.
+
+### Sign in with GitHub, Google, ... (OAuth)
+
+```
+$ facet generate oauth github google      # after `facet generate authentication`
+```
+
+Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
+provider + uid) and `Identity` model, `has_many :identities` on `User`,
+`OauthController` with `GET /auth/:provider` and
+`GET /auth/:provider/callback`, "Sign in with ..." buttons on the sign-in
+page, and one line per provider in `config/app.rb`:
+
+```ruby
+Facet::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s
+Facet::OAuth.provider :acme, client_id: "...", client_secret: "...",      # any OAuth 2 / OpenID Connect provider
+                      authorize_url: "https://id.acme.test/oauth/authorize", token_url: "https://id.acme.test/oauth/token",
+                      userinfo_url: "https://id.acme.test/oauth/userinfo", scope: "openid email profile"
+```
+
+Presets: `github` (the primary address and its verified flag from
+`/user/emails`), `google`, `gitlab`, `microsoft` (OpenID Connect userinfo);
+every URL, the scope and the field names (`uid_field:`, `email_field:`,
+`name_field:`, `avatar_field:`) can be overridden. Register the app at the
+provider with the callback URL `https://YOUR-HOST/auth/<provider>/callback`
+(the host comes from `FACET_HOST`, else the request).
+
+The flow is the authorization-code grant with PKCE (S256) and a random
+`state`, both kept in the encrypted session between the two requests; a
+callback with a missing or different state, a provider error
+(`?error=access_denied`) or a failed token exchange goes back to the
+sign-in page with the reason. The callback then:
+
+1. signs in the user an existing identity belongs to;
+2. when someone is signed in, links the provider account to them (or
+   refuses, if it belongs to another user);
+3. links to the user with the same email address **only if the provider
+   says the address is verified** (no account takeover through an
+   unverified address), else
+4. creates a user (a random password; the address is confirmed when the
+   provider verified it, otherwise a confirmation mail goes out).
+
+Users with two-factor sign-in still go through `/two_factor/challenge`.
+In your own controllers: `redirect_to oauth_authorize_url(provider,
+callback_url), allow_other_host: true`, then `profile =
+oauth_profile(provider, callback_url)` (`uid`, `email`, `email_verified`,
+`name`, `avatar_url`, `access_token`, `raw`; raises `Facet::OAuth::Error`).
+The token and user requests go through `Facet::HTTP` (Facet's own TLS
+client) and block the worker for their duration. `test/auth_feature_test.rb`
+runs the whole flow against a fake GitHub that checks the PKCE verifier.
+
+### TOTP and QR codes in your own code
+
+```ruby
+secret = Facet::TOTP.random_secret                         # Base32, 160 bits
+Facet::TOTP.provisioning_uri(secret, user.email, issuer: "Shop")
+step = Facet::TOTP.verify(secret, params[:code], after: user.otp_last_step)  # nil, or the step to store
+codes = Facet::TOTP.recovery_codes                         # 10 x "xxxxx-xxxxx"
+stored = Facet::TOTP.digest_codes(codes)
+rest = Facet::TOTP.use_recovery_code(stored, params[:code]) # nil, or the remaining digests
+```
+
+```erb
+<%= qr_code_svg(@uri, size: 200) %>
+```
+
+`Facet::TOTP` is RFC 6238 (HMAC-SHA1, 6 digits, 30 s, one step of clock
+drift either side), checked against the RFC's vectors in
+`test/unit/auth_test.rb`. `Facet::QRCode` encodes byte mode at error
+correction level M, versions 1-40, choosing the mask by the standard's
+penalty rules. Both load only when the app mentions them.
+
+`flash.now[:notice] = "..."` sets a message for the page being rendered
+(not the next request), as in Rails.
 
 ## Not done (yet)
 
-* **Job batches** and multi-tenancy: not implemented.
+* Multi-tenancy: not implemented.
 * **Scheduler** entries run in the single job-runner process, between
   jobs: a long job delays the scheduler, and a tick that comes due while
   it runs is skipped (by design, at most once). Use job targets for heavy

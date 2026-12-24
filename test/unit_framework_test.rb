@@ -28,6 +28,9 @@ main << "require_relative #{File.join(ROOT, "lib/facet/testing/test_case").dump}
 main << "require_relative #{File.join(ROOT, "lib/facet/crypto/credentials").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}\n" # X25519, X.509 (test/unit/crypto_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/facet/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
+main << "require_relative #{File.join(ROOT, "lib/facet/auth/totp").dump}\n" # test/unit/auth_test.rb
+main << "require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}\n" # (Facet::S3 uses it)
+main << "require_relative #{File.join(ROOT, "lib/facet/storage/s3").dump}\n" # test/unit/storage_test.rb
 Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""

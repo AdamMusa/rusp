@@ -530,6 +530,35 @@ render json: { data: books.as_json, meta: books.pagination }
 A missing or junk page number means page 1; `paginates_per 10` in a model
 sets its default (25 otherwise).
 
+## Soft deletes
+
+```ruby
+class Member < ApplicationRecord
+  soft_deletes                       # needs a nullable datetime column: t.datetime :deleted_at
+  # soft_deletes column: :discarded_at
+end
+
+member.destroy            # UPDATE members SET deleted_at = <now>; destroy callbacks run
+member.deleted?           # true (trashed? too)
+Member.all, Member.find   # leave deleted rows out (find raises RecordNotFound)
+Member.with_deleted       # every row (with_trashed)
+Member.only_deleted       # the deleted ones (only_trashed)
+member.restore            # deleted_at = NULL (no callbacks, like update_column)
+Member.restore_all        # every deleted row back
+member.really_destroy!    # DELETE, with dependent: associations (force_destroy)
+```
+
+Laravel's `SoftDeletes` with the paranoia gem's names. `soft_deletes`
+becomes a `default_scope { where(deleted_at: nil) }` at build time, so
+everything a default scope does applies: associations and counts skip
+deleted rows, `unscoped` sees them, `Member.new` is not affected. A soft
+`destroy` runs the `before/around/after_destroy` and `after_destroy_commit`
+callbacks but leaves `dependent:` associations and counter caches alone (the
+row is still there); destroying a deleted record again does nothing.
+`with_deleted`/`only_deleted` are class methods (they drop the default
+scope, so call them first: `Member.only_deleted.where(...)`). Index the
+column (`add_index :members, :deleted_at`).
+
 ## Full-text search (SQLite FTS5)
 
 ```ruby
