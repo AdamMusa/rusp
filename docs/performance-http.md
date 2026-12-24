@@ -477,6 +477,84 @@ round):
 | 256 connections | 34.4k | 52.0k | 164 / 119 / 82 ms | 97 / 100 / 74 ms |
 | 1,000 connections | 49.7k | 47.3k | 194 / 160 / 205 ms | 268 / 169 / 151 ms |
 
+## Part 5: ramp-up, parked writes, the nice trap (2026-12-24, round 4)
+
+### The nice trap
+
+On macOS a process forked without exec runs its main thread at the
+scheduler priority the nice value leaves (31 - 5 = 26 under zsh's
+background nice), while the process that forked it, every exec'd server
+(C, Rust, Go, Bun) and every thread created later stay at 31 (`ps -M`; a
+two-line C fork shows it, and so does a CRuby fork's main thread, whose
+extra threads hide it in `ps -o pri`). Facet's workers are forked: on a
+busy machine their loops were the first to lose the core. Each worker
+now raises its thread's precedence by the nice value
+(`Native.facet_restore_priority`, `THREAD_PRECEDENCE_POLICY`), which
+gives it the priority of the process it was forked from and no more.
+Interleaved A/B from a niced shell (three rounds, medians):
+
+| | echo msg/s | echo µs/msg | fan-out to 100, µs/delivery |
+|---|--:|--:|--:|
+| before | 47,388 | 16.06 | 1.74 |
+| after | 86,805 | 10.09 | 1.28 |
+| Bun (same run) | 91,130 | 9.95 | 1.33 |
+
+### Worker ramp-up
+
+How many workers serve a cell, and when (`FACET_ELASTIC_LOG=1`, seconds
+from the load's start; the load generator measures from +1 s for 5 s).
+One run each, quiet machine (load average 6-14), the first ramp-up
+version of this round (probes judged at 400 ms, first step to four
+workers, on-demand workers forked up to the probe's target):
+
+| cell | on-demand workers | `FACET_WORKERS=8` | Rust |
+|---|---|---|--:|
+| page p1, 64 conns | 50.8k, p99 20.4 ms (2 at 0 s, 4-5 at +0.8, 7 at +1.8) | 69.4k, p99 3.3 ms (4-5 at +0.6, 5-6 at +1.6) | 62.9k, p99 2.8 ms |
+| CRUD show, 64 | 107.2k (4-5 at +1.7) | 101.0k (2-3) | 107.1k |
+| CRUD index, 64 | 63.0k (2-3) | 71.4k (4-5) | 67.8k |
+| page p1, 1,024 | 43.8k, p99 58.6 ms (7 at +3.6) | 47.9k, p99 46.2 ms (4-5) | 45.9k, p99 57.4 ms |
+| CRUD show, 1,024 | 83.9k (3-5) | 94.0k (5-6) | 99.5k |
+| CRUD index, 1,024 | 58.0k (8 at +2.3) | 64.9k (5-6) | 47.9k |
+
+Two things follow. On-demand workers cost the first cell 10-35%: workers
+forked inside the cell start cold, and doubling took three rounds of
+fork and warm-up to reach eight; the first saturation now forks every
+worker at once, and a loop saturated by heavy requests (40 µs or more of
+loop time per unit of work) or by 512 connections steps straight from
+one active worker to all of them. And even a fixed pool of eight ran
+five or six active workers in the page cells (its probes past five did
+not raise the rate by 15%, the load generator sharing the cores), and
+still beat Rust there. The interleaved A/B of the final version against
+Rust is in the results below.
+
+### Allocations and instructions per request
+
+Per request, `hello`, one loop, 3,200 requests 16 at a time on one
+connection (allocations counted by a build of the runtime with counters,
+no load):
+
+| | `/json` objects | buffers | `/users/42` objects | buffers |
+|---|--:|--:|--:|--:|
+| start of round (aced79f) | 5.07 | 2.00 | 10.07 | 3.00 |
+| after | 4.06 | 1.00 | 9.06 | 2.00 |
+
+The object and buffer that went are `render`'s `**rest` Hash: `facet
+build` writes a plain `render json: x` line as `facet_render_json(x)`,
+which does exactly what render's json path does (`render json: nil` and
+calls inside a template still go through render). The implicit render's
+template name is made once per route (`Route#view_name`), and
+`Params.parse_query` walks the query by offset (one slice per name and
+value; for `?page=3` three allocations where there were about eight).
+
+A trap found on the way: while write parking (now the data agent's)
+was in the event loop, its `Fiber.new do ... end` in a method called
+from `process` raised GET requests to 7.13 objects (from 5.07) and
+`/json` p16 to 11,430 instructions (from 10,005), though no GET ever ran
+in a Fiber; taking it out brought them back (4.06 with this round's
+other changes). The likely cause is the block's captured locals; a hook
+there should keep its block in a method the common path never enters,
+and be checked with the allocation counter.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
