@@ -18,7 +18,11 @@ BIN = File.expand_path(ARGV.shift || "examples/chat/bin/chat")
 PORT = (ENV["FACET_TEST_PORT"] || (7700 + rand(200))).to_i
 DIR = Dir.mktmpdir("facet-chat")
 LOG = File.join(DIR, "server.log")
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "chat.sqlite3"),
+# FACET_WORKER_SOCKETS=2: a worker with two WebSockets is full and the next
+# one accepts (elastic workers would otherwise put every socket of this
+# light load on one worker), so sockets do spread over the four workers.
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "FACET_WORKER_SOCKETS" => "2",
+                         "DATABASE_PATH" => File.join(DIR, "chat.sqlite3"),
                          "FACET_ENV" => "production", "SECRET_KEY_BASE" => "y" * 64 },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(10) do

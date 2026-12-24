@@ -118,6 +118,19 @@ func next(c *websocket.Conn) (payload, error) {
 	}
 }
 
+// Opens and subscribes every connection, at most 64 handshakes at a time
+// (macOS caps a listen backlog at 128).
+func dialAll(cs []*websocket.Conn) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 64)
+	for i := range cs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) { defer wg.Done(); cs[i] = subscribed(); <-sem }(i)
+	}
+	wg.Wait()
+}
+
 func pct(l []time.Duration, p float64) time.Duration {
 	if len(l) == 0 {
 		return 0
@@ -140,14 +153,16 @@ func echo() {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	cs := make([]*websocket.Conn, *conns)
-	for i := range cs {
-		cs[i] = subscribed()
+	dialAll(cs)
+	lcap := 1 << 15
+	if *conns > 64 {
+		lcap = (1 << 21) / *conns
 	}
 	for _, c := range cs {
 		wg.Add(1)
 		go func(c *websocket.Conn) {
 			defer wg.Done()
-			local := make([]time.Duration, 0, 1<<15)
+			local := make([]time.Duration, 0, lcap)
 			defer func() { mu.Lock(); lats = append(lats, local...); mu.Unlock() }()
 			var id int64
 			for {
@@ -195,14 +210,11 @@ func fanout() {
 	body := strings.Repeat("x", *size)
 	s := *subs
 	cs := make([]*websocket.Conn, s)
-	var wgDial sync.WaitGroup
-	sem := make(chan struct{}, 64)
-	for i := range cs {
-		wgDial.Add(1)
-		sem <- struct{}{}
-		go func(i int) { defer wgDial.Done(); cs[i] = subscribed(); <-sem }(i)
+	dialAll(cs)
+	lcap := 4096
+	if s > 1000 {
+		lcap = (1 << 22) / s
 	}
-	wgDial.Wait()
 	pub := subscribed()
 	const ring = 1 << 16
 	var got [ring]atomic.Int64
@@ -216,7 +228,7 @@ func fanout() {
 		wg.Add(1)
 		go func(c *websocket.Conn) {
 			defer wg.Done()
-			local := make([]time.Duration, 0, 4096)
+			local := make([]time.Duration, 0, lcap)
 			defer func() { mu.Lock(); lats = append(lats, local...); mu.Unlock() }()
 			for {
 				p, err := next(c)

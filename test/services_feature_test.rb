@@ -83,7 +83,11 @@ module HookReceiver
   end
 end
 LOG = File.join(DIR, "server.log")
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
+# FACET_WORKER_SOCKETS=3: a worker with three WebSockets is full and the
+# next one accepts, so the presence test's sockets reach other workers
+# (elastic workers would otherwise keep this light load on one).
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "FACET_WORKER_SOCKETS" => "3",
+                         "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
                          "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_JOBS_PASSWORD" => "jobs-secret", "FACET_LOG_SQL" => "1",
                          "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks",

@@ -104,7 +104,9 @@ got = JSON.parse(payload) rescue nil
 check "echo reply is text", op == 1
 check "echo envelope", got && got["identifier"] == IDENT && got["message"]["action"] == "echo", payload
 check "echo keeps 64-bit integer exactly", payload.include?("1766400000123456789"), payload
-check "echo data re-serialized compactly", payload.include?(%("n":[1,2.5e3,true,null,{}])), payload
+# Compact (no spaces), and 2.5e3 read as a number: a server that keeps the
+# token (C), Ruby's 2500.0 and JavaScript's 2500 are all the same JSON value.
+check "echo data re-serialized compactly", payload.match?(/"n":\[1,(2\.5e3|2500\.0|2500),true,null,\{\}\]/), payload
 check "echo string escapes decoded consistently", got && got["message"]["body"] == "café \"q\" 😀", got && got["message"]["body"].inspect
 
 # Ping -> pong with the same payload.

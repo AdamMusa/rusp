@@ -157,6 +157,7 @@ module Facet
     # Symbol#name is the Symbol's own frozen String: no allocation.
     #: (untyped) -> String
     def self.key_s(key)
+      return key if key.is_a?(String) # a tag test; `to_s` dispatched on the class
       key.is_a?(Symbol) ? key.name : key.to_s
     end
 

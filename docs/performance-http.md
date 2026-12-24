@@ -218,6 +218,194 @@ Spinel can see the conflict it refuses to compile instead: `LiveView.sign`
 put the typed mount-params table inside a Hash of mixed values, and now
 copies it.
 
+## Part 3: elastic workers (2026-12-23)
+
+### What the profile said
+
+The non-pipelined cells were not limited by Facet's code: user time was
+1.7 µs of 13.5 µs per request. The rest was kernel, and it depended on how
+many worker processes shared the work, not on what each did. The hello app
+on `/json`, 64 connections, one A/B run per worker count, same session
+(`FACET_WORKERS=n`):
+
+| workers | p=1 req/s | p=1 µs CPU (user) | p=16 req/s | p=16 µs | WS echo msg/s | echo µs | fan-out/s, 1,000 subs |
+|--:|--:|--:|--:|--:|--:|--:|--:|
+| 1 | **133,573** | **7.08 (1.12)** | 1,153,125 | **0.86** | **124,333** | **7.8** | **764,699** |
+| 2 | 128,531 | 9.37 (1.43) | **1,692,965** | 1.12 | 124,172 | 7.8 | 221,870 |
+| 4 | 121,110 | 12.44 (1.88) | 1,683,907 | 1.54 | 116,963 | 12.5 | 320,408 |
+| 8 (default) | 114,365 | 14.64 (2.19) | 1,691,401 | 1.56 | 115,515 | 12.7 | 392,133 |
+
+One busy loop is twice as cheap per request as eight mostly idle ones,
+even in user time: each wake-up from `kevent` costs a syscall and a
+context switch that a busy loop spreads over many events, an idle core
+drops its clock and its caches (half the M2's cores are efficiency cores),
+and concurrent socket syscalls from many cores contend in the kernel. Bun
+wins its cells for this reason only: it is one thread. But one loop cannot
+use more than a core: pipelined, one worker stops at 1.15M req/s where two
+reach 1.69M.
+
+### The design (`lib/facet/server/elastic.rb`)
+
+The workers share a small board the master maps before it forks (next to
+the broadcast hub). Each worker publishes ten times a second its load (the
+share of the wall clock it did not spend waiting in `kevent`, so a loop
+that is ready but has no core still counts as busy), its HTTP and
+WebSocket connection counts and a work counter.
+
+* **K active workers, starting at 1.** The first live worker runs the
+  controller: when every active worker has been saturated (>= 85%) for
+  0.3 s it activates more and checks 0.6 s later that the work rate rose
+  by 15% (or 3% with every active worker still saturated). The first step
+  adds one worker; a step that scaled almost linearly (a CPU-bound app)
+  doubles the next one, so the page benchmark reaches eight workers in
+  about 1.5 s (1 -> 2 -> 4 -> 8) instead of seven steps. If the rate did
+  not rise, the limit was elsewhere (the client, the kernel) and it goes
+  back, waiting 5 s before the next try, doubling up to 30 s (at once when
+  the work rate moves by a third: a different load). When the
+  active workers could carry their load with one fewer for two seconds,
+  one is deactivated.
+* **Only active workers accept.** The others take the listener out of
+  their poller. A worker whose loop has not turned for 500 ms (one long
+  request, a blocking HTTP call) does not count, so the next one accepts
+  until it is back: an app that calls itself still works. A worker holding
+  16,384 WebSockets is full and the next one accepts instead
+  (`FACET_WORKER_SOCKETS`).
+* **HTTP connections move.** An idle keep-alive connection (nothing read
+  of a next request, nothing left to write) is passed to another worker
+  over a Unix datagram socket (`SCM_RIGHTS`, up to 64 descriptors per
+  message) and closed here; whatever the client sends next waits in the
+  socket for the new owner. Inactive workers hand their connections to the
+  active ones, and active workers even out their counts (which also fixes
+  the uneven accept spread of macOS described below). WebSockets stay
+  where they are: their channels live in the process.
+* **Fault tolerance is unchanged.** Every worker is still a supervised
+  process. A dead worker is not alive on the board, so the others take
+  its place at once (the master's notice of the death wakes them); a
+  stuck one stops counting after 500 ms. Descriptors in flight to a dead
+  worker wait in its inbox for its successor. Measured: `kill -9` of the
+  only accepting worker, next connection served 15 ms later.
+* `FACET_ELASTIC=0` turns it off (every worker accepts, as before);
+  `FACET_ELASTIC_LOG=1` logs every change.
+
+With the default eight workers, interleaved A/B against the previous tree
+(three rounds each, medians; the machine was shared, load average 10-17):
+
+| | p=1 µs/req | p=16 µs/req | WS echo µs/msg | fan-out µs/delivery (100 / 1,000 subs) |
+|---|--:|--:|--:|--:|
+| before | 14.99 | 1.76 | 13.2 | 1.93 / 2.13 |
+| elastic | **9.58** (−36%) | **1.32** (−25%) | **8.95** (−32%) | **1.35 / 1.49** (−30%) |
+
+Throughput in that busy session moved within the noise either way
+(p=1 101k vs 111k, p=16 1.44M vs 1.59M, echo 104k vs 105k, fan-out 532k
+vs 536k and 582k vs 610k): on a machine whose other work takes most cores,
+eight processes simply get more of the CPU than one or two. On a quiet
+machine the one-worker figures in the first table are what elastic
+workers reach.
+
+### One output buffer per loop
+
+Each connection used to own its output buffer, kept (cleared, at its
+grown capacity) between requests: 16 pipelined room pages doubled it up
+to 512 KB, and every connection that had ever carried such a burst held
+one. The memory work found 22 MB of a page worker's 28.6 MB live peak in
+these buffers. Responses are now built in one buffer per event loop, lent
+to the connection being answered; when the write completes the connection
+goes back to a shared, frozen empty String. Only a partial write (the
+socket's send buffer full) copies the rest into a buffer of the
+connection's own, which is dropped once drained. A WebSocket's handshake
+reply leaves the loop's buffer the same way.
+
+`examples/page`, 64 connections, 16 pipelined `/rooms/1` (tree of 8
+workers + master, measured during the load, two runs each): RSS 122.4 /
+122.6 MB before, 70.3 / 69.8 MB after; phys_footprint 93.0 / 93.0 MB
+before, 40.3 / 39.8 MB after; idle unchanged (34 MB RSS, 18 MB footprint).
+
+### One header without the Hash of all of them
+
+`request["cookie"]` (the session), `request["accept"]` and friends used to
+build a Hash of every header on first use. `Request#[]` now asks
+`Native.facet_header_find` for the one line it wants (CRLF-split lines,
+name before the first colon matched case-insensitively, last match wins,
+as the Hash did) and copies out only that value; `request.headers` still
+builds the Hash for code that wants all of them. A browser-like request
+with a cookie and two lookups: 2.25 µs -> 0.98 µs (microbenchmark). The
+result was checked against the Hash on 2,000 random header blocks
+(duplicates, missing colons, padding, non-UTF-8 bytes).
+
+### The event loop and SQLite: tail latency under the CRUD mix
+
+The CRUD benchmark's p99 (16.6 ms at 64 connections, 141 ms at 256, with
+connection resets at 256 and 1,024) came from three things:
+
+* **SQLite's busy wait.** A write that finds another process holding the
+  WAL write lock waits in SQLite's busy handler -- with the whole event
+  loop, so every other connection of that worker waits too. The vendored
+  SQLite is built without `HAVE_USLEEP`, and SQLite's default handler then
+  sleeps **one second** per retry (with it, 1, 2, 5, 10 ... ms), while the
+  lock is typically held for tens of microseconds. `facet_sq_busy_timeout`
+  now installs its own handler: 20 µs, doubling to at most 1 ms, until the
+  same total timeout.
+* **Garbage collection in the middle of a request.** When the next
+  collection is at least half due and no event is ready, the loop runs it
+  right there (`Native.facet_gc_due` / `facet_gc_collect`), before it
+  blocks in `kevent`; under saturation nothing changes (the poll that
+  finds events ready is the wait the loop does anyway).
+* **Resets** were the load generator's: `bench/crudload` opened all its
+  connections at once, and macOS caps a listen backlog at
+  `kern.ipc.somaxconn` (128), so a burst of 1,024 SYNs overflowed it. It
+  now opens them before the warm-up, 128 at a time (as `bench/loadgen`
+  and `bench/wsload` do), and Facet's elastic accept takes up to 64
+  connections per wake-up when one worker is accepting.
+
+`bench/crud_run.rb`, same session, the new crudload for both builds:
+
+| conns | Facet before | Facet after | Rust (axum) | Bun |
+|--:|--|--|--|--|
+| 64 | 30,845 req/s, p50 1.41 ms, p99 9.8 ms | **43,098**, 1.31 ms, **4.2 ms** | 41,665, 1.32 ms, 4.9 ms | 25,452, 2.27 ms, 8.1 ms |
+| 256 | 30,395, 7.07 ms, 29.9 ms | 40,123, 5.90 ms, **16.6 ms** | **41,971**, 5.14 ms, 23.6 ms | 16,705, 13.0 ms, 39.1 ms |
+| 1,024 | 31,669, 29.2 ms, 89.8 ms | 38,681, 26.0 ms, **40.7 ms** | **39,565**, 20.0 ms, 129.5 ms | 23,360, 43.2 ms, 58.5 ms |
+
+A second round (after, then before, per cell) gave 38,255 vs 24,543 req/s
+and p99 4.8 vs 7.9 ms at 64 connections, 37,928 vs 28,028 and 48 vs 85 ms
+at 1,024, and at 256 a better p50 (3.6 vs 5.2 ms) but a worse p99 (115 vs
+60 ms): the machine was shared, and that cell moved most between rounds.
+No errors in any run. CPU per request rose (59.6 -> 71.8 µs at 64
+connections): the finer busy wait wakes more often, and more requests
+finish per second on more workers. The room page (`bench/page_run.rb`,
+reads only, no lock waits) did not change beyond noise: its p99 is the
+queue in front of a CPU-bound worker (100 µs of Facet code per page
+against Rust's 72 µs), which only cheaper rendering shortens.
+
+## Results, 2026-12-24 (elastic workers and the rest of Part 3)
+
+Two full `bench/run.rb` runs, both under the lock on a shared machine
+(load average 19-28). Run A: the tree before the back-off fix and before
+master's security merge (CSP and Permissions-Policy headers add 123 bytes
+to every response; +5% CPU per pipelined request, measured A/B). Run B:
+the final tree ([bench/results.md](../bench/results.md)); every server's
+numbers in it are low (Bun's non-pipelined `/` at 57.5k against 128.5k in
+run A). µs = CPU per request, all processes (user).
+
+| Cell | Facet A | Facet B | C (A / B) | Rust actix (A / B) | Bun (A / B) |
+|---|--:|--:|--:|--:|--:|
+| p=1 `/` req/s | **129,996** | 90,203 | 117,155 / 130,051 | 104,598 / 107,936 | 128,512 / 57,549 |
+| p=1 `/json` req/s | 125,176 | 112,934 | 114,881 / 118,814 | 105,002 / 104,795 | **127,645** / 49,294 |
+| p=1 `/users/42` req/s | 117,437 | 109,046 | 113,535 / 100,042 | 91,561 / 107,851 | **128,115** / 71,314 |
+| p=1 `/json` µs | 7.75 (1.21) | 13.44 (2.60) | 13.17 / 12.11 | 21.36 / 19.47 | 7.76 / 12.41 |
+| p=16 `/json` req/s | 1,099,227 | 1,590,546 | **1,720,136 / 1,705,603** | 1,587,741 / 1,410,449 | 226,769 / 50,950 |
+| p=16 `/json` µs | 0.91 (0.62) | 1.84 (1.03) | 1.19 / 1.17 | 2.98 / 2.75 | 4.37 / 6.93 |
+| 1,000 conns req/s | 113,967 | 88,215 | 107,604 / 73,661 | 99,713 / 83,339 | **123,941** / 70,748 |
+| 1,000 conns µs | 12.02 | 17.48 | 10.86 / 16.18 | 18.20 / 20.02 | 7.92 / 10.95 |
+| 10,000 conns req/s | **47,272** | 20,351 | 34,384 / 20,446 | 35,280 / 30,930 | 39,091 / 36,277 |
+
+Against the start of this round (`/json`, p=1: 117.7k req/s at 13.8 µs;
+p=16: 1.69M at 1.55 µs): with one active worker the non-pipelined cells
+cost 7.6-8.8 µs per request, level with Bun (7.6-7.8) and 35-45% below C,
+Rust and Go. Run A's pipelined cells ran on too few workers (the back-off
+fix above); run B's reached 1.59M on `/json` (beating Rust, Go and Bun,
+below C's 1.71M) but its non-pipelined cells probed more workers under
+that load and paid 13.4 µs.
+
 ## Results
 
 Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),
@@ -274,6 +462,26 @@ the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 72–88% on one core.
 
 ## Where Facet still loses, and why
+
+As of 2026-12-24 (Part 3):
+
+* **C, pipelined** (1.59M vs 1.71M req/s on `/json`; 1.84 vs 1.17 µs):
+  Facet's user time per request (Request, controller, Response, the JSON
+  Hash) is 2-3x C's. The JSON body path (`Controller#facet_json_body`,
+  13% of a pipelined worker: a fresh buffer grown per render) is outside
+  the server code and the obvious next step.
+* **Bun at 1,000 connections** (124k vs 114k req/s, 7.9 vs 12.0 µs in run
+  A): one Facet loop holding 1,000 connections costs ~30% more per request
+  than with 64 (cache misses over the connection table and kernel socket
+  state); the controller then adds workers, which costs more per request.
+* **The elastic controller under a noisy machine**: when other work takes
+  the cores, a saturated single loop cannot be told from a client-bound
+  one quickly; run B's non-pipelined cells paid for probes.
+* **Startup, idle memory, binary size** now belong to the process-model
+  work (docs/performance-memory.md): 108-116 ms to the first response and
+  23 MB footprint idle with nine processes, against C's 21 ms and 1.5 MB.
+
+Earlier notes:
 
 * **C, everywhere.** Kernel time per request is now the same as C's
   (unpipelined ~12.8 µs for both); the difference is user time: 2.1–3.3 µs

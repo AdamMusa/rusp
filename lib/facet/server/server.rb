@@ -1,3 +1,5 @@
+require_relative "elastic"
+
 module Facet
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
@@ -60,12 +62,18 @@ module Facet
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
     KIND_HUB = 2
+    KIND_INBOX = 3 # descriptors passed from other workers (Facet::Elastic)
+    NO_INPUT = "".freeze # inbuf with nothing pending: shared, never written to
+    # out with nothing pending: shared, never written to. Responses are
+    # built in the loop's one output buffer (EventLoop#process); only what a
+    # write leaves behind is copied into a buffer of the connection's own.
+    NO_OUTPUT = "".freeze
 
     #: (Integer, Integer) -> void
     def initialize(fd, now)
       @fd = fd
-      @inbuf = ""
-      @out = +""
+      @inbuf = NO_INPUT
+      @out = NO_OUTPUT
       @out_off = 0
       @last_ms = now
       @closing = false
@@ -183,6 +191,7 @@ module Facet
     MAX_EVENTS = 1024
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
+    GC_IDLE_PCT = 50 # collect while idle once the next collection is this far due
     NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
@@ -245,6 +254,28 @@ module Facet
       # connection per wake-up, so they spread over the loops as they
       # arrive (the kernel wakes every loop); alone, take the whole burst.
       @accept_batch = config.workers > 1 || config.threads > 1 ? 1 : 64
+      # Elastic workers (see elastic.rb): one loop per process only.
+      @el = id == 0 && config.threads <= 1 && Elastic.enabled?
+      @listening = false
+      @inbox = nil
+      @n_ws = 0 # WebSockets on this loop
+      @work = 0 # requests, WebSocket messages and deliveries so far
+      @cpu_last = 0
+      @wall_last = 0
+      @el_epoch = -1
+      @el_quiet_until = 0
+      @el_mask = 0
+      @control = ElasticControl.new($facet_el_workers)
+      @el_verbose = ENV["FACET_ELASTIC_LOG"] == "1"
+      @fdbuf = IO::Buffer.new(64 * 4)
+      # Where HTTP responses are built: one buffer per loop, lent to the
+      # connection being answered and taken back once its write is done.
+      # A connection keeps bytes of its own only when a write is partial.
+      @http_out = +""
+      # A supervised worker's master: if it is gone (killed -9), this
+      # worker drains and exits instead of serving on unsupervised, holding
+      # the port a restarted server needs.
+      @master = config.workers > 0 && id == 0 ? Native.facet_getppid : 0
       $facet_loop = self if id == 0
     end
 
@@ -278,7 +309,12 @@ module Facet
     def serve_forever
       @pfd = Native.facet_poller
       raise Error, "could not create poller" if @pfd < 0
-      Native.facet_watch(@pfd, @lfd, 3)
+      @listening = false
+      if @el
+        el_join
+      else
+        listen(true)
+      end
       hub_fd = $facet_hub_fd
       if @id == 0 && hub_fd && hub_fd >= 0
         h = @hub
@@ -292,9 +328,26 @@ module Facet
         Native.facet_watch(@pfd, hub_fd, 0)
         hub_join
       end
+      el_check(Native.facet_now_ms) if @el
+      gc_asked = false # (at most one request per idle moment)
       while true
         interp = Native::INTERPRETED
-        n = interp ? Native.facet_wait_ev(@pfd, MAX_EVENTS, 100) : Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        if interp
+          n = Native.facet_wait_ev(@pfd, MAX_EVENTS, 100)
+        elsif !gc_asked && Native.facet_gc_due(GC_IDLE_PCT) == 1
+          # A collection is half due: if nothing is ready right now, have it
+          # run here, between requests (at this loop's back-edge), instead
+          # of in the middle of the next one.
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 0)
+          if n == 0
+            Native.facet_gc_request
+            gc_asked = true
+            next
+          end
+        else
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        end
+        gc_asked = false
         now = Native.facet_now_ms
         tick(now) if now >= @next_tick
         i = 0
@@ -335,8 +388,16 @@ module Facet
           end
         end
         uncork unless @corked.empty?
-        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) || now >= @drain_deadline)
+        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
+    end
+
+    # Takes the listener into (or out of) this loop's poller.
+    #: (bool) -> void
+    def listen(on)
+      return if on == @listening
+      @listening = on
+      Native.facet_watch(@pfd, @lfd, on ? 3 : 4)
     end
 
     #: (Integer) -> void
@@ -366,6 +427,10 @@ module Facet
 
     #: (Facet::Connection, Integer) -> void
     def readable(c, now)
+      if c.kind == Connection::KIND_INBOX
+        el_receive(now) # datagrams carrying descriptors: not a plain read
+        return
+      end
       if Native::INTERPRETED
         got = Native.facet_read_bin(c.fd, READ_SIZE)
         r = Native.facet_read_res
@@ -414,6 +479,12 @@ module Facet
       @worked = true
       off = 0
       out = c.out
+      if out.empty? && c.out_off == 0
+        out = @http_out
+        out.clear
+        out.force_encoding(Encoding::UTF_8) # an upgrade left it binary
+        c.out = out
+      end
       len = data.bytesize
       draining = !@accepting
       while off < len
@@ -428,6 +499,7 @@ module Facet
         end
         off = @parser.next_off
         req.fd = c.fd
+        @work += 1
         if @app.cable_enabled && @app.cable_path?(req.path)
           unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
             error_to(out, 403) # cross-site WebSocket hijacking (lib/facet/security/origin.rb)
@@ -471,7 +543,7 @@ module Facet
         end
       end
       # Nothing consumed: keep the String itself (no copy; it grows in place).
-      c.inbuf = off >= len ? "" : (off == 0 ? data : data.byteslice(off, len - off))
+      c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
       flush(c)
     end
 
@@ -490,6 +562,7 @@ module Facet
         len = total - off
         w = Native.facet_write(fd, out, off, len)
         if w == -1
+          http_keep_rest(c, out, off, total)
           unless c.write_wait
             c.write_wait = true
             Native.facet_watch(@pfd, c.fd, 1)
@@ -502,11 +575,9 @@ module Facet
         end
         c.out_off += w
       end
-      if total > 65_536
-        c.out = +"" # let a burst-sized buffer go back to the heap
-      else
-        out.clear
-      end
+      # Written: the connection holds no buffer while idle.
+      c.out = Connection::NO_OUTPUT
+      @http_out = +"" if out.equal?(@http_out) && total > 1024 * 1024 # a huge burst: let it go
       c.out_off = 0
       if c.write_wait
         c.write_wait = false
@@ -519,6 +590,15 @@ module Facet
         pending = c.inbuf
         process(c, pending) unless pending.empty?
       end
+    end
+
+    # A partial write from the loop's buffer: the rest moves into a buffer
+    # of the connection's own, so the loop's is free for the next one.
+    #: (Facet::Connection, String, Integer, Integer) -> void
+    def http_keep_rest(c, out, off, total)
+      return unless out.equal?(@http_out)
+      c.out = out.byteslice(off, total - off).to_s
+      c.out_off = 0
     end
 
     def error_to(out, code)
@@ -541,19 +621,32 @@ module Facet
       @conns.remove(c.fd)
       @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
-      cable_disconnected(c) if c.kind == Connection::KIND_WEBSOCKET
+      if c.kind == Connection::KIND_WEBSOCKET
+        @n_ws -= 1
+        cable_disconnected(c)
+      end
       @hub = nil if c.kind == Connection::KIND_HUB
+      @inbox = nil if c.kind == Connection::KIND_INBOX
     end
 
     def close_all(keep_hub = false)
       hub = @hub
-      @conns.each_value { |c| Native.facet_close(c.fd) unless keep_hub && c.kind == Connection::KIND_HUB }
+      inbox = @inbox
+      @conns.each_value do |c|
+        Native.facet_close(c.fd) unless keep_hub && (c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX)
+      end
       @conns.clear
       @by_fd.clear
+      @n_ws = 0
       if keep_hub && hub
         track(hub)
       else
         @hub = nil
+      end
+      if keep_hub && inbox
+        track(inbox)
+      else
+        @inbox = nil
       end
     end
 
@@ -562,6 +655,7 @@ module Facet
     def tick(now)
       @next_tick = now + 100
       hub_tick unless @hub.nil?
+      el_tick(now) if @el
       Telemetry.tick(now) if $facet_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
       if sec != @date_sec
@@ -591,6 +685,7 @@ module Facet
       end
       if @accepting && Facet.stopping?
         @accepting = false
+        el_leave if @el
         Native.facet_watch(@pfd, @lfd, 4)
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
@@ -616,10 +711,14 @@ module Facet
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
+      if @master > 1 && @accepting && Native.facet_getppid != @master
+        Facet.log("the master (pid #{@master}) is gone; draining")
+        $facet_stopping = true
+      end
       doomed = []
       @conns.each_value do |c|
         idle = now - c.last_ms
-        next if c.kind == Connection::KIND_HUB
+        next if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
         if c.kind == Connection::KIND_WEBSOCKET
           # Slow consumers: a socket that has not drained for the write
           # timeout, or whose queue passed 8 MB, is cut loose.
@@ -643,12 +742,13 @@ module Facet
     # serve_forever return; the worker exits with Memory::RECYCLE_STATUS and
     # the supervisor forks its replacement at once (see Config#recycle_mb).
     def recycle_check(now)
-      return if @conns.size > (@hub ? 1 : 0)
+      return if @conns.size > (@hub ? 1 : 0) + (@inbox ? 1 : 0)
       kb = Memory.footprint_kb
       return if kb < 0 || kb - @base_kb < @recycle_kb
       Facet.log("worker #{$facet_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB at start; a fresh fork replaces it")
       $facet_recycled = true
       @accepting = false
+      el_leave if @el
       Native.facet_watch(@pfd, @lfd, 4)
       @drain_deadline = now
     end
@@ -729,7 +829,7 @@ module Facet
         @corked.push(c)
       end
       out = c.out
-      if out.equal?(WS_IDLE_OUT)
+      if out.equal?(WS_IDLE_OUT) || out.equal?(Connection::NO_OUTPUT)
         out = @out_pool.pop || "".b
         c.out = out
       elsif out.bytesize > WS_MAX_QUEUE
@@ -778,6 +878,7 @@ module Facet
     def cable_deliver(stream, payload)
       st = cable_stream(stream)
       return if st.nil?
+      @work += st.size
       last = nil
       frame = WS_IDLE_OUT
       frames = nil
@@ -859,6 +960,8 @@ module Facet
     def hub_process(c, data)
       hub_drain
       hub_flush_out if @hub_pending # a receiver made room
+      # The active set changed, or a worker died or started: take the new role now.
+      el_check(Native.facet_now_ms) if @el && (ElasticNative.facet_el_epoch($facet_el_base) != @el_epoch || Elastic.alive_mask != @el_mask)
     end
 
     # Ten times a second: anything a lost wake-up left behind, and
@@ -950,6 +1053,204 @@ module Facet
       @hub_pending = pending
     end
 
+    # ---- Elastic workers (see elastic.rb) ----------------------------------------
+
+    # Watches this worker's inbox (descriptors other workers pass it).
+    def el_join
+      # Counted as available from the start (the board's heartbeat).
+      ElasticNative.facet_el_publish($facet_el_base, $facet_hub_slot, 0, @n_ws, 0, @work)
+      ElasticNative.facet_el_set_accepting($facet_el_base, $facet_hub_slot, 1)
+      fd = ElasticNative.facet_el_inbox($facet_el_base, $facet_hub_slot)
+      return if fd < 0
+      ib = @inbox
+      if ib.nil?
+        ib = Connection.new(fd, Native.facet_now_ms)
+        ib.kind = Connection::KIND_INBOX
+        track(ib)
+        @inbox = ib
+      end
+      Native.facet_watch(@pfd, fd, 0)
+    end
+
+    # This worker stops accepting (shutdown, recycling): the others take
+    # over at once instead of when the master sees it exit.
+    def el_leave
+      base = $facet_el_base
+      me = $facet_hub_slot
+      ElasticNative.facet_el_set_accepting(base, me, 0)
+      el_leave_epoch(me)
+    end
+
+    # This worker just became full of WebSockets: say so now (not at the
+    # next tick) and let the others take new connections at once.
+    def el_full
+      base = $facet_el_base
+      me = $facet_hub_slot
+      http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+      ElasticNative.facet_el_publish(base, me, ElasticNative.facet_el_load(base, me), @n_ws, http, @work)
+      el_leave_epoch(me)
+      el_check(Native.facet_now_ms)
+    end
+
+    # A new epoch on the board, and every other live worker woken to see it.
+    #: (Integer) -> void
+    def el_leave_epoch(me)
+      base = $facet_el_base
+      ElasticNative.facet_el_set_active(base, ElasticNative.facet_el_active(base))
+      hub = $facet_hub_base
+      return if hub == 0
+      j = 0
+      while j < $facet_el_workers
+        CableNative.facet_hub_wake(hub, j) if j != me && CableNative.facet_hub_alive(hub, j) == 1
+        j += 1
+      end
+    end
+
+    # Ten times a second: publish this worker's load and counts.
+    #: (Integer) -> void
+    def el_tick(now)
+      # Load: the share of the wall clock not spent waiting for events
+      # (permille). Unlike CPU time it counts time this loop was ready to
+      # run but had no core -- on a busy machine that is still a full loop.
+      waited = Native.facet_waited_us
+      dt = now - @wall_last
+      load = dt > 0 && @wall_last > 0 ? 1000 - (waited - @cpu_last) / dt : 0
+      load = 0 if load < 0
+      @cpu_last = waited
+      @wall_last = now
+      http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+      ElasticNative.facet_el_publish($facet_el_base, $facet_hub_slot, load, @n_ws, http, @work)
+      # The first live worker decides how many are active.
+      @control.tick(now) if Elastic.leader == $facet_hub_slot
+      el_check(now)
+    end
+
+    # Takes this worker's role: accept new connections or not; hand idle
+    # HTTP connections to the workers that do, or even them out between
+    # those.
+    #: (Integer) -> void
+    def el_check(now)
+      return unless @accepting # draining: nothing moves
+      base = $facet_el_base
+      me = $facet_hub_slot
+      @el_epoch = ElasticNative.facet_el_epoch(base)
+      @el_mask = Elastic.alive_mask
+      acc = Elastic.acceptors(base)
+      mine = acc.empty? || acc.include?(me)
+      listen(mine)
+      # Alone on the listener, take the whole burst; shared, one per
+      # wake-up so connections spread as they arrive.
+      @accept_batch = acc.size == 1 ? 64 : 1
+      http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+      return if http <= 0
+      n = acc.size
+      total = http
+      acc.each { |a| total += ElasticNative.facet_el_http(base, a) if a != me }
+      unless mine
+        # Leaving: everything goes, filling the active workers up to an
+        # even share each.
+        n = 1 if n < 1
+        el_move(acc, http, (total + n - 1) / n, now)
+        return
+      end
+      # Evening out between active workers: not while counts are settling
+      # after a move (the board lags by up to a tick).
+      return if n < 2 || now < @el_quiet_until
+      share = (total + n - 1) / n
+      return if http <= share + share / 8 + 1
+      el_move(acc, http - share, share, now)
+    end
+
+    # Passes up to `count` idle HTTP connections to the workers in `acc`
+    # (other than this one) that hold fewer than `below` HTTP connections,
+    # topping each up to `below`.
+    #: (Array[Integer], Integer, Integer, Integer) -> void
+    def el_move(acc, count, below, now)
+      base = $facet_el_base
+      me = $facet_hub_slot
+      idle = ConnList.new
+      @conns.each_value do |c|
+        if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
+           !c.closing && !c.paused && !c.write_wait && idle.size < count
+          idle.push(c)
+        end
+      end
+      return if idle.empty?
+      targets = [0]
+      targets.pop
+      room = [0]
+      room.pop
+      acc.each do |a|
+        next if a == me
+        h = ElasticNative.facet_el_http(base, a)
+        next if h >= below
+        targets << a
+        room << below - h
+      end
+      return if targets.empty?
+      i = 0
+      t = 0
+      while i < idle.size && t < targets.size
+        # One datagram per target: as many as it has room for (<= 64).
+        take = room[t]
+        take = idle.size - i if take > idle.size - i
+        take = 64 if take > 64
+        if take <= 0
+          t += 1
+          next
+        end
+        k = 0
+        while k < take
+          @fdbuf.set_value(:s32, k * 4, idle.at(i + k).fd)
+          k += 1
+        end
+        sent = ElasticNative.facet_el_send_fds(base, targets[t], @fdbuf, take)
+        Facet.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
+        k = 0
+        while k < sent
+          c = idle.at(i + k)
+          @conns.remove(c.fd)
+          @by_fd[c.fd] = nil
+          Native.facet_close(c.fd)
+          k += 1
+        end
+        i += sent
+        room[t] -= sent
+        # Until the receiver publishes its own count, others see the move.
+        ElasticNative.facet_el_add_http(base, targets[t], sent) if sent > 0
+        t += 1 if sent < take || room[t] <= 0
+      end
+      return if i == 0
+      ElasticNative.facet_el_add_http(base, me, -i)
+      @el_quiet_until = now + 300
+    end
+
+    # Descriptors other workers passed to this one: new connections here.
+    #: (Integer) -> void
+    def el_receive(now)
+      ib = @inbox
+      return if ib.nil?
+      rounds = 0
+      while rounds < 64
+        n = ElasticNative.facet_el_recv_fds(ib.fd, @fdbuf, 64)
+        break if n == 0
+        rounds += 1
+        next if n < 0
+        k = 0
+        while k < n
+          fd = @fdbuf.get_value(:s32, k * 4)
+          k += 1
+          if @conns.size >= @cfg.max_connections
+            Native.facet_close(fd)
+            next
+          end
+          track(Connection.new(fd, now))
+          Native.facet_watch(@pfd, fd, 0)
+          @el_quiet_until = now + 300
+        end
+      end
+    end
+
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the
     # connection's own `connect` (authentication).
     def upgrade(c, req, out)
@@ -966,6 +1267,8 @@ module Facet
       conn = Facet.cable_connection_build
       conn.facet_setup(c, req, self)
       c.kind = Connection::KIND_WEBSOCKET
+      @n_ws += 1
+      el_full if @el && @n_ws == Elastic::WS_FULL
       c.cable = conn
       Telemetry.cable(1, req.path) if $facet_telemetry # telemetry hook
       begin
@@ -1120,6 +1423,7 @@ module Facet
         w = Native.facet_write(fd, out, off, len)
         if w == -1
           c.out_off = off
+          http_keep_rest(c, out, off, total) # (the handshake's 101, from the loop's buffer)
           unless c.write_wait
             c.write_wait = true
             Native.facet_watch(@pfd, c.fd, 1)
@@ -1135,7 +1439,7 @@ module Facet
       c.out_off = 0
       unless out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 64
+        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
           out.clear
           @out_pool << out
         end
@@ -1152,6 +1456,7 @@ module Facet
     # anything else through JSON (cable_message).
     #: (Facet::Connection, IO::Buffer, Integer, Integer) -> void
     def ws_message(c, b, p, n)
+      @work += 1
       sc = @scanner
       conn = c.cable
       if conn && sc.message(b, p, p + n)

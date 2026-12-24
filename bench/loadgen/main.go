@@ -35,25 +35,69 @@ func main() {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
+	// Every connection is opened before any request is sent (at most 128
+	// dials in flight: macOS caps a listen backlog at kern.ipc.somaxconn,
+	// 128), so thousands of connections are all established when the
+	// warm-up starts instead of retrying their SYNs through the measurement.
+	first := make([]net.Conn, *conns)
+	{
+		var dwg sync.WaitGroup
+		sem := make(chan struct{}, 128)
+		for i := range first {
+			dwg.Add(1)
+			sem <- struct{}{}
+			go func(i int) {
+				defer dwg.Done()
+				defer func() { <-sem }()
+				for tries := 0; tries < 100; tries++ {
+					c, err := net.Dial("tcp", *addr)
+					if err == nil {
+						first[i] = c
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}(i)
+		}
+		dwg.Wait()
+	}
+	// Latency samples kept per connection: 16k, fewer with many connections.
+	lcap := 1 << 14
+	if *conns > 64 {
+		lcap = (1 << 20) / *conns
+	}
+	rsize := 64 << 10
+	if *conns > 256 {
+		rsize = 8 << 10 // thousands of connections: keep the client's memory in check
+	}
+
 	for i := 0; i < *conns; i++ {
 		wg.Add(1)
-		go func() {
+		go func(c0 net.Conn) {
 			defer wg.Done()
-			local := make([]time.Duration, 0, 1<<14)
+			local := make([]time.Duration, 0, lcap)
 			defer func() { mu.Lock(); lats = append(lats, local...); mu.Unlock() }()
 			for {
 				select {
 				case <-stop:
+					if c0 != nil {
+						c0.Close()
+					}
 					return
 				default:
 				}
-				c, err := net.Dial("tcp", *addr)
-				if err != nil {
-					errs.Add(1)
-					time.Sleep(10 * time.Millisecond)
-					continue
+				c := c0
+				c0 = nil
+				if c == nil {
+					var err error
+					c, err = net.Dial("tcp", *addr)
+					if err != nil {
+						errs.Add(1)
+						time.Sleep(10 * time.Millisecond)
+						continue
+					}
 				}
-				r := bufio.NewReaderSize(c, 64<<10)
+				r := bufio.NewReaderSize(c, rsize)
 				for {
 					select {
 					case <-stop:
@@ -87,7 +131,7 @@ func main() {
 				}
 				c.Close()
 			}
-		}()
+		}(first[i])
 	}
 	time.Sleep(*warm)
 	counting.Store(true)

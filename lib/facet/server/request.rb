@@ -67,7 +67,7 @@ module Facet
       f = @format
       return f if f
       f = :html
-      Request.accept_formats(headers["accept"]).each do |a|
+      Request.accept_formats(header("accept")).each do |a|
         next if a == :any
         f = a
         break
@@ -88,7 +88,7 @@ module Facet
     def path_format_or_accept
       pf = @path_format
       return [pf] if pf
-      Request.accept_formats(headers["accept"])
+      Request.accept_formats(header("accept"))
     end
 
     # Formats in the client's order of preference (q-values honoured; :any
@@ -160,7 +160,7 @@ module Facet
     # ---- host, proxy and connection details -----------------------------------
 
     def ssl?
-      ENV["FACET_TRUST_PROXY"] == "1" && headers["x-forwarded-proto"].to_s.downcase == "https"
+      ENV["FACET_TRUST_PROXY"] == "1" && header("x-forwarded-proto").to_s.downcase == "https"
     end
 
     def protocol
@@ -170,7 +170,7 @@ module Facet
     # The Host header without its port, lower-cased.
     #: () -> String
     def host_name
-      h = headers["host"].to_s.strip.downcase
+      h = header("host").to_s.strip.downcase
       if h.start_with?("[") # IPv6 literal
         e = h.index("]")
         return e ? h[0, e + 1] : h
@@ -181,14 +181,14 @@ module Facet
 
     #: () -> Integer
     def port
-      h = headers["host"].to_s
+      h = header("host").to_s
       c = h.rindex(":")
       return (ssl? ? 443 : 80) if c.nil? || h.end_with?("]")
       h[(c + 1)..].to_s.to_i
     end
 
     def base_url
-      protocol + headers["host"].to_s
+      protocol + header("host").to_s
     end
 
     def url
@@ -238,7 +238,7 @@ module Facet
     # A parameter of the Content-Type header: content_type_param("boundary").
     #: (String) -> String?
     def content_type_param(name)
-      full = headers["content-type"]
+      full = header("content-type")
       return nil if full.nil?
       full.split(";").each_with_index do |part, i|
         next if i == 0
@@ -286,7 +286,7 @@ module Facet
     #: () -> String
     def remote_ip
       if ENV["FACET_TRUST_PROXY"] == "1"
-        fwd = headers["x-forwarded-for"]
+        fwd = header("x-forwarded-for")
         if fwd && !fwd.empty?
           list = fwd.split(",")
           hops = ENV["FACET_PROXY_HOPS"].to_i
@@ -302,7 +302,7 @@ module Facet
 
     #: () -> bool
     def wants_json?
-      a = headers["accept"].to_s
+      a = header("accept").to_s
       a.include?("application/json") || content_type == "application/json" || @path.start_with?("/api/")
     end
 
@@ -342,22 +342,36 @@ module Facet
 
     #: (untyped) -> String?
     def [](name)
-      headers[name.to_s.downcase]
+      header(name.to_s.downcase)
+    end
+
+    # One header by its lower-case name, without building the Hash of all
+    # of them: a native scan of the raw block finds the line and only its
+    # value is copied (the same value `headers[name]` gives).
+    #: (String) -> String?
+    def header(name)
+      h = @headers
+      return h[name] if h
+      return headers[name] if Native::INTERPRETED || !name.ascii_only?
+      raw = @raw
+      r = Native.facet_header_find(raw, @head_off, @head_len, name, name.bytesize)
+      return nil if r < 0
+      Request.text(raw.byteslice(r >> 24, r & 0xFFFFFF).to_s.strip)
     end
 
     #: () -> String
     def content_type
       ct = @content_type
       return ct if ct
-      ct = (headers["content-type"] || "").split(";").first.to_s.strip
+      ct = (header("content-type") || "").split(";").first.to_s.strip
       @content_type = ct
       ct
     end
 
-    def user_agent;  headers["user-agent"]; end
-    def host;        headers["host"]; end
+    def user_agent;  header("user-agent"); end
+    def host;        header("host"); end
     def json?;       content_type == "application/json"; end
-    def xhr?;        headers["x-requested-with"] == "XMLHttpRequest"; end
+    def xhr?;        header("x-requested-with") == "XMLHttpRequest"; end
     #: () -> Hash[String, String]
     def query_params
       h = Params.table

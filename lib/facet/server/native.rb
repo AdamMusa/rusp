@@ -80,15 +80,26 @@ module Facet
       #endif
       }
 
+      /* Nanoseconds this thread has spent waiting in facet_wait: a loop's
+         load is the rest of the wall clock (Facet::Elastic). */
+      static uint64_t facet_waited_ns = 0;
+      static uint64_t facet_mono_ns(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+      }
+      long facet_waited_us(void) { return (long)(facet_waited_ns / 1000); }
+
       /* Waits for readiness and writes (fd, kind) int32 pairs into `out`.
          kind bits: 1 readable, 2 writable, 4 hangup/error. */
       long facet_wait(long pfd, void *out, long max, long timeout_ms) {
         int32_t *o = out; int n;
         if (max > 1024) max = 1024;
+        uint64_t t0 = facet_mono_ns();
       #ifdef FACET_KQUEUE
         struct kevent evs[1024];
         struct timespec ts = { timeout_ms / 1000, (timeout_ms % 1000) * 1000000 };
         n = kevent((int)pfd, NULL, 0, evs, (int)max, timeout_ms < 0 ? NULL : &ts);
+        facet_waited_ns += facet_mono_ns() - t0;
         for (int i = 0; i < n; i++) {
           int k = evs[i].filter == EVFILT_WRITE ? 2 : 1;
           if (evs[i].flags & EV_ERROR) k |= 4;
@@ -97,6 +108,7 @@ module Facet
       #else
         struct epoll_event evs[1024];
         n = epoll_wait((int)pfd, evs, (int)max, (int)timeout_ms);
+        facet_waited_ns += facet_mono_ns() - t0;
         for (int i = 0; i < n; i++) {
           int k = 0; uint32_t e = evs[i].events;
           if (e & (EPOLLIN | EPOLLRDHUP)) k |= 1;
@@ -177,6 +189,7 @@ module Facet
          Process.detach support (which starts a Thread, and so links the
          threaded runtime) into any program that calls a method named pid. */
       long facet_getpid(void) { return (long)getpid(); }
+      long facet_getppid(void) { return (long)getppid(); }
 
       /* A connected pair of non-blocking Unix stream sockets: the
          supervisor's broadcast hub talks to each worker through one. */
@@ -293,6 +306,62 @@ module Facet
         return (long)(le - b) | (sp1 << 20) | (sp2 << 40) | (framing << 60);
       }
 
+      /* One header of the block s[off, off + len) (lines split at CRLF, the
+         name before a line's first colon, matched ASCII-case-insensitively
+         against the lower-case `name`): the last matching line wins, as
+         when the block is read into a Hash. Answers the raw value's offset
+         (from s) << 24 | its length (up to the line's end, not stripped),
+         or -1. Request#header copies out only that value. */
+      long facet_header_find(const char *s, long off, long len, const char *name, long nlen) {
+        const char *p = s + off, *end = s + off + len;
+        long found = -1;
+        while (p < end) {
+          const char *le = p;
+          while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
+          const char *colon = memchr(p, ':', (size_t)(le - p));
+          if (colon && colon - p == nlen) {
+            long k = 0;
+            for (; k < nlen; k++) {
+              char c = p[k];
+              if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+              if (c != name[k]) break;
+            }
+            if (k == nlen && le - colon - 1 < 0xFFFFFF)
+              found = ((long)(colon + 1 - s) << 24) | (long)(le - colon - 1);
+          }
+          p = le + 2;
+        }
+        return found;
+      }
+
+      /* Garbage collection between requests: is the next collection at
+         least pct% due (bytes allocated since the last against the
+         threshold that triggers it)? And have it run now, while no request
+         is waiting, rather than in the middle of one: the collection is
+         made due and asked of the program's next safe point (a loop's
+         back-edge), the way Spinel asks for one an allocation could not run
+         -- never from inside this C call, where the caller's values are not
+         all rooted. */
+      #ifdef SP_RUNTIME_H
+      extern size_t sp_gc_bytes, sp_gc_threshold;
+      extern volatile int sp_gc_poll_due, sp_sig_pending_flag;
+      #endif
+      long facet_gc_due(long pct) {
+      #ifdef SP_RUNTIME_H
+        return sp_gc_threshold > 0 && sp_gc_bytes * 100 >= sp_gc_threshold * (size_t)pct;
+      #else
+        return 0;
+      #endif
+      }
+      long facet_gc_request(void) {
+      #ifdef SP_RUNTIME_H
+        sp_gc_threshold = 0;  /* due now; the collection sets the next threshold */
+        sp_gc_poll_due = 1;
+        __atomic_store_n(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+      #endif
+        return 0;
+      }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -355,6 +424,7 @@ module Facet
     ffi_func :facet_write, [:long, :str, :long, :long], :long
     ffi_func :facet_close, [:long], :long
     ffi_func :facet_getpid, [], :long
+    ffi_func :facet_getppid, [], :long
     ffi_func :facet_socketpair, [:ptr], :long
     ffi_func :facet_peer_ip, [:long], :long
     ffi_func :facet_rl_create, [], :long
@@ -362,8 +432,12 @@ module Facet
     ffi_func :facet_bytes_eq, [:str, :long, :str, :long], :long
     ffi_func :facet_head_end, [:str, :long, :long], :long
     ffi_func :facet_head_scan, [:str, :long, :long], :long
+    ffi_func :facet_header_find, [:str, :long, :long, :str, :long], :long
     ffi_func :facet_ncpu, [], :long
+    ffi_func :facet_gc_due, [:long], :long
+    ffi_func :facet_gc_request, [], :long
     ffi_func :facet_now_ms, [], :long
+    ffi_func :facet_waited_us, [], :long
     ffi_func :facet_malloc_release, [], :long
     ffi_func :facet_signals_install, [], :long
     ffi_func :facet_sig_stop, [], :long
