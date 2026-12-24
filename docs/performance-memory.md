@@ -277,6 +277,82 @@ What is left in the page app's 7.26 MB, and what it would take:
   method name), 0.46 MB generated procs and helpers, 0.72 MB the record
   machinery the three models use.
 
+### 7. Idle footprint, startup and memory after load on d1bef61 (footprint round 2)
+
+**The per-process floor.** An empty C program that has called malloc once
+and sleeps is charged 1,568 KB of footprint on this macOS (allocator
+metadata 368 KB, page tables 256 KB, system libraries' data ~230 KB, the
+rest small); an empty Spinel program 1,760 KB. A Facet hello process is
+2.0-2.1 MB, a page or CRUD process 2.2-2.5 MB: Facet's own share is 0.3-0.8 MB
+(its heap, ~0.5 MB of slab pages for ~0.2 MB of live objects, and the
+writable data of a larger binary). Rust's hello server is one process at
+2.7 MB. Two processes cannot be below 2 x 1.76 = 3.5 MB, so the idle row is
+not reachable while an idle server keeps a master and a worker; with
+`FACET_MIN_WORKERS=0` (section 3) an idle server is the master alone after
+`FACET_WORKER_IDLE_S`, 2.0-2.3 MB, below Rust, at the price of a fork
+(~1-2 ms) on the first request after a quiet spell. The default (one
+worker kept) belongs to the worker policy and was left alone.
+
+Idle (master + worker 0 after one request; footprint MB, `footprint`):
+
+| | d1bef61 | this round | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 2.0 + 2.1 = 4.2 | 2.1 + 2.1 = 4.2 | 2.7 | 1.5 | 3.6-4.5 |
+| page | 2.4 + 2.4 = 4.9 | 2.3 + 2.2 = 4.5 | 2.6 | 3.7 | 4.1 |
+| CRUD | 2.8 + 2.5 = 5.3 | 2.5 + 2.3 = 4.8 | 1.5 | 3.8 | 3.8 |
+
+(The page and CRUD processes shrank with what section 6 no longer
+links: the job and mail classes' constants and tables were part of every
+process's heap: 704 -> 544 KB of slab in a page worker.)
+
+**Startup**, traced (`$stderr` marks with the monotonic clock, median of 6
+starts, from spawn; an empty C program reaches its first line at 3.95 ms
+in the same harness, an empty Spinel program at 3.92):
+
+| hello, d1bef61 | ms |
+|---|--:|
+| exec, dyld, Spinel runtime init -> first line of lib/facet.rb | 5.22 (+1.30 over an empty program) |
+| top-level code of every file (constants, tables) | +0.48 |
+| `APP.boot!` | +0.08 |
+| `check_secret` (a random secret, its warning: the first log line) | +0.74 |
+| listen, hub and board | +0.09 |
+| fork of worker 0 | +0.74 |
+| worker 0 setup to its event loop | +0.51 |
+| accept to response | +0.24 |
+| **first response** | **8.21** |
+
+The page app (read-only) and CRUD add their database step: CRUD's
+database-setup child (fork, open, migration check) took 2.2 ms before
+the socket opened; the page app's child is no longer forked (a read-only
+database has nothing to set up). The secret's warning and the listening
+line are now logged after the first worker is forked. The +1.3 ms before
+the program's first line grows with the program (it is ~0 for an empty
+one) and is Spinel's (`sp_tu_init` and the runtime setup before the main
+body); it is listed with the proposals below.
+
+**Memory after load** (`afterload.rb`: the page harness's four cells, or
+crudload for 5 s, then RSS / footprint at once, and 15 s later; MB):
+
+| | right after load | 15 s later | Rust (page_results / crud_results) |
+|---|--:|--:|--:|
+| page, d1bef61 | 89.9 / 50.6 (9 processes) | 10.3 / 5.3 | 5.9 footprint |
+| page, this round | 95.2 / 55.3 (9) | 9.8 / **4.9** | |
+| CRUD c=64, d1bef61 | 79.2 / 40.9 (8) | 12.8 / 6.0 | 6.6 |
+| CRUD c=64, this round | 66.9 / 34.7 (9) | 11.5 / **5.6** | |
+| CRUD c=1024, d1bef61 | 82.7 / 39.7 (8) | 12.6 / 6.0 | 27.4 |
+| CRUD c=1024, this round | 73.1 / 40.8 (9) | 11.2 / **5.8** | |
+
+(The published 119.6 MB for the page app predates on-demand workers.)
+Fifteen seconds after a load the server is back to the master and a
+recycled worker 0, below Rust on every app. Right after it, every worker
+the load needed is alive: a busy page worker is ~7 MB (2.2 MB floor, slab
+grown from 0.5 to ~1.5 MB -- SPINEL_GC_STATS: 0.4 MB live, a 0.8-0.9 MB
+trigger --, ~4 MB of small malloc blocks: SQLite's page cache, which holds
+most of the 1.5 MB page database, and the response and view buffers
+macOS's allocator keeps). Eight such workers are above a one-process
+server's 6 MB whatever each one keeps: 8 x the 2.2 MB floor alone is
+17.6 MB.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
@@ -487,6 +563,31 @@ runtime arrays in their own page-aligned section (or `mmap` them on first
 use) so that the small globals share as few pages as possible (~150 KB per
 process), and keep the mark bits of the frozen literals outside their
 objects (two pages copied per forked worker).
+
+**Footprint round 2: Spinel proposals** (written down, not applied to the
+pinned Spinel):
+
+1. A method that yields is compiled into each caller. `Migration.rebuild_table`
+   (a SQLite table rebuild, ~35 KB of code) is called with a block by seven
+   migration helpers, so every database app carries seven copies (~250 KB
+   of the page app's 7.3 MB); above a size threshold the method should be
+   one function taking the block as a closure.
+2. Export only `main` by default on macOS (`-Wl,-exported_symbol,_main`)
+   unless the program uses Fiddle or dynamic lookup: every global was a
+   dead-stripping root (hello: 1,516 symbols, ~85-100 KB). Facet now passes
+   it itself.
+3. Startup: the runtime's setup before the program's first line
+   (`sp_tu_init`, and what precedes the main body) costs ~1.3 ms for a
+   2.3 MB program and ~0 for an empty one: interning or registering per
+   symbol, class or literal at start is worth making lazy or static.
+4. The large runtime arrays in `__DATA` (`sp_gc_roots`, `sp_gc_remembered`,
+   `sp_alloc_stats`, the exception stacks) share 16 KB pages with small,
+   written globals: 17-20 dirty pages (~0.3 MB) a process; page-align them
+   or map them on first use.
+5. One 16 KB slab page per size class at least: 0.2 MB of live objects
+   after boot sit in ~0.5 MB of pages, in every process.
+6. Polymorphic dispatchers (`sp_pd_*`) are one function per hot method name
+   over every class that answers it (40-110 KB each in the page app).
 
 **Earlier (round 1, before on-demand workers):**
 
