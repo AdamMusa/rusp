@@ -203,7 +203,7 @@ static void subscribe(conn_t *c, int room) {
 
 static void on_ready(conn_t *c) {
   c->state = S_READY; inflight--; connected++;
-  if (connected % 10000 == 0) { printf("progress connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((now_ns() - t_start) / 1000000)); fflush(stdout); }
+  if (connected % 1000 == 0) { printf("progress connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((now_ns() - t_start) / 1000000)); fflush(stdout); }
   if (mode == M_HTTP) { c->t0 = now_ns(); send_bytes(c, req_buf, (size_t)req_len); c->http_busy = 1; }
 }
 
@@ -341,7 +341,7 @@ static void on_writable(conn_t *c) {
     getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &l);
     if (err) { kill_conn(c, 0); return; }
     if (mode == M_HTTP) { c->state = S_READY; inflight--; connected++; c->t0 = now_ns(); send_bytes(c, req_buf, (size_t)req_len);
-      if (connected % 10000 == 0) { printf("progress connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((now_ns() - t_start) / 1000000)); fflush(stdout); }
+      if (connected % 1000 == 0) { printf("progress connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((now_ns() - t_start) / 1000000)); fflush(stdout); }
       return; }
     c->state = S_HANDSHAKE;
     char hs[512];

@@ -109,6 +109,7 @@ def avail_mb
 end
 
 def swap_used_mb = sysctl("vm.swapusage")[/used = ([\d.]+)M/, 1].to_f
+def mbuf_denied = `netstat -m 2>/dev/null`[/(\d+) requests for memory denied/, 1].to_i
 def pressure = sysctl("kern.memorystatus_vm_pressure_level").to_i # 1 normal, 2 warn, 4 critical
 
 def cpu_seconds(pids)
@@ -280,13 +281,19 @@ def connect_all(mode, n, watch_holder, extra = [])
   watch = watch_holder.call(clients)
   last_sample = Time.now
   deadline = t0 + [120, n / 500.0].max
+  progress = {}
+  t99 = nil
   until ready.size == clients.size || Time.now > deadline
     clients.each do |c|
       next if ready[c]
       while (l = c.line(0))
         ready[c] = l if l.start_with?("ready")
+        progress[c] = l[/connected=(\d+)/, 1].to_i if l.start_with?("progress", "ready")
       end
     end
+    # (Time to 99%: a few stragglers in a TCP retransmission backoff do
+    # not stand for the rate.)
+    t99 ||= Time.now - t0 if progress.values.sum >= n * 0.99
     if Time.now - last_sample >= 1
       last_sample = Time.now
       break if watch.sample
@@ -296,7 +303,9 @@ def connect_all(mode, n, watch_holder, extra = [])
   secs = Time.now - t0
   conn = ready.values.sum { |l| l[/connected=(\d+)/, 1].to_i }
   failed = ready.values.sum { |l| l[/failed=(\d+)/, 1].to_i } + (clients.size - ready.size) * per
-  [clients, watch, { connected: conn, failed: failed, connect_s: secs.round(2), connect_rate: (conn / secs).round }]
+  t99 ||= secs
+  [clients, watch, { connected: conn, failed: failed, connect_s: secs.round(2), connect_rate: (conn / secs).round,
+                     connect99_s: t99.round(2), connect_rate99: (n * 0.99 / t99).round }]
 end
 
 def merge_stats(stats)
@@ -369,29 +378,29 @@ def report
       f.puts
       case sc
       when "fanout", "channels"
-        f.puts "| N | rooms | msg/s | Server | connected | connect/s | deliveries/s | delivered | p50 | p99 | max | to all (median) | to all (max) | server CPU % | RSS peak | footprint peak | note |"
-        f.puts "|--:|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
+        f.puts "| N | rooms | msg/s | Server | connected | connect/s (99%) | deliveries/s | delivered | p50 | p99 | max | to all (median) | to all (max) | server CPU % | RSS peak | footprint peak | mbufs denied | note |"
+        f.puts "|--:|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
       when "idle"
-        f.puts "| N | Server | connected | connect/s | still connected after hold | RSS / socket | footprint / socket | RSS peak | footprint peak | idle CPU % | pings/s received | client RSS | note |"
-        f.puts "|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
+        f.puts "| N | Server | connected | connect/s (99%) | still connected after hold | RSS / socket | footprint / socket | RSS peak | footprint peak | idle CPU % | pings/s received | client RSS | mbufs denied | note |"
+        f.puts "|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
       when "http"
-        f.puts "| N | Server | connected | connect/s | req/s | p50 | p99 | max | errors | server CPU % | RSS peak | footprint peak | note |"
-        f.puts "|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
+        f.puts "| N | Server | connected | connect/s (99%) | req/s | p50 | p99 | max | errors | server CPU % | RSS peak | footprint peak | mbufs denied | note |"
+        f.puts "|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
       end
       groups[sc].sort_by { |r| [r["n"], r["rate"].to_i, order.index(r["server"]) || 99] }.each do |r|
         mb = ->(v) { v.to_f > 0 ? format("%.0f MB", v) : "-" }
         case sc
         when "fanout", "channels"
-          f.puts "| #{fmt(r["n"])} | #{fmt(r["channels"] || 1)} | #{fmt(r["rate"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate"])} | " \
+          f.puts "| #{fmt(r["n"])} | #{fmt(r["channels"] || 1)} | #{fmt(r["rate"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate99"] || r["connect_rate"])} | " \
                  "#{fmt(r["deliveries_s"])} | #{r["delivered_pct"]}% | #{ms(r["p50_us"])} | #{ms(r["p99_us"])} | #{ms(r["max_us"])} | " \
-                 "#{ms(r["all_median_us"])} | #{ms(r["all_max_us"])} | #{r["cpu_pct"]} | #{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{r["note"]} |"
+                 "#{ms(r["all_median_us"])} | #{ms(r["all_max_us"])} | #{r["cpu_pct"]} | #{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{fmt(r["mbuf_denied"])} | #{r["note"]} |"
         when "idle"
-          f.puts "| #{fmt(r["n"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate"])} | #{fmt(r["held"])} | " \
+          f.puts "| #{fmt(r["n"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate99"] || r["connect_rate"])} | #{fmt(r["held"])} | " \
                  "#{r["rss_kb"] ? format("%.2f KB", r["rss_kb"]) : "-"} | #{r["fp_kb"] ? format("%.2f KB", r["fp_kb"]) : "-"} | " \
-                 "#{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{r["cpu_pct"]} | #{fmt(r["pings_s"])} | #{mb.(r["client_rss"])} | #{r["note"]} |"
+                 "#{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{r["cpu_pct"]} | #{fmt(r["pings_s"])} | #{mb.(r["client_rss"])} | #{fmt(r["mbuf_denied"])} | #{r["note"]} |"
         when "http"
-          f.puts "| #{fmt(r["n"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate"])} | #{fmt(r["req_s"])} | " \
-                 "#{ms(r["p50_us"])} | #{ms(r["p99_us"])} | #{ms(r["max_us"])} | #{fmt(r["errors"])} | #{r["cpu_pct"]} | #{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{r["note"]} |"
+          f.puts "| #{fmt(r["n"])} | #{r["server"]} | #{fmt(r["connected"])} | #{fmt(r["connect_rate99"] || r["connect_rate"])} | #{fmt(r["req_s"])} | " \
+                 "#{ms(r["p50_us"])} | #{ms(r["p99_us"])} | #{ms(r["max_us"])} | #{fmt(r["errors"])} | #{r["cpu_pct"]} | #{mb.(r["peak_rss"])} | #{mb.(r["peak_fp"])} | #{fmt(r["mbuf_denied"])} | #{r["note"]} |"
         end
       end
     end
@@ -426,10 +435,22 @@ plan(N)
 channels = SCENARIO == "channels" ? opt("channels", [N / 100, 2].max.to_s).to_i : 1
 http_path = opt("http_path", "/")
 
+PCB0 = sysctl("net.inet.tcp.pcbcount").to_i
+# Before the lock is released: every socket of the step gone (other
+# agents' test suites fail with ENOBUFS on socket(2) while 200k PCBs linger).
+at_exit do
+  STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil }
+  120.times do
+    break if sysctl("net.inet.tcp.pcbcount").to_i <= PCB0 + 2000
+    sleep 1
+  end
+end
+
 servers.each do |s|
   wait_ports_closed
   abort "a port of #{PORTS} is busy; stop whatever is on it first" if (PLO..PHI).any? { |p| port_open?(p) }
   load0 = sysctl("vm.loadavg")
+  den0 = mbuf_denied
   pid = start_server(s)
   idle_rss = Mem.rss_mb(Mem.tree(pid))
   idle_fp = Mem.footprint_mb(Mem.tree(pid))
@@ -567,9 +588,19 @@ servers.each do |s|
                           ms(row["p50_us"]), ms(row["p99_us"]), ms(row["max_us"]), row["errors"], row["cpu_pct"])
     end
   end
-  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"))) }
+  # Kernel network buffers (mbufs) refused during the step: past ~100k busy
+  # loopback sockets the kernel drops packets (TCP then retransmits).
+  den = mbuf_denied - den0
+  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"), "mbuf_denied" => den)) }
   # Clients first (RST, no TIME_WAIT), then the server.
   clients.map { |c| Thread.new { c.quit } }.each(&:join)
+  clients.each { |c| Process.kill("KILL", c.pid) rescue nil }
   stop_server(pid)
+  # Every socket of this server closed before the next one starts.
+  120.times do
+    break if sysctl("net.inet.tcp.pcbcount").to_i <= PCB0 + 2000
+    sleep 1
+  end
+  $stderr.puts "#{s[:name]}: #{fmt(den)} mbuf requests denied during the step"
 end
 report
