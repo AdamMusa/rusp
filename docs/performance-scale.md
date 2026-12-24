@@ -33,9 +33,16 @@ bench/lock.sh run ruby bench/scale_run.rb http 50000
   default on macOS). Connection g goes to server port `ports[g % P]`, from
   source address `src[(g / P) % S]` (lo0 aliases), and binds local port
   `lports[(g / (P*S)) % L]` with SO_REUSEPORT, so one local port serves
-  every (server port, source) pair: P x S x L tuples (8 x 8 x 24,000 =
-  1.5 million with the defaults). Every server listens on all of
-  `PORTS=44100-44107` (Facet: `FACET_PORTS`, see below).
+  every (server port, source) pair: P x S x L tuples. The servers run
+  **as written**, each on its own single port (P = 1; bench/ws_run.rb's
+  and bench/run.rb's ports, PORT where a server reads it; Facet on 44100),
+  so the clients spread over the 8 lo0 aliases: 8 x 24,000 = 192,000
+  tuples. (Facet can also listen on a range, `FACET_PORTS`, below; the
+  comparison does not use it.)
+* **Rivals as written.** No rival's code is edited. A scenario a rival
+  cannot run as written is recorded "not supported as written": the
+  many-channel scenario for all six WebSocket rivals, which keep one fixed
+  stream (a room's broadcast would reach every subscriber).
 * **Fan-out.** N subscribers on one channel; one publisher sends M
   broadcasts per second for 10 s (open loop). Measured: deliveries per
   second, the share delivered, delivery latency (receive time minus the
@@ -219,7 +226,9 @@ idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    never be read) or retries a write registration from the tick.
 5. **One server port.** `FACET_PORTS=a-b` listens on every port of the
    range, each socket shared by the workers like the main one (inherited
-   across SIGHUP re-exec).
+   across SIGHUP re-exec): past one source address's ephemeral range
+   without lo0 aliases. (Not used in the comparison: every server there
+   has one port.)
 
 ## Still open
 
