@@ -396,6 +396,7 @@ module Facet
         DB.execute("DELETE FROM facet_jobs WHERE id = ?", [id])
         unlock(ukey)
         Jobs.batch_progress(row["args"].to_s, true) # facet/jobs/batch
+        Jobs.chain_progress(row["args"].to_s, true, cname) # facet/jobs/chain
         if $facet_telemetry
           begin
             record_done(id, cname, queue, row["args"].to_s, attempts, row["created_at"].to_i, started)
@@ -415,6 +416,7 @@ module Facet
           unlock(ukey)
           Facet.log("job #{cname}##{id} discarded: #{msg}")
           Jobs.batch_progress(row["args"].to_s, false)
+          Jobs.chain_progress(row["args"].to_s, false, cname)
           Telemetry.job_failed(e, cname, queue, attempts, 3, 0) if $facet_telemetry # telemetry hook
         elsif attempts >= max
           DB.execute("UPDATE facet_jobs SET status = 'dead', attempts = ?, last_error = ?, failed_at = ?, backtrace = ? WHERE id = ?",
@@ -422,6 +424,7 @@ module Facet
           unlock(ukey)
           Facet.log("job #{cname}##{id} failed for good after #{attempts} attempts: #{msg}")
           Jobs.batch_progress(row["args"].to_s, false)
+          Jobs.chain_progress(row["args"].to_s, false, cname)
           Telemetry.job_failed(e, cname, queue, attempts, 2, 0) if $facet_telemetry # telemetry hook
         else
           delay = backoff(rule[2].to_i, attempts)
@@ -439,6 +442,11 @@ module Facet
     # A batch's job finished (ok) or failed for good: facet/jobs/batch
     # redefines this; without batches it does nothing.
     def self.batch_progress(args_json, ok)
+      nil
+    end
+
+    # A chained job finished or failed for good: facet/jobs/chain redefines this.
+    def self.chain_progress(args_json, ok, cname)
       nil
     end
 
