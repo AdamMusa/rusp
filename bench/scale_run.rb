@@ -53,15 +53,20 @@ SRC = opt("src", "127.0.0.2-9")
 LPORTS = opt("lports", "20000-43999")
 DUR = opt("dur", "10").to_f
 HOLD = opt("hold", "60").to_f
-RATES = opt("rates", "1,10").split(",").map(&:to_i)
+RATES = opt("rates", "1").split(",").map(&:to_i)
 ONLY = (o = opt("only", nil)) ? o.split(",") : nil
 SWAP_LIMIT_MB = opt("swap_limit_mb", "3072").to_f
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
 SERVERS = [
+  # A fixed pool of 8 workers (on-demand workers would fork them under load).
   { name: "Facet", cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS } },
+    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8" } },
+  # The rivals send no heartbeat; Facet speaks Action Cable's (a ping to
+  # every socket every 3 s). The same build with it off:
+  { name: "Facet-noping", cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
+    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_CABLE_PING_MS" => "0" } },
   { name: "C", cmd: [File.join(BIN, "c-ws")] },
   { name: "Rust", cmd: [File.join(BIN, "ws-rust")] },
   { name: "Go", cmd: [File.join(BIN, "ws-go")] },
@@ -76,7 +81,7 @@ SERVERS = [
 PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 HTTP_SERVERS = [
   { name: "Facet", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   { name: "C", cmd: [File.join(BIN, "c-kqueue")] },
   { name: "Rust", cmd: [File.join(BIN, "rust-actix")] },
   { name: "Go", cmd: [File.join(BIN, "go-fasthttp")] },
