@@ -26,14 +26,18 @@ Apple M2, 8 cores. `GET /rooms/1` (two SQLite queries, 40 rows, 22,557-byte HTML
 
 ## Footprint
 
-| Server | Startup to first accept | RSS idle | RSS after load |
-|---|--:|--:|--:|
-| Facet (Spinel) | 26 ms | 47.6 MB | 231.5 MB |
-| C (kqueue + sqlite3, hand-written) | 33 ms | 4.6 MB | 9.2 MB |
-| Go (net/http + go-sqlite3) | 55 ms | 12.1 MB | 25.9 MB |
-| Rust (axum + rusqlite) | 30 ms | 3.8 MB | 7.6 MB |
-| Bun (Bun.serve + bun:sqlite, 1 process) | 112 ms | 20.3 MB | 50.4 MB |
-| Phoenix (Bandit + Ecto/ecto_sqlite3) | 580 ms | 174.0 MB | 214.0 MB |
+Memory re-measured 2026-12-23 23:51 UTC with the current build (the throughput tables above are from the earlier run; the machine was shared, load average 20–80, so this run's own throughput was not kept).
+
+RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, the private dirty + compressed memory each process is charged for (bench/mem.rb).
+
+| Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |
+|---|--:|--:|--:|--:|--:|
+| Facet (Spinel) | 180 ms | 49.6 MB | 112.9 MB | 24.0 MB | 91.6 MB |
+| C (kqueue + sqlite3, hand-written) | 24 ms | 4.6 MB | 9.8 MB | 3.8 MB | 8.7 MB |
+| Go (net/http + go-sqlite3) | 44 ms | 12.3 MB | 30.2 MB | 4.3 MB | 21.2 MB |
+| Rust (axum + rusqlite) | 27 ms | 3.9 MB | 7.5 MB | 2.6 MB | 6.0 MB |
+| Bun (Bun.serve + bun:sqlite, 1 process) | 1805 ms | 20.1 MB | 55.6 MB | 6.3 MB | 25.9 MB |
+| Phoenix (Bandit + Ecto/ecto_sqlite3) | 4779 ms | 19.5 MB | 63.3 MB | 155.5 MB | 187.8 MB |
 
 ## Not ranked
 

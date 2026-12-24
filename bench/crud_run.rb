@@ -19,6 +19,7 @@ require "timeout"
 require "sqlite3"
 require "json"
 require "fileutils"
+require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -403,11 +404,13 @@ servers.each do |s|
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 1)
   r[:idle_rss] = rss_mb(tree(pid))
+  r[:idle_fp] = Mem.footprint_mb(tree(pid))
   c0 = cpu_seconds(tree(pid))
   out = IO.popen([File.join(BIN, "crudload"), "-addr", "127.0.0.1:#{s[:port]}", "-c", CONNS.to_s, "-d", "#{DUR}s", "-w", "1s"],
                  err: [:child, :out], &:read).force_encoding("UTF-8")
   c1 = cpu_seconds(tree(pid))
   r[:busy_rss] = rss_mb(tree(pid))
+  r[:busy_fp] = Mem.footprint_mb(tree(pid))
   stop(pid)
   m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+) max=(\S+) wp50=(\S+) wp99=(\S+) created=(\d+) deleted=(\d+)/)
   raise "crudload failed for #{s[:name]}: #{out}" unless m
@@ -445,12 +448,12 @@ File.open(OUT, "w") do |f|
          "scripted validation first. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}; load average #{LOAD_BEFORE} at the start, " \
          "#{`sysctl -n vm.loadavg 2>/dev/null`.strip} at the end."
   f.puts
-  f.puts "| Server | req/s | p50 | p99 | writes p50 | writes p99 | µs CPU/req | RSS idle | RSS after load | Startup | Errors |"
-  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+  f.puts "| Server | req/s | p50 | p99 | writes p50 | writes p99 | µs CPU/req | RSS idle | RSS after load | Footprint idle | Footprint after load | Startup | Errors |"
+  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
   timed.each do |s|
     r = results[s[:name]]
-    f.puts format("| %s | %s | %s | %s | %s | %s | %.1f | %.1f MB | %.1f MB | %d ms | %d%s |", s[:name], fmt.(r[:rps]), r[:p50], r[:p99],
-                  r[:wp50], r[:wp99], r[:us], r[:idle_rss], r[:busy_rss], r[:startup_ms], r[:errors], r[:count_ok] ? "" : " (article count off)")
+    f.puts format("| %s | %s | %s | %s | %s | %s | %.1f | %.1f MB | %.1f MB | %.1f MB | %.1f MB | %d ms | %d%s |", s[:name], fmt.(r[:rps]), r[:p50], r[:p99],
+                  r[:wp50], r[:wp99], r[:us], r[:idle_rss], r[:busy_rss], r[:idle_fp], r[:busy_fp], r[:startup_ms], r[:errors], r[:count_ok] ? "" : " (article count off)")
   end
   other = results.reject { |_, r| r[:status] == "valid" }
   if other.any?
