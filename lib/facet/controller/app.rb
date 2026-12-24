@@ -27,6 +27,8 @@ module Facet
     attr_accessor :cors, :json_errors
     attr_accessor :hook #: Facet::RequestHook?
     attr_accessor :allowed_hosts #: Array[String]?
+    attr_accessor :maintenance #: Facet::MaintenanceState?
+    attr_reader :middleware #: Array[Facet::Middleware]
 
     def initialize
       @router = Router.new
@@ -38,6 +40,9 @@ module Facet
       @json_errors = false
       @hook = nil
       @allowed_hosts = nil
+      @maintenance = nil
+      @middleware = [Middleware.new]
+      @middleware.pop
       @basic_auth = nil
       @csrf_strategies = Params.table
     end
@@ -173,7 +178,16 @@ module Facet
       end
       hosts = ENV["FACET_HOSTS"]
       allow_hosts(hosts.split(",")) if hosts && !hosts.strip.empty?
+      @maintenance = Maintenance.read
       @booted = true
+    end
+
+    # Once a second, from each event loop's housekeeping tick: picks up
+    # `bin/<app> down` / `up` (facet/support/maintenance) without a file
+    # check per request.
+    #: (Integer) -> void
+    def tick(sec)
+      @maintenance = Maintenance.read
     end
 
     #: (Facet::Request) -> Facet::Response
@@ -184,8 +198,18 @@ module Facet
       if ah && !App.host_allowed?(request.host_name, ah)
         return error_response(403, "Blocked host: #{request.host_name}", request)
       end
+      mt = @maintenance
+      if mt
+        mr = Maintenance.response(request, mt)
+        return mr if mr
+      end
       cors = @cors
-      response = cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
+      mws = @middleware
+      response = if mws.empty?
+                   cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
+                 else
+                   dispatch_middleware(request, mws, cors)
+                 end
       request.cleanup_uploads
       if @log_requests
         rid = Logging.request_id(request)
@@ -228,6 +252,35 @@ module Facet
       h["Access-Control-Expose-Headers"] = "#{cors.expose}" unless cors.expose.empty?
       h["Vary"] = "Origin"
       r
+    end
+
+    # Facet.use: before hooks in order (one may answer), then the after
+    # hooks of those that ran, in reverse (facet/controller/middleware).
+    #: (Facet::Request, Array[Facet::Middleware], untyped) -> Facet::Response
+    def dispatch_middleware(request, mws, cors)
+      ran = 0
+      response = nil
+      begin
+        mws.each do |m|
+          ran += 1
+          r = m.before(request)
+          unless r.nil?
+            response = r
+            break
+          end
+        end
+        response = cors.nil? ? dispatch(request) : dispatch_cors(request, cors) if response.nil?
+        i = ran - 1
+        while i >= 0
+          mws[i].after(request, response)
+          i -= 1
+        end
+      rescue => e
+        Facet.log_error(e, "middleware: #{request.request_method} #{request.target}")
+        msg = @show_exceptions ? "#{e.class}: #{e.message}" : "Internal Server Error"
+        return error_response(500, msg, request)
+      end
+      response
     end
 
     def routes_table

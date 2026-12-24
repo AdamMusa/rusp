@@ -560,9 +560,33 @@ module Facet
     def notice;  self[:notice]; end
     def alert;   self[:alert]; end
 
+    # flash.now[:notice] = "Saved": for this request only (a render, not a redirect).
+    def now
+      FlashNow.new(self)
+    end
+
+    def set_now(k, v)
+      now_table[Params.key_s(k)] = v.to_s
+    end
+
     def commit
       n = @next
       @session["_flash"] = JSON.generate(n) if n && !n.empty?
+    end
+  end
+
+  class FlashNow
+    #: (Facet::Flash) -> void
+    def initialize(flash)
+      @flash = flash
+    end
+
+    def []=(k, v)
+      @flash.set_now(k, v)
+    end
+
+    def [](k)
+      @flash[k]
     end
   end
 

@@ -17,9 +17,12 @@ require_relative "facet/controller/web"
 require_relative "facet/view/form_builder"
 require_relative "facet/cable/cable"
 require_relative "facet/controller/api"
+require_relative "facet/controller/middleware"
 require_relative "facet/controller/app"
 require_relative "facet/server/server"
 require_relative "facet/support/logging"
+require_relative "facet/support/maintenance"
+require_relative "facet/routing/redirect_controller"
 require_relative "facet/view/i18n"
 require_relative "facet/view/helpers"
 require_relative "facet/view/turbo"
@@ -51,6 +54,13 @@ module Facet
   # end
   def self.routes(&block)
     APP.router.draw(&block)
+  end
+
+  # config/app.rb: Facet.storage_service :s3 (or :disk) compiles the S3
+  # service in (facet/storage/s3) and makes it the default;
+  # FACET_STORAGE_SERVICE overrides it at run time.
+  def self.storage_service(name)
+    $facet_storage_service = name.to_s
   end
 
   def self.app
@@ -209,6 +219,7 @@ module Facet
       puts APP.routes_table
       return
     end
+    return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)

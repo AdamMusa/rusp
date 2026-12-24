@@ -111,6 +111,67 @@ user.photos.each { |blob| blob.url }
 * Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 
+## S3 and S3-compatible storage
+
+```ruby
+# config/app.rb: compiles the S3 service in and makes it the default
+Facet.storage_service :s3          # or :disk, with FACET_STORAGE_SERVICE=s3 in production
+```
+
+```
+FACET_STORAGE_SERVICE=s3            # overrides Facet.storage_service at run time
+S3_BUCKET=my-app-uploads
+S3_REGION=eu-west-1                 # default us-east-1 ("auto" for Cloudflare R2)
+S3_ACCESS_KEY_ID=...  S3_SECRET_ACCESS_KEY=...   (or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
+S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com   # R2, MinIO, B2, Spaces, Wasabi...
+S3_FORCE_PATH_STYLE=1               # http://host/bucket/key (MinIO, most local stores)
+S3_PREFIX=uploads/                  # optional key prefix
+```
+
+With the S3 service, attachments and keyed files (`Facet::Storage.put`,
+`get`, `exists?`, `delete`; under `files/`) live in the bucket, written
+and read with AWS Signature Version 4 (`lib/facet/storage/s3.rb`, over
+Facet's own HTTP and TLS clients; checked against Amazon's published
+examples in `test/unit/storage_test.rb`). Blob URLs stay the app's own
+signed `/facet/storage/...` URLs, so expiry and access stay under the app's
+control; they answer with a 302 to a presigned GET URL for the rest of the
+URL's lifetime, carrying the content type and disposition, so the bytes
+never pass through a worker. Variants are made from a local copy (cached
+under `storage/cache/`) and cached locally like on disk; `purge` deletes
+the object when no other blob shares it. `Facet::S3.put/get/head?/delete`
+and `Facet::S3.presigned_url(key, seconds, disposition:, content_type:)`
+can be used directly. `test/http_feature_test.rb` runs a second server
+against a fake S3 that checks every signature.
+
+## App-wide middleware
+
+```ruby
+# app/middleware/request_stamp.rb
+class RequestStamp < Facet::Middleware
+  def before(request)                 # nil: go on; a Response: answer with it
+    return respond(403, "Blocked\n") if request.path.start_with?("/wp-admin")
+    nil
+  end
+
+  def after(request, response)        # change the response in place
+    response.headers["X-Served-By"] = "shop"
+  end
+end
+
+# config/app.rb
+Facet.use RequestStamp.new
+```
+
+Rack middleware, Laravel's global middleware, Phoenix's endpoint plugs:
+code that sees every request before routing and every response after it
+(static files, 404s, CORS and the controller included). `before` hooks run
+in the order middleware was added; the `after` hooks of those whose
+`before` ran then run in reverse order, also for a response a `before`
+returned. Host authorization and maintenance mode come first. An exception
+in a hook is a 500. `app/middleware/` is loaded before `config/app.rb`;
+with no middleware a request pays one empty-array check. For per-controller
+logic, use `before_action`.
+
 ## Content negotiation
 
 ```ruby
@@ -296,7 +357,6 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   reads the whole file unless the request has a Range header.
 * Multiple byte ranges in one request (`multipart/byteranges`). Facet
   answers these with the whole body, which RFC 9110 allows.
-* Direct uploads to cloud storage (S3 and similar), mirrors, and
-  analyzers (image dimensions, video previews). Only the disk service
-  exists.
+* Direct (browser-to-bucket) uploads, mirrors, and analyzers (image
+  dimensions, video previews). Uploads to S3 go through the app.
 * Variants are made synchronously in the worker that serves them.
