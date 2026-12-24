@@ -20,7 +20,7 @@ CC=${CC:-cc}
 CFLAGS=${CFLAGS:--O2}
 case "$(uname)" in Linux) CLIBS="-lpthread" ;; *) CLIBS="" ;; esac
 
-all="loadgen wsload crudload c-kqueue c-ws page-c crud-c go-nethttp go-fasthttp ws-go page-go crud-go rust-actix ws-rust page-rust crud-rust bun ws-node phoenix page-db crud-db"
+all="loadgen wsload crudload pidstat c-kqueue c-ws page-c crud-c go-nethttp go-fasthttp ws-go page-go crud-go rust-actix ws-rust page-rust crud-rust bun ws-node phoenix page-db crud-db"
 # The PostgreSQL/MySQL page servers are built only when asked:
 #   bench/build.sh page-go-sql page-rust-sqlx
 [ $# -gt 0 ] && all="$*"
@@ -45,6 +45,7 @@ for t in $all; do
     loadgen|wsload|crudload|go-nethttp|go-fasthttp|ws-go|page-go|crud-go|page-go-sql) gobuild "$t" ;;
     c-kqueue) $CC $CFLAGS -o bin/c-kqueue c-kqueue/server.c $CLIBS ;;
     c-ws) $CC $CFLAGS -o bin/c-ws c-ws/server.c $CLIBS ;;
+    pidstat) $CC $CFLAGS -o bin/pidstat pidstat/pidstat.c ;;
     page-c) $CC $CFLAGS -o bin/page-c page-c/server.c -lsqlite3 $CLIBS ;;
     crud-c) $CC $CFLAGS -o bin/crud-c crud-c/server.c -lsqlite3 $CLIBS ;;
     rust-actix|ws-rust|page-rust|crud-rust|page-rust-sqlx) cargobuild "$t" ;;
