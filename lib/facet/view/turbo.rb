@@ -68,6 +68,26 @@ module Facet
   end
 
   module Turbo
+    $facet_turbo_guard = nil
+
+    # Streams Turbo::StreamsChannel must turn away although their names are
+    # signed: those another channel guards with its own authorization (a
+    # room's messages, say, where membership is checked at subscription):
+    #
+    #   Facet::Turbo.guard_streams { |name| !name.end_with?(":messages") }
+    #
+    # The block answers whether the stream may be subscribed here.
+    def self.guard_streams(&block)
+      $facet_turbo_guard = block
+      nil
+    end
+
+    #: (String) -> bool
+    def self.stream_allowed?(name)
+      g = $facet_turbo_guard
+      g.nil? || g.call(name) == true
+    end
+
     # <turbo-stream action="append" target="messages"><template>...</template></turbo-stream>
     def self.stream_html(action, target, content)
       t = "<turbo-stream action=\"#{action}\" target=\"#{Facet.escape_html(target)}\">"
@@ -287,7 +307,7 @@ module Turbo
   class StreamsChannel < Facet::Channel
     def subscribed
       name = Facet::Turbo.verify_stream_name(params["signed_stream_name"].to_s)
-      if name.nil?
+      if name.nil? || !Facet::Turbo.stream_allowed?(name)
         reject
       else
         stream_from(name)
