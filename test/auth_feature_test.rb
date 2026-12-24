@@ -290,10 +290,22 @@ class AuthFeatureTest < Minitest::Test
     assert_equal "200", c.get("/dashboard").code, "the reset link proved the address"
   end
 
+  # A user signed up from an address of its own (sign-up and the magic-link
+  # form are rate limited per IP; the other tests sign up from 127.0.0.1).
+  def magic_user(net)
+    b = Browser.new
+    b.extra = { "X-Forwarded-For" => "10.#{net}.#{rand(250)}.#{rand(250)}" }
+    email = "m#{SecureRandom.hex(4)}@example.com"
+    r = b.sign_up(email)
+    raise "sign up failed: #{r.code} #{r.body[0, 300]}" unless r.code == "302"
+    [b, email]
+  end
+
   def test_magic_link_signs_in_once
-    b, email = new_user
+    b, email = magic_user(83)
     b.sign_out
     c = Browser.new
+    c.extra = { "X-Forwarded-For" => "10.84.#{rand(250)}.#{rand(250)}" }
     r = c.form("/magic_links/new", "/magic_links", "email" => email)
     assert_equal "302", r.code
     path = mail_link(email, "Your sign-in link", %r{http://[^/\s]+(/magic_links/[^/\s]+)})
@@ -305,15 +317,17 @@ class AuthFeatureTest < Minitest::Test
     assert_match "Signed in as #{email}", c.home
     assert_equal "200", c.get("/dashboard").code, "the link proved the address"
     d = Browser.new
+    d.extra = c.extra
     assert_equal "302", d.get(path).code, "a used link is refused"
     assert_match %r{/magic_links/new\z}, d.last["location"]
     # an unknown address gets the same answer and no mail
     e = Browser.new
+    e.extra = { "X-Forwarded-For" => "10.85.#{rand(250)}.#{rand(250)}" }
     assert_equal "302", e.form("/magic_links/new", "/magic_links", "email" => "nobody-#{rand(9999)}@example.com").code
   end
 
   def test_a_magic_link_signs_in_once_under_concurrency
-    _b, email = new_user
+    _b, email = magic_user(86)
     c = Browser.new
     c.extra = { "X-Forwarded-For" => "10.81.#{rand(250)}.1" }
     c.form("/magic_links/new", "/magic_links", "email" => email)
