@@ -18,6 +18,8 @@
 #
 # Token authentication (Sanctum-style personal access tokens) is in
 # facet/tokens.
+require_relative "../security/rate_limit" # the shared counters (set-associative, fails closed)
+
 module Facet
   class CorsConfig
     attr_reader :origins, :methods, :headers, :credentials, :max_age, :expose
@@ -82,9 +84,9 @@ module Facet
   # window. For limits that are not per IP and route -- per account:
   #   return lockout if Facet.throttled?("two_factor:#{user.id}", 10, 900)
   def self.throttled?(key, limit, within)
-    $facet_rl_base = Native.facet_rl_create if $facet_rl_base == 0
+    $facet_rl_base = RateLimitTable.facet_rls_create if $facet_rl_base == 0
     w = within.to_i > 0 ? within.to_i : 60
-    Native.facet_rl_hit($facet_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
+    RateLimitTable.facet_rls_hit($facet_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
   end
 
   class Controller
@@ -92,7 +94,7 @@ module Facet
     # client IP (and route), counted in shared memory by all workers.
     # Over the limit: 429 with Retry-After.
     def self.rate_limit(to:, within: 60, only: nil, except: nil)
-      $facet_rl_base = Native.facet_rl_create if $facet_rl_base == 0
+      $facet_rl_base = RateLimitTable.facet_rls_create if $facet_rl_base == 0
       RATE_LIMITS << RateLimit.new(name.to_s, to.to_i, within.to_i, Controller.names(only), Controller.names(except))
     end
 
@@ -104,7 +106,7 @@ module Facet
       rules.each do |rl|
         win = now / rl.window
         key = (ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s).hash
-        n = Native.facet_rl_hit($facet_rl_base, key, win)
+        n = RateLimitTable.facet_rls_hit($facet_rl_base, key, win)
         next if n <= rl.limit
         retry_after = rl.window - (now % rl.window)
         @response.headers["Retry-After"] = retry_after.to_s

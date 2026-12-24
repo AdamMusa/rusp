@@ -189,6 +189,33 @@ class SecurityTest < Facet::TestCase
     assert_equal true, Facet.same_host_url?("https://example.com/x", "example.com")
   end
 
+  # The rate-limit table was direct-mapped: a colliding key reset another
+  # key's window (fail open). Sets of 4 ways keep a busy key through
+  # collisions, evicting the slot with the fewest hits.
+  def test_rate_limit_counts_survive_collisions
+    t = Facet::RateLimitTable.facet_rls_create
+    a = 123_456_789
+    10.times { Facet::RateLimitTable.facet_rls_hit(t, a, 7) }
+    set = Facet::RateLimitTable.facet_rls_set_of(t, a)
+    others = []
+    k = 1
+    while others.size < 6
+      others << k if k != a && Facet::RateLimitTable.facet_rls_set_of(t, k) == set
+      k += 1
+    end
+    # three fill the free ways, the rest evict each other (1 hit each), never a
+    others.each { |o| assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, o, 7) }
+    assert_equal 11, Facet::RateLimitTable.facet_rls_hit(t, a, 7), "a's count survived 6 colliding keys"
+    # two hits make a key outrank the single-hit ones
+    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, others[5], 7)
+    assert_equal 12, Facet::RateLimitTable.facet_rls_hit(t, a, 7)
+    # a new window starts at 1, and key 0 is a key like any other
+    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, a, 8)
+    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
+    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
+    assert_equal 0, Facet::RateLimitTable.facet_rls_hit(0, a, 8), "no table: no limit (as before)"
+  end
+
   def test_attribute_names_from_data_are_dropped
     out = Facet.tag_attributes({ "x onmouseover=alert(1) y" => "1", "class" => "a", "data" => { "ok" => "1", "a b" => "2" } })
     refute out.include?("onmouseover")
