@@ -97,6 +97,12 @@ module Facet
     yield
   end
 
+  # Whether the app has a database (facet/record is compiled in): only then
+  # is there anything to set up in a child before the workers fork.
+  def self.database?
+    defined?(Facet::DB) ? true : false
+  end
+
   # Extension points: facet/record and facet/jobs redefine these.
   def self.boot_database(migrate)
     0
@@ -237,7 +243,8 @@ module Facet
     migrate = ENV["FACET_MIGRATE"] != "0"
     if cfg.workers > 0
       jobs_listen # before the queue is looked at: an enqueue after this wakes the master
-      boot_database_in_child(migrate)
+      # (no database: no child to fork and wait for before the socket opens)
+      boot_database_in_child(migrate) if database?
     else
       boot_database(migrate)
     end
