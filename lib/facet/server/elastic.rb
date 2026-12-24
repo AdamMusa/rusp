@@ -269,7 +269,8 @@ module Facet
     def self.available?(base, j)
       hub = $facet_hub_base
       return false if hub != 0 && CableNative.facet_hub_alive(hub, j) != 1
-      ElasticNative.facet_el_fresh(base, j, STUCK_MS) == 1
+      # (Not draining for shutdown or recycling, and its loop is turning.)
+      ElasticNative.facet_el_accepting(base, j) == 1 && ElasticNative.facet_el_fresh(base, j, STUCK_MS) == 1
     end
 
     # The workers that take new connections now: the first `active` live

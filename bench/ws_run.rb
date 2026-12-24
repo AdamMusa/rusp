@@ -10,6 +10,7 @@
 require "socket"
 require "timeout"
 require_relative "bench_lock"
+require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -173,6 +174,7 @@ SERVERS.each do |s|
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 1)
   r[:idle] = settled_rss(pid)
+  r[:idle_fp] = Mem.footprint_mb(tree(pid))
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
   wait_sockets(2000)
   hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "12s"], err: [:child, :out])
@@ -191,11 +193,13 @@ SERVERS.each do |s|
   if held
     sleep 1
     r[:held] = settled_rss(pid)
+    r[:held_fp] = Mem.footprint_mb(tree(pid))
     r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
     $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
   else
     # The load generator could not open every socket (its output says why).
     r[:held] = -1.0
+    r[:held_fp] = -1.0
     r[:per_conn_kb] = -1.0
     $stderr.puts "#{s[:name]} hold #{HOLD}: FAILED (#{said.lines.last.to_s.strip})"
   end
@@ -226,15 +230,17 @@ File.open(OUT, "w") do |f|
          "throughput far more than CPU per message)."
   f.puts
   big = BIG > 0 ? " Echo msg/s (#{fmt.(BIG)} clients) | Echo p99 (#{fmt.(BIG)}) | Echo CPU µs/msg (#{fmt.(BIG)}) | Fan-out/s, #{fmt.(BIG)} subs | Fan-out p99 (#{fmt.(BIG)}) | Fan-out CPU µs/delivery (#{fmt.(BIG)}) |" : ""
-  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out p99, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | Fan-out p99, 64 in flight | CPU µs/delivery |#{big} RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
-  f.puts "|---|" + (["--:"] * (BIG > 0 ? 19 : 13)).join("|") + "|"
+  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out p99, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | Fan-out p99, 64 in flight | CPU µs/delivery |#{big} RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket | Footprint idle | Footprint with #{fmt.(HOLD)} sockets |"
+  f.puts "|---|" + (["--:"] * (BIG > 0 ? 21 : 15)).join("|") + "|"
   SERVERS.each do |s|
     r = rows[s[:name]]
     rate = ->(c) { c[:rate] < 0 ? "failed" : fmt.(c[:rate]) }
     us = ->(c, f2) { c[:us] < 0 ? "failed" : format(f2, c[:us]) }
     bigc = BIG > 0 ? " #{rate.(r["echobig"])} | #{r["echobig"][:p99]} | #{us.(r["echobig"], "%.1f")} | #{rate.(r["fanbig"])} | #{r["fanbig"][:p99]} | #{us.(r["fanbig"], "%.2f")} |" : ""
+    mb = ->(v) { v.to_f < 0 ? "failed" : format("%.1f MB", v.to_f) }
     f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{r["fan100"][:p99]} | #{rate.(r["fan1000"])} | " \
-           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{r["fan1000w"][:p99]} | #{us.(r["fan1000w"], "%.2f")} |#{bigc} #{format("%.1f MB", r[:idle])} | #{r[:held] < 0 ? "failed" : format("%.1f MB", r[:held])} | #{r[:per_conn_kb] < 0 ? "failed" : format("%.1f", r[:per_conn_kb])} |"
+           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{r["fan1000w"][:p99]} | #{us.(r["fan1000w"], "%.2f")} |#{bigc} #{mb.(r[:idle])} | #{mb.(r[:held])} | " \
+           "#{r[:per_conn_kb] < 0 ? "failed" : format("%.1f", r[:per_conn_kb])} | #{mb.(r[:idle_fp])} | #{mb.(r[:held_fp])} |"
   end
 end
 puts File.read(OUT)
