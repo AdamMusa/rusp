@@ -321,6 +321,22 @@ in the same harness, an empty Spinel program at 3.92):
 | accept to response | +0.24 |
 | **first response** | **8.21** |
 
+After this round (same trace, same session): hello's first response
+came 1.93 ms after the program's first line instead of 2.99, the page
+app's 2.54 ms instead of 4.20, CRUD's 5.41 ms either way. Spawn to first
+response with the C probe (posix_spawn, 0.2 ms poll, median of 7, the
+second of two passes; load average 17-20):
+
+| ms | Facet d1bef61 | Facet now | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 4.36 | 4.30 | 3.29 | 3.04 | 5.77 (fasthttp) |
+| page | 6.57 | **4.83** | 3.22 | 5.14 | 6.57 |
+| CRUD | 7.83 | 7.12 | 3.42 | 5.87 | 7.70 |
+
+Facet now starts faster than Go everywhere and than C on the page app;
+Rust stays ahead by ~1-1.6 ms (3.7 ms on CRUD, whose database-setup child
+is 2.5 ms of the path: fork, open, migration check).
+
 The page app (read-only) and CRUD add their database step: CRUD's
 database-setup child (fork, open, migration check) took 2.2 ms before
 the socket opened; the page app's child is no longer forked (a read-only
@@ -470,6 +486,14 @@ the first worker (depending on the machine's load) and ~0.5 ms that
 worker's setup before it accepts.
 
 ## Tried and not kept
+* **SQLite built with `-Os`** (footprint round 2): 0.31 MB smaller page
+  binary, but +3-5% CPU per page request in an interleaved A/B (p=1 HTML
+  48.4/50.6 -> 50.8/52.5 µs, JSON 54.6/55.7 -> 56.7). Not kept.
+* **SQLite memory-mapped I/O by default** (`SQLITE_DEFAULT_MMAP_SIZE`, 256 MB),
+  to keep the database's pages out of each worker's page cache: the page
+  app's footprint after load did not move (48.8 / 58.0 MB against 51.6 /
+  49.7) and the CRUD mix cost more CPU (92.8 against 76.7 µs, one pair).
+  Not kept.
 
 * **Fewer workers.** `FACET_WORKERS=4` halves the idle and the after-load
   memory but answered 36% fewer page requests a second (10,960 against
