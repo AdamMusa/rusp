@@ -98,6 +98,9 @@ module FacetCLI
     "turbo_frame_tag" => "turbo_frame_tag_block", "link_to" => "link_to_block",
     "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block"
   }
+  # Per model, what a streamed template loop may read (compile_attributes
+  # fills it, stream_views reads it): "Model|col:slot:bool;...|assoc:Target;...".
+  STREAM_FACTS = [""]
   # Of those, the ones that make sense in a non-output tag (`<% ... do %>`).
   STATEMENT_BLOCK_HELPERS = %w[content_for cache slot]
   RUBY_WORDS = %w[if unless else elsif end do while until for in and or not then case when begin rescue ensure
@@ -412,6 +415,277 @@ module FacetCLI
     code << "Facet.view_slots(#{nslots})\n"
     File.write("build/views.rb", code)
     files.size
+  end
+
+  # ---- streamed template loops ------------------------------------------------
+
+  # Method names a model may inherit from code other than its own file
+  # (ApplicationRecord, abstract models, concerns): a column or association
+  # reader of that name is not streamed.
+  def self.stream_banned_names
+    out = gen_strings
+    files = Dir.glob("app/models/concerns/**/*.rb") + Dir.glob("app/models/**/*.rb").select do |f|
+      src = File.read(f)
+      f.end_with?("application_record.rb") || src.match?(/self\.abstract_class\s*=\s*true/) || src.match?(/^\s*primary_abstract_class\b/)
+    end
+    files.each do |f|
+      File.read(f).scan(/^\s*def\s+([a-z_]\w*[?!]?)/).each { |x| out << x[0].to_s unless out.include?(x[0].to_s) }
+    end
+    out
+  end
+
+  # build/views.rb, after compile_attributes: each display-only loop of a
+  # view over an instance variable,
+  #
+  #   <% @messages.each do |m| %> ... <%= m.body %> <%= m.user.name %> ... <% end %>
+  #
+  # whose body only writes text and expressions that read the loop
+  # variable's columns (m.body) and the columns of its belongs_to
+  # associations (m.user.name), gets a streamed twin: when the variable
+  # holds a relation of the one model that has all those readers, and the
+  # relation can be streamed (Facet::RowStream.open: its belongs_to are
+  # joined, nothing runs on load, ...), the cells go straight from the
+  # statement into the page with no record. Otherwise the loop runs as
+  # written. Readers a model defines itself, typed/enum/serialized columns
+  # and anything inherited from elsewhere are never streamed; neither is a
+  # variable the templates or helpers use anywhere else.
+  def self.stream_views
+    return 0 unless File.exist?("build/views.rb") && !STREAM_FACTS.empty?
+    src = File.read("build/views.rb")
+    lines = src.lines
+    helpers = Dir.glob("app/helpers/**/*.rb").map { |f| File.read(f) }.join("\n")
+    out = +""
+    n = 0
+    i = 0
+    in_view = false
+    while i < lines.size
+      line = lines[i]
+      in_view = line.start_with?("  def __v_") if line.start_with?("  def ")
+      m = in_view ? line.match(/\A    @(\w+)\.each do \|([a-z_]\w*)\|\n\z/) : nil
+      if m
+        ivar = m[1].to_s
+        var = m[2].to_s
+        j = i + 1
+        j += 1 while j < lines.size && lines[j] != "    end\n" && !lines[j].start_with?("  def ")
+        body = j < lines.size && lines[j] == "    end\n" ? lines[i + 1, j - i - 1] : nil
+        uses = src.scan(/@#{ivar}\b/).size
+        twin = body && uses == 1 && !helpers.match?(/@#{ivar}\b/) ? stream_loop(ivar, var, body, n) : ""
+        unless twin.empty?
+          out << twin
+          out << line
+          (i + 1..j).each { |k| out << lines[k] }
+          out << "    end\n"
+          n += 1
+          i = j + 1
+          next
+        end
+      end
+      out << line
+      i += 1
+    end
+    File.write("build/views.rb", out) if n > 0
+    n
+  end
+
+  # The streamed twin of one loop (up to and including the `else` before
+  # the loop as written), or "" when the loop cannot be streamed.
+  def self.stream_loop(ivar, var, body, k)
+    # what the body reads: "col" or "assoc.col"
+    reads = gen_strings
+    exprs = gen_strings
+    body.each do |l|
+      next if l.start_with?("    __o << \"") && l.end_with?("\"\n")
+      em = l.match(/\A    Facet\.out_into\(__o, \((.*)\)\)\n\z/)
+      return "" unless em
+      e = em[1].to_s
+      return "" if e.match?(/["'`%#|\\]/) || e.match?(/\bdo\b/)
+      return "" unless stream_scan(e, var, reads, nil, "", gen_typed_table, "")
+      exprs << e
+    end
+    return "" if reads.empty?
+    # the one model with every reader
+    found = gen_strings
+    STREAM_FACTS.each do |f|
+      m = f.split("|", -1)[0].to_s
+      ok = true
+      reads.each { |r| ok = false if stream_slot(m, r).empty? }
+      found << m if ok
+    end
+    return "" unless found.size == 1
+    model = found[0].to_s
+    # the columns to select: the model's own (in slot order), then per
+    # association its id and the columns read; pos: read -> [position, bool, association index]
+    assocs = gen_strings
+    reads.each do |r|
+      d = r.index(".")
+      assocs << r[0, d].to_s if d && !assocs.include?(r[0, d].to_s)
+    end
+    pos = gen_typed_table
+    own = reads.select { |r| r.index(".").nil? }.map { |r| stream_slot(model, r).split(":")[0].to_i }.uniq.sort
+    reads.each do |r|
+      next if r.index(".")
+      sl = stream_slot(model, r).split(":")
+      pos[r] = [own.index(sl[0].to_i).to_s, sl[1].to_s, "-1"]
+    end
+    at = own.size
+    heads = gen_strings
+    assocs.each_with_index do |a, ai|
+      idslot = stream_slot(model, a + ".id")
+      return "" if idslot.empty?
+      list = [idslot.split(":")[0].to_i]
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sv = stream_slot(model, r).split(":")[0].to_i
+        list << sv unless list.include?(sv)
+      end
+      list = [list[0]] + list[1..].to_a.sort
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sl = stream_slot(model, r).split(":")
+        pos[r] = [(at + list.index(sl[0].to_i).to_i).to_s, sl[1].to_s, ai.to_s]
+      end
+      heads << "[" + list.join(", ") + "]"
+      at += list.size
+    end
+    rs = "__rs#{k}"
+    code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, [#{assocs.map(&:dump).join(", ")}], [#{own.join(", ")}], [#{heads.join(", ")}])\n"
+    code << "    if #{rs}\n"
+    code << "    #{rs}.each_row do |__st|\n"
+    ei = 0
+    body.each do |l|
+      if l.start_with?("    __o << \"")
+        code << l
+        next
+      end
+      e = exprs[ei].to_s
+      ei += 1
+      r = e.match?(/\A#{var}\.\w+(\.\w+)?\z/) ? e.sub("#{var}.", "") : ""
+      pr = r.empty? ? nil : pos[r]
+      sm = e.match(/\A#{var}\.(\w+)\.to_s\[(\d+), *(\d+)\]\z/)
+      ps = sm ? pos[sm[1].to_s] : nil
+      if ps && ps[2].to_s == "-1" && ps[1].to_s != "1"
+        # var.col.to_s[a, b]: the slice written from the cell in place
+        code << "    __st.html_slice_into(__o, #{ps[0]}, #{sm[2]}, #{sm[3]})\n"
+      elsif pr
+        if pr[1].to_s == "1"
+          code << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(pr, rs)})))\n"
+        elsif pr[2].to_s != "-1"
+          code << "    #{rs}.html_into(__o, __st, #{pr[2]}, #{pr[0]})\n"
+        else
+          code << "    __st.html_into(__o, #{pr[0]})\n"
+        end
+      else
+        rewritten = +""
+        stream_scan(e, var, gen_strings, rewritten, model, pos, rs)
+        code << "    Facet.out_into(__o, (#{rewritten}))\n"
+      end
+    end
+    code << "    end\n    else\n"
+    code
+  end
+
+  # "slot:bool" of read `r` ("col" or "assoc.col") on `model`, "" when the
+  # model has no plain reader for it.
+  def self.stream_slot(model, r)
+    f = STREAM_FACTS.find { |x| x.start_with?(model + "|") }
+    return "" if f.nil?
+    parts = f.split("|", -1)
+    d = r.index(".")
+    if d
+      a = r[0, d].to_s
+      target = ""
+      parts[2].to_s.split(";").each { |b| target = b.split(":")[1].to_s if b.split(":")[0].to_s == a }
+      return "" if target.empty?
+      return stream_slot(target, r[d + 1..].to_s)
+    end
+    parts[1].to_s.split(";").each do |c|
+      cs = c.split(":")
+      return cs[1].to_s + ":" + cs[2].to_s if cs[0].to_s == r
+    end
+    ""
+  end
+
+  # The Ruby value of a read at pos [position, bool, association index] in a streamed row.
+  def self.stream_value(pr, rs)
+    pr[2].to_s == "-1" ? "__st.value(#{pr[0]})" : "#{rs}.cell(__st, #{pr[2]}, #{pr[0]})"
+  end
+
+  # Walks expression `e`: every use of the loop variable must be
+  # `var.col` or `var.assoc.col` (collected into reads). With `into`, also
+  # writes `e` with those reads replaced by the streamed cell's value
+  # (positions from `pos`). False when the variable is used any other way.
+  def self.stream_scan(e, var, reads, into, model, pos, rs)
+    i = 0
+    n = e.length
+    while i < n
+      c = e[i].to_s
+      if c.match?(/[A-Za-z_]/)
+        j = i
+        j += 1 while j < n && e[j].to_s.match?(/\w/)
+        j += 1 if j < n && (e[j].to_s == "?" || e[j].to_s == "!") && e[j + 1].to_s != "="
+        word = e[i, j - i].to_s
+        prev = i > 0 ? e[i - 1].to_s : ""
+        if word == var && !prev.match?(/[\w.@$:]/)
+          names = gen_strings
+          while j < n && e[j].to_s == "." && names.size < 2
+            q = j + 1
+            q += 1 while q < n && e[q].to_s.match?(/\w/)
+            q += 1 if q < n && (e[q].to_s == "?" || e[q].to_s == "!") && e[q + 1].to_s != "="
+            break if q == j + 1
+            names << e[j + 1, q - j - 1].to_s
+            j = q
+            # one name if it is a column, two if the first is an association
+            break if names.size == 1 && !into.nil? && !stream_slot(model, names[0].to_s).empty?
+            break if names.size == 1 && into.nil? && stream_column_anywhere?(names[0].to_s)
+          end
+          return false if names.empty?
+          # not a call with arguments, not an assignment
+          return false if j < n && e[j].to_s == "("
+          q = j
+          q += 1 while q < n && e[q].to_s == " "
+          return false if q < n && e[q].to_s == "=" && !["=", "~", ">"].include?(e[q + 1].to_s)
+          r = names.join(".")
+          if into.nil?
+            reads << r unless reads.include?(r)
+          else
+            pr = pos[r]
+            return false if pr.nil?
+            v = stream_value(pr, rs)
+            if pr[1].to_s == "1"
+              v = "Facet::Record.bool_cell(#{v})"
+            elsif e[j, 5] == ".to_s" && !e[j + 5, 1].to_s.match?(/[\w(?!]/)
+              # var.col.to_s: the cell as a String, typed
+              v = pr[2].to_s == "-1" ? "__st.str_at(#{pr[0]})" : "#{rs}.str_at(__st, #{pr[2]}, #{pr[0]})"
+              j += 5
+            end
+            into << v
+          end
+          i = j
+        else
+          into << word unless into.nil?
+          i = j
+        end
+      elsif c == "@" || c == "$" || c == ":"
+        j = i + 1
+        j += 1 if c == ":" && e[j].to_s == ":"
+        j += 1 while j < n && e[j].to_s.match?(/\w/)
+        into << e[i, j - i].to_s unless into.nil?
+        i = j
+      else
+        into << c unless into.nil?
+        i += 1
+      end
+    end
+    true
+  end
+
+  # Is `n` a plain column of any model (then var.n is a column read, not
+  # an association)?
+  def self.stream_column_anywhere?(n)
+    STREAM_FACTS.each do |f|
+      f.split("|", -1)[1].to_s.split(";").each { |c| return true if c.split(":")[0].to_s == n }
+    end
+    false
   end
 
   def self.dispatch_method(name, params, list, args, missing)
@@ -1710,6 +1984,8 @@ module FacetCLI
   end
 
   def self.compile_attributes(fns)
+    STREAM_FACTS.clear
+    stream_banned = stream_banned_names
     tables = gen_typed_table
     order = gen_strings
     gen_parse_migrations(tables, order)
@@ -1883,6 +2159,30 @@ module FacetCLI
           end
           gen_dirty_methods(out, n, n, own)
         end
+      end
+
+      # What a streamed template loop may read of this model's rows
+      # (stream_views): the columns whose reader is the plain slot read
+      # generated above, and its plain belongs_to associations.
+      if cols && !abstract && !sti_sub
+        plain = gen_strings
+        cols.each_with_index do |col, slot|
+          n = col.split(":")[0].to_s
+          next if typed_cols.include?(n) || enum_attrs.include?(n) || own.include?(n) || stream_banned.include?(n)
+          plain << "#{n}:#{slot}:#{col.split(":")[1].to_s == "boolean" ? 1 : 0}"
+        end
+        bts = gen_strings
+        clines.each do |line|
+          bm = line.match(/\A\s*belongs_to\s+:(\w+)\s*(.*)\z/)
+          next unless bm
+          a = bm[1].to_s
+          opts = bm[2].to_s
+          next if own.include?(a) || stream_banned.include?(a) || opts.include?("->") || opts.include?("polymorphic") ||
+                  opts.include?("primary_key") || opts.include?("foreign_key")
+          cm = opts.match(/class_name:\s*["']([\w:]+)["']/)
+          bts << "#{a}:#{cm ? cm[1].to_s : camelize(a)}"
+        end
+        STREAM_FACTS << "#{cls}|#{plain.join(";")}|#{bts.join(";")}"
       end
 
       # Associations.
@@ -2956,6 +3256,7 @@ module FacetCLI
     services_app(m, root, uses_db)
     if uses_db
       compile_attributes(fns)
+      stream_views
       m << "require_relative #{File.join(root, "build/attributes").dump}\n"
     end
     m << compile_attachments(lib, root) if uses_db

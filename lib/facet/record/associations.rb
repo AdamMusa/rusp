@@ -186,6 +186,9 @@ module Facet
                   :nested, :allow_destroy, :reject_if, :nested_limit, :update_only, :touch_column,
                   :validate_children, :joinable
     attr_writer :class_name
+    # The LEFT OUTER JOIN of a streamed read, as its first association
+    # (Relation#facet_stream_sql), made once.
+    attr_accessor :stream_join
 
     def initialize(owner, name, kind, class_name, foreign_key)
       @owner = owner
@@ -218,11 +221,13 @@ module Facet
       @update_only = false
       @validate_children = true
       @joinable = -1 # Record.joinable?: -1 not worked out yet, 0 no, 1 yes
+      @stream_join = ""
     end
 
     def primary_key=(k)
       @primary_key = k
       @pk_id = k == "id"
+      @stream_join = ""
     end
 
     # The target class's name (for a :through association, found through
@@ -1044,9 +1049,18 @@ module Facet
         return nil if fk.nil?
         raise StrictLoadingViolationError, "`#{self.class.name}` is marked for strict_loading. The #{a.polymorphic ? "polymorphic" : a.class_name} association named `:#{n}` cannot be lazily loaded." if strict_loading?
         klass = a.polymorphic ? Record.model_class(read_attribute(a.type_column).to_s) : a.target
-        rel = Record.scoped_relation(klass)
-        rel = rel.facet_rcall(a.scope_fn, self) unless a.scope_fn.empty?
-        rec = rel.where(a.primary_key => fk).take_record
+        ti = Record.info_of(klass)
+        rec = nil
+        if !a.polymorphic && a.pk_id && a.scope_fn.empty? && ti.type_slot < 0 && ti.default_scope_fn.empty?
+          # the target by primary key, nothing to scope it: find's own
+          # cached statement, no Relation
+          found = klass.load_records(ti.find_sql, [fk])
+          rec = found.empty? ? nil : found[0]
+        else
+          rel = Record.scoped_relation(klass)
+          rel = rel.facet_rcall(a.scope_fn, self) unless a.scope_fn.empty?
+          rec = rel.where(a.primary_key => fk).take_record
+        end
         rec.set_assoc_cache(a.inverse_of, self) if !rec.nil? && !a.inverse_of.empty?
         set_assoc_cache(n, rec)
         rec
@@ -1066,7 +1080,9 @@ module Facet
       rel = nil
       case a.kind
       when "has_many", "has_one"
-        rel = Record.scoped_relation(t).where(a.foreign_key => owner.owner_key(a))
+        # (where(fk => key) without the Hash)
+        rel = Record.scoped_relation(t).spawn
+        rel.add_hash_cond(a.foreign_key, owner.owner_key(a), false)
         rel = rel.where(a.type_column => owner.class.base_class.name.to_s) unless a.as.empty?
       when "habtm", "has_many_through", "has_one_through"
         hops = through_hops(a, owner.class)

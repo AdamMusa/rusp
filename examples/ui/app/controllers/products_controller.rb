@@ -4,6 +4,17 @@ class ProductsController < ApplicationController
     @page = Facet::PageInfo.new(current_page: (params[:page] || 1).to_i, total_pages: 2)
   end
 
+  # A display-only page: `facet build` streams its loops straight off the
+  # queries (?plain=1 renders the same template from loaded records).
+  def catalog
+    @rows = Product.order(:id)
+    @items = Product.includes(:category).where.not(category_id: nil).order(id: :desc)
+    if params[:plain]
+      @rows = @rows.to_a
+      @items = @items.to_a
+    end
+  end
+
   def show
     @product = Product.find(params[:id])
   end

@@ -4,7 +4,7 @@
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums
              associations collections singular nested sti delegated scopes default_scope callbacks validations
-             errors_api transactions locking dependents strict_readonly schema exceptions]
+             errors_api transactions locking dependents strict_readonly schema exceptions json]
 
   def self.run(name)
     case name
@@ -35,6 +35,7 @@ module ParityChecks
     when "strict_readonly" then strict_readonly
     when "schema" then schema
     when "exceptions" then exceptions
+    when "json" then json
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -293,6 +294,49 @@ module ParityChecks
       "signed_wrong_purpose" => Account.find_signed(sid).nil?,
       "find_signed!" => (begin; Account.find_signed!("junk"); "found"; rescue ActiveSupport::MessageVerifier::InvalidSignature; "invalid"; end)
     }
+  end
+
+  # to_json(include: ...) of relations: what each record's own JSON says,
+  # whichever way the relation writes it (Facet streams most of these
+  # straight off the query; the rest go through the records).
+  def self.json
+    u = uid
+    a = author("J #{u}")
+    b = author("K \"#{u}\" <&>")
+    p1 = post(a, "j1 #{u}", body: "line\nbreak \u00e9 \"q\"", views: 3, published: true)
+    p1.status_live!
+    post(b, "j2 #{u}")
+    p3 = post(b, "j3 #{u}", body: nil)
+    p1.comments.create!(body: "c1")
+    mine = Post.where(id: [p1.id, p3.id]).or(Post.where(author: [a, b]))
+    {
+      "joined" => json_same(mine.includes(:author).order(:id), nil, nil, { author: { only: [:id, :name] } }),
+      "joined_all" => json_same(mine.includes(:author).order(id: :desc), nil, nil, :author),
+      "joined_except" => json_same(mine.includes(:author).order(:id).limit(2), nil, [:body], { author: { except: [:email] } }),
+      "plain" => json_same(mine.order(:id), [:id, :title, :status, :published, :published_at], nil, nil),
+      "plain_all" => json_same(mine.order(:id).offset(1), nil, nil, nil),
+      "has_many" => json_same(mine.includes(:author, :comments).order(:id), nil, nil, [:author, :comments]),
+      "not_included" => json_same(mine.order(:id), nil, nil, { author: { only: [:name] } }),
+      "selected" => json_same(mine.includes(:author).select(:id, :title).order(:id), nil, nil, :author),
+      "owner" => json_same(a.posts.includes(:author), [:id], nil, { author: { only: [:name] } }),
+      "comments" => json_same(Comment.where(post_id: p1.id).includes(:post), nil, nil, { post: { only: [:title, :status] } }),
+      "none" => json_same(mine.none, nil, nil, nil),
+      "queries" => json_queries(mine)
+    }
+  end
+
+  # The relation's JSON against its records' own, joined: the row count
+  # when they agree.
+  def self.json_same(rel, only, except, include)
+    whole = rel.to_json_with(only: only, except: except, include: include)
+    each = "[" + rel.to_a.map { |r| r.to_json_with(only: only, except: except, include: include) }.join(",") + "]"
+    whole == each ? JSON.parse(whole).size : "#{whole} != #{each}"
+  end
+
+  def self.json_queries(mine)
+    q0 = Facet::DB.query_count
+    mine.includes(:author).order(:id).to_json_with(include: :author)
+    Facet::DB.query_count - q0
   end
 
   def self.enums

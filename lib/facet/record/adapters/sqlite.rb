@@ -57,6 +57,7 @@ module Facet
       #include <stdint.h>
       #include <string.h>
       #include <stdlib.h>
+      #include <unistd.h>
       /* The parts of sqlite3.h this binding uses, declared here so the
          generated program needs no include path (vendor/sqlite/sqlite3.h
          is the reference). */
@@ -67,6 +68,7 @@ module Facet
       extern int sqlite3_close_v2(sqlite3 *);
       extern int sqlite3_extended_result_codes(sqlite3 *, int);
       extern int sqlite3_busy_timeout(sqlite3 *, int);
+      extern int sqlite3_busy_handler(sqlite3 *, int (*)(void *, int), void *);
       extern int sqlite3_exec(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **);
       extern int sqlite3_prepare_v3(sqlite3 *, const char *, int, unsigned int, sqlite3_stmt **, const char **);
       extern int sqlite3_step(sqlite3_stmt *);
@@ -113,7 +115,25 @@ module Facet
         return (long)(intptr_t)db;
       }
       long facet_sq_close(long db) { return sqlite3_close_v2(FACET_SQ_DB(db)); }
-      long facet_sq_busy_timeout(long db, long ms) { return sqlite3_busy_timeout(FACET_SQ_DB(db), (int)ms); }
+      /* Waiting for a lock another connection holds (another worker's
+         write): SQLite's own handler sleeps 1, 2, 5, 10, ... ms, so a write
+         that meets another one waits milliseconds for a lock that is free
+         again within tens of microseconds, and the worker's other
+         connections wait with it. This one sleeps 25 us, doubling up to
+         1 ms, until the timeout (`arg`, in ms) has passed. */
+      static int facet_sq_busy_wait(void *arg, int count) {
+        long limit = (long)(intptr_t)arg * 1000;
+        long spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (long)(count - 6) * 1000L;
+        long d = count < 6 ? (25L << count) : 1000L;
+        if (spent >= limit) return 0;
+        if (spent + d > limit) d = limit - spent;
+        usleep((useconds_t)d);
+        return 1;
+      }
+      long facet_sq_busy_timeout(long db, long ms) {
+        if (ms <= 0) return sqlite3_busy_timeout(FACET_SQ_DB(db), 0);
+        return sqlite3_busy_handler(FACET_SQ_DB(db), facet_sq_busy_wait, (void *)(intptr_t)ms);
+      }
       long facet_sq_exec(long db, const char *sql) { return sqlite3_exec(FACET_SQ_DB(db), sql, NULL, NULL, NULL); }
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
@@ -173,6 +193,70 @@ module Facet
         sp_ffi_bin_len = p ? n : 0;
         return p ? (const char *)p : "";
       }
+      /* Cells appended straight to an output buffer (Facet::Escape's
+         writers, in the same program): the column's text is read in place,
+         no String is made. -1 when the cell needs the generic path (a FLOAT
+         or BLOB, a buffer that is not live) or under an interpreter. */
+      #ifdef SP_RUNTIME_H
+      extern long facet_html_append(const char *dst, const char *src, long n);
+      extern long facet_json_str_append(const char *dst, const char *src, long n);
+      extern long facet_int_append(const char *dst, long v);
+      extern long facet_raw_append(const char *dst, const char *src, long n);
+      /* TEXT as a :str return would read it: up to the first NUL. */
+      static long facet_sq_text_len(const unsigned char *p, int n) {
+        const void *z = n > 0 ? memchr(p, 0, (size_t)n) : NULL;
+        return z ? (long)((const unsigned char *)z - p) : (long)n;
+      }
+      /* As Facet.json_value_into(out, value(i)). */
+      long facet_sq_json_col(const char *dst, long st, long i) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        switch (sqlite3_column_type(s, (int)i)) {
+          case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 3: {
+            const unsigned char *p = sqlite3_column_text(s, (int)i);
+            int n = sqlite3_column_bytes(s, (int)i);
+            if (!p) return facet_json_str_append(dst, "", 0);
+            return facet_json_str_append(dst, (const char *)p, facet_sq_text_len(p, n));
+          }
+          case 5: return facet_raw_append(dst, "null", 4);
+          default: return -1;
+        }
+      }
+      /* As Facet.out_into(out, value(i)): HTML-escaped text, an integer in
+         decimal, nothing for NULL. */
+      long facet_sq_html_col(const char *dst, long st, long i) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        switch (sqlite3_column_type(s, (int)i)) {
+          case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 3: {
+            const unsigned char *p = sqlite3_column_text(s, (int)i);
+            int n = sqlite3_column_bytes(s, (int)i);
+            if (!p) return 0;
+            return facet_html_append(dst, (const char *)p, facet_sq_text_len(p, n));
+          }
+          case 5: return 0;
+          default: return -1;
+        }
+      }
+      /* As `<%= value(i).to_s[a, b] %>` for a TEXT cell whose first a + b
+         bytes are ASCII (characters are bytes there); -1 for anything else
+         (the caller takes the generic path). */
+      long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        if (a < 0 || b < 0 || sqlite3_column_type(s, (int)i) != 3) return -1;
+        const unsigned char *p = sqlite3_column_text(s, (int)i);
+        if (!p) return -1;
+        long n = facet_sq_text_len(p, sqlite3_column_bytes(s, (int)i));
+        long end = a + b < n ? a + b : n;
+        for (long k = 0; k < end; k++) if (p[k] >= 0x80) return -1;
+        if (a >= n) return 0; /* nil or "": nothing written */
+        return facet_html_append(dst, (const char *)p + a, end - a);
+      }
+      #else
+      long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) { (void)dst; (void)st; (void)i; (void)a; (void)b; return -1; }
+      long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
+      long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
+      #endif
       const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
       long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
       long facet_sq_option(const char *name) { return sqlite3_compileoption_used(name); }
@@ -206,6 +290,9 @@ module Facet
     ffi_func :facet_sq_column_double, [:long, :long], :double
     ffi_func :facet_sq_column_text, [:long, :long], :str
     ffi_func :facet_sq_column_blob, [:long, :long], :binstr
+    ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
+    ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
+    ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
     ffi_func :facet_sq_option, [:str], :long
@@ -420,6 +507,46 @@ module Facet
         when BLOB then SQLite.facet_sq_column_blob(@handle, i)
         else nil
         end
+      end
+
+      # Appends the column as Facet.json_value_into(out, value(i)) would,
+      # without making a String of it (Relation#facet_stream_json).
+      #: (String, Integer) -> void
+      def json_into(out, i)
+        if @remote || SQLite.facet_sq_json_col(out, @handle, i) < 0
+          Facet.json_value_into(out, value(i))
+        end
+        nil
+      end
+
+      # Appends the column as `<%= value(i) %>` would (Facet.out_into),
+      # without making a String of it (a streamed template loop).
+      #: (String, Integer) -> void
+      def html_into(out, i)
+        if @remote || SQLite.facet_sq_html_col(out, @handle, i) < 0
+          Facet.out_into(out, value(i))
+        end
+        nil
+      end
+
+      # Appends `<%= value(i).to_s[a, b] %>` (Facet.out_into), reading an
+      # ASCII TEXT cell in place.
+      #: (String, Integer, Integer, Integer) -> void
+      def html_slice_into(out, i, a, b)
+        if @remote || SQLite.facet_sq_html_slice(out, @handle, i, a, b) < 0
+          Facet.out_into(out, str_at(i)[a, b])
+        end
+        nil
+      end
+
+      # value(i).to_s, typed (a TEXT cell is read as it is).
+      #: (Integer) -> String
+      def str_at(i)
+        return value(i).to_s if @remote
+        t = SQLite.facet_sq_column_type(@handle, i)
+        return SQLite.facet_sq_column_text(@handle, i) if t == TEXT
+        return "" if t == NULL
+        value(i).to_s
       end
 
       # Integer column, nil for NULL (a TEXT holding digits is converted).

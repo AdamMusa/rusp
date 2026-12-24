@@ -400,6 +400,8 @@ module Facet
       @generated.clear
       @default_scope_fn = ""
       @load_hooks = -1
+      @qnames = [""]
+      @qnames.clear
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
@@ -457,6 +459,17 @@ module Facet
       t = { "" => 0 }
       t.delete("")
       t
+    end
+
+    # The columns, quoted for SQL (made on first use).
+    #: () -> Array[String]
+    def quoted_columns
+      q = @qnames
+      if q.size != @columns.size
+        q.clear
+        @columns.each { |c| q << DB.quote_name(c) }
+      end
+      q
     end
 
     #: (String) -> Integer
@@ -1097,7 +1110,11 @@ module Facet
       return id.id if id.is_a?(Record)
       return id if id.is_a?(Integer)
       s = id.to_s
-      return s.to_i if s.match?(/\A-?\d+/)
+      # (a leading integer, as /\A-?\d+/ finds it: "5", "-5", "5-dune";
+      # bytes, not the regexp VM, on every find)
+      i = s.getbyte(0) == 45 ? 1 : 0
+      c = s.getbyte(i)
+      return s.to_i if !c.nil? && c >= 48 && c <= 57
       s
     end
 
@@ -3058,5 +3075,6 @@ require_relative "associations"
 require_relative "migration"
 require_relative "search"
 require_relative "json"
+require_relative "stream"
 require_relative "validator"
 require_relative "active_record"
