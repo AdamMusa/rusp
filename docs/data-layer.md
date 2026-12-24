@@ -416,6 +416,47 @@ its owner; every association read is joined. Anything else takes the
 ordinary path (`to_a`, then the records). A row whose joined belongs_to is
 missing raises, as `m.user.name` on a nil `user` does.
 
+### Relation sites (relations built once per worker)
+
+`facet build` recognizes two shapes whose relation is the same on every
+call but for a bind, and builds it once per worker process:
+
+```ruby
+class Room < ApplicationRecord
+  has_many :messages
+  def latest_messages(n = 40)          # one chain, literal arguments,
+    messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)   # n only in limit/offset
+  end
+end
+
+# in a controller: the part before limit/offset
+articles = Article.includes(:author).order(id: :desc).limit(PER_PAGE).offset((page - 1) * PER_PAGE)
+```
+
+The first call (per worker, and per Integer argument) runs the chain as
+written and keeps the result; later calls copy it, with the owner's key
+as the association's bind. The copies share what a streamed read works
+out (the joins, the SQL up to its LIMIT). The kept relation is used only
+when nothing could make the chain build differently: no `unscoped` /
+`scoping` block in effect, no default scope, no association scope or
+`as:`, no single-table inheritance, a foreign key with no enum or
+attribute type, an owner that is saved and whose association is not
+preloaded. Otherwise the method runs its body. Writing the method any
+other way (a `where` with a variable, two statements) simply runs it as
+written.
+
+### Writes and checkpoints
+
+A save or destroy that is one statement and nothing else (no transaction
+open, no callbacks, counter caches, touches, autosave, nested attributes
+or dependents) runs as that statement's own transaction rather than
+inside `BEGIN IMMEDIATE ... COMMIT`; anything more runs in a transaction,
+as before. Under the supervisor, the master checkpoints the SQLite WAL
+every 200 ms (`Facet::DB.checkpoint_interval_ms = ms`, or
+`FACET_DB_CHECKPOINT_MS`; 0 leaves it to each worker's COMMIT, SQLite's
+default), so a request never pays for one; workers then checkpoint
+themselves only past 10,000 pages of log.
+
 ## Records
 
 ```ruby

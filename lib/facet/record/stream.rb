@@ -230,8 +230,6 @@ module Facet
     # @rbs @uses: Array[String]
     # @rbs @keys: Array[String]
     # @rbs @plans: Array[Facet::JsonPlan]
-    # @rbs @at: Array[Integer]
-    # @rbs @head_cols: Array[Array[Integer]]
 
     KEPT = [StreamJson.allocate]
     KEPT.clear
@@ -412,8 +410,6 @@ module Facet
 
     # @rbs @uses: Array[String]?
     # @rbs @heads: Array[Facet::Association]?
-    # @rbs @cols: Array[Integer]?
-    # @rbs @head_cols: Array[Array[Integer]]?
 
     def initialize
       @uses = nil

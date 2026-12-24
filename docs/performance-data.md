@@ -162,6 +162,65 @@ which on a POST that already committed makes the harness's article count
 disagree. Both are server-side (event loop, backlog, GC scheduling)
 rather than in the record layer.
 
+### Third round (2026-12-24): static query shapes, checkpoints, lone writes
+
+* **Checkpoints off the request path.** Under the supervisor the master
+  runs `PRAGMA wal_checkpoint(PASSIVE)` every 200 ms
+  (`Facet::DB.checkpoint_interval_ms`, `FACET_DB_CHECKPOINT_MS`, 0 = off),
+  from `Facet.master_tick` (one call per turn of `Supervisor#run`); its
+  connection is closed by `before_fork` like any other. Workers forked
+  under it keep `wal_autocheckpoint = 10000` as a safety net. CRUD mix
+  29.1k -> 32.2k req/s (+10.6%), 154.7k -> 144.2k cycles/request.
+* **BEGIN IMMEDIATE / COMMIT / SAVEPOINT through the statement cache**
+  (not `sqlite3_exec`, which parses each time): -2.2% instructions on the
+  mix.
+* **Relation sites** (`Facet::RelationSite`, `gen_relation_sites` /
+  `gen_class_sites` in cli/facet.rb). A model method whose body is one
+  chain of builders with literal arguments on a plain has_many
+  (`messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)`)
+  is built once per worker and Integer argument, then copied per owner with
+  the owner's key as its one bind; a controller line
+  `x = Model.<builders>.limit(e).offset(e)` gets the same for its fixed
+  prefix (such a controller is compiled from build/controllers). The copies
+  share a `StreamMemo`: the joined associations and the SQL of a streamed
+  read are worked out once. A template is kept only when nothing could
+  build the chain differently for another call (no scoping block, default
+  scope, association scope or `as:`, STI, enum or typed foreign key,
+  unsaved owner, preloaded association).
+* **Streamed loops**: the column lists are `FacetRows::RS<k>_*` constants;
+  a loop-invariant `@x.col` (a column reader no model defines a method for)
+  is written once, on the first row, into a String the compiled row copies:
+  the page's row is one C function (it was two, with an `out_into`
+  dispatch between them on every row).
+* **JSON plans kept** per model and options (`JsonPlan.for`,
+  `StreamJson`), found by walking copies of the options (nothing
+  allocated); quoted table names and qualified column names memoized.
+* **Lone writes**: a save or destroy that is exactly one statement (no
+  transaction open, no callbacks, counter caches, touches, autosave,
+  nested attributes or dependents) runs as its own transaction instead of
+  `BEGIN IMMEDIATE ... COMMIT`: SQLite's write lock is held for the
+  statement only, not across the Ruby code between BEGIN and COMMIT (the
+  re-read of an inserted row runs after it). INSERT/UPDATE/DELETE SQL is
+  cached per table and stepped without a row list (`DB.write`).
+* **PostgreSQL / MySQL**: INTEGER and NULL cells go into an Integer list
+  (`remote_int_cell`): no String per cell, no `to_i` when read.
+
+Allocations per request (`SPINEL_ALLOC_REPORT`, objects and payloads
+counted separately): page HTML 117 -> 44, page JSON 157 -> 40, CRUD index
+126 -> 38, CRUD show 60 -> 34. What remains on the page is mostly the HTTP
+and controller layer (Request, Response, Params, the controller, router
+slices, `render`'s template name, the Content-Length digits); the data
+path keeps `Room.find` (bind list, result list, the record and its three
+TEXT cells) and the site copy (a Relation, its bind list and `eq_defaults`
+pair, the RowStream).
+
+Measured and dropped: binding LIMIT and OFFSET (`LIMIT ? OFFSET ?`, one
+statement for every page): SQLite runs it slower than literals, +60-80k
+instructions a request on the CRUD index and +80-100k on the page (a
+Python `sqlite3` loop over the same query agrees: 0.72 s vs 0.60 s for
+3,000 runs); `mmap_size = 256 MB` (no change on the mix); `sched_yield`
+spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
+
 ## Results (before the streamed reads)
 
 Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
