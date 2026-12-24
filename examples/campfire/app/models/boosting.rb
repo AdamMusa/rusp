@@ -7,7 +7,7 @@ module Boosting
     Boost.transaction do
       b = Boost.create!(message_id: message.id, booster_id: user.id, content: content, created_at: now, updated_at: now)
       message.update_columns(updated_at: now)
-      Facet::DB.execute("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, message.room_id])
+      Facet::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, message.room_id])
     end
     room = Room.find_by(id: message.room_id)
     unless room.nil?

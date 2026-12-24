@@ -34,7 +34,7 @@ class RoomsController < ApplicationController
       Message.where(room_id: room_id).pluck(:id).each do |mid|
         Boost.where(message_id: mid).delete_all
         RichText.where(record_type: "Message", record_id: mid).delete_all
-        Facet::DB.execute("DELETE FROM message_search_index WHERE rowid = ?", [mid])
+        Facet::DB.write("DELETE FROM message_search_index WHERE rowid = ?", [mid])
       end
       Message.where(room_id: room_id).delete_all
       Membership.where(room_id: room_id).delete_all
