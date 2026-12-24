@@ -26,6 +26,10 @@ if [ -z "${CF_LOOPS:-}" ]; then
   CF_LOOPS=$(( BENCH_CPUS < 4 ? BENCH_CPUS : 4 ))
 fi
 export CF_LOOPS
+# Admission: the default 256 request slots (running + queued) answer 503 to the
+# excess at the benchmark's 256 and 1024 connections (every round failed
+# validation with ~40 503s); room for 4096 so C is measured serving them.
+export CF_REQUEST_SLOTS="${CF_REQUEST_SLOTS:-4096}"
 
 # The binary reads only its own setting names (src/config.c), so the rest of reference.env
 # (RAILS_ENV, VAPID_*, ...) is ignored. VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY are among them and
