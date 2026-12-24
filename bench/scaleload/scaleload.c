@@ -67,7 +67,7 @@ static const char *path = "/cable", *host = "127.0.0.1";
 static uint16_t ports[256]; static int nports = 0;
 static struct in_addr srcs[64]; static int nsrc = 0;
 static int lport_lo = 0, lport_hi = -1;
-static int pubconns = 1, rooms_per_pub = 50;
+static int pubconns = 1, rooms_per_pub = 1; /* one room per publishing connection: servers that keep one subscription per socket (c-ws) serve them all */
 static int kq;
 static conn_t *conns;
 static int next_open = 0, inflight = 0, connected = 0, failed = 0, lost = 0, done_connecting = 0, timeouts = 0;
@@ -512,6 +512,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(k, "-channels")) channels = atoi(v);
     else if (!strcmp(k, "-conc")) conc = atoi(v);
     else if (!strcmp(k, "-size")) body_size = atoi(v);
+    else if (!strcmp(k, "-rooms_per_pub")) rooms_per_pub = atoi(v) > 0 ? atoi(v) : 1;
     else { fprintf(stderr, "unknown flag %s\n", k); return 2; }
   }
   parse_ports(pp);
