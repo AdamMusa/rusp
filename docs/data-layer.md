@@ -383,6 +383,39 @@ String: keys rendered once per call, Strings, Integers, nil and booleans
 appended in place (no Hash per record). `*_digest` columns are never
 included; enums give their label; `include:` nests with its own options.
 
+### Streamed reads (no records)
+
+A relation whose records would only be turned into text is not turned
+into records at all: its rows go from SQLite straight into the response,
+selecting only the columns that are written. Two places do it:
+
+* `relation.to_json_with(...)` when every `include:` is a belongs_to the
+  relation joins (`includes(:author)`, see "Eager loading") and has no
+  nested `include:` of its own;
+* a display-only loop in a template. `facet build` gives
+  `<% @messages.each do |m| %>` a streamed twin when the loop body only
+  writes text and expressions that read the loop variable's columns
+  (`m.body`, `m.created_at.to_s[11, 5]`) and its joined belongs_to
+  columns (`m.user.name`), the variable is used nowhere else in the
+  templates or helpers, and one model has all those readers as plain
+  column readers (not defined in the model, a concern or an abstract
+  parent; not an enum, serialized, encrypted, normalized or typed
+  attribute). The controller assigns the relation (`@messages =
+  @room.latest_messages`, without `.to_a`), as Rails apps usually do; the
+  query then runs when the template reaches the loop, as with Rails' lazy
+  relations.
+
+At run time the stream is used only when it writes exactly what the
+records would (`Relation#facet_stream_heads`): every model involved is a
+compiled model whose table matches its migrations, has no single-table
+inheritance and nothing that runs when a row is loaded (`after_find`,
+`after_initialize`, serialized/encrypted/typed attributes); the relation
+is not loaded, `none`, readonly or `strict_loading`, has no `select`,
+`group`, `distinct`, `joins` or `from`, and no unsaved records waiting on
+its owner; every association read is joined. Anything else takes the
+ordinary path (`to_a`, then the records). A row whose joined belongs_to is
+missing raises, as `m.user.name` on a nil `user` does.
+
 ## Records
 
 ```ruby
