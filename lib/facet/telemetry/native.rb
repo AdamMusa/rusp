@@ -237,7 +237,7 @@ module Facet
 
       /* ---- secret filtering ------------------------------------------------ */
       static const char *tm_secret_words[] = { "password", "passwd", "secret", "token", "authorization", "api_key",
-                                              "apikey", "cookie", "session", "credential", "private_key", "otp", 0 };
+                                              "apikey", "cookie", "session", "credential", "private_key", "otp", "signature", 0 };
       static int tm_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
       static int tm_word_char(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }
       /* Writes `s` to `out` (cap bytes) with the value of every key=value,

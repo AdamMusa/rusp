@@ -383,13 +383,14 @@ class LogFilterTest < Minitest::Test
   # An error's log line names the request target, query string included:
   # secrets in it used to reach the log unless telemetry was on.
   def test_secrets_never_reach_the_log
-    r = get("/boom?password=hunter2&api_token=tok-123456&q=ok")
+    r = get("/boom?password=hunter2&api_token=tok-123456&X-Amz-Signature=cafe0123sig&q=ok")
     assert_equal "500", r.code
     sleep 0.2
     log = Servers.log_of(port)
     assert_includes log, "/boom?"
     refute_includes log, "hunter2"
     refute_includes log, "tok-123456"
+    refute_includes log, "cafe0123sig", "presigned URL signatures (S3, webhooks) are secrets too"
   end
 end
 
