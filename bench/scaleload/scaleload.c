@@ -74,7 +74,7 @@ static int next_open = 0, inflight = 0, connected = 0, failed = 0, lost = 0, don
 static int64_t last_scan = 0;
 #define OPEN_TIMEOUT_NS (20LL * 1000000000LL) /* a connection not subscribed 20 s after connect() failed */
 static int64_t t_start, t_ready;
-static int counting = 0;
+static int counting = 0, http_started = 0;
 static uint64_t deliveries = 0, pings = 0, other_msgs = 0, bytes_in = 0;
 static uint64_t responses = 0, http_errors = 0;
 static int64_t max_us = 0;
@@ -340,7 +340,9 @@ static void on_writable(conn_t *c) {
     int err = 0; socklen_t l = sizeof err;
     getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &l);
     if (err) { kill_conn(c, 0); return; }
-    if (mode == M_HTTP) { c->state = S_READY; inflight--; connected++; c->t0 = now_ns(); send_bytes(c, req_buf, (size_t)req_len);
+    /* HTTP: connections open first, idle; requests start on "go" (a server
+       busy answering the first ones would otherwise starve the accepts). */
+    if (mode == M_HTTP) { c->state = S_READY; inflight--; connected++;
       if (connected % 1000 == 0) { printf("progress connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((now_ns() - t_start) / 1000000)); fflush(stdout); }
       return; }
     c->state = S_HANDSHAKE;
@@ -471,6 +473,11 @@ static void publish_some(void) {
 
 static void command(char *line) {
   if (strncmp(line, "go", 2) == 0) {
+    if (mode == M_HTTP && !http_started) {
+      http_started = 1;
+      for (int i = 0; i < next_open && i < nconn; i++)
+        if (conns[i].state == S_READY && conns[i].fd >= 0) { conns[i].t0 = now_ns(); send_bytes(&conns[i], req_buf, (size_t)req_len); }
+    }
     counting = 1; deliveries = responses = http_errors = 0; max_us = 0; memset(hist, 0, sizeof hist);
     if (idcnt) { memset(idcnt, 0, MAXID * sizeof *idcnt); memset(idlast, 0, MAXID * sizeof *idlast); }
   } else if (strncmp(line, "stop", 4) == 0) counting = 0;
