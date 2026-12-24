@@ -322,6 +322,9 @@ module Facet
       @parked.clear
       @parked_run = [Connection.new(-1, 0)]
       @parked_run.clear
+      # FACET_PARK_WRITES=0: writes wait for SQLite's lock in the busy
+      # handler, as before parking
+      @park = ENV["FACET_PARK_WRITES"].to_s != "0"
       # Where `render json:` and `transmit` serialize (Request#facet_scratch):
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
@@ -651,7 +654,7 @@ module Facet
           break
         end
         # a write that meets SQLite's lock may park this request (Facet::DB.parkable?)
-        $facet_park_wait_ms = draining ? -1 : (c.park_tries == 0 ? 0 : park_wait(c))
+        $facet_park_wait_ms = draining || !@park ? -1 : (c.park_tries == 0 ? 0 : park_wait(c))
         response = @app.call(req)
         $facet_park_wait_ms = -1
         if response.equal?(App::PARKED)

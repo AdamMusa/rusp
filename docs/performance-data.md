@@ -232,6 +232,46 @@ Python `sqlite3` loop over the same query agrees: 0.72 s vs 0.60 s for
 3,000 runs); `mmap_size = 256 MB` (no change on the mix); `sched_yield`
 spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
 
+### Fourth round (2026-12-24): rows in one C call, write parking
+
+* **Streamed JSON rows in one call.** `facet_sq_json_cells` writes a whole
+  row of a streamed `to_json_with` -- the cells, booleans, the included
+  records and their NULL case -- from one descriptor (`"KKK<key>CCCt"`
+  per cell, made once per plan: `StreamJson#row_desc`), at one write
+  position through the buffer handle, committing at the end (a cell that
+  needs the generic path abandons the row with nothing written). An
+  earlier version that appended cell by cell (a check pass, then one
+  buffer lookup per append) cost the page JSON +4.9%; written at one
+  position: CRUD index 314.1k -> 246.3k instructions (-21.6%; C 237.8k,
+  Rust 345.4k), page JSON p1 -8.8%, p16 -12.4%.
+* **An included belongs_to written from its row.** A record's
+  `to_json_with(include: { author: ... })` whose author is not loaded
+  reads the author's columns straight into the JSON (`JsonInclude#row_plan`,
+  `Record#facet_json_row_into`: no record, no Strings), under the same
+  conditions as a streamed read. CRUD show 98.7k -> 93.9k (with the row
+  writer; Rust 96.7k, C 71.3k).
+* **LIMIT/OFFSET texts kept** per page on a site relation's memo.
+* **Write parking.** A request's first write (outside a transaction)
+  tries SQLite's lock without waiting when the event loop allows it
+  (`$facet_park_wait_ms`); if another worker holds it, nothing has been
+  written, `Facet::WriteBusy` unwinds the request (`App::PARKED`) and the
+  loop keeps the request bytes and retries every pass (1 ms waits while
+  any is parked), serving its other connections meanwhile. After 2 ms a
+  retry may wait up to 2 ms in the busy handler (so a write that keeps
+  losing the lock to other workers takes it as it frees: the starvation
+  the first, fiber-based attempt showed at 1,024 connections), and at the
+  busy timeout (5 s) the last attempt fails as before.
+  `FACET_PARK_WRITES=0` turns it off. test/park_feature_test.rb.
+* **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Facet
+  with 607 and 14,532 errors at 256 and 1,024 connections and the article
+  count off. With a crudload that sorts its errors (dial, write, read
+  timeout/EOF/reset, `Connection: close`, status), the binary of that
+  commit (2554b0a), the round-3 base and today's branch all ran 0 errors
+  with the count matching at 256 and 1,024 (two runs each), as did C, Rust
+  and Go; the harness at 256/1,024 today: Facet 0 errors, count matching,
+  Rust 28 errors at 1,024. Those errors came from that session (every
+  server had some), not from a write lost or applied twice.
+
 ## Results (before the streamed reads)
 
 Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
