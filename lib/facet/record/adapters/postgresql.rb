@@ -557,8 +557,16 @@ module Facet
           t = b.getbyte(p).to_i
           len = Wire.u32be(b, p + 1)
           if t == 68 # D DataRow, parsed in place
+            # (lengths come from the server: a field must lie inside its
+            # message -- a hostile or broken server made byteslice run past
+            # it, reading the next message or raising FrozenError)
+            if len < 6 || len > 0x40000000
+              sock.shut
+              raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (length #{len})"
+            end
             sock.fill_to(len + 1)
             b = sock.inbuf
+            mend = sock.rpos + 1 + len
             p = sock.rpos + 5
             n = Wire.u16be(b, p)
             p += 2
@@ -566,6 +574,10 @@ module Facet
             while i < n
               l = Wire.i32be(b, p)
               p += 4
+              if p > mend || (l > 0 && p + l > mend)
+                sock.shut
+                raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (a field past the message)"
+              end
               if l < 0
                 st.remote_cell("", SQLite::NULL)
               else
@@ -579,7 +591,7 @@ module Facet
                 when K_NUMERIC
                   st.remote_cell(v, v.include?(".") || v.include?("e") || v.include?("N") || v.include?("I") ? SQLite::FLOAT : SQLite::INTEGER)
                 when K_BYTEA then st.remote_cell(PG.bytea_decode(v), SQLite::BLOB)
-                else st.remote_cell(v.force_encoding(Encoding::UTF_8), SQLite::TEXT)
+                else st.remote_cell(Wire.utf8(v), SQLite::TEXT)
                 end
               end
               i += 1

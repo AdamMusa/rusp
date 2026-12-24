@@ -389,6 +389,13 @@ raise (Float to Integer overflow), and a non-ASCII signed cookie value
 made the HMAC raise `Encoding::CompatibilityError` -- both a 500 for any
 client; both fixed.
 
+The protocol fuzzer found that a hostile or broken database server could
+make the clients raise `FrozenError` (a field read past the end of a short
+message is `nil.to_s`, the frozen empty String) and that PostgreSQL
+DataRow field lengths were not checked against their message (reads ran
+into the next message). Fields must now lie inside their message, message
+lengths are capped at 1 GB, SCRAM iteration counts at 10^6.
+
 ## Fuzzing
 
 * `test/fuzz/fuzz.rb` (black box, over sockets): random and mutated HTTP

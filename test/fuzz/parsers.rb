@@ -308,7 +308,7 @@ driver = <<~RUBY
         nil
       rescue StandardError => e
         odd += 1
-        puts "UNEXPECTED " + kind + ": " + e.class.name.to_s + ": " + e.message.to_s[0, 160] if odd <= 20
+        puts "UNEXPECTED " + kind + ": " + e.class.name.to_s + ": " + e.message.to_s[0, 160] + " at " + (e.backtrace || [""]).first(3).join(" | ") if odd <= 20
       end
       begin
         c.shut if c

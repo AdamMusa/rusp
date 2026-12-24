@@ -756,7 +756,7 @@ module Facet
               if k == SQLite::TEXT
                 # DATETIME(6) as the binary protocol has it: no .000000
                 v = v.byteslice(0, v.bytesize - 7).to_s if (t == T_DATETIME || t == T_TIMESTAMP || t == T_TIME) && v.end_with?(".000000")
-                st.remote_cell(v.force_encoding(Encoding::UTF_8), SQLite::TEXT)
+                st.remote_cell(Wire.utf8(v), SQLite::TEXT)
               elsif k == -1
                 st.remote_cell(v, v.include?(".") ? SQLite::FLOAT : SQLite::INTEGER)
               else
@@ -934,7 +934,7 @@ module Facet
               p = @lp + l
               k = MySQL.cell_type(t, cf[i])
               if k == SQLite::TEXT
-                st.remote_cell(v.force_encoding(Encoding::UTF_8), SQLite::TEXT)
+                st.remote_cell(Wire.utf8(v), SQLite::TEXT)
               elsif k == -1
                 st.remote_cell(v, v.include?(".") ? SQLite::FLOAT : SQLite::INTEGER)
               else
