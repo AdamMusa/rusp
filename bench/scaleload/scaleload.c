@@ -70,7 +70,9 @@ static int lport_lo = 0, lport_hi = -1;
 static int pubconns = 1, rooms_per_pub = 50;
 static int kq;
 static conn_t *conns;
-static int next_open = 0, inflight = 0, connected = 0, failed = 0, lost = 0, done_connecting = 0;
+static int next_open = 0, inflight = 0, connected = 0, failed = 0, lost = 0, done_connecting = 0, timeouts = 0;
+static int64_t last_scan = 0;
+#define OPEN_TIMEOUT_NS (20LL * 1000000000LL) /* a connection not subscribed 20 s after connect() failed */
 static int64_t t_start, t_ready;
 static int counting = 0;
 static uint64_t deliveries = 0, pings = 0, other_msgs = 0, bytes_in = 0;
@@ -395,7 +397,7 @@ static int start_conn(conn_t *c) {
     int e = errno; close(fd);
     return e == EADDRINUSE || e == EADDRNOTAVAIL ? -2 : -1;
   }
-  c->fd = fd; c->state = S_CONNECTING;
+  c->fd = fd; c->state = S_CONNECTING; c->t0 = now_ns();
   watch(fd, EVFILT_READ, EV_ADD, c);
   watch(fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c);
   return 0;
@@ -414,15 +416,15 @@ static void open_next(void) {
   }
   if (!done_connecting && next_open >= total && inflight == 0) {
     done_connecting = 1; t_ready = now_ns();
-    printf("ready connected=%d failed=%d ms=%lld\n", connected, failed, (long long)((t_ready - t_start) / 1000000));
+    printf("ready connected=%d failed=%d timeouts=%d ms=%lld\n", connected, failed, timeouts, (long long)((t_ready - t_start) / 1000000));
     fflush(stdout);
   }
 }
 
 static void print_stats(void) {
-  printf("{\"connected\":%d,\"failed\":%d,\"lost\":%d,\"connect_ms\":%lld,\"deliveries\":%llu,\"responses\":%llu,"
+  printf("{\"timeouts\":%d,\"connected\":%d,\"failed\":%d,\"lost\":%d,\"connect_ms\":%lld,\"deliveries\":%llu,\"responses\":%llu,"
          "\"http_errors\":%llu,\"pings\":%llu,\"other\":%llu,\"max_us\":%lld,\"pub_sent\":%llu,\"hist\":[",
-         connected, failed, lost, (long long)((t_ready ? t_ready : now_ns()) - t_start) / 1000000,
+         timeouts, connected, failed, lost, (long long)((t_ready ? t_ready : now_ns()) - t_start) / 1000000,
          (unsigned long long)deliveries, (unsigned long long)responses, (unsigned long long)http_errors,
          (unsigned long long)pings, (unsigned long long)other_msgs, (long long)max_us, (unsigned long long)pub_sent);
   int first = 1;
@@ -472,6 +474,19 @@ static void command(char *line) {
     if (idcnt) { memset(idcnt, 0, MAXID * sizeof *idcnt); memset(idlast, 0, MAXID * sizeof *idlast); }
   } else if (strncmp(line, "stop", 4) == 0) counting = 0;
   else if (strncmp(line, "stats", 5) == 0) print_stats();
+  else if (strncmp(line, "stuck", 5) == 0) { /* connections still opening: state, local and server address */
+    int shown = 0, total = mode == M_PUB ? pubconns : nconn;
+    for (int i = 0; i < next_open && i < total && shown < 8; i++) {
+      conn_t *c = &conns[i];
+      if (c->state == S_READY || c->state == S_DEAD || c->fd < 0) continue;
+      struct sockaddr_in a; socklen_t l = sizeof a;
+      getsockname(c->fd, (struct sockaddr *)&a, &l);
+      char ip[32]; inet_ntop(AF_INET, &a.sin_addr, ip, sizeof ip);
+      printf("stuck state=%d local=%s:%d server=%d in=%u out=%u\n", c->state, ip, ntohs(a.sin_port), ports[c->g % (uint32_t)nports], c->in_len, c->out_len - c->out_off);
+      shown++;
+    }
+    fflush(stdout);
+  }
   else if (strncmp(line, "pub ", 4) == 0) {
     double secs = 0; int rate = 0;
     sscanf(line + 4, "%d %lf", &rate, &secs);
@@ -538,7 +553,18 @@ int main(int argc, char **argv) {
       else if (c->state == S_CONNECTING && (evs[i].flags & EV_EOF)) kill_conn(c, 0);
       else on_readable(c);
     }
-    if (!done_connecting) open_next();
+    if (!done_connecting) {
+      int64_t now = now_ns();
+      if (now - last_scan > 1000000000LL) {
+        last_scan = now;
+        int total = mode == M_PUB ? pubconns : nconn;
+        for (int i = 0; i < next_open && i < total; i++) {
+          conn_t *c = &conns[i];
+          if (c->state < S_READY && c->fd >= 0 && now - c->t0 > OPEN_TIMEOUT_NS) { kill_conn(c, 0); timeouts++; }
+        }
+      }
+      open_next();
+    }
     if (pub_rate) publish_some();
   }
 }

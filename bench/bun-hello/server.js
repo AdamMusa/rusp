@@ -4,12 +4,13 @@
 // Bun runs JavaScript on one thread: this is one process on one core (Bun
 // has no in-process multi-core HTTP server; SO_REUSEPORT clusters do not
 // balance on macOS).
-const PORT = Number(process.env.PORT || 3005);
+// PORTS=a-b (bench/scale_run.rb): one server per port.
+const [LO, HI] = (process.env.PORTS || process.env.PORT || "3005").split("-").map(Number);
 const TEXT = { "Content-Type": "text/plain", Server: "Bun" };
 const JSONH = { "Content-Type": "application/json", Server: "Bun" };
 
-Bun.serve({
-  port: PORT,
+for (let port = LO; port <= (HI || LO); port++) Bun.serve({
+  port,
   hostname: "127.0.0.1",
   routes: {
     "/": () => new Response("Hello, World!", { headers: TEXT }),

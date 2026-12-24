@@ -55,15 +55,20 @@ static size_t respond(const char *path, size_t plen, char *out) {
   return (size_t)sprintf(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
 }
 
+/* PORTS=a-b (bench/scale_run.rb): one shared listener per port. */
+static int lfds[64], nlfds;
+
 static void *loop(void *arg) {
-  int lfd = *(int *)arg, kq = kqueue();
-  struct kevent ev; EV_SET(&ev, lfd, EVFILT_READ, EV_ADD, 0, 0, NULL); kevent(kq, &ev, 1, NULL, 0, NULL);
+  (void)arg;
+  int kq = kqueue();
+  struct kevent ev;
+  for (int k = 0; k < nlfds; k++) { EV_SET(&ev, lfds[k], EVFILT_READ, EV_ADD, 0, 0, NULL); kevent(kq, &ev, 1, NULL, 0, NULL); }
   struct kevent evs[256]; char *out = malloc(BUF * 4);
   for (;;) {
     int n = kevent(kq, NULL, 0, evs, 256, NULL);
     for (int i = 0; i < n; i++) {
-      if ((int)evs[i].ident == lfd) {
-        int c;
+      if (evs[i].udata == NULL) { /* a listener */
+        int lfd = (int)evs[i].ident, c;
         if ((c = accept(lfd, NULL, NULL)) >= 0) { /* one per wake-up: lets the other loops take the next */
           int one = 1; setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
           fcntl(c, F_SETFL, O_NONBLOCK);
@@ -95,11 +100,12 @@ static void *loop(void *arg) {
 }
 
 int main(void) {
-  static int lfd;
-  lfd = listener(3001);
+  int lo = 3001, hi = 3001;
+  if (getenv("PORTS") && sscanf(getenv("PORTS"), "%d-%d", &lo, &hi) < 2) hi = lo;
+  for (int p = lo; p <= hi && nlfds < 64; p++) lfds[nlfds++] = listener(p);
   long n = sysconf(_SC_NPROCESSORS_ONLN);
   if (n > 64) n = 64;
   pthread_t t[64];
-  for (long i = 0; i < n; i++) pthread_create(&t[i], NULL, loop, &lfd);
+  for (long i = 0; i < n; i++) pthread_create(&t[i], NULL, loop, NULL);
   for (long i = 0; i < n; i++) pthread_join(t[i], NULL);
 }

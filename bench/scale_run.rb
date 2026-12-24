@@ -72,6 +72,20 @@ SERVERS = [
     env: { "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
 ].freeze
 
+# The HTTP scenario: the hello-world servers of bench/run.rb, "/" (13-byte text).
+PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
+HTTP_SERVERS = [
+  { name: "Facet", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
+    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  { name: "C", cmd: [File.join(BIN, "c-kqueue")] },
+  { name: "Rust", cmd: [File.join(BIN, "rust-actix")] },
+  { name: "Go", cmd: [File.join(BIN, "go-fasthttp")] },
+  { name: "Go net/http", cmd: [File.join(BIN, "go-nethttp")] },
+  { name: "Bun", cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")] },
+  { name: "Node", cmd: ["node", "--max-old-space-size=16384", File.join(ROOT, "bench/node-hello/server.js")] },
+  { name: "Phoenix", cmd: [PHOENIX_HELLO, "start"], env: { "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
+].freeze
+
 STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 begin
@@ -395,7 +409,7 @@ end
 abort "N must be > 0" if N <= 0
 Dir.mkdir(File.join(ROOT, "tmp")) unless Dir.exist?(File.join(ROOT, "tmp"))
 
-servers = SERVERS.select { |s| ONLY.nil? || ONLY.any? { |o| s[:name].downcase == o.downcase } }
+servers = (SCENARIO == "http" ? HTTP_SERVERS : SERVERS).select { |s| ONLY.nil? || ONLY.any? { |o| s[:name].downcase == o.downcase.tr("_", " ") } }
 servers.each do |s|
   exe = s[:cmd][0]
   ok = exe.include?("/") ? File.executable?(exe) : system("command -v #{exe} >/dev/null 2>&1")
@@ -405,7 +419,7 @@ servers.each do |s|
 end
 plan(N)
 channels = SCENARIO == "channels" ? opt("channels", [N / 100, 2].max.to_s).to_i : 1
-http_path = opt("http_path", "/cable")
+http_path = opt("http_path", "/")
 
 servers.each do |s|
   wait_ports_closed
@@ -416,7 +430,7 @@ servers.each do |s|
   idle_fp = Mem.footprint_mb(Mem.tree(pid))
   base = { "scenario" => SCENARIO, "n" => N, "server" => s[:name], "channels" => channels, "ports" => PORTS,
            "time" => Time.now.utc.strftime("%Y-%m-%d %H:%M"), "load" => load0, "idle_rss" => idle_rss.round(1), "idle_fp" => idle_fp.round(1),
-           "git" => `git -C #{ROOT} rev-parse --short HEAD 2>/dev/null`.strip }
+           "git" => IO.popen(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], err: File::NULL, &:read).strip }
   mode = SCENARIO == "http" ? "http" : "sub"
   extra = ["-channels", channels.to_s]
   extra += ["-path", http_path] if mode == "http"
@@ -505,11 +519,17 @@ servers.each do |s|
       cpu = cpu_seconds(Mem.tree(pid)) - c0
       st = clients.map(&:stats)
       tot, = merge_stats(st)
+      # Memory again at the end of the hold: settled (collections, pages handed back).
+      rss1 = Mem.rss_mb(Mem.tree(pid))
+      fp1 = Mem.footprint_mb(Mem.tree(pid))
       pings0 = st0.compact.sum { |x| x["pings"].to_i }
       row = base.merge("held" => tot["connected"], "lost" => tot["lost"], "hold_s" => wall.round(1),
                        "rss_held" => rss0.round(1), "fp_held" => fp0.round(1),
-                       "rss_kb" => ((rss0 - idle_rss) * 1024 / info[:connected]).round(3),
-                       "fp_kb" => ((fp0 - idle_fp) * 1024 / info[:connected]).round(3),
+                       "rss_kb0" => ((rss0 - idle_rss) * 1024 / info[:connected]).round(3),
+                       "fp_kb0" => ((fp0 - idle_fp) * 1024 / info[:connected]).round(3),
+                       "rss_end" => rss1.round(1), "fp_end" => fp1.round(1),
+                       "rss_kb" => ((rss1 - idle_rss) * 1024 / info[:connected]).round(3),
+                       "fp_kb" => ((fp1 - idle_fp) * 1024 / info[:connected]).round(3),
                        "cpu_pct" => (100.0 * cpu / wall).round(2), "pings_s" => ((tot["pings"] - pings0) / wall).round,
                        "peak_rss" => watch.peak_rss.round, "peak_fp" => watch.peak_fp.round, "client_rss" => watch.client_peak_rss.round)
       row["note"] = watch.reason unless ok
