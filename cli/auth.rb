@@ -25,13 +25,17 @@ module FacetCLI
                 "  delete \"/two_factor\", to: \"two_factor#destroy\"\n" \
                 "  post \"/two_factor/recovery_codes\", to: \"two_factor#regenerate\", as: \"two_factor_recovery_codes\"\n" \
                 "  get \"/two_factor/challenge\", to: \"two_factor#challenge\", as: \"two_factor_challenge\"\n" \
-                "  post \"/two_factor/challenge\", to: \"two_factor#verify\"\n"
+                "  post \"/two_factor/challenge\", to: \"two_factor#verify\"\n" \
+                "  get \"/magic_links/new\", to: \"magic_links#new\", as: \"new_magic_link\"\n" \
+                "  post \"/magic_links\", to: \"magic_links#create\"\n" \
+                "  get \"/magic_links/:token\", to: \"magic_links#show\", as: \"magic_link\"\n" \
+                "  post \"/magic_links/:token\", to: \"magic_links#consume\"\n"
 
   def self.gen_authentication
     die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     if File.exist?("app/models/user.rb")
       say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
-          "              otp_secret, otp_required, otp_last_step and otp_recovery_codes columns)"
+          "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns)"
     else
       v = migration_version
       write("db/migrate/#{v}_create_users.rb", <<~RUBY)
@@ -44,6 +48,7 @@ module FacetCLI
             t.boolean :otp_required, null: false, default: false
             t.integer :otp_last_step, null: false, default: 0
             t.text :otp_recovery_codes
+            t.integer :magic_link_nonce, null: false, default: 0
             t.timestamps
           end
           add_index :users, :email, unique: true
@@ -83,6 +88,7 @@ module FacetCLI
     write("app/controllers/passwords_controller.rb", AUTH_PASSWORDS_CONTROLLER)
     write("app/controllers/confirmations_controller.rb", AUTH_CONFIRMATIONS_CONTROLLER)
     write("app/controllers/two_factor_controller.rb", AUTH_TWO_FACTOR_CONTROLLER)
+    write("app/controllers/magic_links_controller.rb", AUTH_MAGIC_LINKS_CONTROLLER)
     write("app/mailers/authentication_mailer.rb", AUTH_MAILER)
     write("app/views/sessions/new.html.erb", AUTH_VIEW_SIGN_IN)
     write("app/views/registrations/new.html.erb", AUTH_VIEW_SIGN_UP)
@@ -92,6 +98,8 @@ module FacetCLI
     write("app/views/two_factor/show.html.erb", AUTH_VIEW_TWO_FACTOR_SHOW)
     write("app/views/two_factor/recovery_codes.html.erb", AUTH_VIEW_RECOVERY_CODES)
     write("app/views/two_factor/challenge.html.erb", AUTH_VIEW_CHALLENGE)
+    write("app/views/magic_links/new.html.erb", AUTH_VIEW_MAGIC_LINK_NEW)
+    write("app/views/magic_links/show.html.erb", AUTH_VIEW_MAGIC_LINK_SHOW)
     if Dir.exist?("test")
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
@@ -115,6 +123,7 @@ module FacetCLI
 
       PASSWORD_RESET_TTL = 15 * 60
       EMAIL_CONFIRMATION_TTL = 3 * 24 * 3600
+      MAGIC_LINK_TTL = 15 * 60
 
       # A signed, expiring token for a password reset link. It is bound to
       # the password digest, so it stops working once used.
@@ -134,6 +143,22 @@ module FacetCLI
 
       def self.find_by_email_confirmation_token(token)
         find_by_auth_token("email_confirmation", token)
+      end
+
+      # A signed, expiring sign-in link (passwordless), bound to
+      # magic_link_nonce: consume_magic_link! moves the nonce, so a link
+      # signs in once.
+      def magic_link_token(expires_in = MAGIC_LINK_TTL)
+        auth_token("magic_link", expires_in)
+      end
+
+      def self.find_by_magic_link_token(token)
+        find_by_auth_token("magic_link", token)
+      end
+
+      # One conditional UPDATE: of two requests with the same link, one wins.
+      def consume_magic_link!(nonce)
+        User.where(id: id, magic_link_nonce: nonce).update_all(magic_link_nonce: nonce + 1) == 1
       end
 
       def email_confirmed?
@@ -181,7 +206,9 @@ module FacetCLI
       end
 
       def auth_token_binding(purpose)
-        purpose == "email_confirmation" ? email.to_s : password_digest.to_s
+        return email.to_s if purpose == "email_confirmation"
+        return "nonce:" + magic_link_nonce.to_i.to_s if purpose == "magic_link"
+        password_digest.to_s
       end
 
       def self.find_by_auth_token(purpose, token)
@@ -434,6 +461,49 @@ module FacetCLI
     end
   RUBY
 
+  AUTH_MAGIC_LINKS_CONTROLLER = <<~'RUBY'
+    # Passwordless sign-in (Phoenix 1.8's magic links): a link mailed to the
+    # address signs in once, within 15 minutes. Opening it shows a button
+    # (a POST): mail scanners that fetch links do not use it up.
+    class MagicLinksController < ApplicationController
+      rate_limit to: 10, within: 180, only: [:create, :consume]
+
+      def new
+      end
+
+      def create
+        user = User.find_by(email: params[:email].to_s.strip.downcase)
+        if user
+          AuthenticationMailer.new.magic_link(user, auth_url("/magic_links/#{user.magic_link_token}")).deliver_later
+        end
+        redirect_to "/sign_in", notice: "We sent you a sign-in link (if a user with that email address exists)."
+      end
+
+      def show
+        @token = params[:token].to_s
+        if User.find_by_magic_link_token(@token).nil?
+          redirect_to "/magic_links/new", alert: "That sign-in link is invalid, used or expired."
+        end
+      end
+
+      def consume
+        user = User.find_by_magic_link_token(params[:token].to_s)
+        if user.nil? || !user.consume_magic_link!(user.magic_link_nonce.to_i)
+          redirect_to "/magic_links/new", alert: "That sign-in link is invalid, used or expired."
+          return
+        end
+        user.confirm_email! # the link proved the address
+        if user.two_factor_enabled?
+          start_two_factor_challenge(user, false)
+          redirect_to "/two_factor/challenge"
+        else
+          start_new_session_for(user)
+          redirect_to after_authentication_url, notice: "Signed in."
+        end
+      end
+    end
+  RUBY
+
   AUTH_CONFIRMATIONS_CONTROLLER = <<~'RUBY'
     # Email confirmation (Laravel's MustVerifyEmail): the link mailed at sign
     # up, a page to ask for another, and `require_confirmed_email` (in
@@ -579,6 +649,12 @@ module FacetCLI
                    "If you didn't request a password reset, you can ignore this message."
       end
 
+      def magic_link(user, url)
+        mail to: user.email, subject: "Your sign-in link",
+             body: "Open this link within 15 minutes to sign in:\n\n#{url}\n\n" \
+                   "If you didn't ask for it, you can ignore this message."
+      end
+
       def email_confirmation(user, url)
         mail to: user.email, subject: "Confirm your email address",
              body: "Welcome! Please confirm your email address by opening this link (valid for 3 days):\n\n#{url}\n\n" \
@@ -596,7 +672,22 @@ module FacetCLI
       <div class="field"><label><%= f.check_box :remember_me %> Remember me</label></div>
       <div class="actions"><%= f.submit "Sign in" %></div>
     <% end %>
-    <p><%= link_to "Sign up", "/sign_up" %> · <%= link_to "Forgot password?", "/passwords/new" %></p>
+    <p><%= link_to "Sign up", "/sign_up" %> · <%= link_to "Forgot password?", "/passwords/new" %> · <%= link_to "Email me a sign-in link", "/magic_links/new" %></p>
+  ERB
+
+  AUTH_VIEW_MAGIC_LINK_NEW = <<~'ERB'
+    <h1>Sign in with a link</h1>
+    <%= form_with url: "/magic_links" do |f| %>
+      <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autocomplete: "username" %></div>
+      <div class="actions"><%= f.submit "Email me a sign-in link" %></div>
+    <% end %>
+  ERB
+
+  AUTH_VIEW_MAGIC_LINK_SHOW = <<~'ERB'
+    <h1>Sign in</h1>
+    <%= form_with url: "/magic_links/" + @token do |f| %>
+      <div class="actions"><%= f.submit "Sign in" %></div>
+    <% end %>
   ERB
 
   AUTH_VIEW_SIGN_UP = <<~'ERB'

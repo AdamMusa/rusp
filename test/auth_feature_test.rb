@@ -290,6 +290,44 @@ class AuthFeatureTest < Minitest::Test
     assert_equal "200", c.get("/dashboard").code, "the reset link proved the address"
   end
 
+  def test_magic_link_signs_in_once
+    b, email = new_user
+    b.sign_out
+    c = Browser.new
+    r = c.form("/magic_links/new", "/magic_links", "email" => email)
+    assert_equal "302", r.code
+    path = mail_link(email, "Your sign-in link", %r{http://[^/\s]+(/magic_links/[^/\s]+)})
+    page = c.get(path)
+    assert_equal "200", page.code, "opening the link only shows a button (mail scanners fetch links)"
+    refute_match "Signed in as", c.home
+    r = c.form(path, path, {})
+    assert_equal "302", r.code
+    assert_match "Signed in as #{email}", c.home
+    assert_equal "200", c.get("/dashboard").code, "the link proved the address"
+    d = Browser.new
+    assert_equal "302", d.get(path).code, "a used link is refused"
+    assert_match %r{/magic_links/new\z}, d.last["location"]
+    # an unknown address gets the same answer and no mail
+    e = Browser.new
+    assert_equal "302", e.form("/magic_links/new", "/magic_links", "email" => "nobody-#{rand(9999)}@example.com").code
+  end
+
+  def test_a_magic_link_signs_in_once_under_concurrency
+    _b, email = new_user
+    c = Browser.new
+    c.extra = { "X-Forwarded-For" => "10.81.#{rand(250)}.1" }
+    c.form("/magic_links/new", "/magic_links", "email" => email)
+    path = mail_link(email, "Your sign-in link", %r{http://[^/\s]+(/magic_links/[^/\s]+)})
+    browsers = (1..4).map do |i|
+      x = Browser.new
+      x.extra = { "X-Forwarded-For" => "10.82.#{rand(250)}.#{i}" }
+      x
+    end
+    got = race(browsers, path) { |x, t| x.post(path, "authenticity_token" => t) }
+    signed_in = browsers.count { |x| x.home.include?("Signed in as") }
+    assert_equal 1, signed_in, "one sign-in per link: #{got.inspect}"
+  end
+
   def test_two_factor_setup_challenge_recovery_and_replay
     b, email = new_user
     page = b.get("/two_factor").body
