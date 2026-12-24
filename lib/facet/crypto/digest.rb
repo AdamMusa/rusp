@@ -18,8 +18,10 @@ module Facet
     ffi_source <<~C
       #include <stdint.h>
       #include <string.h>
+      #include <stdlib.h>
       #if defined(__APPLE__) && !defined(FACET_PORTABLE_DIGEST)
       #include <CommonCrypto/CommonDigest.h>
+      #include <CommonCrypto/CommonHMAC.h>
       #define FACET_CC_DIGEST 1
       #endif
 
@@ -209,20 +211,60 @@ module Facet
 
       /* The digest as a binary String (:binstr): no buffer crosses the
          FFI, so the same call works compiled and under an interpreter. */
-      static char facet_digest_out[64];
+      static _Thread_local char facet_digest_out[64];
       const char *facet_digest_bin(long alg, const char *data, long n) {
         long k = facet_digest(alg, data, n, facet_digest_out);
         sp_ffi_bin_len = k > 0 ? (int)k : 0;
         return facet_digest_out;
       }
+
+      /* HMAC (RFC 2104) of data under key, as a binary String: alg 1
+         SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512 (facet_digest's numbers).
+         Empty (length 0) for another alg or when memory runs out. */
+      const char *facet_hmac_bin(long alg, const char *key, long klen, const char *data, long dlen) {
+        long size = alg == 1 ? 20 : alg == 2 ? 32 : alg == 3 ? 48 : alg == 4 ? 64 : 0;
+        sp_ffi_bin_len = 0;
+        if (size == 0 || klen < 0 || dlen < 0) return facet_digest_out;
+      #ifdef FACET_CC_DIGEST
+        CCHmacAlgorithm a = alg == 1 ? kCCHmacAlgSHA1 : alg == 2 ? kCCHmacAlgSHA256 : alg == 3 ? kCCHmacAlgSHA384 : kCCHmacAlgSHA512;
+        CCHmac(a, key, (size_t)klen, data, (size_t)dlen, facet_digest_out);
+      #else
+        size_t bs = alg == 3 || alg == 4 ? 128 : 64;
+        uint8_t k0[128], inner[64];
+        memset(k0, 0, sizeof k0);
+        if ((size_t)klen > bs) facet_digest(alg, key, klen, k0);
+        else if (klen > 0) memcpy(k0, key, (size_t)klen);
+        uint8_t *m = (uint8_t *)malloc(bs + ((size_t)dlen > (size_t)size ? (size_t)dlen : (size_t)size));
+        if (!m) return facet_digest_out;
+        for (size_t i = 0; i < bs; i++) m[i] = k0[i] ^ 0x36;
+        if (dlen > 0) memcpy(m + bs, data, (size_t)dlen);
+        facet_digest(alg, (const char *)m, (long)bs + dlen, inner);
+        for (size_t i = 0; i < bs; i++) m[i] = k0[i] ^ 0x5c;
+        memcpy(m + bs, inner, (size_t)size);
+        facet_digest(alg, (const char *)m, (long)bs + size, facet_digest_out);
+        free(m);
+      #endif
+        sp_ffi_bin_len = (int)size;
+        return facet_digest_out;
+      }
     C
 
     ffi_func :facet_digest_bin, [:long, :str, :long], :binstr
+    ffi_func :facet_hmac_bin, [:long, :str, :long, :str, :long], :binstr
 
     # The raw digest of `data` under algorithm `alg` (see facet_digest).
     #: (Integer, String, Integer) -> String
     def self.raw(alg, data, size)
       Digest.facet_digest_bin(alg, data, data.bytesize).b
+    end
+
+    # HMAC of `data` under `key` with algorithm `alg` (1 SHA-1, 2 SHA-256,
+    # 3 SHA-384, 4 SHA-512), raw bytes.
+    #: (Integer, String, String) -> String
+    def self.hmac(alg, key, data)
+      out = Digest.facet_hmac_bin(alg, key, key.bytesize, data, data.bytesize)
+      raise ArgumentError, "HMAC: unknown algorithm #{alg}" if out.empty?
+      out.b
     end
 
     #: (String) -> String

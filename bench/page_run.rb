@@ -25,6 +25,7 @@ require "socket"
 require "timeout"
 require "sqlite3"
 require "json"
+require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -314,6 +315,7 @@ servers.each do |s|
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 0.5)
   r[:idle_rss] = rss_mb(tree(pid))
+  r[:idle_fp] = Mem.footprint_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
       c0 = cpu_seconds(tree(pid))
@@ -333,6 +335,7 @@ servers.each do |s|
     end
   end
   r[:busy_rss] = rss_mb(tree(pid))
+  r[:busy_fp] = Mem.footprint_mb(tree(pid))
   stop(pid)
   sleep 0.5
 end
@@ -370,11 +373,14 @@ File.open(OUT, "w") do |f|
   end
   f.puts "## Footprint"
   f.puts
-  f.puts "| Server | Startup to first accept | RSS idle | RSS after load |"
-  f.puts "|---|--:|--:|--:|"
+  f.puts "RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, " \
+         "the private dirty + compressed memory each process is charged for (bench/mem.rb)."
+  f.puts
+  f.puts "| Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |"
+  f.puts "|---|--:|--:|--:|--:|--:|"
   timed.each do |s|
     r = results[s[:name]]
-    f.puts format("| %s | %d ms | %.1f MB | %.1f MB |", s[:name], r[:startup_ms], r[:idle_rss], r[:busy_rss])
+    f.puts format("| %s | %d ms | %.1f MB | %.1f MB | %.1f MB | %.1f MB |", s[:name], r[:startup_ms], r[:idle_rss], r[:busy_rss], r[:idle_fp], r[:busy_fp])
   end
   other = results.reject { |_, r| r[:status] == "valid" }
   if other.any?

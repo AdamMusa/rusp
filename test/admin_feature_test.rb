@@ -577,6 +577,66 @@ class AdminFeatureTest < Minitest::Test
     refute_match(/\$2a\$/, detail)
   end
 
+  # The shop defines no jobs of its own (only the framework's mail
+  # delivery job is linked), so its job runner starts on the first
+  # enqueue, not with the workers; the queued job still runs, a crashed
+  # runner is restarted, and jobs found queued at boot start it at once.
+  def test_job_runner_starts_on_the_first_enqueue
+    port = PORT + 2
+    dir = Dir.mktmpdir("facet-lazy-jobs")
+    env = ENV_VARS.merge("DATABASE_PATH" => File.join(dir, "shop.sqlite3"), "FACET_STORAGE_PATH" => File.join(dir, "storage"),
+                         "FACET_MAIL_DELIVERY" => "file", "PORT" => port.to_s, "FACET_WORKERS" => "2")
+    out, st = Open3.capture2e(env, BIN, "db:seed", chdir: dir)
+    assert st.success?, out
+    log = File.join(dir, "server.log")
+    boot = lambda do
+      File.write(log, "")
+      pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: dir)
+      Timeout.timeout(15) do
+        sleep 0.05 until File.read(log).include?("worker 1 booted")
+      end
+      pid
+    end
+    stop = lambda do |pid|
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+    master = boot.call
+    begin
+      sleep 0.5
+      refute_match(/job runner booted/, File.read(log), "no runner before anything is queued")
+      assert_equal 2, `pgrep -P #{master}`.split.size, "two workers, no job runner"
+      http = Net::HTTP.new("127.0.0.1", port)
+      r = http.get("/passwords/new")
+      cookie = Array(r.get_fields("set-cookie")).map { |c| c.split(";", 2)[0] }.join("; ")
+      tok = r.body[/name="csrf-token" content="([^"]+)"/, 1]
+      req = Net::HTTP::Post.new("/passwords")
+      req["Cookie"] = cookie
+      req.set_form_data("authenticity_token" => tok, "email" => "admin@example.com")
+      assert_equal "302", http.request(req).code
+      mails = File.join(dir, "tmp/mails/*.eml")
+      Timeout.timeout(10) { sleep 0.05 until File.read(log).include?("job runner booted") && !Dir.glob(mails).empty? }
+      assert_includes File.read(Dir.glob(mails).first), "admin@example.com", "the queued mail was delivered"
+      runner = File.read(log)[/job runner booted \(pid (\d+)\)/, 1].to_i
+      Process.kill("KILL", runner)
+      Timeout.timeout(10) { sleep 0.05 until File.read(log).scan(/job runner booted/).size >= 2 }
+    ensure
+      stop.call(master)
+    end
+    sqlite = ["/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3"].find { |f| File.executable?(f) }
+    return if sqlite.nil? # (the test tool only; the app links its own SQLite)
+    later = Time.now.to_i + 3600
+    sql = "INSERT INTO facet_jobs (class_name, args, run_at, created_at, queue, priority) " \
+          "VALUES ('Facet::MailDeliveryJob', '{}', #{later}, #{later - 3600}, 'default', 0)"
+    assert system(sqlite, File.join(dir, "shop.sqlite3"), sql)
+    master = boot.call
+    begin
+      Timeout.timeout(10) { sleep 0.05 until File.read(log).include?("job runner booted") }
+    ensure
+      stop.call(master)
+    end
+  end
+
   def test_http_basic_in_front_of_the_panel
     port = PORT + 1
     pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "FACET_WORKERS" => "0", "SHOP_ADMIN_PASSWORD" => "s3cret"),

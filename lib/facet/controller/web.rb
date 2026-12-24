@@ -12,13 +12,46 @@ module Facet
   # Facet::Record's class-level helpers live here so views and forms work
   # in apps that do not load the ORM (facet/record reopens this class).
   class Record
+    # "Admin::BlogPost" -> "admin/blog_post": an "_" before each capital
+    # that follows a lowercase letter or digit (the regexp
+    # /([a-z\d])([A-Z])/ of ActiveSupport, as one byte scan), "::" -> "/".
+    #: (String) -> String
     def self.underscore(s)
-      s.gsub(/([a-z\d])([A-Z])/, "\\1_\\2").gsub("::", "/").downcase
+      n = s.bytesize
+      out = String.new(capacity: n + 4)
+      i = 0
+      prev = 0
+      while i < n
+        c = s.getbyte(i).to_i
+        if c >= 65 && c <= 90 && ((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57))
+          out << 95
+        end
+        if c == 58 && s.getbyte(i + 1) == 58
+          out << 47
+          i += 2
+          prev = 47
+          next
+        end
+        out << c
+        prev = c
+        i += 1
+      end
+      out.force_encoding(s.encoding).downcase
     end
 
+    # "author_id" -> "Author", "first_name" -> "First name". Names repeat
+    # (labels, error messages), so up to 512 answers are kept (a copy is
+    # answered: callers may append to it).
+    #: (String) -> String
     def self.humanize(s)
-      s.delete_suffix("_id").tr("_", " ").capitalize
+      c = HUMANIZED[s]
+      return c.dup if c
+      h = s.delete_suffix("_id").tr("_", " ").capitalize
+      Facet.synchronize { HUMANIZED[s] = h.dup } if HUMANIZED.size < 512
+      h
     end
+
+    HUMANIZED = Params.table
 
     def self.truthy?(v)
       !(v.nil? || v == false || v == 0 || v == "0" || v == "" || v == "false" || v == "f" || v == "off")
@@ -64,22 +97,15 @@ module Facet
     SafeString.new(s.to_s)
   end
 
-  # HMAC-SHA256 (RFC 2104) over Digest, so the core does not link OpenSSL.
+  # HMAC-SHA256 (RFC 2104) as hex, in C (Digest.hmac), so the core does not
+  # link OpenSSL.
+  #: (String, String) -> String
   def self.hmac_sha256_hex(key, data)
-    # (all bytes: a non-ASCII UTF-8 value -- a cookie -- mixed with the
-    # binary pads raised Encoding::CompatibilityError; found by the fuzzer)
-    k = key.bytesize > 64 ? Digest::SHA256.digest(key.b) : key.b
-    k = k + ("\0" * (64 - k.bytesize)).b
-    ipad = "".b
-    opad = "".b
-    k.each_byte do |b|
-      ipad << (b ^ 0x36).chr
-      opad << (b ^ 0x5c).chr
-    end
-    Digest::SHA256.hexdigest(opad + Digest::SHA256.digest(ipad + data.b).b)
+    Digest.hex(Digest.hmac(2, key, data))
   end
 
   # Constant-time comparison for tokens and MACs.
+  #: (String, String) -> bool
   def self.secure_compare(a, b)
     return false unless a.bytesize == b.bytesize
     r = 0
@@ -338,7 +364,7 @@ module Facet
       return nil if raw.nil?
       sep = raw.rindex("--")
       return nil unless sep
-      data = raw[0, sep]
+      data = raw[0, sep].to_s
       mac = raw[(sep + 2)..].to_s
       ok = false
       Facet.secrets.each do |sec|
@@ -383,7 +409,30 @@ module Facet
       set(name, data + "--" + Cookies.signed_mac(Facet.secret, name, data), **opts)
     end
 
+    # A cookie value as it goes on the wire: bytes outside the cookie-octet
+    # set (and "%") percent-encoded. Session and signed values never need
+    # it, so a byte scan answers them as they are, with no regexp run.
     def self.escape(v)
+      return v if v.is_a?(String) && Cookies.cookie_safe?(v)
+      Cookies.escape_bytes(v)
+    end
+
+    # Printable ASCII but space " # $ % & , ; \ (in escape_bytes' class,
+    # "#$&" interpolates $& instead of listing # $ &, so those three are
+    # encoded there: left to it here, as before).
+    #: (String) -> bool
+    def self.cookie_safe?(v)
+      n = v.bytesize
+      i = 0
+      while i < n
+        c = v.getbyte(i).to_i
+        return false if c < 33 || c > 126 || c == 34 || c == 35 || c == 36 || c == 37 || c == 38 || c == 44 || c == 59 || c == 92
+        i += 1
+      end
+      true
+    end
+
+    def self.escape_bytes(v)
       v.gsub(/[^A-Za-z0-9!#$&'()*+\-.\/:<=>?@\[\]^_`{|}~]/) { |c| c.bytes.map { |b| "%%%02X" % b }.join }
     end
   end

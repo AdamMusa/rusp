@@ -70,6 +70,13 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
   finishes, is discarded or fails for good, or until `unique_for` expires.
 * The runner claims jobs by priority, then due time. `FACET_QUEUES=critical,default,*`
   orders queues (and, without `*`, restricts the runner to the listed ones).
+* The supervisor starts the job-runner process with the workers when the
+  app defines jobs of its own, uses the scheduler, the SQLite cache or
+  telemetry, or finds jobs already queued at boot. An app whose only jobs
+  are Facet's (mail delivery, notifications, event listeners) starts it on
+  the first enqueue instead (the worker signals the master, SIGUSR2; the
+  runner is up within ~50 ms and stays up, restarted if it dies), which
+  saves a process at idle. `FACET_JOBS_EAGER=1` always starts it at boot.
 * A job instance knows `arguments`, `job_id`, `executions` (attempt number)
   and `queue_name`.
 * Jobs created by older Facet versions are migrated in place (new columns

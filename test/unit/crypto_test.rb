@@ -109,6 +109,52 @@ class CryptoTest < Facet::TestCase
     end
   end
 
+  # The C coder (lib/facet/crypto/base64.rb) against what the Ruby one and
+  # the base64 gem answer, edge cases included.
+  def test_base64_edges_match_the_gem
+    all = (0..255).map(&:chr).join.b
+    enc = Base64.strict_encode64(all)
+    assert_equal 344, enc.bytesize
+    assert enc.start_with?("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BB")
+    assert_equal all, Base64.strict_decode64(enc)
+    u = Base64.urlsafe_encode64(all, padding: false)
+    assert_equal enc.tr("+/", "-_").delete("="), u
+    assert_equal all, Base64.urlsafe_decode64(u)
+    assert_equal "\xfb\xfe\xfd".b, Base64.urlsafe_decode64("+/79") # the gem takes "+/" too
+    assert_equal "f", Base64.urlsafe_decode64("Zg==")
+    assert_equal "f", Base64.urlsafe_decode64("Zg")
+    assert_equal "Zg==", Base64.urlsafe_encode64("f")
+    ["Zg=", "Zh", "Zm9v*mFy", "Z", "Zg==="].each do |bad|
+      raised = false
+      begin
+        Base64.urlsafe_decode64(bad)
+      rescue ArgumentError
+        raised = true
+      end
+      assert raised, "#{bad} is not URL-safe Base64"
+    end
+    ["Zh==", "Zm9vYg", "Zm9vYmE", "-_79"].each do |bad| # trailing bits, missing padding, URL alphabet
+      raised = false
+      begin
+        Base64.strict_decode64(bad)
+      rescue ArgumentError
+        raised = true
+      end
+      assert raised, "#{bad} is not strict Base64"
+    end
+    assert_equal "foobar", Base64.decode64("Zm9v YmFy")
+    assert_equal "foob", Base64.decode64("Zm9vYg")
+    assert_equal "foo", Base64.decode64("Zm9v=YmFy")
+    assert_equal "", Base64.decode64("")
+    assert_equal "Zm9vYmFy\n", Base64.encode64("foobar")
+    assert_equal 2, Base64.encode64("x" * 50).count("\n")
+    big = ("\x01\xfe" * 70_000).b
+    assert_equal big, Base64.strict_decode64(Base64.strict_encode64(big))
+    assert_equal "Zm9v", Base64.strict_encode64("foo") # a small one after a big one
+    assert_equal "", Base64.strict_encode64("")
+    assert_equal "", Base64.strict_decode64("")
+  end
+
   def test_digests_match_the_standard_vectors
     abc = "abc"
     long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
@@ -137,6 +183,18 @@ class CryptoTest < Facet::TestCase
     # RFC 4231 test case 6: a key longer than the block
     assert_equal "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
                  Facet::Crypto.hmac(2, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
+    # RFC 2202 (SHA-1) and RFC 4231 (SHA-512), and the empty key and message
+    assert_equal "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", Facet::Digest.hmac(1, "Jefe", "what do ya want for nothing?").unpack1("H*")
+    assert_equal "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+                 Facet::Crypto.hmac(4, "Jefe", "what do ya want for nothing?").unpack1("H*")
+    assert_equal "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+                 Facet::Crypto.hmac(4, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
+    assert_equal "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad", Facet.hmac_sha256_hex("", "")
+    assert_equal "b8fcb99878dc66137514ad6c27c2f5207b66488dc40b7d5b0b5aa7d7c934ff8c",
+                 Facet.hmac_sha256_hex("facet-secret" + "turbo", "Z2lkOi8vYXBwL05vdGUvMQ")
+    assert Facet.secure_compare("abc", "abc")
+    refute Facet.secure_compare("abc", "abd")
+    refute Facet.secure_compare("abc", "ab")
     # RFC 5869 test case 1
     okm = Facet::Crypto.hkdf(("\x0b" * 22).b, hx("000102030405060708090a0b0c"), hx("f0f1f2f3f4f5f6f7f8f9"), 42)
     assert_equal "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", okm.unpack1("H*")

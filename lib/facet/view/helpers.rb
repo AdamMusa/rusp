@@ -504,7 +504,7 @@ module Facet
 
     # <%= tag.section(class: "x") do %>...<% end %>
     def tag_block(__o, name, content = nil, **attrs)
-      __o << "<" << name.to_s << Facet.tag_attributes(attrs) << ">"
+      __o << "<" << name.to_s << (attrs.empty? ? "" : Facet.tag_attributes(attrs)) << ">"
       yield
       __o << "</" << name.to_s << ">"
       ""
@@ -515,7 +515,7 @@ module Facet
     end
 
     def link_to_block(__o, url, **attrs)
-      __o << "<a href=\"" << Facet.escape_html(Facet.safe_href(url_for(url))) << "\"" << Facet.tag_attributes(attrs) << ">"
+      __o << "<a href=\"" << Facet.escape_html(Facet.safe_href(url_for(url))) << "\"" << (attrs.empty? ? "" : Facet.tag_attributes(attrs)) << ">"
       yield
       __o << "</a>"
       ""
@@ -523,7 +523,7 @@ module Facet
 
     def button_tag(content = "Button", **attrs)
       attrs[:type] = "submit" unless attrs.key?(:type)
-      Facet.raw("<button#{Facet.tag_attributes(attrs)}>#{Facet.out(content)}</button>")
+      Facet.raw("<button#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}>#{Facet.out(content)}</button>")
     end
 
     def button_tag_block(__o, **attrs)
@@ -590,7 +590,7 @@ module Facet
       q << "cc=" + Facet.uri_escape(cc.to_s) unless cc.nil?
       q << "bcc=" + Facet.uri_escape(bcc.to_s) unless bcc.nil?
       href = "mailto:" + email.to_s + (q.empty? ? "" : "?" + q.join("&"))
-      Facet.raw("<a href=\"#{Facet.escape_html(href)}\"#{Facet.tag_attributes(attrs)}>#{Facet.out(name || email)}</a>")
+      Facet.raw("<a href=\"#{Facet.escape_html(href)}\"#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}>#{Facet.out(name || email)}</a>")
     end
 
     # ---- assets (fingerprinted when embedded) -------------------------------------------
@@ -601,13 +601,13 @@ module Facet
 
     def stylesheet_link_tag(*names, media: nil, **attrs)
       m = media.nil? ? "" : " media=\"#{Facet.escape_html(media.to_s)}\""
-      Facet.raw(names.map { |n| "<link rel=\"stylesheet\" href=\"#{Facet.escape_html(Facet.asset_path(n, ".css"))}\"#{m}#{Facet.tag_attributes(attrs)}>" }.join("\n"))
+      Facet.raw(names.map { |n| "<link rel=\"stylesheet\" href=\"#{Facet.escape_html(Facet.asset_path(n, ".css"))}\"#{m}#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}>" }.join("\n"))
     end
 
     def javascript_include_tag(*names, defer: true, type: nil, **attrs)
       d = defer && type.to_s != "module" ? " defer" : ""
       ty = type.nil? ? "" : " type=\"#{Facet.escape_html(type.to_s)}\""
-      Facet.raw(names.map { |n| "<script src=\"#{Facet.escape_html(Facet.asset_path(n, ".js"))}\"#{ty}#{d}#{Facet.tag_attributes(attrs)}></script>" }.join("\n"))
+      Facet.raw(names.map { |n| "<script src=\"#{Facet.escape_html(Facet.asset_path(n, ".js"))}\"#{ty}#{d}#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}></script>" }.join("\n"))
     end
 
     def image_tag(src, alt: "", size: nil, **attrs)
@@ -616,7 +616,7 @@ module Facet
         parts = size.to_s.split("x")
         wh = " width=\"#{parts[0].to_i}\" height=\"#{(parts[1] || parts[0]).to_i}\""
       end
-      Facet.raw("<img src=\"#{Facet.escape_html(Facet.asset_path(src))}\" alt=\"#{Facet.escape_html(alt.to_s)}\"#{wh}#{Facet.tag_attributes(attrs)}>")
+      Facet.raw("<img src=\"#{Facet.escape_html(Facet.asset_path(src))}\" alt=\"#{Facet.escape_html(alt.to_s)}\"#{wh}#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}>")
     end
 
     # Facet's client (LiveView events, Turbo Stream fallback): embedded by
@@ -650,7 +650,7 @@ module Facet
       verb ||= :post
       m = verb.to_s.downcase
       enc = multipart ? " enctype=\"multipart/form-data\"" : ""
-      __o << "<form method=\"#{m == "get" ? "get" : "post"}\" action=\"#{Facet.escape_html(target.to_s)}\"#{enc}#{Facet.tag_attributes(attrs)}>"
+      __o << "<form method=\"#{m == "get" ? "get" : "post"}\" action=\"#{Facet.escape_html(target.to_s)}\"#{enc}#{(attrs.empty? ? "" : Facet.tag_attributes(attrs))}>"
       __o << "<input type=\"hidden\" name=\"_method\" value=\"#{m}\">" unless m == "get" || m == "post"
       __o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{form_authenticity_token}\">" unless m == "get"
       sc = scope ? scope.to_s : (obj ? Record.underscore(obj.class.name.to_s.split("::").last.to_s) : "")
@@ -677,7 +677,7 @@ module Facet
     # auto_link("see https://x.io or mail a@b.co") -- links URLs and emails (text is escaped).
     def auto_link(text, **attrs)
       s = Facet.out(text)
-      extra = Facet.tag_attributes(attrs)
+      extra = (attrs.empty? ? "" : Facet.tag_attributes(attrs))
       out = s.gsub(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/) do |m|
         if m.start_with?("http")
           "<a href=\"#{m}\"#{extra}>#{m}</a>"

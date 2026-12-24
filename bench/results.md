@@ -28,14 +28,18 @@ Apple M2, 8 cores, 27.0.1. Load generator `bench/loadgen` on the same machine, 6
 
 ## Footprint
 
-| Server | Binary | Startup to first accept | RSS idle | RSS under load |
-|---|--:|--:|--:|--:|
-| Facet (Spinel) | 2.2 MB | 338 ms | 28.6 MB | 57.0 MB |
-| C (kqueue, hand-written) | 0.0 MB | 300 ms | 1.7 MB | 3.4 MB |
-| Go fasthttp | 7.9 MB | 240 ms | 10.2 MB | 23.3 MB |
-| Rust actix-web | 2.6 MB | 244 ms | 4.3 MB | 9.7 MB |
-| Go net/http | 7.6 MB | 233 ms | 9.8 MB | 23.6 MB |
-| Bun (1 process) | 132.3 MB | 118 ms | 12.4 MB | 29.6 MB |
-| Phoenix (Bandit) | 22.7 MB | 1321 ms | 155.1 MB | 171.3 MB |
+Memory re-measured 2026-12-23 23:57 UTC with the current build (the throughput tables above are from the earlier run; the machine was shared, load average 20–80, so this run's own throughput was not kept).
+
+RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, the private dirty + compressed memory each process is charged for (bench/mem.rb).
+
+| Server | Binary | Startup to first accept | RSS idle | RSS under load | Footprint idle | Footprint under load |
+|---|--:|--:|--:|--:|--:|--:|
+| Facet (Spinel) | 2.2 MB | 122 ms | 27.7 MB | 41.7 MB | 17.6 MB | 36.3 MB |
+| C (kqueue, hand-written) | 0.0 MB | 58 ms | 1.7 MB | 3.4 MB | 1.3 MB | 3.6 MB |
+| Go fasthttp | 7.9 MB | 59 ms | 10.4 MB | 71.7 MB | 4.3 MB | 18.1 MB |
+| Rust actix-web | 2.6 MB | 56 ms | 4.4 MB | 8.5 MB | 2.7 MB | 7.5 MB |
+| Go net/http | 7.6 MB | 63 ms | 9.6 MB | 28.7 MB | 3.5 MB | 14.8 MB |
+| Bun (1 process) | 132.3 MB | 119 ms | 12.3 MB | 28.5 MB | 4.5 MB | 11.0 MB |
+| Phoenix (Bandit) | 22.7 MB | 1493 ms | 160.5 MB | 94.9 MB | 150.4 MB | 177.1 MB |
 
 Errors across all runs: 0.

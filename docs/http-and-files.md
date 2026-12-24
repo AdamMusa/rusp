@@ -86,12 +86,28 @@ user.photos.each { |blob| blob.url }
 * Only images, audio, video, PDF and plain text are ever served inline.
   HTML, SVG and anything else is sent as an attachment, so an uploaded
   file can't run script on your origin.
-* Variants run an image tool: `FACET_IMAGE_PROCESSOR` names one
-  (`vips`, `magick`, `convert` or `sips`). Otherwise Facet uses the first
-  of these on `PATH`: `vipsthumbnail`, `magick`, `convert`, `sips` (macOS
-  ships `sips`). A variant is made on its first request and cached under
-  `storage/variants/`. Making it blocks that worker for as long as the
-  tool runs (tens of milliseconds for photos).
+* Variants are made inside the binary by `Facet::Image`
+  (`lib/facet/storage/image.rb`, C compiled in with the app): no image
+  tool or library has to be installed, and nothing is spawned.
+  * Reads PNG (every colour type and bit depth, palette transparency,
+    interlaced), JPEG (baseline and progressive, greyscale, CMYK, restart
+    markers), GIF (the first frame, with transparency) and lossless WebP.
+  * Writes PNG, JPEG (quality 85, 4:2:0, transparency flattened onto
+    white), GIF (up to 256 colours, 1-bit transparency) or WebP
+    (lossless).
+  * EXIF orientation is applied, as `magick -auto-orient` and vips do.
+    The image fits within the box with its aspect kept and is never
+    enlarged. Downscaling averages each output pixel's area.
+  * A JPEG is decoded at 1/2, 1/4 or 1/8 of its size when the target
+    allows. A 2000x1500 photo becomes a 400x300 JPEG in about 35 ms of
+    CPU.
+  * Lossy WebP, arithmetic-coded or 12-bit JPEG, HEIC and other formats
+    are not read: their variants answer 422, as does a file that is not
+    an image.
+  * Uploads are untrusted: images are limited to 16384 pixels a side and
+    50 megapixels, and a malformed file answers 422.
+  * A variant is made on its first request and cached under
+    `storage/variants/`. Making it blocks that worker while it runs.
 * Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 

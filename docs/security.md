@@ -285,11 +285,11 @@ for an API that wants the bytes back.
   umask, in a shared /tmp), and a request whose body fails to parse after
   large parts removes those files (they used to stay forever: a way to
   fill the disk).
-* Image variants: only raster images recognized by their first bytes
-  (PNG, JPEG, GIF, WebP, HEIC/AVIF) reach the image tool -- it also reads
-  SVG, MVG, PostScript or PDF -- with the decoder named explicitly and
-  ImageMagick resource limits (256 MiB, 64 megapixels, 16K per side)
-  against decompression bombs. Anything else answers 422.
+* Image variants are made by Facet's own codec in the binary
+  (`lib/facet/storage/image.rb`: PNG, JPEG, GIF, lossless WebP in; PNG,
+  JPEG, GIF, WebP out), not by an external tool, so SVG/MVG/PostScript/PDF
+  never reach a decoder; at most 16384 pixels per side and 50 megapixels.
+  See "Image codec" below for its review.
 * Storage: blob paths are SHA-256 based, named paths drop `..`; signed
   blob URLs (HMAC from `derive_key`, expiry and disposition bound,
   constant-time check); HTML, SVG and anything not inline-safe is served
