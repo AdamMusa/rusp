@@ -111,6 +111,38 @@ user.photos.each { |blob| blob.url }
 * Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 
+### Direct uploads
+
+```ruby
+# config/app.rb
+Facet.direct_uploads max_size: 100 * 1024 * 1024
+```
+
+```erb
+<%= javascript_include_tag "facet-direct-upload" %>        <%# in the layout %>
+<%= f.file_field :avatar, direct_upload: true %>
+```
+
+```ruby
+sid = params.require(:user)[:avatar].to_s                   # the blob's signed id
+@user.avatar.attach(signed_id: sid) unless sid.empty?
+```
+
+Active Storage's direct uploads: on submit, `facet-direct-upload.js`
+hashes each file (SHA-256, in the browser), asks `POST
+/facet/storage/direct_uploads` (CSRF-protected like any form post) for a
+blob, PUTs the bytes where the answer says, and submits the form with the
+blob's signed id in place of the file. With S3 the PUT goes straight to
+the bucket: a presigned URL (10 minutes) whose signature covers the
+content type and the `x-amz-checksum-sha256` header, so S3 refuses any
+other bytes. On the disk service it goes to
+`/facet/storage/direct/<signed token>`, which checks the size and the
+SHA-256 (blobs are content-addressed: the key is the digest) before
+keeping anything; its size is bounded by `FACET_MAX_BODY_BYTES` too.
+`Blob#signed_id` / `Facet::Blob.find_signed` are the signed references
+(HMAC, keyed from SECRET_KEY_BASE); a forged one is a 404. Events on the
+input: `direct-upload:start`, `direct-upload:end`, `direct-upload:error`.
+
 ## S3 and S3-compatible storage
 
 ```ruby
@@ -489,6 +521,5 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   temp files.
 * Multiple byte ranges in one request (`multipart/byteranges`). Facet
   answers these with the whole body, which RFC 9110 allows.
-* Direct (browser-to-bucket) uploads, mirrors, and analyzers (image
-  dimensions, video previews). Uploads to S3 go through the app.
+* Mirrors and analyzers (image dimensions, video previews).
 * Variants are made synchronously in the worker that serves them.

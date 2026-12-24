@@ -1,5 +1,9 @@
 require_relative "constraints"
 
+$facet_direct_uploads = false # Facet.direct_uploads (facet/storage/direct_uploads) sets it
+$facet_direct_upload_max = 100 * 1024 * 1024 # (here: storage loads after config/app.rb)
+$facet_mailbox = false # Facet.mailbox_routing (facet/mailer/mailbox) sets it
+
 module Facet
   # A compiled route: the verb, pattern and controller#action it maps to,
   # plus everything the dispatcher would otherwise look up per request
@@ -35,7 +39,7 @@ module Facet
     # Request constraints (subdomain:, host:, a lambda, api_version):
     # checked after the path matched, only for routes that have them.
     attr_accessor :req_constrained #: bool
-    attr_accessor :req_constraints #: Array[Facet::RouteConstraint]
+    attr_accessor :req_constraints
     # `get "/old", to: redirect("/new/%{id}", status: 301)`
     attr_accessor :redirect_to #: String
     attr_accessor :redirect_status #: Integer
@@ -226,6 +230,10 @@ module Facet
       add_health_route
       op = $facet_openapi_path # Facet.openapi (facet/support/openapi)
       add("GET", op.to_s, "facet/openapi#show", nil) if !op.nil? && !op.to_s.empty? && !@static_get.key?(op.to_s)
+      # Facet.direct_uploads (facet/storage/direct_uploads)
+      add("POST", "/facet/storage/direct_uploads", "facet/direct_uploads#create", nil) if $facet_direct_uploads
+      # Facet.mailbox_routing (facet/mailer/mailbox): the relay ingress
+      add("POST", "/facet/mailbox/relay", "facet/mailbox_relay#create", nil) if $facet_mailbox
       self
     end
 

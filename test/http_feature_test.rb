@@ -101,6 +101,7 @@ module FakeS3
   SECRET = "fake/secret+key"
   OBJECTS = {}   # "bucket/key" -> bytes
   REQUESTS = []  # [verb, path, signature ok?]
+  DIRECT = []    # presigned PUTs of direct uploads: [path, signature ok?]
 
   def self.hmac(k, d)
     OpenSSL::HMAC.digest("SHA256", k, d)
@@ -141,6 +142,18 @@ module FakeS3
     signature(date, sts) == sig
   end
 
+  def self.presigned_put_ok?(path, query, headers)
+    q = URI.decode_www_form(query).to_h
+    sig = q.delete("X-Amz-Signature")
+    return false if sig.nil? || q["X-Amz-SignedHeaders"] != "content-type;host;x-amz-checksum-sha256"
+    canon_q = q.keys.sort.map { |k| "#{enc(k)}=#{enc(q[k])}" }.join("&")
+    ch = %w[content-type host x-amz-checksum-sha256].map { |n| "#{n}:#{headers[n]}\n" }.join
+    creq = "PUT\n#{path}\n#{canon_q}\n#{ch}\ncontent-type;host;x-amz-checksum-sha256\nUNSIGNED-PAYLOAD"
+    date = q["X-Amz-Date"][0, 8]
+    sts = "AWS4-HMAC-SHA256\n#{q["X-Amz-Date"]}\n#{date}/us-east-1/s3/aws4_request\n#{Digest::SHA256.hexdigest(creq)}"
+    signature(date, sts) == sig
+  end
+
   def self.reply(s, code, body = "", extra = "")
     s.write("HTTP/1.1 #{code} X\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n#{extra}\r\n".b + body.b)
   end
@@ -167,7 +180,19 @@ Thread.new do
         body = headers["content-length"] ? s.read(headers["content-length"].to_i).to_s.b : "".b
         path, query = target.split("?", 2)
         key = URI.decode_www_form_component(path.delete_prefix("/").gsub("+", "%2B"))
-        if query.to_s.include?("X-Amz-Signature")
+        if verb == "PUT" && query.to_s.include?("X-Amz-Signature")
+          # a direct upload: the signature covers content-type and the checksum header
+          ok = FakeS3.presigned_put_ok?(path, query, headers)
+          FakeS3::DIRECT << [path, ok] # (kept apart: the direct-upload test sends forged ones on purpose)
+          if !ok
+            FakeS3.reply(s, 403, "SignatureDoesNotMatch")
+          elsif headers["x-amz-checksum-sha256"] != Base64.strict_encode64(Digest::SHA256.digest(body))
+            FakeS3.reply(s, 400, "BadDigest")
+          else
+            FakeS3::OBJECTS[key] = body
+            FakeS3.reply(s, 200)
+          end
+        elsif query.to_s.include?("X-Amz-Signature")
           ok = FakeS3.presigned_ok?(path, query, headers)
           FakeS3::REQUESTS << ["GET?", path, ok]
           q = URI.decode_www_form(query).to_h
@@ -441,6 +466,87 @@ class HttpFeatureTest < Minitest::Test
   end
 
   # ---- uploads & attachments ---------------------------------------------------
+
+  # Direct uploads: blob first (CSRF-protected), bytes straight to storage,
+  # then the form with the signed blob id.
+  def direct_upload(c, bytes, filename, ctype, port = PORT)
+    tok = c.get("/users/new").body[/<meta name="csrf-token" content="([^"]+)"/, 1]
+    r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
+    r["Content-Type"] = "application/json"
+    r["Accept"] = "application/json"
+    r["X-CSRF-Token"] = tok.to_s
+    r.body = JSON.generate(blob: { filename: filename, content_type: ctype, byte_size: bytes.bytesize,
+                                   checksum: Digest::SHA256.hexdigest(bytes) })
+    c.req(r)
+  end
+
+  def test_direct_upload_to_the_disk_service
+    bytes = png(64, 32)
+    c = Client.new
+    r = direct_upload(c, bytes, "direct.png", "image/png")
+    assert_equal "201", r.code, r.body
+    blob = JSON.parse(r.body)
+    assert_equal Digest::SHA256.hexdigest(bytes), blob["key"]
+    assert_match(/\A\d+--\h{32}\z/, blob["signed_id"])
+    up = blob["direct_upload"]
+    assert_equal "PUT", up["method"]
+    assert_equal "image/png", up["headers"]["Content-Type"]
+    url = URI("http://127.0.0.1:#{PORT}#{up["url"]}")
+    put = lambda do |body, path = url.request_uri|
+      q = Net::HTTP::Put.new(path)
+      q["Content-Type"] = "image/png"
+      q.body = body
+      Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(q) }
+    end
+    assert_equal "422", put.call(bytes.reverse).code, "other bytes of the same size"
+    assert_equal "422", put.call(bytes + "x").code, "another size"
+    assert_equal "404", put.call(bytes, url.request_uri.sub(/--\h+\z/) { |m| m.tr("0-9a-f", "1-9a-f0") }).code, "a forged token"
+    assert_equal "204", put.call(bytes).code
+    # the form sends the signed id; the attachment serves the bytes
+    tok = c.token
+    c.post("/users", { "authenticity_token" => tok, "user[name]" => "direct", "user[email]" => "direct#{rand(99_999)}@example.com",
+                       "user[password]" => "pw-direct", "user[avatar]" => blob["signed_id"] }, "Accept" => "application/json")
+    assert_equal "201", c.last.code, c.last.body
+    u = JSON.parse(c.last.body)
+    assert_match %r{/direct\.png\z}, u["avatar"]
+    assert_equal bytes, Client.new.get(u["avatar"]).body.b
+    # a forged signed id is not a blob
+    c.post("/users", { "authenticity_token" => c.token, "user[name]" => "forged", "user[email]" => "forged#{rand(99_999)}@example.com",
+                       "user[password]" => "pw", "user[avatar]" => "#{blob["id"]}--#{"0" * 32}" }, "Accept" => "application/json")
+    assert_equal "404", c.last.code
+  end
+
+  def test_direct_upload_needs_csrf_and_sane_fields
+    c = Client.new
+    r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
+    r["Content-Type"] = "application/json"
+    r.body = JSON.generate(blob: { filename: "x", byte_size: 1, checksum: "0" * 64 })
+    assert_equal "422", c.req(r).code, "no authenticity token"
+    assert_equal "400", direct_upload(c, "x" * 2_000_000, "big.bin", "application/octet-stream").code, "over max_size"
+    form = c.get("/users/new").body
+    assert_includes form, %(data-direct-upload-url="/facet/storage/direct_uploads")
+    assert_match %r{<script src="/facet-direct-upload-\h{16}\.js"}, form
+  end
+
+  def test_direct_upload_to_s3_is_a_presigned_put_with_a_checksum
+    bytes = "direct to the bucket " * 10
+    c = Client.new(S3_APP_PORT)
+    r = direct_upload(c, bytes, "notes.txt", "text/plain")
+    assert_equal "201", r.code, r.body
+    up = JSON.parse(r.body)["direct_upload"]
+    assert_match %r{\Ahttp://127\.0\.0\.1:#{S3_PORT}/facet-test/app/\h{64}\?.*X-Amz-Signature=}, up["url"]
+    u = URI(up["url"])
+    send = lambda do |body, headers|
+      q = Net::HTTP::Put.new(u.request_uri)
+      headers.each { |k, v| q[k] = v }
+      q.body = body
+      Net::HTTP.start(u.host, u.port) { |h| h.request(q) }
+    end
+    assert_equal "403", send.call(bytes, up["headers"].merge("Content-Type" => "text/html")).code, "the type is signed"
+    assert_equal "400", send.call(bytes.reverse, up["headers"]).code, "the checksum is checked"
+    assert_equal "200", send.call(bytes, up["headers"]).code
+    assert_equal bytes, FakeS3::OBJECTS["facet-test/app/#{Digest::SHA256.hexdigest(bytes)}"] || FakeS3::OBJECTS.values.find { |v| v == bytes }
+  end
 
   def test_multipart_upload_attaches_files
     _c, u = user_with_files
@@ -1032,6 +1138,46 @@ class StreamingTest < Minitest::Test
     # heartbeats keep an idle feed alive
     Timeout.timeout(3) { got << s.readpartial(4096) until got.include?(": heartbeat") }
     s.close
+  end
+
+  # Facet.cable_adapter :database (Solid Cable style): a second server on
+  # the same database delivers what the first one broadcasts, and the
+  # other way round.
+  def test_broadcasts_cross_servers_through_the_database
+    port_b = BASE_PORT + 8
+    log_b = File.join(DIR, "server-b.log")
+    pid_b = Process.spawn(ENVS.merge("PORT" => port_b.to_s, "FACET_WORKERS" => "1"), [BIN, BIN], out: log_b, err: log_b, chdir: DIR)
+    begin
+      Timeout.timeout(15) do
+        begin
+          TCPSocket.new("127.0.0.1", port_b).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      _, _, s = open_stream("/streams/feed")
+      Timeout.timeout(3) { s.gets("\r\n") && s.gets("\n\n") } # subscribed
+      sleep 0.3 # both servers have looked at the table once
+      Net::HTTP.get(URI("http://127.0.0.1:#{port_b}/streams/announce?msg=from-b"))
+      got = +""
+      Timeout.timeout(5) { got << s.readpartial(4096) until got.include?("from-b") }
+      assert_includes got, "event: announce\ndata: {\"msg\":\"from-b\"}"
+      s.close
+      # and the first server's broadcast reaches a stream on the second
+      sb = TCPSocket.new("127.0.0.1", port_b)
+      sb.write("GET /streams/feed HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      Timeout.timeout(3) { sb.gets("\r\n\r\n") && sb.gets("\r\n") && sb.gets("\n\n") }
+      sleep 0.2
+      assert_equal "sent", Client.new.get("/streams/announce?msg=from-a").body
+      got = +""
+      Timeout.timeout(5) { got << sb.readpartial(4096) until got.include?("from-a") }
+      assert_equal 1, got.scan("from-a").size, "delivered once"
+      sb.close
+    ensure
+      Process.kill("TERM", pid_b) rescue nil
+      Process.wait(pid_b) rescue nil
+    end
   end
 
   def test_client_disconnect_raises_in_the_action_and_ensure_runs

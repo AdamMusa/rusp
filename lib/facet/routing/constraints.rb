@@ -24,7 +24,6 @@ module Facet
 
   # subdomain: / host: / domain: with a String (equal) or a Regexp (matches).
   class HostConstraint < RouteConstraint
-    #: (String, String, Regexp?) -> void
     def initialize(kind, text, re)
       @kind = kind
       @text = text
