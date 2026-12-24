@@ -151,6 +151,18 @@ module Facet
         sp_ffi_bin_len = facet_dbn_res > 0 ? (int)facet_dbn_res : 0;
         return facet_dbn_buf;
       }
+      /* The same, waiting for input first: right after a query was sent
+         its answer cannot be there yet, and the read that would find
+         nothing is a wasted system call. */
+      const char *facet_dbn_read_bin_wait(long fd, long cap, long timeout_ms) {
+        int w = facet_dbn_wait((int)fd, POLLIN, timeout_ms);
+        if (w <= 0) {
+          facet_dbn_res = w == 0 ? -1 : -2;
+          sp_ffi_bin_len = 0;
+          return facet_dbn_buf;
+        }
+        return facet_dbn_read_bin(fd, cap, timeout_ms);
+      }
       /* What the last facet_dbn_read_bin returned (bytes, 0, -1, -2). */
       long facet_dbn_read_res(void) { return facet_dbn_res; }
 
@@ -175,6 +187,7 @@ module Facet
     ffi_func :facet_dbn_tcp, [:str, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_unix, [:str, :long], :long, blocking: true
     ffi_func :facet_dbn_read_bin, [:long, :long, :long], :binstr, blocking: true
+    ffi_func :facet_dbn_read_bin_wait, [:long, :long, :long], :binstr, blocking: true
     ffi_func :facet_dbn_read_res, [], :long
     ffi_func :facet_dbn_write, [:long, :str, :long, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_alive, [:long], :long
@@ -198,6 +211,7 @@ module Facet
       @timeout = timeout_ms
       @in = "".b
       @pos = 0
+      @sent = false # a request went out and nothing has come back since
     end
 
     # host "/path/to/dir-or-socket" (or a path ending in .sock / starting
@@ -253,6 +267,7 @@ module Facet
       raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
       n = s.bytesize
       w = DBNet.facet_dbn_write(@fd, s, 0, n, @timeout)
+      @sent = true
       if w != n
         shut
         raise ConnectionNotEstablished, (w == -1 ? "timed out writing to the database" : "lost the connection to the database (write failed)")
@@ -271,7 +286,8 @@ module Facet
     def fill_to(n)
       while @in.bytesize - @pos < n
         raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
-        chunk = DBNet.facet_dbn_read_bin(@fd, READ_SIZE, @timeout)
+        chunk = @sent ? DBNet.facet_dbn_read_bin_wait(@fd, READ_SIZE, @timeout) : DBNet.facet_dbn_read_bin(@fd, READ_SIZE, @timeout)
+        @sent = false
         r = DBNet.facet_dbn_read_res
         if r <= 0
           shut
