@@ -109,6 +109,31 @@ class RoutingAndControllersTest < Minitest::Test
     assert r.headers["date"], "Date header"
   end
 
+  # `facet build` rewrites a one-line `render json: x`; an argument that
+  # goes on past its line (a leading `.` or `&.` on the next line, a
+  # trailing operator, backslash or comma, a heredoc) must reach render whole.
+  def test_render_json_that_continues_on_the_next_line
+    {
+      "chain" => [200, [1, 2, 3]], "safe" => [200, { "n" => 7 }], "operator" => [200, [1, 2]],
+      "backslash" => [200, { "n" => 1, "m" => 2 }], "comma" => [201, { "made" => true }],
+      "heredoc" => [200, { "from" => "heredoc" }], "plain" => [200, { "plain" => true }]
+    }.each do |action, (status, body)|
+      r = http("GET", "/json_forms/#{action}")
+      assert_equal status, r.status, action
+      assert_match "application/json", r.headers["content-type"], action
+      assert_equal body, JSON.parse(r.body), action
+    end
+    main = BIN + ".main.rb" # what `facet build` compiled: only the one-line form is rewritten
+    if File.exist?(main)
+      src = File.read(main)
+      assert_includes src, "facet_render_json({ plain: true })"
+      %w[[3,\ 1,\ 2] @rows [1]\ + {\ n:\ 1\ }\ \\ {\ made:\ true\ }, <<~JSON].each do |e|
+        refute_includes src, "facet_render_json(#{e}", "rewrote a continued line: #{e}"
+        assert_includes src, "render json: #{e}"
+      end
+    end
+  end
+
   def test_index_json
     r = http("GET", "/posts")
     assert_equal 200, r.status
