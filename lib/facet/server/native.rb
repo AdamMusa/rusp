@@ -189,6 +189,7 @@ module Facet
          Process.detach support (which starts a Thread, and so links the
          threaded runtime) into any program that calls a method named pid. */
       long facet_getpid(void) { return (long)getpid(); }
+      long facet_getppid(void) { return (long)getppid(); }
 
       /* A connected pair of non-blocking Unix stream sockets: the
          supervisor's broadcast hub talks to each worker through one. */
@@ -367,6 +368,7 @@ module Facet
     ffi_func :facet_write, [:long, :str, :long, :long], :long
     ffi_func :facet_close, [:long], :long
     ffi_func :facet_getpid, [], :long
+    ffi_func :facet_getppid, [], :long
     ffi_func :facet_socketpair, [:ptr], :long
     ffi_func :facet_peer_ip, [:long], :long
     ffi_func :facet_rl_create, [], :long

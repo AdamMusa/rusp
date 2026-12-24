@@ -241,6 +241,10 @@ module Facet
       @control = ElasticControl.new($facet_el_workers)
       @el_verbose = ENV["FACET_ELASTIC_LOG"] == "1"
       @fdbuf = IO::Buffer.new(64 * 4)
+      # A supervised worker's master: if it is gone (killed -9), this
+      # worker drains and exits instead of serving on unsupervised, holding
+      # the port a restarted server needs.
+      @master = config.workers > 0 && id == 0 ? Native.facet_getppid : 0
       $facet_loop = self if id == 0
     end
 
@@ -630,6 +634,10 @@ module Facet
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
+      if @master > 1 && @accepting && Native.facet_getppid != @master
+        Facet.log("the master (pid #{@master}) is gone; draining")
+        $facet_stopping = true
+      end
       doomed = []
       @conns.each_value do |c|
         idle = now - c.last_ms

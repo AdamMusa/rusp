@@ -21,7 +21,9 @@ require_relative "bench_lock"
 Encoding.default_external = Encoding::UTF_8
 
 STARTED = []
-at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
+# Servers run in their own process groups: kill the whole group, so no
+# worker outlives an interrupted run.
+at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 ROOT = File.expand_path("..", __dir__)
 BIN = File.join(ROOT, "bench/bin")
@@ -128,11 +130,14 @@ def wait_first_response(port)
   end
 end
 
-# Lets client ports in TIME_WAIT expire before a cell that opens thousands
-# of connections (macOS has ~16k ephemeral ports).
+# Lets the client ports of earlier cells (TIME_WAIT, FIN_WAIT_2, ...) be
+# released before a cell that opens thousands of connections (macOS has
+# ~16k ephemeral ports).
 def wait_time_wait(limit)
-  20.times do
-    break if `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size <= limit
+  90.times do
+    # Every TCP control block, TIME_WAIT included (netstat run from a
+    # script may not list TCP sockets at all).
+    break if `sysctl -n net.inet.tcp.pcbcount 2>/dev/null`.to_i <= limit
     sleep 1
   end
 end
@@ -148,7 +153,7 @@ rows = []
 SERVERS.each do |s|
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   t0 = Time.now
-  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL)
+  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL, pgroup: true)
   STARTED << pid
   wait_first_response(s[:port])
   startup_ms = ((Time.now - t0) * 1000).round
@@ -198,7 +203,7 @@ SERVERS.each do |s|
   begin
     Timeout.timeout(5) { Process.wait(pid) }
   rescue Timeout::Error
-    Process.kill("KILL", pid)
+    Process.kill("-KILL", pid)
     Process.wait(pid)
   end
   sleep 0.5

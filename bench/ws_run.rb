@@ -24,7 +24,9 @@ begin
 rescue StandardError
   nil
 end
-at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
+# Servers run in their own process groups: kill the whole group, so no
+# worker outlives an interrupted run (and answers the next run's port).
+at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 # Prefer the pinned Bun in bench/bun-runtime (bench/build.sh installs it).
@@ -73,6 +75,24 @@ def settled_rss(pid)
   prev
 end
 
+# Thousands of sockets per cell: wait until the client ports of earlier
+# cells (TIME_WAIT, FIN_WAIT_2, ...) have been released (macOS has ~16k).
+def wait_sockets(limit)
+  90.times do
+    # Every TCP control block, TIME_WAIT included (netstat run from a
+    # script may not list TCP sockets at all).
+    break if `sysctl -n net.inet.tcp.pcbcount 2>/dev/null`.to_i <= limit
+    sleep 1
+  end
+end
+
+def port_free?(port)
+  TCPSocket.new("127.0.0.1", port).close
+  false
+rescue Errno::ECONNREFUSED
+  true
+end
+
 def wsload(port, *args)
   IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{port}", *args], err: [:child, :out], &:read).force_encoding("UTF-8")
 end
@@ -94,6 +114,7 @@ end
 LOAD_BEFORE = `sysctl -n vm.loadavg 2>/dev/null`.strip
 rows = {}
 SERVERS.each do |s|
+  abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
   pid = Process.spawn(s[:env] || {}, *argv, out: File::NULL, err: File::NULL, pgroup: true)
   STARTED << pid
@@ -113,7 +134,7 @@ SERVERS.each do |s|
    ["fan1000w", ["-mode", "fanout", "-subs", "1000", "-w", "64"]],
    *(BIG > 0 ? [["echobig", ["-mode", "echo", "-c", BIG.to_s]], ["fanbig", ["-mode", "fanout", "-subs", BIG.to_s]]] : [])].each do |key, args|
     # Client ports in TIME_WAIT from the last cell must expire before thousands more connect.
-    sleep 1 while BIG > 0 && `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 3000
+    wait_sockets(3000) if BIG > 0
     c0 = cpu_seconds(tree(pid))
     begin
       res = parse(wsload(s[:port], *args, "-d", "#{DUR}s"))
@@ -153,14 +174,32 @@ SERVERS.each do |s|
   sleep(s[:settle] || 1)
   r[:idle] = settled_rss(pid)
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
-  sleep 1 while `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 2000
+  wait_sockets(2000)
   hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "12s"], err: [:child, :out])
-  Timeout.timeout(120) { sleep 0.2 until (hold.gets.to_s.include?("holding")) }
-  sleep 1
-  r[:held] = settled_rss(pid)
-  r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
-  $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
-  hold.read
+  held = false
+  said = +""
+  begin
+    Timeout.timeout(120) do
+      while (line = hold.gets)
+        said << line
+        break if (held = line.include?("holding"))
+      end
+    end
+  rescue Timeout::Error
+    nil
+  end
+  if held
+    sleep 1
+    r[:held] = settled_rss(pid)
+    r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
+    $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
+  else
+    # The load generator could not open every socket (its output says why).
+    r[:held] = -1.0
+    r[:per_conn_kb] = -1.0
+    $stderr.puts "#{s[:name]} hold #{HOLD}: FAILED (#{said.lines.last.to_s.strip})"
+  end
+  Process.kill("KILL", hold.pid) rescue nil
   hold.close
   rows[s[:name]] = r
   Process.kill("-TERM", pid) rescue nil
@@ -195,7 +234,7 @@ File.open(OUT, "w") do |f|
     us = ->(c, f2) { c[:us] < 0 ? "failed" : format(f2, c[:us]) }
     bigc = BIG > 0 ? " #{rate.(r["echobig"])} | #{r["echobig"][:p99]} | #{us.(r["echobig"], "%.1f")} | #{rate.(r["fanbig"])} | #{r["fanbig"][:p99]} | #{us.(r["fanbig"], "%.2f")} |" : ""
     f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{r["fan100"][:p99]} | #{rate.(r["fan1000"])} | " \
-           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{r["fan1000w"][:p99]} | #{us.(r["fan1000w"], "%.2f")} |#{bigc} #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
+           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{r["fan1000w"][:p99]} | #{us.(r["fan1000w"], "%.2f")} |#{bigc} #{format("%.1f MB", r[:idle])} | #{r[:held] < 0 ? "failed" : format("%.1f MB", r[:held])} | #{r[:per_conn_kb] < 0 ? "failed" : format("%.1f", r[:per_conn_kb])} |"
   end
 end
 puts File.read(OUT)
