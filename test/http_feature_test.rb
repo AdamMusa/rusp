@@ -366,7 +366,9 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "200", v.code, v.body
     assert_equal "image/png", v["content-type"]
     assert_equal [100, 50], png_size(v.body.b) # fits within 100x100, aspect kept
-    assert_equal 1, Dir.glob(File.join(DIR, "storage/variants/**/*.png")).size
+    # one cached file for this spec (other tests add variants in other formats and sizes)
+    spec = Digest::SHA256.hexdigest("resize=100x100")[0, 20]
+    assert_equal 1, Dir.glob(File.join(DIR, "storage/variants/*/*/#{spec}.png")).size
     assert_equal v.body, Client.new.get(loc).body
   end
 
