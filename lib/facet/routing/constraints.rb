@@ -20,6 +20,13 @@ module Facet
     def describe
       "request"
     end
+
+    # (So a constraint answers `call` as a lambda does: Spinel may type the
+    # value a LambdaConstraint holds as any constraint.)
+    #: (Facet::Request) -> bool
+    def call(request)
+      matches?(request)
+    end
   end
 
   # subdomain: / host: / domain: with a String (equal) or a Regexp (matches).
@@ -55,7 +62,11 @@ module Facet
 
     #: (Facet::Request) -> bool
     def matches?(request)
-      @fn.call(request) ? true : false
+      # (a local with an is_a? test: Spinel types the constraint list
+      # loosely, and an app with no lambda constraint has no Proc here)
+      f = @fn
+      return (f.call(request) ? true : false) if f.is_a?(Proc)
+      false
     end
 
     def describe
