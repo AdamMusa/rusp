@@ -251,7 +251,9 @@ module Facet
             for (int w = 0; tm_secret_words[w]; w++) {
               const char *word = tm_secret_words[w]; size_t wl = strlen(word), k = 0;
               while (k < wl && i + k < n && tm_lower((unsigned char)s[i + k]) == word[k]) k++;
-              if (k == wl) { hit = w; break; }
+              /* a longer word is another word: "AuthorizationNotPerformed: ..."
+                 (an exception's class in a log line) or "tokenizer=" name no secret */
+              if (k == wl && !(i + wl < n && ((s[i + wl] >= 'a' && s[i + wl] <= 'z') || (s[i + wl] >= 'A' && s[i + wl] <= 'Z')))) { hit = w; break; }
             }
           }
           if (hit < 0) { out[o++] = s[i++]; continue; }
