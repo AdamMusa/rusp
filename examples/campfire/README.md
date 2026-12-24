@@ -57,9 +57,9 @@ epoll-shim (see `bench/campfire/c-macos`), so its numbers here are below its Lin
 Posting is not like for like: the C, Go and Rust ports encrypt and send a Web Push
 notification per post to each subscribed member (the seed has 5 in HQ; the benchmark points
 them at a closed port), and this app sends none -- Facet has no Web Push client yet, so push
-subscriptions are stored but never delivered. The read rows are like for like, and every
-implementation serves them from a response cache (C's `CF_CACHE_BYTES`, Facet's
-`PageCache`); with Facet's cache off the room page is 6,170 req/s.
+subscriptions are stored but never delivered. The read rows do the same work; Facet answers
+them from `PageCache` (the C port keeps a response body cache too, `CF_CACHE_BYTES`); with
+Facet's cache off the room page is 6,170 req/s.
 
 CPU per request (ms, 64 clients): room page 0.039 Facet / 0.133 C / 0.121 Go / 0.086 Rust;
 posting 0.278 / 1.572 / 0.501 / 0.875. With 10 posts/s mixed in (`--mixed-write-rate 10`)
