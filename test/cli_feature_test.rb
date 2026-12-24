@@ -25,10 +25,9 @@ facet("generate", "scaffold", "Product", "name:string", "price:integer", "availa
 facet("generate", "migration", "AddSkuToProducts", "sku:string")
 facet("generate", "mailer", "Orders", "confirmation")
 facet("generate", "job", "Restock")
-# the other generators; what they write is compiled and tested with the app below
-facet("generate", "resource", "Supplier", "name:string")
-facet("generate", "notification", "RestockNeeded")
-facet("generate", "listener", "StockCounter", "stock.changed")
+# the other generators; what they write is compiled and tested with the app
+# below (resource, notification and listener, which add tables and SQL
+# instrumentation the db: task checks would see, come later, in test_f2)
 facet("generate", "middleware", "RequestStamp")
 facet("generate", "component", "Badge", "label", "tone")
 facet("generate", "live", "Clock")
@@ -53,16 +52,13 @@ class CliTest < Minitest::Test
   end
 
   def test_a2_more_generators
-    %w[app/controllers/suppliers_controller.rb app/notifications/restock_needed.rb app/listeners/stock_counter.rb
-       app/middleware/request_stamp.rb app/components/badge_component.rb app/components/badge_component.html.erb
+    %w[app/middleware/request_stamp.rb app/components/badge_component.rb app/components/badge_component.html.erb
        app/live/clock_live.rb app/live/clock_live.html.erb app/resources/product_resource.rb app/validators/sku_validator.rb
        test/integration/storefront_test.rb test/system/browsing_test.rb].each do |f|
       assert File.exist?(File.join(APP, f)), f
     end
-    assert_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
     assert_match "Facet.use RequestStamp.new", File.read(File.join(APP, "config/app.rb"))
     assert_match "attributes :id, :name, :price", File.read(File.join(APP, "app/resources/product_resource.rb"))
-    assert_match 'listen "stock.changed"', File.read(File.join(APP, "app/listeners/stock_counter.rb"))
     assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
 
@@ -172,6 +168,14 @@ class CliTest < Minitest::Test
   end
 
   def test_f2_policy_generator_and_destroying_the_rest
+    facet("generate", "resource", "Supplier", "name:string")
+    assert File.exist?(File.join(APP, "app/controllers/suppliers_controller.rb"))
+    assert File.exist?(File.join(APP, "app/models/supplier.rb"))
+    assert_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
+    facet("generate", "notification", "RestockNeeded")
+    facet("generate", "listener", "StockCounter", "stock.changed")
+    assert_match "class RestockNeeded < Facet::Notification", File.read(File.join(APP, "app/notifications/restock_needed.rb"))
+    assert_match 'listen "stock.changed"', File.read(File.join(APP, "app/listeners/stock_counter.rb"))
     out, = facet("generate", "policy", "Product")
     assert_match "create  app/policies/application_policy.rb", out
     assert_match "class ProductPolicy < ApplicationPolicy", File.read(File.join(APP, "app/policies/product_policy.rb"))
@@ -181,7 +185,7 @@ class CliTest < Minitest::Test
       k, n = kn.split(":")
       facet("destroy", k, n)
     end
-    %w[app/policies/product_policy.rb app/notifications/restock_needed.rb app/middleware/request_stamp.rb
+    %w[app/policies/product_policy.rb app/notifications/restock_needed.rb app/listeners/stock_counter.rb app/middleware/request_stamp.rb
        app/components/badge_component.rb app/live/clock_live.rb app/resources/product_resource.rb
        app/validators/sku_validator.rb test/system/browsing_test.rb app/controllers/suppliers_controller.rb].each do |f|
       refute File.exist?(File.join(APP, f)), f
