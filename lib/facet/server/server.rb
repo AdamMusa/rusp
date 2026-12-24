@@ -1677,6 +1677,7 @@ module Facet
           @children.each_key { |pid| signal(pid) }
         end
         sleep 0.05
+        Facet.master_tick(Native.facet_now_ms) unless Facet.stopping?
         while true
           pid, status = begin
             Process.wait2(-1, Process::WNOHANG)

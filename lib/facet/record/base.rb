@@ -30,6 +30,11 @@ require_relative "adapters/adapter"
 
 require_relative "errors"
 
+# Set in the master before it forks: the supervisor checkpoints the WAL
+# (DB.master_checkpoint), so a worker's own automatic checkpoint is only a
+# safety net.
+$facet_db_ckpt_master = false
+
 module Facet
   # One SQLite connection per process (Facet::SQLite, the vendored
   # engine), opened lazily (so it is never shared across a fork) and guarded
@@ -91,6 +96,54 @@ module Facet
 
     def self.synchronize(&block)
       Facet.synchronize(&block)
+    end
+
+    # ---- checkpoints off the request path --------------------------------
+    # In WAL mode SQLite copies the log back into the database file (a
+    # checkpoint: page writes and two fsyncs) in whichever connection's
+    # COMMIT crosses wal_autocheckpoint pages -- on a worker, that stalls
+    # every connection of its event loop. Under the supervisor the master
+    # runs a PASSIVE checkpoint (it never waits for a lock and never blocks
+    # a reader or a writer) every checkpoint_interval_ms, and workers keep
+    # a large wal_autocheckpoint only as a safety net. 0 turns it off (each
+    # worker checkpoints itself, SQLite's default). Also FACET_DB_CHECKPOINT_MS.
+    @@ckpt_interval = -1
+    @@ckpt_next = 0
+
+    def self.checkpoint_interval_ms=(ms)
+      @@ckpt_interval = ms.to_i < 0 ? 0 : ms.to_i
+    end
+
+    def self.checkpoint_interval_ms
+      return @@ckpt_interval if @@ckpt_interval >= 0
+      e = ENV["FACET_DB_CHECKPOINT_MS"].to_s
+      e.empty? ? 200 : e.to_i
+    end
+
+    # The master checkpoints this app's database.
+    def self.master_checkpoints?
+      DB.kind == 0 && !readonly? && checkpoint_interval_ms > 0
+    end
+
+    # In the master, before each fork (after its own connection is closed).
+    def self.checkpointer_forking
+      $facet_db_ckpt_master = master_checkpoints?
+      nil
+    end
+
+    # In the master, on each turn of the supervision loop.
+    def self.master_checkpoint(now_ms)
+      return nil if now_ms < @@ckpt_next || !$facet_db_ckpt_master
+      @@ckpt_next = now_ms + checkpoint_interval_ms
+      # no log, nothing to copy (and no database to open yet)
+      return nil unless File.exist?(path + "-wal")
+      begin
+        conn.exec("PRAGMA wal_checkpoint(PASSIVE)")
+      rescue StandardError => e
+        # a busy or locked database: the next tick tries again
+        nil
+      end
+      nil
     end
 
     def self.disconnect!

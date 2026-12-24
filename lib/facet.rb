@@ -136,6 +136,14 @@ module Facet
     nil
   end
 
+  # Called in the master on each turn of its supervision loop (every
+  # ~50 ms), with the monotonic clock in ms: periodic work that must not
+  # run on a worker's event loop (facet/record checkpoints the SQLite WAL
+  # here).
+  def self.master_tick(now_ms)
+    nil
+  end
+
   # Called in a worker or the job runner after it has drained, just before
   # it exits (facet/record closes its database connection, so SQLite
   # checkpoints the WAL and the next process to open the file finds it

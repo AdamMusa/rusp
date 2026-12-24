@@ -811,6 +811,10 @@ module Facet
           exec("PRAGMA journal_mode = WAL") if wal
           exec("PRAGMA synchronous = NORMAL")
         end
+        # The supervisor checkpoints (Facet::DB.master_checkpoint): the
+        # automatic checkpoint is the safety net for a log it cannot keep
+        # short (~40 MB at 4 KB pages).
+        exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $facet_db_ckpt_master
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 
@@ -884,6 +888,19 @@ module Facet
         h = SQLite.facet_sq_prepare(@handle, sql, sql.bytesize)
         raise error(SQLite.facet_sq_errcode(@handle)) if h == 0
         h
+      end
+
+      # One statement with no binds and no rows, through the statement
+      # cache (BEGIN IMMEDIATE, COMMIT: parsed once per connection).
+      def exec_cached(sql)
+        st = prepare(sql)
+        st.busy = true
+        begin
+          st.step
+        ensure
+          release(st)
+        end
+        nil
       end
 
       # Runs one or more statements (no binds, no rows).
