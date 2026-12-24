@@ -1933,6 +1933,7 @@ module Facet
         else
           sleep 0.05
         end
+        Facet.master_tick(Native.facet_now_ms) unless Facet.stopping?
         while true
           pid, status = begin
             Process.wait2(-1, Process::WNOHANG)

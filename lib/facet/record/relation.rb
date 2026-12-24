@@ -110,6 +110,7 @@ module Facet
       @owner = nil
       @shared = SHARE_ALL
       @more = nil
+      @memo = nil
     end
 
     FLAG_READONLY = 1
@@ -325,6 +326,8 @@ module Facet
 
     # :desc / "DESC" / "desc nulls last" -> " DESC" ...
     def self.direction(v)
+      return " DESC" if v == :desc
+      return " ASC" if v == :asc
       s = v.to_s.downcase
       out = s.start_with?("desc") ? " DESC" : " ASC"
       out += " NULLS LAST" if s.include?("nulls last")
@@ -359,8 +362,9 @@ module Facet
       r
     end
 
-    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : n.to_i); r; end
-    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : n.to_i); r; end
+    # (limit and offset keep a site relation's StreamMemo: its SQL stops before them)
+    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : n.to_i); r.facet_memo = @memo; r; end
+    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : n.to_i); r.facet_memo = @memo; r; end
 
     # select(:id, :title) / select("COUNT(*) AS n") / select { |b| ... } (loads, then filters)
     def select(*cols, &blk)
@@ -1416,6 +1420,7 @@ module Facet
       @owner = o.association_owner
       @shared = SHARE_ALL
       @more = o.relation_more
+      @memo = nil # a builder changes the shape: nothing memoized carries over
     end
 
     # Copies the lists shared with the relation this one was spawned from
@@ -1595,7 +1600,7 @@ module Facet
     def qcol(c)
       i = c.index(".")
       return DB.quote_name(c[0, i].to_s) + "." + DB.quote_name(c[(i + 1)..].to_s) if i
-      @klass.quoted_table + "." + DB.quote_name(c)
+      @klass.table_info.qualified(@klass.quoted_table, c)
     end
 
     def map_enum(col, v)

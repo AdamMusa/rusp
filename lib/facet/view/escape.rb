@@ -284,6 +284,15 @@ module Facet
         sp_String *h = (sp_String *)hv;
         facet_out_commit(h, (int64_t)(end - h->data));
       }
+      /* The text of the String s (a live buffer: a compiled streamed row's
+         loop invariant, already escaped) at w; NULL when s is not one. */
+      char *facet_out_str(void *hv, char *w, const char *s) {
+        sp_String *src = facet_out_buffer(s);
+        if (!src || src == (sp_String *)hv) return NULL;
+        if (!(w = facet_out_need(hv, w, (long)src->len))) return NULL;
+        memcpy(w, src->data, (size_t)src->len);
+        return w + src->len;
+      }
       /* src (n bytes) HTML-escaped at w; room for the escaped bytes is made
          first (6 per byte when the buffer has it, else exactly). */
       char *facet_out_html(void *hv, char *w, const char *src, long n) {

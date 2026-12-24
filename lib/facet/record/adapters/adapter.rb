@@ -553,7 +553,7 @@ module Facet
     #: (Facet::SQLite::Database?, String) -> void
     def self.exec_on(c, sql)
       if c
-        c.exec(sql)
+        c.exec_cached(sql) # BEGIN IMMEDIATE, COMMIT, SAVEPOINT ...: parsed once
       else
         DB.remote.exec(sql)
       end

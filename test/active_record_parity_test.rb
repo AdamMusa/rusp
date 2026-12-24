@@ -100,6 +100,25 @@ class ActiveRecordParityTest < Minitest::Test
     res
   end
 
+  def test_relation_sites
+    r = check("sites")
+    %w[t1 t2 t1_again n3].each { |k| assert_equal r[k][1], r[k][0], "site #{k}" }
+    assert_equal 2, r["t1"][0].size
+    assert_equal 1, r["t2"][0].size
+    assert_equal 3, r["n3"][0].size
+    assert_equal JSON.parse(r["json"][1]), JSON.parse(r["json"][0])
+    assert_equal JSON.parse(r["json_t1"][1]), JSON.parse(r["json_t1"][0])
+    assert_equal 0, r["new_owner"]
+    assert_equal true, r["build"]
+    assert_equal r["unscoped"][1], r["unscoped"][0]
+    [0, 1, 2, 0].each do |o|
+      res = Net::HTTP.get_response("127.0.0.1", "/checks/class_site?o=#{o}", PORT)
+      assert_equal "200", res.code, res.body
+      c = JSON.parse(res.body)
+      assert_equal JSON.parse(c["plain"]), JSON.parse(c["site"]), "class site, offset #{o}"
+    end
+  end
+
   def test_querying
     r = check("querying")
     assert_equal %w[two three], r["range"], "where(col: a..b)"
