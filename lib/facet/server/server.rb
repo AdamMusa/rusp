@@ -515,6 +515,13 @@ module Facet
         hub_process(c, data)
         return
       end
+      # Responses still waiting for the socket to take them: no new ones
+      # are made until they have gone (as a server that awaits its write
+      # before reading on). Answering more while the client is not reading
+      # grew a buffer per connection up to MAX_PENDING_OUT -- a gigabyte
+      # over 1,024 pipelining connections -- and every request waited
+      # behind it.
+      c.paused = true if c.write_wait && c.kind == Connection::KIND_HTTP
       if c.paused || c.closing
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes

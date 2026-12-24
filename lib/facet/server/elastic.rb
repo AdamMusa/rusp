@@ -440,10 +440,11 @@ module Facet
         @sat_ticks = 0
         # A loop saturated by heavy requests (40 us or more of loop time
         # per unit of work: a page, a query), or by 512 connections or more,
-        # is far from what the cores can do: the first step goes to four
-        # workers, not two.
+        # is far from what the cores can do: the first step goes to every
+        # worker, not two (the probe still takes them back if the rate
+        # does not follow).
         cost = rate > 0 ? sum * 1000.0 / rate : 0.0
-        @step = 3 if k == 1 && @step == 1 && (cost >= 40.0 || http >= 512)
+        @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 40.0 || http >= 512)
         n = k + @step
         n = @workers if n > @workers
         target = n
