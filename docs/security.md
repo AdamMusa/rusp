@@ -549,6 +549,30 @@ off at 8 MB queued; at most `FACET_MAX_CONNECTIONS` per event loop (also
 bounded by the process's file descriptors); regular expressions applied to
 request data are simple (no nested quantifiers).
 
+### Features from the features branch (master 962f1aa)
+
+Reviewed against the defaults above; what each one does about them:
+
+| Feature | Result |
+|---|---|
+| OAuth (`Facet::OAuth`, `facet generate oauth`) | state (24 random bytes, constant-time check, bound to the provider) and PKCE S256 kept in the encrypted session and deleted on the callback; the callback is a GET, so CSRF tokens do not apply and the state is what stops login CSRF; `return_to` is a path the server stored, and `redirect_to` refuses other hosts. Accounts are linked by address only when the provider marks it verified (GitHub's `/user/emails`, OIDC `email_verified`; providers without the flag never link). **Fixed:** an unconfirmed account found by a verified address is reset first (new random password, sessions and two-factor setup dropped), so a squatter who signed up with someone's address before them cannot keep a way in (account pre-hijacking). |
+| Generated authentication (`cli/auth.rb`) | Registrations use `permit`; password reset tokens are HMACs bound to the digest, 15 minutes, single use; confirmation tokens bound to the address, 3 days; session rows are random tokens in a signed cookie (a database leak alone forges nothing), new on each sign-in, server-side 30-day limit, all dropped on reset; the CSRF token is renewed at sign-in; unknown emails run `dummy_verify`. TOTP: RFC 6238, ±1 step, the last used step is stored so a code cannot be replayed, secret stored with `encrypts`; recovery codes are SHA-256 digests (50 random bits each), single use. **Fixed:** two-factor attempts were limited per IP only, so a botnet holding the password could share out the code space; now also 10 per account per 15 minutes from any address (`Facet.throttled?`), after which the pending sign-in is dropped. |
+| `Facet::Webhook.verify` | HMAC-SHA256 over `t.body`, constant-time, timestamps older or newer than 300 s refused; within that window a captured request can be replayed, so receivers should drop repeated `Facet-Webhook-Id`s. **Fixed:** deliveries went to any address; they now refuse loopback, private, link-local and CGNAT peers (the SSRF guard, per connection, so redirects and DNS are covered) unless `FACET_WEBHOOK_ALLOW_PRIVATE=1`. |
+| S3 (SigV4, presigned URLs) | Expiry clamped to 1 s..7 days; storage redirects sign for the remaining life of Facet's own token (at least 60 s); the secret key is used only inside the HMAC chain and never formatted into errors or logs; requests do not follow redirects. **Hardened:** `signature` joins the log filter words, so `X-Amz-Signature=` and `signature=` values never reach a log line. |
+| Maintenance mode | The bypass cookie is HMAC(secret_key_base, "maintenance\|" + secret), compared in constant time; a forged cookie is a 503. **Fixed:** the cookie lacked `Secure` under HTTPS or `FACET_FORCE_SSL`; the secret path is compared in constant time. The path itself is by design a yes/no answer for one guess, so pick a long random `--secret` (it may also appear in the request log line of the visit). |
+| `features:enable`, `down`/`up` | CLI only (`bin/<app>` arguments and a file next to the server); no route reaches them. |
+| Middleware (`Facet.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, like Rack middleware; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
+| `/openapi.json` | Served only when the app calls `Facet.openapi`, in every environment (it describes what the API already exposes); columns named like digests, passwords, secrets, tokens and `otp_*` are left out. Leave it out of production configs if the API is private. |
+| `Facet::SystemTest`, factories | Required only by `facet test`'s generated `build/test_main.rb`; `facet build` never loads `lib/facet/testing` or `test/factories`, and production binaries contain neither. |
+
+Lower-risk notes: sign-in is limited per IP (10 per 3 minutes) as in
+Rails 8, not per account (Laravel's `email|ip` key); the OAuth start is a
+GET link (OmniAuth requires POST since CVE-2015-9284, Socialite does not),
+which at worst starts a flow for the victim's own provider account; two
+concurrent requests with the same TOTP or recovery code can both pass (no
+row lock); `Facet.throttled?` shares counts between workers only when the
+table exists before they fork, which any `rate_limit` declaration ensures.
+
 ## What remains (ranked)
 
 1. Facet's PostgreSQL and MySQL clients do not speak TLS: across an
