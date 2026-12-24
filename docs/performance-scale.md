@@ -194,15 +194,20 @@ idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    connection still checked once a second), a thirtieth for the ping (every
    WebSocket still pinged every 3 s; `FACET_CABLE_PING_MS`, 0 = off). Same
    harness: 0 of 100,000 ready in 200 s before, 100,000 in 9.8 s (10,256/s)
-   after, held 30 s, 0.90 KB footprint per socket.
+   after, held 30 s, 0.90 KB footprint per socket. (Tick k of a round of T covers
+   slots [slots*k/T, slots*(k+1)/T); the first version advanced a cursor
+   by slots/T + 1, which on a small table went round in fewer ticks -- with
+   one socket it pinged every 100 ms -- and hung the security suite's
+   WebSocket test, which reads until 1.5 s of quiet.)
 2. **Fan-out allocated a buffer per subscriber.** A broadcast built its
    frame once but copied it into every socket's output buffer, from a pool
    of 64 (60,000 subscribers per worker: 60,000 buffers and copies per
    message). A frame many sockets get (a broadcast frame, the ping) is now
    frozen and shared: a socket with nothing else queued points at it;
-   appending more copies what is left of it first (keeping the offset of
-   a partial write -- a bug caught in review of this change: the first
-   version re-sent a partly written frame's head).
+   appending more copies what is left of it first, from the offset a
+   partial write left (master's version of the same idea, merged here,
+   with one batched native call writing a frame to a run of sockets,
+   copied the whole frame: the client would have seen its head twice).
 3. **Leaving a stream was O(n)** (Array#index + three delete_at): a mass
    disconnect of 62,500 subscribers per worker was ~2 x 10^9 element moves.
    Swap-remove with the slot kept in the channel: O(1).
