@@ -1110,7 +1110,11 @@ module Facet
       return id.id if id.is_a?(Record)
       return id if id.is_a?(Integer)
       s = id.to_s
-      return s.to_i if s.match?(/\A-?\d+/)
+      # (a leading integer, as /\A-?\d+/ finds it: "5", "-5", "5-dune";
+      # bytes, not the regexp VM, on every find)
+      i = s.getbyte(0) == 45 ? 1 : 0
+      c = s.getbyte(i)
+      return s.to_i if !c.nil? && c >= 48 && c <= 57
       s
     end
 
