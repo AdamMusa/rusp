@@ -414,26 +414,42 @@ module Facet
     #: (String, Hash[String, String]) -> Hash[String, String]
     def self.parse_query(qs, into)
       return into if qs.nil? || qs.empty?
-      # Split as bytes (String methods raise on invalid UTF-8, which a
-      # client may send raw), then refuse names or values that do not
-      # decode to UTF-8: a 400, as Rails does, not a 500 later on.
-      qs.b.split("&").each do |pair|
-        next if pair.empty?
-        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
-        eq = pair.index("=")
-        k = ""
-        v = ""
-        if eq
-          k = unescape(pair[0, eq].to_s)
-          v = unescape(pair[(eq + 1)..] || "")
-          v = NULL_TEXT if v == NULL
-        else
-          k = unescape(pair)
+      # Walked as bytes by offset (String methods raise on invalid UTF-8,
+      # which a client may send raw): one slice per name and value and no
+      # copy of a part with nothing escaped. Names or values that do not
+      # decode to UTF-8 are refused: a 400, as Rails does, not a 500 later on.
+      b = qs.b
+      n = b.bytesize
+      i = 0
+      while i < n
+        j = b.byteindex("&", i) || n
+        if j > i
+          raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
+          eq = b.byteindex("=", i)
+          eq = nil if eq && eq >= j
+          k = ""
+          v = ""
+          if eq
+            k = Params.unescape_part(b, i, eq - i)
+            v = Params.unescape_part(b, eq + 1, j - eq - 1)
+            v = NULL_TEXT if v == NULL
+          else
+            k = Params.unescape_part(b, i, j - i)
+          end
+          raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
+          into[k.freeze] = v # (a frozen key: the table does not copy it)
         end
-        raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
-        into[k] = v
+        i = j + 1
       end
       into
+    end
+
+    # b[off, n] unescaped (as unescape), as a String of its own.
+    #: (String, Integer, Integer) -> String
+    def self.unescape_part(b, off, n)
+      part = b.byteslice(off, n).to_s
+      return unescape(part) if part.include?("%") || part.include?("+")
+      part.force_encoding(Encoding::UTF_8)
     end
   end
 end

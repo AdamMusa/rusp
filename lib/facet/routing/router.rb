@@ -14,6 +14,9 @@ module Facet
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
+    # "posts/index": the template an implicit render looks for (made once,
+    # not concatenated per request).
+    attr_reader :view_name #: String
     attr_accessor :csrf #: bool
     attr_accessor :rate_limits
     attr_accessor :rescues
@@ -35,6 +38,7 @@ module Facet
       @pattern = pattern
       @controller_path = controller_path
       @action = action
+      @view_name = "#{controller_path}/#{action}".freeze
       @action_id = -1
       @action_missing = false
       # CSRF protection is on unless the controller chain says
