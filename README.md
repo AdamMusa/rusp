@@ -87,7 +87,7 @@ end
 | Area | Facet | Notes |
 |---|---|---|
 | Routing | `root`, `get/post/put/patch/delete`, `match`, `resources`/`resource` (`only:`/`except:`/`path:`/`param:`/`controller:`), nested and shallow resources, `member`/`collection`, `namespace`, `scope` (`module:`/`as:`), `concern`s, segment `constraints:`, `redirect(...)`, `:param` and `*glob` segments | Static routes are one Hash lookup; dynamic ones a segment trie. Typos in the route table fail at boot. See [docs/routing.md](docs/routing.md). |
-| Controllers | actions, `params` (`require`/`permit`/`fetch`), `before_action`/`after_action`/`skip_before_action` (`only:`/`except:`), `rescue_from`, `render` (`json:`, `html:`, `plain:`, templates, `status:`), `head`, `redirect_to` (`notice:`/`alert:`), `redirect_back`, implicit rendering | Only public methods are routable; a missing action is a 404. |
+| Controllers | actions, `params` (`require`/`permit`/`fetch`), `before_action`/`after_action`/`around_action`/`skip_before_action` (`only:`/`except:`), `rescue_from`, streaming (`ActionController::Live`, server-sent events, `send_stream`), signed URLs, `render` (`json:`, `html:`, `plain:`, templates, `status:`), `head`, `redirect_to` (`notice:`/`alert:`), `redirect_back`, implicit rendering | Only public methods are routable; a missing action is a 404. |
 | Views | ERB templates, layouts, partials (`render "posts/form", form: @post`, `render partial: "posts/post", collection: @posts`), auto-escaping `<%= %>`, `<%== %>`, `form_with model:` + form builder, `link_to`, `button_to`, `csrf_meta_tags`, `stylesheet_link_tag`, `image_tag`, `pluralize`, `truncate`, `simple_format`, `time_ago_in_words`, named route helpers (`posts_path`, `edit_post_path(@post)`) | Templates are compiled to Ruby methods at build time (Spinel has no `eval`). |
 | Models (Facet::Record) | Active Record on SQLite, PostgreSQL or MySQL (`config/database.yml` / `DATABASE_URL`), written as in Rails 8 (`class ApplicationRecord < ActiveRecord::Base`): the query interface (`where`/`not`/`missing`/`or`/`merge`/`group`/`with`/`in_order_of`/...), persistence (`insert_all`/`upsert_all`, `update_all`, `becomes`, ...), associations (through, polymorphic, `source_type`, `inverse_of`, autosave, nested attributes, STI, `delegated_type`), callbacks with blocks/`if:`/`on:`, every validator, `ActiveModel::Errors`, the attributes API (custom types, `serialize`, `store`, `normalizes`, `encrypts`), `has_secure_password`, `generates_token_for`, `signed_id`, transactions with savepoints, optimistic locking | `facet build` turns Rails' metaprogramming (attribute methods, blocks, lambdas) into plain Ruby; see the compatibility table in [docs/data-layer.md](docs/data-layer.md). SQLite in WAL mode; PostgreSQL (protocol v3, SCRAM) and MySQL (caching_sha2, binary protocol) clients written in Ruby over Facet's own sockets, no libpq/libmysqlclient; one connection per process. |
 | Migrations | Rails 8 migration classes (`change`, `up`/`down`, `reversible`, `revert`, `change_table`, check constraints, generated columns, every column type and option); `db:migrate` (`VERSION=`), `db:rollback`, `db:migrate:redo`, `db:schema:dump` (Rails' `schema.rb`) and `db:schema:load` | Pending migrations run once in the master before workers fork, or with `bin/app db:migrate`. |
@@ -415,16 +415,14 @@ part of a Rails/Laravel/Phoenix stack; see the table at the top. Not done
 yet:
 
 * TLS to PostgreSQL/MySQL, non-blocking database I/O (a query blocks its
-  worker, as SQLite calls do), FTS on the servers; automatic `inverse_of`
+  worker, as SQLite calls do); automatic `inverse_of`
   detection, `relation.extending` and association extensions (they add
   methods at run time, which Spinel cannot compile)
 * HTTP/2, TLS termination (put a proxy such as Caddy or nginx in front),
   WebSocket compression (permessage-deflate); the outbound TLS client is
   TLS 1.3 only (X25519, AES-GCM; no resumption, no revocation checks)
-* Streaming responses and streaming large request bodies to disk (only
-  multipart file parts go to temp files)
-* An interactive console (`facet console` is disabled; `facet runner`
-  works), JS bundling
+* Streaming large request bodies to disk (only multipart file parts go to
+  temp files); JS bundling (import maps instead, as Rails 8)
 * Memory: idle and under-load RSS (see the benchmarks), and p99 latency
   from connections spreading unevenly over workers on macOS
 
