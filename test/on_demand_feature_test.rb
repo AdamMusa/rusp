@@ -90,7 +90,7 @@ class OnDemandTest < Minitest::Test
       refute_equal first, other, "a forked worker answered while the first was busy"
       assert_operator Time.now - t0, :<, 2.0, "served before the slow request ended"
       assert_equal "200", t.value[0]
-      assert_match(/on-demand: busy; 1 worker\(s\) forked/, File.read(log))
+      assert_match(/on-demand: stuck; 1 worker\(s\) forked/, File.read(log))
       # The forked worker stops once idle; the server keeps answering.
       Timeout.timeout(10) { sleep 0.1 until workers(pid, log).size == 1 }
       assert_match(/on-demand: worker 1 idle for \d+s; stopping/, File.read(log))

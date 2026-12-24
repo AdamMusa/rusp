@@ -76,6 +76,10 @@ module Facet
     # one; the supervisor forks it again only when the load needs it.
     RETIRE_STATUS = 76
 
+    # Load (permille of a core, elastic.rb) of an accepting worker past
+    # which the supervisor keeps a spare worker started (on-demand workers).
+    BUSY = 600
+
     # This process's footprint in KB (see facet_footprint_kb).
     def self.footprint_kb
       Memory.facet_footprint_kb

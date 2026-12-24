@@ -777,11 +777,12 @@ module Facet
     def retire_check(now)
       return if @conns.size > (@hub ? 1 : 0) + (@inbox ? 1 : 0)
       if @el
-        # Not while the accepting workers are saturated: the supervisor
-        # would only fork this one again for the elastic controller to add.
+        # Not while an accepting worker is busy: this one is the spare the
+        # supervisor keeps for the elastic controller to add (and would
+        # only fork again).
         base = $facet_el_base
         busy = false
-        Elastic.acceptors(base).each { |a| busy = true if ElasticNative.facet_el_load(base, a) >= Elastic::SATURATED }
+        Elastic.acceptors(base).each { |a| busy = true if ElasticNative.facet_el_load(base, a) >= Memory::BUSY }
         return if busy
       end
       Facet.log("on-demand: worker #{$facet_hub_slot} idle for #{@quiet_secs}s; stopping") if @el_verbose
@@ -1701,6 +1702,7 @@ module Facet
       @slot_pid.pop
       @sat_checks = 0 # consecutive checks with every accepting worker saturated
       @stuck_checks = 0 # ... with no worker able to accept
+      @busy_checks = 0 # ... with an accepting worker past Memory::BUSY and none spare
       @grown_at = 0
       @verbose = ENV["FACET_ELASTIC_LOG"] == "1"
     end
@@ -1876,10 +1878,12 @@ module Facet
     #
     # Every 50 ms, from the elastic board (elastic.rb): fork workers when
     # the ones accepting are all saturated and none is spare for the
-    # elastic controller to add (twice as many as run, up to `workers`),
-    # or when no worker can accept (all stuck in long requests or full of
-    # WebSockets). A worker past the first min_workers stops by itself once
-    # idle (EventLoop#retire_check) and is not restarted.
+    # elastic controller to add (twice as many as run, up to `workers`);
+    # one when no worker can accept (all stuck in long requests or full of
+    # WebSockets); one spare when an accepting worker is past
+    # Memory::BUSY and none is spare. A worker past the first min_workers
+    # stops by itself once idle (EventLoop#retire_check) and is not
+    # restarted.
     def on_demand_tick
       base = $facet_el_base
       n = @cfg.workers
@@ -1901,23 +1905,31 @@ module Facet
       end
       acc = Elastic.acceptors(base)
       sat = false
+      busy = false
       # (only workers that are really accepting count: acceptors falls back to every live one)
       if avail > 0
         sat = true
-        acc.each { |a| sat = false if ElasticNative.facet_el_load(base, a) < Elastic::SATURATED }
+        acc.each do |a|
+          l = ElasticNative.facet_el_load(base, a)
+          sat = false if l < Elastic::SATURATED
+          busy = true if l >= Memory::BUSY
+        end
       end
-      @sat_checks = sat && avail <= acc.size ? @sat_checks + 1 : 0
+      spare = avail > acc.size
+      @sat_checks = sat && !spare ? @sat_checks + 1 : 0
+      @busy_checks = busy && !spare ? @busy_checks + 1 : 0
       @stuck_checks = avail == 0 && live > 0 ? @stuck_checks + 1 : 0
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
-      if live < n && !settling
-        if @sat_checks >= 2
-          grow(live, n, live * 2, "saturated")
-          return
-        elsif @stuck_checks >= 2
-          grow(live, n, live + 1, "busy")
-          return
-        end
+      return if live >= n || settling
+      if @sat_checks >= 2
+        grow(live, n, live * 2, "saturated")
+      elsif @stuck_checks >= 2
+        grow(live, n, live + 1, "stuck")
+      elsif @busy_checks >= 4
+        # One spare ahead of the elastic controller: when it adds a worker
+        # it gets one that has finished starting, not one forking now.
+        grow(live, n, live + 1, "busy")
       end
     end
 
@@ -1950,6 +1962,7 @@ module Facet
       end
       @sat_checks = 0
       @stuck_checks = 0
+      @busy_checks = 0
       @grown_at = Native.facet_now_ms
       Facet.log("on-demand: #{why}; #{added} worker(s) forked (#{live + added} of #{n})") if @verbose
     end
