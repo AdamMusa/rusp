@@ -86,7 +86,18 @@ for i in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$i up; done
 
 (All reset on reboot.)
 
-## Results (2026-12-24)
+## Results measured with edited rivals (withdrawn)
+
+**Every cell in this section is withdrawn.** It was measured while the
+rival servers carried bench-side edits (a `PORTS` range of listeners,
+subscribers keyed by identifier) and Facet listened on 8 ports
+(`FACET_PORTS`). The rivals have since been reverted to their code as
+written; the rerun (single port each, clients over the lo0 aliases,
+many-channel "not supported as written" for the rivals) is in
+bench/scale_results.md as it completes. The rows stay in
+bench/scale_results.jsonl marked `withdrawn`. Changed by the revert:
+every rival cell below; the many-channel rows of all six rivals become
+"not supported as written".
 
 Full tables, every row with its load average and build: bench/scale_results.md
 and bench/scale_results.jsonl. The machine was shared with other agents'
