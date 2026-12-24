@@ -37,4 +37,6 @@ echo "== fuzz (seed: FUZZ_SEED; size: FUZZ_HTTP, FUZZ_WS)"
 FACET_TEST_PORT=$((BASE + 40)) ruby test/fuzz/fuzz.rb examples/chat/bin/chat
 echo "== parser fuzz (in process; seed: FUZZ_SEED; size: FUZZ_ITERS, FUZZ_DB_ITERS)"
 ruby test/fuzz/parsers.rb
+echo "== image codec fuzz (ASan+UBSan; size: FUZZ_IMAGE_ITERS)"
+ruby test/fuzz/image.rb
 echo "all suites passed"

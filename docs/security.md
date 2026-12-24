@@ -396,6 +396,43 @@ DataRow field lengths were not checked against their message (reads ran
 into the next message). Fields must now lie inside their message, message
 lengths are capped at 1 GB, SCRAM iteration counts at 10^6.
 
+### Image codec
+
+`lib/facet/storage/image.rb` (about 2,500 lines of C) decodes uploads when
+variants are made. Reviewed independently after it landed, and fuzzed on
+its own under ASan+UBSan (`test/fuzz/image.rb`):
+
+* Checked and correct: `w*h*channels` and row strides in `size_t` after
+  `fi_dims_ok` (16384 per side, 50 megapixels); `fi_alloc` checks the
+  multiplication; inflate (code-length trees refuse oversubscription,
+  distances checked against the output, output bounded by the expected
+  size); JPEG Huffman tables (counts checked, value index bounded),
+  coefficient buffers sized from whole MCUs, spectral ranges and al checked;
+  GIF frames widen the canvas instead of writing past it, LZW codes and the
+  stack bounded; WebP prefix codes (symbol counts, complete codes), colour
+  cache indexes, backward distances, transform sizes, at most 4096 groups.
+* Fixed -- decompression bombs. A 389 KB PNG (16384 x 3051 RGBA at 16
+  bits) peaked at 577 MB, 1.3 GB with a large target box (the resize keeps
+  16 bytes per pixel). Each call now has a memory budget
+  (`Image.max_memory`, `FACET_IMAGE_MAX_MB`, default 512 MB) charged by the
+  large buffers, and a PNG's image is allocated before its inflate so a
+  bomb fails before any work: 0.00 s, 2 MB.
+* Fixed -- CPU. A 4.3 KB progressive JPEG of 16384 x 3048 with 300 empty
+  scans took 7-15 s: every scan decoded every block from padding. A scan
+  now stops where its data ends (a truncated file still decodes what it
+  has): 0.04 s.
+* Fixed -- `facet_image_size` / `facet_image_pixel` freed an
+  uninitialized pointer for an empty input (the Ruby wrappers never pass
+  one; the harness did).
+
+The per-thread result buffers of the codec and of the C crypto (Base64,
+digests, HMAC, AES-GCM) are returned with length 0 on every failure, so a
+caller never receives another request's bytes; MAC and tag checks stay
+constant-time (`Facet.secure_compare`, and the OR-accumulated tag compare
+in C); GHASH is branch- and table-free (PMULL, else BearSSL's
+multiplications with holes). The portable HMAC now zeroes its key-derived
+pads before freeing them.
+
 ## Fuzzing
 
 * `test/fuzz/fuzz.rb` (black box, over sockets): random and mutated HTTP
@@ -407,7 +444,12 @@ lengths are capped at 1 GB, SCRAM iteration counts at 10^6.
   cookie readers, the Action Cable scanner and unmasking; and of the
   PostgreSQL and MySQL protocol readers against fake servers that answer
   with mutated transcripts. Only the errors a caller handles may escape.
-  `--asan` compiles the driver's C with `-fsanitize=address,undefined`.
+  `--asan` compiles the driver's C with `-fsanitize=address,undefined`
+  (without stack redzones: Spinel raises by `longjmp` from its
+  uninstrumented runtime, which leaves stale stack poison and false
+  reports).
+* `test/fuzz/image.rb`: the image codec's C alone, with full ASan+UBSan,
+  a mutation loop over every format and the crafted bombs.
 
 ### Security headers and Content-Security-Policy
 
