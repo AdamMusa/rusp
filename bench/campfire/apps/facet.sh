@@ -19,9 +19,6 @@ export FACET_WORKERS="${FACET_WORKERS:-$BENCH_CPUS}"
 # FACET_RECYCLE_MB=4 FACET_ELASTIC=1 to measure with them.
 export FACET_RECYCLE_MB="${FACET_RECYCLE_MB:-0}"
 export FACET_ELASTIC="${FACET_ELASTIC:-0}"
-# SQLite pages through a memory map and a 32 MB page cache per connection.
-export FACET_SQLITE_MMAP_MB="${FACET_SQLITE_MMAP_MB:-256}"
-export FACET_SQLITE_CACHE_MB="${FACET_SQLITE_CACHE_MB:-32}"
 export PORT="$PORT"
 export HOST="${FACET_HOST:-127.0.0.1}"
 cd "$DATA"
