@@ -292,6 +292,14 @@ class HelpersTest < Minitest::Test
   end
 
   def test_streamed_loops
+    # hostile text in every streamed path: a cell written in place, a
+    # slice, a value through an expression (upcase)
+    b = Browser.new
+    t = b.get("/products/new").body[/name="authenticity_token" value="([^"]+)"/, 1]
+    r = b.post("/products", "authenticity_token" => t, "product[name]" => "zz<script>alert(1)</script>\"'&",
+                            "product[price]" => "1", "product[category_id]" => "1", "product[released_on]" => "2026-01-02",
+                            "product[description]" => "<img src=x onerror=alert(2)>")
+    assert_equal "302", r.code
     streamed = Net::HTTP.get_response("127.0.0.1", "/catalog", PORT)
     plain = Net::HTTP.get_response("127.0.0.1", "/catalog?plain=1", PORT)
     assert_equal "200", streamed.code, streamed.body
@@ -300,6 +308,11 @@ class HelpersTest < Minitest::Test
     assert_equal lists.call(plain.body), lists.call(streamed.body), "a loop streamed off the query writes what the records would"
     assert_includes streamed.body, "Ruby Handbook 39.5 2500000 2025 A &lt;b&gt;big&lt;/b&gt; book 1</li>"
     assert_match(/<li>\d+ Games 2 SPINEL QUEST<\/li>/, streamed.body)
+    refute_includes streamed.body, "<script>alert"
+    refute_includes streamed.body, "<img src=x"
+    assert_includes streamed.body, "zz&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; 1.0"
+    assert_includes streamed.body, "&lt;img src=x onerror=alert(2)&gt; 1</li>"
+    assert_match(%r{<li>\d+ Books 1 ZZ&lt;SCRIPT&gt;ALERT\(1\)&lt;/SCRIPT&gt;&quot;&#39;&amp;</li>}, streamed.body)
   end
 
   def test_text_helpers
