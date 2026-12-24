@@ -82,6 +82,9 @@ module Facet
     # A request of this connection is parked (EventLoop#run_parkable): what
     # arrives waits, as when output is paused.
     attr_accessor :parked #: bool
+    # A response body still being produced (lib/facet/server/stream.rb):
+    # while set, the connection is paused for further requests.
+    attr_accessor :stream #: Facet::BodyStream?
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
@@ -109,6 +112,7 @@ module Facet
       @head_ms = now
       @out_shared = false
       @parked = false
+      @stream = nil
     end
   end
 
@@ -380,6 +384,8 @@ module Facet
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
       @cable_scratch = +"" # the same for Channel#transmit
+      @stream_conns = [Connection.new(-1, 0)] # connections writing a streamed body
+      @stream_conns.pop
       # A supervised worker's master: if it is gone (killed -9), this
       # worker drains and exits instead of serving on unsupervised, holding
       # the port a restarted server needs.
@@ -657,6 +663,13 @@ module Facet
         else
           response = @app.call(req)
         end
+        st = response.stream
+        unless st.nil?
+          # A streamed body: the head now, the body as the stream makes it;
+          # requests pipelined behind it wait until it ends.
+          stream_start(c, st, response, req, keep, out)
+          break
+        end
         write_response(out, req, response, keep)
         unless keep
           c.closing = true
@@ -757,6 +770,13 @@ module Facet
           c.out = out
         end
         if resp
+          st = resp.stream
+          unless st.nil?
+            # A streamed body (as in process): what the connection holds waits.
+            stream_start(c, st, resp, pr.req, pr.keep, out)
+            flush(c)
+            next
+          end
           write_response(out, pr.req, resp, pr.keep)
         else
           error_to(out, 500)
@@ -813,9 +833,105 @@ module Facet
       if c.closing
         close(c)
       elsif c.paused
-        c.paused = false
-        pending = c.inbuf
-        process(c, pending) unless pending.empty?
+        st = c.stream
+        if st.nil?
+          c.paused = false
+          pending = c.inbuf
+          process(c, pending) unless pending.empty?
+        elsif !st.busy
+          stream_continue(c, st)
+        end
+      end
+    end
+
+    # ---- streamed bodies (lib/facet/server/stream.rb) ------------------------------
+
+    #: (Facet::Connection, Facet::BodyStream, Facet::Response, Facet::Request, bool, String) -> void
+    def stream_start(c, st, response, req, keep, out)
+      if st.length < 0 && req.version != "HTTP/1.1"
+        st.raw = true # HTTP/1.0: no chunked encoding; the body ends with the connection
+        keep = false
+      end
+      st.keep = keep
+      response.write_stream_head(out, @date, keep, st)
+      if req.head?
+        st.abort
+      else
+        st.conn = c
+        st.adopt(self)
+      end
+      c.stream = st
+      c.paused = true
+      @stream_conns << c
+    end
+
+    # The socket took everything so far: more from the stream, while it
+    # is ready and the socket keeps up. After a few rounds the poller
+    # brings it back (other connections get their turn); a stream that
+    # waits is woken by the tick (stream_tick) or a broadcast.
+    #: (Facet::Connection, Facet::BodyStream) -> void
+    def stream_continue(c, st)
+      st.busy = true
+      rounds = 0
+      while live?(c) && c.stream.equal?(st)
+        if st.done
+          st.busy = false
+          stream_finish(c, st)
+          return
+        end
+        now = Native.facet_now_ms
+        break unless st.ready?(now)
+        if rounds == 8
+          c.write_wait = true
+          Native.facet_watch(@pfd, c.fd, 1)
+          break
+        end
+        out = c.out
+        if out.empty? && c.out_off == 0
+          out = @http_out
+          out.clear
+          c.out = out
+        end
+        st.pump(out)
+        c.last_ms = now
+        @worked = true
+        flush(c)
+        break if c.write_wait
+        rounds += 1
+      end
+      st.busy = false
+    end
+
+    #: (Facet::Connection, Facet::BodyStream) -> void
+    def stream_finish(c, st)
+      c.stream = nil
+      @stream_conns.delete(c)
+      if st.failed || !st.keep
+        close(c)
+        return
+      end
+      c.paused = false
+      pending = c.inbuf
+      process(c, pending) unless pending.empty?
+    end
+
+    # The connection closed under a stream: the producer stops (a
+    # streaming action sees ClientDisconnected where it waits).
+    #: (Facet::Connection) -> void
+    def stream_gone(c)
+      st = c.stream
+      c.stream = nil
+      @stream_conns.delete(c)
+      st.abort if st && !st.done
+    end
+
+    # From the tick: streams whose wait is over get pumped at the end of
+    # this pass.
+    #: (Integer) -> void
+    def stream_tick(now)
+      @stream_conns.each do |c|
+        st = c.stream
+        cork(c) if st && !st.busy && !c.write_wait && !st.done && st.ready?(now)
       end
     end
 
@@ -858,6 +974,7 @@ module Facet
 
     def close(c)
       return unless live?(c)
+      stream_gone(c) unless c.stream.nil?
       @conns.remove(c.fd)
       @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
@@ -896,6 +1013,8 @@ module Facet
       @next_tick = now + 100
       hub_tick unless @hub.nil?
       el_tick(now) if @el
+      stream_tick(now) unless @stream_conns.empty?
+      Facet.cable_db_poll(self, now) if $facet_cable_db && @id == 0 # broadcasts from other servers (Solid Cable style)
       Telemetry.tick(now) if $facet_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
       if sec != @date_sec
@@ -969,6 +1088,9 @@ module Facet
         end
         if c.write_wait
           doomed << c if idle > @cfg.write_timeout_ms
+        elsif !c.stream.nil?
+          # a streamed body waiting for its producer is not an idle client
+          doomed << c unless @accepting
         elsif c.inbuf.empty?
           doomed << c if idle > @cfg.keepalive_timeout_ms || !@accepting
         else
@@ -1243,6 +1365,7 @@ module Facet
 
     #: (String, String) -> void
     def cable_deliver(stream, payload)
+      Facet.live_deliver(stream, payload) if $facet_live # streaming actions subscribed to it (facet/controller/streaming)
       st = cable_stream(stream)
       return if st.nil?
       @work += st.size

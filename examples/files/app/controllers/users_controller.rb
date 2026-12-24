@@ -79,6 +79,8 @@ class UsersController < ApplicationController
     p = params.require(:user)
     file = p.file(:avatar)
     @user.avatar.attach(file) if file
+    sid = file ? "" : p[:avatar].to_s # a direct upload's signed blob id
+    @user.avatar.attach(signed_id: sid) unless sid.empty?
     @user.photos.attach_all(p.files(:photos))
   end
 end

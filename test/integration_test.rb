@@ -195,6 +195,67 @@ class RoutingAndControllersTest < Minitest::Test
     assert JSON.parse(r.body)["posts"] >= 2
   end
 
+  def test_around_action_wraps_the_chain
+    r = http("GET", "/around")
+    assert_equal 200, r.status
+    assert_equal %w[first timed:in inner action], JSON.parse(r.body)["trail"]
+    assert_equal "first,timed:in,inner,action,after,timed:out", r.headers["x-trail"]
+  end
+
+  def test_around_action_that_does_not_yield_halts
+    r = http("GET", "/around/guarded")
+    assert_equal 403, r.status
+    assert_equal({ "halted" => true }, JSON.parse(r.body))
+    # no inner, action or after; the outer around still finishes
+    assert_equal "first,timed:in,timed:out", r.headers["x-trail"]
+    r = http("GET", "/around/guarded?ok=1")
+    assert_equal 200, r.status
+    assert_equal "first,timed:in,inner,action,after,timed:out", r.headers["x-trail"]
+  end
+
+  def test_around_action_wraps_the_implicit_render
+    r = http("GET", "/around/plain")
+    assert_equal 204, r.status
+    assert_equal "first,timed:in,inner,plain,after,timed:out", r.headers["x-trail"]
+  end
+
+  def test_subdomain_constraints_fall_through
+    assert_equal "admin area (admin)", http("GET", "/where", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/where", headers: { "Host" => "www.example.com" }).body
+    assert_equal "public site", http("GET", "/where").body
+    # a dynamic route: subdomain and segment constraints together
+    assert_equal "item 7 for admin", http("GET", "/items/7", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/items/abc", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/items/7", headers: { "Host" => "example.com" }).body
+  end
+
+  def test_lambda_constraint
+    assert_equal "beta", http("GET", "/beta", headers: { "X-Beta" => "1" }).body
+    assert_equal "public site", http("GET", "/beta").body
+  end
+
+  def test_header_based_api_versions
+    assert_equal 1, JSON.parse(http("GET", "/items").body)["version"] # the default
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "X-API-Version" => "2" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "Accept" => "application/vnd.blog.v2+json" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "Accept" => "application/json; version=2" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items?api_version=2").body)["version"]
+    assert_equal 1, JSON.parse(http("GET", "/items", headers: { "X-API-Version" => "1" }).body)["version"]
+    assert_equal 404, http("GET", "/items", headers: { "X-API-Version" => "9" }).status
+  end
+
+  def test_signed_urls
+    url = http("GET", "/signed/link/5").body
+    assert_match %r{\A/signed/5\?x=1&expires=\d+&signature=\h{64}\z}, url
+    assert_equal "signed 5", http("GET", url).body
+    assert_equal 403, http("GET", url.sub("/signed/5", "/signed/6")).status, "another id"
+    assert_equal 403, http("GET", url.sub("x=1", "x=2")).status, "another parameter"
+    assert_equal 403, http("GET", url.sub(/expires=\d+/) { |m| "expires=#{m[8..].to_i + 1000}" }).status, "a longer expiry"
+    assert_equal 403, http("GET", "/signed/5?x=1").status, "no signature"
+    expired = http("GET", "/signed/link/5?ttl=-5").body
+    assert_equal 403, http("GET", expired).status, "expired"
+  end
+
   def test_head_has_no_body
     r = http("HEAD", "/posts/1")
     assert_equal 200, r.status

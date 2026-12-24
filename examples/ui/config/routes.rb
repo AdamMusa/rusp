@@ -2,6 +2,7 @@ Facet.routes do
   root "pages#home"
   get "/helpers", to: "pages#helpers"
   get "/i18n", to: "pages#i18n"
+  get "/importmap", to: "pages#importmap"
   get "/live", to: "pages#live"
   post "/live/bump", to: "pages#bump"
   post "/mail", to: "pages#mail"

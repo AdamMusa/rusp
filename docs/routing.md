@@ -83,8 +83,54 @@ scope "/api", constraints: { id: /\d+/ } do ... end
 
 A constraint costs nothing for routes that have none; for a route that
 has one, the path is split and the pattern run only when that route is
-the match. Request-based constraints (subdomain, a lambda over the
-request) are not supported: check them in a `before_action`.
+the match.
+
+Request constraints, as in Rails, with the same fall-through to the next
+route of the same verb and path:
+
+```ruby
+constraints(subdomain: "admin") do                   # admin.example.com
+  get "/", to: "admin/dashboard#show"
+end
+root "pages#home"                                    # every other host
+
+get "/beta", to: "beta#show", constraints: ->(req) { req["x-beta"] == "1" }
+get "/items/:id", to: "items#show", constraints: { subdomain: /\Aadm/, id: /\d+/ }
+scope "/shop", constraints: { domain: "example.org" } do ... end
+
+class StaffOnly < Facet::RouteConstraint             # Rails' matches?(request) objects
+  def matches?(request) = request["x-staff-token"] == ENV["STAFF_TOKEN"]
+end
+constraints(StaffOnly.new) { get "/staff", to: "staff#index" }
+```
+
+`subdomain:`, `host:` and `domain:` take a String (equal) or a Regexp;
+`request.subdomain` is Rails' (`"a.b"` for a.b.example.com, `""` for
+example.com, localhost or an IP; `FACET_TLD_LENGTH=2` for
+example.co.uk), `request.domain` too. A lambda gets the request. Objects
+subclass `Facet::RouteConstraint` (Spinel compiles calls to known
+classes). The check runs only when the matched route has a request
+constraint (one boolean test per request otherwise); `facet routes`
+lists the constraints.
+
+### API versions in headers
+
+```ruby
+api_version 2 do                       # V2::PostsController
+  resources :posts
+end
+api_version 1, default: true do        # V1::PostsController, and requests that name no version
+  resources :posts
+end
+```
+
+A request asks for a version with `X-API-Version: 2` (`header:` names
+another), `Accept: application/vnd.myapp.v2+json` or `Accept:
+application/json; version=2`, or `?api_version=2` (`param:`). Routes
+of another version fall through to the next declaration of the same path;
+a version no block declares is a 404. `module:` changes the controller
+module (default `v2`), `path:` adds a path prefix, `as:` a helper
+prefix.
 
 ## Concerns
 

@@ -379,6 +379,7 @@ module Facet
       req = parser.parse(wire_in, 0)
       raise AssertionFailed, "the test built a request the parser refused (status #{parser.status}): #{head.inspect}" if req.nil?
       res = Facet::APP.call(req)
+      res.materialize_stream unless res.stream.nil? # a streamed body, run to its end
       out = +"".b
       res.write_to(out, DATE_LINES, true, verb == "HEAD")
       tr = TestResponse.new(out, verb == "HEAD")

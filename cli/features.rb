@@ -21,11 +21,16 @@ module FacetCLI
   # (so file:line messages stay right): `soft_deletes` -> a default scope.
   #: (String) -> String
   def self.expand_model_macros(src)
-    return src unless src.include?("soft_deletes")
+    return src unless src.include?("soft_deletes") || src.include?("has_rich_text")
     out = +""
     src.each_line do |line|
       col = soft_deletes_column(line.chomp)
-      if col.nil?
+      rt = line.match(/\A(\s*)has_rich_text\s+:(\w+)\s*(#.*)?\z/)
+      if rt
+        # has_rich_text :body -- the column keeps HTML, sanitized on assignment
+        # (Facet::RichText; the editor is f.rich_text_area)
+        out << "#{rt[1]}normalizes :#{rt[2]}, with: ->(html) { Facet::RichText.sanitize(html) }\n"
+      elsif col.nil?
         out << line
       else
         indent = line[/\A\s*/].to_s

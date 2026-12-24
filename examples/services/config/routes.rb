@@ -10,6 +10,7 @@ Facet.routes do
   get "/passwords/:token/edit", to: "passwords#edit", as: "edit_password"
   patch "/passwords/:token", to: "passwords#update"
 
+  resources :articles, only: [:new, :create, :show]
   resources :posts do
     resources :comments, only: [:create]
   end
@@ -27,6 +28,9 @@ Facet.routes do
     post "/demo/make_admin", to: "demo#make_admin"
     get "/demo/instrumented", to: "demo#instrumented"
     post "/demo/batch", to: "demo#batch"
+    post "/demo/chain", to: "demo#chain"
+    get "/demo/chain/:id", to: "demo#chain_status"
+    get "/demo/inbound", to: "demo#inbound"
     get "/demo/batch/:id", to: "demo#batch_status"
     post "/demo/batch/:id/cancel", to: "demo#batch_cancel"
     post "/demo/hook", to: "demo#hook"

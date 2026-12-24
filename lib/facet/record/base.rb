@@ -56,6 +56,12 @@ module Facet
     DB.kind == 0 && !DB.readonly?
   end
 
+  # Several databases (config/database.yml with named entries,
+  # connects_to): facet/record/multi_db routes each statement to its
+  # database and sets this. A one-database app pays one global test per
+  # statement.
+  $facet_multi_db = false
+
   module DB
     @@conn = nil
     @@pid = 0
@@ -178,6 +184,7 @@ module Facet
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       return DB.remote_execute(sql, binds) if DB.kind > 0
       DB.end_read if @@read_txn # (it may write)
@@ -220,6 +227,7 @@ module Facet
     # Schema lookups (PRAGMA, sqlite_master): not counted in query_count.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.schema_query(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       return DB.remote_execute(sql, binds) if DB.kind > 0
       synchronize { conn.execute(sql, binds) }
     end
@@ -227,6 +235,7 @@ module Facet
     # Runs `sql` with `binds` and yields the bound, prepared statement for
     # the caller to step and read; the statement is reset afterwards.
     def self.query(sql, binds)
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       synchronize do
@@ -296,6 +305,7 @@ module Facet
 
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
@@ -331,6 +341,7 @@ module Facet
     end
 
     def self.table_exists?(table)
+      DB.route_table(table.to_s) if $facet_multi_db
       return table_names.include?(table.to_s) if DB.kind > 0
       !schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table.to_s]).empty?
     end
@@ -356,6 +367,7 @@ module Facet
     # unless requires_new: true.)
     def self.transaction(&block)
       synchronize do
+        slot = DB.slot_index # (several databases: statements in the block may route elsewhere)
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
@@ -370,14 +382,17 @@ module Facet
         begin
           result = block.call
         rescue Rollback
+          DB.swap_to(slot) if $facet_multi_db
           @@depth = depth
           rollback_level(c, depth)
           return nil
         rescue StandardError
+          DB.swap_to(slot) if $facet_multi_db
           @@depth = depth
           rollback_level(c, depth)
           raise
         end
+        DB.swap_to(slot) if $facet_multi_db
         @@depth = depth
         if depth == 0
           DB.exec_on(c, "COMMIT")
@@ -445,6 +460,37 @@ module Facet
       "\"" + n.to_s.gsub("\"", "\"\"") + "\""
     end
 
+    # Routing between databases: facet/record/multi_db replaces these.
+    #: (String, Array[untyped]) -> void
+    def self.route(sql, binds)
+      nil
+    end
+
+    #: (String) -> void
+    def self.route_table(table)
+      nil
+    end
+
+    # Before a transaction: the database it belongs to (a model's, the one
+    # connected_to names, else the primary).
+    def self.route_tx
+      nil
+    end
+
+    def self.route_model(klass)
+      nil
+    end
+
+    #: () -> Integer
+    def self.slot_index
+      0
+    end
+
+    #: (Integer) -> void
+    def self.swap_to(i)
+      nil
+    end
+
     def self.quote(v)
       if v.nil? then "NULL"
       elsif v == true then DB.kind == 1 ? "TRUE" : "1"
@@ -459,6 +505,7 @@ module Facet
   # transaction (raising Facet::Rollback in it is swallowed there and
   # rolls nothing back), unless requires_new: true makes it a savepoint.
   def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+    DB.route_tx if $facet_multi_db
     if DB.in_transaction? && !requires_new
       begin
         return block.call
@@ -1540,6 +1587,7 @@ module Facet
     end
 
     def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+      DB.route_model(self) if $facet_multi_db
       Facet.transaction(requires_new: requires_new, &block)
     end
 
