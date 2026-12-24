@@ -419,6 +419,8 @@ stays in as the percentage grows, and no actor is never in it); the
 resolver block; the default. Overrides live in `facet_features` (a
 framework migration) and so hold across workers, restarts and deploys.
 Each check is one indexed query; `feature_active?` memoizes per request.
+Nothing is cached in a worker's memory, so recycled or restarted workers
+never see stale flags.
 An undeclared flag raises (typos fail loudly). Resolver results are not
 stored: a resolver should be cheap and deterministic.
 

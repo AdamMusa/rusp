@@ -141,6 +141,10 @@ requests pay nothing for the feature. While the file exists:
   secret, 12 hours) and redirects to `/`: you can check the site before
   bringing it back.
 
+The state is the file, not worker memory: a worker that is forked later
+(a restart, or an idle worker recycled by the supervisor) picks it up within
+a second too.
+
 Use it around a migration that the old code cannot run against: `down`,
 deploy and migrate, `up`. Background jobs keep running.
 
