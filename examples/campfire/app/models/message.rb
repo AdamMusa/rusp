@@ -50,7 +50,34 @@ class Message < ApplicationRecord
     !attachment.nil?
   end
 
+  # A message just posted: no boosts yet; its author and room are in hand.
+  def fresh!(creator_record, room_record)
+    @fresh = true
+    @known_creator = creator_record
+    @known_room = room_record
+  end
+
+  def fresh?
+    @fresh == true
+  end
+
+  def known_creator
+    @known_creator
+  end
+
+  def known_room
+    @known_room
+  end
+
   def plain_text_body
+    pt = @plain_text
+    return pt if pt
+    pt = compute_plain_text
+    @plain_text = pt
+    pt
+  end
+
+  def compute_plain_text
     t = PlainText.from_html(body_html)
     return t unless t.empty?
     a = attachment
@@ -122,6 +149,7 @@ class Message < ApplicationRecord
       end
       Facet::DB.execute("INSERT INTO message_search_index(rowid, body) VALUES (?, ?)", [msg.id, msg.plain_text_body])
       Facet::DB.execute("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, room.id])
+      msg.fresh!(creator, room)
       cutoff = Clock.db(Time.now.to_i - Membership::CONNECTION_TTL)
       Facet::DB.execute("UPDATE memberships SET unread_at = ?, updated_at = ? WHERE room_id = ? AND user_id <> ? AND unread_at IS NULL " \
                         "AND (involvement IS NULL OR involvement <> 'invisible') AND (connected_at IS NULL OR connected_at < ?)",

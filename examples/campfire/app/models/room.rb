@@ -8,7 +8,7 @@ class Room < ApplicationRecord
   CLOSED = "Rooms::Closed"
   DIRECT = "Rooms::Direct"
 
-  scope :ordered_by_name, -> { order("LOWER(name)") }
+  scope :ordered_by_name, -> { order(Arel.sql("LOWER(name)")) }
 
   has_many :memberships, dependent: :delete_all
   has_many :messages

@@ -13,7 +13,7 @@ class User < ApplicationRecord
 
   after_create :grant_membership_to_open_rooms
 
-  scope :ordered, -> { order("LOWER(name)") }
+  scope :ordered, -> { order(Arel.sql("LOWER(name)")) }
 
   def initials
     name.to_s.scan(/\b\w/).join

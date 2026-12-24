@@ -12,7 +12,8 @@ class Facet::Controller
     key = m.id.to_s + ":" + m.updated_at.to_s
     hit = MESSAGE_FRAGMENTS[key]
     return Facet.raw(hit) if hit
-    creator = m.creator
+    creator = m.known_creator
+    creator = m.creator if creator.nil?
     html = creator.nil? ? unrenderable_message_html : build_message_html(m, creator)
     if $campfire_fragment_bytes > 32 * 1024 * 1024
       MESSAGE_FRAGMENTS.clear
@@ -52,7 +53,8 @@ class Facet::Controller
     s << "            <h3 class=\"message__heading\">\n              <span class=\"message__author\" title=\"" << Facet.escape_html(creator.title) << "\">\n"
     s << "                <strong data-reply-target=\"author\">" << Facet.escape_html(creator.name.to_s) << "</strong>\n              </span>\n"
     s << "              <a target=\"_top\" class=\"message__permalink\" href=\"" << permalink << "\">" << local_datetime_tag(m.created_at, "time", "message__timestamp").to_s << "</a>\n"
-    room = m.room
+    room = m.known_room
+    room = m.room if room.nil?
     room_name = room.nil? ? "" : (room.direct? ? room.display_name(0) : room.name.to_s)
     s << "              <span class=\"message__room\">\n                <a target=\"_top\" data-reply-target=\"link\" href=\"" << permalink << "\">" << Facet.escape_html(room_name) << "</a>\n              </span>\n            </h3>\n"
     s << message_actions_html(m, dom, id, room_id, permalink)
@@ -104,7 +106,7 @@ class Facet::Controller
     s = +"          <turbo-frame id=\"boosting_" << dom << "\">\n  <div class=\"boosts flex flex-wrap align-center gap full-width\" style=\"--column-gap: 0.4ch; --row-gap: 0\"\n" \
          "      data-controller=\"turbo-streaming\" data-action=\"turbo:submit-start->turbo-streaming#unsubscribe\">\n"
     s << "    <div class=\"flex-inline flex-wrap gap\" id=\"boosts_" << dom << "\" data-turbo-streaming-target=\"container\">\n      "
-    Boost.where(message_id: m.id).order(:created_at, :id).to_a.each { |b| s << boost_html(b, m) }
+    Boost.where(message_id: m.id).order(:created_at, :id).to_a.each { |b| s << boost_html(b, m) } unless m.fresh?
     s << "\n    </div>\n\n    <turbo-frame id=\"new_boost_" << dom << "\">\n      <div class=\"flex-inline message__boost-inline\" data-controller=\"soft-keyboard\">\n"
     s << "        <a class=\"boost__action txt-small btn\" action=\"soft-keyboard#open\" href=\"/messages/" << id << "/boosts/new\">\n          " << img("boost.svg", 20).to_s <<
       "\n          <span class=\"for-screen-reader\">Add a boost</span>\n</a>      </div>\n</turbo-frame>  </div>\n</turbo-frame>\n"

@@ -35,12 +35,11 @@ module MessageBroadcasts
     end
   end
 
-  # Room::PushMessageJob, enqueued only when some subscription could get it.
+  # Room::PushMessageJob sends Web Push (VAPID-signed, aes128gcm) to the
+  # members involved in everything (or mentioned) who are not looking at the
+  # room. Facet has no Web Push client yet, so nothing is sent: push
+  # subscriptions are stored and listed, not delivered to.
   def self.push_later(room, message)
-    cutoff = Clock.db(Time.now.to_i - Membership::CONNECTION_TTL)
-    n = Facet::DB.value("SELECT COUNT(*) FROM push_subscriptions s JOIN memberships m ON m.user_id = s.user_id WHERE m.room_id = ? AND m.user_id <> ? " \
-                        "AND m.involvement IN ('everything', 'mentions') AND (m.connected_at IS NULL OR m.connected_at < ?)",
-                        [room.id, message.creator_id, cutoff])
-    PushMessageJob.perform_later("room_id" => room.id.to_i, "message_id" => message.id.to_i) if n.to_i > 0
+    nil
   end
 end
