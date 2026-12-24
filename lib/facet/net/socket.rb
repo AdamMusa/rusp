@@ -155,6 +155,21 @@ module Facet
       long facet_dbn_read_res(void) { return facet_dbn_res; }
 
       long facet_dbn_close(long fd) { return close((int)fd); }
+
+      /* Integers as wire bytes (one String each, :binstr): big-endian
+         (PostgreSQL) when big, else little-endian (MySQL); n bytes. */
+      static char facet_dbn_int_buf[8];
+      const char *facet_dbn_int_bytes(long v, long n, long big) {
+        unsigned long u = (unsigned long)v;
+        if (n < 1) n = 1;
+        if (n > 8) n = 8;
+        for (long i = 0; i < n; i++) {
+          unsigned char c = (unsigned char)((u >> (8 * i)) & 255);
+          facet_dbn_int_buf[big ? n - 1 - i : i] = (char)c;
+        }
+        sp_ffi_bin_len = (int)n;
+        return facet_dbn_int_buf;
+      }
     C
 
     ffi_func :facet_dbn_tcp, [:str, :long, :long], :long, blocking: true
@@ -164,6 +179,7 @@ module Facet
     ffi_func :facet_dbn_write, [:long, :str, :long, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_alive, [:long], :long
     ffi_func :facet_dbn_close, [:long], :long
+    ffi_func :facet_dbn_int_bytes, [:long, :long, :long], :binstr
   end
 
   # A blocking, buffered client socket: the transport both adapters share.
@@ -386,8 +402,10 @@ module Facet
       out
     end
 
+    # (in C: one String, where the byte loop below made one per byte)
     #: (Integer, Integer) -> String
     def self.le(v, n)
+      return DBNet.facet_dbn_int_bytes(v, n, 0) if n <= 8 && v >= -0x8000000000000000 && v <= 0x7fffffffffffffff
       out = "".b
       x = v
       i = 0

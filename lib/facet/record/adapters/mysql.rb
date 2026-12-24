@@ -52,6 +52,9 @@ module Facet
          consumed), 5 a value only Ruby decodes (not consumed), 6 out of
          memory. facet_my_seq: the sequence id of the last packet read. */
       static long facet_my_stop_v, facet_my_need_v, facet_my_seq_v, facet_my_same_v;
+      /* The packet that ended the rows (stop 2): 0 nothing in it, 1 an EOF
+         (status), 2 an OK (status, affected rows, insert id). */
+      static long facet_my_eofkind_v, facet_my_status_v, facet_my_changes_v, facet_my_lastid_v;
       static long facet_my_u16(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8); }
       static long facet_my_u24(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8) | ((long)p[2] << 16); }
       static uint32_t facet_my_u32(const unsigned char *p) {
@@ -267,7 +270,26 @@ module Facet
           if (len >= 0xffffff) { facet_my_stop_v = 4; return pos; }
           if (end - pos < 4 + len) { facet_my_need_v = 4 + len; facet_my_stop_v = 1; return pos; }
           const unsigned char *m = b + pos + 4;
-          if (len == 0 || m[0] == 0xfe || m[0] == 0xff) { facet_my_stop_v = 4; return pos; }
+          if (len > 0 && m[0] == 0xfe && len < 0xffffff) {
+            /* the EOF (or, with CLIENT_DEPRECATE_EOF, OK) that ends the
+               rows: its status (and an OK's counts), as eof_status reads it */
+            facet_my_eofkind_v = 0;
+            if (len >= 7 && len != 5) {
+              long p = 1, ch = 0, id = 0;
+              if (!facet_my_lenenc(m, len, &p, &ch) || !facet_my_lenenc(m, len, &p, &id) || p + 2 > len) {
+                facet_my_stop_v = 4; return pos;
+              }
+              facet_my_changes_v = ch; facet_my_lastid_v = id; facet_my_status_v = facet_my_u16(m + p);
+              facet_my_eofkind_v = 2;
+            } else if (len >= 5) {
+              facet_my_status_v = facet_my_u16(m + 3);
+              facet_my_eofkind_v = 1;
+            }
+            facet_my_seq_v = b[pos + 3];
+            facet_my_stop_v = 2;
+            return pos + 4 + len;
+          }
+          if (len == 0 || m[0] == 0xff) { facet_my_stop_v = 4; return pos; }
           int r = facet_my_row(h, m, len, n);
           if (r == -2) { facet_my_stop_v = 5; return pos; }
           if (r <= 0) { facet_my_stop_v = r == 0 ? 3 : 6; return pos; }
@@ -279,6 +301,10 @@ module Facet
       long facet_my_need(void) { return facet_my_need_v; }
       long facet_my_seq(void) { return facet_my_seq_v; }
       long facet_my_same(void) { return facet_my_same_v; }
+      long facet_my_eofkind(void) { return facet_my_eofkind_v; }
+      long facet_my_status(void) { return facet_my_status_v; }
+      long facet_my_changes(void) { return facet_my_changes_v; }
+      long facet_my_lastid(void) { return facet_my_lastid_v; }
     C
 
     ffi_func :facet_my_cols, [:long, :str, :long, :long, :long, :long], :long
@@ -287,6 +313,10 @@ module Facet
     ffi_func :facet_my_need, [], :long
     ffi_func :facet_my_seq, [], :long
     ffi_func :facet_my_same, [], :long
+    ffi_func :facet_my_eofkind, [], :long
+    ffi_func :facet_my_status, [], :long
+    ffi_func :facet_my_changes, [], :long
+    ffi_func :facet_my_lastid, [], :long
   end
 
   module MySQL
@@ -526,6 +556,15 @@ module Facet
       #: (Integer, String) -> void
       def command(cmd, arg)
         @seq = 0
+        n = arg.bytesize + 1
+        if n < 0xffffff
+          # one packet: the header (length, sequence 0) then the command
+          data = Wire.le(n, 4)
+          data << cmd.chr << (arg.encoding == Encoding::BINARY ? arg : arg.b)
+          @seq = 1
+          @sock.send_bytes(data)
+          return nil
+        end
         write_packet(cmd.chr.b + arg.b)
         nil
       end
@@ -1196,7 +1235,20 @@ module Facet
             @seq = (MyNative.facet_my_seq + 1) & 255
           end
           stop = MyNative.facet_my_stop
-          if stop == 1
+          if stop == 2
+            # the EOF/OK after the rows, read in C (as eof_status reads it)
+            k = MyNative.facet_my_eofkind
+            if k == 2
+              @changes = MyNative.facet_my_changes
+              id = MyNative.facet_my_lastid
+              @last_id = id if id > 0
+            end
+            if k > 0
+              @status = MyNative.facet_my_status
+              @in_txn = (@status & SERVER_STATUS_IN_TRANS) != 0
+            end
+            return nil
+          elsif stop == 1
             sock.fill_to(MyNative.facet_my_need)
           elsif stop == 3
             sock.shut

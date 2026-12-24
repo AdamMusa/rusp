@@ -938,6 +938,8 @@ module Facet
       # server-side statement (PostgreSQL name / MySQL id), parameter types,
       # column types and flags (OIDs, or MySQL type codes and flags).
       attr_accessor :rname, :rid, :rnparams, :rready, :rtranslated, :rcount
+      # PostgreSQL: the start of the statement's Bind message (made once).
+      attr_accessor :rhead
       attr_reader :rparams, :rctypes, :rcflags
 
       #: (String, String) -> Facet::SQLite::Statement
@@ -952,6 +954,7 @@ module Facet
         @remote = true
         @rtranslated = translated
         @rname = ""
+        @rhead = "".b
         @rid = 0
         @rnparams = -1
         @rready = false

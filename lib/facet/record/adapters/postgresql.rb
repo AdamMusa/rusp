@@ -283,6 +283,10 @@ module Facet
       end
     end
 
+    # The end of every Bind (no result format codes: all text), then
+    # Execute (unnamed portal, all rows) and Sync.
+    EXEC_SYNC = (Wire.be16(0) + "E".b + Wire.be32(9) + 0.chr + Wire.be32(0) + "S".b + Wire.be32(4)).freeze
+
     class Connection < RemoteBase
       # @rbs @sock: Facet::DBSocket
       # @rbs @params: Hash[String, String]
@@ -295,6 +299,7 @@ module Facet
         @backend_pid = 0
         @tag = ""
         @sock = DBSocket.new(-1, 1000)
+        @wbuf = "".b
         connect_now
       end
 
@@ -675,6 +680,7 @@ module Facet
         end
         raise err if err
         st.rname = name
+        st.rhead = "".b
         st.rnparams = params.size
         st.remote_columns(names)
         i = 0
@@ -699,9 +705,17 @@ module Facet
         if binds.size != n
           raise SQLError.new("PostgreSQL: the statement takes #{n} bind values, #{binds.size} given: #{st.sql[0, 200]}", 25)
         end
-        msg = "".b
-        body = "".b
-        body << 0.chr << st.rname.b << 0.chr << Wire.be16(0) << Wire.be16(n)
+        # Bind (unnamed portal, the statement, text parameters, text
+        # results), Execute, Sync: one write
+        head = st.rhead
+        if head.empty?
+          head = "".b
+          head << 0.chr << st.rname.b << 0.chr << Wire.be16(0) << Wire.be16(n)
+          st.rhead = head
+        end
+        body = @wbuf
+        body.clear
+        body << head
         types = st.rparams
         i = 0
         while i < n
@@ -713,10 +727,8 @@ module Facet
           end
           i += 1
         end
-        body << Wire.be16(0)
-        msg << "B".b << Wire.be32(body.bytesize + 4) << body
-        msg << "E".b << Wire.be32(9) << 0.chr << Wire.be32(0)
-        msg << "S".b << Wire.be32(4)
+        msg = "B".b
+        msg << Wire.be32(body.bytesize + 6) << body << EXEC_SYNC
         @sock.send_bytes(msg)
         st.remote_begin
         err = read_rows(st)
