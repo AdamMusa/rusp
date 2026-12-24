@@ -203,7 +203,7 @@ module Facet
       loc = (locale || self.locale).to_s
       tm = Facet.to_time(value)
       return "" if tm.nil?
-      date_only = !value.is_a?(Time) && !value.to_s.match?(/\d:\d/)
+      date_only = !value.is_a?(Time) && !Facet.digit_colon_digit?(value.to_s)
       f = format.to_s
       unless f.include?("%")
         f = lookup(loc, (date_only ? "date.formats." : "time.formats.") + f) || lookup(loc, "time.formats.default").to_s
@@ -215,17 +215,42 @@ module Facet
       l(value, format: format, locale: locale)
     end
 
-    # strftime with the names (%B %b %A %a %p) taken from the locale.
+    # strftime with the names (%B %b %A %a %p) taken from the locale. Each
+    # directive (/%[-_0^#]?[a-zA-Z%]/) is found by a byte scan; text
+    # between directives is copied as is.
     def self.strftime(tm, fmt, loc)
-      fmt.gsub(/%[-_0^#]?[a-zA-Z%]/) do |d|
-        c = d[d.length - 1].to_s
-        if c == "B" then lookup(loc, "date.month_names.#{tm.month}") || tm.strftime(d)
-        elsif c == "b" then lookup(loc, "date.abbr_month_names.#{tm.month}") || tm.strftime(d)
-        elsif c == "A" then lookup(loc, "date.day_names.#{tm.wday}") || tm.strftime(d)
-        elsif c == "a" then lookup(loc, "date.abbr_day_names.#{tm.wday}") || tm.strftime(d)
-        elsif c == "p" then lookup(loc, tm.hour < 12 ? "time.am" : "time.pm") || tm.strftime(d)
-        else tm.strftime(d)
+      n = fmt.bytesize
+      out = String.new(capacity: n + 32)
+      out.force_encoding(fmt.encoding)
+      i = 0
+      pos = fmt.byteindex("%", 0)
+      while pos
+        j = pos + 1
+        c = fmt.getbyte(j).to_i
+        j += 1 if c == 45 || c == 95 || c == 48 || c == 94 || c == 35 # - _ 0 ^ #
+        e = fmt.getbyte(j).to_i
+        if j < n && ((e >= 97 && e <= 122) || (e >= 65 && e <= 90) || e == 37)
+          out << fmt.byteslice(i, pos - i).to_s
+          out << I18n.directive(tm, fmt.byteslice(pos, j + 1 - pos).to_s, e, loc)
+          i = j + 1
+          pos = fmt.byteindex("%", i)
+        else
+          pos = fmt.byteindex("%", pos + 1)
         end
+      end
+      out << fmt.byteslice(i, n - i).to_s
+      out
+    end
+
+    # One strftime directive d whose last byte is c.
+    #: (Time, String, Integer, String) -> String
+    def self.directive(tm, d, c, loc)
+      if c == 66 then lookup(loc, "date.month_names.#{tm.month}") || tm.strftime(d)              # B
+      elsif c == 98 then lookup(loc, "date.abbr_month_names.#{tm.month}") || tm.strftime(d)      # b
+      elsif c == 65 then lookup(loc, "date.day_names.#{tm.wday}") || tm.strftime(d)              # A
+      elsif c == 97 then lookup(loc, "date.abbr_day_names.#{tm.wday}") || tm.strftime(d)         # a
+      elsif c == 112 then lookup(loc, tm.hour < 12 ? "time.am" : "time.pm") || tm.strftime(d)    # p
+      else tm.strftime(d)
       end
     end
   end
@@ -238,9 +263,70 @@ module Facet
   def self.to_time(v)
     return v if v.is_a?(Time)
     return Time.at(v).utc if v.is_a?(Integer)
-    m = v.to_s.match(/(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d)(?::(\d\d))?)?/)
-    return nil unless m
-    Time.utc(m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i)
+    f = Facet.scan_datetime(v.to_s, false)
+    return nil if f.nil?
+    Time.utc(f[0], f[1], f[2], f[3], f[4], f[5])
+  end
+
+  #: (String, Integer, Integer) -> bool
+  def self.digits?(s, at, k)
+    j = 0
+    while j < k
+      c = s.getbyte(at + j).to_i
+      return false if c < 48 || c > 57
+      j += 1
+    end
+    true
+  end
+
+  #: (String, Integer, Integer) -> Integer
+  def self.digits_at(s, at, k)
+    v = 0
+    j = 0
+    while j < k
+      v = v * 10 + s.getbyte(at + j).to_i - 48
+      j += 1
+    end
+    v
+  end
+
+  # The leftmost date in s, as a byte scan for what
+  #   /(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d)(?::(\d\d))?)?/  (need_seconds false)
+  #   /(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/           (need_seconds true)
+  # match: [year, month, day, hour, min, sec] (0 for a part not there), or nil.
+  #: (String, bool) -> Array[Integer]?
+  def self.scan_datetime(s, need_seconds)
+    n = s.bytesize
+    p = 0
+    while p + 10 <= n
+      if Facet.digits?(s, p, 4) && s.getbyte(p + 4) == 45 && Facet.digits?(s, p + 5, 2) && s.getbyte(p + 7) == 45 &&
+         Facet.digits?(s, p + 8, 2)
+        sep = s.getbyte(p + 10).to_i
+        timed = p + 16 <= n && (sep == 32 || sep == 84) && Facet.digits?(s, p + 11, 2) && s.getbyte(p + 13) == 58 &&
+                Facet.digits?(s, p + 14, 2)
+        secs = timed && p + 19 <= n && s.getbyte(p + 16) == 58 && Facet.digits?(s, p + 17, 2)
+        if !need_seconds || secs
+          return [Facet.digits_at(s, p, 4), Facet.digits_at(s, p + 5, 2), Facet.digits_at(s, p + 8, 2),
+                  timed ? Facet.digits_at(s, p + 11, 2) : 0, timed ? Facet.digits_at(s, p + 14, 2) : 0,
+                  secs ? Facet.digits_at(s, p + 17, 2) : 0]
+        end
+      end
+      p += 1
+    end
+    nil
+  end
+
+  # Does s hold a digit, ":" and a digit in a row (/\d:\d/)?
+  #: (String) -> bool
+  def self.digit_colon_digit?(s)
+    i = s.byteindex(":", 1)
+    while i
+      a = s.getbyte(i - 1).to_i
+      b = s.getbyte(i + 1).to_i
+      return true if a >= 48 && a <= 57 && b >= 48 && b <= 57
+      i = s.byteindex(":", i + 1)
+    end
+    false
   end
 
   # Built-in English defaults (as rails-i18n's en.yml); an app's

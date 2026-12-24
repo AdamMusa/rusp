@@ -86,4 +86,60 @@ class ViewSupportTest < Facet::TestCase
     assert_equal "caf%C3%A9%20au%20lait%3B%25", Facet::Cookies.escape("caf\u00e9 au lait;%")
     assert_equal Facet::Cookies.escape_bytes("a#b$c&d"), Facet::Cookies.escape("a#b$c&d")
   end
+
+  def regexp_datetime(s, need_seconds)
+    m = need_seconds ? s.match(/(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/) : s.match(/(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d)(?::(\d\d))?)?/)
+    return nil unless m
+    [m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i]
+  end
+
+  def regexp_strftime(tm, fmt, loc)
+    fmt.gsub(/%[-_0^#]?[a-zA-Z%]/) do |d|
+      c = d[d.length - 1].to_s
+      if c == "B" then Facet::I18n.lookup(loc, "date.month_names.#{tm.month}") || tm.strftime(d)
+      elsif c == "b" then Facet::I18n.lookup(loc, "date.abbr_month_names.#{tm.month}") || tm.strftime(d)
+      elsif c == "A" then Facet::I18n.lookup(loc, "date.day_names.#{tm.wday}") || tm.strftime(d)
+      elsif c == "a" then Facet::I18n.lookup(loc, "date.abbr_day_names.#{tm.wday}") || tm.strftime(d)
+      elsif c == "p" then Facet::I18n.lookup(loc, tm.hour < 12 ? "time.am" : "time.pm") || tm.strftime(d)
+      else tm.strftime(d)
+      end
+    end
+  end
+
+  def test_date_scans_match_the_regexps
+    ["2026-12-22", "2026-12-22 10:05:00", "2026-12-22T10:05", "x2026-12-22 10:05:07y", "12026-1-22", "2026-12-2",
+     "2026-12-22 10:5", "2026-12-22 10:05:0", "on 2026-12-22T23:59:58Z", "", "10:05", "1:2", "a:b", "2026-12-22  10:05:00",
+     "99999-12-22 10:05:00", "2026-12-221 10:05"].each do |s|
+      assert_equal regexp_datetime(s, false), Facet.scan_datetime(s, false), s
+      assert_equal regexp_datetime(s, true), Facet.scan_datetime(s, true), s
+      assert_equal s.match?(/\d:\d/), Facet.digit_colon_digit?(s), s
+    end
+    chars = "0123456789-: Tx"
+    srand(11)
+    3000.times do
+      s = +""
+      rand(24).times { s << chars[rand(chars.size)].to_s }
+      assert_equal regexp_datetime(s, false), Facet.scan_datetime(s, false), s
+      assert_equal regexp_datetime(s, true), Facet.scan_datetime(s, true), s
+      assert_equal s.match?(/\d:\d/), Facet.digit_colon_digit?(s), s
+    end
+    assert_equal Time.utc(2026, 12, 22, 10, 5, 0), Facet.to_time("2026-12-22 10:05:00")
+    assert_nil Facet.to_time("no date")
+  end
+
+  def test_localized_strftime_matches_the_regexp
+    tm = Time.utc(2026, 12, 22, 15, 4, 5)
+    ["%Y-%m-%d", "%B %-d, %Y", "%a, %d %b %Y %H:%M:%S %z", "%A %-d %B", "%I:%M %p", "100%", "%%", "%-", "%_d", "%^a",
+     "%#b", "% d", "%", "plain", "", "caf\u00e9 %B", "%0d %-H"].each do |f|
+      assert_equal regexp_strftime(tm, f, "en"), Facet::I18n.strftime(tm, f, "en"), f
+    end
+    chars = "%-_0^#aAbBpdYmHMSz x"
+    srand(5)
+    1000.times do
+      f = +""
+      rand(10).times { f << chars[rand(chars.size)].to_s }
+      assert_equal regexp_strftime(tm, f, "en"), Facet::I18n.strftime(tm, f, "en"), f
+    end
+    assert_equal "December 22, 2026", Facet::I18n.l("2026-12-22", format: :long)
+  end
 end

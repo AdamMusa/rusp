@@ -791,9 +791,9 @@ module Facet
     end
 
     def time_ago_in_words(ts)
-      m = ts.to_s.match(/(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/)
-      return "" unless m
-      t = Time.utc(m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i)
+      f = Facet.scan_datetime(ts.to_s, true)
+      return "" if f.nil?
+      t = Time.utc(f[0], f[1], f[2], f[3], f[4], f[5])
       secs = (Time.now - t).to_i
       if secs < 60 then "less than a minute"
       elsif secs < 3600 then pluralize(secs / 60, "minute")
