@@ -503,8 +503,11 @@ module Facet
           Native.facet_close(fd)
           next
         end
-        track(Connection.new(fd, now))
-        Native.facet_watch(@pfd, fd, 0)
+        c = Connection.new(fd, now)
+        track(c)
+        # The kernel can refuse the registration (out of memory with
+        # 100k+ sockets): a connection the poller never reports would hang.
+        close(c) if Native.facet_watch(@pfd, fd, 0) < 0
       end
     end
 
@@ -689,11 +692,8 @@ module Facet
     def write_blocked(c, nobufs)
       return if c.write_wait
       c.write_wait = true
-      if nobufs
-        @nobufs.push(c)
-      else
-        Native.facet_watch(@pfd, c.fd, 1)
-      end
+      # (A refused registration is retried from the tick, like ENOBUFS.)
+      @nobufs.push(c) if nobufs || Native.facet_watch(@pfd, c.fd, 1) < 0
     end
 
     # Ten times a second: writes that met ENOBUFS go again.
@@ -1506,8 +1506,9 @@ module Facet
             Native.facet_close(fd)
             next
           end
-          track(Connection.new(fd, now))
-          Native.facet_watch(@pfd, fd, 0)
+          c = Connection.new(fd, now)
+          track(c)
+          close(c) if Native.facet_watch(@pfd, fd, 0) < 0 # (see accept_all)
           @el_quiet_until = now + 300
         end
       end
