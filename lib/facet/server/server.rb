@@ -314,6 +314,9 @@ module Facet
       # worker drains and exits instead of serving on unsupervised, holding
       # the port a restarted server needs.
       @master = config.workers > 0 && id == 0 ? Native.facet_getppid : 0
+      # A forked worker under a niced parent: back to the parent's priority
+      # (see Native.facet_restore_priority).
+      Native.facet_restore_priority if @master > 1 && !Native::INTERPRETED
       $facet_loop = self if id == 0
     end
 
