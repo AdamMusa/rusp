@@ -118,3 +118,11 @@ module Facet
     end
   end
 end
+
+# Rails' names for the controller base class, so
+# `class ApplicationController < ActionController::Base` reads as written
+# (`facet build` already treats both as controller roots).
+module ActionController
+  Base = Facet::Controller
+  API = Facet::Controller
+end

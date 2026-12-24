@@ -19,6 +19,7 @@ module AdapterChecks
     when "job_done" then { "done" => JobLog.where(message: id).exists? }
     when "columns" then columns
     when "injection" then injection
+    when "search" then search
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -263,5 +264,30 @@ module AdapterChecks
   def self.columns
     h = Book.columns_hash
     { "names" => Book.column_names, "types" => h.keys.sort.map { |k| k + ":" + h[k].type.to_s }, "isbn" => Book.column_names.include?("isbn") }
+  end
+
+  # Full-text search: FTS5, PostgreSQL text search or MySQL FULLTEXT.
+  def self.search
+    u = uid
+    a = Author.create!(name: "Search #{u}")
+    k = "zq#{u}" # a word only these books have
+    Book.create!(author: a, title: "Espresso grinder #{k}", notes: "burr mills for coffee", in_print: true)
+    Book.create!(author: a, title: "Roasting coffee #{k}", notes: "beans and heat", in_print: false)
+    Book.create!(author: a, title: "Ceremonial teapots #{k}", notes: "leaves and water", in_print: true)
+    { "coffee" => first_words(Book.search("coffee #{k}")),
+      "both" => first_words(Book.search("grinder coffee #{k}")),
+      "prefix" => first_words(Book.search("espr #{k}", prefix: true)),
+      "no_prefix" => first_words(Book.search("espr #{k}")),
+      "scoped" => first_words(Book.in_print.search("coffee #{k}")),
+      "hostile" => first_words(Book.search("(coffee)':*&| #{k}\"*!")),
+      "empty" => Book.search("  ").count,
+      "first" => Book.search("grinder #{k}").limit(1).pluck(:title).first.to_s.split(" ").first.to_s }
+  end
+
+  def self.first_words(rel)
+    out = [""]
+    out.clear
+    rel.pluck(:title).each { |t| out << t.to_s.split(" ").first.to_s }
+    out.sort
   end
 end

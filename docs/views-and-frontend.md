@@ -164,6 +164,33 @@ reads the two attributes by name from each record's attribute table (or
 uses `[label, value]` pairs), without reflection. `multipart: true` sets
 the form's enctype; parsing multipart bodies is the request layer's job.
 
+
+### Rich text
+
+```ruby
+class Article < ApplicationRecord
+  has_rich_text :content          # a text column holding HTML
+end
+```
+
+```erb
+<%= stylesheet_link_tag "facet-rich-text" %><%= javascript_include_tag "facet-rich-text" %>
+<%= f.rich_text_area :content, placeholder: "Write something" %>
+<%= rich_text @article.content %>
+```
+
+Action Text's everyday use, without its separate table: `has_rich_text`
+makes the column's HTML pass the sanitizer's allowlist on every
+assignment (Rails' `sanitize` defaults: no scripts, event handlers or
+`javascript:` URLs), so what is stored is safe to render;
+`rich_text(html)` sanitizes again on the way out and marks it safe.
+`rich_text_area` is a toolbar (bold, italic, heading, lists, quote, code,
+link, undo) over a contenteditable area that keeps the form's field in
+step (`facet-rich-text.js`, a few dozen lines, embedded only when a view
+uses it); without JavaScript it is a textarea of the HTML. Not built in:
+Trix's attachments inside the text (attach files to the record instead)
+and its editing features beyond those buttons.
+
 ## i18n
 
 ```yaml
@@ -401,6 +428,41 @@ class UserMailerPreview < Facet::MailerPreview
 end
 ```
 
+### Inbound email (Action Mailbox)
+
+```ruby
+# config/app.rb
+Facet.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
+Facet.mailbox_routing("billing@example.com", to: :billing)
+Facet.mailbox_routing(:all, to: :catch_all)
+
+# app/mailboxes/support_mailbox.rb
+class SupportMailbox < Facet::Mailbox
+  def process
+    bounce_with "empty" if mail.text_body.strip.empty?
+    Ticket.create!(subject: mail.subject, from: mail.from.first, body: mail.text_body)
+    mail.attachments.each { |a| ... }          # a.filename, a.content_type, a.body
+  end
+end
+```
+
+Mail arrives through the relay ingress, as Rails' `relay` does: your MTA
+(Postfix's pipe, Exim, a provider's forwarding) POSTs the raw message
+(`Content-Type: message/rfc822`) to `/facet/mailbox/relay` with HTTP
+Basic `actionmailbox` / `FACET_MAILBOX_PASSWORD`. The message is stored
+in `facet_inbound_emails` (with its Message-ID and a status) and routed
+in the job runner (queue `mailboxes`): the first route matching a To, Cc,
+Delivered-To or X-Original-To address wins. Statuses: `pending`,
+`processing`, `delivered`, `bounced` (no route, or `bounce_with`),
+`failed` (the mailbox raised; the job is retried). `mail` is a
+`Facet::InboundMail`: `subject`, `from`/`to`/`cc`/`recipients`,
+`message_id`, `text_body`, `html_body`, `attachments`, `mail["header"]`.
+The parser handles folded headers, nested multipart, base64 and
+quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
+ISO-8859-1. `Facet::InboundEmail.receive(raw)` feeds one from code. The
+provider-specific ingresses (Mailgun, Postmark, SendGrid JSON) are not
+built in: point their raw-MIME forwarding at the relay.
+
 ## Assets
 
 Every file in `public/` is embedded in the binary under its name and under
@@ -410,6 +472,48 @@ with `Cache-Control: public, max-age=31536000, immutable`; the plain name
 keeps working with a one-hour cache. HTML files, `robots.txt` and
 `favicon.ico` are not fingerprinted. `facet.js` (and the vendored Turbo)
 are embedded only when the app uses them.
+
+### JavaScript: import maps
+
+Rails 8's default, importmap-rails, with no Node and no bundler: the
+browser loads ES modules, and an import map tells it where each bare name
+lives.
+
+```ruby
+# config/importmap.rb
+pin "application"                                    # app/javascript/application.js
+pin "@hotwired/turbo", to: "turbo.min.js"            # vendor/javascript/, or Facet's own Turbo 8
+pin "chart", to: "https://cdn.jsdelivr.net/npm/chart.js@4/+esm", preload: false
+pin_all_from "app/javascript/controllers", under: "controllers"
+```
+
+```erb
+<%# app/views/layouts/application.html.erb, in <head> %>
+<%= javascript_importmap_tags %>          <%# or javascript_importmap_tags "admin" %>
+```
+
+```js
+// app/javascript/application.js
+import "@hotwired/turbo"
+import { greet } from "controllers/hello"   // app/javascript/controllers/hello.js
+```
+
+`facet build` reads config/importmap.rb, embeds every file under
+`app/javascript/` and `vendor/javascript/` at `/assets/<path>` (and its
+fingerprinted name), and writes the map with the fingerprinted URLs, so a
+deploy invalidates exactly the modules that changed. The helper writes
+`<script type="importmap">`, a `<link rel="modulepreload">` for each pin
+(not for `preload: false`), and `<script type="module">import
+"application"</script>`; with a nonce-based Content-Security-Policy all
+three carry the response's nonce. `pin_all_from` names modules by their
+path under the directory (`controllers/hello`; an `index.js` takes the
+directory's name). A pin that names a file Facet cannot find stops the
+build. Pins to URLs go into the map as they are; vendoring a package is
+copying its ES module build into `vendor/javascript/`.
+
+Bundling (one file from many, TypeScript, JSX) is not built in, as it is
+not in Rails 8: run esbuild or Bun yourself into `public/` or
+`vendor/javascript/`.
 
 ## Under Spinel
 

@@ -1,0 +1,7 @@
+<%= stylesheet_link_tag "facet-rich-text" %>
+<%= javascript_include_tag "facet-rich-text" %>
+<%= form_with model: @article, url: "/articles" do |f| %>
+  <%= f.text_field :title %>
+  <%= f.rich_text_area :content, placeholder: "Write something" %>
+  <%= f.submit "Publish" %>
+<% end %>

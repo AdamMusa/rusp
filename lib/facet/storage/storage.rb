@@ -138,6 +138,12 @@ module Facet
       nil
     end
 
+    # A presigned PUT for a direct upload (facet/storage/s3 redefines it).
+    #: (String, Integer, String, String) -> String
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
+      raise Error, "no remote storage service"
+    end
+
     # A short-lived direct URL of the stored bytes (presigned).
     def self.remote_url(key, expires_in, disposition, content_type)
       ""
@@ -452,8 +458,12 @@ module Facet
 
     # avatar.attach(uploaded_file) / avatar.attach(data: bytes, filename: "a.png")
     # Replaces (and purges) whatever was attached before.
-    def attach(file = nil, data: nil, filename: nil, content_type: nil)
-      b = if file
+    # attach(uploaded_file) / attach(data: bytes, filename:, content_type:) /
+    # attach(signed_id: params[:user][:avatar]) (a direct upload's blob)
+    def attach(file = nil, data: nil, filename: nil, content_type: nil, signed_id: nil)
+      b = if !signed_id.nil?
+            Blob.find_signed!(signed_id.to_s)
+          elsif file
             Blob.create_from_upload(file)
           else
             Blob.create_from_bytes(data.to_s, (filename || "file").to_s, content_type.to_s)
@@ -558,8 +568,12 @@ module Facet
     end
 
     # photos.attach(uploaded_file) / photos.attach(data: bytes, filename: "a.png")
-    def attach(file = nil, data: nil, filename: nil, content_type: nil)
-      b = if file
+    # attach(uploaded_file) / attach(data: bytes, filename:, content_type:) /
+    # attach(signed_id: params[:user][:avatar]) (a direct upload's blob)
+    def attach(file = nil, data: nil, filename: nil, content_type: nil, signed_id: nil)
+      b = if !signed_id.nil?
+            Blob.find_signed!(signed_id.to_s)
+          elsif file
             Blob.create_from_upload(file)
           else
             Blob.create_from_bytes(data.to_s, (filename || "file").to_s, content_type.to_s)
@@ -643,6 +657,10 @@ module Facet
 
     #: (Facet::Request) -> Facet::Response?
     def call(request)
+      if $facet_direct_uploads && request.request_method == "PUT" && request.path.start_with?(DirectUploads::PUT_PREFIX)
+        return DirectUploads.put(request) # facet/storage/direct_uploads (the disk service)
+      end
+      return nil if request.path == DirectUploads::PATH # the route (DirectUploadsController)
       r = Response.new
       unless request.get? || request.head?
         r.status = 405
@@ -715,3 +733,5 @@ module Facet
 
   APP.hook = StorageHook.new
 end
+
+require_relative "direct_uploads"

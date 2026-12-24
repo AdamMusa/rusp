@@ -169,6 +169,31 @@ module Facet
       "#{loc[0]}://#{loc[1]}#{loc[2]}?#{query}&X-Amz-Signature=" + S3.signature(S3.secret_key, date, S3.region, sts)
     end
 
+    # A presigned PUT for a direct upload: the signature covers the content
+    # type and the SHA-256 checksum header, so S3 takes only those bytes.
+    #: (String, Integer, String, String) -> String
+    def self.presigned_put_url(key, expires_in, content_type, checksum_b64, now: nil)
+      loc = S3.locate(key)
+      t = now.nil? ? Time.now : now
+      amzdate = S3.amz_date(t)
+      date = amzdate[0, 8].to_s
+      scope = "#{date}/#{S3.region}/s3/aws4_request"
+      q = Params.table
+      q["X-Amz-Algorithm"] = "AWS4-HMAC-SHA256"
+      q["X-Amz-Credential"] = S3.access_key + "/" + scope
+      q["X-Amz-Date"] = amzdate
+      q["X-Amz-Expires"] = [[expires_in.to_i, 1].max, 604_800].min.to_s
+      q["X-Amz-SignedHeaders"] = "content-type;host;x-amz-checksum-sha256"
+      query = q.keys.sort.map { |k| S3.uri_encode(k, true) + "=" + S3.uri_encode(q[k].to_s, true) }.join("&")
+      h = Params.table
+      h["content-type"] = content_type
+      h["host"] = loc[1]
+      h["x-amz-checksum-sha256"] = checksum_b64
+      creq = S3.canonical("PUT", loc[2], query, h, "UNSIGNED-PAYLOAD")
+      sts = "AWS4-HMAC-SHA256\n#{amzdate}\n#{scope}\n" + S3.hex_sha256(creq[0])
+      "#{loc[0]}://#{loc[1]}#{loc[2]}?#{query}&X-Amz-Signature=" + S3.signature(S3.secret_key, date, S3.region, sts)
+    end
+
     def self.request(verb, key, body, extra)
       loc = S3.locate(key)
       payload_hash = S3.hex_sha256(body)
@@ -238,6 +263,10 @@ module Facet
 
     def self.remote_delete(key)
       S3.delete(key)
+    end
+
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
+      S3.presigned_put_url(key, expires_in, content_type, checksum_b64)
     end
 
     def self.remote_url(key, expires_in, disposition, content_type)

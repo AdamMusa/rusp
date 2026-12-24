@@ -51,6 +51,17 @@ end
 Only the SHA-256 digest of a token is stored (`api_tokens`, a framework
 migration); comparison is constant-time; `last_used_at` is kept.
 
+## Versioning
+
+By path (`namespace :v1`, `scope "/v2", module: "v2"`) or by header:
+
+```ruby
+api_version 2 do resources :posts end               # X-API-Version: 2, Accept: ...vnd.app.v2+json, ?api_version=2
+api_version 1, default: true do resources :posts end
+```
+
+See [routing.md](routing.md#api-versions-in-headers).
+
 ## Rate limiting
 
 ```ruby

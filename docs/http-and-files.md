@@ -111,6 +111,38 @@ user.photos.each { |blob| blob.url }
 * Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 
+### Direct uploads
+
+```ruby
+# config/app.rb
+Facet.direct_uploads max_size: 100 * 1024 * 1024
+```
+
+```erb
+<%= javascript_include_tag "facet-direct-upload" %>        <%# in the layout %>
+<%= f.file_field :avatar, direct_upload: true %>
+```
+
+```ruby
+sid = params.require(:user)[:avatar].to_s                   # the blob's signed id
+@user.avatar.attach(signed_id: sid) unless sid.empty?
+```
+
+Active Storage's direct uploads: on submit, `facet-direct-upload.js`
+hashes each file (SHA-256, in the browser), asks `POST
+/facet/storage/direct_uploads` (CSRF-protected like any form post) for a
+blob, PUTs the bytes where the answer says, and submits the form with the
+blob's signed id in place of the file. With S3 the PUT goes straight to
+the bucket: a presigned URL (10 minutes) whose signature covers the
+content type and the `x-amz-checksum-sha256` header, so S3 refuses any
+other bytes. On the disk service it goes to
+`/facet/storage/direct/<signed token>`, which checks the size and the
+SHA-256 (blobs are content-addressed: the key is the digest) before
+keeping anything; its size is bounded by `FACET_MAX_BODY_BYTES` too.
+`Blob#signed_id` / `Facet::Blob.find_signed` are the signed references
+(HMAC, keyed from SECRET_KEY_BASE); a forged one is a 404. Events on the
+input: `direct-upload:start`, `direct-upload:end`, `direct-upload:error`.
+
 ## S3 and S3-compatible storage
 
 ```ruby
@@ -172,6 +204,37 @@ in a hook is a 500. `app/middleware/` is loaded before `config/app.rb`;
 with no middleware a request pays one empty-array check. For per-controller
 logic, use `before_action`.
 
+## Controller callbacks
+
+```ruby
+class OrdersController < ApplicationController
+  prepend_before_action :start_clock             # ahead of everything declared so far
+  before_action :set_order, only: [:show, :update]
+  around_action :in_transaction, only: [:create, :update]
+  after_action :tag_response
+  skip_before_action :require_authentication, only: [:show]   # also skip_after_action, skip_around_action
+
+  private
+
+  def in_transaction
+    Order.transaction do
+      yield                                      # later callbacks, the action, its render
+    end
+  end
+end
+```
+
+Rails' semantics: the chain runs in declaration order (a parent's
+callbacks first, prepended ones ahead); a `before_action` that renders or
+redirects halts it; an `around_action` runs the rest of the chain where it
+yields, and one that does not yield halts it (code after an inner halt
+still runs in the arounds that did yield); `after_action`s run when the
+action finished without halting. Inside arounds the implicit render
+(`posts#index` renders `posts/index`) happens before the after callbacks.
+`facet build` numbers each class's callbacks and arounds and calls them
+through a `case` over integers; each route's chain is resolved at boot. A
+route with no around pays one empty-array check.
+
 ## Content negotiation
 
 ```ruby
@@ -206,7 +269,88 @@ send_file "/srv/files/manual.pdf", disposition: "inline"
 
 `send_data` and `send_file` honour Range (206/416) and If-None-Match
 (304). `send_file` reads only the requested range from disk, sets
-Last-Modified, and answers 404 if the file is missing.
+Last-Modified, and answers 404 if the file is missing. A file (or range)
+larger than 512 KB is not read into memory: the event loop sends it in
+256 KB pieces as the socket drains (`Facet::FileStream`), so a slow
+download holds one piece, not the file. Active Storage blob URLs go the
+same way.
+
+## Streaming responses
+
+```ruby
+class EventsController < ApplicationController
+  include ActionController::Live                 # or Facet::Streaming
+
+  def ticker                                     # server-sent events
+    sse = Facet::SSE.new(response.stream, event: "tick", retry: 2000)
+    10.times do |i|
+      sse.write({ n: i })                        # event: tick\ndata: {"n":0}\n\n
+      sleep 1                                    # the event loop serves others meanwhile
+    end
+  ensure
+    sse&.close
+  end
+
+  def feed                                       # broadcasts as events
+    sse = Facet::SSE.new(response.stream)
+    sse.each_message("notifications:#{current_user.id}", heartbeat: 15) do |payload|
+      sse.write(payload, event: "notification")
+    end
+  end
+
+  def log                                        # plain chunks
+    response.headers["Content-Type"] = "text/plain"
+    response.stream.write "starting\n"
+    Import.each_step { |s| response.stream.write "#{s}\n" }
+  ensure
+    response.stream.close
+  end
+
+  def export                                     # Rails 7.1's send_stream
+    send_stream(filename: "notes.csv") do |stream|
+      stream.write "id,title\n"
+      Note.find_each { |n| stream.write "#{n.id},#{n.title}\n" }
+    end
+  end
+end
+```
+
+Rails runs a Live action on a thread of its own and Laravel's
+`response()->stream` holds a PHP worker; Facet runs the action on a fiber
+of the event loop that took the request, so a thousand open event streams
+cost a thousand small fiber stacks, not a thousand threads, and never
+block the loop:
+
+* The first `write` (or `sleep`, or wait) commits the head: status,
+  headers and the session/flash cookies as they are then, with
+  `Transfer-Encoding: chunked` (an HTTP/1.0 client gets a body that ends
+  with the connection), `Cache-Control: no-cache`, the security headers.
+  A render after that is a double render. An action of a Live controller
+  that never writes (a redirect, a render, a halting `before_action`) is an
+  ordinary response, and an exception before the first write an ordinary
+  500 or `rescue_from`.
+* `write` buffers; when 64 KB wait that the socket has not taken, the
+  fiber yields and resumes once it has (backpressure: a slow client holds
+  the producer back, not memory). `sleep n` in a Live controller yields to
+  the loop and resumes after n seconds (to the loop's 100 ms tick).
+* `response.stream.subscribe("name")` and `receive(timeout:)` (or
+  `Facet::SSE#each_message`) wait for broadcasts: `Facet.broadcast`,
+  `broadcast_*_to` (Turbo Streams), Action Cable's, from any worker, a job
+  or a runner (through the cross-worker hub).
+* When the client disconnects, the pending `write`, `sleep` or `receive`
+  raises `Facet::ClientDisconnected` (ActionController::Live's
+  `ClientDisconnected`), so `ensure` blocks run; an error after the head
+  is logged and the body cut short (no last chunk).
+* Server-sent event fields: `event:`, `id:`, `retry:` per stream or per
+  write; data split on newlines; CR/LF in an event name or id removed.
+  `sse.comment("x")` writes a keep-alive comment.
+* Only apps whose code names `ActionController::Live`, `Facet::Streaming`,
+  `Facet::SSE` or `send_stream` compile it. For every other response the
+  loop pays one nil check (`Response#stream`).
+
+Limits: with `FACET_THREADS` > 1, broadcasts reach streams on the
+worker's first loop at once and on its others within the 100 ms tick. A
+stream holds its request's uploads only until the first yield.
 
 ## Responses and redirects
 
@@ -219,6 +363,24 @@ Last-Modified, and answers 404 if the file is missing.
   `/\host` tricks and non-http schemes such as `javascript:`. Pass
   `allow_other_host: true` when you mean it. `redirect_back` uses the
   Referer only when it's this site.
+
+## Signed URLs
+
+```ruby
+url = signed_url(unsubscribe_path(user), expires_in: 7 * 86_400)   # controllers, views, mailers: Facet.signed_url
+# => "/users/5/unsubscribe?expires=1798704000&signature=9f2c..."
+
+class UnsubscribesController < ApplicationController
+  require_valid_signature only: [:show]      # 403 unless the URL is signed and not expired
+end
+request_signature_valid?                     # the same test, by hand
+```
+
+Laravel's `URL::temporarySignedRoute` and `hasValidSignature`: an
+HMAC-SHA256 (keyed from SECRET_KEY_BASE; SECRET_KEY_BASE_FALLBACKS still
+verify) over the path and query up to `signature`, so changing the path,
+a parameter or the expiry breaks it. No table, no session; the host is
+not signed. Without `expires_in:` the link does not expire.
 
 ## Request details
 
@@ -357,10 +519,7 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   before the app sees it. Large uploads therefore cost that much memory
   per in-flight request. Only the multipart parser moves large parts to
   temp files.
-* **Streaming responses.** A response body is one string. `send_file`
-  reads the whole file unless the request has a Range header.
 * Multiple byte ranges in one request (`multipart/byteranges`). Facet
   answers these with the whole body, which RFC 9110 allows.
-* Direct (browser-to-bucket) uploads, mirrors, and analyzers (image
-  dimensions, video previews). Uploads to S3 go through the app.
+* Mirrors and analyzers (image dimensions, video previews).
 * Variants are made synchronously in the worker that serves them.
