@@ -101,6 +101,8 @@ module FacetCLI
   # Per model, what a streamed template loop may read (compile_attributes
   # fills it, stream_views reads it): "Model|col:slot:bool;...|assoc:Target;...".
   STREAM_FACTS = [""]
+  # The C functions of compiled streamed rows (stream_loop), for build/views.rb.
+  STREAM_ROWS = [""]
   # Of those, the ones that make sense in a non-output tag (`<% ... do %>`).
   STATEMENT_BLOCK_HELPERS = %w[content_for cache slot]
   RUBY_WORDS = %w[if unless else elsif end do while until for in and or not then case when begin rescue ensure
@@ -450,6 +452,7 @@ module FacetCLI
   # and anything inherited from elsewhere are never streamed; neither is a
   # variable the templates or helpers use anywhere else.
   def self.stream_views
+    STREAM_ROWS.clear
     return 0 unless File.exist?("build/views.rb") && !STREAM_FACTS.empty?
     src = File.read("build/views.rb")
     lines = src.lines
@@ -482,6 +485,19 @@ module FacetCLI
       end
       out << line
       i += 1
+    end
+    unless STREAM_ROWS.empty?
+      # the compiled rows: C functions over Facet's SQLite and buffer helpers
+      mod = +"# Compiled streamed rows (`facet build`, stream_loop).\nmodule FacetRows\n  ffi_source <<~'C'\n"
+      mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *facet_out_handle(const char *dst);\n    extern char *facet_out_at(void *h);\n"
+      mod << "    extern char *facet_out_need(void *h, char *w, long more);\n    extern void facet_out_done(void *h, char *end);\n"
+      mod << "    extern char *facet_row_cell(void *h, char *w, long st, int col);\n    extern char *facet_row_slice(void *h, char *w, long st, int col, long a, long b);\n"
+      mod << "    extern int facet_row_has(long st, int idcol);\n    #endif\n"
+      STREAM_ROWS.each { |f| f.each_line { |fl| mod << "    " << fl } }
+      mod << "  C\n"
+      STREAM_ROWS.each_index { |k| mod << "  ffi_func :facet_row_#{k}, [:ptr, :long], :long\n" }
+      mod << "end\n\n"
+      out = mod + out
     end
     File.write("build/views.rb", out) if n > 0
     n
@@ -529,7 +545,9 @@ module FacetCLI
     end
     at = own.size
     heads = gen_strings
+    idpos = gen_strings
     assocs.each_with_index do |a, ai|
+      idpos << at.to_s
       idslot = stream_slot(model, a + ".id")
       return "" if idslot.empty?
       list = [idslot.split(":")[0].to_i]
@@ -551,10 +569,19 @@ module FacetCLI
     code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, [#{assocs.map(&:dump).join(", ")}], [#{own.join(", ")}], [#{heads.join(", ")}])\n"
     code << "    if #{rs}\n"
     code << "    #{rs}.each_row do |__st|\n"
+    # each piece: its generic code and, when a compiled row can write it,
+    # its C ("" when not: a boolean, an expression); a run of pieces with a
+    # cell becomes one C function (facet_row_N), the generic code its
+    # fallback
+    gen = gen_strings
+    cpart = gen_strings
     ei = 0
     body.each do |l|
       if l.start_with?("    __o << \"")
-        code << l
+        gen << l
+        lit = stream_c_literal(l.strip.delete_prefix("__o << "))
+        n = lit[0].to_i
+        cpart << (n == 0 ? "" : "  if (!(w = facet_out_need(h, w, #{n}))) return -1;\n  memcpy(w, \"#{lit[1]}\", #{n});\n  w += #{n};\n")
         next
       end
       e = exprs[ei].to_s
@@ -563,25 +590,128 @@ module FacetCLI
       pr = r.empty? ? nil : pos[r]
       sm = e.match(/\A#{var}\.(\w+)\.to_s\[(\d+), *(\d+)\]\z/)
       ps = sm ? pos[sm[1].to_s] : nil
-      if ps && ps[2].to_s == "-1" && ps[1].to_s != "1"
+      if ps && ps[2].to_s == "-1" && ps[1].to_s != "1" && sm[2].to_s.size <= 9 && sm[3].to_s.size <= 9
         # var.col.to_s[a, b]: the slice written from the cell in place
-        code << "    __st.html_slice_into(__o, #{ps[0]}, #{sm[2]}, #{sm[3]})\n"
+        gen << "    __st.html_slice_into(__o, #{ps[0]}, #{sm[2]}, #{sm[3]})\n"
+        cpart << "  if (!(w = facet_row_slice(h, w, st, #{ps[0]}, #{sm[2]}L, #{sm[3]}L))) return -1;\n"
       elsif pr
         if pr[1].to_s == "1"
-          code << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(pr, rs)})))\n"
+          gen << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(pr, rs)})))\n"
+          cpart << ""
         elsif pr[2].to_s != "-1"
-          code << "    #{rs}.html_into(__o, __st, #{pr[2]}, #{pr[0]})\n"
+          gen << "    #{rs}.html_into(__o, __st, #{pr[2]}, #{pr[0]})\n"
+          cpart << "  if (!facet_row_has(st, #{idpos[pr[2].to_i]})) return -1;\n  if (!(w = facet_row_cell(h, w, st, #{pr[0]}))) return -1;\n"
         else
-          code << "    __st.html_into(__o, #{pr[0]})\n"
+          gen << "    __st.html_into(__o, #{pr[0]})\n"
+          cpart << "  if (!(w = facet_row_cell(h, w, st, #{pr[0]}))) return -1;\n"
         end
       else
         rewritten = +""
         stream_scan(e, var, gen_strings, rewritten, model, pos, rs)
-        code << "    Facet.out_into(__o, (#{rewritten}))\n"
+        gen << "    Facet.out_into(__o, (#{rewritten}))\n"
+        cpart << ""
       end
+    end
+    i = 0
+    while i < gen.size
+      if cpart[i].to_s.empty?
+        code << gen[i].to_s
+        i += 1
+        next
+      end
+      j = i
+      cells = 0
+      while j < gen.size && !cpart[j].to_s.empty?
+        cells += 1 unless gen[j].to_s.start_with?("    __o << ")
+        j += 1
+      end
+      if cells == 0 || j - i < 2
+        (i...j).each { |x| code << gen[x].to_s }
+      else
+        fname = "facet_row_#{STREAM_ROWS.size}"
+        f = +"long #{fname}(const char *dst, long st) {\n#ifdef SP_RUNTIME_H\n  void *h = facet_out_handle(dst);\n  if (!h) return -1;\n  char *w = facet_out_at(h);\n"
+        (i...j).each { |x| f << cpart[x].to_s }
+        f << "  facet_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;\n  return -1;\n#endif\n}\n"
+        STREAM_ROWS << f
+        code << "    if __st.remote? || FacetRows.#{fname}(__o, __st.handle) < 0\n"
+        (i...j).each { |x| code << gen[x].to_s }
+        code << "    end\n"
+      end
+      i = j
     end
     code << "    end\n    else\n"
     code
+  end
+
+  # A dumped literal ("...", as String#dump writes it) as the contents of
+  # a C string literal: [byte length, text]. Bytes outside printable ASCII,
+  # and " \\ ?, are written as octal escapes.
+  def self.stream_c_literal(lit)
+    bytes = [0]
+    bytes.clear
+    i = 1
+    last = lit.bytesize - 1
+    while i < last
+      c = lit.getbyte(i).to_i
+      if c == 92
+        d = lit.getbyte(i + 1).to_i
+        if d == 117 # \uXXXX or \u{X...}
+          hex = ""
+          if lit.getbyte(i + 2) == 123
+            k = i + 3
+            k += 1 while lit.getbyte(k) != 125
+            hex = lit.byteslice(i + 3, k - i - 3).to_s
+            i = k + 1
+          else
+            hex = lit.byteslice(i + 2, 4).to_s
+            i += 6
+          end
+          cp = hex.to_i(16)
+          if cp < 0x80
+            bytes << cp
+          elsif cp < 0x800
+            bytes << (0xc0 | (cp >> 6)) << (0x80 | (cp & 0x3f))
+          elsif cp < 0x10000
+            bytes << (0xe0 | (cp >> 12)) << (0x80 | ((cp >> 6) & 0x3f)) << (0x80 | (cp & 0x3f))
+          else
+            bytes << (0xf0 | (cp >> 18)) << (0x80 | ((cp >> 12) & 0x3f)) << (0x80 | ((cp >> 6) & 0x3f)) << (0x80 | (cp & 0x3f))
+          end
+          next
+        end
+        if d == 120 # \xHH
+          bytes << lit.byteslice(i + 2, 2).to_s.to_i(16)
+          i += 4
+          next
+        end
+        v = case d
+            when 110 then 10
+            when 116 then 9
+            when 114 then 13
+            when 101 then 27
+            when 97 then 7
+            when 98 then 8
+            when 102 then 12
+            when 118 then 11
+            when 115 then 32
+            when 48 then 0
+            else d
+            end
+        bytes << v
+        i += 2
+      else
+        bytes << c
+        i += 1
+      end
+    end
+    text = +""
+    bytes.each do |b|
+      if b >= 32 && b < 127 && b != 34 && b != 92 && b != 63
+        text << b.chr
+      else
+        text << "\\" << b.to_s(8).rjust(3, "0")
+      end
+    end
+    [bytes.size.to_s, text]
   end
 
   # "slot:bool" of read `r` ("col" or "assoc.col") on `model`, "" when the

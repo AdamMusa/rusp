@@ -223,6 +223,66 @@ module Facet
         return (long)h->cap;
       }
 
+      /* Writing several values in one call (a compiled streamed row, see
+         facet_row_cell in the SQLite binding): the buffer's handle, a write
+         position, room for more at it (grown, doubling, keeping what was
+         written past len), and the end of what was written. Nothing past
+         len counts until facet_out_done, so a row abandoned half way leaves
+         the buffer as it was. NULL when dst is not a live buffer or it
+         cannot grow. */
+      void *facet_out_handle(const char *dst) { return (void *)facet_out_buffer(dst); }
+      char *facet_out_at(void *hv) {
+        sp_String *h = (sp_String *)hv;
+        return h->data + h->len;
+      }
+      char *facet_out_need(void *hv, char *w, long more) {
+        sp_String *h = (sp_String *)hv;
+        int64_t used = (int64_t)(w - h->data);
+        if (used + more < h->cap) return w;
+        if (!sp_fd_grow(h, used + more)) return NULL;
+        return h->data + used;
+      }
+      void facet_out_done(void *hv, char *end) {
+        sp_String *h = (sp_String *)hv;
+        facet_out_commit(h, (int64_t)(end - h->data));
+      }
+      /* src (n bytes) HTML-escaped at w; room for the escaped bytes is made
+         first (6 per byte when the buffer has it, else exactly). */
+      char *facet_out_html(void *hv, char *w, const char *src, long n) {
+        sp_String *h = (sp_String *)hv;
+        const unsigned char *p = (const unsigned char *)src;
+        size_t len = (size_t)n;
+        size_t i = facet_html_next(p, 0, len);
+        int64_t used = (int64_t)(w - h->data);
+        if (i == len) {
+          if (!(w = facet_out_need(h, w, n))) return NULL;
+          memcpy(w, src, len);
+          return w + len;
+        }
+        if (used + n * 6 >= h->cap) {
+          long extra = 0;
+          size_t k = i;
+          while (k < len) { extra += facet_html_extra[p[k]]; k = facet_html_next(p, k + 1, len); }
+          if (!(w = facet_out_need(h, w, n + extra))) return NULL;
+        }
+        size_t from = 0;
+        while (i < len) {
+          memcpy(w, src + from, i - from);
+          w += i - from;
+          switch (p[i]) {
+            case '&': memcpy(w, "&amp;", 5); w += 5; break;
+            case '<': memcpy(w, "&lt;", 4); w += 4; break;
+            case '>': memcpy(w, "&gt;", 4); w += 4; break;
+            case '"': memcpy(w, "&quot;", 6); w += 6; break;
+            default: memcpy(w, "&#39;", 5); w += 5; break;
+          }
+          from = i + 1;
+          i = facet_html_next(p, from, len);
+        }
+        memcpy(w, src + from, len - from);
+        return w + (len - from);
+      }
+
       /* Appends n bytes as they are; -1 when dst is not a live buffer. */
       long facet_raw_append(const char *dst, const char *src, long n) {
         sp_String *h = facet_out_buffer(dst);

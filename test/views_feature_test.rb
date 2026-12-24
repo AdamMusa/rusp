@@ -299,7 +299,7 @@ class HelpersTest < Minitest::Test
     refute_nil lists.call(streamed.body)
     assert_equal lists.call(plain.body), lists.call(streamed.body), "a loop streamed off the query writes what the records would"
     assert_includes streamed.body, "Ruby Handbook 39.5 2500000 2025 A &lt;b&gt;big&lt;/b&gt; book 1</li>"
-    assert_match(/<li>\d+ Games 2 SPINEL QUEST<\/li>/, streamed.body)
+    assert_match(/<li>\d+ · Games 2 SPINEL QUEST<\/li>/, streamed.body.dup.force_encoding("UTF-8"))
   end
 
   def test_text_helpers

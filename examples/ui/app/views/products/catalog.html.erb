@@ -1,10 +1,10 @@
 <ul id="rows">
 <% @rows.each do |p| -%>
-<li data-id="<%= p.id %>"><%= p.name %> <%= p.price %> <%= p.size_bytes %> <%= p.released_on.to_s[0, 4] %> <%= p.description %> <%= p.category_id %></li>
+<li data-id="<%= p.id %>">· <%= p.name %> <%= p.price %> <%= p.size_bytes %> <%= p.released_on.to_s[0, 4] %> <%= p.description %> <%= p.category_id %></li>
 <% end -%>
 </ul>
 <ul id="items">
 <% @items.each do |i| -%>
-<li><%= i.id %> <%= i.category.name %> <%= i.category.id %> <%= i.name.upcase %></li>
+<li><%= i.id %> · <%= i.category.name %> <%= i.category.id %> <%= i.name.upcase %></li>
 <% end -%>
 </ul>

@@ -263,23 +263,21 @@ module Facet
     #: (String, Facet::SQLite::Statement, Integer, Facet::JsonPlan) -> bool
     def self.json_cells_into(out, st, o, plan)
       slots = plan.slots
-      keys = plan.keys
-      enum_at = plan.enum_at
-      info = plan.info
+      ckeys = plan.cell_keys
+      plain = plan.plain_at
       i = 0
       n = slots.size
       while i < n
-        s = slots[i]
-        out << "," if i > 0
-        out << keys[i]
-        b = info.bool_at?(s)
-        if b || enum_at[i]
-          v = st.value(o + i)
-          v = Record.truthy?(v) if !v.nil? && b
-          v = plan.enums[i].label_for(v) if enum_at[i]
-          Facet.json_value_into(out, v)
+        if plain[i]
+          # the key ("," before all but the first) and the cell, in one call
+          st.json_kv_into(out, ckeys[i], o + i)
         else
-          st.json_into(out, o + i)
+          s = slots[i]
+          out << ckeys[i]
+          v = st.value(o + i)
+          v = Record.truthy?(v) if !v.nil? && plan.info.bool_at?(s)
+          v = plan.enums[i].label_for(v) if plan.enum_at[i]
+          Facet.json_value_into(out, v)
         end
         i += 1
       end
