@@ -146,11 +146,10 @@ SERVERS.each do |s|
   idle_fp = Mem.footprint_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
-      pids = tree(pid)
-      c0 = cpu_seconds(pids)
+      c0 = Mem.cpu_total(pid)
       out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
                       "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
-      c1 = cpu_seconds(tree(pid))
+      c1 = Mem.cpu_total(pid)
       m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
       raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
       reqs = m[1].to_i
@@ -175,11 +174,10 @@ SERVERS.each do |s|
   end
   HIGH.each do |conns|
     wait_time_wait(4000)
-    pids = tree(pid)
-    c0 = cpu_seconds(pids)
+    c0 = Mem.cpu_total(pid)
     out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", "/json",
                     "-c", conns.to_s, "-p", "1", "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
-    c1 = cpu_seconds(tree(pid))
+    c1 = Mem.cpu_total(pid)
     m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
     row = { server: s[:name], conns: conns, rps: -1, errors: 0, p50: "failed", p99: "failed", us_req: -1.0, user_us: -1.0 }
     if m && m[1].to_i > 0
