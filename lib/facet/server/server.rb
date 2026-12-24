@@ -767,6 +767,7 @@ module Facet
       hub_tick unless @hub.nil?
       el_tick(now) if @el
       stream_tick(now) unless @stream_conns.empty?
+      Facet.cable_db_poll(self, now) if $facet_cable_db && @id == 0 # broadcasts from other servers (Solid Cable style)
       Telemetry.tick(now) if $facet_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
       if sec != @date_sec

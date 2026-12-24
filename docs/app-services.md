@@ -115,6 +115,26 @@ runs as soon as the first job fails. Callback jobs receive the batch's
 the complete job. Retrying a dead job from the dashboard later does not
 change the counts.
 
+### Chains
+
+```ruby
+chain = Facet::Chain.new(args: { "podcast_id" => 7 })      # merged into every job's args
+          .add(ProcessPodcastJob, "step" => "process")
+          .add(OptimizePodcastJob)
+          .add(ReleasePodcastJob)
+          .on_failure(PodcastFailedJob)                     # gets "failed_job" and "chain_id"
+          .dispatch
+c = Facet::Chain.find(chain.id)
+c.position; c.total; c.status                               # "running", "finished", "failed"
+chain_id                                                    # inside a chained job
+```
+
+Laravel's `Bus::chain`: each job is enqueued only once the previous one
+succeeded (after its retries, as its class declares). When a job fails
+for good or is discarded, the chain stops (the rest never runs) and
+`on_failure` is enqueued. The chain is a row of `facet_chains`; the job
+runner enqueues the next step in the same transaction that advances it.
+
 ### Dashboard
 
 In development (or with `FACET_JOBS_DASHBOARD=1`; outside development it then needs HTTP Basic with `FACET_JOBS_PASSWORD`, else 403) the framework mounts:
@@ -343,6 +363,28 @@ Facet.allows?(:admin, user)
 * `facet build` generates `PostPolicy.policy_actions "update?", ...` and the
   `facet_query` dispatch from the public `...?` methods of each policy.
 
+## Broadcasts across servers (Solid Cable style)
+
+```ruby
+# config/app.rb
+Facet.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400
+```
+
+Within one machine a broadcast (`Facet.broadcast`, Turbo Stream and live
+component broadcasts, channels) reaches every worker through the
+shared-memory hub at once. With several servers behind a load balancer,
+the database adapter also writes each broadcast to `facet_cable_messages`
+in the app's database, and the first event loop of every worker reads the
+rows other servers wrote every `polling_interval` seconds (default 0.1;
+the loop's tick) and delivers them to its own subscribers: WebSockets,
+live components, server-sent event streams. A server's processes share an
+origin tag (inherited by its workers and job runner), so its own rows are
+skipped: the hub delivered them. Rows older than `message_retention`
+seconds are trimmed once a minute. SQLite (one machine, several server
+processes), PostgreSQL and MySQL all work. Only apps that call
+`Facet.cable_adapter` compile it; others pay one global test per
+broadcast.
+
 ## Presence
 
 ```ruby
@@ -461,7 +503,8 @@ the app owns):
 
 * `User` (`email`, `password_digest` (bcrypt via `Facet::SecurePassword`),
   `email_confirmed_at`, the two-factor columns `otp_secret` (encrypted with
-  `encrypts`), `otp_required`, `otp_last_step`, `otp_recovery_codes`; email
+  `encrypts`), `otp_required`, `otp_last_step`, `otp_recovery_codes`,
+  `magic_link_nonce`; email
   normalized, password length and confirmation validated) and `Session`
   (one row per signed-in browser: user, random token, IP, user agent) with
   their migrations.
@@ -487,6 +530,14 @@ the app owns):
 * **Password reset**: `/passwords/new` mails a link with a signed token that
   expires after 15 minutes and stops working once the password changes;
   resetting signs the user out everywhere and confirms the address.
+* **Magic-link sign-in** (passwordless, Phoenix 1.8's default):
+  `/magic_links/new` mails a link valid for 15 minutes. Opening it shows a
+  button (a POST, so mail scanners that fetch links do not use it up);
+  pressing it signs in once: the token is bound to the user's
+  `magic_link_nonce`, which one conditional UPDATE moves (of two requests
+  with the same link, exactly one wins). It confirms the address, and a
+  user with two-factor sign-in still goes through the challenge. Unknown
+  addresses get the same answer and no mail.
 * **Two-factor sign-in (TOTP)**: `/two_factor` shows a QR code
   (`Facet::QRCode`, an inline SVG) and the key for an authenticator app;
   the first valid code turns it on and shows ten single-use recovery codes

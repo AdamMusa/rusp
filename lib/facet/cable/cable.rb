@@ -659,6 +659,20 @@ module Facet
     else
       Hub.publish_blocking(s, payload)
     end
+    Facet.cable_db_publish(s, payload) if $facet_cable_db # other servers (facet/cable/database_adapter)
+    nil
+  end
+
+  # Facet.cable_adapter :database (facet/cable/database_adapter) replaces
+  # these and sets $facet_cable_db.
+  $facet_cable_db = false
+
+  #: (String, String) -> void
+  def self.cable_db_publish(stream, payload)
+    nil
+  end
+
+  def self.cable_db_poll(loop_, now)
     nil
   end
 
