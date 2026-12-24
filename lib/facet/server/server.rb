@@ -277,6 +277,10 @@ module Facet
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
       @http_out = +""
+      # Where `render json:` and `transmit` serialize (Request#facet_scratch):
+      # copied into an output buffer right after, so reused for the next.
+      @scratch = +""
+      @cable_scratch = +"" # the same for Channel#transmit
       # A supervised worker's master: if it is gone (killed -9), this
       # worker drains and exits instead of serving on unsupervised, holding
       # the port a restarted server needs.
@@ -504,6 +508,7 @@ module Facet
         end
         off = @parser.next_off
         req.fd = c.fd
+        req.facet_scratch = @scratch
         @work += 1
         if @app.cable_enabled && @app.cable_path?(req.path)
           unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
@@ -532,7 +537,7 @@ module Facet
         # never meets another response's non-ASCII text with a different
         # encoding. (`encoding == BINARY` is a flag test; comparing two
         # Encoding objects went through boxed equality.)
-        body = response.body
+        body = response.facet_raw_body
         if body.encoding == Encoding::BINARY && !body.ascii_only?
           response.body = body.dup.force_encoding(Encoding::UTF_8)
         end
@@ -711,8 +716,9 @@ module Facet
         # Action Cable's heartbeat: lets clients notice dead connections.
         @next_ping = now + 3000
         ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
-        # Queued (corked): written with anything else due this pass.
-        @conns.each_value { |c| ws_out(c) << ping if c.kind == Connection::KIND_WEBSOCKET && !c.closing }
+        # Queued (corked): written with anything else due this pass; a
+        # socket with nothing queued writes the shared frame itself.
+        @conns.each_value { |c| ws_share(c, ping) if c.kind == Connection::KIND_WEBSOCKET && !c.closing }
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
@@ -816,6 +822,11 @@ module Facet
       h.freeze
       t[h] = h if t.size < 256
       h
+    end
+
+    #: () -> String
+    def cable_scratch
+      @cable_scratch
     end
 
     # One message frame to one subscriber, built in its output buffer.
@@ -927,19 +938,25 @@ module Facet
           end
           last = id
         end
-        o = sock.out
-        if (o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)) && !sock.closing
-          # Nothing queued: the socket writes the shared frame itself at
-          # the end of the pass, no copy (ws_out copies it if more follows).
-          unless sock.corked
-            sock.corked = true
-            @corked.push(sock)
-          end
-          sock.out = frame
-          sock.out_shared = true
-        else
-          ws_out(sock) << frame
+        ws_share(sock, frame)
+      end
+    end
+
+    # Queues a frame that other sockets share (never written to): a socket
+    # with nothing queued writes it itself at the end of the pass, no copy
+    # (ws_out copies it first if more follows).
+    #: (Facet::Connection, String) -> void
+    def ws_share(sock, frame)
+      o = sock.out
+      if (o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)) && !sock.closing
+        unless sock.corked
+          sock.corked = true
+          @corked.push(sock)
         end
+        sock.out = frame
+        sock.out_shared = true
+      else
+        ws_out(sock) << frame
       end
     end
 
@@ -1515,10 +1532,8 @@ module Facet
       sc = @scanner
       conn = c.cable
       if conn && sc.message(b, p, p + n)
-        io = sc.id_off
-        il = sc.id_len
         ch = conn.facet_first_sub
-        if ch && sc.same?(b, io, il, ch.facet_ident.raw)
+        if ch && sc.ident_is?(b, ch.facet_ident.raw)
           cable_perform(ch, sc.action, sc.data)
           return
         end
@@ -1527,7 +1542,7 @@ module Facet
           i = 0
           while i < more.size
             ch = more[i]
-            if sc.same?(b, io, il, ch.facet_ident.raw)
+            if sc.ident_is?(b, ch.facet_ident.raw)
               cable_perform(ch, sc.action, sc.data)
               return
             end

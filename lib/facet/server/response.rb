@@ -210,8 +210,9 @@ module Facet
     LENGTHS = Array.new(4096) { |i| i.to_s }
 
     attr_accessor :status #: Integer
-    attr_accessor :body #: String
     attr_accessor :content_type #: String
+    # @rbs @body: String
+    # @rbs @scratch: bool
     # @rbs @headers: Hash[String, String]?
     # @rbs @set_cookies: Array[String]?
 
@@ -219,9 +220,42 @@ module Facet
     def initialize
       @status = 200
       @body = ""
+      @scratch = false
       @content_type = "text/plain; charset=utf-8"
       @headers = nil
       @set_cookies = nil
+    end
+
+    # The body. One rendered into the event loop's scratch buffer becomes a
+    # String of its own the first time anything reads it, so the loop can
+    # reuse the buffer for the next request.
+    #: () -> String
+    def body
+      if @scratch
+        @scratch = false
+        @body = @body.dup
+      end
+      @body
+    end
+
+    #: (String) -> void
+    def body=(b)
+      @body = b
+      @scratch = false
+    end
+
+    # The body is the loop's scratch buffer (Request#facet_scratch): no
+    # String is made for it; write_to copies it into the output buffer.
+    #: (String) -> void
+    def facet_scratch_body(buf)
+      @body = buf
+      @scratch = true
+    end
+
+    # The body as write_to sends it (the scratch buffer is not copied).
+    #: () -> String
+    def facet_raw_body
+      @body
     end
 
     # Fills the response with bytes (`data`, or the file at `path`), with
@@ -231,6 +265,7 @@ module Facet
     # file alone, not the whole file.
     #: (Facet::Request, String?, String?, String, String, String, String) -> void
     def deliver(request, data, path, type, disposition, filename, etag)
+      @scratch = false
       size = data.nil? ? File.size(path.to_s) : data.bytesize
       # Only Strings go into the (typed) headers table: a local that also
       # held another type would be a converted copy (Spinel), and these

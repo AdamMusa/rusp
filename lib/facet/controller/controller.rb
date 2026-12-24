@@ -385,6 +385,18 @@ module Facet
     def facet_json_body(v)
       return JSON.generate(v) unless v.is_a?(Hash)
       out = JSON.buffer
+      facet_json_into(out, v)
+      out
+    end
+
+    # The same, appended to `out`.
+    # (No signature: `v` is typed by what the callers pass, so Spinel walks
+    # that Hash type directly instead of a snapshot of a boxed one.)
+    def facet_json_into(out, v)
+      unless v.is_a?(Hash)
+        out << JSON.generate(v)
+        return
+      end
       out << "{"
       first = true
       v.each_pair do |k, x|
@@ -395,6 +407,7 @@ module Facet
         JSON.value_into(out, x, 1)
       end
       out << "}"
+      nil
     end
 
     # render :new, status: :unprocessable_entity
@@ -409,7 +422,17 @@ module Facet
       r = @response
       r.status = Response.code_for(status)
       if !json.nil?
-        r.body = json.is_a?(String) ? json : facet_json_body(json)
+        sc = @request.facet_scratch
+        if json.is_a?(String)
+          r.body = json.to_s # (to_s: the branch is typed for whatever an app passes)
+        elsif sc
+          # Served by the event loop: into its scratch buffer, no String.
+          sc.clear
+          facet_json_into(sc, json)
+          r.facet_scratch_body(sc)
+        else
+          r.body = facet_json_body(json)
+        end
         r.content_type = "application/json; charset=utf-8"
       elsif !html.nil?
         r.body = html.to_s
