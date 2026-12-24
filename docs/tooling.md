@@ -127,6 +127,40 @@ Expected response to be :redirect, but was 422.
 Helpers shared by all tests go in `test/test_helper.rb`, reopening
 `Facet::TestCase` (or `Facet::IntegrationTest`).
 
+### System tests (pages driven like a user, no browser)
+
+```ruby
+# test/system/notes_test.rb
+class NotesSystemTest < Facet::SystemTest
+  def test_create_a_note
+    visit "/notes"
+    click_link "New note"
+    fill_in "Title", with: "From the form"       # label text, name, id or placeholder
+    fill_in "note[body]", with: "typed"
+    check "Pinned"                               # uncheck, choose (radio), select "x", from: "Kind"
+    click_button "Create Note"                   # or click_on (a link or a button)
+    assert_current_path "/notes/#{Note.last.id}"
+    assert_text "Note was successfully created."
+    within("tbody") { click_link "Edit" }        # #id, .class, tag, [attr="v"] selectors
+    assert_selector "h1", text: "Edit", count: 1
+    assert_field "Title", with: "From the form"
+  end
+end
+```
+
+Capybara's `rack_test` driver, in Facet: `Facet::SystemTest` (an
+`IntegrationTest`, so every request helper and assertion above works too)
+reads the HTML of the current page, finds links, fields and buttons the way
+a user would (by label, text, name, id, placeholder), and submits forms
+with every field they carry: hidden fields (the form's own CSRF token and
+`_method`), text inputs, textareas, selects, checked checkboxes and radio
+buttons, and the clicked button's name. Redirects are followed, cookies
+kept. JavaScript does not run (links with `data-turbo-method` /
+`data-method` are sent with that verb, as Turbo would); test JS behaviour in
+a real browser. Also: `click_on`, `uncheck`, `choose`, `select`,
+`assert_no_text`, `assert_no_selector`, `assert_link "x", href:`,
+`assert_button`, `current_path`, `current_url`, `page_html`.
+
 ### Fixtures
 
 `test/fixtures/<table>.yml`, the common YAML subset:
@@ -145,15 +179,41 @@ in when the table has them. `notes(:groceries)` reads one back.
 
 ### Factories
 
-There is no factory DSL (it would need reflection); write methods:
-
 ```ruby
-class Facet::TestCase
-  def create_user(email: sequence("user") + "@example.com", **attrs)
-    User.create!(email: email, password: "password123", **attrs)
-  end
+# test/factories.rb (or test/factories/*.rb)
+Facet.factory :user do
+  email { |n| "user#{n}@example.com" }      # n counts builds of this factory: 1, 2, ...
+  password "password123"
+  admin false
+end
+
+Facet.factory :admin, class: "User", parent: :user do
+  admin true
+end
+
+Facet.factory :post do
+  title { "Hello" }
+  user                                        # an association: create(:user) unless given
+  association :editor, factory: :admin
 end
 ```
+
+```ruby
+user = create(:user, email: "ada@example.com")   # saved (save!)
+post = build(:post, user: user)                   # not saved
+posts = create_list(:post, 3, title: "Same")
+attrs = attributes_for(:user)                      # {"email" => "user3@example.com", ...}
+```
+
+FactoryBot's everyday DSL. Spinel has no `send`, so `facet test` reads
+the factories and generates a typed method per factory (`build_user`,
+`create_user`, `create_user_list`, `attributes_for_user`), and rewrites
+`build(:user, ...)`-style calls in the test files to them; each returns
+its own model class. A value in braces is evaluated for every build (with
+`n`), a bare value is a literal, a bare name or `association` builds the
+associated record with its factory unless the test passes the record or
+its `_id`. Keys a factory does not declare go through
+`assign_attributes`. Fixtures and factories mix freely.
 
 ## The CLI
 
@@ -175,6 +235,8 @@ end
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
+| `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
+| `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console` | not available, see below |
 
@@ -345,6 +407,21 @@ Only apps with credentials load `facet/credentials`.
   in `config/app.rb` (or `health_check ...` inside `Facet.routes`) changes
   it; `Facet.health_check false` removes it; an app route for the same path
   wins.
+* **Health probes** (readiness): `Facet.health_check "/up", database: true`
+  runs `SELECT 1` on every check, and `Facet.health_probe(:name) { ... }`
+  adds checks of your own (a block answering true or false; an exception
+  counts as false and is logged):
+
+  ```ruby
+  Facet.health_check "/up", database: true
+  Facet.health_probe(:cache) { Facet.cache.write("health", 1); true }
+  Facet.health_probe(:disk) { File.writable?("storage") }
+  ```
+
+  All passing: 200 and the body. Any failing: 503 `FAILED`. A client that
+  asks for JSON gets each probe's result and duration:
+  `{"status":"ok","checks":{"database":{"status":"ok","ms":0},"cache":{...}}}`
+  (never the error text). Apps that declare no probe compile none of this.
 * `.env` in the working directory is loaded at boot when `FACET_ENV` is
   unset or `development` (never in production), without overriding
   variables already set. `FACET_DOTENV=0` disables it.

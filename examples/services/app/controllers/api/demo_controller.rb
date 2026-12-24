@@ -65,6 +65,45 @@ class Api::DemoController < ApplicationController
     render json: { "value" => v }
   end
 
+  # POST /api/demo/batch?n=3&fail=2 (the 2nd item fails)
+  def batch
+    n = params[:n].to_i
+    b = Facet::Batch.new("demo", args: { "label" => "L" })
+    n.times { |i| b.add(BatchItemJob, "n" => i + 1, "fail" => params[:fail].to_i == i + 1, "slow" => params[:slow].to_s == "1") }
+    b.on_success(BatchSuccessJob).on_failure(BatchFailureJob).on_complete(BatchCompleteJob)
+    b.dispatch
+    render json: { "id" => b.id }
+  end
+
+  def batch_status
+    b = Facet::Batch.find(params[:id].to_i)
+    if b.nil?
+      head :not_found
+      return
+    end
+    runs = ScheduleRun.where("name LIKE ?", "batch:%:#{b.id}%").order(:id).pluck(:name)
+    render json: { "batch" => b.as_json, "runs" => runs, "items" => Facet.cache.read("batch:#{b.id}:items").to_s.to_i }
+  end
+
+  def batch_cancel
+    b = Facet::Batch.find(params[:id].to_i)
+    b.cancel unless b.nil?
+    render json: { "batch" => b.nil? ? nil : b.as_json }
+  end
+
+  # POST /api/demo/hook?email=...: webhook + slack + sms notification, now
+  def hook
+    u = User.find_by(email: params[:email].to_s)
+    u.notify_now(HookNotification.new(params[:text].to_s)) if u
+    render json: { "ok" => !u.nil?, "sms" => Facet.cache.read("sms:last") }
+  end
+
+  # POST /api/demo/webhook: Facet::Webhook.deliver directly
+  def webhook
+    id = Facet::Webhook.deliver(ENV["HOOK_URL"].to_s + params[:path].to_s, { "event" => "direct", "n" => 1 }, secret: "hook-secret")
+    render json: { "job" => id }
+  end
+
   private
 
   # These endpoints exist for the test-suite only.

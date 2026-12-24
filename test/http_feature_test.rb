@@ -16,6 +16,7 @@ require "socket"
 require "base64"
 require "openssl"
 require "digest"
+require "uri"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/files")
@@ -85,6 +86,143 @@ Minitest.after_run do
   MOCK.close rescue nil
 end
 
+
+# ---- the S3 storage service: a second server with FACET_STORAGE_SERVICE=s3
+# against a fake S3 in this process, which checks every request's AWS
+# Signature Version 4 (header and presigned query authentication) with
+# OpenSSL.
+module FakeS3
+  ACCESS = "FAKEACCESSKEY"
+  SECRET = "fake/secret+key"
+  OBJECTS = {}   # "bucket/key" -> bytes
+  REQUESTS = []  # [verb, path, signature ok?]
+
+  def self.hmac(k, d)
+    OpenSSL::HMAC.digest("SHA256", k, d)
+  end
+
+  def self.signature(date, sts)
+    k = hmac(hmac(hmac(hmac("AWS4" + SECRET, date), "us-east-1"), "s3"), "aws4_request")
+    OpenSSL::HMAC.hexdigest("SHA256", k, sts)
+  end
+
+  def self.enc(s)
+    s.to_s.b.gsub(/[^A-Za-z0-9\-_.~]/) { |c| "%%%02X" % c.ord }
+  end
+
+  def self.header_ok?(verb, path, headers, body)
+    auth = headers["authorization"].to_s
+    m = auth.match(%r{\AAWS4-HMAC-SHA256 Credential=#{ACCESS}/(\d{8})/us-east-1/s3/aws4_request, SignedHeaders=([^,]+), Signature=(\h+)\z})
+    return false if m.nil?
+    return false unless headers["x-amz-content-sha256"] == Digest::SHA256.hexdigest(body)
+    names = m[2].split(";")
+    ch = names.map { |n| "#{n}:#{headers[n].to_s.strip}\n" }.join
+    creq = "#{verb}\n#{path}\n\n#{ch}\n#{m[2]}\n#{headers["x-amz-content-sha256"]}"
+    sts = "AWS4-HMAC-SHA256\n#{headers["x-amz-date"]}\n#{m[1]}/us-east-1/s3/aws4_request\n#{Digest::SHA256.hexdigest(creq)}"
+    signature(m[1], sts) == m[3]
+  end
+
+  def self.presigned_ok?(path, query, headers)
+    q = URI.decode_www_form(query).to_h
+    sig = q.delete("X-Amz-Signature")
+    return false if sig.nil? || q["X-Amz-SignedHeaders"] != "host"
+    return false unless q["X-Amz-Credential"].to_s.start_with?(ACCESS + "/")
+    t = Time.utc(*q["X-Amz-Date"].to_s.unpack("a4a2a2xa2a2a2").map(&:to_i))
+    return false if Time.now.to_i > t.to_i + q["X-Amz-Expires"].to_i
+    canon_q = q.keys.sort.map { |k| "#{enc(k)}=#{enc(q[k])}" }.join("&")
+    creq = "GET\n#{path}\n#{canon_q}\nhost:#{headers["host"]}\n\nhost\nUNSIGNED-PAYLOAD"
+    date = q["X-Amz-Date"][0, 8]
+    sts = "AWS4-HMAC-SHA256\n#{q["X-Amz-Date"]}\n#{date}/us-east-1/s3/aws4_request\n#{Digest::SHA256.hexdigest(creq)}"
+    signature(date, sts) == sig
+  end
+
+  def self.reply(s, code, body = "", extra = "")
+    s.write("HTTP/1.1 #{code} X\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n#{extra}\r\n".b + body.b)
+  end
+end
+
+S3_PORT = BASE_PORT + 6
+S3_APP_PORT = BASE_PORT + 7
+S3_SERVER = TCPServer.new("127.0.0.1", S3_PORT)
+Thread.new do
+  loop do
+    c = begin
+      S3_SERVER.accept
+    rescue IOError, SystemCallError
+      break
+    end
+    Thread.new(c) do |s|
+      begin
+        verb, target = s.gets.to_s.split(" ")
+        headers = {}
+        while (h = s.gets) && h != "\r\n"
+          k, v = h.split(":", 2)
+          headers[k.downcase] = v.to_s.strip
+        end
+        body = headers["content-length"] ? s.read(headers["content-length"].to_i).to_s.b : "".b
+        path, query = target.split("?", 2)
+        key = URI.decode_www_form_component(path.delete_prefix("/").gsub("+", "%2B"))
+        if query.to_s.include?("X-Amz-Signature")
+          ok = FakeS3.presigned_ok?(path, query, headers)
+          FakeS3::REQUESTS << ["GET?", path, ok]
+          q = URI.decode_www_form(query).to_h
+          if !ok
+            FakeS3.reply(s, 403, "SignatureDoesNotMatch")
+          elsif FakeS3::OBJECTS.key?(key)
+            FakeS3.reply(s, 200, FakeS3::OBJECTS[key], "Content-Type: #{q["response-content-type"]}\r\nContent-Disposition: #{q["response-content-disposition"]}\r\n")
+          else
+            FakeS3.reply(s, 404)
+          end
+        else
+          ok = FakeS3.header_ok?(verb, path, headers, body)
+          FakeS3::REQUESTS << [verb, path, ok]
+          if !ok
+            FakeS3.reply(s, 403, "SignatureDoesNotMatch")
+          else
+            case verb
+            when "PUT"
+              FakeS3::OBJECTS[key] = body
+              FakeS3.reply(s, 200)
+            when "GET", "HEAD"
+              if FakeS3::OBJECTS.key?(key)
+                verb == "GET" ? FakeS3.reply(s, 200, FakeS3::OBJECTS[key]) : FakeS3.reply(s, 200)
+              else
+                FakeS3.reply(s, 404)
+              end
+            when "DELETE"
+              FakeS3::OBJECTS.delete(key)
+              FakeS3.reply(s, 204)
+            end
+          end
+        end
+      rescue StandardError => e
+        warn "fake s3: #{e.class}: #{e.message}"
+      ensure
+        s.close rescue nil
+      end
+    end
+  end
+end
+S3_DIR = Dir.mktmpdir("facet-files-s3")
+S3_MASTER = Process.spawn(ENVS.merge("PORT" => S3_APP_PORT.to_s, "DATABASE_PATH" => File.join(S3_DIR, "s3.sqlite3"),
+                                     "FACET_STORAGE_PATH" => File.join(S3_DIR, "storage"), "FACET_STORAGE_SERVICE" => "s3",
+                                     "S3_BUCKET" => "facet-test", "S3_ENDPOINT" => "http://127.0.0.1:#{S3_PORT}",
+                                     "S3_FORCE_PATH_STYLE" => "1", "S3_ACCESS_KEY_ID" => FakeS3::ACCESS,
+                                     "S3_SECRET_ACCESS_KEY" => FakeS3::SECRET, "S3_PREFIX" => "app/"),
+                          [BIN, BIN], out: File.join(S3_DIR, "server.log"), err: File.join(S3_DIR, "server.log"), chdir: S3_DIR)
+Timeout.timeout(15) do
+  begin
+    TCPSocket.new("127.0.0.1", S3_APP_PORT).close
+  rescue Errno::ECONNREFUSED
+    sleep 0.05
+    retry
+  end
+end
+Minitest.after_run do
+  Process.kill("TERM", S3_MASTER) rescue nil
+  Process.wait(S3_MASTER) rescue nil
+end
+
 # HKDF + AES-256-GCM exactly as Facet does it, with OpenSSL: proves the
 # framework's own AES-GCM interoperates, and lets tests forge cookies.
 module FacetCrypto
@@ -116,8 +254,9 @@ end
 class Client
   attr_reader :last, :cookies
 
-  def initialize
+  def initialize(port = PORT)
     @cookies = {}
+    @port = port
   end
 
   def get(path, headers = {})
@@ -160,7 +299,7 @@ class Client
 
   def req(r)
     r["Cookie"] = @cookies.map { |k, v| "#{k}=#{v}" }.join("; ") unless @cookies.empty?
-    res = Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
+    res = Net::HTTP.start("127.0.0.1", @port) { |h| h.request(r) }
     (res.get_fields("set-cookie") || []).each do |c|
       k, v = c.split(";").first.split("=", 2)
       v.to_s.empty? ? @cookies.delete(k) : @cookies[k] = v
@@ -446,6 +585,40 @@ class HttpFeatureTest < Minitest::Test
     c.post("/users/#{u["id"]}", { "_method" => "delete", "authenticity_token" => tok })
     assert_equal "303", c.last.code
     refute File.exist?(second[0]), "destroying the record purges its files"
+  end
+
+  # ---- the S3 service (FACET_STORAGE_SERVICE=s3) ---------------------------------
+
+  def test_s3_service_stores_signs_redirects_and_purges
+    c = Client.new(S3_APP_PORT)
+    tok = c.token
+    img = png(40, 20)
+    parts = [["authenticity_token", tok], ["user[name]", "sam"], ["user[email]", "sam@example.com"],
+             ["user[password]", "pw-sam"], ["user[avatar]", ["me.png", "image/png", img]]]
+    c.multipart("/users", parts, headers: { "Accept" => "application/json" })
+    assert_equal "201", c.last.code, c.last.body
+    u = JSON.parse(c.last.body)
+    key = "facet-test/app/" + Digest::SHA256.hexdigest(img)
+    assert_equal img, FakeS3::OBJECTS[key], "uploaded to the bucket, under S3_PREFIX"
+    assert FakeS3::REQUESTS.all? { |q| q[2] }, "every request carried a valid signature: #{FakeS3::REQUESTS.inspect}"
+    assert_empty Dir.glob(File.join(S3_DIR, "storage/**/" + Digest::SHA256.hexdigest(img))), "nothing on the local disk"
+    r = Client.new(S3_APP_PORT).get(u["avatar"])
+    assert_equal "302", r.code, "the app's signed URL redirects to the bucket"
+    loc = URI(r["location"])
+    assert_equal S3_PORT, loc.port
+    q = URI.decode_www_form(loc.query).to_h
+    assert_equal "image/png", q["response-content-type"]
+    assert_match(/\Ainline; filename="me.png"/, q["response-content-disposition"])
+    got = Net::HTTP.get_response(loc)
+    assert_equal "200", got.code
+    assert_equal img, got.body.b
+    bad = Net::HTTP.get_response(URI(r["location"].sub(/X-Amz-Expires=\d+/, "X-Amz-Expires=604800")))
+    assert_equal "403", bad.code, "a changed presigned URL is refused"
+    tok = c.token("/users/#{u["id"]}")
+    c.post("/users/#{u["id"]}", { "_method" => "delete", "authenticity_token" => tok })
+    assert_equal "303", c.last.code
+    refute FakeS3::OBJECTS.key?(key), "destroying the record deletes the object"
+    assert FakeS3::REQUESTS.any? { |q| q[0] == "DELETE" && q[2] }
   end
 
   # ---- multipart edge cases ------------------------------------------------------

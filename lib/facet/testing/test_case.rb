@@ -342,6 +342,9 @@ module Facet
       if !json.nil?
         body = json.is_a?(String) ? json : JSON.generate(json)
         ctype = "application/json"
+      elsif params.is_a?(String) # an encoded form body (system tests)
+        body = params
+        ctype = "application/x-www-form-urlencoded"
       elsif !params.nil?
         enc = Testing.encode_params(params)
         if verb == "GET" || verb == "HEAD"
@@ -381,6 +384,7 @@ module Facet
       tr = TestResponse.new(out, verb == "HEAD")
       tr.set_cookies.each { |c| Testing.store_cookie(jar, c) }
       @facet_response = tr
+      @facet_current_url = target
       tr
     end
   end
@@ -644,3 +648,5 @@ module Facet
     end
   end
 end
+
+require_relative "browser" # visit / fill_in / click_button (Facet::SystemTest)

@@ -28,6 +28,26 @@
 #     include Facet::Notifiable
 #   end
 #
+# More channels:
+#
+#     def via
+#       [:webhook, :slack, :sms]
+#     end
+#
+#     def to_webhook                          # POSTed as signed JSON from the job runner
+#       webhook "https://example.com/hooks", { "event" => "comment.posted" }, secret: ENV["HOOK_SECRET"].to_s
+#     end
+#
+#     def to_slack                            # a Slack incoming webhook (notifiable.slack_webhook_url
+#       slack "New comment: #{@comment.body}" #  or SLACK_WEBHOOK_URL unless url: is given)
+#     end
+#
+#     def to_channel(name)                    # any channel registered with Facet.notification_channel
+#       { "to" => notifiable.phone, "text" => "New comment" }
+#     end
+#
+#   Facet.notification_channel(:sms) { |notifiable, payload| SmsGateway.send(payload["to"], payload["text"]) }
+#
 #   user.notify(CommentPosted.new(comment))   # `notifiable` is the user
 #   user.notifications.unread.count
 #   user.notifications.unread.mark_as_read
@@ -56,6 +76,37 @@ module Facet
   MIGRATIONS << CreateFacetNotifications.new(120, "create notifications")
 
   NOTIFICATION_QUEUED = {}
+  NOTIFICATION_CHANNELS = {}
+
+  # Facet.notification_channel(:sms) { |notifiable, payload| ... }: a channel of
+  # your own; notifications that list it in `via` give their payload with
+  # to_channel(:sms) (a Hash; it travels as JSON when queued).
+  def self.notification_channel(name, &block)
+    NOTIFICATION_CHANNELS[name.to_s] = block
+  end
+
+  # What to_webhook returns: POSTed as JSON (signed when there is a secret).
+  class WebhookMessage
+    attr_reader :url, :body, :secret, :headers
+
+    def initialize(url, body, secret, headers)
+      @url = url
+      @body = body
+      @secret = secret
+      @headers = headers
+    end
+  end
+
+  # What to_slack returns: a Slack incoming-webhook message.
+  class SlackMessage
+    attr_reader :text, :url, :blocks
+
+    def initialize(text, url, blocks)
+      @text = text
+      @url = url
+      @blocks = blocks
+    end
+  end
 
   class Notification
     attr_accessor :notifiable
@@ -99,6 +150,30 @@ module Facet
 
     def to_broadcast
       to_database
+    end
+
+    def to_webhook
+      nil
+    end
+
+    def to_slack
+      nil
+    end
+
+    # The payload for a channel registered with Facet.notification_channel.
+    def to_channel(name)
+      to_database
+    end
+
+    # webhook url, { "event" => "x" }, secret: "...", headers: { "X-A" => "b" }
+    def webhook(url, payload, secret: "", headers: nil)
+      WebhookMessage.new(url.to_s, payload.is_a?(String) ? payload : JSON.generate(payload), secret.to_s,
+                         headers.nil? ? "{}" : JSON.generate(headers))
+    end
+
+    # slack "text", url: "https://hooks.slack.com/...", blocks: [...]
+    def slack(text, url: nil, blocks: nil)
+      SlackMessage.new(text.to_s, url.nil? ? "" : url.to_s, blocks.nil? ? "" : JSON.generate(blocks))
     end
 
     # The `type` stored with database notifications.
@@ -230,6 +305,11 @@ module Facet
     def notification_stream
       "notifications:#{self.class.name}:#{id}"
     end
+
+    # Where :slack notifications go unless they name a url (override per model).
+    def slack_webhook_url
+      ENV["SLACK_WEBHOOK_URL"].to_s
+    end
   end
 
   module Notifications
@@ -245,12 +325,39 @@ module Facet
       bc = ""
       msg = nil
       n.notifiable = notifiable
+      http = [[""]]
+      http.pop
+      custom = [[""]]
+      custom.pop
       n.via.each do |ch|
         case ch.to_s
         when "database" then db = JSON.generate(n.to_database)
         when "broadcast" then bc = JSON.generate(n.to_broadcast)
         when "mail" then msg = n.to_mail
-        else raise Error, "#{ntype}: unknown notification channel #{ch.inspect}"
+        when "webhook"
+          w = n.to_webhook
+          http << [w.url, w.body, w.secret, w.headers] unless w.nil?
+        when "slack"
+          sm = n.to_slack
+          unless sm.nil?
+            url = sm.url.empty? ? notifiable.slack_webhook_url.to_s : sm.url
+            raise Error, "#{ntype}: no Slack webhook URL (slack url:, slack_webhook_url or SLACK_WEBHOOK_URL)" if url.empty?
+            payload = sm.blocks.empty? ? JSON.generate({ "text" => sm.text }) : "{\"text\":#{JSON.generate(sm.text)},\"blocks\":#{sm.blocks}}"
+            http << [url, payload, "", "{}"]
+          end
+        else
+          raise Error, "#{ntype}: unknown notification channel #{ch.inspect}" unless NOTIFICATION_CHANNELS.key?(ch.to_s)
+          custom << [ch.to_s, JSON.generate(n.to_channel(ch.to_s))]
+        end
+      end
+      # Webhooks always go through the job runner (an HTTP call per channel).
+      http.each { |h| Notifications.deliver_http(h[0], h[1], h[2], h[3]) }
+      custom.each do |c|
+        if queued
+          NotificationChannelJob.perform_later("channel" => c[0], "payload" => c[1], "notifiable_type" => ntype_owner,
+                                               "notifiable_id" => notifiable.id)
+        else
+          NOTIFICATION_CHANNELS[c[0]].call(notifiable, JSON.parse(c[1]))
         end
       end
       stream = notifiable.notification_stream.to_s
@@ -264,6 +371,12 @@ module Facet
         msg.deliver_now if msg
       end
       nil
+    end
+
+    # :webhook / :slack delivery (facet/support/webhooks redefines it; `facet
+    # build` loads that file when an app uses to_webhook or to_slack).
+    def self.deliver_http(url, body, secret, headers_json)
+      raise Error, "webhook and slack notifications need facet/support/webhooks (define to_webhook / to_slack, then facet build)"
     end
 
     def self.deliver_rendered(ntype, owner_type, owner_id, db, bc, stream)
@@ -286,6 +399,18 @@ module Facet
     def perform(args)
       Notifications.deliver_rendered(args["type"].to_s, args["notifiable_type"].to_s, args["notifiable_id"].to_i,
                                      args["database"].to_s, args["broadcast"].to_s, args["stream"].to_s)
+    end
+  end
+
+  # A queued notification's custom channel (Facet.notification_channel).
+  class NotificationChannelJob < Job
+    queue_as :notifications
+
+    def perform(args)
+      blk = NOTIFICATION_CHANNELS[args["channel"].to_s]
+      raise Error, "no notification channel #{args["channel"]}" if blk.nil?
+      owner = Record.model_class(args["notifiable_type"].to_s).find_by(id: args["notifiable_id"].to_i)
+      blk.call(owner, JSON.parse(args["payload"].to_s))
     end
   end
 end

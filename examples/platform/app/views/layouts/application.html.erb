@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= @title || "Platform" %></title>
+  <%= csrf_meta_tags %>
+  <%= stylesheet_link_tag "app" %>
+</head>
+<body>
+  <main>
+    <% if flash.notice %><p class="notice"><%= flash.notice %></p><% end %>
+    <% if flash.alert %><p class="alert"><%= flash.alert %></p><% end %>
+    <%= yield %>
+  </main>
+</body>
+</html>
