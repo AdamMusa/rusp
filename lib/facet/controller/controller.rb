@@ -433,8 +433,9 @@ module Facet
       end
       return if @performed
       # Implicit render, as in Rails: posts#index renders posts/index.
-      if facet_view?(@controller_path + "/" + @action_name)
-        render(@action_name)
+      vn = route.view_name
+      if facet_view?(vn)
+        render(vn)
       else
         head(:no_content)
       end
@@ -530,6 +531,30 @@ module Facet
       end
       out << "}"
       nil
+    end
+
+    # `render json: x` as `facet build` writes it (gen_render_json): what
+    # render does for exactly that call, without its fourteen keyword
+    # parameters (a Hash for **rest and boxed defaults on every call).
+    def facet_render_json(json)
+      # (render's own rules: partials inside a template; json: nil renders the template)
+      return render(json: json) if @rendering_view || json.nil?
+      raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
+      r = @response
+      r.status = 200
+      sc = @request.facet_scratch
+      if json.is_a?(String)
+        r.body = json.to_s # (to_s: the branch is typed for whatever an app passes)
+      elsif sc
+        sc.clear
+        facet_json_into(sc, json)
+        r.facet_scratch_body(sc)
+      else
+        r.body = facet_json_body(json)
+      end
+      r.content_type = "application/json; charset=utf-8"
+      @performed = true
+      r
     end
 
     # render :new, status: :unprocessable_entity
