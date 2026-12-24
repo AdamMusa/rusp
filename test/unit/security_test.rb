@@ -246,4 +246,42 @@ class SecurityTest < Facet::TestCase
     assert_equal 64, a.bytesize
     assert_equal a, Facet.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3".b)
   end
+
+  # ---- image codec (lib/facet/storage/image.rb) --------------------------------------
+
+  def jseg(marker, data)
+    n = data.bytesize + 2
+    255.chr.b + marker.chr.b + (n >> 8).chr.b + (n & 255).chr.b + data.b
+  end
+
+  # 16384 x 3048, three components, `scans` DC scans without any data.
+  def empty_scan_jpeg(scans)
+    j = 255.chr.b + 216.chr.b
+    j << jseg(0xDB, 0.chr.b + (1.chr.b * 64))
+    j << jseg(0xC4, 0.chr.b + 1.chr.b + (0.chr.b * 15) + 0.chr.b)
+    sof = 8.chr.b + (3048 >> 8).chr.b + (3048 & 255).chr.b + (16_384 >> 8).chr.b + 0.chr.b + 3.chr.b
+    sof << 1.chr.b << 0x11.chr.b << 0.chr.b << 2.chr.b << 0x11.chr.b << 0.chr.b << 3.chr.b << 0x11.chr.b << 0.chr.b
+    j << jseg(0xC2, sof)
+    sos = 3.chr.b + 1.chr.b + 0.chr.b + 2.chr.b + 0.chr.b + 3.chr.b + 0.chr.b + 0.chr.b + 0.chr.b + 0.chr.b
+    scans.times { j << jseg(0xDA, sos) }
+    j << 255.chr.b << 217.chr.b
+    j
+  end
+
+  # Every scan decoded every block of the frame from padding: a 4 KB file
+  # took 15 s. A scan now stops where its data ends.
+  def test_jpeg_scans_without_data_are_cheap
+    t = Time.now
+    Facet::Image.resize(empty_scan_jpeg(300), 64, 64, "png")
+    assert Time.now - t < 3.0
+  end
+
+  # A small file can describe a huge image; one call gets a memory budget.
+  def test_image_memory_budget
+    old = Facet::Image.max_memory
+    Facet::Image.max_memory = 64 * 1024 * 1024 # the frame's coefficients alone are 300 MB
+    assert_nil Facet::Image.resize(empty_scan_jpeg(2), 64, 64, "png")
+    Facet::Image.max_memory = old
+    assert_equal old, Facet::Image.max_memory
+  end
 end
