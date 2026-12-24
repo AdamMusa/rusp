@@ -38,6 +38,39 @@ module Facet
     ASSET_PATHS[path] || path
   end
 
+  # Import maps (config/importmap.rb: Rails 8's default for JavaScript):
+  # facet build writes one Facet.importmap_pin per pin.
+  IMPORTMAP_NAMES = [""]
+  IMPORTMAP_NAMES.pop
+  IMPORTMAP_URLS = [""]
+  IMPORTMAP_URLS.pop
+  IMPORTMAP_PRELOAD = [false]
+  IMPORTMAP_PRELOAD.pop
+
+  #: (String, String, bool) -> void
+  def self.importmap_pin(name, url, preload)
+    IMPORTMAP_NAMES << name
+    IMPORTMAP_URLS << url
+    IMPORTMAP_PRELOAD << preload
+  end
+
+  # {"imports":{"application":"/assets/application-<sha>.js",...}}, with
+  # the fingerprinted URLs; "</" cannot close the script element.
+  #: () -> String
+  def self.importmap_json
+    out = +"{\"imports\":{"
+    i = 0
+    while i < IMPORTMAP_NAMES.size
+      out << "," if i > 0
+      JSON.string_into(out, IMPORTMAP_NAMES[i])
+      out << ":"
+      JSON.string_into(out, Facet.asset_path(IMPORTMAP_URLS[i]))
+      i += 1
+    end
+    out << "}}"
+    out.gsub("</", "<\\/")
+  end
+
   class App
     private
 
@@ -597,6 +630,25 @@ module Facet
 
     def asset_path(name)
       Facet.asset_path(name)
+    end
+
+    # The import map, a modulepreload link per preloaded pin, and the
+    # entry point's import (Rails' javascript_importmap_tags). With a
+    # nonce-based CSP the three carry the response's nonce.
+    def javascript_importmap_tags(entry = "application")
+      nonce = $facet_csp_nonce_policy.empty? ? "" : content_security_policy_nonce
+      na = nonce.empty? ? "" : " nonce=\"#{Facet.escape_html(nonce)}\""
+      out = +"<script type=\"importmap\" data-turbo-track=\"reload\"#{na}>"
+      out << Facet.importmap_json << "</script>\n"
+      i = 0
+      while i < IMPORTMAP_NAMES.size
+        if IMPORTMAP_PRELOAD[i]
+          out << "<link rel=\"modulepreload\" href=\"" << Facet.escape_html(Facet.asset_path(IMPORTMAP_URLS[i])) << "\"#{na}>\n"
+        end
+        i += 1
+      end
+      out << "<script type=\"module\"#{na}>import \"" << entry.to_s.gsub(/[^\w\/@.-]/, "") << "\"</script>"
+      Facet.raw(out)
     end
 
     def stylesheet_link_tag(*names, media: nil, **attrs)

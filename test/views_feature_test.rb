@@ -202,6 +202,32 @@ class WSClient
   end
 end
 
+# config/importmap.rb: ES modules from app/javascript and vendor/javascript,
+# fingerprinted, in an import map (Rails 8's default for JavaScript).
+class ImportmapTest < Minitest::Test
+  def test_import_map_preloads_and_entry_point
+    html = get("/importmap").body
+    map = html[%r{<script type="importmap" data-turbo-track="reload">(.*?)</script>}m, 1]
+    refute_nil map, html[0, 600]
+    imports = JSON.parse(map)["imports"]
+    assert_match %r{\A/assets/application-\h{16}\.js\z}, imports["application"]
+    assert_match %r{\A/turbo\.min-\h{16}\.js\z}, imports["@hotwired/turbo"]
+    assert_match %r{\A/assets/controllers/hello-\h{16}\.js\z}, imports["controllers/hello"]
+    assert_match %r{\A/assets/controllers/index-\h{16}\.js\z}, imports["controllers"], "index.js is the directory's name"
+    assert_match %r{\A/assets/confetti-\h{16}\.js\z}, imports["confetti"]
+    assert_includes html, %(<link rel="modulepreload" href="#{imports["application"]}">)
+    refute_includes html, %(<link rel="modulepreload" href="#{imports["confetti"]}">), "preload: false"
+    assert_includes html, %(<script type="module">import "application"</script>)
+    js = get(imports["application"])
+    assert_equal "200", js.code
+    assert_match(/javascript/, js["content-type"])
+    assert_match "immutable", js["cache-control"]
+    assert_includes js.body, %(import { greet } from "controllers/hello")
+    # relative and bare paths of the modules are served unfingerprinted too
+    assert_includes get("/assets/controllers/hello.js").body, "export function greet"
+  end
+end
+
 class TemplatesTest < Minitest::Test
   def page
     @page ||= get("/helpers").body

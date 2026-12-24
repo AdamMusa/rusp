@@ -18,6 +18,9 @@ class PagesController < ApplicationController
   def live
   end
 
+  def importmap
+  end
+
   # Pushes to every CounterLive (any worker) through handle_info.
   def bump
     Facet::Live.broadcast("counter", { "by" => (params[:by] || "100").to_s })

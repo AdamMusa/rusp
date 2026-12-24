@@ -411,6 +411,48 @@ keeps working with a one-hour cache. HTML files, `robots.txt` and
 `favicon.ico` are not fingerprinted. `facet.js` (and the vendored Turbo)
 are embedded only when the app uses them.
 
+### JavaScript: import maps
+
+Rails 8's default, importmap-rails, with no Node and no bundler: the
+browser loads ES modules, and an import map tells it where each bare name
+lives.
+
+```ruby
+# config/importmap.rb
+pin "application"                                    # app/javascript/application.js
+pin "@hotwired/turbo", to: "turbo.min.js"            # vendor/javascript/, or Facet's own Turbo 8
+pin "chart", to: "https://cdn.jsdelivr.net/npm/chart.js@4/+esm", preload: false
+pin_all_from "app/javascript/controllers", under: "controllers"
+```
+
+```erb
+<%# app/views/layouts/application.html.erb, in <head> %>
+<%= javascript_importmap_tags %>          <%# or javascript_importmap_tags "admin" %>
+```
+
+```js
+// app/javascript/application.js
+import "@hotwired/turbo"
+import { greet } from "controllers/hello"   // app/javascript/controllers/hello.js
+```
+
+`facet build` reads config/importmap.rb, embeds every file under
+`app/javascript/` and `vendor/javascript/` at `/assets/<path>` (and its
+fingerprinted name), and writes the map with the fingerprinted URLs, so a
+deploy invalidates exactly the modules that changed. The helper writes
+`<script type="importmap">`, a `<link rel="modulepreload">` for each pin
+(not for `preload: false`), and `<script type="module">import
+"application"</script>`; with a nonce-based Content-Security-Policy all
+three carry the response's nonce. `pin_all_from` names modules by their
+path under the directory (`controllers/hello`; an `index.js` takes the
+directory's name). A pin that names a file Facet cannot find stops the
+build. Pins to URLs go into the map as they are; vendoring a package is
+copying its ES module build into `vendor/javascript/`.
+
+Bundling (one file from many, TypeScript, JSX) is not built in, as it is
+not in Rails 8: run esbuild or Bun yourself into `public/` or
+`vendor/javascript/`.
+
 ## Under Spinel
 
 * Templates are methods (`__v_posts_index`, `__p_posts_post(__o, post, locals)`,
