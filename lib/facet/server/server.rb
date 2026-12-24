@@ -76,6 +76,9 @@ module Facet
     attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
     attr_accessor :head_ms #: Integer
+    # Times this connection's first pending request was parked (a write
+    # that met SQLite's lock, App::PARKED): see EventLoop#process.
+    attr_accessor :park_tries #: Integer
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
     attr_accessor :out_shared #: bool
@@ -107,6 +110,7 @@ module Facet
       @cable = nil
       @corked = false
       @head_ms = now
+      @park_tries = 0
       @out_shared = false
       @stream = nil
     end
@@ -310,6 +314,12 @@ module Facet
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
       @http_out = +""
+      # connections whose request is parked (retried each pass), and the
+      # list of the pass being retried
+      @parked = [Connection.new(-1, 0)]
+      @parked.clear
+      @parked_run = [Connection.new(-1, 0)]
+      @parked_run.clear
       # Where `render json:` and `transmit` serialize (Request#facet_scratch):
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
@@ -389,7 +399,8 @@ module Facet
             next
           end
         else
-          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+          # (a parked request is retried after a 1 ms wait at most)
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, @parked.empty? ? 100 : 1)
         end
         gc_asked = false
         now = Native.facet_now_ms
@@ -432,8 +443,30 @@ module Facet
           end
         end
         uncork unless @corked.empty?
+        retry_parked unless @parked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
+    end
+
+    # Runs the parked requests again (each connection once a pass).
+    def retry_parked
+      run = @parked
+      @parked = @parked_run
+      @parked_run = run
+      i = 0
+      while i < run.size
+        c = run[i]
+        i += 1
+        next if c.closing || !live?(c) || c.inbuf.empty?
+        begin
+          process(c, c.inbuf)
+        rescue => e
+          Facet.log_error(e, "connection #{c.fd}")
+          close(c)
+        end
+      end
+      run.clear
+      nil
     end
 
     # Takes the listener into (or out of) this loop's poller.
@@ -527,6 +560,8 @@ module Facet
     # Parses and answers every complete request in `data` (pipelining),
     # writing all responses with a single write.
     #: (Facet::Connection, String) -> void
+    PARK_TRIES = 200
+
     def process(c, data)
       @worked = true
       off = 0
@@ -549,6 +584,7 @@ module Facet
           off = len
           break
         end
+        start = off
         off = @parser.next_off
         req.fd = c.fd
         req.facet_scratch = @scratch
@@ -573,7 +609,19 @@ module Facet
           off = len
           break
         end
+        # a write that meets SQLite's lock may park this request, up to
+        # PARK_TRIES times (then it waits for the lock, as before)
+        $facet_park_writes = c.park_tries < PARK_TRIES && !draining
         response = @app.call(req)
+        $facet_park_writes = false
+        if response.equal?(App::PARKED)
+          c.park_tries += 1
+          c.inbuf = start == 0 ? data : data.byteslice(start, len - start).to_s
+          @parked << c unless @parked.include?(c)
+          flush(c) # what earlier pipelined requests answered
+          return
+        end
+        c.park_tries = 0
         keep = req.keep_alive && !draining
         st = response.stream
         unless st.nil?

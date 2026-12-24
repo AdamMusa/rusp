@@ -269,6 +269,13 @@ module Facet
          the buffer as it was. NULL when dst is not a live buffer or it
          cannot grow. */
       void *facet_out_handle(const char *dst) { return (void *)facet_out_buffer(dst); }
+      /* A live String's bytes and length (a read-only descriptor handed to C
+         through a :ptr slot, as Record.json_cells_into does). */
+      const char *facet_str_bytes(void *hv, long *len) {
+        sp_String *h = (sp_String *)hv;
+        *len = (long)h->len;
+        return h->data;
+      }
       char *facet_out_at(void *hv) {
         sp_String *h = (sp_String *)hv;
         return h->data + h->len;

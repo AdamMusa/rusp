@@ -38,6 +38,10 @@ Digest = Facet::Digest
 SecureRandom = Facet::SecureRandom
 
 $facet_stopping = false
+# Set by the event loop for the request it dispatches when it can retry
+# it: a write that meets SQLite's lock then unwinds the request
+# (Facet::WriteBusy, App::PARKED) instead of waiting (Facet::DB.parkable?).
+$facet_park_writes = false
 $facet_jobs_waiting = false
 $facet_reload = false
 $facet_hub_fd = -1

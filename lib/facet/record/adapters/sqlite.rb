@@ -222,6 +222,82 @@ module Facet
           default: return -1;
         }
       }
+      extern void *facet_out_handle(const char *dst);
+      extern const char *facet_str_bytes(void *h, long *len);
+      /* JSON cells of one row in one call (Record.json_cells_into, a
+         streamed to_json_with row): desc is a list of "KKK<key>CCCt" --
+         the key's length in three digits, the key (raw: its comma, quotes
+         and colon), the column (from o) in three digits, and t:
+           p  the cell as it is (an integer, text or null)
+           b  a boolean (an integer: 0 false, else true; or null)
+           o  an included record: the key, then "null" when the column (its
+              id) is NULL -- everything up to the matching 'e' is skipped --
+              else "{"
+           e  "}" (the end of an 'o')
+           r  the key alone (literal text)
+         Every cell that would be written is checked first: -1 with nothing
+         written when one needs the generic path (a FLOAT or BLOB, a boolean
+         that is not an integer) or a buffer is not live; -2 when a buffer
+         stopped growing part way. */
+      static long facet_sq_d3(const char *p) { return (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0'); }
+      long facet_sq_json_cells(const char *dst, long st, long o, const char *desc) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        void *dh = facet_out_handle(desc);
+        void *oh = facet_out_handle(dst);
+        if (!dh || !oh) return -1;
+        long olen = 0;
+        long n = 0;
+        const char *d = facet_str_bytes(dh, &n);
+        for (int pass = 0; pass < 2; pass++) {
+          long i = 0;
+          int skip = 0; /* depth inside a NULL 'o' */
+          while (i + 7 <= n) {
+            long kl = facet_sq_d3(d + i);
+            if (i + 3 + kl + 4 > n) return -1;
+            const char *key = d + i + 3;
+            int col = (int)(o + facet_sq_d3(d + i + 3 + kl));
+            char t = d[i + 3 + kl + 3];
+            i += 3 + kl + 4;
+            if (skip) {
+              if (t == 'o') skip++;
+              else if (t == 'e') skip--;
+              continue;
+            }
+            if (pass == 0) {
+              if (t == 'p' || t == 'b') {
+                int ty = sqlite3_column_type(s, col);
+                if (t == 'b' ? !(ty == 1 || ty == 5) : !(ty == 1 || ty == 3 || ty == 5)) return -1;
+              } else if (t == 'o' && sqlite3_column_type(s, col) == 5) skip = 1;
+              continue;
+            }
+            /* (each append may move the buffer: its bytes are looked up again) */
+            if (kl > 0 && facet_raw_append(facet_str_bytes(oh, &olen), key, kl) < 0) return -2;
+            switch (t) {
+              case 'p':
+                if (facet_sq_json_col(facet_str_bytes(oh, &olen), st, col) < 0) return -2;
+                break;
+              case 'b':
+                if (sqlite3_column_type(s, col) == 1) {
+                  int on = sqlite3_column_int64(s, col) != 0;
+                  if (facet_raw_append(facet_str_bytes(oh, &olen), on ? "true" : "false", on ? 4 : 5) < 0) return -2;
+                } else if (facet_raw_append(facet_str_bytes(oh, &olen), "null", 4) < 0) return -2;
+                break;
+              case 'o':
+                if (sqlite3_column_type(s, col) == 5) {
+                  if (facet_raw_append(facet_str_bytes(oh, &olen), "null", 4) < 0) return -2;
+                  skip = 1;
+                } else if (facet_raw_append(facet_str_bytes(oh, &olen), "{", 1) < 0) return -2;
+                break;
+              case 'e':
+                if (facet_raw_append(facet_str_bytes(oh, &olen), "}", 1) < 0) return -2;
+                break;
+              default:
+                break;
+            }
+          }
+        }
+        return 0;
+      }
       /* key (raw) then the column as JSON; -2 when the key is written but
          the cell needs the generic path, -1 when nothing was written. */
       long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) {
@@ -310,6 +386,7 @@ module Facet
       long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) { (void)dst; (void)st; (void)i; (void)key; (void)klen; return -1; }
+      long facet_sq_json_cells(const char *dst, long st, long o, const char *desc) { (void)dst; (void)st; (void)o; (void)desc; return -1; }
       #endif
       const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
       long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
@@ -347,6 +424,7 @@ module Facet
     ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_json_kv, [:ptr, :long, :long, :ptr, :long], :long
+    ffi_func :facet_sq_json_cells, [:ptr, :long, :long, :ptr], :long
     ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
@@ -576,6 +654,15 @@ module Facet
           Facet.json_value_into(out, value(i))
         end
         nil
+      end
+
+      # A row's run of JSON cells in one call (Record.json_cells_into):
+      # 0, -1 when nothing was written (take the generic path), -2 when a
+      # buffer stopped growing part way (an error, as a failed append is).
+      #: (String, Integer, String) -> Integer
+      def json_cells_into(out, o, desc)
+        return -1 if @remote
+        SQLite.facet_sq_json_cells(out, @handle, o, desc)
       end
 
       # out << key, then the column as json_into writes it (one call).
@@ -856,6 +943,7 @@ module Facet
           raise e
         end
         SQLite.facet_sq_busy_timeout(h, busy_timeout)
+        @busy_ms = busy_timeout
         unless readonly
           exec("PRAGMA journal_mode = WAL") if wal
           exec("PRAGMA synchronous = NORMAL")
@@ -937,6 +1025,13 @@ module Facet
         h = SQLite.facet_sq_prepare(@handle, sql, sql.bytesize)
         raise error(SQLite.facet_sq_errcode(@handle)) if h == 0
         h
+      end
+
+      # Wait for a lock another connection holds (the busy handler, up to
+      # the busy timeout), or not at all (a write the event loop can park).
+      def busy_wait(on)
+        SQLite.facet_sq_busy_timeout(@handle, on ? @busy_ms : 0)
+        nil
       end
 
       # One statement with no binds and no rows, through the statement
