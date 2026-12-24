@@ -527,6 +527,29 @@ not raise the rate by 15%, the load generator sharing the cores), and
 still beat Rust there. The interleaved A/B of the final version against
 Rust is in the results below.
 
+Final version (every worker forked at the first saturation, a heavy or
+crowded loop steps straight to all of them, HTTP backpressure), one run
+per cell, all under the lock in one session (load average 16-19, this
+branch's test suite compiling alongside):
+
+| cell | start of round | after (on-demand) | after, `FACET_WORKERS=8` | Rust |
+|---|--:|--:|--:|--:|
+| page p1, 64 conns | 55.0k, p99 8.7 ms | **63.2k**, p99 15.4 ms | 60.9k, p99 15.6 ms | 56.6k, p99 3.4 ms |
+| CRUD show, 64 | 71.5k | 83.4k | 95.4k | **111.0k** |
+| CRUD index, 64 | 70.6k | 71.3k | **73.0k** | 68.8k |
+| page p1, 1,024 | 24.0k, p99 122 ms | 44.4k, p99 117 ms | 39.8k, p99 155 ms | **46.0k**, p99 73 ms |
+| CRUD show, 1,024 | 82.1k | 95.2k | **98.0k** | 82.1k |
+| CRUD index, 1,024 | 42.6k | 42.2k | 56.2k | **58.1k** |
+| page JSON p16, 1,024 | 87.5k, p99 2.34 s | **103.3k**, p99 1.14 s | 93.3k, p99 1.18 s | 71.9k, p99 0.58 s |
+
+HTTP backpressure is what moved the page-JSON cell: before it, a
+connection whose responses the socket had not taken went on answering
+its pipelined requests into a buffer of its own up to MAX_PENDING_OUT
+(1 MB) -- a gigabyte over 1,024 connections -- and every request waited
+behind it. Now a connection with output pending makes no new responses
+(its input is held, as a paused connection's is) until the write
+completes. Its p99 halved (2.34 -> 1.14 s); Rust's is 0.58 s.
+
 ### Allocations and instructions per request
 
 Per request, `hello`, one loop, 3,200 requests 16 at a time on one
