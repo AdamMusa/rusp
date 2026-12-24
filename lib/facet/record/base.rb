@@ -241,7 +241,39 @@ module Facet
       synchronize do
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
-        depth = @@depth
+        if @@depth == 0 && !c.nil? && DB.write_queue?
+          # SQLite has one writer at a time. Writers of every worker queue
+          # on an advisory lock beside the database (flock: the kernel wakes
+          # the next one when the lock is released) instead of polling the
+          # database lock in the busy handler, whose sleeps (25 us, doubling)
+          # outlast a short transaction many times over.
+          # (After-commit callbacks run once the lock is free again.)
+          lock = DB.path + "-wlock"
+          locked = SQLite.facet_sq_wlock(lock, 1) == 0
+          committed = false
+          result = nil
+          begin
+            result = DB.transaction_body(c, 0, block, false)
+            committed = true
+          ensure
+            SQLite.facet_sq_wlock(lock, 0) if locked
+          end
+          run_commit_callbacks if committed
+          return result
+        end
+        DB.transaction_body(c, @@depth, block, true)
+      end
+    end
+
+    # A database file on disk (not :memory: or a URI), opened for writing:
+    # its writers queue on DB.path + "-wlock" (FACET_WRITE_QUEUE=0 turns it off).
+    def self.write_queue?
+      p = DB.path
+      return false if p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?
+      ENV["FACET_WRITE_QUEUE"] != "0"
+    end
+
+    def self.transaction_body(c, depth, block, callbacks)
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
         else
@@ -263,12 +295,11 @@ module Facet
         @@depth = depth
         if depth == 0
           DB.exec_on(c, "COMMIT")
-          run_commit_callbacks
+          run_commit_callbacks if callbacks
         else
           DB.exec_on(c, "RELEASE SAVEPOINT facet_sp_" + depth.to_s)
         end
         result
-      end
     end
 
     def self.rollback_level(c, depth)

@@ -139,6 +139,25 @@ module Facet
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
       long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
+      /* The writers' queue (DB.transaction): an flock on PATH, opened once
+         per process (a forked worker opens its own: flock belongs to the
+         open file, which a fork would share). on=1 waits for it, 0 frees it. */
+      #include <sys/file.h>
+      #include <fcntl.h>
+      #include <errno.h>
+      static long facet_sq_wl_fd = -1;
+      static long facet_sq_wl_pid = 0;
+      long facet_sq_wlock(const char *path, long on) {
+        long pid = (long)getpid();
+        if (facet_sq_wl_fd < 0 || facet_sq_wl_pid != pid) {
+          facet_sq_wl_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+          facet_sq_wl_pid = pid;
+        }
+        if (facet_sq_wl_fd < 0) return -1;
+        int rc;
+        do { rc = flock((int)facet_sq_wl_fd, on ? LOCK_EX : LOCK_UN); } while (rc != 0 && errno == EINTR);
+        return rc;
+      }
       /* The database's version now: PRAGMA data_version (it changes when
          another connection -- another worker, another program -- commits;
          one cached statement, one step) and this connection's own row
@@ -344,6 +363,7 @@ module Facet
     ffi_func :facet_sq_errcode, [:long], :long
     ffi_func :facet_sq_errmsg, [:long], :str
     ffi_func :facet_sq_changes, [:long], :long
+    ffi_func :facet_sq_wlock, [:str, :long], :long
     ffi_func :facet_sq_version, [:long], :long
     ffi_func :facet_sq_last_insert_rowid, [:long], :long
     ffi_func :facet_sq_autocommit, [:long], :long
