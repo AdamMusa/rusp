@@ -103,6 +103,12 @@ module FacetCLI
   STREAM_FACTS = [""]
   # The C functions of compiled streamed rows (stream_loop), for build/views.rb.
   STREAM_ROWS = [""]
+  # The column-list constants of the streamed loops (FacetRows::RS<k>_*).
+  STREAM_CONSTS = [""]
+  # Per compiled row, how many loop invariants it takes (stream_loop).
+  STREAM_ROW_ARGS = [""]
+  # The next relation site number (gen_relation_sites).
+  RELATION_SITES = [0]
   # Of those, the ones that make sense in a non-output tag (`<% ... do %>`).
   STATEMENT_BLOCK_HELPERS = %w[content_for cache slot]
   RUBY_WORDS = %w[if unless else elsif end do while until for in and or not then case when begin rescue ensure
@@ -453,6 +459,8 @@ module FacetCLI
   # variable the templates or helpers use anywhere else.
   def self.stream_views
     STREAM_ROWS.clear
+    STREAM_ROW_ARGS.clear
+    STREAM_CONSTS.clear
     return 0 unless File.exist?("build/views.rb") && !STREAM_FACTS.empty?
     src = File.read("build/views.rb")
     lines = src.lines
@@ -486,16 +494,24 @@ module FacetCLI
       out << line
       i += 1
     end
+    if STREAM_ROWS.empty? && !STREAM_CONSTS.empty?
+      mod = +"# Streamed rows (`facet build`, stream_loop).\nmodule FacetRows\n"
+      STREAM_CONSTS.each { |c| mod << c }
+      mod << "end\n\n"
+      out = mod + out
+    end
     unless STREAM_ROWS.empty?
       # the compiled rows: C functions over Facet's SQLite and buffer helpers
-      mod = +"# Compiled streamed rows (`facet build`, stream_loop).\nmodule FacetRows\n  ffi_source <<~'C'\n"
+      mod = +"# Compiled streamed rows (`facet build`, stream_loop).\nmodule FacetRows\n"
+      STREAM_CONSTS.each { |c| mod << c }
+      mod << "  ffi_source <<~'C'\n"
       mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *facet_out_handle(const char *dst);\n    extern char *facet_out_at(void *h);\n"
       mod << "    extern char *facet_out_need(void *h, char *w, long more);\n    extern void facet_out_done(void *h, char *end);\n"
       mod << "    extern char *facet_row_cell(void *h, char *w, long st, int col);\n    extern char *facet_row_slice(void *h, char *w, long st, int col, long a, long b);\n"
-      mod << "    extern int facet_row_has(long st, int idcol);\n    #endif\n"
+      mod << "    extern int facet_row_has(long st, int idcol);\n    extern char *facet_out_str(void *h, char *w, const char *s);\n    #endif\n"
       STREAM_ROWS.each { |f| f.each_line { |fl| mod << "    " << fl } }
       mod << "  C\n"
-      STREAM_ROWS.each_index { |k| mod << "  ffi_func :facet_row_#{k}, [:ptr, :long], :long\n" }
+      STREAM_ROWS.each_index { |k| mod << "  ffi_func :facet_row_#{k}, [:ptr, :long#{", :ptr" * STREAM_ROW_ARGS[k].to_i}], :long\n" }
       mod << "end\n\n"
       out = mod + out
     end
@@ -566,7 +582,11 @@ module FacetCLI
       at += list.size
     end
     rs = "__rs#{k}"
-    code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, [#{assocs.map(&:dump).join(", ")}], [#{own.join(", ")}], [#{heads.join(", ")}])\n"
+    # the column lists are constants (FacetRows::RS<k>_*), made once, not per request
+    STREAM_CONSTS << "  RS#{k}_USES = #{assocs.empty? ? "[\"\"].first(0)" : "[" + assocs.map(&:dump).join(", ") + "]"}.freeze\n"
+    STREAM_CONSTS << "  RS#{k}_COLS = #{own.empty? ? "[0].first(0)" : "[" + own.join(", ") + "]"}.freeze\n"
+    STREAM_CONSTS << "  RS#{k}_HEADS = #{heads.empty? ? "[[0]].first(0)" : "[" + heads.join(", ") + "]"}.freeze\n"
+    code = +"    #{rs} = Facet::RowStream.open(@#{ivar}, #{model.dump}, FacetRows::RS#{k}_USES, FacetRows::RS#{k}_COLS, FacetRows::RS#{k}_HEADS)\n"
     code << "    if #{rs}\n"
     code << "    #{rs}.each_row do |__st|\n"
     # each piece: its generic code and, when a compiled row can write it,
@@ -575,6 +595,7 @@ module FacetCLI
     # fallback
     gen = gen_strings
     cpart = gen_strings
+    invs = gen_strings
     ei = 0
     body.each do |l|
       if l.start_with?("    __o << \"")
@@ -605,12 +626,30 @@ module FacetCLI
           gen << "    __st.html_into(__o, #{pr[0]})\n"
           cpart << "  if (!(w = facet_row_cell(h, w, st, #{pr[0]}))) return -1;\n"
         end
+      elsif (im = e.match(/\A@\w+\.(\w+)\z/)) && stream_invariant_reader?(im[1].to_s)
+        # a column of a record the loop does not change (@room.id): the
+        # same text on every row, written once into a String on the first
+        # row and copied from it (in the compiled row too)
+        iv = invs.size
+        invs << e
+        gen << "    __o << __inv#{k}_#{iv}\n"
+        cpart << "@INV#{iv}"
       else
         rewritten = +""
         stream_scan(e, var, gen_strings, rewritten, model, pos, rs)
         gen << "    Facet.out_into(__o, (#{rewritten}))\n"
         cpart << ""
       end
+    end
+    unless invs.empty?
+      pre = +""
+      invs.each_index { |x| pre << "    __inv#{k}_#{x} = +\"\"\n" }
+      pre << "    __invd#{k} = false\n"
+      code = pre + code
+      first = +"    unless __invd#{k}\n"
+      invs.each_with_index { |ex, x| first << "    Facet.out_into(__inv#{k}_#{x}, (#{ex}))\n" }
+      first << "    __invd#{k} = true\n    end\n"
+      code << first
     end
     i = 0
     while i < gen.size
@@ -629,11 +668,21 @@ module FacetCLI
         (i...j).each { |x| code << gen[x].to_s }
       else
         fname = "facet_row_#{STREAM_ROWS.size}"
-        f = +"long #{fname}(const char *dst, long st) {\n#ifdef SP_RUNTIME_H\n  void *h = facet_out_handle(dst);\n  if (!h) return -1;\n  char *w = facet_out_at(h);\n"
-        (i...j).each { |x| f << cpart[x].to_s }
-        f << "  facet_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;\n  return -1;\n#endif\n}\n"
+        used = gen_strings # the invariants this row copies: extra :ptr arguments
+        (i...j).each do |x|
+          cp = cpart[x].to_s
+          used << cp.delete_prefix("@INV") if cp.start_with?("@INV") && !used.include?(cp.delete_prefix("@INV"))
+        end
+        params = used.map { |u| ", const char *inv#{u}" }.join
+        f = +"long #{fname}(const char *dst, long st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = facet_out_handle(dst);\n  if (!h) return -1;\n  char *w = facet_out_at(h);\n"
+        (i...j).each do |x|
+          cp = cpart[x].to_s
+          f << (cp.start_with?("@INV") ? "  if (!(w = facet_out_str(h, w, inv#{cp.delete_prefix("@INV")}))) return -1;\n" : cp)
+        end
+        f << "  facet_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;#{used.map { |u| " (void)inv#{u};" }.join}\n  return -1;\n#endif\n}\n"
         STREAM_ROWS << f
-        code << "    if __st.remote? || FacetRows.#{fname}(__o, __st.handle) < 0\n"
+        STREAM_ROW_ARGS << used.size.to_s
+        code << "    if __st.remote? || FacetRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
         (i...j).each { |x| code << gen[x].to_s }
         code << "    end\n"
       end
@@ -811,6 +860,14 @@ module FacetCLI
 
   # Is `n` a plain column of any model (then var.n is a column read, not
   # an association)?
+  # `@x.name` in a streamed loop may be written once for all rows: `name`
+  # is a column of a compiled model that no model defines a method for
+  # (a column reader: no side effect, the same value on every row).
+  def self.stream_invariant_reader?(n)
+    return false unless n == "id" || stream_column_anywhere?(n)
+    Dir.glob("app/models/**/*.rb").none? { |f| File.read(f).match?(/\bdef\s+(self\.)?#{n}\b|attr_\w+\s.*:#{n}\b|alias\w*\s+:?#{n}\b/) }
+  end
+
   def self.stream_column_anywhere?(n)
     STREAM_FACTS.each do |f|
       f.split("|", -1)[1].to_s.split(";").each { |c| return true if c.split(":")[0].to_s == n }
@@ -1873,9 +1930,155 @@ module FacetCLI
     Dir.glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", f.sub(/\Aapp\//, ""))
       mkdir_p(File.dirname(dest))
-      File.write(dest, gen_rewrite_model(expand_model_macros(File.read(f)), f, fns)) # macros: cli/features.rb
+      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(File.read(f)), f, fns))) # macros: cli/features.rb
     end
     fns
+  end
+
+  # Relation sites (Facet::RelationSite): a model method whose body is one
+  # chain of relation builders with literal arguments on one of the
+  # model's plain has_many associations,
+  #
+  #   def latest_messages(n = 40)
+  #     messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)
+  #   end
+  #
+  # (an Integer parameter may be the argument of limit/offset) builds the
+  # same relation for every owner but for the owner's key: it is built once
+  # per worker and argument, then copied per call. The body line is
+  # rewritten in place (line numbers stay).
+  SITE_BUILDERS = %w[includes preload eager_load order reorder limit offset]
+
+  def self.gen_relation_sites(src)
+    lines = src.lines
+    assocs = gen_strings
+    lines.each do |l|
+      m = l.match(/\A\s*has_many\s+:(\w+)\s*\z/)
+      assocs << m[1].to_s if m
+    end
+    return src if assocs.empty?
+    out = +""
+    i = 0
+    while i < lines.size
+      d = lines[i].match(/\A(\s*)def ([a-z_]\w*)(\(\s*([a-z_]\w*)(\s*=\s*\d+)?\s*\))?\s*\z/)
+      body = i + 2 < lines.size ? lines[i + 1].strip : ""
+      if d && lines[i + 2].to_s.match?(/\A#{d[1]}end\s*\z/) && lines[i + 2].to_s.chomp.length == d[1].to_s.length + 3
+        param = d[4].to_s
+        line = gen_relation_site_line(body, param, assocs)
+        unless line.empty?
+          out << lines[i] << lines[i + 1][/\A\s*/].to_s << line << "\n" << lines[i + 2]
+          i += 3
+          next
+        end
+      end
+      out << lines[i]
+      i += 1
+    end
+    out
+  end
+
+  # Relation chains on a model class (`x = Article.includes(:author).order(id: :desc).limit(N).offset(E)`,
+  # one assignment per line, in a controller): the part before limit/offset
+  # (builders with literal arguments only) is built once per worker
+  # (Facet::RelationSite.get_class/put_class); limit and offset, whatever
+  # their arguments, still run on each call. A file that locates other
+  # files relative to itself is left alone (it would move to build/).
+  def self.gen_class_sites(src, models)
+    return src if models.empty? || src.match?(/require_relative|__dir__|__FILE__/)
+    lines = src.lines
+    changed = false
+    out = +""
+    lines.each do |line|
+      m = line.match(/\A(\s*)([a-z_]\w*) = ([A-Z]\w*)((?:\.\w+\(.*\))+)\s*\z/)
+      rew = m && models.include?(m[3].to_s) ? gen_class_site_line(m[3].to_s, m[4].to_s) : ""
+      if rew.empty?
+        out << line
+      else
+        out << m[1].to_s << m[2].to_s << " = " << rew << "\n"
+        changed = true
+      end
+    end
+    changed ? out : src
+  end
+
+  # [name, args] of each `.name(args)` of a chain (balanced parentheses), or nil.
+  def self.gen_chain_calls(chain)
+    calls = [[""]]
+    calls.clear
+    i = 0
+    while i < chain.length
+      m = chain[i..].to_s.match(/\A\.(\w+)\(/)
+      return nil unless m
+      name = m[1].to_s
+      j = i + m[0].to_s.length
+      depth = 1
+      k = j
+      while k < chain.length && depth > 0
+        c = chain[k]
+        depth += 1 if c == "("
+        depth -= 1 if c == ")"
+        return nil if c == "\"" || c == "'" || c == "{" || c == "#"
+        k += 1
+      end
+      return nil if depth != 0
+      calls << [name, chain[j, k - 1 - j].to_s]
+      i = k
+    end
+    calls
+  end
+
+  def self.gen_class_site_line(model, chain)
+    calls = gen_chain_calls(chain)
+    return "" if calls.nil? || calls.empty?
+    # the fixed prefix, then only limit/offset
+    n = 0
+    while n < calls.size && SITE_BUILDERS.include?(calls[n][0].to_s) && !%w[limit offset].include?(calls[n][0].to_s)
+      args = calls[n][1].to_s.strip
+      return "" if args.empty?
+      args.split(",").each do |piece|
+        a = piece.strip
+        return "" unless a.match?(/\A:\w+\z/) || a.match?(/\A\d+\z/) || a.match?(/\A\w+:\s*(:\w+|\d+)\z/)
+      end
+      n += 1
+    end
+    return "" if n == 0
+    rest = calls[n..].to_a
+    rest.each do |c|
+      return "" unless %w[limit offset].include?(c[0].to_s) && c[1].to_s.match?(/\A[\w\s+\-*()]+\z/)
+    end
+    id = RELATION_SITES[0].to_i
+    RELATION_SITES[0] = id + 1
+    prefix = model + calls[0, n].map { |c| ".#{c[0]}(#{c[1]})" }.join
+    suffix = rest.map { |c| ".#{c[0]}(#{c[1]})" }.join
+    "(Facet::RelationSite.get_class(#{id}) || Facet::RelationSite.put_class(#{id}, #{prefix}))#{suffix}"
+  end
+
+  # The rewritten body of one candidate method, or "".
+  def self.gen_relation_site_line(body, param, assocs)
+    m = body.match(/\A([a-z_]\w*)((?:\.\w+\([^()]*\))+)\z/)
+    return "" unless m && assocs.include?(m[1].to_s)
+    used_param = false
+    m[2].to_s.scan(/\.(\w+)\(([^()]*)\)/).each do |call|
+      meth = call[0].to_s
+      return "" unless SITE_BUILDERS.include?(meth)
+      args = call[1].to_s.strip
+      return "" if args.empty?
+      args.split(",").each do |piece|
+        a = piece.strip
+        next if a.match?(/\A:\w+\z/) || a.match?(/\A\d+\z/) || a.match?(/\A\w+:\s*(:\w+|\d+|"[\w ]*")\z/)
+        if !param.empty? && a == param && (meth == "limit" || meth == "offset")
+          used_param = true
+          next
+        end
+        return ""
+      end
+    end
+    return "" if !param.empty? && !used_param
+    id = RELATION_SITES[0].to_i
+    RELATION_SITES[0] = id + 1
+    key = param.empty? ? "0" : "(#{param}.is_a?(Integer) ? #{param} : -1)"
+    "__fk = #{key}; __fr = Facet::RelationSite.get(#{id}, self, #{m[1].to_s.dump}, __fk); return __fr unless __fr.nil?; " \
+      "Facet::RelationSite.put(#{id}, self, #{m[1].to_s.dump}, __fk, (#{body}))"
   end
 
   # db/migrate in Rails' class form -> build/migrate (the [8.0] dropped,
@@ -2257,7 +2460,7 @@ module FacetCLI
         out << (bools.empty? ? "  FACET_BOOL_SLOTS = Facet::NO_INDEXES\n" : "  FACET_BOOL_SLOTS = [#{bools.join(", ")}]\n")
         out << "  def self.facet_bool_slots; FACET_BOOL_SLOTS; end\n"
         # Column values in ivars, one per column (no Array per record).
-        out << "  def read_slot(s)\n    case s\n"
+        out << "  #: (Integer) -> untyped\n  def read_slot(s)\n    case s\n"
         cnames.each_index { |i| out << "    when #{i} then @facet_v#{i}\n" }
         out << "    else @vals[s]\n    end\n  end\n"
         out << "  def slot_set(s, v)\n    case s\n"
@@ -3381,6 +3584,17 @@ module FacetCLI
      ruby_files("app/channels", "application_connection.rb") +
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
+      if uses_db && f.start_with?("app/controllers/")
+        # relation chains on a model class: built once per worker (gen_class_sites)
+        src = File.read(f)
+        out = gen_class_sites(src, model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s))
+        if out != src
+          dest = File.join("build", f.sub(/\Aapp\//, ""))
+          mkdir_p(File.dirname(dest))
+          File.write(dest, out)
+          f = dest
+        end
+      end
       m << "require_relative #{File.join(root, f).dump}\n"
     end
     services_app(m, root, uses_db)

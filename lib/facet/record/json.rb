@@ -91,6 +91,32 @@ module Facet
   JSON_COLUMNS = { "" => JsonColumns.new }
   JSON_COLUMNS.clear
 
+  # A Hash option as opt_copy keeps it.
+  class JsonOptHash
+    attr_reader :keys, :vals
+
+    def initialize
+      @keys = []
+      @vals = []
+    end
+  end
+
+  # A kept JsonPlan and copies of the options it was made for (JsonPlan.for).
+  class JsonPlanKey
+    attr_reader :plan
+
+    def initialize(plan, only, except, include)
+      @plan = plan
+      @only = JsonPlan.opt_copy(only)
+      @except = JsonPlan.opt_copy(except)
+      @include = JsonPlan.opt_copy(include)
+    end
+
+    def same?(info, only, except, include)
+      @plan.info.equal?(info) && JsonPlan.opt_eq(@only, only) && JsonPlan.opt_eq(@except, except) && JsonPlan.opt_eq(@include, include)
+    end
+  end
+
   # What to write for the records of one model under one set of options.
   class JsonPlan
     attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at
@@ -132,6 +158,9 @@ module Facet
       @includes = JsonPlan.includes_of(include)
     end
 
+    KEPT = [JsonPlanKey.allocate]
+    KEPT.clear
+
     # The columns part of the plan for `key` (cached).
     #: (String, untyped, Facet::TableInfo) -> Facet::JsonColumns
     def columns_for(key, klass, info)
@@ -156,6 +185,66 @@ module Facet
       # (bounded: options built from request data must not grow it)
       JSON_COLUMNS[key] = c if JSON_COLUMNS.size < 512
       c
+    end
+
+    # The plan for a model and options: made on the first call, then found
+    # again by comparing the options with copies of those it was made for
+    # (a few per process; options built from request data still work, they
+    # are planned per call once the list is full).
+    #: (untyped, Facet::TableInfo, untyped, untyped, untyped) -> Facet::JsonPlan
+    def self.for(klass, info, only, except, include)
+      i = 0
+      while i < KEPT.size
+        k = KEPT[i]
+        return k.plan if k.same?(info, only, except, include)
+        i += 1
+      end
+      plan = JsonPlan.new(klass, info, only, except, include)
+      KEPT << JsonPlanKey.new(plan, only, except, include) if KEPT.size < 32
+      plan
+    end
+
+    # A copy of to_json_with's options (Arrays copied, Hashes as their
+    # keys and values), to compare later calls' options with (opt_eq).
+    def self.opt_copy(v)
+      if v.is_a?(Array)
+        return v.map { |x| JsonPlan.opt_copy(x) }
+      elsif v.is_a?(Hash)
+        h = JsonOptHash.new
+        v.each do |k, x|
+          h.keys << k
+          h.vals << JsonPlan.opt_copy(x)
+        end
+        return h
+      end
+      v
+    end
+
+    # Are the options `v` those `c` (opt_copy) was made from? (Walks them
+    # by index and key: nothing is allocated.)
+    def self.opt_eq(c, v)
+      if c.is_a?(JsonOptHash)
+        return false unless v.is_a?(Hash) && v.size == c.keys.size
+        ks = c.keys
+        vs = c.vals
+        i = 0
+        while i < ks.size
+          k = ks[i]
+          return false unless v.key?(k) && JsonPlan.opt_eq(vs[i], v[k])
+          i += 1
+        end
+        return true
+      elsif c.is_a?(Array)
+        return false unless v.is_a?(Array) && v.size == c.size
+        i = 0
+        while i < c.size
+          return false unless JsonPlan.opt_eq(c[i], v[i])
+          i += 1
+        end
+        return true
+      end
+      return false if v.is_a?(Array) || v.is_a?(Hash)
+      c == v
     end
 
     # The column/attribute names an only:/except: option lists.
@@ -213,7 +302,7 @@ module Facet
     # post.to_json_with(only: [...], except: [...], include: ...): the JSON text.
     def to_json_with(only: nil, except: nil, include: nil)
       out = +""
-      facet_json_into(out, JsonPlan.new(self.class, @info, only, except, include))
+      facet_json_into(out, JsonPlan.for(self.class, @info, only, except, include))
       out
     end
 
@@ -222,12 +311,12 @@ module Facet
       out = +"["
       list = records.to_a
       return out << "]" if list.empty?
-      plan = JsonPlan.new(list[0].class, list[0].table_info, only, except, include)
+      plan = JsonPlan.for(list[0].class, list[0].table_info, only, except, include)
       i = 0
       while i < list.size
         r = list[i]
         out << "," if i > 0
-        plan = JsonPlan.new(r.class, r.table_info, only, except, include) unless plan.info.equal?(r.table_info)
+        plan = JsonPlan.for(r.class, r.table_info, only, except, include) unless plan.info.equal?(r.table_info)
         r.facet_json_into(out, plan)
         i += 1
       end
