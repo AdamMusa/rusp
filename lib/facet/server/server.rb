@@ -723,14 +723,21 @@ module Facet
         return
       end
       flush(c)
-      Facet.deliver_deferred_broadcasts if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
+      # (not while answers of this pass are held for its group commit: the
+      # broadcasts of their writes go out after them, in batch_release)
+      Facet.deliver_deferred_broadcasts if FACET_WEBSOCKETS && !$facet_deferred_streams.empty? && @batch_held.empty?
     end
 
     # The end of a pass with group commit: COMMIT, then send the answers it
     # held and the broadcasts it made (or, if the commit failed, close those
     # connections unanswered and drop the broadcasts).
     def batch_release
+      # what after-commit callbacks broadcast waits for the held answers:
+      # the client that wrote hears its own answer before the broadcast of
+      # its write, as without group commit (EventLoop#process)
+      $facet_defer_broadcasts = FACET_WEBSOCKETS
       ok = Facet.write_batch_commit
+      $facet_defer_broadcasts = false
       ok = false if Facet.write_batch_failed?
       list = @batch_held
       i = 0
