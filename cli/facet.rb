@@ -25,7 +25,9 @@ module FacetCLI
     ".json" => "application/json", ".svg" => "image/svg+xml", ".png" => "image/png",
     ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif",
     ".ico" => "image/x-icon", ".webp" => "image/webp", ".woff2" => "font/woff2",
-    ".map" => "application/json", ".xml" => "application/xml", ".pdf" => "application/pdf"
+    ".map" => "application/json", ".xml" => "application/xml", ".pdf" => "application/pdf",
+    ".mp3" => "audio/mpeg", ".mp4" => "video/mp4", ".webm" => "video/webm", ".woff" => "font/woff",
+    ".avif" => "image/avif", ".wasm" => "application/wasm", ".mjs" => "text/javascript; charset=utf-8"
   }
 
   def self.say(msg)
@@ -1096,14 +1098,32 @@ module FacetCLI
       end
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    # Files past BLOB_MIN bytes go into the binary as they are, through the
+    # assembler (.incbin), instead of as Ruby string literals: a page of
+    # stylesheets, images and sounds compiles in seconds rather than minutes,
+    # and a worker copies a file into memory only when it first serves it.
+    blobs = [""]
+    blobs.clear
+    entries.each do |e|
+      f = e[1].to_s
+      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    end
+    code << asset_blobs_code(blobs) unless blobs.empty?
     entries.each do |e|
       url = e[0].to_s
       f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
       body = File.binread(f)
-      code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
-      code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      bi = blobs.index(File.expand_path(f))
+      if bi
+        etag = "\"" + Facet::Digest::SHA256.hexdigest(body)[0, 16] + "\""
+        code << "Facet.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
+        code << "Facet.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
+      else
+        code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
+        code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      end
       unless ext == ".html" || url.end_with?("robots.txt") || url.end_with?("favicon.ico")
         digest = Facet::Digest::SHA256.hexdigest(body)[0, 16]
         dot = url.rindex(".")
@@ -1113,6 +1133,31 @@ module FacetCLI
     end
     File.write("build/assets.rb", code)
     entries.size
+  end
+
+  BLOB_MIN = 512
+
+  # The C (an `.incbin` per file, read by the assembler at compile time) and
+  # the reader of embedded asset blobs: FacetAssetBlobs.facet_asset_blob(i).
+  def self.asset_blobs_code(paths)
+    c = +"module FacetAssetBlobs\n  ffi_source <<~'C'\n"
+    c << "    #ifdef __APPLE__\n    #define FACET_BLOB_SYM(n) \"_\" n\n    #define FACET_BLOB_SECTION \".const\\n\"\n"
+    c << "    #else\n    #define FACET_BLOB_SYM(n) n\n    #define FACET_BLOB_SECTION \".section .rodata\\n\"\n    #endif\n"
+    c << "    __asm__(FACET_BLOB_SECTION\n"
+    paths.each_with_index do |p, i|
+      q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
+      c << "      \".p2align 4\\n.globl \" FACET_BLOB_SYM(\"facet_blob_#{i}\") \"\\n\" FACET_BLOB_SYM(\"facet_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
+    end
+    c << "    );\n"
+    paths.each_index { |i| c << "    extern const char facet_blob_#{i}[];\n" }
+    c << "    static const char *const facet_blob_ptrs[] = {" << paths.each_index.map { |i| "facet_blob_#{i}" }.join(", ") << "};\n"
+    c << "    static const long facet_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
+    c << "    const char *facet_asset_blob(long i) {\n"
+    c << "      if (i < 0 || i >= #{paths.size}) { sp_ffi_bin_len = 0; return \"\"; }\n"
+    c << "      sp_ffi_bin_len = (int)facet_blob_lens[i];\n      return facet_blob_ptrs[i];\n    }\n"
+    c << "  C\n  ffi_func :facet_asset_blob, [:long], :binstr\nend\n"
+    c << "Facet.asset_loader { |i| FacetAssetBlobs.facet_asset_blob(i) }\n"
+    c
   end
 
   def self.singularize(w)
