@@ -247,6 +247,37 @@ bytes, on an endpoint that does nothing else) and `examples/page`
 "Content-Security-Policy" => nil, "Permissions-Policy" => nil` drops them
 for an API that wants the bytes back.
 
+Where the remaining cost is (instructions and cycles retired per request,
+one worker, `proc_pid_rusage`, interleaved; instructions are stable on a
+loaded machine where CPU time is not):
+
+* The default headers are one precomputed byte block
+  (`$facet_security_headers`), appended once when the action sets no field
+  of its own, rebuilt only when `Facet.security_headers` or the CSP DSL
+  changes it. Turning them off (`FACET_SECURITY_HEADERS=0`) saves 115
+  instructions / ~29 cycles on hello (9,491 -> 9,376): the bytes, nothing
+  else.
+* The request-head check is one C pass over bytes already in cache (the
+  read buffer, passed without a copy). Skipping it saves 560 instructions
+  / ~35 cycles on hello (9,491 -> 8,931; ~1% of its cycles), about 30 ns
+  for loadgen's 69-byte head in a C loop. A two-phase rewrite (16-byte
+  NEON/SSE2 classification of the whole head, then `memchr` per line) was
+  slower (41 vs 30 ns, 121 vs 97 ns on a 375-byte browser head) and was
+  dropped; so was a bound-free name loop (no gain). On the page both are
+  inside the noise (470 k instructions per request).
+* Responses that set fields of their own paid more: every field went
+  through 3-5 `String#index` calls (each converts a byte offset to a
+  character index), and the clash check looked all five default names up
+  in the response's table. Now one C pass per name and per value
+  (`HttpGuard.facet_resp_name_ok` / `facet_resp_value_ok`, same rules, NUL
+  in a name refused too), and the smaller table is looked up in the
+  larger: a response setting two fields (`/echo_header` of the security
+  fixture) went 22,038 -> 20,658 instructions (-6.3%), 8,130 -> 7,673
+  cycles (-5.6%). Hello and page (no fields of their own) are unchanged:
+  9,447 -> 9,490 and 470.5 k -> 469.9 k instructions, CPU time inside the
+  spread (hello 1.643 -> 1.622 µs, page 55.0 -> 59.1 µs with ±5 µs between
+  rounds on the shared machine).
+
 ### Views (XSS)
 
 * `<%= %>` escapes `& < > " '` (C fast path and Ruby fallback agree);

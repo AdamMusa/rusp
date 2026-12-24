@@ -44,6 +44,41 @@ class SecurityTest < Facet::TestCase
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nX(y): z\r\n\r\n")
   end
 
+  # The response field checks are one C pass each now: the same fields are
+  # dropped (CR, LF and NUL anywhere, bad names), UTF-8 values are kept,
+  # and a default security header set by the action replaces the default
+  # whether the action sets one field or many.
+  def test_response_field_checks
+    assert Facet::Response.value_ok?("caf\u00e9 \t ok")
+    refute Facet::Response.value_ok?("a\0b")
+    refute Facet::Response.value_ok?("a\rb")
+    refute Facet::Response.value_ok?("a\nb")
+    assert Facet::Response.value_ok?("")
+    assert Facet::Response.field_ok?("X-Ok", "v")
+    refute Facet::Response.field_ok?("", "v")
+    refute Facet::Response.field_ok?("X:Y", "v")
+    refute Facet::Response.field_ok?("X Y", "v")
+    refute Facet::Response.field_ok?("X\0Y", "v")
+    refute Facet::Response.field_ok?("X-Ok", "v\r\nX-Evil: 1")
+    date = "Server: Facet\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
+    one = Facet::Response.new
+    one.headers["X-Frame-Options"] = "DENY"
+    out = +"".b
+    one.write_to(out, date, true, false)
+    assert_equal 1, out.scan("X-Frame-Options").size
+    assert out.include?("X-Frame-Options: DENY\r\n")
+    assert out.include?("Permissions-Policy: camera=()")
+    many = Facet::Response.new
+    %w[A B C D E F G].each { |x| many.headers["X-" + x] = x }
+    many.headers["Referrer-Policy"] = "no-referrer"
+    out = +"".b
+    many.write_to(out, date, true, false)
+    assert_equal 1, out.scan("Referrer-Policy").size
+    assert out.include?("Referrer-Policy: no-referrer\r\n")
+    assert out.include?("X-Content-Type-Options: nosniff\r\n")
+    assert out.include?("X-G: G\r\n")
+  end
+
   def test_too_many_header_fields_is_431
     head = +"GET / HTTP/1.1\r\n"
     150.times { |i| head << "X-#{i}: v\r\n" }

@@ -83,9 +83,33 @@ module Facet
         }
         return 1;
       }
+
+      /* Response fields (Response#write_to): a value may not hold CR, LF or
+         NUL (it would end the line or the head: header injection, response
+         splitting); a name is also non-empty with no colon or space. One
+         pass over the bytes, instead of a String#index call per byte value. */
+      long facet_resp_value_ok(const char *v, long n) {
+        const unsigned char *p = (const unsigned char *)v;
+        for (long i = 0; i < n; i++) {
+          unsigned char c = p[i];
+          if (c <= 13 && (c == 13 || c == 10 || c == 0)) return 0;
+        }
+        return 1;
+      }
+      long facet_resp_name_ok(const char *k, long n) {
+        const unsigned char *p = (const unsigned char *)k;
+        if (n <= 0) return 0;
+        for (long i = 0; i < n; i++) {
+          unsigned char c = p[i];
+          if (c <= 58 && (c == 58 || c == 32 || c == 13 || c == 10 || c == 0)) return 0;
+        }
+        return 1;
+      }
     C
 
     ffi_func :facet_head_valid, [:str, :long, :long, :long], :long
+    ffi_func :facet_resp_value_ok, [:str, :long], :long
+    ffi_func :facet_resp_name_ok, [:str, :long], :long
 
     # Field lines a request head may have (Apache's LimitRequestFields).
     MAX_FIELDS = (ENV["FACET_MAX_HEADER_FIELDS"] || "100").to_i

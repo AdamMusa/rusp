@@ -360,7 +360,8 @@ module Facet
     # Can this be a field value? No CR, LF or NUL (RFC 9110 5.5).
     #: (String) -> bool
     def self.value_ok?(v)
-      return true if v.index("\n").nil? && v.index("\r").nil? && v.index("\0").nil?
+      n = v.bytesize
+      return true if HttpGuard.facet_resp_value_ok(v, n) == 1
       Facet.log("dropped a response header value holding CR, LF or NUL: #{v[0, 80].inspect}")
       false
     end
@@ -369,7 +370,8 @@ module Facet
     # value a field value.
     #: (String, String) -> bool
     def self.field_ok?(k, v)
-      if k.empty? || !k.index(":").nil? || !k.index(" ").nil? || !k.index("\n").nil? || !k.index("\r").nil?
+      n = k.bytesize
+      if HttpGuard.facet_resp_name_ok(k, n) != 1
         Facet.log("dropped a response header with an invalid name: #{k[0, 80].inspect}")
         return false
       end
@@ -381,7 +383,13 @@ module Facet
     def self.security_lines_to(out, hs)
       return if $facet_security_headers.empty?
       clash = false
-      SECURITY_HEADERS.each_key { |k| clash = true if hs.key?(k) }
+      # (look the smaller table up in the larger: a response usually sets one
+      # or two fields of its own, a Location or a Cache-Control)
+      if hs.size < SECURITY_HEADERS.size
+        hs.each_key { |k| clash = true if SECURITY_HEADERS.key?(k) }
+      else
+        SECURITY_HEADERS.each_key { |k| clash = true if hs.key?(k) }
+      end
       unless clash
         out << $facet_security_headers
         return
