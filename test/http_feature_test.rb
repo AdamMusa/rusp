@@ -910,3 +910,187 @@ class HttpFeatureTest < Minitest::Test
   end
 end
 require "cgi"
+
+# ---- streaming responses (ActionController::Live, SSE, send_stream, large send_file)
+class StreamingTest < Minitest::Test
+  # A raw request: [status line + headers as a Hash, socket positioned at the body].
+  def open_stream(path, version: "HTTP/1.1", headers: {})
+    s = TCPSocket.new("127.0.0.1", PORT)
+    extra = headers.map { |k, v| "#{k}: #{v}\r\n" }.join
+    s.write("GET #{path} #{version}\r\nHost: 127.0.0.1\r\n#{extra}\r\n")
+    status = s.gets("\r\n").to_s
+    h = {}
+    while (line = s.gets("\r\n")) && line != "\r\n"
+      k, v = line.chomp.split(": ", 2)
+      h[k.downcase] = v
+    end
+    [status, h, s]
+  end
+
+  # Decodes chunked framing from the socket until the last chunk.
+  def read_chunks(s)
+    out = +""
+    sizes = []
+    loop do
+      n = s.gets("\r\n").to_s.strip.to_i(16)
+      sizes << n
+      if n.zero?
+        s.gets("\r\n")
+        break
+      end
+      out << s.read(n)
+      s.read(2)
+    end
+    [out, sizes]
+  end
+
+  def test_chunked_body_with_status_and_headers_set_before_the_first_write
+    status, h, s = open_stream("/streams/chunks")
+    assert_match(/\AHTTP\/1\.1 201/, status)
+    assert_equal "chunked", h["transfer-encoding"]
+    assert_nil h["content-length"]
+    assert_equal "text/plain; charset=utf-8", h["content-type"]
+    assert_equal "yes", h["x-stream"]
+    assert_equal "no-cache", h["cache-control"]
+    assert_equal "nosniff", h["x-content-type-options"] # security headers on streams too
+    body, = Timeout.timeout(5) { read_chunks(s) }
+    assert_equal "alpha\nbeta\ngamma\n", body
+    # keep-alive: the connection serves the next request
+    s.write("GET /streams/normal HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    assert_match(/200 OK/, s.gets("\r\n"))
+    s.close
+    r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/streams/chunks"))
+    assert_equal "alpha\nbeta\ngamma\n", r.body # Net::HTTP decodes the chunks
+  end
+
+  def test_http10_client_gets_a_close_delimited_body
+    status, h, s = open_stream("/streams/chunks", version: "HTTP/1.0")
+    assert_match(/201/, status)
+    assert_nil h["transfer-encoding"]
+    assert_equal "close", h["connection"]
+    assert_equal "alpha\nbeta\ngamma\n", Timeout.timeout(5) { s.read }
+    s.close
+  end
+
+  def test_server_sent_events_with_sleeps_between_them
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    status, h, s = open_stream("/streams/ticker?n=3&pause=0.2")
+    assert_match(/200/, status)
+    assert_equal "text/event-stream", h["content-type"]
+    assert_equal "no", h["x-accel-buffering"]
+    body, = Timeout.timeout(5) { read_chunks(s) }
+    s.close
+    took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_operator took, :>=, 0.55
+    assert_equal "retry: 1500\nevent: tick\ndata: {\"n\":0}\n\n" \
+                 "event: tick\ndata: {\"n\":1}\n\nevent: tick\ndata: {\"n\":2}\n\n" \
+                 "event: end\ndata: done\n\n", body
+  end
+
+  # Sleeping streams hold no event loop: with every worker holding open
+  # streams, other requests are answered at once.
+  def test_streams_do_not_block_other_requests
+    opened = 6.times.map { open_stream("/streams/ticker?n=2&pause=1.5") }
+    sleep 0.2
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    3.times { assert_equal "200", Client.new.get("/info").code }
+    took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_operator took, :<, 1.0, "requests waited for sleeping streams"
+    opened.each do |_, _, s|
+      body, = Timeout.timeout(6) { read_chunks(s) }
+      assert_includes body, "event: end"
+      s.close
+    end
+  end
+
+  def test_backpressure_large_stream_read_slowly
+    _, h, s = open_stream("/streams/big")
+    assert_equal "chunked", h["transfer-encoding"]
+    sleep 0.5 # the server fills the socket buffers and must wait
+    body, sizes = Timeout.timeout(10) { read_chunks(s) }
+    s.close
+    assert_equal 32 * 65_536, body.bytesize
+    assert body.start_with?("xxx")
+    assert_operator sizes.max, :<=, 70_000 # pumped in pieces near the high-water mark
+  end
+
+  def test_broadcasts_reach_a_server_sent_event_feed
+    _, h, s = open_stream("/streams/feed")
+    assert_equal "text/event-stream", h["content-type"]
+    first = Timeout.timeout(3) { s.gets("\r\n") && s.gets("\n\n") }
+    assert_equal ": subscribed\n\n", first
+    s.gets("\r\n") # the chunk's trailing CRLF
+    # every worker gets the broadcast (the hub), whichever answers this
+    sleep 0.1
+    assert_equal "sent", Client.new.get("/streams/announce?msg=hello").body
+    got = +""
+    Timeout.timeout(5) do
+      got << s.readpartial(4096) until got.include?("event: announce")
+      got << s.readpartial(4096) until got.index("\n\n", got.index("event: announce"))
+    end
+    assert_includes got, "event: announce\ndata: {\"msg\":\"hello\"}\n\n"
+    # heartbeats keep an idle feed alive
+    Timeout.timeout(3) { got << s.readpartial(4096) until got.include?(": heartbeat") }
+    s.close
+  end
+
+  def test_client_disconnect_raises_in_the_action_and_ensure_runs
+    log = File.join(DIR, "live_ensure.log")
+    tag = "t#{rand(1_000_000)}"
+    _, _, s = open_stream("/streams/forever?tag=#{tag}")
+    Timeout.timeout(3) { s.gets("\r\n") && s.gets("\r\n") } # a chunk arrived
+    s.close
+    Timeout.timeout(5) do
+      sleep 0.05 until File.exist?(log) && File.read(log).include?("closed #{tag}")
+    end
+    assert_equal "200", Client.new.get("/info").code # the worker is fine
+  end
+
+  def test_send_stream_and_ordinary_actions_of_a_live_controller
+    r = Client.new.get("/streams/export")
+    assert_equal "200", r.code
+    assert_match(/\Atext\/csv/, r["content-type"])
+    assert_match(/attachment; filename="export.csv"/, r["content-disposition"])
+    assert_equal "id,name\n1,row 1\n2,row 2\n3,row 3\n", r.body
+    n = Client.new.get("/streams/normal")
+    assert_equal "not streamed", n.body
+    assert_equal "12", n["content-length"]
+    assert_nil n["transfer-encoding"]
+    b = Client.new.get("/streams/boom")
+    assert_equal "500", b.code # an error before the first write is an ordinary error
+  end
+
+  def test_head_of_a_streaming_action
+    s = TCPSocket.new("127.0.0.1", PORT)
+    s.write("HEAD /streams/chunks HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /streams/normal HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    head = Timeout.timeout(5) { s.gets("\r\n\r\n") }
+    assert_match(/201/, head)
+    assert_match(/Transfer-Encoding: chunked/, head)
+    nxt = Timeout.timeout(5) { s.gets("\r\n") }
+    assert_match(/200 OK/, nxt) # no body came between
+    s.close
+  end
+
+  def test_large_send_file_streams_from_disk_with_ranges
+    c = Client.new
+    r = c.get("/downloads/big")
+    assert_equal "200", r.code
+    assert_equal 3_000_000, r.body.bytesize
+    assert_equal "3000000", r["content-length"]
+    assert r.body.start_with?("000000000\n000000001\n")
+    assert r.body.end_with?("000299999\n")
+    part = c.get("/downloads/big", "Range" => "bytes=1000000-1999999")
+    assert_equal "206", part.code
+    assert_equal "bytes 1000000-1999999/3000000", part["content-range"]
+    assert_equal 1_000_000, part.body.bytesize
+    assert part.body.start_with?("000100000\n")
+    tail = c.get("/downloads/big", "Range" => "bytes=-10")
+    assert_equal "000299999\n", tail.body
+    s = TCPSocket.new("127.0.0.1", PORT)
+    s.write("HEAD /downloads/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    head = Timeout.timeout(5) { s.gets("\r\n\r\n") }
+    assert_match(/Content-Length: 3000000/, head)
+    assert_match(/200 OK/, Timeout.timeout(5) { s.gets("\r\n") })
+    s.close
+  end
+end

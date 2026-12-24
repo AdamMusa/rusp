@@ -387,6 +387,10 @@ module Facet
       @response
     end
 
+    # Facet::Streaming wraps facet_process in a fiber and calls the original
+    # under this name.
+    alias facet_process_core facet_process
+
     # Authentication, CSRF, rate limits, callbacks, the action, and the
     # implicit render.
     #: (Facet::Request, Facet::Route) -> void

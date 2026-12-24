@@ -237,7 +237,88 @@ send_file "/srv/files/manual.pdf", disposition: "inline"
 
 `send_data` and `send_file` honour Range (206/416) and If-None-Match
 (304). `send_file` reads only the requested range from disk, sets
-Last-Modified, and answers 404 if the file is missing.
+Last-Modified, and answers 404 if the file is missing. A file (or range)
+larger than 512 KB is not read into memory: the event loop sends it in
+256 KB pieces as the socket drains (`Facet::FileStream`), so a slow
+download holds one piece, not the file. Active Storage blob URLs go the
+same way.
+
+## Streaming responses
+
+```ruby
+class EventsController < ApplicationController
+  include ActionController::Live                 # or Facet::Streaming
+
+  def ticker                                     # server-sent events
+    sse = Facet::SSE.new(response.stream, event: "tick", retry: 2000)
+    10.times do |i|
+      sse.write({ n: i })                        # event: tick\ndata: {"n":0}\n\n
+      sleep 1                                    # the event loop serves others meanwhile
+    end
+  ensure
+    sse&.close
+  end
+
+  def feed                                       # broadcasts as events
+    sse = Facet::SSE.new(response.stream)
+    sse.each_message("notifications:#{current_user.id}", heartbeat: 15) do |payload|
+      sse.write(payload, event: "notification")
+    end
+  end
+
+  def log                                        # plain chunks
+    response.headers["Content-Type"] = "text/plain"
+    response.stream.write "starting\n"
+    Import.each_step { |s| response.stream.write "#{s}\n" }
+  ensure
+    response.stream.close
+  end
+
+  def export                                     # Rails 7.1's send_stream
+    send_stream(filename: "notes.csv") do |stream|
+      stream.write "id,title\n"
+      Note.find_each { |n| stream.write "#{n.id},#{n.title}\n" }
+    end
+  end
+end
+```
+
+Rails runs a Live action on a thread of its own and Laravel's
+`response()->stream` holds a PHP worker; Facet runs the action on a fiber
+of the event loop that took the request, so a thousand open event streams
+cost a thousand small fiber stacks, not a thousand threads, and never
+block the loop:
+
+* The first `write` (or `sleep`, or wait) commits the head: status,
+  headers and the session/flash cookies as they are then, with
+  `Transfer-Encoding: chunked` (an HTTP/1.0 client gets a body that ends
+  with the connection), `Cache-Control: no-cache`, the security headers.
+  A render after that is a double render. An action of a Live controller
+  that never writes (a redirect, a render, a halting `before_action`) is an
+  ordinary response, and an exception before the first write an ordinary
+  500 or `rescue_from`.
+* `write` buffers; when 64 KB wait that the socket has not taken, the
+  fiber yields and resumes once it has (backpressure: a slow client holds
+  the producer back, not memory). `sleep n` in a Live controller yields to
+  the loop and resumes after n seconds (to the loop's 100 ms tick).
+* `response.stream.subscribe("name")` and `receive(timeout:)` (or
+  `Facet::SSE#each_message`) wait for broadcasts: `Facet.broadcast`,
+  `broadcast_*_to` (Turbo Streams), Action Cable's, from any worker, a job
+  or a runner (through the cross-worker hub).
+* When the client disconnects, the pending `write`, `sleep` or `receive`
+  raises `Facet::ClientDisconnected` (ActionController::Live's
+  `ClientDisconnected`), so `ensure` blocks run; an error after the head
+  is logged and the body cut short (no last chunk).
+* Server-sent event fields: `event:`, `id:`, `retry:` per stream or per
+  write; data split on newlines; CR/LF in an event name or id removed.
+  `sse.comment("x")` writes a keep-alive comment.
+* Only apps whose code names `ActionController::Live`, `Facet::Streaming`,
+  `Facet::SSE` or `send_stream` compile it. For every other response the
+  loop pays one nil check (`Response#stream`).
+
+Limits: with `FACET_THREADS` > 1, broadcasts reach streams on the
+worker's first loop at once and on its others within the 100 ms tick. A
+stream holds its request's uploads only until the first yield.
 
 ## Responses and redirects
 
@@ -388,8 +469,6 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   before the app sees it. Large uploads therefore cost that much memory
   per in-flight request. Only the multipart parser moves large parts to
   temp files.
-* **Streaming responses.** A response body is one string. `send_file`
-  reads the whole file unless the request has a Range header.
 * Multiple byte ranges in one request (`multipart/byteranges`). Facet
   answers these with the whole body, which RFC 9110 allows.
 * Direct (browser-to-bucket) uploads, mirrors, and analyzers (image

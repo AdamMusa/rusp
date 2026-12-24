@@ -212,6 +212,9 @@ module Facet
     attr_accessor :status #: Integer
     attr_accessor :body #: String
     attr_accessor :content_type #: String
+    # A body produced while it is written (lib/facet/server/stream.rb): a
+    # large file, a streaming action. nil for every other response.
+    attr_accessor :stream #: Facet::BodyStream?
     # @rbs @headers: Hash[String, String]?
     # @rbs @set_cookies: Array[String]?
 
@@ -222,6 +225,7 @@ module Facet
       @content_type = "text/plain; charset=utf-8"
       @headers = nil
       @set_cookies = nil
+      @stream = nil
     end
 
     # Fills the response with bytes (`data`, or the file at `path`), with
@@ -268,6 +272,12 @@ module Facet
       end
       len = last - first + 1
       len = 0 if len < 0
+      if data.nil? && len > FileStream::INLINE
+        # A large file (or range) is read from disk as the socket drains.
+        @stream = FileStream.new(path.to_s, first, len)
+        @body = ""
+        return
+      end
       bytes = if data
                 (first == 0 && len == size) ? data : data.byteslice(first, len).to_s
               elsif len == 0
@@ -357,6 +367,53 @@ module Facet
       out
     end
 
+    # The head of a response whose body is a stream: Content-Length when
+    # the stream knows its length, else Transfer-Encoding: chunked (or
+    # nothing, for an HTTP/1.0 client, whose body ends with the connection).
+    #: (String, String, bool, Facet::BodyStream) -> void
+    def write_stream_head(out, date, keep_alive, st)
+      out << Facet.status_line(@status)
+      out << date
+      hs = @headers
+      if hs.nil?
+        out << $facet_security_headers
+      else
+        Response.security_lines_to(out, hs)
+      end
+      ct = @content_type
+      out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\n" unless ct.empty?
+      if st.length >= 0
+        out << "Content-Length: " << st.length.to_s << "\r\n"
+      elsif !st.raw
+        out << "Transfer-Encoding: chunked\r\n"
+      end
+      hs.each { |k, v| out << k << ": " << v << "\r\n" if Response.field_ok?(k, v) } if hs
+      sc = @set_cookies
+      sc.each { |c| out << "Set-Cookie: " << c << "\r\n" if Response.value_ok?(c) } if sc
+      out << "Connection: close\r\n" unless keep_alive
+      out << "\r\n"
+    end
+
+    # Outside an event loop (the in-process test client): runs the stream
+    # to its end and makes its output the body. Waits are skipped.
+    def materialize_stream
+      st = @stream
+      return if st.nil?
+      st.raw = true
+      out = +""
+      n = 0
+      until st.done
+        st.pump(out)
+        n += 1
+        if n > 100_000
+          st.abort
+          break
+        end
+      end
+      @body = out
+      @stream = nil
+    end
+
     # Can this be a field value? No CR, LF or NUL (RFC 9110 5.5).
     #: (String) -> bool
     def self.value_ok?(v)
@@ -399,4 +456,5 @@ module Facet
   end
 end
 
+require_relative "stream"
 require_relative "../security/csp"
