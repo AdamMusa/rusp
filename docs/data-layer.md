@@ -307,8 +307,16 @@ Facet.database_selector delay: 2
 * Cost: only apps whose database.yml names more than one database compile
   this (`facet/record/multi_db`); there each statement pays one regexp
   for its table name. Others pay one global test per statement.
-* Not supported: horizontal sharding (`shards:`), `connected_to(shard:)`,
-  per-database `db:seed`/`db:reset` (they act on the primary).
+* **Horizontal sharding**: `connects_to shards: { default: { writing:
+  :primary }, shard_one: { writing: :shard_one, reading: ... } }` on an
+  abstract class, then `connected_to(shard: :shard_one) { ... }` (or
+  `role:` and `shard:` together) sends that database's statements to the
+  shard's entry; `current_shard` says which. A shard gets the migrations
+  of the database it shards (`db:migrate` runs them on every shard;
+  `db:status` lists each). Choosing the shard per request (by tenant) is
+  the app's code, as in Rails.
+* Not supported: per-database `db:seed`/`db:reset` (they act on the
+  primary).
 
 `examples/multidb` and `test/multidb_feature_test.rb` exercise all of
 this.
@@ -635,23 +643,41 @@ row is still there); destroying a deleted record again does nothing.
 scope, so call them first: `Member.only_deleted.where(...)`). Index the
 column (`add_index :members, :deleted_at`).
 
-## Full-text search (SQLite FTS5)
+## Full-text search
 
 ```ruby
 class Book < ApplicationRecord
-  searchable :title, :summary              # tokenize: "porter unicode61" (default)
+  searchable :title, :summary              # tokenize: "porter unicode61" (SQLite), language: "english" (PostgreSQL)
 end
 
-Book.search("coffee grinder")              # every word must match; best (bm25) first
+Book.search("coffee grinder")              # every word must match; best first
 Book.published.search("espr", prefix: true).limit(10)
 ```
 
-At boot (after migrations) Facet creates `books_fts`, an external-content
-FTS5 table, and triggers that keep it current on every insert, update
-and delete, whoever writes (save, `update_all`, raw SQL, another
-process). It rebuilds the index when the table is new or the column list
-changed. User input is quoted word by word, so it cannot produce an FTS
-syntax error. An explicit `order` replaces the ranking.
+The same API on the three databases, each with its own engine (Laravel
+Scout's database driver, without Scout):
+
+* **SQLite**: at boot (after migrations) Facet creates `books_fts`, an
+  external-content FTS5 table, and triggers that keep it current on every
+  insert, update and delete, whoever writes (save, `update_all`, raw SQL,
+  another process). It rebuilds the index when the table is new or the
+  column list changed. Ranked by bm25.
+* **PostgreSQL**: a GIN index over `to_tsvector('english', title || ' ' ||
+  summary)` (an expression index: the server keeps it current); the query
+  is `@@ to_tsquery(...)` with every word required (`word:*` with
+  `prefix: true`), ranked by `ts_rank`. `language:` picks the text search
+  configuration (stemming, stop words).
+* **MySQL**: a `FULLTEXT` index on the columns, queried with `MATCH ...
+  AGAINST (... IN BOOLEAN MODE)` (`+word`, `+word*` with `prefix: true`),
+  ranked by relevance. InnoDB ignores words shorter than
+  `innodb_ft_min_token_size` (3) and its stop words.
+
+The index is named after the table and a digest of the columns, so
+changing `searchable` replaces it at the next boot. User input never
+reaches the engine as syntax: on SQLite every word is quoted, on the
+servers words are reduced to letters and digits. An explicit `order`
+replaces the ranking. `test/database_adapters_test.rb` runs the same
+search checks on the three.
 
 ## Validating params (Laravel style)
 
@@ -873,8 +899,8 @@ Works differently:
   Facet); comparisons, ordering and `where(created_at: a..b)` work on
   the text form. Use `Facet::I18n.l` / `Facet.to_time` to format or parse.
 * **Decimals are Floats** (SQLite REAL; PostgreSQL and MySQL `numeric`/`decimal` values are read as Floats too); there is no BigDecimal.
-* **Multiple databases** are routed by table (see "Multiple databases");
-  no horizontal sharding (`connects_to shards:`), no connection pool (a
+* **Multiple databases** are routed by table (see "Multiple databases"),
+  shards by `connected_to(shard:)`; no connection pool (a
   worker is single-threaded, one connection per database). No row
   locks on SQLite (see "Transactions and locking"); isolation levels are
   ignored. See "PostgreSQL and MySQL" for what differs per database.

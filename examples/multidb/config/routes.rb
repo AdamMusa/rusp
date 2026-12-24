@@ -5,4 +5,6 @@ Facet.routes do
   get "/replica/posts", to: "posts#replica"
   get "/replica/write", to: "posts#replica_write"
   get "/raw", to: "posts#raw"
+  get "/events", to: "events#index"
+  post "/events", to: "events#create"
 end

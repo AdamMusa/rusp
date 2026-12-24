@@ -29,7 +29,8 @@ ENVS = {
   "PORT" => PORT.to_s, "FACET_WORKERS" => "1", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "m" * 64,
   "DATABASE_PATH" => File.join(DIR, "primary.sqlite3"),
   "ANIMALS_DATABASE_PATH" => File.join(DIR, "animals.sqlite3"),
-  "PRIMARY_REPLICA_DATABASE_PATH" => File.join(DIR, "replica.sqlite3")
+  "PRIMARY_REPLICA_DATABASE_PATH" => File.join(DIR, "replica.sqlite3"),
+  "SHARD_ONE_DATABASE_PATH" => File.join(DIR, "shard_one.sqlite3")
 }
 Minitest.after_run { FileUtils.rm_rf(DIR) }
 
@@ -74,7 +75,9 @@ class MultiDbTest < Minitest::Test
     assert st.success?, out
     assert_match "migrated 20261224100000 create posts", out
     assert_match "migrated 20261224100100 create dogs", out
+    assert_equal 2, out.scan("migrated 20261224100200 create events").size, "the default shard and shard_one"
     out, = app_cmd("db:status")
+    assert_match(/shard_one\.sqlite3.*up\s+20261224100200\s+create events/m, out)
     assert_match(/primary\.sqlite3.*up\s+20261224100000\s+create posts/m, out)
     assert_match(/animals\.sqlite3.*up\s+20261224100100\s+create dogs/m, out)
     refute_match(/primary\.sqlite3[^\n]*\n(?:[^\n]*\n){2}[^\n]*create dogs/, out)
@@ -115,6 +118,20 @@ class MultiDbTest < Minitest::Test
     # each database file holds its own tables
     out, = app_cmd("db:status")
     assert_match "animals.sqlite3", out
+  end
+
+  def test_b2_horizontal_shards
+    pid = start_server
+    begin
+      assert_equal({ "created" => "default:1" }, json("POST", "/events?name=d1"))
+      assert_equal({ "created" => "shard_one:1" }, json("POST", "/events?name=s1&shard=shard_one"))
+      assert_equal({ "created" => "shard_one:2" }, json("POST", "/events?name=s2&shard=shard_one"))
+      assert_equal %w[d1], json("GET", "/events")["names"]
+      assert_equal %w[s1 s2], json("GET", "/events?shard=shard_one")["names"]
+      assert_equal 500, http("GET", "/events?shard=nope").code.to_i, "an undeclared shard"
+    ensure
+      stop_server(pid)
+    end
   end
 
   def test_c_reading_role_uses_the_replica

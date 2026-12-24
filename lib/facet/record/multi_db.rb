@@ -92,6 +92,9 @@ module Facet
 
   # connects_to declarations: class name -> [writing, reading].
   CONNECTS_TO = {}
+  # connects_to shards: the default shard's writing database -> { shard -> [writing, reading] }.
+  SHARDS = { "" => { "" => ["", ""] } }
+  SHARDS.delete("")
   NAMED_MIGRATIONS = []
 
   # A migration of a named database (facet build writes these calls for
@@ -127,6 +130,7 @@ module Facet
     @@forced = ""
     @@tx_routed = false
     @@wrote = false
+    @@shard = "" # connected_to(shard:): "" is each database's default shard
 
     # The slots, from config/database.yml (compiled) for this environment.
     def self.setup_slots
@@ -225,9 +229,20 @@ module Facet
       @@slot = i
     end
 
-    # The slot of a database for a read or a write, in the current role.
+    # The slot of a database for a read or a write, in the current role
+    # (and shard).
     #: (String, bool, String) -> Integer
-    def self.slot_for(db, write, sql)
+    def self.slot_for(db0, write, sql)
+      db = db0
+      sh = @@shard
+      unless sh.empty?
+        map = SHARDS[db]
+        pair = map.nil? ? nil : map[sh]
+        raise ConfigurationError, "no shard #{sh} for the #{db} database (connects_to shards:)" if pair.nil?
+        db = pair[0].to_s
+        r = pair[1].to_s
+        @@replica_of[db] = r unless r.empty?
+      end
       name = db
       if @@reading || @@prevent_writes
         if write
@@ -312,12 +327,15 @@ module Facet
       @@reading
     end
 
-    def self.connected_to(role: nil, database: nil, prevent_writes: false)
+    def self.connected_to(role: nil, database: nil, shard: nil, prevent_writes: false)
+      DB.setup_routes unless @@routes_ready
       pr = @@reading
       pf = @@forced
       pp = @@prevent_writes
+      ps = @@shard
       @@reading = role.to_s == "reading" unless role.nil?
       @@forced = database.to_s unless database.nil?
+      @@shard = (shard.to_s == "default" ? "" : shard.to_s) unless shard.nil?
       @@prevent_writes = true if prevent_writes
       begin
         yield
@@ -325,7 +343,30 @@ module Facet
         @@reading = pr
         @@forced = pf
         @@prevent_writes = pp
+        @@shard = ps
       end
+    end
+
+    #: () -> String
+    def self.current_shard
+      @@shard.empty? ? "default" : @@shard
+    end
+
+    # The databases that are shards of another (migrated with its migrations).
+    #: (String) -> Array[String]
+    def self.shard_dbs_of(base)
+      out = [""]
+      out.clear
+      map = SHARDS[base]
+      return out if map.nil?
+      map.each_value { |pair| out << pair[0].to_s unless pair[0].to_s == base || out.include?(pair[0].to_s) }
+      out
+    end
+
+    #: (String) -> bool
+    def self.shard_db?(name)
+      SHARDS.each { |base, map| map.each_value { |pair| return true if pair[0].to_s == name && base != name } }
+      false
     end
 
     # The automatic role switch (Facet.database_selector): the role for
@@ -376,15 +417,55 @@ module Facet
       DB.setup_slots
       out = [""]
       out.clear
-      @@slots.each { |s| out << s.name if s.name != "primary" && !s.replica }
+      @@slots.each { |s| out << s.name if s.name != "primary" && !s.replica && !DB.shard_db?(s.name) }
       out
+    end
+
+    # A shard database gets the migrations of the database it shards: the
+    # primary's, or a named database's.
+    def self.with_shard_migrations(base, shard_db)
+      if base == "primary"
+        DB.connected_to(database: shard_db) { yield }
+      else
+        saved = MIGRATIONS.dup
+        MIGRATIONS.clear
+        NAMED_MIGRATIONS.each { |m| MIGRATIONS << m if m.facet_database == base }
+        begin
+          DB.connected_to(database: shard_db) { yield }
+        ensure
+          MIGRATIONS.clear
+          saved.each { |m| MIGRATIONS << m }
+        end
+      end
     end
   end
 
   class Record
     # connects_to database: { writing: :animals, reading: :animals_replica }
+    # connects_to database: { writing: :animals, reading: :animals_replica }
+    # connects_to shards: { default: { writing: :primary }, shard_one: { writing: :primary_shard_one } }
     def self.connects_to(database: nil, shards: nil)
-      raise ConfigurationError, "connects_to shards: is not supported (one database per role)" unless shards.nil?
+      if !shards.nil?
+        base = ""
+        map = { "" => ["", ""] }
+        map.delete("")
+        shards.each do |sh, roles|
+          w = roles[:writing]
+          r = roles[:reading]
+          pair = [(w || r).to_s, r.nil? ? "" : r.to_s]
+          k = sh.to_s
+          if k == "default"
+            base = pair[0].to_s
+            CONNECTS_TO[name.to_s] = pair
+          else
+            map[k] = pair
+          end
+        end
+        raise ConfigurationError, "connects_to shards: needs a default: shard" if base.empty?
+        map["default"] = CONNECTS_TO[name.to_s]
+        SHARDS[base] = map
+        return nil
+      end
       raise ConfigurationError, "connects_to needs database: { writing: ... }" if database.nil?
       w = database[:writing]
       r = database[:reading]
@@ -393,8 +474,14 @@ module Facet
     end
 
     # ActiveRecord::Base.connected_to(role: :reading) { ... }
-    def self.connected_to(role: nil, database: nil, prevent_writes: false, &block)
-      DB.connected_to(role: role, database: database, prevent_writes: prevent_writes, &block)
+    def self.connected_to(role: nil, database: nil, shard: nil, prevent_writes: false, &block)
+      DB.connected_to(role: role, database: database, shard: shard, prevent_writes: prevent_writes, &block)
+    end
+
+    # The shard's name ("default" outside connected_to(shard:)); a String,
+    # where Rails answers a Symbol.
+    def self.current_shard
+      DB.current_shard
     end
 
     def self.connected_to?(role:)
@@ -410,8 +497,8 @@ module Facet
     end
   end
 
-  def self.connected_to(role: nil, database: nil, prevent_writes: false, &block)
-    DB.connected_to(role: role, database: database, prevent_writes: prevent_writes, &block)
+  def self.connected_to(role: nil, database: nil, shard: nil, prevent_writes: false, &block)
+    DB.connected_to(role: role, database: database, shard: shard, prevent_writes: prevent_writes, &block)
   end
 
   # Rails' automatic role switching (config.active_record.database_selector):
@@ -470,9 +557,17 @@ module Facet
       end
       return unless task == "db:status" || task == "db:migrate:status"
       DbTasks.status
+      DB.shard_dbs_of("primary").each do |sd|
+        puts ""
+        DB.with_shard_migrations("primary", sd) { DbTasks.status }
+      end
       DB.migrated_names.each do |n|
         puts ""
         DB.with_named_migrations(n) { DbTasks.status }
+        DB.shard_dbs_of(n).each do |sd|
+          puts ""
+          DB.with_shard_migrations(n, sd) { DbTasks.status }
+        end
       end
       exit(0)
     end
@@ -519,9 +614,13 @@ module Facet
       named_only = ""
       DB.migrated_names.each { |x| named_only = x if ARGV.include?("db:migrate:" + x) }
       n = migrate!(ARGV.include?("db:migrate") ? version_arg : -1) if named_only.empty? && !MIGRATIONS.empty?
+      if named_only.empty?
+        DB.shard_dbs_of("primary").each { |sd| DB.with_shard_migrations("primary", sd) { n += migrate!(-1) unless MIGRATIONS.empty? } }
+      end
       DB.migrated_names.each do |x|
         next unless named_only.empty? || named_only == x
         DB.with_named_migrations(x) { n += migrate!(-1) unless MIGRATIONS.empty? }
+        DB.shard_dbs_of(x).each { |sd| DB.with_shard_migrations(x, sd) { n += migrate!(-1) unless MIGRATIONS.empty? } }
       end
     end
     Record.ensure_search_indexes! if migrate
