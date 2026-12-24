@@ -90,7 +90,8 @@ MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "FACET_WOR
                          "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
                          "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_JOBS_PASSWORD" => "jobs-secret", "FACET_LOG_SQL" => "1",
-                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks",
+                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks,mailboxes",
+                         "FACET_MAILBOX_PASSWORD" => "relay-secret",
                          "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}", "FACET_WEBHOOK_ALLOW_PRIVATE" => "1" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
@@ -725,6 +726,123 @@ class ServicesTest < Minitest::Test
     st = wait_for("on_complete after cancel") { b = batch_status(id); b["runs"].include?("batch:complete:#{id}") ? b : nil }
     assert st["items"] < 4, "waiting jobs were dropped"
     refute st["runs"].any? { |r| r.start_with?("batch:success") }
+  end
+
+  # ---- job chains --------------------------------------------------------------------------
+
+  def test_chain_runs_its_jobs_in_order
+    id = json("Post", "/api/demo/chain")["id"]
+    st = wait_for("chain #{id} to finish") { c = json("Get", "/api/demo/chain/#{id}"); c["chain"]["status"] == "finished" ? c : nil }
+    assert_equal %W[chain:#{id}:1:L chain:#{id}:2:L chain:#{id}:3:L], st["runs"], "one after another, with the chain's args"
+    assert_equal 3, st["chain"]["position"]
+  end
+
+  def test_chain_stops_at_a_failure_and_runs_on_failure
+    id = json("Post", "/api/demo/chain?fail=2")["id"]
+    st = wait_for("chain #{id} to fail") { c = json("Get", "/api/demo/chain/#{id}"); c["runs"].size >= 2 ? c : nil }
+    sleep 0.5
+    st = json("Get", "/api/demo/chain/#{id}")
+    assert_equal "failed", st["chain"]["status"]
+    assert_equal %W[chain:#{id}:1:L chain:#{id}:failed:ChainStepJob], st["runs"], "step 3 never ran"
+  end
+
+  # ---- rich text (has_rich_text, rich_text_area) --------------------------------------------
+
+  def test_rich_text_editor_sanitized_storage_and_rendering
+    b = Browser.new
+    form = b.get("/articles/new").body
+    assert_match %r{<div class="facet-rich-text" data-facet-rich-text="article_content">}, form
+    assert_includes form, %(<div class="facet-rich-text-editor facet-content" contenteditable="true")
+    assert_includes form, %(data-placeholder="Write something"><p>Start <strong>here</strong></p></div>)
+    assert_match %r{<textarea id="article_content" name="article\[content\]" rows="8">&lt;p&gt;Start}, form
+    assert_match %r{<script src="/facet-rich-text-\h{16}\.js"}, form
+    assert_match %r{<link rel="stylesheet" href="/facet-rich-text-\h{16}\.css"}, form
+    assert_match(/contenteditable/, b.get(form[%r{/facet-rich-text-\h{16}\.js}]).body)
+    t = form[/name="authenticity_token" value="([^"]+)"/, 1]
+    html = %(<h2>News</h2><p onclick="steal()">A <strong>bold</strong> <a href="javascript:alert(1)">trap</a> ) +
+           %(and <a href="https://example.com">a link</a></p><script>alert(1)</script><blockquote>quoted</blockquote>)
+    b.post("/articles", "authenticity_token" => t, "article[title]" => "Rich", "article[content]" => html)
+    assert_equal "302", b.last.code, b.last.body[0, 300]
+    path = URI(b.last["location"]).path
+    stored = JSON.parse(b.get(path + ".json").body)["content"]
+    refute_match(/onclick|script|javascript:/, stored, "sanitized when assigned")
+    assert_includes stored, "<strong>bold</strong>"
+    assert_includes stored, %(<a href="https://example.com">a link</a>)
+    page = b.get(path).body
+    assert_includes page, %(<div class="facet-content"><h2>News</h2>)
+    assert_includes page, "<blockquote>quoted</blockquote>"
+    refute_includes page, "alert(1)</script>"
+  end
+
+  # ---- inbound email (Action Mailbox) -------------------------------------------------------
+
+  def relay(raw, password: "relay-secret")
+    r = Net::HTTP::Post.new("/facet/mailbox/relay")
+    r.basic_auth("actionmailbox", password)
+    r["Content-Type"] = "message/rfc822"
+    r.body = raw
+    Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
+  end
+
+  def test_inbound_email_is_parsed_and_routed_to_its_mailbox
+    tag = SecureRandom.hex(3)
+    raw = <<~MAIL.gsub("\n", "\r\n")
+      From: =?UTF-8?B?QW5uIEzDqWE=?= <Ann@Example.com>
+      To: Support Desk <support@example.com>
+      Subject: =?ISO-8859-1?Q?Caf=E9_order?= #{tag}
+      Message-ID: <#{tag}@example.com>
+      MIME-Version: 1.0
+      Content-Type: multipart/mixed; boundary="outer"
+
+      preamble
+      --outer
+      Content-Type: multipart/alternative; boundary="inner"
+
+      --inner
+      Content-Type: text/plain; charset=utf-8
+      Content-Transfer-Encoding: quoted-printable
+
+      Hello caf=C3=A9 =
+      team
+      --inner
+      Content-Type: text/html; charset=utf-8
+
+      <p>Hello</p>
+      --inner--
+      --outer
+      Content-Type: application/pdf; name="r.pdf"
+      Content-Disposition: attachment; filename="receipt.pdf"
+      Content-Transfer-Encoding: base64
+
+      JVBERi0xLjQK
+      --outer--
+    MAIL
+    assert_equal "401", relay(raw, password: "wrong").code
+    assert_equal "204", relay(raw).code
+    st = wait_for("the mailbox to run") { j = json("Get", "/api/demo/inbound"); j["runs"].any? { |r| r.include?(tag) } ? j : nil }
+    run = st["runs"].find { |r| r.include?(tag) }
+    assert_match(/\Amail:\d+:Café order #{tag}\|ann@example\.com\|Hello café team\|receipt\.pdf\(application\/pdf,9\)\z/, run)
+    email = st["emails"].find { |e| run.start_with?("mail:#{e["id"]}:") }
+    assert_equal "delivered", email["status"]
+    assert_equal "SupportMailbox", email["mailbox"]
+  end
+
+  def test_inbound_email_catch_all_bounce_and_failure
+    tag = SecureRandom.hex(3)
+    mk = ->(to, subject, body) { "From: x@example.org\r\nTo: #{to}\r\nSubject: #{subject}\r\n\r\n#{body}\r\n" }
+    assert_equal "204", relay(mk.call("sales@example.com", "hi #{tag}", "body")).code
+    assert_equal "204", relay(mk.call("support@example.com", "empty #{tag}", "   ")).code
+    assert_equal "204", relay(mk.call("ops@example.com", "explode #{tag}", "x")).code
+    st = wait_for("three inbound emails to settle") do
+      j = json("Get", "/api/demo/inbound")
+      j["emails"].first(3).all? { |e| %w[delivered bounced failed].include?(e["status"]) } ? j : nil
+    end
+    by = st["emails"].first(3).reverse
+    assert_equal %w[CatchAllMailbox SupportMailbox CatchAllMailbox], by.map { |e| e["mailbox"] }
+    assert_equal %w[delivered bounced failed], by.map { |e| e["status"] }
+    assert_match "empty message", by[1]["error"]
+    assert_match "catch-all refuses explode", by[2]["error"]
+    assert st["runs"].any? { |r| r.end_with?(":catch-all:sales@example.com") }
   end
 
   # ---- webhooks and notification channels ------------------------------------------

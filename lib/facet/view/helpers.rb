@@ -726,6 +726,12 @@ module Facet
       Facet.raw(Facet::Sanitizer.clean(html.to_s, tags || Facet::Sanitizer::TAGS, attributes || Facet::Sanitizer::ATTRIBUTES))
     end
 
+    # The HTML of a has_rich_text attribute, sanitized again on the way out
+    # (Action Text's `<%= @post.body %>`), in a .facet-content element.
+    def rich_text(html)
+      Facet.raw("<div class=\"facet-content\">" + Facet::RichText.sanitize(html) + "</div>")
+    end
+
     # auto_link("see https://x.io or mail a@b.co") -- links URLs and emails (text is escaped).
     def auto_link(text, **attrs)
       s = Facet.out(text)
@@ -1029,6 +1035,16 @@ module Facet
   end
 
   # The allowlist sanitizer behind `sanitize`.
+  # Rich text (Action Text's has_rich_text, without its separate table):
+  # the HTML an editor produces, kept to the sanitizer's allowlist.
+  module RichText
+    #: (untyped) -> String
+    def self.sanitize(html)
+      return "" if html.nil?
+      Sanitizer.clean(html.to_s, Sanitizer::TAGS, Sanitizer::ATTRIBUTES)
+    end
+  end
+
   module Sanitizer
     TAGS = %w[a abbr acronym address b big blockquote br cite code dd del dfn div dl dt em h1 h2 h3 h4 h5 h6 hr i img
               ins kbd li mark ol p pre q s samp small span strike strong sub sup table tbody td tfoot th thead tr tt u ul var]

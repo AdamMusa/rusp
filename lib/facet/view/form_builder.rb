@@ -72,10 +72,30 @@ module Facet
     def time_field(attr, **o);           input("time", attr, o); end
     # <%= f.file_field :avatar %> / <%= f.file_field :photos, multiple: true, accept: "image/*" %>
     # (the form needs `multipart: true`). A file input carries no value.
-    def file_field(attr, multiple: false, accept: nil)
+    # The rich-text editor (Action Text's rich_text_area): a toolbar and a
+    # contenteditable area (facet-rich-text.js) that keep a hidden field
+    # with the HTML; without JavaScript, a plain textarea of the HTML.
+    def rich_text_area(attr, placeholder: nil)
+      id = field_id(attr)
+      html = Facet::RichText.sanitize(value_of(attr))
+      ph = placeholder.nil? ? "" : " data-placeholder=\"#{Facet.escape_html(placeholder.to_s)}\""
+      buttons = [["bold", "B"], ["italic", "I"], ["formatBlock:h2", "H"], ["insertUnorderedList", "&bull;"],
+                 ["insertOrderedList", "1."], ["formatBlock:blockquote", "&ldquo;"], ["formatBlock:pre", "&lt;/&gt;"],
+                 ["createLink", "Link"], ["undo", "&#8630;"]]
+      tb = buttons.map { |b| "<button type=\"button\" data-command=\"#{b[0]}\" tabindex=\"-1\">#{b[1]}</button>" }.join
+      Facet.raw("<div class=\"facet-rich-text\" data-facet-rich-text=\"#{id}\">" \
+                "<div class=\"facet-rich-text-toolbar\" hidden>#{tb}</div>" \
+                "<div class=\"facet-rich-text-editor facet-content\" contenteditable=\"true\" role=\"textbox\" aria-multiline=\"true\" hidden#{ph}>#{html}</div>" \
+                "<textarea id=\"#{id}\" name=\"#{field_name(attr)}\" rows=\"8\">#{Facet.escape_html(html)}</textarea></div>")
+    end
+
+    # direct_upload: true -- the browser sends the file to storage itself
+    # (facet-direct-upload.js); the form then carries the blob's signed id.
+    def file_field(attr, multiple: false, accept: nil, direct_upload: false)
       name = field_name(attr) + (multiple ? "[]" : "")
       extra = multiple ? " multiple" : ""
       extra += " accept=\"#{Facet.escape_html(accept.to_s)}\"" unless accept.nil?
+      extra += " data-direct-upload-url=\"/facet/storage/direct_uploads\"" if direct_upload
       Facet.raw("<input type=\"file\" id=\"#{field_id(attr)}\" name=\"#{name}\"#{extra}>")
     end
 

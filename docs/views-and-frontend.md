@@ -164,6 +164,33 @@ reads the two attributes by name from each record's attribute table (or
 uses `[label, value]` pairs), without reflection. `multipart: true` sets
 the form's enctype; parsing multipart bodies is the request layer's job.
 
+
+### Rich text
+
+```ruby
+class Article < ApplicationRecord
+  has_rich_text :content          # a text column holding HTML
+end
+```
+
+```erb
+<%= stylesheet_link_tag "facet-rich-text" %><%= javascript_include_tag "facet-rich-text" %>
+<%= f.rich_text_area :content, placeholder: "Write something" %>
+<%= rich_text @article.content %>
+```
+
+Action Text's everyday use, without its separate table: `has_rich_text`
+makes the column's HTML pass the sanitizer's allowlist on every
+assignment (Rails' `sanitize` defaults: no scripts, event handlers or
+`javascript:` URLs), so what is stored is safe to render;
+`rich_text(html)` sanitizes again on the way out and marks it safe.
+`rich_text_area` is a toolbar (bold, italic, heading, lists, quote, code,
+link, undo) over a contenteditable area that keeps the form's field in
+step (`facet-rich-text.js`, a few dozen lines, embedded only when a view
+uses it); without JavaScript it is a textarea of the HTML. Not built in:
+Trix's attachments inside the text (attach files to the record instead)
+and its editing features beyond those buttons.
+
 ## i18n
 
 ```yaml
@@ -400,6 +427,41 @@ class UserMailerPreview < Facet::MailerPreview
   end
 end
 ```
+
+### Inbound email (Action Mailbox)
+
+```ruby
+# config/app.rb
+Facet.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
+Facet.mailbox_routing("billing@example.com", to: :billing)
+Facet.mailbox_routing(:all, to: :catch_all)
+
+# app/mailboxes/support_mailbox.rb
+class SupportMailbox < Facet::Mailbox
+  def process
+    bounce_with "empty" if mail.text_body.strip.empty?
+    Ticket.create!(subject: mail.subject, from: mail.from.first, body: mail.text_body)
+    mail.attachments.each { |a| ... }          # a.filename, a.content_type, a.body
+  end
+end
+```
+
+Mail arrives through the relay ingress, as Rails' `relay` does: your MTA
+(Postfix's pipe, Exim, a provider's forwarding) POSTs the raw message
+(`Content-Type: message/rfc822`) to `/facet/mailbox/relay` with HTTP
+Basic `actionmailbox` / `FACET_MAILBOX_PASSWORD`. The message is stored
+in `facet_inbound_emails` (with its Message-ID and a status) and routed
+in the job runner (queue `mailboxes`): the first route matching a To, Cc,
+Delivered-To or X-Original-To address wins. Statuses: `pending`,
+`processing`, `delivered`, `bounced` (no route, or `bounce_with`),
+`failed` (the mailbox raised; the job is retried). `mail` is a
+`Facet::InboundMail`: `subject`, `from`/`to`/`cc`/`recipients`,
+`message_id`, `text_body`, `html_body`, `attachments`, `mail["header"]`.
+The parser handles folded headers, nested multipart, base64 and
+quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
+ISO-8859-1. `Facet::InboundEmail.receive(raw)` feeds one from code. The
+provider-specific ingresses (Mailgun, Postmark, SendGrid JSON) are not
+built in: point their raw-MIME forwarding at the relay.
 
 ## Assets
 
