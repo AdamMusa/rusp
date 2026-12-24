@@ -176,6 +176,17 @@ module Facet
       @count
     end
 
+    # Slots, for walks spread over several ticks (EventLoop#sweep_slice).
+    #: () -> Integer
+    def slot_count
+      @slots.size
+    end
+
+    #: (Integer) -> Facet::Connection?
+    def slot(i)
+      @slots[i]
+    end
+
     def each_value
       s = @slots
       i = 0
@@ -269,6 +280,14 @@ module Facet
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
       @next_sweep = 0
+      # Housekeeping walks a slice of the connection table per tick, so
+      # 100,000 sockets never stall the loop for one long pass: the sweep
+      # covers the table once a second, the Action Cable ping once every
+      # PING_MS (see tick).
+      @sweep_at = 0
+      @ping_at = 0
+      @ping_frame = WS_IDLE_OUT
+      @ping_sec = 0
       @accepting = true
       @drain_deadline = 0
       @streams = CableStream.table # stream name -> its subscribers on this loop
@@ -289,7 +308,6 @@ module Facet
       @hub_in.pop
       @hub_pending = false
       @hub = nil
-      @next_ping = 0
       # The hot path finds a connection by its fd in a plain array (fds are
       # small integers); @conns, keyed the same, is for iteration and size.
       @by_fd = [Connection.new(-1, 0)]
@@ -752,40 +770,101 @@ module Facet
         end
         doomed.each { |c| close(c) }
       end
-      if now >= @next_ping
-        # Action Cable's heartbeat: lets clients notice dead connections.
-        @next_ping = now + 3000
-        ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
-        # Queued (corked): written with anything else due this pass.
-        @conns.each_value { |c| ws_out(c) << ping if c.kind == Connection::KIND_WEBSOCKET && !c.closing }
-      end
-      return if now < @next_sweep
-      @next_sweep = now + 1000
-      if @master > 1 && @accepting && Native.facet_getppid != @master
-        Facet.log("the master (pid #{@master}) is gone; draining")
-        $facet_stopping = true
-      end
-      doomed = []
-      @conns.each_value do |c|
-        idle = now - c.last_ms
-        next if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
-        if c.kind == Connection::KIND_WEBSOCKET
-          # Slow consumers: a socket that has not drained for the write
-          # timeout, or whose queue passed 8 MB, is cut loose.
-          doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
-          next
-        end
-        if c.write_wait
-          doomed << c if idle > @cfg.write_timeout_ms
-        elsif c.inbuf.empty?
-          doomed << c if idle > @cfg.keepalive_timeout_ms || !@accepting
-        else
-          # idle too long, or a head still incomplete long after it began
-          doomed << c if idle > @cfg.header_timeout_ms ||
-                         (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+      if now >= @next_sweep
+        @next_sweep = now + 1000
+        if @master > 1 && @accepting && Native.facet_getppid != @master
+          Facet.log("the master (pid #{@master}) is gone; draining")
+          $facet_stopping = true
         end
       end
-      doomed.each { |c| close(c) }
+      sweep_slice(now)
+    end
+
+    # Action Cable's heartbeat interval (Rails: 3 s; its client calls a
+    # connection stale after 6 s without one). FACET_CABLE_PING_MS=0: off.
+    PING_MS = (ENV["FACET_CABLE_PING_MS"] || "3000").to_i
+    TICKS_PER_SWEEP = 10 # ticks of 100 ms: every connection checked once a second
+
+    # One tick's share of the housekeeping. Each connection is looked at
+    # once a second (timeouts, slow consumers) and pinged once every
+    # PING_MS, a slice of the table at a time: with 100,000 sockets a full
+    # pass every second (and a ping to every one at once every three) held
+    # the loop for tens of milliseconds, and broadcasts queued behind it.
+    #: (Integer) -> void
+    def sweep_slice(now)
+      t = @conns
+      slots = t.slot_count
+      return if slots == 0
+      per = slots / TICKS_PER_SWEEP + 1
+      from = @sweep_at
+      from = 0 if from >= slots
+      to = from + per
+      to = slots if to > slots
+      @sweep_at = to >= slots ? 0 : to
+      ping_to = 0
+      pfrom = 0
+      if PING_MS > 0
+        pticks = PING_MS / 100
+        pticks = 1 if pticks < 1
+        pper = slots / pticks + 1
+        pfrom = @ping_at
+        pfrom = 0 if pfrom >= slots
+        ping_to = pfrom + pper
+        ping_to = slots if ping_to > slots
+        @ping_at = ping_to >= slots ? 0 : ping_to
+        sec = @date_sec
+        if sec != @ping_sec || @ping_frame.empty?
+          @ping_sec = sec
+          @ping_frame = WS.frame(1, "{\"type\":\"ping\",\"message\":#{sec}}").freeze
+        end
+      end
+      doomed = nil
+      i = from
+      while i < to
+        c = t.slot(i)
+        i += 1
+        next if c.nil?
+        reason = sweep_check(c, now)
+        if reason
+          doomed = ConnList.new if doomed.nil?
+          doomed.push(c)
+        end
+      end
+      if ping_to > pfrom
+        frame = @ping_frame
+        i = pfrom
+        while i < ping_to
+          c = t.slot(i)
+          i += 1
+          next if c.nil?
+          # Queued (corked) with anything else due this pass; a socket with
+          # nothing else queued just points at the shared frame.
+          ws_share(c, frame) if c.kind == Connection::KIND_WEBSOCKET && !c.closing
+        end
+      end
+      return if doomed.nil?
+      i = 0
+      while i < doomed.size
+        close(doomed.at(i))
+        i += 1
+      end
+    end
+
+    # Should the sweep close `c`?
+    #: (Facet::Connection, Integer) -> bool
+    def sweep_check(c, now)
+      return false if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
+      idle = now - c.last_ms
+      if c.kind == Connection::KIND_WEBSOCKET
+        # Slow consumers: a socket that has not drained for the write
+        # timeout, or whose queue passed 8 MB, is cut loose.
+        return (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
+      end
+      return idle > @cfg.write_timeout_ms if c.write_wait
+      return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
+      # idle too long, or a head still incomplete long after it began
+      idle > @cfg.header_timeout_ms ||
+        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
     end
 
     # Quiet, no connection, and grown past its start: stop accepting and let
@@ -879,9 +958,13 @@ module Facet
         @corked.push(c)
       end
       out = c.out
-      if out.equal?(WS_IDLE_OUT) || out.equal?(Connection::NO_OUTPUT)
-        out = @out_pool.pop || "".b
-        c.out = out
+      if out.frozen?
+        # Idle (the shared empty buffer), or pointing at a shared frame
+        # (ws_share): a buffer of its own from here, the frame copied first.
+        buf = @out_pool.pop || "".b
+        buf << out unless out.empty?
+        c.out = buf
+        out = buf
       elsif out.bytesize > WS_MAX_QUEUE
         # A slow consumer: nothing more is queued for it, and the end of
         # this pass closes it (ws_flush).
@@ -891,6 +974,24 @@ module Facet
         return sink
       end
       out
+    end
+
+    # Queues a frozen frame that many sockets get (a broadcast, the ping).
+    # A socket with nothing else queued just points at it -- no buffer, no
+    # copy: fanning one message out to 60,000 sockets used to take 60,000
+    # buffers (the pool keeps 64) and as many copies of the frame.
+    #: (Facet::Connection, String) -> void
+    def ws_share(c, frame)
+      out = c.out
+      if out.empty? && out.frozen?
+        unless c.corked
+          c.corked = true
+          @corked.push(c)
+        end
+        c.out = frame
+        return
+      end
+      ws_out(c) << frame
     end
 
     def cork(c)
@@ -942,21 +1043,21 @@ module Facet
           # Identifiers are interned, so subscribers that share one
           # compare by identity: no hashing on the common path.
           if last.nil?
-            frame = WS.prefixed_frame(id.prefix, payload)
+            frame = WS.prefixed_frame(id.prefix, payload).freeze
           else
             if frames.nil?
               frames = { last.name => frame }
             end
             f = frames[id.name]
             if f.nil?
-              f = WS.prefixed_frame(id.prefix, payload)
+              f = WS.prefixed_frame(id.prefix, payload).freeze
               frames[id.name] = f
             end
             frame = f
           end
           last = id
         end
-        ws_out(sock) << frame
+        ws_share(sock, frame)
       end
     end
 
@@ -1489,7 +1590,7 @@ module Facet
       c.out_off = 0
       unless out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
+        if total <= 16_384 && @out_pool.size < 64 && !out.frozen? && !out.equal?(@http_out)
           out.clear
           @out_pool << out
         end
