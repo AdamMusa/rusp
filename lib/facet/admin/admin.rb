@@ -818,12 +818,12 @@ module Facet
         @dir = params["dir"].to_s == "asc" ? "asc" : (params["dir"].to_s == "desc" ? "desc" : "")
         if !@sort.empty? && sf
           @dir = "asc" if @dir.empty?
-          rel = rel.reorder(res.qcol(sf.column) + (@dir == "desc" ? " DESC" : " ASC") + ", " + res.qcol("id") + " DESC")
+          rel = rel.reorder(Facet.sql(res.qcol(sf.column) + (@dir == "desc" ? " DESC" : " ASC") + ", " + res.qcol("id") + " DESC"))
         elsif !ranked
           d = res.sort_dir == "asc" ? " ASC" : " DESC"
           dflt = res.field(res.sort_field)
           scol = dflt.nil? ? res.sort_field : dflt.column
-          rel = rel.reorder(res.qcol(scol) + d + (scol == "id" ? "" : ", " + res.qcol("id") + d))
+          rel = rel.reorder(Facet.sql(res.qcol(scol) + d + (scol == "id" ? "" : ", " + res.qcol("id") + d)))
         end
         @per = res.page_size
         pp = params["per"].to_s
@@ -894,7 +894,7 @@ module Facet
       seen = false
       tf = target.field(target.title_field)
       order_col = tf.nil? || tf.computed? ? "id" : tf.column
-      target.facet_relation.reorder(target.qcol(order_col) + " ASC").limit(200).to_a.each do |t|
+      target.facet_relation.reorder(Facet.sql(target.qcol(order_col) + " ASC")).limit(200).to_a.each do |t|
         id = t.id.to_s
         seen = true if id == current
         out << [target.title_of(t), id]

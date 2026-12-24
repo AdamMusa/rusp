@@ -34,15 +34,36 @@ module Facet
 
       typedef struct { int w, h; uint8_t *px; } fi_img; /* RGBA, 8 bits per channel */
 
+      #if defined(__GNUC__)
+      #define FI_TLS __thread
+      #else
+      #define FI_TLS
+      #endif
+
+      /* Memory budget of one call (decode + resize + encode): a small file
+         can describe a huge image -- a 389 KB PNG asked for 577 MB, 1.3 GB
+         with a large target box -- so the large buffers are charged against
+         a per-call allowance (Image.max_memory, FACET_IMAGE_MAX_MB, default
+         512 MB) and a call that would pass it fails (no image). */
+      static long fi_budget_max = 512L * 1024 * 1024;
+      static FI_TLS long fi_budget_used = 0;
+      static int fi_charge(size_t a, size_t b) {
+        if (a > ((size_t)-1) / b) return 0;
+        size_t bytes = a * b;
+        if (bytes > (size_t)(fi_budget_max - fi_budget_used)) return 0;
+        fi_budget_used += (long)bytes;
+        return 1;
+      }
+
       static void *fi_alloc(size_t a, size_t b) {
         if (a == 0 || b == 0) return calloc(1, 1);
-        if (a > ((size_t)-1) / b) return NULL;
+        if (a > ((size_t)-1) / b || !fi_charge(a, b)) return NULL;
         return malloc(a * b);
       }
 
       static void *fi_zalloc(size_t a, size_t b) {
         if (a == 0 || b == 0) return calloc(1, 1);
-        if (a > ((size_t)-1) / b) return NULL;
+        if (a > ((size_t)-1) / b || !fi_charge(a, b)) return NULL;
         return calloc(a, b);
       }
 
@@ -638,9 +659,10 @@ module Facet
             long ph = interlace ? (g.h > ys[ps] ? (g.h - ys[ps] + yd[ps] - 1) / yd[ps] : 0) : g.h;
             if (pw && ph) total += (size_t)ph * (1 + ((size_t)pw * (size_t)bitspp + 7) / 8);
           }
-          uint8_t *raw = (uint8_t *)malloc(total ? total : 1);
+          uint8_t *raw = (uint8_t *)fi_alloc(total ? total : 1, 1);
           if (!raw) goto out;
-          if (!fi_inflate(idat, idat_n, raw, total) || !fi_img_new(im, g.w, g.h)) { free(raw); goto out; }
+          /* the image first: its budget check fails a bomb before the inflate runs */
+          if (!fi_img_new(im, g.w, g.h) || !fi_inflate(idat, idat_n, raw, total)) { free(raw); goto out; }
           uint8_t *r = raw;
           for (int ps = 0; ps < passes; ps++) {
             int pw = interlace ? (g.w > xs[ps] ? (g.w - xs[ps] + xd[ps] - 1) / xd[ps] : 0) : g.w;
@@ -751,6 +773,7 @@ module Facet
       typedef struct {
         const uint8_t *p; size_t n, pos;
         uint32_t buf; int cnt; int marker;
+        int pad; /* zero bytes fed past the scan's data (a marker or the end) */
       } fi_jb;
 
       typedef struct {
@@ -790,6 +813,7 @@ module Facet
       static void fi_jfill(fi_jb *b) {
         while (b->cnt <= 24) {
           uint32_t c = 0;
+          if (b->marker || b->pos >= b->n) b->pad++;
           if (!b->marker && b->pos < b->n) {
             c = b->p[b->pos];
             if (c == 0xff) {
@@ -933,7 +957,7 @@ module Facet
 
       static void fi_jrestart(fi_jpg *j) {
         fi_jb *b = &j->b;
-        b->buf = 0; b->cnt = 0; b->marker = 0;
+        b->buf = 0; b->cnt = 0; b->marker = 0; b->pad = 0;
         while (b->pos + 1 < b->n && !(b->p[b->pos] == 0xff && b->p[b->pos + 1] >= 0xd0 && b->p[b->pos + 1] <= 0xd7)) {
           if (b->p[b->pos] == 0xff && b->p[b->pos + 1] != 0 && b->p[b->pos + 1] != 0xff) return; /* another marker: stop */
           b->pos++;
@@ -947,7 +971,7 @@ module Facet
          position after it (at the next marker), or 0 on error. */
       static size_t fi_jscan(fi_jpg *j, const uint8_t *p, size_t n, size_t pos, int ns, int *ci, int ss, int se, int ah, int al) {
         fi_jb *b = &j->b;
-        b->p = p; b->n = n; b->pos = pos; b->buf = 0; b->cnt = 0; b->marker = 0;
+        b->p = p; b->n = n; b->pos = pos; b->buf = 0; b->cnt = 0; b->marker = 0; b->pad = 0;
         for (int i = 0; i < j->nc; i++) j->c[i].dc_pred = 0;
         j->eobrun = 0;
         long mcus = 0;
@@ -958,6 +982,10 @@ module Facet
           for (int by = 0; by < c->cbh; by++)
             for (int bx = 0; bx < c->cbw; bx++) {
               if (j->ri && mcus && mcus % j->ri == 0) fi_jrestart(j);
+              /* the scan's data is used up (a reader looks at most 4 bytes
+                 ahead): the rest would decode from padding -- a few-KB file
+                 of empty scans over a 50 MP frame took 15 s. Stop here. */
+              if (b->pad > 8) goto scan_end;
               if (j->progressive) {
                 if (!fi_jblock(j, c, c->coef + ((size_t)by * (size_t)c->bw + (size_t)bx) * 64, ss, se, ah, al)) return 0;
               } else {
@@ -971,6 +999,7 @@ module Facet
           for (int my = 0; my < j->mcuy; my++)
             for (int mx = 0; mx < j->mcux; mx++) {
               if (j->ri && mcus && mcus % j->ri == 0) fi_jrestart(j);
+              if (b->pad > 8) goto scan_end; /* data used up: see above */
               for (int s = 0; s < ns; s++) {
                 fi_jc *c = &j->c[ci[s]];
                 for (int v = 0; v < c->v; v++)
@@ -988,6 +1017,7 @@ module Facet
               mcus++;
             }
         }
+      scan_end:;
         /* skip to the next marker that is not a restart marker */
         size_t q = b->pos;
         while (q + 1 < n) {
@@ -1460,7 +1490,7 @@ module Facet
           /* gather the sub-blocks */
           size_t dl = 0, q = pos;
           while (q < n && p[q]) { dl += p[q]; q += 1 + (size_t)p[q]; }
-          uint8_t *data = (uint8_t *)malloc(dl + 1), *idx = (uint8_t *)calloc((size_t)iw * (size_t)ih, 1);
+          uint8_t *data = (uint8_t *)malloc(dl + 1), *idx = (uint8_t *)fi_zalloc((size_t)iw * (size_t)ih, 1);
           uint16_t *prefix = (uint16_t *)malloc(4096 * sizeof(uint16_t));
           uint8_t *suffix = (uint8_t *)malloc(4096), *stack = (uint8_t *)malloc(4097);
           if (!data || !idx || !prefix || !suffix || !stack) { free(data); free(idx); free(prefix); free(suffix); free(stack); return 0; }
@@ -2354,11 +2384,6 @@ module Facet
         }
       }
 
-      #if defined(__GNUC__)
-      #define FI_TLS __thread
-      #else
-      #define FI_TLS
-      #endif
       static FI_TLS uint8_t *fi_result = NULL;
 
       /* The image `data` (n bytes) fitted within maxw x maxh (aspect kept, never
@@ -2368,6 +2393,7 @@ module Facet
       const char *facet_image_resize(const char *data, long n, long maxw, long maxh, long fmt) {
         free(fi_result); fi_result = NULL;
         sp_ffi_bin_len = 0;
+        fi_budget_used = 0;
         if (!data || n <= 0 || maxw <= 0 || maxh <= 0 || maxw > FI_MAX_DIM || maxh > FI_MAX_DIM) return "";
         fi_img src, dst; int orient, fw = 0, fh = 0;
         if (!fi_decode((const uint8_t *)data, (size_t)n, &src, &orient, (int)maxw, (int)maxh, &fw, &fh)) { free(src.px); return ""; }
@@ -2396,7 +2422,8 @@ module Facet
       /* Width * 65536 + height of a decodable image (after EXIF orientation),
          or -1. */
       long facet_image_size(const char *data, long n) {
-        fi_img im; int orient, fw, fh;
+        fi_img im = {0, 0, NULL}; int orient, fw, fh; /* (initialized: freed below even when n <= 0) */
+        fi_budget_used = 0;
         if (!data || n <= 0 || !fi_decode((const uint8_t *)data, (size_t)n, &im, &orient, 0, 0, &fw, &fh)) { free(im.px); return -1; }
         long r = orient >= 5 ? (long)im.h * 65536 + im.w : (long)im.w * 65536 + im.h;
         free(im.px);
@@ -2404,8 +2431,15 @@ module Facet
       }
 
       /* The RGBA pixel at (x, y) of a decodable image as 0xRRGGBBAA, or -1. */
+      /* Image.max_memory= : the per-call memory budget in bytes. */
+      long facet_image_budget(long bytes) {
+        if (bytes > 0) fi_budget_max = bytes;
+        return fi_budget_max;
+      }
+
       long facet_image_pixel(const char *data, long n, long x, long y) {
-        fi_img im; int orient, fw, fh;
+        fi_img im = {0, 0, NULL}; int orient, fw, fh;
+        fi_budget_used = 0;
         if (!data || n <= 0 || !fi_decode((const uint8_t *)data, (size_t)n, &im, &orient, 0, 0, &fw, &fh)) { free(im.px); return -1; }
         long r = -1;
         if (fi_orient(&im, orient) && x >= 0 && y >= 0 && x < im.w && y < im.h) {
@@ -2418,10 +2452,22 @@ module Facet
     C
 
     ffi_func :facet_image_resize, [:str, :long, :long, :long, :long], :binstr, blocking: true
+    ffi_func :facet_image_budget, [:long], :long
     ffi_func :facet_image_size, [:str, :long], :long, blocking: true
     ffi_func :facet_image_pixel, [:str, :long, :long, :long], :long, blocking: true
 
     MAX_SIDE = 16_384
+
+    # The memory one variant may use (decode + resize + encode), bytes.
+    def self.max_memory=(bytes)
+      Image.facet_image_budget(bytes)
+    end
+
+    def self.max_memory
+      Image.facet_image_budget(0)
+    end
+
+    Image.facet_image_budget((ENV["FACET_IMAGE_MAX_MB"] || "512").to_i * 1024 * 1024) if ENV["FACET_IMAGE_MAX_MB"]
 
     # The C format code for a file extension (0: not one Facet writes).
     #: (String) -> Integer

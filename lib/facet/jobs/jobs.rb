@@ -736,7 +736,25 @@ module Facet
   # dashboard compiled in (facet/dashboard_db) it follows the dashboard's
   # access rules and is mounted with it.
   def self.jobs_api_allowed?(controller)
-    true
+    Facet.jobs_api_basic_ok?(controller)
+  end
+
+  # Outside development /facet/jobs (failed jobs' arguments and errors,
+  # retry, discard) needs HTTP Basic with FACET_JOBS_PASSWORD; without one
+  # set it answers 403. (FACET_JOBS_DASHBOARD=1 used to open it to anyone.)
+  def self.jobs_api_basic_ok?(controller)
+    return true if ENV["FACET_ENV"] == "development"
+    pw = ENV["FACET_JOBS_PASSWORD"].to_s
+    if pw.empty?
+      controller.render json: { "error" => "the job monitor needs FACET_JOBS_PASSWORD outside development" }, status: 403
+      return false
+    end
+    cred = controller.http_basic_credentials
+    if cred && Facet.secure_compare(Digest::SHA256.hexdigest(cred[1]), Digest::SHA256.hexdigest(pw))
+      return true
+    end
+    controller.request_http_basic_authentication("Facet jobs")
+    false
   end
 
   $facet_jobs_routes = false

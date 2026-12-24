@@ -291,6 +291,30 @@ class HelpersTest < Minitest::Test
     assert_includes page, '<a href="/helpers" class="nav active">Helpers</a>', "current_page? + class_names in the nav"
   end
 
+  def test_streamed_loops
+    # hostile text in every streamed path: a cell written in place, a
+    # slice, a value through an expression (upcase)
+    b = Browser.new
+    t = b.get("/products/new").body[/name="authenticity_token" value="([^"]+)"/, 1]
+    r = b.post("/products", "authenticity_token" => t, "product[name]" => "zz<script>alert(1)</script>\"'&",
+                            "product[price]" => "1", "product[category_id]" => "1", "product[released_on]" => "2026-01-02",
+                            "product[description]" => "<img src=x onerror=alert(2)>")
+    assert_equal "302", r.code
+    streamed = Net::HTTP.get_response("127.0.0.1", "/catalog", PORT)
+    plain = Net::HTTP.get_response("127.0.0.1", "/catalog?plain=1", PORT)
+    assert_equal "200", streamed.code, streamed.body
+    lists = ->(html) { html[/<ul id="rows">.*<\/ul>\n<ul id="items">.*?<\/ul>/m] }
+    refute_nil lists.call(streamed.body)
+    assert_equal lists.call(plain.body), lists.call(streamed.body), "a loop streamed off the query writes what the records would"
+    assert_includes streamed.body, "Ruby Handbook 39.5 2500000 2025 A &lt;b&gt;big&lt;/b&gt; book 1</li>"
+    assert_match(/<li>\d+ Games 2 SPINEL QUEST<\/li>/, streamed.body)
+    refute_includes streamed.body, "<script>alert"
+    refute_includes streamed.body, "<img src=x"
+    assert_includes streamed.body, "zz&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; 1.0"
+    assert_includes streamed.body, "&lt;img src=x onerror=alert(2)&gt; 1</li>"
+    assert_match(%r{<li>\d+ Books 1 ZZ&lt;SCRIPT&gt;ALERT\(1\)&lt;/SCRIPT&gt;&quot;&#39;&amp;</li>}, streamed.body)
+  end
+
   def test_text_helpers
     assert_equal '<span class="odd">a</span><span class="even">b</span><span class="odd">c</span>', by_id(page, "cycle")
     assert_equal "...rown fox jump...", by_id(page, "excerpt")
@@ -392,6 +416,9 @@ class I18nTest < Minitest::Test
     assert_equal "5 messages", by_id(h, "inbox-5")
     assert_equal '<span class="translation_missing" title="translation missing: en.does.not.exist">Exist</span>', by_id(h, "missing")
     assert_equal "Welcome <em>&lt;b&gt;x&lt;/b&gt;</em>", by_id(h, "html"), "_html keys are safe, values escaped"
+    # count and a String default were interpolated raw into _html keys
+    assert_equal "Seen <b>&lt;i&gt;9&lt;/i&gt;</b> times", by_id(h, "html-count")
+    assert_equal "&lt;u&gt;d&lt;/u&gt;", by_id(h, "html-default")
     assert_equal "December 22, 2026 10:05", by_id(h, "date")
     assert_equal "Tuesday 22 December", by_id(h, "day")
     assert_equal "$1,234.50", by_id(h, "price")

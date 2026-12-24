@@ -59,6 +59,39 @@ module Facet
       @bcc = bcc
       @reply_to = reply_to
       @attachments = attachments || MailAttachments.new
+      # Header and SMTP injection: these become header lines and SMTP
+      # commands (RCPT TO:<...>), so a line break in one -- an address or
+      # subject taken from a form -- would add recipients, headers or a
+      # whole new body to a message the app's domain signs.
+      Message.check_header("from", from)
+      Message.check_header("to", to)
+      Message.check_header("cc", cc)
+      Message.check_header("bcc", bcc)
+      Message.check_header("reply_to", reply_to)
+      Message.check_header("subject", subject)
+      Message.check_header("content_type", content_type)
+      [from, to, cc, bcc].each do |list|
+        list.to_s.split(",").each do |a|
+          raise ArgumentError, "mail: invalid address #{a.strip[0, 80].inspect}" if a.include?("<") && !a.strip.match?(/\A[^<>]*<[^<>]+>\z/)
+        end
+      end
+    end
+
+    #: (String, untyped) -> void
+    def self.check_header(name, v)
+      s = v.to_s
+      return if s.index("\r").nil? && s.index("\n").nil? && s.index("\0").nil?
+      raise ArgumentError, "mail: #{name} contains a line break (header injection refused)"
+    end
+
+    # The bare address of "Name <a@b>" or "a@b", for the SMTP envelope.
+    #: (String) -> String
+    def self.envelope(a)
+      s = a.strip
+      lt = s.rindex("<")
+      s = s[(lt + 1)..].to_s.delete_suffix(">") if lt
+      raise ArgumentError, "mail: invalid address #{s[0, 80].inspect}" if s.match?(/[<>\s]/)
+      s
     end
 
     def multipart?
@@ -142,16 +175,23 @@ module Facet
       @data = []
     end
 
+    # Attachment names and types become header parameters: no quotes,
+    # backslashes or line breaks.
+    #: (String) -> String
+    def self.clean(s)
+      s.to_s.gsub(/[\r\n\0"\\]/, "_")
+    end
+
     def []=(name, content)
-      n = name.to_s
+      n = MailAttachments.clean(name)
       @names << n
       @types << (TYPES[File.extname(n).downcase] || "application/octet-stream")
       @data << content.to_s
     end
 
     def add(name, ctype, data)
-      @names << name
-      @types << ctype
+      @names << MailAttachments.clean(name)
+      @types << MailAttachments.clean(ctype)
       @data << data
     end
 
@@ -281,6 +321,7 @@ module Facet
       s = SMTPConnection.new(TCPClient.connect(host, port, 30.0))
       begin
         s.secure(host) if mode == "tls"
+        secured = mode == "tls"
         expect(s, "220")
         exts = ehlo(s)
         if mode == "starttls" || (mode == "auto" && exts.include?("STARTTLS"))
@@ -288,19 +329,26 @@ module Facet
           s.write("STARTTLS\r\n")
           expect(s, "220")
           s.secure(host)
+          secured = true
           exts = ehlo(s)
         end
         user = ENV["SMTP_USER"]
+        # STARTTLS stripping: under "auto", a man in the middle can remove
+        # STARTTLS from the EHLO reply; never send the password in clear
+        # unless SMTP_TLS=off says so.
+        if user && !user.empty? && !secured && mode != "off"
+          raise Error, "SMTP: #{host} offered no STARTTLS; refusing to send credentials in clear (SMTP_TLS=off allows it)"
+        end
         if user && !user.empty?
           token = Base64.strict_encode64("\0#{user}\0#{ENV["SMTP_PASSWORD"]}")
           s.write("AUTH PLAIN #{token}\r\n")
           expect(s, "235")
         end
-        s.write("MAIL FROM:<#{msg.from}>\r\n")
+        s.write("MAIL FROM:<#{Message.envelope(msg.from.to_s)}>\r\n")
         expect(s, "250")
         rcpts = [msg.to, msg.cc, msg.bcc].join(",").split(",").map(&:strip).reject(&:empty?)
         rcpts.each do |r|
-          s.write("RCPT TO:<#{r}>\r\n")
+          s.write("RCPT TO:<#{Message.envelope(r)}>\r\n")
           expect(s, "25")
         end
         s.write("DATA\r\n")

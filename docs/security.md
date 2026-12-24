@@ -1,0 +1,593 @@
+# Security
+
+Facet implements in Ruby (compiled to C by Spinel) much that other
+frameworks take from libraries: the HTTP/1.1 and WebSocket servers, JSON,
+AES-GCM, bcrypt, SHA-2, X25519, a TLS 1.3 client with X.509 verification,
+the PostgreSQL and MySQL wire protocols. This page is the threat model, the
+secure defaults, and how each class of attack is handled. Regression tests
+for every fix are in `test/security_feature_test.rb` (black box, against
+`test/security/app.rb`) and `test/unit/security_test.rb`.
+
+## Threat model
+
+**Assets**: the users' sessions and accounts, the application's data (its
+database), its secrets (`SECRET_KEY_BASE`, the credentials master key,
+database and SMTP passwords), and the availability of the service.
+
+**Attackers**, from most to least likely:
+
+1. *Anonymous remote clients* who send arbitrary bytes to the HTTP and
+   WebSocket port: malformed or hostile requests, floods, slow clients.
+2. *Hostile web pages* visited by a logged-in user (CSRF, cross-site
+   WebSocket hijacking, clickjacking, XS-leaks, CORS abuse).
+3. *Authenticated users* who try to reach other users' data or escalate
+   (mass assignment, IDOR through unscoped queries, injection through
+   parameters that reach SQL, HTML or headers).
+4. *Network attackers* between the app and the services it calls
+   (database, SMTP, outbound HTTPS): downgrade, credential theft,
+   truncation. Between the browser and the app TLS is a reverse proxy's
+   job; Facet must then trust only that proxy.
+5. *Hostile upstream servers*: a URL the app fetches, a compromised
+   database or mail server answering with crafted protocol messages.
+
+**Out of scope**: an attacker with code execution on the host or write
+access to the binary, its configuration or its environment; side channels
+on shared hardware beyond constant-time comparison of secrets (the
+portable AES fallback used off macOS is table based).
+
+**Trust boundaries**: the listening socket (everything that crosses it is
+hostile), the reverse proxy (trusted only with `FACET_TRUST_PROXY=1`),
+outbound sockets (hostile), the C fragments (`ffi_source`), which are
+memory-unsafe and must check every length they are given.
+
+## Secure defaults
+
+| Area | Default |
+|---|---|
+| Secrets | `SECRET_KEY_BASE`, else `credentials[:secret_key_base]`; no public fallback outside `FACET_ENV=test` (see below) |
+| Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data; Secure with `FACET_FORCE_SSL=1` |
+| Signed cookies | HMAC over `name=value` with a derived key |
+| CSRF | on for every controller (`skip_forgery_protection` for token APIs); WebSocket Origin checked |
+| Strong parameters | mass assignment needs `permit` |
+| Headers | nosniff, X-Frame-Options SAMEORIGIN, strict-origin-when-cross-origin, baseline CSP, Permissions-Policy; HSTS with `FACET_FORCE_SSL=1` |
+| Request limits | 32 KB head, 100 fields, 8 MB body, 1000 params, 10000 JSON members, 30 s to send a head, 1 MiB WebSocket messages, 100 subscriptions per socket |
+| JSON | HTML-safe (`< > &` U+2028/2029 escaped), 4300-character numbers, depth 100 |
+| SQL | values bound; `order`/`pluck` take column names; one statement per query |
+| Redirects | `redirect_to` refuses other hosts unless `allow_other_host: true` |
+| Errors | `text/plain` messages, no backtraces outside development; secrets filtered from logs |
+| Admin, dashboard, job monitor | locked unless credentials are configured (development excepted) |
+| Outbound HTTP | TLS verified, no https->http redirects, `public_only` SSRF guard available |
+| Database clients | no cleartext or unauthenticated-key password exchange over TCP without opt-in |
+
+## Classes of attack and how they are handled
+
+### Secrets and key derivation
+
+`Facet.secret` is `SECRET_KEY_BASE` (or `FACET_SECRET`), else
+`credentials[:secret_key_base]`. Without either:
+
+* `FACET_ENV=test`: a fixed test secret.
+* `FACET_ENV=development`: a random secret kept in
+  `tmp/development_secret.txt` (mode 600), as Rails does.
+* anything else, an unset `FACET_ENV` included: a random secret made once
+  in the master before the workers fork, with a warning in the log.
+  (Earlier versions used the public development secret whenever
+  `FACET_ENV` was not exactly `production`, so a binary started without
+  it had forgeable sessions.) A `SECRET_KEY_BASE` shorter than 32 bytes
+  is logged as a warning.
+
+### HTTP request parsing (smuggling, limits)
+
+The parser (`lib/facet/server/request.rb`) frames a request from
+Content-Length or chunked Transfer-Encoding only, and refuses what a
+proxy in front could read differently:
+
+* both framings, conflicting Content-Lengths, a non-digit Content-Length,
+  whitespace before the colon of a framing field, any coding but
+  `chunked` (501), a chunk size line over 4 KB, chunk data not followed
+  by CRLF, more hex digits than any body limit (413);
+* since this audit, the whole head goes through `Facet::HttpGuard`
+  (`lib/facet/security/http_guard.rb`, one pass of C): a bare LF or bare
+  CR, obs-fold (a line starting with SP/HTAB), NUL or other control bytes
+  (HTAB is allowed in values), a field line that is not `token ":" value`,
+  and control bytes in the request line are a 400; more than
+  `FACET_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
+  inside a value kept a second field hidden from Facet but visible to a
+  LF-tolerant proxy, and reached `request.headers` (and anything echoing
+  it).
+
+Limits: `FACET_MAX_HEADER_BYTES` (32 KB, 431), `FACET_MAX_BODY_BYTES`
+(8 MB, 413), `FACET_HEADER_TIMEOUT_MS` (10 s of silence),
+`FACET_HEADER_TOTAL_MS` (30 s: a head must be complete this long after
+its first byte -- slowloris used to keep a connection forever with one
+byte every few seconds), `FACET_KEEPALIVE_TIMEOUT_MS`,
+`FACET_WRITE_TIMEOUT_MS`, `FACET_MAX_CONNECTIONS` per event loop.
+
+### Response splitting and header injection
+
+`Response#write_to` drops (and logs) any header field whose name is not a
+token or whose value holds CR, LF or NUL, any such `Set-Cookie` line, and
+writes `application/octet-stream` for such a Content-Type. Before, a
+`redirect_to params[:return_to]` with `%0D%0A` (it passed the same-host
+check, starting with `/`), an echoed header, or an uploaded file's
+Content-Type could add header lines or end the head. A multipart part's
+Content-Type is kept only when it is a plain media type
+(`Multipart.media_type?`), since storage serves it back.
+
+### WebSockets (Action Cable)
+
+* **Origin** (cross-site WebSocket hijacking): the handshake is refused
+  with 403 when the browser's `Origin` is not the request's own host, an
+  origin in `FACET_CABLE_ORIGINS` / `Facet.cable_allowed_origins`, or one
+  of an explicit CORS allow-list. No `Origin` (a non-browser client) is
+  allowed; `Origin: null` is not. Before this audit any page could open
+  the cable with the visitor's cookies (`lib/facet/security/origin.rb`).
+* Frames: clients must mask; RSV bits refused (no extension is
+  negotiated, so no permessage-deflate and no compression bombs); control
+  frames are at most 125 bytes and never fragmented; a new data frame
+  inside a fragmented message, or a continuation of nothing, is a 1002;
+  messages are capped at 1 MiB (frame and reassembled, 1009); text that
+  is not UTF-8 is a 1007 on the generic path.
+* Slow consumers: a socket whose queue passes 8 MB, or that does not drain
+  for `FACET_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
+  ping's pong is queued like any frame).
+* Subscriptions: at most `FACET_CABLE_MAX_SUBSCRIPTIONS` (100) per
+  connection and identifiers of at most 4 KB (a client sending endless
+  distinct identifiers grew memory without bound).
+* Authorization: `connect` (reject_unauthorized_connection) and each
+  channel's `subscribed` (reject) decide; actions are only the channel's
+  public methods (generated `case`, no `send`).
+
+### CORS
+
+`Facet.cors origins: "*", credentials: true` raises at boot: it would
+reflect any Origin with `Access-Control-Allow-Credentials` and let every
+site read logged-in responses (rack-cors refuses the same pair). A `"*"`
+list answers `Access-Control-Allow-Origin: *`, never the reflected Origin.
+
+### Client IP behind a proxy
+
+With `FACET_TRUST_PROXY=1`, `request.remote_ip` is the `X-Forwarded-For`
+entry the trusted proxy appended -- the last one, or the
+`FACET_PROXY_HOPS`-th from the end behind several proxies. It used to be
+the first entry, which the client writes itself, so anyone could choose
+their address and step around `rate_limit`.
+
+### Denial of service in the parsers
+
+* **JSON numbers**: a number token over 4300 characters is a parse error
+  (`JSON::MAX_NUMBER_LENGTH`). Bignum accumulation is quadratic in the
+  digit count: one 8 MB body of digits held a worker for minutes.
+* **Hash flooding**: Spinel's String hash is fast but not seeded, and its
+  tables probe linearly, so keys that collide are cheap to compute offline
+  and each costs a walk of the whole cluster. Every place request data
+  becomes a Hash is bounded: `FACET_MAX_PARAMS` (1000) parameters per
+  request (query + form or JSON body, as PHP's max_input_vars), JSON from
+  clients (`JSON.parse_untrusted`: request bodies, WebSocket commands) at
+  most 1000 members per object and `FACET_MAX_JSON_KEYS` (10000) in all,
+  100 header fields, 256 cookies, 128 multipart parts; the WebSocket fast
+  path hands messages with many keys to the limited generic path. Over a
+  limit: 400 (431 for header fields, 413 for parts).
+* **JSON null from a URL**: `params[:x]` is nil for a JSON `null`, kept
+  internally as the marker `"\0null"`. A query or form value that decodes
+  to exactly that (`?t=%00null`) used to read as nil too, so
+  `find_by(token: params[:t])` matched rows whose token IS NULL; such
+  values now stay text.
+
+### Mass assignment (strong parameters)
+
+`Params` carries a permitted flag, set by `permit` (and `permit!`).
+`assign_attributes` (so `new`, `create`, `update`) raises
+`Facet::ForbiddenAttributesError` (a 400) for a `Params` that was not
+permitted. Before this audit `Model.new(params.require(:user))` assigned
+every field the client sent -- `admin`, `id`, the STI `type`.
+
+### CSRF
+
+On by default for every controller since this audit (it used to need
+`protect_from_forgery`), as in Rails, Laravel and Phoenix; APIs that
+authenticate with tokens say `skip_forgery_protection`. Strategies:
+`:token` (default: the session's token in `authenticity_token` or
+`X-CSRF-Token`, compared in constant time), `:header_only` (Sec-Fetch-Site,
+else Origin = Host), `:header_or_legacy_token`. Cross-site WebSockets are
+handled by the Origin check above.
+
+### Mail
+
+`Facet::Message` refuses (ArgumentError) a From, To, Cc, Bcc, Reply-To,
+Subject or content type holding CR, LF or NUL, and malformed `Name <addr>`
+forms; the SMTP envelope uses the bare address; attachment names and
+types lose quotes, backslashes and line breaks. Before, `mail(to:
+params[:email])` could inject SMTP commands (more recipients, a whole
+DATA block) and a subject could inject headers or replace the body.
+With `SMTP_USER` set, the mailer refuses to authenticate unless the
+session is TLS (`SMTP_TLS=auto` used to fall back to plaintext AUTH when a
+man in the middle stripped STARTTLS); `SMTP_TLS=off` opts out.
+
+### Outbound HTTP (Facet::HTTP) and SSRF
+
+* Chunk sizes are strict hex (a negative size, which `to_i(16)` accepted,
+  walked the parser backwards forever: a hostile server hung the worker);
+  a chunked body must end with its last chunk, else it is an error.
+* The response head is capped at 64 KB and the body at
+  `FACET_HTTP_MAX_BODY` (64 MB); the head and chunk scans resume where
+  they stopped instead of rescanning the buffer on every read.
+* URLs with control characters (CR/LF would split the request line) or a
+  backslash, userinfo (`http://evil.com:x@allowed.com/` connected to
+  evil.com while `URI` saw allowed.com) or a malformed authority are
+  refused. Redirects from https to http are refused; Authorization and
+  Cookie are dropped when the scheme, host or port changes.
+* `Facet::HTTP.public_only = true` (or `FACET_HTTP_PUBLIC_ONLY=1`)
+  refuses loopback, private, link-local (cloud metadata), CGNAT,
+  multicast and unspecified peers, checked on the connected socket (so
+  every redirect and DNS answer is covered). Use it when fetching URLs
+  users supply. It is off by default because apps talk to local services.
+
+### Slowly sent bodies (CPU amplification)
+
+A partial request now grows in place (`c.inbuf << chunk`) instead of
+being copied whole on every read, and the chunked decoder resumes where
+it stopped when the same buffer grows. Measured on one connection, 8 MB
+sent in 100-byte writes cost the server 23 s of CPU before (quadratic),
+1.8 s after; a 4 MB chunked body in 100-byte chunks 0.9 s (it was
+re-walked from the first chunk on every read).
+
+### Cost on the hot path
+
+Measured with the interleaved A/B harness (CPU µs per request, loadgen
+`-c 64 -p 16`, base commit vs this branch, under `bench/lock.sh`):
+`examples/hello` `/` 1.481 -> 1.507 µs (+0.03 µs, inside the run-to-run
+spread); `examples/page` `/rooms/1` 93.4 -> 94.8 µs (inside the spread).
+`facet_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
+bytes at a time over values). With every fix of this audit in, including
+the two default headers (CSP, Permissions-Policy: ~120 more bytes per
+response): `examples/hello` 1.458 -> 1.538 µs (+0.08 µs, the header
+bytes, on an endpoint that does nothing else) and `examples/page`
+89.26 -> 89.22 µs (no difference). `Facet.security_headers
+"Content-Security-Policy" => nil, "Permissions-Policy" => nil` drops them
+for an API that wants the bytes back.
+
+### Views (XSS)
+
+* `<%= %>` escapes `& < > " '` (C fast path and Ruby fallback agree);
+  helpers return `SafeString`; `SafeString#+` escapes its argument.
+* **JSON is HTML-safe**: every JSON string Facet writes (`render json:`,
+  `to_json`, `JSON.generate`, cable frames) escapes `<`, `>`, `&` as
+  `< > &` and U+2028/U+2029, as Rails' to_json does, so
+  `<script>var d = <%== @post.to_json %></script>` cannot be closed by a
+  `</script>` in the data. `json_escape(s)` does the same for JSON from
+  elsewhere.
+* `link_to`, the block form and `button_to` turn `javascript:`,
+  `vbscript:` and `data:` URLs into `#` (whitespace and control bytes
+  inside the scheme are ignored, as browsers do). Rails leaves this to the
+  app; Phoenix refuses it too.
+* `button_to confirm:` writes the message as a JSON string literal inside
+  the handler: HTML escaping alone let `');alert(1);('` out, since the
+  browser decodes `&#39;` before running the handler.
+* `t("..._html", ...)` escapes every interpolated value, `count:` too
+  unless it is a number, and a String `default:` (both were raw).
+* Attribute names from a Hash (`tag_attributes`, `link_to` extras, `data:`
+  and `aria:` keys) are dropped unless they are valid names, so a key from
+  user data cannot add `onmouseover=`.
+* The `Sanitizer` (`sanitize`) is an allowlist; URL attributes must be
+  relative or http/https/mailto/tel.
+* Memory safety: the C escapers decline (and the Ruby path copies first)
+  when the source lies inside the destination buffer (`out << h(out)`),
+  where growing the buffer could free the source mid-copy.
+
+### Uploads and storage
+
+* Multipart: at most `FACET_MAX_MULTIPART_PARTS` (128) parts, 16 KB of
+  part headers, a validated boundary; file names are reduced to their last
+  component without control bytes; a part's Content-Type is kept only if
+  it is a plain media type. Parts over `FACET_UPLOAD_MEMORY_BYTES` go to a
+  temp file created with `O_EXCL` and mode 600 (it was 666 minus the
+  umask, in a shared /tmp), and a request whose body fails to parse after
+  large parts removes those files (they used to stay forever: a way to
+  fill the disk).
+* Image variants are made by Facet's own codec in the binary
+  (`lib/facet/storage/image.rb`: PNG, JPEG, GIF, lossless WebP in; PNG,
+  JPEG, GIF, WebP out), not by an external tool, so SVG/MVG/PostScript/PDF
+  never reach a decoder; at most 16384 pixels per side and 50 megapixels.
+  See "Image codec" below for its review.
+* Storage: blob paths are SHA-256 based, named paths drop `..`; signed
+  blob URLs (HMAC from `derive_key`, expiry and disposition bound,
+  constant-time check); HTML, SVG and anything not inline-safe is served
+  as an attachment with `nosniff`.
+
+### Job monitor
+
+`/facet/jobs` (failed jobs' arguments and errors, retry, discard) needs
+HTTP Basic with `FACET_JOBS_PASSWORD` outside development, else 403; with
+the operations dashboard configured it follows the dashboard's rules.
+`FACET_JOBS_DASHBOARD=1` used to open it to anyone.
+
+### Memory safety of the C fragments
+
+Every `ffi_source` block was read for buffer sizes, length arithmetic,
+NUL termination and lifetimes (server/native.rb, net/socket.rb,
+cable/cable.rb hub rings, crypto, view/escape.rb, telemetry/native.rb,
+record/adapters/sqlite.rb). Fixed:
+
+* `tm_sql_norm` (telemetry SQL fingerprints) could write its NUL one byte
+  past a 1024-byte stack buffer when a statement's fingerprint ended in
+  `(?)` at the boundary; the loop now keeps room for its largest step.
+  Confirmed with AddressSanitizer before and after.
+* the escapers' aliasing case (see Views).
+
+Rules the fragments follow: every pointer+length pair comes from a Ruby
+String's own `bytesize` (callers pass plain locals, never expressions --
+Spinel then passes a copy); reads stay below the offsets the caller
+checked (`facet_head_end` returns the CRLFCRLF offset, so `e + 3` is in
+bounds); `:binstr` results live in static buffers sized for the largest
+request; shared-memory ring indexes are masked with the ring size.
+
+### SQL and the database protocols
+
+* Values are always bound: hash conditions, ranges, `IN` lists,
+  subqueries, `?` placeholders (PostgreSQL extended protocol, MySQL
+  COM_STMT_EXECUTE, SQLite `sqlite3_bind_*`); `quote_name` doubles `"`;
+  `limit`/`offset` are integers; LIKE patterns from `search`/admin are
+  escaped.
+* **`order` / `pluck` with a String** accept column names only (with
+  ASC/DESC and NULLS FIRST/LAST, optionally table-qualified), as Rails
+  6.1+: anything else raises `Facet::UnknownAttributeReference`.
+  `Arel.sql("LOWER(title)")` / `Facet.sql(...)` vouch for trusted SQL.
+  Before, `order(params[:sort])` was an injection point.
+* **No stacked statements** from queries a Relation builds: PostgreSQL
+  used the simple protocol (which runs `a; b`) for any bind-less SQL with a
+  `;`, and MySQL connected with CLIENT_MULTI_STATEMENTS for every query.
+  Now several statements run only from a migration's `execute` or
+  `connection.execute` (raw SQL the app wrote); MySQL switches
+  multi-statements on (COM_SET_OPTION) just for those.
+* **Quoting assumptions are enforced**: PostgreSQL connects with
+  `standard_conforming_strings=on`; a configured MySQL `sql_mode` keeps
+  `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` (a `sql_mode` without them made
+  `'...\'` break out of a quoted literal).
+* **Authentication downgrades**: PostgreSQL refuses to send a cleartext
+  password over TCP unless `allow_cleartext_password: true` (a man in the
+  middle can ask for it); MySQL's caching_sha2_password full
+  authentication over TCP trusts the RSA key the server sends only with
+  `get_server_public_key: true` (as libmysqlclient), else use a Unix
+  socket; a MySQL `ssl_mode` asking for TLS (any case) is refused, never
+  silently downgraded. Facet's database clients do not speak TLS: across
+  untrusted networks use a Unix socket or a tunnel.
+* **SQLite NUL bytes**: a String holding NUL is stored as a BLOB (TEXT is
+  read back up to the first NUL, so `"admin\0x"` read back as `"admin"`,
+  past a uniqueness check).
+
+### Cookies and sessions
+
+* The session is an AES-256-GCM encrypted cookie (`_facet_session`;
+  HttpOnly, SameSite=Lax; Secure with `FACET_SESSION_SECURE=1` or
+  `FACET_FORCE_SSL=1`); `encrypted` cookies likewise, the cookie name bound
+  as associated data and an expiry enforced inside the payload; keys come
+  from HKDF-SHA256 of the secret; `SECRET_KEY_BASE_FALLBACKS` rotates.
+* **Signed cookies** now MAC `name=value` with a key derived for that
+  purpose (Rails' cookie metadata). The MAC used to cover the value alone,
+  keyed by the raw secret, so a value signed for one cookie (perhaps one
+  holding user input) was valid under any other name. The legacy
+  pre-encryption session format, whose MAC bound no name, is no longer
+  read.
+* Cookie jars ignore cookies that are not UTF-8 and stop at 256 cookies.
+* `reset_session` clears the session (and so the CSRF token); call it on
+  login and logout (fixation).
+
+### Invalid UTF-8 from clients
+
+Found by the parser fuzzer (`test/fuzz/parsers.rb`): raw non-UTF-8 bytes
+in a query string, a form body, a multipart part's headers or a
+`filename*`, or a cookie made String methods raise `ArgumentError` deep in
+request handling -- a 500 (and an error log line) for any client that
+sent one. Query and form parameters that do not decode to UTF-8 are now a
+400 (as Rails), multipart headers and fields likewise, an undecodable
+`filename*` falls back to `filename`, and such cookies are ignored.
+
+Also found by the long fuzzer run: an `Accept` header with an absurd
+`q=` value (`q=3e300`, `q=33333333333333333333`) made `request.format`
+raise (Float to Integer overflow), and a non-ASCII signed cookie value
+made the HMAC raise `Encoding::CompatibilityError` -- both a 500 for any
+client; both fixed.
+
+The protocol fuzzer found that a hostile or broken database server could
+make the clients raise `FrozenError` (a field read past the end of a short
+message is `nil.to_s`, the frozen empty String) and that PostgreSQL
+DataRow field lengths were not checked against their message (reads ran
+into the next message). Fields must now lie inside their message, message
+lengths are capped at 1 GB, SCRAM iteration counts at 10^6.
+
+### Image codec
+
+`lib/facet/storage/image.rb` (about 2,500 lines of C) decodes uploads when
+variants are made. Reviewed independently after it landed, and fuzzed on
+its own under ASan+UBSan (`test/fuzz/image.rb`):
+
+* Checked and correct: `w*h*channels` and row strides in `size_t` after
+  `fi_dims_ok` (16384 per side, 50 megapixels); `fi_alloc` checks the
+  multiplication; inflate (code-length trees refuse oversubscription,
+  distances checked against the output, output bounded by the expected
+  size); JPEG Huffman tables (counts checked, value index bounded),
+  coefficient buffers sized from whole MCUs, spectral ranges and al checked;
+  GIF frames widen the canvas instead of writing past it, LZW codes and the
+  stack bounded; WebP prefix codes (symbol counts, complete codes), colour
+  cache indexes, backward distances, transform sizes, at most 4096 groups.
+* Fixed -- decompression bombs. A 389 KB PNG (16384 x 3051 RGBA at 16
+  bits) peaked at 577 MB, 1.3 GB with a large target box (the resize keeps
+  16 bytes per pixel). Each call now has a memory budget
+  (`Image.max_memory`, `FACET_IMAGE_MAX_MB`, default 512 MB) charged by the
+  large buffers, and a PNG's image is allocated before its inflate so a
+  bomb fails before any work: 0.00 s, 2 MB.
+* Fixed -- CPU. A 4.3 KB progressive JPEG of 16384 x 3048 with 300 empty
+  scans took 7-15 s: every scan decoded every block from padding. A scan
+  now stops where its data ends (a truncated file still decodes what it
+  has): 0.04 s.
+* Fixed -- `facet_image_size` / `facet_image_pixel` freed an
+  uninitialized pointer for an empty input (the Ruby wrappers never pass
+  one; the harness did).
+
+The per-thread result buffers of the codec and of the C crypto (Base64,
+digests, HMAC, AES-GCM) are returned with length 0 on every failure, so a
+caller never receives another request's bytes; MAC and tag checks stay
+constant-time (`Facet.secure_compare`, and the OR-accumulated tag compare
+in C); GHASH is branch- and table-free (PMULL, else BearSSL's
+multiplications with holes). The portable HMAC now zeroes its key-derived
+pads before freeing them.
+
+## Fuzzing
+
+* `test/fuzz/fuzz.rb` (black box, over sockets): random and mutated HTTP
+  requests and WebSocket sessions against a running app, in random
+  fragments; the server must never crash, hang or answer malformed HTTP.
+* `test/fuzz/parsers.rb` (in process, compiled by Spinel): mutation
+  fuzzing of the request parser (with the C head scanners and HttpGuard),
+  JSON, multipart, query strings, cookie jars and the signed/encrypted
+  cookie readers, the Action Cable scanner and unmasking; and of the
+  PostgreSQL and MySQL protocol readers against fake servers that answer
+  with mutated transcripts. Only the errors a caller handles may escape.
+  `--asan` compiles the driver's C with `-fsanitize=address,undefined`
+  (without stack redzones: Spinel raises by `longjmp` from its
+  uninstrumented runtime, which leaves stale stack poison and false
+  reports).
+* `test/fuzz/image.rb`: the image codec's C alone, with full ASan+UBSan,
+  a mutation loop over every format and the crafted bombs.
+
+### Security headers and Content-Security-Policy
+
+Every response carries (one precomputed string, no per-request work):
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+`Referrer-Policy: strict-origin-when-cross-origin` (as Rails), and, beyond
+Rails' defaults, a baseline `Content-Security-Policy: base-uri 'self';
+object-src 'none'` (it cannot break a page's own scripts or styles; it
+stops `<base>` injection and plugin content) and `Permissions-Policy:
+camera=(), microphone=(), geolocation=()`.
+`FACET_FORCE_SSL=1` (TLS terminated in front) adds
+`Strict-Transport-Security: max-age=63072000; includeSubDomains` and makes
+the session cookie Secure.
+
+Rails' DSL (`lib/facet/security/csp.rb`):
+
+```ruby
+Facet.content_security_policy do |p|
+  p.default_src :self, :https
+  p.img_src     :self, :data
+  p.object_src  :none
+  p.script_src  :self, :nonce     # <script nonce="<%= content_security_policy_nonce %>">
+end
+Facet.content_security_policy(report_only: true) { |p| ... }
+Facet.permissions_policy { |p| p.camera :none; p.geolocation :self }
+Facet.security_headers "X-Frame-Options" => "DENY"   # nil removes one
+```
+
+A policy naming `:nonce` is sent without the nonce source until a view
+calls `content_security_policy_nonce`; that response carries the policy
+with its own random nonce. Sources with `;`, `,` or line breaks are
+refused at boot. A header an action sets itself replaces the default.
+
+### TLS client and X.509
+
+Checked and correct: every chain link's signature, CA:TRUE and keyCertSign
+and pathLen on issuers, validity of every certificate, unknown critical
+extensions refused, SHA-1 refused, the leaf's serverAuth EKU and
+digitalSignature usage, SAN-only hostname matching (one leftmost wildcard
+label, IPs only against IP SANs), CertificateVerify over the transcript,
+constant-time Finished, TLS 1.3 only (no downgrade), HelloRetryRequest
+aborts, records capped at 2^14+256, no switch to turn verification off.
+RSA PKCS#1 v1.5 compares the whole encoding (no Bleichenbacher e=3
+forgery); ECDSA checks 0 < r, s < n and points on the curve; X25519
+refuses an all-zero shared secret.
+
+Fixed: the path search tried every ordering of the server's certificates;
+nine that sign each other meant about a million signature checks (a CPU
+attack from any server the app contacts). A chain now gets 100 signature
+checks; RSA public exponents must be odd and at most 2^33.
+
+### Passwords and login
+
+bcrypt at cost 12 (`FACET_BCRYPT_COST`), 16-byte salts from the OS CSPRNG,
+constant-time comparison; `has_secure_password` refuses passwords over 72
+bytes (bcrypt ignores the rest), as Rails 7.1. `Facet::BCrypt.dummy_verify`
+spends a bcrypt and answers false: the generated sessions controllers (and
+the examples) call it when no account matches, so a login for an unknown
+email takes as long as a wrong password and timing does not reveal which
+emails have accounts (Rails' `authenticate_by`). A digest-less account
+costs a bcrypt too. Generated login actions are rate limited.
+`SecureRandom` reads `arc4random_buf` (macOS/BSD) or `getrandom(2)`.
+
+### Admin, telemetry dashboard and error pages
+
+* The admin UI answers 403 unless `authorize` or `http_basic` is
+  configured; `protect_from_forgery` always; only declared form fields are
+  assignable (digests, tokens excluded by default); sort and filter
+  columns come from the resource definition; values bound; LIKE escaped;
+  CSV output guards against formula injection; every value escaped.
+* The telemetry dashboard is off outside development unless configured
+  (basic credentials, compared in constant time); its actions need CSRF
+  tokens; `Cache-Control: no-store`; SQL shown as fingerprints; no
+  environment, headers or cookies are recorded; secrets (password, token,
+  secret, api_key, ... as words or suffixes) are filtered from errors,
+  logs, job arguments and backtraces. Since this audit the same filter
+  runs on every log line, telemetry or not.
+* Errors: `text/plain` with nosniff; exception class, message and
+  backtrace only with `FACET_ENV=development`; JSON errors for API
+  clients.
+
+### Credentials
+
+`config/credentials.yml.enc` is AES-256-GCM with a random 12-byte IV under
+`FACET_MASTER_KEY` or `config/master.key` (64 hex characters, written mode
+600 by `facet credentials:edit`); `credentials[:secret_key_base]` backs
+`Facet.secret`. Keep the master key out of the repository and the image.
+
+### Denial of service, summary
+
+Linear-time parsing everywhere on request data (resumable chunked
+decoding, in-place buffer growth, no rescans); bounded Hash sizes against
+hash flooding (Spinel's String hash is unseeded); bounded numbers; JSON
+depth 100; head/body/field/part/param/subscription limits; slow-client
+deadlines (head, idle, keep-alive, write); slow WebSocket consumers cut
+off at 8 MB queued; at most `FACET_MAX_CONNECTIONS` per event loop (also
+bounded by the process's file descriptors); regular expressions applied to
+request data are simple (no nested quantifiers).
+
+### Features from the features branch (master 962f1aa)
+
+Reviewed against the defaults above; what each one does about them:
+
+| Feature | Result |
+|---|---|
+| OAuth (`Facet::OAuth`, `facet generate oauth`) | state (24 random bytes, constant-time check, bound to the provider) and PKCE S256 kept in the encrypted session and deleted on the callback; the callback is a GET, so CSRF tokens do not apply and the state is what stops login CSRF; `return_to` is a path the server stored, and `redirect_to` refuses other hosts. Accounts are linked by address only when the provider marks it verified (GitHub's `/user/emails`, OIDC `email_verified`; providers without the flag never link). **Fixed:** an unconfirmed account found by a verified address is reset first (new random password, sessions and two-factor setup dropped), so a squatter who signed up with someone's address before them cannot keep a way in (account pre-hijacking). |
+| Generated authentication (`cli/auth.rb`) | Registrations use `permit`; password reset tokens are HMACs bound to the digest, 15 minutes, single use; confirmation tokens bound to the address, 3 days; session rows are random tokens in a signed cookie (a database leak alone forges nothing), new on each sign-in, server-side 30-day limit, all dropped on reset; the CSRF token is renewed at sign-in; unknown emails run `dummy_verify`. TOTP: RFC 6238, ±1 step, the last used step is stored so a code cannot be replayed, secret stored with `encrypts`; recovery codes are SHA-256 digests (50 random bits each), single use. **Fixed:** two-factor attempts were limited per IP only, so a botnet holding the password could share out the code space; now also 10 per account per 15 minutes from any address (`Facet.throttled?`), after which the pending sign-in is dropped. |
+| `Facet::Webhook.verify` | HMAC-SHA256 over `t.body`, constant-time, timestamps older or newer than 300 s refused; within that window a captured request can be replayed, so receivers should drop repeated `Facet-Webhook-Id`s. **Fixed:** deliveries went to any address; they now refuse loopback, private, link-local and CGNAT peers (the SSRF guard, per connection, so redirects and DNS are covered) unless `FACET_WEBHOOK_ALLOW_PRIVATE=1`. |
+| S3 (SigV4, presigned URLs) | Expiry clamped to 1 s..7 days; storage redirects sign for the remaining life of Facet's own token (at least 60 s); the secret key is used only inside the HMAC chain and never formatted into errors or logs; requests do not follow redirects. **Hardened:** `signature` joins the log filter words, so `X-Amz-Signature=` and `signature=` values never reach a log line. |
+| Maintenance mode | The bypass cookie is HMAC(secret_key_base, "maintenance\|" + secret), compared in constant time; a forged cookie is a 503. **Fixed:** the cookie lacked `Secure` under HTTPS or `FACET_FORCE_SSL`; the secret path is compared in constant time. The path itself is by design a yes/no answer for one guess, so pick a long random `--secret` (it may also appear in the request log line of the visit). |
+| `features:enable`, `down`/`up` | CLI only (`bin/<app>` arguments and a file next to the server); no route reaches them. |
+| Middleware (`Facet.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, like Rack middleware; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
+| `/openapi.json` | Served only when the app calls `Facet.openapi`, in every environment (it describes what the API already exposes); columns named like digests, passwords, secrets, tokens and `otp_*` are left out. Leave it out of production configs if the API is private. |
+| Streamed reads (master bc12859: `Relation#to_json_with`, streamed template loops) | A streamed loop is generated only for `<%= %>` output lines (`Facet.out_into`); `<%==`, `raw` blocks or any other line keep the loop as written. Cells go through the same writers as the ERB path: `facet_html_append` for TEXT (the escaper `Facet.out_into` uses), decimal for integers, nothing for NULL, and FLOAT/BLOB (a String with a NUL is stored as a BLOB) through `Facet.out_into` itself; slices are taken only on ASCII cells, then escaped. `to_json_with` writes TEXT through `facet_json_str_append`, the same `< > &` U+2028/2029 escaping as `JSON.generate`. Tests: hostile names, descriptions and slices in `/catalog` (views test), and a `</script>` title through streamed JSON (parity test). |
+| `Facet::SystemTest`, factories | Required only by `facet test`'s generated `build/test_main.rb`; `facet build` never loads `lib/facet/testing` or `test/factories`, and production binaries contain neither. |
+
+Lower-risk notes: sign-in is limited per IP (10 per 3 minutes) as in
+Rails 8, not per account (Laravel's `email|ip` key); the OAuth start is a
+GET link (OmniAuth requires POST since CVE-2015-9284, Socialite does not),
+which at worst starts a flow for the victim's own provider account; two
+concurrent requests with the same TOTP or recovery code can both pass (no
+row lock); `Facet.throttled?` shares counts between workers only when the
+table exists before they fork, which any `rate_limit` declaration ensures.
+
+## What remains (ranked)
+
+1. Facet's PostgreSQL and MySQL clients do not speak TLS: across an
+   untrusted network use a Unix socket or a tunnel.
+2. Spinel's String hash is unseeded; the limits above bound the cost of
+   colliding keys but a seeded hash in the runtime would remove the class.
+3. The rate limiter is a direct-mapped shared table: two clients whose
+   keys collide reset each other's window (fails open), and IPv6 peers
+   behind a proxy need `FACET_TRUST_PROXY`.
+4. Off macOS, AES uses a portable table-based implementation (cache-timing
+   side channels on shared hardware).
+5. CSRF tokens are not masked per response (BREACH needs response
+   compression, which Facet does not do).
+6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
+   rather than `derive_key`, valid for 12 hours, not bound to a session.
+7. The master key file is chmod'ed after it is written (a short window at
+   the umask's mode).

@@ -9,6 +9,7 @@ module Facet
     # @rbs @route_params: Hash[String, String]
     # @rbs @file_keys: Array[String]?
     # @rbs @file_vals: Array[Facet::UploadedFile]?
+    # @rbs @permitted: bool
 
     #: () -> Hash[String, String]
     def self.typed_empty
@@ -43,6 +44,22 @@ module Facet
       @table = nil
       @file_keys = nil
       @file_vals = nil
+      @permitted = false
+    end
+
+    # Strong parameters, as in Rails: only the result of `permit` (or a
+    # table marked with `permit!`) may be mass-assigned to a record
+    # (`Model.new(params.require(:user))` raises ForbiddenAttributesError,
+    # so a client cannot write `admin`, `id` or `type` by adding fields).
+    #: () -> bool
+    def permitted?
+      @permitted
+    end
+
+    # Every key may be assigned (only for tables the app built itself).
+    def permit!
+      @permitted = true
+      self
     end
 
     # Params over a table from elsewhere (a WebSocket message, a live
@@ -99,9 +116,21 @@ module Facet
       t
     end
 
+    # Parameters one request may carry (query + body), as PHP's
+    # max_input_vars and Rack's params_limit: Spinel's String hash is not
+    # seeded, so a request of colliding keys (easy to make) would cost a
+    # walk of the whole cluster per key -- quadratic (hash flooding).
+    MAX_PARAMS = (ENV["FACET_MAX_PARAMS"] || "1000").to_i
+
+    # A form or query value that decodes to exactly NULL (the JSON-null
+    # marker) is kept as this instead: only a JSON body may produce nil,
+    # never a URL (find_by(token: params[:t]) with ?t=%00null would match
+    # the rows whose token IS NULL).
+    NULL_TEXT = "\uFFFDnull"
+
     #: (String, Hash[String, String]) -> void
     def self.merge_json(body, table)
-      data = JSON.parse(body)
+      data = JSON.parse_untrusted(body)
       Params.flatten_json(data, "", table) if data.is_a?(Hash)
     rescue JSON::ParserError
       raise BadRequest, "malformed JSON body"
@@ -225,6 +254,7 @@ module Facet
       end
       p = Params.wrap(out)
       p.replace_files(okeys, ovals)
+      p.permit!
       p
     end
 
@@ -321,8 +351,9 @@ module Facet
 
     # Percent-decoding for query strings and form bodies ("+" is a space).
     #: (String) -> String
-    def self.unescape(s)
-      return s unless s.include?("%") || s.include?("+")
+    def self.unescape(s0)
+      s = s0.b # bytes: the input need not be valid UTF-8
+      return s.force_encoding(Encoding::UTF_8) unless s.include?("%") || s.include?("+")
       out = "".b
       i = 0
       n = s.bytesize
@@ -355,6 +386,7 @@ module Facet
     def self.flatten_json(h, prefix, table)
       h.each do |k, v|
         key = prefix.empty? ? "#{k}" : "#{prefix}[#{k}]"
+        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if table.size >= MAX_PARAMS
         if v.is_a?(Hash)
           Params.flatten_json(v, key, table)
         elsif v.nil?
@@ -376,14 +408,24 @@ module Facet
     #: (String, Hash[String, String]) -> Hash[String, String]
     def self.parse_query(qs, into)
       return into if qs.nil? || qs.empty?
-      qs.split("&").each do |pair|
+      # Split as bytes (String methods raise on invalid UTF-8, which a
+      # client may send raw), then refuse names or values that do not
+      # decode to UTF-8: a 400, as Rails does, not a 500 later on.
+      qs.b.split("&").each do |pair|
         next if pair.empty?
+        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
         eq = pair.index("=")
+        k = ""
+        v = ""
         if eq
-          into[unescape(pair[0, eq])] = unescape(pair[(eq + 1)..] || "")
+          k = unescape(pair[0, eq].to_s)
+          v = unescape(pair[(eq + 1)..] || "")
+          v = NULL_TEXT if v == NULL
         else
-          into[unescape(pair)] = ""
+          k = unescape(pair)
         end
+        raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
+        into[k] = v
       end
       into
     end

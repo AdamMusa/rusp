@@ -1,3 +1,5 @@
+require_relative "../security/http_guard"
+
 module Facet
   # One parsed HTTP/1.x request. Headers are kept as the raw header block
   # and parsed into a Hash only when a handler asks for them, so the hot
@@ -105,7 +107,14 @@ module Facet
         q = 1000
         bits.each do |b|
           b = b.strip
-          q = (b[2..].to_s.to_f * 1000).to_i if b.start_with?("q=")
+          if b.start_with?("q=")
+            # clamped to 0..1 first: "q=3e300" made to_i raise (a 500 for
+            # any client sending it; found by the parser fuzzer)
+            qf = b[2..].to_s.to_f
+            qf = 0.0 unless qf.finite? && qf > 0.0
+            qf = 1.0 if qf > 1.0
+            q = (qf * 1000).to_i
+          end
         end
         next if q <= 0
         sym = Request.format_for_mime(type)
@@ -270,12 +279,22 @@ module Facet
     end
 
     # The client's IP. Behind a proxy, set FACET_TRUST_PROXY=1 to use the
-    # first X-Forwarded-For address instead of the socket peer.
+    # X-Forwarded-For address the proxy appended instead of the socket
+    # peer: the last entry, or the FACET_PROXY_HOPS-th from the end behind
+    # a chain of trusted proxies. (The first entry is whatever the client
+    # wrote: taking it let anyone pick their IP and walk around rate limits.)
     #: () -> String
     def remote_ip
       if ENV["FACET_TRUST_PROXY"] == "1"
         fwd = header("x-forwarded-for")
-        return fwd.split(",").first.to_s.strip if fwd && !fwd.empty?
+        if fwd && !fwd.empty?
+          list = fwd.split(",")
+          hops = ENV["FACET_PROXY_HOPS"].to_i
+          hops = 1 if hops < 1
+          i = list.size - hops
+          i = 0 if i < 0
+          return list[i].to_s.strip
+        end
       end
       n = @fd >= 0 ? Native.facet_peer_ip(@fd) : 0
       "#{(n >> 24) & 255}.#{(n >> 16) & 255}.#{(n >> 8) & 255}.#{n & 255}"
@@ -372,6 +391,10 @@ module Facet
     attr_reader :next_off #: Integer
     # @rbs @max_header: Integer
     # @rbs @max_body: Integer
+    # @rbs @dk_data: String?
+    # @rbs @dk_start: Integer
+    # @rbs @dk_pos: Integer
+    # @rbs @dk_out: String
 
     #: (Integer, Integer) -> void
     def initialize(max_header_bytes, max_body_bytes)
@@ -379,6 +402,11 @@ module Facet
       @max_body = max_body_bytes
       @status = 0
       @next_off = 0
+      # Where dechunk stopped in a partial chunked body (see dechunk).
+      @dk_data = nil
+      @dk_start = 0
+      @dk_pos = 0
+      @dk_out = ""
     end
 
     #: (String, Integer) -> Facet::Request?
@@ -395,6 +423,13 @@ module Facet
         return nil
       end
       return refuse(431) if e - off > @max_header
+      # Bare CR/LF, obs-fold, control bytes, malformed field lines: 400
+      # (smuggling and response splitting; see Facet::HttpGuard).
+      # (Every argument a plain local: with a constant among them Spinel
+      # handed C a copy of the whole read buffer.)
+      mf = HttpGuard::MAX_FIELDS
+      g = HttpGuard.facet_head_valid(data, off, e, mf)
+      return refuse(g == 0 ? 400 : 431) if g != 1
 
       # The request line's CRLF and spaces, and whether any header line may
       # be a framing field, in one native scan (see Native.facet_head_scan).
@@ -540,10 +575,22 @@ module Facet
     # Chunked transfer coding (RFC 9112 7.1). Sets @next_off past the
     # trailer, or @status 1 when more bytes are needed.
     #: (String, Integer) -> String?
+    #
+    # A partial body is resumed where the last call stopped when `data` is
+    # the same (in-place grown) buffer: walking every chunk again on each
+    # read made a body of many small chunks cost quadratic time.
     def dechunk(data, pos)
+      start = pos
       out = +""
+      dk = @dk_data
+      if dk && dk.equal?(data) && @dk_start == start && @dk_pos <= data.bytesize
+        pos = @dk_pos
+        out = @dk_out
+      end
+      @dk_data = nil
       len = data.bytesize
       while true
+        line = pos
         nl = data.byteindex("\r\n", pos)
         # A chunk-size line (with extensions) is short; one that never ends
         # would otherwise grow the connection's buffer without bound.
@@ -553,7 +600,7 @@ module Facet
         end
         unless nl
           @status = 1
-          return nil
+          return dechunk_pause(data, start, line, out)
         end
         size_s = data.byteslice(pos, nl - pos)
         semi = size_s.index(";")
@@ -579,7 +626,7 @@ module Facet
           end
           unless t
             @status = 1
-            return nil
+            return dechunk_pause(data, start, line, out)
           end
           @next_off = t + 4
           return out
@@ -590,7 +637,7 @@ module Facet
         end
         if len < pos + size + 2
           @status = 1
-          return nil
+          return dechunk_pause(data, start, line, out)
         end
         # The chunk data must be followed by CRLF; anything else means the
         # framing is not what the client meant (or a smuggling attempt).
@@ -601,6 +648,17 @@ module Facet
         out << data.byteslice(pos, size)
         pos += size + 2
       end
+    end
+
+    # Remembers where a partial chunked body stopped (the chunk line at
+    # `line`, with `out` decoded so far); answers nil (more bytes needed).
+    #: (String, Integer, Integer, String) -> String?
+    def dechunk_pause(data, start, line, out)
+      @dk_data = data
+      @dk_start = start
+      @dk_pos = line
+      @dk_out = out
+      nil
     end
   end
 end

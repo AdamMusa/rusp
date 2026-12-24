@@ -362,6 +362,22 @@ class RecordFeatureTest < Minitest::Test
 
   # ---- validator ---------------------------------------------------------------------------
 
+  # Strong parameters were not enforced: Model.new(params.require(:x))
+  # assigned every field the client sent (id, admin, type...).
+  def test_unpermitted_params_cannot_be_mass_assigned
+    c = check("mass_assignment")
+    assert_equal "yes", c["unpermitted_raises"]
+    assert_equal "Mass", c["permitted_name"]
+    assert_equal false, c["id_assigned"]
+    assert_equal false, c["permitted?"]
+    assert_equal true, c["permit_bang"]
+    # a NUL inside a value survives the round trip (TEXT stopped at it)
+    assert_equal true, c["nul_kept"]
+    # login timing: an unknown account still costs a bcrypt (dummy_verify)
+    assert_equal false, c["dummy_verify"]
+    assert_operator c["dummy_cost"], :>=, 4
+  end
+
   def test_soft_deletes
     r = check("soft_deletes")
     assert_equal true, r["deleted?"]

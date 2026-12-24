@@ -42,7 +42,8 @@ end
 PORT = (ENV["FACET_TEST_PORT"] || (8660 + rand(30))).to_i
 DIR = Dir.mktmpdir("facet-platform")
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }
+ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64,
+            "FACET_TRUST_PROXY" => "1" }
 
 def app_command(*args)
   out, status = Open3.capture2e(ENV_VARS, BIN, *args, chdir: DIR)
@@ -258,7 +259,12 @@ class PlatformFeatureTest < Minitest::Test
     assert_equal "pong", get("/webhooks/ping").body, "--allow prefixes pass"
     r = get("/let-me-in")
     assert_equal "302", r.code
+    refute_match(/Secure/, r["set-cookie"], "plain HTTP without FACET_FORCE_SSL")
+    assert_match(/HttpOnly/, r["set-cookie"])
     cookie = r["set-cookie"].split(";").first
+    assert_match(/Secure/, get("/let-me-in", "X-Forwarded-Proto" => "https")["set-cookie"],
+                 "over HTTPS (behind a trusted proxy) the bypass cookie is Secure")
+    assert_equal "503", get("/let-me-i").code, "a prefix of the secret is no bypass"
     assert_equal "200", get("/", "Cookie" => cookie).code, "the bypass cookie passes"
     assert_equal "503", get("/", "Cookie" => "facet_maintenance=forged").code
     app_command("up")

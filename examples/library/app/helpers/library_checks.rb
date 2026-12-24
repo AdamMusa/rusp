@@ -19,9 +19,32 @@ module LibraryChecks
     when "counters" then counters
     when "search" then search
     when "validator" then validator
+    when "mass_assignment" then mass_assignment
     when "soft_deletes" then soft_deletes
     else { "error" => "unknown check #{name}" }
     end
+  end
+
+  # Strong parameters: a required-but-not-permitted table cannot be
+  # mass-assigned (a client could otherwise add id/admin/type fields).
+  def self.mass_assignment
+    body = "author[name]=Mass&author[id]=987654&author[biography]=b"
+    req = Facet::Parser.new(8192, 4096).parse(("POST /authors HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+                                               "Content-Length: #{body.bytesize}\r\n\r\n" + body).b, 0)
+    pr = Facet::Params.new(req, nil)
+    raised = begin
+      Author.new(pr.require(:author))
+      "no"
+    rescue Facet::ForbiddenAttributesError
+      "yes"
+    end
+    a = Author.new(pr.require(:author).permit(:name))
+    nul = Author.create!(name: "admin\0x" + uid)
+    back = Author.find(nul.id).name.to_s
+    t0 = Time.now
+    dummy = Facet::BCrypt.dummy_verify("whatever")
+    { "dummy_verify" => dummy, "dummy_cost" => Facet::BCrypt.cost($facet_bcrypt_dummy), "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
+      "permitted?" => pr.require(:author).permitted?, "permit_bang" => pr.require(:author).permit!.permitted? }
   end
 
   def self.soft_deletes

@@ -498,7 +498,7 @@ module Facet
     # Facet::SecurePassword and has_secure_password) verify through this.
     #: (String, String) -> bool
     def self.verify_digest(plain, digest)
-      return false if digest.empty?
+      return BCrypt.dummy_verify(plain) if digest.empty?
       return BCrypt.verify(plain, digest) if digest.start_with?("$2")
       parts = digest.split("$")
       return false unless parts.size == 4 && parts[0] == "pbkdf2"
@@ -506,6 +506,26 @@ module Facet
       Facet.secure_compare(dk, parts[3].to_s)
     end
   end
+
+  module BCrypt
+    # Spends the time a real check would (a bcrypt at the default cost) and
+    # answers false: a login form for an unknown account then takes as
+    # long as one with a wrong password, so timing does not tell which
+    # emails have accounts (Rails' authenticate_by does the same).
+    #   user = User.find_by(email: e)
+    #   ok = user ? user.authenticate(pw) : Facet::BCrypt.dummy_verify(pw)
+    #: (String) -> bool
+    def self.dummy_verify(plain)
+      d = $facet_bcrypt_dummy
+      if d.empty?
+        d = BCrypt.create("facet-dummy-" + SecureRandom.hex(8))
+        $facet_bcrypt_dummy = d
+      end
+      BCrypt.verify(plain, d)
+      false
+    end
+  end
+  $facet_bcrypt_dummy = ""
 
   # has_secure_password, bcrypt edition (see the top of this file). These
   # definitions replace the PBKDF2-only ones in facet/record.

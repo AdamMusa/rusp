@@ -179,3 +179,15 @@ module Facet
     Credentials.store
   end
 end
+
+module Facet
+  # credentials[:secret_key_base] backs Facet.secret when SECRET_KEY_BASE
+  # is not set ("" when there are no credentials or no master key).
+  #: () -> String
+  def self.credentials_secret_key_base
+    v = Credentials.store["secret_key_base"]
+    v.nil? ? "" : v.to_s
+  rescue CredentialsError
+    ""
+  end
+end

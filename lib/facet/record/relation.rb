@@ -8,11 +8,33 @@
 # Every builder returns a new Relation; nothing runs until the records are
 # needed (each/to_a/first/count/...).
 module Facet
-  # Arel.sql("...") marks SQL as trusted (order(Arel.sql("LOWER(title)"))):
-  # Facet takes SQL strings as they are.
+  # SQL the app vouches for: Arel.sql("LOWER(title)") / Facet.sql(...).
+  # `order` and `pluck` take a plain String only when it is column names
+  # (with ASC/DESC/NULLS FIRST|LAST), as Rails 6.1+ does: anything else
+  # raises UnknownAttributeReference, so order(params[:sort]) cannot inject
+  # SQL (on MySQL a whole second statement).
+  class SqlFragment
+    attr_reader :sql #: String
+
+    #: (String) -> void
+    def initialize(sql)
+      @sql = sql
+    end
+
+    def to_s
+      @sql
+    end
+  end
+
+  class UnknownAttributeReference < Error; end
+
+  def self.sql(s)
+    SqlFragment.new(s.to_s)
+  end
+
   module Arel
     def self.sql(s, *_binds)
-      s.to_s
+      SqlFragment.new(s.to_s)
     end
 
     def self.star
@@ -52,33 +74,41 @@ module Facet
 
     # @rbs @loaded: Array[Facet::Record]?
 
+    # The empty lists a new relation starts with, shared (never changed:
+    # a relation copies a list before its first change, own_arrays).
+    NO_STRS = [""].first(0)
+    NO_VALS = []
+
+    # Which of a relation's lists are still shared (own_arrays).
+    SHARE_WHERE = 1    # wheres, binds, eq_defaults
+    SHARE_JOINS = 2
+    SHARE_HAVING = 4   # havings, having_binds
+    SHARE_INCLUDES = 8
+    SHARE_ALL = 15
+
     def initialize(klass)
       @klass = klass
-      @wheres = [""]
-      @wheres.clear
-      @binds = []
+      @wheres = NO_STRS
+      @binds = NO_VALS
       @order = ""
       @limit = -1
       @offset = -1
       @loaded = nil
       @eq_defaults = nil
-      @joins = [""]
-      @joins.clear
+      @joins = NO_STRS
       @select = ""
       @distinct = false
       @group = ""
-      @havings = [""]
-      @havings.clear
-      @having_binds = []
-      @includes = [""]
-      @includes.clear
+      @havings = NO_STRS
+      @having_binds = NO_VALS
+      @includes = NO_STRS
       @page = 0
       @per = 0
       @rank = ""
       @total = -1
       @assoc = nil
       @owner = nil
-      @shared = false
+      @shared = SHARE_ALL
       @more = nil
     end
 
@@ -270,9 +300,20 @@ module Facet
       r
     end
 
+    ORDER_SAFE = /\A\s*(?:"?\w+"?\.){0,2}"?\w+"?(?:\s+(?:asc|desc))?(?:\s+nulls\s+(?:first|last))?\s*\z/i
+    PLUCK_SAFE = /\A\s*(?:"?\w+"?\.)?(?:"?\w+"?|\*)\s*\z/
+
     def order_part(spec, parts)
       if spec.is_a?(String)
-        parts << spec unless spec.empty?
+        return if spec.empty?
+        spec.split(",").each do |piece|
+          next if piece.match?(ORDER_SAFE)
+          raise UnknownAttributeReference, "Dangerous query method (order) called with non-attribute argument(s): " \
+                                           "#{spec[0, 100].inspect}; wrap known-safe SQL in Arel.sql()"
+        end
+        parts << spec
+      elsif spec.is_a?(SqlFragment)
+        parts << spec.to_s
       elsif spec.is_a?(Symbol)
         parts << qcol(spec.to_s) + " ASC"
       elsif spec.is_a?(Hash)
@@ -636,6 +677,20 @@ module Facet
     # answers false.
     #: (String) -> bool
     def self.qualified_sql?(s)
+      return true if s.empty?
+      k = QUALIFIED[s]
+      return k == 1 unless k.nil?
+      ok = Relation.scan_qualified(s)
+      # (remembered: the same fragments come back on every request; bounded,
+      # since a fragment can hold values)
+      QUALIFIED[s] = ok ? 1 : 0 if QUALIFIED.size < 1024
+      ok
+    end
+
+    QUALIFIED = { "" => 1 }
+
+    #: (String) -> bool
+    def self.scan_qualified(s)
       n = s.bytesize
       i = 0
       while i < n
@@ -977,6 +1032,10 @@ module Facet
       exprs.clear
       cols.each do |c|
         e = c.is_a?(Symbol) ? qcol(Record.resolve_alias(@klass, c.to_s)) : c.to_s
+        if c.is_a?(String) && !c.match?(PLUCK_SAFE)
+          raise UnknownAttributeReference, "Dangerous query method (pluck) called with non-attribute argument(s): " \
+                                           "#{c[0, 100].inspect}; wrap known-safe SQL in Arel.sql()"
+        end
         exprs << e + " AS __p" + exprs.size.to_s
       end
       sel = (@distinct ? "DISTINCT " : "") + exprs.join(", ")
@@ -1355,23 +1414,45 @@ module Facet
       @total = -1
       @assoc = o.association_info
       @owner = o.association_owner
-      @shared = true
+      @shared = SHARE_ALL
       @more = o.relation_more
     end
 
-    # Copies the lists shared with the relation this one was spawned from,
-    # before the first change to any of them.
+    # Copies the lists shared with the relation this one was spawned from
+    # (or the empty ones it started with), before the first change to any
+    # of them; own_wheres/own_joins/own_includes copy only the ones they
+    # change.
     def own_arrays
-      return unless @shared
+      return if @shared == 0
+      own_wheres
+      own_joins
+      own_includes
+      if (@shared & SHARE_HAVING) != 0
+        @havings = @havings.dup
+        @having_binds = @having_binds.dup
+      end
+      @shared = 0
+    end
+
+    def own_wheres
+      return if (@shared & SHARE_WHERE) == 0
       @wheres = @wheres.dup
       @binds = @binds.dup
-      @joins = @joins.dup
-      @havings = @havings.dup
-      @having_binds = @having_binds.dup
-      @includes = @includes.dup
       d = @eq_defaults
       @eq_defaults = d.dup if d
-      @shared = false
+      @shared &= ~SHARE_WHERE
+    end
+
+    def own_joins
+      return if (@shared & SHARE_JOINS) == 0
+      @joins = @joins.dup
+      @shared &= ~SHARE_JOINS
+    end
+
+    def own_includes
+      return if (@shared & SHARE_INCLUDES) == 0
+      @includes = @includes.dup
+      @shared &= ~SHARE_INCLUDES
     end
 
     def order_sql;     @order; end
@@ -1446,13 +1527,13 @@ module Facet
 
     def add_join(sql)
       return if @joins.include?(sql)
-      own_arrays
+      own_joins
       @joins << sql
     end
 
     def add_include(n)
       return if @includes.include?(n)
-      own_arrays
+      own_includes
       @includes << n
     end
 
@@ -1489,7 +1570,7 @@ module Facet
     end
 
     def add_where(sql, binds)
-      own_arrays
+      own_wheres
       @wheres << sql
       binds.each { |b| @binds << Record.to_db(b) }
     end
@@ -1501,7 +1582,7 @@ module Facet
     end
 
     def add_eq_default(col, v)
-      own_arrays
+      own_wheres
       d = @eq_defaults
       if d.nil?
         d = []
@@ -1563,7 +1644,7 @@ module Facet
     end
 
     def add_cond(c, v, negate, plain)
-      own_arrays
+      own_wheres
       if v.nil?
         @wheres << c + (negate ? " IS NOT NULL" : " IS NULL")
         add_eq_default(plain, nil) if !negate && !plain.empty?

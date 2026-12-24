@@ -310,6 +310,14 @@ class DatabaseAdaptersTest < Minitest::Test
       assert_equal ["Name has already been taken"], r["errors"]
       assert_equal false, r["blank"]
 
+      r = s.check("injection")
+      assert_equal "yes", r["order_refused"], "order() with SQL in it"
+      assert_equal "yes", r["pluck_refused"]
+      assert_equal "refused", r["stacked"], "a second statement in a query" unless kind == :sqlite
+      assert_equal "ran", r["raw"], "connection.execute may run several statements"
+      assert_operator r["safe_order"], :<=, 1
+      assert_operator r["arel"], :<=, 1
+
       r = s.check("transactions")
       assert_equal %w[T1 T3 T5 T6], r["names"], "savepoint rolled back, outer transaction committed"
       assert_equal "boom", r["failed"]
@@ -462,7 +470,11 @@ class DatabaseAdaptersTest < Minitest::Test
     # SCRAM-SHA-256 (the facet role, through database.yml) is every other test's
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_md5", "md5pw") })
     assert_match(/20261223000100\s+create authors and books/, out, "md5")
-    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_clear", "clearpw") })
+    # a cleartext password over TCP is refused unless the config allows it
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_clear", "clearpw") + "?allow_cleartext_password=false" }, ok: false)
+    refute ok
+    assert_match(/refusing to send a cleartext password over TCP/, out)
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_clear", "clearpw") + "?allow_cleartext_password=true" })
     assert_match(/20261223000100\s+create authors and books/, out, "cleartext password")
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => "postgres://facet:pgpw@/facet_adapters?host=#{SOCK}&port=#{PG_PORT}" })
     assert_match(/20261223000100\s+create authors and books/, out, "SCRAM over the Unix socket")
@@ -480,6 +492,10 @@ class DatabaseAdaptersTest < Minitest::Test
     # an empty cache: caching_sha2_password's full authentication over TCP
     # (the password RSA-OAEP encrypted with the server's public key)
     MyServer.sql("FLUSH PRIVILEGES")
+    # the server's RSA key is trusted only with get_server_public_key: true
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://facet:sha2pw@127.0.0.1:#{MY_PORT}/facet_adapters?get_server_public_key=false" }, ok: false)
+    refute ok
+    assert_match(/set get_server_public_key: true/, out)
     out, = app_cmd(:mysql, "db:migrate:status")
     assert_match(/20261223000100\s+create authors and books/, out, "caching_sha2_password, RSA exchange")
     out, = app_cmd(:mysql, "db:migrate:status")
@@ -559,6 +575,6 @@ class DatabaseAdaptersTest < Minitest::Test
 
   def test_mysql_parity
     need(:mysql)
-    run_parity("mysql2://facet:sha2pw@127.0.0.1:#{MY_PORT}/facet_parity", BASE + 7)
+    run_parity("mysql2://facet:sha2pw@127.0.0.1:#{MY_PORT}/facet_parity?get_server_public_key=true", BASE + 7)
   end
 end

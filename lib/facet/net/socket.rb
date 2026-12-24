@@ -391,7 +391,9 @@ module Facet
 
     #: (String) -> String
     def self.utf8(s)
-      s.force_encoding(Encoding::UTF_8)
+      # (a field read past the end of a short message is nil.to_s, the
+      # frozen "": a hostile server's message raised FrozenError here)
+      (s.frozen? ? s.dup : s).force_encoding(Encoding::UTF_8)
     end
 
     #: (String, String) -> String

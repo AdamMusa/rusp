@@ -254,7 +254,7 @@ class HttpParserTest < Facet::TestCase
   end
 
   def test_header_lookup_is_case_insensitive_and_lazy
-    r = parser.parse(req("GET / HTTP/1.1\r\nX-Thing:  spaced value  \r\nCookie: a=1; b=2\r\nNoColonLine\r\n\r\n"), 0)
+    r = parser.parse(req("GET / HTTP/1.1\r\nX-Thing:  spaced value  \r\nCookie: a=1; b=2\r\n\r\n"), 0)
     assert_equal "spaced value", r["x-thing"]
     assert_equal "a=1; b=2", r["COOKIE"]
     assert_nil r["missing"]

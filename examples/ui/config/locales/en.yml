@@ -21,6 +21,7 @@ en:
     other: "%{count} messages"
   only_in_english: "Only in English"
   welcome_html: "Welcome <em>%{name}</em>"
+  seen_html: "Seen <b>%{count}</b> times"
   products:
     created: "Product %{name} was created."
     new: "New product"

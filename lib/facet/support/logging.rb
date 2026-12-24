@@ -123,10 +123,11 @@ module Facet
       # Telemetry: the line also goes to the shared log ring (the
       # dashboard's Logs page), and carries the current request id.
       rid = ""
-      if $facet_telemetry
-        rid = Telemetry.log_line(lvl, msg)
-        msg = Telemetry.filter_secrets(msg) # no password=/token=/secret= values in the log either
-      end
+      rid = Telemetry.log_line(lvl, msg) if $facet_telemetry
+      # No password=/token=/secret= values in any log line (an error's
+      # context names the request target with its query string), telemetry
+      # or not.
+      msg = Telemetry.filter_secrets(msg)
       if $facet_log_json
         h = { "time" => timestamp, "level" => NAMES[lvl].to_s, PID_KEY => Native.facet_getpid, "msg" => msg }
         h["request_id"] = rid unless rid.empty?

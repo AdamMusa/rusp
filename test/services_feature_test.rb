@@ -89,9 +89,9 @@ LOG = File.join(DIR, "server.log")
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "FACET_WORKER_SOCKETS" => "3",
                          "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
-                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_LOG_SQL" => "1",
+                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_JOBS_PASSWORD" => "jobs-secret", "FACET_LOG_SQL" => "1",
                          "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks",
-                         "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}" },
+                         "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}", "FACET_WEBHOOK_ALLOW_PRIVATE" => "1" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -106,8 +106,9 @@ Minitest.after_run do
   Process.wait(MASTER) rescue nil
 end
 
-def http(verb, path, body: nil, headers: {})
+def http(verb, path, body: nil, headers: {}, auth: true)
   r = Net::HTTP.const_get(verb.capitalize).new(path)
+  r.basic_auth("ops", "jobs-secret") if auth && path.start_with?("/facet/jobs")
   headers.each { |k, v| r[k] = v }
   if body
     r["Content-Type"] = "application/json"
@@ -528,6 +529,9 @@ class ServicesTest < Minitest::Test
     assert_equal "DoomedJob", j["class"]
     assert_match "broken on purpose", j["error"]
     assert_equal "415", http("Post", "/facet/jobs/#{a}/retry").code, "JSON requests only"
+    # outside development the monitor needs FACET_JOBS_PASSWORD (it used to be open)
+    assert_equal "401", http("Get", "/facet/jobs", auth: false).code
+    assert_equal "401", http("Post", "/facet/jobs/#{b}/discard", body: {}, auth: false).code
     assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{b}/discard"))
     refute dashboard["failed"].any? { |x| x["id"] == b }
     json("Post", "/api/demo/jobs?kind=fix_doomed")
@@ -755,6 +759,14 @@ class ServicesTest < Minitest::Test
     assert_equal [500, 200], ok.first(2).map { |q| q["code"] }
     assert_equal ok[0]["headers"]["facet-webhook-id"], ok[1]["headers"]["facet-webhook-id"], "the same delivery id on retries"
     assert facet_signature_ok?(ok[1]["headers"]["facet-signature"], ok[1]["body"], "hook-secret")
+  end
+
+  # Receiver URLs are often user input: without FACET_WEBHOOK_ALLOW_PRIVATE a
+  # delivery refuses loopback/private/metadata addresses (SSRF).
+  def test_webhook_deliveries_refuse_private_addresses_by_default
+    r = json("Post", "/api/demo/webhook_private")
+    assert_match(/refusing to connect to a private or loopback address/, r["result"])
+    refute HookReceiver::REQUESTS.any? { |q| q["path"] == "/private" }, "nothing reached the receiver"
   end
 
   def test_zz_sign_in_is_rate_limited

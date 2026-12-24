@@ -2,7 +2,7 @@
 # Builds every example app and runs every suite: the black-box HTTP suites,
 # the app tests of examples/notes (`facet test`), the Spinel-compiled
 # framework unit tests, the feature suites (ops, CLI, telemetry, ...) and
-# the fuzzer.
+# the fuzzers (black box over sockets, and in process over the parsers).
 #   SPINEL=/path/to/spinel FACET_TEST_PORT=8500 test/run_all.sh
 # Ports used: FACET_TEST_PORT .. FACET_TEST_PORT+49.
 set -e
@@ -35,4 +35,8 @@ echo "== test/database_adapters_test.rb (PostgreSQL and MySQL when installed)"
 FACET_TEST_PORT=$((BASE + 41)) ruby test/database_adapters_test.rb
 echo "== fuzz (seed: FUZZ_SEED; size: FUZZ_HTTP, FUZZ_WS)"
 FACET_TEST_PORT=$((BASE + 40)) ruby test/fuzz/fuzz.rb examples/chat/bin/chat
+echo "== parser fuzz (in process; seed: FUZZ_SEED; size: FUZZ_ITERS, FUZZ_DB_ITERS)"
+ruby test/fuzz/parsers.rb
+echo "== image codec fuzz (ASan+UBSan; size: FUZZ_IMAGE_ITERS)"
+ruby test/fuzz/image.rb
 echo "all suites passed"

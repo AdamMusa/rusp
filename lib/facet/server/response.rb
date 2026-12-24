@@ -63,11 +63,23 @@ module Facet
   #
   # FACET_SECURITY_HEADERS=0 turns them all off. A header an action sets
   # itself (response.headers["X-Frame-Options"] = ...) replaces the default.
+  #
+  # Beyond Rails' defaults: a baseline Content-Security-Policy that cannot
+  # break a page's own scripts or styles (no <base> injection, no plugin
+  # content) and a Permissions-Policy that turns off the powerful device
+  # features until the app asks for them (Facet.content_security_policy /
+  # Facet.permissions_policy, lib/facet/security/csp.rb). With
+  # FACET_FORCE_SSL=1 (TLS terminated in front of the app), HSTS too.
   SECURITY_HEADERS = {
     "X-Content-Type-Options" => "nosniff",
     "X-Frame-Options" => "SAMEORIGIN",
-    "Referrer-Policy" => "strict-origin-when-cross-origin"
+    "Referrer-Policy" => "strict-origin-when-cross-origin",
+    "Content-Security-Policy" => "base-uri 'self'; object-src 'none'",
+    "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
   }
+  if ENV["FACET_FORCE_SSL"] == "1"
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+  end
 
   #: () -> String
   def self.security_header_lines
@@ -91,11 +103,8 @@ module Facet
     $facet_security_headers = Facet.security_header_lines
   end
 
-  # Facet.content_security_policy "default-src 'self'", report_only: false
-  def self.content_security_policy(policy, report_only: false)
-    name = report_only ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy"
-    Facet.security_headers({ name => policy.to_s })
-  end
+  # Facet.content_security_policy / Facet.permissions_policy: see
+  # lib/facet/security/csp.rb (a string, or Rails' DSL).
 
   # ---- files and byte ranges -------------------------------------------------------
 
@@ -324,7 +333,8 @@ module Facet
         elsif ct.empty?
           out << "Content-Length: "
         else
-          out << "Content-Type: " << ct << "\r\nContent-Length: "
+          # (a type with CR/LF in it would inject header lines)
+          out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\nContent-Length: "
         end
         n = @body.bytesize
         out << (n < 4096 ? LENGTHS[n] : n.to_s)
@@ -334,13 +344,36 @@ module Facet
         out << (bodyless ? "\r\n" : "\r\n\r\n")
       else
         out << "\r\n" unless bodyless
-        hs.each { |k, v| out << k << ": " << v << "\r\n" } if hs
-        sc.each { |c| out << "Set-Cookie: " << c << "\r\n" } if sc
+        # A field whose name or value would end the line (CR, LF) or the
+        # head is dropped, never written: header injection and response
+        # splitting through a value taken from the request (a redirect
+        # target, an echoed id, an upload's type). See docs/security.md.
+        hs.each { |k, v| out << k << ": " << v << "\r\n" if Response.field_ok?(k, v) } if hs
+        sc.each { |c| out << "Set-Cookie: " << c << "\r\n" if Response.value_ok?(c) } if sc
         out << "Connection: close\r\n" unless keep_alive
         out << "\r\n"
       end
       out << @body unless head_only || bodyless
       out
+    end
+
+    # Can this be a field value? No CR, LF or NUL (RFC 9110 5.5).
+    #: (String) -> bool
+    def self.value_ok?(v)
+      return true if v.index("\n").nil? && v.index("\r").nil? && v.index("\0").nil?
+      Facet.log("dropped a response header value holding CR, LF or NUL: #{v[0, 80].inspect}")
+      false
+    end
+
+    # A field name is a token (no CR, LF, colon or whitespace) and its
+    # value a field value.
+    #: (String, String) -> bool
+    def self.field_ok?(k, v)
+      if k.empty? || !k.index(":").nil? || !k.index(" ").nil? || !k.index("\n").nil? || !k.index("\r").nil?
+        Facet.log("dropped a response header with an invalid name: #{k[0, 80].inspect}")
+        return false
+      end
+      Response.value_ok?(v)
     end
 
     # The default security headers, minus any this response sets itself.
@@ -357,3 +390,5 @@ module Facet
     end
   end
 end
+
+require_relative "../security/csp"

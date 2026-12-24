@@ -46,6 +46,7 @@
 # `connect` method authenticates connections (cookies, session, params).
 require_relative "../crypto/digest"
 require_relative "../crypto/base64"
+require_relative "../security/origin"
 
 module Facet
   WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -344,6 +345,13 @@ module Facet
       nil
     end
 
+    #: () -> Integer
+    def facet_sub_count
+      return 0 if @sub.nil?
+      more = @more_subs
+      more.nil? ? 1 : 1 + more.size
+    end
+
     def frag;           @frag;    end
     def frag=(v);       @frag = v; end
     def frag_op;        @frag_op; end
@@ -450,7 +458,7 @@ module Facet
       return p if p
       table = Params.table
       idh = begin
-        JSON.parse(facet_ident.name)
+        JSON.parse_untrusted(facet_ident.name)
       rescue JSON::ParserError
         nil
       end
@@ -1156,6 +1164,7 @@ module Facet
           i = inner_string_end(b, ks, e)
           return -1 if i < 0
           k = key(b, ks, i - ks)
+          return -1 if h.size >= 64 # many keys: the generic path, which limits them
           i += 2
           i = sp(b, i, e) if i < e && b.get_value(:U8, i) == 32
           return -1 unless i < e && b.get_value(:U8, i) == 58

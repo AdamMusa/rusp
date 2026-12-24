@@ -294,6 +294,17 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal "'bogus' is not a valid status", r["invalid"]
   end
 
+  def test_json
+    r = check("json")
+    { "joined" => 3, "joined_all" => 3, "joined_except" => 2, "plain" => 3, "plain_all" => 2, "has_many" => 3,
+      "not_included" => 3, "selected" => 3, "owner" => 1, "comments" => 1, "none" => 0 }.each do |k, n|
+      assert_equal n, r[k], "to_json(include:) of a relation, #{k}"
+    end
+    assert_equal 1, r["queries"], "includes(:author) to_json: one query"
+    # streamed JSON is <script>-safe exactly as JSON.generate is
+    assert_equal({ "same" => true, "raw" => false, "escaped" => true, "title" => true }, r["script_safe"])
+  end
+
   def test_associations
     r = check("associations")
     assert_equal 1, r["scoped_has_many"], "has_many with a scope lambda"

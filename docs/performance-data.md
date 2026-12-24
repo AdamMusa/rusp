@@ -20,7 +20,7 @@ end
 class RoomsController < ApplicationController
   before_action :set_room
   def show
-    @messages = @room.latest_messages.to_a
+    @messages = @room.latest_messages   # a relation: the view streams it
   end
   def messages
     render json: @room.latest_messages.to_json_with(only: [:id, :body, :created_at], include: { user: { only: [:id, :name] } })
@@ -38,7 +38,96 @@ bench/build.sh                                    # baselines + bench/page/campf
 FACET_PAGE_BIN=$PWD/examples/page/bin/page bench/lock.sh run ruby bench/page_run.rb
 ```
 
-## Results
+## Streamed reads (2026-12-24)
+
+The measured gap to C (docs/plan-typed-object-model.md, "Phase 0") was
+building records and one String per TEXT cell that the page only turns
+back into text. A relation whose records would only be written out is now
+not turned into records at all (docs/data-layer.md, "Streamed reads"):
+
+* `relation.to_json_with(...)` (page JSON, CRUD index) writes each cell
+  from the statement into the JSON buffer, when every `include:` is a
+  joined belongs_to;
+* `facet build` gives a display-only `@messages.each` loop of a template a
+  streamed twin (columns and joined belongs_to columns only, the variable
+  used nowhere else); at run time it is used only when the relation can be
+  streamed (compiled models matching their migrations, no STI, no load
+  hooks, every association read joined, ...), else the loop runs as
+  written;
+* both select only the columns they write and join only the associations
+  they read; `m.created_at.to_s[11, 5]` of an ASCII cell is written in
+  place.
+
+Other changes on the same branch: unscoped `belongs_to` readers load by
+primary key through `find`'s cached statement (no Relation); JSON plans
+cache their columns per model and `only:`/`except:`; relations start with
+shared empty lists and copy only the list a builder changes; a SQLite busy
+handler that sleeps 25 µs doubling to 1 ms (SQLite's own sleeps 1, 2, 5,
+10 ms, stalling the whole worker on each write conflict); `id_value`
+without the regexp VM.
+
+Instructions retired per request, one worker, interleaved runs of master
+(34f8f72, with the memory and native-audit work) against this branch
+merged with it (instructions are stable under the machine's background
+load where CPU time is not; `proc_pid_rusage`):
+
+| Request | master | branch | change |
+|---|--:|--:|--:|
+| page HTML, 1 in flight | 831.8 k (222.9 k cycles) | 475.8 k (132.3 k) | -43% (-41%) |
+| page JSON, 1 in flight | 861.7 k (336.8 k) | 481.7 k (179.7 k) | -44% (-47%) |
+| page HTML, 16 pipelined | 861.7 k (216.8 k) | 471.1 k (123.2 k) | -45% (-43%) |
+| page JSON, 16 pipelined | 882.4 k (212.2 k) | 471.5 k (114.5 k) | -47% (-46%) |
+| CRUD index (`/articles?page=3`) | 589.4 k (156.7 k) | 380.5 k (101.0 k) | -35% (-36%) |
+| CRUD show | 167.2 k (56.1 k) | 119.7 k (43.1 k) | -28% (-23%) |
+| CRUD mix (crudload) | 498.9 k (205.5 k) | 352.9 k (148.0 k) | -29% (-28%) |
+
+(medians of 3-4 alternating 2 s cells, 64 connections; RSS of the one
+worker after the runs was the same within noise: page 26.0 -> 27.8 MB,
+CRUD 26.2 -> 26.7 MB.)
+
+Where a streamed page request still goes (one worker, instructions /
+cycles, from routes of an experiment app): HTTP and a 22 KB response
+~64 k / 34 k; `Room.find` ~28 k / 14 k; building the relation and the
+stream ~44 k / 4 k; the 40-row query itself (SQLite stepping) ~143 k /
+41 k; writing the 40 rows (literals, escaped cells) the rest, ~200 k /
+70 k.
+
+What was tried and dropped (no measured gain, or a loss): a C "row
+program" writing a whole run of literals and cells in one call (+17%
+instructions: two passes over the cells cost more than the calls they
+saved); exact-size template reservation instead of Spinel's doubling
+growth (+1.7% instructions, no RSS gain in the A/B); `INSERT ...
+RETURNING *` instead of the re-read after an insert (no change on the
+CRUD mix); memoized qualified column names and `:asc`/`:desc` fast paths
+(no change).
+
+Full runs (bench/page_results.md, bench/crud_results.md, 64
+connections; 256 and 1,024 connections below) were taken on a machine
+running other agents' builds and test suites (load average 17-27), so
+every server's numbers are depressed and noisy (Rust's page HTML read
+44k req/s at 64 connections and 64k at 256 in the same session); CPU µs
+per request is the more comparable figure. In that session Facet beat
+Rust on the pipelined page (HTML 79.0k vs 43.5k req/s, JSON 85.3k vs
+58.1k at 64 connections) and on 1,024-connection HTML (42.9k vs 43.6k is
+a tie; JSON 48.5k vs 56.5k is not), and lost the one-in-flight page
+(HTML 37.4k vs 44.2k, JSON 37.5k vs 47.3k) and CRUD (38.6k vs 40.9k at
+64; 32.9k vs 43.3k at 256). Facet's p99 is the weak spot: 33-38 ms on the
+one-in-flight page and 141 ms on CRUD at 256 connections, against Rust's
+6-7 ms and 23 ms.
+
+What is left, by size: the 40-row query itself (~30% of a page's cycles,
+the same SQLite work C does); the HTTP layer and the socket (~20%); the
+per-cell append calls of a streamed row (~15%); `Room.find` and building
+the relation (~10%). The tails come from a worker being one event loop:
+a write that waits for SQLite's lock (now in 25 µs-1 ms sleeps) or a
+full GC stalls every connection of that worker, where Rust's other
+threads keep serving; and at 256+ connections the kernel resets
+connections that overflow the listen queue (every server shows some),
+which on a POST that already committed makes the harness's article count
+disagree. Both are server-side (event loop, backlog, GC scheduling)
+rather than in the record layer.
+
+## Results (before the streamed reads)
 
 Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
 (64 keep-alive connections, 5 s per cell after 1 s of warm-up, every

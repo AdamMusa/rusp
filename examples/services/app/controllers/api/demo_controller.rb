@@ -104,6 +104,17 @@ class Api::DemoController < ApplicationController
     render json: { "job" => id }
   end
 
+  # POST /api/demo/webhook_private: one delivery attempt as the job makes
+  # it without FACET_WEBHOOK_ALLOW_PRIVATE (the SSRF guard).
+  def webhook_private
+    status = begin
+      Facet::Webhook.post(ENV["HOOK_URL"].to_s + "/private", "{}", "", "{}", "x", false).to_s
+    rescue Facet::HTTP::Error => e
+      e.message
+    end
+    render json: { "result" => status }
+  end
+
   private
 
   # These endpoints exist for the test-suite only.

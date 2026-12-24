@@ -18,8 +18,40 @@ module AdapterChecks
     when "enqueue" then enqueue
     when "job_done" then { "done" => JobLog.where(message: id).exists? }
     when "columns" then columns
+    when "injection" then injection
     else { "error" => "unknown check #{name}" }
     end
+  end
+
+  # SQL injection defenses: order() takes column names only, and a query
+  # string never runs a second statement (except raw connection.execute).
+  def self.injection
+    order_refused = begin
+      Author.order("id; DROP TABLE authors").to_a
+      "no"
+    rescue Facet::UnknownAttributeReference
+      "yes"
+    end
+    pluck_refused = begin
+      Author.pluck("id FROM authors; DROP TABLE authors --")
+      "no"
+    rescue Facet::UnknownAttributeReference
+      "yes"
+    end
+    stacked = begin
+      Facet::DB.execute("SELECT 1 AS a; SELECT 2 AS a", [])
+      "ran"
+    rescue StandardError
+      "refused"
+    end
+    raw = begin
+      Author.connection.execute("SELECT 1 AS a; SELECT 2 AS a")
+      "ran"
+    rescue StandardError => e
+      "refused: " + e.message
+    end
+    { "order_refused" => order_refused, "pluck_refused" => pluck_refused, "stacked" => stacked, "raw" => raw,
+      "safe_order" => Author.order("name DESC, id").limit(1).to_a.size, "arel" => Author.order(Facet.sql("LOWER(name)")).limit(1).to_a.size }
   end
 
   def self.uid
