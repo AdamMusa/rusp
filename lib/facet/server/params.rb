@@ -351,6 +351,13 @@ module Facet
 
     # Percent-decoding for query strings and form bodies ("+" is a space).
     #: (String) -> String
+    # (A byte test, not a regexp: a method that matches one saves and
+    # restores the match registers on every call.)
+    #: (Integer) -> bool
+    def self.hex?(c)
+      (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+    end
+
     def self.unescape(s0)
       s = s0.b # bytes: the input need not be valid UTF-8
       return s.force_encoding(Encoding::UTF_8) unless s.include?("%") || s.include?("+")
@@ -363,9 +370,8 @@ module Facet
           out << " "
           i += 1
         elsif c == 37 && i + 2 < n # '%'
-          hex = s.byteslice(i + 1, 2)
-          if hex.match?(/\A[0-9a-fA-F]{2}\z/)
-            out << hex.to_i(16).chr
+          if Params.hex?(s.getbyte(i + 1)) && Params.hex?(s.getbyte(i + 2))
+            out << s.byteslice(i + 1, 2).to_i(16).chr
             i += 3
           else
             out << "%"

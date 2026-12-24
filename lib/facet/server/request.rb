@@ -14,6 +14,11 @@ module Facet
     attr_accessor :keep_alive #: bool
     attr_accessor :path_params #: Hash[String, String]?
     attr_accessor :fd #: Integer
+    # The event loop's scratch buffer while it serves this request (nil
+    # elsewhere, e.g. App#call from tests): `render json:` serializes into
+    # it, and the loop copies it into the output buffer before it parses
+    # the next request (see Response#facet_scratch_body).
+    attr_accessor :facet_scratch #: String?
     # @rbs @raw: String
     # @rbs @head_off: Integer
     # @rbs @head_len: Integer
@@ -47,6 +52,7 @@ module Facet
       @content_type = nil
       @path_params = nil
       @fd = -1
+      @facet_scratch = nil
       @format = nil
       @path_format = nil
       @multipart = nil
@@ -407,6 +413,11 @@ module Facet
       @dk_start = 0
       @dk_pos = 0
       @dk_out = ""
+      # Recent request targets, frozen and shared: a client that asks for
+      # the same URL again (keep-alive, pipelining, polling) costs no String.
+      @targets = [""]
+      @targets.pop
+      16.times { @targets << "" }
     end
 
     #: (String, Integer) -> Facet::Request?
@@ -417,23 +428,24 @@ module Facet
       while off + 1 < len && data.getbyte(off) == 13 && data.getbyte(off + 1) == 10
         off += 2
       end
-      e = Native.facet_head_end(data, off, len)
+      # One native pass over the head: where it ends, whether it is well
+      # formed (bare CR/LF, obs-fold, control bytes, malformed field lines:
+      # 400 -- smuggling and response splitting, see Facet::HttpGuard), and
+      # the request line's CRLF and spaces. (Every argument a plain local:
+      # with a constant among them Spinel handed C a copy of the read buffer.)
+      mf = HttpGuard::MAX_FIELDS
+      e = HttpGuard.facet_head_parse(data, off, len, mf)
       if e < 0
-        @status = (len - off > @max_header) ? 431 : 1
-        return nil
+        if e == -1
+          @status = (len - off > @max_header) ? 431 : 1
+          return nil
+        end
+        return refuse(e == -3 ? 431 : 400)
       end
       return refuse(431) if e - off > @max_header
-      # Bare CR/LF, obs-fold, control bytes, malformed field lines: 400
-      # (smuggling and response splitting; see Facet::HttpGuard).
-      # (Every argument a plain local: with a constant among them Spinel
-      # handed C a copy of the whole read buffer.)
-      mf = HttpGuard::MAX_FIELDS
-      g = HttpGuard.facet_head_valid(data, off, e, mf)
-      return refuse(g == 0 ? 400 : 431) if g != 1
-
-      # The request line's CRLF and spaces, and whether any header line may
-      # be a framing field, in one native scan (see Native.facet_head_scan).
-      info = Native.facet_head_scan(data, off, e)
+      # Whether any header line may be a framing field: with none, the
+      # header loop below is skipped entirely.
+      info = HttpGuard.facet_head_info
       framing = true
       if info >= 0
         le = off + (info & 0xFFFFF)
@@ -456,7 +468,7 @@ module Facet
       return refuse(400) if verb.nil?
       # The read buffer is binary (offsets are bytes); text handed to the
       # app is UTF-8, as Rails does.
-      target = data.byteslice(sp1 + 1, sp2 - sp1 - 1).force_encoding(Encoding::UTF_8)
+      target = intern_target(data, sp1 + 1, sp2 - sp1 - 1)
       return refuse(400) if target.empty? || target.getbyte(0) != 47 && target != "*"
       # "HTTP/1.1" / "HTTP/1.0" checked in place: no String is built for it.
       return refuse(505) unless le - sp2 - 1 == 8 && data.getbyte(sp2 + 1) == 72 &&
@@ -488,9 +500,9 @@ module Facet
             end
             if name == "content-length"
               v = data.byteslice(colon + 1, nl - colon - 1).strip
-              return refuse(400) unless v.match?(/\A\d+\z/)
+              return refuse(400) unless Parser.digits?(v)
               # More digits than any body limit: too large (and no Bignum).
-              return refuse(413) if v.bytesize > 15 && v.sub(/\A0+/, "").bytesize > 15
+              return refuse(413) if v.bytesize > 15 && Parser.significant_digits(v) > 15
               return refuse(400) if content_length >= 0 && content_length != v.to_i
               content_length = v.to_i
             elsif name == "connection"
@@ -535,6 +547,19 @@ module Facet
 
     private
 
+    # The target data[off, off + n) as a (frozen) String: the same one as
+    # last time when the bytes are the same.
+    #: (String, Integer, Integer) -> String
+    def intern_target(data, off, n)
+      return data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8) if n > 96 || n == 0
+      k = (n * 31 + data.getbyte(off + n - 1)) & 15
+      t = @targets[k]
+      return t if t.bytesize == n && Native.facet_bytes_eq(data, off, t, n) == 1
+      t = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8).freeze
+      @targets[k] = t
+      t
+    end
+
     # The common methods come back as literals, so they cost no allocation.
     # Any other must be a token (RFC 9110 5.6.2), else nil (a 400): raw
     # bytes in it would reach routing as a binary, non-UTF-8 String.
@@ -551,9 +576,39 @@ module Facet
         return v if v.bytesize == n && same_bytes?(data, off, v)
         i += 1
       end
-      m = data.byteslice(off, n).to_s
+      Parser.token_verb(data.byteslice(off, n).to_s)
+    end
+
+    # (The regular expressions live in methods of their own: a method that
+    # uses one saves and restores the match registers on every call, and
+    # parse runs for every request.)
+    #: (String) -> String?
+    def self.token_verb(m)
       return nil unless m.match?(/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/)
       m.force_encoding(Encoding::UTF_8)
+    end
+
+    # Only ASCII digits, at least one?
+    #: (String) -> bool
+    def self.digits?(v)
+      n = v.bytesize
+      return false if n == 0
+      i = 0
+      while i < n
+        c = v.getbyte(i)
+        return false if c < 48 || c > 57
+        i += 1
+      end
+      true
+    end
+
+    # Digits after the leading zeros.
+    #: (String) -> Integer
+    def self.significant_digits(v)
+      n = v.bytesize
+      i = 0
+      i += 1 while i < n && v.getbyte(i) == 48
+      n - i
     end
 
     #: (String, Integer, String) -> bool

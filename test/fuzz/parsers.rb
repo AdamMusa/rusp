@@ -250,11 +250,23 @@ driver = <<~RUBY
     Facet.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
   end
 
+  $fz_cable_c = Facet::CableScanner.new
+  $fz_cable_rb = Facet::CableScanner.new
+
   def fz_cable(data)
     b = IO::Buffer.new(data.bytesize + 8)
     b.set_string(data, 0)
     sc = Facet::CableScanner.new
     sc.message(b, 0, data.bytesize)
+    # The C scanner against the Ruby one, with key tables that persist
+    # across messages (their indices must stay in step).
+    ca = $fz_cable_c
+    cr = $fz_cable_rb
+    r1 = ca.message(b, 0, data.bytesize)
+    r2 = cr.message_rb(b, 0, data.bytesize)
+    if r1 != r2 || (r1 && (ca.data != cr.data || ca.action != cr.action || ca.id_off != cr.id_off || ca.id_len != cr.id_len))
+      raise "cable scanners disagree: C " + r1.to_s + " " + ca.data.inspect + " / Ruby " + r2.to_s + " " + cr.data.inspect
+    end
     if data.bytesize >= 4
       Facet::WS.unmask(b, 0, 4, data.bytesize - 4)
     end

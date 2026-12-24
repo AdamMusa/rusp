@@ -270,30 +270,112 @@ not at the next once-a-second sweep: no more frames are queued for it and
 the end of the pass closes it. Sockets that stop draining are still closed
 after the write timeout.
 
+## Round 3 (2026-12-24): broadcasts, the scanner in C, no String per reply
+
+**Broadcasts no longer wake idle workers.** The 100-subscriber fan-out
+cost 8,297 instructions per delivery against Bun's 6,625, and the
+difference was not in the delivery loop: every broadcast was copied into
+the hub ring of each of the seven *other* workers and woke each of them
+(a pipe write in the sender, a context switch and a drain in each
+receiver), though all the sockets lived on one worker. Each consumer
+slot of the hub now carries a 256-bit filter of the streams it has
+subscribers for (FNV-1a of the name); `hub_publish` and
+`Hub.publish_blocking` ask `facet_hub_targets` for the live workers whose
+bit is set and write to those only. A worker sets the bit before it
+confirms the subscription, so a broadcast made after the confirmation
+always reaches it; bits are cleared only by a rebuild at the next tick
+after a stream's last subscriber left (a stale bit costs a wake-up,
+never a message), and a restarted worker starts from an empty filter.
+Framework records (presence, streams starting with NUL) still go to
+every worker.
+
+**Shared frames.** A broadcast frame is built once per identifier, as
+before, but a socket with nothing else queued now points at the frame
+itself instead of copying it into a pooled buffer (`Connection#out_shared`;
+`ws_out` copies it first if a second frame follows in the same pass).
+At the end of the pass, runs of corked sockets that share one frame go
+to `Native.facet_write_all`: one FFI call writes the frame to each
+descriptor and returns what each `send` answered (a partial write keeps
+the shared frame with its offset and waits for room). Action Cable's
+three-second ping goes the same way.
+
+**The scanner in C.** `CableScanner#message` (the common `message`
+command, its identifier and its flat data object) is now
+`CableNative.facet_cable_scan`: the same grammar, decision for decision,
+over the unmasked bytes in the read buffer, writing offsets, types and
+integers into a token buffer; Ruby only builds the Hash the action
+receives (interned keys come from a per-scanner C table mirrored by
+`@keys`, new entries committed only when a message is accepted). The
+Ruby scanner stays as `message_rb` (an interpreter runs it, and it is
+the reference): 200,000 generated messages (spaces, duplicate keys,
+40-byte keys, 80 fields, -0, 2^63, escapes, non-ASCII, floats) and the
+parser fuzzer's cable corpus run both against one pair of long-lived
+scanners, and they agree on every message (53,117 accepted). Unmasking
+is `facet_ws_unmask`, eight bytes at a time, and the identifier is
+compared with `memcmp` (`facet_buf_eq`), not a byte loop over
+`IO::Buffer#get_value`.
+
+**No String per reply.** `Channel#transmit` serializes into a per-loop
+scratch String (`EventLoop#cable_scratch`) that `cable_send` copies into
+the socket's output right away, instead of a fresh String grown append
+by append.
+
+Instructions retired per message (all of a server's processes, kernel
+included; interleaved A/B rounds against the tree this round started
+from and against Bun in the same runs, medians of three; the machine was
+shared, load average 40-150, so throughput moved far more than this):
+
+| | start of round | after | Bun |
+|---|--:|--:|--:|
+| echo, per message | 67,125 | 56,212 | 50,145 |
+| fan-out to 100, per delivery | 8,297 | 6,729 | 6,840 |
+| fan-out to 1,000, per delivery | 6,773 | 6,370 | 5,792 |
+
+The fan-out now retires about what Bun does per delivery (the `sendto`
+is most of it); the echo is 12% above Bun's. Throughput and CPU-time
+cells from the full runs are in [bench/ws_results.md](../bench/ws_results.md).
+
+**A measuring trap: `nice`.** A server started from a shell that nices
+background jobs (zsh's `BG_NICE`, +5) runs its Facet workers at
+scheduler priority 26 while Bun's, C's and Rust's threads stay at 31
+(`ps -M`): a process forked by a Spinel program loses the nice value on
+its priority where a CRuby fork, a Rust thread or Bun's do not (a
+two-line Spinel program that forks shows it). On a crowded machine the
+lower priority is preempted first: the same build measured echo 41k msg/s
+at 19.3 µs per message niced and 94.8k at 9.75 µs not. Run the harness
+from a foreground shell (or `nice -n 0`); the Spinel side is reported
+separately.
+
 ## What still loses, and why
 
-* **Bun, on CPU per message and per delivery** (8.1 vs 8.7-10.6 µs per echo,
-  0.30 vs 0.35-0.43 µs per delivery). Both now run a busy single loop for
-  these cells; about 80% of Facet's echo CPU is the same `read`, `send` and
-  share of `kevent` Bun pays. The rest is Facet's own: the scanner builds
-  the data Hash (~7% of a worker's time), `JSON.generate` re-serializes
-  the reply from it (~5%), and GC (~4%). Reusing the client's bytes when
-  the action returns the Hash unchanged would close part of it, but
-  Spinel's Hash has no change counter to make that safe.
-* **10,000 clients** (echo 27k at 22.5 µs vs Bun's 33k at 13.0 µs). The
-  load generator's 10,000 goroutines are the bottleneck for everyone, and
-  every second Facet's sweep walks all 10,000 connections and every three
-  seconds it writes Action Cable's ping to each of them (3,300 extra
-  writes a second).
-* **Fan-out throughput in a noisy run.** One loop serves the whole
-  1,000-subscriber burst; when other work on the machine takes that core,
-  the burst waits (Bun has the same exposure). A WebSocket cannot move
-  to another worker once connected.
-* **Memory:** C holds 5,000 sockets in 0.5 KB each; Facet's 1.0 KB is the
-  connection, its `CableConnection`, the channel and the stream entry
-  (466 B of live heap) plus the collector's headroom. Idle footprint
-  (22.6 MB for the master and eight workers) belongs to the process model
-  (docs/performance-memory.md).
+As of round 3 (2026-12-24):
+
+* **Bun, on CPU per delivery** (1.40-1.47 µs against Facet's 1.69-1.98
+  in the full runs; instructions per delivery 6,370 against 5,792). The
+  hub no longer wakes idle workers and frames are shared and written in
+  one native call; what is left is Facet's own share of each pass (the
+  per-socket bookkeeping in Ruby: the cork list, `ws_share`, the result
+  loop of `ws_send_shared`) and more cycles per instruction than Bun's
+  loop retires (a larger runtime and a process per core).
+* **Echo instructions** (56,212 per message against Bun's 50,145). The
+  scanner runs in C and the reply is not a String of its own any more;
+  the action still receives a Hash built per message (a Hash, its
+  String values and the interned keys' lookup), as Rails does, and the
+  reply is serialized from it. Passing the client's bytes through when
+  the action returns the Hash unchanged stays undone: Spinel's Hash has no
+  change counter, and an identity check plus a walk of the values costs
+  about what serializing them does.
+* **Throughput in noisy runs** moves by a factor of two between runs for
+  every server (Bun's echo: 118k in the previous run, 40k in this one);
+  read the CPU columns and the interleaved instruction counts above.
+* **The CPU columns of the harness under on-demand workers**: a worker
+  that exits while idle takes its CPU time out of the tree `ps` sums, so a
+  cell can show too little (0.50-0.70 µs per delivery in the last run,
+  even a negative value once). Instructions counted per process while it
+  lives (`proc_pid_rusage`) do not have this problem.
+* **Memory:** C holds 5,000 sockets in 0.3-0.5 KB each; Facet in 1.6-1.8
+  KB (the connection, its `CableConnection`, the channel, the stream
+  entry, and the collector's headroom).
 
 ### A Spinel pitfall found on the way
 

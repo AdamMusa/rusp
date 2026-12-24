@@ -48,7 +48,8 @@ module Facet
       keys = [""]
       keys.pop
       pattern.split("/").each do |seg|
-        keys << seg[1..].to_s if seg.start_with?(":") || seg.start_with?("*")
+        # (Frozen: a Hash copies a key String that is not.)
+        keys << seg[1..].to_s.freeze if seg.start_with?(":") || seg.start_with?("*")
       end
       @param_keys = keys
       @name = name
@@ -593,7 +594,9 @@ module Facet
       if pc && seglen > 0
         r = walk(pc, path, e + 1, len, verb, vals)
         if r
-          vals << Params.unescape(path.byteslice(pos, seglen).to_s)
+          seg = path.byteslice(pos, seglen).to_s
+          # (A segment with nothing escaped is used as it is: unescape copies.)
+          vals << (seg.include?("%") || seg.include?("+") ? Params.unescape(seg) : seg.force_encoding(Encoding::UTF_8))
           return r
         end
       end

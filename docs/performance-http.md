@@ -376,6 +376,107 @@ reads only, no lock waits) did not change beyond noise: its p99 is the
 queue in front of a CPU-bound worker (100 µs of Facet code per page
 against Rust's 72 µs), which only cheaper rendering shortens.
 
+## Part 4: the request path against hand-written C (2026-12-24, round 3)
+
+The reference is `bench/c-kqueue`: it parses the request line with
+`memchr`, writes the response with one `sprintf` into a stack buffer and
+allocates nothing. Facet compiles to C too, so the whole gap is the extra
+work the generated C does. Two counters measure it: instructions retired
+(`proc_pid_rusage`, all of a server's processes, kernel included) and,
+for Facet, objects allocated (a build of the Spinel runtime's `sp_slab.c`
+with counters in `sp_gc_alloc*` and the payload allocator, read with
+lldb before and after a load; the pinned Spinel is unchanged).
+
+**Per request, `/json`, 16 pipelined, one event loop:**
+
+| | GC objects | payload buffers | instructions |
+|---|--:|--:|--:|
+| before | 7.07 | 2.00 | 12,508 |
+| after | 5.08 | 2.01 | 10,150 |
+
+`/users/42`: 14.09 objects and 18,417 instructions before, 12.10 and
+15,887 after the first of the changes below (the route-parameter fixes came later). 8 workers against C (interleaved, medians of 2-3 rounds, all
+processes):
+
+| instructions per request | Facet before | Facet after | C | Go fasthttp | Rust actix |
+|---|--:|--:|--:|--:|--:|
+| `/json`, 16 pipelined | 11,758 | 9,536 | 5,320 | -- | -- |
+| `/json`, 1 in flight | 50,159 | 46,103 | 45,286 | 64,700 | 59,064 |
+| `/json`, 1,000 connections | 49,008 | 47,409 | 41,603 | 63,571 | 56,840 |
+
+One request at a time, Facet now retires about as many instructions per
+request as C (the kernel's `read`, `sendto` and `kevent` are most of
+both); pipelined, where those are shared by 16 requests, Facet's own
+work is the remaining 4,200 instructions.
+
+What was allocated per `/json` request, and what became of it:
+
+| allocation | where | now |
+|---|---|---|
+| the JSON body String (+ its 120-byte buffer) | `Controller#facet_json_body` (`JSON.buffer`, grown append by append) | gone: `render json:` under the event loop serializes into a per-loop scratch String (`Request#facet_scratch`) that `write_to` copies into the output buffer; `Response#body` copies it out only for a reader (middleware, tests) |
+| the request target String | `Parser#parse` (`byteslice`) | gone for a repeated URL: the last 16 targets are kept frozen and reused (`Parser#intern_target`, one `memcmp`) |
+| a key snapshot Array | (a regression in this round: `facet_json_into` declared `untyped`) | removed again: no signature, so Spinel walks the Hash type the callers pass |
+| `Request` | `Parser#parse` | kept (the app's object) |
+| the controller | `facet_build` | kept (the app's object; pooled by Spinel) |
+| `Response` | `Controller#facet_process` | kept |
+| the JSON Hash `{ message: ... }` (+ payload) | the action itself | kept (the app's code; the benchmark rules want it serialized per request) |
+| `render`'s `**rest` Hash (+ payload) | every `render` call | kept: helpers render partials with arbitrary locals through it; dropping it needs a build-time rewrite of `render json:` calls (not done) |
+| the read chunk String | `EventLoop#readable` (`IO::Buffer#get_string`) | kept: one per read (1/16 of a request pipelined, one per request otherwise) |
+
+Work removed besides allocations:
+
+* **One C pass over the head.** `HttpGuard.facet_head_parse` finds the
+  head's end, checks it (bare CR/LF, obs-fold, control bytes, field-line
+  syntax, the field count: the checks of `facet_head_valid`, which stays
+  for reference) and notes the request line's CRLF and spaces, where
+  three passes did that (`facet_head_end`, `facet_head_valid`,
+  `facet_head_scan`). A malformed line is refused as soon as it is
+  complete. The security checks are unchanged.
+* **No regexp frame per request.** A method that uses a regexp literal
+  saves and restores the match registers (a ~400-byte `sp_re_frame`) on
+  every call, whether or not the match runs. `Parser#parse` had one
+  (`Content-Length` digits) and `intern_verb` another (the token check of
+  a rare verb); both are byte loops or methods of their own now, as is
+  `Params.unescape`'s hex check (and a path segment with nothing escaped
+  is no longer copied twice on its way into the route params).
+* **One head block per second.** A 200 with no fields of its own and no
+  cookies (`Response#write_common_to`) appends one String the loop
+  rebuilds with its Date line (status line, Server/Date, the security
+  headers, Content-Type, `Content-Length: `), instead of five appends and
+  three content-type comparisons. The security headers are in it.
+
+Where a pipelined `/json` request still goes (one loop, `sample`, share
+of the loop's busy time): `sendto` and `read` (one each per 16
+requests), the dispatch (route lookup, the controller, `render`, about a
+third of Facet's own time), the read chunk's copy, the GC (allocation
+volume: the five objects above), and `write_to`.
+
+### Elastic workers on a crowded machine
+
+The p99 and the 1,000-connection cells lost mostly to the elastic
+controller, not to the request path. With other work taking the cores
+(load average 60-150 during this round), `FACET_ELASTIC_LOG=1` showed it
+add workers, see the work rate move by less than the 15% it asks for
+(a rate over 0.6 s on a crowded machine moves by more than the gain),
+take the workers back and every connection with them, and try again a
+few seconds later: at 256 and 1,000 connections, hundreds of
+connections were passed between workers every second, and every passed
+connection waits for its new owner (the tail). Each worker now also
+publishes its CPU share next to its load; when the active workers were
+*starved* as a probe began (ready to run for a fifth of the wall clock
+longer than they ran), the added workers are kept unless the rate fell.
+On a quiet machine nothing changes (a loop that gets its core is not
+starved, and a probe that does not pay off is still undone).
+
+Interleaved A/B, three rounds, load average 80-136 (medians; p99 of each
+round):
+
+| `/json` | before req/s | after req/s | before p99 | after p99 |
+|---|--:|--:|---|---|
+| 64 connections | 45.0k | 52.6k | 20 / 35 / 38 ms | 52 / 26 / 12 ms |
+| 256 connections | 34.4k | 52.0k | 164 / 119 / 82 ms | 97 / 100 / 74 ms |
+| 1,000 connections | 49.7k | 47.3k | 194 / 160 / 205 ms | 268 / 169 / 151 ms |
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
@@ -463,7 +564,39 @@ the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 
 ## Where Facet still loses, and why
 
-As of 2026-12-24 (Part 3):
+As of 2026-12-24, round 3 (Part 4; two full runs: one before the merge
+of on-demand workers, from a foreground shell, load average 20-24; one
+after it, with three test suites compiling on the machine):
+
+* **C, pipelined** (`/json` 1.11-1.47M vs 1.51-1.75M req/s; 1.44-1.66 vs
+  0.84-0.99 µs). Facet's own work is now 4,200 instructions per request
+  above C's (9,536 vs 5,320): the five objects a request allocates
+  (`Request`, the controller, `Response`, the action's Hash and
+  `render`'s keyword Hash) and the collections they cause, the dispatch
+  (route lookup, `render`'s fourteen keyword parameters), and the read
+  chunk's copy. Go fasthttp still wins pipelined `/` (1.58-1.71M).
+* **Pipelined cells that start on one worker**: the elastic controller
+  reaches the cores it needs in 2-4 s; a 5 s cell that starts on one
+  worker (1.15M req/s) averages below what eight reach (1.5-1.6M).
+* **1,000 connections** (61-75k vs 73-85k for C, Go, Rust, Bun and
+  Phoenix; p99 63-125 ms vs 19-72 ms). One busy loop carries 1,000
+  connections and the controller's probes to add a second moved every
+  connection there and back each back-off period (the logs show 512-1,000
+  descriptors passed per probe). Keeping a probe that would move 128 or
+  more connections unless the rate fell was tried: one interleaved round
+  gave 81k/71.6k req/s at 256/1,000 connections against 80k/80.7k, p99
+  11/19 ms against 8/25 ms, at 16.5-18.0 µs per request against 12.6-12.8
+  (it keeps two workers busy): not kept.
+* **On-demand workers (merged from master) and the first cell**: the
+  first p=1 cell of a run starts on one forked worker: `/` 70.4k req/s
+  with p99 10-21 ms after the merge, 99.9k and 2.0 ms before it, in runs
+  an hour apart.
+* **Unpipelined `/` and `/users/42`** (C, Go and Rust reach 104-121k
+  where Facet reaches 100-110k in the quieter run): the load generator
+  shares the 8 cores; Facet's CPU per request is the lowest after Bun's
+  (10.3-13.0 µs vs C's 11.6-12.9, Rust's 16.9-18.3, Go's 17.1-25.9).
+
+Earlier, as of Part 3:
 
 * **C, pipelined** (1.59M vs 1.71M req/s on `/json`; 1.84 vs 1.17 µs):
   Facet's user time per request (Request, controller, Response, the JSON
