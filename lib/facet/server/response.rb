@@ -343,6 +343,40 @@ module Facet
       code.to_i
     end
 
+    # The commonest response -- 200, no fields of its own, no cookies, kept
+    # alive, a plain/JSON/HTML body -- from a head block the event loop
+    # builds once a second (EventLoop#head_blocks: status line, Server and
+    # Date, the security headers, Content-Type, "Content-Length: "): one
+    # append instead of five. false: not that shape, use write_to.
+    #: (String, Array[String]) -> bool
+    def write_common_to(out, blocks)
+      return false unless @status == 200 && @headers.nil? && @set_cookies.nil?
+      ct = @content_type
+      i = if ct.equal?(CT_JSON) || ct == CT_JSON
+            1
+          elsif ct.equal?(CT_PLAIN) || ct == CT_PLAIN
+            0
+          elsif ct.equal?(CT_HTML) || ct == CT_HTML
+            2
+          else
+            -1
+          end
+      return false if i < 0
+      out << blocks[i]
+      b = @body
+      n = b.bytesize
+      out << (n < 4096 ? LENGTHS[n] : n.to_s)
+      out << "\r\n\r\n"
+      out << b
+      true
+    end
+
+    #: (String) -> Array[String]
+    def self.head_blocks(date)
+      sec = $facet_security_headers
+      [CT_PLAIN, CT_JSON, CT_HTML].map { |t| "HTTP/1.1 200 OK\r\n" + date + sec + "Content-Type: " + t + "\r\nContent-Length: " }
+    end
+
     # Serializes the response straight onto the connection's output buffer:
     # no intermediate header string, one append per field.
     #: (String, String, bool, bool) -> String

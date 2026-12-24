@@ -217,6 +217,9 @@ module Facet
       @pfd = -1
       @date = EventLoop.date_lines
       @date_sec = Time.now.to_i
+      @hb = [""] # head blocks (see head_blocks)
+      @hb_date = ""
+      @hb_sec = ""
       @worked = false # requests answered in the current second
       @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
       @quiet_secs = 0 # whole seconds without a request
@@ -266,6 +269,7 @@ module Facet
       @n_ws = 0 # WebSockets on this loop
       @work = 0 # requests, WebSocket messages and deliveries so far
       @cpu_last = 0
+      @cpu_used = 0 # this process's CPU time at the last tick (us)
       @wall_last = 0
       @el_epoch = -1
       @el_quiet_until = 0
@@ -541,7 +545,9 @@ module Facet
         if body.encoding == Encoding::BINARY && !body.ascii_only?
           response.body = body.dup.force_encoding(Encoding::UTF_8)
         end
-        response.write_to(out, @date, keep, req.head?)
+        unless keep && !req.head? && response.write_common_to(out, head_blocks)
+          response.write_to(out, @date, keep, req.head?)
+        end
         unless keep
           c.closing = true
           off = len
@@ -609,6 +615,19 @@ module Facet
       return unless out.equal?(@http_out)
       c.out = out.byteslice(off, total - off).to_s
       c.out_off = 0
+    end
+
+    # Response#write_common_to's head blocks, rebuilt with the Date line or
+    # when the security headers change.
+    #: () -> Array[String]
+    def head_blocks
+      hb = @hb
+      return hb if @hb_date.equal?(@date) && @hb_sec.equal?($facet_security_headers)
+      hb = Response.head_blocks(@date)
+      @hb = hb
+      @hb_date = @date
+      @hb_sec = $facet_security_headers
+      hb
     end
 
     def error_to(out, code)
@@ -1186,7 +1205,11 @@ module Facet
       load = dt > 0 && @wall_last > 0 ? 1000 - (waited - @cpu_last) / dt : 0
       load = 0 if load < 0
       @cpu_last = waited
+      used = ElasticNative.facet_cpu_us
+      cpu = dt > 0 && @wall_last > 0 ? (used - @cpu_used) / dt : 0
+      @cpu_used = used
       @wall_last = now
+      ElasticNative.facet_el_set_cpu($facet_el_base, $facet_hub_slot, cpu > 1000 ? 1000 : cpu)
       http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.facet_el_publish($facet_el_base, $facet_hub_slot, load, @n_ws, http, @work)
       # The first live worker decides how many are active.
