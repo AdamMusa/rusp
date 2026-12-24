@@ -240,62 +240,80 @@ module Facet
          that is not an integer) or a buffer is not live; -2 when a buffer
          stopped growing part way. */
       static long facet_sq_d3(const char *p) { return (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0'); }
+      extern char *facet_out_at(void *h);
+      extern char *facet_out_need(void *h, char *w, long more);
+      extern void facet_out_done(void *h, char *end);
+      extern char *facet_out_json(void *h, char *w, const char *src, long n);
+      static char *facet_sq_raw_at(void *h, char *w, const char *src, long n) {
+        if (!(w = facet_out_need(h, w, n))) return NULL;
+        memcpy(w, src, (size_t)n);
+        return w + n;
+      }
       long facet_sq_json_cells(const char *dst, long st, long o, const char *desc) {
         sqlite3_stmt *s = FACET_SQ_ST(st);
         void *dh = facet_out_handle(desc);
-        void *oh = facet_out_handle(dst);
-        if (!dh || !oh) return -1;
-        long olen = 0;
+        void *h = facet_out_handle(dst);
+        if (!dh || !h) return -1;
         long n = 0;
         const char *d = facet_str_bytes(dh, &n);
-        for (int pass = 0; pass < 2; pass++) {
-          long i = 0;
-          int skip = 0; /* depth inside a NULL 'o' */
-          while (i + 7 <= n) {
-            long kl = facet_sq_d3(d + i);
-            if (i + 3 + kl + 4 > n) return -1;
-            const char *key = d + i + 3;
-            int col = (int)(o + facet_sq_d3(d + i + 3 + kl));
-            char t = d[i + 3 + kl + 3];
-            i += 3 + kl + 4;
-            if (skip) {
-              if (t == 'o') skip++;
-              else if (t == 'e') skip--;
-              continue;
-            }
-            if (pass == 0) {
-              if (t == 'p' || t == 'b') {
-                int ty = sqlite3_column_type(s, col);
-                if (t == 'b' ? !(ty == 1 || ty == 5) : !(ty == 1 || ty == 3 || ty == 5)) return -1;
-              } else if (t == 'o' && sqlite3_column_type(s, col) == 5) skip = 1;
-              continue;
-            }
-            /* (each append may move the buffer: its bytes are looked up again) */
-            if (kl > 0 && facet_raw_append(facet_str_bytes(oh, &olen), key, kl) < 0) return -2;
-            switch (t) {
-              case 'p':
-                if (facet_sq_json_col(facet_str_bytes(oh, &olen), st, col) < 0) return -2;
-                break;
-              case 'b':
-                if (sqlite3_column_type(s, col) == 1) {
-                  int on = sqlite3_column_int64(s, col) != 0;
-                  if (facet_raw_append(facet_str_bytes(oh, &olen), on ? "true" : "false", on ? 4 : 5) < 0) return -2;
-                } else if (facet_raw_append(facet_str_bytes(oh, &olen), "null", 4) < 0) return -2;
-                break;
-              case 'o':
-                if (sqlite3_column_type(s, col) == 5) {
-                  if (facet_raw_append(facet_str_bytes(oh, &olen), "null", 4) < 0) return -2;
-                  skip = 1;
-                } else if (facet_raw_append(facet_str_bytes(oh, &olen), "{", 1) < 0) return -2;
-                break;
-              case 'e':
-                if (facet_raw_append(facet_str_bytes(oh, &olen), "}", 1) < 0) return -2;
-                break;
-              default:
-                break;
-            }
+        /* written at w, counted only at the end: a cell that needs the
+           generic path abandons the row with nothing written */
+        char *w = facet_out_at(h);
+        long i = 0;
+        int skip = 0; /* depth inside a NULL 'o' */
+        while (i + 7 <= n) {
+          long kl = facet_sq_d3(d + i);
+          if (i + 3 + kl + 4 > n) return -1;
+          const char *key = d + i + 3;
+          int col = (int)(o + facet_sq_d3(d + i + 3 + kl));
+          char t = d[i + 3 + kl + 3];
+          i += 3 + kl + 4;
+          if (skip) {
+            if (t == 'o') skip++;
+            else if (t == 'e') skip--;
+            continue;
+          }
+          if (kl > 0 && !(w = facet_sq_raw_at(h, w, key, kl))) return -1;
+          int ty = (t == 'r' || t == 'e') ? 0 : sqlite3_column_type(s, col);
+          switch (t) {
+            case 'p':
+            case 'b':
+              if (ty == 5) {
+                if (!(w = facet_sq_raw_at(h, w, "null", 4))) return -1;
+              } else if (ty == 1) {
+                long v = (long)sqlite3_column_int64(s, col);
+                if (t == 'b') {
+                  if (!(w = facet_sq_raw_at(h, w, v ? "true" : "false", v ? 4 : 5))) return -1;
+                } else {
+                  if (!(w = facet_out_need(h, w, 24))) return -1;
+                  char tmp[24]; int k = 0;
+                  unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+                  do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+                  if (v < 0) tmp[k++] = '-';
+                  while (k) *w++ = tmp[--k];
+                }
+              } else if (ty == 3 && t == 'p') {
+                const unsigned char *p = sqlite3_column_text(s, col);
+                long len = p ? facet_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
+                if (!(w = facet_out_json(h, w, p ? (const char *)p : "", len))) return -1;
+              } else {
+                return -1; /* a FLOAT or BLOB, a boolean that is not an integer */
+              }
+              break;
+            case 'o':
+              if (ty == 5) {
+                if (!(w = facet_sq_raw_at(h, w, "null", 4))) return -1;
+                skip = 1;
+              } else if (!(w = facet_sq_raw_at(h, w, "{", 1))) return -1;
+              break;
+            case 'e':
+              if (!(w = facet_sq_raw_at(h, w, "}", 1))) return -1;
+              break;
+            default:
+              break;
           }
         }
+        facet_out_done(h, w);
         return 0;
       }
       /* key (raw) then the column as JSON; -2 when the key is written but

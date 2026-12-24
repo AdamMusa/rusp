@@ -291,6 +291,53 @@ module Facet
         sp_String *h = (sp_String *)hv;
         facet_out_commit(h, (int64_t)(end - h->data));
       }
+      /* src (n bytes) as a JSON string literal at w (as
+         facet_json_str_append writes it), room made first; NULL when the
+         buffer cannot grow. */
+      char *facet_out_json(void *hv, char *w, const char *src, long n) {
+        sp_String *h = (sp_String *)hv;
+        const unsigned char *p = (const unsigned char *)src;
+        size_t len = (size_t)n;
+        size_t i = facet_json_next(p, 0, len);
+        if (!(w = facet_out_need(h, w, i == len ? n + 2 : n * 6 + 2))) return NULL;
+        *w++ = '"';
+        size_t from = 0;
+        static const char hex[] = "0123456789abcdef";
+        while (i < len) {
+          memcpy(w, src + from, i - from);
+          w += i - from;
+          unsigned char c = p[i];
+          if (c == 0xE2) {
+            if (i + 2 < len && p[i + 1] == 0x80 && (p[i + 2] == 0xA8 || p[i + 2] == 0xA9)) {
+              memcpy(w, p[i + 2] == 0xA8 ? "\\\\u2028" : "\\\\u2029", 6);
+              w += 6;
+              from = i + 3;
+            } else {
+              *w++ = (char)c;
+              from = i + 1;
+            }
+            i = facet_json_next(p, from, len);
+            continue;
+          }
+          *w++ = '\\\\';
+          switch (c) {
+            case '"': *w++ = '"'; break;
+            case '\\\\': *w++ = '\\\\'; break;
+            case '\\n': *w++ = 'n'; break;
+            case '\\r': *w++ = 'r'; break;
+            case '\\t': *w++ = 't'; break;
+            case '\\b': *w++ = 'b'; break;
+            case '\\f': *w++ = 'f'; break;
+            default: *w++ = 'u'; *w++ = '0'; *w++ = '0'; *w++ = hex[c >> 4]; *w++ = hex[c & 15]; break;
+          }
+          from = i + 1;
+          i = facet_json_next(p, from, len);
+        }
+        memcpy(w, src + from, len - from);
+        w += len - from;
+        *w++ = '"';
+        return w;
+      }
       /* The text of the String s (a live buffer: a compiled streamed row's
          loop invariant, already escaped) at w; NULL when s is not one. */
       char *facet_out_str(void *hv, char *w, const char *s) {
