@@ -238,6 +238,7 @@ module Facet
       # min_workers stops once idle; the supervisor forks it again when the
       # load needs it.
       @retire_at = $facet_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
+      @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
       @next_sweep = 0
@@ -771,25 +772,52 @@ module Facet
     end
 
     # Idle, holding no connection, and not one of the first min_workers:
-    # stop accepting (the others take over at once) and exit with
-    # Memory::RETIRE_STATUS; the supervisor does not restart it. (Decided
-    # here, between events, so no connection is accepted meanwhile.)
+    # the worker stops, in two steps a second apart. First it leaves the
+    # board (the others take over new connections at once) and stops
+    # listening; a worker that had picked it for an idle connection in the
+    # meantime may still pass one, which its own el_check hands on to the
+    # accepting workers. A second later, if it is still idle and holds
+    # nothing, it exits with Memory::RETIRE_STATUS, which the supervisor
+    # does not restart; otherwise it takes its place on the board again.
+    # (Decided here, between events: no connection is accepted meanwhile.)
     def retire_check(now)
-      return if @conns.size > (@hub ? 1 : 0) + (@inbox ? 1 : 0)
-      if @el
-        # Not while an accepting worker is busy: this one is the spare the
-        # supervisor keeps for the elastic controller to add (and would
-        # only fork again).
+      idle = @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+      if idle && @el
+        # Not the first spare while an accepting worker is busy: that one
+        # is the spare the supervisor keeps for the elastic controller to
+        # add (and would only fork again).
         base = $facet_el_base
+        me = $facet_hub_slot
+        acc = Elastic.acceptors(base)
         busy = false
-        Elastic.acceptors(base).each { |a| busy = true if ElasticNative.facet_el_load(base, a) >= Memory::BUSY }
-        return if busy
+        acc.each { |a| busy = true if a != me && ElasticNative.facet_el_load(base, a) >= Memory::BUSY }
+        if busy
+          j = 0
+          first = -1
+          while j < $facet_el_workers && first < 0
+            first = j if j != me && !acc.include?(j) && Elastic.available?(base, j)
+            j += 1
+          end
+          idle = false if first < 0 || first > me
+        end
+      end
+      if !idle
+        if @retiring
+          @retiring = false
+          ElasticNative.facet_el_set_accepting($facet_el_base, $facet_hub_slot, 1) if @el
+          el_leave_epoch($facet_hub_slot) if @el
+        end
+        return
+      end
+      unless @retiring
+        @retiring = true
+        el_leave if @el
+        listen(false)
+        return
       end
       Facet.log("on-demand: worker #{$facet_hub_slot} idle for #{@quiet_secs}s; stopping") if @el_verbose
       $facet_retired = true
       @accepting = false
-      el_leave if @el
-      Native.facet_watch(@pfd, @lfd, 4)
       @drain_deadline = now
     end
 
@@ -1870,7 +1898,10 @@ module Facet
       end
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms
-      @slot_pid[idx] = pid if idx != JOBS_IDX
+      if idx != JOBS_IDX
+        @slot_pid[idx] = pid
+        @grown_at = @starts[idx] # (on_demand_tick: give it a moment to join the board)
+      end
       Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})") unless @on_demand && idx >= @cfg.min_workers && idx != JOBS_IDX
     end
 
@@ -1890,12 +1921,17 @@ module Facet
       now = Native.facet_now_ms
       live = 0
       avail = 0
+      blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
       j = 0
       while j < n
         pid = @slot_pid[j]
         if pid != 0
           live += 1
-          avail += 1 if Elastic.available?(base, j) && ElasticNative.facet_el_ws(base, j) < Elastic::WS_FULL
+          if Elastic.available?(base, j) && ElasticNative.facet_el_ws(base, j) < Elastic::WS_FULL
+            avail += 1
+          elsif ElasticNative.facet_el_accepting(base, j) == 1
+            blocked += 1
+          end
         elsif ElasticNative.facet_el_inbox(base, j) >= 0 && Memory.facet_fd_wait(ElasticNative.facet_el_inbox(base, j), 0) == 1
           # Connections passed to a worker that stopped before reading them.
           spawn(j)
@@ -1918,7 +1954,8 @@ module Facet
       spare = avail > acc.size
       @sat_checks = sat && !spare ? @sat_checks + 1 : 0
       @busy_checks = busy && !spare ? @busy_checks + 1 : 0
-      @stuck_checks = avail == 0 && live > 0 ? @stuck_checks + 1 : 0
+      # (A worker off the board -- stopping, recycling, draining -- is not stuck.)
+      @stuck_checks = avail == 0 && blocked > 0 ? @stuck_checks + 1 : 0
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
       return if live >= n || settling

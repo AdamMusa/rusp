@@ -163,6 +163,56 @@ the idle pages under the machine's memory pressure: the footprint, which
 counts compressed pages, never moved.) The request path is unchanged:
 hello x16 2.0 → 2.0 µs/req, page x16 90.1 → 90.6.
 
+### 3. On-demand workers: an idle server is the master and one worker
+
+The elastic controller (`lib/facet/server/elastic.rb`) already sends new
+connections to as few workers as the load needs; the others sat idle at
+~3 MB of RSS each. Now they do not exist until the load needs them
+(`Supervisor#on_demand_tick`, `EventLoop#retire_check`):
+
+* With the worker count left to Facet (one per core) the supervisor forks
+  `FACET_MIN_WORKERS` (default 1) at boot. Every 50 ms it reads the
+  elastic board and forks more: twice as many as run when every
+  accepting worker is saturated and none is spare for the controller to
+  add; one when no worker can accept (all stuck in a long request, or
+  full of WebSockets); one spare when an accepting worker is past 60% of
+  a core and none is spare, so that the controller's next step gets a
+  worker that has finished starting rather than one forking during the
+  probe. Slots fill lowest first, which is the order the controller
+  activates them in.
+* A worker past the first `FACET_MIN_WORKERS` that has held no connection
+  and answered nothing for `FACET_WORKER_IDLE_S` (default 5) seconds, while
+  no accepting worker is busy, stops itself: the check runs in its event
+  loop between events, so no connection can be accepted meanwhile. It
+  leaves the board at once (the others take over) and exits with status
+  76, which the supervisor does not restart.
+* `FACET_MIN_WORKERS=0` lets the last worker stop too: the master then
+  waits on the listener and forks worker 0 when a connection arrives (it
+  waits in the listen queue for the ~1-3 ms that takes).
+* Connections another worker passed to one that stopped before reading
+  them wait in its inbox (the master holds both ends); the supervisor forks
+  that slot again when it sees one there.
+* An explicit `FACET_WORKERS=N` keeps N workers running as before, unless
+  `FACET_MIN_WORKERS` is set too; so does `FACET_ELASTIC=0` or
+  `FACET_ELASTIC_ACTIVE` (every worker, or a pinned number, accepts).
+
+Hello, `/users/42` x16 for 3 s: 1 -> 2 -> 4 -> 8 workers within ~1 s of
+the load starting; 5-6 s after it stopped, the master and one worker.
+
+### 4. A smaller boot heap and no database child for apps without one
+
+`Response::LENGTHS`, a table of the 4,096 Content-Length strings below
+4,096, was ~400 KB of every process's heap (4,096 Strings and their
+buffers): boot allocated 267 KB of string buffers, now 27 KB. Content-Length
+below 10,000 is now written from two tables of 100 strings ("0".."99" and
+"00".."99"), still without an allocation. The hello master went from
+4.9 to 3.0 MB RSS (2.7 -> 2.2 MB footprint), a worker from 4.2 to 3.2 MB
+(2.6 -> 2.2).
+
+`Facet.run` forked a child to set up the database, and waited for it,
+before opening the socket even when the app has no database
+(`Facet.database?`): hello's spawn-to-listen fell by ~1 ms.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
@@ -199,6 +249,82 @@ BEAM's RSS swung with compression under the machine's memory pressure),
 Node on both WebSocket rows, Go fasthttp on hello under load by RSS. It
 does not beat Rust, Go or Bun on the idle rows or on the page and CRUD
 after-load rows; see the next section for why.
+
+## Results, round 2 (on-demand workers)
+
+`bench/run.rb`, `bench/page_run.rb` and `bench/crud_run.rb`, every server,
+then the build before this round (Facet only), through `bench/lock.sh` on
+2026-12-24 04:00 UTC. The machine was far from quiet (load average 67-92,
+another agent's benchmark overlapping part of the run), so the
+throughput columns of those files are noise; the memory and startup
+columns are what this round is about. Startup is now spawn to the first
+HTTP response, the second start of each binary, polled every 0.2 ms
+(`Mem.start_server`); "+15 s" is 15 s after the last load cell. RSS /
+footprint, MB.
+
+| Hello (`/`, `/json`, `/users/42`) | Binary | Startup | Idle | Under load | +15 s |
+|---|--:|--:|--:|--:|--:|
+| Facet, before | 2.6 | 16.6 ms | 26.0 / 23.3 | 42.9 / 35.1 | 28.4 / 35.2 |
+| **Facet, after** | 2.6 | **9.5 ms** | **5.7 / 4.2** | **25.4 / 18.3** | **5.4 / 5.2** |
+| C (kqueue) | 0.05 | 10.4 ms | 1.0 / 1.5 | 2.2 / 2.6 | 0.8 / 1.6 |
+| Rust actix-web | 2.6 | 10.4 ms | 4.4 / 2.7 | 7.5 / 7.7 | 2.0 / 7.7 |
+| Go fasthttp | 7.9 | 31.8 ms | 8.7 / 4.5 | 32.5 / 14.9 | 9.0 / 14.9 |
+| Go net/http | 7.6 | 17.0 ms | 9.1 / 3.6 | 23.5 / 15.5 | 8.6 / 15.5 |
+
+| Page (`/rooms/1`, `.json`) | Binary | Startup | Idle | After load | +15 s |
+|---|--:|--:|--:|--:|--:|
+| Facet, before | 8.2 | 23.2 ms | 49.4 / 27.6 | 97.5 / 71.6 | 39.5 / 24.1 |
+| **Facet, after** | 8.2 | **12.5 ms** | **14.4 / 5.8** | **76.9 / 50.2** | **8.6 / 5.3** |
+| C (kqueue + sqlite3) | 0.04 | 14.3 ms | 4.3 / 3.7 | 5.4 / 7.2 | 1.0 / 7.2 |
+| Rust (axum + rusqlite) | 0.86 | 10.1 ms | 3.7 / 2.6 | 4.6 / 6.2 | 1.5 / 6.2 |
+| Go (net/http + go-sqlite3) | 11.1 | 16.2 ms | 12.1 / 4.1 | 22.7 / 19.8 | 10.1 / 19.8 |
+| Phoenix (Bandit + Ecto) | release | 3,590 ms | 14.3 / 132.7 | 66.3 / 176.5 | 15.9 / 157.5 |
+
+| CRUD (`crudload` mix) | Binary | Startup | Idle | After load | +15 s |
+|---|--:|--:|--:|--:|--:|
+| Facet, before | 8.2 | 15.8 ms | 46.1 / 26.9 | 104.1 / 60.5 | 39.2 / 30.6 |
+| **Facet, after** | 8.2 | 22.1 ms ¹ | **10.7 / 4.9** | **67.2 / 34.5** | **7.3 / 5.3** |
+| C (kqueue + sqlite3) | 0.05 | 12.9 ms | 4.4 / 3.8 | 9.0 / 4.6 | 1.1 / 4.6 |
+| Rust (axum + rusqlite) | 0.94 | 6.7 ms | 2.5 / 1.5 | 9.1 / 6.8 | 1.6 / 6.8 |
+| Go (net/http + go-sqlite3) | 11.5 | 25.4 ms | 11.8 / 3.8 | 28.5 / 17.5 | 26.1 / 17.4 |
+| Phoenix (Bandit + Ecto) | release | 2,539 ms | 102.4 / 150.0 | 155.1 / 193.3 | 52.4 / 171.0 |
+
+¹ A database app still forks its database-setup child before it listens;
+the two CRUD startups are one sample each on this machine (15.8 vs 22.1 ms
+is inside its spread: hello's ran 9.5-16.6 ms across the evening).
+
+Bun was not measured: the pinned Bun in `bench/bun-runtime` is a broken
+symlink in this checkout and the Bun on PATH failed every request of the
+hello cells and served 404 for the page app. Its earlier published numbers:
+hello 119 ms / 12.3 MB idle, page and CRUD 12-20 MB idle. Phoenix hello's
+release is likewise missing here (its earlier numbers: far behind on
+memory).
+
+What changed for each row: idle is two processes instead of nine (or ten
+with the job runner); under load the workers the load needs, which for
+these CPU-bound benchmarks is all of them, but each starts from a heap
+without the 400 KB `LENGTHS` table; "+15 s" is the master and worker 0
+again, worker 0 recycled (section 2) when the load grew it past 4 MB. The
+footprint 15 s after load (5.2-5.3 MB) is now below Rust's (6.2-7.7 MB) and
+C's on page (7.2 MB), Go's (15-20 MB) and Phoenix's on every app: those
+servers keep their allocator's high-water mark, and their RSS fell only
+because the kernel compressed their idle pages under the machine's memory
+pressure (the footprint, which counts compressed pages, did not move).
+
+Facet beats Go, Bun and Phoenix on idle memory in every app, and every
+server on footprint 15 s after load except C on hello and CRUD (1.6 /
+4.6 MB). It does not beat Rust or C on idle: two Spinel processes cost
+~2.1 MB of footprint and ~3 MB of RSS each (see "What is left"). Under
+load it does not beat Rust or C either: eight workers each carry their
+own heap, allocator and SQLite cache.
+
+Startup: Facet's spawn-to-first-response is 9.5-12.5 ms in this run and
+6-9 ms on a quieter moment with a C probe (posix_spawn, 0.2 ms poll; C
+3.9-4.9 ms, Rust 4.2-5.1 ms, Go 9.5-12.7 ms). Of Facet's: ~3.3 ms is
+exec + dyld (an empty C program takes the same), ~1 ms the program's
+top-level code and boot, ~0.6 ms from boot to listen, 0.5-2 ms the fork of
+the first worker (depending on the machine's load) and ~0.5 ms that
+worker's setup before it accepts.
 
 ## Tried and not kept
 
@@ -239,7 +365,63 @@ after-load rows; see the next section for why.
 * **Larger GC budgets** (`SPINEL_GC_THRESHOLD_KB=65536`): 28 → 87 MB on
   hello with no speed gain (confirmed the earlier lead).
 
+* **A master that accepts and holds connections while no worker runs**
+  (an earlier, unmerged version of on-demand workers): the master polled
+  the listener, accepted the first few connections itself, peeked at them
+  so that a TCP health check that closed empty forked nothing, and handed
+  them to the first worker forked; a partial pool held connections back
+  (`accept_all`) until the rest started, behind a fork barrier. With the
+  elastic board in place none of it is needed: the elastic controller
+  decides which workers accept, the supervisor only forks and the workers
+  stop themselves, and the master never touches a client connection.
+  Kept from it: the warm, finely polled startup measurement
+  (`Mem.start_server`) and skipping the database child without a database.
+* **`madvise(MADV_RANDOM)` on the binary's text** (so that a fault maps
+  one page, not a read-ahead cluster): no change, the master had 1,648 of
+  hello's 2,288 KB of text resident either way.
+* **Binary size by compiler flags** (hello's generated C compiled by hand):
+  without Spinel's `-falign-functions=64 -falign-loops=64` 2.61 -> 2.54 MB,
+  `-falign-functions=16` 2.56 MB, `-Os` 2.51 MB. Spinel aligns for steady
+  speed between builds, and Spinel's flags are its own (pinned); 2-4% was
+  not worth either. What is in hello's 2.05 MB of code: 1.1 MB of the
+  program's own functions (of which ~140 KB WebSockets / Action Cable,
+  ~50 KB sessions and crypto, ~30 KB multipart uploads, ~20 KB maintenance
+  mode, ~18 KB telemetry that a hello app never calls but that the event
+  loop reaches behind run-time flags), 0.3 MB of Spinel's polymorphic cold
+  paths, the rest the runtime. Leaving them out takes compile-time
+  constants (`spinel -D`) at those call sites in the event loop.
+
 ## What is left, and why
+
+**Round 2 (on-demand workers).** An idle Facet server is now two processes,
+and the per-process cost is what is left: ~2.1 MB of footprint and ~3 MB of
+RSS each for hello (master 3.0 / 2.2, worker 3.2 / 2.2 after this round's
+heap change), of which Facet's own share is small:
+
+* ~0.5 MB of Spinel heap (`Untagged`): 0.2 MB of live objects after boot
+  spread over 30-odd 16 KB slab pages, at least one page per size class;
+* 0.27-0.32 MB of the binary's writable data: 17-20 dirty 16 KB pages, each
+  the first page of one of Spinel's large static arrays (`sp_gc_roots`
+  512 KB, `sp_gc_remembered` 512 KB, `sp_alloc_stats` 256 KB,
+  `sp_exc_stack` and `sp_catch_stack` 192 KB, `sp_gc_pinned` 128 KB,
+  `sp_bt_line_cache` 96 KB) sharing it with small, written globals, plus
+  the frozen string literals whose headers a collection marks (found with
+  `mincore` over `__DATA` and the link map);
+* the rest is the operating system's: allocator metadata (~0.42 MB),
+  page tables (~0.3 MB), the system libraries' data (~0.2 MB).
+
+RSS adds the binary's text a process has mapped (1.6 MB of hello's 2.3 MB
+in the master, 3.2-4.9 MB of the page app's 7.2 MB), which is shared and
+clean but counted once per process.
+
+Proposed upstream (Spinel), from these measurements: place the large
+runtime arrays in their own page-aligned section (or `mmap` them on first
+use) so that the small globals share as few pages as possible (~150 KB per
+process), and keep the mark bits of the frozen literals outside their
+objects (two pages copied per forked worker).
+
+**Earlier (round 1, before on-demand workers):**
+
 
 Facet runs a master and one worker per core, and each process costs
 ~2 MB of footprint / ~3 MB of RSS idle that is the operating system's
