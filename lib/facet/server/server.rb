@@ -567,6 +567,7 @@ module Facet
       if sec != @date_sec
         @date_sec = sec
         @date = EventLoop.date_lines
+        @app.tick(sec) # once a second: maintenance mode (facet/support/maintenance)
         @quiet_secs = @worked ? 0 : @quiet_secs + 1
         if @worked
           @worked = false

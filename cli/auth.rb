@@ -1,0 +1,824 @@
+# Authentication generators (see docs/app-services.md, "Authentication"):
+#
+#   facet generate authentication     users, sessions, sign up/in/out, remember me,
+#                                     email confirmation, password reset, TOTP
+#                                     two-factor with recovery codes, rate limits
+#   facet generate oauth github google   "Sign in with ..." (Facet::OAuth) on top of it
+#
+# Everything is written into the app as ordinary code the developer owns
+# (Rails 8 / phx.gen.auth style), compiled like the rest of the app.
+module FacetCLI
+  AUTH_ROUTES = "  get \"/sign_up\", to: \"registrations#new\", as: \"sign_up\"\n" \
+                "  post \"/sign_up\", to: \"registrations#create\"\n" \
+                "  get \"/sign_in\", to: \"sessions#new\", as: \"sign_in\"\n" \
+                "  post \"/sign_in\", to: \"sessions#create\"\n" \
+                "  delete \"/sign_out\", to: \"sessions#destroy\", as: \"sign_out\"\n" \
+                "  get \"/passwords/new\", to: \"passwords#new\", as: \"new_password\"\n" \
+                "  post \"/passwords\", to: \"passwords#create\"\n" \
+                "  get \"/passwords/:token/edit\", to: \"passwords#edit\", as: \"edit_password\"\n" \
+                "  patch \"/passwords/:token\", to: \"passwords#update\"\n" \
+                "  get \"/confirmations/new\", to: \"confirmations#new\", as: \"new_confirmation\"\n" \
+                "  post \"/confirmations\", to: \"confirmations#create\"\n" \
+                "  get \"/confirmations/:token\", to: \"confirmations#show\", as: \"confirmation\"\n" \
+                "  get \"/two_factor\", to: \"two_factor#show\", as: \"two_factor\"\n" \
+                "  post \"/two_factor\", to: \"two_factor#create\"\n" \
+                "  delete \"/two_factor\", to: \"two_factor#destroy\"\n" \
+                "  post \"/two_factor/recovery_codes\", to: \"two_factor#regenerate\", as: \"two_factor_recovery_codes\"\n" \
+                "  get \"/two_factor/challenge\", to: \"two_factor#challenge\", as: \"two_factor_challenge\"\n" \
+                "  post \"/two_factor/challenge\", to: \"two_factor#verify\"\n"
+
+  def self.gen_authentication
+    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    if File.exist?("app/models/user.rb")
+      say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
+          "              otp_secret, otp_required, otp_last_step and otp_recovery_codes columns)"
+    else
+      v = migration_version
+      write("db/migrate/#{v}_create_users.rb", <<~RUBY)
+        Facet.migration #{v}, "create users" do
+          create_table :users do |t|
+            t.string :email, null: false
+            t.string :password_digest, null: false
+            t.datetime :email_confirmed_at
+            t.string :otp_secret
+            t.boolean :otp_required, null: false, default: false
+            t.integer :otp_last_step, null: false, default: 0
+            t.text :otp_recovery_codes
+            t.timestamps
+          end
+          add_index :users, :email, unique: true
+        end
+      RUBY
+      write("app/models/user.rb", AUTH_USER_MODEL)
+    end
+    v = migration_version
+    write("db/migrate/#{v}_create_sessions.rb", <<~RUBY)
+      Facet.migration #{v}, "create sessions" do
+        create_table :sessions do |t|
+          t.references :user
+          t.string :token, null: false
+          t.string :ip_address
+          t.string :user_agent
+          t.timestamps
+        end
+        add_index :sessions, :token, unique: true
+      end
+    RUBY
+    write("app/models/session.rb", <<~'RUBY')
+      # A signed-in browser. The cookie holds a signed random token; deleting
+      # the row signs that browser out.
+      class Session < ApplicationRecord
+        belongs_to :user
+      end
+    RUBY
+    write("app/controllers/concerns/authentication.rb", AUTH_CONCERN)
+    src = File.read("app/controllers/application_controller.rb")
+    unless src.include?("include Authentication")
+      src = src.sub(/(class ApplicationController < [\w:]+\n)/) { |m| m + "  include Authentication\n" }
+      File.write("app/controllers/application_controller.rb", src)
+      say "      update  app/controllers/application_controller.rb (include Authentication)"
+    end
+    write("app/controllers/sessions_controller.rb", AUTH_SESSIONS_CONTROLLER)
+    write("app/controllers/registrations_controller.rb", AUTH_REGISTRATIONS_CONTROLLER)
+    write("app/controllers/passwords_controller.rb", AUTH_PASSWORDS_CONTROLLER)
+    write("app/controllers/confirmations_controller.rb", AUTH_CONFIRMATIONS_CONTROLLER)
+    write("app/controllers/two_factor_controller.rb", AUTH_TWO_FACTOR_CONTROLLER)
+    write("app/mailers/authentication_mailer.rb", AUTH_MAILER)
+    write("app/views/sessions/new.html.erb", AUTH_VIEW_SIGN_IN)
+    write("app/views/registrations/new.html.erb", AUTH_VIEW_SIGN_UP)
+    write("app/views/passwords/new.html.erb", AUTH_VIEW_PASSWORD_NEW)
+    write("app/views/passwords/edit.html.erb", AUTH_VIEW_PASSWORD_EDIT)
+    write("app/views/confirmations/new.html.erb", AUTH_VIEW_CONFIRMATION_NEW)
+    write("app/views/two_factor/show.html.erb", AUTH_VIEW_TWO_FACTOR_SHOW)
+    write("app/views/two_factor/recovery_codes.html.erb", AUTH_VIEW_RECOVERY_CODES)
+    write("app/views/two_factor/challenge.html.erb", AUTH_VIEW_CHALLENGE)
+    if Dir.exist?("test")
+      write("test/integration/authentication_test.rb", AUTH_TEST)
+    end
+    add_route(AUTH_ROUTES)
+    say "\nAuthentication added: sign up, sign in (remember me, rate limited), email confirmation,\n" \
+        "password reset and two-factor sign-in (/two_factor). Protect a controller with\n" \
+        "`before_action :require_authentication` (or :require_confirmed_email); `current_user`\n" \
+        "works in actions and views. Set FACET_HOST in production (the host mailed links use).\n" \
+        "Run `facet build`."
+  end
+
+  AUTH_USER_MODEL = <<~'RUBY'
+    class User < ApplicationRecord
+      include Facet::SecurePassword
+      has_many :sessions, dependent: :destroy
+      encrypts :otp_secret
+
+      validates :email, presence: true, uniqueness: true, format: { with: /\A[^@\s]+@[^@\s]+\z/ }
+      validate :password_is_acceptable
+      before_validation :normalize_email
+
+      PASSWORD_RESET_TTL = 15 * 60
+      EMAIL_CONFIRMATION_TTL = 3 * 24 * 3600
+
+      # A signed, expiring token for a password reset link. It is bound to
+      # the password digest, so it stops working once used.
+      def password_reset_token(expires_in = PASSWORD_RESET_TTL)
+        auth_token("password_reset", expires_in)
+      end
+
+      def self.find_by_password_reset_token(token)
+        find_by_auth_token("password_reset", token)
+      end
+
+      # A signed, expiring token for the email confirmation link, bound to
+      # the address (changing it invalidates older links).
+      def email_confirmation_token(expires_in = EMAIL_CONFIRMATION_TTL)
+        auth_token("email_confirmation", expires_in)
+      end
+
+      def self.find_by_email_confirmation_token(token)
+        find_by_auth_token("email_confirmation", token)
+      end
+
+      def email_confirmed?
+        !email_confirmed_at.nil? && !email_confirmed_at.to_s.empty?
+      end
+
+      def confirm_email!
+        update_column(:email_confirmed_at, Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")) unless email_confirmed?
+      end
+
+      def two_factor_enabled?
+        otp_required == true
+      end
+
+      # "<id>.<expiry>.<hmac>": the HMAC covers the purpose, the id, the
+      # expiry and the value the token is bound to.
+      def auth_token(purpose, expires_in)
+        data = "#{id}.#{Time.now.to_i + expires_in}"
+        data + "." + User.auth_token_mac(purpose, data, auth_token_binding(purpose))
+      end
+
+      def auth_token_binding(purpose)
+        purpose == "email_confirmation" ? email.to_s : password_digest.to_s
+      end
+
+      def self.find_by_auth_token(purpose, token)
+        parts = token.to_s.split(".")
+        return nil unless parts.size == 3
+        return nil if parts[1].to_i < Time.now.to_i
+        user = find_by(id: parts[0].to_i)
+        return nil if user.nil?
+        data = parts[0].to_s + "." + parts[1].to_s
+        Facet.secure_compare(parts[2].to_s, auth_token_mac(purpose, data, user.auth_token_binding(purpose))) ? user : nil
+      end
+
+      def self.auth_token_mac(purpose, data, binding)
+        Facet.hmac_sha256_hex(Facet.secret, purpose + "|" + data + "|" + binding)
+      end
+
+      private
+
+      def normalize_email
+        self.email = email.to_s.strip.downcase
+      end
+
+      def password_is_acceptable
+        plain = @password_plain
+        if plain.nil?
+          errors.add(:password, "can't be blank") if password_digest.to_s.empty?
+          return
+        end
+        errors.add(:password, "is too short (minimum is 8 characters)") if plain.length < 8
+        conf = read_attribute("password_confirmation")
+        errors.add(:password_confirmation, "doesn't match Password") if !conf.nil? && conf.to_s != plain
+      end
+    end
+  RUBY
+
+  AUTH_CONCERN = <<~'RUBY'
+    # Included in ApplicationController by `facet generate authentication`.
+    #
+    #   before_action :require_authentication            # signed in
+    #   before_action :require_confirmed_email           # signed in, address confirmed
+    #   current_user / authenticated?                    # actions and views
+    module Authentication
+      SESSION_COOKIE = "session_token"
+      SESSION_TTL = 60 * 60 * 24 * 30       # a session row lives at most this long
+      TWO_FACTOR_WINDOW = 5 * 60            # between the password and the code
+
+      def current_session
+        return @current_session if @current_session_loaded
+        @current_session_loaded = true
+        raw = cookies.signed_get(SESSION_COOKIE)
+        # (decoded as binary; SQLite would compare a binary bind as a BLOB)
+        token = raw.nil? ? "" : raw.dup.force_encoding(Encoding::UTF_8)
+        s = token.empty? ? nil : Session.find_by(token: token)
+        if s
+          born = Facet.to_utc_time(s.created_at)
+          if born && Time.now.to_i - born.to_i > SESSION_TTL
+            s.destroy
+            s = nil
+          end
+        end
+        @current_session = s
+      end
+
+      def current_user
+        return @current_user if @current_user_loaded
+        @current_user_loaded = true
+        s = current_session
+        @current_user = s.nil? ? nil : User.find_by(id: s.user_id)
+      end
+
+      def authenticated?
+        !current_user.nil?
+      end
+
+      def require_authentication
+        return if authenticated?
+        session[:return_to] = request.target if request.get?
+        redirect_to "/sign_in", alert: "Please sign in first."
+      end
+
+      def require_confirmed_email
+        return require_authentication unless authenticated?
+        return if current_user.email_confirmed?
+        redirect_to "/confirmations/new", alert: "Please confirm your email address first."
+      end
+
+      def after_authentication_url
+        url = session[:return_to]
+        session.delete(:return_to)
+        url.nil? || url.empty? ? "/" : url
+      end
+
+      # remember: true keeps the browser signed in for SESSION_TTL; otherwise
+      # the cookie ends with the browser session.
+      def start_new_session_for(user, remember: false)
+        s = Session.create(user_id: user.id, token: SecureRandom.urlsafe_base64(32),
+                           ip_address: request.remote_ip, user_agent: request["user-agent"].to_s[0, 255])
+        if remember
+          cookies.signed_set(SESSION_COOKIE, s.token.to_s, httponly: true, same_site: "Lax", expires_in: SESSION_TTL,
+                             secure: request.ssl?)
+        else
+          cookies.signed_set(SESSION_COOKIE, s.token.to_s, httponly: true, same_site: "Lax", secure: request.ssl?)
+        end
+        session[:_csrf_token] = nil # a fresh CSRF token for the new identity
+        @current_session = s
+        @current_session_loaded = true
+        @current_user = user
+        @current_user_loaded = true
+        s
+      end
+
+      def terminate_session
+        s = current_session
+        s.destroy if s
+        cookies.delete(SESSION_COOKIE)
+        @current_session = nil
+        @current_user = nil
+      end
+
+      # Password checked, code still to come (two-factor sign-in).
+      def start_two_factor_challenge(user, remember)
+        session[:otp_user_id] = user.id.to_s
+        session[:otp_started_at] = Time.now.to_i.to_s
+        session[:otp_remember] = remember ? "1" : "0"
+      end
+
+      def two_factor_pending_user
+        id = session[:otp_user_id].to_s
+        return nil if id.empty?
+        return nil if Time.now.to_i - session[:otp_started_at].to_i > TWO_FACTOR_WINDOW
+        User.find_by(id: id.to_i)
+      end
+
+      def clear_two_factor_challenge
+        session.delete(:otp_user_id)
+        session.delete(:otp_started_at)
+        session.delete(:otp_remember)
+      end
+
+      # Absolute URL for mailed links: FACET_HOST (set it in production, so a
+      # forged Host header cannot redirect them), else this request's host.
+      def auth_url(path)
+        h = ENV["FACET_HOST"].to_s
+        return request.base_url + path if h.empty?
+        (h.start_with?("http://") || h.start_with?("https://") ? h : "https://" + h) + path
+      end
+
+      def send_email_confirmation(user)
+        AuthenticationMailer.new.email_confirmation(user, auth_url("/confirmations/#{user.email_confirmation_token}")).deliver_later
+      end
+    end
+  RUBY
+
+  AUTH_SESSIONS_CONTROLLER = <<~'RUBY'
+    class SessionsController < ApplicationController
+      rate_limit to: 10, within: 180, only: [:create]
+
+      def new
+      end
+
+      def create
+        user = User.find_by(email: params[:email].to_s.strip.downcase)
+        if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
+          remember = params[:remember_me].to_s == "1"
+          if user.two_factor_enabled?
+            start_two_factor_challenge(user, remember)
+            redirect_to "/two_factor/challenge"
+          else
+            start_new_session_for(user, remember: remember)
+            redirect_to after_authentication_url, notice: "Signed in."
+          end
+        else
+          @error = "Try another email address or password."
+          render :new, status: :unprocessable_entity
+        end
+      end
+
+      def destroy
+        terminate_session
+        redirect_to "/sign_in", notice: "Signed out.", status: :see_other
+      end
+    end
+  RUBY
+
+  AUTH_REGISTRATIONS_CONTROLLER = <<~'RUBY'
+    class RegistrationsController < ApplicationController
+      rate_limit to: 10, within: 180, only: [:create]
+
+      def new
+        @user = User.new
+      end
+
+      def create
+        @user = User.new(params.require(:user).permit(:email, :password, :password_confirmation))
+        if @user.save
+          send_email_confirmation(@user)
+          start_new_session_for(@user)
+          redirect_to "/", notice: "Welcome! We sent you a link to confirm your email address."
+        else
+          render :new, status: :unprocessable_entity
+        end
+      end
+    end
+  RUBY
+
+  AUTH_PASSWORDS_CONTROLLER = <<~'RUBY'
+    class PasswordsController < ApplicationController
+      rate_limit to: 10, within: 180, only: [:create, :update]
+
+      def new
+      end
+
+      def create
+        user = User.find_by(email: params[:email].to_s.strip.downcase)
+        if user
+          AuthenticationMailer.new.password_reset(user, auth_url("/passwords/#{user.password_reset_token}/edit")).deliver_later
+        end
+        redirect_to "/sign_in", notice: "Password reset instructions sent (if a user with that email address exists)."
+      end
+
+      def edit
+        @token = params[:token].to_s
+        if User.find_by_password_reset_token(@token).nil?
+          redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
+        end
+      end
+
+      def update
+        @token = params[:token].to_s
+        user = User.find_by_password_reset_token(@token)
+        if user.nil?
+          redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
+          return
+        end
+        user.password = params[:password].to_s
+        user.write_attribute("password_confirmation", params[:password_confirmation].to_s)
+        if user.save
+          user.confirm_email! # the link proved the address
+          user.sessions.destroy_all # signed out everywhere
+          redirect_to "/sign_in", notice: "Password has been reset.", status: :see_other
+        else
+          @error = user.errors.full_messages.join(", ")
+          render :edit, status: :unprocessable_entity
+        end
+      end
+    end
+  RUBY
+
+  AUTH_CONFIRMATIONS_CONTROLLER = <<~'RUBY'
+    # Email confirmation (Laravel's MustVerifyEmail): the link mailed at sign
+    # up, a page to ask for another, and `require_confirmed_email` (in
+    # concerns/authentication.rb) to keep unconfirmed users out of a page.
+    class ConfirmationsController < ApplicationController
+      before_action :require_authentication, only: [:new, :create]
+      rate_limit to: 5, within: 600, only: [:create]
+
+      def new
+      end
+
+      def create
+        if current_user.email_confirmed?
+          redirect_to "/", notice: "Your email address is already confirmed."
+        else
+          send_email_confirmation(current_user)
+          redirect_to "/confirmations/new", notice: "We sent you a new confirmation link."
+        end
+      end
+
+      def show
+        user = User.find_by_email_confirmation_token(params[:token].to_s)
+        if user.nil?
+          redirect_to "/", alert: "That confirmation link is invalid or has expired."
+        else
+          user.confirm_email!
+          redirect_to "/", notice: "Thanks! Your email address is confirmed."
+        end
+      end
+    end
+  RUBY
+
+  AUTH_TWO_FACTOR_CONTROLLER = <<~'RUBY'
+    # Two-factor sign-in with an authenticator app (TOTP, RFC 6238) and
+    # single-use recovery codes.
+    #
+    #   GET    /two_factor               set up (secret + otpauth link) or manage
+    #   POST   /two_factor               turn on: the first code proves the app has the secret
+    #   DELETE /two_factor               turn off (asks for the password)
+    #   POST   /two_factor/recovery_codes  new recovery codes
+    #   GET    /two_factor/challenge     after the password, at sign in
+    #   POST   /two_factor/challenge     the code (or a recovery code)
+    class TwoFactorController < ApplicationController
+      ISSUER = "Facet"
+      before_action :require_authentication, except: [:challenge, :verify]
+      rate_limit to: 10, within: 180, only: [:create, :verify, :destroy]
+
+      def show
+        @user = current_user
+        unless @user.two_factor_enabled?
+          if @user.otp_secret.to_s.empty?
+            @user.update_column(:otp_secret, Facet::TOTP.random_secret)
+            @user.reload
+          end
+          @secret = @user.otp_secret.to_s
+          @uri = Facet::TOTP.provisioning_uri(@secret, @user.email.to_s, issuer: ISSUER)
+          @qr = Facet::QRCode.svg(@uri)
+        end
+        @remaining = Facet::TOTP.remaining_codes(@user.otp_recovery_codes.to_s)
+      end
+
+      def create
+        user = current_user
+        step = Facet::TOTP.verify(user.otp_secret.to_s, params[:code].to_s)
+        if step.nil?
+          redirect_to "/two_factor", alert: "That code didn't match. Check your authenticator app's clock and try again."
+          return
+        end
+        @codes = Facet::TOTP.recovery_codes
+        user.update_columns(otp_required: true, otp_last_step: step, otp_recovery_codes: Facet::TOTP.digest_codes(@codes))
+        flash.now[:notice] = "Two-factor sign-in is on."
+        render :recovery_codes
+      end
+
+      def regenerate
+        user = current_user
+        unless user.two_factor_enabled?
+          redirect_to "/two_factor"
+          return
+        end
+        @codes = Facet::TOTP.recovery_codes
+        user.update_column(:otp_recovery_codes, Facet::TOTP.digest_codes(@codes))
+        render :recovery_codes
+      end
+
+      def destroy
+        user = current_user
+        if user.authenticate(params[:password].to_s)
+          user.update_columns(otp_required: false, otp_secret: nil, otp_last_step: 0, otp_recovery_codes: nil)
+          redirect_to "/two_factor", notice: "Two-factor sign-in is off.", status: :see_other
+        else
+          redirect_to "/two_factor", alert: "Wrong password.", status: :see_other
+        end
+      end
+
+      def challenge
+        redirect_to "/sign_in", alert: "Please sign in first." if two_factor_pending_user.nil?
+      end
+
+      def verify
+        user = two_factor_pending_user
+        if user.nil?
+          redirect_to "/sign_in", alert: "Please sign in again."
+          return
+        end
+        code = params[:code].to_s.strip
+        ok = false
+        step = Facet::TOTP.verify(user.otp_secret.to_s, code, after: user.otp_last_step.to_i)
+        if step
+          user.update_column(:otp_last_step, step)
+          ok = true
+        else
+          rest = Facet::TOTP.use_recovery_code(user.otp_recovery_codes.to_s, code)
+          if rest
+            user.update_column(:otp_recovery_codes, rest)
+            ok = true
+          end
+        end
+        if ok
+          remember = session[:otp_remember].to_s == "1"
+          clear_two_factor_challenge
+          start_new_session_for(user, remember: remember)
+          redirect_to after_authentication_url, notice: "Signed in."
+        else
+          @error = "That code didn't work."
+          render :challenge, status: :unprocessable_entity
+        end
+      end
+    end
+  RUBY
+
+  AUTH_MAILER = <<~'RUBY'
+    class AuthenticationMailer < Facet::Mailer
+      default from: "noreply@example.com"
+
+      def password_reset(user, url)
+        mail to: user.email, subject: "Reset your password",
+             body: "You can reset your password within the next 15 minutes on this page:\n\n#{url}\n\n" \
+                   "If you didn't request a password reset, you can ignore this message."
+      end
+
+      def email_confirmation(user, url)
+        mail to: user.email, subject: "Confirm your email address",
+             body: "Welcome! Please confirm your email address by opening this link (valid for 3 days):\n\n#{url}\n\n" \
+                   "If you didn't sign up, you can ignore this message."
+      end
+    end
+  RUBY
+
+  AUTH_VIEW_SIGN_IN = <<~'ERB'
+    <h1>Sign in</h1>
+    <% if @error %><p class="alert"><%= @error %></p><% end %>
+    <%= form_with url: "/sign_in" do |f| %>
+      <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autofocus: "autofocus", autocomplete: "username" %></div>
+      <div class="field"><%= f.label :password %><%= f.password_field :password, required: "required", autocomplete: "current-password" %></div>
+      <div class="field"><label><%= f.check_box :remember_me %> Remember me</label></div>
+      <div class="actions"><%= f.submit "Sign in" %></div>
+    <% end %>
+    <p><%= link_to "Sign up", "/sign_up" %> · <%= link_to "Forgot password?", "/passwords/new" %></p>
+  ERB
+
+  AUTH_VIEW_SIGN_UP = <<~'ERB'
+    <h1>Sign up</h1>
+    <%= form_with model: @user, url: "/sign_up", method: :post do |f| %>
+      <%= f.errors %>
+      <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autocomplete: "username" %></div>
+      <div class="field"><%= f.label :password %><%= f.password_field :password, required: "required", autocomplete: "new-password" %></div>
+      <div class="field"><%= f.label :password_confirmation %><%= f.password_field :password_confirmation, required: "required", autocomplete: "new-password" %></div>
+      <div class="actions"><%= f.submit "Sign up" %></div>
+    <% end %>
+    <p><%= link_to "Sign in", "/sign_in" %></p>
+  ERB
+
+  AUTH_VIEW_PASSWORD_NEW = <<~'ERB'
+    <h1>Forgot your password?</h1>
+    <%= form_with url: "/passwords" do |f| %>
+      <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required" %></div>
+      <div class="actions"><%= f.submit "Email reset instructions" %></div>
+    <% end %>
+  ERB
+
+  AUTH_VIEW_PASSWORD_EDIT = <<~'ERB'
+    <h1>Update your password</h1>
+    <% if @error %><p class="alert"><%= @error %></p><% end %>
+    <%= form_with url: "/passwords/" + @token, method: :patch do |f| %>
+      <div class="field"><%= f.label :password, "New password" %><%= f.password_field :password, required: "required", autocomplete: "new-password" %></div>
+      <div class="field"><%= f.label :password_confirmation, "Repeat new password" %><%= f.password_field :password_confirmation, required: "required", autocomplete: "new-password" %></div>
+      <div class="actions"><%= f.submit "Save" %></div>
+    <% end %>
+  ERB
+
+  AUTH_VIEW_CONFIRMATION_NEW = <<~'ERB'
+    <h1>Confirm your email address</h1>
+    <p>We sent a confirmation link to <strong><%= current_user.email %></strong>. Open it to continue.</p>
+    <%= button_to "Send the link again", "/confirmations" %>
+  ERB
+
+  AUTH_VIEW_TWO_FACTOR_SHOW = <<~'ERB'
+    <h1>Two-factor sign-in</h1>
+    <% if @user.two_factor_enabled? %>
+      <p>Two-factor sign-in is <strong>on</strong>. You have <%= pluralize(@remaining, "recovery code") %> left.</p>
+      <%= button_to "Make new recovery codes", "/two_factor/recovery_codes" %>
+      <h2>Turn it off</h2>
+      <%= form_with url: "/two_factor", method: :delete do |f| %>
+        <div class="field"><%= f.label :password, "Your password" %><%= f.password_field :password, required: "required", autocomplete: "current-password" %></div>
+        <div class="actions"><%= f.submit "Turn off two-factor sign-in" %></div>
+      <% end %>
+    <% else %>
+      <p>Scan this code with an authenticator app (1Password, Google Authenticator, Authy...),
+         or enter the key by hand, then type the 6-digit code it shows.</p>
+      <div class="qr"><%== @qr %></div>
+      <p>Key: <code id="otp-secret"><%= @secret %></code></p>
+      <p><a href="<%= @uri %>">Open in an authenticator app</a></p>
+      <%= form_with url: "/two_factor" do |f| %>
+        <div class="field"><%= f.label :code, "Code" %><%= f.text_field :code, required: "required", autocomplete: "one-time-code", inputmode: "numeric" %></div>
+        <div class="actions"><%= f.submit "Turn on two-factor sign-in" %></div>
+      <% end %>
+    <% end %>
+  ERB
+
+  AUTH_VIEW_RECOVERY_CODES = <<~'ERB'
+    <h1>Recovery codes</h1>
+    <p>Keep these somewhere safe. Each one signs you in once if you lose your authenticator app.
+       They are shown only now.</p>
+    <ul class="recovery-codes">
+      <% @codes.each do |c| %><li><code><%= c %></code></li><% end %>
+    </ul>
+    <p><%= link_to "Done", "/two_factor" %></p>
+  ERB
+
+  AUTH_VIEW_CHALLENGE = <<~'ERB'
+    <h1>Two-factor sign-in</h1>
+    <% if @error %><p class="alert"><%= @error %></p><% end %>
+    <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
+    <%= form_with url: "/two_factor/challenge" do |f| %>
+      <div class="field"><%= f.label :code, "Code" %><%= f.text_field :code, required: "required", autofocus: "autofocus", autocomplete: "one-time-code" %></div>
+      <div class="actions"><%= f.submit "Verify" %></div>
+    <% end %>
+  ERB
+
+  AUTH_TEST = <<~'RUBY'
+    class AuthenticationTest < Facet::IntegrationTest
+      def sign_up(email = "ada@example.com")
+        post "/sign_up", params: { user: { email: email, password: "password123", password_confirmation: "password123" } }
+      end
+
+      def test_sign_up_sends_a_confirmation_link
+        sign_up
+        assert_redirected_to "/"
+        assert_equal 1, User.count
+        refute User.first.email_confirmed?
+        perform_enqueued_jobs
+        assert_equal 1, deliveries.size
+        assert_includes deliveries.last.subject, "Confirm"
+      end
+
+      def test_sign_in_with_a_wrong_password_fails
+        sign_up
+        reset!
+        post "/sign_in", params: { email: "ada@example.com", password: "nope" }
+        assert_response 422
+      end
+
+      def test_sign_in_and_out
+        sign_up
+        reset!
+        post "/sign_in", params: { email: "ada@example.com", password: "password123", remember_me: "1" }
+        assert_redirected_to "/"
+        delete "/sign_out"
+        assert_redirected_to "/sign_in"
+      end
+    end
+  RUBY
+
+  # facet generate oauth github [google gitlab microsoft NAME...]
+  def self.gen_oauth(providers)
+    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    die("run `facet generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
+    die("usage: facet generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
+    unless File.exist?("app/models/identity.rb")
+      v = migration_version
+      write("db/migrate/#{v}_create_identities.rb", <<~RUBY)
+        Facet.migration #{v}, "create identities" do
+          create_table :identities do |t|
+            t.references :user
+            t.string :provider, null: false
+            t.string :uid, null: false
+            t.string :email
+            t.timestamps
+          end
+          add_index :identities, [:provider, :uid], unique: true
+        end
+      RUBY
+      write("app/models/identity.rb", <<~'RUBY')
+        # An account at an OAuth provider ("github", uid) linked to a user.
+        class Identity < ApplicationRecord
+          belongs_to :user
+        end
+      RUBY
+      if File.exist?("app/models/user.rb")
+        src = File.read("app/models/user.rb")
+        unless src.include?("has_many :identities")
+          src = src.sub(/^(\s*)has_many :sessions.*\n/) { |m| m + m[/\A\s*/].to_s + "has_many :identities, dependent: :destroy\n" }
+          File.write("app/models/user.rb", src)
+          say "      update  app/models/user.rb (has_many :identities)"
+        end
+      end
+      write("app/controllers/oauth_controller.rb", OAUTH_CONTROLLER)
+      add_route("  get \"/auth/:provider\", to: \"oauth#start\", as: \"oauth\"\n" \
+                "  get \"/auth/:provider/callback\", to: \"oauth#callback\"\n")
+      view = "app/views/sessions/new.html.erb"
+      if File.exist?(view) && !File.read(view).include?("Facet::OAuth")
+        File.write(view, File.read(view) + OAUTH_BUTTONS)
+        say "      update  #{view} (sign-in buttons)"
+      end
+    end
+    cfg = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
+    providers.each do |pr|
+      name = underscore(pr)
+      next if cfg.include?("Facet::OAuth.provider :#{name},")
+      up = name.upcase
+      cfg << "\n# Sign in with #{camelize(name)} (facet generate oauth): register the app at the provider with the\n" \
+             "# callback URL https://YOUR-HOST/auth/#{name}/callback, then set #{up}_CLIENT_ID / #{up}_CLIENT_SECRET.\n" \
+             "Facet::OAuth.provider :#{name}, client_id: ENV[\"#{up}_CLIENT_ID\"].to_s, client_secret: ENV[\"#{up}_CLIENT_SECRET\"].to_s"
+      cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
+              ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
+              "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
+      say "      update  config/app.rb (Facet::OAuth.provider :#{name})"
+    end
+    File.write("config/app.rb", cfg)
+    say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `facet build`."
+  end
+
+  OAUTH_CONTROLLER = <<~'RUBY'
+    # "Sign in with ..." (facet generate oauth). The provider's account is an
+    # Identity of a user: found again on the next sign-in, linked to the
+    # signed-in user, or to the user with the same address when the
+    # provider says the address is verified, or a new user.
+    class OauthController < ApplicationController
+      rate_limit to: 20, within: 180, only: [:callback]
+
+      def start
+        provider = params[:provider].to_s
+        if Facet::OAuth.find(provider).nil?
+          redirect_to "/sign_in", alert: "Unknown sign-in provider."
+          return
+        end
+        redirect_to oauth_authorize_url(provider, auth_url("/auth/#{provider}/callback")), allow_other_host: true
+      end
+
+      def callback
+        provider = params[:provider].to_s
+        prov = Facet::OAuth.find(provider)
+        if prov.nil?
+          redirect_to "/sign_in", alert: "Unknown sign-in provider."
+          return
+        end
+        profile = nil
+        begin
+          profile = oauth_profile(provider, auth_url("/auth/#{provider}/callback"))
+        rescue Facet::OAuth::Error => e
+          redirect_to "/sign_in", alert: e.message
+          return
+        rescue Facet::HTTP::Error => e
+          redirect_to "/sign_in", alert: "#{prov.label} could not be reached (#{e.message})."
+          return
+        end
+        identity = Identity.find_by(provider: provider, uid: profile.uid)
+        user = identity.nil? ? nil : User.find_by(id: identity.user_id)
+        if authenticated?
+          if user && user.id != current_user.id
+            redirect_to "/", alert: "That #{prov.label} account is linked to another user."
+            return
+          end
+          Identity.create!(user_id: current_user.id, provider: provider, uid: profile.uid, email: profile.email) if user.nil?
+          redirect_to "/", notice: "#{prov.label} account linked."
+          return
+        end
+        if user.nil?
+          user = User.find_by(email: profile.email) if profile.email_verified && !profile.email.empty?
+          if user.nil?
+            if profile.email.empty?
+              redirect_to "/sign_in", alert: "#{prov.label} did not share an email address."
+              return
+            end
+            user = User.new(email: profile.email, password: SecureRandom.urlsafe_base64(24))
+            unless user.save
+              redirect_to "/sign_in", alert: "Could not sign up with #{prov.label}: #{user.errors.full_messages.join(", ")}."
+              return
+            end
+            if profile.email_verified
+              user.confirm_email!
+            else
+              send_email_confirmation(user)
+            end
+          end
+          Identity.create!(user_id: user.id, provider: provider, uid: profile.uid, email: profile.email)
+        end
+        if user.two_factor_enabled?
+          start_two_factor_challenge(user, false)
+          redirect_to "/two_factor/challenge"
+          return
+        end
+        start_new_session_for(user)
+        redirect_to after_authentication_url, notice: "Signed in with #{prov.label}."
+      end
+    end
+  RUBY
+
+  OAUTH_BUTTONS = <<~'ERB'
+    <div class="oauth">
+      <% Facet::OAuth.providers.each do |p| %>
+        <p><%= link_to "Sign in with " + p.label, "/auth/" + p.name, class: "button" %></p>
+      <% end %>
+    </div>
+  ERB
+end

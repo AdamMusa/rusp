@@ -189,10 +189,12 @@ module Facet
 
   # ---- health check ----------------------------------------------------------
 
-  HEALTH = ["/up", "OK"] # path ("" = none), body
+  HEALTH = ["/up", "OK", ""] # path ("" = none), body, "1" when the database is probed
 
   # In config/app.rb: Facet.health_check "/healthz", body: "ok" -- or false.
-  def self.health_check(path, body: "OK")
+  # database: true also runs SELECT 1 on every check (503 when it fails);
+  # Facet.health_probe(:name) { ... } adds probes (facet/support/health).
+  def self.health_check(path, body: "OK", database: false)
     if path == false || path.nil?
       HEALTH[0] = ""
     else
@@ -200,6 +202,7 @@ module Facet
       HEALTH[0] = p.start_with?("/") ? p : "/" + p
     end
     HEALTH[1] = body.to_s
+    HEALTH[2] = database ? "1" : ""
   end
 
   # Answers GET /up (load balancers, uptime monitors, `docker

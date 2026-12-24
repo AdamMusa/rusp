@@ -20,6 +20,7 @@ module LibraryChecks
     when "search" then search
     when "validator" then validator
     when "mass_assignment" then mass_assignment
+    when "soft_deletes" then soft_deletes
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -44,6 +45,38 @@ module LibraryChecks
     dummy = Facet::BCrypt.dummy_verify("whatever")
     { "dummy_verify" => dummy, "dummy_cost" => Facet::BCrypt.cost($facet_bcrypt_dummy), "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
       "permitted?" => pr.require(:author).permitted?, "permit_bang" => pr.require(:author).permit!.permitted? }
+  end
+
+  def self.soft_deletes
+    u = uid
+    m = Member.create!(name: "Soft " + u)
+    keep = Member.create!(name: "Kept " + u)
+    ids = [m.id, keep.id]
+    m.destroy
+    found = true
+    begin
+      Member.find(m.id)
+    rescue Facet::RecordNotFound
+      found = false
+    end
+    out = {
+      "deleted?" => m.deleted?, "trashed?" => m.trashed?, "callbacks" => m.destroy_calls,
+      "visible" => Member.where(id: ids).pluck(:name), "find" => found,
+      "with_deleted" => Member.with_deleted.where(id: ids).count,
+      "only_deleted" => Member.only_deleted.where(id: ids).pluck(:name),
+      "row_kept" => Member.unscoped.where(id: m.id).count
+    }
+    m.destroy
+    out["second_destroy_callbacks"] = m.destroy_calls
+    m.restore
+    out["restored_visible"] = Member.where(id: m.id).count
+    out["restored_deleted?"] = m.deleted?
+    m.really_destroy!
+    out["really_gone"] = Member.with_deleted.where(id: m.id).count
+    keep.destroy
+    Member.restore_all
+    out["restore_all"] = Member.where(id: keep.id).count
+    out
   end
 
   def self.uid

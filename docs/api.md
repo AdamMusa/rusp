@@ -1,0 +1,144 @@
+# API mode
+
+A Facet app can be the JSON backend of a separate frontend (React, Vue,
+Svelte, a mobile app), Laravel-style. `facet new NAME --api` starts one:
+no views, JSON errors, CORS, token authentication, WebSockets and the
+built SPA served from `public/` with client-side-routing fallback.
+`examples/chat` is one; `test/api_cable_test.rb` drives it.
+
+```
+$ facet new chat --api && cd chat
+$ facet generate api Message room:string body:text user:references
+```
+
+`facet generate api` writes the model, its migration, an `Api::` JSON
+controller (index/show/create/update/destroy with strong parameters, 422
+with `{"errors": {...}}`) and the routes inside `namespace :api`.
+
+## CORS
+
+```ruby
+# config/app.rb
+Facet.cors origins: ["http://localhost:5173"], credentials: true
+Facet.cors origins: "*", methods: %w[GET POST], headers: %w[Content-Type Authorization], max_age: 600, expose: %w[X-Total]
+```
+
+Preflights (`OPTIONS` with `Access-Control-Request-Method`) are answered
+before routing; responses to allowed origins carry
+`Access-Control-Allow-Origin` (the origin itself when credentials are
+allowed), `Vary: Origin` and the exposed headers. Requests without an
+`Origin` header pass straight through.
+
+## Token authentication (Sanctum-style)
+
+```ruby
+class User < ApplicationRecord
+  include Facet::HasApiTokens
+end
+
+token = user.create_token("cli", abilities: ["posts:read"], expires_in: 30 * 86_400)
+token.plain_text_token            # "<id>|<secret>": give it to the client, once
+
+class Api::PostsController < ApplicationController
+  before_action :authenticate_token!            # 401 without a valid Bearer token
+  def index
+    head :forbidden unless token_can?("posts:read")
+    render json: Post.where(user_id: token_owner.id).as_json
+  end
+end
+```
+
+Only the SHA-256 digest of a token is stored (`api_tokens`, a framework
+migration); comparison is constant-time; `last_used_at` is kept.
+
+## Rate limiting
+
+```ruby
+class Api::PostsController < ApplicationController
+  rate_limit to: 60, within: 60                  # per client IP and route
+  rate_limit to: 5, within: 600, only: [:create]
+end
+```
+
+Counted in shared memory by every worker, so the limit holds across the
+whole server. Over it: `429` with `Retry-After` and `X-RateLimit-Limit`.
+
+## JSON errors
+
+`Facet.api_only!` makes every framework error (404, 422 CSRF, 500, ...) a
+JSON body `{"error": "...", "status": 404}`; without it, requests that ask
+for JSON (Accept, a JSON body, or a path under `/api/`) get JSON errors and
+the others plain text.
+
+## Resources (serializers)
+
+```ruby
+# app/resources/post_resource.rb
+class PostResource < Facet::Resource
+  attributes :id, :title, :published_at
+  attribute(:author) { |post| AuthorResource.new(post.author) }
+  attribute(:comments) { |post| CommentResource.collection(post.comments) }
+  attribute :body, if: ->(post) { post.published? }        # left out unless true
+end
+
+class AdminPostResource < PostResource                     # the parent's fields, then these
+  attributes :created_at, :updated_at
+end
+
+render json: PostResource.new(@post)                        # {"id":1,"title":"...",...}
+render json: PostResource.new(@post, wrap: "post")          # {"post":{...}}
+render json: PostResource.collection(@posts)                # [{...}, {...}]
+render json: PostResource.collection(page, meta: page.pagination)   # {"data":[...],"meta":{"current_page":1,...}}
+```
+
+Laravel's API resources: the JSON shape of a model, apart from the
+model. Plain attributes are read with `read_attribute` (columns,
+`attribute`s, enums as stored); a block gets the record and returns any
+JSON value, another resource or a collection. `app/resources/` is loaded
+by `facet build`; the blocks are kept as procs, so nothing is looked up
+by name.
+
+## OpenAPI documents
+
+```ruby
+# config/app.rb
+Facet.openapi title: "Chat API", version: "1.2.0"                       # GET /openapi.json
+Facet.openapi title: "Shop", path: "/api/docs.json", prefix: "/api/v1", description: "..."
+```
+
+```
+$ facet openapi > openapi.json            # or bin/<app> openapi on a server
+```
+
+An OpenAPI 3.1 document of the API, made from what the app already
+declares, with no annotations to write:
+
+* **paths** from the route table: the routes under `prefix:` (default
+  `/api` when the app has such routes, else every route but the
+  framework's own); `:id` segments become path parameters (integers for
+  `id` and `*_id`); resources' `new`/`edit` are left out when the
+  controller has no such action;
+* **request bodies** of `create` and `update` from the controller's strong
+  parameters (`params.require(:post).permit(:title, :body)`), each field
+  typed by the model's column;
+* **responses** by action: `index` an array of the model, `show`/`update`
+  the model (404, and 422 with the errors object for `update`), `create`
+  201 with the model or 422, `destroy` 204; other actions a plain 200 (201
+  for POST);
+* **components.schemas** from the models' columns, as `facet build` reads
+  them from the migrations (digests, passwords, secrets and `*_token`
+  columns are left out);
+* **security**: `bearerAuth` on actions behind
+  `before_action :authenticate_token!` (its `only:`/`except:` respected).
+
+The model of a controller is the singular of its name
+(`Api::ProjectsController` -> `Project`). Feed the document to Swagger UI,
+Redoc, or a client generator. `test/platform_feature_test.rb` checks the
+document of `examples/platform`.
+
+## WebSockets and the SPA
+
+`cable "/cable"` in the routes speaks the Action Cable protocol
+(`@rails/actioncable` connects unchanged); `spa_fallback "index.html"`
+serves the frontend's entry file for unknown GET paths that do not ask for
+JSON. See the README and [views-and-frontend.md](views-and-frontend.md).

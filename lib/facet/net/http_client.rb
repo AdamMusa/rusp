@@ -346,7 +346,7 @@ module Facet
       raise Error, "connection closed before the response from #{url}" if head_end < 0
       raw = buf.byteslice(head_end + 4, buf.bytesize - head_end - 4).to_s
       body = if bodyless
-               ""
+               +"" # (a new String: force_encoding below changes it)
              elsif chunked
                raise Error, "truncated chunked response from #{url}" unless cpos == -2
                HTTP.dechunk(raw)

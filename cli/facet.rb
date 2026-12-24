@@ -1469,7 +1469,7 @@ module FacetCLI
     Dir.glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", f.sub(/\Aapp\//, ""))
       mkdir_p(File.dirname(dest))
-      File.write(dest, gen_rewrite_model(File.read(f), f, fns))
+      File.write(dest, gen_rewrite_model(expand_model_macros(File.read(f)), f, fns)) # macros: cli/features.rb
     end
     fns
   end
@@ -2275,6 +2275,10 @@ module FacetCLI
     lines << "require_relative #{File.join(lib, "facet/crypto/bcrypt").dump}\n" if uses_bcrypt
     lines << "require_relative #{File.join(lib, "facet/storage/storage").dump}\n" if uses_storage
     lines << "require_relative #{File.join(root, "build/attachments").dump}\n" if uses_storage
+    if uses_storage && Dir.glob("config/*.rb").any? { |f| File.read(f).lines.any? { |l| !l.lstrip.start_with?("#") && l.include?("storage_service") } }
+      lines << "require_relative #{File.join(lib, "facet/net/http_client").dump}\n" # the S3 service (after storage: it redefines the remote hooks)
+      lines << "require_relative #{File.join(lib, "facet/storage/s3").dump}\n"
+    end
     lines
   end
 
@@ -2939,10 +2943,11 @@ module FacetCLI
     tm_cfg = compile_telemetry(dashboard, uses_db)
     telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
     admin_requires(m, lib) if uses_db
+    ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Facet.use (before config/app)
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << "Facet::Dashboard.mount!\n" if dashboard
     m << "Facet::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
-    (ruby_files("app/validators") + models + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/helpers") +
      ruby_files("app/channels", "application_connection.rb") +
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
@@ -2954,6 +2959,7 @@ module FacetCLI
       m << "require_relative #{File.join(root, "build/attributes").dump}\n"
     end
     m << compile_attachments(lib, root) if uses_db
+    m << compile_soft_deletes(lib, root) if uses_db
     admin_app(m, lib, root) if uses_db
     compile_channels
     m << "require_relative #{File.join(root, "build/channels").dump}\n"
@@ -2962,6 +2968,7 @@ module FacetCLI
     m << "require_relative #{File.join(root, "build/live").dump}\n"
     compile_dispatch
     m << "require_relative #{File.join(root, "build/dispatch").dump}\n"
+    m << compile_openapi(root) # Facet.openapi: build/openapi.rb (cli/features.rb)
     if uses_db
       compile_mailers
       m << "require_relative #{File.join(root, "build/mailers").dump}\n"
@@ -2978,6 +2985,8 @@ module FacetCLI
     end
     return build_tests(m, uses_db) if mode == "test"
     return build_runner(m, uses_db) if mode == "runner"
+    m << "Facet::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
+    m << "Facet::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
     m << "Facet::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Facet.run\n"
     File.write("build/main.rb", m)
@@ -3299,13 +3308,23 @@ module FacetCLI
     when "scheduler" then "jobs/scheduler"
     when "policy" then "controller/policy"
     when "presence" then "cable/presence"
+    when "totp" then "auth/totp"
+    when "qr_code" then "view/qr_code"
+    when "health", "health_db", "features" then "support/" + s
+    when "oauth" then "auth/oauth"
+    when "openapi" then "support/openapi"
+    when "webhooks" then "support/webhooks"
+    when "batch" then "jobs/batch"
+    when "resource" then "controller/resource"
+    when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
   end
 
   def self.services_used
     files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
-    src = files.map { |f| File.read(f) }.join("\n")
+    # (comment lines left out: a commented-out example loads nothing)
+    src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
     used = []
     used << "scheduler" if File.exist?("config/schedule.rb") || src.include?("Facet.schedule")
     used << "events" if !Dir.glob("app/listeners/**/*.rb").empty? ||
@@ -3314,14 +3333,39 @@ module FacetCLI
     used << "policy" if !Dir.glob("app/policies/**/*.rb").empty? || src.match?(/Facet\.gate\b|Facet::Policy\b/)
     used << "presence" if src.include?("Presence")
     used << "cache_store" if src.include?("cache_store")
+    views = Dir.glob("app/**/*.erb").sort.map { |f| File.read(f) }.join("\n")
+    used << "totp" if src.include?("Facet::TOTP")
+    used << "qr_code" if src.include?("QRCode") || src.include?("qr_code_svg") || views.include?("qr_code_svg")
+    if src.include?("health_probe") || src.match?(/health_check[^\n]*database:\s*true/)
+      used << "health"
+      used << "health_db"
+    end
+    if src.include?("Facet::OAuth") || views.include?("Facet::OAuth") || src.include?("oauth_profile")
+      used << "http_client"
+      used << "oauth"
+    end
+    used << "openapi" if src.include?("Facet.openapi")
+    if src.match?(/\bto_webhook\b|\bto_slack\b|Facet::Webhook\b/)
+      used << "http_client"
+      used << "webhooks"
+    end
+    used << "batch" if src.include?("Facet::Batch")
+    used << "resource" if src.include?("Facet::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
+    used << "features" if src.match?(/Facet\.feature\b|Facet::Feature\b|feature_active/) || views.include?("feature_active")
     used
   end
+
+  # Services that work without a database (loaded by any app that uses them).
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
   def self.services_requires(m, lib, uses_db)
+    services_used.each do |s|
+      next unless uses_db || NO_DB_SERVICES.include?(s)
+      m << "require_relative #{File.join(lib, "facet/" + service_path(s)).dump}\n"
+    end
     return unless uses_db
-    services_used.each { |s| m << "require_relative #{File.join(lib, "facet/" + service_path(s)).dump}\n" }
     ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.join(Dir.pwd, f).dump}\n" }
   end
 
@@ -3485,310 +3529,7 @@ module FacetCLI
   end
 
   # `facet generate authentication` (Rails 8's authentication generator,
-  # Laravel Breeze): users and database-backed sessions in a signed cookie,
-  # sign up / sign in / sign out, password reset by mail with expiring
-  # signed tokens, `require_authentication`, `current_user`, rate-limited
-  # sign-in, CSRF-protected forms.
-  def self.gen_authentication
-    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
-    if File.exist?("app/models/user.rb")
-      say "        skip  app/models/user.rb (exists: it needs email and password_digest columns and Facet::SecurePassword)"
-    else
-      v = migration_version
-      write("db/migrate/#{v}_create_users.rb", <<~RUBY)
-        Facet.migration #{v}, "create users" do
-          create_table :users do |t|
-            t.string :email, null: false
-            t.string :password_digest, null: false
-            t.timestamps
-          end
-          add_index :users, :email, unique: true
-        end
-      RUBY
-      write("app/models/user.rb", <<~'RUBY')
-        class User < ApplicationRecord
-          include Facet::SecurePassword
-          has_many :sessions, dependent: :destroy
-
-          validates :email, presence: true, uniqueness: true, format: { with: /\A[^@\s]+@[^@\s]+\z/ }
-          validate :password_is_acceptable
-          before_validation :normalize_email
-
-          PASSWORD_RESET_TTL = 15 * 60
-
-          # A signed, expiring token for a password reset link. It is bound to
-          # the current password digest, so it stops working once used.
-          def password_reset_token(expires_in = PASSWORD_RESET_TTL)
-            data = "#{id}.#{Time.now.to_i + expires_in}"
-            data + "." + User.password_reset_mac(data, password_digest.to_s)
-          end
-
-          def self.find_by_password_reset_token(token)
-            parts = token.to_s.split(".")
-            return nil unless parts.size == 3
-            return nil if parts[1].to_i < Time.now.to_i
-            user = find_by(id: parts[0].to_i)
-            return nil if user.nil?
-            data = parts[0].to_s + "." + parts[1].to_s
-            Facet.secure_compare(parts[2].to_s, password_reset_mac(data, user.password_digest.to_s)) ? user : nil
-          end
-
-          def self.password_reset_mac(data, digest)
-            Facet.hmac_sha256_hex(Facet.secret, "password_reset|" + data + "|" + digest)
-          end
-
-          private
-
-          def normalize_email
-            self.email = email.to_s.strip.downcase
-          end
-
-          def password_is_acceptable
-            plain = @password_plain
-            if plain.nil?
-              errors.add(:password, "can't be blank") if password_digest.to_s.empty?
-              return
-            end
-            errors.add(:password, "is too short (minimum is 8 characters)") if plain.length < 8
-            conf = read_attribute("password_confirmation")
-            errors.add(:password_confirmation, "doesn't match Password") if !conf.nil? && conf.to_s != plain
-          end
-        end
-      RUBY
-    end
-    v = migration_version
-    write("db/migrate/#{v}_create_sessions.rb", <<~RUBY)
-      Facet.migration #{v}, "create sessions" do
-        create_table :sessions do |t|
-          t.references :user
-          t.string :token, null: false
-          t.string :ip_address
-          t.string :user_agent
-          t.timestamps
-        end
-        add_index :sessions, :token, unique: true
-      end
-    RUBY
-    write("app/models/session.rb", <<~'RUBY')
-      # A signed-in browser. The cookie holds a signed random token; deleting
-      # the row signs that browser out.
-      class Session < ApplicationRecord
-        belongs_to :user
-      end
-    RUBY
-    write("app/controllers/concerns/authentication.rb", <<~'RUBY')
-      # Included in ApplicationController by `facet generate authentication`.
-      #
-      #   before_action :require_authentication            # in any controller
-      #   current_user / authenticated?                    # actions and views
-      module Authentication
-        SESSION_COOKIE = "session_token"
-        SESSION_TTL = 60 * 60 * 24 * 30
-
-        def current_session
-          return @current_session if @current_session_loaded
-          @current_session_loaded = true
-          raw = cookies.signed_get(SESSION_COOKIE)
-          # (decoded as binary; SQLite would compare a binary bind as a BLOB)
-          token = raw.nil? ? "" : raw.dup.force_encoding(Encoding::UTF_8)
-          @current_session = token.empty? ? nil : Session.find_by(token: token)
-        end
-
-        def current_user
-          return @current_user if @current_user_loaded
-          @current_user_loaded = true
-          s = current_session
-          @current_user = s.nil? ? nil : User.find_by(id: s.user_id)
-        end
-
-        def authenticated?
-          !current_user.nil?
-        end
-
-        def require_authentication
-          return if authenticated?
-          session[:return_to] = request.target if request.get?
-          redirect_to "/sign_in", alert: "Please sign in first."
-        end
-
-        def after_authentication_url
-          url = session[:return_to]
-          session.delete(:return_to)
-          url.nil? || url.empty? ? "/" : url
-        end
-
-        def start_new_session_for(user)
-          s = Session.create(user_id: user.id, token: SecureRandom.urlsafe_base64(32),
-                             ip_address: request.remote_ip, user_agent: request["user-agent"].to_s[0, 255])
-          cookies.signed_set(SESSION_COOKIE, s.token.to_s, httponly: true, same_site: "Lax", expires_in: SESSION_TTL)
-          session[:_csrf_token] = nil # a fresh CSRF token for the new identity
-          @current_session = s
-          @current_session_loaded = true
-          @current_user = user
-          @current_user_loaded = true
-          s
-        end
-
-        def terminate_session
-          s = current_session
-          s.destroy if s
-          cookies.delete(SESSION_COOKIE)
-          @current_session = nil
-          @current_user = nil
-        end
-      end
-    RUBY
-    src = File.read("app/controllers/application_controller.rb")
-    unless src.include?("include Authentication")
-      src = src.sub(/(class ApplicationController < [\w:]+\n)/) { |m| m + "  include Authentication\n" }
-      File.write("app/controllers/application_controller.rb", src)
-      say "      update  app/controllers/application_controller.rb (include Authentication)"
-    end
-    write("app/controllers/sessions_controller.rb", <<~'RUBY')
-      class SessionsController < ApplicationController
-        rate_limit to: 10, within: 180, only: [:create]
-
-        def new
-        end
-
-        def create
-          user = User.find_by(email: params[:email].to_s.strip.downcase)
-          if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
-            start_new_session_for(user)
-            redirect_to after_authentication_url, notice: "Signed in."
-          else
-            @error = "Try another email address or password."
-            render :new, status: :unprocessable_entity
-          end
-        end
-
-        def destroy
-          terminate_session
-          redirect_to "/sign_in", notice: "Signed out.", status: :see_other
-        end
-      end
-    RUBY
-    write("app/controllers/registrations_controller.rb", <<~'RUBY')
-      class RegistrationsController < ApplicationController
-        rate_limit to: 10, within: 180, only: [:create]
-
-        def new
-          @user = User.new
-        end
-
-        def create
-          @user = User.new(params.require(:user).permit(:email, :password, :password_confirmation))
-          if @user.save
-            start_new_session_for(@user)
-            redirect_to "/", notice: "Welcome! You have signed up."
-          else
-            render :new, status: :unprocessable_entity
-          end
-        end
-      end
-    RUBY
-    write("app/controllers/passwords_controller.rb", <<~'RUBY')
-      class PasswordsController < ApplicationController
-        rate_limit to: 10, within: 180, only: [:create, :update]
-
-        def new
-        end
-
-        def create
-          user = User.find_by(email: params[:email].to_s.strip.downcase)
-          if user
-            url = "http://#{request.host}/passwords/#{user.password_reset_token}/edit"
-            PasswordsMailer.new.reset(user, url).deliver_later
-          end
-          redirect_to "/sign_in", notice: "Password reset instructions sent (if a user with that email address exists)."
-        end
-
-        def edit
-          @token = params[:token].to_s
-          if User.find_by_password_reset_token(@token).nil?
-            redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
-          end
-        end
-
-        def update
-          @token = params[:token].to_s
-          user = User.find_by_password_reset_token(@token)
-          if user.nil?
-            redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
-            return
-          end
-          user.password = params[:password].to_s
-          user.write_attribute("password_confirmation", params[:password_confirmation].to_s)
-          if user.save
-            user.sessions.destroy_all # signed out everywhere
-            redirect_to "/sign_in", notice: "Password has been reset.", status: :see_other
-          else
-            @error = user.errors.full_messages.join(", ")
-            render :edit, status: :unprocessable_entity
-          end
-        end
-      end
-    RUBY
-    write("app/mailers/passwords_mailer.rb", <<~'RUBY')
-      class PasswordsMailer < Facet::Mailer
-        default from: "noreply@example.com"
-
-        def reset(user, url)
-          mail to: user.email, subject: "Reset your password",
-               body: "You can reset your password within the next 15 minutes on this page:\n\n#{url}\n\n" \
-                     "If you didn't request a password reset, you can ignore this message."
-        end
-      end
-    RUBY
-    write("app/views/sessions/new.html.erb", <<~'ERB')
-      <h1>Sign in</h1>
-      <% if @error %><p class="alert"><%= @error %></p><% end %>
-      <%= form_with url: "/sign_in" do |f| %>
-        <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autofocus: "autofocus", autocomplete: "username" %></div>
-        <div class="field"><%= f.label :password %><%= f.password_field :password, required: "required", autocomplete: "current-password" %></div>
-        <div class="actions"><%= f.submit "Sign in" %></div>
-      <% end %>
-      <p><%= link_to "Sign up", "/sign_up" %> · <%= link_to "Forgot password?", "/passwords/new" %></p>
-    ERB
-    write("app/views/registrations/new.html.erb", <<~'ERB')
-      <h1>Sign up</h1>
-      <%= form_with model: @user, url: "/sign_up", method: :post do |f| %>
-        <%= f.errors %>
-        <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autocomplete: "username" %></div>
-        <div class="field"><%= f.label :password %><%= f.password_field :password, required: "required", autocomplete: "new-password" %></div>
-        <div class="field"><%= f.label :password_confirmation %><%= f.password_field :password_confirmation, required: "required", autocomplete: "new-password" %></div>
-        <div class="actions"><%= f.submit "Sign up" %></div>
-      <% end %>
-      <p><%= link_to "Sign in", "/sign_in" %></p>
-    ERB
-    write("app/views/passwords/new.html.erb", <<~'ERB')
-      <h1>Forgot your password?</h1>
-      <%= form_with url: "/passwords" do |f| %>
-        <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required" %></div>
-        <div class="actions"><%= f.submit "Email reset instructions" %></div>
-      <% end %>
-    ERB
-    write("app/views/passwords/edit.html.erb", <<~'ERB')
-      <h1>Update your password</h1>
-      <% if @error %><p class="alert"><%= @error %></p><% end %>
-      <%= form_with url: "/passwords/" + @token, method: :patch do |f| %>
-        <div class="field"><%= f.label :password, "New password" %><%= f.password_field :password, required: "required", autocomplete: "new-password" %></div>
-        <div class="field"><%= f.label :password_confirmation, "Repeat new password" %><%= f.password_field :password_confirmation, required: "required", autocomplete: "new-password" %></div>
-        <div class="actions"><%= f.submit "Save" %></div>
-      <% end %>
-    ERB
-    add_route("  get \"/sign_up\", to: \"registrations#new\", as: \"sign_up\"\n" \
-              "  post \"/sign_up\", to: \"registrations#create\"\n" \
-              "  get \"/sign_in\", to: \"sessions#new\", as: \"sign_in\"\n" \
-              "  post \"/sign_in\", to: \"sessions#create\"\n" \
-              "  delete \"/sign_out\", to: \"sessions#destroy\", as: \"sign_out\"\n" \
-              "  get \"/passwords/new\", to: \"passwords#new\", as: \"new_password\"\n" \
-              "  post \"/passwords\", to: \"passwords#create\"\n" \
-              "  get \"/passwords/:token/edit\", to: \"passwords#edit\", as: \"edit_password\"\n" \
-              "  patch \"/passwords/:token\", to: \"passwords#update\"\n")
-    say "\nAuthentication added. Protect a controller with `before_action :require_authentication`;\n" \
-        "`current_user` works in actions and views. Run `facet build`."
-  end
+  # Laravel Breeze/Fortify, phx.gen.auth) lives in cli/auth.rb.
 
   # ---- new app -------------------------------------------------------------------------
 
@@ -3797,7 +3538,7 @@ module FacetCLI
     mkdir_p(name)
     Dir.chdir(name)
     write("config/routes.rb", "Facet.routes do\n  root \"pages#home\"\nend\n")
-    write("config/app.rb", "# Runs before your models and controllers load.\n# Facet::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE)
+    write("config/app.rb", "# Runs before your models and controllers load.\n# Facet::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE)
     write("config/telemetry.rb", TM_TEMPLATE)
     write("app/models/application_record.rb", "class ApplicationRecord < Facet::Record\nend\n")
     write("app/controllers/application_controller.rb",
@@ -3868,6 +3609,12 @@ module FacetCLI
                               "# `dashboard true` in config/telemetry.rb so release builds include it):\n" \
                               "# Facet.dashboard authorize: ->(c) { User.find_by(id: c.session[:user_id])&.admin? }\n" \
                               "# Facet.dashboard username: \"ops\", password: ENV[\"DASHBOARD_PASSWORD\"]\n"
+
+  PLATFORM_CONFIG_TEMPLATE = "\n# Health check probes (GET /up answers 503 when one fails):\n" \
+                             "# Facet.health_check \"/up\", database: true\n" \
+                             "# Facet.health_probe(:cache) { Facet.cache.write(\"health\", 1); true }\n" \
+                             "\n# Feature flags (facet features; feature_active?(:new_checkout) in views):\n" \
+                             "# Facet.feature(:new_checkout) { |user| !user.nil? && user.admin? }\n"
 
   TEST_HELPER = "# Loaded before every test file by `facet test`. Shared helpers go in\n" \
                 "# Facet::TestCase (model tests) or Facet::IntegrationTest (requests).\n" \
@@ -4134,6 +3881,7 @@ module FacetCLI
     end
     fixtures = compile_fixtures(uses_db)
     m << "require_relative #{File.join(root, "build/test_fixtures").dump}\n" if uses_db
+    m << compile_factories if uses_db # test/factories.rb (cli/features.rb)
     s = +"# Generated by `facet test` from the def test_ lines of test/. Do not edit.\n"
     s << "module FacetTestSuite\n"
     s << "  def self.before_each\n"
@@ -4218,6 +3966,7 @@ module FacetCLI
           tests << [cls, d[1].to_s, file, lineno]
         end
       end
+      line = rewrite_factory_calls(line) # create(:user) -> create_user (cli/features.rb)
       cont = prev.rstrip.match?(/(,|\\|\(|\[|\{|\||&&|\|\||\+|-|\*|=|\bdo|\bthen|\band|\bor)\z/) && !prev.rstrip.end_with?("end")
       if !cont && line.match?(ASSERT_CALL)
         indent = line[/\A\s*/].to_s
@@ -4688,7 +4437,9 @@ module FacetCLI
                   "  mailer NAME action...         mailer + test\n" \
                   "  job NAME                      background job + test\n" \
                   "  admin [MODEL]                 admin panel resources (app/admin) for every model, or one\n" \
-                  "  authentication                users, sessions, sign in/up/out, password reset\n\n" \
+                  "  authentication                users, sessions, sign in/up/out (remember me), email\n" \
+                  "                                confirmation, password reset, two-factor (TOTP)\n" \
+                  "  oauth PROVIDER...             \"Sign in with\" github google gitlab microsoft (or any)\n\n" \
                   "Field types: string text integer float boolean datetime references",
     "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin.\nRoll the migration back first if it was applied (facet db:rollback).",
     "build" => "facet build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
@@ -4704,6 +4455,12 @@ module FacetCLI
     "console" => "facet console\n\nNot available: see docs/tooling.md (Spinel's interpreter, Fluxpinel, cannot\nload SQLite yet). Use `facet runner 'CODE'` for one-off code.",
     "credentials:edit" => "facet credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Facet.credentials[:key].",
     "credentials:show" => "facet credentials:show\n\nPrints the decrypted credentials.",
+    "down" => "facet down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `facet up` (or `bin/<app> up`) ends it.",
+    "openapi" => "facet openapi > openapi.json\n\nPrints the app's OpenAPI 3.1 document (needs Facet.openapi in config/app.rb;\nthe running app serves it at GET /openapi.json). See docs/api.md.",
+    "up" => "facet up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
+    "features" => "facet features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
+                  "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
+                  "Lists or switches feature flags (Facet.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
     "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
     "version" => "facet version\n\nPrints Facet's version and the Spinel revision it was verified with."
   }
@@ -4883,6 +4640,9 @@ module FacetCLI
         facet db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         facet runner 'CODE' | SCRIPT.rb             run code against the app
         facet credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
+        facet down [--secret S] | facet up          maintenance mode (503 page, bypass secret)
+        facet features [ :enable NAME [SCOPE] ]     feature flags
+        facet openapi                               the API's OpenAPI document (Facet.openapi)
         facet doctor                                check the toolchain and the app
         facet console                               (not available yet; see facet console --help)
         facet help COMMAND | facet COMMAND --help   details
@@ -4909,6 +4669,7 @@ module FacetCLI
       kind = argv[1].to_s
       name = argv[2].to_s
       return gen_authentication if kind == "authentication"
+      return gen_oauth(argv[2..].to_a.map(&:to_s)) if kind == "oauth"
       return gen_admin(name) if kind == "admin"
       die("usage: facet generate KIND NAME ... (facet generate --help)") if name.empty?
       rest = argv[3..].to_a
@@ -4949,6 +4710,12 @@ module FacetCLI
       run_app(argv, {}, true)
     when "runner", "r"
       run_runner(argv[1..].to_a)
+    when "down", "up"
+      maintenance(argv)
+    when "openapi"
+      run_app(["openapi"], {}, true)
+    when "features", "features:enable", "features:disable", "features:percentage", "features:forget"
+      run_app(argv, {}, true)
     when "console", "c"
       die("console is not available: Spinel's interpreter (Fluxpinel) cannot load the sqlite3 package yet.\n" \
           "  Use `facet runner 'puts Note.count'`. Details: facet console --help, docs/tooling.md")
@@ -4970,5 +4737,7 @@ module FacetCLI
 end
 
 require_relative "admin"
+require_relative "auth"
+require_relative "features"
 
 FacetCLI.main(ARGV)
