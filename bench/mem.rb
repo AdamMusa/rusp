@@ -12,8 +12,55 @@
 #
 #   ruby bench/mem.rb PID            # per-process RSS and footprint of PID's tree
 #   ruby bench/mem.rb PID -v         # plus footprint's categories, summed over the tree
+require "socket"
+
 module Mem
   module_function
+
+  # Starts a server and answers [pid, milliseconds from spawn to its first
+  # HTTP response]. Measured warm and finely:
+  # * the server is started and stopped once first, untimed: macOS checks
+  #   the code signature of an executable on its first exec (~80 ms here),
+  #   which would otherwise land on whichever server was built last;
+  # * the port is polled every 0.2 ms with a GET (a 20-50 ms poll
+  #   quantizes every server to one or two polls).
+  # spawn_opts go to Process.spawn (out:, err:, pgroup:, chdir:).
+  def start_server(env, argv, port, spawn_opts = {}, timeout: 30, warm: true, path: "/")
+    if warm
+      pid, = start_server(env, argv, port, spawn_opts, timeout: timeout, warm: false, path: path)
+      stop_server(pid, spawn_opts[:pgroup])
+      sleep 0.3
+    end
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    pid = Process.spawn(env || {}, *argv, **spawn_opts)
+    deadline = t0 + timeout
+    req = "GET #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    loop do
+      begin
+        c = TCPSocket.new("127.0.0.1", port)
+        c.write(req)
+        r = c.read(12).to_s
+        c.close
+        break if r.start_with?("HTTP/1.")
+      rescue SystemCallError, IOError
+        nil
+      end
+      raise "#{argv.flatten.first} exited during startup (#{$?.inspect})" if Process.wait(pid, Process::WNOHANG)
+      raise "#{argv.flatten.first}: no response on port #{port} after #{timeout}s" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+      sleep 0.0002
+    end
+    [pid, ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(1)]
+  end
+
+  def stop_server(pid, group = false)
+    Process.kill("TERM", group ? -pid : pid) rescue nil
+    50.times do
+      return if Process.wait(pid, Process::WNOHANG)
+      sleep 0.1
+    end
+    Process.kill("KILL", group ? -pid : pid) rescue nil
+    Process.wait(pid) rescue nil
+  end
 
   def tree(pid)
     kids = `pgrep -P #{pid}`.split.map(&:to_i)

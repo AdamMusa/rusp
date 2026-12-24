@@ -32,6 +32,8 @@ ROOT = File.expand_path("..", __dir__)
 BIN = File.join(ROOT, "bench/bin")
 DB = ENV["PAGE_DB"] || File.join(ROOT, "bench/page/campfire.sqlite3")
 DUR = (ENV["DUR"] || "5").to_i
+# RSS and footprint are read again AFTER s after the load (AFTER=0 skips).
+AFTER = (ENV["AFTER"] || "15").to_f
 CONNS = (ENV["CONNS"] || "64").to_i
 VALIDATE_ONLY = ARGV.include?("-validate-only")
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
@@ -254,19 +256,10 @@ end
 def start(s)
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
-  t0 = Time.now
-  pid = Process.spawn(s[:env], *argv, out: File::NULL, err: ENV["VERBOSE"] ? $stderr : File::NULL, pgroup: true)
+  # Startup: spawn to the first HTTP response, warm, polled every 0.2 ms (Mem.start_server).
+  pid, ms = Mem.start_server(s[:env], argv, s[:port], { out: File::NULL, err: ENV["VERBOSE"] ? $stderr : File::NULL, pgroup: true }, timeout: 15)
   STARTED << pid
-  Timeout.timeout(15) do
-    begin
-      TCPSocket.new("127.0.0.1", s[:port]).close
-    rescue Errno::ECONNREFUSED
-      raise "#{s[:name]} exited during startup (#{$?.inspect}; VERBOSE=1 shows its stderr)" if Process.wait(pid, Process::WNOHANG)
-      sleep 0.02
-      retry
-    end
-  end
-  [pid, ((Time.now - t0) * 1000).round]
+  [pid, ms]
 end
 
 def stop(pid)
@@ -336,6 +329,11 @@ servers.each do |s|
   end
   r[:busy_rss] = rss_mb(tree(pid))
   r[:busy_fp] = Mem.footprint_mb(tree(pid))
+  if AFTER > 0
+    sleep AFTER
+    r[:after_rss] = rss_mb(tree(pid))
+    r[:after_fp] = Mem.footprint_mb(tree(pid))
+  end
   stop(pid)
   sleep 0.5
 end
@@ -376,11 +374,16 @@ File.open(OUT, "w") do |f|
   f.puts "RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, " \
          "the private dirty + compressed memory each process is charged for (bench/mem.rb)."
   f.puts
-  f.puts "| Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |"
-  f.puts "|---|--:|--:|--:|--:|--:|"
+  f.puts "Startup: spawn to the first HTTP response, the second start of the binary (the first, untimed, pays macOS's " \
+         "code-signature check), polled every 0.2 ms. \"#{AFTER.round} s later\": #{AFTER.round} s after the last cell."
+  f.puts
+  f.puts "| Server | Startup to first response | RSS idle | RSS after load | RSS #{AFTER.round} s later | Footprint idle | Footprint after load | Footprint #{AFTER.round} s later |"
+  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|"
+  later = ->(v) { v ? format("%.1f MB", v) : "-" }
   timed.each do |s|
     r = results[s[:name]]
-    f.puts format("| %s | %d ms | %.1f MB | %.1f MB | %.1f MB | %.1f MB |", s[:name], r[:startup_ms], r[:idle_rss], r[:busy_rss], r[:idle_fp], r[:busy_fp])
+    f.puts format("| %s | %.1f ms | %.1f MB | %.1f MB | %s | %.1f MB | %.1f MB | %s |", s[:name], r[:startup_ms], r[:idle_rss], r[:busy_rss], later.(r[:after_rss]),
+                  r[:idle_fp], r[:busy_fp], later.(r[:after_fp]))
   end
   other = results.reject { |_, r| r[:status] == "valid" }
   if other.any?
