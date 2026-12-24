@@ -363,7 +363,8 @@ File.open(OUT, "w") do |f|
   f.puts "#{cpu}, #{NCPU} cores. `GET /rooms/1` (two #{ENGINE} queries, 40 rows, #{fmt.(EXPECTED["/rooms/1"].bytesize)}-byte HTML page) " \
          "and `GET /rooms/1/messages.json` (same rows, #{fmt.(EXPECTED["/rooms/1/messages.json"].bytesize)}-byte JSON); see bench/page/SPEC.md. " \
          "Load generator `bench/loadgen` on the same machine, #{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. " \
-         "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+         "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}." +
+         (DBKIND.empty? ? "" : " Every server had #{SERVERS[1][:env]["PAGE_POOL"]} database connections (PAGE_POOL; Facet: as many single-connection workers).")
   f.puts
   PIPES.each do |p|
     f.puts "## #{p == 1 ? "One request in flight per connection" : "#{p} requests pipelined per connection"}"
