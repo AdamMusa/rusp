@@ -457,6 +457,10 @@ every 200 ms (`Facet::DB.checkpoint_interval_ms = ms`, or
 default), so a request never pays for one; workers then checkpoint
 themselves only past 10,000 pages of log.
 
+The reads of one GET request share one read transaction (one snapshot):
+it begins at the request's first query and ends when the action has
+rendered, or earlier at the first write, transaction or `DB.execute`.
+
 ## Records
 
 ```ruby

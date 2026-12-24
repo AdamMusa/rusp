@@ -204,6 +204,17 @@ rather than in the record layer.
   cached per table and stepped without a row list (`DB.write`).
 * **PostgreSQL / MySQL**: INTEGER and NULL cells go into an Integer list
   (`remote_int_cell`): no String per cell, no `to_i` when read.
+* **One read transaction per GET.** In WAL mode every SQLite transaction
+  takes and drops a read-mark lock on the shared-memory index with
+  `fcntl`; with one connection per worker process none of those calls is
+  absorbed in process (the C and Rust servers' threads share one process),
+  and they were ~18% of the page's samples. A GET's reads now share one
+  lazily begun read transaction (`Facet.request_begin` / `request_done`
+  around `Controller#facet_process`; a write, a transaction or `execute`
+  ends it first). Page -2.1 to -2.7% instructions, -3.6 to -5.4% cycles;
+  CRUD show -8.4%; the one-query CRUD index +0.7%. For every request it
+  cost the CRUD mix +2.5% (BEGIN/COMMIT around the reads next to a write),
+  hence GETs only.
 
 Allocations per request (`SPINEL_ALLOC_REPORT`, objects and payloads
 counted separately): page HTML 117 -> 44, page JSON 157 -> 40, CRUD index
