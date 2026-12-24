@@ -1080,7 +1080,9 @@ module Facet
       rel = nil
       case a.kind
       when "has_many", "has_one"
-        rel = Record.scoped_relation(t).where(a.foreign_key => owner.owner_key(a))
+        # (where(fk => key) without the Hash)
+        rel = Record.scoped_relation(t).spawn
+        rel.add_hash_cond(a.foreign_key, owner.owner_key(a), false)
         rel = rel.where(a.type_column => owner.class.base_class.name.to_s) unless a.as.empty?
       when "habtm", "has_many_through", "has_one_through"
         hops = through_hops(a, owner.class)
