@@ -47,8 +47,15 @@ module Facet
          and -- so JSON is safe inside a <script> element or HTML, as
          Rails' to_json -- < > & (as \\u003c \\u003e \\u0026) and the lead
          byte of U+2028/U+2029 (0xE2; other characters it starts are copied). */
+      /* (an app can turn the < > & and U+2028/U+2029 escapes off, as Rails'
+         ActiveSupport.escape_html_entities_in_json = false:
+         Facet::JSON.escape_html_entities = false; its JSON then holds those
+         characters raw) */
+      static int facet_json_html_safe = 1;
+      long facet_json_set_html_safe(long on) { facet_json_html_safe = on ? 1 : 0; return 0; }
       static inline int facet_json_special(unsigned char c) {
-        return c < 0x20 || c == '"' || c == '\\\\' || c == '<' || c == '>' || c == '&' || c == 0xE2;
+        return c < 0x20 || c == '"' || c == '\\\\' ||
+               (facet_json_html_safe && (c == '<' || c == '>' || c == '&' || c == 0xE2));
       }
 
       /* The index of the next byte at or after i that needs an HTML escape,
@@ -80,7 +87,8 @@ module Facet
         while (i + 16 <= n) {
           uint8x16_t v = vld1q_u8(p + i);
           uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, q), vceqq_u8(v, bs)), vcltq_u8(v, sp));
-          m = vorrq_u8(m, vorrq_u8(vorrq_u8(vceqq_u8(v, lt), vceqq_u8(v, gt)), vorrq_u8(vceqq_u8(v, am), vceqq_u8(v, e2))));
+          if (facet_json_html_safe)
+            m = vorrq_u8(m, vorrq_u8(vorrq_u8(vceqq_u8(v, lt), vceqq_u8(v, gt)), vorrq_u8(vceqq_u8(v, am), vceqq_u8(v, e2))));
           uint64_t bits = facet_neon_mask(m);
           if (bits) return i + (size_t)(__builtin_ctzll(bits) >> 2);
           i += 16;
@@ -113,6 +121,7 @@ module Facet
           __m128i ctl = _mm_cmpgt_epi8(_mm_xor_si128(lim, flip), _mm_xor_si128(v, flip));
           __m128i ctl_eq = _mm_cmpeq_epi8(v, lim);
           __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, q), _mm_cmpeq_epi8(v, bs)), _mm_or_si128(ctl, ctl_eq));
+          if (facet_json_html_safe)
           m = _mm_or_si128(m, _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('<')), _mm_cmpeq_epi8(v, _mm_set1_epi8('>'))),
                                            _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('&')), _mm_cmpeq_epi8(v, _mm_set1_epi8((char)0xE2)))));
           int bits = _mm_movemask_epi8(m);
@@ -348,6 +357,7 @@ module Facet
     ffi_func :facet_json_str_append, [:ptr, :ptr, :long], :long
     ffi_func :facet_int_append, [:ptr, :long], :long
     ffi_func :facet_reserve, [:ptr, :long], :long
+    ffi_func :facet_json_set_html_safe, [:long], :long
 
     # out << h(s), in place.
     #: (String, String) -> String

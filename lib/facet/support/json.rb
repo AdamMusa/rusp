@@ -547,6 +547,20 @@ module Facet
     # s as a JSON string literal, in Ruby (Escape.json_str_into's fallback,
     # and its whole job under an interpreter).
     #: (String) -> String
+    # JSON.escape_html_entities = false: < > & and U+2028/U+2029 go out
+    # raw (Rails' ActiveSupport.escape_html_entities_in_json = false), for
+    # an API whose JSON is never embedded in HTML. On by default.
+    #: (bool) -> void
+    def self.escape_html_entities=(on)
+      RAW_HTML[0] = on ? false : true
+      Escape.facet_json_set_html_safe(on ? 1 : 0) unless Native::INTERPRETED
+      nil
+    end
+
+    def self.escape_html_entities?
+      !RAW_HTML[0]
+    end
+
     def self.quote(s)
       out = +"\""
       n = s.bytesize
@@ -554,13 +568,13 @@ module Facet
       i = 0
       while i < n
         c = s.getbyte(i).to_i
-        if c == 34 || c == 92 || c < 32 || c == 60 || c == 62 || c == 38
+        if c == 34 || c == 92 || c < 32 || ((c == 60 || c == 62 || c == 38) && !RAW_HTML[0])
           # (< > & as \u00XX: JSON stays safe inside <script>, as Rails' to_json)
           out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
           out << (c == 34 ? "\\\"" : c == 92 ? "\\\\" : c == 10 ? "\\n" : c == 13 ? "\\r" : c == 9 ? "\\t" :
                   c == 8 ? "\\b" : c == 12 ? "\\f" : "\\u00" + HEX[c >> 4].to_s + HEX[c & 15].to_s)
           from = i + 1
-        elsif c == 0xE2 && s.getbyte(i + 1) == 0x80 && (s.getbyte(i + 2) == 0xA8 || s.getbyte(i + 2) == 0xA9)
+        elsif c == 0xE2 && !RAW_HTML[0] && s.getbyte(i + 1) == 0x80 && (s.getbyte(i + 2) == 0xA8 || s.getbyte(i + 2) == 0xA9)
           out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
           out << (s.getbyte(i + 2) == 0xA8 ? "\\u2028" : "\\u2029")
           i += 2
@@ -573,6 +587,8 @@ module Facet
     end
 
     HEX = "0123456789abcdef"
+    # [true] once JSON.escape_html_entities = false
+    RAW_HTML = [false]
 
     #: (untyped, ?untyped) -> String
     def self.dump(obj, opts = nil)
