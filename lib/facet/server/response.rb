@@ -205,9 +205,12 @@ module Facet
   end
 
   class Response
-    # Content-Length values of small bodies, made once: no Integer#to_s
-    # (an allocation) per response.
-    LENGTHS = Array.new(4096) { |i| i.to_s }
+    # Content-Length values below 10,000 are written from two tables of 100
+    # digit strings, made once: no Integer#to_s (an allocation) per
+    # response. (A table of every length up to 4,096 cost ~400 KB of every
+    # process's heap.)
+    DIGITS2 = Array.new(100) { |i| i.to_s } # "0" .. "99"
+    PAIRS = Array.new(100) { |i| i < 10 ? "0#{i}" : i.to_s } # "00" .. "99"
 
     attr_accessor :status #: Integer
     attr_accessor :body #: String
@@ -337,7 +340,13 @@ module Facet
           out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\nContent-Length: "
         end
         n = @body.bytesize
-        out << (n < 4096 ? LENGTHS[n] : n.to_s)
+        if n < 100
+          out << DIGITS2[n]
+        elsif n < 10_000
+          out << DIGITS2[n / 100] << PAIRS[n % 100]
+        else
+          out << n.to_s
+        end
       end
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive
