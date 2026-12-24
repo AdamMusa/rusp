@@ -140,11 +140,14 @@ module Facet
         want = Maintenance.cookie_value(sec)
         got = Maintenance.cookie_from(request["cookie"].to_s)
         return nil if !got.empty? && Facet.secure_compare(got, want)
-        if path == "/" + sec
+        if path.bytesize == sec.bytesize + 1 && Facet.secure_compare(path, "/" + sec)
           r = Response.new
           r.status = 302
           r.headers["Location"] = "/"
-          r.headers["Set-Cookie"] = "#{COOKIE}=#{want}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200"
+          # Secure like the session cookie (FACET_FORCE_SSL, session_options)
+          # or when this request came over HTTPS: never sent in clear text.
+          flags = $facet_session_secure || request.ssl? ? "; Secure" : ""
+          r.headers["Set-Cookie"] = "#{COOKIE}=#{want}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200#{flags}"
           r.body = ""
           return r
         end
