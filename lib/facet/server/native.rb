@@ -306,6 +306,34 @@ module Facet
         return (long)(le - b) | (sp1 << 20) | (sp2 << 40) | (framing << 60);
       }
 
+      /* One header of the block s[off, off + len) (lines split at CRLF, the
+         name before a line's first colon, matched ASCII-case-insensitively
+         against the lower-case `name`): the last matching line wins, as
+         when the block is read into a Hash. Answers the raw value's offset
+         (from s) << 24 | its length (up to the line's end, not stripped),
+         or -1. Request#header copies out only that value. */
+      long facet_header_find(const char *s, long off, long len, const char *name, long nlen) {
+        const char *p = s + off, *end = s + off + len;
+        long found = -1;
+        while (p < end) {
+          const char *le = p;
+          while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
+          const char *colon = memchr(p, ':', (size_t)(le - p));
+          if (colon && colon - p == nlen) {
+            long k = 0;
+            for (; k < nlen; k++) {
+              char c = p[k];
+              if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+              if (c != name[k]) break;
+            }
+            if (k == nlen && le - colon - 1 < 0xFFFFFF)
+              found = ((long)(colon + 1 - s) << 24) | (long)(le - colon - 1);
+          }
+          p = le + 2;
+        }
+        return found;
+      }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -376,6 +404,7 @@ module Facet
     ffi_func :facet_bytes_eq, [:str, :long, :str, :long], :long
     ffi_func :facet_head_end, [:str, :long, :long], :long
     ffi_func :facet_head_scan, [:str, :long, :long], :long
+    ffi_func :facet_header_find, [:str, :long, :long, :str, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
     ffi_func :facet_waited_us, [], :long
