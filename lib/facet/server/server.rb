@@ -294,6 +294,7 @@ module Facet
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
+      @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @ws_sink = "".b # where frames for a socket being cut off go
@@ -629,12 +630,9 @@ module Facet
         off = c.out_off
         len = total - off
         w = Native.facet_write(fd, out, off, len)
-        if w == -1
+        if w == -1 || w == -3
           http_keep_rest(c, out, off, total)
-          unless c.write_wait
-            c.write_wait = true
-            Native.facet_watch(@pfd, c.fd, 1)
-          end
+          write_blocked(c, w == -3)
           return
         end
         if w < 0
@@ -657,6 +655,35 @@ module Facet
         c.paused = false
         pending = c.inbuf
         process(c, pending) unless pending.empty?
+      end
+    end
+
+    # The socket takes no more for now: wait until it drains (the poller
+    # says when), or -- the kernel out of network buffers (ENOBUFS), which
+    # no readiness event announces -- retry from the next tick. Either
+    # way the bytes stay queued and the connection stays open.
+    #: (Facet::Connection, bool) -> void
+    def write_blocked(c, nobufs)
+      return if c.write_wait
+      c.write_wait = true
+      if nobufs
+        @nobufs.push(c)
+      else
+        Native.facet_watch(@pfd, c.fd, 1)
+      end
+    end
+
+    # Ten times a second: writes that met ENOBUFS go again.
+    def retry_nobufs
+      list = @nobufs
+      @nobufs = ConnList.new
+      i = 0
+      while i < list.size
+        c = list.at(i)
+        i += 1
+        next unless c.write_wait && live?(c)
+        c.write_wait = false
+        flush(c)
       end
     end
 
@@ -722,6 +749,7 @@ module Facet
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
       el_tick(now) if @el
       Telemetry.tick(now) if $facet_telemetry # telemetry hook: process stats, heartbeat
@@ -960,9 +988,18 @@ module Facet
       out = c.out
       if out.frozen?
         # Idle (the shared empty buffer), or pointing at a shared frame
-        # (ws_share): a buffer of its own from here, the frame copied first.
+        # (ws_share): a buffer of its own from here, what is left of the
+        # frame copied first (a partial write leaves out_off into it).
         buf = @out_pool.pop || "".b
-        buf << out unless out.empty?
+        unless out.empty?
+          off = c.out_off
+          if off > 0
+            buf << out.byteslice(off, out.bytesize - off).to_s
+            c.out_off = 0
+          else
+            buf << out
+          end
+        end
         c.out = buf
         out = buf
       elsif out.bytesize > WS_MAX_QUEUE
@@ -1572,13 +1609,10 @@ module Facet
         # own bytes (no copy of the buffer per write).
         len = total - off
         w = Native.facet_write(fd, out, off, len)
-        if w == -1
+        if w == -1 || w == -3
           c.out_off = off
           http_keep_rest(c, out, off, total) # (the handshake's 101, from the loop's buffer)
-          unless c.write_wait
-            c.write_wait = true
-            Native.facet_watch(@pfd, c.fd, 1)
-          end
+          write_blocked(c, w == -3)
           return
         end
         if w < 0
