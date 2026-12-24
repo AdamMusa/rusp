@@ -2308,7 +2308,10 @@ module Facet
         # the workers it adds have started by the time it adds them.
         grow(live, n, want, "elastic target")
       elsif @sat_checks >= 2
-        grow(live, n, live * 2, "saturated")
+        # Saturated: every worker is forked at once (the elastic controller
+        # then activates them as its probes pay off). Doubling took three
+        # rounds of fork-and-warm-up to reach eight, inside the first cell.
+        grow(live, n, n, "saturated")
       elsif @stuck_checks >= 2
         grow(live, n, live + 1, "stuck")
       elsif @busy_checks >= 4
