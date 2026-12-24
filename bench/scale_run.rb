@@ -229,7 +229,7 @@ end
 def start_server(s)
   env = { "PORTS" => PORTS }.merge(s[:env] || {})
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd]
-  log = File.open(File.join(ROOT, "tmp", "scale-#{s[:name]}.log"), "w")
+  log = File.open(File.join(ROOT, "tmp", "scale-#{s[:name].tr("/ ", "__")}.log"), "w")
   pid = Process.spawn(env, *argv, out: log, err: log, pgroup: true)
   STARTED << pid
   Timeout.timeout(60) do
