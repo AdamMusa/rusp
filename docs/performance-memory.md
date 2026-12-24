@@ -226,6 +226,57 @@ Rust actix-web's is 2,709,744). Such a binary refuses to boot if its
 routes register `cable` after all (`Facet.run`); `FACET_WEBSOCKETS=1 facet
 build` keeps the paths regardless.
 
+### 6. Binary size: what an app does not use is not linked (footprint round 2)
+
+Measured on master d1bef61 (after the full-stack round): hello 2,426,712
+bytes, page 8,668,696, CRUD 8,684,856. A link map of the page app
+(`cc ... -Wl,-map`, the generated C compiled by hand) put its 6.9 MB of
+code at: 4.66 MB the program (record layer 1.9 MB, of which migrations
+0.55 MB; a TLS client with X.509 and X25519 0.25 MB; jobs 0.1 MB; the
+mailer and SMTP 0.05 MB), 1.11 MB SQLite (FTS5 0.2 MB of it), 0.39 MB
+Spinel's polymorphic cold paths, the rest the runtime. The page app is
+read-only and sends no mail; the TLS client was there for the mailer's
+STARTTLS.
+
+* `facet build` requires `facet/jobs` only when the app has jobs, a
+  schedule, a mailer, or mentions one (`perform_later`, `deliver_later`,
+  `ApplicationJob`, ...), and `facet/mailer` (and with it `net/tls`,
+  `x509`, X25519) only with `app/mailers`, `app/mailboxes` or a mention of
+  a mailer; a service or the dashboard keeps both, and so do test and
+  runner builds. `FACET_JOBS=1` / `FACET_MAILER=1` force them in.
+* SQLite is linked from `build/sqlite/nofts/` (built without FTS5) when no
+  file the program loads, nor anything under `db/`, names `searchable` or
+  `fts5`; `FACET_FTS5=1` forces it.
+* On macOS only `main` is exported (`-Wl,-exported_symbol,_main`): every
+  global function was in the export trie and, exported, a root that
+  dead-stripping keeps. Nothing looks its own symbols up by name; Ruby
+  backtraces are unchanged. `FACET_EXPORT_ALL=1` restores it.
+
+| Binary (bytes) | d1bef61 | after | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 2,426,712 | **2,343,560** | 2,709,744 | 53 K | 7.9 MB / 7.6 MB |
+| page | 8,668,696 | **7,257,416** (-16%) | 860 K | 40 K | 11.1 MB |
+| CRUD | 8,684,856 | **7,273,880** (-16%) | 940 K | 50 K | 11.5 MB |
+
+The Rust and C page and CRUD servers link the system SQLite dynamically
+(`/usr/lib/libsqlite3.dylib`), so its 0.9 MB is not in their files; Facet
+links its own (vendored, one version and one set of options everywhere).
+What is left in the page app's 7.26 MB, and what it would take:
+
+* 0.9 MB SQLite. Linking the system library would match what Rust and C
+  measure, but the master now opens the database to checkpoint the WAL,
+  and the system SQLite's os_signpost logging is not fork-safe (see
+  `Facet.run`); `-Os` for SQLite alone is 0.3 MB smaller (A/B below).
+* 0.55 MB migrations. Seven of the SQLite migration helpers (drop_column,
+  add_foreign_key, change_column_null, ...) call `Migration.rebuild_table`
+  with a block, and Spinel compiles a method that yields into each caller:
+  each carries a ~35 KB copy of the table rebuild (~250 KB in all). Passing
+  the block as a Proc, or a mode argument instead of a block, would make it
+  one function (record layer; proposed, not done).
+* 0.3 MB Spinel polymorphic dispatch (one dispatcher of 40-110 KB per hot
+  method name), 0.46 MB generated procs and helpers, 0.72 MB the record
+  machinery the three models use.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
