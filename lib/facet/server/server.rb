@@ -2302,7 +2302,12 @@ module Facet
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
       return if live >= n || settling
-      if @sat_checks >= 2
+      want = ElasticNative.facet_el_want(base)
+      if want > live
+        # The elastic controller's next target (a probe): forked now, so
+        # the workers it adds have started by the time it adds them.
+        grow(live, n, want, "elastic target")
+      elsif @sat_checks >= 2
         grow(live, n, live * 2, "saturated")
       elsif @stuck_checks >= 2
         grow(live, n, live + 1, "stuck")

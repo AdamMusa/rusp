@@ -69,7 +69,9 @@ module Facet
       #include <stdint.h>
       #include <time.h>
 
-      typedef struct { int32_t active, epoch, nworkers, pad0; uint32_t pad[12]; } facet_el_hdr;
+      /* want: the workers the controller is about to use (on-demand workers
+         are forked up to it ahead of the probe that activates them). */
+      typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } facet_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
       typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; uint32_t pad[5]; } facet_el_w;
@@ -100,6 +102,8 @@ module Facet
         return (facet_el_w *)((char *)(intptr_t)b + sizeof(facet_el_hdr)) + i;
       }
       long facet_el_active(long b) { return __atomic_load_n(&facet_el_h(b)->active, __ATOMIC_ACQUIRE); }
+      long facet_el_want(long b) { return __atomic_load_n(&facet_el_h(b)->want, __ATOMIC_ACQUIRE); }
+      long facet_el_set_want(long b, long n) { __atomic_store_n(&facet_el_h(b)->want, (int32_t)n, __ATOMIC_RELEASE); return 0; }
       long facet_el_epoch(long b) { return __atomic_load_n(&facet_el_h(b)->epoch, __ATOMIC_ACQUIRE); }
       long facet_el_set_active(long b, long k) {
         __atomic_store_n(&facet_el_h(b)->active, (int32_t)k, __ATOMIC_RELEASE);
@@ -197,6 +201,8 @@ module Facet
 
     ffi_func :facet_el_create, [:long, :long], :long
     ffi_func :facet_el_active, [:long], :long
+    ffi_func :facet_el_want, [:long], :long
+    ffi_func :facet_el_set_want, [:long, :long], :long
     ffi_func :facet_el_epoch, [:long], :long
     ffi_func :facet_el_set_active, [:long, :long], :long
     ffi_func :facet_el_publish, [:long, :long, :long, :long, :long, :long], :long
@@ -392,8 +398,13 @@ module Facet
         # kept unless the rate fell: a rate measured on a crowded machine
         # moves by more than the gain, and taking the connections back
         # stalls them twice (the tail latency).
+        # So is a probe that moved many connections (128 or more): taking
+        # them back stalls each of them until its old worker reads it, at
+        # every back-off period (the p99 of the 256- and 1,000-connection
+        # cells); the active workers' low load retires it later if it was
+        # not needed.
         if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || ws > http ||
-           (@starved && rate >= @rate_before * 0.95)
+           ((@starved || http >= 128) && rate >= @rate_before * 0.95)
           @backoff_ms = 5000
           # Close to linear (a CPU-bound app): next time add twice as many,
           # so eight cores are reached in three steps, not seven.
@@ -425,11 +436,22 @@ module Facet
         @rate_before = rate
         @k_before = k
         @probing = true
-        @probe_until = now + 600
+        @probe_until = now + 400
         @sat_ticks = 0
+        # A loop saturated by heavy requests (40 us or more of loop time
+        # per unit of work: a page, a query), or by 512 connections or more,
+        # is far from what the cores can do: the first step goes to four
+        # workers, not two.
+        cost = rate > 0 ? sum * 1000.0 / rate : 0.0
+        @step = 3 if k == 1 && @step == 1 && (cost >= 40.0 || http >= 512)
         n = k + @step
+        n = @workers if n > @workers
+        target = n
         n = live if n > live
         set(n)
+        # On-demand workers not running yet are forked up to the target
+        # now (Supervisor#on_demand_tick), not after the probe.
+        ElasticNative.facet_el_set_want(base, target)
         return
       end
       @low_ticks = k > 1 && sum < (k - 1) * 500 ? @low_ticks + 1 : 0
@@ -446,6 +468,7 @@ module Facet
       base = $facet_el_base
       Facet.log("elastic: #{k} active worker(s) (rate #{@rates.sum.to_i / 3}/s)") if @verbose
       ElasticNative.facet_el_set_active(base, k)
+      ElasticNative.facet_el_set_want(base, k)
       # Wake every worker so it takes its new role now, not at its next tick.
       hub = $facet_hub_base
       return if hub == 0
