@@ -1,0 +1,9 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back_to_last_room_visited %>
+  </div>
+<% end %>
+
+<section class="panel txt-align-center" style="view-transition-name: new-room">
+  <%= render "rooms/form", room: @room, users: @users, selected_ids: [], action: "/rooms/opens", patch: false, type_change_path: "/rooms/closeds/new" %>
+</section>

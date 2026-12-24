@@ -1,0 +1,33 @@
+<li class="flex align-center gap margin-none <%= user.banned? ? "banned" : "" %>">
+  <figure class="avatar flex-item-no-shrink" style="--avatar-size: 3.75ch;">
+    <%= avatar_tag(user, " loading=\"lazy\"") %>
+  </figure>
+
+  <div class="min-width">
+    <div class="overflow-ellipsis fill-shade"><strong><%= user.name %></strong></div>
+  </div>
+
+  <hr class="separator" aria-hidden="true">
+
+  <% if current_user.can_administer? && user.active? %>
+    <% unless user.bot? %>
+      <form data-controller="form" action="/account/users/<%= user.id %>" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+        <label class="btn txt-small flex-item-no-shrink" for="role_user_<%= user.id %>">
+          <span class="for-screen-reader">Role: <%= user.administrator? ? "Administrator" : "Member" %></span>
+          <%= img("crown.svg", 20) %>
+          <input name="user[role]" type="hidden" value="member" autocomplete="off"<%= user.id == current_user.id ? " disabled=\"disabled\"" : "" %> /><input data-action="form#submit" hidden="hidden" id="role_user_<%= user.id %>"<%= user.id == current_user.id ? " disabled=\"disabled\"" : "" %> type="checkbox" value="administrator"<%= user.administrator? ? " checked=\"checked\"" : "" %> name="user[role]" />
+        </label>
+      </form>
+    <% end %>
+
+    <% unless user.id == current_user.id %>
+      <%= button_form("/account/users/" + user.id.to_s, img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete " + Facet.escape_html(user.name.to_s) + "</span>", method: "delete", klass: "btn txt-small flex-item-no-shrink btn--negative", data: " data-turbo-confirm=\"Are you sure you want to permanently remove this person from the account? This can’t be undone.\"") %>
+    <% end %>
+  <% end %>
+  <% if user.id == current_user.id %>
+    <a class="btn txt-small flex-item-no-shrink" target="_top" href="/users/me/profile">
+      <%= img("pencil.svg", 20) %>
+      <span class="for-screen-reader">My settings</span>
+    </a>
+  <% end %>
+</li>
