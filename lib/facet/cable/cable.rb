@@ -715,6 +715,7 @@ module Facet
       $facet_hub_workers = workers
       $facet_hub_rfds = rfds
       $facet_hub_slot = workers + 1
+      Elastic.setup(workers) # the elastic workers' board, mapped before the fork too
     end
 
     #: () -> bool

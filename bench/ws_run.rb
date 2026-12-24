@@ -4,6 +4,7 @@
 #
 #   bench/lock.sh run ruby bench/ws_run.rb
 #   DUR=2 HOLD=1000 bench/lock.sh run ruby bench/ws_run.rb -only C,Bun   # quick subset
+#   BIG=0 bench/lock.sh run ruby bench/ws_run.rb    # without the 10,000-client cells
 #
 # A server whose binary is missing is skipped (build them with bench/build.sh).
 require "socket"
@@ -16,6 +17,13 @@ BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 HOLD = (ENV["HOLD"] || "5000").to_i
 STARTED = []
+# High concurrency cells: echo with BIG clients, fan-out to BIG subscribers (BIG=0 skips them).
+BIG = (ENV["BIG"] || "10000").to_i
+begin
+  Process.setrlimit(:NOFILE, [65_536, Process.getrlimit(:NOFILE)[1]].min)
+rescue StandardError
+  nil
+end
 at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
 
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
@@ -102,7 +110,10 @@ SERVERS.each do |s|
   [["echo", ["-mode", "echo", "-c", "64"]],
    ["fan100", ["-mode", "fanout", "-subs", "100"]],
    ["fan1000", ["-mode", "fanout", "-subs", "1000"]],
-   ["fan1000w", ["-mode", "fanout", "-subs", "1000", "-w", "64"]]].each do |key, args|
+   ["fan1000w", ["-mode", "fanout", "-subs", "1000", "-w", "64"]],
+   *(BIG > 0 ? [["echobig", ["-mode", "echo", "-c", BIG.to_s]], ["fanbig", ["-mode", "fanout", "-subs", BIG.to_s]]] : [])].each do |key, args|
+    # Client ports in TIME_WAIT from the last cell must expire before thousands more connect.
+    sleep 1 while BIG > 0 && `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 3000
     c0 = cpu_seconds(tree(pid))
     begin
       res = parse(wsload(s[:port], *args, "-d", "#{DUR}s"))
@@ -175,14 +186,16 @@ File.open(OUT, "w") do |f|
          "#{LOAD_BEFORE} at the start, #{`sysctl -n vm.loadavg 2>/dev/null`.strip} at the end (other work on the machine skews " \
          "throughput far more than CPU per message)."
   f.puts
-  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
-  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+  big = BIG > 0 ? " Echo msg/s (#{fmt.(BIG)} clients) | Echo p99 (#{fmt.(BIG)}) | Echo CPU µs/msg (#{fmt.(BIG)}) | Fan-out/s, #{fmt.(BIG)} subs | Fan-out p99 (#{fmt.(BIG)}) | Fan-out CPU µs/delivery (#{fmt.(BIG)}) |" : ""
+  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out p99, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | Fan-out p99, 64 in flight | CPU µs/delivery |#{big} RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
+  f.puts "|---|" + (["--:"] * (BIG > 0 ? 19 : 13)).join("|") + "|"
   SERVERS.each do |s|
     r = rows[s[:name]]
     rate = ->(c) { c[:rate] < 0 ? "failed" : fmt.(c[:rate]) }
     us = ->(c, f2) { c[:us] < 0 ? "failed" : format(f2, c[:us]) }
-    f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{rate.(r["fan1000"])} | " \
-           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{us.(r["fan1000w"], "%.2f")} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
+    bigc = BIG > 0 ? " #{rate.(r["echobig"])} | #{r["echobig"][:p99]} | #{us.(r["echobig"], "%.1f")} | #{rate.(r["fanbig"])} | #{r["fanbig"][:p99]} | #{us.(r["fanbig"], "%.2f")} |" : ""
+    f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{r["fan100"][:p99]} | #{rate.(r["fan1000"])} | " \
+           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{r["fan1000w"][:p99]} | #{us.(r["fan1000w"], "%.2f")} |#{bigc} #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
   end
 end
 puts File.read(OUT)

@@ -4,6 +4,7 @@
 #
 #   bench/lock.sh run ruby bench/run.rb            # full run
 #   DUR=3 bench/lock.sh run ruby bench/run.rb      # shorter
+#   HIGH="" bench/lock.sh run ruby bench/run.rb    # without the 1,000/10,000-connection cells
 #
 # Each server serves the same three endpoints:
 #   /           text/plain "Hello, World!"
@@ -61,6 +62,15 @@ SERVERS.reject! do |s|
 end
 PATHS = ["/", "/json", "/users/42"]
 PIPES = [1, 16]
+# High concurrency: `/json`, one request in flight, on this many keep-alive
+# connections (HIGH="" skips these cells).
+HIGH = (ENV["HIGH"] || "1000,10000").split(",").map(&:to_i).reject(&:zero?)
+# Thousands of sockets on each side: lift the descriptor limit (children inherit it).
+begin
+  Process.setrlimit(:NOFILE, [65_536, Process.getrlimit(:NOFILE)[1]].min)
+rescue StandardError
+  nil
+end
 
 def tree(pid)
   kids = `pgrep -P #{pid}`.split.map(&:to_i)
@@ -100,6 +110,33 @@ def wait_port(port)
   end
 end
 
+# Startup: from spawn to the first answered request (polled every 2 ms).
+def wait_first_response(port)
+  Timeout.timeout(20) do
+    loop do
+      begin
+        c = TCPSocket.new("127.0.0.1", port)
+        c.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        r = c.read(12).to_s
+        c.close
+        return if r.start_with?("HTTP/1.")
+      rescue SystemCallError, IOError
+        nil
+      end
+      sleep 0.002
+    end
+  end
+end
+
+# Lets client ports in TIME_WAIT expire before a cell that opens thousands
+# of connections (macOS has ~16k ephemeral ports).
+def wait_time_wait(limit)
+  20.times do
+    break if `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size <= limit
+    sleep 1
+  end
+end
+
 def port_free?(port)
   TCPSocket.new("127.0.0.1", port).close
   false
@@ -113,7 +150,7 @@ SERVERS.each do |s|
   t0 = Time.now
   pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL)
   STARTED << pid
-  wait_port(s[:port])
+  wait_first_response(s[:port])
   startup_ms = ((Time.now - t0) * 1000).round
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 0.5)
@@ -139,6 +176,24 @@ SERVERS.each do |s|
     end
   end
   busy_rss = rss_mb(tree(pid))
+  HIGH.each do |conns|
+    wait_time_wait(4000)
+    pids = tree(pid)
+    c0 = cpu_seconds(pids)
+    out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", "/json",
+                    "-c", conns.to_s, "-p", "1", "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
+    c1 = cpu_seconds(tree(pid))
+    m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
+    row = { server: s[:name], conns: conns, rps: -1, errors: 0, p50: "failed", p99: "failed", us_req: -1.0, user_us: -1.0 }
+    if m && m[1].to_i > 0
+      total_reqs = m[1].to_i * (DUR + 1.0) / DUR
+      row.merge!(rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5],
+                 us_req: (c1[0] - c0[0]) * 1e6 / total_reqs, user_us: (c1[1] - c0[1]) * 1e6 / total_reqs)
+    end
+    rows << row
+    $stderr.puts format("%-26s c=%-5d /json %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  errors=%s",
+                        s[:name], conns, row[:rps], row[:p99], row[:us_req], row[:user_us], row[:errors])
+  end
   Process.kill("TERM", pid)
   begin
     Timeout.timeout(5) { Process.wait(pid) }
@@ -169,15 +224,29 @@ File.open(OUT, "w") do |f|
     f.puts "| Server | " + PATHS.map { |x| "`#{x}` req/s" }.join(" | ") + " | " + PATHS.map { |x| "`#{x}` µs CPU/req (user)" }.join(" | ") + " | p99 `/json` |"
     f.puts "|---|" + (["--:"] * (PATHS.size * 2 + 1)).join("|") + "|"
     SERVERS.each do |s|
-      cells = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x } }
+      cells = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x && r[:conns].nil? } }
       f.puts "| #{s[:name]} | " + cells.map { |c| c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse }.join(" | ") +
              " | " + cells.map { |c| format("%.2f (%.2f)", c[:us_req], c[:user_us]) }.join(" | ") + " | #{cells[1][:p99]} |"
     end
     f.puts
   end
+  unless HIGH.empty?
+    f.puts "## High concurrency (`/json`, one request in flight per connection)"
+    f.puts
+    f.puts "| Server | " + HIGH.map { |c| "#{c.to_s.reverse.scan(/\d{1,3}/).join(",").reverse} conns req/s | µs CPU/req (user) | p99" }.join(" | ") + " |"
+    f.puts "|---|" + (["--:"] * (HIGH.size * 3)).join("|") + "|"
+    SERVERS.each do |s|
+      cells = HIGH.map { |c| rows.find { |r| r[:server] == s[:name] && r[:conns] == c } }
+      f.puts "| #{s[:name]} | " + cells.map { |c|
+        next "failed | - | -" if c.nil? || c[:rps] < 0
+        "#{c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse} | #{format("%.2f (%.2f)", c[:us_req], c[:user_us])} | #{c[:p99]}"
+      }.join(" | ") + " |"
+    end
+    f.puts
+  end
   f.puts "## Footprint"
   f.puts
-  f.puts "| Server | Binary | Startup to first accept | RSS idle | RSS under load |"
+  f.puts "| Server | Binary | Startup to first response | RSS idle | RSS under load (64 conns) |"
   f.puts "|---|--:|--:|--:|--:|"
   SERVERS.each do |s|
     f.puts format("| %s | %.1f MB | %d ms | %.1f MB | %.1f MB |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss])

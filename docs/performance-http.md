@@ -218,6 +218,86 @@ Spinel can see the conflict it refuses to compile instead: `LiveView.sign`
 put the typed mount-params table inside a Hash of mixed values, and now
 copies it.
 
+## Part 3: elastic workers (2026-12-23)
+
+### What the profile said
+
+The non-pipelined cells were not limited by Facet's code: user time was
+1.7 µs of 13.5 µs per request. The rest was kernel, and it depended on how
+many worker processes shared the work, not on what each did. The hello app
+on `/json`, 64 connections, one A/B run per worker count, same session
+(`FACET_WORKERS=n`):
+
+| workers | p=1 req/s | p=1 µs CPU (user) | p=16 req/s | p=16 µs | WS echo msg/s | echo µs | fan-out/s, 1,000 subs |
+|--:|--:|--:|--:|--:|--:|--:|--:|
+| 1 | **133,573** | **7.08 (1.12)** | 1,153,125 | **0.86** | **124,333** | **7.8** | **764,699** |
+| 2 | 128,531 | 9.37 (1.43) | **1,692,965** | 1.12 | 124,172 | 7.8 | 221,870 |
+| 4 | 121,110 | 12.44 (1.88) | 1,683,907 | 1.54 | 116,963 | 12.5 | 320,408 |
+| 8 (default) | 114,365 | 14.64 (2.19) | 1,691,401 | 1.56 | 115,515 | 12.7 | 392,133 |
+
+One busy loop is twice as cheap per request as eight mostly idle ones,
+even in user time: each wake-up from `kevent` costs a syscall and a
+context switch that a busy loop spreads over many events, an idle core
+drops its clock and its caches (half the M2's cores are efficiency cores),
+and concurrent socket syscalls from many cores contend in the kernel. Bun
+wins its cells for this reason only: it is one thread. But one loop cannot
+use more than a core: pipelined, one worker stops at 1.15M req/s where two
+reach 1.69M.
+
+### The design (`lib/facet/server/elastic.rb`)
+
+The workers share a small board the master maps before it forks (next to
+the broadcast hub). Each worker publishes ten times a second its load (the
+share of the wall clock it did not spend waiting in `kevent`, so a loop
+that is ready but has no core still counts as busy), its HTTP and
+WebSocket connection counts and a work counter.
+
+* **K active workers, starting at 1.** The first live worker runs the
+  controller: when every active worker has been saturated (>= 85%) for half
+  a second it activates one more and checks 0.8 s later that the work
+  rate rose by 15% (or 3% with every active worker still saturated). If
+  not, the limit was elsewhere (the client, the kernel) and it goes back,
+  waiting 5 s before the next try, doubling up to a minute. When the
+  active workers could carry their load with one fewer for two seconds, one
+  is deactivated.
+* **Only active workers accept.** The others take the listener out of
+  their poller. A worker whose loop has not turned for 500 ms (one long
+  request, a blocking HTTP call) does not count, so the next one accepts
+  until it is back: an app that calls itself still works. A worker holding
+  4,096 WebSockets is full and the next one accepts instead
+  (`FACET_WORKER_SOCKETS`).
+* **HTTP connections move.** An idle keep-alive connection (nothing read
+  of a next request, nothing left to write) is passed to another worker
+  over a Unix datagram socket (`SCM_RIGHTS`, up to 64 descriptors per
+  message) and closed here; whatever the client sends next waits in the
+  socket for the new owner. Inactive workers hand their connections to the
+  active ones, and active workers even out their counts (which also fixes
+  the uneven accept spread of macOS described below). WebSockets stay
+  where they are: their channels live in the process.
+* **Fault tolerance is unchanged.** Every worker is still a supervised
+  process. A dead worker is not alive on the board, so the others take
+  its place at once (the master's notice of the death wakes them); a
+  stuck one stops counting after 500 ms. Descriptors in flight to a dead
+  worker wait in its inbox for its successor. Measured: `kill -9` of the
+  only accepting worker, next connection served 15 ms later.
+* `FACET_ELASTIC=0` turns it off (every worker accepts, as before);
+  `FACET_ELASTIC_LOG=1` logs every change.
+
+With the default eight workers, interleaved A/B against the previous tree
+(three rounds each, medians; the machine was shared, load average 10-17):
+
+| | p=1 µs/req | p=16 µs/req | WS echo µs/msg | fan-out µs/delivery (100 / 1,000 subs) |
+|---|--:|--:|--:|--:|
+| before | 14.99 | 1.76 | 13.2 | 1.93 / 2.13 |
+| elastic | **9.58** (−36%) | **1.32** (−25%) | **8.95** (−32%) | **1.35 / 1.49** (−30%) |
+
+Throughput in that busy session moved within the noise either way
+(p=1 101k vs 111k, p=16 1.44M vs 1.59M, echo 104k vs 105k, fan-out 532k
+vs 536k and 582k vs 610k): on a machine whose other work takes most cores,
+eight processes simply get more of the CPU than one or two. On a quiet
+machine the one-worker figures in the first table are what elastic
+workers reach.
+
 ## Results
 
 Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),

@@ -80,15 +80,26 @@ module Facet
       #endif
       }
 
+      /* Nanoseconds this thread has spent waiting in facet_wait: a loop's
+         load is the rest of the wall clock (Facet::Elastic). */
+      static uint64_t facet_waited_ns = 0;
+      static uint64_t facet_mono_ns(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+      }
+      long facet_waited_us(void) { return (long)(facet_waited_ns / 1000); }
+
       /* Waits for readiness and writes (fd, kind) int32 pairs into `out`.
          kind bits: 1 readable, 2 writable, 4 hangup/error. */
       long facet_wait(long pfd, void *out, long max, long timeout_ms) {
         int32_t *o = out; int n;
         if (max > 1024) max = 1024;
+        uint64_t t0 = facet_mono_ns();
       #ifdef FACET_KQUEUE
         struct kevent evs[1024];
         struct timespec ts = { timeout_ms / 1000, (timeout_ms % 1000) * 1000000 };
         n = kevent((int)pfd, NULL, 0, evs, (int)max, timeout_ms < 0 ? NULL : &ts);
+        facet_waited_ns += facet_mono_ns() - t0;
         for (int i = 0; i < n; i++) {
           int k = evs[i].filter == EVFILT_WRITE ? 2 : 1;
           if (evs[i].flags & EV_ERROR) k |= 4;
@@ -97,6 +108,7 @@ module Facet
       #else
         struct epoll_event evs[1024];
         n = epoll_wait((int)pfd, evs, (int)max, (int)timeout_ms);
+        facet_waited_ns += facet_mono_ns() - t0;
         for (int i = 0; i < n; i++) {
           int k = 0; uint32_t e = evs[i].events;
           if (e & (EPOLLIN | EPOLLRDHUP)) k |= 1;
@@ -364,6 +376,7 @@ module Facet
     ffi_func :facet_head_scan, [:str, :long, :long], :long
     ffi_func :facet_ncpu, [], :long
     ffi_func :facet_now_ms, [], :long
+    ffi_func :facet_waited_us, [], :long
     ffi_func :facet_malloc_release, [], :long
     ffi_func :facet_signals_install, [], :long
     ffi_func :facet_sig_stop, [], :long
