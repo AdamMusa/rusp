@@ -429,6 +429,81 @@ class AuthFeatureTest < Minitest::Test
     assert_equal "/sign_in", URI(b.last["location"]).path, "locked out: back to the password"
   end
 
+  # Fires one request per browser at once (tokens fetched beforehand, so
+  # the POSTs race); answers the status codes.
+  def race(browsers, path)
+    toks = browsers.map { |x| x.token(path) }
+    gate = Queue.new
+    threads = browsers.each_with_index.map do |x, i|
+      Thread.new do
+        gate.pop
+        yield(x, toks[i]).code
+      end
+    end
+    browsers.size.times { gate << true }
+    threads.map(&:value)
+  end
+
+  def two_factor_user
+    ip = "10.77.#{rand(250)}.#{rand(250)}"
+    b = Browser.new
+    b.extra = { "X-Forwarded-For" => ip }
+    email = "race#{SecureRandom.hex(4)}@example.com"
+    b.sign_up(email)
+    secret = b.get("/two_factor").body[%r{<code id="otp-secret">([A-Z2-7]+)</code>}, 1]
+    r = b.form("/two_factor", "/two_factor", "code" => totp(secret, Time.now.to_i - 30))
+    codes = r.body.scan(%r{<li><code>([a-z2-9]{5}-[a-z2-9]{5})</code></li>}).flatten
+    pending = (1..6).map do |i|
+      x = Browser.new
+      x.extra = { "X-Forwarded-For" => "10.78.#{rand(250)}.#{i}" }
+      raise "no challenge" unless URI(x.sign_in(email)["location"]).path == "/two_factor/challenge"
+      x
+    end
+    [secret, codes, pending]
+  end
+
+  # A read-then-write consume let two requests with the same code both
+  # sign in; the step is now taken by one conditional UPDATE.
+  def test_a_totp_code_signs_in_once_under_concurrency
+    secret, _codes, pending = two_factor_user
+    code = totp(secret)
+    got = race(pending, "/two_factor/challenge") do |x, t|
+      x.post("/two_factor/challenge", "code" => code, "authenticity_token" => t)
+    end
+    assert_equal 1, got.count("302"), "exactly one sign-in with one code: #{got.inspect}"
+    assert_equal 5, got.count("422")
+  end
+
+  def test_a_recovery_code_signs_in_once_under_concurrency
+    _secret, codes, pending = two_factor_user
+    got = race(pending, "/two_factor/challenge") do |x, t|
+      x.post("/two_factor/challenge", "code" => codes[3], "authenticity_token" => t)
+    end
+    assert_equal 1, got.count("302"), "a recovery code is single use: #{got.inspect}"
+  end
+
+  # The reset token is bound to the digest it was mailed with; changing
+  # the digest is now conditional on it, so the link works once.
+  def test_a_password_reset_link_works_once_under_concurrency
+    b, email = new_user
+    b.extra = { "X-Forwarded-For" => "10.79.#{rand(250)}.1" }
+    b.form("/passwords/new", "/passwords", "email" => email)
+    path = mail_link(email, "Reset your password", %r{http://[^/\s]+(/passwords/[^/\s]+/edit)})
+    token = path.split("/")[2]
+    browsers = (1..4).map do |i|
+      x = Browser.new
+      x.extra = { "X-Forwarded-For" => "10.80.#{rand(250)}.#{i}" }
+      x
+    end
+    n = 0
+    got = race(browsers, path) do |x, t|
+      pw = "racer-password-#{n += 1}"
+      x.post("/passwords/#{token}", "_method" => "patch", "password" => pw, "password_confirmation" => pw, "authenticity_token" => t)
+    end
+    assert_equal 1, got.count("303"), "one reset per link: #{got.inspect}"
+    assert_equal 3, got.count("302"), "the others are told the link is used"
+  end
+
   def test_generated_app_tests_pass
     out = IO.popen([FACET, "test"], chdir: APP, err: [:child, :out], &:read)
     assert $?.success?, out

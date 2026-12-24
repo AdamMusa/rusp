@@ -247,6 +247,37 @@ bytes, on an endpoint that does nothing else) and `examples/page`
 "Content-Security-Policy" => nil, "Permissions-Policy" => nil` drops them
 for an API that wants the bytes back.
 
+Where the remaining cost is (instructions and cycles retired per request,
+one worker, `proc_pid_rusage`, interleaved; instructions are stable on a
+loaded machine where CPU time is not):
+
+* The default headers are one precomputed byte block
+  (`$facet_security_headers`), appended once when the action sets no field
+  of its own, rebuilt only when `Facet.security_headers` or the CSP DSL
+  changes it. Turning them off (`FACET_SECURITY_HEADERS=0`) saves 115
+  instructions / ~29 cycles on hello (9,491 -> 9,376): the bytes, nothing
+  else.
+* The request-head check is one C pass over bytes already in cache (the
+  read buffer, passed without a copy). Skipping it saves 560 instructions
+  / ~35 cycles on hello (9,491 -> 8,931; ~1% of its cycles), about 30 ns
+  for loadgen's 69-byte head in a C loop. A two-phase rewrite (16-byte
+  NEON/SSE2 classification of the whole head, then `memchr` per line) was
+  slower (41 vs 30 ns, 121 vs 97 ns on a 375-byte browser head) and was
+  dropped; so was a bound-free name loop (no gain). On the page both are
+  inside the noise (470 k instructions per request).
+* Responses that set fields of their own paid more: every field went
+  through 3-5 `String#index` calls (each converts a byte offset to a
+  character index), and the clash check looked all five default names up
+  in the response's table. Now one C pass per name and per value
+  (`HttpGuard.facet_resp_name_ok` / `facet_resp_value_ok`, same rules, NUL
+  in a name refused too), and the smaller table is looked up in the
+  larger: a response setting two fields (`/echo_header` of the security
+  fixture) went 22,038 -> 20,658 instructions (-6.3%), 8,130 -> 7,673
+  cycles (-5.6%). Hello and page (no fields of their own) are unchanged:
+  9,447 -> 9,490 and 470.5 k -> 469.9 k instructions, CPU time inside the
+  spread (hello 1.643 -> 1.622 µs, page 55.0 -> 59.1 µs with ±5 µs between
+  rounds on the shared machine).
+
 ### Views (XSS)
 
 * `<%= %>` escapes `& < > " '` (C fast path and Ruby fallback agree);
@@ -569,10 +600,34 @@ Reviewed against the defaults above; what each one does about them:
 Lower-risk notes: sign-in is limited per IP (10 per 3 minutes) as in
 Rails 8, not per account (Laravel's `email|ip` key); the OAuth start is a
 GET link (OmniAuth requires POST since CVE-2015-9284, Socialite does not),
-which at worst starts a flow for the victim's own provider account; two
-concurrent requests with the same TOTP or recovery code can both pass (no
-row lock); `Facet.throttled?` shares counts between workers only when the
-table exists before they fork, which any `rate_limit` declaration ensures.
+which at worst starts a flow for the victim's own provider account;
+`Facet.throttled?` shares counts between workers only when the table exists
+before they fork, which any `rate_limit` declaration ensures.
+
+**Single use under concurrency (fixed).** The generated code read a
+user, checked a TOTP step, recovery code or reset token against it, and
+wrote the change afterwards: two requests carrying the same code at the
+same moment both passed the check. Each consume step is now one
+conditional UPDATE whose changed-row count decides
+(`UPDATE users SET otp_last_step = ? WHERE id = ? AND otp_last_step < ?`;
+recovery codes swap the stored digest list only if it is still the one
+read; a reset sets the new digest only if the digest the token was bound
+to is still there; confirmation sets `email_confirmed_at` only while it is
+NULL). `test/auth_feature_test.rb` fires six simultaneous challenges with
+one code (one recovery code) and four simultaneous resets with one link,
+and expects exactly one success each.
+
+**Rate-limit table (fixed).** It was direct-mapped: a key landing on
+another's slot reset that key's window, so the limiter failed open on
+collisions. It is now 4-way set-associative (`lib/facet/security/rate_limit.rb`):
+a key stays in its set while it has hits; a new key takes an empty slot,
+then an expired one, then the one with the fewest hits this window; the
+set index is mixed with a random seed chosen at boot (Spinel's String hash
+is unseeded); a set that keeps changing under a hit (8 tries) counts the
+hit as over the limit. No allocation; per hit, measured in a C loop (20 M
+hits, M-series, -O2): 2.5 ns with 64 live keys (direct-mapped 1.6), 3.7 ns
+with 4,096 (2.1), 12 ns when 200,000 keys overflow the 65,536 slots and
+every hit evicts (2.3): under 1% of the cheapest request in the worst case.
 
 ## What remains (ranked)
 
@@ -580,9 +635,9 @@ table exists before they fork, which any `rate_limit` declaration ensures.
    untrusted network use a Unix socket or a tunnel.
 2. Spinel's String hash is unseeded; the limits above bound the cost of
    colliding keys but a seeded hash in the runtime would remove the class.
-3. The rate limiter is a direct-mapped shared table: two clients whose
-   keys collide reset each other's window (fails open), and IPv6 peers
-   behind a proxy need `FACET_TRUST_PROXY`.
+3. Rate limits key on the client address: IPv6 peers behind a proxy need
+   `FACET_TRUST_PROXY`, and one client with many addresses gets a limit
+   per address (the per-account two-factor limit does not depend on it).
 4. Off macOS, AES uses a portable table-based implementation (cache-timing
    side channels on shared hardware).
 5. CSRF tokens are not masked per response (BREACH needs response

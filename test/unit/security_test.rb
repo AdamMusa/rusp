@@ -44,6 +44,41 @@ class SecurityTest < Facet::TestCase
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nX(y): z\r\n\r\n")
   end
 
+  # The response field checks are one C pass each now: the same fields are
+  # dropped (CR, LF and NUL anywhere, bad names), UTF-8 values are kept,
+  # and a default security header set by the action replaces the default
+  # whether the action sets one field or many.
+  def test_response_field_checks
+    assert Facet::Response.value_ok?("caf\u00e9 \t ok")
+    refute Facet::Response.value_ok?("a\0b")
+    refute Facet::Response.value_ok?("a\rb")
+    refute Facet::Response.value_ok?("a\nb")
+    assert Facet::Response.value_ok?("")
+    assert Facet::Response.field_ok?("X-Ok", "v")
+    refute Facet::Response.field_ok?("", "v")
+    refute Facet::Response.field_ok?("X:Y", "v")
+    refute Facet::Response.field_ok?("X Y", "v")
+    refute Facet::Response.field_ok?("X\0Y", "v")
+    refute Facet::Response.field_ok?("X-Ok", "v\r\nX-Evil: 1")
+    date = "Server: Facet\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
+    one = Facet::Response.new
+    one.headers["X-Frame-Options"] = "DENY"
+    out = +"".b
+    one.write_to(out, date, true, false)
+    assert_equal 1, out.scan("X-Frame-Options").size
+    assert out.include?("X-Frame-Options: DENY\r\n")
+    assert out.include?("Permissions-Policy: camera=()")
+    many = Facet::Response.new
+    %w[A B C D E F G].each { |x| many.headers["X-" + x] = x }
+    many.headers["Referrer-Policy"] = "no-referrer"
+    out = +"".b
+    many.write_to(out, date, true, false)
+    assert_equal 1, out.scan("Referrer-Policy").size
+    assert out.include?("Referrer-Policy: no-referrer\r\n")
+    assert out.include?("X-Content-Type-Options: nosniff\r\n")
+    assert out.include?("X-G: G\r\n")
+  end
+
   def test_too_many_header_fields_is_431
     head = +"GET / HTTP/1.1\r\n"
     150.times { |i| head << "X-#{i}: v\r\n" }
@@ -187,6 +222,33 @@ class SecurityTest < Facet::TestCase
     assert_equal false, Facet.same_host_url?("https://example.com\t.evil.com/", "example.com")
     assert_equal false, Facet.same_host_url?("/\x00/evil.com", "example.com")
     assert_equal true, Facet.same_host_url?("https://example.com/x", "example.com")
+  end
+
+  # The rate-limit table was direct-mapped: a colliding key reset another
+  # key's window (fail open). Sets of 4 ways keep a busy key through
+  # collisions, evicting the slot with the fewest hits.
+  def test_rate_limit_counts_survive_collisions
+    t = Facet::RateLimitTable.facet_rls_create
+    a = 123_456_789
+    10.times { Facet::RateLimitTable.facet_rls_hit(t, a, 7) }
+    set = Facet::RateLimitTable.facet_rls_set_of(t, a)
+    others = []
+    k = 1
+    while others.size < 6
+      others << k if k != a && Facet::RateLimitTable.facet_rls_set_of(t, k) == set
+      k += 1
+    end
+    # three fill the free ways, the rest evict each other (1 hit each), never a
+    others.each { |o| assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, o, 7) }
+    assert_equal 11, Facet::RateLimitTable.facet_rls_hit(t, a, 7), "a's count survived 6 colliding keys"
+    # two hits make a key outrank the single-hit ones
+    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, others[5], 7)
+    assert_equal 12, Facet::RateLimitTable.facet_rls_hit(t, a, 7)
+    # a new window starts at 1, and key 0 is a key like any other
+    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, a, 8)
+    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
+    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
+    assert_equal 0, Facet::RateLimitTable.facet_rls_hit(0, a, 8), "no table: no limit (as before)"
   end
 
   def test_attribute_names_from_data_are_dropped
