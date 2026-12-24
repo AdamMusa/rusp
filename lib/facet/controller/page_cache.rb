@@ -1,0 +1,152 @@
+# Facet::PageCache -- whole responses kept per worker process and served
+# again while the database has not changed, in plain and gzip form:
+#
+#   class RoomsController < ApplicationController
+#     before_action :require_authentication, :set_room   # fresh, every request
+#
+#     def show
+#       return if cache_page("room:#{@room.id}:#{current_user.id}")
+#       @messages = ...                                   # only on a miss
+#     end
+#   end
+#
+# The key names everything the page depends on besides the database (the
+# viewer, the room, the query). The entry also records the database version
+# (Facet::DB.version) read when the action asked: a commit by any worker or
+# any other program changes it, so a hit is never older than the queries the
+# request already ran (authentication and authorization stay per request;
+# only the rendering is reused). A miss renders as usual; the response is
+# kept if it is a 200 and the version did not move while it rendered, so a
+# page that raced a write is never stored under the old version.
+#
+# The gzip form is made once per entry and sent to clients that accept it.
+# Memory is bounded (FACET_PAGE_CACHE_MB, default 64 MiB per process; 0
+# turns the cache off): the oldest entries go first.
+module Facet
+  class PageEntry
+    attr_reader :body #: String
+    attr_reader :gzip #: String
+    attr_reader :content_type #: String
+    attr_reader :version #: Integer
+
+    #: (String, String, String, Integer) -> void
+    def initialize(body, gzip, content_type, version)
+      @body = body
+      @gzip = gzip
+      @content_type = content_type
+      @version = version
+    end
+
+    #: () -> Integer
+    def bytes
+      @body.bytesize + @gzip.bytesize + 128
+    end
+  end
+
+  module PageCache
+    ENTRIES = {} #: Hash[String, Facet::PageEntry]
+    $facet_page_cache_bytes = 0
+    $facet_page_cache_budget = -1
+
+    #: () -> Integer
+    def self.budget
+      b = $facet_page_cache_budget
+      return b if b >= 0
+      e = ENV["FACET_PAGE_CACHE_MB"].to_s
+      b = e.empty? ? 64 * 1024 * 1024 : e.to_i * 1024 * 1024
+      $facet_page_cache_budget = b
+      b
+    end
+
+    #: (Integer) -> void
+    def self.budget=(bytes)
+      $facet_page_cache_budget = bytes
+    end
+
+    #: (String) -> Facet::PageEntry?
+    def self.lookup(key)
+      ENTRIES[key]
+    end
+
+    #: (String, Facet::PageEntry) -> void
+    def self.store(key, entry)
+      old = ENTRIES[key]
+      $facet_page_cache_bytes -= old.bytes if old
+      ENTRIES.delete(key) if old
+      size = entry.bytes
+      budget = PageCache.budget
+      return if size > budget
+      if $facet_page_cache_bytes + size > budget
+        ENTRIES.keys.each do |k|
+          break if $facet_page_cache_bytes + size <= budget
+          x = ENTRIES[k]
+          $facet_page_cache_bytes -= x.bytes if x
+          ENTRIES.delete(k)
+        end
+      end
+      ENTRIES[key] = entry
+      $facet_page_cache_bytes += size
+    end
+
+    #: () -> void
+    def self.clear
+      ENTRIES.clear
+      $facet_page_cache_bytes = 0
+    end
+  end
+
+  class Controller
+    # Answers the cached response for `key` and returns true when it is
+    # current; otherwise returns false and keeps this action's response
+    # (when it is a 200) for the next request.
+    #: (String) -> bool
+    def cache_page(key)
+      return false if PageCache.budget == 0
+      v = DB.version
+      e = PageCache.lookup(key)
+      if e && e.version == v
+        facet_page_send(e)
+        return true
+      end
+      @facet_page_key = key
+      @facet_page_version = v
+      false
+    end
+
+    #: (Facet::PageEntry) -> void
+    def facet_page_send(e)
+      r = @response
+      r.status = 200
+      r.content_type = e.content_type
+      req = @request
+      if !req.nil? && !e.gzip.empty? && Gzip.accepts?(req)
+        r.body = e.gzip
+        h = r.headers
+        h["Content-Encoding"] = "gzip"
+        h["Vary"] = "Accept-Encoding"
+      else
+        r.body = e.body
+        r.headers["Vary"] = "Accept-Encoding"
+      end
+      @performed = true
+    end
+
+    # After the action: keep the response if it may be (see cache_page).
+    #: () -> void
+    def facet_page_store
+      key = @facet_page_key
+      return if key.nil?
+      @facet_page_key = nil
+      r = @response
+      return unless r.status == 200
+      return unless DB.version == @facet_page_version
+      body = r.body
+      ct = r.content_type
+      # text compresses; images and other binaries are already compressed
+      text = ct.start_with?("text/") || ct.include?("json") || ct.include?("javascript") || ct.include?("xml")
+      e = PageEntry.new(body, text && body.bytesize > 256 ? Gzip.compress(body, 6) : "", ct, @facet_page_version.to_i)
+      PageCache.store(key, e)
+      facet_page_send(e)
+    end
+  end
+end

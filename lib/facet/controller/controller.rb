@@ -303,10 +303,13 @@ module Facet
       @cookies = nil
       @session = nil
       @flash = nil
+      @facet_page_key = nil
+      @facet_page_version = 0
       # No rescue_from for this route: no rescue frame either (the app's
       # dispatch maps exceptions to error responses).
       if route.rescues.empty?
         facet_run(request, route)
+        facet_page_store unless @facet_page_key.nil?
         facet_finalize
         return @response
       end
@@ -322,7 +325,9 @@ module Facet
         @performed = false
         facet_rescue(route.rescue_ids[i], e)
         head(:internal_server_error) unless @performed
+        @facet_page_key = nil
       end
+      facet_page_store unless @facet_page_key.nil?
       facet_finalize
       @response
     end
@@ -367,6 +372,12 @@ module Facet
       else
         head(:no_content)
       end
+    end
+
+    # Keeps a cache_page response (facet/controller/page_cache, loaded with
+    # the database layer, replaces this).
+    def facet_page_store
+      @facet_page_key = nil
     end
 
     def facet_finalize
