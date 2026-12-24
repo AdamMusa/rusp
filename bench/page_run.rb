@@ -74,17 +74,25 @@ SERVERS = [
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
 unless DBKIND.empty?
   pg = DBKIND == "postgresql"
+  # PAGE_PORT_BASE moves the four ports (default 8620..8624).
+  pb = (ENV["PAGE_PORT_BASE"] || "8620").to_i
   SERVERS.replace([
-    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: 8620,
+    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: pb,
       cmd: [ENV["FACET_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
-    { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: 8622, cmd: [File.join(BIN, "page-go-sql")] },
-    { name: "Rust (axum + sqlx)", port: 8623, cmd: [File.join(BIN, "page-rust-sqlx")] },
-    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: 8624, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
+    { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: pb + 2, cmd: [File.join(BIN, "page-go-sql")] },
+    { name: "Rust (axum + sqlx)", port: pb + 3, cmd: [File.join(BIN, "page-rust-sqlx")] },
+    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: pb + 4, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
   ])
+  # Every server gets the same number of database connections: Facet
+  # runs FACET_DB_WORKERS_PER_CORE (default 3) single-connection workers
+  # per core, so the others' pools (PAGE_POOL, which they read) are that
+  # size too. PAGE_POOL overrides it for all of them.
+  pool = (ENV["PAGE_POOL"] || (NCPU * (ENV["FACET_DB_WORKERS_PER_CORE"] || "3").to_i).to_s)
   SERVERS.each do |s|
     s[:env] = { "PORT" => s[:port].to_s, "PAGE_DATABASE_URL" => DB_URL, "DATABASE_URL" => DB_URL, "FACET_ENV" => "production",
-                "PAGE_POOL" => NCPU.to_s, "BUN_BIN" => BUN }
+                "PAGE_POOL" => pool, "BUN_BIN" => BUN }
   end
+  SERVERS[0][:env]["FACET_DB_WORKERS_PER_CORE"] = [pool.to_i / NCPU, 1].max.to_s
 end
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]

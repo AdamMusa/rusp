@@ -108,6 +108,13 @@ module Facet
     0
   end
 
+  # Worker processes when FACET_WORKERS is not set: one per core
+  # (facet/record runs more for a PostgreSQL/MySQL app, whose workers
+  # spend part of each request waiting on their database socket).
+  def self.default_workers
+    Native.facet_ncpu
+  end
+
   def self.jobs_enabled?
     false
   end
@@ -262,7 +269,7 @@ module Facet
     # the system SQLite initializes Apple's logging (os_signpost), which
     # is not safe to inherit across fork(): children of a master that had
     # opened a database crashed (SIGSEGV) on their own first open.
-    cfg.workers = Native.facet_ncpu if cfg.workers < 0
+    cfg.workers = Facet.default_workers if cfg.workers < 0
     migrate = ENV["FACET_MIGRATE"] != "0"
     if cfg.workers > 0
       jobs_listen # before the queue is looked at: an enqueue after this wakes the master
@@ -279,7 +286,7 @@ module Facet
       log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
       exit(1)
     end
-    cfg.workers = Native.facet_ncpu if cfg.workers < 0
+    cfg.workers = Facet.default_workers if cfg.workers < 0
     cfg.threads = Native.facet_ncpu if cfg.threads <= 0
     threads = cfg.threads
     log("Facet #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
