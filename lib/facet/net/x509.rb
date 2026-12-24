@@ -320,6 +320,8 @@ module Facet
         bits = n.bit_length.to_i
         raise Error, "RSA key of #{bits} bits is too small" if bits < 2048
         raise Error, "RSA key of #{bits} bits is too large" if bits > 8192
+        # e = 3 .. 2**32 + 1, odd: a huge public exponent is a CPU attack
+        raise Error, "RSA public exponent out of range" if e < 3 || e.bit_length > 33 || e.even?
         return PublicKey.new(1, bits, n, e, nil, zero, zero)
       elsif oid == OID_EC
         params = alg.children
@@ -725,6 +727,11 @@ module Facet
       #: (Facet::X509::Certificate) -> bool
       def signed_by?(issuer)
         return false if @sig_scheme == 0
+        # A budget of signature checks per chain: a hostile server's pool of
+        # certificates that all name each other would otherwise make the
+        # path search try every ordering (about a million RSA checks).
+        $facet_x509_checks -= 1
+        raise Error, "certificate chain too complex (more than #{X509::MAX_SIG_CHECKS} signature checks)" if $facet_x509_checks < 0
         X509.verify(issuer.public_key, @sig_scheme, @sig_hash, @tbs, @signature, @sig_salt)
       end
 
@@ -942,6 +949,9 @@ module Facet
 
     # ---- chains -------------------------------------------------------------------------------
 
+    MAX_SIG_CHECKS = 100
+    $facet_x509_checks = MAX_SIG_CHECKS
+
     # Verifies that certs[0] (the server's) chains to a root of `store`
     # through the others, is valid at `now` and names `host`. Raises
     # Error naming the first problem.
@@ -960,6 +970,8 @@ module Facet
       raise Error, "certificate key usage does not allow signing" if leaf.key_usage >= 0 && (leaf.key_usage & 0x80) == 0
       return nil if store.include?(leaf) # the server's own certificate is trusted directly
       rest = certs[1, certs.size - 1].to_a
+      raise Error, "the server sent #{certs.size} certificates (at most 10)" if certs.size > 10
+      $facet_x509_checks = MAX_SIG_CHECKS
       why = X509.extend_path(leaf, leaf, rest, store, now, 0)
       raise Error, why unless why.empty?
       nil

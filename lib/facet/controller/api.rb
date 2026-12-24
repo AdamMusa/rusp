@@ -62,6 +62,12 @@ module Facet
                 headers: %w[Content-Type Authorization X-CSRF-Token X-Requested-With Accept],
                 credentials: false, max_age: 600, expose: [])
     list = origins.is_a?(Array) ? origins.map(&:to_s) : [origins.to_s]
+    # "*" with credentials would reflect every Origin with
+    # Allow-Credentials: any site could read logged-in responses (and the
+    # CSRF token in them). rack-cors refuses the same combination.
+    if credentials && list.include?("*")
+      raise ArgumentError, "Facet.cors: credentials: true needs an explicit list of origins, not \"*\""
+    end
     APP.cors = CorsConfig.new(list, methods.join(", "), headers.join(", "), credentials, max_age.to_i, expose.join(", "))
   end
 
@@ -69,6 +75,16 @@ module Facet
   # not only those that ask for JSON.
   def self.api_only!
     APP.json_errors = true
+  end
+
+  # Counts one hit for `key` in the shared rate-limit table (all workers);
+  # true once more than `limit` hits fell in the current `within`-second
+  # window. For limits that are not per IP and route -- per account:
+  #   return lockout if Facet.throttled?("two_factor:#{user.id}", 10, 900)
+  def self.throttled?(key, limit, within)
+    $facet_rl_base = Native.facet_rl_create if $facet_rl_base == 0
+    w = within.to_i > 0 ? within.to_i : 60
+    Native.facet_rl_hit($facet_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
   end
 
   class Controller

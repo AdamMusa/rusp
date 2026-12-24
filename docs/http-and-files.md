@@ -242,6 +242,10 @@ Last-Modified, and answers 404 if the file is missing.
   (or `Facet.allow_hosts`), a request whose Host isn't listed gets 403.
   This stops DNS rebinding. A leading dot also matches subdomains, and
   `*` matches anything.
+* **CSRF is on by default** for every controller (since the security
+  audit; as in Rails): non-GET/HEAD requests need the authenticity token
+  (or pass the chosen header strategy). JSON APIs that authenticate with
+  tokens say `skip_forgery_protection`.
 * **CSRF without tokens**: `protect_from_forgery using: :header_only`
   trusts the browser's `Sec-Fetch-Site` header (Rails 8 / Campfire
   style). `same-origin` passes, `cross-site` and `same-site` are refused,

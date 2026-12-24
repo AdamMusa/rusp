@@ -78,6 +78,13 @@ module PKI
   NOTCA = cert("Not A CA", NOTCA_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true, ca_flag: false)
   UNDER_NOTCA = cert("localhost", LEAF_KEY, issuer: NOTCA, issuer_key: NOTCA_KEY, san: SAN)
 
+  # Nine "CA" certificates with one name and one key: each verifies under
+  # every other, so a naive path search tries every ordering of them.
+  LOOP_KEY = OpenSSL::PKey::EC.generate("prime256v1")
+  LOOP_SEED = cert("Loop CA", LOOP_KEY, ca: true)
+  LOOP = Array.new(9) { cert("Loop CA", LOOP_KEY, issuer: LOOP_SEED, issuer_key: LOOP_KEY, ca: true) }
+  UNDER_LOOP = cert("localhost", LEAF_KEY, issuer: LOOP_SEED, issuer_key: LOOP_KEY, san: SAN)
+
   BUNDLE = File.join(DIR, "roots.pem")
   File.write(BUNDLE, ROOT.to_pem + ROOT_EC.to_pem)
 end
@@ -136,10 +143,12 @@ server(:self, PKI::SELF, PKI::SELF_KEY)
 server(:nochain, PKI::LEAF, PKI::LEAF_KEY)
 server(:notca, PKI::UNDER_NOTCA, PKI::LEAF_KEY, chain: [PKI::NOTCA])
 server(:tls12, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: OpenSSL::SSL::TLS1_2_VERSION)
+# a pool of certificates for the path search to churn through
+server(:loop, PKI::UNDER_LOOP, PKI::LEAF_KEY, chain: PKI::LOOP)
 
 # A small SMTP server with STARTTLS; what it received, per connection.
 SMTP_LOG = Queue.new
-def smtp_server(port, cert, key, chain)
+def smtp_server(port, cert, key, chain, offer_tls = true)
   ctx = OpenSSL::SSL::SSLContext.new
   ctx.cert = cert
   ctx.key = key
@@ -158,7 +167,7 @@ def smtp_server(port, cert, key, chain)
             cmd = line.strip
             case cmd
             when /\AEHLO/i
-              io.write(got[:tls] ? "250-test\r\n250 AUTH PLAIN\r\n" : "250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+              io.write(got[:tls] || !offer_tls ? "250-test\r\n250 AUTH PLAIN\r\n" : "250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
             when /\ASTARTTLS/i
               io.write("220 go ahead\r\n")
               s = OpenSSL::SSL::SSLSocket.new(raw, ctx)
@@ -197,6 +206,9 @@ PORTS[:smtp] = BASE + PORTS.size
 smtp_server(PORTS[:smtp], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER])
 PORTS[:smtp_bad] = BASE + PORTS.size
 smtp_server(PORTS[:smtp_bad], PKI::SELF, PKI::SELF_KEY, [])
+# STARTTLS stripped (as a man in the middle would): no STARTTLS in EHLO.
+PORTS[:smtp_plain] = BASE + PORTS.size
+smtp_server(PORTS[:smtp_plain], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER], false)
 
 # The Spinel-compiled client: raw TLS, Facet::HTTP, and the mailer.
 src = File.join(ROOT, "build/tls_client.rb")
@@ -229,7 +241,15 @@ File.write(src, <<~RUBY)
     elsif cmd == "smtp"
       Facet::Mailer.smtp(Facet::Message.new("app@example.com", "ada@example.com", "Hi", "Hello over TLS", "text/plain"))
       puts "OK sent"
+    elsif cmd == "smtp_inject"
+      Facet::Mailer.smtp(Facet::Message.new("app@example.com", "ada@example.com>\r\nRCPT TO:<eve@example.com", "Hi", "x", "text/plain"))
+      puts "OK sent"
+    elsif cmd == "subject_inject"
+      Facet::Message.new("app@example.com", "ada@example.com", "Hi\r\nBcc: eve@example.com", "x", "text/plain")
+      puts "OK built"
     end
+  rescue ArgumentError => e
+    puts "ERROR " + e.message
   rescue Facet::TLS::Error, Facet::HTTP::Error, Facet::Error, Facet::Net::Error => e
     puts "ERROR " + e.message
   end
@@ -281,6 +301,15 @@ class TLSFeatureTest < Minitest::Test
     assert_match(/\AERROR certificate verify failed: certificate is for other.example, not localhost/, tls(:wrong))
   end
 
+  # The path search tried every ordering of the server's certificates
+  # (nine that all sign each other: ~a million signature checks, a CPU
+  # attack from any server the app contacts); now each chain gets a budget.
+  def test_certificate_loops_are_cut_short
+    t = Time.now
+    assert_match(/\AERROR certificate verify failed: certificate chain too complex/, tls(:loop))
+    assert_operator Time.now - t, :<, 5
+  end
+
   def test_untrusted_and_incomplete_chains_are_refused
     assert_match(/\AERROR certificate verify failed: unable to get local issuer certificate/, tls(:self))
     assert_match(/\AERROR certificate verify failed: unable to get local issuer certificate/, tls(:nochain))
@@ -316,6 +345,24 @@ class TLSFeatureTest < Minitest::Test
     bad = Timeout.timeout(5) { SMTP_LOG.pop }
     assert_nil bad[:auth]
     assert_equal "", bad[:data]
+  end
+
+  # A man in the middle that strips STARTTLS from the EHLO reply used to
+  # get AUTH PLAIN (the password) in clear under SMTP_TLS=auto.
+  def test_smtp_refuses_credentials_without_tls
+    SMTP_LOG.clear
+    env = { "SMTP_HOST" => "localhost", "SMTP_PORT" => PORTS[:smtp_plain].to_s, "SMTP_USER" => "u", "SMTP_PASSWORD" => "pw" }
+    assert_match(/\AERROR SMTP: localhost offered no STARTTLS; refusing to send credentials/, client("smtp", env: env))
+    got = Timeout.timeout(5) { SMTP_LOG.pop }
+    assert_nil got[:auth]
+    assert_equal "", got[:data]
+  end
+
+  # Addresses and subjects with line breaks used to become extra SMTP
+  # commands and header lines.
+  def test_mail_header_injection_is_refused
+    assert_match(/\AERROR mail: to contains a line break/, client("smtp_inject"))
+    assert_match(/\AERROR mail: subject contains a line break/, client("subject_inject"))
   end
 
   def test_public_sites

@@ -70,6 +70,7 @@ POSTS.create("Second post", "Every event loop runs on its own core.")
 # ---- controllers -----------------------------------------------------------
 
 class ApplicationController < Facet::Controller
+  skip_forgery_protection # a JSON API (clients would authenticate with tokens)
   rescue_from Facet::RecordNotFound, with: :not_found
   rescue_from Facet::ParameterMissing, with: :bad_request
 

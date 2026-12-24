@@ -1673,6 +1673,9 @@ module Facet
     # raises Facet::UnknownAttributeError, as in Active Record.
     def assign_attributes(attrs)
       return self if attrs.nil?
+      if attrs.is_a?(Params) && !attrs.permitted?
+        raise ForbiddenAttributesError, "unpermitted parameters for #{self.class.name}: use params.require(...).permit(...)"
+      end
       pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
       pairs.each do |k, raw|
         key = k.to_s
@@ -2987,8 +2990,16 @@ module Facet
 
   # ActiveRecord::Base.connection: the SQL-level calls app code uses.
   class DatabaseConnection
+    # Raw SQL the app wrote: several statements are allowed here (as in
+    # Rails), unlike in the queries a Relation builds.
     def execute(sql, binds = [])
-      DB.execute(sql, binds)
+      prev = $facet_sql_multi
+      $facet_sql_multi = true
+      begin
+        DB.execute(sql, binds)
+      ensure
+        $facet_sql_multi = prev
+      end
     end
 
     def exec_query(sql, name = nil, binds = [])

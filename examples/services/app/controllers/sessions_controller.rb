@@ -6,7 +6,7 @@ class SessionsController < ApplicationController
 
   def create
     user = User.find_by(email: params[:email].to_s.strip.downcase)
-    if user && user.authenticate(params[:password].to_s)
+    if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
       start_new_session_for(user)
       redirect_to after_authentication_url, notice: "Signed in."
     else

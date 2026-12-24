@@ -34,3 +34,6 @@ mysql:
   database: <%= ENV.fetch("MYSQL_DATABASE", "facet_adapters") %>
   username: <%= ENV.fetch("MYSQL_USER", "facet") %>
   password: <%= ENV["MYSQL_PASSWORD"] %>
+  # caching_sha2_password over TCP without TLS: trust the RSA key the
+  # server sends (a local test server; see docs/security.md)
+  get_server_public_key: true

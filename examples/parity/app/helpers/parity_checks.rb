@@ -321,6 +321,7 @@ module ParityChecks
       "owner" => json_same(a.posts.includes(:author), [:id], nil, { author: { only: [:name] } }),
       "comments" => json_same(Comment.where(post_id: p1.id).includes(:post), nil, nil, { post: { only: [:title, :status] } }),
       "none" => json_same(mine.none, nil, nil, nil),
+      "script_safe" => json_script_safe(author("S </script> #{u}")),
       "queries" => json_queries(mine)
     }
   end
@@ -331,6 +332,18 @@ module ParityChecks
     whole = rel.to_json_with(only: only, except: except, include: include)
     each = "[" + rel.to_a.map { |r| r.to_json_with(only: only, except: except, include: include) }.join(",") + "]"
     whole == each ? JSON.parse(whole).size : "#{whole} != #{each}"
+  end
+
+  # Streamed JSON escapes for <script> as JSON.generate does: no raw < > &
+  # or U+2028/2029 (a JSON island in a page must not end the script).
+  def self.json_script_safe(a)
+    p = post(a, "</script><b>&\u2028\u2029", body: "x</SCRIPT>")
+    rel = Post.where(id: p.id).includes(:author)
+    whole = rel.to_json_with(only: [:id, :title, :body], include: { author: { only: [:name] } })
+    { "same" => whole == "[" + rel.to_a.map { |r| r.to_json_with(only: [:id, :title, :body], include: { author: { only: [:name] } }) }.join(",") + "]",
+      "raw" => whole.include?("<") || whole.include?(">") || whole.include?("&") || whole.include?("\u2028") || whole.include?("\u2029"),
+      "escaped" => whole.include?("\\u003c/script\\u003e\\u003cb\\u003e\\u0026\\u2028\\u2029"),
+      "title" => JSON.parse(whole)[0]["title"].to_s == "</script><b>&\u2028\u2029" }
   end
 
   def self.json_queries(mine)

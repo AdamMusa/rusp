@@ -124,10 +124,69 @@ module Facet
     escape_html(v.to_s)
   end
 
+  # The secret every key is derived from: SECRET_KEY_BASE (or FACET_SECRET),
+  # else credentials[:secret_key_base]. Without one, a well-known value is
+  # used only under FACET_ENV=test; development keeps a random secret in
+  # tmp/development_secret.txt (as Rails does), and every other environment
+  # -- an unset FACET_ENV included -- gets a random secret made once per
+  # boot in the master (Facet.run), so no deployment ever signs with a
+  # public key. See docs/security.md.
   def self.secret
     s = ENV["SECRET_KEY_BASE"] || ENV["FACET_SECRET"]
     return s if s && !s.empty?
-    $facet_dev_secret ||= ENV["FACET_ENV"] == "production" ? SecureRandom.hex(32) : "facet-development-secret-change-me"
+    d = $facet_dev_secret
+    return d if d
+    d = Facet.fallback_secret
+    $facet_dev_secret = d
+    d
+  end
+
+  # Redefined by facet/credentials (credentials[:secret_key_base]).
+  #: () -> String
+  def self.credentials_secret_key_base
+    ""
+  end
+
+  #: () -> String
+  def self.fallback_secret
+    c = Facet.credentials_secret_key_base
+    return c unless c.empty?
+    env = ENV["FACET_ENV"].to_s
+    return "facet-test-secret-not-for-production" if env == "test"
+    if env == "development"
+      path = "tmp/development_secret.txt"
+      begin
+        if File.exist?(path)
+          v = File.read(path).strip
+          return v if v.bytesize >= 64
+        end
+        v = SecureRandom.hex(64)
+        Dir.mkdir("tmp") unless Dir.exist?("tmp")
+        File.write(path, v)
+        File.chmod(0o600, path)
+        return v
+      rescue StandardError
+        return SecureRandom.hex(64)
+      end
+    end
+    SecureRandom.hex(64)
+  end
+
+  # At boot, before any worker forks: settles the secret once (so every
+  # worker shares it) and says when there is none.
+  def self.check_secret
+    s = ENV["SECRET_KEY_BASE"] || ENV["FACET_SECRET"]
+    env = ENV["FACET_ENV"].to_s
+    if s.nil? || s.empty?
+      if Facet.credentials_secret_key_base.empty? && env != "development" && env != "test"
+        Facet.log("WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
+                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.")
+      end
+    elsif s.bytesize < 32
+      Facet.log("WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)")
+    end
+    Facet.secret
+    nil
   end
 
   # ---- message encryption (encrypted cookies, the session) -----------------------
@@ -187,7 +246,7 @@ module Facet
   #: (String, String) -> String?
   def self.decrypt_message(msg, purpose)
     $facet_decrypted_with_fallback = false
-    parts = msg.split(".")
+    parts = msg.b.split(".") # (as bytes: a forged value need not be UTF-8)
     return nil unless parts.size == 3
     begin
       ct = Base64.urlsafe_decode64(parts[0].to_s).b
@@ -232,6 +291,9 @@ module Facet
   # ---- cookies & sessions ------------------------------------------------------
 
   class Cookies
+    # Cookies read from one request (browsers keep ~180 per site).
+    MAX_COOKIES = 256
+
     def initialize(request, response)
       @request = request
       @response = response
@@ -243,9 +305,14 @@ module Facet
       return j if j
       j = {}
       (@request["cookie"] || "").split(";").each do |pair|
+        break if j.size >= MAX_COOKIES # hash flooding (see Params::MAX_PARAMS)
         eq = pair.index("=")
         next unless eq
-        j[pair[0, eq].strip] = Params.unescape(pair[(eq + 1)..].to_s.strip)
+        k = pair[0, eq].to_s.strip.force_encoding(Encoding::UTF_8)
+        v = Params.unescape(pair[(eq + 1)..].to_s.strip)
+        # (a cookie that is not UTF-8 is dropped: String methods would raise on it)
+        next unless k.valid_encoding? && v.valid_encoding?
+        j[k] = v
       end
       @jar = j
       j
@@ -282,8 +349,16 @@ module Facet
       @response.add_cookie(c)
     end
 
-    # Tamper-proof: value--HMAC(value). Old secrets
+    # Tamper-proof: value--HMAC(key, name=value), the key derived from the
+    # secret for this purpose and the cookie's name bound into the MAC (as
+    # Rails' cookie metadata): a value signed for one cookie -- perhaps one
+    # holding user input -- is not valid under another name. Old secrets
     # (SECRET_KEY_BASE_FALLBACKS) still verify.
+    #: (String, String, String) -> String
+    def self.signed_mac(secret, name, data)
+      Facet.hmac_sha256_hex(Facet.derive_key(secret, "signed cookie"), name + "=" + data)
+    end
+
     def signed_get(name)
       raw = self[name]
       return nil if raw.nil?
@@ -293,7 +368,7 @@ module Facet
       mac = raw[(sep + 2)..].to_s
       ok = false
       Facet.secrets.each do |sec|
-        ok = true if !ok && Facet.secure_compare(mac, Facet.hmac_sha256_hex(sec, data))
+        ok = true if !ok && Facet.secure_compare(mac, Cookies.signed_mac(sec, name, data))
       end
       return nil unless ok
       Base64.urlsafe_decode64(data).force_encoding(Encoding::UTF_8)
@@ -331,7 +406,7 @@ module Facet
 
     def signed_set(name, value, **opts)
       data = Base64.urlsafe_encode64(value, padding: false)
-      set(name, data + "--" + Facet.hmac_sha256_hex(Facet.secret, data), **opts)
+      set(name, data + "--" + Cookies.signed_mac(Facet.secret, name, data), **opts)
     end
 
     # A cookie value as it goes on the wire: bytes outside the cookie-octet
@@ -420,7 +495,7 @@ module Facet
   # expire_after (FACET_SESSION_EXPIRE_AFTER seconds) is a sliding expiry,
   # enforced inside the encrypted cookie as well as by Max-Age.
   $facet_session_expire_after = ENV["FACET_SESSION_EXPIRE_AFTER"].to_i
-  $facet_session_secure = ENV["FACET_SESSION_SECURE"] == "1"
+  $facet_session_secure = ENV["FACET_SESSION_SECURE"] == "1" || ENV["FACET_FORCE_SSL"] == "1"
   $facet_session_same_site = "Lax"
 
   def self.session_options(expire_after: nil, secure: nil, same_site: nil)
@@ -431,8 +506,8 @@ module Facet
   end
 
   # session[:user_id] = 5 -- stored in an encrypted cookie (AES-256-GCM),
-  # values as Strings. A cookie from before encryption (signed only) is
-  # read once and rewritten encrypted.
+  # values as Strings. (The pre-encryption signed format is no longer read:
+  # its MAC bound no cookie name.)
   class Session
     COOKIE = "_facet_session"
 
@@ -459,9 +534,6 @@ module Facet
             # Sliding expiry: refresh the cookie once a minute at most.
             @dirty = true if ea > 0 && pair[1].to_i - Time.now.to_i < ea - 60
           end
-        elsif cookie.include?("--")
-          raw = @cookies.signed_get(COOKIE) # legacy signed session
-          @dirty = true unless raw.nil?
         end
       end
       if raw

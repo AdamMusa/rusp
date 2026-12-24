@@ -65,9 +65,27 @@ module Facet
     end
   end
 
+  # Facet::HTTP.public_only = true: refuse to talk to loopback, private,
+  # link-local (cloud metadata, 169.254.169.254), CGNAT and unspecified
+  # addresses -- checked on the connected socket, so every redirect and
+  # every DNS answer is covered. For fetching URLs users supply (webhooks,
+  # link previews): server-side request forgery. Off by default (an app's
+  # own services are often local).
+  $facet_http_public_only = ENV["FACET_HTTP_PUBLIC_ONLY"] == "1"
+
   module HTTP
     class Error < Facet::Error; end
     class TimeoutError < Error; end
+
+    def self.public_only=(v)
+      $facet_http_public_only = v == true
+    end
+
+    # Is the connected peer of fd a public address?
+    #: (Integer) -> bool
+    def self.public_peer?(fd)
+      HTTPNative.facet_peer_public(fd) == 1
+    end
 
     def self.get(url, headers: nil, timeout: 10, redirects: 5)
       HTTP.request("GET", url, headers: headers, timeout: timeout, redirects: redirects)
@@ -119,6 +137,9 @@ module Facet
     # [scheme, host, port, path+query] of an absolute http(s) URL.
     #: (String) -> Array[String]
     def self.split_url(url)
+      # Control bytes (CR/LF would split the request line into new header
+      # lines) and backslashes are refused outright.
+      raise Error, "URL contains control characters or a backslash: #{url[0, 200].inspect}" if url.match?(/[\x00-\x1f\x7f\\]/)
       m = url.match(/\A(https?):\/\/(\[[^\]]+\]|[^\/:?#]+)(?::(\d+))?([^#]*)/i)
       raise Error, "not an http(s) URL: #{url[0, 200]}" if m.nil?
       scheme = m[1].to_s.downcase
@@ -126,6 +147,12 @@ module Facet
       port = m[3].to_s
       port = scheme == "https" ? "443" : "80" if port.empty?
       path = m[4].to_s
+      # "http://evil.com:x@allowed.com/" connected to evil.com while URI
+      # (an app's allow-list check) saw allowed.com: no userinfo, and the
+      # authority must end where the path begins.
+      if host.include?("@") || !(path.empty? || path.start_with?("/") || path.start_with?("?"))
+        raise Error, "unsupported URL (userinfo or a malformed authority): #{url[0, 200]}"
+      end
       path = "/" + path if path.empty? || path.start_with?("?")
       [scheme, host, port, path.gsub(" ", "%20")]
     end
@@ -148,7 +175,8 @@ module Facet
       method = verb
       body = payload
       hops = 0
-      first_host = HTTP.split_url(url)[1].downcase
+      first = HTTP.split_url(url)
+      first_origin = first[0] + "://" + first[1].downcase + ":" + first[2]
       while true
         res = HTTP.once(method, current, hdrs, body, timeout)
         loc = res["location"]
@@ -162,7 +190,11 @@ module Facet
           hdrs.delete("Content-Type")
           hdrs.delete("content-type")
         end
-        if HTTP.split_url(nxt)[1].downcase != first_host
+        np = HTTP.split_url(nxt)
+        # Never from https down to http (the redirect would carry the
+        # request, and its answer, in clear).
+        raise Error, "refusing a redirect from https to http (#{nxt[0, 200]})" if current.downcase.start_with?("https:") && np[0] == "http"
+        if np[0] + "://" + np[1].downcase + ":" + np[2] != first_origin
           hdrs.delete("Authorization")
           hdrs.delete("authorization")
           hdrs.delete("Cookie")
@@ -188,6 +220,9 @@ module Facet
         raise Error, e.message
       end
       begin
+        if $facet_http_public_only && !HTTP.public_peer?(sock.fd)
+          raise Error, "refusing to connect to a private or loopback address (#{host}); Facet::HTTP.public_only = false allows it"
+        end
         conn = if scheme == "https"
                  begin
                    TLS::Connection.handshake(sock, bare, TLS.trust_store)
@@ -244,9 +279,15 @@ module Facet
 
     # Reads until the response is complete (Content-Length, chunked, or
     # the server closing); each wait for data is bounded by `timeout`.
+    # Response limits: a hostile server must not exhaust memory.
+    MAX_RESPONSE_HEAD = 64 * 1024
+    MAX_RESPONSE_BODY = (ENV["FACET_HTTP_MAX_BODY"] || (64 * 1024 * 1024).to_s).to_i
+
     def self.read_response(conn, sock, verb, url, timeout)
       buf = "".b
       head_end = -1
+      scan = 0 # where the search for the end of the head resumes
+      cpos = -1 # the next chunk-size line of a chunked body (-1: not yet)
       status = 0
       headers = Params.table
       need = -1 # body bytes expected (-1: until close)
@@ -257,15 +298,24 @@ module Facet
           have = buf.bytesize - head_end - 4
           break if bodyless
           break if need >= 0 && have >= need
-          break if chunked && HTTP.chunked_complete?(buf, head_end + 4)
+          if chunked
+            cpos = head_end + 4 if cpos < 0
+            cpos = HTTP.chunk_walk(buf, cpos)
+            break if cpos == -2
+          end
+          raise Error, "response body from #{url} is over #{MAX_RESPONSE_BODY} bytes" if have > MAX_RESPONSE_BODY
         end
         sock.deadline_in(timeout)
         chunk = conn.read_some
         break if chunk.nil? # closed
         buf << chunk
         if head_end < 0
-          head_end = buf.index("\r\n\r\n".b) || -1
-          next if head_end < 0
+          head_end = buf.index("\r\n\r\n".b, scan) || -1
+          if head_end < 0
+            raise Error, "response head from #{url} is over #{MAX_RESPONSE_HEAD} bytes" if buf.bytesize > MAX_RESPONSE_HEAD
+            scan = buf.bytesize > 3 ? buf.bytesize - 3 : 0
+            next
+          end
           head = buf.byteslice(0, head_end).to_s.force_encoding(Encoding::UTF_8)
           lines = head.split("\r\n")
           sl = lines.shift.to_s
@@ -282,13 +332,15 @@ module Facet
           if status == 100
             buf = buf.byteslice(head_end + 4, buf.bytesize - head_end - 4).to_s.b
             head_end = -1
+            scan = 0
             headers = Params.table
             next
           end
           bodyless = verb == "HEAD" || status == 204 || status == 304 || status < 200
           chunked = headers["transfer-encoding"].to_s.downcase.include?("chunked")
           cl = headers["content-length"]
-          need = cl.to_i if cl && !chunked && cl.match?(/\A\d+\z/)
+          need = cl.to_i if cl && !chunked && cl.match?(/\A\d{1,18}\z/)
+          raise Error, "response body from #{url} is over #{MAX_RESPONSE_BODY} bytes" if need > MAX_RESPONSE_BODY
         end
       end
       raise Error, "connection closed before the response from #{url}" if head_end < 0
@@ -296,6 +348,7 @@ module Facet
       body = if bodyless
                +"" # (a new String: force_encoding below changes it)
              elsif chunked
+               raise Error, "truncated chunked response from #{url}" unless cpos == -2
                HTTP.dechunk(raw)
              elsif need >= 0
                raise Error, "truncated response body from #{url}" if raw.bytesize < need
@@ -306,21 +359,40 @@ module Facet
       HTTPResponse.new(status, headers, body.force_encoding(Encoding::UTF_8), url)
     end
 
-    #: (String, Integer) -> bool
-    def self.chunked_complete?(buf, off)
-      pos = off
+    # The size of the chunk whose size line is buf[pos, nl): strict hex
+    # (to_i(16) took "-6", and a negative size walked backwards forever).
+    #: (String, Integer, Integer) -> Integer
+    def self.chunk_size(buf, pos, nl)
+      t = buf.byteslice(pos, nl - pos).to_s.split(";").first.to_s.strip
+      raise Error, "bad chunk size in response: #{t[0, 20].inspect}" unless t.match?(/\A[0-9a-fA-F]{1,15}\z/)
+      t.to_i(16)
+    end
+
+    # Walks the complete chunks from pos: the position of the next
+    # chunk-size line not yet complete, or -2 when the last chunk and the
+    # trailer are in. Resumable, so a body costs one walk, not one per read.
+    #: (String, Integer) -> Integer
+    def self.chunk_walk(buf, pos)
       len = buf.bytesize
       while true
         nl = buf.index("\r\n".b, pos)
-        return false if nl.nil?
-        size = buf.byteslice(pos, nl - pos).to_s.split(";").first.to_s.strip.to_i(16)
-        pos = nl + 2
-        if size == 0
-          return !buf.index("\r\n\r\n".b, pos - 2).nil?
+        if nl.nil?
+          raise Error, "chunk size line too long" if len - pos > 4096
+          return pos
         end
-        pos += size + 2
-        return false if pos > len
+        size = HTTP.chunk_size(buf, pos, nl)
+        if size == 0
+          return buf.index("\r\n\r\n".b, nl).nil? ? pos : -2
+        end
+        return pos if nl + 2 + size + 2 > len
+        pos = nl + 2 + size + 2
       end
+    end
+
+    # (kept for callers of the old name)
+    #: (String, Integer) -> bool
+    def self.chunked_complete?(buf, off)
+      HTTP.chunk_walk(buf, off) == -2
     end
 
     #: (String) -> String
@@ -330,12 +402,57 @@ module Facet
       while true
         nl = raw.index("\r\n".b, pos)
         break if nl.nil?
-        size = raw.byteslice(pos, nl - pos).to_s.split(";").first.to_s.strip.to_i(16)
+        size = HTTP.chunk_size(raw, pos, nl)
         break if size == 0
         out << raw.byteslice(nl + 2, size).to_s
         pos = nl + 2 + size + 2
       end
       out
     end
+  end
+end
+
+module Facet
+  module HTTPNative
+    ffi_source <<~C
+      #include <sys/types.h>
+      #include <sys/socket.h>
+      #include <netinet/in.h>
+      #include <string.h>
+      #include <stdint.h>
+
+      static int facet_v4_private(uint32_t a) {
+        uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16);
+        return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 172 && (b1 & 0xf0) == 16) ||
+               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xc0) == 64) || b0 >= 224;
+      }
+
+      /* 1 when fd's peer is a public address, 0 otherwise (or unknown). */
+      long facet_peer_public(long fd) {
+        struct sockaddr_storage ss; socklen_t n = sizeof ss;
+        memset(&ss, 0, sizeof ss);
+        if (getpeername((int)fd, (struct sockaddr *)&ss, &n) < 0) return 0;
+        if (ss.ss_family == AF_INET) {
+          struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+          return !facet_v4_private(ntohl(a->sin_addr.s_addr));
+        }
+        if (ss.ss_family == AF_INET6) {
+          const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
+          static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+          if (memcmp(b, mapped, 12) == 0)
+            return !facet_v4_private(((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | b[15]);
+          int zero = 1;
+          for (int i = 0; i < 15; i++) if (b[i]) zero = 0;
+          if (zero) return 0;                         /* :: and ::1 */
+          if ((b[0] & 0xfe) == 0xfc) return 0;        /* fc00::/7 unique local */
+          if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 0; /* fe80::/10 link local */
+          if (b[0] == 0xff) return 0;                 /* multicast */
+          return 1;
+        }
+        return 0;
+      }
+    C
+
+    ffi_func :facet_peer_public, [:long], :long
   end
 end

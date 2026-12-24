@@ -301,6 +301,8 @@ class ActiveRecordParityTest < Minitest::Test
       assert_equal n, r[k], "to_json(include:) of a relation, #{k}"
     end
     assert_equal 1, r["queries"], "includes(:author) to_json: one query"
+    # streamed JSON is <script>-safe exactly as JSON.generate is
+    assert_equal({ "same" => true, "raw" => false, "escaped" => true, "title" => true }, r["script_safe"])
   end
 
   def test_associations

@@ -8,11 +8,33 @@
 # Every builder returns a new Relation; nothing runs until the records are
 # needed (each/to_a/first/count/...).
 module Facet
-  # Arel.sql("...") marks SQL as trusted (order(Arel.sql("LOWER(title)"))):
-  # Facet takes SQL strings as they are.
+  # SQL the app vouches for: Arel.sql("LOWER(title)") / Facet.sql(...).
+  # `order` and `pluck` take a plain String only when it is column names
+  # (with ASC/DESC/NULLS FIRST|LAST), as Rails 6.1+ does: anything else
+  # raises UnknownAttributeReference, so order(params[:sort]) cannot inject
+  # SQL (on MySQL a whole second statement).
+  class SqlFragment
+    attr_reader :sql #: String
+
+    #: (String) -> void
+    def initialize(sql)
+      @sql = sql
+    end
+
+    def to_s
+      @sql
+    end
+  end
+
+  class UnknownAttributeReference < Error; end
+
+  def self.sql(s)
+    SqlFragment.new(s.to_s)
+  end
+
   module Arel
     def self.sql(s, *_binds)
-      s.to_s
+      SqlFragment.new(s.to_s)
     end
 
     def self.star
@@ -278,9 +300,20 @@ module Facet
       r
     end
 
+    ORDER_SAFE = /\A\s*(?:"?\w+"?\.){0,2}"?\w+"?(?:\s+(?:asc|desc))?(?:\s+nulls\s+(?:first|last))?\s*\z/i
+    PLUCK_SAFE = /\A\s*(?:"?\w+"?\.)?(?:"?\w+"?|\*)\s*\z/
+
     def order_part(spec, parts)
       if spec.is_a?(String)
-        parts << spec unless spec.empty?
+        return if spec.empty?
+        spec.split(",").each do |piece|
+          next if piece.match?(ORDER_SAFE)
+          raise UnknownAttributeReference, "Dangerous query method (order) called with non-attribute argument(s): " \
+                                           "#{spec[0, 100].inspect}; wrap known-safe SQL in Arel.sql()"
+        end
+        parts << spec
+      elsif spec.is_a?(SqlFragment)
+        parts << spec.to_s
       elsif spec.is_a?(Symbol)
         parts << qcol(spec.to_s) + " ASC"
       elsif spec.is_a?(Hash)
@@ -999,6 +1032,10 @@ module Facet
       exprs.clear
       cols.each do |c|
         e = c.is_a?(Symbol) ? qcol(Record.resolve_alias(@klass, c.to_s)) : c.to_s
+        if c.is_a?(String) && !c.match?(PLUCK_SAFE)
+          raise UnknownAttributeReference, "Dangerous query method (pluck) called with non-attribute argument(s): " \
+                                           "#{c[0, 100].inspect}; wrap known-safe SQL in Arel.sql()"
+        end
         exprs << e + " AS __p" + exprs.size.to_s
       end
       sel = (@distinct ? "DISTINCT " : "") + exprs.join(", ")

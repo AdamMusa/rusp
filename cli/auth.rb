@@ -319,7 +319,7 @@ module FacetCLI
 
       def create
         user = User.find_by(email: params[:email].to_s.strip.downcase)
-        if user && user.authenticate(params[:password].to_s)
+        if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
           remember = params[:remember_me].to_s == "1"
           if user.two_factor_enabled?
             start_two_factor_challenge(user, remember)
@@ -508,6 +508,13 @@ module FacetCLI
         user = two_factor_pending_user
         if user.nil?
           redirect_to "/sign_in", alert: "Please sign in again."
+          return
+        end
+        # Per account, whatever the address: the per-IP rate limit alone let
+        # a botnet holding the password walk the million codes.
+        if Facet.throttled?("two_factor:#{user.id}", 10, 900)
+          clear_two_factor_challenge
+          redirect_to "/sign_in", alert: "Too many attempts. Try signing in again later."
           return
         end
         code = params[:code].to_s.strip
@@ -785,6 +792,16 @@ module FacetCLI
         end
         if user.nil?
           user = User.find_by(email: profile.email) if profile.email_verified && !profile.email.empty?
+          if user && !user.email_confirmed?
+            # The provider proved the address; the account holding it never
+            # did. Whoever made it (perhaps not the address's owner, waiting
+            # for this) loses its password, sessions and two-factor setup.
+            user.password = SecureRandom.urlsafe_base64(24)
+            user.save
+            user.update_columns(otp_required: false, otp_secret: nil, otp_last_step: 0, otp_recovery_codes: nil)
+            user.sessions.destroy_all
+            user.confirm_email!
+          end
           if user.nil?
             if profile.email.empty?
               redirect_to "/sign_in", alert: "#{prov.label} did not share an email address."

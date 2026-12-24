@@ -43,6 +43,14 @@ module Facet
       static void sp_fd_publish(sp_String *h) { (void)h; }
       #endif
 
+      /* Bytes a JSON string literal escapes: quote, backslash, controls,
+         and -- so JSON is safe inside a <script> element or HTML, as
+         Rails' to_json -- < > & (as \\u003c \\u003e \\u0026) and the lead
+         byte of U+2028/U+2029 (0xE2; other characters it starts are copied). */
+      static inline int facet_json_special(unsigned char c) {
+        return c < 0x20 || c == '"' || c == '\\\\' || c == '<' || c == '>' || c == '&' || c == 0xE2;
+      }
+
       /* The index of the next byte at or after i that needs an HTML escape,
          or n: 16 bytes at a time with NEON (arm64) or SSE2 (x86-64). */
       #if defined(__aarch64__) || defined(__ARM_NEON)
@@ -67,15 +75,17 @@ module Facet
         return i;
       }
       static inline size_t facet_json_next(const unsigned char *p, size_t i, size_t n) {
-        const uint8x16_t q = vdupq_n_u8('"'), bs = vdupq_n_u8('\\\\'), sp = vdupq_n_u8(0x20);
+        const uint8x16_t q = vdupq_n_u8('"'), bs = vdupq_n_u8('\\\\'), sp = vdupq_n_u8(0x20),
+                         lt = vdupq_n_u8('<'), gt = vdupq_n_u8('>'), am = vdupq_n_u8('&'), e2 = vdupq_n_u8(0xE2);
         while (i + 16 <= n) {
           uint8x16_t v = vld1q_u8(p + i);
           uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, q), vceqq_u8(v, bs)), vcltq_u8(v, sp));
+          m = vorrq_u8(m, vorrq_u8(vorrq_u8(vceqq_u8(v, lt), vceqq_u8(v, gt)), vorrq_u8(vceqq_u8(v, am), vceqq_u8(v, e2))));
           uint64_t bits = facet_neon_mask(m);
           if (bits) return i + (size_t)(__builtin_ctzll(bits) >> 2);
           i += 16;
         }
-        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        while (i < n && !facet_json_special(p[i])) i++;
         return i;
       }
       #elif defined(__SSE2__)
@@ -103,11 +113,13 @@ module Facet
           __m128i ctl = _mm_cmpgt_epi8(_mm_xor_si128(lim, flip), _mm_xor_si128(v, flip));
           __m128i ctl_eq = _mm_cmpeq_epi8(v, lim);
           __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, q), _mm_cmpeq_epi8(v, bs)), _mm_or_si128(ctl, ctl_eq));
+          m = _mm_or_si128(m, _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('<')), _mm_cmpeq_epi8(v, _mm_set1_epi8('>'))),
+                                           _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('&')), _mm_cmpeq_epi8(v, _mm_set1_epi8((char)0xE2)))));
           int bits = _mm_movemask_epi8(m);
           if (bits) return i + (size_t)__builtin_ctz((unsigned)bits);
           i += 16;
         }
-        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        while (i < n && !facet_json_special(p[i])) i++;
         return i;
       }
       #else
@@ -116,7 +128,7 @@ module Facet
         return i;
       }
       static inline size_t facet_json_next(const unsigned char *p, size_t i, size_t n) {
-        while (i < n && p[i] >= 0x20 && p[i] != '"' && p[i] != '\\\\') i++;
+        while (i < n && !facet_json_special(p[i])) i++;
         return i;
       }
       #endif
@@ -135,6 +147,9 @@ module Facet
       long facet_html_append(const char *dst, const char *src, long n) {
         sp_String *h = facet_out_buffer(dst);
         if (!h) return -1;
+        /* src inside dst's own buffer (`out << h(out)`): growing dst could
+           free src under the copy. Decline; the Ruby fallback copies first. */
+        if (src >= h->data && src <= h->data + h->cap) return -1;
         const unsigned char *p = (const unsigned char *)src;
         size_t len = (size_t)n;
         size_t i = facet_html_next(p, 0, len);
@@ -179,6 +194,7 @@ module Facet
       long facet_json_str_append(const char *dst, const char *src, long n) {
         sp_String *h = facet_out_buffer(dst);
         if (!h) return -1;
+        if (src >= h->data && src <= h->data + h->cap) return -1; /* aliasing: see facet_html_append */
         const unsigned char *p = (const unsigned char *)src;
         size_t len = (size_t)n;
         size_t i = facet_json_next(p, 0, len);
@@ -192,6 +208,19 @@ module Facet
           memcpy(w, src + from, i - from);
           w += i - from;
           unsigned char c = p[i];
+          if (c == 0xE2) {
+            /* U+2028 / U+2029 end a line in JavaScript before ES2019 */
+            if (i + 2 < len && p[i + 1] == 0x80 && (p[i + 2] == 0xA8 || p[i + 2] == 0xA9)) {
+              memcpy(w, p[i + 2] == 0xA8 ? "\\\\u2028" : "\\\\u2029", 6);
+              w += 6;
+              from = i + 3;
+            } else {
+              *w++ = (char)c;
+              from = i + 1;
+            }
+            i = facet_json_next(p, from, len);
+            continue;
+          }
           *w++ = '\\\\';
           switch (c) {
             case '"': *w++ = '"'; break;

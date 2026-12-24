@@ -231,7 +231,10 @@ module Facet
       origin = request["origin"]
       return dispatch(request) if origin.nil? || !cors.allows?(origin)
       # (Interpolation: each value is a String whatever inference says.)
-      allow = cors.origins.include?("*") && !cors.credentials ? "*" : "#{origin}"
+      # (Never "*" with credentials, and never a reflected Origin for "*":
+      # Facet.cors refuses that pair, and this keeps it so if set directly.)
+      allow = cors.origins.include?("*") ? "*" : "#{origin}"
+      return dispatch(request) if allow == "*" && cors.credentials
       if request.request_method == "OPTIONS" && request["access-control-request-method"]
         r = Response.new
         r.status = 204

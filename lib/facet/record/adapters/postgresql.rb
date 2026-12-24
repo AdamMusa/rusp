@@ -161,6 +161,7 @@ module Facet
           raise ConnectionNotEstablished, "sslmode=#{mode}: Facet's PostgreSQL client does not speak TLS (use disable/prefer, or a local socket/tunnel)"
         end
         @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
+        @unix_sock = !unix.empty?
         user = c.username.empty? ? (ENV["USER"] || "postgres") : c.username
         db = c.database.empty? ? user : c.database
         body = "".b
@@ -170,8 +171,14 @@ module Facet
         PG.kv(body, "client_encoding", "UTF8")
         PG.kv(body, "DateStyle", "ISO")
         PG.kv(body, "application_name", ENV["FACET_APP_NAME"] || "facet")
+        # Quoting doubles ' and leaves \ alone: that is only right with
+        # standard_conforming_strings on (the default since 9.1, but a
+        # server or role setting can turn it off).
+        PG.kv(body, "standard_conforming_strings", "on")
+        @allow_cleartext = c.variables["allow_cleartext_password"] == "true"
         c.variables.each do |k, v|
           next if k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "schema_search_path"
+          next if k == "standard_conforming_strings" || k == "allow_cleartext_password"
           PG.kv(body, k, v)
         end
         body << 0.chr
@@ -213,6 +220,12 @@ module Facet
           when 0
             return nil
           when 3 # cleartext
+            # Over TCP without TLS the password would cross the network in
+            # clear (and a man in the middle can ask for it): only on a Unix
+            # socket, or with allow_cleartext_password: true.
+            unless @unix_sock || @allow_cleartext
+              raise ConnectionNotEstablished, "PostgreSQL: refusing to send a cleartext password over TCP (allow_cleartext_password: true allows it)"
+            end
             send_password(password)
           when 5 # md5
             salt = @msg.byteslice(4, 4).to_s
@@ -247,7 +260,7 @@ module Facet
         t = read_message
         raise startup_error if t == 69
         raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM exchange" unless t == 82 && Wire.u32be(@msg, 0) == 11
-        server_first = @msg.byteslice(4, @msg.bytesize - 4).to_s
+        server_first = @msg.byteslice(4, @msg.bytesize - 4).to_s.dup # (a fresh String: force_encoding below)
         r = ""
         salt = ""
         iters = 0
@@ -258,6 +271,9 @@ module Facet
           end
         end
         raise ConnectionNotEstablished, "PostgreSQL: bad SCRAM server nonce" unless r.start_with?(nonce) && iters > 0
+        # (the server picks the iteration count: a hostile one would make
+        # PBKDF2 run for hours)
+        raise ConnectionNotEstablished, "PostgreSQL: SCRAM iteration count #{iters} is too high" if iters > 1_000_000
         salted = PG.pbkdf2(password, salt, iters)
         client_key = Crypto.hmac_sha256(salted, "Client Key")
         stored_key = Digest::SHA256.digest(client_key)
@@ -541,8 +557,16 @@ module Facet
           t = b.getbyte(p).to_i
           len = Wire.u32be(b, p + 1)
           if t == 68 # D DataRow, parsed in place
+            # (lengths come from the server: a field must lie inside its
+            # message -- a hostile or broken server made byteslice run past
+            # it, reading the next message or raising FrozenError)
+            if len < 6 || len > 0x40000000
+              sock.shut
+              raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (length #{len})"
+            end
             sock.fill_to(len + 1)
             b = sock.inbuf
+            mend = sock.rpos + 1 + len
             p = sock.rpos + 5
             n = Wire.u16be(b, p)
             p += 2
@@ -550,6 +574,10 @@ module Facet
             while i < n
               l = Wire.i32be(b, p)
               p += 4
+              if p > mend || (l > 0 && p + l > mend)
+                sock.shut
+                raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (a field past the message)"
+              end
               if l < 0
                 st.remote_cell("", SQLite::NULL)
               else
@@ -563,7 +591,7 @@ module Facet
                 when K_NUMERIC
                   st.remote_cell(v, v.include?(".") || v.include?("e") || v.include?("N") || v.include?("I") ? SQLite::FLOAT : SQLite::INTEGER)
                 when K_BYTEA then st.remote_cell(PG.bytea_decode(v), SQLite::BLOB)
-                else st.remote_cell(v.force_encoding(Encoding::UTF_8), SQLite::TEXT)
+                else st.remote_cell(Wire.utf8(v), SQLite::TEXT)
                 end
               end
               i += 1
@@ -615,7 +643,9 @@ module Facet
       def execute(sql, binds)
         # several statements in one string (a migration's execute): the
         # simple protocol, which allows them
-        if binds.empty? && PG.multi_statement?(sql)
+        # (only for raw SQL the app wrote: see $facet_sql_multi; anywhere else
+        # the extended protocol refuses a second statement)
+        if binds.empty? && $facet_sql_multi && PG.multi_statement?(sql)
           exec(sql)
           return SQLite::Database.row_list
         end

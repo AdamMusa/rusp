@@ -197,7 +197,7 @@ module Facet
         shown = 0
         Admin.resources.each do |r|
           next if shown >= 6 || !adm_can?(r, "index", nil)
-          list = r.facet_relation.reorder(r.qcol(r.recent_field) + " DESC").limit(5).to_a
+          list = r.facet_relation.reorder(Facet.sql(r.qcol(r.recent_field) + " DESC")).limit(5).to_a
           next if list.empty?
           shown += 1
           o << "<section class=\"panel\"><h2>Recent " << Admin.h(r.label.downcase) << "</h2><ul class=\"plain\">"

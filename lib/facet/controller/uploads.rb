@@ -165,6 +165,19 @@ module Facet
     def self.parse(body, boundary)
       raise BadRequest, "malformed multipart boundary" unless Multipart.valid_boundary?(boundary)
       m = Multipart.new
+      begin
+        Multipart.parse_into(m, body, boundary.to_s)
+      rescue => e
+        # A malformed tail after large parts: their temp files would have
+        # been left behind (the request never got its Multipart to clean).
+        m.cleanup
+        raise e
+      end
+      m
+    end
+
+    #: (Facet::Multipart, String, String) -> void
+    def self.parse_into(m, body, boundary)
       data = body.b
       len = data.bytesize
       delim = ("--" + boundary.to_s).b
@@ -201,13 +214,14 @@ module Facet
         end
         raise BadRequest, "multipart part headers too large" if he - pos > 16 * 1024
         head = he > pos ? data.byteslice(pos, he - pos).to_s.force_encoding(Encoding::UTF_8) : ""
+        raise BadRequest, "invalid UTF-8 in multipart part headers" unless head.valid_encoding?
         bstart = he + 4
         bend = data.index(sep, bstart)
         raise BadRequest, "malformed multipart body (truncated)" if bend.nil?
         Multipart.add_part(m, head, data, bstart, bend - bstart, mem)
         pos = bend + sep.bytesize
       end
-      m
+      nil
     end
 
     #: (Facet::Multipart, String, String, Integer, Integer, Integer) -> void
@@ -225,13 +239,18 @@ module Facet
           name = params["name"]
           filename = params["filename*"] || params["filename"]
         elsif hname == "content-type"
-          ctype = value
+          # The client's claim is kept only if it is a plain media type:
+          # it is served back as Content-Type (Active Storage), so CR/LF
+          # or other bytes in it would inject response headers.
+          ctype = Multipart.media_type?(value) ? value : ""
         end
       end
       raise BadRequest, "multipart part without a name" if name.nil?
       key = name.to_s
       if filename.nil?
-        m.fields[key] = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8)
+        v = data.byteslice(off, n).to_s.force_encoding(Encoding::UTF_8)
+        raise BadRequest, "invalid UTF-8 in multipart field #{key[0, 60]}" unless v.valid_encoding?
+        m.fields[key] = v == Params::NULL ? Params::NULL_TEXT : v # never nil from a form
         return
       end
       # An empty file input: browsers send filename="" and no bytes.
@@ -240,11 +259,19 @@ module Facet
       ct = ctype.empty? ? "application/octet-stream" : ctype
       if n > mem
         tmp = UploadedFile.temp_path
-        File.open(tmp, "wb") { |f| f.write(data.byteslice(off, n).to_s) }
+        # Created exclusively and private (0600): /tmp is shared, and an
+        # upload is the user's data.
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(data.byteslice(off, n).to_s) }
         m.files << UploadedFile.new(key, fname, ct, nil, tmp, n)
       else
         m.files << UploadedFile.new(key, fname, ct, data.byteslice(off, n).to_s, nil, n)
       end
+    end
+
+    # "type/subtype" with optional printable-ASCII parameters, nothing else.
+    #: (String) -> bool
+    def self.media_type?(v)
+      v.bytesize <= 255 && v.match?(/\A[A-Za-z0-9!#$&^_.+\-]+\/[A-Za-z0-9!#$&^_.+\-]+( *;[ -~]*)?\z/)
     end
 
     # form-data; name="post[title]"; filename="a \"b\".txt"; filename*=UTF-8''%E2%9C%93.txt
@@ -281,6 +308,7 @@ module Facet
           q = v.index("'")
           q2 = q ? v.index("'", q + 1) : nil
           v = Multipart.pct_decode(v[(q2 + 1)..].to_s) if q2
+          next unless v.valid_encoding? # not UTF-8: keep the plain filename= instead
         elsif pname == "filename" || pname == "name"
           # HTML's encoding of ", CR and LF in names.
           v = v.gsub("%22", "\"").gsub("%0D", "\r").gsub("%0A", "\n") if v.include?("%")

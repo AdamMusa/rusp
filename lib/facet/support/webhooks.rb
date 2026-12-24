@@ -15,6 +15,13 @@
 # `Facet-Webhook-Id`, a unique id per delivery (the same on retries) for
 # receivers to drop duplicates.
 #
+# Deliveries refuse loopback, private, link-local (cloud metadata) and
+# CGNAT addresses, checked on the connected socket (so DNS answers and
+# redirects are covered): receiver URLs are often typed in by users, and a
+# webhook to http://169.254.169.254/ or an internal admin port is server-side
+# request forgery. FACET_WEBHOOK_ALLOW_PRIVATE=1 lifts it (development,
+# receivers on the same network).
+#
 # Loaded by `facet build` when the app uses Facet::Webhook, to_webhook or
 # to_slack (it needs Facet::HTTP, which is not in every binary).
 module Facet
@@ -51,13 +58,24 @@ module Facet
       Facet.secure_compare(v, Facet.hmac_sha256_hex(secret, t + "." + body))
     end
 
+    #: () -> bool
+    def self.allow_private?
+      ENV["FACET_WEBHOOK_ALLOW_PRIVATE"] == "1"
+    end
+
     # One attempt (the job's); raises unless the receiver answers 2xx.
-    def self.post(url, body, secret, headers_json, id)
+    def self.post(url, body, secret, headers_json, id, allow_private = Webhook.allow_private?)
       hdrs = { "Content-Type" => "application/json", "User-Agent" => "Facet-Webhook", "Facet-Webhook-Id" => id }
       extra = JSON.parse(headers_json.empty? ? "{}" : headers_json)
       extra.each { |k, x| hdrs[k.to_s] = x.to_s } if extra.is_a?(Hash)
       hdrs["Facet-Signature"] = Webhook.signature(secret, Time.now.to_i, body) unless secret.empty?
-      res = HTTP.post(url, body: body, headers: hdrs, timeout: 10)
+      was = $facet_http_public_only
+      $facet_http_public_only = true unless allow_private
+      res = begin
+        HTTP.post(url, body: body, headers: hdrs, timeout: 10)
+      ensure
+        $facet_http_public_only = was
+      end
       raise HTTP::Error, "webhook #{url} answered #{res.status}" unless res.ok?
       res.status
     end

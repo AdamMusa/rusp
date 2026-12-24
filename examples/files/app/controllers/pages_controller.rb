@@ -41,7 +41,12 @@ class PagesController < ApplicationController
   def fetch
     url = params[:url].to_s
     return head(:forbidden) unless url.start_with?("http://127.0.0.1:")
-    res = Facet::HTTP.get(url, timeout: (params[:timeout] || "5").to_f)
+    Facet::HTTP.public_only = params[:public_only] == "1"
+    res = begin
+      Facet::HTTP.get(url, timeout: (params[:timeout] || "5").to_f)
+    ensure
+      Facet::HTTP.public_only = false
+    end
     render json: { status: res.status, body: res.body, type: res.content_type, url: res.url }
   rescue Facet::HTTP::TimeoutError => e
     render json: { error: "timeout", message: e.message }, status: :gateway_timeout

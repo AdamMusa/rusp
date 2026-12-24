@@ -242,6 +242,9 @@ module Facet
         for (size_t i = 0; i < bs; i++) m[i] = k0[i] ^ 0x5c;
         memcpy(m + bs, inner, (size_t)size);
         facet_digest(alg, (const char *)m, (long)bs + size, facet_digest_out);
+        /* key-derived pads and the inner hash: not left in freed memory */
+        memset(m, 0, bs + ((size_t)dlen > (size_t)size ? (size_t)dlen : (size_t)size));
+        memset(k0, 0, sizeof k0); memset(inner, 0, sizeof inner);
         free(m);
       #endif
         sp_ffi_bin_len = (int)size;

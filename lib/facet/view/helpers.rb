@@ -102,9 +102,10 @@ module Facet
     attrs.each do |k, v|
       next if v.nil? || v == false
       key = k.to_s.tr("_", "-")
+      next unless Facet.attr_name_ok?(key)
       if (key == "data" || key == "aria") && v.is_a?(Hash)
         v.each do |k2, v2|
-          next if v2.nil?
+          next if v2.nil? || !Facet.attr_name_ok?(k2.to_s)
           sv = v2.is_a?(Hash) || v2.is_a?(Array) ? JSON.generate(v2) : v2.to_s
           out << " " << key << "-" << k2.to_s.tr("_", "-") << "=\"" << Facet.escape_html(sv) << "\""
         end
@@ -514,7 +515,7 @@ module Facet
     end
 
     def link_to_block(__o, url, **attrs)
-      __o << "<a href=\"" << Facet.escape_html(url_for(url)) << "\"" << (attrs.empty? ? "" : Facet.tag_attributes(attrs)) << ">"
+      __o << "<a href=\"" << Facet.escape_html(Facet.safe_href(url_for(url))) << "\"" << (attrs.empty? ? "" : Facet.tag_attributes(attrs)) << ">"
       yield
       __o << "</a>"
       ""
@@ -845,7 +846,15 @@ module Facet
       html = k.end_with?("_html") || k.end_with?(".html")
       if html
         esc = opts.dup
-        opts.each { |kk, vv| esc[kk] = Facet.out(vv) unless kk == :count || kk == :locale || kk == :default || kk == :scope }
+        # Every interpolated value escaped -- count too unless it is a number
+        # (t("x_html", count: params[:n]) interpolated it raw), and a String
+        # default (one of fallback keys stays as is).
+        opts.each do |kk, vv|
+          next if kk == :locale || kk == :scope
+          next if kk == :count && (vv.is_a?(Integer) || vv.is_a?(Float))
+          next if kk == :default && !vv.is_a?(String)
+          esc[kk] = Facet.out(vv)
+        end
         v = Facet::I18n.translate_or_nil(k, esc)
         return Facet.raw(v) unless v.nil?
       end

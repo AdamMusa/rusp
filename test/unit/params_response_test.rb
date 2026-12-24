@@ -75,7 +75,8 @@ class ResponseTest < Facet::TestCase
     r = Facet::Response.new
     r.body = "hi"
     # Default security headers (Facet.security_headers) follow the Date line.
-    sec = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n"
+    sec = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n" \
+          "Content-Security-Policy: base-uri 'self'; object-src 'none'\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
     assert_equal "HTTP/1.1 200 OK\r\n#{DATE}#{sec}Content-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi", wire(r)
   end
 
