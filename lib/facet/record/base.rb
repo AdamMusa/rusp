@@ -208,20 +208,31 @@ module Facet
     # SQLite has one writer at a time; a worker whose write meets another
     # worker's lock used to wait for it in the busy handler (sleeping, so
     # every other connection of that event loop waited too). When the
-    # event loop can set a request aside ($facet_park_writes, set by it
+    # event loop can set a request aside ($facet_park_wait_ms, set by it
     # for the request it dispatches), the request's first write -- outside
-    # a transaction, before anything else was written -- tries the lock
-    # once without waiting; if another connection holds it, nothing has
-    # been written, and Facet::WriteBusy unwinds the request (App#dispatch
-    # answers App::PARKED): the loop retries the whole request a moment
-    # later and serves its other connections meanwhile. A second write of
-    # the same request, a write inside a transaction, or the loop's last
-    # attempt (park off) waits in the busy handler as before.
+    # a transaction, before anything else was written -- waits for the
+    # lock only as long as the loop allows (at first not at all); if
+    # another connection still holds it, nothing has been written, and
+    # Facet::WriteBusy unwinds the request (App#dispatch answers
+    # App::PARKED): the loop retries the whole request a moment later and
+    # serves its other connections meanwhile (EventLoop#park_wait). A
+    # second write of the same request or a write inside a transaction
+    # waits in the busy handler as before; the loop's last attempt, once
+    # the busy timeout has passed, fails with the BusyError.
     @@req_active = false
     @@wrote = false
 
+    # The wait the loop allows this write ($facet_park_wait_ms: ms, or -2
+    # for its last attempt -- no wait, the BusyError stands), or -1 when the
+    # write cannot be parked (it waits up to the busy timeout).
+    def self.park_wait
+      w = $facet_park_wait_ms
+      return -1 if w == -1 || !@@req_active || @@wrote || @@depth != 0 || DB.kind != 0
+      w
+    end
+
     def self.parkable?
-      $facet_park_writes && @@req_active && !@@wrote && @@depth == 0 && DB.kind == 0
+      DB.park_wait != -1
     end
 
     # A write of this request committed (nothing to park after it).
@@ -308,15 +319,17 @@ module Facet
       DB.end_read if @@read_txn
       inr = @@in_request
       @@in_request = false # (no read snapshot for the write itself)
-      if DB.parkable?
+      w = DB.park_wait
+      if w != -1
         c = conn
-        c.busy_wait(false)
+        c.busy_wait_ms(w < 0 ? 0 : w)
         begin
           DB.query(sql, binds) { |st| st.step }
-        rescue BusyError
+        rescue BusyError => e
+          raise e if w < 0 # (the loop's last attempt: the busy timeout has passed)
           raise WriteBusy.new("the database is locked: park this request")
         ensure
-          c.busy_wait(true)
+          c.busy_wait_ms(-1)
           @@in_request = inr
         end
       else
@@ -399,14 +412,16 @@ module Facet
         DB.remote if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
         depth = @@depth
-        if depth == 0 && c && DB.parkable?
-          c.busy_wait(false)
+        w = depth == 0 && c ? DB.park_wait : -1
+        if w != -1
+          c.busy_wait_ms(w < 0 ? 0 : w)
           begin
             c.exec_cached("BEGIN IMMEDIATE")
-          rescue BusyError
+          rescue BusyError => e
+            raise e if w < 0 # (the loop's last attempt)
             raise WriteBusy.new("the database is locked: park this request")
           ensure
-            c.busy_wait(true)
+            c.busy_wait_ms(-1)
           end
         elsif depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")

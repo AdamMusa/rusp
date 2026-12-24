@@ -1,0 +1,153 @@
+# Writes parked on another connection's SQLite lock (Facet::DB.parkable?,
+# EventLoop#park/retry_parked), black-box against bench/crud-facet with one
+# worker:
+#   * while another process holds the database's write lock, a write
+#     request waits for it -- and the same worker goes on answering reads
+#     on its other connections meanwhile (it used to sleep in SQLite's busy
+#     handler, and every connection of the worker waited with it);
+#   * once the lock is released the parked write completes (201), and a
+#     request pipelined behind it on its connection is answered after it,
+#     in order;
+#   * a write that waits longer than the busy timeout (5 s) fails as
+#     before (500), and the worker keeps serving.
+#   FACET_TEST_PORT=8600 ruby test/park_feature_test.rb [bench/crud-facet/bin/crud-facet]
+require "minitest/autorun"
+require "socket"
+require "timeout"
+require "tmpdir"
+require "fileutils"
+require "json"
+require "sqlite3"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "bench/crud-facet")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/crud-facet"))
+SEED = File.join(ROOT, "bench/crud/seed.sqlite3")
+
+def crud_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
+         [File.join(ROOT, "bin/facet")]
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+unless File.exist?(SEED)
+  abort "bench/crud/seed.sqlite3 missing (ruby bench/crud/seed.rb)" unless system("ruby", File.join(ROOT, "bench/crud/seed.rb"))
+end
+if crud_stale?
+  facet = File.join(ROOT, "bin/facet")
+  unless File.exist?(facet)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/facet" unless ok
+  end
+  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+end
+
+PORT = (ENV["FACET_TEST_PORT"] || (8600 + rand(40))).to_i
+DIR = Dir.mktmpdir("facet-park")
+DB_PATH = File.join(DIR, "crud.sqlite3")
+FileUtils.cp(SEED, DB_PATH)
+
+class ParkTest < Minitest::Test
+  def setup
+    @pid = Process.spawn({ "PORT" => PORT.to_s, "CRUD_DB" => DB_PATH, "FACET_WORKERS" => "1" }, [BIN, BIN],
+                         out: File.join(DIR, "server.log"), err: File.join(DIR, "server.log"), pgroup: true)
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", PORT).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+  end
+
+  def teardown
+    Process.kill("-TERM", @pid) rescue nil
+    Process.wait(@pid) rescue nil
+  end
+
+  def request(method, path, body = nil)
+    "#{method} #{path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n" +
+      (body ? "Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n" : "") + "\r\n" + (body || "")
+  end
+
+  # Reads one response (status, body) from s.
+  def response(s)
+    head = +""
+    head << s.readpartial(1) until head.end_with?("\r\n\r\n")
+    len = head[/content-length: (\d+)/i, 1].to_i
+    body = +""
+    body << s.readpartial(len - body.bytesize) while body.bytesize < len
+    [head[/\AHTTP\/1\.1 (\d+)/, 1].to_i, body]
+  end
+
+  def create_body(title)
+    JSON.generate({ "article" => { "title" => title, "body" => "b", "author_id" => 1 } })
+  end
+
+  # A write lock held by another process for `secs`.
+  def hold_lock(secs)
+    db = SQLite3::Database.new(DB_PATH)
+    db.busy_timeout = 5000
+    db.execute("BEGIN IMMEDIATE")
+    Thread.new do
+      sleep secs
+      db.execute("COMMIT")
+      db.close
+    end
+  end
+
+  def test_reads_go_on_while_a_write_waits_for_the_lock
+    w = TCPSocket.new("127.0.0.1", PORT)
+    r = TCPSocket.new("127.0.0.1", PORT)
+    # both connections are open (and on the one worker) before the lock
+    w.write(request("GET", "/articles/1"))
+    assert_equal 200, response(w)[0]
+    r.write(request("GET", "/articles/2"))
+    assert_equal 200, response(r)[0]
+    release = hold_lock(1.0)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    # the write, and a read pipelined behind it on the same connection
+    w.write(request("POST", "/articles", create_body("parked")) + request("GET", "/articles/3"))
+    sleep 0.1
+    r.write(request("GET", "/articles/4"))
+    st, _ = response(r)
+    read_s = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_equal 200, st
+    assert_operator read_s, :<, 0.6, "a read on another connection waited for the parked write (#{read_s.round(3)} s)"
+    st, body = response(w)
+    write_s = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_equal 201, st, body
+    assert_equal "parked", JSON.parse(body)["title"]
+    assert_operator write_s, :>=, 0.9, "the write did not wait for the lock"
+    st, body = response(w) # the pipelined read, after the write
+    assert_equal 200, st
+    assert_equal 3, JSON.parse(body)["id"]
+    release.join
+  ensure
+    w&.close
+    r&.close
+  end
+
+  def test_a_write_past_the_busy_timeout_fails_and_the_worker_goes_on
+    release = hold_lock(6.0)
+    w = TCPSocket.new("127.0.0.1", PORT)
+    w.write(request("POST", "/articles", create_body("too late")))
+    sleep 0.2
+    r = TCPSocket.new("127.0.0.1", PORT)
+    r.write(request("GET", "/articles/5"))
+    assert_equal 200, response(r)[0]
+    st, _ = response(w)
+    assert_equal 500, st
+    release.join
+    w2 = TCPSocket.new("127.0.0.1", PORT)
+    w2.write(request("POST", "/articles", create_body("after")))
+    assert_equal 201, response(w2)[0]
+  ensure
+    w&.close
+    r&.close
+    w2&.close
+  end
+end

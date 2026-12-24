@@ -79,6 +79,7 @@ module Facet
     # Times this connection's first pending request was parked (a write
     # that met SQLite's lock, App::PARKED): see EventLoop#process.
     attr_accessor :park_tries #: Integer
+    attr_accessor :park_since #: Integer
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
     attr_accessor :out_shared #: bool
@@ -111,6 +112,7 @@ module Facet
       @corked = false
       @head_ms = now
       @park_tries = 0
+      @park_since = 0
       @out_shared = false
       @stream = nil
     end
@@ -456,6 +458,7 @@ module Facet
     # what the requests before it answered goes out now.
     #: (Facet::Connection, String, Integer, Integer) -> void
     def park(c, data, start, len)
+      c.park_since = Native.facet_now_ms if c.park_tries == 0
       c.park_tries += 1
       c.inbuf = start == 0 ? data : data.byteslice(start, len - start).to_s
       @parked << c unless @parked.include?(c)
@@ -582,7 +585,23 @@ module Facet
     # Parses and answers every complete request in `data` (pipelining),
     # writing all responses with a single write.
     #: (Facet::Connection, String) -> void
-    PARK_TRIES = 200
+    # A parked request is retried on every pass (at most 1 ms apart): for
+    # its first PARK_MS without waiting; then each retry waits up to
+    # PARK_SLICE_MS for the lock (so a write that keeps losing it to other
+    # workers gets it as it frees, at the cost of a short stall); at
+    # PARK_GIVE_UP_MS (the busy timeout) its last attempt fails with the
+    # BusyError, as a write that waited in the busy handler did.
+    PARK_MS = 2
+    PARK_SLICE_MS = 2
+    PARK_GIVE_UP_MS = 5000
+
+    #: (Facet::Connection) -> Integer
+    def park_wait(c)
+      waited = Native.facet_now_ms - c.park_since
+      return 0 if waited < PARK_MS
+      return PARK_SLICE_MS if waited < PARK_GIVE_UP_MS
+      -2
+    end
 
     def process(c, data)
       @worked = true
@@ -632,9 +651,9 @@ module Facet
           break
         end
         # a write that meets SQLite's lock may park this request (Facet::DB.parkable?)
-        $facet_park_writes = c.park_tries < PARK_TRIES && !draining
+        $facet_park_wait_ms = draining ? -1 : (c.park_tries == 0 ? 0 : park_wait(c))
         response = @app.call(req)
-        $facet_park_writes = false
+        $facet_park_wait_ms = -1
         if response.equal?(App::PARKED)
           park(c, data, start, len)
           return

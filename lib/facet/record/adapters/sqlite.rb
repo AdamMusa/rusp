@@ -1027,10 +1027,11 @@ module Facet
         h
       end
 
-      # Wait for a lock another connection holds (the busy handler, up to
-      # the busy timeout), or not at all (a write the event loop can park).
-      def busy_wait(on)
-        SQLite.facet_sq_busy_timeout(@handle, on ? @busy_ms : 0)
+      # Wait for a lock another connection holds up to ms (0: not at all;
+      # -1: the connection's busy timeout), as a write the event loop can
+      # park does.
+      def busy_wait_ms(ms)
+        SQLite.facet_sq_busy_timeout(@handle, ms < 0 ? @busy_ms : ms)
         nil
       end
 
