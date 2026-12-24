@@ -1,0 +1,97 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back %>
+  </div>
+
+  <div class="flex-item-justify-end">
+    <form data-controller="sessions" action="/session" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="delete" autocomplete="off" />
+      <input data-sessions-target="pushSubscriptionEndpoint" autocomplete="off" type="hidden" name="push_subscription_endpoint" id="push_subscription_endpoint" />
+
+      <button class="btn" data-action="sessions#logout:prevent">
+        <%= img("logout.svg") %>
+        <span class="for-screen-reader">Log out</span>
+      </button>
+    </form>
+  </div>
+<% end %>
+
+<section class="panel flex flex-column gap" style="view-transition-name: avatar-<%= @user.id %>">
+  <div class="align-center center avatar__form gap" data-controller="upload-preview">
+    <form class="txt-medium" data-controller="form" enctype="multipart/form-data" action="/users/me/profile" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+      <label class="btn input--file">
+        <%= img("camera.svg", 20) %>
+        <input id="file" class="input" accept="image/*" data-upload-preview-target="input" data-action="upload-preview#previewImage change->form#submit" type="file" name="user[avatar]" />
+        <span class="for-screen-reader">Upload avatar</span>
+      </label>
+    </form>
+
+    <form data-controller="form" enctype="multipart/form-data" action="/users/me/profile" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+      <label class="btn avatar input--file txt-xx-large">
+        <%= avatar_image(@user, 300, " data-upload-preview-target=\"image\"") %>
+        <input id="file" class="input" accept="image/*" data-upload-preview-target="input" data-action="upload-preview#previewImage change->form#submit" type="file" name="user[avatar]" />
+        <span class="for-screen-reader">Avatar</span>
+      </label>
+    </form>
+
+    <% unless @user.avatar_attachment.nil? %>
+      <%= button_form("/users/" + @user.id.to_s + "/avatar", img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete avatar</span>", method: "delete", klass: "btn btn--negative txt-small avatar__delete-btn") %>
+    <% end %>
+  </div>
+
+  <form data-controller="form" action="/users/me/profile" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+    <div class="flex flex-column gap">
+      <div class="flex align-center gap">
+        <%= translation_button("user_name") %>
+
+        <label class="flex align-center gap flex-item-grow input input--actor">
+          <input class="input txt-large " autocomplete="name" placeholder="Enter your name" autofocus="autofocus" required="required" data-1p-ignore="true" type="text" value="<%= @user.name %>" name="user[name]" id="user_name" />
+          <%= img("person.svg", 24, "colorize--black") %>
+        </label>
+      </div>
+
+      <div class="flex align-center gap">
+        <%= translation_button("email_address") %>
+
+        <label class="flex align-center gap flex-item-grow input input--actor">
+          <input class="input txt-large" value="<%= @user.email_address %>" autocomplete="username" placeholder="Enter your email address" type="email" name="user[email_address]" id="user_email_address" />
+          <%= img("email.svg", 24, "colorize--black") %>
+        </label>
+      </div>
+
+      <div class="flex align-center gap">
+        <%= translation_button("update_password") %>
+
+        <label class="flex align-center gap flex-item-grow input input--actor">
+          <input class="input txt-large" autocomplete="new-password" placeholder="Change password" maxlength="72" size="72" type="password" name="user[password]" id="user_password" />
+          <%= img("password.svg", 24, "colorize--black") %>
+        </label>
+      </div>
+
+      <div class="flex align-start gap">
+        <%= translation_button("bio") %>
+
+        <label class="flex align--center gap flex-item--grow input input--actor">
+          <textarea class="input txt-large" placeholder="A few words about yourself…" maxlength="200" rows="3" name="user[bio]" id="user_bio">
+<%= @user.bio %></textarea>
+          <%= img("bio.svg", 24, "colorize--black") %>
+        </label>
+      </div>
+
+      <button class="btn btn--reversed center txt-large" type="submit"><%= img("check.svg", 20) %><span class="for-screen-reader">Save changes</span></button>
+    </div>
+  </form>
+
+  <div class="margin-block pad-inline pad-block fill-shade border-radius">
+    <menu class="flex flex-column gap margin-none pad">
+      <% @shared_memberships.each do |membership| %><%= render "users/profiles/membership", membership: membership %><% end %>
+
+      <% if !@direct_memberships.empty? && !@shared_memberships.empty? %>
+        <hr class="separator full-width" style="--border-style: solid">
+      <% end %>
+
+      <% @direct_memberships.each do |membership| %><%= render "users/profiles/membership", membership: membership %><% end %>
+    </menu>
+  </div>
+
+  <%= render "users/profiles/transfer", user: @user %>
+</section>

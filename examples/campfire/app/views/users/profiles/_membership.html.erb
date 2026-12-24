@@ -1,0 +1,14 @@
+<% room = @rooms[membership.room_id.to_i] %>
+<li class="flex align-center gap margin-none min-width membership-item">
+  <a class="overflow-ellipsis fill-shade txt-primary txt-undecorated" href="/rooms/<%= room.id %>">
+    <strong><%= room_display_name(room) %></strong>
+  </a>
+
+  <hr class="separator" aria-hidden="true">
+
+  <span class="txt-small">
+    <turbo-frame id="<%= room.dom("involvement") %>">
+      <%= involvement_button(room, membership.involvement.to_s) %>
+    </turbo-frame>
+  </span>
+</li>

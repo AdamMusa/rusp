@@ -1,0 +1,67 @@
+<% content_for :nav do %>
+  <% if account_logo? %><%= account_logo_tag %><% end %>
+
+  <span class="btn btn--reversed btn--faux room--current">
+    <h1 class="room__contents txt-medium overflow-ellipsis">
+      <% if room.direct? %>
+        <span class="for-screen-reader">Ping with</span>
+      <% end %>
+
+      <%= room_display_name(room) %>
+    </h1>
+  </span>
+  <a class="btn" style="view-transition-name: edit-room-<%= room.id %>" data-room-id="<%= room.id %>" href="/rooms/<%= room.type_path %>/<%= room.id %>/edit">
+    <%= img("menu-dots-horizontal.svg", 20) %>
+    <span class="for-screen-reader">Settings for this <%= room.direct? ? "Ping" : "room" %></span>
+  </a>
+
+  <span>
+  <span class="button_to_change_notifying"
+      data-controller="notifications" data-notifications-subscriptions-url-value="/users/me/push_subscriptions" data-notifications-attention-class="btn--pulsing">
+    <turbo-frame data-controller="turbo-frame" data-action="notifications:ready@window-&gt;turbo-frame#load" data-turbo-frame-url-param="/rooms/<%= room.id %>/involvement" id="<%= room.dom("involvement") %>">
+      <button class="btn" data-action="click->notifications#attemptToSubscribe" data-notifications-target="bell">
+        <%= img("notification-bell-loading.svg", 20) %>
+        <%= img("notification-bell-alert.svg", 20, nil, true, " hidden=\"hidden\"") %>
+        <span class="for-screen-reader">Notification settings for this <%= room.direct? ? "Ping" : "room" %></span>
+      </button>
+    </turbo-frame>
+    <dialog data-notifications-target="notAllowedNotice" class="dialog pad center center-block border-radius border shadow" style="--inline-space: var(--block-space)">
+      <div class="flex flex-column txt-align-center">
+        <span class="btn btn--faux center txt-x-large">
+          <%= img("notification-bell-alert.svg", 48) %>
+          <span class="for-screen-reader">Notifications alert</span>
+        </span>
+
+        <section>
+          <h1 class="txt-large margin-none">Notifications aren’t allowed</h1>
+          <div class="txt-align-start margin-block-start">
+            <details class="notifications-help" data-notifications-target="details">
+              <summary class="btn">
+                <%= img("external/web.svg", 20) %>
+                <strong>Check your browser settings</strong>
+                <%= img("disclosure.svg", 10, "disclosure") %>
+              </summary>
+              <p>Ensure notifications are enabled for this site in your web browser settings.</p>
+            </details>
+            <details class="notifications-help hide-in-browser" data-notifications-target="details">
+              <summary class="btn">
+                <%= img("external/gear.svg", 20) %>
+                <strong>Check your system settings</strong>
+                <%= img("disclosure.svg", 10, "disclosure") %>
+              </summary>
+              <p>Ensure notifications are enabled for Campfire in your system settings.</p>
+            </details>
+          </div>
+        </section>
+
+        <form method="dialog" class="flex align-center gap center">
+          <button class="btn dialog__close" autofocus="true">
+            <span class="for-screen-reader">Close</span>
+            <%= img("remove.svg", 20) %>
+          </button>
+        </form>
+      </div>
+    </dialog>
+  </span>
+  </span>
+<% end %>
