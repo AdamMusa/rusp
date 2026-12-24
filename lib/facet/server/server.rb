@@ -1,6 +1,47 @@
 require_relative "elastic"
 
+# Listening sockets besides the main one (FACET_PORTS, see Facet.extra_listeners).
+$facet_extra_lfds = [0]
+$facet_extra_lfds.pop
+
 module Facet
+  # FACET_PORTS=a-b: also listen on every other port of the range (same
+  # host), each socket shared by every worker like the main one. Clients
+  # on one machine are capped by the 4-tuple (source address, source port,
+  # server address, server port): one server port gives each source
+  # address at most the ephemeral range (16k-55k ports); several server
+  # ports multiply that (bench/scale_run.rb). After a SIGHUP re-exec the
+  # sockets are inherited, named by FACET_EXTRA_LISTEN_FDS.
+  #: (Facet::Config, bool) -> void
+  def self.extra_listeners(cfg, inherited)
+    list = $facet_extra_lfds
+    if inherited
+      ENV["FACET_EXTRA_LISTEN_FDS"].to_s.split(",").each { |x| list << x.to_i if x.to_i > 0 }
+      return
+    end
+    spec = ENV["FACET_PORTS"].to_s
+    return if spec.empty?
+    parts = spec.split("-")
+    lo = parts[0].to_i
+    hi = parts.size > 1 ? parts[1].to_i : lo
+    names = +""
+    port = lo
+    while port <= hi
+      if port != cfg.port
+        fd = Native.facet_listen(cfg.host, port, cfg.backlog)
+        if fd < 0
+          log("cannot listen on #{cfg.host}:#{port} (FACET_PORTS)")
+          exit(1)
+        end
+        list << fd
+        names << "," unless names.empty?
+        names << fd.to_s
+      end
+      port += 1
+    end
+    ENV["FACET_EXTRA_LISTEN_FDS"] = names
+  end
+
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
@@ -205,6 +246,9 @@ module Facet
       @id = id
       @app = app
       @lfd = lfd
+      @lfds = $facet_extra_lfds # more listeners (FACET_PORTS)
+      @lfd_max = 0
+      @lfds.each { |x| @lfd_max = x if x > @lfd_max }
       @cfg = config
       @conns = ConnTable.new
       @events = IO::Buffer.new(MAX_EVENTS * 8)
@@ -369,8 +413,8 @@ module Facet
                 kind = ev.get_value(:s32, i * 8 + 4)
               end
               c = nil
-              if fd == @lfd
-                accept_all(now) if @accepting
+              if fd == @lfd || (fd <= @lfd_max && @lfds.include?(fd))
+                accept_all(fd, now) if @accepting
               elsif fd >= 0 && fd < bf.size
                 c = bf[fd]
                 if c
@@ -397,14 +441,20 @@ module Facet
     def listen(on)
       return if on == @listening
       @listening = on
-      Native.facet_watch(@pfd, @lfd, on ? 3 : 4)
+      watch_listeners(on ? 3 : 4)
     end
 
     #: (Integer) -> void
-    def accept_all(now)
+    def watch_listeners(mode)
+      Native.facet_watch(@pfd, @lfd, mode)
+      @lfds.each { |x| Native.facet_watch(@pfd, x, mode) }
+    end
+
+    #: (Integer, Integer) -> void
+    def accept_all(lfd, now)
       left = @accept_batch
       while left > 0
-        fd = Native.facet_accept(@lfd)
+        fd = Native.facet_accept(lfd)
         return if fd < 0
         left -= 1
         if @conns.size >= @cfg.max_connections
@@ -686,7 +736,7 @@ module Facet
       if @accepting && Facet.stopping?
         @accepting = false
         el_leave if @el
-        Native.facet_watch(@pfd, @lfd, 4)
+        watch_listeners(4)
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
@@ -749,7 +799,7 @@ module Facet
       $facet_recycled = true
       @accepting = false
       el_leave if @el
-      Native.facet_watch(@pfd, @lfd, 4)
+      watch_listeners(4)
       @drain_deadline = now
     end
 
