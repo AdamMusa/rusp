@@ -792,6 +792,16 @@ module FacetCLI
         end
         if user.nil?
           user = User.find_by(email: profile.email) if profile.email_verified && !profile.email.empty?
+          if user && !user.email_confirmed?
+            # The provider proved the address; the account holding it never
+            # did. Whoever made it (perhaps not the address's owner, waiting
+            # for this) loses its password, sessions and two-factor setup.
+            user.password = SecureRandom.urlsafe_base64(24)
+            user.save
+            user.update_columns(otp_required: false, otp_secret: nil, otp_last_step: 0, otp_recovery_codes: nil)
+            user.sessions.destroy_all
+            user.confirm_email!
+          end
           if user.nil?
             if profile.email.empty?
               redirect_to "/sign_in", alert: "#{prov.label} did not share an email address."

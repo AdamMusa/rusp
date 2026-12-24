@@ -74,7 +74,9 @@ module FakeOAuth
                 "emails" => [{ "email" => "other@example.com", "primary" => false, "verified" => true },
                              { "email" => "Octo@Example.com", "primary" => true, "verified" => true }] },
     "mona" => { "user" => { "id" => 77, "login" => "mona", "name" => "Mona", "email" => "mona@example.com" },
-                "emails" => [{ "email" => "mona@example.com", "primary" => true, "verified" => false }] }
+                "emails" => [{ "email" => "mona@example.com", "primary" => true, "verified" => false }] },
+    "pre" => { "user" => { "id" => 909, "login" => "pre", "name" => "Pre", "email" => "pre@example.com" },
+               "emails" => [{ "email" => "pre@example.com", "primary" => true, "verified" => true }] }
   }
   @server = TCPServer.new("127.0.0.1", FAKE_PORT)
   Thread.new do
@@ -393,6 +395,20 @@ class AuthFeatureTest < Minitest::Test
     owner.sign_out
     github_sign_in(owner, "mona")
     assert_match "Signed in as mona@example.com", owner.home
+  end
+
+  # Pre-hijacking: someone signs up with another person's address (never
+  # confirmed); when the owner later signs in with a provider that has
+  # verified it, the account must not stay reachable with that password.
+  def test_oauth_claiming_an_unconfirmed_account_resets_it
+    squatter = Browser.new
+    assert_equal "302", squatter.sign_up("pre@example.com").code
+    assert_match "Signed in as pre@example.com", squatter.home
+    owner = Browser.new
+    github_sign_in(owner, "pre")
+    assert_match "Signed in as pre@example.com", owner.home
+    assert_match "Guest", squatter.home, "the squatter's session is gone"
+    assert_equal "422", Browser.new.sign_in("pre@example.com").code, "and the password with it"
   end
 
   # The per-IP rate limit alone let many addresses share the work of
