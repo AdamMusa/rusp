@@ -330,6 +330,9 @@ module Facet
       # worker drains and exits instead of serving on unsupervised, holding
       # the port a restarted server needs.
       @master = config.workers > 0 && id == 0 ? Native.facet_getppid : 0
+      # A forked worker under a niced parent: back to the parent's priority
+      # (see Native.facet_restore_priority).
+      Native.facet_restore_priority if @master > 1 && !Native::INTERPRETED
       $facet_loop = self if id == 0
     end
 
@@ -448,6 +451,18 @@ module Facet
       end
     end
 
+    # The request at `start` of `data` met SQLite's write lock with nothing
+    # written: keep it (and what is pipelined behind it) for retry_parked;
+    # what the requests before it answered goes out now.
+    #: (Facet::Connection, String, Integer, Integer) -> void
+    def park(c, data, start, len)
+      c.park_tries += 1
+      c.inbuf = start == 0 ? data : data.byteslice(start, len - start).to_s
+      @parked << c unless @parked.include?(c)
+      flush(c)
+      nil
+    end
+
     # Runs the parked requests again (each connection once a pass).
     def retry_parked
       run = @parked
@@ -545,6 +560,13 @@ module Facet
         hub_process(c, data)
         return
       end
+      # Responses still waiting for the socket to take them: no new ones
+      # are made until they have gone (as a server that awaits its write
+      # before reading on). Answering more while the client is not reading
+      # grew a buffer per connection up to MAX_PENDING_OUT -- a gigabyte
+      # over 1,024 pipelining connections -- and every request waited
+      # behind it.
+      c.paused = true if c.write_wait && c.kind == Connection::KIND_HTTP
       if c.paused || c.closing
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes
@@ -609,16 +631,12 @@ module Facet
           off = len
           break
         end
-        # a write that meets SQLite's lock may park this request, up to
-        # PARK_TRIES times (then it waits for the lock, as before)
+        # a write that meets SQLite's lock may park this request (Facet::DB.parkable?)
         $facet_park_writes = c.park_tries < PARK_TRIES && !draining
         response = @app.call(req)
         $facet_park_writes = false
         if response.equal?(App::PARKED)
-          c.park_tries += 1
-          c.inbuf = start == 0 ? data : data.byteslice(start, len - start).to_s
-          @parked << c unless @parked.include?(c)
-          flush(c) # what earlier pipelined requests answered
+          park(c, data, start, len)
           return
         end
         c.park_tries = 0
@@ -630,18 +648,7 @@ module Facet
           stream_start(c, st, response, req, keep, out)
           break
         end
-        # The output buffer is UTF-8 text; pipelined responses share it. A
-        # binary body (a file) is appended as UTF-8-tagged bytes, so it
-        # never meets another response's non-ASCII text with a different
-        # encoding. (`encoding == BINARY` is a flag test; comparing two
-        # Encoding objects went through boxed equality.)
-        body = response.facet_raw_body
-        if body.encoding == Encoding::BINARY && !body.ascii_only?
-          response.body = body.dup.force_encoding(Encoding::UTF_8)
-        end
-        unless keep && !req.head? && response.write_common_to(out, head_blocks)
-          response.write_to(out, @date, keep, req.head?)
-        end
+        write_response(out, req, response, keep)
         unless keep
           c.closing = true
           off = len
@@ -655,6 +662,22 @@ module Facet
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
       flush(c)
+    end
+
+    # The output buffer is UTF-8 text; pipelined responses share it. A
+    # binary body (a file) is appended as UTF-8-tagged bytes, so it never
+    # meets another response's non-ASCII text with a different encoding.
+    # (`encoding == BINARY` is a flag test; comparing two Encoding objects
+    # went through boxed equality.)
+    #: (String, Facet::Request, Facet::Response, bool) -> void
+    def write_response(out, req, response, keep)
+      body = response.facet_raw_body
+      if body.encoding == Encoding::BINARY && !body.ascii_only?
+        response.body = body.dup.force_encoding(Encoding::UTF_8)
+      end
+      unless keep && !req.head? && response.write_common_to(out, head_blocks)
+        response.write_to(out, @date, keep, req.head?)
+      end
     end
 
     #: (Facet::Connection) -> void
@@ -2288,8 +2311,16 @@ module Facet
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
       return if live >= n || settling
-      if @sat_checks >= 2
-        grow(live, n, live * 2, "saturated")
+      want = ElasticNative.facet_el_want(base)
+      if want > live
+        # The elastic controller's next target (a probe): forked now, so
+        # the workers it adds have started by the time it adds them.
+        grow(live, n, want, "elastic target")
+      elsif @sat_checks >= 2
+        # Saturated: every worker is forked at once (the elastic controller
+        # then activates them as its probes pay off). Doubling took three
+        # rounds of fork-and-warm-up to reach eight, inside the first cell.
+        grow(live, n, n, "saturated")
       elsif @stuck_checks >= 2
         grow(live, n, live + 1, "stuck")
       elsif @busy_checks >= 4

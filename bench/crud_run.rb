@@ -398,10 +398,10 @@ servers.each do |s|
   sleep(s[:settle] || 1)
   r[:idle_rss] = rss_mb(tree(pid))
   r[:idle_fp] = Mem.footprint_mb(tree(pid))
-  c0 = cpu_seconds(tree(pid))
+  c0 = Mem.cpu_total(pid)[0]
   out = IO.popen([File.join(BIN, "crudload"), "-addr", "127.0.0.1:#{s[:port]}", "-c", CONNS.to_s, "-d", "#{DUR}s", "-w", "1s"],
                  err: [:child, :out], &:read).force_encoding("UTF-8")
-  c1 = cpu_seconds(tree(pid))
+  c1 = Mem.cpu_total(pid)[0]
   r[:busy_rss] = rss_mb(tree(pid))
   r[:busy_fp] = Mem.footprint_mb(tree(pid))
   if AFTER > 0
