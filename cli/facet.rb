@@ -561,7 +561,12 @@ module FacetCLI
       ei += 1
       r = e.match?(/\A#{var}\.\w+(\.\w+)?\z/) ? e.sub("#{var}.", "") : ""
       pr = r.empty? ? nil : pos[r]
-      if pr
+      sm = e.match(/\A#{var}\.(\w+)\.to_s\[(\d+), *(\d+)\]\z/)
+      ps = sm ? pos[sm[1].to_s] : nil
+      if ps && ps[2].to_s == "-1" && ps[1].to_s != "1"
+        # var.col.to_s[a, b]: the slice written from the cell in place
+        code << "    __st.html_slice_into(__o, #{ps[0]}, #{sm[2]}, #{sm[3]})\n"
+      elsif pr
         if pr[1].to_s == "1"
           code << "    Facet.out_into(__o, (Facet::Record.bool_cell(#{stream_value(pr, rs)})))\n"
         elsif pr[2].to_s != "-1"

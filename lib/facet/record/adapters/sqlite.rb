@@ -238,7 +238,22 @@ module Facet
           default: return -1;
         }
       }
+      /* As `<%= value(i).to_s[a, b] %>` for a TEXT cell whose first a + b
+         bytes are ASCII (characters are bytes there); -1 for anything else
+         (the caller takes the generic path). */
+      long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        if (a < 0 || b < 0 || sqlite3_column_type(s, (int)i) != 3) return -1;
+        const unsigned char *p = sqlite3_column_text(s, (int)i);
+        if (!p) return -1;
+        long n = facet_sq_text_len(p, sqlite3_column_bytes(s, (int)i));
+        long end = a + b < n ? a + b : n;
+        for (long k = 0; k < end; k++) if (p[k] >= 0x80) return -1;
+        if (a >= n) return 0; /* nil or "": nothing written */
+        return facet_html_append(dst, (const char *)p + a, end - a);
+      }
       #else
+      long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) { (void)dst; (void)st; (void)i; (void)a; (void)b; return -1; }
       long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       #endif
@@ -277,6 +292,7 @@ module Facet
     ffi_func :facet_sq_column_blob, [:long, :long], :binstr
     ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
+    ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
     ffi_func :facet_sq_option, [:str], :long
@@ -506,6 +522,16 @@ module Facet
       def html_into(out, i)
         if @remote || SQLite.facet_sq_html_col(out, @handle, i) < 0
           Facet.out_into(out, value(i))
+        end
+        nil
+      end
+
+      # Appends `<%= value(i).to_s[a, b] %>` (Facet.out_into), reading an
+      # ASCII TEXT cell in place.
+      #: (String, Integer, Integer, Integer) -> void
+      def html_slice_into(out, i, a, b)
+        if @remote || SQLite.facet_sq_html_slice(out, @handle, i, a, b) < 0
+          Facet.out_into(out, str_at(i)[a, b])
         end
         nil
       end
