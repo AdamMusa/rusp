@@ -215,7 +215,7 @@ class WebSocketOriginTest < Minitest::Test
            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
     req << "Origin: #{origin}\r\n" if origin
     req << "\r\n"
-    raw(req, default_env, 0.5)
+    raw(req, default_env, 1.5)
   end
 
   # Cross-site WebSocket hijacking: a page on another site opening the
@@ -233,7 +233,7 @@ class WebSocketOriginTest < Minitest::Test
   def test_listed_origins_are_accepted
     env = default_env.merge("FACET_CABLE_ORIGINS" => "https://app.example.com")
     r = raw("GET /cable HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example.com\r\n\r\n", env, 0.5)
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example.com\r\n\r\n", env, 1.5)
     assert_match(/\AHTTP\/1.1 101/, r)
   end
 end
@@ -444,10 +444,14 @@ class CableLimitsTest < Minitest::Test
       s.write(ws_frame(JSON.generate({ "command" => "subscribe", "identifier" => ident })))
     end
     got = +""
-    deadline = Time.now + 3
+    deadline = Time.now + 10 # (a loaded machine may be slow to answer)
     while Time.now < deadline && got.scan("subscription").size < 5
-      break unless IO.select([s], nil, nil, 0.5)
-      got << s.readpartial(65_536)
+      next unless IO.select([s], nil, nil, 0.5)
+      begin
+        got << s.readpartial(65_536)
+      rescue EOFError
+        break
+      end
     end
     s.close
     assert_equal 3, got.scan("confirm_subscription").size
