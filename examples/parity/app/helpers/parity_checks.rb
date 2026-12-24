@@ -4,7 +4,7 @@
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums
              associations collections singular nested sti delegated scopes default_scope callbacks validations
-             errors_api transactions locking dependents strict_readonly schema exceptions json]
+             errors_api transactions locking dependents strict_readonly schema exceptions json sites]
 
   def self.run(name)
     case name
@@ -36,6 +36,7 @@ module ParityChecks
     when "schema" then schema
     when "exceptions" then exceptions
     when "json" then json
+    when "sites" then sites
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -324,6 +325,34 @@ module ParityChecks
       "script_safe" => json_script_safe(author("S </script> #{u}")),
       "queries" => json_queries(mine)
     }
+  end
+
+  # A model method that is a fixed chain on an association (a relation
+  # site: built once per worker, copied for each owner) answers what the
+  # chain written out answers, for every owner and argument.
+  def self.sites
+    u = uid
+    t1 = Tag.create!(name: "s1 #{u}")
+    t2 = Tag.create!(name: "s2 #{u}")
+    p = post(author, "site #{u}")
+    3.times { Tagging.create!(tag: t1, taggable: p) }
+    Tagging.create!(tag: t2, taggable: p)
+    {
+      "t1" => [t1.newest_taggings.to_a.map { |x| x.id }, site_plain(t1, 2)],
+      "t2" => [t2.newest_taggings.to_a.map { |x| x.id }, site_plain(t2, 2)],
+      "t1_again" => [t1.newest_taggings.to_a.map { |x| x.id }, site_plain(t1, 2)],
+      "n3" => [t1.newest_taggings(3).to_a.map { |x| x.id }, site_plain(t1, 3)],
+      "json" => [t2.newest_taggings.to_json_with(only: [:id, :tag_id]), JSON.generate(Tagging.where(tag_id: t2.id).order(id: :desc).limit(2).to_a.map { |x| { "id" => x.id, "tag_id" => x.tag_id } })],
+      "json_t1" => [t1.newest_taggings.to_json_with(only: [:id]), JSON.generate(Tagging.where(tag_id: t1.id).order(id: :desc).limit(2).to_a.map { |x| { "id" => x.id } })],
+      "new_owner" => Tag.new(name: "n #{u}").newest_taggings.to_a.size,
+      "build" => t2.newest_taggings.new.tag_id == t2.id,
+      # (a scoping block: the site is bypassed, the chain runs as written)
+      "unscoped" => Tagging.unscoped { [t2.newest_taggings.to_a.size, t2.taggings.order(id: :desc).limit(2).to_a.size] }
+    }
+  end
+
+  def self.site_plain(t, n)
+    Tagging.where(tag_id: t.id).order(id: :desc).limit(n).to_a.map { |x| x.id }
   end
 
   # The relation's JSON against its records' own, joined: the row count

@@ -685,7 +685,7 @@ module Facet
           st.remote_columns(["id"])
           i = 0
           while i < n
-            st.remote_cell((@last_id + i).to_s, SQLite::INTEGER)
+            st.remote_int_cell(@last_id + i)
             st.remote_row_done
             i += 1
           end
@@ -745,7 +745,7 @@ module Facet
           i = 0
           while i < n
             if b.getbyte(p).to_i == 0xfb
-              st.remote_cell("", SQLite::NULL)
+              st.remote_null_cell
               p += 1
             else
               l = lenenc_at(b, p)
@@ -886,7 +886,7 @@ module Facet
           while i < n
             bit = i + 2
             if (b.getbyte(1 + bit / 8).to_i & (1 << (bit % 8))) != 0
-              st.remote_cell("", SQLite::NULL)
+              st.remote_null_cell
               i += 1
               next
             end
@@ -896,22 +896,22 @@ module Facet
             case t
             when T_LONGLONG
               v = Wire.i64le(b, p)
-              st.remote_cell(v.to_s, SQLite::INTEGER)
+              st.remote_int_cell(v)
               p += 8
             when T_LONG, T_INT24
               v = Wire.u32le(b, p)
               v -= 0x100000000 if !uns && v >= 0x80000000
-              st.remote_cell(v.to_s, SQLite::INTEGER)
+              st.remote_int_cell(v)
               p += 4
             when T_SHORT, T_YEAR
               v = Wire.u16le(b, p)
               v -= 0x10000 if !uns && v >= 0x8000 && t == T_SHORT
-              st.remote_cell(v.to_s, SQLite::INTEGER)
+              st.remote_int_cell(v)
               p += 2
             when T_TINY
               v = b.getbyte(p).to_i
               v -= 256 if !uns && v >= 128
-              st.remote_cell(v.to_s, SQLite::INTEGER)
+              st.remote_int_cell(v)
               p += 1
             when T_DOUBLE
               st.remote_cell(b.byteslice(p, 8).to_s.unpack1("E").to_s, SQLite::FLOAT)

@@ -439,6 +439,10 @@ module Facet
     # before it runs again; Database#prepare hands out a fresh one while the
     # cached one is busy (a query run from inside another's row loop).
     class Statement
+      # The cell text of a remote INTEGER kept as an Integer, and of NULL
+      # (remote_int_cell, remote_null_cell): never read as text.
+      INT_CELL = "(facet: an Integer cell)".freeze
+
       attr_reader :handle, :sql, :db
       attr_accessor :busy
       # What the ORM worked out about this statement's columns, for the
@@ -577,19 +581,19 @@ module Facet
 
       #: (Integer) -> Float
       def float(i)
-        return @rcells[@rbase + i].to_f if @remote
+        return remote_float(i) if @remote
         SQLite.facet_sq_column_double(@handle, i)
       end
 
       #: (Integer) -> String
       def text(i)
-        return @rcells[@rbase + i] if @remote
+        return remote_text(i) if @remote
         SQLite.facet_sq_column_text(@handle, i)
       end
 
       #: (Integer) -> String
       def blob(i)
-        return @rcells[@rbase + i] if @remote
+        return remote_text(i) if @remote
         SQLite.facet_sq_column_blob(@handle, i)
       end
 
@@ -691,6 +695,7 @@ module Facet
       # costs one extra test of a boolean ivar.
 
       # @rbs @rcells: Array[String]
+      # @rbs @rints: Array[Integer]
       # @rbs @rtypes: Array[Integer]
       # @rbs @rparams: Array[Integer]
       # @rbs @rctypes: Array[Integer]
@@ -728,6 +733,8 @@ module Facet
         @rcells.clear
         @rtypes = [0]
         @rtypes.clear
+        @rints = [0]
+        @rints.clear
         @rrows = 0
         @rrow = -1
         @rbase = 0
@@ -761,6 +768,7 @@ module Facet
       def remote_begin
         @rcells.clear
         @rtypes.clear
+        @rints.clear
         @rrows = 0
         @rrow = -1
         @rbase = 0
@@ -772,6 +780,26 @@ module Facet
       def remote_cell(v, t)
         @rcells << v
         @rtypes << t
+        @rints << 0
+        nil
+      end
+
+      # An INTEGER cell the adapter has decoded: kept as the Integer (no
+      # String made, none parsed when it is read).
+      #: (Integer) -> void
+      def remote_int_cell(n)
+        @rcells << INT_CELL
+        @rtypes << INTEGER
+        @rints << n
+        nil
+      end
+
+      # A NULL cell.
+      #: () -> void
+      def remote_null_cell
+        @rcells << INT_CELL
+        @rtypes << NULL
+        @rints << 0
         nil
       end
 
@@ -802,6 +830,7 @@ module Facet
       def remote_done
         @rcells.clear
         @rtypes.clear
+        @rints.clear
         @rrows = 0
         @rrow = -1
         @rbase = 0
@@ -813,13 +842,33 @@ module Facet
         k = @rbase + i
         return 0 if @rtypes[k] == NULL
         c = @rcells[k]
+        return @rints[k] if c.equal?(INT_CELL)
         @rtypes[k] == FLOAT ? c.to_f.to_i : c.to_i
+      end
+
+      #: (Integer) -> Float
+      def remote_float(i)
+        k = @rbase + i
+        c = @rcells[k]
+        return @rints[k].to_f if c.equal?(INT_CELL)
+        c.to_f
+      end
+
+      # A cell's text (an INTEGER kept as an Integer, in decimal; NULL "").
+      #: (Integer) -> String
+      def remote_text(i)
+        k = @rbase + i
+        c = @rcells[k]
+        return c unless c.equal?(INT_CELL)
+        @rtypes[k] == NULL ? "" : @rints[k].to_s
       end
 
       def remote_value(i)
         k = @rbase + i
         case @rtypes[k]
-        when INTEGER then @rcells[k].to_i
+        when INTEGER
+          c = @rcells[k]
+          c.equal?(INT_CELL) ? @rints[k] : c.to_i
         when FLOAT then @rcells[k].to_f
         when TEXT, BLOB then @rcells[k]
         else nil
@@ -853,6 +902,10 @@ module Facet
           exec("PRAGMA journal_mode = WAL") if wal
           exec("PRAGMA synchronous = NORMAL")
         end
+        # The supervisor checkpoints (Facet::DB.master_checkpoint): the
+        # automatic checkpoint is the safety net for a log it cannot keep
+        # short (~40 MB at 4 KB pages).
+        exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $facet_db_ckpt_master
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 
@@ -926,6 +979,19 @@ module Facet
         h = SQLite.facet_sq_prepare(@handle, sql, sql.bytesize)
         raise error(SQLite.facet_sq_errcode(@handle)) if h == 0
         h
+      end
+
+      # One statement with no binds and no rows, through the statement
+      # cache (BEGIN IMMEDIATE, COMMIT: parsed once per connection).
+      def exec_cached(sql)
+        st = prepare(sql)
+        st.busy = true
+        begin
+          st.step
+        ensure
+          release(st)
+        end
+        nil
       end
 
       # Runs one or more statements (no binds, no rows).

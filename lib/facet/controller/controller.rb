@@ -305,12 +305,14 @@ module Facet
       @flash = nil
       @facet_page_key = nil
       @facet_page_version = 0
+      Facet.request_begin(request.get?) # (an exception skips request_done: the next request_begin closes up)
       # No rescue_from for this route: no rescue frame either (the app's
       # dispatch maps exceptions to error responses).
       if route.rescues.empty?
         facet_run(request, route)
         facet_page_store unless @facet_page_key.nil?
         facet_finalize
+        Facet.request_done
         return @response
       end
       begin
@@ -329,6 +331,7 @@ module Facet
       end
       facet_page_store unless @facet_page_key.nil?
       facet_finalize
+      Facet.request_done
       @response
     end
 
