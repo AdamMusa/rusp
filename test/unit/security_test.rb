@@ -176,6 +176,19 @@ class SecurityTest < Facet::TestCase
     assert_equal "/posts/1", Facet.safe_href("/posts/1")
   end
 
+  # redirect_to's same-host check: browsers drop TAB/CR/LF inside URLs, so
+  # "/\t/evil.com" (?return_to=%2F%09%2Fevil.com) went to evil.com.
+  def test_redirects_with_control_characters_are_not_same_host
+    assert_equal true, Facet.same_host_url?("/posts/1?a=b", "example.com")
+    assert_equal false, Facet.same_host_url?("//evil.com", "example.com")
+    assert_equal false, Facet.same_host_url?("/\t/evil.com", "example.com")
+    assert_equal false, Facet.same_host_url?("/\n/evil.com", "example.com")
+    assert_equal false, Facet.same_host_url?("/\r\n/evil.com", "example.com")
+    assert_equal false, Facet.same_host_url?("https://example.com\t.evil.com/", "example.com")
+    assert_equal false, Facet.same_host_url?("/\x00/evil.com", "example.com")
+    assert_equal true, Facet.same_host_url?("https://example.com/x", "example.com")
+  end
+
   def test_attribute_names_from_data_are_dropped
     out = Facet.tag_attributes({ "x onmouseover=alert(1) y" => "1", "class" => "a", "data" => { "ok" => "1", "a b" => "2" } })
     refute out.include?("onmouseover")

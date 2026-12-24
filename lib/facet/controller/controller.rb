@@ -888,6 +888,9 @@ module Facet
   # and other schemes (javascript:) count as other hosts.
   #: (String, String) -> bool
   def self.same_host_url?(url, host)
+    # Browsers delete TAB, CR and LF anywhere in a URL (WHATWG), so "/\t/evil"
+    # is "//evil"; refuse every control character rather than guess.
+    return false if url.match?(/[\x00-\x1f\x7f]/)
     u = url.strip
     return true if u.empty?
     if u.start_with?("/")
