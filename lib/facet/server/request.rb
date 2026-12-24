@@ -19,6 +19,9 @@ module Facet
     # it, and the loop copies it into the output buffer before it parses
     # the next request (see Response#facet_scratch_body).
     attr_accessor :facet_scratch #: String?
+    # A second one, for a template's own output while its layout writes
+    # the body into facet_scratch (Controller#render_template).
+    attr_accessor :facet_view_scratch #: String?
     # @rbs @raw: String
     # @rbs @head_off: Integer
     # @rbs @head_len: Integer
@@ -53,6 +56,7 @@ module Facet
       @path_params = nil
       @fd = -1
       @facet_scratch = nil
+      @facet_view_scratch = nil
       @format = nil
       @path_format = nil
       @multipart = nil

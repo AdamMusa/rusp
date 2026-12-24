@@ -215,6 +215,7 @@ module Facet
   # listening socket and the (read-only) app, so loops never take locks.
   class EventLoop
     MAX_EVENTS = 1024
+    SCRATCH_KEEP = 1 << 20 # bytes a scratch buffer may keep between requests
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
     GC_IDLE_PCT = 50 # collect while idle once the next collection is this far due
@@ -313,6 +314,10 @@ module Facet
       # Where `render json:` and `transmit` serialize (Request#facet_scratch):
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
+      # ...and where a template renders before its layout wraps it into
+      # @scratch: a page rendered into fresh Strings grew them by doubling,
+      # ~130 KB of garbage per room page, a collection every millisecond.
+      @view_scratch = +""
       @cable_scratch = +"" # the same for Channel#transmit
       @stream_conns = [Connection.new(-1, 0)] # connections writing a streamed body
       @stream_conns.pop
@@ -562,6 +567,7 @@ module Facet
         off = @parser.next_off
         req.fd = c.fd
         req.facet_scratch = @scratch
+        req.facet_view_scratch = @view_scratch
         @work += 1
         if FACET_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
           unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
@@ -622,6 +628,9 @@ module Facet
       unless keep && !req.head? && response.write_common_to(out, head_blocks)
         response.write_to(out, @date, keep, req.head?)
       end
+      # One large response does not pin its size in the scratch buffers.
+      @scratch = +"" if @scratch.bytesize > SCRATCH_KEEP
+      @view_scratch = +"" if @view_scratch.bytesize > SCRATCH_KEEP
     end
 
     #: (Facet::Connection) -> void
