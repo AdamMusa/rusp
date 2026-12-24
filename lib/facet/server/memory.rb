@@ -65,9 +65,9 @@ module Facet
         if (fseek(f, -(long)sizeof buf, SEEK_END) != 0) fseek(f, 0, SEEK_SET);
         n = fread(buf, 1, sizeof buf, f);
         fclose(f);
-        if (n < 4 || buf[n - 1] != '\n') return;
+        if (n < 4 || buf[n - 1] != 10) return;
         size_t e = n - 1, s = e;
-        while (s > 0 && buf[s - 1] != '\n') s--;
+        while (s > 0 && buf[s - 1] != 10) s--;
         if (s == 0 || e - s < 2 || e - s > 100) return;
         char rule[104];
         memcpy(rule, buf + s, e - s);
