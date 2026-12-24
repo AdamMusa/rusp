@@ -195,6 +195,30 @@ class RoutingAndControllersTest < Minitest::Test
     assert JSON.parse(r.body)["posts"] >= 2
   end
 
+  def test_around_action_wraps_the_chain
+    r = http("GET", "/around")
+    assert_equal 200, r.status
+    assert_equal %w[first timed:in inner action], JSON.parse(r.body)["trail"]
+    assert_equal "first,timed:in,inner,action,after,timed:out", r.headers["x-trail"]
+  end
+
+  def test_around_action_that_does_not_yield_halts
+    r = http("GET", "/around/guarded")
+    assert_equal 403, r.status
+    assert_equal({ "halted" => true }, JSON.parse(r.body))
+    # no inner, action or after; the outer around still finishes
+    assert_equal "first,timed:in,timed:out", r.headers["x-trail"]
+    r = http("GET", "/around/guarded?ok=1")
+    assert_equal 200, r.status
+    assert_equal "first,timed:in,inner,action,after,timed:out", r.headers["x-trail"]
+  end
+
+  def test_around_action_wraps_the_implicit_render
+    r = http("GET", "/around/plain")
+    assert_equal 204, r.status
+    assert_equal "first,timed:in,inner,plain,after,timed:out", r.headers["x-trail"]
+  end
+
   def test_head_has_no_body
     r = http("HEAD", "/posts/1")
     assert_equal 200, r.status

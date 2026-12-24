@@ -173,6 +173,59 @@ class Admin::StatsController < ApplicationController
   end
 end
 
+# around_action, with prepend_before_action and after_action in the same
+# chain: the trail records the order they ran in.
+class AroundController < ApplicationController
+  prepend_before_action :first_mark
+  around_action :timed
+  around_action :guard, only: [:guarded]
+  before_action :inner_mark
+  after_action :after_mark
+
+  def show
+    @trail << "action"
+    render json: { trail: @trail }
+  end
+
+  def guarded
+    @trail << "action"
+    render json: { trail: @trail }
+  end
+
+  def plain
+    @trail << "plain"
+  end
+
+  private
+
+  def first_mark
+    @trail = ["first"]
+  end
+
+  def timed
+    @trail << "timed:in"
+    yield
+    @trail << "timed:out"
+    headers["X-Trail"] = @trail.join(",")
+  end
+
+  def guard
+    if params[:ok] == "1"
+      yield
+    else
+      render json: { halted: true }, status: :forbidden
+    end
+  end
+
+  def inner_mark
+    @trail << "inner"
+  end
+
+  def after_mark
+    @trail << "after"
+  end
+end
+
 class CrashController < ApplicationController
   def boom
     raise "something went wrong in an action"
@@ -199,6 +252,9 @@ Facet.routes do
   end
 
   get "/boom", to: "crash#boom"
+  get "/around", to: "around#show"
+  get "/around/guarded", to: "around#guarded"
+  get "/around/plain", to: "around#plain"
 end
 
 Facet.run

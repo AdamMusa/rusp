@@ -172,6 +172,37 @@ in a hook is a 500. `app/middleware/` is loaded before `config/app.rb`;
 with no middleware a request pays one empty-array check. For per-controller
 logic, use `before_action`.
 
+## Controller callbacks
+
+```ruby
+class OrdersController < ApplicationController
+  prepend_before_action :start_clock             # ahead of everything declared so far
+  before_action :set_order, only: [:show, :update]
+  around_action :in_transaction, only: [:create, :update]
+  after_action :tag_response
+  skip_before_action :require_authentication, only: [:show]   # also skip_after_action, skip_around_action
+
+  private
+
+  def in_transaction
+    Order.transaction do
+      yield                                      # later callbacks, the action, its render
+    end
+  end
+end
+```
+
+Rails' semantics: the chain runs in declaration order (a parent's
+callbacks first, prepended ones ahead); a `before_action` that renders or
+redirects halts it; an `around_action` runs the rest of the chain where it
+yields, and one that does not yield halts it (code after an inner halt
+still runs in the arounds that did yield); `after_action`s run when the
+action finished without halting. Inside arounds the implicit render
+(`posts#index` renders `posts/index`) happens before the after callbacks.
+`facet build` numbers each class's callbacks and arounds and calls them
+through a `case` over integers; each route's chain is resolved at boot. A
+route with no around pays one empty-array check.
+
 ## Content negotiation
 
 ```ruby

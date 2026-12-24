@@ -143,17 +143,34 @@ module Facet
           next unless chain.include?(cb.owner) && cb.kind == "skip" && cb.applies_to?(action)
           skipped << cb.name
         end
-        CALLBACKS.each do |cb|
+        # The chain in order: prepended callbacks (the last prepended
+        # first), then the rest as declared (a parent's body runs first).
+        ordered = []
+        CALLBACKS.reverse_each { |cb| ordered << cb if cb.prepend }
+        CALLBACKS.each { |cb| ordered << cb unless cb.prepend }
+        ordered.each do |cb|
           next unless chain.include?(cb.owner) && cb.applies_to?(action)
           next if skipped.include?(cb.name)
-          next unless cb.kind == "before" || cb.kind == "after"
+          kind = cb.kind
+          if kind == "around"
+            id = klass.facet_around_id(cb.name)
+            raise BootError, "#{cname}: around_action :#{cb.name} names no method of the controller" if id < 0
+            route.around << id
+            route.chain_kinds << 2
+            route.chain_ids << id
+            next
+          end
+          next unless kind == "before" || kind == "after"
           id = klass.facet_callback_id(cb.name)
-          raise BootError, "#{cname}: #{cb.kind}_action :#{cb.name} names no method of the controller" if id < 0
-          if cb.kind == "before"
+          raise BootError, "#{cname}: #{kind}_action :#{cb.name} names no method of the controller" if id < 0
+          if kind == "before"
             route.before << id
+            route.chain_kinds << 0
           else
             route.after << id
+            route.chain_kinds << 1
           end
+          route.chain_ids << id
         end
         RATE_LIMITS.each { |rl| route.rate_limits << rl if chain.include?(rl.owner) && rl.applies_to?(action) }
         BASIC_AUTH_RULES.reverse_each do |ba|

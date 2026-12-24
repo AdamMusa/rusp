@@ -2955,6 +2955,7 @@ module FacetCLI
     attr_accessor :privates #: Array[String]
     attr_accessor :params #: Hash[String, String]
     attr_accessor :callbacks #: Array[String]
+    attr_accessor :arounds #: Array[String]
     attr_accessor :handlers #: Array[String]
     attr_accessor :includes #: Array[String]
 
@@ -2970,6 +2971,8 @@ module FacetCLI
       @params.delete("")
       @callbacks = [""]
       @callbacks.pop
+      @arounds = [""]
+      @arounds.pop
       @handlers = [""]
       @handlers.pop
       @includes = [""]
@@ -2979,6 +2982,7 @@ module FacetCLI
 
   CALLBACK_DECLS = %w[before_action after_action prepend_before_action append_before_action
                       prepend_after_action append_after_action]
+  AROUND_DECLS = %w[around_action prepend_around_action append_around_action]
 
   # The symbol (or string) arguments of a declaration, up to its first
   # keyword argument: `before_action :a, :b, only: [:x]` -> ["a", "b"].
@@ -3101,6 +3105,8 @@ module FacetCLI
           word = m[1].to_s
           if CALLBACK_DECLS.include?(word)
             decl_names(m[2].to_s).each { |n| info.callbacks << n unless info.callbacks.include?(n) }
+          elsif AROUND_DECLS.include?(word)
+            decl_names(m[2].to_s).each { |n| info.arounds << n unless info.arounds.include?(n) }
           elsif word == "rescue_from"
             if (w = m[2].to_s.match(/with:\s*[:"']?(\w+[?!]?)/))
               n = w[1].to_s
@@ -3186,6 +3192,19 @@ module FacetCLI
     s
   end
 
+  # around_action methods: numbered at boot, called per request with the
+  # rest of the chain as their block.
+  def self.around_dispatch(names)
+    return "" if names.empty?
+    s = +"  def self.facet_around_id(name)\n    case name\n"
+    names.each_with_index { |n, i| s << "    when #{n.dump} then #{i}\n" }
+    s << "    else -1\n    end\n  end\n\n"
+    s << "  def facet_around_callback(id, &blk)\n    case id\n"
+    names.each_with_index { |n, i| s << "    when #{i} then #{n} { blk.call }\n" }
+    s << "    else facet_no_callback(id)\n    end\n    nil\n  end\n\n"
+    s
+  end
+
   # Ruby for every controller class in `files`: its action, callback and
   # rescue dispatch as `case` statements over literal names, its entry in
   # Facet::CONTROLLERS, and the app's ApplicationConnection if any.
@@ -3202,6 +3221,8 @@ module FacetCLI
       callbacks.pop
       handlers = [""]
       handlers.pop
+      arounds = [""]
+      arounds.pop
       own_actions = false
       chain.each_with_index do |c, ci|
         c.publics.each do |a|
@@ -3214,14 +3235,17 @@ module FacetCLI
         end
         c.callbacks.each { |n| callbacks << n unless callbacks.include?(n) }
         c.handlers.each { |n| handlers << n unless handlers.include?(n) }
+        c.arounds.each { |n| arounds << n unless arounds.include?(n) }
       end
       # A class that declares nothing itself inherits its parent's dispatch.
       callbacks = callbacks[0, 0].to_a if info.callbacks.empty?
       handlers = handlers[0, 0].to_a if info.handlers.empty?
+      arounds = arounds[0, 0].to_a if info.arounds.empty?
       actions = actions[0, 0].to_a unless own_actions
       code << "class #{info.name}\n"
       code << dispatch_pair("action", actions, "", "") { |a| a }
       code << dispatch_pair("callback", callbacks, "", "") { |n| n }
+      code << around_dispatch(arounds)
       code << dispatch_pair("rescue", handlers, ", error", "raise error") do |n|
         ps = def_params(infos, chain, n)
         # rescue_from handlers take the error, unless declared without parameters.

@@ -11,6 +11,11 @@ module Facet
     attr_accessor :controller_class
     attr_accessor :before #: Array[Integer]
     attr_accessor :after #: Array[Integer]
+    # around_action numbers; when there are any, the whole chain in order:
+    # chain_kinds (0 before, 1 after, 2 around) and chain_ids.
+    attr_accessor :around #: Array[Integer]
+    attr_accessor :chain_kinds #: Array[Integer]
+    attr_accessor :chain_ids #: Array[Integer]
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
     attr_reader :param_keys #: Array[String]
@@ -58,6 +63,12 @@ module Facet
       @before.pop
       @after = [0]
       @after.pop
+      @around = [0]
+      @around.pop
+      @chain_kinds = [0]
+      @chain_kinds.pop
+      @chain_ids = [0]
+      @chain_ids.pop
       @rescues = []
       @rescue_ids = [0]
       @rescue_ids.pop
