@@ -1,5 +1,11 @@
 require_relative "elastic"
 
+# false (spinel -D FACET_WEBSOCKETS=false, which `facet build` passes for an
+# app that registers no WebSocket endpoint) folds the event loop's
+# WebSocket paths away at compile time; such a build refuses to boot if a
+# `cable` route turns up after all (Facet.run).
+FACET_WEBSOCKETS = true unless defined?(FACET_WEBSOCKETS)
+
 # Listening sockets besides the main one (FACET_PORTS, see Facet.extra_listeners).
 $facet_extra_lfds = [0]
 $facet_extra_lfds.pop
@@ -46,7 +52,8 @@ module Facet
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
-                  :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s
+                  :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
+                  :min_workers, :worker_idle_s
 
     def initialize
       @host = ENV["HOST"] || "127.0.0.1"
@@ -76,6 +83,17 @@ module Facet
       # them); a new process starts from the shared, booted image. 0 = off.
       @recycle_mb = env_i("FACET_RECYCLE_MB", 4)
       @recycle_idle_s = env_i("FACET_RECYCLE_IDLE_S", 10)
+      # On-demand workers (docs/performance-memory.md): with the worker
+      # count left to Facet (one per core) and elastic workers on (the
+      # default), only FACET_MIN_WORKERS of them run while the server is
+      # idle; the supervisor forks more when every accepting worker is
+      # saturated (or stuck, or full of WebSockets) and none is spare, and
+      # a worker past the first FACET_MIN_WORKERS stops once it has held no
+      # connection and answered nothing for FACET_WORKER_IDLE_S seconds.
+      # Each process costs ~3 MB of RSS idle. An explicit FACET_WORKERS
+      # keeps that many running unless FACET_MIN_WORKERS is set too.
+      @min_workers = env_i("FACET_MIN_WORKERS", (ENV["FACET_WORKERS"] || "").empty? ? 1 : -1)
+      @worker_idle_s = env_i("FACET_WORKER_IDLE_S", 5)
     end
 
     #: (String, Integer) -> Integer
@@ -277,6 +295,11 @@ module Facet
       slot = $facet_hub_slot
       @recycle_at = config.workers > 0 && config.threads == 1 && config.recycle_mb > 0 && slot >= 0 && slot < config.workers ? config.recycle_idle_s + slot : 0
       @recycle_kb = config.recycle_mb * 1024
+      # On-demand workers (Config#min_workers): a worker past the first
+      # min_workers stops once idle; the supervisor forks it again when the
+      # load needs it.
+      @retire_at = $facet_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
+      @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
       @next_sweep = 0
@@ -514,7 +537,7 @@ module Facet
       end
       c.last_ms = now
       c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
-      if c.kind == Connection::KIND_WEBSOCKET
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
         return
@@ -569,7 +592,7 @@ module Facet
         off = @parser.next_off
         req.fd = c.fd
         @work += 1
-        if @app.cable_enabled && @app.cable_path?(req.path)
+        if FACET_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
           unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
             error_to(out, 403) # cross-site WebSocket hijacking (lib/facet/security/origin.rb)
             c.closing = true
@@ -618,7 +641,7 @@ module Facet
 
     #: (Facet::Connection) -> void
     def flush(c)
-      return ws_flush(c) if c.kind == Connection::KIND_WEBSOCKET
+      return ws_flush(c) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
       return hub_flush_out if c.kind == Connection::KIND_HUB
       out = c.out
       total = out.bytesize
@@ -716,7 +739,7 @@ module Facet
       @conns.remove(c.fd)
       @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
-      if c.kind == Connection::KIND_WEBSOCKET
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @n_ws -= 1
         cable_disconnected(c)
       end
@@ -778,6 +801,7 @@ module Facet
           Native.facet_malloc_release
         end
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
+        retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
       if @accepting && Facet.stopping?
         @accepting = false
@@ -786,7 +810,7 @@ module Facet
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
-          if c.kind == Connection::KIND_WEBSOCKET
+          if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
             # Tell Action Cable clients to reconnect (to the next process).
             out = ws_out(c)
             out << WS_RESTART
@@ -831,7 +855,7 @@ module Facet
       @sweep_at = to >= slots ? 0 : to
       ping_to = 0
       pfrom = 0
-      if PING_MS > 0
+      if FACET_WEBSOCKETS && PING_MS > 0
         pticks = PING_MS / 100
         pticks = 1 if pticks < 1
         pper = slots / pticks + 1
@@ -867,7 +891,7 @@ module Facet
           next if c.nil?
           # Queued (corked) with anything else due this pass; a socket with
           # nothing else queued just points at the shared frame.
-          ws_share(c, frame) if c.kind == Connection::KIND_WEBSOCKET && !c.closing
+          ws_share(c, frame) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing
         end
       end
       return if doomed.nil?
@@ -883,7 +907,7 @@ module Facet
     def sweep_check(c, now)
       return false if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
       idle = now - c.last_ms
-      if c.kind == Connection::KIND_WEBSOCKET
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         # Slow consumers: a socket that has not drained for the write
         # timeout, or whose queue passed 8 MB, is cut loose.
         return (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
@@ -907,6 +931,56 @@ module Facet
       @accepting = false
       el_leave if @el
       watch_listeners(4)
+      @drain_deadline = now
+    end
+
+    # Idle, holding no connection, and not one of the first min_workers:
+    # the worker stops, in two steps a second apart. First it leaves the
+    # board (the others take over new connections at once) and stops
+    # listening; a worker that had picked it for an idle connection in the
+    # meantime may still pass one, which its own el_check hands on to the
+    # accepting workers. A second later, if it is still idle and holds
+    # nothing, it exits with Memory::RETIRE_STATUS, which the supervisor
+    # does not restart; otherwise it takes its place on the board again.
+    # (Decided here, between events: no connection is accepted meanwhile.)
+    def retire_check(now)
+      idle = @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+      if idle && @el
+        # Not the first spare while an accepting worker is busy: that one
+        # is the spare the supervisor keeps for the elastic controller to
+        # add (and would only fork again).
+        base = $facet_el_base
+        me = $facet_hub_slot
+        acc = Elastic.acceptors(base)
+        busy = false
+        acc.each { |a| busy = true if a != me && ElasticNative.facet_el_load(base, a) >= Memory::BUSY }
+        if busy
+          j = 0
+          first = -1
+          while j < $facet_el_workers && first < 0
+            first = j if j != me && !acc.include?(j) && Elastic.available?(base, j)
+            j += 1
+          end
+          idle = false if first < 0 || first > me
+        end
+      end
+      if !idle
+        if @retiring
+          @retiring = false
+          ElasticNative.facet_el_set_accepting($facet_el_base, $facet_hub_slot, 1) if @el
+          el_leave_epoch($facet_hub_slot) if @el
+        end
+        return
+      end
+      unless @retiring
+        @retiring = true
+        el_leave if @el
+        listen(false)
+        return
+      end
+      Facet.log("on-demand: worker #{$facet_hub_slot} idle for #{@quiet_secs}s; stopping") if @el_verbose
+      $facet_retired = true
+      @accepting = false
       @drain_deadline = now
     end
 
@@ -1840,17 +1914,36 @@ module Facet
       @starts = {}
       @signalled = false
       @jobs_started = false
+      # On-demand workers (Config#min_workers): which slots run, and the
+      # ones asked to stop for being idle (not restarted when they exit).
+      @on_demand = false
+      @slot_pid = [0]
+      @slot_pid.pop
+      @sat_checks = 0 # consecutive checks with every accepting worker saturated
+      @stuck_checks = 0 # ... with no worker able to accept
+      @busy_checks = 0 # ... with an accepting worker past Memory::BUSY and none spare
+      @grown_at = 0
+      @verbose = ENV["FACET_ELASTIC_LOG"] == "1"
     end
 
     def run
       Hub.setup(@cfg.workers)
       # (decided before the workers fork: they inherit whether to wake us)
       @jobs_started = Facet.jobs_runner_at_boot?
-      @cfg.workers.times { |i| spawn(i) }
+      n = @cfg.workers
+      n.times { @slot_pid << 0 }
+      # Elastic workers send new connections to as few workers as the load
+      # needs, so the others need not exist until it needs them.
+      @on_demand = n > 1 && @cfg.threads == 1 && @cfg.min_workers >= 0 && @cfg.min_workers < n && Elastic.enabled? && !$facet_el_pinned
+      $facet_on_demand = @on_demand # (workers past min_workers stop when idle)
+      first = @on_demand ? [@cfg.min_workers, 1].max : n
+      first.times { |i| spawn(i) }
+      @grown_at = Native.facet_now_ms
       spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
       backoff = {}
-      until @children.empty?
+      # (On demand, no worker may be running while the server is idle.)
+      until @children.empty? && (!@on_demand || Facet.stopping?)
         reexec if Facet.reload_requested? && !Facet.stopping?
         # A lazily started job runner: the first enqueue asks for it.
         if !@jobs_started && !Facet.stopping? && Facet.jobs_runner_requested?
@@ -1861,7 +1954,12 @@ module Facet
           @signalled = true
           @children.each_key { |pid| signal(pid) }
         end
-        sleep 0.05
+        if @on_demand && !Facet.stopping?
+          on_demand_wait
+          on_demand_tick
+        else
+          sleep 0.05
+        end
         while true
           pid, status = begin
             Process.wait2(-1, Process::WNOHANG)
@@ -1872,8 +1970,11 @@ module Facet
           break if pid.nil?
           idx = @children.delete(pid)
           next if idx.nil?
+          @slot_pid[idx] = 0 if idx != JOBS_IDX && @slot_pid[idx] == pid
           hub_gone(idx, pid)
           next if Facet.stopping?
+          # Stopped for being idle (EventLoop#retire_check): the load forks it again.
+          next if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RETIRE_STATUS
           if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RECYCLE_STATUS
             spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
             next
@@ -1984,11 +2085,114 @@ module Facet
           Server.new(app, lfd, cfg).run
         end
         Facet.child_exiting
-        exit!($facet_recycled ? Memory::RECYCLE_STATUS : 0)
+        exit!($facet_recycled ? Memory::RECYCLE_STATUS : $facet_retired ? Memory::RETIRE_STATUS : 0)
       end
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms
-      Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})")
+      if idx != JOBS_IDX
+        @slot_pid[idx] = pid
+        @grown_at = @starts[idx] # (on_demand_tick: give it a moment to join the board)
+      end
+      Facet.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})") unless @on_demand && idx >= @cfg.min_workers && idx != JOBS_IDX
+    end
+
+    # ---- On-demand workers (Config#min_workers) ----
+    #
+    # Every 50 ms, from the elastic board (elastic.rb): fork workers when
+    # the ones accepting are all saturated and none is spare for the
+    # elastic controller to add (twice as many as run, up to `workers`);
+    # one when no worker can accept (all stuck in long requests or full of
+    # WebSockets); one spare when an accepting worker is past
+    # Memory::BUSY and none is spare. A worker past the first min_workers
+    # stops by itself once idle (EventLoop#retire_check) and is not
+    # restarted.
+    def on_demand_tick
+      base = $facet_el_base
+      n = @cfg.workers
+      now = Native.facet_now_ms
+      live = 0
+      avail = 0
+      blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
+      j = 0
+      while j < n
+        pid = @slot_pid[j]
+        if pid != 0
+          live += 1
+          if Elastic.available?(base, j) && ElasticNative.facet_el_ws(base, j) < Elastic::WS_FULL
+            avail += 1
+          elsif ElasticNative.facet_el_accepting(base, j) == 1
+            blocked += 1
+          end
+        elsif ElasticNative.facet_el_inbox(base, j) >= 0 && Memory.facet_fd_wait(ElasticNative.facet_el_inbox(base, j), 0) == 1
+          # Connections passed to a worker that stopped before reading them.
+          spawn(j)
+          return
+        end
+        j += 1
+      end
+      acc = Elastic.acceptors(base)
+      sat = false
+      busy = false
+      # (only workers that are really accepting count: acceptors falls back to every live one)
+      if avail > 0
+        sat = true
+        acc.each do |a|
+          l = ElasticNative.facet_el_load(base, a)
+          sat = false if l < Elastic::SATURATED
+          busy = true if l >= Memory::BUSY
+        end
+      end
+      spare = avail > acc.size
+      @sat_checks = sat && !spare ? @sat_checks + 1 : 0
+      @busy_checks = busy && !spare ? @busy_checks + 1 : 0
+      # (A worker off the board -- stopping, recycling, draining -- is not stuck.)
+      @stuck_checks = avail == 0 && blocked > 0 ? @stuck_checks + 1 : 0
+      # A worker forked a moment ago may not be on the board yet.
+      settling = now < @grown_at + 300
+      return if live >= n || settling
+      if @sat_checks >= 2
+        grow(live, n, live * 2, "saturated")
+      elsif @stuck_checks >= 2
+        grow(live, n, live + 1, "stuck")
+      elsif @busy_checks >= 4
+        # One spare ahead of the elastic controller: when it adds a worker
+        # it gets one that has finished starting, not one forking now.
+        grow(live, n, live + 1, "busy")
+      end
+    end
+
+    # 50 ms between looks at the board. With no worker running (every one
+    # stopped for being idle, FACET_MIN_WORKERS=0), the wait is on the
+    # listener: a connection forks worker 0 at once and waits for it in
+    # the listen queue (~1-2 ms).
+    def on_demand_wait
+      live = 0
+      @slot_pid.each { |p| live += 1 if p != 0 }
+      if live > 0
+        sleep 0.05
+      elsif Memory.facet_fd_wait(@lfd, 50) == 1
+        spawn(0)
+        @grown_at = Native.facet_now_ms
+      end
+    end
+
+    # Forks free slots, lowest first, until `want` workers run.
+    def grow(live, n, want, why)
+      want = n if want > n
+      added = 0
+      j = 0
+      while j < n && live + added < want
+        if @slot_pid[j] == 0
+          spawn(j)
+          added += 1
+        end
+        j += 1
+      end
+      @sat_checks = 0
+      @stuck_checks = 0
+      @busy_checks = 0
+      @grown_at = Native.facet_now_ms
+      Facet.log("on-demand: #{why}; #{added} worker(s) forked (#{live + added} of #{n})") if @verbose
     end
 
     # A child is gone: other workers stop queueing for its slot (its

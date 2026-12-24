@@ -30,6 +30,7 @@ ROOT = File.expand_path("..", __dir__)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 CONNS = (ENV["CONNS"] || "64").to_i
+AFTER = (ENV["AFTER"] || "15").to_f
 # The Facet binary (bin/facet build examples/hello/app.rb -o build/hello);
 # FACET_HELLO_BIN=path measures another build.
 FACET_HELLO = ENV["FACET_HELLO_BIN"] || File.join(ROOT, "build/hello")
@@ -113,24 +114,6 @@ def wait_port(port)
   end
 end
 
-# Startup: from spawn to the first answered request (polled every 2 ms).
-def wait_first_response(port)
-  Timeout.timeout(20) do
-    loop do
-      begin
-        c = TCPSocket.new("127.0.0.1", port)
-        c.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        r = c.read(12).to_s
-        c.close
-        return if r.start_with?("HTTP/1.")
-      rescue SystemCallError, IOError
-        nil
-      end
-      sleep 0.002
-    end
-  end
-end
-
 # Lets the client ports of earlier cells (TIME_WAIT, FIN_WAIT_2, ...) be
 # released before a cell that opens thousands of connections (macOS has
 # ~16k ephemeral ports).
@@ -153,11 +136,10 @@ end
 rows = []
 SERVERS.each do |s|
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
-  t0 = Time.now
-  pid = Process.spawn(s[:env] || {}, [s[:cmd][0], s[:cmd][0]], *s[:cmd][1..], out: File::NULL, err: File::NULL, pgroup: true)
+  # (warm, polled every 0.2 ms: see Mem.start_server)
+  opts = { out: File::NULL, err: File::NULL, pgroup: true }
+  pid, startup_ms = Mem.start_server(s[:env] || {}, [[s[:cmd][0], s[:cmd][0]], *s[:cmd][1..]], s[:port], opts)
   STARTED << pid
-  wait_first_response(s[:port])
-  startup_ms = ((Time.now - t0) * 1000).round
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 0.5)
   idle_rss = rss_mb(tree(pid))
@@ -184,6 +166,13 @@ SERVERS.each do |s|
   end
   busy_rss = rss_mb(tree(pid))
   busy_fp = Mem.footprint_mb(tree(pid))
+  # AFTER s after the load (default 15; AFTER=0 skips): what an idle server
+  # hands back once a burst is over.
+  if AFTER > 0
+    sleep AFTER
+    s[:after_rss] = rss_mb(tree(pid))
+    s[:after_fp] = Mem.footprint_mb(tree(pid))
+  end
   HIGH.each do |conns|
     wait_time_wait(4000)
     pids = tree(pid)
@@ -259,10 +248,14 @@ File.open(OUT, "w") do |f|
   f.puts "RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, " \
          "the private dirty + compressed memory each process is charged for (bench/mem.rb)."
   f.puts
-  f.puts "| Server | Binary | Startup to first response | RSS idle | RSS under load (64 conns) | Footprint idle | Footprint under load (64 conns) |"
-  f.puts "|---|--:|--:|--:|--:|--:|--:|"
+  f.puts "Startup: from spawn to the first answered request, the second start of the binary (the first one, untimed, " \
+         "pays macOS's code-signature check), polled every 0.2 ms. RSS / footprint #{AFTER.round} s after load: once the 64-connection cells are over."
+  f.puts
+  f.puts "| Server | Binary | Startup to first response | RSS idle | RSS under load (64 conns) | RSS #{AFTER.round} s after load | Footprint idle | Footprint under load (64 conns) | Footprint #{AFTER.round} s after load |"
+  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|"
   SERVERS.each do |s|
-    f.puts format("| %s | %.1f MB | %d ms | %.1f MB | %.1f MB | %.1f MB | %.1f MB |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss], s[:idle_fp], s[:busy_fp])
+    f.puts format("| %s | %.1f MB | %.1f ms | %.1f MB | %.1f MB | %s | %.1f MB | %.1f MB | %s |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss],
+                  s[:after_rss] ? format("%.1f MB", s[:after_rss]) : "-", s[:idle_fp], s[:busy_fp], s[:after_fp] ? format("%.1f MB", s[:after_fp]) : "-")
   end
   errs = rows.sum { |r| r[:errors] }
   f.puts
