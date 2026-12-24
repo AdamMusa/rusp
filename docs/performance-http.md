@@ -376,6 +376,36 @@ reads only, no lock waits) did not change beyond noise: its p99 is the
 queue in front of a CPU-bound worker (100 µs of Facet code per page
 against Rust's 72 µs), which only cheaper rendering shortens.
 
+## Results, 2026-12-24 (elastic workers and the rest of Part 3)
+
+Two full `bench/run.rb` runs, both under the lock on a shared machine
+(load average 19-28). Run A: the tree before the back-off fix and before
+master's security merge (CSP and Permissions-Policy headers add 123 bytes
+to every response; +5% CPU per pipelined request, measured A/B). Run B:
+the final tree ([bench/results.md](../bench/results.md)); every server's
+numbers in it are low (Bun's non-pipelined `/` at 57.5k against 128.5k in
+run A). µs = CPU per request, all processes (user).
+
+| Cell | Facet A | Facet B | C (A / B) | Rust actix (A / B) | Bun (A / B) |
+|---|--:|--:|--:|--:|--:|
+| p=1 `/` req/s | **129,996** | 90,203 | 117,155 / 130,051 | 104,598 / 107,936 | 128,512 / 57,549 |
+| p=1 `/json` req/s | 125,176 | 112,934 | 114,881 / 118,814 | 105,002 / 104,795 | **127,645** / 49,294 |
+| p=1 `/users/42` req/s | 117,437 | 109,046 | 113,535 / 100,042 | 91,561 / 107,851 | **128,115** / 71,314 |
+| p=1 `/json` µs | 7.75 (1.21) | 13.44 (2.60) | 13.17 / 12.11 | 21.36 / 19.47 | 7.76 / 12.41 |
+| p=16 `/json` req/s | 1,099,227 | 1,590,546 | **1,720,136 / 1,705,603** | 1,587,741 / 1,410,449 | 226,769 / 50,950 |
+| p=16 `/json` µs | 0.91 (0.62) | 1.84 (1.03) | 1.19 / 1.17 | 2.98 / 2.75 | 4.37 / 6.93 |
+| 1,000 conns req/s | 113,967 | 88,215 | 107,604 / 73,661 | 99,713 / 83,339 | **123,941** / 70,748 |
+| 1,000 conns µs | 12.02 | 17.48 | 10.86 / 16.18 | 18.20 / 20.02 | 7.92 / 10.95 |
+| 10,000 conns req/s | **47,272** | 20,351 | 34,384 / 20,446 | 35,280 / 30,930 | 39,091 / 36,277 |
+
+Against the start of this round (`/json`, p=1: 117.7k req/s at 13.8 µs;
+p=16: 1.69M at 1.55 µs): with one active worker the non-pipelined cells
+cost 7.6-8.8 µs per request, level with Bun (7.6-7.8) and 35-45% below C,
+Rust and Go. Run A's pipelined cells ran on too few workers (the back-off
+fix above); run B's reached 1.59M on `/json` (beating Rust, Go and Bun,
+below C's 1.71M) but its non-pipelined cells probed more workers under
+that load and paid 13.4 µs.
+
 ## Results
 
 Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),
@@ -432,6 +462,26 @@ the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 72–88% on one core.
 
 ## Where Facet still loses, and why
+
+As of 2026-12-24 (Part 3):
+
+* **C, pipelined** (1.59M vs 1.71M req/s on `/json`; 1.84 vs 1.17 µs):
+  Facet's user time per request (Request, controller, Response, the JSON
+  Hash) is 2-3x C's. The JSON body path (`Controller#facet_json_body`,
+  13% of a pipelined worker: a fresh buffer grown per render) is outside
+  the server code and the obvious next step.
+* **Bun at 1,000 connections** (124k vs 114k req/s, 7.9 vs 12.0 µs in run
+  A): one Facet loop holding 1,000 connections costs ~30% more per request
+  than with 64 (cache misses over the connection table and kernel socket
+  state); the controller then adds workers, which costs more per request.
+* **The elastic controller under a noisy machine**: when other work takes
+  the cores, a saturated single loop cannot be told from a client-bound
+  one quickly; run B's non-pipelined cells paid for probes.
+* **Startup, idle memory, binary size** now belong to the process-model
+  work (docs/performance-memory.md): 108-116 ms to the first response and
+  23 MB footprint idle with nine processes, against C's 21 ms and 1.5 MB.
+
+Earlier notes:
 
 * **C, everywhere.** Kernel time per request is now the same as C's
   (unpipelined ~12.8 µs for both); the difference is user time: 2.1–3.3 µs

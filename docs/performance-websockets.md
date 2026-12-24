@@ -7,35 +7,35 @@ and where it still loses.
 
 ## Results
 
-`bench/lock.sh run ruby bench/ws_run.rb` (Apple M2, 8 cores, load
-generator on the same machine), on this branch merged with master; the
-"before" row is master at `e043906` (before this work), measured right
-after in the same session with `-only Facet`. Full table:
-[bench/ws_results.md](../bench/ws_results.md).
+`bench/lock.sh run ruby bench/ws_run.rb`, 2026-12-24 00:00-01:00 UTC
+(Apple M2, 8 cores, load generator on the same machine, load average
+~19 from other work; full table with p99s and memory:
+[bench/ws_results.md](../bench/ws_results.md)). "Facet, 12-23" is the tree
+this round started from (the previous results file, measured the same way).
 
-| | Echo msg/s (64 clients) | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery (64 in flight) | KB per idle socket |
-|---|--:|--:|--:|--:|--:|--:|--:|
-| **Facet, after** | 102,178 | 16.6 | **551,474** | **596,084** | **1,229,372** | 0.53 | 4.4 |
-| Facet, before | 99,648 | 21.8 | 521,255 | 577,113 | 1,196,494 | 0.67 | 15.1 |
-| C (hand-written) | **103,351** | 14.5 | 531,525 | 587,467 | 1,071,125 | 0.61 | **0.3** |
-| Bun 1.5 (uWebSockets) | 64,271 | **11.2** | 390,972 | 551,390 | 1,112,901 | **0.35** | 3.5 |
-| Go (gorilla/websocket) | 76,746 | 25.4 | 273,299 | 270,773 | 184,466 | 8.12 | 56.1 |
-| Rust (tokio-tungstenite) | 88,028 | 27.2 | 261,385 | 292,425 | 296,767 | 7.56 | 132.5 |
-| Node (ws) | 59,938 | 14.7 | 157,966 | 157,229 | 159,781 | 5.71 | 10.8 |
+| | Echo msg/s (64) | Echo µs/msg | Fan-out/s, 100 | Fan-out/s, 1,000 | p99, 1,000 | Fan-out/s, 1,000, 64 in flight | µs/delivery | Echo msg/s (10,000) | Fan-out/s, 10,000 | Footprint +5,000 sockets |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| **Facet** | 81,846 | 10.6 | 477,878 | 536,132 | 24.0 ms | 1,296,117 | 0.43 | 27,445 | 607,838 | 4.8 MB (1.0 KB/socket) |
+| Facet, 12-23 | 117,217 | 12.8 | 576,593 | 201,366 | 43.0 ms | 1,602,711 | 0.45 | -- | -- | (RSS 4.6 KB/socket) |
+| Bun (uWebSockets) | **118,481** | **8.1** | **621,541** | **744,032** | **14.1 ms** | **1,517,698** | **0.30** | 33,363 | **627,702** | 11.4 MB (2.3 KB) |
+| C (hand-written) | 115,583 | 11.8 | 563,015 | 494,749 | 26.7 ms | 858,230 | 0.62 | 26,006 | 193,051 | 2.3 MB (0.5 KB) |
+| Rust (tokio-tungstenite) | 84,380 | 23.2 | 255,910 | 223,851 | 86.3 ms | 252,619 | 8.10 | 25,727 | 100,437 | 647 MB |
+| Go (gorilla) | 58,266 | 23.7 | 242,515 | 201,034 | 77.3 ms | 182,501 | 7.32 | 33,590 | 58,955 | 273 MB |
+| Node (ws) | 86,350 | 11.3 | 198,294 | 182,726 | 76.7 ms | 184,705 | 5.17 | **46,367** | 122,428 | 50 MB |
+| Phoenix | 89,290 | 39.5 | 201,965 | 157,572 | 83.1 ms | 172,158 | 11.31 | 35,758 | 80,888 | 166 MB |
 
-Before → after, same session: CPU per echo message −24%, CPU per
-delivery −21%, memory per socket −71%; throughput +3–6% (the
-throughput cells are mostly bound by the load generator on this
-machine).
-
-**Read the throughput columns with care.** Compilers from other work were
-running throughout (load average 18 → 14 during this run, 26–50 in
-earlier ones; the harness now records it in the results file). Across
-runs the echo column swung by up to ±40% for every server (Facet's
-48k–102k, Bun's 64k–80k, Go's 74k–98k); CPU per message and per delivery
-move far less with load and are the columns to compare. In an earlier
-session (load 26 → 19) the same comparison gave: Facet 13.7 µs/msg,
-0.67 µs/delivery, 5.1 KB; C 11.3, 0.51, 0.3; Bun 11.9, 0.37, 3.5.
+The 1,000-subscriber fan-out, the cell that was furthest behind, went from
+201k to 536k deliveries/s (p99 43 -> 24 ms) and now beats C, Rust, Go,
+Node and Phoenix; memory per held socket fell from 4.6 KB (RSS) to 1.0 KB
+(footprint; the RSS delta is no longer meaningful: idle workers hand pages
+back while the sockets are held). **Bun still wins every WebSocket cell of
+this run but the 10,000-client echo (Node).** Facet ran first, at the
+noisiest moment: in the run before (load 25 -> 12) the same build measured
+echo 101k at 8.9 µs, fan-out 564k/603k, and 1.36M deliveries/s with 64 in
+flight against Bun's 109k at 8.8 µs, 622k/640k and 961k. Throughput across
+runs moves by 20-40% for every server; CPU per message is closer to
+stable, and there Bun is ahead on echo (8.1 vs 8.7-10.6 µs) and per
+delivery (0.30 vs 0.35-0.43 µs).
 
 ## No runtime metaprogramming
 
@@ -272,45 +272,28 @@ after the write timeout.
 
 ## What still loses, and why
 
-* **CPU per echo message: Bun (11.2 µs), C (14.5 µs) and, in this run,
-  Node (14.7 µs) beat Facet (16.6 µs).** About 80% of Facet's echo CPU
-  is the kernel (one `read`, one `send`, a share of a `kevent` per
-  message -- the same syscalls the others make). The rest is the scanner
-  (~8%: the envelope bytes, the data Hash and its value Strings),
-  `JSON.generate` of the reply (~2%: the action receives a real Hash, so
-  the reply is re-serialized from it), unmasking, and the per-call
-  overhead Spinel adds to every non-inlined method (a GC root frame
-  through a thread-local). C parses and re-emits the JSON with no
-  allocation at all; Bun does all of it on one thread, with every socket's
-  state hot in one cache. (With one worker, Facet measured 9.7 µs per
-  echo message against 10.4 µs before the merge with master.)
-* **CPU per fan-out delivery: Bun (0.35 µs) beats Facet (0.53 µs);**
-  Facet now beats C (0.61 µs). Two thirds of a delivery is the `write`
-  per socket per pass; the rest is copying the frame into each socket's
-  buffer. Bun runs every socket on one thread, so a burst lands in fewer,
-  larger writes; Facet (like C) spreads the sockets over eight processes,
-  each of which wakes and writes for every broadcast it receives, so its
-  writes carry fewer frames each.
-* **Memory per idle socket in the harness: C (0.3 KB) and Bun (3.5 KB)
-  beat Facet (4.4 KB).** Facet's marginal cost is about 1.3–2 KB per socket
-  (measured with one worker: 466 B of live heap after a full GC, times the
-  collector's 2× headroom, plus allocator slack). The rest is per process:
-  the harness divides (RSS with 5,000 sockets − RSS idle), summed over all
-  nine processes, by 5,000, and each of the eight workers touches about
-  2 MB of pages the first time it serves a WebSocket -- runtime tables in
-  `__DATA` (the slab allocator's per-size state, the write barrier's
-  remembered set) and the code of the handshake and WebSocket paths.
-  That is most of the 21 MB difference; Bun, one process, pays its
-  equivalent once. Measured the same way with `FACET_WORKERS=1`, Facet
-  holds 5,000 sockets at 1.4 KB each.
-* **Echo throughput** is within noise of C in this run (102k vs 103k) and
-  ahead of Bun, Rust, Go and Node; it is the column that moves most with
-  the machine's load.
-
-Facet beats Go, Rust and Node on fan-out throughput (2–8×), CPU per
-delivery (10–15× less) and memory per socket (2.5–30× less), beats Go
-and Rust on CPU per echo message (1.5–1.6× less), and has the highest
-fan-out throughput of all six servers in all three fan-out columns.
+* **Bun, on CPU per message and per delivery** (8.1 vs 8.7-10.6 µs per echo,
+  0.30 vs 0.35-0.43 µs per delivery). Both now run a busy single loop for
+  these cells; about 80% of Facet's echo CPU is the same `read`, `send` and
+  share of `kevent` Bun pays. The rest is Facet's own: the scanner builds
+  the data Hash (~7% of a worker's time), `JSON.generate` re-serializes
+  the reply from it (~5%), and GC (~4%). Reusing the client's bytes when
+  the action returns the Hash unchanged would close part of it, but
+  Spinel's Hash has no change counter to make that safe.
+* **10,000 clients** (echo 27k at 22.5 µs vs Bun's 33k at 13.0 µs). The
+  load generator's 10,000 goroutines are the bottleneck for everyone, and
+  every second Facet's sweep walks all 10,000 connections and every three
+  seconds it writes Action Cable's ping to each of them (3,300 extra
+  writes a second).
+* **Fan-out throughput in a noisy run.** One loop serves the whole
+  1,000-subscriber burst; when other work on the machine takes that core,
+  the burst waits (Bun has the same exposure). A WebSocket cannot move
+  to another worker once connected.
+* **Memory:** C holds 5,000 sockets in 0.5 KB each; Facet's 1.0 KB is the
+  connection, its `CableConnection`, the channel and the stream entry
+  (466 B of live heap) plus the collector's headroom. Idle footprint
+  (22.6 MB for the master and eight workers) belongs to the process model
+  (docs/performance-memory.md).
 
 ### A Spinel pitfall found on the way
 
