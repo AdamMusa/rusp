@@ -847,23 +847,27 @@ module Facet
       t = @conns
       slots = t.slot_count
       return if slots == 0
-      per = slots / TICKS_PER_SWEEP + 1
-      from = @sweep_at
-      from = 0 if from >= slots
-      to = from + per
-      to = slots if to > slots
-      @sweep_at = to >= slots ? 0 : to
+      # Tick k of a round of T covers slots [slots*k/T, slots*(k+1)/T): each
+      # connection once per round whatever the table's size. (A cursor
+      # advancing slots/T + 1 a tick went round in far fewer ticks when the
+      # table was small: with 20 slots it pinged every socket every 2 s, with
+      # one slot every 100 ms -- a client that reads until 1.5 s of quiet
+      # never returned.)
+      k = @sweep_at
+      k = 0 if k >= TICKS_PER_SWEEP
+      @sweep_at = k + 1 >= TICKS_PER_SWEEP ? 0 : k + 1
+      from = slots * k / TICKS_PER_SWEEP
+      to = slots * (k + 1) / TICKS_PER_SWEEP
       ping_to = 0
       pfrom = 0
       if FACET_WEBSOCKETS && PING_MS > 0
         pticks = PING_MS / 100
         pticks = 1 if pticks < 1
-        pper = slots / pticks + 1
-        pfrom = @ping_at
-        pfrom = 0 if pfrom >= slots
-        ping_to = pfrom + pper
-        ping_to = slots if ping_to > slots
-        @ping_at = ping_to >= slots ? 0 : ping_to
+        pk = @ping_at
+        pk = 0 if pk >= pticks
+        @ping_at = pk + 1 >= pticks ? 0 : pk + 1
+        pfrom = slots * pk / pticks
+        ping_to = slots * (pk + 1) / pticks
         sec = @date_sec
         if sec != @ping_sec || @ping_frame.empty?
           @ping_sec = sec
