@@ -140,8 +140,7 @@ enum { S_HTTP, S_OPEN, S_CLOSING };
 
 typedef struct conn {
   int fd;
-  int sub_idx;                 /* index in loop->rooms[room], -1 if not subscribed */
-  int room;                    /* "room":"r<N>" of the identifier (bench/scale_run.rb), else 0 */
+  int sub_idx;                 /* index in loop->subs, -1 if not subscribed */
   uint8_t state, closed, dirty, want_write, frag_op;
   buf_t in;                    /* unparsed tail of the input (usually empty, then unallocated) */
   buf_t out; size_t out_off;   /* corked output */
@@ -149,7 +148,7 @@ typedef struct conn {
   char *ident; size_t ident_len; /* raw JSON string token of the subscription identifier */
 } conn_t;
 
-typedef struct { atomic_int refs; uint32_t len; int room; char data[]; } msg_t;
+typedef struct { atomic_int refs; uint32_t len; char data[]; } msg_t;
 
 typedef struct { msg_t **v; int n, cap; } msgvec_t;
 static void msgvec_push(msgvec_t *q, msg_t *m) {
@@ -168,8 +167,7 @@ typedef struct loop {
 #ifdef __linux__
   int efd;
 #endif
-  connvec_t *rooms; int nrooms; /* subscribers per room (room 0: the plain BenchChannel) */
-  connvec_t dirty, dead;
+  connvec_t subs, dirty, dead;
   msgvec_t outgoing;           /* broadcasts made on this loop during this pass */
   pthread_mutex_t mu;          /* guards inbox */
   msgvec_t inbox, spare;
@@ -179,10 +177,9 @@ typedef struct loop {
   char *free_bufs[FREELIST]; int nfree;
 } loop_t;
 
-static int lfds[64], nlfds, nloops;
+static int lfd, nloops;
 static loop_t *loops;
-static char LISTENER_TAG[64]; /* udata sentinels for the listeners (PORTS=a-b listens on several) */
-#define IS_LISTENER(ud) ((char *)(ud) >= LISTENER_TAG && (char *)(ud) < LISTENER_TAG + 64)
+static char LISTENER_TAG; /* udata sentinel for the listener */
 #ifdef __linux__
 static char WAKE_TAG;     /* epoll data.ptr sentinel for the eventfd */
 #endif
@@ -219,9 +216,8 @@ static void conn_close(loop_t *l, conn_t *c) {
   if (c->closed) return;
   c->closed = 1;
   if (c->sub_idx >= 0) { /* swap-remove from this loop's subscribers */
-    connvec_t *subs = &l->rooms[c->room];
-    conn_t *last = subs->v[--subs->n];
-    subs->v[c->sub_idx] = last;
+    conn_t *last = l->subs.v[--l->subs.n];
+    l->subs.v[c->sub_idx] = last;
     last->sub_idx = c->sub_idx;
     c->sub_idx = -1;
   }
@@ -475,24 +471,12 @@ static int utf8_ok(const uint8_t *s, size_t n) {
 }
 
 /* ---- Action Cable --------------------------------------------------------------------- */
-static connvec_t *room_subs(loop_t *l, int room) {
-  if (room >= l->nrooms) {
-    int n = l->nrooms ? l->nrooms : 1;
-    while (n <= room) n *= 2;
-    l->rooms = realloc(l->rooms, sizeof *l->rooms * (size_t)n);
-    memset(l->rooms + l->nrooms, 0, sizeof *l->rooms * (size_t)(n - l->nrooms));
-    l->nrooms = n;
-  }
-  return &l->rooms[room];
-}
-
-static void broadcast(loop_t *l, int room, const char *frame, size_t len) {
-  if (room < l->nrooms) { connvec_t *s = &l->rooms[room]; for (int i = 0; i < s->n; i++) send_raw(l, s->v[i], frame, len); }
+static void broadcast(loop_t *l, const char *frame, size_t len) {
+  for (int i = 0; i < l->subs.n; i++) send_raw(l, l->subs.v[i], frame, len);
   if (nloops > 1) {
     msg_t *m = malloc(sizeof *m + len);
     atomic_init(&m->refs, nloops - 1);
     m->len = (uint32_t)len;
-    m->room = room;
     memcpy(m->data, frame, len);
     msgvec_push(&l->outgoing, m);
   }
@@ -572,17 +556,12 @@ static void on_text(loop_t *l, conn_t *c, const char *msg, size_t n) {
     if (ok) PUT(o, "\",\"type\":\"confirm_subscription\"}"); else PUT(o, "\",\"type\":\"reject_subscription\"}");
     send_frame(l, c, 0x1, o->p + 10, o->len - 10);
     if (ok && c->sub_idx < 0) {
-      /* known_channel left the unescaped identifier in tmp2 */
-      const char *r = memmem(l->tmp2.p, l->tmp2.len, "\"room\":\"r", 9);
-      c->room = r ? atoi(r + 9) : 0;
-      if (c->room < 0 || c->room > (1 << 22)) c->room = 0;
       free(c->ident);
       c->ident = malloc(ident_n);
       memcpy(c->ident, ident, ident_n);
       c->ident_len = ident_n;
-      connvec_t *subs = room_subs(l, c->room);
-      c->sub_idx = subs->n;
-      connvec_push(subs, c);
+      c->sub_idx = l->subs.n;
+      connvec_push(&l->subs, c);
     }
     return;
   }
@@ -634,7 +613,7 @@ static void on_text(loop_t *l, conn_t *c, const char *msg, size_t n) {
   char *frame = o->p + 10 - hl;
   memcpy(frame, h, hl);
   if (KEY_IS(act, act_n, act_x, "echo", &l->tmp2)) send_raw(l, c, frame, hl + plen);
-  else if (KEY_IS(act, act_n, act_x, "broadcast", &l->tmp2)) broadcast(l, c->room, frame, hl + plen);
+  else if (KEY_IS(act, act_n, act_x, "broadcast", &l->tmp2)) broadcast(l, frame, hl + plen);
 }
 
 /* ---- frames ------------------------------------------------------------------------------ */
@@ -795,7 +774,7 @@ static void on_read(loop_t *l, conn_t *c) {
   else buf_free(&c->in);
 }
 
-static void on_accept(loop_t *l, int lfd) {
+static void on_accept(loop_t *l) {
   int fd = accept(lfd, NULL, NULL); /* one per wake-up: the other loops take the next ones */
   if (fd < 0) return;
   int one = 1;
@@ -818,7 +797,7 @@ static void drain_inbox(loop_t *l) {
   pthread_mutex_unlock(&l->mu);
   for (int i = 0; i < got.n; i++) {
     msg_t *m = got.v[i];
-    if (m->room < l->nrooms) { connvec_t *s = &l->rooms[m->room]; for (int k = 0; k < s->n; k++) send_raw(l, s->v[k], m->data, m->len); }
+    for (int k = 0; k < l->subs.n; k++) send_raw(l, l->subs.v[k], m->data, m->len);
     if (atomic_fetch_sub(&m->refs, 1) == 1) free(m);
   }
   got.n = 0;
@@ -865,7 +844,7 @@ static void *loop_main(void *arg) {
     int n = epoll_wait(l->ep, evs, 256, -1), woken = 0;
     for (int i = 0; i < n; i++) {
       void *ud = evs[i].data.ptr;
-      if (IS_LISTENER(ud)) { on_accept(l, lfds[(char *)ud - LISTENER_TAG]); continue; }
+      if (ud == &LISTENER_TAG) { on_accept(l); continue; }
       if (ud == &WAKE_TAG) { uint64_t v; ssize_t r = read(l->efd, &v, sizeof v); (void)r; woken = 1; continue; }
       conn_t *c = ud;
       if (c->closed) continue;
@@ -880,7 +859,7 @@ static void *loop_main(void *arg) {
     int n = kevent(l->ep, NULL, 0, evs, 256, NULL), woken = 0;
     for (int i = 0; i < n; i++) {
       if (evs[i].filter == EVFILT_USER) { woken = 1; continue; }
-      if (IS_LISTENER(evs[i].udata)) { on_accept(l, lfds[(char *)evs[i].udata - LISTENER_TAG]); continue; }
+      if (evs[i].udata == &LISTENER_TAG) { on_accept(l); continue; }
       conn_t *c = evs[i].udata;
       if (c->closed) continue;
       if (evs[i].filter == EVFILT_READ) on_read(l, c);
@@ -912,22 +891,14 @@ int main(void) {
   if (n > 256) n = 256;
   nloops = (int)n;
 
-  /* PORTS=a-b (bench/scale_run.rb): one listener per port, so clients
-     are not capped by the ephemeral ports of one 4-tuple. */
-  int plo = port, phi = port;
-  if (getenv("PORTS") && sscanf(getenv("PORTS"), "%d-%d", &plo, &phi) < 2) phi = plo;
-  if (phi - plo >= 64) phi = plo + 63;
-  for (int p = plo; p <= phi; p++) {
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    int one = 1;
-    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = { 0 };
-    a.sin_family = AF_INET; a.sin_port = htons((unsigned short)p); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(lfd, (void *)&a, sizeof a) < 0) { perror("bind"); return 1; }
-    listen(lfd, 4096);
-    fcntl(lfd, F_SETFL, O_NONBLOCK);
-    lfds[nlfds++] = lfd;
-  }
+  lfd = socket(AF_INET, SOCK_STREAM, 0);
+  int one = 1;
+  setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in a = { 0 };
+  a.sin_family = AF_INET; a.sin_port = htons((unsigned short)port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (bind(lfd, (void *)&a, sizeof a) < 0) { perror("bind"); return 1; }
+  listen(lfd, 4096);
+  fcntl(lfd, F_SETFL, O_NONBLOCK);
 
   /* Every loop's poller exists before any thread runs, so any loop can wake any other. */
   loops = calloc((size_t)n, sizeof *loops);
@@ -938,11 +909,11 @@ int main(void) {
 #ifdef __linux__
     l->ep = epoll_create1(0);
     l->efd = eventfd(0, EFD_NONBLOCK);
-    for (int k = 0; k < nlfds; k++) poll_add(l, lfds[k], &LISTENER_TAG[k], EPOLLEXCLUSIVE);
+    poll_add(l, lfd, &LISTENER_TAG, EPOLLEXCLUSIVE);
     poll_add(l, l->efd, &WAKE_TAG, 0);
 #else
     l->ep = kqueue();
-    for (int k = 0; k < nlfds; k++) poll_add(l, lfds[k], &LISTENER_TAG[k], 0);
+    poll_add(l, lfd, &LISTENER_TAG, 0);
     struct kevent e; EV_SET(&e, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
     kevent(l->ep, &e, 1, NULL, 0, NULL);
 #endif

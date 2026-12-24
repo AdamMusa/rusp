@@ -4,24 +4,17 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"os"
 	"sync"
 
 	"github.com/gorilla/websocket"
 )
 
-type client struct {
-	send  chan []byte
-	topic string
-}
+type client struct{ send chan []byte }
 
-// Subscribers per topic: the subscription identifier (bench/scale_run.rb
-// gives each room its own; bench/ws_run.rb uses one).
 var (
 	mu       sync.RWMutex
-	topics   = map[string]map[*client]bool{}
+	clients  = map[*client]bool{}
 	upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, Subprotocols: []string{"actioncable-v1-json"}}
 )
 
@@ -48,12 +41,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	cl.send <- []byte(`{"type":"welcome"}`)
 	defer func() {
 		mu.Lock()
-		if t := topics[cl.topic]; t != nil {
-			delete(t, cl)
-			if len(t) == 0 {
-				delete(topics, cl.topic)
-			}
-		}
+		delete(clients, cl)
 		mu.Unlock()
 		close(cl.send)
 	}()
@@ -69,15 +57,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		switch m.Command {
 		case "subscribe":
 			mu.Lock()
-			if cl.topic == "" {
-				cl.topic = m.Identifier
-				t := topics[cl.topic]
-				if t == nil {
-					t = map[*client]bool{}
-					topics[cl.topic] = t
-				}
-				t[cl] = true
-			}
+			clients[cl] = true
 			mu.Unlock()
 			b, _ := json.Marshal(map[string]string{"identifier": m.Identifier, "type": "confirm_subscription"})
 			cl.send <- b
@@ -91,7 +71,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 				cl.send <- out
 			} else if data["action"] == "broadcast" {
 				mu.RLock()
-				for o := range topics[m.Identifier] {
+				for o := range clients {
 					o.send <- out
 				}
 				mu.RUnlock()
@@ -102,15 +82,5 @@ func handle(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	http.HandleFunc("/cable", handle)
-	// PORTS=a-b (bench/scale_run.rb) listens on every port of the range.
-	lo, hi := 7311, 7311
-	if p := os.Getenv("PORTS"); p != "" {
-		if n, _ := fmt.Sscanf(p, "%d-%d", &lo, &hi); n < 2 {
-			hi = lo
-		}
-	}
-	for p := lo + 1; p <= hi; p++ {
-		go http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", p), nil)
-	}
-	http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", lo), nil)
+	http.ListenAndServe("127.0.0.1:7311", nil)
 }

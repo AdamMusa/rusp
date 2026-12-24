@@ -13,8 +13,9 @@
 #
 # Options (flags or environment):
 #   -only A,B        servers whose name contains A or B
-#   -ports 44100-44107   server listen ports (every server gets PORTS=<range>;
-#                    Facet FACET_PORTS); more ports = more 4-tuples
+#   (each server on its own single port, as written: the rivals are run
+#    unmodified; Facet on PORT=44100. Beyond one source address's
+#    ephemeral range, clients spread over the lo0 aliases instead.)
 #   -src 127.0.0.2-9 client source addresses (lo0 aliases); "" = kernel's choice
 #   -lports 20000-43999  client local ports bound explicitly with SO_REUSEPORT,
 #                    so each (source, port) pair is reused for every server port
@@ -47,8 +48,8 @@ end
 
 SCENARIO = ARGV[0].to_s
 N = ARGV[1].to_i
-PORTS = opt("ports", "44100-44107")
-PLO, PHI = PORTS.split("-").map(&:to_i).then { |a| [a[0], a[1] || a[0]] }
+FACET_PORT = opt("facet_port", "44100").to_i
+$sport = FACET_PORT # the port of the server being measured
 SRC = opt("src", "127.0.0.2-9")
 LPORTS = opt("lports", "20000-43999")
 DUR = opt("dur", "10").to_f
@@ -59,40 +60,42 @@ SWAP_LIMIT_MB = opt("swap_limit_mb", "3072").to_f
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
+# The rivals exactly as written (bench/ws_run.rb's servers, their own
+# ports; C and Phoenix read PORT). rooms: false = one fixed stream, so the
+# many-channel scenario is "not supported as written".
 SERVERS = [
   # A fixed pool of 8 workers (on-demand workers would fork them under load).
-  { name: "Facet", cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8" } },
+  { name: "Facet", port: FACET_PORT, rooms: true, cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
+    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8" } },
   # The rivals send no heartbeat; Facet speaks Action Cable's (a ping to
   # every socket every 3 s). The same build with it off:
-  { name: "Facet-noping", cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_CABLE_PING_MS" => "0" } },
-  { name: "C", cmd: [File.join(BIN, "c-ws")] },
-  { name: "Rust", cmd: [File.join(BIN, "ws-rust")] },
-  { name: "Go", cmd: [File.join(BIN, "ws-go")] },
-  { name: "Bun", cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
-  { name: "Node", cmd: ["node", "--max-old-space-size=16384", File.join(ROOT, "bench/ws-node/server.js")] },
+  { name: "Facet-noping", port: FACET_PORT, rooms: true, cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
+    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_CABLE_PING_MS" => "0" } },
+  { name: "C", port: 7315, cmd: [File.join(BIN, "c-ws")], env: { "PORT" => "7315" } },
+  { name: "Rust", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
+  { name: "Go", port: 7311, cmd: [File.join(BIN, "ws-go")] },
+  { name: "Bun", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
+  { name: "Node", port: 7314, cmd: ["node", "--max-old-space-size=16384", File.join(ROOT, "bench/ws-node/server.js")] },
   # +Q: the BEAM's port limit (default 65,536) caps sockets otherwise.
-  { name: "Phoenix", cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
-    env: { "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
+  { name: "Phoenix", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
+    env: { "PORT" => "7316", "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
 ].freeze
 
 # The HTTP scenario: the hello-world servers of bench/run.rb, "/" (13-byte text).
 PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 HTTP_SERVERS = [
-  { name: "Facet", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  { name: "Facet", port: FACET_PORT, cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
+    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   # The same with elastic workers off (every worker accepts; no idle
   # connections passed between workers).
-  { name: "Facet-static", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
-    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_ELASTIC" => "0", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
-  { name: "C", cmd: [File.join(BIN, "c-kqueue")] },
-  { name: "Rust", cmd: [File.join(BIN, "rust-actix")] },
-  { name: "Go", cmd: [File.join(BIN, "go-fasthttp")] },
-  { name: "Go net/http", cmd: [File.join(BIN, "go-nethttp")] },
-  { name: "Bun", cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")] },
-  { name: "Node", cmd: ["node", "--max-old-space-size=16384", File.join(ROOT, "bench/node-hello/server.js")] },
-  { name: "Phoenix", cmd: [PHOENIX_HELLO, "start"], env: { "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
+  { name: "Facet-static", port: FACET_PORT, cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
+    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_ELASTIC" => "0", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  { name: "C", port: 3001, cmd: [File.join(BIN, "c-kqueue")] },
+  { name: "Rust", port: 3004, cmd: [File.join(BIN, "rust-actix")] },
+  { name: "Go", port: 3003, cmd: [File.join(BIN, "go-fasthttp")] },
+  { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")] },
+  { name: "Bun", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")], env: { "PORT" => "3005" } },
+  { name: "Phoenix", port: 3006, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => "3006", "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
 ].freeze
 
 STARTED = []
@@ -231,13 +234,13 @@ class Watch
 end
 
 def start_server(s)
-  env = { "PORTS" => PORTS }.merge(s[:env] || {})
+  env = s[:env] || {}
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd]
   log = File.open(File.join(ROOT, "tmp", "scale-#{s[:name].tr("/ ", "__")}.log"), "w")
   pid = Process.spawn(env, *argv, out: log, err: log, pgroup: true)
   STARTED << pid
   Timeout.timeout(60) do
-    sleep 0.1 until (PLO..PHI).all? { |p| port_open?(p) }
+    sleep 0.1 until port_open?(s[:port])
   end
   sleep 1
   pid
@@ -257,7 +260,7 @@ end
 
 def wait_ports_closed
   60.times do
-    break unless (PLO..PHI).any? { |p| port_open?(p) }
+    break unless port_open?($sport)
     sleep 0.5
   end
 end
@@ -274,7 +277,7 @@ def connect_all(mode, n, watch_holder, extra = [])
   procs.times do
     k = [per, n - off].min
     break if k <= 0
-    args = ["-mode", mode, "-n", k.to_s, "-offset", off.to_s, "-ports", PORTS, "-conc", "256", *extra]
+    args = ["-mode", mode, "-n", k.to_s, "-offset", off.to_s, "-ports", $sport.to_s, "-conc", "256", *extra]
     args += ["-src", SRC] unless SRC.empty?
     args += ["-lports", LPORTS] unless LPORTS.empty?
     clients << Client.new(args)
@@ -330,7 +333,7 @@ def merge_stats(stats)
 end
 
 def plan(n)
-  ports = PHI - PLO + 1
+  ports = 1
   srcs = SRC.empty? ? 1 : SRC.split(",").sum { |x| x.include?("-") ? (x.split("-")[1].to_i - x.split(".")[3].to_i + 1) : 1 }
   lp = LPORTS.empty? ? 0 : (LPORTS.split("-")[1].to_i - LPORTS.split("-")[0].to_i + 1)
   eph = sysctl("net.inet.ip.portrange.last").to_i - sysctl("net.inet.ip.portrange.first").to_i + 1
@@ -366,7 +369,9 @@ def report
   rows = File.exist?(JSONL) ? File.readlines(JSONL).map { |l| JSON.parse(l) } : []
   # The latest result per (scenario, n, server, rate) wins.
   latest = {}
-  rows.each { |r| latest[[r["scenario"], r["n"], r["server"], r["rate"], r["channels"]]] = r }
+  # (Rows marked withdrawn -- taken before the rivals were reverted to
+  # their code as written -- stay in the .jsonl, not in the tables.)
+  rows.each { |r| latest[[r["scenario"], r["n"], r["server"], r["rate"], r["channels"]]] = r unless r["withdrawn"] }
   order = SERVERS.map { |s| s[:name] }
   File.open(MD, "w") do |f|
     f.puts "# Scale benchmark results"
@@ -452,13 +457,22 @@ end
 
 servers.each do |s|
   wait_ports_closed
-  abort "a port of #{PORTS} is busy; stop whatever is on it first" if (PLO..PHI).any? { |p| port_open?(p) }
+  if SCENARIO == "channels" && !s[:rooms]
+    # As written it keeps one stream for every subscriber: a room's
+    # broadcast would reach all of them. Not patched (rivals run as written).
+    record({ "scenario" => SCENARIO, "n" => N, "server" => s[:name], "channels" => channels, "rate" => RATES.first,
+             "time" => Time.now.utc.strftime("%Y-%m-%d %H:%M"), "note" => "not supported as written (one fixed stream)" })
+    next
+  end
+  $sport = s[:port]
+  wait_ports_closed
+  abort "port #{$sport} is busy; stop whatever is on it first" if port_open?($sport)
   load0 = sysctl("vm.loadavg")
   den0 = mbuf_denied
   pid = start_server(s)
   idle_rss = Mem.rss_mb(Mem.tree(pid))
   idle_fp = Mem.footprint_mb(Mem.tree(pid))
-  base = { "scenario" => SCENARIO, "n" => N, "server" => s[:name], "channels" => channels, "ports" => PORTS,
+  base = { "scenario" => SCENARIO, "n" => N, "server" => s[:name], "channels" => channels, "ports" => $sport.to_s,
            "time" => Time.now.utc.strftime("%Y-%m-%d %H:%M"), "load" => load0, "idle_rss" => idle_rss.round(1), "idle_fp" => idle_fp.round(1),
            "git" => IO.popen(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], err: File::NULL, &:read).strip }
   mode = SCENARIO == "http" ? "http" : "sub"
@@ -479,7 +493,7 @@ servers.each do |s|
   else
     case SCENARIO
     when "fanout", "channels"
-      pub = Client.new(["-mode", "pub", "-channels", channels.to_s, "-ports", PLO.to_s, "-conc", "64"])
+      pub = Client.new(["-mode", "pub", "-channels", channels.to_s, "-ports", $sport.to_s, "-conc", "64"])
       pl = nil
       pl = pub.line(30) until pl.nil? || pl.start_with?("ready")
       watch.sample

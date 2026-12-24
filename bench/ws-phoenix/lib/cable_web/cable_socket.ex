@@ -11,8 +11,8 @@ defmodule CableWeb.CableSocket do
   """
   @behaviour WebSock
 
-  # One PubSub topic per subscription identifier: one for bench/ws_run.rb,
-  # one per room for bench/scale_run.rb.
+  @topic "bench"
+
   @impl true
   def init(_), do: {:push, {:text, ~s({"type":"welcome"})}, %{subscribed: %{}}}
 
@@ -22,8 +22,8 @@ defmodule CableWeb.CableSocket do
       {:ok, %{"command" => "subscribe", "identifier" => id}} ->
         case Jason.decode(id) do
           {:ok, %{"channel" => "BenchChannel"}} ->
-            if not Map.has_key?(state.subscribed, id),
-              do: :ok = Phoenix.PubSub.subscribe(Cable.PubSub, id)
+            if map_size(state.subscribed) == 0,
+              do: :ok = Phoenix.PubSub.subscribe(Cable.PubSub, @topic)
 
             state = %{state | subscribed: Map.put(state.subscribed, id, true)}
 
@@ -44,7 +44,7 @@ defmodule CableWeb.CableSocket do
               {:push, {:text, out}, state}
 
             "broadcast" ->
-              Phoenix.PubSub.broadcast(Cable.PubSub, id, {:cable, out})
+              Phoenix.PubSub.broadcast(Cable.PubSub, @topic, {:cable, out})
               {:ok, state}
 
             _ ->

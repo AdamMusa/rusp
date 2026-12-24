@@ -1,49 +1,24 @@
 // Rust: tokio + tokio-tungstenite, a tokio broadcast channel for the
-// stream (payload serialized once, shared by reference). One channel per
-// subscription identifier (bench/scale_run.rb gives each room its own);
-// PORTS=a-b listens on every port of the range.
+// stream (payload serialized once, shared by reference).
 use futures_util::{SinkExt, StreamExt};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
-type Topics = Arc<Mutex<HashMap<String, broadcast::Sender<Utf8Bytes>>>>;
-
-fn topic(topics: &Topics, ident: &str) -> broadcast::Sender<Utf8Bytes> {
-    let mut t = topics.lock().unwrap();
-    t.entry(ident.to_string()).or_insert_with(|| broadcast::channel::<Utf8Bytes>(8192).0).clone()
-}
-
 #[tokio::main]
 async fn main() {
-    let topics: Topics = Arc::new(Mutex::new(HashMap::new()));
-    let (mut lo, mut hi) = (7312u16, 7312u16);
-    if let Ok(p) = std::env::var("PORTS") {
-        let mut it = p.split('-');
-        lo = it.next().and_then(|x| x.parse().ok()).unwrap_or(lo);
-        hi = it.next().and_then(|x| x.parse().ok()).unwrap_or(lo);
+    let (tx, _) = broadcast::channel::<Utf8Bytes>(8192);
+    let listener = TcpListener::bind("127.0.0.1:7312").await.unwrap();
+    loop {
+        let (sock, _) = listener.accept().await.unwrap();
+        sock.set_nodelay(true).ok();
+        tokio::spawn(conn(sock, tx.clone()));
     }
-    let mut tasks = vec![];
-    for port in lo..=hi {
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-        let topics = topics.clone();
-        tasks.push(tokio::spawn(async move {
-            loop {
-                let (sock, _) = match listener.accept().await { Ok(s) => s, Err(_) => continue };
-                sock.set_nodelay(true).ok();
-                tokio::spawn(conn(sock, topics.clone()));
-            }
-        }));
-    }
-    for t in tasks { let _ = t.await; }
 }
 
-async fn conn(sock: TcpStream, topics: Topics) {
-    let mut tx: Option<broadcast::Sender<Utf8Bytes>> = None;
+async fn conn(sock: TcpStream, tx: broadcast::Sender<Utf8Bytes>) {
     let cb = |req: &Request, mut resp: Response| {
         if let Some(p) = req.headers().get("sec-websocket-protocol") {
             if p.to_str().unwrap_or("").contains("actioncable-v1-json") {
@@ -56,7 +31,7 @@ async fn conn(sock: TcpStream, topics: Topics) {
     let (mut sink, mut stream) = ws.split();
     let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<Utf8Bytes>();
     let mut sub: Option<broadcast::Receiver<Utf8Bytes>> = None;
-    let mut bcast = broadcast::channel::<Utf8Bytes>(1).1; // replaced on subscribe; only polled once subscribed
+    let mut bcast = tx.subscribe(); // replaced on subscribe; only polled once subscribed
     if sink.send(Message::text(r#"{"type":"welcome"}"#)).await.is_err() { return; }
     loop {
         tokio::select! {
@@ -67,10 +42,8 @@ async fn conn(sock: TcpStream, topics: Topics) {
                 let ident = v["identifier"].as_str().unwrap_or("").to_string();
                 match v["command"].as_str() {
                     Some("subscribe") => {
-                        let t = topic(&topics, &ident);
-                        bcast = t.subscribe();
-                        sub = Some(t.subscribe());
-                        tx = Some(t);
+                        bcast = tx.subscribe();
+                        sub = Some(tx.subscribe());
                         let out = json!({"identifier": ident, "type": "confirm_subscription"}).to_string();
                         let _ = direct_tx.send(out.into());
                     }
@@ -79,7 +52,7 @@ async fn conn(sock: TcpStream, topics: Topics) {
                         let out: Utf8Bytes = json!({"identifier": ident, "message": data}).to_string().into();
                         match data["action"].as_str() {
                             Some("echo") => { let _ = direct_tx.send(out); }
-                            Some("broadcast") => { if let Some(t) = &tx { let _ = t.send(out); } }
+                            Some("broadcast") => { let _ = tx.send(out); }
                             _ => {}
                         }
                     }
