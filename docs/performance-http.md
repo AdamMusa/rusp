@@ -260,7 +260,8 @@ WebSocket connection counts and a work counter.
   doubles the next one, so the page benchmark reaches eight workers in
   about 1.5 s (1 -> 2 -> 4 -> 8) instead of seven steps. If the rate did
   not rise, the limit was elsewhere (the client, the kernel) and it goes
-  back, waiting 5 s before the next try, doubling up to a minute. When the
+  back, waiting 5 s before the next try, doubling up to 30 s (at once when
+  the work rate moves by a third: a different load). When the
   active workers could carry their load with one fewer for two seconds,
   one is deactivated.
 * **Only active workers accept.** The others take the listener out of

@@ -25,7 +25,8 @@
 #   and checks, 0.6 s later, that the work rate rose by 15% (or by 3% with
 #   every active worker still saturated); if it did not (the load generator, the
 #   network or the kernel is the limit, not the loop) it goes back and
-#   waits before trying again (5 s, doubling to a minute). When the active
+#   waits before trying again (5 s, doubling to 30 s; at once when the rate
+#   moves by a third, a different load). When the active
 #   workers could carry their load with one fewer for two seconds, it
 #   removes one.
 # * Only active workers accept connections (the others take their
@@ -323,6 +324,7 @@ module Facet
       @rate_before = 0.0
       @backoff_ms = 5000
       @backoff_until = 0
+      @fail_rate = 0.0 # the work rate when a probe last failed
       @verbose = ENV["FACET_ELASTIC_LOG"] == "1"
     end
 
@@ -385,7 +387,8 @@ module Facet
         else
           set(@k_before)
           @backoff_until = now + @backoff_ms
-          @backoff_ms = [@backoff_ms * 2, 60_000].min
+          @backoff_ms = [@backoff_ms * 2, 30_000].min
+          @fail_rate = @rate_before
           @step = 1
           @sat_ticks = 0
         end
@@ -393,6 +396,12 @@ module Facet
         return
       end
       @sat_ticks = sat ? @sat_ticks + 1 : 0
+      # A different load (the rate moved by a third since the failed probe:
+      # say pipelined requests after single ones) deserves a fresh look.
+      if @backoff_until > now && @fail_rate > 0 && (rate > @fail_rate * 1.33 || rate < @fail_rate * 0.67)
+        @backoff_until = 0
+        @backoff_ms = 5000
+      end
       if @sat_ticks >= 3 && k < live && now >= @backoff_until
         @rate_before = rate
         @k_before = k

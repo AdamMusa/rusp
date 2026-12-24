@@ -1,15 +1,13 @@
 # WebSocket benchmark results
 
-Apple M2, 8 cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, 5s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and re-serializes it. Generated 2026-12-23 08:58 UTC; load average { 5.59 7.03 7.86 } at the start, { 5.30 6.74 7.50 } at the end (other work on the machine skews throughput far more than CPU per message).
+Apple M2, 8 cores. Load generator `bench/wsload` (Go, gorilla/websocket) on the same machine, 5s per cell after a 1s warm-up. Action Cable JSON protocol; every server parses the client's data and re-serializes it. Generated 2026-12-24 05:12 UTC; load average { 28.77 18.82 18.26 } at the start, { 5.86 10.12 14.01 } at the end (other work on the machine skews throughput far more than CPU per message).
 
-| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with 5,000 sockets | KB per socket | Footprint idle | Footprint with 5,000 sockets |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 117,217 | 1.08025ms | 12.8 | 576,593 | 201,366 | 42.956ms | 1,602,711 | 0.45 | 26.3 MB | 48.1 MB | 4.5 | 17.8 MB | 35.2 MB |
-| C (hand-written) | 114,564 | 856.625µs | 13.0 | 584,027 | 429,738 | 38.73ms | 1,612,395 | 0.42 | 1.8 MB | 2.3 MB | 0.1 | 1.3 MB | 2.9 MB |
-| Go (gorilla/websocket) | 96,771 | 2.664916ms | 33.1 | 251,115 | 189,524 | 46.715ms | 163,145 | 11.39 | 9.7 MB | 292.0 MB | 57.8 | 3.5 MB | 285.4 MB |
-| Rust (tokio-tungstenite) | 98,409 | 1.142917ms | 31.4 | 232,873 | 237,714 | 38.413ms | 145,776 | 11.47 | 2.7 MB | 649.5 MB | 132.5 | 2.0 MB | 649.0 MB |
-| Bun (uWebSockets) | 123,081 | 957.333µs | 8.0 | 692,817 | 788,620 | 12.884ms | 1,584,331 | 0.30 | 12.0 MB | 29.5 MB | 3.6 | 4.5 MB | 10.6 MB |
-| Node (ws) | 91,307 | 1.368125ms | 11.0 | 209,673 | 204,798 | 49.166ms | 206,731 | 4.76 | 53.1 MB | 108.4 MB | 11.3 | 19.0 MB | 74.7 MB |
-| Phoenix (Bandit + PubSub) | 100,045 | 2.348292ms | 40.9 | 215,182 | 180,000 | 46.659ms | 93,087 | 15.87 | 12.5 MB | 193.0 MB | 37.0 | 148.6 MB | 315.8 MB |
-
-Memory columns (RSS, footprint, KB per socket) re-measured 2026-12-24 00:03 UTC with the current build, load average { 22.77 32.88 41.92 } (the other columns are from the run above; RSS sums every process, footprint is macOS phys_footprint, see bench/mem.rb).
+| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out p99, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | Fan-out p99, 64 in flight | CPU µs/delivery | Echo msg/s (10,000 clients) | Echo p99 (10,000) | Echo CPU µs/msg (10,000) | Fan-out/s, 10,000 subs | Fan-out p99 (10,000) | Fan-out CPU µs/delivery (10,000) | RSS idle | RSS with 5,000 sockets | KB per socket | Footprint idle | Footprint with 5,000 sockets |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Facet (Spinel) | 81,846 | 2.368292ms | 10.6 | 477,878 | 3.033ms | 536,132 | 24.033ms | 1,296,117 | 57.024ms | 0.43 | 27,445 | 2.124780917s | 22.5 | 607,838 | 146.616ms | 1.38 | 32.9 MB | 32.7 MB | failed | 22.6 MB | 27.4 MB |
+| C (hand-written) | 115,583 | 2.986875ms | 11.8 | 563,015 | 2.174ms | 494,749 | 26.731ms | 858,230 | 99.326ms | 0.62 | 26,006 | 1.932048083s | 18.8 | 193,051 | 795.462ms | 2.31 | 1.0 MB | 3.6 MB | 0.5 | 1.3 MB | 3.6 MB |
+| Go (gorilla/websocket) | 58,266 | 17.166042ms | 23.7 | 242,515 | 7.048ms | 201,034 | 77.268ms | 182,501 | 427.091ms | 7.32 | 33,590 | 1.437788459s | 46.2 | 58,955 | 765.346ms | 22.45 | 9.7 MB | 282.4 MB | 55.9 | 3.5 MB | 276.9 MB |
+| Rust (tokio-tungstenite) | 84,380 | 2.733125ms | 23.2 | 255,910 | 5.013ms | 223,851 | 86.3ms | 252,619 | 264.284ms | 8.10 | 25,727 | 2.17505225s | 48.7 | 100,437 | 699.455ms | 15.50 | 2.7 MB | 620.3 MB | 126.5 | 1.9 MB | 648.9 MB |
+| Bun (uWebSockets) | 118,481 | 1.265583ms | 8.1 | 621,541 | 1.823ms | 744,032 | 14.135ms | 1,517,698 | 46.091ms | 0.30 | 33,363 | 1.723973042s | 13.0 | 627,702 | 156.766ms | 1.26 | 12.2 MB | 28.1 MB | 3.3 | 4.5 MB | 15.9 MB |
+| Node (ws) | 86,350 | 1.505ms | 11.3 | 198,294 | 6.328ms | 182,726 | 76.724ms | 184,705 | 451.281ms | 5.17 | 46,367 | 833.032541ms | 16.9 | 122,428 | 850.126ms | 6.51 | 53.1 MB | 99.8 MB | 9.6 | 18.8 MB | 69.2 MB |
+| Phoenix (Bandit + PubSub) | 89,290 | 4.489041ms | 39.5 | 201,965 | 6.978ms | 157,572 | 83.077ms | 172,158 | 651.825ms | 11.31 | 35,758 | 1.661708542s | 87.1 | 80,888 | 832.878ms | 21.98 | 129.7 MB | 216.9 MB | 17.9 | 129.8 MB | 296.0 MB |
