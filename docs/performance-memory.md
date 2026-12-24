@@ -492,7 +492,7 @@ worker's setup before it accepts.
 * **SQLite memory-mapped I/O by default** (`SQLITE_DEFAULT_MMAP_SIZE`, 256 MB),
   to keep the database's pages out of each worker's page cache: the page
   app's footprint after load did not move (48.8 / 58.0 MB against 51.6 /
-  49.7) and the CRUD mix cost more CPU (92.8 against 76.7 µs, one pair).
+  49.7) and the CRUD mix cost more CPU (92.8 and 86.7 against 76.7 and 54.1 µs, two pairs).
   Not kept.
 
 * **Fewer workers.** `FACET_WORKERS=4` halves the idle and the after-load
