@@ -629,6 +629,41 @@ hits, M-series, -O2): 2.5 ns with 64 live keys (direct-mapped 1.6), 3.7 ns
 with 4,096 (2.1), 12 ns when 200,000 keys overflow the 65,536 slots and
 every hit evicts (2.3): under 1% of the cheapest request in the worst case.
 
+### Features of the full-stack round (2026-12-24)
+
+* **Streaming responses**: a Live action's head goes out with the
+  security headers and `Cache-Control: no-cache`; header values pass the
+  same CR/LF checks as other responses; a client that stops reading holds
+  the producer at 64 KB (backpressure), and the write timeout still cuts
+  it off; a disconnect raises in the action so `ensure` blocks release
+  what they hold. Server-sent event names and ids lose CR/LF (no field
+  injection).
+* **Signed URLs**: HMAC-SHA256 under a key derived from SECRET_KEY_BASE
+  for that purpose only, compared in constant time; the expiry is inside
+  the signed text.
+* **Direct uploads**: creating a blob is a CSRF-protected POST with a
+  size limit; the disk PUT needs a signed, 10-minute token and is checked
+  against the declared size and SHA-256 before anything is written; the
+  S3 PUT is presigned over the content type and `x-amz-checksum-sha256`,
+  so the bucket refuses other bytes or another type. Blob references in
+  forms are signed ids (a forged one is a 404). Downloads keep the inline
+  rules (HTML/SVG as attachments).
+* **Inbound mail**: the relay refuses everything unless
+  `FACET_MAILBOX_PASSWORD` is set and matches (digest compare); the MIME
+  parser works on bytes and never evaluates content; mailbox code gets
+  decoded text.
+* **Rich text**: stored HTML passes the sanitizer's allowlist on every
+  assignment and again when rendered with `rich_text`.
+* **Magic links**: 15 minutes, bound to a nonce that one conditional
+  UPDATE moves (single use under concurrency), opened by a POST (scanners
+  that fetch links do not consume them); unknown addresses get the same
+  answer.
+* **Several databases**: a write in the reading role raises before it is
+  sent; routing depends on table names in the SQL Facet builds, never on
+  request input.
+* **Console**: a development tool on the interpreter; the release binary
+  has no eval and no console.
+
 ## What remains (ranked)
 
 1. Facet's PostgreSQL and MySQL clients do not speak TLS: across an

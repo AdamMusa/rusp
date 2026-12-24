@@ -1514,6 +1514,19 @@ module Facet
 
   def self.before_fork
     DB.disconnect!
+    DB.checkpointer_forking
+  end
+
+  def self.master_tick(now_ms)
+    DB.master_checkpoint(now_ms)
+  end
+
+  def self.request_begin(get)
+    DB.request_begin(get)
+  end
+
+  def self.request_done
+    DB.request_done
   end
 
   def self.child_exiting

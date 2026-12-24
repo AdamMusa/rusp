@@ -186,6 +186,16 @@ module Facet
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
 
+      /* One frame to many sockets (a broadcast's subscribers): n descriptors
+         (int32) in fds; what facet_write would answer for each goes into
+         res (int64): bytes written, -1 try later, -2 broken. */
+      long facet_write_all(const void *fds, long n, const char *s, long len, void *res) {
+        const int32_t *fd = fds;
+        int64_t *out = res;
+        for (long i = 0; i < n; i++) out[i] = facet_write((long)fd[i], s, 0, len);
+        return 0;
+      }
+
       long facet_close(long fd) { return close((int)fd); }
 
       /* getpid() here rather than Process.pid: Spinel splices its
@@ -425,6 +435,7 @@ module Facet
     ffi_func :facet_accept, [:long], :long
     ffi_func :facet_read, [:long, :ptr, :long], :long
     ffi_func :facet_write, [:long, :str, :long, :long], :long
+    ffi_func :facet_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :facet_close, [:long], :long
     ffi_func :facet_getpid, [], :long
     ffi_func :facet_getppid, [], :long

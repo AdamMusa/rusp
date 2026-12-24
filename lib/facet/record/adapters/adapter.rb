@@ -553,7 +553,7 @@ module Facet
     #: (Facet::SQLite::Database?, String) -> void
     def self.exec_on(c, sql)
       if c
-        c.exec(sql)
+        c.exec_cached(sql) # BEGIN IMMEDIATE, COMMIT, SAVEPOINT ...: parsed once
       else
         DB.remote.exec(sql)
       end
@@ -584,6 +584,7 @@ module Facet
     # PRAGMA table_xinfo rows: name, type, notnull, dflt_value, pk, hidden.
     #: (String) -> Array[Hash[String, untyped]]
     def self.table_xinfo(table)
+      DB.route_table(table) if $facet_multi_db
       return DB.remote.table_xinfo(table) if DB.kind > 0
       DB.schema_query("PRAGMA table_xinfo(#{DB.quote_name(table)})")
     end
@@ -598,6 +599,7 @@ module Facet
     # [name, unique "1"/"0", where, columns...] per index of the table.
     #: (String) -> Array[Array[String]]
     def self.index_list(table)
+      DB.route_table(table) if $facet_multi_db
       return DB.remote.index_list(table) if DB.kind > 0
       out = [[""]].first(0)
       DB.schema_query("PRAGMA index_list(#{DB.quote_name(table)})").each do |ix|
@@ -616,6 +618,7 @@ module Facet
     # PRAGMA foreign_key_list rows: from, table, to, on_delete.
     #: (String) -> Array[Hash[String, untyped]]
     def self.foreign_keys(table)
+      DB.route_table(table) if $facet_multi_db
       return DB.remote.foreign_keys(table) if DB.kind > 0
       DB.schema_query("PRAGMA foreign_key_list(#{DB.quote_name(table)})")
     end

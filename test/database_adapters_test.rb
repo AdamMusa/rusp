@@ -381,6 +381,16 @@ class DatabaseAdaptersTest < Minitest::Test
         assert_equal 101, bump["value"]
       end
 
+      r = s.check("search")
+      assert_equal %w[Espresso Roasting], r["coffee"], "title or notes"
+      assert_equal %w[Espresso], r["both"], "every word must match"
+      assert_equal %w[Espresso], r["prefix"]
+      assert_equal [], r["no_prefix"]
+      assert_equal %w[Espresso], r["scoped"], "search on a scope"
+      assert_equal %w[Espresso Roasting], r["hostile"], "operators in the input are only text"
+      assert_equal 0, r["empty"]
+      assert_equal "Espresso", r["first"]
+
       r = s.check("columns")
       assert r["isbn"]
       assert_includes r["types"], "in_print:boolean"

@@ -226,6 +226,12 @@ its `_id`. Keys a factory does not declare go through
 | `facet generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
 | `facet generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `facet generate resource Product name:string` | Rails' resource: model, migration, empty controller, `resources` route |
+| `facet generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
+| `facet generate middleware RequestStamp` | app/middleware, and `Facet.use RequestStamp.new` appended to config/app.rb |
+| `facet generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
+| `facet generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
+| `facet generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
 | `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
 | `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |
@@ -238,7 +244,7 @@ its `_id`. Keys a factory does not declare go through
 | `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
-| `facet console` | not available, see below |
+| `facet console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
 ### Rollbacks
 
@@ -273,36 +279,59 @@ machine load, so a rebuild is not instant. `FACET_INCREMENTAL=0` turns it
 off; `facet build` (release) never uses it, since units do not inline
 across each other.
 
-### `facet console`: why it is not there
+### `facet console`
 
-Spinel's interpreter, Fluxpinel (`make fluxpinel` in the Spinel checkout;
-`spinel irb`), was evaluated at Spinel 76523c459:
+```
+$ facet console                  # development
+$ facet console production       # or -e production; DATABASE_URL / DATABASE_PATH as for the app
+$ facet console --sandbox        # every change rolled back on exit
+Loading development environment (Facet 0.1.0)
+irb(main):001> Note.where(pinned: true).count
+=> 3
+irb(main):002> n = Note.create!(title: "From the console")
+irb(main):003> n.update(body: "edited"); Note.last.body
+=> "edited"
+irb(main):004> app.get "/notes"          # a request through the app, in process
+=> 200
+irb(main):005> app.body.include?("From the console")
+=> true
+irb(main):006> reload!                   # after editing app code
+```
 
-* `spinel irb` and `spinel run` work, and Facet's FFI (`ffi_source`)
-  loads in the interpreter.
-* Loading the ORM failed at `require "sqlite3"`: Spinel's sqlite3 package
-  is a C extension, and the interpreter has no C-extension support
-  (`undefined method '__cext_extension'`). (The ORM now uses Facet's own
-  binding, `lib/facet/record/adapters/sqlite.rb`, whose C is an `ffi_source` over the
-  vendored engine; whether Fluxpinel can load that has not been re-checked.)
-* The documented route for C code is a native part (`spin.toml`:
-  `[fluxpinel] native_root = ...`, `fluxpinel build`, then
-  `<binary> --irb`). With the whole of Facet as the native part, Spinel
-  refuses two `**opts` forwards in `controller.rb` under the
-  `--ext-class all` that `fluxpinel build` uses. With a web-free kernel
-  (models, jobs, mailers, migrations) it compiles, but `fluxpinel build`
-  fails to link: it does not add Spinel's `include/` directory, the sqlite3
-  package's C-extension archive, or the C-extension runtime
-  (`ruby.h not found`). Re-running that link by hand with those three
-  changes produced a working console: `Note.count`, `Note.create(...)`,
-  `where/order/find/save`, validations all worked from IRB, against the
-  app's database.
+Rails' console, tinker or iex need code evaluated at run time, which the
+binary Spinel compiles cannot do. Three designs were weighed:
 
-So a console needs a fix in Fluxpinel's link step (honour
-`SPINEL_LINK_OBJ` lines, add `-I<spinel>/include`, link
-`libspinel_cext_rt*.a` when the kernel uses C extensions) plus a
-`lib/facet/core.rb` split so the ORM loads without the web stack. Until
-then `facet console` says so and points at `facet runner`.
+* a REPL over a compiled interpreter of a restricted expression language
+  (every model method in a generated dispatch table): typed and fast, but
+  a new language, not Ruby, and every block (`find_each { }`, `map { }`)
+  would need special support;
+* recompiling a `facet runner` per line: real Ruby, a minute per line;
+* the app's Ruby on Spinel's interpreter, Fluxpinel: real Ruby with
+  eval, blocks and IRB, over the same Facet code.
+
+Facet takes the third. `facet console` writes the app's sources as
+`facet server` does (`facet build --sources`: preprocessed models, views,
+routes, the generated dispatch, well under a second), and starts
+Fluxpinel on them with IRB (`fluxpinel -r build/console.rb --irb`).
+Facet's native calls (the vendored SQLite, compiled once as a shared
+library, the crypto, the JSON escaper) run in the interpreter as their C,
+so the console reads and writes the app's database through the same code
+the binary uses, PostgreSQL and MySQL included. The interpreter is slower
+than the binary, which does not matter at a prompt.
+
+* `--sandbox` (`-s`): one transaction around the session (records' own
+  transactions become savepoints), rolled back on exit, as in Rails.
+* `app`: requests through the app in process (`app.get`, `app.post
+  path, params: {...}`, `app.response`, `app.body`), as an integration
+  test makes them.
+* `reload!`: writes the sources again and restarts the console.
+* Needs Fluxpinel, built once beside Spinel
+  (`cd $SPINEL_DIR && make fluxpinel`), or `FACET_INTERPRETER`; `facet
+  doctor` reports it. Without it, `facet console` says so and points at
+  `facet runner`.
+* On a server: run it from the app's source checkout with the
+  production environment's variables (`FACET_ENV=production`,
+  `DATABASE_URL`). The release binary itself has no console.
 
 ## Testing Facet itself
 

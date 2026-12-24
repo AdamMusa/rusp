@@ -572,20 +572,31 @@ module Facet
 
     # Sends to this subscriber only (a String is sent as JSON text).
     def transmit(data)
-      payload = if data.is_a?(String)
-                  data.ascii_only? ? data : data.b
-                else
-                  facet_json_body(data).force_encoding(Encoding::BINARY)
-                end
       c = connection
-      c.facet_loop.cable_send(c, facet_ident, payload)
+      l = c.facet_loop
+      if data.is_a?(String)
+        l.cable_send(c, facet_ident, data.ascii_only? ? data : data.b)
+        return
+      end
+      # Serialized into the loop's scratch buffer, which cable_send copies
+      # into the socket's output: no String per message.
+      sc = l.cable_scratch
+      sc.clear
+      sc.force_encoding(Encoding::UTF_8)
+      facet_json_into(sc, data)
+      sc.force_encoding(Encoding::BINARY)
+      l.cable_send(c, facet_ident, sc)
     end
 
     # As Controller#facet_json_body: a Hash's entries walked here, where
     # Spinel knows which Hash types channels transmit.
-    def facet_json_body(v)
-      return JSON.generate(v) unless v.is_a?(Hash)
-      out = JSON.buffer
+    # (No signature: `v` is typed by what the callers pass, so Spinel walks
+    # that Hash type directly instead of a snapshot of a boxed one.)
+    def facet_json_into(out, v)
+      unless v.is_a?(Hash)
+        out << JSON.generate(v)
+        return
+      end
       out << "{"
       first = true
       v.each_pair do |k, x|
@@ -596,6 +607,7 @@ module Facet
         JSON.value_into(out, x, 1)
       end
       out << "}"
+      nil
     end
 
     # An action from the client: the server parsed the envelope and the
@@ -673,6 +685,10 @@ module Facet
     # at m. Four bytes at a time.
     #: (IO::Buffer, Integer, Integer, Integer) -> void
     def self.unmask(b, m, p, n)
+      unless Native::INTERPRETED
+        CableNative.facet_ws_unmask(b, m, p, n)
+        return
+      end
       key = b.get_value(:u32, m)
       i = 0
       n4 = n - 3
@@ -701,6 +717,20 @@ module Facet
     else
       Hub.publish_blocking(s, payload)
     end
+    Facet.cable_db_publish(s, payload) if $facet_cable_db # other servers (facet/cable/database_adapter)
+    nil
+  end
+
+  # Facet.cable_adapter :database (facet/cable/database_adapter) replaces
+  # these and sets $facet_cable_db.
+  $facet_cable_db = false
+
+  #: (String, String) -> void
+  def self.cable_db_publish(stream, payload)
+    nil
+  end
+
+  def self.cable_db_poll(loop_, now)
     nil
   end
 
@@ -773,6 +803,15 @@ module Facet
       $facet_hub_base != 0
     end
 
+    # The stream's bit in the workers' subscription filters; -1 for the
+    # framework's own records (streams starting with a NUL byte), which
+    # every worker takes.
+    #: (String) -> Integer
+    def self.bit(stream)
+      return -1 if stream.empty? || stream.getbyte(0) == 0
+      CableNative.facet_hub_bit(stream)
+    end
+
     #: (String, String) -> String
     def self.record(stream, payload)
       "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
@@ -784,12 +823,14 @@ module Facet
     def self.publish_blocking(stream, payload)
       base = $facet_hub_base
       return if base == 0
+      me = $facet_hub_slot
+      mask = CableNative.facet_hub_targets(base, me, Hub.bit(stream))
+      return if mask == 0
       rec = record(stream, payload)
       len = rec.bytesize
-      me = $facet_hub_slot
       j = 0
       while j < $facet_hub_workers
-        if j != me && CableNative.facet_hub_alive(base, j) == 1
+        if j < 62 && (mask >> j) & 1 == 1
           off = 0
           tries = 0
           while off < len && tries <= 2000
@@ -848,7 +889,13 @@ module Facet
          producer publishes `head` only after whole records, so a producer
          killed mid-write leaves nothing visible. */
       typedef struct { uint64_t magic, nprod, ncons, ring; } facet_hub_hdr;
-      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad[13]; } facet_hub_cons;
+      /* bloom: the streams the consumer has subscribers for (one bit per
+         stream name hash, see facet_hub_bit); a producer skips a consumer
+         whose bit for the stream is clear, so workers without subscribers
+         are neither written to nor woken. Only the consumer writes it: a
+         bit is set before the subscription is confirmed, and cleared (by
+         a rebuild) only after the last subscriber of its streams left. */
+      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad0; uint64_t bloom[4]; uint32_t pad[4]; } facet_hub_cons;
       typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } facet_hub_ring;
 
       static facet_hub_hdr *facet_hub_h(long base) { return (facet_hub_hdr *)(intptr_t)base; }
@@ -882,6 +929,48 @@ module Facet
         __atomic_store_n(&facet_hub_c(base, cons)->alive, (uint32_t)v, __ATOMIC_SEQ_CST); return 0;
       }
       long facet_hub_alive(long base, long cons) { return __atomic_load_n(&facet_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
+
+      /* A stream name's bit in the consumers' filters (FNV-1a). */
+      long facet_hub_bit(const char *s) {
+        uint64_t h = 1469598103934665603ULL;
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+        return (long)((h ^ (h >> 32)) & 255);
+      }
+
+      /* This consumer has subscribers for the stream whose bit is `bit`. */
+      long facet_hub_sub_add(long base, long cons, long bit) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        __atomic_fetch_or(&c->bloom[(bit >> 6) & 3], 1ULL << (bit & 63), __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* Rebuilding a filter: facet_hub_sub_stage(bit) for every stream still
+         subscribed, between begin and commit (one consumer: its own loop). */
+      static uint64_t facet_hub_stage[4];
+      long facet_hub_sub_begin(void) { memset(facet_hub_stage, 0, sizeof facet_hub_stage); return 0; }
+      long facet_hub_sub_stage(long bit) { facet_hub_stage[(bit >> 6) & 3] |= 1ULL << (bit & 63); return 0; }
+      long facet_hub_sub_commit(long base, long cons) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        for (int i = 0; i < 4; i++) __atomic_store_n(&c->bloom[i], facet_hub_stage[i], __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* The live consumers other than `me` that want a record of a stream
+         with bit `bit` (bit < 0: a framework record, for every live one),
+         as a bit mask over the consumer slots (at most 62). */
+      long facet_hub_targets(long base, long me, long bit) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        long n = (long)h->ncons, m = 0;
+        if (n > 62) n = 62;
+        for (long j = 0; j < n; j++) {
+          if (j == me) continue;
+          facet_hub_cons *c = facet_hub_c(base, j);
+          if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
+          if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) continue;
+          m |= 1L << j;
+        }
+        return m;
+      }
 
       /* Makes sure consumer `cons` looks at its rings soon. */
       long facet_hub_wake(long base, long cons) {
@@ -954,6 +1043,7 @@ module Facet
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < 4; i++) __atomic_store_n(&facet_hub_c(base, cons)->bloom[i], 0, __ATOMIC_SEQ_CST);
         return 0;
       }
 
@@ -965,6 +1055,217 @@ module Facet
         long n = facet_hub_get(base, cons, prod, facet_hub_rd, cap);
         sp_ffi_bin_len = n > 0 ? (int)n : 0;
         return facet_hub_rd;
+      }
+
+      /* ---- the Action Cable scanner, in C (Facet::CableScanner#message) ----
+         The same grammar as CableScanner#message_rb, decision for decision;
+         see there. Results go into `tok` (int64 slots): [0] identifier
+         offset, [1] its length, [2] data fields, then 6 slots per field at
+         8 + 6j: key index (-1: not interned), key offset, key length, value
+         type (0 string, 1 integer, 2 true, 3 false, 4 null), value (the
+         integer, or the string's offset), string length. Keys are interned
+         in `kt` (one table per scanner, mirrored by its @keys): an entry is
+         a length byte and up to 39 bytes; new entries count only once the
+         message is accepted. */
+      #define FACET_CS_KMAX 64
+      #define FACET_CS_KLEN 39
+      typedef struct { int64_t count, prov; unsigned char k[FACET_CS_KMAX][40]; } facet_cs_keys;
+      static inline long facet_cs_ws(const unsigned char *b, long i, long e) {
+        while (i < e) { unsigned char c = b[i]; if (!(c == 32 || c == 9 || c == 10 || c == 13)) break; i++; }
+        return i;
+      }
+      static inline long facet_cs_sp(const unsigned char *b, long i, long e) { while (i < e && b[i] == 32) i++; return i; }
+      static inline int facet_cs_same(const unsigned char *b, long p, long n, const char *s, long sn) {
+        return n == sn && memcmp(b + p, s, (size_t)n) == 0;
+      }
+      static long facet_cs_escape_end(const unsigned char *b, long i, long e) {
+        if (i >= e) return -1;
+        unsigned char c = b[i];
+        if (c == 117) {
+          if (!(i + 4 < e)) return -1;
+          for (int k = 1; k <= 4; k++) {
+            unsigned char h = b[i + k];
+            if (!((h >= 48 && h <= 57) || (h >= 97 && h <= 102) || (h >= 65 && h <= 70))) return -1;
+          }
+          return i + 5;
+        }
+        if (c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116) return i + 1;
+        return -1;
+      }
+      static long facet_cs_inner_end(const unsigned char *b, long i, long e) {
+        while (i < e) {
+          unsigned char c = b[i];
+          if (c == 92) return (i + 1 < e && b[i + 1] == 34) ? i : -1;
+          if (c >= 128 || c < 32 || c == 34) return -1;
+          i++;
+        }
+        return -1;
+      }
+      static long facet_cs_key(facet_cs_keys *kt, const unsigned char *b, long p, long n) {
+        if (n > FACET_CS_KLEN) return -1;
+        for (long j = 0; j < kt->prov; j++)
+          if (kt->k[j][0] == n && memcmp(kt->k[j] + 1, b + p, (size_t)n) == 0) return j;
+        if (kt->prov >= FACET_CS_KMAX) return -1;
+        long j = kt->prov++;
+        kt->k[j][0] = (unsigned char)n;
+        memcpy(kt->k[j] + 1, b + p, (size_t)n);
+        return j;
+      }
+      static long facet_cs_data(const unsigned char *b, long p, long e, int64_t *tok, facet_cs_keys *kt) {
+        long i = p, nf = 0;
+        kt->prov = kt->count; /* a second "data": its keys start afresh */
+        tok[2] = 0;
+        if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+        if (!(i < e && b[i] == 123)) return -1;
+        i++;
+        if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+        if (i < e && b[i] == 125) {
+          i++;
+        } else {
+          for (;;) {
+            if (!(i + 1 < e && b[i] == 92 && b[i + 1] == 34)) return -1;
+            long ks = i + 2;
+            i = facet_cs_inner_end(b, ks, e);
+            if (i < 0) return -1;
+            if (nf >= 64) return -1; /* many keys: the generic path, which limits them */
+            int64_t *f = tok + 8 + 6 * nf;
+            f[0] = facet_cs_key(kt, b, ks, i - ks); f[1] = ks; f[2] = i - ks;
+            i += 2;
+            if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+            if (!(i < e && b[i] == 58)) return -1;
+            i++;
+            if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+            if (!(i < e)) return -1;
+            unsigned char c = b[i];
+            if (c == 92) {
+              if (!(i + 1 < e && b[i + 1] == 34)) return -1;
+              long vs = i + 2;
+              i = facet_cs_inner_end(b, vs, e);
+              if (i < 0) return -1;
+              f[3] = 0; f[4] = vs; f[5] = i - vs;
+              i += 2;
+            } else if (c == 45 || (c >= 48 && c <= 57)) {
+              int neg = c == 45;
+              if (neg) i++;
+              long ds = i;
+              while (i < e && b[i] >= 48 && b[i] <= 57) i++;
+              long nd = i - ds;
+              if (nd == 0 || nd > 19 || (nd > 1 && b[ds] == 48)) return -1;
+              if (nd == 19 && memcmp(b + ds, "9223372036854775807", 19) > 0) return -1;
+              if (i < e) { unsigned char d = b[i]; if (d == 46 || d == 101 || d == 69) return -1; }
+              uint64_t v = 0;
+              for (long k = ds; k < i; k++) v = v * 10 + (uint64_t)(b[k] - 48);
+              f[3] = 1; f[4] = neg ? -(int64_t)v : (int64_t)v; f[5] = 0;
+            } else if (c == 116 && i + 3 < e && memcmp(b + i, "true", 4) == 0) {
+              f[3] = 2; f[4] = 0; f[5] = 0; i += 4;
+            } else if (c == 102 && i + 4 < e && memcmp(b + i, "false", 5) == 0) {
+              f[3] = 3; f[4] = 0; f[5] = 0; i += 5;
+            } else if (c == 110 && i + 3 < e && memcmp(b + i, "null", 4) == 0) {
+              f[3] = 4; f[4] = 0; f[5] = 0; i += 4;
+            } else {
+              return -1;
+            }
+            nf++;
+            if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+            if (!(i < e)) return -1;
+            c = b[i];
+            i++;
+            if (c == 44) {
+              if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+              continue;
+            }
+            if (c != 125) return -1;
+            break;
+          }
+        }
+        if (i < e && b[i] == 32) i = facet_cs_sp(b, i, e);
+        if (!(i < e && b[i] == 34)) return -1;
+        tok[2] = nf;
+        return i + 1;
+      }
+      long facet_cable_scan(const void *buf, long p, long e, void *tokp, void *ktp) {
+        const unsigned char *b = buf;
+        int64_t *tok = tokp;
+        facet_cs_keys *kt = ktp;
+        long i = p;
+        int cmd = 0, data = 0;
+        kt->prov = kt->count;
+        tok[0] = -1;
+        if (i < e && b[i] <= 32) i = facet_cs_ws(b, i, e);
+        if (!(i < e && b[i] == 123)) return 0;
+        i++;
+        for (;;) {
+          if (i < e && b[i] <= 32) i = facet_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 34)) return 0;
+          long ks = ++i;
+          while (i < e) {
+            unsigned char c = b[i];
+            if (c == 34) break;
+            if (c == 92 || c >= 128 || c < 32) return 0;
+            i++;
+          }
+          if (!(i < e)) return 0;
+          long kn = i - ks;
+          i++;
+          if (i < e && b[i] <= 32) i = facet_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 58)) return 0;
+          i++;
+          if (i < e && b[i] <= 32) i = facet_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 34)) return 0;
+          long vs = i + 1;
+          if (facet_cs_same(b, ks, kn, "data", 4)) {
+            i = facet_cs_data(b, vs, e, tok, kt);
+            if (i < 0) return 0;
+            data = 1;
+          } else {
+            i = vs;
+            while (i < e) {
+              unsigned char c = b[i];
+              if (c == 34) break;
+              if (c >= 128 || c < 32) return 0;
+              if (c == 92) { i = facet_cs_escape_end(b, i + 1, e); if (i < 0) return 0; }
+              else i++;
+            }
+            if (!(i < e)) return 0;
+            long vn = i - vs;
+            i++;
+            if (facet_cs_same(b, ks, kn, "command", 7)) {
+              if (!facet_cs_same(b, vs, vn, "message", 7)) return 0;
+              cmd = 1;
+            } else if (facet_cs_same(b, ks, kn, "identifier", 10)) {
+              tok[0] = vs; tok[1] = vn;
+            } else {
+              return 0;
+            }
+          }
+          if (i < e && b[i] <= 32) i = facet_cs_ws(b, i, e);
+          if (!(i < e)) return 0;
+          unsigned char c = b[i];
+          i++;
+          if (c == 44) continue;
+          if (c != 125) return 0;
+          break;
+        }
+        if (!(facet_cs_ws(b, i, e) == e && cmd && data && tok[0] >= 0)) return 0;
+        kt->count = kt->prov;
+        return 1;
+      }
+
+      /* Do bytes [off, off + n) of buf equal s? */
+      long facet_buf_eq(const void *buf, long off, const char *s, long n) {
+        return memcmp((const char *)buf + off, s, (size_t)n) == 0;
+      }
+
+      /* WebSocket unmasking in place (WS.unmask): payload [p, p + n), key at m. */
+      long facet_ws_unmask(void *buf, long m, long p, long n) {
+        unsigned char *b = buf;
+        unsigned char key[4] = { b[m], b[m + 1], b[m + 2], b[m + 3] };
+        uint32_t k32; memcpy(&k32, key, 4);
+        uint64_t k64 = ((uint64_t)k32 << 32) | k32;
+        long i = 0;
+        for (; i + 8 <= n; i += 8) { uint64_t x; memcpy(&x, b + p + i, 8); x ^= k64; memcpy(b + p + i, &x, 8); }
+        for (; i < n; i++) b[p + i] ^= key[i & 3];
+        return 0;
       }
 
       /* A non-blocking, close-on-exec pipe: read end in the low 32 bits,
@@ -994,9 +1295,18 @@ module Facet
     ffi_func :facet_hub_put, [:long, :long, :long, :str, :long, :long], :long
     ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :facet_hub_reset, [:long, :long], :long
+    ffi_func :facet_hub_bit, [:str], :long
+    ffi_func :facet_hub_sub_add, [:long, :long, :long], :long
+    ffi_func :facet_hub_sub_begin, [], :long
+    ffi_func :facet_hub_sub_stage, [:long], :long
+    ffi_func :facet_hub_sub_commit, [:long, :long], :long
+    ffi_func :facet_hub_targets, [:long, :long, :long], :long
     ffi_func :facet_pipe, [:ptr], :long
     ffi_func :facet_pipe2, [], :long
     ffi_func :facet_hub_get_bin, [:long, :long, :long, :long], :binstr
+    ffi_func :facet_cable_scan, [:ptr, :long, :long, :ptr, :ptr], :long
+    ffi_func :facet_buf_eq, [:ptr, :long, :str, :long], :long
+    ffi_func :facet_ws_unmask, [:ptr, :long, :long, :long], :long
   end
 
   # The Action Cable fast path: a small scanner over the unmasked frame in
@@ -1024,6 +1334,67 @@ module Facet
       @data = CableScanner.table
       @keys = [""]
       @keys.pop
+      @tok = IO::Buffer.new((8 + 6 * 64) * 8) # CableNative.facet_cable_scan's results
+      @ktab = IO::Buffer.new(16 + 64 * 40) # its interned keys (mirrored by @keys)
+    end
+
+    # The envelope [p, e): true when it is a "message" command this
+    # scanner can take whole (then id_off/id_len, action and data are set).
+    # Compiled, the bytes are scanned in C (CableNative.facet_cable_scan,
+    # the grammar of message_rb) and only the data Hash is built here.
+    #: (IO::Buffer, Integer, Integer) -> bool
+    def message(b, p, e)
+      return message_rb(b, p, e) if Native::INTERPRETED
+      t = @tok
+      return false if CableNative.facet_cable_scan(b, p, e, t, @ktab) != 1
+      @id_off = t.get_value(:s64, 0)
+      @id_len = t.get_value(:s64, 8)
+      n = t.get_value(:s64, 16)
+      h = CableScanner.table
+      keys = @keys
+      j = 0
+      while j < n
+        o = 64 + j * 48
+        ki = t.get_value(:s64, o)
+        if ki >= 0 && ki < keys.size
+          k = keys[ki]
+        else
+          k = b.get_string(t.get_value(:s64, o + 8), t.get_value(:s64, o + 16)).force_encoding(Encoding::UTF_8).freeze
+          keys << k if ki >= 0 # a key the C table took just now: same index here
+        end
+        vt = t.get_value(:s64, o + 24)
+        if vt == 0
+          h[k] = b.get_string(t.get_value(:s64, o + 32), t.get_value(:s64, o + 40)).force_encoding(Encoding::UTF_8)
+        elsif vt == 1
+          h[k] = t.get_value(:s64, o + 32)
+        elsif vt == 2
+          h[k] = true
+        elsif vt == 3
+          h[k] = false
+        else
+          h[k] = nil
+        end
+        j += 1
+      end
+      a = h["action"]
+      if a.nil?
+        @action = ""
+      elsif a.is_a?(String)
+        @action = a
+      else
+        return false # data["action"].to_s: the generic path
+      end
+      @data = h
+      true
+    end
+
+    # The identifier just scanned equals s?
+    #: (IO::Buffer, String) -> bool
+    def ident_is?(b, s)
+      n = @id_len
+      return false unless s.bytesize == n
+      return same?(b, @id_off, n, s) if Native::INTERPRETED
+      CableNative.facet_buf_eq(b, @id_off, s, n) == 1
     end
 
     # A fresh Hash of the type JSON.parse gives an object.
@@ -1070,10 +1441,10 @@ module Facet
       k
     end
 
-    # The envelope [p, e): true when it is a "message" command this
-    # scanner can take whole.
+    # The scanner in Ruby: the grammar CableNative.facet_cable_scan
+    # implements, and what runs under an interpreter.
     #: (IO::Buffer, Integer, Integer) -> bool
-    def message(b, p, e)
+    def message_rb(b, p, e)
       i = p
       i = ws(b, i, e) if i < e && b.get_value(:U8, i) <= 32
       return false unless i < e && b.get_value(:U8, i) == 123 # {

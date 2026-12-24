@@ -70,7 +70,9 @@ module Facet
       #include <time.h>
 
       typedef struct { int32_t active, epoch, nworkers, pad0; uint32_t pad[12]; } facet_el_hdr;
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; uint32_t pad[6]; } facet_el_w;
+      /* cpu: the share of the wall clock the worker ran on a core (permille);
+         load - cpu is time it was ready to run but had none (starved). */
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; uint32_t pad[5]; } facet_el_w;
 
       long facet_el_create(long nworkers, long active) {
         size_t total = sizeof(facet_el_hdr) + sizeof(facet_el_w) * (size_t)nworkers;
@@ -118,6 +120,8 @@ module Facet
         __atomic_add_fetch(&facet_el_wk(b, i)->http, (int32_t)n, __ATOMIC_RELAXED); return 0;
       }
       long facet_el_load(long b, long i) { return __atomic_load_n(&facet_el_wk(b, i)->load, __ATOMIC_RELAXED); }
+      long facet_el_set_cpu(long b, long i, long v) { __atomic_store_n(&facet_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      long facet_el_cpu(long b, long i) { return __atomic_load_n(&facet_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
       long facet_el_ws(long b, long i) { return __atomic_load_n(&facet_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
       long facet_el_http(long b, long i) { return __atomic_load_n(&facet_el_wk(b, i)->http, __ATOMIC_RELAXED); }
       long facet_el_work(long b, long i) { return (long)__atomic_load_n(&facet_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
@@ -198,6 +202,8 @@ module Facet
     ffi_func :facet_el_publish, [:long, :long, :long, :long, :long, :long], :long
     ffi_func :facet_el_add_http, [:long, :long, :long], :long
     ffi_func :facet_el_load, [:long, :long], :long
+    ffi_func :facet_el_set_cpu, [:long, :long, :long], :long
+    ffi_func :facet_el_cpu, [:long, :long], :long
     ffi_func :facet_el_ws, [:long, :long], :long
     ffi_func :facet_el_http, [:long, :long], :long
     ffi_func :facet_el_work, [:long, :long], :long
@@ -325,6 +331,7 @@ module Facet
       @backoff_ms = 5000
       @backoff_until = 0
       @fail_rate = 0.0 # the work rate when a probe last failed
+      @starved = false # the active workers were short of cores when the probe began
       @verbose = ENV["FACET_ELASTIC_LOG"] == "1"
     end
 
@@ -362,9 +369,11 @@ module Facet
       sum = 0
       ws = 0
       http = 0
+      cpu = 0
       acc.each do |a|
         l = ElasticNative.facet_el_load(base, a)
         sum += l
+        cpu += ElasticNative.facet_el_cpu(base, a)
         sat = false if l < Elastic::SATURATED
         ws += ElasticNative.facet_el_ws(base, a)
         http += ElasticNative.facet_el_http(base, a)
@@ -377,7 +386,14 @@ module Facet
         # (Or the rate rose a little and every active worker is still
         # saturated: the added one is carrying its share.)
         added = k - @k_before
-        if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || ws > http
+        # Kept when the rate rose by 15% (3% with every active worker still
+        # saturated). When the machine's other work was taking the cores
+        # the active workers needed (starved, below), the added worker is
+        # kept unless the rate fell: a rate measured on a crowded machine
+        # moves by more than the gain, and taking the connections back
+        # stalls them twice (the tail latency).
+        if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || ws > http ||
+           (@starved && rate >= @rate_before * 0.95)
           @backoff_ms = 5000
           # Close to linear (a CPU-bound app): next time add twice as many,
           # so eight cores are reached in three steps, not seven.
@@ -403,6 +419,9 @@ module Facet
         @backoff_ms = 5000
       end
       if @sat_ticks >= 3 && k < live && now >= @backoff_until
+        # Starved: the active loops were ready to run for a fifth of the
+        # wall clock longer than they ran (another process had the core).
+        @starved = !acc.empty? && sum - cpu > 200 * acc.size
         @rate_before = rate
         @k_before = k
         @probing = true

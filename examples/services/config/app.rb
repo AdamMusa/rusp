@@ -18,3 +18,7 @@ Facet.subscribe("demo.*") { |e| Facet.cache.write("last_demo_event", { "name" =>
 Facet.notification_channel(:sms) do |user, payload|
   Facet.cache.write("sms:last", payload["text"].to_s + " -> " + payload["to"].to_s)
 end
+
+# Inbound email (Action Mailbox): POST /facet/mailbox/relay with the raw message.
+Facet.mailbox_routing(/\Asupport@/i, to: :support)
+Facet.mailbox_routing(:all, to: :catch_all)

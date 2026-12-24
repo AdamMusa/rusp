@@ -173,6 +173,109 @@ class Admin::StatsController < ApplicationController
   end
 end
 
+# around_action, with prepend_before_action and after_action in the same
+# chain: the trail records the order they ran in.
+class AroundController < ApplicationController
+  prepend_before_action :first_mark
+  around_action :timed
+  around_action :guard, only: [:guarded]
+  before_action :inner_mark
+  after_action :after_mark
+
+  def show
+    @trail << "action"
+    render json: { trail: @trail }
+  end
+
+  def guarded
+    @trail << "action"
+    render json: { trail: @trail }
+  end
+
+  def plain
+    @trail << "plain"
+  end
+
+  private
+
+  def first_mark
+    @trail = ["first"]
+  end
+
+  def timed
+    @trail << "timed:in"
+    yield
+    @trail << "timed:out"
+    headers["X-Trail"] = @trail.join(",")
+  end
+
+  def guard
+    if params[:ok] == "1"
+      yield
+    else
+      render json: { halted: true }, status: :forbidden
+    end
+  end
+
+  def inner_mark
+    @trail << "inner"
+  end
+
+  def after_mark
+    @trail << "after"
+  end
+end
+
+# Request constraints: subdomains, a lambda, API versions.
+class SitesController < ApplicationController
+  def admin
+    render plain: "admin area (#{request.subdomain})"
+  end
+
+  def public_site
+    render plain: "public site"
+  end
+
+  def beta
+    render plain: "beta"
+  end
+
+  def item
+    render plain: "item #{params[:id]} for #{request.subdomain.empty? ? "everyone" : request.subdomain}"
+  end
+end
+
+module V1
+end
+
+module V2
+end
+
+class V1::ItemsController < ApplicationController
+  def index
+    render json: { version: 1, items: ["a"] }
+  end
+end
+
+class V2::ItemsController < ApplicationController
+  def index
+    render json: { version: 2, data: [{ name: "a" }] }
+  end
+end
+
+# Signed URLs (Laravel's signed routes).
+class SignedController < ApplicationController
+  require_valid_signature only: [:show]
+
+  def link
+    render plain: signed_url("/signed/#{params[:id]}?x=1", expires_in: (params[:ttl] || 60).to_i)
+  end
+
+  def show
+    render plain: "signed #{params[:id]}"
+  end
+end
+
 class CrashController < ApplicationController
   def boom
     raise "something went wrong in an action"
@@ -199,6 +302,27 @@ Facet.routes do
   end
 
   get "/boom", to: "crash#boom"
+  get "/around", to: "around#show"
+  get "/signed/link/:id", to: "signed#link"
+  get "/signed/:id", to: "signed#show"
+  get "/around/guarded", to: "around#guarded"
+  get "/around/plain", to: "around#plain"
+
+  constraints(subdomain: "admin") do
+    get "/where", to: "sites#admin"
+  end
+  get "/where", to: "sites#public_site"
+  get "/beta", to: "sites#beta", constraints: ->(req) { req["x-beta"] == "1" }
+  get "/beta", to: "sites#public_site"
+  get "/items/:id", to: "sites#item", constraints: { subdomain: /\Aadm/, id: /\d+/ }
+  get "/items/:slug", to: "sites#public_site"
+
+  api_version 2 do
+    get "/items", to: "items#index"
+  end
+  api_version 1, default: true do
+    get "/items", to: "items#index"
+  end
 end
 
 Facet.run

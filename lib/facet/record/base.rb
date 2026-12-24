@@ -30,11 +30,22 @@ require_relative "adapters/adapter"
 
 require_relative "errors"
 
+# Set in the master before it forks: the supervisor checkpoints the WAL
+# (DB.master_checkpoint), so a worker's own automatic checkpoint is only a
+# safety net.
+$facet_db_ckpt_master = false
+
 module Facet
   # One SQLite connection per process (Facet::SQLite, the vendored
   # engine), opened lazily (so it is never shared across a fork) and guarded
   # by Facet.synchronize for multi-loop workers. Statements are prepared
   # once per SQL text and cached for the life of the connection.
+  # Several databases (config/database.yml with named entries,
+  # connects_to): facet/record/multi_db routes each statement to its
+  # database and sets this. A one-database app pays one global test per
+  # statement.
+  $facet_multi_db = false
+
   module DB
     @@conn = nil
     @@pid = 0
@@ -93,6 +104,54 @@ module Facet
       Facet.synchronize(&block)
     end
 
+    # ---- checkpoints off the request path --------------------------------
+    # In WAL mode SQLite copies the log back into the database file (a
+    # checkpoint: page writes and two fsyncs) in whichever connection's
+    # COMMIT crosses wal_autocheckpoint pages -- on a worker, that stalls
+    # every connection of its event loop. Under the supervisor the master
+    # runs a PASSIVE checkpoint (it never waits for a lock and never blocks
+    # a reader or a writer) every checkpoint_interval_ms, and workers keep
+    # a large wal_autocheckpoint only as a safety net. 0 turns it off (each
+    # worker checkpoints itself, SQLite's default). Also FACET_DB_CHECKPOINT_MS.
+    @@ckpt_interval = -1
+    @@ckpt_next = 0
+
+    def self.checkpoint_interval_ms=(ms)
+      @@ckpt_interval = ms.to_i < 0 ? 0 : ms.to_i
+    end
+
+    def self.checkpoint_interval_ms
+      return @@ckpt_interval if @@ckpt_interval >= 0
+      e = ENV["FACET_DB_CHECKPOINT_MS"].to_s
+      e.empty? ? 200 : e.to_i
+    end
+
+    # The master checkpoints this app's database.
+    def self.master_checkpoints?
+      DB.kind == 0 && !readonly? && checkpoint_interval_ms > 0
+    end
+
+    # In the master, before each fork (after its own connection is closed).
+    def self.checkpointer_forking
+      $facet_db_ckpt_master = master_checkpoints?
+      nil
+    end
+
+    # In the master, on each turn of the supervision loop.
+    def self.master_checkpoint(now_ms)
+      return nil if now_ms < @@ckpt_next || !$facet_db_ckpt_master
+      @@ckpt_next = now_ms + checkpoint_interval_ms
+      # no log, nothing to copy (and no database to open yet)
+      return nil unless File.exist?(path + "-wal")
+      begin
+        conn.exec("PRAGMA wal_checkpoint(PASSIVE)")
+      rescue StandardError => e
+        # a busy or locked database: the next tick tries again
+        nil
+      end
+      nil
+    end
+
     def self.disconnect!
       c = @@conn
       # A connection inherited across fork belongs to the parent: forget it
@@ -101,6 +160,7 @@ module Facet
       @@conn = nil
       @@pid = 0
       @@depth = 0
+      @@read_txn = false
       DB.disconnect_remote
     end
 
@@ -108,14 +168,50 @@ module Facet
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       return DB.remote_execute(sql, binds) if DB.kind > 0
+      DB.end_read if @@read_txn # (it may write)
       synchronize { conn.execute(sql, binds) }
+    end
+
+    # ---- one read snapshot per request ---------------------------------
+    # The reads of one GET (Facet.request_begin .. request_done, from the
+    # controller) share one SQLite read transaction, BEGIN at the first
+    # one: in WAL mode every transaction takes and drops a read lock on
+    # the shared-memory index, two fcntl calls on a file every worker
+    # locks (with one connection per process none of them is absorbed in
+    # process, as threads sharing a process would). A write, a
+    # transaction or execute ends it first, so writes run as before. (Not
+    # for other methods: a POST's reads are mostly around its write, and
+    # BEGIN/COMMIT around them cost more than the locks they save: CRUD
+    # mix +2.5% instructions when every request had one.)
+    @@read_txn = false
+    @@in_request = false
+
+    def self.request_begin(get)
+      DB.end_read if @@read_txn
+      @@in_request = get && DB.kind == 0
+      nil
+    end
+
+    def self.request_done
+      DB.end_read if @@read_txn
+      @@in_request = false
+      nil
+    end
+
+    def self.end_read
+      @@read_txn = false
+      c = @@conn
+      c.exec_cached("COMMIT") if c && @@pid == Native.facet_getpid && !c.autocommit?
+      nil
     end
 
     # Schema lookups (PRAGMA, sqlite_master): not counted in query_count.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.schema_query(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       return DB.remote_execute(sql, binds) if DB.kind > 0
       synchronize { conn.execute(sql, binds) }
     end
@@ -123,6 +219,7 @@ module Facet
     # Runs `sql` with `binds` and yields the bound, prepared statement for
     # the caller to step and read; the statement is reset afterwards.
     def self.query(sql, binds)
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       synchronize do
@@ -152,6 +249,10 @@ module Facet
           r.trim_cache(STATEMENT_CACHE_LIMIT)
         else
           c = conn
+          if @@in_request && !@@read_txn && @@depth == 0
+            c.exec_cached("BEGIN")
+            @@read_txn = true
+          end
           st = c.prepare(sql)
           st.busy = true
           begin
@@ -167,8 +268,28 @@ module Facet
       nil
     end
 
+    # An INSERT/UPDATE/DELETE whose rows (none) are not read: on SQLite
+    # stepped once off the cached statement, no row list; elsewhere as
+    # execute.
+    def self.write(sql, binds)
+      if DB.kind > 0
+        DB.execute(sql, binds)
+        return nil
+      end
+      DB.end_read if @@read_txn
+      inr = @@in_request
+      @@in_request = false # (no read snapshot for the write itself)
+      begin
+        DB.query(sql, binds) { |st| st.step }
+      ensure
+        @@in_request = inr
+      end
+      nil
+    end
+
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
+      DB.route(sql, binds) if $facet_multi_db
       @@queries += 1
       t0 = $facet_sql_watched ? Time.now.to_f : 0.0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
@@ -204,6 +325,7 @@ module Facet
     end
 
     def self.table_exists?(table)
+      DB.route_table(table.to_s) if $facet_multi_db
       return table_names.include?(table.to_s) if DB.kind > 0
       !schema_query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [table.to_s]).empty?
     end
@@ -229,8 +351,10 @@ module Facet
     # unless requires_new: true.)
     def self.transaction(&block)
       synchronize do
+        slot = DB.slot_index # (several databases: statements in the block may route elsewhere)
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
+        DB.end_read if @@read_txn && @@depth == 0
         depth = @@depth
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
@@ -242,14 +366,17 @@ module Facet
         begin
           result = block.call
         rescue Rollback
+          DB.swap_to(slot) if $facet_multi_db
           @@depth = depth
           rollback_level(c, depth)
           return nil
         rescue StandardError
+          DB.swap_to(slot) if $facet_multi_db
           @@depth = depth
           rollback_level(c, depth)
           raise
         end
+        DB.swap_to(slot) if $facet_multi_db
         @@depth = depth
         if depth == 0
           DB.exec_on(c, "COMMIT")
@@ -317,6 +444,37 @@ module Facet
       "\"" + n.to_s.gsub("\"", "\"\"") + "\""
     end
 
+    # Routing between databases: facet/record/multi_db replaces these.
+    #: (String, Array[untyped]) -> void
+    def self.route(sql, binds)
+      nil
+    end
+
+    #: (String) -> void
+    def self.route_table(table)
+      nil
+    end
+
+    # Before a transaction: the database it belongs to (a model's, the one
+    # connected_to names, else the primary).
+    def self.route_tx
+      nil
+    end
+
+    def self.route_model(klass)
+      nil
+    end
+
+    #: () -> Integer
+    def self.slot_index
+      0
+    end
+
+    #: (Integer) -> void
+    def self.swap_to(i)
+      nil
+    end
+
     def self.quote(v)
       if v.nil? then "NULL"
       elsif v == true then DB.kind == 1 ? "TRUE" : "1"
@@ -331,6 +489,7 @@ module Facet
   # transaction (raising Facet::Rollback in it is swallowed there and
   # rolls nothing back), unless requires_new: true makes it a savepoint.
   def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+    DB.route_tx if $facet_multi_db
     if DB.in_transaction? && !requires_new
       begin
         return block.call
@@ -402,6 +561,13 @@ module Facet
       @load_hooks = -1
       @qnames = [""]
       @qnames.clear
+      @qcols = { "" => "" }
+      @qcols.clear
+      @ins_names = nil
+      @ins_sql = ""
+      @upd_names = nil
+      @upd_sql = ""
+      @del_sql = ""
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
@@ -469,6 +635,49 @@ module Facet
         q.clear
         @columns.each { |c| q << DB.quote_name(c) }
       end
+      q
+    end
+
+    #: (String) -> String
+    def delete_sql(qtable)
+      d = @del_sql
+      return d unless d.empty?
+      d = "DELETE FROM " + qtable + " WHERE id = ?"
+      @del_sql = d
+      d
+    end
+
+    # The INSERT for these columns (the last one made is kept: a model's
+    # saves usually write the same columns).
+    #: (String, Array[String]) -> String
+    def insert_sql(qtable, names)
+      l = @ins_names
+      return @ins_sql if !l.nil? && l == names
+      sql = "INSERT INTO " + qtable + " (" + names.map { |c| DB.quote_name(c) }.join(", ") + ") VALUES (" + names.map { "?" }.join(", ") + ")"
+      @ins_names = names
+      @ins_sql = sql
+      sql
+    end
+
+    # "UPDATE ... SET a = ?, b = ?" for these columns (the last one kept).
+    #: (String, Array[String]) -> String
+    def update_sql(qtable, names)
+      l = @upd_names
+      return @upd_sql if !l.nil? && l == names
+      sql = "UPDATE " + qtable + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ")
+      @upd_names = names
+      @upd_sql = sql
+      sql
+    end
+
+    # `"table"."col"` for a column name of this table's relations
+    # (Relation#qcol), made once per name (bounded).
+    #: (String, String) -> String
+    def qualified(qtable, c)
+      q = @qcols[c]
+      return q unless q.nil?
+      q = qtable + "." + DB.quote_name(c)
+      @qcols[c] = q if @qcols.size < 256
       q
     end
 
@@ -640,6 +849,9 @@ module Facet
   # "No argument given" for optional positional parameters (a String, not
   # a Symbol: a framework method of the same name may declare a String).
   NO_ARG = "\0facet:no-argument"
+  # table name -> its quoted form (Record.quoted_table)
+  QUOTED_TABLES = { "" => "" }
+  QUOTED_TABLES.clear
   TABLE_NAMES = {}
   TABLE_INFO = {}
   ENUMS = []
@@ -677,7 +889,12 @@ module Facet
     end
 
     def self.quoted_table
-      DB.quote_name(table_name)
+      t = table_name
+      q = QUOTED_TABLES[t]
+      return q unless q.nil?
+      q = DB.quote_name(t)
+      QUOTED_TABLES[t] = q
+      q
     end
 
     # The class at the top of a single-table-inheritance hierarchy (facet
@@ -1096,6 +1313,11 @@ module Facet
       all.find(id, *more)
     end
 
+    #: (Facet::TableInfo) -> Facet::TableInfo
+    def self.table_info_cast(i)
+      i
+    end
+
     # find(id) with nothing to scope it: one cached statement, no Relation.
     #: (untyped) -> Facet::Record
     def self.find_one(id)
@@ -1151,7 +1373,11 @@ module Facet
     end
 
     #: (Facet::TableInfo, String, Array[untyped]) -> Array[Facet::Record]
-    def self.load_rows_with(info, sql, binds)
+    def self.load_rows_with(info0, sql, binds)
+      # (Spinel copies this method into each model -- it calls the model's
+      # own facet_blank -- and the copies take their arguments boxed: the
+      # typed local makes the TableInfo calls direct)
+      info = Record.table_info_cast(info0)
       out = Record.record_list
       sti = info.type_slot >= 0
       DB.query(sql, binds) do |st|
@@ -1345,6 +1571,7 @@ module Facet
     end
 
     def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
+      DB.route_model(self) if $facet_multi_db
       Facet.transaction(requires_new: requires_new, &block)
     end
 
@@ -2254,9 +2481,14 @@ module Facet
       ok = false
       facet_set_flag(F_NO_TOUCH, !touch)
       begin
-        DB.transaction do
+        if facet_lone_write?
+          # one statement: its own transaction (see Record.lone_writes?)
           ok = create_or_update(creating)
-          raise Rollback unless ok
+        else
+          DB.transaction do
+            ok = create_or_update(creating)
+            raise Rollback unless ok
+          end
         end
       rescue StandardError
         restore_snapshot(creating)
@@ -2399,9 +2631,13 @@ module Facet
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       ok = false
       begin
-        DB.transaction do
+        if facet_lone_write? && Record.lone_destroys?(self.class)
           ok = destroy_row
-          raise Rollback unless ok
+        else
+          DB.transaction do
+            ok = destroy_row
+            raise Rollback unless ok
+          end
         end
       rescue StandardError
         @destroyed = false
@@ -2661,6 +2897,51 @@ module Facet
       @snapshot = nil
     end
 
+    # A save (or destroy) of this record is one INSERT/UPDATE/DELETE and
+    # nothing else: no transaction is open, the model has no callbacks, no
+    # counter caches or touches to write, no associated records to save
+    # with it. It then runs without BEGIN IMMEDIATE ... COMMIT, as the
+    # statement's own transaction: the same atomicity, and SQLite's write
+    # lock is held for the statement alone instead of across the Ruby code
+    # between BEGIN and COMMIT (the re-read of an inserted row runs after
+    # it, under a read lock), so concurrent writers from other workers wait
+    # less.
+    def facet_lone_write?
+      DB.transaction_depth == 0 && @assoc1_name.nil? && pending_names_or_nil.nil? && Record.lone_writes?(self.class)
+    end
+
+    LONE_WRITES = { "" => true }
+    LONE_WRITES.clear
+    LONE_DESTROYS = { "" => true }
+    LONE_DESTROYS.clear
+
+    # The model's saves write one row and nothing else.
+    def self.lone_writes?(klass)
+      k = klass.name.to_s
+      v = LONE_WRITES[k]
+      return v unless v.nil?
+      ok = Record.no_callbacks?(klass)
+      Record.associations_of(klass).each do |a|
+        ok = false if a.kind == "belongs_to" && (!a.counter_cache.empty? || a.touch || a.autosave)
+        ok = false if a.nested || a.autosave
+      end
+      LONE_WRITES[k] = ok
+      ok
+    end
+
+    # ... and so do its destroys (no dependents, join rows or parents to touch).
+    def self.lone_destroys?(klass)
+      k = klass.name.to_s
+      v = LONE_DESTROYS[k]
+      return v unless v.nil?
+      ok = Record.lone_writes?(klass)
+      Record.associations_of(klass).each do |a|
+        ok = false if a.kind == "habtm" || !a.dependent.empty?
+      end
+      LONE_DESTROYS[k] = ok
+      ok
+    end
+
     def create_or_update(creating)
       kind = creating ? "create" : "update"
       facet_autosave_parents
@@ -2696,8 +2977,7 @@ module Facet
       if names.empty?
         DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
       else
-        DB.execute("INSERT INTO " + self.class.quoted_table + " (" + names.map { |c| DB.quote_name(c) }.join(", ") +
-                   ") VALUES (" + names.map { "?" }.join(", ") + ")", names.map { |c| db_value(c) })
+        DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
       end
       new_id = DB.last_insert_row_id
       found = self.class.load_rows(info.find_sql, [new_id])
@@ -2724,7 +3004,7 @@ module Facet
         names << "updated_at"
       end
       vals = names.map { |c| db_value(c) }
-      sql = "UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ")
+      sql = info.update_sql(self.class.quoted_table, names)
       if info.lock
         # Optimistic locking: the row must still have the version this
         # record was read with (or the one assigned, as a form sends it).
@@ -2738,7 +3018,8 @@ module Facet
         end
         set_loaded_value("lock_version", expected + 1)
       else
-        DB.execute(sql + " WHERE id = ?", vals + [id])
+        vals << id
+        DB.write(sql + " WHERE id = ?", vals)
       end
       gen.each { |g| reload_generated(g) } unless gen.empty?
     end
@@ -2758,7 +3039,7 @@ module Facet
             DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
             raise StaleObjectError.new("Attempted to destroy a stale object: #{self.class.name}.", self, "destroy") if DB.changes == 0
           else
-            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id])
+            DB.write(info.delete_sql(self.class.quoted_table), [id])
           end
           @destroyed = true
           after_destroy_associations

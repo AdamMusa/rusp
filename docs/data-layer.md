@@ -237,6 +237,90 @@ ports), runs it against all three, and runs the whole Active Record
 parity suite against both servers. It skips the servers that are not
 installed.
 
+## Multiple databases
+
+```yaml
+# config/database.yml: Rails' three-tier form
+production:
+  primary:
+    adapter: sqlite3
+    database: storage/production.sqlite3
+  primary_replica:                  # a read-only copy (Litestream, LiteFS, a streaming replica)
+    adapter: sqlite3
+    database: storage/replica.sqlite3
+    replica: true
+  animals:
+    adapter: postgresql
+    url: <%= ENV["ANIMALS_DATABASE_URL"] %>
+    migrations_paths: db/animals_migrate      # the default for "animals"
+```
+
+```ruby
+class ApplicationRecord < ActiveRecord::Base
+  primary_abstract_class
+  connects_to database: { writing: :primary, reading: :primary_replica }
+end
+
+class AnimalsRecord < ApplicationRecord
+  self.abstract_class = true
+  connects_to database: { writing: :animals }
+end
+
+class Dog < AnimalsRecord; end                     # Dog's queries go to animals
+
+ActiveRecord::Base.connected_to(role: :reading) { Post.count }   # primary_replica
+ActiveRecord::Base.connected_to(role: :reading) { Post.create! } # Facet::ReadOnlyError
+Facet.connected_to(database: :animals) { Facet::DB.execute("VACUUM") }
+Dog.transaction { ... }                              # BEGIN on animals
+
+# config/app.rb: GET/HEAD read from replicas unless this client wrote
+# within 2 s (a cookie), as Rails' database_selector
+Facet.database_selector delay: 2
+```
+
+* **Routing.** Each database entry gets a connection slot (the SQLite
+  handle or server connection, the transaction depth, the after_commit
+  queue). Every statement names its table, the table's model names its
+  database (`connects_to`, inherited from abstract classes), and
+  `DB.execute`/`query`/`value` switch to that slot before running. So no
+  model code changes, eager loading and associations work across
+  databases (each query on its own), and raw SQL that names no model's
+  table goes to the primary unless `connected_to(database:)` pins it.
+  Joins across databases are, as everywhere, impossible.
+* **Roles.** `connected_to(role: :reading)` sends reads to the database's
+  replica (`reading:` of `connects_to`, or the entry named
+  `<name>_replica`), opened read-only, and raises `ReadOnlyError` on a
+  write; `while_preventing_writes { }` only refuses writes.
+  `current_role`, `connected_to?(role:)` answer which.
+* **Transactions** belong to one database, as in Rails: `Dog.transaction`
+  begins on animals; a `Post` saved inside it commits on its own.
+* **Migrations** per database: `db/migrate` for the primary,
+  `db/<name>_migrate` (or `migrations_paths`) for the others, each with its
+  own `schema_migrations`. `db:migrate` migrates every database (and so
+  does boot, as for one); `db:migrate:animals`, `db:rollback:animals`,
+  `db:migrate:status:animals` one; `db:status` lists all. Replicas are
+  never migrated. Models get their attributes from every database's
+  migrations.
+* `ANIMALS_DATABASE_URL` / `ANIMALS_DATABASE_PATH` (the entry's name,
+  upper-cased) override an entry at run time, as `DATABASE_URL` and
+  `DATABASE_PATH` do the primary's.
+* Cost: only apps whose database.yml names more than one database compile
+  this (`facet/record/multi_db`); there each statement pays one regexp
+  for its table name. Others pay one global test per statement.
+* **Horizontal sharding**: `connects_to shards: { default: { writing:
+  :primary }, shard_one: { writing: :shard_one, reading: ... } }` on an
+  abstract class, then `connected_to(shard: :shard_one) { ... }` (or
+  `role:` and `shard:` together) sends that database's statements to the
+  shard's entry; `current_shard` says which. A shard gets the migrations
+  of the database it shards (`db:migrate` runs them on every shard;
+  `db:status` lists each). Choosing the shard per request (by tenant) is
+  the app's code, as in Rails.
+* Not supported: per-database `db:seed`/`db:reset` (they act on the
+  primary).
+
+`examples/multidb` and `test/multidb_feature_test.rb` exercise all of
+this.
+
 ## Models
 
 ```ruby
@@ -416,6 +500,51 @@ its owner; every association read is joined. Anything else takes the
 ordinary path (`to_a`, then the records). A row whose joined belongs_to is
 missing raises, as `m.user.name` on a nil `user` does.
 
+### Relation sites (relations built once per worker)
+
+`facet build` recognizes two shapes whose relation is the same on every
+call but for a bind, and builds it once per worker process:
+
+```ruby
+class Room < ApplicationRecord
+  has_many :messages
+  def latest_messages(n = 40)          # one chain, literal arguments,
+    messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)   # n only in limit/offset
+  end
+end
+
+# in a controller: the part before limit/offset
+articles = Article.includes(:author).order(id: :desc).limit(PER_PAGE).offset((page - 1) * PER_PAGE)
+```
+
+The first call (per worker, and per Integer argument) runs the chain as
+written and keeps the result; later calls copy it, with the owner's key
+as the association's bind. The copies share what a streamed read works
+out (the joins, the SQL up to its LIMIT). The kept relation is used only
+when nothing could make the chain build differently: no `unscoped` /
+`scoping` block in effect, no default scope, no association scope or
+`as:`, no single-table inheritance, a foreign key with no enum or
+attribute type, an owner that is saved and whose association is not
+preloaded. Otherwise the method runs its body. Writing the method any
+other way (a `where` with a variable, two statements) simply runs it as
+written.
+
+### Writes and checkpoints
+
+A save or destroy that is one statement and nothing else (no transaction
+open, no callbacks, counter caches, touches, autosave, nested attributes
+or dependents) runs as that statement's own transaction rather than
+inside `BEGIN IMMEDIATE ... COMMIT`; anything more runs in a transaction,
+as before. Under the supervisor, the master checkpoints the SQLite WAL
+every 200 ms (`Facet::DB.checkpoint_interval_ms = ms`, or
+`FACET_DB_CHECKPOINT_MS`; 0 leaves it to each worker's COMMIT, SQLite's
+default), so a request never pays for one; workers then checkpoint
+themselves only past 10,000 pages of log.
+
+The reads of one GET request share one read transaction (one snapshot):
+it begins at the request's first query and ends when the action has
+rendered, or earlier at the first write, transaction or `DB.execute`.
+
 ## Records
 
 ```ruby
@@ -559,23 +688,41 @@ row is still there); destroying a deleted record again does nothing.
 scope, so call them first: `Member.only_deleted.where(...)`). Index the
 column (`add_index :members, :deleted_at`).
 
-## Full-text search (SQLite FTS5)
+## Full-text search
 
 ```ruby
 class Book < ApplicationRecord
-  searchable :title, :summary              # tokenize: "porter unicode61" (default)
+  searchable :title, :summary              # tokenize: "porter unicode61" (SQLite), language: "english" (PostgreSQL)
 end
 
-Book.search("coffee grinder")              # every word must match; best (bm25) first
+Book.search("coffee grinder")              # every word must match; best first
 Book.published.search("espr", prefix: true).limit(10)
 ```
 
-At boot (after migrations) Facet creates `books_fts`, an external-content
-FTS5 table, and triggers that keep it current on every insert, update
-and delete, whoever writes (save, `update_all`, raw SQL, another
-process). It rebuilds the index when the table is new or the column list
-changed. User input is quoted word by word, so it cannot produce an FTS
-syntax error. An explicit `order` replaces the ranking.
+The same API on the three databases, each with its own engine (Laravel
+Scout's database driver, without Scout):
+
+* **SQLite**: at boot (after migrations) Facet creates `books_fts`, an
+  external-content FTS5 table, and triggers that keep it current on every
+  insert, update and delete, whoever writes (save, `update_all`, raw SQL,
+  another process). It rebuilds the index when the table is new or the
+  column list changed. Ranked by bm25.
+* **PostgreSQL**: a GIN index over `to_tsvector('english', title || ' ' ||
+  summary)` (an expression index: the server keeps it current); the query
+  is `@@ to_tsquery(...)` with every word required (`word:*` with
+  `prefix: true`), ranked by `ts_rank`. `language:` picks the text search
+  configuration (stemming, stop words).
+* **MySQL**: a `FULLTEXT` index on the columns, queried with `MATCH ...
+  AGAINST (... IN BOOLEAN MODE)` (`+word`, `+word*` with `prefix: true`),
+  ranked by relevance. InnoDB ignores words shorter than
+  `innodb_ft_min_token_size` (3) and its stop words.
+
+The index is named after the table and a digest of the columns, so
+changing `searchable` replaces it at the next boot. User input never
+reaches the engine as syntax: on SQLite every word is quoted, on the
+servers words are reduced to letters and digits. An explicit `order`
+replaces the ranking. `test/database_adapters_test.rb` runs the same
+search checks on the three.
 
 ## Validating params (Laravel style)
 
@@ -797,9 +944,9 @@ Works differently:
   Facet); comparisons, ordering and `where(created_at: a..b)` work on
   the text form. Use `Facet::I18n.l` / `Facet.to_time` to format or parse.
 * **Decimals are Floats** (SQLite REAL; PostgreSQL and MySQL `numeric`/`decimal` values are read as Floats too); there is no BigDecimal.
-* **One database**, SQLite, PostgreSQL or MySQL, one connection per
-  worker process; no multiple databases, sharding, replicas or
-  `connects_to`, no connection pool (a worker is single-threaded). No row
+* **Multiple databases** are routed by table (see "Multiple databases"),
+  shards by `connected_to(shard:)`; no connection pool (a
+  worker is single-threaded, one connection per database). No row
   locks on SQLite (see "Transactions and locking"); isolation levels are
   ignored. See "PostgreSQL and MySQL" for what differs per database.
 * **Integer primary keys named `id`.** `primary_key:` works on

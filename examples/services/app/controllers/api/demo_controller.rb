@@ -75,6 +75,28 @@ class Api::DemoController < ApplicationController
     render json: { "id" => b.id }
   end
 
+  # POST /api/demo/chain?fail=2: three steps, the 2nd fails
+  def chain
+    c = Facet::Chain.new(args: { "label" => "L", "fail" => params[:fail].to_s })
+    3.times { |i| c.add(ChainStepJob, "step" => (i + 1).to_s) }
+    c.on_failure(ChainFailedJob).dispatch
+    render json: { "id" => c.id }
+  end
+
+  def chain_status
+    c = Facet::Chain.find(params[:id].to_i)
+    runs = ScheduleRun.where("name LIKE ?", "chain:#{params[:id].to_i}:%").order(:id).pluck(:name)
+    render json: { "chain" => c.nil? ? nil : c.as_json, "runs" => runs }
+  end
+
+  # The newest inbound emails (Facet::InboundEmail) and what the mailboxes recorded.
+  def inbound
+    Facet::InboundEmail.setup!
+    rows = Facet::DB.execute("SELECT id, status, mailbox, error FROM facet_inbound_emails ORDER BY id DESC LIMIT 5")
+    runs = ScheduleRun.where("name LIKE ?", "mail:%").order(:id).pluck(:name)
+    render json: { "emails" => rows, "runs" => runs }
+  end
+
   def batch_status
     b = Facet::Batch.find(params[:id].to_i)
     if b.nil?
