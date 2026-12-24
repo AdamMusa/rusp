@@ -1,5 +1,11 @@
 require_relative "elastic"
 
+# false (spinel -D FACET_WEBSOCKETS=false, which `facet build` passes for an
+# app that registers no WebSocket endpoint) folds the event loop's
+# WebSocket paths away at compile time; such a build refuses to boot if a
+# `cable` route turns up after all (Facet.run).
+FACET_WEBSOCKETS = true unless defined?(FACET_WEBSOCKETS)
+
 module Facet
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
@@ -462,7 +468,7 @@ module Facet
       end
       c.last_ms = now
       c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
-      if c.kind == Connection::KIND_WEBSOCKET
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
         return
@@ -517,7 +523,7 @@ module Facet
         off = @parser.next_off
         req.fd = c.fd
         @work += 1
-        if @app.cable_enabled && @app.cable_path?(req.path)
+        if FACET_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
           unless Facet.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
             error_to(out, 403) # cross-site WebSocket hijacking (lib/facet/security/origin.rb)
             c.closing = true
@@ -566,7 +572,7 @@ module Facet
 
     #: (Facet::Connection) -> void
     def flush(c)
-      return ws_flush(c) if c.kind == Connection::KIND_WEBSOCKET
+      return ws_flush(c) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
       return hub_flush_out if c.kind == Connection::KIND_HUB
       out = c.out
       total = out.bytesize
@@ -638,7 +644,7 @@ module Facet
       @conns.remove(c.fd)
       @by_fd[c.fd] = nil
       Native.facet_close(c.fd)
-      if c.kind == Connection::KIND_WEBSOCKET
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @n_ws -= 1
         cable_disconnected(c)
       end
@@ -708,7 +714,7 @@ module Facet
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
-          if c.kind == Connection::KIND_WEBSOCKET
+          if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
             # Tell Action Cable clients to reconnect (to the next process).
             out = ws_out(c)
             out << WS_RESTART
@@ -725,7 +731,7 @@ module Facet
         @next_ping = now + 3000
         ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
         # Queued (corked): written with anything else due this pass.
-        @conns.each_value { |c| ws_out(c) << ping if c.kind == Connection::KIND_WEBSOCKET && !c.closing }
+        @conns.each_value { |c| ws_out(c) << ping if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing }
       end
       return if now < @next_sweep
       @next_sweep = now + 1000
@@ -737,7 +743,7 @@ module Facet
       @conns.each_value do |c|
         idle = now - c.last_ms
         next if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
-        if c.kind == Connection::KIND_WEBSOCKET
+        if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
           # Slow consumers: a socket that has not drained for the write
           # timeout, or whose queue passed 8 MB, is cut loose.
           doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE

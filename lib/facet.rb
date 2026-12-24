@@ -221,6 +221,11 @@ module Facet
     APP.log_requests = dev || ENV["FACET_LOG"] == "1"
     APP.show_exceptions = dev
     APP.boot!
+    if !FACET_WEBSOCKETS && APP.cable_enabled
+      # (facet build found no `cable` route in the program's sources)
+      log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with FACET_WEBSOCKETS=1 facet build")
+      exit(1)
+    end
     Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
     if ARGV.include?("routes")
       puts APP.routes_table
