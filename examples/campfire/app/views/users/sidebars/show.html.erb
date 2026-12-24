@@ -1,0 +1,67 @@
+<%= sidebar_turbo_frame_tag %>
+  <%= stream_source("rooms") %>
+  <%= stream_source(user_stream_name(current_user, "rooms")) %>
+
+  <div class="sidebar__container overflow-y overflow-hide-scrollbar"
+      data-controller="badge-dot"
+      data-badge-dot-unread-class="unread"
+      data-action="rooms-list:unread@window->badge-dot#update rooms-list:read@window->badge-dot#update turbo:submit-start->turbo-frame#unpermanize">
+    <turbo-frame id="direct_rooms_control" target="_top">
+      <div class="directs gap overflow-x overflow-hide-scrollbar">
+        <a class="direct direct__new" data-turbo-frame="_self" href="/rooms/directs/new">
+          <span class="avatar avatar--icon">
+            <%= img("messages-add.svg", 20, "colorize--black") %>
+          </span>
+
+          <span class="direct__author flex max-width min-width border-radius pad-inline-half">
+            <span class="for-screen-reader">New</span>
+            <span class="txt-small overflow-clip">Ping</span>
+          </span>
+        </a>
+
+        <div id="direct_rooms" contents data-controller="sorted-list" data-action="rooms-list:unread@window->sorted-list#updateItem">
+          <% @direct_memberships.each do |membership| %>
+            <%== direct_room_link(membership, @rooms[membership.room_id.to_i], current_user) %>
+          <% end %>
+        </div>
+
+        <div contents>
+          <% @direct_placeholder_users.each do |user| %>
+            <%= button_form("/rooms/directs", "<span class=\"avatar\">\n    " + avatar_image(user, nil).to_s + "\n  </span>\n\n  <span class=\"direct__author flex align-center gap max-width min-width border-radius txt-small\">\n    <span class=\"txt-nowrap overflow-ellipsis\">\n      <span class=\"for-screen-reader\">Start a ping with</span>\n      " + Facet.escape_html(user.name.to_s.split(" ")[0].to_s) + "\n    </span>\n  </span>\n", klass: "direct borderless fill-transparent unpad", params: "<input type=\"hidden\" name=\"user_ids[]\" value=\"" + user.id.to_s + "\" autocomplete=\"off\" />") %>
+          <% end %>
+        </div>
+      </div>
+    </turbo-frame>
+
+    <div class="rooms position-relative flex flex-column gap">
+      <div id="shared_rooms" contents data-controller="sorted-list">
+        <% @other_memberships.each do |membership| %>
+          <%== shared_room_link(@rooms[membership.room_id.to_i], membership.unread?) %>
+        <% end %>
+      </div>
+
+      <% if can_create_rooms? %>
+        <a class="rooms__new-btn btn room align-center gap txt-reversed" aria-label="New Chat Room" href="/rooms/opens/new">
+          <%= img("add.svg", 20, nil, true, " style=\"view-transition-name: new-room\"") %>
+        </a>
+      <% end %>
+    </div>
+
+    <button class="btn sidebar__toggle" data-action="toggle-class#toggle">
+      <%= img("menu.svg", 20) %>
+      <span class="for-screen-reader">Open menu</span>
+    </button>
+  </div>
+
+  <div class="flex align-end sidebar__tools gap justify-end">
+    <a class="btn avatar flex-item-no-shrink sidebar__tool" href="/users/me/profile">
+      <%= avatar_image(current_user, 48, " style=\"view-transition-name: avatar-" + current_user.id.to_s + "\"") %>
+      <span class="for-screen-reader">My Settings</span>
+    </a>
+
+    <a class="btn align-center gap txt-reversed sidebar__tool" href="/account/edit">
+      <%= img("settings.svg", 20, nil, true, " style=\"view-transition-name: account-settings\"") %>
+      <span class="for-screen-reader">Account Settings</span>
+    </a>
+  </div>
+</turbo-frame>

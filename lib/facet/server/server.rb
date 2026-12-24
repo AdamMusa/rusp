@@ -48,6 +48,21 @@ module Facet
     ENV["FACET_EXTRA_LISTEN_FDS"] = names
   end
 
+  # Group commit's hooks for the event loop (FACET_WRITE_BATCH=1); the
+  # database layer (facet/record/base.rb) replaces them. An app without it
+  # never opens a batch.
+  def self.write_batch_open?
+    false
+  end
+
+  def self.write_batch_commit
+    true
+  end
+
+  def self.write_batch_failed?
+    false
+  end
+
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
@@ -116,6 +131,7 @@ module Facet
     attr_accessor :kind #: Integer
     attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
+    attr_accessor :held #: bool
     attr_accessor :head_ms #: Integer
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
@@ -147,6 +163,7 @@ module Facet
       @kind = 0
       @cable = nil
       @corked = false
+      @held = false
       @head_ms = now
       @out_shared = false
       @stream = nil
@@ -329,6 +346,10 @@ module Facet
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
+      # Group commit (FACET_WRITE_BATCH=1, one loop per process): responses
+      # written while this pass's transaction is open wait here for its COMMIT.
+      @batch = ENV["FACET_WRITE_BATCH"] == "1" && config.threads <= 1
+      @batch_held = ConnList.new
       @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
       @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
       @out_pool = [+""] # drained WebSocket output buffers, reused
@@ -463,6 +484,7 @@ module Facet
         i = 0
         ev = @events
         bf = @by_fd
+        $facet_in_pass = @batch
         while i < n
           # One rescue frame per wake-up, not per event: an error closes the
           # connection whose event raised it, and the pass goes on.
@@ -497,6 +519,8 @@ module Facet
             i += 1
           end
         end
+        $facet_in_pass = false
+        batch_release if @batch && (Facet.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
@@ -655,8 +679,13 @@ module Facet
           off = len
           break
         end
+        $facet_defer_broadcasts = FACET_WEBSOCKETS
+        begin
+          response = @app.call(req)
+        ensure
+          $facet_defer_broadcasts = false
+        end
         keep = req.keep_alive && !draining
-        response = @app.call(req)
         st = response.stream
         unless st.nil?
           # A streamed body: the head now, the body as the stream makes it;
@@ -677,7 +706,50 @@ module Facet
       end
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
+      if $facet_in_pass && Facet.write_batch_open?
+        # Answers written while the pass's transaction is open go out after
+        # its COMMIT (batch_release), from a buffer of their own.
+        c.out = out.byteslice(0, out.bytesize).to_s if out.equal?(@http_out)
+        unless c.held
+          c.held = true
+          @batch_held.push(c)
+        end
+        return
+      end
       flush(c)
+      Facet.deliver_deferred_broadcasts if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
+    end
+
+    # The end of a pass with group commit: COMMIT, then send the answers it
+    # held and the broadcasts it made (or, if the commit failed, close those
+    # connections unanswered and drop the broadcasts).
+    def batch_release
+      ok = Facet.write_batch_commit
+      ok = false if Facet.write_batch_failed?
+      list = @batch_held
+      i = 0
+      n = list.size
+      while i < n
+        c = list.at(i)
+        c.held = false
+        if live?(c)
+          if ok
+            flush(c) unless c.write_wait
+          else
+            close(c)
+          end
+        end
+        i += 1
+      end
+      list.clear
+      if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
+        if ok
+          Facet.deliver_deferred_broadcasts
+        else
+          $facet_deferred_streams.clear
+          $facet_deferred_payloads.clear
+        end
+      end
     end
 
     # The output buffer is UTF-8 text; pipelined responses share it. A

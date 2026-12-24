@@ -1,0 +1,17 @@
+Start scripts for bench/campfire/compare.rb. One per app: apps/<app>.sh DATA_DIR PORT
+
+- Runs the app in the foreground, production mode, until killed. compare.rb spawns it in its own
+  process group, waits for GET /up to answer 200 (startup time = spawn -> first 200), measures
+  CPU and RSS over every process in that group, and stops it with SIGTERM (then SIGKILL) to the
+  whole group. Do not daemonize or setsid: anything outside the group is neither measured nor
+  stopped.
+- Storage: SQLite at DATA_DIR/db/production.sqlite3 (plus any other files in DATA_DIR/db),
+  Active Storage files at DATA_DIR/files, as compare.rb's prepare_storage lays them out from the
+  seed (seed db/ -> DATA_DIR/db, seed storage/ -> DATA_DIR/files). DATA_DIR/logs is free for logs.
+- Environment: the seed's reference.env is already exported (RAILS_ENV=production, DISABLE_SSL,
+  SECRET_KEY_BASE, VAPID_*, APP_VERSION, ...), plus HTTP_PORT=PORT, PORT=PORT and CAMPFIRE_PORTS
+  (the clone directory). <APP>_BENCH_ENV='{"NAME":"value"}' in compare.rb's environment adds or
+  overrides variables for that app (APP upcased, '-' -> '_').
+- Serve plain HTTP on 127.0.0.1:PORT. PORT+1..PORT+9 are the app's own (internal listener,
+  private Redis, ...). stdout/stderr go to the run's logs/<app>-<round>.log.
+- common.sh holds shared setup (argument checks, compare.rb's topology defaults, a private Redis).

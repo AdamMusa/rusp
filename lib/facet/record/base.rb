@@ -34,6 +34,7 @@ require_relative "errors"
 # (DB.master_checkpoint), so a worker's own automatic checkpoint is only a
 # safety net.
 $facet_db_ckpt_master = false
+$facet_in_pass = false # an event loop's pass with group commit on (DB.batch_transaction)
 
 module Facet
   # One SQLite connection per process (Facet::SQLite, the vendored
@@ -249,7 +250,7 @@ module Facet
           r.trim_cache(STATEMENT_CACHE_LIMIT)
         else
           c = conn
-          if @@in_request && !@@read_txn && @@depth == 0
+          if @@in_request && !@@read_txn && @@depth == 0 && !@@batch_open
             c.exec_cached("BEGIN")
             @@read_txn = true
           end
@@ -309,6 +310,16 @@ module Facet
       @@queries
     end
 
+    # The database's version (SQLite), read now: it changes
+    # when any connection -- another worker, another program -- commits, and
+    # when this one changes a row. Read after a query, it tells whether what
+    # that query saw is still current: response and fragment caches key on it
+    # (Facet::PageCache). 0 for PostgreSQL and MySQL (no such counter).
+    def self.version
+      return 0 if DB.kind > 0
+      synchronize { conn.version }
+    end
+
     # Rows changed by the last INSERT/UPDATE/DELETE.
     def self.changes
       return remote.changes if DB.kind > 0
@@ -355,7 +366,166 @@ module Facet
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
-        depth = @@depth
+        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $facet_in_pass && DB.write_queue?
+        if @@depth == 0 && !c.nil? && DB.write_queue?
+          # SQLite has one writer at a time. Writers of every worker queue
+          # on an advisory lock beside the database (flock: the kernel wakes
+          # the next one when the lock is released) instead of polling the
+          # database lock in the busy handler, whose sleeps (25 us, doubling)
+          # outlast a short transaction many times over.
+          # (After-commit callbacks run once the lock is free again.)
+          lock = DB.path + "-wlock"
+          locked = SQLite.facet_sq_wlock(lock, 1) == 0
+          committed = false
+          result = nil
+          begin
+            result = DB.transaction_body(c, 0, block, false)
+            committed = true
+          ensure
+            SQLite.facet_sq_wlock(lock, 0) if locked
+          end
+          run_commit_callbacks if committed
+          return result
+        end
+        DB.transaction_body(c, @@depth, block, true)
+      end
+    end
+
+    # A database file on disk (not :memory: or a URI), opened for writing:
+    # its writers queue on DB.path + "-wlock" (FACET_WRITE_QUEUE=0 turns it off).
+    def self.write_queue?
+      p = DB.path
+      return false if p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?
+      ENV["FACET_WRITE_QUEUE"] != "0"
+    end
+
+    # ---- group commit (FACET_WRITE_BATCH=1) ------------------------------
+    # The transactions an event loop runs in one pass over its ready
+    # connections share one SQLite transaction: the first takes the writers'
+    # lock and BEGINs, each runs in a savepoint of it (a failure undoes only
+    # its own), and the loop COMMITs at the end of the pass, before it sends
+    # any response written meanwhile (EventLoop#batch_release). One commit
+    # writes a page the pass's transactions share (the table's last leaf,
+    # the room, the full-text segment) once instead of once each, and the
+    # lock changes hands once per pass. After-commit callbacks wait for the
+    # real commit; if it fails, the pass's held connections are closed
+    # unanswered. At most FACET_WRITE_BATCH_MAX (64) transactions per commit.
+    @@batch_open = false
+    @@batch_locked = false
+    @@batch_count = 0
+    @@batch_failed = false
+    @@batch_max = 0
+
+    def self.batch_open?
+      @@batch_open
+    end
+
+    def self.batch_transaction(c, block)
+      unless @@batch_open
+        if @@batch_max == 0
+          m = ENV["FACET_WRITE_BATCH_MAX"].to_s.to_i
+          @@batch_max = m > 0 ? m : 64
+        end
+        lock = DB.path + "-wlock"
+        @@batch_locked = SQLite.facet_sq_wlock(lock, 1) == 0
+        begin
+          DB.exec_on(c, "BEGIN IMMEDIATE")
+        rescue StandardError => e
+          SQLite.facet_sq_wlock(lock, 0) if @@batch_locked
+          @@batch_locked = false
+          raise e
+        end
+        @@batch_open = true
+        @@batch_count = 0
+      end
+      mark = @@commit_records.size
+      DB.exec_on(c, "SAVEPOINT facet_batch")
+      @@depth = 1
+      result = nil
+      begin
+        result = block.call
+      rescue Rollback
+        @@depth = 0
+        DB.batch_undo(c, mark)
+        return nil
+      rescue StandardError => e
+        @@depth = 0
+        DB.batch_undo(c, mark)
+        raise e
+      end
+      @@depth = 0
+      DB.exec_on(c, "RELEASE SAVEPOINT facet_batch")
+      @@batch_count += 1
+      DB.batch_commit if @@batch_count >= @@batch_max
+      result
+    end
+
+    # One transaction of the batch failed: back to its savepoint (or, if
+    # SQLite already rolled the whole batch back, the batch is lost).
+    def self.batch_undo(c, mark)
+      begin
+        DB.exec_on(c, "ROLLBACK TO SAVEPOINT facet_batch")
+        DB.exec_on(c, "RELEASE SAVEPOINT facet_batch")
+      rescue StandardError => e
+        Facet.log_error(e, "group commit: the batch was rolled back")
+        begin
+          c.exec("ROLLBACK") unless c.autocommit?
+        rescue StandardError
+          nil
+        end
+        DB.batch_end(false)
+        return nil
+      end
+      while @@commit_records.size > mark
+        rec = @@commit_records.pop
+        kind = @@commit_kinds.pop
+        rec.facet_rolled_back(kind)
+      end
+      nil
+    end
+
+    # COMMITs the open batch (from the event loop at the end of its pass, or
+    # when it is full); false if that failed.
+    def self.batch_commit
+      return true unless @@batch_open
+      c = @@conn
+      ok = true
+      begin
+        DB.exec_on(c, "COMMIT")
+      rescue StandardError => e
+        Facet.log_error(e, "group commit failed: the connections it answered are closed")
+        ok = false
+        begin
+          c.exec("ROLLBACK") unless c.autocommit?
+        rescue StandardError
+          nil
+        end
+      end
+      DB.batch_end(ok)
+      ok
+    end
+
+    def self.batch_end(ok)
+      @@batch_open = false
+      @@batch_count = 0
+      SQLite.facet_sq_wlock(DB.path + "-wlock", 0) if @@batch_locked
+      @@batch_locked = false
+      if ok
+        run_commit_callbacks
+      else
+        @@batch_failed = true
+        run_rollback_callbacks
+      end
+    end
+
+    # Did a batch of this pass fail? (Read once by the event loop.)
+    def self.batch_take_failed
+      f = @@batch_failed
+      @@batch_failed = false
+      f
+    end
+
+    def self.transaction_body(c, depth, block, callbacks)
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
         else
@@ -380,12 +550,11 @@ module Facet
         @@depth = depth
         if depth == 0
           DB.exec_on(c, "COMMIT")
-          run_commit_callbacks
+          run_commit_callbacks if callbacks
         else
           DB.exec_on(c, "RELEASE SAVEPOINT facet_sp_" + depth.to_s)
         end
         result
-      end
     end
 
     def self.rollback_level(c, depth)
@@ -404,7 +573,7 @@ module Facet
 
     # after_commit callbacks wait for the outermost transaction.
     def self.after_commit(rec, kind)
-      if @@depth > 0
+      if @@depth > 0 || @@batch_open
         @@commit_records << rec
         @@commit_kinds << kind
       else
@@ -3359,3 +3528,20 @@ require_relative "json"
 require_relative "stream"
 require_relative "validator"
 require_relative "active_record"
+require_relative "../support/gzip"
+require_relative "../controller/page_cache" # whole-response cache keyed by DB.version
+
+module Facet
+  # The event loop's group-commit hooks (defaults in facet/server/server.rb).
+  def self.write_batch_open?
+    DB.batch_open?
+  end
+
+  def self.write_batch_commit
+    DB.batch_commit
+  end
+
+  def self.write_batch_failed?
+    DB.batch_take_failed
+  end
+end

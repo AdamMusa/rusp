@@ -1,0 +1,10 @@
+<% content_for :sidebar do %><%= sidebar_turbo_frame_tag("/users/me/sidebar") %></turbo-frame><% end %>
+
+<div id="message-area" class="message-area">
+  <div class="message-area--empty min-width center">
+    <figure class="center pad">
+      <%= img("messages-empty.svg", nil, "colorize--black translucent") %>
+      <span class="for-screen-reader"><%= current_user.name %></span>
+    </figure>
+  </div>
+</div>
