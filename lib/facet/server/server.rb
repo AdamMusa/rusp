@@ -58,6 +58,9 @@ module Facet
     attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
     attr_accessor :head_ms #: Integer
+    # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
+    # never written to; ws_out copies it into a buffer of the socket's own first.
+    attr_accessor :out_shared #: bool
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
@@ -83,6 +86,7 @@ module Facet
       @cable = nil
       @corked = false
       @head_ms = now
+      @out_shared = false
     end
   end
 
@@ -244,6 +248,7 @@ module Facet
       @hub_in = [""] # a partial record from each sender
       @hub_in.pop
       @hub_pending = false
+      @hub_filter_stale = false # streams left since the hub filter was built
       @hub = nil
       @next_ping = 0
       # The hot path finds a connection by its fd in a plain array (fds are
@@ -778,6 +783,11 @@ module Facet
       if st.nil?
         st = CableStream.new(stream.frozen? ? stream : stream.dup.freeze)
         @streams[st.name] = st
+        # Other workers' broadcasts on it reach this one from now on
+        # (before the subscription is confirmed).
+        hub = $facet_hub_base
+        me = $facet_hub_slot
+        CableNative.facet_hub_sub_add(hub, me, Hub.bit(st.name)) if hub != 0 && me >= 0 && me < $facet_hub_workers
       end
       Telemetry.cable(5, st.name) if $facet_telemetry # telemetry hook: subscribers per stream
       st.add(channel)
@@ -788,7 +798,10 @@ module Facet
     def cable_unsubscribe(st, channel)
       Telemetry.cable(6, st.name) if $facet_telemetry # telemetry hook
       st.remove(channel)
-      @streams.delete(st.name) if st.subs.empty? && @streams[st.name].equal?(st)
+      if st.subs.empty? && @streams[st.name].equal?(st)
+        @streams.delete(st.name)
+        @hub_filter_stale = true # rebuilt at the next tick (a stale bit only costs a wake-up)
+      end
     end
 
     # A WebSocket's request head (target + headers), interned while small
@@ -832,6 +845,13 @@ module Facet
       if out.equal?(WS_IDLE_OUT) || out.equal?(Connection::NO_OUTPUT)
         out = @out_pool.pop || "".b
         c.out = out
+      elsif c.out_shared
+        # A second frame this pass: the shared one is copied first.
+        own = @out_pool.pop || "".b
+        own << out
+        c.out = own
+        c.out_shared = false
+        out = own
       elsif out.bytesize > WS_MAX_QUEUE
         # A slow consumer: nothing more is queued for it, and the end of
         # this pass closes it (ws_flush).
@@ -890,7 +910,8 @@ module Facet
         i += 1
         unless id.equal?(last)
           # Identifiers are interned, so subscribers that share one
-          # compare by identity: no hashing on the common path.
+          # compare by identity: no hashing on the common path. (Frames
+          # are never written to once built: sockets share them.)
           if last.nil?
             frame = WS.prefixed_frame(id.prefix, payload)
           else
@@ -906,7 +927,19 @@ module Facet
           end
           last = id
         end
-        ws_out(sock) << frame
+        o = sock.out
+        if (o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)) && !sock.closing
+          # Nothing queued: the socket writes the shared frame itself at
+          # the end of the pass, no copy (ws_out copies it if more follows).
+          unless sock.corked
+            sock.corked = true
+            @corked.push(sock)
+          end
+          sock.out = frame
+          sock.out_shared = true
+        else
+          ws_out(sock) << frame
+        end
       end
     end
 
@@ -918,12 +951,17 @@ module Facet
       h = @hub
       return if h.nil?
       base = $facet_hub_base
-      rec = Hub.record(stream, payload).force_encoding(Encoding::BINARY)
       me = $facet_hub_slot
+      # Only the workers with subscribers for this stream (their filters
+      # in the hub): an app whose sockets all live on this worker writes
+      # no ring and wakes nobody.
+      mask = CableNative.facet_hub_targets(base, me, Hub.bit(stream))
+      return if mask == 0
+      rec = Hub.record(stream, payload).force_encoding(Encoding::BINARY)
       j = 0
       n = @hub_out.size
       while j < n
-        if j != me && CableNative.facet_hub_alive(base, j) == 1
+        if j < 62 && (mask >> j) & 1 == 1
           o = @hub_out[j]
           if o.bytesize - @hub_off[j] > Hub::MAX_BACKLOG
             Facet.log("broadcast hub: dropping a message for stalled worker #{j}")
@@ -952,6 +990,8 @@ module Facet
         ($facet_hub_workers + 2).times { @hub_in << WS_NO_INPUT }
       end
       CableNative.facet_hub_reset(base, me)
+      @hub_filter_stale = true # a restarted loop may still have streams
+      hub_filter_rebuild
       CableNative.facet_hub_set_alive(base, me, 1)
       Facet.hub_joined
     end
@@ -969,6 +1009,18 @@ module Facet
     def hub_tick
       hub_drain
       hub_flush_out if @hub_pending
+      hub_filter_rebuild if @hub_filter_stale
+    end
+
+    # This worker's subscription filter, from the streams it still has.
+    def hub_filter_rebuild
+      @hub_filter_stale = false
+      base = $facet_hub_base
+      me = $facet_hub_slot
+      return if base == 0 || me < 0 || me >= $facet_hub_workers
+      CableNative.facet_hub_sub_begin
+      @streams.each_key { |name| CableNative.facet_hub_sub_stage(Hub.bit(name)) }
+      CableNative.facet_hub_sub_commit(base, me)
     end
 
     # Reads every ring addressed to this worker.
@@ -1437,7 +1489,10 @@ module Facet
         off += w
       end
       c.out_off = 0
-      unless out.equal?(WS_IDLE_OUT)
+      if c.out_shared
+        c.out_shared = false
+        c.out = WS_IDLE_OUT
+      elsif !out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
         if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
           out.clear

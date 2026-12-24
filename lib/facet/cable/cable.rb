@@ -731,6 +731,15 @@ module Facet
       $facet_hub_base != 0
     end
 
+    # The stream's bit in the workers' subscription filters; -1 for the
+    # framework's own records (streams starting with a NUL byte), which
+    # every worker takes.
+    #: (String) -> Integer
+    def self.bit(stream)
+      return -1 if stream.empty? || stream.getbyte(0) == 0
+      CableNative.facet_hub_bit(stream)
+    end
+
     #: (String, String) -> String
     def self.record(stream, payload)
       "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
@@ -742,12 +751,14 @@ module Facet
     def self.publish_blocking(stream, payload)
       base = $facet_hub_base
       return if base == 0
+      me = $facet_hub_slot
+      mask = CableNative.facet_hub_targets(base, me, Hub.bit(stream))
+      return if mask == 0
       rec = record(stream, payload)
       len = rec.bytesize
-      me = $facet_hub_slot
       j = 0
       while j < $facet_hub_workers
-        if j != me && CableNative.facet_hub_alive(base, j) == 1
+        if j < 62 && (mask >> j) & 1 == 1
           off = 0
           tries = 0
           while off < len && tries <= 2000
@@ -806,7 +817,13 @@ module Facet
          producer publishes `head` only after whole records, so a producer
          killed mid-write leaves nothing visible. */
       typedef struct { uint64_t magic, nprod, ncons, ring; } facet_hub_hdr;
-      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad[13]; } facet_hub_cons;
+      /* bloom: the streams the consumer has subscribers for (one bit per
+         stream name hash, see facet_hub_bit); a producer skips a consumer
+         whose bit for the stream is clear, so workers without subscribers
+         are neither written to nor woken. Only the consumer writes it: a
+         bit is set before the subscription is confirmed, and cleared (by
+         a rebuild) only after the last subscriber of its streams left. */
+      typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad0; uint64_t bloom[4]; uint32_t pad[4]; } facet_hub_cons;
       typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } facet_hub_ring;
 
       static facet_hub_hdr *facet_hub_h(long base) { return (facet_hub_hdr *)(intptr_t)base; }
@@ -840,6 +857,48 @@ module Facet
         __atomic_store_n(&facet_hub_c(base, cons)->alive, (uint32_t)v, __ATOMIC_SEQ_CST); return 0;
       }
       long facet_hub_alive(long base, long cons) { return __atomic_load_n(&facet_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
+
+      /* A stream name's bit in the consumers' filters (FNV-1a). */
+      long facet_hub_bit(const char *s) {
+        uint64_t h = 1469598103934665603ULL;
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+        return (long)((h ^ (h >> 32)) & 255);
+      }
+
+      /* This consumer has subscribers for the stream whose bit is `bit`. */
+      long facet_hub_sub_add(long base, long cons, long bit) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        __atomic_fetch_or(&c->bloom[(bit >> 6) & 3], 1ULL << (bit & 63), __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* Rebuilding a filter: facet_hub_sub_stage(bit) for every stream still
+         subscribed, between begin and commit (one consumer: its own loop). */
+      static uint64_t facet_hub_stage[4];
+      long facet_hub_sub_begin(void) { memset(facet_hub_stage, 0, sizeof facet_hub_stage); return 0; }
+      long facet_hub_sub_stage(long bit) { facet_hub_stage[(bit >> 6) & 3] |= 1ULL << (bit & 63); return 0; }
+      long facet_hub_sub_commit(long base, long cons) {
+        facet_hub_cons *c = facet_hub_c(base, cons);
+        for (int i = 0; i < 4; i++) __atomic_store_n(&c->bloom[i], facet_hub_stage[i], __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* The live consumers other than `me` that want a record of a stream
+         with bit `bit` (bit < 0: a framework record, for every live one),
+         as a bit mask over the consumer slots (at most 62). */
+      long facet_hub_targets(long base, long me, long bit) {
+        facet_hub_hdr *h = facet_hub_h(base);
+        long n = (long)h->ncons, m = 0;
+        if (n > 62) n = 62;
+        for (long j = 0; j < n; j++) {
+          if (j == me) continue;
+          facet_hub_cons *c = facet_hub_c(base, j);
+          if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
+          if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) continue;
+          m |= 1L << j;
+        }
+        return m;
+      }
 
       /* Makes sure consumer `cons` looks at its rings soon. */
       long facet_hub_wake(long base, long cons) {
@@ -912,6 +971,7 @@ module Facet
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&facet_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < 4; i++) __atomic_store_n(&facet_hub_c(base, cons)->bloom[i], 0, __ATOMIC_SEQ_CST);
         return 0;
       }
 
@@ -952,6 +1012,12 @@ module Facet
     ffi_func :facet_hub_put, [:long, :long, :long, :str, :long, :long], :long
     ffi_func :facet_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :facet_hub_reset, [:long, :long], :long
+    ffi_func :facet_hub_bit, [:str], :long
+    ffi_func :facet_hub_sub_add, [:long, :long, :long], :long
+    ffi_func :facet_hub_sub_begin, [], :long
+    ffi_func :facet_hub_sub_stage, [:long], :long
+    ffi_func :facet_hub_sub_commit, [:long, :long], :long
+    ffi_func :facet_hub_targets, [:long, :long, :long], :long
     ffi_func :facet_pipe, [:ptr], :long
     ffi_func :facet_pipe2, [], :long
     ffi_func :facet_hub_get_bin, [:long, :long, :long, :long], :binstr
