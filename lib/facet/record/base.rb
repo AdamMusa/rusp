@@ -40,6 +40,22 @@ module Facet
   # engine), opened lazily (so it is never shared across a fork) and guarded
   # by Facet.synchronize for multi-loop workers. Statements are prepared
   # once per SQL text and cached for the life of the connection.
+  # While a parkable request runs (EventLoop#run_parkable), SQLite's busy
+  # handler answers at once instead of sleeping, so a write that meets
+  # another worker's lock parks the request (Statement#park_step).
+  #: (bool) -> void
+  def self.park_nowait(on)
+    SQLite.facet_sq_nowait(on ? 1 : 0)
+    nil
+  end
+
+  # Does this app write to a local SQLite database (EventLoop: requests
+  # that may write run parkable)?
+  #: () -> bool
+  def self.parks_writes?
+    DB.kind == 0 && !DB.readonly?
+  end
+
   module DB
     @@conn = nil
     @@pid = 0
