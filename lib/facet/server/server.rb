@@ -459,6 +459,7 @@ module Facet
             end
           rescue => e
             # Fault isolation: one connection's failure is its own.
+            $facet_defer_broadcasts = false if FACET_WEBSOCKETS # (see process)
             Facet.log_error(e, "connection #{fd}")
             close(c) if c
             i += 1
@@ -616,11 +617,18 @@ module Facet
           off = len
           break
         end
-        $facet_defer_broadcasts = FACET_WEBSOCKETS
-        begin
+        if FACET_WEBSOCKETS
+          # Broadcasts made while the request runs go out after its
+          # response (Facet.deliver_deferred_broadcasts, below). No
+          # begin/ensure here: that was a setjmp and an unwind save per
+          # request. App#call rescues what an action raises; anything that
+          # still escapes lands in serve_forever's rescue, which clears
+          # the flag.
+          $facet_defer_broadcasts = true
           response = @app.call(req)
-        ensure
           $facet_defer_broadcasts = false
+        else
+          response = @app.call(req)
         end
         keep = req.keep_alive && !draining
         st = response.stream
