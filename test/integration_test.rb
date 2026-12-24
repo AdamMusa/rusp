@@ -244,6 +244,18 @@ class RoutingAndControllersTest < Minitest::Test
     assert_equal 404, http("GET", "/items", headers: { "X-API-Version" => "9" }).status
   end
 
+  def test_signed_urls
+    url = http("GET", "/signed/link/5").body
+    assert_match %r{\A/signed/5\?x=1&expires=\d+&signature=\h{64}\z}, url
+    assert_equal "signed 5", http("GET", url).body
+    assert_equal 403, http("GET", url.sub("/signed/5", "/signed/6")).status, "another id"
+    assert_equal 403, http("GET", url.sub("x=1", "x=2")).status, "another parameter"
+    assert_equal 403, http("GET", url.sub(/expires=\d+/) { |m| "expires=#{m[8..].to_i + 1000}" }).status, "a longer expiry"
+    assert_equal 403, http("GET", "/signed/5?x=1").status, "no signature"
+    expired = http("GET", "/signed/link/5?ttl=-5").body
+    assert_equal 403, http("GET", expired).status, "expired"
+  end
+
   def test_head_has_no_body
     r = http("HEAD", "/posts/1")
     assert_equal 200, r.status

@@ -263,6 +263,19 @@ class V2::ItemsController < ApplicationController
   end
 end
 
+# Signed URLs (Laravel's signed routes).
+class SignedController < ApplicationController
+  require_valid_signature only: [:show]
+
+  def link
+    render plain: signed_url("/signed/#{params[:id]}?x=1", expires_in: (params[:ttl] || 60).to_i)
+  end
+
+  def show
+    render plain: "signed #{params[:id]}"
+  end
+end
+
 class CrashController < ApplicationController
   def boom
     raise "something went wrong in an action"
@@ -290,6 +303,8 @@ Facet.routes do
 
   get "/boom", to: "crash#boom"
   get "/around", to: "around#show"
+  get "/signed/link/:id", to: "signed#link"
+  get "/signed/:id", to: "signed#show"
   get "/around/guarded", to: "around#guarded"
   get "/around/plain", to: "around#plain"
 

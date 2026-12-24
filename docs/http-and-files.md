@@ -332,6 +332,24 @@ stream holds its request's uploads only until the first yield.
   `allow_other_host: true` when you mean it. `redirect_back` uses the
   Referer only when it's this site.
 
+## Signed URLs
+
+```ruby
+url = signed_url(unsubscribe_path(user), expires_in: 7 * 86_400)   # controllers, views, mailers: Facet.signed_url
+# => "/users/5/unsubscribe?expires=1798704000&signature=9f2c..."
+
+class UnsubscribesController < ApplicationController
+  require_valid_signature only: [:show]      # 403 unless the URL is signed and not expired
+end
+request_signature_valid?                     # the same test, by hand
+```
+
+Laravel's `URL::temporarySignedRoute` and `hasValidSignature`: an
+HMAC-SHA256 (keyed from SECRET_KEY_BASE; SECRET_KEY_BASE_FALLBACKS still
+verify) over the path and query up to `signature`, so changing the path,
+a parameter or the expiry breaks it. No table, no session; the host is
+not signed. Without `expires_in:` the link does not expire.
+
 ## Request details
 
 `request.ip` (FACET_TRUST_PROXY=1 uses X-Forwarded-For),
