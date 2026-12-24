@@ -15,7 +15,7 @@ The clones are in `bench/campfire-ports/<name>`. They are untracked, and each wa
 | rails (HEAD) | `2581117` | 4m17s (bundle install + assets:precompile), plus 10m25s to build Ruby 4.0.10 | app 26.7 MB + gems 202 MB (`vendor/bundle`) | **FAIL**: 8 of 8 runs fail, 7 of them at the same step (see the Rails section) | PASS / PASS / PASS |
 | rust | `2c20922` | 11m28s (`cargo build --release`, fat LTO, 1 CGU) | 33 MB binary | PASS | PASS / PASS / PASS |
 | go | `c4ab53d` | 1m47s (cold GOCACHE, modules cached) | 29 MB binary | PASS, but flaky: 4 of 6 runs passed (see the Go section) | PASS / PASS / PASS |
-| c | `873a51f` | **not built**: Linux-only (epoll, eventfd) | – | not run | PASS / PASS / PASS, run on the served copies in `tests/fixtures/assets` |
+| c | `873a51f` | 20 s `make bench` (+300 s deps), with Homebrew epoll-shim and a `-include` compat header, no source edits: see `c-macos/README.md` | 8.4 MB binary | PASS (3 of 3) | PASS / PASS / PASS, run on the served copies in `tests/fixtures/assets` |
 | elixir | `58964cf` | 3m10s (reference assets) + 1m44s (`mix release`) | release 42 MB + thrust 12 MB | PASS | PASS / PASS / PASS |
 | laravel | `4093bf2` | 33s (composer) | 43 MB (app + vendor) | PASS, **with PHP-FPM + Caddy instead of FrankenPHP** | PASS / PASS / PASS |
 | express | `676e89c` | 43s (`npm ci --omit=dev` + build:assets) | 114 MB (includes the 65 MB `reference/` the image copies) | PASS | PASS / PASS / PASS |
