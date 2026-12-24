@@ -4297,6 +4297,7 @@ module FacetCLI
     when "mailbox" then "mailer/mailbox"
     when "cable_db" then "cable/database_adapter"
     when "http_client" then "net/http_client"
+    when "web_push" then "net/web_push"
     else "support/" + s # events, notifications, cache_store
     end
   end
@@ -4329,6 +4330,10 @@ module FacetCLI
       used << "http_client"
       used << "webhooks"
     end
+    if src.include?("Facet::WebPush")
+      used << "http_client"
+      used << "web_push"
+    end
     used << "cable_db" if src.match?(/Facet\.cable_adapter\b/)
     used << "mailbox" if src.match?(/Facet\.mailbox_routing\b|Facet::Mailbox\b/)
     used << "streaming" if src.match?(/\bFacet::Streaming\b|\bActionController::Live\b|\bFacet::SSE\b|\bsend_stream\b/)
@@ -4340,7 +4345,7 @@ module FacetCLI
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming]
+  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
