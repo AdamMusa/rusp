@@ -95,7 +95,7 @@ module Facet
         if s.is_a?(Array)
           parts << Turbo.stream_name(s)
         elsif s.is_a?(Record)
-          parts << "#{s.class.name}:#{s.to_param}"
+          parts << (RailsCompat.enabled? ? RailsCompat.gid_param(s.class.name.to_s, s.id.to_i) : "#{s.class.name}:#{s.to_param}")
         else
           parts << s.to_s
         end
@@ -105,11 +105,13 @@ module Facet
 
     # Signed so a page can only subscribe to streams the server rendered.
     def self.signed_stream_name(streamables)
+      return RailsCompat.sign_stream(Turbo.stream_name(streamables)) if RailsCompat.enabled?
       data = Base64.urlsafe_encode64(Turbo.stream_name(streamables), padding: false)
       data + "--" + Facet.hmac_sha256_hex(Facet.secret + "turbo", data)
     end
 
     def self.verify_stream_name(signed)
+      return RailsCompat.verify_stream(signed) if RailsCompat.enabled?
       sep = signed.rindex("--")
       return nil unless sep
       data = signed[0, sep].to_s

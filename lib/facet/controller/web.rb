@@ -362,6 +362,7 @@ module Facet
     def signed_get(name)
       raw = self[name]
       return nil if raw.nil?
+      return RailsCompat.verify_cookie(name, raw) if RailsCompat.enabled?
       sep = raw.rindex("--")
       return nil unless sep
       data = raw[0, sep].to_s
@@ -405,6 +406,11 @@ module Facet
     end
 
     def signed_set(name, value, **opts)
+      if RailsCompat.enabled?
+        exp = opts[:expires_in]
+        set(name, RailsCompat.sign_cookie(name, value, exp.nil? ? 0 : exp.to_i), **opts)
+        return
+      end
       data = Base64.urlsafe_encode64(value, padding: false)
       set(name, data + "--" + Cookies.signed_mac(Facet.secret, name, data), **opts)
     end
