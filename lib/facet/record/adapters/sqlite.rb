@@ -906,6 +906,13 @@ module Facet
         # automatic checkpoint is the safety net for a log it cannot keep
         # short (~40 MB at 4 KB pages).
         exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $facet_db_ckpt_master
+        # Optional: memory-mapped reads (FACET_SQLITE_MMAP_MB: pages come from
+        # the mapping, not one pread each) and a larger page cache per
+        # connection (FACET_SQLITE_CACHE_MB; SQLite's default is 2 MB).
+        mm = ENV["FACET_SQLITE_MMAP_MB"].to_s
+        exec("PRAGMA mmap_size = " + (mm.to_i * 1024 * 1024).to_s) unless mm.empty?
+        cm = ENV["FACET_SQLITE_CACHE_MB"].to_s
+        exec("PRAGMA cache_size = -" + (cm.to_i * 1024).to_s) unless cm.empty?
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 
