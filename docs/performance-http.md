@@ -477,9 +477,15 @@ As of 2026-12-24 (Part 3):
 * **The elastic controller under a noisy machine**: when other work takes
   the cores, a saturated single loop cannot be told from a client-bound
   one quickly; run B's non-pipelined cells paid for probes.
-* **Startup, idle memory, binary size** now belong to the process-model
-  work (docs/performance-memory.md): 108-116 ms to the first response and
-  23 MB footprint idle with nine processes, against C's 21 ms and 1.5 MB.
+* **Startup, idle memory, binary size** (docs/performance-memory.md,
+  "Results, round 2"): with on-demand workers an idle hello server is two
+  processes, 5.7 MB RSS / 4.2 MB footprint (was nine, 26-35 / 23 MB),
+  against Rust's 4.4 / 2.7 and C's 1.0-1.7 / 1.3-1.5; Go and Bun are
+  behind. Startup measured warm to the first response is 6-12 ms, C's and
+  Rust's 4-10 ms, Go's 10-32 ms. The earlier 108-122 ms included macOS's
+  first-exec code-signature check of a freshly built binary and a 20-50 ms
+  poll. Binary: 2.2 MB (2,343,416 bytes) since an app without a `cable`
+  route is built without the WebSocket paths, Rust actix's 2.58 MB.
 
 Earlier notes:
 
