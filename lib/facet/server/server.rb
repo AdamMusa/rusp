@@ -238,6 +238,8 @@ module Facet
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
+      @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
+      @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @ws_sink = "".b # where frames for a socket being cut off go
@@ -893,6 +895,49 @@ module Facet
       out
     end
 
+    # A broadcast's frame to the run of corked sockets from i that share it
+    # (nothing else queued, nothing pending): one native call writes it to
+    # each. Answers how many sockets it took (0: fewer than two; flush them
+    # one by one).
+    #: (Facet::ConnList, Integer, Integer) -> Integer
+    def ws_send_shared(list, i, n)
+      return 0 if Native::INTERPRETED # (descriptor buffers stay on the C side there)
+      f = list.at(i).out
+      fb = @fdbuf_out
+      k = 0
+      j = i
+      while j < n && k < 256
+        d = list.at(j)
+        break unless d.out_shared && d.out.equal?(f) && d.out_off == 0 && !d.write_wait && !d.closing && live?(d)
+        fb.set_value(:s32, k * 4, d.fd)
+        k += 1
+        j += 1
+      end
+      return 0 if k < 2
+      len = f.bytesize
+      res = @sent_out
+      Native.facet_write_all(fb, k, f, len, res)
+      m = 0
+      while m < k
+        d = list.at(i + m)
+        d.corked = false
+        w = res.get_value(:s64, m * 8)
+        if w == len
+          d.out = WS_IDLE_OUT
+          d.out_shared = false
+        elsif w == -2
+          close(d)
+        else
+          # Partial (or none): the rest of the shared frame waits for room.
+          d.out_off = w > 0 ? w : 0
+          d.write_wait = true
+          Native.facet_watch(@pfd, d.fd, 1)
+        end
+        m += 1
+      end
+      k
+    end
+
     def cork(c)
       return if c.corked
       c.corked = true
@@ -908,6 +953,13 @@ module Facet
         n = list.size
         while i < n
           c = list.at(i)
+          if c.out_shared && i + 1 < n
+            k = ws_send_shared(list, i, n)
+            if k > 0
+              i += k
+              next
+            end
+          end
           c.corked = false
           flush(c) if !c.write_wait && live?(c)
           i += 1
