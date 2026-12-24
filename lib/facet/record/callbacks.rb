@@ -55,6 +55,9 @@ module Facet
   CALLBACK_CACHE = {}
   NO_CALLBACKS = [RecordCallback.new("", "", "", false)]
   NO_CALLBACKS.clear
+  # model name -> it has no callbacks (Record.no_callbacks?)
+  NO_CALLBACK_MODELS = { "" => true }
+  NO_CALLBACK_MODELS.delete("")
 
   class Record
     # A callback/condition given as a Symbol, a String or a FnRef -> its method name.
@@ -149,6 +152,20 @@ module Facet
       list
     end
 
+    # No callback of any kind on this model or its ancestors (worked out
+    # once per model: callbacks are all declared when the classes load).
+    def self.no_callbacks?(klass)
+      return true if CALLBACKS.empty?
+      k = klass.name.to_s
+      v = NO_CALLBACK_MODELS[k]
+      return v unless v.nil?
+      chain = Record.chain(klass)
+      none = true
+      CALLBACKS.each { |cb| none = false if chain.include?(cb.owner) }
+      NO_CALLBACK_MODELS[k] = none
+      none
+    end
+
     def self.callbacks?(klass, kind)
       !callbacks_for(klass, kind).empty?
     end
@@ -168,6 +185,8 @@ module Facet
     # before_<kind> (halting on throw :abort), around_<kind> wrapping the
     # block, after_<kind>. Answers false when halted.
     def facet_callback_chain(kind, context, &blk)
+      # (a model with no callbacks at all: only the block)
+      return blk.call ? true : false if Record.no_callbacks?(self.class)
       halted = true
       catch(:abort) do
         run_callbacks("before_" + kind, context)
