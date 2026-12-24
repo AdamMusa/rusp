@@ -578,10 +578,18 @@ module Facet
                 sock.shut
                 raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (a field past the message)"
               end
+              k = i < kinds.size ? kinds[i] : K_TEXT
+              iv = l > 0 && k == K_INT ? Wire.dec_at(b, p, l) : nil
               if l < 0
-                st.remote_cell("", SQLite::NULL)
+                st.remote_null_cell
+              elsif !iv.nil?
+                # an integer column: decoded in place, no String
+                st.remote_int_cell(iv)
+                p += l
+              elsif k == K_BOOL && l == 1
+                st.remote_int_cell(b.getbyte(p).to_i == 116 ? 1 : 0)
+                p += l
               else
-                k = i < kinds.size ? kinds[i] : K_TEXT
                 v = b.byteslice(p, l).to_s
                 p += l
                 case k

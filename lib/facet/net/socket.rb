@@ -313,6 +313,24 @@ module Facet
 
   # Little helpers over binary Strings (both protocols).
   module Wire
+    # A decimal integer written in s at i (n bytes: an optional "-", then
+    # digits), or nil when it is not one or might not fit 64 bits.
+    #: (String, Integer, Integer) -> Integer?
+    def self.dec_at(s, i, n)
+      return nil if n <= 0 || n > 18
+      neg = s.getbyte(i).to_i == 45
+      k = neg ? 1 : 0
+      return nil if k >= n
+      v = 0
+      while k < n
+        c = s.getbyte(i + k).to_i
+        return nil if c < 48 || c > 57
+        v = v * 10 + (c - 48)
+        k += 1
+      end
+      neg ? -v : v
+    end
+
     #: (String, Integer) -> Integer
     def self.u32be(s, i)
       (s.getbyte(i).to_i << 24) | (s.getbyte(i + 1).to_i << 16) | (s.getbyte(i + 2).to_i << 8) | s.getbyte(i + 3).to_i

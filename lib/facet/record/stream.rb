@@ -40,6 +40,25 @@ module Facet
       if o && @assoc
         return nil if o.strict_loading? || !o.pending_names_or_nil.nil?
       end
+      m = @memo
+      if m
+        mu = m.uses
+        mh = m.heads
+        return mh if mu && mh && (mu.equal?(uses) || mu == uses)
+        out = facet_stream_heads_of(uses, info)
+        if out
+          m.uses = uses
+          m.heads = out
+        end
+        return out
+      end
+      facet_stream_heads_of(uses, info)
+    end
+
+    # (the part of facet_stream_heads that depends only on the relation's
+    # shape, which a StreamMemo keeps)
+    #: (Array[String], Facet::TableInfo) -> Array[Facet::Association]?
+    def facet_stream_heads_of(uses, info)
       out = Record.association_list
       if @includes.empty?
         # SELECT ... FROM the table alone
@@ -66,6 +85,36 @@ module Facet
     # alias, as Record.load_joined joins it) the slots `head_cols[i]`.
     #: (Array[Facet::Association], Array[Integer], Array[Array[Integer]]) -> String
     def facet_stream_sql(heads, cols, head_cols)
+      m = @memo
+      return facet_stream_sql_of(heads, cols, head_cols, true) if m.nil? || @page > 0 || !@more.nil?
+      mh = m.heads
+      mc = m.cols
+      mhc = m.head_cols
+      base = ""
+      if mh && mc && mhc && mh.equal?(heads) && (mc.equal?(cols) || mc == cols) &&
+         (mhc.equal?(head_cols) || mhc == head_cols) && !m.sql.empty?
+        base = m.sql
+      else
+        base = facet_stream_sql_of(heads, cols, head_cols, false)
+        if mh && mh.equal?(heads)
+          m.cols = cols
+          m.head_cols = head_cols
+          m.sql = base
+        end
+      end
+      return base if @limit < 0 && @offset < 0
+      # LIMIT and OFFSET stay literals: SQLite runs `LIMIT ? OFFSET ?`
+      # measurably slower (the CRUD index: +60k instructions a request)
+      sql = base.dup
+      sql << " LIMIT " << @limit.to_s if @limit >= 0
+      sql << DB.no_limit_sql if @limit < 0 && @offset >= 0
+      sql << " OFFSET " << @offset.to_s if @offset >= 0
+      sql
+    end
+
+    # (with_limit false: the SQL up to its LIMIT, which facet_stream_sql adds)
+    #: (Array[Facet::Association], Array[Integer], Array[Array[Integer]], bool) -> String
+    def facet_stream_sql_of(heads, cols, head_cols, with_limit)
       info = @klass.table_info
       q = @klass.quoted_table
       sel = +""
@@ -74,7 +123,7 @@ module Facet
         sel << ", " unless sel.empty?
         sel << q << "." << names[s]
       end
-      return build_sql(sel) if heads.empty?
+      return build_sql(sel, true, with_limit) if heads.empty?
       joins = +""
       hi = 0
       while hi < heads.size
@@ -94,7 +143,7 @@ module Facet
         joins << jc
         hi += 1
       end
-      build_sql(sel, true, true, -1, true, joins)
+      build_sql(sel, true, with_limit, -1, true, joins)
     end
 
     # Yields the statement positioned on each row of the streamed query.
@@ -116,45 +165,33 @@ module Facet
     # include, ...).
     #: (untyped, untyped, untyped) -> String?
     def facet_stream_json(only, except, include)
-      incs = JsonPlan.includes_of(include)
-      uses = [""]
-      uses.clear
-      incs.each do |inc|
-        return nil unless inc.nested.nil?
-        uses << inc.name
+      sj = StreamJson.find(@klass.table_info, only, except, include)
+      if sj.nil?
+        incs = JsonPlan.includes_of(include)
+        uses = [""]
+        uses.clear
+        incs.each do |inc|
+          return nil unless inc.nested.nil?
+          uses << inc.name
+        end
+        heads = facet_stream_heads(uses)
+        return nil if heads.nil?
+        sj = StreamJson.new(@klass, heads, only, except, include, incs)
+        return nil if sj.plan.slots.empty? && incs.empty?
+        StreamJson.keep(sj)
+      else
+        heads = facet_stream_heads(sj.uses)
+        return nil if heads.nil?
+        unless heads.equal?(sj.heads) || heads == sj.heads
+          # the same options, another relation shape: plan it again
+          sj = StreamJson.new(@klass, heads, only, except, include, JsonPlan.includes_of(include))
+        end
       end
-      heads = facet_stream_heads(uses)
-      return nil if heads.nil?
-      plan = JsonPlan.new(@klass, @klass.table_info, only, except, nil)
-      return nil if plan.slots.empty? && incs.empty?
-      # per include: its key, plan and where its id and columns are; the
-      # id column comes first (NULL: no associated record)
-      keys = [""]
-      keys.clear
-      plans = [plan]
-      plans.clear
-      at = [0]
-      at.clear
-      head_cols = [[0]]
-      head_cols.clear
-      pos = plan.slots.size
-      h = 0
-      while h < heads.size
-        a = heads[h]
-        ti = Record.info_of(a.target)
-        k = +""
-        Escape.json_str_into(k, a.name)
-        k << ":"
-        keys << k
-        p = JsonPlan.new(a.target, ti, incs[h].only, incs[h].except, nil)
-        plans << p
-        l = [ti.slot("id")]
-        p.slots.each { |s| l << s }
-        head_cols << l
-        at << pos
-        pos += l.size
-        h += 1
-      end
+      plan = sj.plan
+      keys = sj.keys
+      plans = sj.plans
+      at = sj.at
+      head_cols = sj.head_cols
       out = +"["
       n = 0
       facet_stream_each(heads, plan.slots, head_cols) do |st|
@@ -179,6 +216,85 @@ module Facet
         out << "}"
       end
       out << "]"
+    end
+  end
+
+  # The plan of a streamed to_json_with for one model and one set of
+  # options (keys rendered, the columns of each include), made on the
+  # first call and kept (a few per process, found by comparing the options
+  # with copies of those they were made for).
+  class StreamJson
+    attr_reader :info, :uses, :heads, :plan, :keys, :plans, :at, :head_cols
+
+    # @rbs @heads: Array[Facet::Association]
+    # @rbs @uses: Array[String]
+    # @rbs @keys: Array[String]
+    # @rbs @plans: Array[Facet::JsonPlan]
+    # @rbs @at: Array[Integer]
+    # @rbs @head_cols: Array[Array[Integer]]
+
+    KEPT = [StreamJson.allocate]
+    KEPT.clear
+    LIMIT = 16
+
+    #: (untyped, Array[Facet::Association], untyped, untyped, untyped, Array[Facet::JsonInclude]) -> void
+    def initialize(klass, heads, only, except, include, incs)
+      @info = klass.table_info
+      @heads = heads
+      @only = JsonPlan.opt_copy(only)
+      @except = JsonPlan.opt_copy(except)
+      @include = JsonPlan.opt_copy(include)
+      @uses = [""]
+      @uses.clear
+      incs.each { |inc| @uses << inc.name }
+      @plan = JsonPlan.new(klass, @info, only, except, nil)
+      @keys = [""]
+      @keys.clear
+      @plans = [@plan]
+      @plans.clear
+      @at = [0]
+      @at.clear
+      @head_cols = [[0]]
+      @head_cols.clear
+      pos = @plan.slots.size
+      h = 0
+      while h < heads.size
+        a = heads[h]
+        ti = Record.info_of(a.target)
+        k = +""
+        Escape.json_str_into(k, a.name)
+        k << ":"
+        @keys << k
+        p = JsonPlan.new(a.target, ti, incs[h].only, incs[h].except, nil)
+        @plans << p
+        l = [ti.slot("id")]
+        p.slots.each { |x| l << x }
+        @head_cols << l
+        @at << pos
+        pos += l.size
+        h += 1
+      end
+    end
+
+    def same?(info, only, except, include)
+      @info.equal?(info) && JsonPlan.opt_eq(@only, only) && JsonPlan.opt_eq(@except, except) && JsonPlan.opt_eq(@include, include)
+    end
+
+    #: (Facet::TableInfo, untyped, untyped, untyped) -> Facet::StreamJson?
+    def self.find(info, only, except, include)
+      i = 0
+      while i < KEPT.size
+        sj = KEPT[i]
+        return sj if sj.same?(info, only, except, include)
+        i += 1
+      end
+      nil
+    end
+
+    #: (Facet::StreamJson) -> void
+    def self.keep(sj)
+      KEPT << sj if KEPT.size < LIMIT
+      nil
     end
   end
 
@@ -282,6 +398,178 @@ module Facet
         i += 1
       end
       n == 0
+    end
+  end
+end
+
+module Facet
+  # What a streamed read of one relation shape works out before its first
+  # row (the joined associations, the SELECT), kept by the relations of a
+  # RelationSite so that each request binds and runs it instead of working
+  # it out again.
+  class StreamMemo
+    attr_accessor :uses, :heads, :cols, :head_cols, :sql
+
+    # @rbs @uses: Array[String]?
+    # @rbs @heads: Array[Facet::Association]?
+    # @rbs @cols: Array[Integer]?
+    # @rbs @head_cols: Array[Array[Integer]]?
+
+    def initialize
+      @uses = nil
+      @heads = nil
+      @cols = nil
+      @head_cols = nil
+      @sql = ""
+    end
+  end
+
+  # A model method whose body is a fixed chain of relation builders on one
+  # of the model's has_many associations, as `facet build` finds it
+  # (gen_relation_sites in cli/facet.rb):
+  #
+  #   def latest_messages(n = 40)
+  #     messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)
+  #   end
+  #
+  # builds the same relation for every owner but for one bind, the owner's
+  # key. The build gives each such method a site number; the first call
+  # (per worker, per Integer argument) builds the relation as written and
+  # keeps it as the site's template; later calls copy the template with
+  # the new owner's key: one Relation and its bind list instead of the
+  # builders, the quoted names and the SQL. The copies share the template's
+  # StreamMemo, so a streamed read of them reuses the joins and the SQL.
+  #
+  # A template is kept only when nothing could make the chain build
+  # differently for another owner: no scoping block, no default scope, no
+  # association scope or `as:`, a foreign key with no enum or attribute
+  # type, an owner that is saved and has no preloaded copy of the
+  # association, and exactly the association's one condition.
+  module RelationSite
+    TEMPLATES = { 0 => Relation.new(Record) }
+    TEMPLATES.clear
+    KEYS = { 0 => 0 }
+    KEYS.clear
+
+    # The site's relation for `owner`, or nil (the method then runs its body).
+    #: (Integer, Facet::Record, String, Integer) -> Facet::Relation?
+    def self.get(site, owner, name, key)
+      t = TEMPLATES[site]
+      return nil if t.nil? || KEYS[site] != key || !SCOPE_STACK.empty?
+      return nil if owner.new_record? || owner.association_cached?(name)
+      o = t.association_owner
+      return nil if o.nil? || o.class.name.to_s != owner.class.name.to_s
+      t.facet_site_copy(owner)
+    end
+
+    # The body's relation, kept as the site's template when it can be
+    # (key -1: an argument that is not an Integer, never kept).
+    #: (Integer, Facet::Record, String, Integer, Facet::Relation) -> Facet::Relation
+    def self.put(site, owner, name, key, rel)
+      if key != -1 && SCOPE_STACK.empty? && !owner.new_record? && !owner.association_cached?(name) &&
+         rel.facet_site_template?(owner, name)
+        t = rel.spawn
+        t.facet_memo_init
+        TEMPLATES[site] = t
+        KEYS[site] = key
+      end
+      rel
+    end
+  end
+
+  module RelationSite
+    CLASS_TEMPLATES = { 0 => Relation.new(Record) }
+    CLASS_TEMPLATES.clear
+
+    # A chain on a model class (`Article.includes(:author).order(id: :desc)`,
+    # in a controller: gen_class_sites in cli/facet.rb), built once per
+    # worker; each call gets a copy, sharing the template's StreamMemo (its
+    # limit/offset, applied to the copy, are binds of the memoized SQL).
+    #: (Integer) -> Facet::Relation?
+    def self.get_class(site)
+      t = CLASS_TEMPLATES[site]
+      return nil if t.nil? || !SCOPE_STACK.empty?
+      r = t.spawn
+      r.facet_memo = t.facet_memo
+      r
+    end
+
+    #: (Integer, Facet::Relation) -> Facet::Relation
+    def self.put_class(site, rel)
+      if SCOPE_STACK.empty? && rel.facet_class_template?
+        t = rel.spawn
+        t.facet_memo_init
+        CLASS_TEMPLATES[site] = t
+      end
+      rel
+    end
+  end
+
+  class Relation
+    # Built from the model class alone, the same for every call.
+    def facet_class_template?
+      return false unless @assoc.nil? && @owner.nil? && @loaded.nil? && @more.nil? && @binds.empty? && @wheres.empty?
+      return false unless @having_binds.empty? && @limit < 0 && @offset < 0 && @page == 0
+      info = @klass.table_info
+      info.default_scope_fn.empty? && info.type_slot < 0
+    end
+
+    #: () -> Facet::StreamMemo?
+    def facet_memo
+      @memo
+    end
+
+    def facet_memo_init
+      @memo = StreamMemo.new if @memo.nil?
+      nil
+    end
+
+    #: (Facet::StreamMemo?) -> void
+    def facet_memo=(m)
+      @memo = m
+    end
+
+    # Can this relation, built for `owner` by association `name`, be copied
+    # for another owner by replacing its one bind?
+    def facet_site_template?(owner, name)
+      a = @assoc
+      return false if a.nil? || !@owner.equal?(owner) || a.name != name
+      return false unless a.kind == "has_many" && a.as.empty? && a.scope_fn.empty? && !a.through?
+      return false unless @loaded.nil? && @more.nil? && @having_binds.empty? && @binds.size == 1 && @wheres.size == 1
+      info = @klass.table_info
+      return false unless info.default_scope_fn.empty? && info.type_slot < 0
+      fk = a.foreign_key
+      return false unless ENUMS.empty? || Record.enum_for(@klass, fk).nil?
+      return false unless ATTR_SPECS.empty? || Record.attr_spec_for(@klass, fk).nil?
+      d = @eq_defaults
+      return false if d.nil? || d.size != 1 || d[0][0] != fk
+      k = owner.owner_key(a)
+      return false if k.nil? || !(k.is_a?(Integer) || k.is_a?(String))
+      @binds[0] == Record.to_db(k)
+    end
+
+    # This template for another owner: its conditions shared, the owner's
+    # key as the bind; nil when that key cannot stand in (nil: IS NULL).
+    #: (Facet::Record) -> Facet::Relation?
+    def facet_site_copy(owner)
+      a = @assoc
+      return nil if a.nil?
+      k = owner.owner_key(a)
+      return nil if k.nil? || !(k.is_a?(Integer) || k.is_a?(String))
+      r = spawn
+      r.facet_site_bind(a.foreign_key, k, @memo)
+      r.set_owner(a, owner)
+      r
+    end
+
+    # (the template's lists stay shared: own_wheres copies them before any
+    # change, binds and defaults included)
+    def facet_site_bind(fk, k, memo)
+      b = [Record.to_db(k)]
+      @binds = b
+      @eq_defaults = [[fk, k]]
+      @memo = memo
+      nil
     end
   end
 end

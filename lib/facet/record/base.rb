@@ -220,6 +220,18 @@ module Facet
       nil
     end
 
+    # An INSERT/UPDATE/DELETE whose rows (none) are not read: on SQLite
+    # stepped once off the cached statement, no row list; elsewhere as
+    # execute.
+    def self.write(sql, binds)
+      if DB.kind > 0
+        DB.execute(sql, binds)
+        return nil
+      end
+      DB.query(sql, binds) { |st| st.step }
+      nil
+    end
+
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
       @@queries += 1
@@ -455,6 +467,13 @@ module Facet
       @load_hooks = -1
       @qnames = [""]
       @qnames.clear
+      @qcols = { "" => "" }
+      @qcols.clear
+      @ins_names = nil
+      @ins_sql = ""
+      @upd_names = nil
+      @upd_sql = ""
+      @del_sql = ""
       compiled.each { |n| add_slot(n) }
       # table_xinfo: also the generated columns (hidden 2 virtual, 3 stored),
       # which are read but never written
@@ -522,6 +541,49 @@ module Facet
         q.clear
         @columns.each { |c| q << DB.quote_name(c) }
       end
+      q
+    end
+
+    #: (String) -> String
+    def delete_sql(qtable)
+      d = @del_sql
+      return d unless d.empty?
+      d = "DELETE FROM " + qtable + " WHERE id = ?"
+      @del_sql = d
+      d
+    end
+
+    # The INSERT for these columns (the last one made is kept: a model's
+    # saves usually write the same columns).
+    #: (String, Array[String]) -> String
+    def insert_sql(qtable, names)
+      l = @ins_names
+      return @ins_sql if !l.nil? && l == names
+      sql = "INSERT INTO " + qtable + " (" + names.map { |c| DB.quote_name(c) }.join(", ") + ") VALUES (" + names.map { "?" }.join(", ") + ")"
+      @ins_names = names
+      @ins_sql = sql
+      sql
+    end
+
+    # "UPDATE ... SET a = ?, b = ?" for these columns (the last one kept).
+    #: (String, Array[String]) -> String
+    def update_sql(qtable, names)
+      l = @upd_names
+      return @upd_sql if !l.nil? && l == names
+      sql = "UPDATE " + qtable + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ")
+      @upd_names = names
+      @upd_sql = sql
+      sql
+    end
+
+    # `"table"."col"` for a column name of this table's relations
+    # (Relation#qcol), made once per name (bounded).
+    #: (String, String) -> String
+    def qualified(qtable, c)
+      q = @qcols[c]
+      return q unless q.nil?
+      q = qtable + "." + DB.quote_name(c)
+      @qcols[c] = q if @qcols.size < 256
       q
     end
 
@@ -693,6 +755,9 @@ module Facet
   # "No argument given" for optional positional parameters (a String, not
   # a Symbol: a framework method of the same name may declare a String).
   NO_ARG = "\0facet:no-argument"
+  # table name -> its quoted form (Record.quoted_table)
+  QUOTED_TABLES = { "" => "" }
+  QUOTED_TABLES.clear
   TABLE_NAMES = {}
   TABLE_INFO = {}
   ENUMS = []
@@ -730,7 +795,12 @@ module Facet
     end
 
     def self.quoted_table
-      DB.quote_name(table_name)
+      t = table_name
+      q = QUOTED_TABLES[t]
+      return q unless q.nil?
+      q = DB.quote_name(t)
+      QUOTED_TABLES[t] = q
+      q
     end
 
     # The class at the top of a single-table-inheritance hierarchy (facet
@@ -1149,6 +1219,11 @@ module Facet
       all.find(id, *more)
     end
 
+    #: (Facet::TableInfo) -> Facet::TableInfo
+    def self.table_info_cast(i)
+      i
+    end
+
     # find(id) with nothing to scope it: one cached statement, no Relation.
     #: (untyped) -> Facet::Record
     def self.find_one(id)
@@ -1204,7 +1279,11 @@ module Facet
     end
 
     #: (Facet::TableInfo, String, Array[untyped]) -> Array[Facet::Record]
-    def self.load_rows_with(info, sql, binds)
+    def self.load_rows_with(info0, sql, binds)
+      # (Spinel copies this method into each model -- it calls the model's
+      # own facet_blank -- and the copies take their arguments boxed: the
+      # typed local makes the TableInfo calls direct)
+      info = Record.table_info_cast(info0)
       out = Record.record_list
       sti = info.type_slot >= 0
       DB.query(sql, binds) do |st|
@@ -2307,9 +2386,14 @@ module Facet
       ok = false
       facet_set_flag(F_NO_TOUCH, !touch)
       begin
-        DB.transaction do
+        if facet_lone_write?
+          # one statement: its own transaction (see Record.lone_writes?)
           ok = create_or_update(creating)
-          raise Rollback unless ok
+        else
+          DB.transaction do
+            ok = create_or_update(creating)
+            raise Rollback unless ok
+          end
         end
       rescue StandardError
         restore_snapshot(creating)
@@ -2452,9 +2536,13 @@ module Facet
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       ok = false
       begin
-        DB.transaction do
+        if facet_lone_write? && Record.lone_destroys?(self.class)
           ok = destroy_row
-          raise Rollback unless ok
+        else
+          DB.transaction do
+            ok = destroy_row
+            raise Rollback unless ok
+          end
         end
       rescue StandardError
         @destroyed = false
@@ -2714,6 +2802,51 @@ module Facet
       @snapshot = nil
     end
 
+    # A save (or destroy) of this record is one INSERT/UPDATE/DELETE and
+    # nothing else: no transaction is open, the model has no callbacks, no
+    # counter caches or touches to write, no associated records to save
+    # with it. It then runs without BEGIN IMMEDIATE ... COMMIT, as the
+    # statement's own transaction: the same atomicity, and SQLite's write
+    # lock is held for the statement alone instead of across the Ruby code
+    # between BEGIN and COMMIT (the re-read of an inserted row runs after
+    # it, under a read lock), so concurrent writers from other workers wait
+    # less.
+    def facet_lone_write?
+      DB.transaction_depth == 0 && @assoc1_name.nil? && pending_names_or_nil.nil? && Record.lone_writes?(self.class)
+    end
+
+    LONE_WRITES = { "" => true }
+    LONE_WRITES.clear
+    LONE_DESTROYS = { "" => true }
+    LONE_DESTROYS.clear
+
+    # The model's saves write one row and nothing else.
+    def self.lone_writes?(klass)
+      k = klass.name.to_s
+      v = LONE_WRITES[k]
+      return v unless v.nil?
+      ok = Record.no_callbacks?(klass)
+      Record.associations_of(klass).each do |a|
+        ok = false if a.kind == "belongs_to" && (!a.counter_cache.empty? || a.touch || a.autosave)
+        ok = false if a.nested || a.autosave
+      end
+      LONE_WRITES[k] = ok
+      ok
+    end
+
+    # ... and so do its destroys (no dependents, join rows or parents to touch).
+    def self.lone_destroys?(klass)
+      k = klass.name.to_s
+      v = LONE_DESTROYS[k]
+      return v unless v.nil?
+      ok = Record.lone_writes?(klass)
+      Record.associations_of(klass).each do |a|
+        ok = false if a.kind == "habtm" || !a.dependent.empty?
+      end
+      LONE_DESTROYS[k] = ok
+      ok
+    end
+
     def create_or_update(creating)
       kind = creating ? "create" : "update"
       facet_autosave_parents
@@ -2749,8 +2882,7 @@ module Facet
       if names.empty?
         DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
       else
-        DB.execute("INSERT INTO " + self.class.quoted_table + " (" + names.map { |c| DB.quote_name(c) }.join(", ") +
-                   ") VALUES (" + names.map { "?" }.join(", ") + ")", names.map { |c| db_value(c) })
+        DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
       end
       new_id = DB.last_insert_row_id
       found = self.class.load_rows(info.find_sql, [new_id])
@@ -2777,7 +2909,7 @@ module Facet
         names << "updated_at"
       end
       vals = names.map { |c| db_value(c) }
-      sql = "UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ")
+      sql = info.update_sql(self.class.quoted_table, names)
       if info.lock
         # Optimistic locking: the row must still have the version this
         # record was read with (or the one assigned, as a form sends it).
@@ -2791,7 +2923,8 @@ module Facet
         end
         set_loaded_value("lock_version", expected + 1)
       else
-        DB.execute(sql + " WHERE id = ?", vals + [id])
+        vals << id
+        DB.write(sql + " WHERE id = ?", vals)
       end
       gen.each { |g| reload_generated(g) } unless gen.empty?
     end
@@ -2811,7 +2944,7 @@ module Facet
             DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
             raise StaleObjectError.new("Attempted to destroy a stale object: #{self.class.name}.", self, "destroy") if DB.changes == 0
           else
-            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id])
+            DB.write(info.delete_sql(self.class.quoted_table), [id])
           end
           @destroyed = true
           after_destroy_associations
