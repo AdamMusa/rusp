@@ -79,9 +79,6 @@ module Facet
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
     attr_accessor :out_shared #: bool
-    # A request of this connection is parked (EventLoop#run_parkable): what
-    # arrives waits, as when output is paused.
-    attr_accessor :parked #: bool
     # A response body still being produced (lib/facet/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Facet::BodyStream?
@@ -111,7 +108,6 @@ module Facet
       @corked = false
       @head_ms = now
       @out_shared = false
-      @parked = false
       @stream = nil
     end
   end
@@ -183,68 +179,6 @@ module Facet
 
   # Connections with typed access, no allocation per use: the sockets
   # corked during a pass.
-  # A request parked on another worker's database write lock (see
-  # EventLoop#run_parkable).
-  class ParkedRequest
-    attr_reader :conn #: Facet::Connection
-    attr_reader :req #: Facet::Request
-    attr_reader :keep #: bool
-    attr_accessor :fiber #: Fiber?
-    attr_accessor :response #: Facet::Response?
-    attr_accessor :parked #: bool
-
-    #: (Facet::Connection, Facet::Request, bool) -> void
-    def initialize(conn, req, keep)
-      @conn = conn
-      @req = req
-      @keep = keep
-      @fiber = nil
-      @response = nil
-      @parked = false
-    end
-
-    #: () -> Array[Facet::ParkedRequest]
-    def self.list
-      a = [ParkedRequest.new(Connection.new(-1, 0), Request.new("GET", "/", "HTTP/1.1", "", 0, 0, "", true), true)]
-      a.pop
-      a
-    end
-  end
-
-  $facet_park_writes = false # requests that may write run parkable (EventLoop#initialize)
-  $facet_parking = false # a parkable request is running now
-
-  # From inside a parkable request (Statement#park_step): back to the event
-  # loop until its next pass. The request-scoped globals a request may set
-  # (the locale) are kept across the wait, which other requests run in.
-  def self.park
-    return unless $facet_parking
-    bl = $facet_block_locale
-    lo = $facet_locale
-    Facet.park_nowait(false)
-    $facet_parking = false
-    Fiber.yield
-    $facet_parking = true
-    Facet.park_nowait(true)
-    $facet_block_locale = bl
-    $facet_locale = lo
-    nil
-  end
-
-  # Requests that may write run parkable when the app has a local SQLite
-  # database; the record layer redefines this (facet/record/base).
-  #: () -> bool
-  def self.parks_writes?
-    false
-  end
-
-  # A busy SQLite lock answered at once while a parkable request runs; the
-  # record layer redefines this (facet/record/base).
-  #: (bool) -> void
-  def self.park_nowait(on)
-    nil
-  end
-
   class ConnList
     def initialize
       @items = [Connection.new(-1, 0)]
@@ -331,10 +265,6 @@ module Facet
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
-      @parked = ParkedRequest.list # requests waiting for another worker's write lock
-      @parkable = config.threads <= 1
-      $facet_park_writes = Facet.parks_writes?
-      @parked_spare = ParkedRequest.list
       @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
       @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
       @out_pool = [+""] # drained WebSocket output buffers, reused
@@ -462,9 +392,7 @@ module Facet
             next
           end
         else
-          # (Parked requests are retried every pass: a lock another worker
-          # holds is free again within tens of microseconds.)
-          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, @parked.empty? ? 100 : 1)
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
         end
         gc_asked = false
         now = Native.facet_now_ms
@@ -506,10 +434,8 @@ module Facet
             i += 1
           end
         end
-        resume_parked unless @parked.empty?
         uncork unless @corked.empty?
-        return if !@accepting && @parked.empty? && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
-        return if !@accepting && now >= @drain_deadline
+        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
     end
 
@@ -589,7 +515,7 @@ module Facet
         hub_process(c, data)
         return
       end
-      if c.paused || c.closing || c.parked
+      if c.paused || c.closing
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes
           close(c)
@@ -651,18 +577,7 @@ module Facet
           break
         end
         keep = req.keep_alive && !draining
-        # (One loop per process only: several loops share the connection and its lock.)
-        if $facet_park_writes && @parkable && !req.get? && !req.head? && !$facet_telemetry
-          response = run_parkable(c, req, keep)
-          if response.nil?
-            # Parked: what came before it is answered now, what follows waits.
-            c.inbuf = off >= len ? Connection::NO_INPUT : data.byteslice(off, len - off).to_s
-            flush(c)
-            return
-          end
-        else
-          response = @app.call(req)
-        end
+        response = @app.call(req)
         st = response.stream
         unless st.nil?
           # A streamed body: the head now, the body as the stream makes it;
@@ -700,98 +615,6 @@ module Facet
       unless keep && !req.head? && response.write_common_to(out, head_blocks)
         response.write_to(out, @date, keep, req.head?)
       end
-    end
-
-    # ---- parked requests ---------------------------------------------------------
-    #
-    # A request that may write runs in a Fiber. When its write meets the
-    # SQLite lock of another worker (Statement#park_step), it yields
-    # instead of sleeping: the loop goes on serving its other connections
-    # and retries the parked request on every pass until it finishes. The
-    # connection holds what arrives meanwhile (pipelined requests wait
-    # behind it, so responses keep their order).
-
-    # Runs the request; answers its response, or nil when it parked.
-    #: (Facet::Connection, Facet::Request, bool) -> Facet::Response?
-    def run_parkable(c, req, keep)
-      pr = ParkedRequest.new(c, req, keep)
-      app = @app
-      pr.fiber = Fiber.new do
-        pr.response = app.call(req)
-        nil
-      end
-      park_resume(pr)
-      return pr.response unless pr.parked
-      c.parked = true
-      @parked << pr
-      nil
-    end
-
-    #: (Facet::ParkedRequest) -> void
-    def park_resume(pr)
-      $facet_parking = true
-      Facet.park_nowait(true)
-      pr.fiber.resume
-      Facet.park_nowait(false)
-      $facet_parking = false
-      pr.parked = pr.fiber.alive?
-    end
-
-    # Every pass while requests are parked: retry each; a finished one is
-    # answered and its connection goes on with what it held.
-    def resume_parked
-      list = @parked
-      @parked = @parked_spare
-      @parked_spare = list
-      i = 0
-      n = list.size
-      while i < n
-        pr = list[i]
-        i += 1
-        begin
-          park_resume(pr)
-        rescue => e
-          Facet.log_error(e, "parked request")
-          pr.parked = false
-        end
-        if pr.parked
-          @parked << pr
-          next
-        end
-        c = pr.conn
-        c.parked = false
-        next unless live?(c)
-        resp = pr.response
-        out = c.out
-        if out.empty? && c.out_off == 0
-          out = @http_out
-          out.clear
-          out.force_encoding(Encoding::UTF_8)
-          c.out = out
-        end
-        if resp
-          st = resp.stream
-          unless st.nil?
-            # A streamed body (as in process): what the connection holds waits.
-            stream_start(c, st, resp, pr.req, pr.keep, out)
-            flush(c)
-            next
-          end
-          write_response(out, pr.req, resp, pr.keep)
-        else
-          error_to(out, 500)
-          c.closing = true
-        end
-        c.closing = true unless pr.keep
-        pending = c.inbuf
-        if c.closing || pending.empty?
-          flush(c)
-        else
-          c.inbuf = Connection::NO_INPUT
-          process(c, pending)
-        end
-      end
-      list.clear
     end
 
     #: (Facet::Connection) -> void
@@ -1703,7 +1526,7 @@ module Facet
       idle = ConnList.new
       @conns.each_value do |c|
         if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
-           !c.closing && !c.paused && !c.parked && !c.write_wait && idle.size < count
+           !c.closing && !c.paused && !c.write_wait && idle.size < count
           idle.push(c)
         end
       end

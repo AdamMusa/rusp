@@ -121,14 +121,7 @@ module Facet
          again within tens of microseconds, and the worker's other
          connections wait with it. This one sleeps 25 us, doubling up to
          1 ms, until the timeout (`arg`, in ms) has passed. */
-      /* Set while a request runs that the event loop can park
-         (EventLoop#run_parkable): a busy lock is answered at once
-         (SQLITE_BUSY), and Statement#step parks the request instead of
-         sleeping with the whole loop. */
-      static int facet_sq_nowait_v = 0;
-      long facet_sq_nowait(long on) { facet_sq_nowait_v = (int)on; return 0; }
       static int facet_sq_busy_wait(void *arg, int count) {
-        if (facet_sq_nowait_v) return 0;
         long limit = (long)(intptr_t)arg * 1000;
         long spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (long)(count - 6) * 1000L;
         long d = count < 6 ? (25L << count) : 1000L;
@@ -332,7 +325,6 @@ module Facet
     ffi_func :facet_sq_changes, [:long], :long
     ffi_func :facet_sq_last_insert_rowid, [:long], :long
     ffi_func :facet_sq_autocommit, [:long], :long
-    ffi_func :facet_sq_nowait, [:long], :long
     ffi_func :facet_sq_prepare, [:long, :str, :long], :long
     ffi_func :facet_sq_step, [:long], :long
     ffi_func :facet_sq_reset, [:long], :long
@@ -521,37 +513,6 @@ module Facet
         rc = SQLite.facet_sq_step(@handle)
         return true if rc == ROW
         return false if rc == DONE
-        return park_step(rc) if (rc & 0xff) == 5 && $facet_parking && parkable?
-        SQLite.facet_sq_reset(@handle)
-        @busy = false
-        raise @db.error(rc)
-      end
-
-      # Only a statement that SQLite lets one retry as it is: outside an
-      # explicit transaction (BEGIN IMMEDIATE itself, or a write in
-      # autocommit, which SQLite undid whole when it answered BUSY).
-      #: () -> bool
-      def parkable?
-        d = @db
-        !d.nil? && d.autocommit?
-      end
-
-      # Another connection holds the write lock: the request waits parked
-      # (Facet.park: the event loop serves its other connections and
-      # resumes this one on its next pass) instead of sleeping with the
-      # whole loop, then steps again; after the busy timeout (5 s) the
-      # BusyError is raised as before.
-      #: (Integer) -> bool
-      def park_step(rc)
-        deadline = Native.facet_now_ms + 5000
-        while true
-          SQLite.facet_sq_reset(@handle)
-          Facet.park
-          rc = SQLite.facet_sq_step(@handle)
-          return true if rc == ROW
-          return false if rc == DONE
-          break unless (rc & 0xff) == 5 && $facet_parking && Native.facet_now_ms < deadline
-        end
         SQLite.facet_sq_reset(@handle)
         @busy = false
         raise @db.error(rc)
