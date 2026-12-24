@@ -17,7 +17,9 @@ ROOT = File.expand_path("../..", __dir__)
 DIR = File.join(ROOT, "build/fuzz/image")
 ITERS = (ENV["FUZZ_IMAGE_ITERS"] || 200_000).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-SLOW_MS = (ENV["FUZZ_IMAGE_SLOW_MS"] || 3000).to_i
+# (under ASan a budgeted 400 MB allocation alone takes seconds to zero: an
+# optimized build decodes the slowest inputs found so far in 0.2 s)
+SLOW_MS = (ENV["FUZZ_IMAGE_SLOW_MS"] || 10_000).to_i
 $stdout.sync = true
 FileUtils.mkdir_p(File.join(DIR, "seeds"))
 FileUtils.rm_f(Dir.glob(File.join(DIR, "seeds/*")))
