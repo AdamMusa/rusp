@@ -110,6 +110,31 @@ class CliTest < Minitest::Test
     assert_match "wrong master key", out
   end
 
+  # facet console: IRB on Fluxpinel with the app's models (skipped where
+  # Fluxpinel is not built).
+  def test_e3_console
+    spinel = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
+    interp = ENV["FACET_INTERPRETER"] || File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel")
+    skip "Fluxpinel is not built" unless File.exist?(interp)
+    env = { "FACET_SKIP_SPINEL_CHECK" => "1", "DATABASE_PATH" => File.join(WORK, "console.sqlite3") }
+    console = lambda do |input, *args|
+      out, st = Open3.capture2e(env, FACET, "console", *args, stdin_data: input, chdir: APP)
+      assert st.success?, out
+      out
+    end
+    out = console.call("Facet.migrate!\nProduct.create!(name: \"Kept\", price: 2).name\nProduct.count\n")
+    assert_match "Loading development environment", out
+    assert_match(/"Kept"\nProduct.count\n1\n/, out)
+    out = console.call("Product.create!(name: \"Gone\", price: 1)\nProduct.where(name: \"Gone\").count\n" \
+                       "app.get \"/products\"\napp.body.include?(\"Gone\")\n", "--sandbox")
+    assert_match "rolled back on exit", out
+    assert_match(/count\n1\n/, out)
+    assert_match(%r{app.get "/products"\n200\n}, out)
+    assert_match(/include\?\("Gone"\)\ntrue/, out)
+    out = console.call("Product.pluck(:name)\n", "-e", "development")
+    assert_match(/\["Kept"\]/, out) # the sandboxed row was rolled back
+  end
+
   def test_f_destroy
     facet("destroy", "job", "Restock")
     facet("destroy", "scaffold", "Product")
