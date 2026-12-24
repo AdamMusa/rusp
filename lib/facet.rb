@@ -230,6 +230,16 @@ module Facet
     exit(1)
   end
 
+  # The secret's warnings and the "listening on" line: logged by the
+  # master once its first worker is forked (Supervisor#run), or before a
+  # lone process starts serving.
+  def self.boot_log(cfg)
+    Facet.check_secret
+    log("Facet #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+        "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)")
+    $stdout.flush
+  end
+
   def self.run(port: nil, host: nil)
     cfg = CONFIG
     # A single-loop worker needs one OS thread, not one per core: re-exec
@@ -254,7 +264,16 @@ module Facet
       log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with FACET_WEBSOCKETS=1 facet build")
       exit(1)
     end
-    Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    # About to serve: settle the secret now (every worker shares it), and
+    # log its warnings with the boot line once the first worker is forked
+    # (boot_log): the first log line costs ~0.5 ms (local time zone, the
+    # secrets filter) that need not delay the first response.
+    serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    if serving
+      Facet.secret
+    else
+      Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    end
     if ARGV.include?("routes")
       puts APP.routes_table
       return
@@ -293,12 +312,9 @@ module Facet
     end
     cfg.workers = Native.facet_ncpu if cfg.workers < 0
     cfg.threads = Native.facet_ncpu if cfg.threads <= 0
-    threads = cfg.threads
-    log("Facet #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
-        "(#{[cfg.workers, 1].max} worker(s) x #{threads} event loops, #{APP.router.routes.size} routes)")
-    $stdout.flush
     install_signal_handlers
     if cfg.workers <= 0
+      boot_log(cfg)
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run

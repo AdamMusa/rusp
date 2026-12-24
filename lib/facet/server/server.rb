@@ -2028,6 +2028,7 @@ module Facet
       first = @on_demand ? [@cfg.min_workers, 1].max : n
       first.times { |i| spawn(i) }
       @grown_at = Native.facet_now_ms
+      Facet.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
       backoff = {}
