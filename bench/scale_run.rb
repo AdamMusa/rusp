@@ -82,6 +82,10 @@ PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/h
 HTTP_SERVERS = [
   { name: "Facet", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
     env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  # The same with elastic workers off (every worker accepts; no idle
+  # connections passed between workers).
+  { name: "Facet-static", cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
+    env: { "PORT" => PLO.to_s, "FACET_PORTS" => PORTS, "FACET_WORKERS" => "8", "FACET_ELASTIC" => "0", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   { name: "C", cmd: [File.join(BIN, "c-kqueue")] },
   { name: "Rust", cmd: [File.join(BIN, "rust-actix")] },
   { name: "Go", cmd: [File.join(BIN, "go-fasthttp")] },
