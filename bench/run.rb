@@ -17,6 +17,7 @@
 require "socket"
 require "timeout"
 require_relative "bench_lock"
+require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 STARTED = []
@@ -118,6 +119,7 @@ SERVERS.each do |s|
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 0.5)
   idle_rss = rss_mb(tree(pid))
+  idle_fp = Mem.footprint_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
       pids = tree(pid)
@@ -139,6 +141,7 @@ SERVERS.each do |s|
     end
   end
   busy_rss = rss_mb(tree(pid))
+  busy_fp = Mem.footprint_mb(tree(pid))
   Process.kill("TERM", pid)
   begin
     Timeout.timeout(5) { Process.wait(pid) }
@@ -150,6 +153,8 @@ SERVERS.each do |s|
   s[:startup_ms] = startup_ms
   s[:idle_rss] = idle_rss
   s[:busy_rss] = busy_rss
+  s[:idle_fp] = idle_fp
+  s[:busy_fp] = busy_fp
   s[:size_mb] = s[:dir] ? IO.popen(["du", "-sk", s[:dir]], &:read).to_i / 1024.0 : File.size(s[:file]) / 1024.0 / 1024.0
 end
 
@@ -177,10 +182,13 @@ File.open(OUT, "w") do |f|
   end
   f.puts "## Footprint"
   f.puts
-  f.puts "| Server | Binary | Startup to first accept | RSS idle | RSS under load |"
-  f.puts "|---|--:|--:|--:|--:|"
+  f.puts "RSS sums every process of the server (shared pages once per process); footprint is macOS phys_footprint, " \
+         "the private dirty + compressed memory each process is charged for (bench/mem.rb)."
+  f.puts
+  f.puts "| Server | Binary | Startup to first accept | RSS idle | RSS under load | Footprint idle | Footprint under load |"
+  f.puts "|---|--:|--:|--:|--:|--:|--:|"
   SERVERS.each do |s|
-    f.puts format("| %s | %.1f MB | %d ms | %.1f MB | %.1f MB |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss])
+    f.puts format("| %s | %.1f MB | %d ms | %.1f MB | %.1f MB | %.1f MB | %.1f MB |", s[:name], s[:size_mb], s[:startup_ms], s[:idle_rss], s[:busy_rss], s[:idle_fp], s[:busy_fp])
   end
   errs = rows.sum { |r| r[:errors] }
   f.puts

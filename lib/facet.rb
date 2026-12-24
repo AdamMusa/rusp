@@ -5,6 +5,7 @@ require_relative "facet/crypto/digest"
 require_relative "facet/crypto/secure_random"
 require_relative "facet/support/json"
 require_relative "facet/server/native"
+require_relative "facet/server/memory" # the runtime's memory defaults, footprint reading
 require_relative "facet/server/params"
 require_relative "facet/controller/uploads"
 require_relative "facet/crypto/aes_gcm"

@@ -3,7 +3,7 @@ module Facet
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
-                  :shutdown_grace_ms
+                  :shutdown_grace_ms, :recycle_mb, :recycle_idle_s
 
     def initialize
       @host = ENV["HOST"] || "127.0.0.1"
@@ -21,6 +21,14 @@ module Facet
       @max_body_bytes = env_i("FACET_MAX_BODY_BYTES", 8 * 1024 * 1024)
       @max_connections = env_i("FACET_MAX_CONNECTIONS", 100_000)
       @shutdown_grace_ms = env_i("FACET_SHUTDOWN_GRACE_MS", 10_000)
+      # Memory release (docs/performance-memory.md): a supervised worker
+      # that has answered nothing for FACET_RECYCLE_IDLE_S seconds, holds
+      # no connection, and whose footprint has grown FACET_RECYCLE_MB past
+      # what it started with exits and is replaced by a fresh fork of the
+      # master. The allocator keeps a burst's pages (macOS returns none of
+      # them); a new process starts from the shared, booted image. 0 = off.
+      @recycle_mb = env_i("FACET_RECYCLE_MB", 4)
+      @recycle_idle_s = env_i("FACET_RECYCLE_IDLE_S", 10)
     end
 
     #: (String, Integer) -> Integer
@@ -192,6 +200,14 @@ module Facet
       @date_sec = Time.now.to_i
       @worked = false # requests answered in the current second
       @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
+      @quiet_secs = 0 # whole seconds without a request
+      # Recycling (Config#recycle_mb): supervised single-loop workers only,
+      # staggered by slot so that the workers of an idle server are never
+      # all being replaced at once.
+      slot = $facet_hub_slot
+      @recycle_at = config.workers > 0 && config.threads == 1 && config.recycle_mb > 0 && slot >= 0 && slot < config.workers ? config.recycle_idle_s + slot : 0
+      @recycle_kb = config.recycle_mb * 1024
+      @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
       @next_sweep = 0
       @accepting = true
@@ -534,6 +550,7 @@ module Facet
         @date_sec = sec
         @date = EventLoop.date_lines
         @app.tick(sec) # once a second: maintenance mode (facet/support/maintenance)
+        @quiet_secs = @worked ? 0 : @quiet_secs + 1
         if @worked
           @worked = false
           @release_step = 3
@@ -552,6 +569,7 @@ module Facet
           @release_step = 0
           Native.facet_malloc_release
         end
+        recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
       end
       if @accepting && Facet.stopping?
         @accepting = false
@@ -599,6 +617,20 @@ module Facet
         end
       end
       doomed.each { |c| close(c) }
+    end
+
+    # Quiet, no connection, and grown past its start: stop accepting and let
+    # serve_forever return; the worker exits with Memory::RECYCLE_STATUS and
+    # the supervisor forks its replacement at once (see Config#recycle_mb).
+    def recycle_check(now)
+      return if @conns.size > (@hub ? 1 : 0)
+      kb = Memory.footprint_kb
+      return if kb < 0 || kb - @base_kb < @recycle_kb
+      Facet.log("worker #{$facet_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB at start; a fresh fork replaces it")
+      $facet_recycled = true
+      @accepting = false
+      Native.facet_watch(@pfd, @lfd, 4)
+      @drain_deadline = now
     end
 
     # ---- WebSockets ----------------------------------------------------------------
@@ -1317,6 +1349,10 @@ module Facet
           next if idx.nil?
           hub_gone(idx, pid)
           next if Facet.stopping?
+          if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RECYCLE_STATUS
+            spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
+            next
+          end
           lived = Native.facet_now_ms - @starts[idx]
           delay = lived < 1000 ? [(backoff[idx] || 50) * 2, 5000].min : 50
           backoff[idx] = delay
@@ -1421,7 +1457,7 @@ module Facet
           Server.new(app, lfd, cfg).run
         end
         Facet.child_exiting
-        exit!(0)
+        exit!($facet_recycled ? Memory::RECYCLE_STATUS : 0)
       end
       @children[pid] = idx
       @starts[idx] = Native.facet_now_ms

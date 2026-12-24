@@ -9,6 +9,7 @@
 require "socket"
 require "timeout"
 require_relative "bench_lock"
+require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -141,12 +142,14 @@ SERVERS.each do |s|
   # (s[:settle]: a VM whose RSS is still falling after boot is measured once it has settled.)
   sleep(s[:settle] || 1)
   r[:idle] = settled_rss(pid)
+  r[:idle_fp] = Mem.footprint_mb(tree(pid))
   # Let client ports in TIME_WAIT expire first (macOS has ~16k ephemeral ports).
   sleep 1 while `netstat -an -p tcp 2>/dev/null`.scan(/TIME_WAIT/).size > 2000
   hold = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", "-mode", "hold", "-n", HOLD.to_s, "-d", "12s"], err: [:child, :out])
   Timeout.timeout(120) { sleep 0.2 until (hold.gets.to_s.include?("holding")) }
   sleep 1
   r[:held] = settled_rss(pid)
+  r[:held_fp] = Mem.footprint_mb(tree(pid))
   r[:per_conn_kb] = (r[:held] - r[:idle]) * 1024.0 / HOLD
   $stderr.puts format("%-26s %d conns: %.1f MB (%.1f KB/conn)", s[:name], HOLD, r[:held], r[:per_conn_kb])
   hold.read
@@ -175,14 +178,14 @@ File.open(OUT, "w") do |f|
          "#{LOAD_BEFORE} at the start, #{`sysctl -n vm.loadavg 2>/dev/null`.strip} at the end (other work on the machine skews " \
          "throughput far more than CPU per message)."
   f.puts
-  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket |"
-  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+  f.puts "| Server | Echo msg/s (64 clients) | Echo p99 | Echo CPU µs/msg | Fan-out/s, 100 subs | Fan-out/s, 1,000 subs | Fan-out p99, 1,000 subs | Fan-out/s, 1,000 subs, 64 in flight | CPU µs/delivery | RSS idle | RSS with #{fmt.(HOLD)} sockets | KB per socket | Footprint idle | Footprint with #{fmt.(HOLD)} sockets |"
+  f.puts "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
   SERVERS.each do |s|
     r = rows[s[:name]]
     rate = ->(c) { c[:rate] < 0 ? "failed" : fmt.(c[:rate]) }
     us = ->(c, f2) { c[:us] < 0 ? "failed" : format(f2, c[:us]) }
     f.puts "| #{s[:name]} | #{rate.(r["echo"])} | #{r["echo"][:p99]} | #{us.(r["echo"], "%.1f")} | #{rate.(r["fan100"])} | #{rate.(r["fan1000"])} | " \
-           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{us.(r["fan1000w"], "%.2f")} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} |"
+           "#{r["fan1000"][:p99]} | #{rate.(r["fan1000w"])} | #{us.(r["fan1000w"], "%.2f")} | #{format("%.1f MB", r[:idle])} | #{format("%.1f MB", r[:held])} | #{format("%.1f", r[:per_conn_kb])} | #{format("%.1f MB", r[:idle_fp].to_f)} | #{format("%.1f MB", r[:held_fp].to_f)} |"
   end
 end
 puts File.read(OUT)
