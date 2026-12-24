@@ -909,8 +909,10 @@ module Facet
       idle = now - c.last_ms
       if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         # Slow consumers: a socket that has not drained for the write
-        # timeout, or whose queue passed 8 MB, is cut loose.
-        return (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
+        # timeout, or whose queue passed 8 MB, is cut loose. (Only a
+        # socket waiting to write can be either: an idle one costs one
+        # field read here, not a look at its buffer.)
+        return c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
       end
       return idle > @cfg.write_timeout_ms if c.write_wait
       return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
