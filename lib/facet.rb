@@ -4,6 +4,7 @@ require_relative "facet/crypto/base64"
 require_relative "facet/crypto/digest"
 require_relative "facet/crypto/secure_random"
 require_relative "facet/support/json"
+require_relative "facet/support/rails_compat"
 require_relative "facet/server/native"
 require_relative "facet/server/memory" # the runtime's memory defaults, footprint reading
 require_relative "facet/server/params"

@@ -1,0 +1,49 @@
+<turbo-frame id="edit_<%= @message.dom_key %>">
+  <div class="message__body position-relative" data-controller="scroll-into-view">
+    <div class="message__body-content message__body-content--editing gap">
+      <% if @message.attachment? %>
+        <%== attachment_presentation(@message) %>
+
+        <div class="message__edit-btns flex align-center justify-space-between gap full-width pad-block-start-half">
+          <button class="btn btn--negative center margin-block-end" type="submit" form="delete_form_<%= @message.dom_key %>" data-turbo-confirm="Are you sure you want to delete this message?">
+            <%= img("trash.svg") %>
+            <span class="for-screen-reader">Delete message</span>
+          </button>
+        </div>
+      <% else %>
+        <div class="composer--edit composer--rich-text">
+          <form id="form_<%= @message.dom_key %>" data-controller="form" data-action="lexxy:file-accept->form#preventAttachment keydown.esc->form#cancel keydown.ctrl+enter->form#submit:prevent keydown.meta+enter->form#submit:prevent" action="/rooms/<%= @room.id %>/messages/<%= @message.id %>" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+            <div class="full-width input input--actor min-width fill-white">
+              <lexxy-editor rows="1" class="input lexxy-content" aria-multiline="true" aria-label="Edit message" autofocus="autofocus" permitted-attachment-types="application/vnd.campfire.mention application/vnd.actiontext.opengraph-embed" data-action="lexxy:change-&gt;typing-notifications#start keydown-&gt;composer#submitByKeyboard:capture" id="message_body_<%= @message.id %>" name="message[body]" value="<%= editable_body(@message) %>">
+                <lexxy-prompt trigger="@" name="mention" src="/autocompletable/users?room_id=<%= @room.id %>" remote-filtering="true" empty-results="No matches"></lexxy-prompt>
+              </lexxy-editor>
+            </div>
+
+            <a data-form-target="cancel" hidden="hidden" href="/rooms/<%= @room.id %>/messages/<%= @message.id %>">Close editor and discard changes</a>
+
+            <div class="message__edit-btns flex align-center justify-space-between gap full-width pad-block-start-half">
+              <button name="button" type="submit" class="btn btn--reversed">
+                <%= img("check.svg") %>
+                <span class="for-screen-reader">Save changes</span>
+              </button>
+
+              <button class="btn btn--negative" type="submit" form="delete_form_<%= @message.dom_key %>" data-turbo-confirm="Are you sure you want to delete this message?">
+                <%= img("trash.svg") %>
+                <span class="for-screen-reader">Delete message</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      <% end %>
+    </div>
+
+    <div class="message__actions flex flex-wrap">
+      <a class="message__action-btn message__edit-close-btn txt-small btn btn--borderless" href="/rooms/<%= @room.id %>/messages/<%= @message.id %>">
+        <%= img("remove.svg", nil, "colorize--black") %>
+        <span class="for-screen-reader">Close editor and discard changes</span>
+      </a>
+    </div>
+
+    <form id="delete_form_<%= @message.dom_key %>" data-turbo-frame="edit_<%= @message.dom_key %>" action="/rooms/<%= @message.room_id %>/messages/<%= @message.id %>" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="delete" autocomplete="off" /></form>
+  </div>
+</turbo-frame>

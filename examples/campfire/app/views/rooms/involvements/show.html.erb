@@ -1,0 +1,3 @@
+<turbo-frame data-controller="turbo-frame" data-action="notifications:ready@window-&gt;turbo-frame#load" data-turbo-frame-url-param="/rooms/<%= @room.id %>/involvement" id="<%= @room.dom("involvement") %>">
+  <%= involvement_button(@room, @involvement) %>
+</turbo-frame>

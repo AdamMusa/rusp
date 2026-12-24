@@ -1,0 +1,54 @@
+# Facet::RailsCompat against tokens Rails itself makes: PBKDF2-HMAC-SHA256
+# (RFC 7914's vector), and a signed id, a signed cookie, a turbo-rails
+# stream name and a signed GlobalID made by Rails 8.1 (ActiveSupport
+# MessageVerifier) under SECRET_KEY_BASE = "0123456789abcdef" * 8.
+class RailsCompatTest < Facet::TestCase
+  SECRET = "0123456789abcdef" * 8
+  SID = "eyJfcmFpbHMiOnsiZGF0YSI6NDIsInB1ciI6InVzZXIvYXZhdGFyIn19--d88a50dc8ac4631883ed5771a9a1be61de599f7ebf36114b3e806ea4c54cfcb8"
+  COOKIE = "eyJfcmFpbHMiOnsibWVzc2FnZSI6IkluUnZhekV5TXlJPSIsImV4cCI6IjIwOTktMDEtMDFUMDA6MDA6MDAuMDAwWiIsInB1ciI6ImNvb2tpZS5zZXNzaW9uX3Rva2VuIn19--cb6ca72b42f97aba95459c548c2cc9320e04db99"
+  STREAM = "InJvb21zIg==--9c54584bdecc68fb9832120bbc8dee2525334759d93c48d3013e64166894e135"
+  SGID = "eyJfcmFpbHMiOnsiZGF0YSI6ImdpZDovL2NhbXBmaXJlL1VzZXIvNyIsInB1ciI6ImF0dGFjaGFibGUifX0=--5d9456d5229b0e10db8442275feab5ccbab3be30"
+
+  def setup
+    ENV["SECRET_KEY_BASE"] = SECRET
+    Facet::RailsCompat.enable!("campfire")
+  end
+
+  def teardown
+    Facet::RailsCompat.enable!("")
+    ENV.delete("SECRET_KEY_BASE")
+  end
+
+  def test_pbkdf2_sha256_two_blocks
+    dk = Facet::RailsCompat.pbkdf2_sha256("passwd", "salt", 1, 64)
+    assert_equal "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783", Digest.hex(dk)
+  end
+
+  def test_signed_id_matches_rails
+    assert_equal SID, Facet::RailsCompat.signed_id("User", 42, "avatar", 0)
+    assert_equal 42, Facet::RailsCompat.verify_signed_id("User", SID, "avatar")
+    assert_nil Facet::RailsCompat.verify_signed_id("User", SID, "transfer")
+    assert_nil Facet::RailsCompat.verify_signed_id("User", SID.sub("--d8", "--d9"), "avatar")
+  end
+
+  def test_signed_cookie_verifies_and_round_trips
+    assert_equal "tok123", Facet::RailsCompat.verify_cookie("session_token", COOKIE)
+    assert_nil Facet::RailsCompat.verify_cookie("other", COOKIE)
+    made = Facet::RailsCompat.sign_cookie("session_token", "abc", 3600)
+    assert_equal "abc", Facet::RailsCompat.verify_cookie("session_token", made)
+    expired = Facet::RailsCompat.sign_cookie("session_token", "abc", -10)
+    assert_equal "abc", Facet::RailsCompat.verify_cookie("session_token", Facet::RailsCompat.sign_cookie("session_token", "abc", 0))
+    assert_nil Facet::RailsCompat.verify_cookie("session_token", expired.sub("--", "-x-")) # tampered
+  end
+
+  def test_stream_names_and_global_ids
+    assert_equal STREAM, Facet::RailsCompat.sign_stream("rooms")
+    assert_equal "rooms", Facet::RailsCompat.verify_stream(STREAM)
+    assert_equal SGID, Facet::RailsCompat.sgid("User", 7, "attachable")
+    ref = Facet::RailsCompat.locate_sgid(SGID, "attachable")
+    assert_equal ["User", 7], ref
+    assert_nil Facet::RailsCompat.locate_sgid(SGID, "other")
+    assert_equal "Z2lkOi8vY2FtcGZpcmUvUm9vbXM6Ok9wZW4vNQ", Facet::RailsCompat.gid_param("Rooms::Open", 5)
+    assert_equal ["Rooms::Open", 5], Facet::RailsCompat.parse_gid("Z2lkOi8vY2FtcGZpcmUvUm9vbXM6Ok9wZW4vNQ")
+  end
+end

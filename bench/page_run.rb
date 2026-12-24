@@ -311,11 +311,11 @@ servers.each do |s|
   r[:idle_fp] = Mem.footprint_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
-      c0 = cpu_seconds(tree(pid))
+      c0 = Mem.cpu_total(pid)[0]
       d0 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
                       "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
-      c1 = cpu_seconds(tree(pid))
+      c1 = Mem.cpu_total(pid)[0]
       d1 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
       raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m

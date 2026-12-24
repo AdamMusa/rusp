@@ -363,11 +363,14 @@ module Facet
       @cookies = nil
       @session = nil
       @flash = nil
+      @facet_page_key = nil
+      @facet_page_version = 0
       Facet.request_begin(request.get?) # (an exception skips request_done: the next request_begin closes up)
       # No rescue_from for this route: no rescue frame either (the app's
       # dispatch maps exceptions to error responses).
       if route.rescues.empty?
         facet_run(request, route)
+        facet_page_store unless @facet_page_key.nil?
         facet_finalize
         Facet.request_done
         return @response
@@ -384,7 +387,9 @@ module Facet
         @performed = false
         facet_rescue(route.rescue_ids[i], e)
         head(:internal_server_error) unless @performed
+        @facet_page_key = nil
       end
+      facet_page_store unless @facet_page_key.nil?
       facet_finalize
       Facet.request_done
       @response
@@ -433,11 +438,18 @@ module Facet
       end
       return if @performed
       # Implicit render, as in Rails: posts#index renders posts/index.
-      if facet_view?(@controller_path + "/" + @action_name)
-        render(@action_name)
+      vn = route.view_name
+      if facet_view?(vn)
+        render(vn)
       else
         head(:no_content)
       end
+    end
+
+    # Keeps a cache_page response (facet/controller/page_cache, loaded with
+    # the database layer, replaces this).
+    def facet_page_store
+      @facet_page_key = nil
     end
 
     # The callback chain of a route with around_action callbacks, from
@@ -530,6 +542,30 @@ module Facet
       end
       out << "}"
       nil
+    end
+
+    # `render json: x` as `facet build` writes it (gen_render_json): what
+    # render does for exactly that call, without its fourteen keyword
+    # parameters (a Hash for **rest and boxed defaults on every call).
+    def facet_render_json(json)
+      # (render's own rules: partials inside a template; json: nil renders the template)
+      return render(json: json) if @rendering_view || json.nil?
+      raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
+      r = @response
+      r.status = 200
+      sc = @request.facet_scratch
+      if json.is_a?(String)
+        r.body = json.to_s # (to_s: the branch is typed for whatever an app passes)
+      elsif sc
+        sc.clear
+        facet_json_into(sc, json)
+        r.facet_scratch_body(sc)
+      else
+        r.body = facet_json_body(json)
+      end
+      r.content_type = "application/json; charset=utf-8"
+      @performed = true
+      r
     end
 
     # render :new, status: :unprocessable_entity

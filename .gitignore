@@ -14,3 +14,6 @@ bench/*/_build/
 bench/*/deps/
 bench/bun-runtime/node_modules/
 bench/crud/work-*.sqlite3*
+
+# Basecamp Campfire ports and the verification harness, cloned by hand (bench/campfire/README.md)
+bench/campfire-ports/
