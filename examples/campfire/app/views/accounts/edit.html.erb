@@ -1,0 +1,105 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back_to_last_room_visited %>
+  </div>
+
+  <% if current_user.administrator? %>
+    <div class="flex align-center gap flex-item-justify-end">
+      <a class="btn" style="view-transition-name: chat-bots" href="/account/bots">
+        <%= img("bot.svg", 20) %>
+        <span class="for-screen-reader">Set up chat bots</span>
+      </a>
+
+      <a class="btn" style="view-transition-name: custom-styles" href="/account/custom_styles/edit">
+        <%= img("art.svg", 20) %>
+        <span class="for-screen-reader">Custom styles</span>
+      </a>
+    </div>
+  <% end %>
+<% end %>
+
+<section class="panel txt-align-center flex flex-column gap" style="view-transition-name: account-settings">
+  <% if current_user.can_administer? %>
+    <div class="align-center center avatar__form gap" data-controller="upload-preview">
+      <form class="txt--medium" data-controller="form" enctype="multipart/form-data" action="/account" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+        <label class="btn input--file">
+          <%= img("camera.svg", 20) %>
+          <input class="input" accept="image/*" data-action="upload-preview#previewImage change->form#submit" type="file" name="account[logo]" id="account_logo" />
+          <span class="for-screen-reader">Upload logo</span>
+        </label>
+      </form>
+
+      <form data-controller="form" enctype="multipart/form-data" action="/account" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+        <label class="btn avatar input--file account-logo txt-xx-large">
+          <img role="presentation" data-upload-preview-target="image" src="<%= fresh_account_logo_path %>" width="48" height="48" />
+          <input class="input" accept="image/*" data-action="upload-preview#previewImage change->form#submit" type="file" name="account[logo]" id="account_logo" />
+          <span class="for-screen-reader">Upload logo</span>
+        </label>
+      </form>
+
+      <% if account_logo? %>
+        <%= button_form("/account/logo", img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete logo</span>", method: "delete", klass: "btn btn--negative txt-small avatar__delete-btn") %>
+      <% end %>
+    </div>
+
+    <form data-controller="form" class="flex flex-column gap" action="/account" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+      <div class="flex align-center gap">
+        <%= translation_button("account_name") %>
+
+        <label class="flex align-center gap flex-item-grow">
+          <input class="input txt-large" autocomplete="off" placeholder="Name this account" autofocus="autofocus" data-action="keydown.enter->form#submit" type="text" value="<%= @account.name %>" name="account[name]" id="account_name" />
+        </label>
+
+        <button class="btn btn--reversed center" type="submit">
+          <%= img("check.svg", 20) %>
+          <span class="for-screen-reader">Save changes</span>
+        </button>
+      </div>
+    </form>
+
+    <div class="margin-block-start pad-block pad-inline-double fill-shade border-radius">
+      <form data-controller="form" class="flex align-center gap center" action="/account" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" />
+        <div class="flex-item-grow flex align-center gap txt-align-start">
+          <%= img("crown.svg", 18, "colorize--black") %> Must be admin to create new rooms
+        </div>
+        <input value="<%= !@account.restrict_room_creation_to_administrators? %>" autocomplete="off" type="hidden" name="account[settings][restrict_room_creation_to_administrators]" id="account_settings_restrict_room_creation_to_administrators" />
+
+        <label class="switch">
+          <input type="checkbox"
+                class="switch__input"
+                <%= @account.restrict_room_creation_to_administrators? ? "checked" : "" %>
+                data-action="change->form#submit">
+          <span class="switch__btn round"></span>
+          <span class="for-screen-reader">
+            Must be admin to create new rooms
+          </span>
+        </label>
+      </form>
+    </div>
+  <% else %>
+    <%= account_logo_tag("txt-xx-large center") %>
+    <h1 class="flex-item-grow txt-x-large"><%= @account.name %></h1>
+  <% end %>
+
+  <div class="margin-block pad-inline pad-block-start fill-shade border-radius">
+    <%= render "accounts/invite" %>
+
+    <hr class="margin-block separator full-width" style="--border-style: solid">
+
+    <menu class="flex flex-column gap margin-none pad">
+      <turbo-frame id="account_users">
+        <% @administrators.each do |user| %><%= render "accounts/user", user: user %><% end %>
+
+        <% if !@administrators.empty? && !@members.empty? %>
+          <hr class="separator full-width" style="--border-style: solid">
+        <% end %>
+
+        <% @members.each do |user| %><%= render "accounts/user", user: user %><% end %>
+      </turbo-frame>
+    </menu>
+  </div>
+</section>
+
+<% content_for :footer do %>
+  <div class="txt-align-center center margin-block-double txt-subtle">Campfire&trade; version <%= version_badge %></div>
+<% end %>

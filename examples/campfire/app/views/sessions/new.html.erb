@@ -1,0 +1,36 @@
+<% content_for :head do %><meta name="turbo-visit-control" content="reload"><% end %>
+
+<section class="txt-align-center">
+  <div class="panel <%= flash[:alert] ? "shake" : "" %>">
+    <%= account_logo_tag("center margin-block-end txt-xx-large") %>
+
+    <form class="flex flex-column gap" action="/session" accept-charset="UTF-8" method="post">
+      <fieldset class="flex flex-column gap center-block upad">
+        <legend class="txt-large txt-align-center"><strong><%= current_account.nil? ? "Campfire" : current_account.name %></strong></legend>
+
+        <div class="flex align-center gap">
+          <%= translation_button("email_address") %>
+          <label class="flex align-center gap input input--actor txt-large">
+            <input required="required" class="input" autofocus="autofocus" autocomplete="username" placeholder="Enter your email address" value="<%= params[:email_address] %>" type="email" name="email_address" id="email_address" />
+            <%= img("email.svg", 24, "colorize--black") %>
+          </label>
+        </div>
+
+        <div class="flex align-center gap">
+          <%= translation_button("password") %>
+          <label class="flex align-center gap input input--actor txt-large">
+            <input required="required" class="input" autocomplete="current-password" placeholder="Enter your password" maxlength="72" size="72" type="password" name="password" id="password" />
+            <%= img("password.svg", 24, "colorize--black") %>
+          </label>
+        </div>
+
+        <button name="log_in" type="submit" class="btn btn--reversed center txt-large">
+          <%= img("arrow-right.svg") %>
+          <span class="for-screen-reader">Go</span>
+        </button>
+      </fieldset>
+    </form>
+  </div>
+
+  <%= render "accounts/help_contact" %>
+</section>

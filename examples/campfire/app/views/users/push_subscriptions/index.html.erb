@@ -1,0 +1,24 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back_to_last_room_visited %>
+  </div>
+<% end %>
+
+<section class="panel panel--wide flex flex-column gap">
+  <h1 class="txt-align-center txt-large margin-none">Push Notification Subscriptions</h1>
+  <div class="pad-inline fill-shade border-radius" id="push_subscriptions">
+    <menu class="pad flex flex-column gap">
+      <% @push_subscriptions.each do |s| %>
+        <li class="flex flex-column margin-none membership-item">
+          <span class="overflow-ellipsis txt-primary txt-undecorated"><strong><%= s.user_agent %></strong><br></span>
+          <span class="flex align-start gap txt-small">
+            <span><%= s.endpoint %></span>
+            <span class="flex align-center gap">
+              <%= button_form("/users/me/push_subscriptions/" + s.id.to_s, img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete subscription</span>", method: "delete", klass: "btn btn--negative") %>
+            </span>
+          </span>
+        </li>
+      <% end %>
+    </menu>
+  </div>
+</section>

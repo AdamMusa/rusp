@@ -1,0 +1,13 @@
+<% @users.each do |user| %>
+<lexxy-prompt-item search="<%= user.name %>" sgid="<%= user.attachable_sgid %>">
+  <template type="menu">
+    <span class="autocomplete__item flex align-center gap unpad">
+      <%= avatar_tag(user) %>
+      <span class="autocompletable__name"><%= user.name %></span>
+    </span>
+  </template>
+  <template type="editor">
+    <span class="mention" sgid="<%= user.attachable_sgid %>"><%= avatar_tag(user) %> <%= user.name %></span>
+  </template>
+</lexxy-prompt-item>
+<% end %>

@@ -92,6 +92,7 @@ module Facet
       extern const char *sqlite3_column_decltype(sqlite3_stmt *, int);
       extern int sqlite3_stmt_readonly(sqlite3_stmt *);
       extern int sqlite3_changes(sqlite3 *);
+      extern facet_sq_i64 sqlite3_total_changes64(sqlite3 *);
       extern facet_sq_i64 sqlite3_last_insert_rowid(sqlite3 *);
       extern int sqlite3_errcode(sqlite3 *);
       extern int sqlite3_extended_errcode(sqlite3 *);
@@ -138,6 +139,45 @@ module Facet
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
       long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
+      /* The writers' queue (DB.transaction): an flock on PATH, opened once
+         per process (a forked worker opens its own: flock belongs to the
+         open file, which a fork would share). on=1 waits for it, 0 frees it. */
+      #include <sys/file.h>
+      #include <fcntl.h>
+      #include <errno.h>
+      static long facet_sq_wl_fd = -1;
+      static long facet_sq_wl_pid = 0;
+      long facet_sq_wlock(const char *path, long on) {
+        long pid = (long)getpid();
+        if (facet_sq_wl_fd < 0 || facet_sq_wl_pid != pid) {
+          facet_sq_wl_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+          facet_sq_wl_pid = pid;
+        }
+        if (facet_sq_wl_fd < 0) return -1;
+        int rc;
+        do { rc = flock((int)facet_sq_wl_fd, on ? LOCK_EX : LOCK_UN); } while (rc != 0 && errno == EINTR);
+        return rc;
+      }
+      /* The database's version now: PRAGMA data_version (it changes when
+         another connection -- another worker, another program -- commits;
+         one cached statement, one step) and this connection's own row
+         changes (sqlite3_total_changes64). Equal values mean the content is
+         what it was. */
+      static _Thread_local sqlite3 *facet_sq_dv_db = NULL;
+      static _Thread_local sqlite3_stmt *facet_sq_dv_st = NULL;
+      long facet_sq_version(long db) {
+        sqlite3 *d = FACET_SQ_DB(db);
+        if (facet_sq_dv_db != d || facet_sq_dv_st == NULL) {
+          if (facet_sq_dv_st && facet_sq_dv_db == d) sqlite3_finalize(facet_sq_dv_st);
+          facet_sq_dv_st = NULL;
+          if (sqlite3_prepare_v3(d, "PRAGMA data_version", -1, 1, &facet_sq_dv_st, NULL) != 0) return -1;
+          facet_sq_dv_db = d;
+        }
+        long dv = 0;
+        if (sqlite3_step(facet_sq_dv_st) == 100) dv = (long)sqlite3_column_int64(facet_sq_dv_st, 0);
+        sqlite3_reset(facet_sq_dv_st);
+        return (long)(((unsigned long)dv << 40) ^ (unsigned long)sqlite3_total_changes64(d));
+      }
       long facet_sq_last_insert_rowid(long db) { return (long)sqlite3_last_insert_rowid(FACET_SQ_DB(db)); }
       long facet_sq_autocommit(long db) { return sqlite3_get_autocommit(FACET_SQ_DB(db)); }
 
@@ -418,6 +458,8 @@ module Facet
     ffi_func :facet_sq_errcode, [:long], :long
     ffi_func :facet_sq_errmsg, [:long], :str
     ffi_func :facet_sq_changes, [:long], :long
+    ffi_func :facet_sq_wlock, [:str, :long], :long
+    ffi_func :facet_sq_version, [:long], :long
     ffi_func :facet_sq_last_insert_rowid, [:long], :long
     ffi_func :facet_sq_autocommit, [:long], :long
     ffi_func :facet_sq_prepare, [:long, :str, :long], :long
@@ -970,6 +1012,11 @@ module Facet
         # automatic checkpoint is the safety net for a log it cannot keep
         # short (~40 MB at 4 KB pages).
         exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $facet_db_ckpt_master
+        # Group commit (FACET_WRITE_BATCH=1) runs each transaction of a batch
+        # in a savepoint; SQLite keeps what a savepoint may need to undo in a
+        # sub-journal, which spills to a temporary file past 64 KB unless temp
+        # files live in memory (a 64-post batch: 91 -> 32 us per post).
+        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["FACET_WRITE_BATCH"] == "1"
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 
@@ -1088,6 +1135,10 @@ module Facet
 
       def changes
         SQLite.facet_sq_changes(@handle)
+      end
+
+      def version
+        SQLite.facet_sq_version(@handle)
       end
 
       def last_insert_row_id
