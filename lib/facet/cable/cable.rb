@@ -653,6 +653,14 @@ module Facet
     Telemetry.cable(7, s) if $facet_telemetry # telemetry hook
     l = $facet_loop
     if l
+      # Broadcast while an HTTP request is being handled: held until its
+      # response is on the wire (Facet.deliver_deferred_broadcasts), so the
+      # client that caused it hears its own answer first, as with Rails.
+      if $facet_defer_broadcasts
+        $facet_deferred_streams << s
+        $facet_deferred_payloads << payload
+        return nil
+      end
       # Other workers first, so they deliver while this one does.
       l.hub_publish(s, payload)
       l.cable_deliver(s, payload)
@@ -660,6 +668,28 @@ module Facet
       Hub.publish_blocking(s, payload)
     end
     nil
+  end
+
+  $facet_defer_broadcasts = false
+  $facet_deferred_streams = [""]
+  $facet_deferred_streams.clear
+  $facet_deferred_payloads = [""]
+  $facet_deferred_payloads.clear
+
+  # The broadcasts a request made, after its response was written.
+  #: () -> void
+  def self.deliver_deferred_broadcasts
+    l = $facet_loop
+    return if l.nil? || $facet_deferred_streams.empty?
+    i = 0
+    n = $facet_deferred_streams.size
+    while i < n
+      l.hub_publish($facet_deferred_streams[i], $facet_deferred_payloads[i])
+      l.cable_deliver($facet_deferred_streams[i], $facet_deferred_payloads[i])
+      i += 1
+    end
+    $facet_deferred_streams.clear
+    $facet_deferred_payloads.clear
   end
 
   # A record for every other worker: from an event loop at the end of this

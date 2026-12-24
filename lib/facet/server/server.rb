@@ -543,7 +543,12 @@ module Facet
           off = len
           break
         end
-        response = @app.call(req)
+        $facet_defer_broadcasts = FACET_WEBSOCKETS
+        begin
+          response = @app.call(req)
+        ensure
+          $facet_defer_broadcasts = false
+        end
         keep = req.keep_alive && !draining
         # The output buffer is UTF-8 text; pipelined responses share it. A
         # binary body (a file) is appended as UTF-8-tagged bytes, so it
@@ -568,6 +573,7 @@ module Facet
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
       flush(c)
+      Facet.deliver_deferred_broadcasts if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
     end
 
     #: (Facet::Connection) -> void
