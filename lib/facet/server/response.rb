@@ -205,9 +205,9 @@ module Facet
   end
 
   class Response
-    # Content-Length values of small bodies, made once: no Integer#to_s
-    # (an allocation) per response.
-    LENGTHS = Array.new(4096) { |i| i.to_s }
+    # (Content-Length digits are written in place by Escape.int_into. A
+    # table of 4,096 small-number Strings used to be a GC root that every
+    # collection walked.)
 
     attr_accessor :status #: Integer
     attr_accessor :content_type #: String
@@ -365,7 +365,7 @@ module Facet
       out << blocks[i]
       b = @body
       n = b.bytesize
-      out << (n < 4096 ? LENGTHS[n] : n.to_s)
+      Escape.int_into(out, n)
       out << "\r\n\r\n"
       out << b
       true
@@ -406,7 +406,7 @@ module Facet
           out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\nContent-Length: "
         end
         n = @body.bytesize
-        out << (n < 4096 ? LENGTHS[n] : n.to_s)
+        Escape.int_into(out, n)
       end
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive
