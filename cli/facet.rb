@@ -4699,7 +4699,16 @@ module FacetCLI
     # without the event loop's WebSocket paths: FACET_WEBSOCKETS=false
     # folds them away (~270 KB of a hello app's 2.6 MB).
     argv << "-D" << "FACET_WEBSOCKETS=false" unless websockets_used?(src)
+    # macOS: export only main. Every global function was otherwise in the
+    # export trie and, being exported, a root dead-stripping keeps (hello:
+    # 1,516 symbols, ~100 KB of the binary). Nothing in Facet or Spinel's
+    # runtime looks its own symbols up by name; backtraces are unchanged.
+    argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && ENV["FACET_EXPORT_ALL"] != "1"
     system(*argv)
+  end
+
+  def self.darwin?
+    capture(["uname", "-s"]).strip == "Darwin"
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
