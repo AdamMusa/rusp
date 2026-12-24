@@ -33,10 +33,10 @@ module Facet
       n = Native.facet_ncpu if n <= 0
       threads = []
       n.times { |i| threads << spawn_loop(i) }
-      until Facet.stopping?
+      until Facet.stopping? || $facet_recycled # (a lone loop that recycled its worker: Config#recycle_mb)
         sleep 0.25
         threads.each_with_index do |t, i|
-          next if t.alive?
+          next if t.alive? || $facet_recycled
           Facet.log("event loop #{i} died; starting a new one")
           threads[i] = spawn_loop(i)
         end

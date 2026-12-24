@@ -190,6 +190,11 @@ Details: [docs/admin.md](docs/admin.md).
      body size and connection count are bounded.
   6. SIGTERM/SIGINT drain: stop accepting, finish in-flight requests,
      exit cleanly within a grace period.
+* **Memory comes back after a burst.** A worker that has gone idle with
+  no connection, holding more than it started with, is replaced by a
+  fresh fork (the allocator keeps freed pages otherwise); where the
+  memory goes and what each setting costs:
+  [docs/performance-memory.md](docs/performance-memory.md).
 
 Several loops sharing one process (for in-memory state) are opt-in:
 `require "facet/server/threads"`, then `FACET_WORKERS=1 FACET_THREADS=8`.
