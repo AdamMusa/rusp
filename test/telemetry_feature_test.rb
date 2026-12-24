@@ -64,9 +64,10 @@ def wait_port(port)
 end
 
 def start_server(port, env, log)
-  # FACET_ELASTIC_ACTIVE=2: both workers accept (elastic workers would put
-  # this light load on one), so requests reach both.
-  base = { "PORT" => port.to_s, "FACET_WORKERS" => "2", "FACET_ELASTIC_ACTIVE" => "2",
+  # FACET_ELASTIC=0: both workers accept and keep what they accept
+  # (elastic workers would put this light load on one), so requests reach
+  # both, as the cross-worker aggregation tests need.
+  base = { "PORT" => port.to_s, "FACET_WORKERS" => "2", "FACET_ELASTIC" => "0",
            "DATABASE_PATH" => File.join(DIR, "ops-#{port}.sqlite3"),
            "FACET_ENV" => "production", "SECRET_KEY_BASE" => SECRET, "FACET_TELEMETRY_SLOW_MS" => "200",
            "FACET_OTLP_ENDPOINT" => "" }

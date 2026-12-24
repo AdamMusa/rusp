@@ -59,12 +59,16 @@ module Facet
     KIND_HUB = 2
     KIND_INBOX = 3 # descriptors passed from other workers (Facet::Elastic)
     NO_INPUT = "".freeze # inbuf with nothing pending: shared, never written to
+    # out with nothing pending: shared, never written to. Responses are
+    # built in the loop's one output buffer (EventLoop#process); only what a
+    # write leaves behind is copied into a buffer of the connection's own.
+    NO_OUTPUT = "".freeze
 
     #: (Integer, Integer) -> void
     def initialize(fd, now)
       @fd = fd
       @inbuf = NO_INPUT
-      @out = +""
+      @out = NO_OUTPUT
       @out_off = 0
       @last_ms = now
       @closing = false
@@ -257,6 +261,10 @@ module Facet
       @control = ElasticControl.new($facet_el_workers)
       @el_verbose = ENV["FACET_ELASTIC_LOG"] == "1"
       @fdbuf = IO::Buffer.new(64 * 4)
+      # Where HTTP responses are built: one buffer per loop, lent to the
+      # connection being answered and taken back once its write is done.
+      # A connection keeps bytes of its own only when a write is partial.
+      @http_out = +""
       # A supervised worker's master: if it is gone (killed -9), this
       # worker drains and exits instead of serving on unsupervised, holding
       # the port a restarted server needs.
@@ -443,6 +451,12 @@ module Facet
       @worked = true
       off = 0
       out = c.out
+      if out.empty? && c.out_off == 0
+        out = @http_out
+        out.clear
+        out.force_encoding(Encoding::UTF_8) # an upgrade left it binary
+        c.out = out
+      end
       len = data.bytesize
       draining = !@accepting
       while off < len
@@ -513,6 +527,7 @@ module Facet
         len = total - off
         w = Native.facet_write(fd, out, off, len)
         if w == -1
+          http_keep_rest(c, out, off, total)
           unless c.write_wait
             c.write_wait = true
             Native.facet_watch(@pfd, c.fd, 1)
@@ -525,11 +540,9 @@ module Facet
         end
         c.out_off += w
       end
-      if total > 65_536
-        c.out = +"" # let a burst-sized buffer go back to the heap
-      else
-        out.clear
-      end
+      # Written: the connection holds no buffer while idle.
+      c.out = Connection::NO_OUTPUT
+      @http_out = +"" if out.equal?(@http_out) && total > 1024 * 1024 # a huge burst: let it go
       c.out_off = 0
       if c.write_wait
         c.write_wait = false
@@ -542,6 +555,15 @@ module Facet
         pending = c.inbuf
         process(c, pending) unless pending.empty?
       end
+    end
+
+    # A partial write from the loop's buffer: the rest moves into a buffer
+    # of the connection's own, so the loop's is free for the next one.
+    #: (Facet::Connection, String, Integer, Integer) -> void
+    def http_keep_rest(c, out, off, total)
+      return unless out.equal?(@http_out)
+      c.out = out.byteslice(off, total - off).to_s
+      c.out_off = 0
     end
 
     def error_to(out, code)
@@ -768,7 +790,7 @@ module Facet
         @corked.push(c)
       end
       out = c.out
-      if out.equal?(WS_IDLE_OUT)
+      if out.equal?(WS_IDLE_OUT) || out.equal?(Connection::NO_OUTPUT)
         out = @out_pool.pop || "".b
         c.out = out
       elsif out.bytesize > WS_MAX_QUEUE
@@ -1343,6 +1365,7 @@ module Facet
         w = Native.facet_write(fd, out, off, len)
         if w == -1
           c.out_off = off
+          http_keep_rest(c, out, off, total) # (the handshake's 101, from the loop's buffer)
           unless c.write_wait
             c.write_wait = true
             Native.facet_watch(@pfd, c.fd, 1)
@@ -1358,7 +1381,7 @@ module Facet
       c.out_off = 0
       unless out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 64
+        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
           out.clear
           @out_pool << out
         end

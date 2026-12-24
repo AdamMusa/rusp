@@ -253,13 +253,16 @@ that is ready but has no core still counts as busy), its HTTP and
 WebSocket connection counts and a work counter.
 
 * **K active workers, starting at 1.** The first live worker runs the
-  controller: when every active worker has been saturated (>= 85%) for half
-  a second it activates one more and checks 0.8 s later that the work
-  rate rose by 15% (or 3% with every active worker still saturated). If
-  not, the limit was elsewhere (the client, the kernel) and it goes back,
-  waiting 5 s before the next try, doubling up to a minute. When the
-  active workers could carry their load with one fewer for two seconds, one
-  is deactivated.
+  controller: when every active worker has been saturated (>= 85%) for
+  0.3 s it activates more and checks 0.6 s later that the work rate rose
+  by 15% (or 3% with every active worker still saturated). The first step
+  adds one worker; a step that scaled almost linearly (a CPU-bound app)
+  doubles the next one, so the page benchmark reaches eight workers in
+  about 1.5 s (1 -> 2 -> 4 -> 8) instead of seven steps. If the rate did
+  not rise, the limit was elsewhere (the client, the kernel) and it goes
+  back, waiting 5 s before the next try, doubling up to a minute. When the
+  active workers could carry their load with one fewer for two seconds,
+  one is deactivated.
 * **Only active workers accept.** The others take the listener out of
   their poller. A worker whose loop has not turned for 500 ms (one long
   request, a blocking HTTP call) does not count, so the next one accepts
@@ -297,6 +300,24 @@ vs 536k and 582k vs 610k): on a machine whose other work takes most cores,
 eight processes simply get more of the CPU than one or two. On a quiet
 machine the one-worker figures in the first table are what elastic
 workers reach.
+
+### One output buffer per loop
+
+Each connection used to own its output buffer, kept (cleared, at its
+grown capacity) between requests: 16 pipelined room pages doubled it up
+to 512 KB, and every connection that had ever carried such a burst held
+one. The memory work found 22 MB of a page worker's 28.6 MB live peak in
+these buffers. Responses are now built in one buffer per event loop, lent
+to the connection being answered; when the write completes the connection
+goes back to a shared, frozen empty String. Only a partial write (the
+socket's send buffer full) copies the rest into a buffer of the
+connection's own, which is dropped once drained. A WebSocket's handshake
+reply leaves the loop's buffer the same way.
+
+`examples/page`, 64 connections, 16 pipelined `/rooms/1` (tree of 8
+workers + master, measured during the load, two runs each): RSS 122.4 /
+122.6 MB before, 70.3 / 69.8 MB after; phys_footprint 93.0 / 93.0 MB
+before, 40.3 / 39.8 MB after; idle unchanged (34 MB RSS, 18 MB footprint).
 
 ## Results
 

@@ -20,9 +20,10 @@
 #   messages, deliveries).
 # * The first live worker decides how many workers are *active* (K,
 #   starting at 1); if it dies the next one takes over.
-#   When every active worker has been saturated for half a second it adds
-#   one and checks, 0.8 s later, that the work rate rose by 15% (or by 3%
-#   with every active worker still saturated); if it did not (the load generator, the
+#   When every active worker has been saturated for 0.3 s it adds one
+#   (twice as many as last time when the last step scaled almost linearly)
+#   and checks, 0.6 s later, that the work rate rose by 15% (or by 3% with
+#   every active worker still saturated); if it did not (the load generator, the
 #   network or the kernel is the limit, not the loop) it goes back and
 #   waits before trying again (5 s, doubling to a minute). When the active
 #   workers could carry their load with one fewer for two seconds, it
@@ -317,6 +318,8 @@ module Facet
       @low_ticks = 0
       @probing = false
       @probe_until = 0
+      @k_before = 1
+      @step = 1
       @rate_before = 0.0
       @backoff_ms = 5000
       @backoff_until = 0
@@ -371,24 +374,34 @@ module Facet
         # move, so only new ones can use the added worker): keep it.
         # (Or the rate rose a little and every active worker is still
         # saturated: the added one is carrying its share.)
+        added = k - @k_before
         if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || ws > http
           @backoff_ms = 5000
+          # Close to linear (a CPU-bound app): next time add twice as many,
+          # so eight cores are reached in three steps, not seven.
+          linear = @k_before > 0 && rate >= @rate_before * (1.0 + 0.7 * added / @k_before)
+          @step = linear ? @step * 2 : 1
+          @sat_ticks = sat ? 2 : 0 # still saturated: the next step comes at once
         else
-          set(k - 1)
+          set(@k_before)
           @backoff_until = now + @backoff_ms
           @backoff_ms = [@backoff_ms * 2, 60_000].min
+          @step = 1
+          @sat_ticks = 0
         end
-        @sat_ticks = 0
         @low_ticks = 0
         return
       end
       @sat_ticks = sat ? @sat_ticks + 1 : 0
-      if @sat_ticks >= 5 && k < live && now >= @backoff_until
+      if @sat_ticks >= 3 && k < live && now >= @backoff_until
         @rate_before = rate
+        @k_before = k
         @probing = true
-        @probe_until = now + 800
+        @probe_until = now + 600
         @sat_ticks = 0
-        set(k + 1)
+        n = k + @step
+        n = live if n > live
+        set(n)
         return
       end
       @low_ticks = k > 1 && sum < (k - 1) * 500 ? @low_ticks + 1 : 0

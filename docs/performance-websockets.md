@@ -202,6 +202,49 @@ master marks a dead worker's slot so senders stop queueing for it, then
 tells the others which process is gone. The `kill -9` test in
 `test/api_cable_test.rb` covers it.
 
+## Elastic workers (2026-12-23)
+
+The 1,000-subscriber fan-out was Facet's worst cell (201k deliveries/s
+against Bun's 789k), and the profile said why: 77% of a worker's time was
+`sendto`, and a delivery cost four times as much kernel time with eight
+workers as with one. The same workload, one A/B run per worker count:
+
+| workers | fan-out/s, 1,000 subs | CPU µs/delivery | p99 | echo µs/msg | fan-out/s, 100 subs |
+|--:|--:|--:|--:|--:|--:|
+| 1 | **764,699** | **1.13** | **12.9 ms** | **7.8** | **688,253** |
+| 2 | 221,870 | 4.86 | 38.6 ms | 7.8 | 670,184 |
+| 8 | 392,133 | 3.83 | 41.0 ms | 12.7 | 596,598 |
+
+Eight processes that each wake for every broadcast and write to their
+eighth of the sockets pay a context switch, a syscall and cold caches per
+broadcast each, and their concurrent writes to loopback sockets contend
+in the kernel; a single loop writes the whole burst back to back. With
+several workers, the median delivery took 35 ms on some runs: every
+worker sleeps between broadcasts and, on a machine whose other cores are
+busy (the load generator alone keeps eight threads runnable), waits for a
+core when it wakes.
+
+Elastic workers (`lib/facet/server/elastic.rb`, described in
+[performance-http.md](performance-http.md#part-3-elastic-workers-2026-12-23))
+put new connections on as few workers as the load needs: WebSockets fill
+the first accepting worker up to 4,096 sockets (`FACET_WORKER_SOCKETS`),
+then the next. WebSockets do not move once connected (their channels live
+in the process), so a saturated worker only diverts *new* sockets to the
+worker the controller adds. A crash takes at most 4,096 sockets down; the
+clients reconnect to the next worker as before.
+
+Two effects besides CPU per message:
+
+* **Memory per socket** falls with the number of processes that serve
+  WebSockets: each worker that serves its first socket touches about 2 MB
+  of runtime tables and code. 5,000 held sockets now live on two workers
+  (4,096 + 904) instead of eight: 4.7 KB per socket before, 0.8–2.2 KB
+  after (harness and direct measurement), against Bun's 3.5 KB.
+* **The hub is off the hot path** for apps whose sockets fit on one
+  worker: a broadcast is delivered by the worker that made it, with no
+  ring and no wake-up of the others. Beyond 4,096 sockets the hub works
+  as before.
+
 ## Presence
 
 `Facet::Presence` used to keep entries in SQLite (a write per join and
