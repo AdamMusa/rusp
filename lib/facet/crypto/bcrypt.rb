@@ -375,8 +375,8 @@ module Facet
       /* The same for an interpreter (facet server on Fluxpinel), whose FFI
          passes no buffer to C: results come back as :binstr, and
          facet_bc_res says what the call returned. */
-      static char facet_bc_out[64];
-      static long facet_bc_last;
+      static _Thread_local char facet_bc_out[64];
+      static _Thread_local long facet_bc_last;
       const char *facet_bcrypt_bin(const char *pw, long pwlen, const char *setting) {
         facet_bc_last = facet_bcrypt(pw, pwlen, setting, facet_bc_out);
         sp_ffi_bin_len = facet_bc_last < 0 ? 0 : 60;

@@ -35,6 +35,7 @@ Digest = Facet::Digest
 SecureRandom = Facet::SecureRandom
 
 $facet_stopping = false
+$facet_jobs_waiting = false
 $facet_reload = false
 $facet_hub_fd = -1
 $facet_loop = nil
@@ -95,6 +96,30 @@ module Facet
     false
   end
 
+  # The job runner (facet/jobs redefines these): start it with the
+  # workers? -- or only once a worker asks (jobs_runner_requested?).
+  # jobs_listen runs in the master before the database child;
+  # jobs_waiting? runs in that child; jobs_before_exec before a reload.
+  def self.jobs_runner_at_boot?
+    jobs_enabled?
+  end
+
+  def self.jobs_runner_requested?
+    false
+  end
+
+  def self.jobs_listen
+    nil
+  end
+
+  def self.jobs_waiting?
+    false
+  end
+
+  def self.jobs_before_exec(runner_started)
+    nil
+  end
+
   # Called in the master before each fork (facet/record closes its
   # database connection, which a child must not inherit).
   def self.before_fork
@@ -137,11 +162,14 @@ module Facet
   #   FACET_THREADS=N   event loops per worker (default 1; 0 = one per core)
   #   FACET_ENV=development  log every request, show exception details
   #   PORT, HOST        where to listen (default 127.0.0.1:3000)
+  JOBS_WAITING_STATUS = 3
+
   def self.boot_database_in_child(migrate)
     pid = Process.fork do
       code = 0
       begin
         boot_database(migrate)
+        code = JOBS_WAITING_STATUS if jobs_waiting? # queued jobs: start the job runner with the workers
       rescue => e
         log_error(e, "database setup")
         code = 1
@@ -149,6 +177,10 @@ module Facet
       exit!(code)
     end
     _, st = Process.wait2(pid)
+    if !st.signaled? && st.exitstatus == JOBS_WAITING_STATUS
+      $facet_jobs_waiting = true
+      return
+    end
     return if st.success?
     log("database setup failed (#{st.signaled? ? "signal #{st.termsig}" : "status #{st.exitstatus}"}); not starting")
     exit(1)
@@ -192,6 +224,7 @@ module Facet
     cfg.workers = Native.facet_ncpu if cfg.workers < 0
     migrate = ENV["FACET_MIGRATE"] != "0"
     if cfg.workers > 0
+      jobs_listen # before the queue is looked at: an enqueue after this wakes the master
       boot_database_in_child(migrate)
     else
       boot_database(migrate)

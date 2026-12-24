@@ -1,7 +1,8 @@
 # Unit tests of the framework itself, compiled by Spinel: the HTTP parser,
 # router, Params, Response serialization, WebSocket framing, hub records,
-# inflections, escaping, credentials, logging helpers, the test DSL, and
-# Facet's own JSON, Base64, digests, AES-GCM, X25519 and signatures.
+# inflections, escaping, credentials, logging helpers, the test DSL,
+# Facet's own JSON, Base64, digests, AES-GCM, X25519 and signatures, and
+# the image codec behind attachment variants.
 #
 #   ruby test/unit_framework_test.rb [-n name] [-v]
 #
@@ -26,6 +27,7 @@ main << "require_relative #{File.join(ROOT, "lib/facet").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/testing/test_case").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/crypto/credentials").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}\n" # X25519, X.509 (test/unit/crypto_test.rb)
+main << "require_relative #{File.join(ROOT, "lib/facet/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
 Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""

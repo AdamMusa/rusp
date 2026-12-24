@@ -18,6 +18,9 @@ module Facet
       @view = view
       @object = object
       @scope = scope
+      # "post[comments][0]" -> "post_comments_0_": the id prefix, made once
+      # rather than per field.
+      @id_prefix = scope.empty? ? "" : scope.gsub(/\]\[|\[|\]/, "_").delete_suffix("_") + "_"
     end
 
     def value_of(attr)
@@ -28,7 +31,7 @@ module Facet
     end
 
     def field_name(attr);  @scope.empty? ? attr.to_s : "#{@scope}[#{attr}]"; end
-    def field_id(attr);    @scope.empty? ? attr.to_s : "#{@scope.gsub(/\]\[|\[|\]/, "_").delete_suffix("_")}_#{attr}"; end
+    def field_id(attr);    @scope.empty? ? attr.to_s : "#{@id_prefix}#{attr}"; end
 
     # The errors the object has for one attribute ([] without an object).
     def errors_on(attr)
@@ -38,7 +41,7 @@ module Facet
     end
 
     def extra_attrs(opts)
-      Facet.tag_attributes(opts)
+      opts.empty? ? "" : Facet.tag_attributes(opts)
     end
 
     def invalid_attr(attr)

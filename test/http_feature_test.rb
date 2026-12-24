@@ -187,6 +187,94 @@ def png_size(bytes)
   bytes.byteslice(16, 8).unpack("NN")
 end
 
+IMAGES = File.join(ROOT, "test/fixtures/images")
+def fixture(name) = File.binread(File.join(IMAGES, name))
+
+# [width, height] from an image file's header (PNG, JPEG, GIF, lossless WebP).
+def image_dims(b)
+  b = b.b
+  return b.byteslice(16, 8).unpack("NN") if b.start_with?("\x89PNG".b)
+  return b.byteslice(6, 4).unpack("vv") if b.start_with?("GIF8")
+  if b.start_with?("RIFF") && b.byteslice(12, 4) == "VP8L"
+    v = b.byteslice(21, 4).unpack1("V")
+    return [(v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1]
+  end
+  i = 2
+  while i + 9 < b.bytesize
+    m = b.getbyte(i + 1)
+    return b.byteslice(i + 5, 4).unpack("nn").reverse if [0xc0, 0xc1, 0xc2].include?(m)
+    i += 2 + b.byteslice(i + 2, 2).unpack1("n")
+  end
+  nil
+end
+
+# A PNG as Facet writes it (8-bit RGB or RGBA, not interlaced), decoded in
+# plain Ruby: [width, height, [[r, g, b, a], ...] row by row].
+def png_pixels(b)
+  b = b.b
+  w, h = b.byteslice(16, 8).unpack("NN")
+  ch = b.getbyte(25) == 6 ? 4 : 3
+  idat = +"".b
+  pos = 8
+  while pos < b.bytesize
+    len = b.byteslice(pos, 4).unpack1("N")
+    idat << b.byteslice(pos + 8, len) if b.byteslice(pos + 4, 4) == "IDAT"
+    pos += 12 + len
+  end
+  raw = Zlib::Inflate.inflate(idat).bytes
+  prev = Array.new(w * ch, 0)
+  px = []
+  h.times do |y|
+    f = raw[y * (w * ch + 1)]
+    row = raw[y * (w * ch + 1) + 1, w * ch]
+    row.each_index do |i|
+      a = i >= ch ? row[i - ch] : 0
+      c = i >= ch ? prev[i - ch] : 0
+      bb = prev[i]
+      pr = case f
+           when 0 then 0
+           when 1 then a
+           when 2 then bb
+           when 3 then (a + bb) / 2
+           else
+             pp = a + bb - c
+             pa = (pp - a).abs
+             pb = (pp - bb).abs
+             pc = (pp - c).abs
+             pa <= pb && pa <= pc ? a : (pb <= pc ? bb : c)
+           end
+      row[i] = (row[i] + pr) & 255
+    end
+    row.each_slice(ch) { |q| px << (ch == 4 ? q : q + [255]) }
+    prev = row
+  end
+  [w, h, px]
+end
+
+def near?(want, got, tol) = want.zip(got).all? { |x, y| (x - y).abs <= tol }
+
+# Pixels of any image through ImageMagick, when it is installed (an
+# independent decoder for the JPEG, GIF and WebP that Facet writes).
+def magick_rgba(bytes)
+  return nil unless system("command -v magick >/dev/null 2>&1")
+  out = IO.popen(["magick", "-", "-depth", "8", "rgba:-"], "r+b", err: File::NULL) do |io|
+    io.write(bytes)
+    io.close_write
+    io.read
+  end
+  $?.success? ? out.bytes.each_slice(4).to_a : nil
+end
+
+# A signed URL for a variant of the blob behind `blob_url`, built as
+# Storage.url_for builds it: lets a test ask for any size and format.
+def variant_url(blob_url, spec)
+  token = blob_url.split("/")[3]
+  id = Base64.urlsafe_decode64(token.rpartition("--").first).split("|").first
+  payload = "#{id}|#{spec}|#{Time.now.to_i + 600}|inline"
+  key = OpenSSL::KDF.hkdf(SECRET, salt: "facet key derivation", info: "facet storage url", length: 32, hash: "SHA256")
+  "/facet/storage/#{Base64.urlsafe_encode64(payload, padding: false)}--#{OpenSSL::HMAC.hexdigest("SHA256", key, payload)[0, 32]}/v"
+end
+
 class HttpFeatureTest < Minitest::Test
   @@user = nil
 
@@ -278,8 +366,67 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "200", v.code, v.body
     assert_equal "image/png", v["content-type"]
     assert_equal [100, 50], png_size(v.body.b) # fits within 100x100, aspect kept
-    assert_equal 1, Dir.glob(File.join(DIR, "storage/variants/**/*.png")).size
+    # one cached file for this spec (other tests add variants in other formats and sizes)
+    spec = Digest::SHA256.hexdigest("resize=100x100")[0, 20]
+    assert_equal 1, Dir.glob(File.join(DIR, "storage/variants/*/*/#{spec}.png")).size
     assert_equal v.body, Client.new.get(loc).body
+  end
+
+  # Variants are made in the binary (lib/facet/storage/image.rb): every
+  # output format, checked by header, by a plain-Ruby PNG decoder and, when
+  # installed, by ImageMagick.
+  def test_image_variant_output_formats
+    _c, u = user_with_files # avatar: 400x200, every pixel #ff8010
+    { "png" => "image/png", "webp" => "image/webp", "jpg" => "image/jpeg", "gif" => "image/gif" }.each do |fmt, ctype|
+      r = Client.new.get(variant_url(u["avatar"], "resize=100x100;format=#{fmt}"))
+      assert_equal "200", r.code, "#{fmt}: #{r.body}"
+      assert_equal ctype, r["content-type"]
+      assert_equal [100, 50], image_dims(r.body), fmt
+      if fmt == "png"
+        w, h, px = png_pixels(r.body)
+        assert_equal [100, 50], [w, h]
+        assert px.all? { |q| q == [255, 128, 16, 255] }, "a solid PNG resizes to the same colour"
+      elsif (px = magick_rgba(r.body))
+        tol = fmt == "jpg" ? 6 : 0
+        assert_equal 5000, px.size, fmt
+        assert px.all? { |q| near?([255, 128, 16, 255], q, tol) }, "#{fmt}: #{px.uniq.first(3).inspect}"
+      end
+    end
+    # A box bigger than the image: no enlarging (and no 422 for boxes past 16384).
+    big = Client.new.get(variant_url(u["avatar"], "resize=99999x99999;format=webp"))
+    assert_equal "200", big.code
+    assert_equal [400, 200], image_dims(big.body)
+  end
+
+  def test_image_variants_of_jpeg_gif_and_webp_inputs
+    imgs = %w[quad_orient6_progressive.jpg quad_restart.jpg trans.gif quad_lossless.webp quad_lossy.webp]
+    _c, u = signup("imgs", files: imgs.map { |f| ["user[photos][]", [f, "image/#{f[/\w+\z/]}", fixture(f)]] } +
+                                   [["user[photos][]", ["notes.txt", "text/plain", "not an image"]]])
+    url = u["photos"].to_h { |p| [p["filename"], p["url"]] }
+    corners = ->(w, h, px) { [px[1 * w + 1], px[1 * w + w - 2], px[(h - 2) * w + 1], px[(h - 2) * w + w - 2]].map { |q| q } }
+    red, lime, blue, white = [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]
+    # Progressive, 4:2:0, EXIF orientation 6 (stored 120x80, shown 80x120 rotated clockwise).
+    w, h, px = png_pixels(Client.new.get(variant_url(url["quad_orient6_progressive.jpg"], "resize=40x40;format=png")).body)
+    assert_equal [27, 40], [w, h]
+    [blue, red, white, lime].zip(corners.(w, h, px)).each { |want, got| assert near?(want, got, 40), "#{want} vs #{got}" }
+    # Baseline with restart markers.
+    w, h, px = png_pixels(Client.new.get(variant_url(url["quad_restart.jpg"], "resize=60x60;format=png")).body)
+    assert_equal [60, 40], [w, h]
+    [red, lime, blue, white].zip(corners.(w, h, px)).each { |want, got| assert near?(want, got, 40), "#{want} vs #{got}" }
+    # GIF transparency survives into PNG.
+    w, h, px = png_pixels(Client.new.get(variant_url(url["trans.gif"], "resize=30x30;format=png")).body)
+    assert_equal [30, 20], [w, h]
+    assert_equal red, px[10 * w + 2]
+    assert_equal 0, px[10 * w + w - 3][3]
+    # Lossless WebP in; and the default format follows the source extension.
+    r = Client.new.get(variant_url(url["quad_lossless.webp"], "resize=60x60"))
+    assert_equal "image/webp", r["content-type"]
+    assert_equal [60, 40], image_dims(r.body)
+    w, h, px = png_pixels(Client.new.get(variant_url(url["quad_lossless.webp"], "resize=60x60;format=png")).body)
+    [red, lime, blue, white].zip(corners.(w, h, px)).each { |want, got| assert_equal want, got }
+    # Not readable: lossy WebP (not supported) and a text file.
+    assert_equal "422", Client.new.get(variant_url(url["quad_lossy.webp"], "resize=60x60;format=png")).code
+    assert_equal "422", Client.new.get(variant_url(url["notes.txt"], "resize=60x60;format=png")).code
   end
 
   def test_update_with_method_override_replaces_avatar_and_destroy_purges

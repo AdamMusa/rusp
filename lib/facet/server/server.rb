@@ -1590,16 +1590,24 @@ module Facet
       @children = {}
       @starts = {}
       @signalled = false
+      @jobs_started = false
     end
 
     def run
       Hub.setup(@cfg.workers)
+      # (decided before the workers fork: they inherit whether to wake us)
+      @jobs_started = Facet.jobs_runner_at_boot?
       @cfg.workers.times { |i| spawn(i) }
-      spawn(JOBS_IDX) if Facet.jobs_enabled?
+      spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
       backoff = {}
       until @children.empty?
         reexec if Facet.reload_requested? && !Facet.stopping?
+        # A lazily started job runner: the first enqueue asks for it.
+        if !@jobs_started && !Facet.stopping? && Facet.jobs_runner_requested?
+          @jobs_started = true
+          spawn(JOBS_IDX)
+        end
         if Facet.stopping? && !@signalled
           @signalled = true
           @children.each_key { |pid| signal(pid) }
@@ -1656,6 +1664,7 @@ module Facet
       pids = @children.keys.map(&:to_s).join(",")
       ENV["FACET_LISTEN_FD"] = @lfd.to_s
       ENV["FACET_OLD_PIDS"] = pids
+      Facet.jobs_before_exec(@jobs_started)
       Facet.log("SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run")
       $stderr.flush
       begin
@@ -1676,6 +1685,7 @@ module Facet
       pids = @children.keys.map(&:to_s).join(",")
       ENV["FACET_LISTEN_FD"] = @lfd.to_s
       ENV["FACET_OLD_PIDS"] = pids
+      Facet.jobs_before_exec(@jobs_started)
       Facet.log("reload: running the new code; the current processes (#{pids}) drain once the new ones run")
       $stderr.flush
       begin
