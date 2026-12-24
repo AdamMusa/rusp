@@ -7,6 +7,21 @@ require_relative "elastic"
 FACET_WEBSOCKETS = true unless defined?(FACET_WEBSOCKETS)
 
 module Facet
+  # Group commit's hooks for the event loop (FACET_WRITE_BATCH=1); the
+  # database layer (facet/record/base.rb) replaces them. An app without it
+  # never opens a batch.
+  def self.write_batch_open?
+    false
+  end
+
+  def self.write_batch_commit
+    true
+  end
+
+  def self.write_batch_failed?
+    false
+  end
+
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
@@ -439,7 +454,7 @@ module Facet
           end
         end
         $facet_in_pass = false
-        batch_release if @batch && (Facet::DB.batch_open? || !@batch_held.empty?)
+        batch_release if @batch && (Facet.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
@@ -620,7 +635,7 @@ module Facet
       end
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
-      if $facet_in_pass && Facet::DB.batch_open?
+      if $facet_in_pass && Facet.write_batch_open?
         # Answers written while the pass's transaction is open go out after
         # its COMMIT (batch_release), from a buffer of their own.
         c.out = out.byteslice(0, out.bytesize).to_s if out.equal?(@http_out)
@@ -638,8 +653,8 @@ module Facet
     # held and the broadcasts it made (or, if the commit failed, close those
     # connections unanswered and drop the broadcasts).
     def batch_release
-      ok = Facet::DB.batch_commit
-      ok = false if Facet::DB.batch_take_failed
+      ok = Facet.write_batch_commit
+      ok = false if Facet.write_batch_failed?
       list = @batch_held
       i = 0
       n = list.size

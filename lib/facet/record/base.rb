@@ -3530,3 +3530,18 @@ require_relative "validator"
 require_relative "active_record"
 require_relative "../support/gzip"
 require_relative "../controller/page_cache" # whole-response cache keyed by DB.version
+
+module Facet
+  # The event loop's group-commit hooks (defaults in facet/server/server.rb).
+  def self.write_batch_open?
+    DB.batch_open?
+  end
+
+  def self.write_batch_commit
+    DB.batch_commit
+  end
+
+  def self.write_batch_failed?
+    DB.batch_take_failed
+  end
+end
