@@ -163,15 +163,16 @@ the idle pages under the machine's memory pressure: the footprint, which
 counts compressed pages, never moved.) The request path is unchanged:
 hello x16 2.0 → 2.0 µs/req, page x16 90.1 → 90.6.
 
-### 3. On-demand workers: an idle server is the master and one worker
+### 3. On-demand workers: an idle server is the master and one worker (opt-in: `FACET_MIN_WORKERS`)
 
 The elastic controller (`lib/facet/server/elastic.rb`) already sends new
 connections to as few workers as the load needs; the others sat idle at
 ~3 MB of RSS each. Now they do not exist until the load needs them
 (`Supervisor#on_demand_tick`, `EventLoop#retire_check`):
 
-* With the worker count left to Facet (one per core) the supervisor forks
-  `FACET_MIN_WORKERS` (default 1) at boot. Every 50 ms it reads the
+* With `FACET_MIN_WORKERS` set (since round 4 of the HTTP work this is
+  opt-in: unset, every worker is forked at boot, see
+  docs/performance-http.md Part 6) the supervisor forks that many at boot. Every 50 ms it reads the
   elastic board and forks more: twice as many as run when every
   accepting worker is saturated and none is spare for the controller to
   add; one when no worker can accept (all stuck in a long request, or
@@ -192,8 +193,8 @@ connections to as few workers as the load needs; the others sat idle at
 * Connections another worker passed to one that stopped before reading
   them wait in its inbox (the master holds both ends); the supervisor forks
   that slot again when it sees one there.
-* An explicit `FACET_WORKERS=N` keeps N workers running as before, unless
-  `FACET_MIN_WORKERS` is set too; so does `FACET_ELASTIC=0` or
+* Without `FACET_MIN_WORKERS`, `FACET_WORKERS=N` (default: one per core)
+  keeps N workers running; so does `FACET_ELASTIC=0` or
   `FACET_ELASTIC_ACTIVE` (every worker, or a pinned number, accepts).
 
 Hello, `/users/42` x16 for 3 s: 1 -> 2 -> 4 -> 8 workers within ~1 s of

@@ -42,16 +42,19 @@ module Facet
       # them); a new process starts from the shared, booted image. 0 = off.
       @recycle_mb = env_i("FACET_RECYCLE_MB", 4)
       @recycle_idle_s = env_i("FACET_RECYCLE_IDLE_S", 10)
-      # On-demand workers (docs/performance-memory.md): with the worker
-      # count left to Facet (one per core) and elastic workers on (the
-      # default), only FACET_MIN_WORKERS of them run while the server is
-      # idle; the supervisor forks more when every accepting worker is
-      # saturated (or stuck, or full of WebSockets) and none is spare, and
-      # a worker past the first FACET_MIN_WORKERS stops once it has held no
-      # connection and answered nothing for FACET_WORKER_IDLE_S seconds.
-      # Each process costs ~3 MB of RSS idle. An explicit FACET_WORKERS
-      # keeps that many running unless FACET_MIN_WORKERS is set too.
-      @min_workers = env_i("FACET_MIN_WORKERS", (ENV["FACET_WORKERS"] || "").empty? ? 1 : -1)
+      # On-demand workers (docs/performance-memory.md), opt-in: with
+      # FACET_MIN_WORKERS set and elastic workers on (the default), only
+      # that many run while the server is idle; the supervisor forks more
+      # when every accepting worker is saturated (or stuck, or full of
+      # WebSockets) and none is spare, and a worker past the first
+      # FACET_MIN_WORKERS stops once it has held no connection and answered
+      # nothing for FACET_WORKER_IDLE_S seconds. Each process costs ~3 MB
+      # of RSS idle. Unset, every worker is forked at boot (the elastic
+      # controller still decides how many accept): forking them under the
+      # first burst cost that cell up to 30% of its throughput, and page
+      # JSON at 1,024 pipelined connections a p99 of 1.3 s instead of
+      # 0.25 s (docs/performance-http.md, Part 6).
+      @min_workers = env_i("FACET_MIN_WORKERS", -1)
       @worker_idle_s = env_i("FACET_WORKER_IDLE_S", 5)
     end
 
