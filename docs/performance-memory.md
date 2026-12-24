@@ -213,6 +213,19 @@ below 10,000 is now written from two tables of 100 strings ("0".."99" and
 before opening the socket even when the app has no database
 (`Facet.database?`): hello's spawn-to-listen fell by ~1 ms.
 
+### 5. Apps without WebSockets are built without the WebSocket paths
+
+`facet build` asks Spinel for the files the program loads
+(`spinel main.rb --dump-load-graph`, ~65 ms) and looks in them for a
+routes-DSL `cable "/path"`: the app's own, or a framework part's (the
+dashboard registers one). With none, it compiles with
+`-D FACET_WEBSOCKETS=false`, and the event loop's seven WebSocket branches
+(`FACET_WEBSOCKETS && ...` in `lib/facet/server/server.rb`) fold away with
+everything only they reach: hello 2,724,744 -> 2,343,416 bytes (-14%;
+Rust actix-web's is 2,709,744). Such a binary refuses to boot if its
+routes register `cable` after all (`Facet.run`); `FACET_WEBSOCKETS=1 facet
+build` keeps the paths regardless.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
@@ -265,7 +278,7 @@ footprint, MB.
 | Hello (`/`, `/json`, `/users/42`) | Binary | Startup | Idle | Under load | +15 s |
 |---|--:|--:|--:|--:|--:|
 | Facet, before | 2.6 | 16.6 ms | 26.0 / 23.3 | 42.9 / 35.1 | 28.4 / 35.2 |
-| **Facet, after** | 2.6 | **9.5 ms** | **5.7 / 4.2** | **25.4 / 18.3** | **5.4 / 5.2** |
+| **Facet, after** | 2.6 ² | **9.5 ms** | **5.7 / 4.2** | **25.4 / 18.3** | **5.4 / 5.2** |
 | C (kqueue) | 0.05 | 10.4 ms | 1.0 / 1.5 | 2.2 / 2.6 | 0.8 / 1.6 |
 | Rust actix-web | 2.6 | 10.4 ms | 4.4 / 2.7 | 7.5 / 7.7 | 2.0 / 7.7 |
 | Go fasthttp | 7.9 | 31.8 ms | 8.7 / 4.5 | 32.5 / 14.9 | 9.0 / 14.9 |
@@ -288,6 +301,9 @@ footprint, MB.
 | Rust (axum + rusqlite) | 0.94 | 6.7 ms | 2.5 / 1.5 | 9.1 / 6.8 | 1.6 / 6.8 |
 | Go (net/http + go-sqlite3) | 11.5 | 25.4 ms | 11.8 / 3.8 | 28.5 / 17.5 | 26.1 / 17.4 |
 | Phoenix (Bandit + Ecto) | release | 2,539 ms | 102.4 / 150.0 | 155.1 / 193.3 | 52.4 / 171.0 |
+
+² 2.2 (2,343,416 bytes) once section 5 leaves out the WebSocket paths,
+after this run; Rust's is 2,709,744 bytes.
 
 ¹ A database app still forks its database-setup child before it listens;
 the two CRUD startups are one sample each on this machine (15.8 vs 22.1 ms
@@ -388,8 +404,9 @@ worker's setup before it accepts.
   ~50 KB sessions and crypto, ~30 KB multipart uploads, ~20 KB maintenance
   mode, ~18 KB telemetry that a hello app never calls but that the event
   loop reaches behind run-time flags), 0.3 MB of Spinel's polymorphic cold
-  paths, the rest the runtime. Leaving them out takes compile-time
-  constants (`spinel -D`) at those call sites in the event loop.
+  paths, the rest the runtime. The WebSocket part is now left out of apps
+  that register no `cable` route (section 5); the others would take the
+  same kind of compile-time constant at their call sites.
 
 ## What is left, and why
 

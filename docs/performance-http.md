@@ -484,7 +484,8 @@ As of 2026-12-24 (Part 3):
   behind. Startup measured warm to the first response is 6-12 ms, C's and
   Rust's 4-10 ms, Go's 10-32 ms. The earlier 108-122 ms included macOS's
   first-exec code-signature check of a freshly built binary and a 20-50 ms
-  poll. Binary: 2.6 MB, Rust actix's 2.58 MB.
+  poll. Binary: 2.2 MB (2,343,416 bytes) since an app without a `cable`
+  route is built without the WebSocket paths, Rust actix's 2.58 MB.
 
 Earlier notes:
 
