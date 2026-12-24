@@ -237,6 +237,82 @@ ports), runs it against all three, and runs the whole Active Record
 parity suite against both servers. It skips the servers that are not
 installed.
 
+## Multiple databases
+
+```yaml
+# config/database.yml: Rails' three-tier form
+production:
+  primary:
+    adapter: sqlite3
+    database: storage/production.sqlite3
+  primary_replica:                  # a read-only copy (Litestream, LiteFS, a streaming replica)
+    adapter: sqlite3
+    database: storage/replica.sqlite3
+    replica: true
+  animals:
+    adapter: postgresql
+    url: <%= ENV["ANIMALS_DATABASE_URL"] %>
+    migrations_paths: db/animals_migrate      # the default for "animals"
+```
+
+```ruby
+class ApplicationRecord < ActiveRecord::Base
+  primary_abstract_class
+  connects_to database: { writing: :primary, reading: :primary_replica }
+end
+
+class AnimalsRecord < ApplicationRecord
+  self.abstract_class = true
+  connects_to database: { writing: :animals }
+end
+
+class Dog < AnimalsRecord; end                     # Dog's queries go to animals
+
+ActiveRecord::Base.connected_to(role: :reading) { Post.count }   # primary_replica
+ActiveRecord::Base.connected_to(role: :reading) { Post.create! } # Facet::ReadOnlyError
+Facet.connected_to(database: :animals) { Facet::DB.execute("VACUUM") }
+Dog.transaction { ... }                              # BEGIN on animals
+
+# config/app.rb: GET/HEAD read from replicas unless this client wrote
+# within 2 s (a cookie), as Rails' database_selector
+Facet.database_selector delay: 2
+```
+
+* **Routing.** Each database entry gets a connection slot (the SQLite
+  handle or server connection, the transaction depth, the after_commit
+  queue). Every statement names its table, the table's model names its
+  database (`connects_to`, inherited from abstract classes), and
+  `DB.execute`/`query`/`value` switch to that slot before running. So no
+  model code changes, eager loading and associations work across
+  databases (each query on its own), and raw SQL that names no model's
+  table goes to the primary unless `connected_to(database:)` pins it.
+  Joins across databases are, as everywhere, impossible.
+* **Roles.** `connected_to(role: :reading)` sends reads to the database's
+  replica (`reading:` of `connects_to`, or the entry named
+  `<name>_replica`), opened read-only, and raises `ReadOnlyError` on a
+  write; `while_preventing_writes { }` only refuses writes.
+  `current_role`, `connected_to?(role:)` answer which.
+* **Transactions** belong to one database, as in Rails: `Dog.transaction`
+  begins on animals; a `Post` saved inside it commits on its own.
+* **Migrations** per database: `db/migrate` for the primary,
+  `db/<name>_migrate` (or `migrations_paths`) for the others, each with its
+  own `schema_migrations`. `db:migrate` migrates every database (and so
+  does boot, as for one); `db:migrate:animals`, `db:rollback:animals`,
+  `db:migrate:status:animals` one; `db:status` lists all. Replicas are
+  never migrated. Models get their attributes from every database's
+  migrations.
+* `ANIMALS_DATABASE_URL` / `ANIMALS_DATABASE_PATH` (the entry's name,
+  upper-cased) override an entry at run time, as `DATABASE_URL` and
+  `DATABASE_PATH` do the primary's.
+* Cost: only apps whose database.yml names more than one database compile
+  this (`facet/record/multi_db`); there each statement pays one regexp
+  for its table name. Others pay one global test per statement.
+* Not supported: horizontal sharding (`shards:`), `connected_to(shard:)`,
+  per-database `db:seed`/`db:reset` (they act on the primary).
+
+`examples/multidb` and `test/multidb_feature_test.rb` exercise all of
+this.
+
 ## Models
 
 ```ruby
@@ -797,9 +873,9 @@ Works differently:
   Facet); comparisons, ordering and `where(created_at: a..b)` work on
   the text form. Use `Facet::I18n.l` / `Facet.to_time` to format or parse.
 * **Decimals are Floats** (SQLite REAL; PostgreSQL and MySQL `numeric`/`decimal` values are read as Floats too); there is no BigDecimal.
-* **One database**, SQLite, PostgreSQL or MySQL, one connection per
-  worker process; no multiple databases, sharding, replicas or
-  `connects_to`, no connection pool (a worker is single-threaded). No row
+* **Multiple databases** are routed by table (see "Multiple databases");
+  no horizontal sharding (`connects_to shards:`), no connection pool (a
+  worker is single-threaded, one connection per database). No row
   locks on SQLite (see "Transactions and locking"); isolation levels are
   ignored. See "PostgreSQL and MySQL" for what differs per database.
 * **Integer primary keys named `id`.** `primary_key:` works on

@@ -1,0 +1,27 @@
+# Two databases and a replica of the primary (Rails' three-tier form).
+# The test points them at scratch files with DATABASE_PATH,
+# ANIMALS_DATABASE_PATH and PRIMARY_REPLICA_DATABASE_PATH.
+development:
+  primary:
+    adapter: sqlite3
+    database: db/development.sqlite3
+  primary_replica:
+    adapter: sqlite3
+    database: db/development_replica.sqlite3
+    replica: true
+  animals:
+    adapter: sqlite3
+    database: db/animals_development.sqlite3
+    migrations_paths: db/animals_migrate
+production:
+  primary:
+    adapter: sqlite3
+    database: db/production.sqlite3
+  primary_replica:
+    adapter: sqlite3
+    database: db/production_replica.sqlite3
+    replica: true
+  animals:
+    adapter: sqlite3
+    database: db/animals_production.sqlite3
+    migrations_paths: db/animals_migrate
