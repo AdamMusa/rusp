@@ -1,0 +1,11 @@
+<% owner = User.where(role: User.roles["administrator"]).order(:id).first %>
+<% if owner %>
+  <div class="txt-align-center margin-block-double full-width">
+    <a class="btn center" title="Email <%= owner.name %>" href="mailto:&quot;<%= owner.name %>&quot; &lt;<%= owner.email_address %>&gt;">
+      <%= img("lifebuoy.svg") %>
+      <span><%= owner.email_address %></span>
+    </a>
+
+    <div class="txt-align-center center margin-block txt-subtle">Campfire&trade; version <%= version_badge %></div>
+  </div>
+<% end %>

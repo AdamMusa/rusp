@@ -1,0 +1,18 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back_to("/account/bots") %>
+  </div>
+<% end %>
+
+<section class="panel" style="view-transition-name: chat-bot-<%= @bot.id %>">
+  <form class="flex flex-column gap" enctype="multipart/form-data" action="/account/bots/<%= @bot.id %>" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" autocomplete="off" />
+    <%= render "accounts/bots/form", bot: @bot %>
+  </form>
+
+  <hr class="separator full-width margin-block-double">
+
+  <div class="flex align-center gap justify-space-between">
+    <%= button_form("/account/bots/" + @bot.id.to_s, img("trash.svg", 20).to_s + img("bot.svg", 20).to_s, method: "delete", klass: "btn txt--small btn--negative", aria: " aria-label=\"Delete this chat bot\"", data: " data-turbo-confirm=\"Are you sure you want to permanently remove this bot from the account? This can’t be undone.\"") %>
+    <%= button_form("/account/bots/" + @bot.id.to_s + "/key", img("refresh.svg", 20).to_s + img("key.svg", 20).to_s, method: "put", klass: "btn full-width txt--small btn--negative", aria: " aria-label=\"Generate a new key\"", data: " data-turbo-confirm=\"Are you sure you want to change the bot key? All usage of this bot must be updated.\"") %>
+  </div>
+</section>

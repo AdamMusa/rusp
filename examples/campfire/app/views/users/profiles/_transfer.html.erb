@@ -1,0 +1,40 @@
+<% url = request.base_url.to_s + "/session/transfers/" + user.transfer_id %>
+<% qr = "/qr_code/" + Base64.urlsafe_encode64(url) %>
+
+<fieldset>
+  <legend class="gap">
+    <%= img("laptop.svg", 36, "colorize--black") %>
+    <%= img("transfer.svg", 36, "colorize--black") %>
+    <%= img("mobile-phone.svg", 36, "colorize--black") %>
+  </legend>
+
+  <div class="flex flex-column gap">
+    <% if current_user.id != user.id %>
+      <div class="flex align-center gap justify-center">
+        <%= img("crown.svg", 16, "flex-item-no-shrink colorize--black") %>
+        <label for="session_transfer_url">Share to get them back into their account</label>
+      </div>
+    <% else %>
+      <label for="session_transfer_url" class="for-screen-reader">Use this link to login automatically on another device</label>
+    <% end %>
+
+    <input type="text" class="input" value="<%= url %>" id="session_transfer_url" readonly>
+
+    <div class="flex align-center center gap">
+      <a class="btn" data-lightbox-target="image" data-action="lightbox#open" data-lightbox-url-value="<%= qr %>" href="<%= qr %>">
+        <span class="for-screen-reader">Show auto-login QR code</span>
+        <%= img("qr-code.svg", 20, "colorize--black") %>
+      </a>
+
+      <button class="btn" data-controller="copy-to-clipboard" data-action="copy-to-clipboard#copy" data-copy-to-clipboard-success-class="btn--success" data-copy-to-clipboard-content-value="<%= url %>">
+        <span class="for-screen-reader">Copy auto-login link</span>
+        <%= img("copy-paste.svg", 20, "flex-item-no-shrink colorize--black") %>
+      </button>
+
+      <button class="btn" hidden data-controller="web-share" data-action="web-share#share" data-web-share-url-value="<%= url %>" data-web-share-text-value="This is your own private sign-in URL, DO NOT SHARE IT. Use it to sign-in on another device or if you get locked out." data-web-share-title-value="Your sign-in link">
+        <span class="for-screen-reader">Share auto-login link</span>
+        <%= img("share.svg", 20, "flex-item-no-shrink colorize--black") %>
+      </button>
+    </div>
+  </div>
+</fieldset>

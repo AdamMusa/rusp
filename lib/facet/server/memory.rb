@@ -34,8 +34,62 @@ module Facet
       #include <mach/task_info.h>
       #endif
 
+      #if defined(__APPLE__)
+      #include <string.h>
+      #include <ctype.h>
+      /* macOS: once a process has read its time zone, a forked child cannot
+         keep it -- every localtime/strftime there (Spinel calls tzset first)
+         re-reads and parses the zone file: 100-220 us a call instead of ~1 us
+         (a Campfire worker spent 40% of its CPU posting messages there). A
+         zone given as a POSIX rule ("EST5EDT,M3.2.0,M11.1.0", "UTC0") needs no
+         file, so the zone the process would use is set as the rule its TZif
+         file ends with -- the same offsets for today's rules; only times
+         before the zone's last rule change can differ. TZ set to a rule
+         already, or FACET_KEEP_TZ=1: left alone. */
+      static void facet_tz_rule(void) {
+        if (getenv("FACET_KEEP_TZ") != NULL) return;
+        const char *tz = getenv("TZ");
+        char path[256];
+        if (tz == NULL || tz[0] == 0) {
+          strcpy(path, "/etc/localtime");
+        } else {
+          const char *name = tz[0] == ':' ? tz + 1 : tz;
+          for (const char *p = name; *p; p++) if (isdigit((unsigned char)*p)) return; /* a rule */
+          if (name[0] == '/') snprintf(path, sizeof path, "%s", name);
+          else snprintf(path, sizeof path, "/usr/share/zoneinfo/%s", name);
+        }
+        FILE *f = fopen(path, "rb");
+        if (f == NULL) return;
+        char buf[128];
+        size_t n = 0;
+        if (fseek(f, -(long)sizeof buf, SEEK_END) != 0) fseek(f, 0, SEEK_SET);
+        n = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+        if (n < 4 || buf[n - 1] != 10) return;
+        size_t e = n - 1, s = e;
+        while (s > 0 && buf[s - 1] != 10) s--;
+        if (s == 0 || e - s < 2 || e - s > 100) return;
+        char rule[104];
+        memcpy(rule, buf + s, e - s);
+        rule[e - s] = 0;
+        /* A daylight-saving name without its rule ("EST5EDT") would send libc
+           to the posixrules file on every call: only a full rule or a fixed
+           offset will do. */
+        int digit = 0, later_alpha = 0;
+        for (const char *p = rule; *p; p++) {
+          if (isdigit((unsigned char)*p)) digit = 1;
+          else if (digit && isalpha((unsigned char)*p)) later_alpha = 1;
+        }
+        if (!digit || (later_alpha && strchr(rule, ',') == NULL)) return;
+        setenv("TZ", rule, 1);
+      }
+      #endif
+
       __attribute__((constructor(101))) static void facet_runtime_defaults(void) {
         setenv("SPINEL_GC_FULL_INTERVAL", "2", 0);
+      #if defined(__APPLE__)
+        facet_tz_rule();
+      #endif
       }
 
       /* This process's memory as the OS charges it, in KB: phys_footprint

@@ -1,0 +1,82 @@
+<form class="<%= room.closed? ? "new_room" : "new_room" %>" action="<%= action %>" accept-charset="UTF-8" method="post"><% if patch %><input type="hidden" name="_method" value="patch" autocomplete="off" /><% end %>
+  <div class="flex align-center gap">
+    <% if current_user.can_administer?(room) %>
+      <%= translation_button("room_name") %>
+
+      <label class="flex-item-grow txt-large">
+        <input name="room[name]" id="room_name" class="input full-width" required="required" autofocus="autofocus" placeholder="Name the room" data-turbo-permanent="true" data-action="keydown.enter->form#submit:prevent" type="text" value="<%= room.name %>" />
+        <span class="for-screen-reader">Name this room</span>
+      </label>
+    <% else %>
+      <h1 class="flex-item-grow txt-x-large">
+        <%= room.name %>
+      </h1>
+    <% end %>
+  </div>
+
+  <hr class="margin-block borderless">
+
+  <section class="room-access margin-block pad-inline fill-shade border-radius">
+    <menu class="flex flex-column gap margin-none pad overflow-y constrain-height" data-controller="filter" data-filter-active-class="filter--active" data-filter-selected-class="selected">
+      <li class="flex align-center gap margin-none">
+        <figure class="avatar flex-item-no-shrink" style="--avatar-border-radius: 0; --avatar-size: 4ch;">
+          <%= img("everyone.svg", nil, "colorize--black", true, " style=\"background-color: transparent\"") %>
+          <span class="for-screen-reader">Everyone</span>
+        </figure>
+
+        <div class="min-width">
+          <div class="overflow-ellipsis fill-shade"><strong>Everyone</strong></div>
+        </div>
+
+        <hr class="separator" aria-hidden="true">
+
+        <% if current_user.can_administer?(room) %>
+          <a class="btn--faux flex-inline" tabindex="-1" data-turbo-action="replace" href="<%= type_change_path %>">
+            <label for="room_type" class="switch">
+              <input type="checkbox" id="room_type" class="switch__input"<%= room.open? ? " checked=\"checked\"" : "" %>>
+              <span class="switch__btn round"></span>
+              <span class="for-screen-reader"><%= room.open? ? "Give only some access to this room" : "Give everyone access to this room" %></span>
+            </label>
+          </a>
+        <% end %>
+      </li>
+
+      <hr class="separator full-width" style="--border-style: solid">
+
+      <div data-filter-target="list" contents>
+        <% users.each do |user| %>
+          <li class="flex align-center gap margin-none" data-value="<%= user.name.to_s.downcase %>">
+            <figure class="avatar flex-item-no-shrink" style="--avatar-size: 4ch;">
+              <%= avatar_tag(user, " loading=\"lazy\"") %>
+            </figure>
+
+            <div class="min-width">
+              <div class="overflow-ellipsis fill-shade"><strong><%= user.name %></strong></div>
+            </div>
+
+            <hr class="separator" aria-hidden="true">
+
+            <% if current_user.can_administer?(room) %>
+              <% if room.open? %>
+                <%= img("check.svg", 20, "colorize--black flex-item-no-shrink") %>
+              <% elsif user.id == current_user.id && room.new_record? %>
+                <input type="hidden" name="user_ids[]" value="<%= user.id %>" autocomplete="off" />
+                <%= img("check.svg", 20, "colorize--black flex-item-no-shrink") %>
+              <% else %>
+                <label class="switch flex-item-no-shrink">
+                  <input type="checkbox" name="user_ids[]" value="<%= user.id %>" class="switch__input"<%= selected_ids.include?(user.id.to_i) ? " checked=\"checked\"" : "" %> />
+                  <span class="switch__btn round"></span>
+                  <span class="for-screen-reader">Give <%= user.name %> access to this room</span>
+                </label>
+              <% end %>
+            <% end %>
+          </li>
+        <% end %>
+      </div>
+    </menu>
+  </section>
+
+  <% if current_user.can_administer?(room) %>
+    <button class="btn btn--reversed txt-large center" type="submit"><%= img("check.svg", 20) %><span class="for-screen-reader">Save</span></button>
+  <% end %>
+</form>
