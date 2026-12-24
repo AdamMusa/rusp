@@ -222,6 +222,13 @@ module Facet
           default: return -1;
         }
       }
+      /* key (raw) then the column as JSON; -2 when the key is written but
+         the cell needs the generic path, -1 when nothing was written. */
+      long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) {
+        if (klen > 0 && facet_raw_append(dst, key, klen) < 0) return -1;
+        long r = facet_sq_json_col(dst, st, i);
+        return r < 0 ? -2 : r;
+      }
       /* As Facet.out_into(out, value(i)): HTML-escaped text, an integer in
          decimal, nothing for NULL. */
       long facet_sq_html_col(const char *dst, long st, long i) {
@@ -252,10 +259,57 @@ module Facet
         if (a >= n) return 0; /* nil or "": nothing written */
         return facet_html_append(dst, (const char *)p + a, end - a);
       }
+      extern void *facet_out_handle(const char *dst);
+      extern char *facet_out_at(void *h);
+      extern char *facet_out_need(void *h, char *w, long more);
+      extern void facet_out_done(void *h, char *end);
+      extern char *facet_out_html(void *h, char *w, const char *src, long n);
+      /* Pieces of a compiled streamed row (`facet build` writes one C
+         function per run of a template loop: literals, cells): each
+         answers the new write position, or NULL when the cell needs the
+         generic path (a FLOAT or BLOB, a slice it cannot take in place)
+         or the buffer cannot grow; the row is then abandoned unwritten. */
+      char *facet_row_cell(void *h, char *w, long st, int col) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        int t = sqlite3_column_type(s, col);
+        if (t == 3) {
+          const unsigned char *p = sqlite3_column_text(s, col);
+          if (!p) return w;
+          return facet_out_html(h, w, (const char *)p, facet_sq_text_len(p, sqlite3_column_bytes(s, col)));
+        }
+        if (t == 1) {
+          if (!(w = facet_out_need(h, w, 24))) return NULL;
+          long v = (long)sqlite3_column_int64(s, col);
+          char tmp[24]; int k = 0;
+          unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+          do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+          if (v < 0) tmp[k++] = '-';
+          while (k) *w++ = tmp[--k];
+          return w;
+        }
+        if (t == 5) return w;
+        return NULL;
+      }
+      char *facet_row_slice(void *h, char *w, long st, int col, long a, long b) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        if (sqlite3_column_type(s, col) != 3) return NULL;
+        const unsigned char *p = sqlite3_column_text(s, col);
+        if (!p) return NULL;
+        long n = facet_sq_text_len(p, sqlite3_column_bytes(s, col));
+        long end = a + b < n ? a + b : n;
+        for (long k = 0; k < end; k++) if (p[k] >= 0x80) return NULL;
+        if (a >= n) return w;
+        return facet_out_html(h, w, (const char *)p + a, end - a);
+      }
+      /* A joined association's row is there (its id column is not NULL). */
+      int facet_row_has(long st, int idcol) {
+        return sqlite3_column_type(FACET_SQ_ST(st), idcol) != 5;
+      }
       #else
       long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) { (void)dst; (void)st; (void)i; (void)a; (void)b; return -1; }
       long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
+      long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) { (void)dst; (void)st; (void)i; (void)key; (void)klen; return -1; }
       #endif
       const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
       long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
@@ -292,6 +346,7 @@ module Facet
     ffi_func :facet_sq_column_blob, [:long, :long], :binstr
     ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
+    ffi_func :facet_sq_json_kv, [:ptr, :long, :long, :ptr, :long], :long
     ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
@@ -514,6 +569,19 @@ module Facet
       #: (String, Integer) -> void
       def json_into(out, i)
         if @remote || SQLite.facet_sq_json_col(out, @handle, i) < 0
+          Facet.json_value_into(out, value(i))
+        end
+        nil
+      end
+
+      # out << key, then the column as json_into writes it (one call).
+      #: (String, String, Integer) -> void
+      def json_kv_into(out, key, i)
+        r = @remote ? -1 : SQLite.facet_sq_json_kv(out, @handle, i, key, key.bytesize)
+        if r == -1
+          out << key
+          Facet.json_value_into(out, value(i))
+        elsif r == -2
           Facet.json_value_into(out, value(i))
         end
         nil

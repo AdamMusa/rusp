@@ -115,6 +115,41 @@ a tie; JSON 48.5k vs 56.5k is not), and lost the one-in-flight page
 one-in-flight page and 141 ms on CRUD at 256 connections, against Rust's
 6-7 ms and 23 ms.
 
+### Second round (2026-12-24)
+
+* **Compiled streamed rows.** `facet build` writes each run of a streamed
+  loop's literals and cells as one C function (`FacetRows.facet_row_N`
+  in build/views.rb: the literals are C constants, each cell is read and
+  escaped in place). A FLOAT or BLOB cell, a missing association or a
+  slice it cannot take in place abandons the row before anything counts
+  (the buffer's length moves only at the end) and the generic code writes
+  it. Page HTML 483.7k -> 443.1k instructions/req (-8.4%). (An earlier
+  version that interpreted a row "program" at run time cost +17%.)
+* **Streamed JSON** writes each key and its cell in one call: page JSON
+  -4.5%, CRUD index -4.9%, CRUD mix -2.9%.
+* **Saves of a model with no callbacks** run the block alone: CRUD mix
+  -0.7%.
+* **`Facet::JSON.escape_html_entities = false`**: the security merge made
+  JSON escape `< > &` and U+2028/2029 (Rails' default), which made both
+  benchmark apps INVALID (their SPECs require raw JSON, as every other
+  implementation writes it); the two apps opt out, the default stays on.
+
+Measured and not kept: a typed copy of the joined-load segments (native
+audit #1; no change on `/x/msgs`); `INSERT ... RETURNING` (no p99 or
+throughput change); `wal_autocheckpoint = 10000` and an external process
+running PASSIVE checkpoints every 100 ms (no change). One measurement
+stands out: with `wal_autocheckpoint = 0` (no checkpoints at all) the
+CRUD mix ran +10-15% req/s (two interleaved runs, 4 cells each) -- the
+checkpoint (copying pages back and fsync, 3.6% of samples plus fsync
+3.1%) runs in whichever worker's COMMIT crosses the threshold, on its
+event loop. A WAL that is never checkpointed grows without bound, so
+that is not a setting; checkpointing off the request path (the
+supervisor process calling a passive checkpoint every few hundred ms,
+workers keeping a large `wal_autocheckpoint` as the safety net) needs a
+hook in the server (see the report). The rest of a write is SQLite's own
+work: one `pwrite` per WAL frame (6.3% of the mix's samples), the
+per-transaction locks (`fcntl`, 4.5%).
+
 What is left, by size: the 40-row query itself (~30% of a page's cycles,
 the same SQLite work C does); the HTTP layer and the socket (~20%); the
 per-cell append calls of a streamed row (~15%); `Room.find` and building

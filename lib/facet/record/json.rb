@@ -61,11 +61,13 @@ module Facet
   # The columns a JsonPlan writes (slot, "key": text, enum), per model and
   # only:/except:.
   class JsonColumns
-    attr_reader :slots, :keys, :enums, :enum_at
+    attr_reader :slots, :keys, :enums, :enum_at, :cell_keys, :plain_at
 
     # @rbs @slots: Array[Integer]
     # @rbs @keys: Array[String]
     # @rbs @enum_at: Array[bool]
+    # @rbs @cell_keys: Array[String]
+    # @rbs @plain_at: Array[bool]
 
     def initialize
       @slots = [0]
@@ -76,6 +78,13 @@ module Facet
       @enums.clear
       @enum_at = [false]
       @enum_at.clear
+      # for a streamed row (Record.json_cells_into): each key with the ","
+      # before it (none before the first), and whether the cell goes out
+      # as SQLite has it (not a boolean or an enum)
+      @cell_keys = [""]
+      @cell_keys.clear
+      @plain_at = [false]
+      @plain_at.clear
     end
   end
 
@@ -84,7 +93,10 @@ module Facet
 
   # What to write for the records of one model under one set of options.
   class JsonPlan
-    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes
+    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at
+
+    # @rbs @cell_keys: Array[String]
+    # @rbs @plain_at: Array[bool]
 
     # @rbs @info: Facet::TableInfo
     # @rbs @slots: Array[Integer]
@@ -115,6 +127,8 @@ module Facet
       @keys = c.keys
       @enums = c.enums
       @enum_at = c.enum_at
+      @cell_keys = c.cell_keys
+      @plain_at = c.plain_at
       @includes = JsonPlan.includes_of(include)
     end
 
@@ -134,6 +148,8 @@ module Facet
           en = ENUMS.empty? ? nil : Record.enum_for(klass, n)
           c.enum_at << !en.nil?
           c.enums << (en.nil? ? NO_ENUM : en)
+          c.cell_keys << (c.cell_keys.empty? ? "" : ",") + c.keys.last.to_s
+          c.plain_at << (en.nil? && !info.bool_at?(s))
         end
         s += 1
       end

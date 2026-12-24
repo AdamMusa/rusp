@@ -307,12 +307,13 @@ class HelpersTest < Minitest::Test
     refute_nil lists.call(streamed.body)
     assert_equal lists.call(plain.body), lists.call(streamed.body), "a loop streamed off the query writes what the records would"
     assert_includes streamed.body, "Ruby Handbook 39.5 2500000 2025 A &lt;b&gt;big&lt;/b&gt; book 1</li>"
-    assert_match(/<li>\d+ Games 2 SPINEL QUEST<\/li>/, streamed.body)
-    refute_includes streamed.body, "<script>alert"
-    refute_includes streamed.body, "<img src=x"
-    assert_includes streamed.body, "zz&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; 1.0"
-    assert_includes streamed.body, "&lt;img src=x onerror=alert(2)&gt; 1</li>"
-    assert_match(%r{<li>\d+ Books 1 ZZ&lt;SCRIPT&gt;ALERT\(1\)&lt;/SCRIPT&gt;&quot;&#39;&amp;</li>}, streamed.body)
+    body = streamed.body.dup.force_encoding("UTF-8")
+    assert_match(/<li>\d+ · Games 2 SPINEL QUEST<\/li>/, body)
+    refute_includes body, "<script>alert"
+    refute_includes body, "<img src=x"
+    assert_includes body, "zz&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp; 1.0"
+    assert_includes body, "&lt;img src=x onerror=alert(2)&gt; 1</li>"
+    assert_match(%r{<li>\d+ · Books 1 ZZ&lt;SCRIPT&gt;ALERT\(1\)&lt;/SCRIPT&gt;&quot;&#39;&amp;</li>}, body)
   end
 
   def test_text_helpers

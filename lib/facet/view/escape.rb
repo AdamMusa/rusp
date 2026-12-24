@@ -47,8 +47,15 @@ module Facet
          and -- so JSON is safe inside a <script> element or HTML, as
          Rails' to_json -- < > & (as \\u003c \\u003e \\u0026) and the lead
          byte of U+2028/U+2029 (0xE2; other characters it starts are copied). */
+      /* (an app can turn the < > & and U+2028/U+2029 escapes off, as Rails'
+         ActiveSupport.escape_html_entities_in_json = false:
+         Facet::JSON.escape_html_entities = false; its JSON then holds those
+         characters raw) */
+      static int facet_json_html_safe = 1;
+      long facet_json_set_html_safe(long on) { facet_json_html_safe = on ? 1 : 0; return 0; }
       static inline int facet_json_special(unsigned char c) {
-        return c < 0x20 || c == '"' || c == '\\\\' || c == '<' || c == '>' || c == '&' || c == 0xE2;
+        return c < 0x20 || c == '"' || c == '\\\\' ||
+               (facet_json_html_safe && (c == '<' || c == '>' || c == '&' || c == 0xE2));
       }
 
       /* The index of the next byte at or after i that needs an HTML escape,
@@ -80,7 +87,8 @@ module Facet
         while (i + 16 <= n) {
           uint8x16_t v = vld1q_u8(p + i);
           uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, q), vceqq_u8(v, bs)), vcltq_u8(v, sp));
-          m = vorrq_u8(m, vorrq_u8(vorrq_u8(vceqq_u8(v, lt), vceqq_u8(v, gt)), vorrq_u8(vceqq_u8(v, am), vceqq_u8(v, e2))));
+          if (facet_json_html_safe)
+            m = vorrq_u8(m, vorrq_u8(vorrq_u8(vceqq_u8(v, lt), vceqq_u8(v, gt)), vorrq_u8(vceqq_u8(v, am), vceqq_u8(v, e2))));
           uint64_t bits = facet_neon_mask(m);
           if (bits) return i + (size_t)(__builtin_ctzll(bits) >> 2);
           i += 16;
@@ -113,6 +121,7 @@ module Facet
           __m128i ctl = _mm_cmpgt_epi8(_mm_xor_si128(lim, flip), _mm_xor_si128(v, flip));
           __m128i ctl_eq = _mm_cmpeq_epi8(v, lim);
           __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, q), _mm_cmpeq_epi8(v, bs)), _mm_or_si128(ctl, ctl_eq));
+          if (facet_json_html_safe)
           m = _mm_or_si128(m, _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('<')), _mm_cmpeq_epi8(v, _mm_set1_epi8('>'))),
                                            _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('&')), _mm_cmpeq_epi8(v, _mm_set1_epi8((char)0xE2)))));
           int bits = _mm_movemask_epi8(m);
@@ -252,6 +261,66 @@ module Facet
         return (long)h->cap;
       }
 
+      /* Writing several values in one call (a compiled streamed row, see
+         facet_row_cell in the SQLite binding): the buffer's handle, a write
+         position, room for more at it (grown, doubling, keeping what was
+         written past len), and the end of what was written. Nothing past
+         len counts until facet_out_done, so a row abandoned half way leaves
+         the buffer as it was. NULL when dst is not a live buffer or it
+         cannot grow. */
+      void *facet_out_handle(const char *dst) { return (void *)facet_out_buffer(dst); }
+      char *facet_out_at(void *hv) {
+        sp_String *h = (sp_String *)hv;
+        return h->data + h->len;
+      }
+      char *facet_out_need(void *hv, char *w, long more) {
+        sp_String *h = (sp_String *)hv;
+        int64_t used = (int64_t)(w - h->data);
+        if (used + more < h->cap) return w;
+        if (!sp_fd_grow(h, used + more)) return NULL;
+        return h->data + used;
+      }
+      void facet_out_done(void *hv, char *end) {
+        sp_String *h = (sp_String *)hv;
+        facet_out_commit(h, (int64_t)(end - h->data));
+      }
+      /* src (n bytes) HTML-escaped at w; room for the escaped bytes is made
+         first (6 per byte when the buffer has it, else exactly). */
+      char *facet_out_html(void *hv, char *w, const char *src, long n) {
+        sp_String *h = (sp_String *)hv;
+        const unsigned char *p = (const unsigned char *)src;
+        size_t len = (size_t)n;
+        size_t i = facet_html_next(p, 0, len);
+        int64_t used = (int64_t)(w - h->data);
+        if (i == len) {
+          if (!(w = facet_out_need(h, w, n))) return NULL;
+          memcpy(w, src, len);
+          return w + len;
+        }
+        if (used + n * 6 >= h->cap) {
+          long extra = 0;
+          size_t k = i;
+          while (k < len) { extra += facet_html_extra[p[k]]; k = facet_html_next(p, k + 1, len); }
+          if (!(w = facet_out_need(h, w, n + extra))) return NULL;
+        }
+        size_t from = 0;
+        while (i < len) {
+          memcpy(w, src + from, i - from);
+          w += i - from;
+          switch (p[i]) {
+            case '&': memcpy(w, "&amp;", 5); w += 5; break;
+            case '<': memcpy(w, "&lt;", 4); w += 4; break;
+            case '>': memcpy(w, "&gt;", 4); w += 4; break;
+            case '"': memcpy(w, "&quot;", 6); w += 6; break;
+            default: memcpy(w, "&#39;", 5); w += 5; break;
+          }
+          from = i + 1;
+          i = facet_html_next(p, from, len);
+        }
+        memcpy(w, src + from, len - from);
+        return w + (len - from);
+      }
+
       /* Appends n bytes as they are; -1 when dst is not a live buffer. */
       long facet_raw_append(const char *dst, const char *src, long n) {
         sp_String *h = facet_out_buffer(dst);
@@ -288,6 +357,7 @@ module Facet
     ffi_func :facet_json_str_append, [:ptr, :ptr, :long], :long
     ffi_func :facet_int_append, [:ptr, :long], :long
     ffi_func :facet_reserve, [:ptr, :long], :long
+    ffi_func :facet_json_set_html_safe, [:long], :long
 
     # out << h(s), in place.
     #: (String, String) -> String
