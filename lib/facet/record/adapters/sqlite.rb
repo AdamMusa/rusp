@@ -92,6 +92,7 @@ module Facet
       extern const char *sqlite3_column_decltype(sqlite3_stmt *, int);
       extern int sqlite3_stmt_readonly(sqlite3_stmt *);
       extern int sqlite3_changes(sqlite3 *);
+      extern facet_sq_i64 sqlite3_total_changes64(sqlite3 *);
       extern facet_sq_i64 sqlite3_last_insert_rowid(sqlite3 *);
       extern int sqlite3_errcode(sqlite3 *);
       extern int sqlite3_extended_errcode(sqlite3 *);
@@ -138,6 +139,26 @@ module Facet
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
       long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
+      /* The database's version now: PRAGMA data_version (it changes when
+         another connection -- another worker, another program -- commits;
+         one cached statement, one step) and this connection's own row
+         changes (sqlite3_total_changes64). Equal values mean the content is
+         what it was. */
+      static _Thread_local sqlite3 *facet_sq_dv_db = NULL;
+      static _Thread_local sqlite3_stmt *facet_sq_dv_st = NULL;
+      long facet_sq_version(long db) {
+        sqlite3 *d = FACET_SQ_DB(db);
+        if (facet_sq_dv_db != d || facet_sq_dv_st == NULL) {
+          if (facet_sq_dv_st && facet_sq_dv_db == d) sqlite3_finalize(facet_sq_dv_st);
+          facet_sq_dv_st = NULL;
+          if (sqlite3_prepare_v3(d, "PRAGMA data_version", -1, 1, &facet_sq_dv_st, NULL) != 0) return -1;
+          facet_sq_dv_db = d;
+        }
+        long dv = 0;
+        if (sqlite3_step(facet_sq_dv_st) == 100) dv = (long)sqlite3_column_int64(facet_sq_dv_st, 0);
+        sqlite3_reset(facet_sq_dv_st);
+        return (long)(((unsigned long)dv << 40) ^ (unsigned long)sqlite3_total_changes64(d));
+      }
       long facet_sq_last_insert_rowid(long db) { return (long)sqlite3_last_insert_rowid(FACET_SQ_DB(db)); }
       long facet_sq_autocommit(long db) { return sqlite3_get_autocommit(FACET_SQ_DB(db)); }
 
@@ -323,6 +344,7 @@ module Facet
     ffi_func :facet_sq_errcode, [:long], :long
     ffi_func :facet_sq_errmsg, [:long], :str
     ffi_func :facet_sq_changes, [:long], :long
+    ffi_func :facet_sq_version, [:long], :long
     ffi_func :facet_sq_last_insert_rowid, [:long], :long
     ffi_func :facet_sq_autocommit, [:long], :long
     ffi_func :facet_sq_prepare, [:long, :str, :long], :long
@@ -908,6 +930,10 @@ module Facet
 
       def changes
         SQLite.facet_sq_changes(@handle)
+      end
+
+      def version
+        SQLite.facet_sq_version(@handle)
       end
 
       def last_insert_row_id

@@ -188,6 +188,16 @@ module Facet
       @@queries
     end
 
+    # The database's version (SQLite), read now: it changes
+    # when any connection -- another worker, another program -- commits, and
+    # when this one changes a row. Read after a query, it tells whether what
+    # that query saw is still current: response and fragment caches key on it
+    # (Facet::PageCache). 0 for PostgreSQL and MySQL (no such counter).
+    def self.version
+      return 0 if DB.kind > 0
+      synchronize { conn.version }
+    end
+
     # Rows changed by the last INSERT/UPDATE/DELETE.
     def self.changes
       return remote.changes if DB.kind > 0
@@ -3078,3 +3088,5 @@ require_relative "json"
 require_relative "stream"
 require_relative "validator"
 require_relative "active_record"
+require_relative "../support/gzip"
+require_relative "../controller/page_cache" # whole-response cache keyed by DB.version
