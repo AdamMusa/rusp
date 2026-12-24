@@ -252,7 +252,7 @@ def wait_ports_closed
   end
 end
 
-def procs_for(n) = (opt("procs", nil) || [[(n + 24_999) / 25_000, 2].max, 32].min).to_i
+def procs_for(n) = (opt("procs", nil) || [[(n + 12_499) / 12_500, 2].max, 40].min).to_i
 
 # Opens n connections over `procs` client processes; waits until every
 # process reports ready (or the watchdog fires). Returns [clients, info].
@@ -459,14 +459,19 @@ servers.each do |s|
         t0 = Time.now
         pub.say("pub #{rate} #{DUR}")
         ok = watch.sleep_watch(DUR)
-        # Drain: until deliveries stop arriving (or 30 s).
+        # Drain: until every subscriber has every message, or nothing has
+        # arrived for 5 s, or 60 s.
         prev = -1
+        still = 0
+        want = channels > 1 ? (rate * DUR).round * N / channels : (rate * DUR).round * N
         if ok
-          30.times do
+          60.times do
             break unless watch.sleep_watch(1)
             st = clients.map(&:stats)
             d = st.compact.sum { |x| x["deliveries"].to_i }
-            break if d == prev
+            break if d >= want
+            still = d == prev ? still + 1 : 0
+            break if still >= 5
             prev = d
           end
         end

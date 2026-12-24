@@ -159,7 +159,8 @@ static void send_bytes(conn_t *c, const char *p, size_t n) {
   if (c->out_len == 0) {
     ssize_t w = send(c->fd, p, n, 0);
     if (w == (ssize_t)n) return;
-    if (w < 0) { if (errno != EAGAIN) { kill_conn(c, 1); return; } w = 0; }
+    /* ENOBUFS: the kernel's network memory (mbufs) is exhausted -- transient: keep the bytes, retry */
+    if (w < 0) { if (errno != EAGAIN && errno != ENOBUFS && errno != EINTR) { kill_conn(c, 1); return; } w = 0; }
     p += w; n -= (size_t)w;
     watch(c->fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c);
   }
@@ -321,7 +322,7 @@ keep:
 static void on_readable(conn_t *c) {
   for (int rounds = 0; rounds < 4 && c->fd >= 0; rounds++) {
     ssize_t r = read(c->fd, rbuf, sizeof rbuf);
-    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) { kill_conn(c, 1); return; }
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR && errno != ENOBUFS)) { kill_conn(c, 1); return; }
     if (r < 0) return;
     if (c->in_len) {
       if (c->in_cap < c->in_len + (size_t)r) { c->in_cap = c->in_len + (uint32_t)r; c->in = realloc(c->in, c->in_cap); }
@@ -352,7 +353,7 @@ static void on_writable(conn_t *c) {
   }
   if (c->out_len > c->out_off) {
     ssize_t w = send(c->fd, c->out + c->out_off, c->out_len - c->out_off, 0);
-    if (w < 0 && errno != EAGAIN) { kill_conn(c, 1); return; }
+    if (w < 0 && errno != EAGAIN && errno != ENOBUFS && errno != EINTR) { kill_conn(c, 1); return; }
     if (w > 0) c->out_off += (uint32_t)w;
     if (c->out_off < c->out_len) { watch(c->fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c); return; }
   }
