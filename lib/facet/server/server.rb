@@ -463,6 +463,14 @@ module Facet
       if c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
+        # Its own replies leave now, as uWebSockets uncorks at the end of a
+        # message handler: the client can send its next message while this
+        # pass reads the other sockets (the same one write either way).
+        # What went to other sockets (broadcasts) stays corked for the pass.
+        if c.corked && !c.write_wait && live?(c)
+          c.corked = false
+          ws_flush(c)
+        end
         return
       end
       chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
@@ -908,19 +916,24 @@ module Facet
       j = i
       while j < n && k < 256
         d = list.at(j)
-        break unless d.out_shared && d.out.equal?(f) && d.out_off == 0 && !d.write_wait && !d.closing && live?(d)
+        # (corked: a socket listed twice -- flushed early by its own read,
+        # then queued again -- is taken once.)
+        break unless d.corked && d.out_shared && d.out.equal?(f) && d.out_off == 0 && !d.write_wait && !d.closing && live?(d)
+        d.corked = false
         fb.set_value(:s32, k * 4, d.fd)
         k += 1
         j += 1
       end
-      return 0 if k < 2
+      if k < 2
+        list.at(i).corked = true if k == 1 # (taken back: flushed one by one)
+        return 0
+      end
       len = f.bytesize
       res = @sent_out
       Native.facet_write_all(fb, k, f, len, res)
       m = 0
       while m < k
         d = list.at(i + m)
-        d.corked = false
         w = res.get_value(:s64, m * 8)
         if w == len
           d.out = WS_IDLE_OUT
