@@ -294,6 +294,7 @@ module Facet
                  [class_name, json, run_at, now, queue.to_s, priority.to_i, key])
       id = DB.last_insert_row_id
       DB.execute("UPDATE facet_job_locks SET job_id = ? WHERE key = ?", [id, key]) if key
+      JobsNative.facet_jobs_wake if $facet_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $facet_telemetry # telemetry hook
       id
     end
@@ -742,6 +743,101 @@ module Facet
   def self.jobs_enabled?
     return false if DB.readonly? # nowhere to keep a queue
     !JOB_CLASSES.empty? || !RUNNER_HOOKS.empty?
+  end
+
+  # ---- starting the job runner lazily ----------------------------------------------
+  #
+  # Every database app links the framework's own jobs (mail delivery, and
+  # notifications and event listeners when used), so a runner process
+  # would sit idle in apps that never enqueue (~4.5 MB). The Supervisor
+  # starts it with the workers only when the app defines jobs of its own,
+  # has runner hooks (schedule, SQLite cache sweeps, telemetry ticks),
+  # finds jobs already queued at boot, or had one before a SIGHUP reload.
+  # Otherwise the first enqueue starts it: the job is in the database
+  # (that is the queue) before the worker sends the master SIGUSR2; the
+  # master notices within one 50 ms turn of its loop and forks the runner,
+  # which then stays up (and is restarted if it dies) like an eager one.
+  FRAMEWORK_JOBS = ["Facet::MailDeliveryJob", "Facet::NotificationDeliveryJob", "Facet::ListenerJob"]
+  $facet_jobs_listening = false # master: the SIGUSR2 handler is installed
+  $facet_jobs_lazy = false      # inherited by the workers: wake the master on enqueue
+
+  module JobsNative
+    ffi_source <<~C
+      #include <signal.h>
+      #include <string.h>
+      #include <unistd.h>
+
+      static volatile sig_atomic_t facet_jobs_asked;
+      static void facet_jobs_on_signal(int sig) { (void)sig; facet_jobs_asked = 1; }
+
+      /* Master: SIGUSR2 (from a worker that queued a job) asks for the
+         job runner. 0, or -1 if the handler could not be installed. */
+      long facet_jobs_listen(void) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = facet_jobs_on_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        return sigaction(SIGUSR2, &sa, NULL) == 0 ? 0 : -1;
+      }
+
+      long facet_jobs_asked_p(void) { return facet_jobs_asked ? 1 : 0; }
+
+      /* Before exec (reload): a caught signal reverts to its default
+         action across exec, which for SIGUSR2 is to terminate; ignored,
+         it stays ignored until the new program installs its handler. */
+      long facet_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
+
+      /* Worker: wake the master (its parent) after queueing a job. */
+      long facet_jobs_wake(void) {
+        pid_t p = getppid();
+        return p > 1 ? (long)kill(p, SIGUSR2) : -1;
+      }
+    C
+
+    ffi_func :facet_jobs_listen, [], :long
+    ffi_func :facet_jobs_asked_p, [], :long
+    ffi_func :facet_jobs_ignore, [], :long
+    ffi_func :facet_jobs_wake, [], :long
+  end
+
+  def self.jobs_listen
+    return nil unless Facet.jobs_enabled?
+    $facet_jobs_listening = JobsNative.facet_jobs_listen == 0
+    nil
+  end
+
+  def self.jobs_runner_at_boot?
+    return false unless Facet.jobs_enabled?
+    was = ENV["FACET_JOBS_RUNNER"].to_s
+    ENV.delete("FACET_JOBS_RUNNER")
+    return true if was == "1" || $facet_jobs_waiting || !$facet_jobs_listening
+    return true unless RUNNER_HOOKS.empty?
+    return true if ENV["FACET_JOBS_EAGER"] == "1"
+    JOB_CLASSES.each { |c| return true unless FRAMEWORK_JOBS.include?(c) }
+    $facet_jobs_lazy = true
+    false
+  end
+
+  def self.jobs_runner_requested?
+    $facet_jobs_lazy && JobsNative.facet_jobs_asked_p == 1
+  end
+
+  # In the database-setup child: anything queued (or left running by a
+  # runner that died) that the runner must pick up?
+  def self.jobs_waiting?
+    return false unless Facet.jobs_enabled?
+    !DB.execute("SELECT id FROM facet_jobs WHERE status IN ('ready', 'running') LIMIT 1").empty?
+  rescue => e
+    true # cannot tell: start the runner
+  end
+
+  def self.jobs_before_exec(runner_started)
+    return nil unless $facet_jobs_listening
+    JobsNative.facet_jobs_ignore
+    # the new program starts its runner at once if this one had one
+    ENV["FACET_JOBS_RUNNER"] = runner_started ? "1" : "0"
+    nil
   end
 
   def self.run_job_runner

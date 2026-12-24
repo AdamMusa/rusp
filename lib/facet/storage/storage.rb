@@ -34,6 +34,7 @@
 # compile_attachments in cli/facet.rb), so nothing here is metaprogrammed.
 require_relative "../crypto/digest"
 require_relative "../crypto/secure_random"
+require_relative "image"
 
 module Facet
   class CreateFacetStorage < Migration
@@ -204,93 +205,23 @@ module Facet
       "#{Storage.root}/variants/#{blob.key[0, 2]}/#{blob.key}/#{d}.#{Storage.variant_ext(blob, spec)}"
     end
 
-    # Which image tool to run: FACET_IMAGE_PROCESSOR (vips | magick |
-    # convert | sips), else the first found on PATH.
-    #: () -> String
-    def self.processor
-      p = $facet_image_processor
-      return p unless p.empty?
-      want = ENV["FACET_IMAGE_PROCESSOR"].to_s
-      cands = want.empty? ? %w[vipsthumbnail magick convert sips] : [want == "vips" ? "vipsthumbnail" : want]
-      found = "none"
-      cands.each do |c|
-        exe = Storage.which(c)
-        unless exe.empty?
-          found = exe
-          break
-        end
-      end
-      $facet_image_processor = found
-      found
-    end
-
-    #: (String) -> String
-    def self.which(cmd)
-      return (File.executable?(cmd) ? cmd : "") if cmd.include?("/")
-      ENV["PATH"].to_s.split(":").each do |dir|
-        f = File.join(dir, cmd)
-        return f if File.executable?(f) && !File.directory?(f)
-      end
-      ""
-    end
-
     # Makes the variant file if it is not there yet; answers its path (or
-    # nil if no image tool is available or the tool failed).
+    # nil if the blob is not an image Facet::Image can read). The work is
+    # done in the binary (lib/facet/storage/image.rb): no image tool runs.
     #: (Facet::Blob, String) -> String?
     def self.process_variant(blob, spec)
       out = Storage.variant_path(blob, spec)
       return out if File.exist?(out)
-      # Absolute paths: vipsthumbnail reads a relative -o against the input's directory.
-      src = File.expand_path(blob.path)
+      src = blob.path
       return nil unless File.exist?(src)
       m = spec.match(/resize=(\d+)x(\d+)/)
       return nil if m.nil?
       w = m[1].to_s.to_i
       h = m[2].to_s.to_i
-      Storage.mkdir_p(File.dirname(out))
-      tmp = File.expand_path(File.dirname(out) + "/tmp-" + SecureRandom.hex(6) + File.extname(out))
-      tool = Storage.processor
-      base = File.basename(tool)
-      ok = false
-      if base == "vipsthumbnail"
-        ok = system(tool, src, "--size", "#{w}x#{h}>", "-o", tmp, out: File::NULL, err: File::NULL)
-      elsif base == "magick" || base == "convert"
-        ok = system(tool, src, "-auto-orient", "-resize", "#{w}x#{h}>", tmp, out: File::NULL, err: File::NULL)
-      elsif base == "sips"
-        ok = Storage.sips_resize(tool, src, tmp, w, h)
-      end
-      if ok && File.exist?(tmp)
-        File.rename(tmp, out)
-        out
-      else
-        File.delete(tmp) if File.exist?(tmp)
-        nil
-      end
-    end
-
-    # sips fits to one maximum dimension (-Z), so a box like 200x100 is
-    # worked out from the image's size; it never enlarges.
-    #: (String, String, String, Integer, Integer) -> bool
-    def self.sips_resize(tool, src, dst, w, h)
-      probe = dst + ".dims"
-      system(tool, "-g", "pixelWidth", "-g", "pixelHeight", src, out: probe, err: File::NULL)
-      text = File.exist?(probe) ? File.read(probe) : ""
-      File.delete(probe) if File.exist?(probe)
-      pw = text[/pixelWidth:\s*(\d+)/, 1].to_i
-      ph = text[/pixelHeight:\s*(\d+)/, 1].to_i
-      return false if pw <= 0 || ph <= 0
-      scale = [w.to_f / pw, h.to_f / ph, 1.0].min
-      nw = (pw * scale).round
-      nh = (ph * scale).round
-      nw = 1 if nw < 1
-      nh = 1 if nh < 1
-      fmt = case File.extname(dst).downcase
-            when ".jpg" then "jpeg"
-            when ".gif" then "gif"
-            when ".webp" then "webp"
-            else "png"
-            end
-      system(tool, "-s", "format", fmt, "-z", nh.to_s, nw.to_s, src, "--out", dst, out: File::NULL, err: File::NULL)
+      data = Image.resize(File.binread(src), w, h, Storage.variant_ext(blob, spec))
+      return nil if data.nil?
+      Storage.write_file(out, data) # temp file + rename: a concurrent request never sees half a file
+      out
     end
 
     #: () -> String
@@ -298,8 +229,6 @@ module Facet
       Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
     end
   end
-
-  $facet_image_processor = ""
 
   # A stored file: one row of storage_blobs.
   class Blob
@@ -674,7 +603,7 @@ module Facet
         vp = Storage.process_variant(blob, spec)
         if vp.nil?
           r.status = 422
-          r.body = "This file cannot be transformed (no image processor, or not an image).\n"
+          r.body = "This file cannot be transformed (not an image Facet can read).\n"
           return r
         end
         path = vp

@@ -791,9 +791,9 @@ module Facet
     end
 
     def time_ago_in_words(ts)
-      m = ts.to_s.match(/(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/)
-      return "" unless m
-      t = Time.utc(m[1].to_i, m[2].to_i, m[3].to_i, m[4].to_i, m[5].to_i, m[6].to_i)
+      f = Facet.scan_datetime(ts.to_s, true)
+      return "" if f.nil?
+      t = Time.utc(f[0], f[1], f[2], f[3], f[4], f[5])
       secs = (Time.now - t).to_i
       if secs < 60 then "less than a minute"
       elsif secs < 3600 then pluralize(secs / 60, "minute")
@@ -908,7 +908,17 @@ module Facet
     "/" + record.class.table_name.to_s + "/" + record.to_param.to_s
   end
 
+  # ERB::Util.h: & < > " ' escaped; s itself when nothing needs it. A
+  # String goes through the C scanner (Escape.html); no regexp here, so
+  # the method needs no match-state frame.
   def self.escape_html(s)
+    return Escape.html(s) if s.is_a?(String)
+    Facet.escape_html_other(s)
+  end
+
+  # Anything else with match? and gsub (as before: a Symbol without
+  # specials comes back as it is).
+  def self.escape_html_other(s)
     return s unless s.match?(/[&<>"']/)
     s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;").gsub("\"", "&quot;").gsub("'", "&#39;")
   end

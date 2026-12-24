@@ -264,7 +264,7 @@ module Facet
       s << " src=\"#{Facet.escape_html(url_for(src))}\"" unless src.nil?
       s << " target=\"#{Facet.escape_html(target.to_s)}\"" unless target.nil?
       s << " loading=\"#{Facet.escape_html(loading.to_s)}\"" unless loading.nil?
-      s << Facet.tag_attributes(attrs)
+      s << Facet.tag_attributes(attrs) unless attrs.empty?
       s
     end
 

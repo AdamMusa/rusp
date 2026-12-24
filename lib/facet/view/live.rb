@@ -279,7 +279,7 @@ module Facet
       ticks = LIVE_TICKS[name]
       every = ticks.nil? ? "" : " facet-every=\"#{Facet.escape_html(ticks)}\""
       Facet.raw("<#{tag} id=\"#{Facet.escape_html(dom)}\" facet-live=\"#{Facet.escape_html(name)}\" " \
-                "facet-token=\"#{LiveView.sign(name, table, dom)}\"#{every}#{Facet.tag_attributes(attrs)}>#{html}</#{tag}>")
+                "facet-token=\"#{LiveView.sign(name, table, dom)}\"#{every}#{attrs.empty? ? "" : Facet.tag_attributes(attrs)}>#{html}</#{tag}>")
     end
   end
 end
