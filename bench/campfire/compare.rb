@@ -43,7 +43,7 @@ options = {
   loadgen: ENV.fetch("LOADGEN", File.join(verification, "loadgen/target/release/loadgen")),
   output: File.join(verification, "tmp/bench", "native-#{Time.now.utc.strftime('%Y%m%d-%H%M%S')}"),
   cable_clients: 1000, cable_latency_msgs: 30, cable_secs: 8, cable_posters: 4,
-  startup_timeout: 180, idle_wait: 3, rss_interval: 0.2, no_lock: false, keep_runtime: false, keep_going: false
+  startup_timeout: 180, idle_wait: 3, mixed_write_rate: 0, rss_interval: 0.2, no_lock: false, keep_runtime: false, keep_going: false
 }
 OptionParser.new do |parser|
   parser.banner = "usage: bench/lock.sh run ruby bench/campfire/compare.rb [options]"
@@ -63,6 +63,7 @@ OptionParser.new do |parser|
   parser.on("--cable-posters N", Integer, "closed-loop posters (default 4)") { |v| options[:cable_posters] = v }
   parser.on("--startup-timeout SECS", Integer, "default 180") { |v| options[:startup_timeout] = v }
   parser.on("--keep-runtime", "keep each round's data dir") { options[:keep_runtime] = true }
+  parser.on("--mixed-write-rate N", Integer, "the verification repo's mixed profile: read routes only, plus one writer posting at most N messages/s to HQ (1-100)") { |v| options[:mixed_write_rate] = v }
   parser.on("--keep-going", "record a failed app-round and continue (the round counts for nothing)") { options[:keep_going] = true }
   parser.on("--no-lock", "smoke tests only: skip the benchmark lock") { options[:no_lock] = true }
   parser.on("--help") { puts parser; exit }
@@ -97,6 +98,11 @@ raise "use at least two rounds" unless options[:rounds] >= 2
 raise "apps must be nonempty and unique" unless !apps.empty? && apps.uniq == apps
 apps.each { |app| raise "no start script #{File.join(HERE, 'apps', "#{app}.sh")}" unless File.executable?(File.join(HERE, "apps", "#{app}.sh")) }
 selected_routes = options[:routes].split(",")
+if options[:mixed_write_rate].positive?
+  raise "mixed write rate must be between 1 and 100" unless options[:mixed_write_rate] <= 100
+  selected_routes &= %w[room_show messages_page sidebar search]
+  raise "the mixed profile needs a read route" if selected_routes.empty?
+end
 raise "unknown or empty route selection" unless !selected_routes.empty? && (selected_routes - ALL_ROUTES).empty?
 concurrencies = options[:concurrencies].split(",").map { |value| Integer(value) }
 raise "duration and concurrencies must be positive" unless options[:duration].positive? && !concurrencies.empty? && concurrencies.all?(&:positive?)
@@ -334,6 +340,14 @@ run_http = ->(app, iteration) do
   routes.each do |name, path|
     next unless selected_routes.include?(name)
     args = (path ? ["--path", path] : ["--post-room", write_room.to_s, "--csrf", csrf]) + ["--validate", contracts.fetch(name)]
+    # The mixed profile (compare.rb --mixed-write-rate): a paced, audited writer beside the readers.
+    mixed_args = ->(phase) do
+      next [] unless options[:mixed_write_rate].positive?
+      audit = File.join(data, "mixed-#{name}-#{phase}.jsonl")
+      write_audits << audit
+      ["--mixed-write-rate", options[:mixed_write_rate].to_s, "--mixed-write-room", write_room.to_s,
+        "--mixed-write-validate", contracts.fetch("post_message"), "--mixed-write-audit", audit, "--csrf", csrf]
+    end
     warm_audit = []
     unless path
       audit = File.join(data, "post-warmup-#{name}.jsonl")
@@ -341,9 +355,13 @@ run_http = ->(app, iteration) do
       warm_audit = ["--audit-writes", audit]
     end
     if options[:warmup].positive?
-      warmup = lg.call("http", "--base", base, "--cookie", cookie, *args, *warm_audit, "--conc", "4", "--duration", options[:warmup].to_s)
+      warmup = lg.call("http", "--base", base, "--cookie", cookie, *args, *warm_audit, *mixed_args.("warmup"), "--conc", "4", "--duration", options[:warmup].to_s)
       check_sample.call("#{name} warmup", warmup)
       acknowledged_writes += warmup.fetch("ok") unless path
+      if options[:mixed_write_rate].positive?
+        check_sample.call("#{name} warmup writer", warmup.fetch("writer"))
+        acknowledged_writes += warmup.fetch("writer").fetch("ok")
+      end
     end
     concurrencies.each do |concurrency|
       timed_audit = []
@@ -357,13 +375,17 @@ run_http = ->(app, iteration) do
       started = clock
       children = Process.times
       value, peak = with_rss_peak(pgid, options[:rss_interval]) do
-        lg.call("http", "--base", base, "--cookie", cookie, *args, *timed_audit, "--conc", concurrency.to_s, "--duration", options[:duration].to_s)
+        lg.call("http", "--base", base, "--cookie", cookie, *args, *timed_audit, *mixed_args.(concurrency), "--conc", concurrency.to_s, "--duration", options[:duration].to_s)
       end
       elapsed = clock - started
       after = group_stats(pgid)
       children_after = Process.times
       check_sample.call("#{name} #{concurrency}", value)
       acknowledged_writes += value.fetch("ok") unless path
+      if options[:mixed_write_rate].positive?
+        check_sample.call("#{name} #{concurrency} writer", value.fetch("writer"))
+        acknowledged_writes += value.fetch("writer").fetch("ok")
+      end
       server_cpu = after[:cpu] - before[:cpu]
       value.merge!("route" => name, "server_cpu_s" => server_cpu.round(3), "server_cpu_ms_per_req" => (1000.0 * server_cpu / value.fetch("ok")).round(4),
         "server_cpu_cores" => (server_cpu / elapsed).round(3), "peak_rss_kib" => peak, "rss_after_kib" => after[:rss_kib], "processes" => after[:processes],
