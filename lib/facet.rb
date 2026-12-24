@@ -103,6 +103,16 @@ module Facet
     defined?(Facet::DB) ? true : false
   end
 
+  # Facet::DB.readonly? (config/app.rb, DATABASE_READONLY=1) when the app
+  # has a database.
+  def self.database_readonly?
+    if defined?(Facet::DB)
+      Facet::DB.readonly?
+    else
+      false
+    end
+  end
+
   # Extension points: facet/record and facet/jobs redefine these.
   def self.boot_database(migrate)
     0
@@ -266,8 +276,10 @@ module Facet
     migrate = ENV["FACET_MIGRATE"] != "0"
     if cfg.workers > 0
       jobs_listen # before the queue is looked at: an enqueue after this wakes the master
-      # (no database: no child to fork and wait for before the socket opens)
-      boot_database_in_child(migrate) if database?
+      # (no database, or a read-only one with no db: command to run: no
+      # child to fork and wait for before the socket opens -- boot_database
+      # does nothing for a read-only database)
+      boot_database_in_child(migrate) if database? && !(database_readonly? && ARGV.none? { |a| a.to_s.start_with?("db:") })
     else
       boot_database(migrate)
     end
