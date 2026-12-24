@@ -1039,7 +1039,25 @@ module Facet
       base = $facet_el_base
       me = $facet_hub_slot
       ElasticNative.facet_el_set_accepting(base, me, 0)
-      ElasticNative.facet_el_set_active(base, ElasticNative.facet_el_active(base)) # a new epoch
+      el_leave_epoch(me)
+    end
+
+    # This worker just became full of WebSockets: say so now (not at the
+    # next tick) and let the others take new connections at once.
+    def el_full
+      base = $facet_el_base
+      me = $facet_hub_slot
+      http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+      ElasticNative.facet_el_publish(base, me, ElasticNative.facet_el_load(base, me), @n_ws, http, @work)
+      el_leave_epoch(me)
+      el_check(Native.facet_now_ms)
+    end
+
+    # A new epoch on the board, and every other live worker woken to see it.
+    #: (Integer) -> void
+    def el_leave_epoch(me)
+      base = $facet_el_base
+      ElasticNative.facet_el_set_active(base, ElasticNative.facet_el_active(base))
       hub = $facet_hub_base
       return if hub == 0
       j = 0
@@ -1211,6 +1229,7 @@ module Facet
       conn.facet_setup(c, req, self)
       c.kind = Connection::KIND_WEBSOCKET
       @n_ws += 1
+      el_full if @el && @n_ws == Elastic::WS_FULL
       c.cable = conn
       Telemetry.cable(1, req.path) if $facet_telemetry # telemetry hook
       begin

@@ -319,6 +319,18 @@ workers + master, measured during the load, two runs each): RSS 122.4 /
 122.6 MB before, 70.3 / 69.8 MB after; phys_footprint 93.0 / 93.0 MB
 before, 40.3 / 39.8 MB after; idle unchanged (34 MB RSS, 18 MB footprint).
 
+### One header without the Hash of all of them
+
+`request["cookie"]` (the session), `request["accept"]` and friends used to
+build a Hash of every header on first use. `Request#[]` now asks
+`Native.facet_header_find` for the one line it wants (CRLF-split lines,
+name before the first colon matched case-insensitively, last match wins,
+as the Hash did) and copies out only that value; `request.headers` still
+builds the Hash for code that wants all of them. A browser-like request
+with a cookie and two lookups: 2.25 µs -> 0.98 µs (microbenchmark). The
+result was checked against the Hash on 2,000 random header blocks
+(duplicates, missing colons, padding, non-UTF-8 bytes).
+
 ## Results
 
 Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),
