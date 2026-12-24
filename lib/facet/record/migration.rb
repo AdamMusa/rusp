@@ -1521,6 +1521,14 @@ module Facet
     DB.master_checkpoint(now_ms)
   end
 
+  def self.request_begin(get)
+    DB.request_begin(get)
+  end
+
+  def self.request_done
+    DB.request_done
+  end
+
   def self.child_exiting
     DB.disconnect!
   end

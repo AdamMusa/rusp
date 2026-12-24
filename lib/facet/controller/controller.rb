@@ -303,11 +303,13 @@ module Facet
       @cookies = nil
       @session = nil
       @flash = nil
+      Facet.request_begin(request.get?) # (an exception skips request_done: the next request_begin closes up)
       # No rescue_from for this route: no rescue frame either (the app's
       # dispatch maps exceptions to error responses).
       if route.rescues.empty?
         facet_run(request, route)
         facet_finalize
+        Facet.request_done
         return @response
       end
       begin
@@ -324,6 +326,7 @@ module Facet
         head(:internal_server_error) unless @performed
       end
       facet_finalize
+      Facet.request_done
       @response
     end
 

@@ -154,6 +154,7 @@ module Facet
       @@conn = nil
       @@pid = 0
       @@depth = 0
+      @@read_txn = false
       DB.disconnect_remote
     end
 
@@ -163,7 +164,41 @@ module Facet
     def self.execute(sql, binds = [])
       @@queries += 1
       return DB.remote_execute(sql, binds) if DB.kind > 0
+      DB.end_read if @@read_txn # (it may write)
       synchronize { conn.execute(sql, binds) }
+    end
+
+    # ---- one read snapshot per request ---------------------------------
+    # The reads of one GET (Facet.request_begin .. request_done, from the
+    # controller) share one SQLite read transaction, BEGIN at the first
+    # one: in WAL mode every transaction takes and drops a read lock on
+    # the shared-memory index, two fcntl calls on a file every worker
+    # locks (with one connection per process none of them is absorbed in
+    # process, as threads sharing a process would). A write, a
+    # transaction or execute ends it first, so writes run as before. (Not
+    # for other methods: a POST's reads are mostly around its write, and
+    # BEGIN/COMMIT around them cost more than the locks they save: CRUD
+    # mix +2.5% instructions when every request had one.)
+    @@read_txn = false
+    @@in_request = false
+
+    def self.request_begin(get)
+      DB.end_read if @@read_txn
+      @@in_request = get && DB.kind == 0
+      nil
+    end
+
+    def self.request_done
+      DB.end_read if @@read_txn
+      @@in_request = false
+      nil
+    end
+
+    def self.end_read
+      @@read_txn = false
+      c = @@conn
+      c.exec_cached("COMMIT") if c && @@pid == Native.facet_getpid && !c.autocommit?
+      nil
     end
 
     # Schema lookups (PRAGMA, sqlite_master): not counted in query_count.
@@ -205,6 +240,10 @@ module Facet
           r.trim_cache(STATEMENT_CACHE_LIMIT)
         else
           c = conn
+          if @@in_request && !@@read_txn && @@depth == 0
+            c.exec_cached("BEGIN")
+            @@read_txn = true
+          end
           st = c.prepare(sql)
           st.busy = true
           begin
@@ -228,7 +267,14 @@ module Facet
         DB.execute(sql, binds)
         return nil
       end
-      DB.query(sql, binds) { |st| st.step }
+      DB.end_read if @@read_txn
+      inr = @@in_request
+      @@in_request = false # (no read snapshot for the write itself)
+      begin
+        DB.query(sql, binds) { |st| st.step }
+      ensure
+        @@in_request = inr
+      end
       nil
     end
 
@@ -296,6 +342,7 @@ module Facet
       synchronize do
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
+        DB.end_read if @@read_txn && @@depth == 0
         depth = @@depth
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
