@@ -226,6 +226,12 @@ its `_id`. Keys a factory does not declare go through
 | `facet generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
 | `facet generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `facet generate resource Product name:string` | Rails' resource: model, migration, empty controller, `resources` route |
+| `facet generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
+| `facet generate middleware RequestStamp` | app/middleware, and `Facet.use RequestStamp.new` appended to config/app.rb |
+| `facet generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
+| `facet generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
+| `facet generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
 | `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
 | `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |

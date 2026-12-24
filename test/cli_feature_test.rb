@@ -25,6 +25,17 @@ facet("generate", "scaffold", "Product", "name:string", "price:integer", "availa
 facet("generate", "migration", "AddSkuToProducts", "sku:string")
 facet("generate", "mailer", "Orders", "confirmation")
 facet("generate", "job", "Restock")
+# the other generators; what they write is compiled and tested with the app below
+facet("generate", "resource", "Supplier", "name:string")
+facet("generate", "notification", "RestockNeeded")
+facet("generate", "listener", "StockCounter", "stock.changed")
+facet("generate", "middleware", "RequestStamp")
+facet("generate", "component", "Badge", "label", "tone")
+facet("generate", "live", "Clock")
+facet("generate", "serializer", "Product", "id", "name", "price")
+facet("generate", "validator", "Sku")
+facet("generate", "integration_test", "Storefront")
+facet("generate", "system_test", "Browsing")
 File.write(File.join(APP, "db/seeds.rb"), "Product.create!(name: \"Seeded\", price: 3)\nputs \"seeded \#{Product.count}\"\n")
 
 class CliTest < Minitest::Test
@@ -39,6 +50,20 @@ class CliTest < Minitest::Test
     assert_match "config/master.key", File.read(File.join(APP, ".gitignore"))
     mig = Dir.glob(File.join(APP, "db/migrate/*_add_sku_to_products.rb")).first
     assert_match "add_column :products, :sku, :string", File.read(mig)
+  end
+
+  def test_a2_more_generators
+    %w[app/controllers/suppliers_controller.rb app/notifications/restock_needed.rb app/listeners/stock_counter.rb
+       app/middleware/request_stamp.rb app/components/badge_component.rb app/components/badge_component.html.erb
+       app/live/clock_live.rb app/live/clock_live.html.erb app/resources/product_resource.rb app/validators/sku_validator.rb
+       test/integration/storefront_test.rb test/system/browsing_test.rb].each do |f|
+      assert File.exist?(File.join(APP, f)), f
+    end
+    assert_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
+    assert_match "Facet.use RequestStamp.new", File.read(File.join(APP, "config/app.rb"))
+    assert_match "attributes :id, :name, :price", File.read(File.join(APP, "app/resources/product_resource.rb"))
+    assert_match 'listen "stock.changed"', File.read(File.join(APP, "app/listeners/stock_counter.rb"))
+    assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
 
   def test_b_generated_tests_pass
@@ -144,6 +169,25 @@ class CliTest < Minitest::Test
     refute File.exist?(File.join(APP, "app/jobs/restock_job.rb"))
     assert Dir.exist?(File.join(APP, "app/jobs")), "standard directories stay"
     refute_match "resources :products", File.read(File.join(APP, "config/routes.rb"))
+  end
+
+  def test_f2_policy_generator_and_destroying_the_rest
+    out, = facet("generate", "policy", "Product")
+    assert_match "create  app/policies/application_policy.rb", out
+    assert_match "class ProductPolicy < ApplicationPolicy", File.read(File.join(APP, "app/policies/product_policy.rb"))
+    assert File.exist?(File.join(APP, "test/policies/product_policy_test.rb"))
+    %w[policy:Product notification:RestockNeeded listener:StockCounter middleware:RequestStamp component:Badge live:Clock
+       serializer:Product validator:Sku integration_test:Storefront system_test:Browsing resource:Supplier].each do |kn|
+      k, n = kn.split(":")
+      facet("destroy", k, n)
+    end
+    %w[app/policies/product_policy.rb app/notifications/restock_needed.rb app/middleware/request_stamp.rb
+       app/components/badge_component.rb app/live/clock_live.rb app/resources/product_resource.rb
+       app/validators/sku_validator.rb test/system/browsing_test.rb app/controllers/suppliers_controller.rb].each do |f|
+      refute File.exist?(File.join(APP, f)), f
+    end
+    refute_match "RequestStamp", File.read(File.join(APP, "config/app.rb"))
+    refute_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
   end
 
   def test_g_doctor_and_help
