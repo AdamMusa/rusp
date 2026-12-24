@@ -75,4 +75,15 @@ class ViewSupportTest < Facet::TestCase
     assert_equal ("x" * 100) + "&amp;" + ("y" * 100), Facet.escape_html(long)
     assert_equal "", Facet.escape_html("")
   end
+
+  def test_cookie_escape_matches_the_regexp
+    (0..255).each do |b| # the fast path answers what the gsub always did
+      v = "a" + b.chr.force_encoding(Encoding::BINARY) + "z"
+      assert_equal Facet::Cookies.escape_bytes(v), Facet::Cookies.escape(v), "byte #{b}"
+    end
+    session = "n4PEllFdWCqiY4ei2l06Lh62FahgFLPrWhjV-lMthxKm.48nqpjq-zdCK7kmh.-tSpf8fP2dL6vttsb2f08g"
+    assert session.equal?(Facet::Cookies.escape(session))
+    assert_equal "caf%C3%A9%20au%20lait%3B%25", Facet::Cookies.escape("caf\u00e9 au lait;%")
+    assert_equal Facet::Cookies.escape_bytes("a#b$c&d"), Facet::Cookies.escape("a#b$c&d")
+  end
 end

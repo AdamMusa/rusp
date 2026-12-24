@@ -334,7 +334,30 @@ module Facet
       set(name, data + "--" + Facet.hmac_sha256_hex(Facet.secret, data), **opts)
     end
 
+    # A cookie value as it goes on the wire: bytes outside the cookie-octet
+    # set (and "%") percent-encoded. Session and signed values never need
+    # it, so a byte scan answers them as they are, with no regexp run.
     def self.escape(v)
+      return v if v.is_a?(String) && Cookies.cookie_safe?(v)
+      Cookies.escape_bytes(v)
+    end
+
+    # Printable ASCII but space " # $ % & , ; \ (in escape_bytes' class,
+    # "#$&" interpolates $& instead of listing # $ &, so those three are
+    # encoded there: left to it here, as before).
+    #: (String) -> bool
+    def self.cookie_safe?(v)
+      n = v.bytesize
+      i = 0
+      while i < n
+        c = v.getbyte(i).to_i
+        return false if c < 33 || c > 126 || c == 34 || c == 35 || c == 36 || c == 37 || c == 38 || c == 44 || c == 59 || c == 92
+        i += 1
+      end
+      true
+    end
+
+    def self.escape_bytes(v)
       v.gsub(/[^A-Za-z0-9!#$&'()*+\-.\/:<=>?@\[\]^_`{|}~]/) { |c| c.bytes.map { |b| "%%%02X" % b }.join }
     end
   end
