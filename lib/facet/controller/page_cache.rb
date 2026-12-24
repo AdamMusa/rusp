@@ -139,6 +139,7 @@ module Facet
       @facet_page_key = nil
       r = @response
       return unless r.status == 200
+      return if DB.batch_open? # it may show a group commit's rows before their COMMIT
       return unless DB.version == @facet_page_version
       body = r.body
       ct = r.content_type

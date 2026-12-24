@@ -75,6 +75,7 @@ module Facet
     attr_accessor :kind #: Integer
     attr_accessor :cable #: Facet::CableConnection?
     attr_accessor :corked #: bool
+    attr_accessor :held #: bool
     attr_accessor :head_ms #: Integer
 
     KIND_HTTP = 0
@@ -100,6 +101,7 @@ module Facet
       @kind = 0
       @cable = nil
       @corked = false
+      @held = false
       @head_ms = now
     end
   end
@@ -254,6 +256,10 @@ module Facet
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
+      # Group commit (FACET_WRITE_BATCH=1, one loop per process): responses
+      # written while this pass's transaction is open wait here for its COMMIT.
+      @batch = ENV["FACET_WRITE_BATCH"] == "1" && config.threads <= 1
+      @batch_held = ConnList.new
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @ws_sink = "".b # where frames for a socket being cut off go
@@ -376,6 +382,7 @@ module Facet
         i = 0
         ev = @events
         bf = @by_fd
+        $facet_in_pass = @batch
         while i < n
           # One rescue frame per wake-up, not per event: an error closes the
           # connection whose event raised it, and the pass goes on.
@@ -410,6 +417,8 @@ module Facet
             i += 1
           end
         end
+        $facet_in_pass = false
+        batch_release if @batch && (Facet::DB.batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
@@ -572,8 +581,50 @@ module Facet
       end
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
+      if $facet_in_pass && Facet::DB.batch_open?
+        # Answers written while the pass's transaction is open go out after
+        # its COMMIT (batch_release), from a buffer of their own.
+        c.out = out.byteslice(0, out.bytesize).to_s if out.equal?(@http_out)
+        unless c.held
+          c.held = true
+          @batch_held.push(c)
+        end
+        return
+      end
       flush(c)
       Facet.deliver_deferred_broadcasts if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
+    end
+
+    # The end of a pass with group commit: COMMIT, then send the answers it
+    # held and the broadcasts it made (or, if the commit failed, close those
+    # connections unanswered and drop the broadcasts).
+    def batch_release
+      ok = Facet::DB.batch_commit
+      ok = false if Facet::DB.batch_take_failed
+      list = @batch_held
+      i = 0
+      n = list.size
+      while i < n
+        c = list.at(i)
+        c.held = false
+        if live?(c)
+          if ok
+            flush(c) unless c.write_wait
+          else
+            close(c)
+          end
+        end
+        i += 1
+      end
+      list.clear
+      if FACET_WEBSOCKETS && !$facet_deferred_streams.empty?
+        if ok
+          Facet.deliver_deferred_broadcasts
+        else
+          $facet_deferred_streams.clear
+          $facet_deferred_payloads.clear
+        end
+      end
     end
 
     #: (Facet::Connection) -> void
