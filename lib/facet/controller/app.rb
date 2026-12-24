@@ -362,6 +362,10 @@ module Facet
         route_params = rp
         request.path_params = rp
       end
+      if route.req_constrained # subdomain:, host:, a lambda, api_version
+        route = @router.request_route(route, request, path, route_params)
+        return error_response(404, "Not Found", request) if route.nil?
+      end
       if route.action_missing
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end

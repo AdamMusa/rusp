@@ -1,3 +1,5 @@
+require_relative "constraints"
+
 module Facet
   # A compiled route: the verb, pattern and controller#action it maps to,
   # plus everything the dispatcher would otherwise look up per request
@@ -30,6 +32,10 @@ module Facet
     attr_accessor :constraint_keys #: Array[String]
     attr_accessor :constraint_res #: Array[Regexp]
     attr_accessor :alt #: Facet::Route?
+    # Request constraints (subdomain:, host:, a lambda, api_version):
+    # checked after the path matched, only for routes that have them.
+    attr_accessor :req_constrained #: bool
+    attr_accessor :req_constraints #: Array[Facet::RouteConstraint]
     # `get "/old", to: redirect("/new/%{id}", status: 301)`
     attr_accessor :redirect_to #: String
     attr_accessor :redirect_status #: Integer
@@ -78,13 +84,24 @@ module Facet
       @constraint_res = [/x/]
       @constraint_res.pop
       @alt = nil
+      @req_constrained = false
+      @req_constraints = [RouteConstraint.new]
+      @req_constraints.pop
       @redirect_to = ""
       @redirect_status = 301
     end
 
     def to_s
       target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
-      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target}"
+      cons = @req_constrained ? "  {" + @req_constraints.map(&:describe).join(", ") + "}" : ""
+      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target}#{cons}"
+    end
+
+    # Do the request constraints hold?
+    #: (Facet::Request) -> bool
+    def request_matches?(request)
+      @req_constraints.each { |c| return false unless c.matches?(request) }
+      true
     end
 
     # Does path[0, len] satisfy this route's segment constraints? (Only
@@ -470,6 +487,48 @@ module Facet
       r
     end
 
+    # A route with request constraints, or the first of its alternatives
+    # (same verb and path, declared later) whose constraints hold; the
+    # path parameters follow the chosen route's names.
+    #: (Facet::Route, Facet::Request, String, Hash[String, String]) -> Facet::Route?
+    def request_route(route, request, path, rp)
+      r = route
+      len = path.bytesize
+      len -= 1 while len > 1 && path.getbyte(len - 1) == 47
+      while r
+        if (!r.constrained || r.constraints_match?(path, len)) && r.request_matches?(request)
+          if !r.equal?(route) && !route.param_keys.empty?
+            vals = route.param_keys.map { |k| rp[k].to_s }
+            r.param_keys.each_with_index { |k, i| rp[k] = vals[i].to_s }
+          end
+          return r
+        end
+        r = r.alt
+      end
+      nil
+    end
+
+    # `api_version 2 do resources :posts end`: the routes inside go to
+    # V2::PostsController (module: to choose another) when the request asks
+    # for version 2 (X-API-Version: 2, header: to name another; Accept:
+    # application/vnd.app.v2+json or application/json; version=2;
+    # ?api_version=2); `default: true` takes requests that ask for none.
+    # Declare the newer versions first: a route whose version does not
+    # match falls through to the next one with the same path.
+    def api_version(version, default: false, header: "X-API-Version", param: "api_version", path: nil, as: nil, **opts, &block)
+      v = version.to_s
+      mod = opts[:module].nil? ? "v" + v.tr(".", "_") : opts[:module].to_s
+      @constraint_scope.push(ApiVersionConstraint.new(v, default ? true : false, header.to_s, param.to_s))
+      @module_scope.push(mod) unless mod.empty?
+      @path_scope.push(path.nil? ? "" : normalize(path.to_s))
+      @as_scope.push(as.to_s) unless as.nil?
+      instance_eval(&block)
+      @as_scope.pop unless as.nil?
+      @path_scope.pop
+      @module_scope.pop unless mod.empty?
+      @constraint_scope.pop
+    end
+
     #: (String) -> bool
     def path_exists?(path)
       %w[GET POST PUT PATCH DELETE].any? { |v| !recognize(v, path, Params.table).nil? }
@@ -566,7 +625,7 @@ module Facet
           i += 1
         end
         prev = node.routes[verb]
-        if prev && prev.constrained
+        if prev && (prev.constrained || prev.req_constrained || route.req_constrained)
           prev = prev.alt while prev.alt # first declared wins; this one is tried when the others' constraints fail
           prev.alt = route
         else
@@ -574,6 +633,14 @@ module Facet
         end
       else
         idx = @routes.size - 1
+        pi = @static[verb + " " + pattern]
+        if pi && (route.req_constrained || @routes[pi].req_constrained)
+          # the same path under another request constraint: an alternative
+          prev = @routes[pi]
+          prev = prev.alt while prev.alt
+          prev.alt = route
+          return route
+        end
         @static[verb + " " + pattern] = idx
         @static_get[pattern] = idx if verb == "GET"
         @static["HEAD " + pattern] = idx if verb == "GET" && !@static.key?("HEAD " + pattern)
@@ -641,18 +708,33 @@ module Facet
     end
 
     # Route + the `constraints:` given here and by enclosing blocks.
+    # Segment patterns (`id: /\d+/`) and request constraints (subdomain:,
+    # host:, domain:, a lambda, a Facet::RouteConstraint).
     def apply_constraints(route, cons)
       all = @constraint_scope.dup
       all << cons unless cons.nil?
       return if all.empty?
       keys = route.param_keys
       all.each do |c|
-        c.each do |k, re|
-          ks = k.to_s
-          next unless keys.include?(ks)
-          route.constraint_keys << ks
-          route.constraint_res << re
-          route.constrained = true
+        if c.is_a?(Hash)
+          c.each do |k, re|
+            ks = k.to_s
+            if ks == "subdomain" || ks == "host" || ks == "domain"
+              route.req_constraints << (re.is_a?(Regexp) ? HostConstraint.new(ks, "", re) : HostConstraint.new(ks, re.to_s, nil))
+              route.req_constrained = true
+              next
+            end
+            next unless keys.include?(ks) && re.is_a?(Regexp)
+            route.constraint_keys << ks
+            route.constraint_res << re
+            route.constrained = true
+          end
+        elsif c.is_a?(Proc)
+          route.req_constraints << LambdaConstraint.new(c)
+          route.req_constrained = true
+        elsif c.is_a?(RouteConstraint)
+          route.req_constraints << c
+          route.req_constrained = true
         end
       end
     end

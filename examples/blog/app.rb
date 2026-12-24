@@ -226,6 +226,43 @@ class AroundController < ApplicationController
   end
 end
 
+# Request constraints: subdomains, a lambda, API versions.
+class SitesController < ApplicationController
+  def admin
+    render plain: "admin area (#{request.subdomain})"
+  end
+
+  def public_site
+    render plain: "public site"
+  end
+
+  def beta
+    render plain: "beta"
+  end
+
+  def item
+    render plain: "item #{params[:id]} for #{request.subdomain.empty? ? "everyone" : request.subdomain}"
+  end
+end
+
+module V1
+end
+
+module V2
+end
+
+class V1::ItemsController < ApplicationController
+  def index
+    render json: { version: 1, items: ["a"] }
+  end
+end
+
+class V2::ItemsController < ApplicationController
+  def index
+    render json: { version: 2, data: [{ name: "a" }] }
+  end
+end
+
 class CrashController < ApplicationController
   def boom
     raise "something went wrong in an action"
@@ -255,6 +292,22 @@ Facet.routes do
   get "/around", to: "around#show"
   get "/around/guarded", to: "around#guarded"
   get "/around/plain", to: "around#plain"
+
+  constraints(subdomain: "admin") do
+    get "/where", to: "sites#admin"
+  end
+  get "/where", to: "sites#public_site"
+  get "/beta", to: "sites#beta", constraints: ->(req) { req["x-beta"] == "1" }
+  get "/beta", to: "sites#public_site"
+  get "/items/:id", to: "sites#item", constraints: { subdomain: /\Aadm/, id: /\d+/ }
+  get "/items/:slug", to: "sites#public_site"
+
+  api_version 2 do
+    get "/items", to: "items#index"
+  end
+  api_version 1, default: true do
+    get "/items", to: "items#index"
+  end
 end
 
 Facet.run

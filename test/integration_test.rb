@@ -219,6 +219,31 @@ class RoutingAndControllersTest < Minitest::Test
     assert_equal "first,timed:in,inner,plain,after,timed:out", r.headers["x-trail"]
   end
 
+  def test_subdomain_constraints_fall_through
+    assert_equal "admin area (admin)", http("GET", "/where", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/where", headers: { "Host" => "www.example.com" }).body
+    assert_equal "public site", http("GET", "/where").body
+    # a dynamic route: subdomain and segment constraints together
+    assert_equal "item 7 for admin", http("GET", "/items/7", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/items/abc", headers: { "Host" => "admin.example.com" }).body
+    assert_equal "public site", http("GET", "/items/7", headers: { "Host" => "example.com" }).body
+  end
+
+  def test_lambda_constraint
+    assert_equal "beta", http("GET", "/beta", headers: { "X-Beta" => "1" }).body
+    assert_equal "public site", http("GET", "/beta").body
+  end
+
+  def test_header_based_api_versions
+    assert_equal 1, JSON.parse(http("GET", "/items").body)["version"] # the default
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "X-API-Version" => "2" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "Accept" => "application/vnd.blog.v2+json" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items", headers: { "Accept" => "application/json; version=2" }).body)["version"]
+    assert_equal 2, JSON.parse(http("GET", "/items?api_version=2").body)["version"]
+    assert_equal 1, JSON.parse(http("GET", "/items", headers: { "X-API-Version" => "1" }).body)["version"]
+    assert_equal 404, http("GET", "/items", headers: { "X-API-Version" => "9" }).status
+  end
+
   def test_head_has_no_body
     r = http("HEAD", "/posts/1")
     assert_equal 200, r.status
