@@ -123,7 +123,7 @@ end
 
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "auth.sqlite3"),
                          "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
-                         "FAKE_OAUTH" => "http://127.0.0.1:#{FAKE_PORT}" },
+                         "FAKE_OAUTH" => "http://127.0.0.1:#{FAKE_PORT}", "FACET_TRUST_PROXY" => "1" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -169,9 +169,12 @@ end
 class Browser
   attr_reader :last, :cookies, :raw_cookies
 
+  attr_accessor :extra
+
   def initialize
     @cookies = {}
     @raw_cookies = {}
+    @extra = {}
   end
 
   def get(path)
@@ -186,6 +189,7 @@ class Browser
 
   def req(r)
     r["Cookie"] = @cookies.map { |k, v| "#{k}=#{v}" }.join("; ") unless @cookies.empty?
+    @extra.each { |k, v| r[k] = v }
     res = Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(r) }
     (res.get_fields("set-cookie") || []).each do |c|
       k, v = c.split(";").first.split("=", 2)
@@ -389,6 +393,24 @@ class AuthFeatureTest < Minitest::Test
     owner.sign_out
     github_sign_in(owner, "mona")
     assert_match "Signed in as mona@example.com", owner.home
+  end
+
+  # The per-IP rate limit alone let many addresses share the work of
+  # guessing a code; ten tries per account per 15 minutes, from anywhere.
+  def test_two_factor_attempts_are_limited_per_account
+    b, email = new_user
+    secret = b.get("/two_factor").body[%r{<code id="otp-secret">([A-Z2-7]+)</code>}, 1]
+    b.form("/two_factor", "/two_factor", "code" => totp(secret))
+    b.sign_out
+    b.sign_in(email)
+    statuses = (1..11).map do |i|
+      b.extra = { "X-Forwarded-For" => "10.9.#{i}.#{rand(250)}" } # a different address each time
+      b.form("/two_factor/challenge", "/two_factor/challenge", "code" => "000000").code
+    end
+    b.extra = {}
+    assert_equal ["422"] * 10, statuses.first(10)
+    assert_equal "302", statuses.last
+    assert_equal "/sign_in", URI(b.last["location"]).path, "locked out: back to the password"
   end
 
   def test_generated_app_tests_pass

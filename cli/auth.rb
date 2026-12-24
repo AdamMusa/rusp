@@ -510,6 +510,13 @@ module FacetCLI
           redirect_to "/sign_in", alert: "Please sign in again."
           return
         end
+        # Per account, whatever the address: the per-IP rate limit alone let
+        # a botnet holding the password walk the million codes.
+        if Facet.throttled?("two_factor:#{user.id}", 10, 900)
+          clear_two_factor_challenge
+          redirect_to "/sign_in", alert: "Too many attempts. Try signing in again later."
+          return
+        end
         code = params[:code].to_s.strip
         ok = false
         step = Facet::TOTP.verify(user.otp_secret.to_s, code, after: user.otp_last_step.to_i)

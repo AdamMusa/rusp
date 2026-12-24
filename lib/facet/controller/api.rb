@@ -77,6 +77,16 @@ module Facet
     APP.json_errors = true
   end
 
+  # Counts one hit for `key` in the shared rate-limit table (all workers);
+  # true once more than `limit` hits fell in the current `within`-second
+  # window. For limits that are not per IP and route -- per account:
+  #   return lockout if Facet.throttled?("two_factor:#{user.id}", 10, 900)
+  def self.throttled?(key, limit, within)
+    $facet_rl_base = Native.facet_rl_create if $facet_rl_base == 0
+    w = within.to_i > 0 ? within.to_i : 60
+    Native.facet_rl_hit($facet_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
+  end
+
   class Controller
     # Laravel's throttle: at most `to` requests per `within` seconds per
     # client IP (and route), counted in shared memory by all workers.
