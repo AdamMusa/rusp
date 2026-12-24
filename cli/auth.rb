@@ -140,8 +140,33 @@ module FacetCLI
         !email_confirmed_at.nil? && !email_confirmed_at.to_s.empty?
       end
 
+      # The consume steps below are one conditional UPDATE each, checked by
+      # its changed-row count: of two requests using the same code or link at
+      # once, exactly one wins (a read, then a write, would let both pass).
       def confirm_email!
-        update_column(:email_confirmed_at, Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")) unless email_confirmed?
+        return false if email_confirmed?
+        now = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
+        won = User.where(id: id, email_confirmed_at: nil).update_all(email_confirmed_at: now) == 1
+        write_attribute("email_confirmed_at", now)
+        won
+      end
+
+      # Marks TOTP time step `step` used; false when this or a later step
+      # already was (a replay, or a concurrent request with the same code).
+      def consume_otp_step!(step)
+        User.where(id: id).where("otp_last_step < ?", step).update_all(otp_last_step: step) == 1
+      end
+
+      # Swaps the stored recovery-code digests `before` for `after` (one code
+      # fewer); false when another request changed them first.
+      def consume_recovery_codes!(before, after)
+        User.where(id: id, otp_recovery_codes: before).update_all(otp_recovery_codes: after) == 1
+      end
+
+      # Sets the new password digest only if the digest is still `before`
+      # (the one the reset token was bound to): the token works once.
+      def reset_password_digest!(before)
+        User.where(id: id, password_digest: before).update_all(password_digest: password_digest.to_s) == 1
       end
 
       def two_factor_enabled?
@@ -391,15 +416,19 @@ module FacetCLI
           redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
           return
         end
+        before = user.password_digest.to_s
         user.password = params[:password].to_s
         user.write_attribute("password_confirmation", params[:password_confirmation].to_s)
-        if user.save
+        if !user.valid?
+          @error = user.errors.full_messages.join(", ")
+          render :edit, status: :unprocessable_entity
+        elsif !user.reset_password_digest!(before)
+          # a concurrent request used this link first
+          redirect_to "/passwords/new", alert: "Password reset link is invalid or has expired."
+        else
           user.confirm_email! # the link proved the address
           user.sessions.destroy_all # signed out everywhere
           redirect_to "/sign_in", notice: "Password has been reset.", status: :see_other
-        else
-          @error = user.errors.full_messages.join(", ")
-          render :edit, status: :unprocessable_entity
         end
       end
     end
@@ -520,15 +549,12 @@ module FacetCLI
         code = params[:code].to_s.strip
         ok = false
         step = Facet::TOTP.verify(user.otp_secret.to_s, code, after: user.otp_last_step.to_i)
-        if step
-          user.update_column(:otp_last_step, step)
+        if step && user.consume_otp_step!(step)
           ok = true
-        else
-          rest = Facet::TOTP.use_recovery_code(user.otp_recovery_codes.to_s, code)
-          if rest
-            user.update_column(:otp_recovery_codes, rest)
-            ok = true
-          end
+        elsif step.nil?
+          before = user.otp_recovery_codes.to_s
+          rest = Facet::TOTP.use_recovery_code(before, code)
+          ok = true if rest && user.consume_recovery_codes!(before, rest)
         end
         if ok
           remember = session[:otp_remember].to_s == "1"
