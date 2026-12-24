@@ -3770,8 +3770,12 @@ module FacetCLI
       m << "require_relative #{File.join(root, "build/database").dump}\n"
       m << "require_relative #{File.join(lib, "facet/record/multi_db").dump}\n" unless $facet_cli_named_dbs.empty?
     end
-    m << "require_relative #{File.join(lib, "facet/jobs/jobs").dump}\n" if uses_db
-    m << "require_relative #{File.join(lib, "facet/mailer/mailer").dump}\n" if uses_db
+    # The job queue and the mailer (with its SMTP and TLS client, ~400 KB
+    # of code together) only when the app, a service or the dashboard can
+    # reach them (tests and runner scripts always get them).
+    full = mode != "app" || dashboard || !services_used.empty?
+    m << "require_relative #{File.join(lib, "facet/jobs/jobs").dump}\n" if uses_db && (full || jobs_used?)
+    m << "require_relative #{File.join(lib, "facet/mailer/mailer").dump}\n" if uses_db && (full || mailer_used?)
     model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join
     m << "require_relative #{File.join(lib, "facet/controller/tokens").dump}\n" if model_src.include?("HasApiTokens")
     services_requires(m, lib, uses_db)
@@ -4302,6 +4306,7 @@ module FacetCLI
     jobs = classes.select { |c| c[0] != "Facet::Job" && descends_from?(supers, c[0], "Facet::Job") }.map { |c| c[0] }.uniq
     code << "module Facet\n  def self.facet_job_for(name)\n    case name\n"
     jobs.each { |j| code << "    when #{j.dump} then #{j}.new\n" }
+    code << "    when \"\" then nil\n" if jobs.empty? # (no job class: the queue is not compiled in, or holds none)
     code << "    end\n  end\nend\n\n"
     if used.include?("mailbox") # Facet.mailbox_routing: mailbox class name -> new instance
       boxes = classes.select { |c| c[0] != "Facet::Mailbox" && descends_from?(supers, c[0], "Facet::Mailbox") }.map { |c| c[0] }.uniq
@@ -4685,7 +4690,7 @@ module FacetCLI
     # A database app links Facet's own SQLite (lib/facet/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
     if File.read(src).include?("facet/record/base\"")
-      lib = sqlite_archive
+      lib = sqlite_archive(fts_used?(src))
       return false if lib.empty?
       argv << "--link" << lib
     end
@@ -4702,8 +4707,7 @@ module FacetCLI
   # `cable "/path"` (or `x.cable("/path")`). When in doubt: yes.
   def self.websockets_used?(src)
     return true if ENV["FACET_WEBSOCKETS"] == "1"
-    out = capture([SPINEL, src, "--dump-load-graph"])
-    files = out.scan(/^file \d+ (.+)$/).flatten
+    files = program_files(src)
     return true if files.empty?
     files.each do |f|
       return true unless File.file?(f)
@@ -4716,15 +4720,63 @@ module FacetCLI
     false
   end
 
+  # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
+  def self.app_source_match?(re)
+    Dir.glob("{app,config,lib,db}/**/*.rb").each do |f|
+      return true if File.read(f).match?(re)
+    end
+    false
+  end
+
+  # The mailer: app/mailers or app/mailboxes, or a mention of one.
+  # FACET_MAILER=1 forces it in.
+  def self.mailer_used?
+    return true if ENV["FACET_MAILER"] == "1"
+    return true unless ruby_files("app/mailers").empty? && ruby_files("app/mailboxes").empty?
+    app_source_match?(/Mailer\b|Mailbox|deliver_(later|now)|Facet::Mail/)
+  end
+
+  # The job queue: jobs, a schedule, the mailer (deliver_later), or a
+  # mention of one. FACET_JOBS=1 forces it in.
+  def self.jobs_used?
+    return true if ENV["FACET_JOBS"] == "1"
+    return true if mailer_used? || !ruby_files("app/jobs").empty? || File.exist?("config/schedule.rb")
+    app_source_match?(/perform_(later|now)|ApplicationJob|Facet::Job|Jobs\.|_later\b|enqueue/)
+  end
+
+  # The files a program loads (spinel --dump-load-graph); [] if unknown.
+  def self.program_files(src)
+    out = capture([SPINEL, src, "--dump-load-graph"])
+    out.scan(/^file \d+ (.+)$/).flatten
+  end
+
+  # Does the app use SQLite's FTS5: a `searchable` model, or an fts5 table
+  # named anywhere in its own sources or db/? When in doubt: yes.
+  def self.fts_used?(src)
+    return true if ENV["FACET_FTS5"] == "1"
+    files = program_files(src)
+    return true if files.empty?
+    lib = File.join(FACET_HOME, "lib") + "/"
+    mine = files.reject { |f| f.start_with?(lib) } + Dir.glob("db/**/*").select { |f| File.file?(f) }
+    mine.each do |f|
+      return true unless File.file?(f)
+      t = File.binread(f)
+      return true if t.include?("searchable") || t.include?("fts5") || t.include?("FTS5")
+    end
+    false
+  end
+
   # build/sqlite/libfacet_sqlite3.a under FACET_HOME, compiled from the
-  # vendored amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
-  def self.sqlite_archive
+  # vendored amalgamation the first time (vendor/sqlite/build.sh; ~15 s);
+  # without FTS5 (build/sqlite/nofts/, ~195 KB less) when unused.
+  def self.sqlite_archive(fts = true)
     script = File.join(FACET_HOME, "vendor/sqlite/build.sh")
-    unless system("sh", script)
+    argv = fts ? ["sh", script] : ["sh", script, "nofts"]
+    unless system(*argv)
       $stderr.puts "facet: could not compile vendor/sqlite (see the error above)"
       return ""
     end
-    File.join(FACET_HOME, "build/sqlite/libfacet_sqlite3.a")
+    File.join(FACET_HOME, fts ? "build/sqlite/libfacet_sqlite3.a" : "build/sqlite/nofts/libfacet_sqlite3.a")
   end
 
   # config/credentials.yml.enc -> build/credentials.rb (the ciphertext is

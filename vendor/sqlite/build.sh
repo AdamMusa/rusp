@@ -13,9 +13,20 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/vendor/sqlite/sqlite3.c"
 OUT="$ROOT/build/sqlite"
 LIB="$OUT/libfacet_sqlite3.a"
+FTS="-DSQLITE_ENABLE_FTS5"
+# `build.sh nofts`: the same without FTS5 (~195 KB less code), for an app
+# that declares no `searchable` model and names no fts5 table (facet build).
+# Same file name, its own directory: Spinel takes a --link lib<name>.a as
+# the sqlite adapter's ffi_lib "facet_sqlite3".
+if [ "$1" = "nofts" ]; then
+  OUT="$OUT/nofts"
+  LIB="$OUT/libfacet_sqlite3.a"
+  FTS=""
+  shift
+fi
 CC="${CC:-cc}"
 FLAGS="-O2 -ffunction-sections -fdata-sections \
- -DSQLITE_THREADSAFE=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_ENABLE_FTS5 \
+ -DSQLITE_THREADSAFE=0 -DSQLITE_DEFAULT_MEMSTATUS=0 $FTS \
  -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED \
  -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_USE_ALLOCA -DSQLITE_OMIT_SHARED_CACHE \
  -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_EXPR_DEPTH=0 -DSQLITE_OMIT_PROGRESS_CALLBACK"
@@ -39,11 +50,11 @@ if [ "$1" = "shared" ]; then
   printf '%s' "$STAMP" > "$OUT/stamp.shared"
   exit 0
 fi
-if [ -f "$LIB" ] && [ "$(cat "$OUT/stamp" 2>/dev/null)" = "$STAMP" ]; then
+if [ -f "$LIB" ] && [ "$(cat "$LIB.stamp" 2>/dev/null)" = "$STAMP" ]; then
   exit 0
 fi
 mkdir -p "$OUT"
-echo "facet: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> build/sqlite/libfacet_sqlite3.a" >&2
+echo "facet: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> ${LIB#$ROOT/}" >&2
 TMP="$OUT/tmp.$$"
 # shellcheck disable=SC2086
 $CC $FLAGS -c "$SRC" -o "$TMP.o"
@@ -51,4 +62,4 @@ rm -f "$TMP.a"
 ar rcs "$TMP.a" "$TMP.o"
 rm -f "$TMP.o"
 mv -f "$TMP.a" "$LIB"
-printf '%s' "$STAMP" > "$OUT/stamp"
+printf '%s' "$STAMP" > "$LIB.stamp"
