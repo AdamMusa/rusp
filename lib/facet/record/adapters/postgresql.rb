@@ -22,6 +22,180 @@ require_relative "remote"
 require_relative "../../crypto/secure_random"
 
 module Facet
+  # The hot part of reading a result: the messages after Bind/Execute
+  # (BindComplete, DataRow ..., CommandComplete, ReadyForQuery) parsed in
+  # C straight out of the socket's input buffer into the statement's
+  # result store (facet_rr_* in lib/facet/record/adapters/sqlite.rb): no
+  # String per message or per cell. Anything else (an ErrorResponse, a
+  # notice, a parameter status) stops the parser and is read in Ruby.
+  module PGNative
+    ffi_source <<~'C'
+      #include <stdint.h>
+      #include <string.h>
+      extern char *facet_rr_bytes(long h, long len, int t);
+      extern long facet_rr_add_int(long h, long v);
+      extern long facet_rr_add_null(long h);
+      extern long facet_rr_row_done(long h);
+      extern const int64_t *facet_rr_kinds(long h, long *n);
+      /* Why facet_pg_rows stopped: 1 needs more input (facet_pg_need bytes
+         from the read position), 2 ReadyForQuery read, 3 a malformed
+         message, 4 a message for Ruby (not consumed), 6 out of memory. */
+      static long facet_pg_stop_v, facet_pg_need_v, facet_pg_z_v, facet_pg_changes_v = -1;
+      static uint32_t facet_pg_u32(const unsigned char *p) {
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+      }
+      /* An optional "-" and 1..18 digits (as Wire.dec_at). */
+      static int facet_pg_dec(const unsigned char *s, long n, long *out) {
+        if (n <= 0 || n > 18) return 0;
+        long k = s[0] == '-' ? 1 : 0;
+        if (k >= n) return 0;
+        long v = 0;
+        for (; k < n; k++) {
+          if (s[k] < '0' || s[k] > '9') return 0;
+          v = v * 10 + (s[k] - '0');
+        }
+        *out = s[0] == '-' ? -v : v;
+        return 1;
+      }
+      static int facet_pg_text(long h, const unsigned char *v, long l, int t) {
+        char *w = facet_rr_bytes(h, l, t);
+        if (!w) return 0;
+        if (l > 0) memcpy(w, v, (size_t)l);
+        return 1;
+      }
+      static int facet_pg_hexval(int c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+      }
+      /* bytea: hex format (\x...) or the escape format (\\ and \ooo). */
+      static int facet_pg_bytea(long h, const unsigned char *v, long l) {
+        if (l >= 2 && v[0] == 92 && v[1] == 'x') {
+          long n = (l - 2) / 2;
+          char *w = facet_rr_bytes(h, n, 4);
+          if (!w) return 0;
+          for (long i = 0; i < n; i++) w[i] = (char)((facet_pg_hexval(v[2 + 2 * i]) << 4) | facet_pg_hexval(v[3 + 2 * i]));
+          return 1;
+        }
+        long n = 0;
+        for (long i = 0; i < l; n++) {
+          if (v[i] == 92 && i + 1 < l) i += v[i + 1] == 92 ? 2 : 4;
+          else i += 1;
+        }
+        char *w = facet_rr_bytes(h, n, 4);
+        if (!w) return 0;
+        long o = 0;
+        for (long i = 0; i < l && o < n;) {
+          if (v[i] == 92 && i + 1 < l) {
+            if (v[i + 1] == 92) { w[o++] = 92; i += 2; continue; }
+            int x = 0;
+            for (long k = i + 1; k < i + 4 && k < l && v[k] >= '0' && v[k] <= '7'; k++) x = x * 8 + (v[k] - '0');
+            w[o++] = (char)(x & 255);
+            i += 4;
+          } else {
+            w[o++] = (char)v[i++];
+          }
+        }
+        return 1;
+      }
+      /* One cell by its column's kind (PG::K_*). */
+      static int facet_pg_cell(long h, long k, const unsigned char *v, long l) {
+        long iv = 0;
+        switch (k) {
+          case 1: /* K_INT */
+            if (facet_pg_dec(v, l, &iv)) return facet_rr_add_int(h, iv) == 0;
+            return facet_pg_text(h, v, l, 1);
+          case 2: return facet_pg_text(h, v, l, 2); /* K_FLOAT */
+          case 3: return facet_rr_add_int(h, l == 1 && v[0] == 't' ? 1 : 0) == 0; /* K_BOOL */
+          case 4: /* K_NUMERIC: an integer, or a FLOAT's text */
+            for (long i = 0; i < l; i++)
+              if (v[i] == '.' || v[i] == 'e' || v[i] == 'N' || v[i] == 'I') return facet_pg_text(h, v, l, 2);
+            if (facet_pg_dec(v, l, &iv)) return facet_rr_add_int(h, iv) == 0;
+            return facet_pg_text(h, v, l, 1);
+          case 5: return facet_pg_bytea(h, v, l); /* K_BYTEA */
+          default: return facet_pg_text(h, v, l, 3);
+        }
+      }
+      /* 1 a row added, 0 malformed, -1 out of memory. */
+      static int facet_pg_datarow(long h, const unsigned char *m, long ml) {
+        if (ml < 2) return 0;
+        long n = ((long)m[0] << 8) | m[1];
+        long p = 2, nk = 0;
+        const int64_t *kinds = facet_rr_kinds(h, &nk);
+        for (long i = 0; i < n; i++) {
+          if (p + 4 > ml) return 0;
+          long l = (long)(int32_t)facet_pg_u32(m + p);
+          p += 4;
+          if (l < 0) {
+            if (facet_rr_add_null(h) != 0) return -1;
+            continue;
+          }
+          if (p + l > ml) return 0;
+          if (!facet_pg_cell(h, i < nk ? (long)kinds[i] : 0, m + p, l)) return -1;
+          p += l;
+        }
+        facet_rr_row_done(h);
+        return 1;
+      }
+      /* CommandComplete: the row count of INSERT/UPDATE/DELETE/MERGE/COPY. */
+      static void facet_pg_tag(const unsigned char *m, long ml) {
+        long e = 0;
+        while (e < ml && m[e]) e++;
+        long sp = -1;
+        for (long i = 0; i < e; i++) if (m[i] == ' ') sp = i;
+        if (sp < 0) return;
+        if (!((e >= 6 && (memcmp(m, "INSERT", 6) == 0 || memcmp(m, "UPDATE", 6) == 0 || memcmp(m, "DELETE", 6) == 0 ||
+                          memcmp(m, "MERGE ", 6) == 0)) || (e >= 4 && memcmp(m, "COPY", 4) == 0))) return;
+        long v = 0;
+        for (long i = sp + 1; i < e && m[i] >= '0' && m[i] <= '9'; i++) v = v * 10 + (m[i] - '0');
+        facet_pg_changes_v = v;
+      }
+      /* Parses the messages in buf[pos, end) into store h; answers the
+         position after the last one consumed (facet_pg_stop says why). */
+      long facet_pg_rows(long h, const char *buf, long pos, long end) {
+        const unsigned char *b = (const unsigned char *)buf;
+        for (;;) {
+          if (end - pos < 5) { facet_pg_need_v = 5; facet_pg_stop_v = 1; return pos; }
+          unsigned char t = b[pos];
+          uint32_t len = facet_pg_u32(b + pos + 1);
+          if (len < 4 || len > 0x40000000u) { facet_pg_stop_v = 3; return pos; }
+          if (end - pos < (long)len + 1) { facet_pg_need_v = (long)len + 1; facet_pg_stop_v = 1; return pos; }
+          const unsigned char *m = b + pos + 5;
+          long ml = (long)len - 4;
+          switch (t) {
+            case 'D': {
+              int r = facet_pg_datarow(h, m, ml);
+              if (r <= 0) { facet_pg_stop_v = r == 0 ? 3 : 6; return pos; }
+              break;
+            }
+            case 'C': facet_pg_tag(m, ml); break;
+            case '1': case '2': case '3': case 'n': case 's': break;
+            case 'Z':
+              facet_pg_z_v = ml > 0 ? m[0] : 'I';
+              facet_pg_stop_v = 2;
+              return pos + (long)len + 1;
+            default:
+              facet_pg_stop_v = 4;
+              return pos;
+          }
+          pos += (long)len + 1;
+        }
+      }
+      long facet_pg_stop(void) { return facet_pg_stop_v; }
+      long facet_pg_need(void) { return facet_pg_need_v; }
+      long facet_pg_z(void) { return facet_pg_z_v; }
+      /* The last CommandComplete's row count (-1: none since the last call). */
+      long facet_pg_changes_take(void) { long v = facet_pg_changes_v; facet_pg_changes_v = -1; return v; }
+    C
+
+    ffi_func :facet_pg_rows, [:long, :str, :long, :long], :long
+    ffi_func :facet_pg_stop, [], :long
+    ffi_func :facet_pg_need, [], :long
+    ffi_func :facet_pg_z, [], :long
+    ffi_func :facet_pg_changes_take, [], :long
+  end
+
   module PG
     # Type OIDs decoded specially.
     BOOL = 16
@@ -341,26 +515,46 @@ module Facet
       #: () -> Integer
       def read_message
         while true
-          @sock.fill_to(5)
-          b = @sock.inbuf
-          p = @sock.rpos
-          t = b.getbyte(p).to_i
-          len = Wire.u32be(b, p + 1)
-          @sock.skip_bytes(5)
-          @msg = len > 4 ? @sock.take_bytes(len - 4) : "".b
-          case t
-          when 78 # N notice
-            f = PG.fields(@msg)
-            add_notice((f["S"] || "NOTICE") + ": " + (f["M"] || ""))
-          when 83 # S parameter status
-            k = Wire.cstr(@msg, 0)
-            v = Wire.cstr(@msg, k.bytesize + 1)
-            @params[Wire.utf8(k)] = Wire.utf8(v)
-          when 65 # A notification
-            nil
-          else
-            return t
-          end
+          t = take_message
+          return t unless async_message(t)
+        end
+      end
+
+      # Exactly one message: answers its type byte; the body is in @msg.
+      #: () -> Integer
+      def take_message
+        @sock.fill_to(5)
+        b = @sock.inbuf
+        p = @sock.rpos
+        t = b.getbyte(p).to_i
+        len = Wire.u32be(b, p + 1)
+        if len < 4 || len > 0x40000000
+          @sock.shut
+          raise ConnectionNotEstablished, "PostgreSQL: malformed message (length #{len})"
+        end
+        @sock.skip_bytes(5)
+        @msg = len > 4 ? @sock.take_bytes(len - 4) : "".b
+        t
+      end
+
+      # A message that may come at any time (a notice, a parameter status,
+      # a notification), handled: true. Anything else: false.
+      #: (Integer) -> bool
+      def async_message(t)
+        case t
+        when 78 # N notice
+          f = PG.fields(@msg)
+          add_notice((f["S"] || "NOTICE") + ": " + (f["M"] || ""))
+          true
+        when 83 # S parameter status
+          k = Wire.cstr(@msg, 0)
+          v = Wire.cstr(@msg, k.bytesize + 1)
+          @params[Wire.utf8(k)] = Wire.utf8(v)
+          true
+        when 65 # A notification
+          true
+        else
+          false
         end
       end
 
@@ -483,6 +677,11 @@ module Facet
         st.rname = name
         st.rnparams = params.size
         st.remote_columns(names)
+        i = 0
+        while i < kinds.size
+          st.remote_kind(i, kinds[i], 0)
+          i += 1
+        end
         st.rid = q.end_with?("/*facet:id*/") ? 1 : 0
         st.rready = true
         nil
@@ -544,84 +743,43 @@ module Facet
       end
 
       # BindComplete, DataRows, CommandComplete ... ReadyForQuery, the rows
-      # decoded into `st`. Answers the error, if the server sent one.
+      # decoded into `st`'s result store by PGNative (in C, in place in the
+      # input buffer); the other messages read here. Answers the error, if
+      # the server sent one.
       #: (Facet::SQLite::Statement) -> Facet::SQLiteError?
       def read_rows(st)
         err = nil
-        kinds = st.rcflags
         sock = @sock
+        h = st.remote_store
+        PGNative.facet_pg_changes_take
         while true
-          sock.fill_to(5)
           b = sock.inbuf
           p = sock.rpos
-          t = b.getbyte(p).to_i
-          len = Wire.u32be(b, p + 1)
-          if t == 68 # D DataRow, parsed in place
-            # (lengths come from the server: a field must lie inside its
-            # message -- a hostile or broken server made byteslice run past
-            # it, reading the next message or raising FrozenError)
-            if len < 6 || len > 0x40000000
-              sock.shut
-              raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (length #{len})"
-            end
-            sock.fill_to(len + 1)
-            b = sock.inbuf
-            mend = sock.rpos + 1 + len
-            p = sock.rpos + 5
-            n = Wire.u16be(b, p)
-            p += 2
-            i = 0
-            while i < n
-              l = Wire.i32be(b, p)
-              p += 4
-              if p > mend || (l > 0 && p + l > mend)
-                sock.shut
-                raise ConnectionNotEstablished, "PostgreSQL: malformed DataRow (a field past the message)"
-              end
-              k = i < kinds.size ? kinds[i] : K_TEXT
-              iv = l > 0 && k == K_INT ? Wire.dec_at(b, p, l) : nil
-              if l < 0
-                st.remote_null_cell
-              elsif !iv.nil?
-                # an integer column: decoded in place, no String
-                st.remote_int_cell(iv)
-                p += l
-              elsif k == K_BOOL && l == 1
-                st.remote_int_cell(b.getbyte(p).to_i == 116 ? 1 : 0)
-                p += l
-              else
-                v = b.byteslice(p, l).to_s
-                p += l
-                case k
-                when K_INT then st.remote_cell(v, SQLite::INTEGER)
-                when K_FLOAT then st.remote_cell(v, SQLite::FLOAT)
-                when K_BOOL then st.remote_cell(v == "t" ? "1" : "0", SQLite::INTEGER)
-                when K_NUMERIC
-                  st.remote_cell(v, v.include?(".") || v.include?("e") || v.include?("N") || v.include?("I") ? SQLite::FLOAT : SQLite::INTEGER)
-                when K_BYTEA then st.remote_cell(PG.bytea_decode(v), SQLite::BLOB)
-                else st.remote_cell(Wire.utf8(v), SQLite::TEXT)
-                end
-              end
-              i += 1
-            end
-            st.remote_row_done
-            sock.skip_bytes(len + 1)
-            next
-          end
-          t = read_message
-          case t
-          when 90
-            @status = @msg.getbyte(0).to_i
+          np = PGNative.facet_pg_rows(h, b, p, b.bytesize)
+          sock.skip_bytes(np - p) if np > p
+          case PGNative.facet_pg_stop
+          when 2 # ReadyForQuery
+            @status = PGNative.facet_pg_z
             @in_txn = @status != 73
+            c = PGNative.facet_pg_changes_take
+            @changes = c if c >= 0
             return err
-          when 69
-            err = error_from_msg if err.nil?
-          when 67 # C CommandComplete
-            tag = Wire.cstr(@msg, 0)
-            sp = tag.rindex(" ")
-            if sp
-              w = tag[0, 6].to_s
-              @changes = tag[(sp + 1)..].to_s.to_i if w == "INSERT" || w == "UPDATE" || w == "DELETE" || w == "MERGE " || w.start_with?("COPY")
+          when 1
+            sock.fill_to(PGNative.facet_pg_need)
+          when 3
+            # (lengths come from the server: a field must lie inside its
+            # message -- a hostile or broken server must not make the
+            # parser read past it)
+            sock.shut
+            raise ConnectionNotEstablished, "PostgreSQL: malformed message in a result"
+          when 6
+            raise Error, "out of memory for a database result"
+          else
+            t = take_message
+            if t == 69
+              err = error_from_msg if err.nil?
+            else
+              async_message(t)
             end
           end
         end
@@ -637,7 +795,10 @@ module Facet
         raise err if err
         h = q[0, 6].to_s.upcase
         if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("TRUNCA")
-          @stmts.each_value { |s| s.rready = false }
+          @stmts.each_value do |s|
+            s.rready = false
+            s.remote_free unless s.busy
+          end
           @stmts = RemoteBase.stmt_table
           forget_tables
           body = "DEALLOCATE ALL".b + 0.chr

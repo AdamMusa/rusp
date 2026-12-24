@@ -262,8 +262,8 @@ module Facet
           msg = r == -1 ? "timed out waiting for the database" : "lost the connection to the database"
           raise ConnectionNotEstablished, msg
         end
-        if @pos > 0 && @pos >= @in.bytesize
-          @in = chunk.b
+        if @pos >= @in.bytesize
+          @in = chunk.force_encoding(Encoding::BINARY) # (a fresh String: no copy)
           @pos = 0
         else
           if @pos > 65536

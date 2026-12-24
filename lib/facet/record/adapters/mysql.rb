@@ -24,6 +24,271 @@ require_relative "../../crypto/secure_random"
 require_relative "../../crypto/base64"
 
 module Facet
+  # The hot part of reading a prepared statement's result: the column
+  # definitions MySQL sends with every execution, and the binary rows,
+  # parsed in C straight out of the socket's input buffer into the
+  # statement's result store (facet_rr_* in lib/facet/record/adapters/sqlite.rb):
+  # no String per packet, per cell or per column name. The packet that
+  # ends the rows (EOF/OK, ERR), a packet of 16 MB or more and a FLOAT
+  # column stop the parser and are read in Ruby.
+  module MyNative
+    ffi_source <<~'C'
+      #include <stdint.h>
+      #include <string.h>
+      #include <stdio.h>
+      extern char *facet_rr_bytes(long h, long len, int t);
+      extern long facet_rr_add_int(long h, long v);
+      extern long facet_rr_add_dbl(long h, double d);
+      extern long facet_rr_add_null(long h);
+      extern long facet_rr_row_done(long h);
+      extern long facet_rr_set_kind(long h, long i, long k, long aux);
+      extern const int64_t *facet_rr_kinds(long h, long *n);
+      extern const int64_t *facet_rr_auxs(long h);
+      extern long facet_rr_names_begin(long h);
+      extern long facet_rr_names_push(long h, const char *s, long len);
+      extern long facet_rr_names_end(long h);
+      /* Why a parser stopped: 1 needs more input (facet_my_need bytes from
+         the read position), 3 malformed, 4 a packet for Ruby (not
+         consumed), 5 a value only Ruby decodes (not consumed), 6 out of
+         memory. facet_my_seq: the sequence id of the last packet read. */
+      static long facet_my_stop_v, facet_my_need_v, facet_my_seq_v, facet_my_same_v;
+      static long facet_my_u16(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8); }
+      static long facet_my_u24(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8) | ((long)p[2] << 16); }
+      static uint32_t facet_my_u32(const unsigned char *p) {
+        return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+      }
+      static int64_t facet_my_i64(const unsigned char *p) {
+        uint64_t v = 0;
+        for (int k = 7; k >= 0; k--) v = (v << 8) | p[k];
+        return (int64_t)v;
+      }
+      /* A length-encoded integer at m[*p] (m has n bytes): 1, or 0 when it
+         runs past the end or is the NULL marker. */
+      static int facet_my_lenenc(const unsigned char *m, long n, long *p, long *out) {
+        if (*p >= n) return 0;
+        unsigned c = m[*p];
+        if (c < 251) { *out = c; *p += 1; return 1; }
+        if (c == 0xfc) { if (*p + 3 > n) return 0; *out = facet_my_u16(m + *p + 1); *p += 3; return 1; }
+        if (c == 0xfd) { if (*p + 4 > n) return 0; *out = facet_my_u24(m + *p + 1); *p += 4; return 1; }
+        if (c == 0xfe) {
+          if (*p + 9 > n) return 0;
+          int64_t v = facet_my_i64(m + *p + 1);
+          if (v < 0) return 0;
+          *out = (long)v; *p += 9; return 1;
+        }
+        return 0;
+      }
+      static int facet_my_text(long h, const char *s, long l, int t) {
+        char *w = facet_rr_bytes(h, l, t);
+        if (!w) return 0;
+        if (l > 0) memcpy(w, s, (size_t)l);
+        return 1;
+      }
+      /* The column definitions of a result (n packets, and the EOF after
+         them unless eof is 0) into store h: types and charsets as the
+         per-column kinds, names compared with the last execution's
+         (facet_my_same). Nothing is consumed unless all of them are there. */
+      long facet_my_cols(long h, const char *buf, long pos, long end, long n, long eof) {
+        const unsigned char *b = (const unsigned char *)buf;
+        long q = pos, seq = facet_my_seq_v;
+        long total = n + (eof ? 1 : 0);
+        for (long i = 0; i < total; i++) {
+          if (end - q < 4) { facet_my_need_v = q - pos + 4; facet_my_stop_v = 1; return pos; }
+          long len = facet_my_u24(b + q);
+          if (len >= 0xffffff) { facet_my_stop_v = 5; return pos; }
+          if (end - q < 4 + len) { facet_my_need_v = q - pos + 4 + len; facet_my_stop_v = 1; return pos; }
+          q += 4 + len;
+        }
+        facet_rr_names_begin(h);
+        q = pos;
+        for (long i = 0; i < total; i++) {
+          long len = facet_my_u24(b + q);
+          seq = b[q + 3];
+          const unsigned char *m = b + q + 4;
+          if (i < n) {
+            long p = 0, l = 0;
+            for (int k = 0; k < 4; k++) {
+              if (!facet_my_lenenc(m, len, &p, &l) || p + l > len) { facet_my_stop_v = 3; return pos; }
+              p += l;
+            }
+            if (!facet_my_lenenc(m, len, &p, &l) || p + l > len) { facet_my_stop_v = 3; return pos; }
+            if (facet_rr_names_push(h, (const char *)m + p, l) != 0) { facet_my_stop_v = 5; return pos; }
+            p += l;
+            if (!facet_my_lenenc(m, len, &p, &l) || p + l > len) { facet_my_stop_v = 3; return pos; }
+            p += l;
+            long fixed = 0;
+            if (!facet_my_lenenc(m, len, &p, &fixed)) p += 1;
+            if (p + 9 > len) { facet_my_stop_v = 3; return pos; }
+            long cs = facet_my_u16(m + p);
+            long t = m[p + 6];
+            long flags = facet_my_u16(m + p + 7);
+            if (facet_rr_set_kind(h, i, t | (flags << 8), cs) != 0) { facet_my_stop_v = 6; return pos; }
+          }
+          q += 4 + len;
+        }
+        facet_my_same_v = facet_rr_names_end(h);
+        facet_my_seq_v = seq;
+        facet_my_stop_v = 0;
+        return q;
+      }
+      /* A DATE/DATETIME/TIMESTAMP value (len bytes at v) as text. */
+      static int facet_my_date(long h, const unsigned char *v, long len, int date_only) {
+        char tmp[48];
+        int k;
+        if (len == 0) {
+          k = snprintf(tmp, sizeof tmp, "%s", date_only ? "0000-00-00" : "0000-00-00 00:00:00");
+        } else {
+          if (len != 4 && len != 7 && len != 11) return -1;
+          k = snprintf(tmp, sizeof tmp, "%04ld-%02u-%02u", facet_my_u16(v), v[2], v[3]);
+          if (!date_only) {
+            unsigned hh = len >= 7 ? v[4] : 0, mi = len >= 7 ? v[5] : 0, se = len >= 7 ? v[6] : 0;
+            k += snprintf(tmp + k, sizeof tmp - (size_t)k, " %02u:%02u:%02u", hh, mi, se);
+            if (len >= 11) {
+              uint32_t us = facet_my_u32(v + 7);
+              if (us != 0) k += snprintf(tmp + k, sizeof tmp - (size_t)k, ".%06u", us);
+            }
+          }
+        }
+        return facet_my_text(h, tmp, k, 3) ? 1 : 0;
+      }
+      static int facet_my_time(long h, const unsigned char *v, long len) {
+        char tmp[64];
+        int k;
+        if (len == 0) {
+          k = snprintf(tmp, sizeof tmp, "00:00:00");
+        } else {
+          if (len != 8 && len != 12) return -1;
+          long hh = (long)facet_my_u32(v + 1) * 24 + v[5];
+          k = snprintf(tmp, sizeof tmp, "%s%02ld:%02u:%02u", v[0] == 1 ? "-" : "", hh, v[6], v[7]);
+          if (len >= 12) {
+            uint32_t us = facet_my_u32(v + 8);
+            if (us != 0) k += snprintf(tmp + k, sizeof tmp - (size_t)k, ".%06u", us);
+          }
+        }
+        return facet_my_text(h, tmp, k, 3) ? 1 : 0;
+      }
+      /* One binary row (packet payload m, len bytes, n columns): 1 added,
+         0 malformed, -1 out of memory, -2 a value for Ruby. */
+      static int facet_my_row(long h, const unsigned char *m, long len, long n) {
+        long nk = 0;
+        const int64_t *kinds = facet_rr_kinds(h, &nk);
+        const int64_t *aux = facet_rr_auxs(h);
+        if (nk < n) return -2;
+        long nb = (n + 7 + 2) / 8;
+        if (1 + nb > len) return 0;
+        for (long i = 0; i < n; i++) {
+          if ((long)kinds[i] == 4) return -2; /* T_FLOAT: Ruby's rounding */
+        }
+        long p = 1 + nb;
+        for (long i = 0; i < n; i++) {
+          long bit = i + 2;
+          if (m[1 + bit / 8] & (1 << (bit % 8))) {
+            if (facet_rr_add_null(h) != 0) return -1;
+            continue;
+          }
+          long tf = (long)kinds[i];
+          long t = tf & 255;
+          int uns = ((tf >> 8) & 0x20) != 0;
+          long r = 0;
+          switch (t) {
+            case 8: /* LONGLONG */
+              if (p + 8 > len) return 0;
+              r = facet_rr_add_int(h, (long)facet_my_i64(m + p)); p += 8; break;
+            case 3: case 9: { /* LONG, INT24 */
+              if (p + 4 > len) return 0;
+              long v = (long)facet_my_u32(m + p);
+              if (!uns && v >= 0x80000000L) v -= 0x100000000L;
+              r = facet_rr_add_int(h, v); p += 4; break;
+            }
+            case 2: case 13: { /* SHORT, YEAR */
+              if (p + 2 > len) return 0;
+              long v = facet_my_u16(m + p);
+              if (!uns && v >= 0x8000 && t == 2) v -= 0x10000;
+              r = facet_rr_add_int(h, v); p += 2; break;
+            }
+            case 1: { /* TINY */
+              if (p + 1 > len) return 0;
+              long v = m[p];
+              if (!uns && v >= 128) v -= 256;
+              r = facet_rr_add_int(h, v); p += 1; break;
+            }
+            case 5: { /* DOUBLE */
+              if (p + 8 > len) return 0;
+              double d; int64_t bits = facet_my_i64(m + p);
+              memcpy(&d, &bits, sizeof d);
+              r = facet_rr_add_dbl(h, d); p += 8; break;
+            }
+            case 10: case 12: case 7: { /* DATE, DATETIME, TIMESTAMP */
+              if (p + 1 > len) return 0;
+              long dl = m[p];
+              if (p + 1 + dl > len) return 0;
+              int ok = facet_my_date(h, m + p + 1, dl, t == 10);
+              if (ok < 0) return 0;
+              if (!ok) return -1;
+              p += 1 + dl; break;
+            }
+            case 11: { /* TIME */
+              if (p + 1 > len) return 0;
+              long dl = m[p];
+              if (p + 1 + dl > len) return 0;
+              int ok = facet_my_time(h, m + p + 1, dl);
+              if (ok < 0) return 0;
+              if (!ok) return -1;
+              p += 1 + dl; break;
+            }
+            default: {
+              long l = 0;
+              if (!facet_my_lenenc(m, len, &p, &l) || p + l > len) return 0;
+              const char *v = (const char *)m + p;
+              int k = 3;
+              if (t == 0 || t == 246) { /* DECIMAL: per value */
+                k = memchr(v, '.', (size_t)l) ? 2 : 1;
+              } else if (t == 16) {
+                k = 4; /* BIT */
+              } else if (t == 249 || t == 250 || t == 251 || t == 252 || t == 253 || t == 254 || t == 15 || t == 255) {
+                k = aux[i] == 63 ? 4 : 3;
+              }
+              if (!facet_my_text(h, v, l, k)) return -1;
+              p += l;
+            }
+          }
+          if (r != 0) return -1;
+        }
+        facet_rr_row_done(h);
+        return 1;
+      }
+      /* Binary rows in buf[pos, end) into store h, up to the packet that
+         ends them; answers the position after the last packet consumed. */
+      long facet_my_rows(long h, const char *buf, long pos, long end, long n) {
+        const unsigned char *b = (const unsigned char *)buf;
+        for (;;) {
+          if (end - pos < 4) { facet_my_need_v = 4; facet_my_stop_v = 1; return pos; }
+          long len = facet_my_u24(b + pos);
+          if (len >= 0xffffff) { facet_my_stop_v = 4; return pos; }
+          if (end - pos < 4 + len) { facet_my_need_v = 4 + len; facet_my_stop_v = 1; return pos; }
+          const unsigned char *m = b + pos + 4;
+          if (len == 0 || m[0] == 0xfe || m[0] == 0xff) { facet_my_stop_v = 4; return pos; }
+          int r = facet_my_row(h, m, len, n);
+          if (r == -2) { facet_my_stop_v = 5; return pos; }
+          if (r <= 0) { facet_my_stop_v = r == 0 ? 3 : 6; return pos; }
+          facet_my_seq_v = b[pos + 3];
+          pos += 4 + len;
+        }
+      }
+      long facet_my_stop(void) { return facet_my_stop_v; }
+      long facet_my_need(void) { return facet_my_need_v; }
+      long facet_my_seq(void) { return facet_my_seq_v; }
+      long facet_my_same(void) { return facet_my_same_v; }
+    C
+
+    ffi_func :facet_my_cols, [:long, :str, :long, :long, :long, :long], :long
+    ffi_func :facet_my_rows, [:long, :str, :long, :long, :long], :long
+    ffi_func :facet_my_stop, [], :long
+    ffi_func :facet_my_need, [], :long
+    ffi_func :facet_my_seq, [], :long
+    ffi_func :facet_my_same, [], :long
+  end
+
   module MySQL
     # Capability flags.
     CLIENT_LONG_PASSWORD = 0x1
@@ -826,17 +1091,64 @@ module Facet
         end
         raise err_packet if h == 0xff
         ncols = lenenc_at(pk, 0)
-        names = [""]
-        names.clear
-        ct = st.rctypes
-        ct.clear
-        cf = st.rcflags
-        cf.clear
-        read_columns(ncols, names, ct, cf)
-        st.remote_columns(names)
+        binary_columns(st, ncols)
         read_binary_rows(st, ncols)
         drain_more
         nil
+      end
+
+      # The column definitions of an execution: parsed in C (MyNative) into
+      # the statement's store; the names become Strings only when they are
+      # not the last execution's.
+      #: (Facet::SQLite::Statement, Integer) -> void
+      def binary_columns(st, ncols)
+        h = st.remote_store
+        sock = @sock
+        while true
+          b = sock.inbuf
+          p = sock.rpos
+          np = MyNative.facet_my_cols(h, b, p, b.bytesize, ncols, @deprecate_eof ? 0 : 1)
+          stop = MyNative.facet_my_stop
+          if stop == 0
+            sock.skip_bytes(np - p)
+            @seq = (MyNative.facet_my_seq + 1) & 255
+            if MyNative.facet_my_same != 1 || st.column_count != ncols
+              names = [""]
+              names.clear
+              i = 0
+              while i < ncols
+                names << Wire.utf8(SQLite.facet_rr_name(h, i))
+                i += 1
+              end
+              st.remote_columns(names)
+            end
+            return nil
+          end
+          if stop == 1
+            sock.fill_to(MyNative.facet_my_need)
+          elsif stop == 3
+            sock.shut
+            raise ConnectionNotEstablished, "MySQL: malformed column definition"
+          elsif stop == 6
+            raise Error, "out of memory for a database result"
+          else
+            # a name with a NUL, a 16 MB packet: read in Ruby
+            names = [""]
+            names.clear
+            ct = [0]
+            ct.clear
+            cf = [0]
+            cf.clear
+            read_columns(ncols, names, ct, cf)
+            st.remote_columns(names)
+            i = 0
+            while i < ncols
+              st.remote_kind(i, ct[i], cf[i])
+              i += 1
+            end
+            return nil
+          end
+        end
       end
 
       # Further result sets (a CALL's status): read and dropped.
@@ -869,82 +1181,109 @@ module Facet
         nil
       end
 
+      # Binary rows, in C (MyNative) up to the packet that ends them; a row
+      # MyNative leaves (a FLOAT column, a 16 MB packet) is read here.
       #: (Facet::SQLite::Statement, Integer) -> void
       def read_binary_rows(st, n)
-        ct = st.rctypes
-        cf = st.rcflags
-        nb = (n + 7 + 2) / 8
+        h = st.remote_store
+        sock = @sock
         while true
-          b = read_packet
-          if eof_packet?
-            eof_status
-            return nil
+          b = sock.inbuf
+          p = sock.rpos
+          np = MyNative.facet_my_rows(h, b, p, b.bytesize, n)
+          if np > p
+            sock.skip_bytes(np - p)
+            @seq = (MyNative.facet_my_seq + 1) & 255
           end
-          raise err_packet if b.getbyte(0).to_i == 0xff
-          p = 1 + nb
-          i = 0
-          while i < n
-            bit = i + 2
-            if (b.getbyte(1 + bit / 8).to_i & (1 << (bit % 8))) != 0
-              st.remote_null_cell
-              i += 1
-              next
+          stop = MyNative.facet_my_stop
+          if stop == 1
+            sock.fill_to(MyNative.facet_my_need)
+          elsif stop == 3
+            sock.shut
+            raise ConnectionNotEstablished, "MySQL: malformed row"
+          elsif stop == 6
+            raise Error, "out of memory for a database result"
+          else
+            b = read_packet
+            if eof_packet?
+              eof_status
+              return nil
             end
-            tf = ct[i]
-            t = tf & 255
-            uns = ((tf >> 8) & UNSIGNED_FLAG) != 0
-            case t
-            when T_LONGLONG
-              v = Wire.i64le(b, p)
-              st.remote_int_cell(v)
-              p += 8
-            when T_LONG, T_INT24
-              v = Wire.u32le(b, p)
-              v -= 0x100000000 if !uns && v >= 0x80000000
-              st.remote_int_cell(v)
-              p += 4
-            when T_SHORT, T_YEAR
-              v = Wire.u16le(b, p)
-              v -= 0x10000 if !uns && v >= 0x8000 && t == T_SHORT
-              st.remote_int_cell(v)
-              p += 2
-            when T_TINY
-              v = b.getbyte(p).to_i
-              v -= 256 if !uns && v >= 128
-              st.remote_int_cell(v)
-              p += 1
-            when T_DOUBLE
-              st.remote_cell(b.byteslice(p, 8).to_s.unpack1("E").to_s, SQLite::FLOAT)
-              p += 8
-            when T_FLOAT
-              f = b.byteslice(p, 4).to_s.unpack1("e").to_f
-              st.remote_cell(f.round(7 - (f.abs >= 1.0 ? Math.log10(f.abs).floor + 1 : 0)).to_s, SQLite::FLOAT)
-              p += 4
-            when T_DATE, T_DATETIME, T_TIMESTAMP
-              len = b.getbyte(p).to_i
-              st.remote_cell(MySQL.date_text(b, p + 1, len, t == T_DATE), SQLite::TEXT)
-              p += 1 + len
-            when T_TIME
-              len = b.getbyte(p).to_i
-              st.remote_cell(MySQL.time_text(b, p + 1, len), SQLite::TEXT)
-              p += 1 + len
-            else
-              l = lenenc_at(b, p)
-              v = b.byteslice(@lp, l).to_s
-              p = @lp + l
-              k = MySQL.cell_type(t, cf[i])
-              if k == SQLite::TEXT
-                st.remote_cell(Wire.utf8(v), SQLite::TEXT)
-              elsif k == -1
-                st.remote_cell(v, v.include?(".") ? SQLite::FLOAT : SQLite::INTEGER)
-              else
-                st.remote_cell(v, k)
-              end
-            end
-            i += 1
+            raise err_packet if b.getbyte(0).to_i == 0xff
+            binary_row(st, b, n)
           end
-          st.remote_row_done
         end
+      end
+
+      # One binary row decoded in Ruby.
+      #: (Facet::SQLite::Statement, String, Integer) -> void
+      def binary_row(st, b, n)
+        h = st.remote_store
+        nb = (n + 7 + 2) / 8
+        p = 1 + nb
+        i = 0
+        while i < n
+          bit = i + 2
+          if (b.getbyte(1 + bit / 8).to_i & (1 << (bit % 8))) != 0
+            st.remote_null_cell
+            i += 1
+            next
+          end
+          tf = SQLite.facet_rr_kind(h, i)
+          t = tf & 255
+          uns = ((tf >> 8) & UNSIGNED_FLAG) != 0
+          case t
+          when T_LONGLONG
+            v = Wire.i64le(b, p)
+            st.remote_int_cell(v)
+            p += 8
+          when T_LONG, T_INT24
+            v = Wire.u32le(b, p)
+            v -= 0x100000000 if !uns && v >= 0x80000000
+            st.remote_int_cell(v)
+            p += 4
+          when T_SHORT, T_YEAR
+            v = Wire.u16le(b, p)
+            v -= 0x10000 if !uns && v >= 0x8000 && t == T_SHORT
+            st.remote_int_cell(v)
+            p += 2
+          when T_TINY
+            v = b.getbyte(p).to_i
+            v -= 256 if !uns && v >= 128
+            st.remote_int_cell(v)
+            p += 1
+          when T_DOUBLE
+            st.remote_float_cell(b.byteslice(p, 8).to_s.unpack1("E").to_f)
+            p += 8
+          when T_FLOAT
+            f = b.byteslice(p, 4).to_s.unpack1("e").to_f
+            st.remote_cell(f.round(7 - (f.abs >= 1.0 ? Math.log10(f.abs).floor + 1 : 0)).to_s, SQLite::FLOAT)
+            p += 4
+          when T_DATE, T_DATETIME, T_TIMESTAMP
+            len = b.getbyte(p).to_i
+            st.remote_cell(MySQL.date_text(b, p + 1, len, t == T_DATE), SQLite::TEXT)
+            p += 1 + len
+          when T_TIME
+            len = b.getbyte(p).to_i
+            st.remote_cell(MySQL.time_text(b, p + 1, len), SQLite::TEXT)
+            p += 1 + len
+          else
+            l = lenenc_at(b, p)
+            v = b.byteslice(@lp, l).to_s
+            p = @lp + l
+            k = MySQL.cell_type(t, SQLite.facet_rr_aux(h, i))
+            if k == SQLite::TEXT
+              st.remote_cell(v, SQLite::TEXT)
+            elsif k == -1
+              st.remote_cell(v, v.include?(".") ? SQLite::FLOAT : SQLite::INTEGER)
+            else
+              st.remote_cell(v, k)
+            end
+          end
+          i += 1
+        end
+        st.remote_row_done
+        nil
       end
 
       # COM_SET_OPTION: several statements per COM_QUERY on or off.
