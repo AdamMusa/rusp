@@ -84,6 +84,67 @@ module Facet
         return 1;
       }
 
+      /* The whole request-head pass of the parser, in one walk over its
+         bytes: finds the CRLF CRLF that ends the head starting at off (as
+         facet_head_end did), checks it as facet_head_valid does, and notes
+         the request line's CRLF and spaces and whether a field line may be
+         a framing field (as facet_head_scan did; facet_head_info answers
+         them). A malformed line is refused as soon as it is complete, even
+         before the head's end has arrived.
+         Answers the offset of the ending CRLF CRLF, or -1 more bytes are
+         needed, -2 malformed (400), -3 more than max_fields lines (431). */
+      static long facet_hp_info = -1;
+      long facet_head_parse(const char *s, long off, long len, long max_fields) {
+        const unsigned char *b = (const unsigned char *)s + off;
+        const unsigned char *end = (const unsigned char *)s + len;
+        /* the request line: no control bytes (SP separates its parts) */
+        const unsigned char *p = facet_ctl(b, end);
+        if (p + 1 >= end) return -1;
+        if (*p != 13 || p[1] != 10) return 0 - 2;
+        long none = 0xFFFFF, le = (long)(p - b), sp1 = none, sp2 = none;
+        const unsigned char *a = memchr(b, ' ', (size_t)le);
+        if (a) {
+          sp1 = (long)(a - b);
+          const unsigned char *c = memchr(a + 1, ' ', (size_t)(p - a - 1));
+          if (c) sp2 = (long)(c - b);
+        }
+        p += 2;
+        long fields = 0, framing = 0;
+        for (;;) {
+          if (p + 1 >= end) return -1;
+          if (*p == 13) {
+            if (p[1] != 10) return 0 - 2;
+            long e = (long)(p - 2 - (const unsigned char *)s);
+            facet_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60));
+            return e;
+          }
+          if (++fields > max_fields) return 0 - 3;
+          unsigned char c0 = *p;
+          if (c0 == 'C' || c0 == 'c' || c0 == 'T' || c0 == 't') framing = 1;
+          const unsigned char *name = p;
+          while (p < end && facet_tchar[*p]) p++;
+          if (p >= end) return -1;
+          if (p == name || *p != ':') return 0 - 2; /* obs-fold, bad name, no colon */
+          p++;
+          for (;;) {
+            p = facet_ctl(p, end);
+            if (p < end && *p == 9) { p++; continue; } /* HTAB is allowed in a value */
+            break;
+          }
+          if (p >= end) return -1;
+          /* bare LF, NUL, other controls, DEL, or a bare CR */
+          if (*p != 13) return 0 - 2;
+          if (p + 1 >= end) return -1;
+          if (p[1] != 10) return 0 - 2;
+          p += 2;
+        }
+      }
+      /* The last head facet_head_parse took (relative to its off): bits 0-19
+         the request line's CRLF, 20-39 its first space, 40-59 the next one
+         (0xFFFFF: none), bit 60 a field line starting with C, c, T or t;
+         -1 when the head is too large to encode. */
+      long facet_head_info(void) { return facet_hp_info; }
+
       /* Response fields (Response#write_to): a value may not hold CR, LF or
          NUL (it would end the line or the head: header injection, response
          splitting); a name is also non-empty with no colon or space. One
@@ -108,6 +169,8 @@ module Facet
     C
 
     ffi_func :facet_head_valid, [:str, :long, :long, :long], :long
+    ffi_func :facet_head_parse, [:str, :long, :long, :long], :long
+    ffi_func :facet_head_info, [], :long
     ffi_func :facet_resp_value_ok, [:str, :long], :long
     ffi_func :facet_resp_name_ok, [:str, :long], :long
 

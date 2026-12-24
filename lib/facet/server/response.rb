@@ -205,16 +205,17 @@ module Facet
   end
 
   class Response
-    # Content-Length values below 10,000 are written from two tables of 100
-    # digit strings, made once: no Integer#to_s (an allocation) per
-    # response. (A table of every length up to 4,096 cost ~400 KB of every
-    # process's heap.)
-    DIGITS2 = Array.new(100) { |i| i.to_s } # "0" .. "99"
-    PAIRS = Array.new(100) { |i| i < 10 ? "0#{i}" : i.to_s } # "00" .. "99"
+    # (Content-Length digits are written in place by Escape.int_into. A
+    # table of 4,096 small-number Strings used to be a GC root that every
+    # collection walked.)
 
     attr_accessor :status #: Integer
-    attr_accessor :body #: String
     attr_accessor :content_type #: String
+    # @rbs @body: String
+    # @rbs @scratch: bool
+    # A body produced while it is written (lib/facet/server/stream.rb): a
+    # large file, a streaming action. nil for every other response.
+    attr_accessor :stream #: Facet::BodyStream?
     # @rbs @headers: Hash[String, String]?
     # @rbs @set_cookies: Array[String]?
 
@@ -222,9 +223,43 @@ module Facet
     def initialize
       @status = 200
       @body = ""
+      @scratch = false
       @content_type = "text/plain; charset=utf-8"
       @headers = nil
       @set_cookies = nil
+      @stream = nil
+    end
+
+    # The body. One rendered into the event loop's scratch buffer becomes a
+    # String of its own the first time anything reads it, so the loop can
+    # reuse the buffer for the next request.
+    #: () -> String
+    def body
+      if @scratch
+        @scratch = false
+        @body = @body.dup
+      end
+      @body
+    end
+
+    #: (String) -> void
+    def body=(b)
+      @body = b
+      @scratch = false
+    end
+
+    # The body is the loop's scratch buffer (Request#facet_scratch): no
+    # String is made for it; write_to copies it into the output buffer.
+    #: (String) -> void
+    def facet_scratch_body(buf)
+      @body = buf
+      @scratch = true
+    end
+
+    # The body as write_to sends it (the scratch buffer is not copied).
+    #: () -> String
+    def facet_raw_body
+      @body
     end
 
     # Fills the response with bytes (`data`, or the file at `path`), with
@@ -234,6 +269,7 @@ module Facet
     # file alone, not the whole file.
     #: (Facet::Request, String?, String?, String, String, String, String) -> void
     def deliver(request, data, path, type, disposition, filename, etag)
+      @scratch = false
       size = data.nil? ? File.size(path.to_s) : data.bytesize
       # Only Strings go into the (typed) headers table: a local that also
       # held another type would be a converted copy (Spinel), and these
@@ -271,6 +307,12 @@ module Facet
       end
       len = last - first + 1
       len = 0 if len < 0
+      if data.nil? && len > FileStream::INLINE
+        # A large file (or range) is read from disk as the socket drains.
+        @stream = FileStream.new(path.to_s, first, len)
+        @body = ""
+        return
+      end
       bytes = if data
                 (first == 0 && len == size) ? data : data.byteslice(first, len).to_s
               elsif len == 0
@@ -311,6 +353,40 @@ module Facet
       code.to_i
     end
 
+    # The commonest response -- 200, no fields of its own, no cookies, kept
+    # alive, a plain/JSON/HTML body -- from a head block the event loop
+    # builds once a second (EventLoop#head_blocks: status line, Server and
+    # Date, the security headers, Content-Type, "Content-Length: "): one
+    # append instead of five. false: not that shape, use write_to.
+    #: (String, Array[String]) -> bool
+    def write_common_to(out, blocks)
+      return false unless @status == 200 && @headers.nil? && @set_cookies.nil?
+      ct = @content_type
+      i = if ct.equal?(CT_JSON) || ct == CT_JSON
+            1
+          elsif ct.equal?(CT_PLAIN) || ct == CT_PLAIN
+            0
+          elsif ct.equal?(CT_HTML) || ct == CT_HTML
+            2
+          else
+            -1
+          end
+      return false if i < 0
+      out << blocks[i]
+      b = @body
+      n = b.bytesize
+      Escape.int_into(out, n)
+      out << "\r\n\r\n"
+      out << b
+      true
+    end
+
+    #: (String) -> Array[String]
+    def self.head_blocks(date)
+      sec = $facet_security_headers
+      [CT_PLAIN, CT_JSON, CT_HTML].map { |t| "HTTP/1.1 200 OK\r\n" + date + sec + "Content-Type: " + t + "\r\nContent-Length: " }
+    end
+
     # Serializes the response straight onto the connection's output buffer:
     # no intermediate header string, one append per field.
     #: (String, String, bool, bool) -> String
@@ -340,13 +416,7 @@ module Facet
           out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\nContent-Length: "
         end
         n = @body.bytesize
-        if n < 100
-          out << DIGITS2[n]
-        elsif n < 10_000
-          out << DIGITS2[n / 100] << PAIRS[n % 100]
-        else
-          out << n.to_s
-        end
+        Escape.int_into(out, n)
       end
       sc = @set_cookies
       if hs.nil? && sc.nil? && keep_alive
@@ -364,6 +434,54 @@ module Facet
       end
       out << @body unless head_only || bodyless
       out
+    end
+
+    # The head of a response whose body is a stream: Content-Length when
+    # the stream knows its length, else Transfer-Encoding: chunked (or
+    # nothing, for an HTTP/1.0 client, whose body ends with the connection).
+    #: (String, String, bool, Facet::BodyStream) -> void
+    def write_stream_head(out, date, keep_alive, st)
+      out << Facet.status_line(@status)
+      out << date
+      hs = @headers
+      if hs.nil?
+        out << $facet_security_headers
+      else
+        Response.security_lines_to(out, hs)
+      end
+      ct = @content_type
+      out << "Content-Type: " << (Response.value_ok?(ct) ? ct : "application/octet-stream") << "\r\n" unless ct.empty?
+      if st.length >= 0
+        out << "Content-Length: " << st.length.to_s << "\r\n"
+      elsif !st.raw
+        out << "Transfer-Encoding: chunked\r\n"
+      end
+      hs.each { |k, v| out << k << ": " << v << "\r\n" if Response.field_ok?(k, v) } if hs
+      sc = @set_cookies
+      sc.each { |c| out << "Set-Cookie: " << c << "\r\n" if Response.value_ok?(c) } if sc
+      out << "Connection: close\r\n" unless keep_alive
+      out << "\r\n"
+    end
+
+    # Outside an event loop (the in-process test client): runs the stream
+    # to its end and makes its output the body. Waits are skipped.
+    def materialize_stream
+      st = @stream
+      return if st.nil?
+      st.raw = true
+      out = +""
+      n = 0
+      until st.done
+        st.pump(out)
+        n += 1
+        if n > 100_000
+          st.abort
+          break
+        end
+      end
+      @body = out
+      @scratch = false
+      @stream = nil
     end
 
     # Can this be a field value? No CR, LF or NUL (RFC 9110 5.5).
@@ -408,4 +526,5 @@ module Facet
   end
 end
 
+require_relative "stream"
 require_relative "../security/csp"

@@ -784,3 +784,5 @@ module Facet
     CACHE
   end
 end
+
+require_relative "signed_urls"

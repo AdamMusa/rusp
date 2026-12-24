@@ -87,6 +87,8 @@ module Facet
   # request only walks a short Array of method names.
   class Callback
     attr_reader :owner, :kind, :name, :only, :except
+    # prepend_before_action and friends: ahead of the chain declared so far.
+    attr_accessor :prepend #: bool
 
     def initialize(owner, kind, name, only, except)
       @owner = owner
@@ -94,6 +96,7 @@ module Facet
       @name = name
       @only = only
       @except = except
+      @prepend = false
     end
 
     def applies_to?(action)
@@ -146,8 +149,55 @@ module Facet
       names.each { |n| CALLBACKS << Callback.new(self.name, "after", n.to_s, Controller.names(only), Controller.names(except)) }
     end
 
+    # around_action :in_transaction -- the method runs the rest of the
+    # chain (later callbacks, the action and its implicit render) where it
+    # yields; one that does not yield halts the request, as in Rails.
+    def self.around_action(*names, only: nil, except: nil)
+      names.each { |n| CALLBACKS << Callback.new(self.name, "around", n.to_s, Controller.names(only), Controller.names(except)) }
+    end
+
+    def self.append_before_action(*names, only: nil, except: nil)
+      before_action(*names, only: only, except: except)
+    end
+
+    def self.append_after_action(*names, only: nil, except: nil)
+      after_action(*names, only: only, except: except)
+    end
+
+    def self.append_around_action(*names, only: nil, except: nil)
+      around_action(*names, only: only, except: except)
+    end
+
+    def self.prepend_before_action(*names, only: nil, except: nil)
+      Controller.facet_prepend_callbacks(self.name, "before", names, only, except)
+    end
+
+    def self.prepend_after_action(*names, only: nil, except: nil)
+      Controller.facet_prepend_callbacks(self.name, "after", names, only, except)
+    end
+
+    def self.prepend_around_action(*names, only: nil, except: nil)
+      Controller.facet_prepend_callbacks(self.name, "around", names, only, except)
+    end
+
+    def self.facet_prepend_callbacks(owner, kind, names, only, except)
+      names.each do |n|
+        cb = Callback.new(owner, kind, n.to_s, Controller.names(only), Controller.names(except))
+        cb.prepend = true
+        CALLBACKS << cb
+      end
+    end
+
     def self.skip_before_action(*names, only: nil, except: nil)
       names.each { |n| CALLBACKS << Callback.new(self.name, "skip", n.to_s, Controller.names(only), Controller.names(except)) }
+    end
+
+    def self.skip_after_action(*names, only: nil, except: nil)
+      skip_before_action(*names, only: only, except: except)
+    end
+
+    def self.skip_around_action(*names, only: nil, except: nil)
+      skip_before_action(*names, only: only, except: except)
     end
 
     # rescue_from RecordNotFound, with: :not_found  (handler takes the error)
@@ -249,6 +299,16 @@ module Facet
       -1
     end
 
+    # around_action methods, numbered apart from before/after callbacks:
+    # they are called with a block (the rest of the chain).
+    def self.facet_around_id(name)
+      -1
+    end
+
+    def facet_around_callback(id, &blk)
+      facet_no_callback(id)
+    end
+
     def facet_action(id)
       facet_no_action(id)
     end
@@ -335,6 +395,10 @@ module Facet
       @response
     end
 
+    # Facet::Streaming wraps facet_process in a fiber and calls the original
+    # under this name.
+    alias facet_process_core facet_process
+
     # Authentication, CSRF, rate limits, callbacks, the action, and the
     # implicit render.
     #: (Facet::Request, Facet::Route) -> void
@@ -348,6 +412,10 @@ module Facet
       end
       verify_authenticity_token if route.csrf && !request.get? && !request.head?
       return if !route.rate_limits.empty? && facet_rate_limited?(route)
+      unless route.around.empty?
+        facet_run_chain(route, 0) # around_action: the chain nests
+        return
+      end
       bef = route.before
       unless bef.empty?
         j = 0
@@ -383,6 +451,57 @@ module Facet
       @facet_page_key = nil
     end
 
+    # The callback chain of a route with around_action callbacks, from
+    # position i, in declaration order (Rails' semantics): a before
+    # callback that renders halts; an around callback runs the rest of the
+    # chain where it yields; after callbacks of this level run once the
+    # action (and anything nested) has finished without halting. The
+    # implicit render happens inside the arounds, as in Rails. False when
+    # the chain halted.
+    #: (Facet::Route, Integer) -> bool
+    def facet_run_chain(route, i)
+      kinds = route.chain_kinds
+      ids = route.chain_ids
+      n = kinds.size
+      start = i
+      while i < n
+        k = kinds[i]
+        if k == 0
+          facet_callback(ids[i])
+          return false if @performed
+        elsif k == 2
+          ran = false
+          inner = i + 1
+          facet_around_callback(ids[i]) { ran = facet_run_chain(route, inner) }
+          return false unless ran
+          facet_run_afters(route, start, i)
+          return true
+        end
+        i += 1
+      end
+      facet_action(route.action_id)
+      unless @performed
+        if facet_view?(@controller_path + "/" + @action_name)
+          render(@action_name)
+        else
+          head(:no_content)
+        end
+      end
+      facet_run_afters(route, start, n)
+      true
+    end
+
+    #: (Facet::Route, Integer, Integer) -> void
+    def facet_run_afters(route, from, to)
+      kinds = route.chain_kinds
+      ids = route.chain_ids
+      j = from
+      while j < to
+        facet_callback(ids[j]) if kinds[j] == 1
+        j += 1
+      end
+    end
+
     def facet_finalize
       fl = @flash
       fl.commit if fl
@@ -399,6 +518,18 @@ module Facet
     def facet_json_body(v)
       return JSON.generate(v) unless v.is_a?(Hash)
       out = JSON.buffer
+      facet_json_into(out, v)
+      out
+    end
+
+    # The same, appended to `out`.
+    # (No signature: `v` is typed by what the callers pass, so Spinel walks
+    # that Hash type directly instead of a snapshot of a boxed one.)
+    def facet_json_into(out, v)
+      unless v.is_a?(Hash)
+        out << JSON.generate(v)
+        return
+      end
       out << "{"
       first = true
       v.each_pair do |k, x|
@@ -409,6 +540,7 @@ module Facet
         JSON.value_into(out, x, 1)
       end
       out << "}"
+      nil
     end
 
     # render :new, status: :unprocessable_entity
@@ -423,7 +555,17 @@ module Facet
       r = @response
       r.status = Response.code_for(status)
       if !json.nil?
-        r.body = json.is_a?(String) ? json : facet_json_body(json)
+        sc = @request.facet_scratch
+        if json.is_a?(String)
+          r.body = json.to_s # (to_s: the branch is typed for whatever an app passes)
+        elsif sc
+          # Served by the event loop: into its scratch buffer, no String.
+          sc.clear
+          facet_json_into(sc, json)
+          r.facet_scratch_body(sc)
+        else
+          r.body = facet_json_body(json)
+        end
         r.content_type = "application/json; charset=utf-8"
       elsif !html.nil?
         r.body = html.to_s

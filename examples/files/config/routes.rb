@@ -24,4 +24,15 @@ Facet.routes do
   get "/downloads/file", to: "downloads#file"
   get "/admin", to: "admin#index"
   post "/header_only", to: "header_only#create"
+  get "/downloads/big", to: "downloads#big"
+
+  get "/streams/ticker", to: "streams#ticker"
+  get "/streams/chunks", to: "streams#chunks"
+  get "/streams/big", to: "streams#big"
+  get "/streams/feed", to: "streams#feed"
+  get "/streams/announce", to: "streams#announce"
+  get "/streams/forever", to: "streams#forever"
+  get "/streams/export", to: "streams#export"
+  get "/streams/normal", to: "streams#normal"
+  get "/streams/boom", to: "streams#boom"
 end

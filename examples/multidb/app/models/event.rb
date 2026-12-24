@@ -1,0 +1,2 @@
+class Event < ShardedRecord
+end
