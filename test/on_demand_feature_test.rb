@@ -1,0 +1,114 @@
+# On-demand workers (Config#min_workers, lib/facet/server/server.rb),
+# black-box against examples/ops:
+#   * an idle server runs FACET_MIN_WORKERS workers, not one per core;
+#   * a worker stuck in a long request makes the supervisor fork another,
+#     which serves new connections meanwhile;
+#   * a forked worker stops once idle (FACET_WORKER_IDLE_S) and the server
+#     keeps answering;
+#   * an explicit FACET_WORKERS keeps that many running.
+#   FACET_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
+require "minitest/autorun"
+require "socket"
+require "timeout"
+require "tmpdir"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "examples/ops")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/ops"))
+
+def ops_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,js,css}")) +
+         [File.join(ROOT, "bin/facet")]
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+if ops_stale?
+  facet = File.join(ROOT, "bin/facet")
+  unless File.exist?(facet)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/facet" unless ok
+  end
+  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+end
+
+BASE = (ENV["FACET_TEST_PORT"] || (8600 + rand(40))).to_i
+DIR = Dir.mktmpdir("facet-on-demand")
+
+class OnDemandTest < Minitest::Test
+  def start(port, env)
+    log = File.join(DIR, "server-#{port}.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "DATABASE_PATH" => File.join(DIR, "ops-#{port}.sqlite3"),
+                          "FACET_ENV" => "production", "SECRET_KEY_BASE" => "e" * 64, "FACET_OTLP_ENDPOINT" => "",
+                          "FACET_ELASTIC_LOG" => "1" }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR)
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    sleep 0.5
+    [pid, log]
+  end
+
+  def stop(pid)
+    Process.kill("TERM", pid)
+    Timeout.timeout(15) { Process.wait(pid) }
+  rescue StandardError
+    Process.kill("KILL", pid) rescue nil
+  end
+
+  # The master's worker processes (the job runner, if any, is not one).
+  def workers(master, log)
+    runners = File.read(log).scan(/job runner booted \(pid (\d+)\)/).flatten.map(&:to_i)
+    `pgrep -P #{master}`.split.map(&:to_i) - runners
+  end
+
+  def get(port, path)
+    s = TCPSocket.new("127.0.0.1", port)
+    s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    r = s.read
+    s.close
+    [r[9, 3], r.split("\r\n\r\n", 2)[1].to_s]
+  end
+
+  def test_idle_runs_min_workers_and_a_stuck_one_gets_help
+    port = BASE
+    pid, log = start(port, "FACET_WORKERS" => "4", "FACET_MIN_WORKERS" => "1", "FACET_WORKER_IDLE_S" => "1")
+    begin
+      assert_equal 1, workers(pid, log).size, "one worker while idle"
+      st, first = get(port, "/ops/pid")
+      assert_equal "200", st
+      t = Thread.new { get(port, "/ops/slow?ms=2500") }
+      sleep 0.2
+      t0 = Time.now
+      st, other = get(port, "/ops/pid")
+      assert_equal "200", st
+      refute_equal first, other, "a forked worker answered while the first was busy"
+      assert_operator Time.now - t0, :<, 2.0, "served before the slow request ended"
+      assert_equal "200", t.value[0]
+      assert_match(/on-demand: busy; 1 worker\(s\) forked/, File.read(log))
+      # The forked worker stops once idle; the server keeps answering.
+      Timeout.timeout(10) { sleep 0.1 until workers(pid, log).size == 1 }
+      assert_match(/on-demand: worker 1 idle for \d+s; stopping/, File.read(log))
+      10.times { assert_equal "200", get(port, "/ops/pid")[0] }
+      refute_match(/exited \(/, File.read(log), "nothing crashed")
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_explicit_workers_keep_a_fixed_pool
+    port = BASE + 1
+    pid, log = start(port, "FACET_WORKERS" => "3", "FACET_WORKER_IDLE_S" => "1")
+    begin
+      sleep 2
+      assert_equal 3, workers(pid, log).size
+    ensure
+      stop(pid)
+    end
+  end
+end
