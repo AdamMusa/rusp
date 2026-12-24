@@ -67,6 +67,7 @@ module Facet
       extern int sqlite3_close_v2(sqlite3 *);
       extern int sqlite3_extended_result_codes(sqlite3 *, int);
       extern int sqlite3_busy_timeout(sqlite3 *, int);
+      extern int sqlite3_busy_handler(sqlite3 *, int (*)(void *, int), void *);
       extern int sqlite3_exec(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **);
       extern int sqlite3_prepare_v3(sqlite3 *, const char *, int, unsigned int, sqlite3_stmt **, const char **);
       extern int sqlite3_step(sqlite3_stmt *);
@@ -113,7 +114,26 @@ module Facet
         return (long)(intptr_t)db;
       }
       long facet_sq_close(long db) { return sqlite3_close_v2(FACET_SQ_DB(db)); }
-      long facet_sq_busy_timeout(long db, long ms) { return sqlite3_busy_timeout(FACET_SQ_DB(db), (int)ms); }
+      /* Waiting for another connection's lock (SQLITE_BUSY). SQLite's own
+         handler sleeps 1 s per retry when built without HAVE_USLEEP (as
+         vendor/sqlite is), and 1, 2, 5, 10 ... ms with it, while a WAL
+         write lock is typically held for tens of microseconds -- and the
+         whole event loop waits with this request. This one sleeps 20 us,
+         doubling to at most 1 ms, until the same total timeout. */
+      #include <time.h>
+      static int facet_sq_busy(void *arg, int n) {
+        long limit_us = (long)(intptr_t)arg * 1000L;
+        long d = n < 6 ? (20L << n) : 1000L;              /* 20 40 80 160 320 640, then 1000 */
+        long waited = n < 6 ? 20L * ((1L << n) - 1) : 1260L + (long)(n - 6) * 1000L;
+        if (waited >= limit_us) return 0;
+        struct timespec ts = { 0, d * 1000L };
+        nanosleep(&ts, NULL);
+        return 1;
+      }
+      long facet_sq_busy_timeout(long db, long ms) {
+        if (ms <= 0) return sqlite3_busy_timeout(FACET_SQ_DB(db), 0);
+        return sqlite3_busy_handler(FACET_SQ_DB(db), facet_sq_busy, (void *)(intptr_t)ms);
+      }
       long facet_sq_exec(long db, const char *sql) { return sqlite3_exec(FACET_SQ_DB(db), sql, NULL, NULL, NULL); }
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }

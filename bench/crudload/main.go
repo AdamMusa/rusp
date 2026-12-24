@@ -76,17 +76,51 @@ func main() {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
+	// Every connection is opened before any request is sent (at most 128
+	// dials in flight: macOS caps a listen backlog at kern.ipc.somaxconn,
+	// 128, and a burst of 1,024 SYNs overflows it), so the measurement
+	// starts with all of them established.
+	first := make([]net.Conn, *conns)
+	{
+		var dwg sync.WaitGroup
+		sem := make(chan struct{}, 128)
+		for i := range first {
+			dwg.Add(1)
+			sem <- struct{}{}
+			go func(i int) {
+				defer dwg.Done()
+				defer func() { <-sem }()
+				for tries := 0; tries < 100; tries++ {
+					c, err := net.Dial("tcp", *addr)
+					if err == nil {
+						first[i] = c
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}(i)
+		}
+		dwg.Wait()
+	}
+	lcap := 1 << 15
+	if *conns > 64 {
+		lcap = (1 << 21) / *conns
+	}
+
 	for i := 0; i < *conns; i++ {
 		wg.Add(1)
 		go func(ci int) {
 			defer wg.Done()
 			rng := &lcg{x: uint64(ci)*0x9E3779B97F4A7C15 + 1}
-			local := make([]sample, 0, 1<<15)
+			local := make([]sample, 0, lcap)
 			defer func() { mu.Lock(); lats = append(lats, local...); mu.Unlock() }()
 			var mine []int64 // ids this connection created and has not deleted
 			n := 0
-			var c net.Conn
+			c := first[ci]
 			var r *bufio.Reader
+			if c != nil {
+				r = bufio.NewReaderSize(c, 64<<10)
+			}
 			var buf []byte
 			for {
 				select {

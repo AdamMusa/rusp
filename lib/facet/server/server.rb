@@ -185,6 +185,7 @@ module Facet
     MAX_EVENTS = 1024
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
+    GC_IDLE_PCT = 50 # collect while idle once the next collection is this far due
     NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
@@ -322,9 +323,25 @@ module Facet
         hub_join
       end
       el_check(Native.facet_now_ms) if @el
+      gc_asked = false # (at most one request per idle moment)
       while true
         interp = Native::INTERPRETED
-        n = interp ? Native.facet_wait_ev(@pfd, MAX_EVENTS, 100) : Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        if interp
+          n = Native.facet_wait_ev(@pfd, MAX_EVENTS, 100)
+        elsif !gc_asked && Native.facet_gc_due(GC_IDLE_PCT) == 1
+          # A collection is half due: if nothing is ready right now, have it
+          # run here, between requests (at this loop's back-edge), instead
+          # of in the middle of the next one.
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 0)
+          if n == 0
+            Native.facet_gc_request
+            gc_asked = true
+            next
+          end
+        else
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+        end
+        gc_asked = false
         now = Native.facet_now_ms
         tick(now) if now >= @next_tick
         i = 0

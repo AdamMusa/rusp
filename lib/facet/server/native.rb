@@ -334,6 +334,34 @@ module Facet
         return found;
       }
 
+      /* Garbage collection between requests: is the next collection at
+         least pct% due (bytes allocated since the last against the
+         threshold that triggers it)? And have it run now, while no request
+         is waiting, rather than in the middle of one: the collection is
+         made due and asked of the program's next safe point (a loop's
+         back-edge), the way Spinel asks for one an allocation could not run
+         -- never from inside this C call, where the caller's values are not
+         all rooted. */
+      #ifdef SP_RUNTIME_H
+      extern size_t sp_gc_bytes, sp_gc_threshold;
+      extern volatile int sp_gc_poll_due, sp_sig_pending_flag;
+      #endif
+      long facet_gc_due(long pct) {
+      #ifdef SP_RUNTIME_H
+        return sp_gc_threshold > 0 && sp_gc_bytes * 100 >= sp_gc_threshold * (size_t)pct;
+      #else
+        return 0;
+      #endif
+      }
+      long facet_gc_request(void) {
+      #ifdef SP_RUNTIME_H
+        sp_gc_threshold = 0;  /* due now; the collection sets the next threshold */
+        sp_gc_poll_due = 1;
+        __atomic_store_n(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+      #endif
+        return 0;
+      }
+
       long facet_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -406,6 +434,8 @@ module Facet
     ffi_func :facet_head_scan, [:str, :long, :long], :long
     ffi_func :facet_header_find, [:str, :long, :long, :str, :long], :long
     ffi_func :facet_ncpu, [], :long
+    ffi_func :facet_gc_due, [:long], :long
+    ffi_func :facet_gc_request, [], :long
     ffi_func :facet_now_ms, [], :long
     ffi_func :facet_waited_us, [], :long
     ffi_func :facet_malloc_release, [], :long

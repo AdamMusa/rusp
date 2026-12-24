@@ -267,7 +267,7 @@ WebSocket connection counts and a work counter.
   their poller. A worker whose loop has not turned for 500 ms (one long
   request, a blocking HTTP call) does not count, so the next one accepts
   until it is back: an app that calls itself still works. A worker holding
-  4,096 WebSockets is full and the next one accepts instead
+  16,384 WebSockets is full and the next one accepts instead
   (`FACET_WORKER_SOCKETS`).
 * **HTTP connections move.** An idle keep-alive connection (nothing read
   of a next request, nothing left to write) is passed to another worker
@@ -330,6 +330,50 @@ builds the Hash for code that wants all of them. A browser-like request
 with a cookie and two lookups: 2.25 µs -> 0.98 µs (microbenchmark). The
 result was checked against the Hash on 2,000 random header blocks
 (duplicates, missing colons, padding, non-UTF-8 bytes).
+
+### The event loop and SQLite: tail latency under the CRUD mix
+
+The CRUD benchmark's p99 (16.6 ms at 64 connections, 141 ms at 256, with
+connection resets at 256 and 1,024) came from three things:
+
+* **SQLite's busy wait.** A write that finds another process holding the
+  WAL write lock waits in SQLite's busy handler -- with the whole event
+  loop, so every other connection of that worker waits too. The vendored
+  SQLite is built without `HAVE_USLEEP`, and SQLite's default handler then
+  sleeps **one second** per retry (with it, 1, 2, 5, 10 ... ms), while the
+  lock is typically held for tens of microseconds. `facet_sq_busy_timeout`
+  now installs its own handler: 20 µs, doubling to at most 1 ms, until the
+  same total timeout.
+* **Garbage collection in the middle of a request.** When the next
+  collection is at least half due and no event is ready, the loop runs it
+  right there (`Native.facet_gc_due` / `facet_gc_collect`), before it
+  blocks in `kevent`; under saturation nothing changes (the poll that
+  finds events ready is the wait the loop does anyway).
+* **Resets** were the load generator's: `bench/crudload` opened all its
+  connections at once, and macOS caps a listen backlog at
+  `kern.ipc.somaxconn` (128), so a burst of 1,024 SYNs overflowed it. It
+  now opens them before the warm-up, 128 at a time (as `bench/loadgen`
+  and `bench/wsload` do), and Facet's elastic accept takes up to 64
+  connections per wake-up when one worker is accepting.
+
+`bench/crud_run.rb`, same session, the new crudload for both builds:
+
+| conns | Facet before | Facet after | Rust (axum) | Bun |
+|--:|--|--|--|--|
+| 64 | 30,845 req/s, p50 1.41 ms, p99 9.8 ms | **43,098**, 1.31 ms, **4.2 ms** | 41,665, 1.32 ms, 4.9 ms | 25,452, 2.27 ms, 8.1 ms |
+| 256 | 30,395, 7.07 ms, 29.9 ms | 40,123, 5.90 ms, **16.6 ms** | **41,971**, 5.14 ms, 23.6 ms | 16,705, 13.0 ms, 39.1 ms |
+| 1,024 | 31,669, 29.2 ms, 89.8 ms | 38,681, 26.0 ms, **40.7 ms** | **39,565**, 20.0 ms, 129.5 ms | 23,360, 43.2 ms, 58.5 ms |
+
+A second round (after, then before, per cell) gave 38,255 vs 24,543 req/s
+and p99 4.8 vs 7.9 ms at 64 connections, 37,928 vs 28,028 and 48 vs 85 ms
+at 1,024, and at 256 a better p50 (3.6 vs 5.2 ms) but a worse p99 (115 vs
+60 ms): the machine was shared, and that cell moved most between rounds.
+No errors in any run. CPU per request rose (59.6 -> 71.8 µs at 64
+connections): the finer busy wait wakes more often, and more requests
+finish per second on more workers. The room page (`bench/page_run.rb`,
+reads only, no lock waits) did not change beyond noise: its p99 is the
+queue in front of a CPU-bound worker (100 µs of Facet code per page
+against Rust's 72 µs), which only cheaper rendering shortens.
 
 ## Results
 

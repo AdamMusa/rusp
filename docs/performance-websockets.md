@@ -227,22 +227,27 @@ core when it wakes.
 Elastic workers (`lib/facet/server/elastic.rb`, described in
 [performance-http.md](performance-http.md#part-3-elastic-workers-2026-12-23))
 put new connections on as few workers as the load needs: WebSockets fill
-the first accepting worker up to 4,096 sockets (`FACET_WORKER_SOCKETS`),
+the first accepting worker up to 16,384 sockets (`FACET_WORKER_SOCKETS`),
 then the next. WebSockets do not move once connected (their channels live
 in the process), so a saturated worker only diverts *new* sockets to the
-worker the controller adds. A crash takes at most 4,096 sockets down; the
-clients reconnect to the next worker as before.
+worker the controller adds. A crash takes at most 16,384 sockets down; the
+clients reconnect to the next worker as before. (The limit was 4,096 at
+first; with 10,000 clients one worker did better on every count: fan-out
+597k/486k deliveries/s at 1.40/1.53 µs against 271k/363k at 1.82/1.94 µs
+split over three workers, echo 15.4/15.8 µs per message against
+16.9/20.9. A smaller limit trades that for a smaller blast radius.)
 
 Two effects besides CPU per message:
 
 * **Memory per socket** falls with the number of processes that serve
   WebSockets: each worker that serves its first socket touches about 2 MB
-  of runtime tables and code. 5,000 held sockets now live on two workers
-  (4,096 + 904) instead of eight: 4.7 KB per socket before, 0.8–2.2 KB
-  after (harness and direct measurement), against Bun's 3.5 KB.
+  of runtime tables and code. 5,000 held sockets now live on one worker
+  instead of eight: 4.7 KB per socket before, 0.8–2.2 KB with the first
+  limit (two workers, harness and direct measurement), against Bun's
+  3.2–3.5 KB.
 * **The hub is off the hot path** for apps whose sockets fit on one
   worker: a broadcast is delivered by the worker that made it, with no
-  ring and no wake-up of the others. Beyond 4,096 sockets the hub works
+  ring and no wake-up of the others. Beyond 16,384 sockets the hub works
   as before.
 
 ## Presence

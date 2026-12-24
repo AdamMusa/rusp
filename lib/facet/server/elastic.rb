@@ -31,7 +31,7 @@
 # * Only active workers accept connections (the others take their
 #   listener out of their poller). A worker whose loop has not turned for
 #   half a second (one long request, a blocking call) does not count: the
-#   next one accepts until it is back. A worker with 4,096 WebSockets is
+#   next one accepts until it is back. A worker with 16,384 WebSockets is
 #   full: the next one accepts instead, so a crash never takes more than
 #   that many sockets down at once, and sockets that connect while idle
 #   and get busy later cannot all pile onto one process.
@@ -50,7 +50,7 @@
 #
 #   FACET_ELASTIC=0         off: every worker accepts, as before
 #   FACET_ELASTIC_ACTIVE=n  n workers always active (no controller)
-#   FACET_WORKER_SOCKETS=n  WebSockets that make a worker full (4096)
+#   FACET_WORKER_SOCKETS=n  WebSockets that make a worker full (16384)
 #   FACET_ELASTIC_LOG=1     log every change
 module Facet
   module ElasticNative
@@ -216,7 +216,7 @@ module Facet
   module Elastic
     SATURATED = 850 # permille of a core: a loop with no headroom left
     # WebSockets per worker before the next one accepts (FACET_WORKER_SOCKETS).
-    WS_FULL = (ENV["FACET_WORKER_SOCKETS"] || "4096").to_i
+    WS_FULL = (ENV["FACET_WORKER_SOCKETS"] || "16384").to_i
 
     #: (Integer) -> void
     def self.setup(workers)
