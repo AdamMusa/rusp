@@ -4297,7 +4297,31 @@ module FacetCLI
       return false if lib.empty?
       argv << "--link" << lib
     end
+    # An app that registers no WebSocket endpoint (`cable "/path"` in its
+    # routes, or a framework part that does, like the dashboard) is built
+    # without the event loop's WebSocket paths: FACET_WEBSOCKETS=false
+    # folds them away (~270 KB of a hello app's 2.6 MB).
+    argv << "-D" << "FACET_WEBSOCKETS=false" unless websockets_used?(src)
     system(*argv)
+  end
+
+  # Does any file the program loads register a WebSocket endpoint? Asks
+  # Spinel for the files (--dump-load-graph) and looks for the routes DSL's
+  # `cable "/path"` (or `x.cable("/path")`). When in doubt: yes.
+  def self.websockets_used?(src)
+    return true if ENV["FACET_WEBSOCKETS"] == "1"
+    out = capture([SPINEL, src, "--dump-load-graph"])
+    files = out.scan(/^file \d+ (.+)$/).flatten
+    return true if files.empty?
+    files.each do |f|
+      return true unless File.file?(f)
+      File.read(f).split("\n").each do |line|
+        code = line.lstrip
+        next if code.start_with?("#") || code.start_with?("def ")
+        return true if code.match?(/\Acable(\s|\(|\z)/) || line.match?(/[{;]\s*cable[\s(]/) || line.match?(/\.cable\s*\(?\s*["']/)
+      end
+    end
+    false
   end
 
   # build/sqlite/libfacet_sqlite3.a under FACET_HOME, compiled from the
