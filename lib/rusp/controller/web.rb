@@ -834,7 +834,7 @@ module Rusp
     end
 
     #: () -> Integer
-    def size
+    def entry_count
       @data.size
     end
 
@@ -910,6 +910,20 @@ module Rusp
       g = @gens
       CacheGenerations.rusp_cg_bump(g, k.hash) if g != 0
       store(k, value, expires_in, version, gen_of(k))
+      value
+    end
+
+    # A miss filled by the caller (fragment caching): fill_mark before
+    # computing, fill after. Unlike write, a fill moves no generation (every
+    # worker computes the same value for the same key and version), and a
+    # write elsewhere since the mark leaves the copy stale.
+    #: (String) -> Integer
+    def fill_mark(key)
+      gen_of(key)
+    end
+
+    def fill(key, value, mark, expires_in: nil, version: nil)
+      store(key.to_s, value, expires_in, version, mark)
       value
     end
 

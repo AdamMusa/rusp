@@ -120,12 +120,20 @@ partial in another.
 ### Fragment caching
 
 ```erb
-<% cache @product do %> ... <% end %>          <%# key: products/5-<updated_at> %>
+<% cache @product do %> ... <% end %>          <%# key products/5, version = updated_at %>
+<% cache [message, "presentation-v3"] do %> ... <% end %>
 <% cache ["sidebar", current_user_id], expires_in: 300 do %> ... <% end %>
+<%= render partial: "messages/message", collection: @messages, cached: true %>
 ```
 
-The key also includes the template and line of the block and the locale.
-Fragments live in `Rusp.cache`, one per worker process.
+A record's fragment is kept under its `cache_key` and checked against its
+`cache_version` (updated_at, to the microsecond): an edit, or a touch from
+a child (`belongs_to :room, touch: true`), renders it again and overwrites
+the entry. Blocks nest. `cached: true` looks up a whole collection at once
+and renders only the misses. The key also includes a digest of `app/`, the
+template and line of the block, and the locale. A form inside a cached
+block gets each viewer's own CSRF token. Fragments live in `Rusp.cache`.
+See [caching.md](caching.md).
 
 ## Helpers
 

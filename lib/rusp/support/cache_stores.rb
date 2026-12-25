@@ -51,6 +51,16 @@ module Rusp
       v
     end
 
+    # A miss filled by the caller (fragment caching): a plain write here.
+    #: (String) -> Integer
+    def fill_mark(key)
+      0
+    end
+
+    def fill(key, value, mark, expires_in: nil, version: nil)
+      write(key, value, expires_in: expires_in, version: version)
+    end
+
     def exist?(key, version: nil)
       e = read_entry(key.to_s)
       !e.nil? && (version.nil? || e[1].to_s == version.to_s)

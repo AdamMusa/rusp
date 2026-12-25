@@ -282,6 +282,134 @@ class TemplatesTest < Minitest::Test
     end
   end
 
+  # Cookies of one viewer, sent over a shared keep-alive connection (one
+  # worker, so one memory store).
+  class Jar
+    def initialize
+      @c = {}
+    end
+
+    def header
+      @c.map { |k, v| "#{k}=#{v}" }.join("; ")
+    end
+
+    def take(res)
+      (res.get_fields("set-cookie") || []).each do |c|
+        k, v = c.split(";").first.split("=", 2)
+        v.to_s.empty? ? @c.delete(k) : @c[k] = v
+      end
+    end
+  end
+
+  def on(h, path, jar, form = nil)
+    r = form ? Net::HTTP::Post.new(path) : Net::HTTP::Get.new(path)
+    r.set_form_data(form) if form
+    r["Cookie"] = jar.header unless jar.header.empty?
+    res = h.request(r)
+    jar.take(res)
+    res.body.to_s.force_encoding("UTF-8")
+  end
+
+  def p_at(body, id)
+    body[/<p data-id="#{id}" data-at="(\d+)">/, 1]
+  end
+
+  def li_at(body, id)
+    body[/<li data-id="#{id}" data-at="(\d+)">/, 1]
+  end
+
+  # Nested blocks: a product's edit touches its category (belongs_to
+  # touch: true), so the outer block renders again while the other
+  # product's inner block and list item come from the cache; two edits in
+  # the same second both show (versions to the microsecond).
+  def test_nested_fragments_and_cached_collection_follow_edits
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      jar = Jar.new
+      b1 = on(h, "/fragments", jar)
+      ids = b1.scan(/<p data-id="(\d+)"/).flatten
+      assert_equal 2, ids.size
+      original = b1[/<p data-id="#{ids[1]}" data-at="\d+">([^<]*)</, 1]
+      b2 = on(h, "/fragments", jar)
+      outer = b2[/<h2 data-at="(\d+)"/, 1]
+      assert_equal b1[/<h2 data-at="(\d+)"/, 1], outer, "the outer block is kept"
+      assert_equal li_at(b1, ids[1]), li_at(b2, ids[1]), "the list item is kept"
+      tok = b2[/name="viewer-token" content="([^"]+)"/, 1]
+      begin
+        2.times do |n|
+          name = "Renamed #{n} #{SecureRandom.hex(2)}"
+          on(h, "/fragments/rename", jar, "id" => ids[1], "name" => name, "authenticity_token" => tok)
+          b3 = on(h, "/fragments", jar)
+          refute_equal outer, b3[/<h2 data-at="(\d+)"/, 1], "the touch expired the outer block"
+          outer = b3[/<h2 data-at="(\d+)"/, 1]
+          assert_includes b3[/<section id="nested">.*?<\/section>/m], ">#{name}</p>", "edit #{n} shows in the nested block"
+          assert_includes b3[/<ul id="coll">.*?<\/ul>/m], ">#{name}</li>", "edit #{n} shows in the cached collection"
+          assert_equal p_at(b1, ids[0]), p_at(b3, ids[0]), "the other product's inner block is reused"
+          assert_equal li_at(b1, ids[0]), li_at(b3, ids[0]), "the other list item is reused"
+        end
+      ensure
+        on(h, "/fragments/rename", jar, "id" => ids[1], "name" => original, "authenticity_token" => tok)
+      end
+    end
+  end
+
+  # A cached block holding a form: the next viewer gets the block from the
+  # cache with its own CSRF token, never the first viewer's.
+  def test_cached_fragment_never_carries_another_sessions_token
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      a = Jar.new
+      b = Jar.new
+      ba = on(h, "/fragments", a)
+      bb = on(h, "/fragments", b)
+      ta = ba[/name="viewer-token" content="([^"]+)"/, 1]
+      tb = bb[/name="viewer-token" content="([^"]+)"/, 1]
+      refute_equal ta, tb
+      fa = ba[/<section id="form-block">.*?<\/section>/m]
+      fb = bb[/<section id="form-block">.*?<\/section>/m]
+      assert_equal fa[/data-at="(\d+)"/, 1], fb[/data-at="(\d+)"/, 1], "the second viewer's block came from the cache"
+      assert_includes fa, %(value="#{ta}")
+      assert_includes fb, %(value="#{tb}")
+      refute_includes fb, ta
+    end
+  end
+
+  def memo(h, q)
+    JSON.parse(h.get("/memo?" + URI.encode_www_form(q)).body)
+  end
+
+  # The memory store is per worker, but an explicit write, delete or clear
+  # in one worker makes every other worker miss the key.
+  def test_memory_store_writes_and_deletes_reach_every_worker
+    conns = []
+    byp = {}
+    40.times do
+      h = Net::HTTP.start("127.0.0.1", PORT)
+      conns << h
+      byp[memo(h, {})["pid"]] ||= h
+      break if byp.size >= 2
+    end
+    skip "one worker took every connection" if byp.size < 2
+    h1, h2 = byp.values
+    assert memo(h1, {})["shared"], "the generation table is mapped (the app caches)"
+    k = "memo-#{SecureRandom.hex(3)}"
+    memo(h1, op: "write", k: k, v: "a")
+    assert_equal "b", memo(h2, op: "fetch", k: k, v: "b")["value"], "the other worker fills its own copy"
+    assert_equal "a", memo(h1, op: "read", k: k)["value"], "a fill does not disturb the other workers"
+    memo(h2, op: "write", k: k, v: "c")
+    assert_nil memo(h1, op: "read", k: k)["value"], "an explicit write elsewhere makes this worker miss"
+    assert_equal "c", memo(h2, op: "read", k: k)["value"]
+    assert_equal "d", memo(h1, op: "fetch", k: k, v: "d")["value"]
+    memo(h2, op: "delete", k: k)
+    assert_nil memo(h1, op: "read", k: k)["value"], "a delete elsewhere reaches this worker"
+    memo(h1, op: "write", k: k, v: "v1", version: "1")
+    assert_nil memo(h1, op: "read", k: k, version: "2")["value"], "another version is a miss"
+    assert_equal "v1", memo(h1, op: "read", k: k, version: "1")["value"]
+    memo(h1, op: "fetch", k: k + "x", v: "kept")
+    memo(h2, op: "clear")
+    assert_nil memo(h1, op: "read", k: k + "x")["value"], "a clear elsewhere empties this worker too"
+  ensure
+    (conns || []).each { |c| c.finish rescue nil }
+  end
+
   def test_turbo_frame_tags
     assert_includes page, '<turbo-frame id="frame-demo"><p>in a frame</p></turbo-frame>'
     assert_includes page, '<turbo-frame id="lazy-frame" src="/products" loading="lazy"></turbo-frame>'

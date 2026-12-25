@@ -11,6 +11,22 @@ class PagesController < ApplicationController
     @rendered_at = (Time.now.to_f * 1000).to_i.to_s
   end
 
+  # The memory store, driven by the tests: op = write | read | fetch | delete | clear.
+  def memo
+    k = params[:k].to_s
+    ver = params[:version].to_s
+    vopt = ver.empty? ? nil : ver
+    out = nil
+    case params[:op].to_s
+    when "write" then Rusp.cache.write(k, params[:v].to_s, version: vopt)
+    when "read" then out = Rusp.cache.read(k, version: vopt)
+    when "fetch" then out = Rusp.cache.fetch(k, version: vopt) { params[:v].to_s }
+    when "delete" then Rusp.cache.delete(k)
+    when "clear" then Rusp.cache.clear
+    end
+    render json: { "value" => out, "pid" => Rusp::Native.rusp_getpid, "shared" => Rusp.cache.shared? }
+  end
+
   def i18n
     @t0 = Time.utc(2026, 12, 22, 10, 5, 0)
   end

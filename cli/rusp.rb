@@ -426,8 +426,30 @@ module RuspCLI
     code << "  end\n\n"
     code << "end\n\n" << regs.join("\n") << "\n"
     code << "Rusp.view_slots(#{nslots})\n"
+    code << "$rusp_views_digest = #{app_digest.dump}\n"
     File.write("build/views.rb", code)
     files.size
+  end
+
+  # A digest of everything under app/: part of every fragment cache key, so
+  # fragments kept in a shared store (one that outlives the processes) are
+  # never served by a build whose templates, helpers or models differ.
+  #: () -> String
+  def self.app_digest
+    d = +""
+    Dir.glob("app/**/*").sort.each do |f|
+      next unless File.file?(f)
+      d << f << "\0" << Rusp::Digest::SHA256.hexdigest(File.binread(f)) << "\n"
+    end
+    Rusp::Digest::SHA256.hexdigest(d)[0, 12].to_s
+  end
+
+  # Does the app cache (Rusp.cache, a `cache` block, `cached: true`)? Then
+  # the memory store's generation table is mapped before the workers fork.
+  def self.cache_used?
+    src = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort.map { |f| File.read(f) }.join("\n")
+    views = Dir.glob("app/**/*.erb").sort.map { |f| File.read(f) }.join("\n")
+    src.gsub("Rusp.cache_store", "").include?("Rusp.cache") || src.include?("cached: true") || views.match?(/<%-?\s*cache[\s(]/) || views.include?("cached: true")
   end
 
   # ---- streamed template loops ------------------------------------------------
@@ -4035,6 +4057,7 @@ module RuspCLI
     m << "Rusp::StaticExport.dispatch(ARGV)\n" if services_used.include?("static_export") # bin/<app> export DIR
     m << "Rusp::DB.dispatch_named_tasks(ARGV)\n" if uses_db && !$rusp_cli_named_dbs.empty?
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
+    m << "Rusp.cache_share\n" if cache_used?
     m << "Rusp.run\n"
     File.write("build/main.rb", m)
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
