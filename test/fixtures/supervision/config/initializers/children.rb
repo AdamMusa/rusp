@@ -121,9 +121,9 @@ end
 if SV_SET.include?("dynamic")
   # One process per room, started by id from requests (PagesController).
   Rusp.supervision_group :rooms, dynamic: true, max_children: 2 do |child|
-    child.log("room #{child.id} up (#{child.arg})")
-    child.sleep_for(0.1) until child.stopping? || sv_flag?("done-#{child.id}")
-    child.log("room #{child.id} done")
+    child.log("room #{child.name} up (#{child.arg})")
+    child.sleep_for(0.1) until child.stopping? || sv_flag?("done-#{child.name}")
+    child.log("room #{child.name} done")
   end
 end
 

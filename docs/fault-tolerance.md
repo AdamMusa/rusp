@@ -219,13 +219,13 @@ by app code while the server runs:
 # config/initializers/consumers.rb: the group and its children's code
 Rusp.supervision_group :tenant_consumers, dynamic: true, max_children: 200,
                        restart: :transient, shutdown: 15, heartbeat: 0 do |child|
-  consumer = Consumer.new(child.id, child.arg)     # child.id: the id it was started with
+  consumer = Consumer.new(child.name, child.arg)   # child.name: the id it was started with
   consumer.poll until child.stopping?
 end
 
 # anywhere in the app: a controller, a job, a channel, another child
 ref = Rusp.supervisor.start_child(:tenant_consumers, tenant.slug, arg: tenant.queue_url)
-ref.pid        # its process
+ref.pid        # its process (ref.name: the id, ref.group_name: the group)
 ref.created    # false: one with that id was running already, and this is it
 Rusp.supervisor.stop_child(:tenant_consumers, tenant.slug)   # => false when there was none
 Rusp.supervisor.child?(:tenant_consumers, tenant.slug)

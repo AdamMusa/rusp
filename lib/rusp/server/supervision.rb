@@ -76,7 +76,7 @@
 # entity (a tenant's consumer, a room's bot, a connection to a hub):
 #
 #   Rusp.supervision_group :tenant_consumers, dynamic: true, max_children: 200, restart: :transient do |child|
-#     Consumer.new(child.id, child.arg).run_until { child.stopping? }
+#     Consumer.new(child.name, child.arg).run_until { child.stopping? }   # name: the id it was started with
 #   end
 #
 #   Rusp.supervisor.start_child(:tenant_consumers, tenant.slug, arg: tenant.queue_url)  # => Rusp::ChildRef
@@ -588,14 +588,14 @@ module Rusp
   # What Rusp.supervisor.start_child answers.
   class ChildRef
     attr_reader :group_name #: String
-    attr_reader :id #: String
+    attr_reader :name #: String
     attr_reader :pid #: Integer
     attr_reader :created #: bool
 
     #: (String, String, Integer, bool) -> void
     def initialize(group, id, pid, created)
       @group_name = group
-      @id = id
+      @name = id
       @pid = pid
       @created = created
     end
@@ -690,11 +690,6 @@ module Rusp
       @arg = arg
     end
 
-    # A dynamic child's id (its name).
-    def id
-      @name
-    end
-
     # The server is stopping (SIGTERM from the master, a reload, a
     # shutdown): finish the current unit of work and return.
     def stopping?
@@ -734,7 +729,7 @@ module Rusp
 
   # One child of the tree: its specification and its current state.
   class ChildSpec
-    attr_reader :id #: String
+    attr_reader :child_id #: String
     attr_reader :kind #: Integer
     attr_reader :idx #: Integer
     attr_accessor :restart #: Integer
@@ -764,7 +759,7 @@ module Rusp
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
-      @id = id
+      @child_id = id
       @kind = kind
       @idx = idx
       @restart = Supervision::PERMANENT
@@ -797,8 +792,8 @@ module Rusp
     def label
       return "worker #{@idx}" if @kind == Supervision::WORKER
       return "job runner" if @kind == Supervision::JOBS
-      return "#{@owner}/#{@id}" if @kind == Supervision::DYNAMIC
-      @id
+      return "#{@owner}/#{@child_id}" if @kind == Supervision::DYNAMIC
+      @child_id
     end
   end
 

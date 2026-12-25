@@ -2400,9 +2400,10 @@ module Rusp
       # listening socket opens just before the first worker.
       jobs_decided = false
       all_leaves.each do |s|
-        if !jobs_decided && (s.kind == Supervision::JOBS || s.kind == Supervision::WORKER)
+        if !jobs_decided && s.idx != DB_STEP_IDX
           # (after the database step, which tells whether jobs wait, and
-          # before the workers fork: they inherit whether to wake us)
+          # before any other process forks: they inherit whether an enqueue
+          # wakes us for a lazily started job runner)
           @jobs_started = Rusp.jobs_runner_at_boot?
           jobs_decided = true
         end
@@ -2712,8 +2713,8 @@ module Rusp
       s.exit_reason = why.empty? ? "done in #{took} ms" : "#{why} after #{took} ms"
       s.exited_wall = Supervision.wall_ms
       @dirty = true
-      abort_startup("boot step #{s.id} failed (#{why})") unless why.empty?
-      Rusp.log("boot step #{s.id}: done in #{took} ms")
+      abort_startup("boot step #{s.child_id} failed (#{why})") unless why.empty?
+      Rusp.log("boot step #{s.child_id}: done in #{took} ms")
     end
 
     # Rusp.supervise ready: -- at boot, what follows the child waits for its
@@ -2931,7 +2932,7 @@ module Rusp
       Rusp::DYNAMIC_GROUPS.each_with_index { |d, i| t = i if d.name == gname }
       return reply(-1, 0, "no dynamic group named #{gname}") if t < 0
       g = group_named(gname)
-      g.members.each { |m| return reply(2, m.pid, "") if m.id == id }
+      g.members.each { |m| return reply(2, m.pid, "") if m.child_id == id }
       return reply(-1, 0, "the server is stopping") if @shutdown || Rusp.stopping?
       if g.failed || ancestor_failed?(g)
         return reply(-1, 0, "group #{gname} is failed; retried in #{(g.retry_at - now) / 1000}s")
@@ -2958,7 +2959,7 @@ module Rusp
       g = group_named(gname)
       return reply(0, 0, "") if g.name != gname
       found = nil
-      g.members.each { |m| found = m if m.id == id && m.kind == Supervision::DYNAMIC }
+      g.members.each { |m| found = m if m.child_id == id && m.kind == Supervision::DYNAMIC }
       return reply(0, 0, "") if found.nil?
       if found.pid != 0
         if found.state == Supervision::S_STOPPING
@@ -3061,7 +3062,7 @@ module Rusp
     def emit_exit(s, g, action, now)
       return unless $rusp_telemetry
       Telemetry.emit("rusp.supervisor.exit", { "uptime" => (now - s.started_ms).to_f, "restarts" => s.restarts.to_f },
-                     { "child" => s.id, "group" => g.name, "reason" => s.exit_reason, "action" => action })
+                     { "child" => s.child_id, "group" => g.name, "reason" => s.exit_reason, "action" => action })
     end
 
     # Every turn of the loop: kill deadlines, heartbeats, due restarts,
@@ -3213,7 +3214,7 @@ module Rusp
         end
         age = s.heartbeat_ms > 0 && s.pid != 0 ? SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) : -1
         pid = s.kind == Supervision::TASK && s.state == Supervision::S_RUNNING ? me : s.pid
-        t << "C\t#{g.name}\t#{s.id}\t#{Supervision::KINDS[s.kind]}\t#{Supervision::POLICIES[s.restart]}\t#{s.shutdown_ms}\t" \
+        t << "C\t#{g.name}\t#{s.child_id}\t#{Supervision::KINDS[s.kind]}\t#{Supervision::POLICIES[s.restart]}\t#{s.shutdown_ms}\t" \
              "#{Supervision::STATES[s.state]}\t#{pid}\t#{s.started_wall}\t#{s.restarts}\t#{tsv(s.exit_reason)}\t#{s.exited_wall}\t" \
              "#{s.heartbeat_ms}\t#{age >= 0 ? wall - age : 0}\t#{g.depth}\n"
       end
@@ -3358,7 +3359,7 @@ module Rusp
       lfd = @lfd
       kind = s.kind
       app = s.app
-      id = s.id
+      id = s.child_id
       owner = s.owner
       arg = s.arg
       beat = s.beat
