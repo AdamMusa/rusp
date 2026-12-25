@@ -154,7 +154,10 @@ module RuspCLI
     "actiontext" => "rich text is built in", "activejob" => "", "activestorage" => "",
     "puma" => "", "falcon" => "", "unicorn" => "", "thin" => "", "webrick" => "", "rack" => "", "rackup" => "", "nio4r" => "",
     "thruster" => "the binary serves HTTP itself (compression, caching headers)",
-    "pg" => "", "mysql2" => "", "trilogy" => "", "sqlite3" => "", "bcrypt" => "",
+    "pg" => "Rusp's built-in PostgreSQL adapter covers it, selected by config/database.yml (adapter: postgresql)",
+    "mysql2" => "Rusp's built-in MySQL adapter covers it, selected by config/database.yml (adapter: mysql2)",
+    "trilogy" => "Rusp's built-in MySQL adapter covers it, selected by config/database.yml (adapter: trilogy)",
+    "sqlite3" => "Rusp's built-in SQLite adapter covers it, selected by config/database.yml (adapter: sqlite3)", "bcrypt" => "",
     "propshaft" => "", "sprockets" => "", "sprockets-rails" => "the asset pipeline is built in",
     "importmap-rails" => "", "turbo-rails" => "", "stimulus-rails" => "",
     "solid_cache" => "", "solid_queue" => "", "solid_cable" => "", "mission_control-jobs" => "",
@@ -1048,7 +1051,7 @@ module RuspCLI
     return "" if top.bundled # Spinel's own library
     cext = found.find { |g| !g.cext.empty? }
     unless cext.nil?
-      return cext.name == d.name ? "a C extension (#{cext.cext})" : "its dependency #{cext.name} is a C extension"
+      return cext.name == d.name ? "a C extension: #{cext.cext}; Spinel compiles Ruby only" : "its dependency #{cext.name} is a C extension"
     end
     gems_scan(found, gems_app_sources(dest))
     gems_probe(top, found) unless top.dir.empty?
@@ -1148,7 +1151,10 @@ module RuspCLI
     out = capture([RUSP_CLI, "build"])
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
-    return if $cv_built == "yes"
+    if $cv_built == "yes"
+      convert_boot_check(dest)
+      return
+    end
     out.each_line do |raw|
       l = raw.chomp
       if (m = l.match(/\Aspinel: (\/[^:]+):(\d+)(?::\d+)?: (.*)\z/))
@@ -1173,6 +1179,40 @@ module RuspCLI
     if $cv_check.empty?
       $cv_check << ["build step", "", out.split("\n").last(3).join(" / ")]
     end
+  end
+
+  # The built binary started once (`bin/<app> routes` loads every class,
+  # as the server does): a class-body call Rusp does not define fails here,
+  # not at compile time. Its error is put on the line that makes the call.
+  #: (String) -> void
+  def self.convert_boot_check(dest)
+    name = File.basename(dest).gsub(/[^a-zA-Z0-9_-]/, "_")
+    bin = BIN_SCRIPTS.include?(name) ? File.join(dest, "build", name) : File.join(dest, "bin", name)
+    return unless File.exist?(bin)
+    had = ENV["SECRET_KEY_BASE"].to_s
+    ENV["SECRET_KEY_BASE"] = "0" * 64 if had.empty?
+    out = capture([bin, "routes"])
+    ENV.delete("SECRET_KEY_BASE") if had.empty?
+    err = out.lines.find { |l| l.match?(/\((NoMethodError|NameError|ArgumentError|TypeError|RuntimeError|[A-Z]\w*Error)\)\s*\z/) }
+    return if err.nil?
+    $cv_built = "no"
+    msg = err.to_s.strip
+    where = ""
+    m = msg.match(/undefined (?:method|local variable or method) '([\w?!]+)'/)
+    m = msg.match(/uninitialized constant ([\w:]+)/) if m.nil?
+    unless m.nil?
+      word = m[1].to_s
+      (Dir.glob(File.join(dest, "app/**/*.rb")).sort + Dir.glob(File.join(dest, "config/**/*.rb")).sort).each do |f|
+        next unless where.empty?
+        n = 0
+        File.read(f).each_line do |l|
+          n += 1
+          next unless where.empty?
+          where = "#{f.delete_prefix(dest + "/")}:#{n}" if convert_token_hit?(gen_strip_comment(l.chomp), word)
+        end
+      end
+    end
+    $cv_check << ["at boot (bin/#{name} routes)", where, msg]
   end
 
   # A path of the build as the app's file: build/models/x.rb is
