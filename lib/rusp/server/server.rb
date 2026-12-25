@@ -68,7 +68,7 @@ module Rusp
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
                   :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
-                  :min_workers, :worker_idle_s
+                  :min_workers, :worker_idle_s, :worker0_idle_s
 
     def initialize
       @host = ENV["HOST"] || "127.0.0.1"
@@ -109,6 +109,11 @@ module Rusp
       # keeps that many running unless RUSP_MIN_WORKERS is set too.
       @min_workers = env_i("RUSP_MIN_WORKERS", (ENV["RUSP_WORKERS"] || "").empty? ? 1 : -1)
       @worker_idle_s = env_i("RUSP_WORKER_IDLE_S", 5)
+      # Worker 0 of the default on-demand pool (RUSP_MIN_WORKERS unset) stops
+      # too, after a long quiet spell (RUSP_WORKER0_IDLE_S seconds, 300; 0
+      # keeps it): a server nobody uses is the master alone (~2.3 MB), and
+      # only the first request after the spell waits for a fork.
+      @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 300 : 0)
     end
 
     #: (String, Integer) -> Integer
@@ -327,6 +332,7 @@ module Rusp
       # min_workers stops once idle; the supervisor forks it again when the
       # load needs it.
       @retire_at = $rusp_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
+      @retire_at = config.worker0_idle_s if @retire_at == 0 && $rusp_on_demand && config.threads == 1 && slot == 0 && config.min_workers == 1 && config.worker0_idle_s > 0
       @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
@@ -2480,6 +2486,9 @@ module Rusp
       base = $rusp_el_base
       n = @cfg.workers
       now = Native.rusp_now_ms
+      # Worker 0 has set the database up and serves: a later worker 0
+      # (forked again after an idle spell) does not repeat the setup.
+      $rusp_db_setup = 0 if $rusp_db_setup != 0 && @slot_pid[0] != 0 && Elastic.available?(base, 0)
       live = 0
       avail = 0
       blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
