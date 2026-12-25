@@ -946,6 +946,10 @@ module Rusp
     def write_blocked(c, nobufs)
       return if c.write_wait
       c.write_wait = true
+      # The write timeout counts from here, not from the client's last
+      # message: a WebSocket that has listened quietly for a minute and
+      # meets one full buffer (or ENOBUFS) is not yet a slow consumer.
+      c.last_ms = Native.rusp_now_ms
       # (A refused registration is retried from the tick, like ENOBUFS.)
       @nobufs.push(c) if nobufs || Native.rusp_watch(@pfd, c.fd, 1) < 0
     end
