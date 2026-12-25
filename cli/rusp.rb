@@ -4818,9 +4818,13 @@ module RuspCLI
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
     if File.read(src).include?("rusp/record/base\"")
-      lib = sqlite_archive(fts_used?(src))
+      fts = fts_used?(src)
+      lib = sqlite_archive(fts)
       return false if lib.empty?
       argv << "--link" << lib
+      # No model is searchable: the search-index setup (one copy per
+      # model class, ~95 KB in the page app) is folded away too.
+      argv << "-D" << "RUSP_SEARCH=false" unless fts
     end
     # An app that registers no WebSocket endpoint (`cable "/path"` in its
     # routes, or a framework part that does, like the dashboard) is built

@@ -15,6 +15,11 @@
 # boolean mode. Either way the index is created, or remade when the column
 # list changes, at boot after the migrations; the servers keep it current
 # themselves.
+#
+# `rusp build` passes -D RUSP_SEARCH=false when no model of the app is
+# searchable: the index setup is then folded away.
+RUSP_SEARCH = true unless defined?(RUSP_SEARCH)
+
 module Rusp
   class SearchDef
     attr_reader :owner, :columns, :tokenize, :language
@@ -56,6 +61,7 @@ module Rusp
     # Creates the FTS table and triggers for every searchable model (and
     # rebuilds the index when the table is new or its columns changed).
     def self.ensure_search_indexes!
+      return nil unless RUSP_SEARCH
       SEARCHABLES.each do |s|
         klass = Record.model_class(s.owner)
         DB.transaction { klass.ensure_search_index!(s) }
@@ -67,6 +73,7 @@ module Rusp
     # Once per process before the first search, in case the boot did not
     # set the index up (RUSP_MIGRATE=0, a table created later).
     def self.ensure_search_ready(s)
+      return unless RUSP_SEARCH
       return if SEARCH_READY.key?(s.owner)
       DB.transaction { ensure_search_index!(s) }
       SEARCH_READY[s.owner] = true
