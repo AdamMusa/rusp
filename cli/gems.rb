@@ -760,6 +760,12 @@ module FacetCLI
         out << ["refused", "require of a CRuby C library Spinel does not provide"]
       end
     end
+    if (al = raw.match(/(\A|[^\w.:@$])autoload\s*\(?\s*[^,]+,\s*(.*)\z/))
+      arg = al[2].to_s
+      if !arg.match?(/\A["']/) || arg.match?(/\A"[^"]*#\{/)
+        out << ["check", "autoload of a path computed at run time: only files compiled in can load (LoadError otherwise)"]
+      end
+    end
     if code.match?(/(\A|[^\w.:@$])(Kernel\.)?load\s*\(?\s*(File\.|__dir__)/) || raw.match?(/(\A|[^\w.:@$])load\s*\(?\s*"[^"]*\.rb"/)
       out << ["check", "Kernel#load of a file at run time: only files compiled in can load"]
     end

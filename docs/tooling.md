@@ -429,7 +429,7 @@ used):
 | `send` / `public_send` with a computed name | compiles; a name the program never spells raises NoMethodError |
 | `define_method` with a computed name | compiled for a loop over a literal list or a constant table, or a class macro called with literals; refused otherwise |
 | `class_eval` of an interpolated String or heredoc | compiled only when the interpolations are the loop variable of an enclosing `each` over a literal list |
-| `require` of a computed path (`require "x/#{name}"`), `Kernel#load` | only files compiled in can load; others raise LoadError (require the file literally in the app) |
+| `require` / `autoload` of a computed path (`require "x/#{name}"`), `Kernel#load` | only files compiled in can load; others raise LoadError (require the file literally in the app) |
 | `File.read(... __dir__ ...)` | reads a data file beside the gem at run time: works only where the gem is installed |
 | `obj.extend(Mod)` | compiled when Spinel traces the object to one `.new`, or in an `included` hook |
 
@@ -468,9 +468,30 @@ or the alternative with its refusal (C extension):
 | rails, activerecord, actionpack, activesupport, ... | Facet is the framework |
 
 **Tried on this machine** (Spinel 76523c459, each gem required by a
-single-file app, `facet build app.rb`, then `bin/app routes`):
+single-file app, `facet build app.rb -o build/app`, then `build/app routes`):
 
-GEMS_RESULTS_TABLE
+| Gem | `facet gems:check` | Spinel | Binary |
+|---|---|---|---|
+| rainbow 3.1.1 | ok (2 `method_missing` to check) | compiles | right: the same ANSI codes as CRuby |
+| word_wrap 1.0.0 | ok | compiles | right |
+| naturally 2.3.0 | ok | compiles | right |
+| tty-cursor 0.7.1 | ok | compiles | right |
+| terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | ok (a computed require_relative to check) | compiles | right |
+| unicode-display_width 3.2.0 (+ unicode-emoji 4.2.0) | ok (4 computed `autoload`s to check) | compiles | LoadError: unicode-emoji picks its generated file by `RbConfig` at run time |
+| dotenv 3.2.0 | ok | refused: dotenv/rails.rb uses Pathname without `require "pathname"` (strict require; the file is loaded because `defined?(Rails)` is not folded) | (Facet loads .env itself) |
+| tomlrb 2.0.4 | ok | internal compiler error (`DateTime#hour`, a replaced version no call kept reachable) | |
+| rotp 6.4.0 | ok | compiler errors in Spinel's own digest package once compiled with Facet (alone it compiles, then raises RangeError in `<<`) | (Facet::TOTP is built in) |
+| babosa 1.0.4 | ok (5 to check) | refused a line of Facet's own lib/ (a `respond_to?` reader after babosa's conditional defs): a whole-program interaction | |
+| colored2 3.1.2 | refused: include on a class held in a variable (colored2.rb:6) | refused at the same line | |
+| tilt 2.10.0 | refused: `prepend(Module.new ...)` (tilt.rb:28), class_eval of a String variable | refused at tilt.rb:28 | |
+| hashie 5.1.0 | refused: `Class.new(variable)`, mixins of expressions (7 lines) | refused: define_method in a method body reading its locals | |
+| mustermann 3.1.1 | refused: `Class.new(superclass.parser)` (3 lines); define_method in method bodies to check | refused: define_method in a method body reading its locals (translator.rb:69) | |
+
+So: small, plain gems (string formatting, terminal output, sorting)
+compile and run; gems built on runtime class building, computed requires
+or Rails' metaprogramming do not, and a clean check does not guarantee a
+build (the last word is Spinel's). Try a gem with `facet gems:check`,
+then `facet build`.
 
 ## Testing Facet itself
 
