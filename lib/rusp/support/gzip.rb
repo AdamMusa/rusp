@@ -418,7 +418,7 @@ module Rusp
       }
       long rusp_crc32_combine(long crc1l, long crc2l, long len2) {
         uint32_t crc1 = (uint32_t)crc1l, crc2 = (uint32_t)crc2l;
-        if (len2 <= 0) return (long)crc1;
+        if (len2 <= 0) return (long)(crc1 ^ crc2); /* (B empty: its CRC is 0) */
         uint32_t even[32], odd[32];
         odd[0] = 0xedb88320u; /* the operator for one zero bit */
         uint32_t row = 1;
