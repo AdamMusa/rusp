@@ -20,6 +20,11 @@ module Facet
       #include <errno.h>
       #include <stdint.h>
       #include <string.h>
+      #include <sys/resource.h>
+      #ifdef __APPLE__
+      #include <mach/mach.h>
+      #include <mach/thread_policy.h>
+      #endif
       #include <time.h>
       #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
       #define FACET_KQUEUE 1
@@ -180,6 +185,9 @@ module Facet
         ssize_t w = write((int)fd, s + off, (size_t)len);
       #endif
         if (w >= 0) return (long)w;
+        /* -3: the kernel is out of network buffers (mbufs) -- with 100,000+
+           sockets busy on one machine it is; transient, so not an error. */
+        if (errno == ENOBUFS || errno == ENOMEM) return -3;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
 
@@ -200,6 +208,27 @@ module Facet
          threaded runtime) into any program that calls a method named pid. */
       long facet_getpid(void) { return (long)getpid(); }
       long facet_getppid(void) { return (long)getppid(); }
+
+      /* A worker forked by the master (no exec) under a niced parent: on
+         macOS the forked main thread's priority takes the nice value off
+         (31 - 5 = 26 under zsh's background nice) while the master's own
+         thread, every exec'd server's threads (C, Rust, Go, Bun) and any
+         thread created later stay at 31, so on a busy machine the event
+         loops are preempted first. Raising this thread's precedence by the
+         nice value gives it back the priority of the process it was forked
+         from, never more (THREAD_PRECEDENCE_POLICY, no privilege needed).
+         Answers the importance set, 0 when nothing was to do. */
+      long facet_restore_priority(void) {
+      #ifdef __APPLE__
+        int n = getpriority(PRIO_PROCESS, 0);
+        if (n <= 0 || n > 20) return 0;
+        thread_precedence_policy_data_t pol = { n };
+        return thread_policy_set(mach_thread_self(), THREAD_PRECEDENCE_POLICY, (thread_policy_t)&pol,
+                                 THREAD_PRECEDENCE_POLICY_COUNT) == KERN_SUCCESS ? n : -1;
+      #else
+        return 0; /* Linux: a fork keeps the parent's priority */
+      #endif
+      }
 
       /* A connected pair of non-blocking Unix stream sockets: the
          supervisor's broadcast hub talks to each worker through one. */
@@ -436,6 +465,7 @@ module Facet
     ffi_func :facet_close, [:long], :long
     ffi_func :facet_getpid, [], :long
     ffi_func :facet_getppid, [], :long
+    ffi_func :facet_restore_priority, [], :long
     ffi_func :facet_socketpair, [:ptr], :long
     ffi_func :facet_peer_ip, [:long], :long
     ffi_func :facet_rl_create, [], :long

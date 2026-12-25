@@ -411,29 +411,82 @@ module Facet
       s.gsub(/[^A-Za-z0-9\-._~]/) { |c| c.bytes.map { |b| "%%%02X" % b }.join }
     end
 
+    # Every value of a repeated field, in order (`user_ids[]=1&user_ids[]=2`
+    # -> ["1", "2"]): what Rails' params[:user_ids] holds as an Array. The
+    # table keeps one value per name, so the form body (urlencoded) and the
+    # query string are read again for the whole list.
+    #: (untyped) -> Array[String]
+    def values(key)
+      k = Params.key_s(key)
+      out = [""]
+      out.clear
+      r = @request
+      if r.nil?
+        v = self[k + "[]"] || self[k]
+        out << v unless v.nil?
+        return out
+      end
+      Params.collect_values(r.body, k, out) if r.content_type == "application/x-www-form-urlencoded" && !r.body.empty?
+      if r.content_type == "multipart/form-data" && out.empty?
+        v = self[k + "[]"] || self[k]
+        out << v unless v.nil?
+      end
+      Params.collect_values(r.query_string, k, out) unless r.query_string.empty?
+      out
+    end
+
+    #: (String, String, Array[String]) -> void
+    def self.collect_values(qs, k, out)
+      a = k + "[]"
+      qs.b.split("&").each do |pair|
+        eq = pair.index("=")
+        next if eq.nil?
+        name = unescape(pair[0, eq].to_s)
+        next unless name == a || name == k
+        v = unescape(pair[(eq + 1)..] || "")
+        out << v if v.valid_encoding?
+      end
+    end
+
     #: (String, Hash[String, String]) -> Hash[String, String]
     def self.parse_query(qs, into)
       return into if qs.nil? || qs.empty?
-      # Split as bytes (String methods raise on invalid UTF-8, which a
-      # client may send raw), then refuse names or values that do not
-      # decode to UTF-8: a 400, as Rails does, not a 500 later on.
-      qs.b.split("&").each do |pair|
-        next if pair.empty?
-        raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
-        eq = pair.index("=")
-        k = ""
-        v = ""
-        if eq
-          k = unescape(pair[0, eq].to_s)
-          v = unescape(pair[(eq + 1)..] || "")
-          v = NULL_TEXT if v == NULL
-        else
-          k = unescape(pair)
+      # Walked as bytes by offset (String methods raise on invalid UTF-8,
+      # which a client may send raw): one slice per name and value and no
+      # copy of a part with nothing escaped. Names or values that do not
+      # decode to UTF-8 are refused: a 400, as Rails does, not a 500 later on.
+      b = qs.b
+      n = b.bytesize
+      i = 0
+      while i < n
+        j = b.byteindex("&", i) || n
+        if j > i
+          raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; FACET_MAX_PARAMS)" if into.size >= MAX_PARAMS
+          eq = b.byteindex("=", i)
+          eq = nil if eq && eq >= j
+          k = ""
+          v = ""
+          if eq
+            k = Params.unescape_part(b, i, eq - i)
+            v = Params.unescape_part(b, eq + 1, j - eq - 1)
+            v = NULL_TEXT if v == NULL
+          else
+            k = Params.unescape_part(b, i, j - i)
+          end
+          raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
+          into[k.freeze] = v # (a frozen key: the table does not copy it)
         end
-        raise BadRequest, "invalid UTF-8 in parameters" unless k.valid_encoding? && v.valid_encoding?
-        into[k] = v
+        i = j + 1
       end
       into
+    end
+
+    # b[off, n] unescaped (as unescape), as a String of its own.
+    #: (String, Integer, Integer) -> String
+    def self.unescape_part(b, off, n)
+      part = b.byteslice(off, n).to_s
+      return unescape(part) if part.include?("%") || part.include?("+")
+      part.force_encoding(Encoding::UTF_8)
     end
   end
 end

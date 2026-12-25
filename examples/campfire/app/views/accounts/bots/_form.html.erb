@@ -1,0 +1,30 @@
+<h1 class="for-screen-reader">Chat Bot Setup</h1>
+<label class="align-center center avatar__form gap" data-controller="upload-preview">
+  <div class="btn input--file">
+    <%= img("camera.svg", 20) %>
+    <input class="input" accept="image/*" data-upload-preview-target="input" data-action="upload-preview#previewImage" type="file" name="user[avatar]" id="user_avatar" />
+    <span class="for-screen-reader">Upload bot avatar</span>
+  </div>
+
+  <div class="avatar input--file txt-xx-large" style="--avatar-size: var(--btn-size);">
+    <img alt="Bot avatar" data-upload-preview-target="image" src="<%= bot.new_record? ? asset_url("default-bot-avatar.svg") : bot.avatar_path %>" width="48" height="48" />
+  </div>
+</label>
+
+<div class="flex align-center gap">
+  <%= translation_button("bot_name") %>
+  <label class="flex align-center gap flex-item-grow txt-large input input--actor">
+    <input class="input" autocomplete="name" placeholder="Name the bot" autofocus="autofocus" required="required" data-1p-ignore="true" type="text" value="<%= bot.name %>" name="user[name]" id="user_name" />
+    <%= img("bot.svg", 24, "colorize--black") %>
+  </label>
+</div>
+
+<div class="flex align-center gap">
+  <%= translation_button("webhook_url") %>
+  <label class="flex align-center gap flex-item-grow txt-large input input--actor">
+    <input class="input" placeholder="Webhook URL" type="url" value="<%= bot.new_record? ? "" : bot.webhook_url.to_s %>" name="user[webhook_url]" id="user_webhook_url" />
+    <%= img("web.svg", 24, "colorize--black") %>
+  </label>
+</div>
+
+<button class="btn btn--reversed center txt-large" type="submit"><%= img("check.svg", 20) %><span class="for-screen-reader">Save changes</span></button>

@@ -1,0 +1,69 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back %>
+  </div>
+
+  <div class="flex align-center gap flex-item-justify-end">
+    <% if current_user.id == @user.id %>
+      <a class="btn" href="/users/me/profile">
+        <%= img("pencil.svg") %>
+        <span class="for-screen-reader">Edit my profile</span>
+      </a>
+    <% end %>
+  </div>
+<% end %>
+
+<section class="panel txt-align-center">
+  <div class="flex flex-column gap <%= @user.banned? ? "banned" : "" %>">
+    <div class="avatar txt-xx-large center" style="background: white">
+      <img alt="Profile avatar" class="avatar" src="<%= @user.avatar_path %>" />
+    </div>
+
+    <% if @user.bot? %>
+      <div class="pad-double--inline push--inline push--block-start">
+        <% if @user.active? %>
+          <%= button_form("/rooms/directs", img("messages.svg", nil, nil, false).to_s, klass: "btn btn--primary full-width txt--large", params: "<input type=\"hidden\" name=\"user_ids[]\" value=\"" + @user.id.to_s + "\" autocomplete=\"off\" />") %>
+        <% else %>
+          <div><%= @user.name %> is no longer on this account</div>
+        <% end %>
+      </div>
+    <% else %>
+      <% unless @user.deactivated? %>
+        <div class="flex flex-column gap" style="--row-gap: calc(var(--block-space) / 3)">
+          <h1 class="txt-x-large txt-tight-lines margin-none"><%= @user.name %></h1>
+          <% if current_user.can_administer? %>
+            <div><a href="mailto:<%= @user.email_address %>"><%= @user.email_address %></a></div>
+          <% end %>
+          <div><%= @user.bio %></div>
+        </div>
+
+        <% if @user.active? %>
+          <div class="pad-inline-double margin-inline margin-block-start">
+            <%= button_form("/rooms/directs", img("messages.svg", nil, nil, true, " aria-label=\"Ping " + Facet.escape_html(@user.name.to_s) + "\"").to_s, klass: "btn btn--reversed full-width txt-large", params: "<input type=\"hidden\" name=\"user_ids[]\" value=\"" + @user.id.to_s + "\" autocomplete=\"off\" />") %>
+          </div>
+
+          <% if current_user.can_administer? %>
+            <hr class="margin-block-start borderless">
+
+            <%= render "users/profiles/transfer", user: @user %>
+          <% end %>
+        <% end %>
+
+        <% if current_user.can_administer? && current_user.id != @user.id %>
+          <div class="margin-block-start">
+            <% if @user.active? %>
+              <%= button_form("/users/" + @user.id.to_s + "/ban", img("cancel.svg").to_s + "<span>Ban " + Facet.escape_html(@user.name.to_s) + "</span>", klass: "btn full-width", data: " data-turbo-confirm=\"Are you sure you want to ban this user? This will log them out, delete their messages, and block their IP addresses.\"") %>
+            <% else %>
+              <%= button_form("/users/" + @user.id.to_s + "/ban", img("cancel.svg").to_s + "<span>Remove ban</span>", method: "delete", klass: "btn btn--negative full-width", data: " data-turbo-confirm=\"Are you sure you want to remove the ban on this user?\"") %>
+            <% end %>
+          </div>
+        <% end %>
+      <% else %>
+        <div>
+          <h1 class="txt-x-large margin-none"><%= @user.name %></h1>
+          <div><%= @user.name %> is no longer on this account</div>
+        </div>
+      <% end %>
+    <% end %>
+  </div>
+</section>

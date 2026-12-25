@@ -25,7 +25,9 @@ module FacetCLI
     ".json" => "application/json", ".svg" => "image/svg+xml", ".png" => "image/png",
     ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif",
     ".ico" => "image/x-icon", ".webp" => "image/webp", ".woff2" => "font/woff2",
-    ".map" => "application/json", ".xml" => "application/xml", ".pdf" => "application/pdf"
+    ".map" => "application/json", ".xml" => "application/xml", ".pdf" => "application/pdf",
+    ".mp3" => "audio/mpeg", ".mp4" => "video/mp4", ".webm" => "video/webm", ".woff" => "font/woff",
+    ".avif" => "image/avif", ".wasm" => "application/wasm", ".mjs" => "text/javascript; charset=utf-8"
   }
 
   def self.say(msg)
@@ -682,7 +684,9 @@ module FacetCLI
         f << "  facet_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;#{used.map { |u| " (void)inv#{u};" }.join}\n  return -1;\n#endif\n}\n"
         STREAM_ROWS << f
         STREAM_ROW_ARGS << used.size.to_s
-        code << "    if __st.remote? || FacetRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
+        # (a PostgreSQL/MySQL statement's handle names its C result store:
+        # the row's cells are read there as SQLite's are)
+        code << "    if FacetRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
         (i...j).each { |x| code << gen[x].to_s }
         code << "    end\n"
       end
@@ -1236,14 +1240,32 @@ module FacetCLI
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
     entries.concat(compile_importmap) # config/importmap.rb: app/javascript, vendor/javascript under /assets
+    # Files past BLOB_MIN bytes go into the binary as they are, through the
+    # assembler (.incbin), instead of as Ruby string literals: a page of
+    # stylesheets, images and sounds compiles in seconds rather than minutes,
+    # and a worker copies a file into memory only when it first serves it.
+    blobs = [""]
+    blobs.clear
+    entries.each do |e|
+      f = e[1].to_s
+      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    end
+    code << asset_blobs_code(blobs) unless blobs.empty?
     entries.each do |e|
       url = e[0].to_s
       f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
       body = File.binread(f)
-      code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
-      code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      bi = blobs.index(File.expand_path(f))
+      if bi
+        etag = "\"" + Facet::Digest::SHA256.hexdigest(body)[0, 16] + "\""
+        code << "Facet.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
+        code << "Facet.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
+      else
+        code << "Facet.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
+        code << "Facet.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      end
       unless ext == ".html" || url.end_with?("robots.txt") || url.end_with?("favicon.ico")
         digest = Facet::Digest::SHA256.hexdigest(body)[0, 16]
         dot = url.rindex(".")
@@ -1253,6 +1275,31 @@ module FacetCLI
     end
     File.write("build/assets.rb", code)
     entries.size
+  end
+
+  BLOB_MIN = 512
+
+  # The C (an `.incbin` per file, read by the assembler at compile time) and
+  # the reader of embedded asset blobs: FacetAssetBlobs.facet_asset_blob(i).
+  def self.asset_blobs_code(paths)
+    c = +"module FacetAssetBlobs\n  ffi_source <<~'C'\n"
+    c << "    #ifdef __APPLE__\n    #define FACET_BLOB_SYM(n) \"_\" n\n    #define FACET_BLOB_SECTION \".const\\n\"\n"
+    c << "    #else\n    #define FACET_BLOB_SYM(n) n\n    #define FACET_BLOB_SECTION \".section .rodata\\n\"\n    #endif\n"
+    c << "    __asm__(FACET_BLOB_SECTION\n"
+    paths.each_with_index do |p, i|
+      q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
+      c << "      \".p2align 4\\n.globl \" FACET_BLOB_SYM(\"facet_blob_#{i}\") \"\\n\" FACET_BLOB_SYM(\"facet_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
+    end
+    c << "    );\n"
+    paths.each_index { |i| c << "    extern const char facet_blob_#{i}[];\n" }
+    c << "    static const char *const facet_blob_ptrs[] = {" << paths.each_index.map { |i| "facet_blob_#{i}" }.join(", ") << "};\n"
+    c << "    static const long facet_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
+    c << "    const char *facet_asset_blob(long i) {\n"
+    c << "      if (i < 0 || i >= #{paths.size}) { sp_ffi_bin_len = 0; return \"\"; }\n"
+    c << "      sp_ffi_bin_len = (int)facet_blob_lens[i];\n      return facet_blob_ptrs[i];\n    }\n"
+    c << "  C\n  ffi_func :facet_asset_blob, [:long], :binstr\nend\n"
+    c << "Facet.asset_loader { |i| FacetAssetBlobs.facet_asset_blob(i) }\n"
+    c
   end
 
   # config/importmap.rb (Rails 8's importmap-rails, read here at build
@@ -2157,6 +2204,81 @@ module FacetCLI
   # (Facet::RelationSite.get_class/put_class); limit and offset, whatever
   # their arguments, still run on each call. A file that locates other
   # files relative to itself is left alone (it would move to build/).
+  # `render json: x` on a line of its own -> `facet_render_json(x)`
+  # (Controller#facet_render_json does exactly what render does for it):
+  # render's keyword parameters cost a Hash for **rest and boxed defaults
+  # on every call. Only the plain form: another keyword, a modifier, a
+  # block or a comment on the line leaves it alone.
+  def self.gen_render_json(src)
+    return src unless src.include?("render json:")
+    changed = false
+    out = +""
+    src.lines.each do |line|
+      m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
+      expr = m ? m[2].to_s : ""
+      if m && gen_plain_expr?(expr)
+        out << m[1].to_s << "facet_render_json(" << expr << ")\n"
+        changed = true
+      else
+        out << line
+      end
+    end
+    changed ? out : src
+  end
+
+  # One complete expression: brackets balanced, strings closed, nothing at
+  # the top level that would make it more than one argument or add a
+  # modifier (a comma, if/unless/rescue/and/or, a comment, a block).
+  def self.gen_plain_expr?(e)
+    depth = 0
+    i = 0
+    n = e.length
+    while i < n
+      c = e[i]
+      if c == "\"" || c == "'"
+        q = c
+        i += 1
+        interp = 0
+        while i < n
+          d = e[i]
+          if d == "\\"
+            i += 2
+            next
+          end
+          if q == "\"" && d == "#" && i + 1 < n && e[i + 1] == "{"
+            interp += 1
+            i += 2
+            next
+          end
+          if interp > 0
+            return false if d == "\"" || d == "'"
+            interp -= 1 if d == "}"
+            i += 1
+            next
+          end
+          break if d == q
+          i += 1
+        end
+        return false if i >= n
+        i += 1
+        next
+      end
+      return false if c == "#" || c == "|"
+      if c == "(" || c == "[" || c == "{"
+        depth += 1
+      elsif c == ")" || c == "]" || c == "}"
+        depth -= 1
+        return false if depth < 0
+      elsif depth == 0
+        return false if c == ","
+        rest = e[i..].to_s
+        return false if rest.match?(/\A\s+(if|unless|rescue|and|or|while|until|do)\b/)
+      end
+      i += 1
+    end
+    depth == 0 && !e.strip.empty?
+  end
+
   def self.gen_class_sites(src, models)
     return src if models.empty? || src.match?(/require_relative|__dir__|__FILE__/)
     lines = src.lines
@@ -3698,7 +3820,7 @@ module FacetCLI
     File.write(gen, code)
     main = +"# Generated by `facet build` from #{path}. Do not edit.\n"
     loaded = false
-    File.read(path).each_line do |line|
+    gen_render_json(File.read(path)).each_line do |line|
       if !loaded && line.match?(/\AFacet\.run\b/)
         main << "require_relative #{gen.dump}\n"
         loaded = true
@@ -3786,10 +3908,12 @@ module FacetCLI
      ruby_files("app/channels", "application_connection.rb") +
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
-      if uses_db && f.start_with?("app/controllers/")
-        # relation chains on a model class: built once per worker (gen_class_sites)
+      if f.start_with?("app/controllers/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
+        # relation chains on a model class: built once per worker (gen_class_sites);
+        # plain `render json: x` calls without render's keyword handling (gen_render_json)
         src = File.read(f)
-        out = gen_class_sites(src, model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s))
+        out = uses_db ? gen_class_sites(src, model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : src
+        out = gen_render_json(out)
         if out != src
           dest = File.join("build", f.sub(/\Aapp\//, ""))
           mkdir_p(File.dirname(dest))

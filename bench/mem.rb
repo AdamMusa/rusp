@@ -67,6 +67,55 @@ module Mem
     [pid] + kids.flat_map { |k| tree(k) }
   end
 
+  # CPU seconds [user + system, user] a server's process tree has used,
+  # counting processes that exited: a tree sampled only at the start and
+  # end of a cell loses the CPU of every worker that exits in between (on-
+  # demand workers stop when idle, recycled ones are replaced), which once
+  # made a cell's CPU per request negative. The first call for a root
+  # starts a thread that samples the tree every 100 ms and keeps each
+  # process's last value; an exited process keeps the value of its last
+  # sample (at most 100 ms of its CPU is missed).
+  CPU_SEEN = {} # root pid => { pid => [total, user] }
+  CPU_LOCK = Mutex.new
+
+  def clock_secs(t)
+    t.split(":").map(&:to_f).reverse.each_with_index.sum { |v, i| v * (60**i) }
+  end
+
+  def cpu_sample(root)
+    pids = tree(root)
+    out = `ps -o pid=,time=,utime= -p #{pids.join(",")} 2>/dev/null`
+    CPU_LOCK.synchronize do
+      seen = (CPU_SEEN[root] ||= {})
+      out.each_line do |l|
+        pid, a, b = l.split
+        next if b.nil?
+        tot = clock_secs(a)
+        usr = clock_secs(b)
+        old = seen[pid.to_i]
+        seen[pid.to_i] = [tot, usr] if old.nil? || tot >= old[0]
+      end
+    end
+  end
+
+  def cpu_total(root)
+    unless CPU_SEEN.key?(root)
+      CPU_SEEN[root] = {}
+      Thread.new do
+        loop do
+          sleep 0.1
+          break unless (Process.kill(0, root) rescue false)
+          cpu_sample(root)
+        end
+      end
+    end
+    cpu_sample(root)
+    CPU_LOCK.synchronize do
+      v = CPU_SEEN[root].values
+      [v.sum { |x| x[0] }, v.sum { |x| x[1] }]
+    end
+  end
+
   def rss_mb(pids)
     return 0.0 if pids.empty?
     `ps -o rss= -p #{pids.join(",")} 2>/dev/null`.split.sum(&:to_i) / 1024.0

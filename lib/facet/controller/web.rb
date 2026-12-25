@@ -362,6 +362,7 @@ module Facet
     def signed_get(name)
       raw = self[name]
       return nil if raw.nil?
+      return RailsCompat.verify_cookie(name, raw) if RailsCompat.enabled?
       sep = raw.rindex("--")
       return nil unless sep
       data = raw[0, sep].to_s
@@ -405,6 +406,11 @@ module Facet
     end
 
     def signed_set(name, value, **opts)
+      if RailsCompat.enabled?
+        exp = opts[:expires_in]
+        set(name, RailsCompat.sign_cookie(name, value, exp.nil? ? 0 : exp.to_i), **opts)
+        return
+      end
       data = Base64.urlsafe_encode64(value, padding: false)
       set(name, data + "--" + Cookies.signed_mac(Facet.secret, name, data), **opts)
     end
@@ -676,19 +682,47 @@ module Facet
   NAMED_ROUTES = {}
 
   class Asset
-    attr_reader :content_type, :body, :etag
-    def initialize(content_type, body)
+    attr_reader :content_type, :etag
+    # @rbs @body: String?
+    # @rbs @blob: Integer
+
+    def initialize(content_type, body, blob = -1, etag = "")
       @content_type = content_type
       @body = body
-      @etag = "\"" + Digest::SHA256.hexdigest(body)[0, 16] + "\""
+      @blob = blob
+      @etag = etag.empty? ? "\"" + Digest::SHA256.hexdigest(body.to_s)[0, 16] + "\"" : etag
+    end
+
+    # The bytes; a blob embedded with .incbin is copied out on first use.
+    #: () -> String
+    def body
+      b = @body
+      return b if b
+      l = $facet_asset_loader
+      b = l.nil? ? "" : l.call(@blob).to_s
+      b = b.dup.force_encoding(Encoding::UTF_8) unless b.encoding == Encoding::UTF_8
+      @body = b
+      b
     end
   end
 
   # Embedded public/ files: the build compiles them into the binary.
   ASSETS = {}
+  $facet_asset_loader = nil
 
   def self.asset(path, content_type, body)
     ASSETS[path] = Asset.new(content_type, body)
+  end
+
+  # A file embedded as a blob (cli: asset_blobs_code), read when first served.
+  def self.asset_blob(path, content_type, index, etag)
+    ASSETS[path] = Asset.new(content_type, nil, index, etag)
+  end
+
+  # The blob reader `facet build` generates.
+  def self.asset_loader(&block)
+    $facet_asset_loader = block
+    nil
   end
 
   # ---- cache -----------------------------------------------------------------------

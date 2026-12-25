@@ -647,6 +647,10 @@ module Facet
 
     # A tamper-proof, expiring reference to this record (Rails' signed_id).
     def signed_id(expires_in: nil, expires_at: nil, purpose: nil)
+      if RailsCompat.enabled?
+        ttl = expires_in.nil? ? (expires_at.nil? ? 0 : expires_at.to_i - Time.now.to_i) : expires_in.to_i
+        return RailsCompat.signed_id(self.class.base_class.name.to_s, id.to_i, purpose.to_s, ttl)
+      end
       exp = 0
       exp = Time.now.to_i + expires_in.to_i unless expires_in.nil?
       exp = expires_at.to_i unless expires_at.nil?
@@ -654,6 +658,10 @@ module Facet
     end
 
     def self.find_signed(signed, purpose: nil)
+      if RailsCompat.enabled?
+        rid = RailsCompat.verify_signed_id(base_class.name.to_s, signed.to_s, purpose.to_s)
+        return rid.nil? ? nil : find_by(id: rid)
+      end
       data = Record.verify_payload(signed.to_s, SIGNED_PURPOSE)
       return nil if data.nil?
       a = JSON.parse(data)
@@ -665,6 +673,11 @@ module Facet
     end
 
     def self.find_signed!(signed, purpose: nil)
+      if RailsCompat.enabled?
+        r = find_signed(signed, purpose: purpose)
+        raise InvalidSignature, "invalid signed id" if r.nil?
+        return r
+      end
       raise InvalidSignature, "invalid signed id" if Record.verify_payload(signed.to_s, SIGNED_PURPOSE).nil?
       r = find_signed(signed, purpose: purpose)
       raise RecordNotFound, "Couldn't find #{name} with a valid signed id" if r.nil?

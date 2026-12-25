@@ -1,0 +1,15 @@
+<% content_for :nav do %>
+  <div class="flex-item-justify-start">
+    <%= link_back_to_last_room_visited %>
+  </div>
+<% end %>
+
+<section class="panel txt-align-center" style="view-transition-name: edit-room-<%= @room.id %>">
+  <%= render "rooms/form", room: @room, users: @selected_users + @unselected_users, selected_ids: @selected_users.map { |u| u.id.to_i }, action: "/rooms/closeds/" + @room.id.to_s, patch: true, type_change_path: "/rooms/opens/" + @room.id.to_s + "/edit" %>
+</section>
+
+<% if current_user.can_administer?(@room) %>
+  <section class="panel txt-align-center">
+    <%= button_form("/rooms/" + @room.id.to_s, img("trash.svg", 20).to_s + "<span class=\"overflow-ellipsis\">" + Facet.escape_html(@room.name.to_s) + "</span>", method: "delete", klass: "btn btn--negative max-width", aria: " aria-label=\"Delete " + Facet.escape_html(@room.name.to_s) + "\"", data: " data-turbo-confirm=\"Are you sure you want to delete this room and all messages in it? This can’t be undone.\"") %>
+  </section>
+<% end %>

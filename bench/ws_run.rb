@@ -137,10 +137,10 @@ SERVERS.each do |s|
    *(BIG > 0 ? [["echobig", ["-mode", "echo", "-c", BIG.to_s]], ["fanbig", ["-mode", "fanout", "-subs", BIG.to_s]]] : [])].each do |key, args|
     # Client ports in TIME_WAIT from the last cell must expire before thousands more connect.
     wait_sockets(3000) if BIG > 0
-    c0 = cpu_seconds(tree(pid))
+    c0 = Mem.cpu_total(pid)[0]
     begin
       res = parse(wsload(s[:port], *args, "-d", "#{DUR}s"))
-      c1 = cpu_seconds(tree(pid))
+      c1 = Mem.cpu_total(pid)[0]
       res[:us] = (c1 - c0) * 1e6 / (res[:msgs] * (DUR + 1.0) / DUR)
     rescue RuntimeError => e
       # A server that cannot keep up (a message not delivered within the

@@ -74,17 +74,25 @@ SERVERS = [
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
 unless DBKIND.empty?
   pg = DBKIND == "postgresql"
+  # PAGE_PORT_BASE moves the four ports (default 8620..8624).
+  pb = (ENV["PAGE_PORT_BASE"] || "8620").to_i
   SERVERS.replace([
-    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: 8620,
+    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: pb,
       cmd: [ENV["FACET_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
-    { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: 8622, cmd: [File.join(BIN, "page-go-sql")] },
-    { name: "Rust (axum + sqlx)", port: 8623, cmd: [File.join(BIN, "page-rust-sqlx")] },
-    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: 8624, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
+    { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: pb + 2, cmd: [File.join(BIN, "page-go-sql")] },
+    { name: "Rust (axum + sqlx)", port: pb + 3, cmd: [File.join(BIN, "page-rust-sqlx")] },
+    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: pb + 4, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
   ])
+  # Every server gets the same number of database connections: Facet
+  # runs FACET_DB_WORKERS_PER_CORE (default 3) single-connection workers
+  # per core, so the others' pools (PAGE_POOL, which they read) are that
+  # size too. PAGE_POOL overrides it for all of them.
+  pool = (ENV["PAGE_POOL"] || (NCPU * (ENV["FACET_DB_WORKERS_PER_CORE"] || "3").to_i).to_s)
   SERVERS.each do |s|
     s[:env] = { "PORT" => s[:port].to_s, "PAGE_DATABASE_URL" => DB_URL, "DATABASE_URL" => DB_URL, "FACET_ENV" => "production",
-                "PAGE_POOL" => NCPU.to_s, "BUN_BIN" => BUN }
+                "PAGE_POOL" => pool, "BUN_BIN" => BUN }
   end
+  SERVERS[0][:env]["FACET_DB_WORKERS_PER_CORE"] = [pool.to_i / NCPU, 1].max.to_s
 end
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]
@@ -311,11 +319,11 @@ servers.each do |s|
   r[:idle_fp] = Mem.footprint_mb(tree(pid))
   PIPES.each do |p|
     PATHS.each do |path|
-      c0 = cpu_seconds(tree(pid))
+      c0 = Mem.cpu_total(pid)[0]
       d0 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
                       "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
-      c1 = cpu_seconds(tree(pid))
+      c1 = Mem.cpu_total(pid)[0]
       d1 = DB_PID > 0 ? cpu_seconds(tree(DB_PID)) : 0.0
       m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
       raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
@@ -355,7 +363,8 @@ File.open(OUT, "w") do |f|
   f.puts "#{cpu}, #{NCPU} cores. `GET /rooms/1` (two #{ENGINE} queries, 40 rows, #{fmt.(EXPECTED["/rooms/1"].bytesize)}-byte HTML page) " \
          "and `GET /rooms/1/messages.json` (same rows, #{fmt.(EXPECTED["/rooms/1/messages.json"].bytesize)}-byte JSON); see bench/page/SPEC.md. " \
          "Load generator `bench/loadgen` on the same machine, #{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. " \
-         "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}."
+         "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}." +
+         (DBKIND.empty? ? "" : " Every server had #{SERVERS[1][:env]["PAGE_POOL"]} database connections (PAGE_POOL; Facet: as many single-connection workers).")
   f.puts
   PIPES.each do |p|
     f.puts "## #{p == 1 ? "One request in flight per connection" : "#{p} requests pipelined per connection"}"
