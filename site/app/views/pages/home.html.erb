@@ -6,7 +6,7 @@
       <p class="lead">Rusp is the Rails you already know: you write models, controllers, views, background jobs and real-time channels the way you always have, and your code and the framework become a single native executable.</p>
       <div class="actions">
         <a class="button button-primary button-large" href="<%= guide_path("getting-started") %>">Get started</a>
-        <a class="button button-large" href="<%= guide_path("rails-guides") %>">Coming from Rails</a>
+        <a class="button button-large" href="<%= guide_path("rails-guides") %>">Know Rails? Read the differences</a>
         <a class="button button-ghost button-large" href="<%= Guides::REPO %>">GitHub</a>
       </div>
       <p class="hero-install"><code>gem install rusp</code> <span>after installing Spinel</span></p>
@@ -37,6 +37,17 @@
         <p>Deploying means copying one file: no Ruby installation, gems or system libraries on the server.</p>
       </li>
     </ul>
+  </section>
+
+  <section class="learn" aria-labelledby="learn-title">
+    <div class="learn-inner">
+      <h2 id="learn-title">Learn Rusp from the Rails Guides</h2>
+      <p>Rusp follows Rails' conventions, so the <a href="https://guides.rubyonrails.org/">Rails Guides</a> teach the framework: models, migrations, controllers, views, routes, jobs, mail and channels. Rusp's guides cover only what is different and what Rusp adds.</p>
+      <div class="actions">
+        <a class="button button-primary" href="<%= guide_path("rails-guides") %>">Read the differences</a>
+        <a class="button" href="https://guides.rubyonrails.org/">Open the Rails Guides</a>
+      </div>
+    </div>
   </section>
 
   <% Feature::FEATURES.each_with_index do |f, i| %>

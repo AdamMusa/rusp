@@ -117,6 +117,9 @@ class SiteTest < Minitest::Test
       assert_includes body, point
     end
     assert_includes body, "Rails you already know"
+    assert_includes body, "Know Rails? Read the differences"
+    assert_includes body, "Learn Rusp from the Rails Guides"
+    assert_includes body, "href=\"https://guides.rubyonrails.org/\""
     ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb", "config/routes.rb",
      "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
     assert_includes body, "<span class=\"tok-fn\">gem</span> install rusp" # the install steps, from docs/installation.md, highlighted
