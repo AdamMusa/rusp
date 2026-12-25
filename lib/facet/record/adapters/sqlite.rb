@@ -139,24 +139,75 @@ module Facet
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
       long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
-      /* The writers' queue (DB.transaction): an flock on PATH, opened once
-         per process (a forked worker opens its own: flock belongs to the
-         open file, which a fork would share). on=1 waits for it, 0 frees it. */
-      #include <sys/file.h>
+      /* The writers' queue (DB.transaction): a FIFO ticket lock in a small
+         shared file beside the database (PATH, mapped once per process: a
+         forked worker maps its own). Waiters are served in the order they
+         came: an flock woke whichever waiter the kernel chose, and under
+         load a worker could lose the lock for seconds while the others took
+         it in turn (Campfire posting p99 7.7 s at 1,024 clients). A waiter
+         polls its own turn -- no herd wakes when the lock frees -- spinning
+         briefly, then sleeping 20 us doubling to 500 us. A turn whose
+         process is gone (killed while waiting or holding) is skipped.
+         on=1 takes a ticket and waits for it, 0 hands the lock to the next. */
       #include <fcntl.h>
       #include <errno.h>
-      static long facet_sq_wl_fd = -1;
-      static long facet_sq_wl_pid = 0;
-      long facet_sq_wlock(const char *path, long on) {
+      #include <signal.h>
+      #include <sched.h>
+      #include <sys/mman.h>
+      #include <sys/stat.h>
+      #define FACET_WQ_SLOTS 1024
+      typedef struct { long next; long serving; long pids[FACET_WQ_SLOTS]; } facet_wq_t;
+      static facet_wq_t *facet_wq = NULL;
+      static long facet_wq_pid = 0;
+      static long facet_wq_mine = -1;
+      static facet_wq_t *facet_wq_map(const char *path) {
         long pid = (long)getpid();
-        if (facet_sq_wl_fd < 0 || facet_sq_wl_pid != pid) {
-          facet_sq_wl_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-          facet_sq_wl_pid = pid;
+        if (facet_wq && facet_wq_pid == pid) return facet_wq;
+        int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return NULL;
+        struct stat sb;
+        if (fstat(fd, &sb) != 0) { close(fd); return NULL; }
+        if (sb.st_size < (off_t)sizeof(facet_wq_t) && ftruncate(fd, (off_t)sizeof(facet_wq_t)) != 0) { close(fd); return NULL; }
+        void *m = mmap(NULL, sizeof(facet_wq_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) return NULL;
+        facet_wq = (facet_wq_t *)m;
+        facet_wq_pid = pid;
+        facet_wq_mine = -1;
+        return facet_wq;
+      }
+      static int facet_wq_gone(long owner) {
+        return owner > 0 && kill((pid_t)owner, 0) != 0 && errno == ESRCH;
+      }
+      long facet_sq_wlock(const char *path, long on) {
+        facet_wq_t *q = facet_wq_map(path);
+        if (!q) return -1;
+        if (!on) {
+          if (facet_wq_mine < 0) return -1;
+          q->pids[facet_wq_mine % FACET_WQ_SLOTS] = 0;
+          __atomic_store_n(&q->serving, facet_wq_mine + 1, __ATOMIC_RELEASE);
+          facet_wq_mine = -1;
+          return 0;
         }
-        if (facet_sq_wl_fd < 0) return -1;
-        int rc;
-        do { rc = flock((int)facet_sq_wl_fd, on ? LOCK_EX : LOCK_UN); } while (rc != 0 && errno == EINTR);
-        return rc;
+        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % FACET_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        long spins = 0, nap = 20, waited = 0;
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv == t) { facet_wq_mine = t; return 0; }
+          if (sv > t) { facet_wq_mine = t; return 0; } /* (skipped past: ours, as a dead turn's successor) */
+          long owner = __atomic_load_n(&q->pids[sv % FACET_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (facet_wq_gone(owner) || (owner == 0 && waited > 5000000)) {
+            /* that turn's process is gone (or never wrote its pid): next */
+            __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            waited = 0;
+            continue;
+          }
+          if (spins < 64) { spins++; sched_yield(); continue; }
+          usleep((useconds_t)nap);
+          waited += nap;
+          if (nap < 500) nap *= 2;
+        }
       }
       /* The database's version now: PRAGMA data_version (it changes when
          another connection -- another worker, another program -- commits;
@@ -485,6 +536,100 @@ module Facet
           default: return -1;
         }
       }
+      extern void *facet_out_handle(const char *dst);
+      extern const char *facet_str_bytes(void *h, long *len);
+      /* JSON cells of one row in one call (Record.json_cells_into, a
+         streamed to_json_with row): desc is a list of "KKK<key>CCCt" --
+         the key's length in three digits, the key (raw: its comma, quotes
+         and colon), the column (from o) in three digits, and t:
+           p  the cell as it is (an integer, text or null)
+           b  a boolean (an integer: 0 false, else true; or null)
+           o  an included record: the key, then "null" when the column (its
+              id) is NULL -- everything up to the matching 'e' is skipped --
+              else "{"
+           e  "}" (the end of an 'o')
+           r  the key alone (literal text)
+         Every cell that would be written is checked first: -1 with nothing
+         written when one needs the generic path (a FLOAT or BLOB, a boolean
+         that is not an integer) or a buffer is not live; -2 when a buffer
+         stopped growing part way. */
+      static long facet_sq_d3(const char *p) { return (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0'); }
+      extern char *facet_out_at(void *h);
+      extern char *facet_out_need(void *h, char *w, long more);
+      extern void facet_out_done(void *h, char *end);
+      extern char *facet_out_json(void *h, char *w, const char *src, long n);
+      static char *facet_sq_raw_at(void *h, char *w, const char *src, long n) {
+        if (!(w = facet_out_need(h, w, n))) return NULL;
+        memcpy(w, src, (size_t)n);
+        return w + n;
+      }
+      long facet_sq_json_cells(const char *dst, long st, long o, const char *desc) {
+        sqlite3_stmt *s = FACET_SQ_ST(st);
+        void *dh = facet_out_handle(desc);
+        void *h = facet_out_handle(dst);
+        if (!dh || !h) return -1;
+        long n = 0;
+        const char *d = facet_str_bytes(dh, &n);
+        /* written at w, counted only at the end: a cell that needs the
+           generic path abandons the row with nothing written */
+        char *w = facet_out_at(h);
+        long i = 0;
+        int skip = 0; /* depth inside a NULL 'o' */
+        while (i + 7 <= n) {
+          long kl = facet_sq_d3(d + i);
+          if (i + 3 + kl + 4 > n) return -1;
+          const char *key = d + i + 3;
+          int col = (int)(o + facet_sq_d3(d + i + 3 + kl));
+          char t = d[i + 3 + kl + 3];
+          i += 3 + kl + 4;
+          if (skip) {
+            if (t == 'o') skip++;
+            else if (t == 'e') skip--;
+            continue;
+          }
+          if (kl > 0 && !(w = facet_sq_raw_at(h, w, key, kl))) return -1;
+          int ty = (t == 'r' || t == 'e') ? 0 : sqlite3_column_type(s, col);
+          switch (t) {
+            case 'p':
+            case 'b':
+              if (ty == 5) {
+                if (!(w = facet_sq_raw_at(h, w, "null", 4))) return -1;
+              } else if (ty == 1) {
+                long v = (long)sqlite3_column_int64(s, col);
+                if (t == 'b') {
+                  if (!(w = facet_sq_raw_at(h, w, v ? "true" : "false", v ? 4 : 5))) return -1;
+                } else {
+                  if (!(w = facet_out_need(h, w, 24))) return -1;
+                  char tmp[24]; int k = 0;
+                  unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+                  do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+                  if (v < 0) tmp[k++] = '-';
+                  while (k) *w++ = tmp[--k];
+                }
+              } else if (ty == 3 && t == 'p') {
+                const unsigned char *p = sqlite3_column_text(s, col);
+                long len = p ? facet_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
+                if (!(w = facet_out_json(h, w, p ? (const char *)p : "", len))) return -1;
+              } else {
+                return -1; /* a FLOAT or BLOB, a boolean that is not an integer */
+              }
+              break;
+            case 'o':
+              if (ty == 5) {
+                if (!(w = facet_sq_raw_at(h, w, "null", 4))) return -1;
+                skip = 1;
+              } else if (!(w = facet_sq_raw_at(h, w, "{", 1))) return -1;
+              break;
+            case 'e':
+              if (!(w = facet_sq_raw_at(h, w, "}", 1))) return -1;
+              break;
+            default:
+              break;
+          }
+        }
+        facet_out_done(h, w);
+        return 0;
+      }
       /* key (raw) then the column as JSON; -2 when the key is written but
          the cell needs the generic path, -1 when nothing was written. */
       long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) {
@@ -607,6 +752,7 @@ module Facet
       long facet_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
       long facet_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) { (void)dst; (void)st; (void)i; (void)key; (void)klen; return -1; }
+      long facet_sq_json_cells(const char *dst, long st, long o, const char *desc) { (void)dst; (void)st; (void)o; (void)desc; return -1; }
       #endif
       const char *facet_sq_libversion(void) { return sqlite3_libversion(); }
       long facet_sq_threadsafe(void) { return sqlite3_threadsafe(); }
@@ -646,6 +792,7 @@ module Facet
     ffi_func :facet_sq_json_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_html_col, [:ptr, :long, :long], :long
     ffi_func :facet_sq_json_kv, [:ptr, :long, :long, :ptr, :long], :long
+    ffi_func :facet_sq_json_cells, [:ptr, :long, :long, :ptr], :long
     ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
     ffi_func :facet_rr_new, [], :long
     ffi_func :facet_rr_free, [:long], :long
@@ -893,6 +1040,15 @@ module Facet
           Facet.json_value_into(out, value(i))
         end
         nil
+      end
+
+      # A row's run of JSON cells in one call (Record.json_cells_into):
+      # 0, -1 when nothing was written (take the generic path), -2 when a
+      # buffer stopped growing part way (an error, as a failed append is).
+      #: (String, Integer, String) -> Integer
+      def json_cells_into(out, o, desc)
+        return -1 if @remote
+        SQLite.facet_sq_json_cells(out, @handle, o, desc)
       end
 
       # out << key, then the column as json_into writes it (one call).
@@ -1235,6 +1391,7 @@ module Facet
           raise e
         end
         SQLite.facet_sq_busy_timeout(h, busy_timeout)
+        @busy_ms = busy_timeout
         unless readonly
           exec("PRAGMA journal_mode = WAL") if wal
           exec("PRAGMA synchronous = NORMAL")
@@ -1321,6 +1478,14 @@ module Facet
         h = SQLite.facet_sq_prepare(@handle, sql, sql.bytesize)
         raise error(SQLite.facet_sq_errcode(@handle)) if h == 0
         h
+      end
+
+      # Wait for a lock another connection holds up to ms (0: not at all;
+      # -1: the connection's busy timeout), as a write the event loop can
+      # park does.
+      def busy_wait_ms(ms)
+        SQLite.facet_sq_busy_timeout(@handle, ms < 0 ? @busy_ms : ms)
+        nil
       end
 
       # One statement with no binds and no rows, through the statement

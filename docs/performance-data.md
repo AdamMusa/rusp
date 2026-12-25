@@ -232,6 +232,66 @@ Python `sqlite3` loop over the same query agrees: 0.72 s vs 0.60 s for
 3,000 runs); `mmap_size = 256 MB` (no change on the mix); `sched_yield`
 spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
 
+### Fourth round (2026-12-24): rows in one C call, write parking
+
+* **Streamed JSON rows in one call.** `facet_sq_json_cells` writes a whole
+  row of a streamed `to_json_with` -- the cells, booleans, the included
+  records and their NULL case -- from one descriptor (`"KKK<key>CCCt"`
+  per cell, made once per plan: `StreamJson#row_desc`), at one write
+  position through the buffer handle, committing at the end (a cell that
+  needs the generic path abandons the row with nothing written). An
+  earlier version that appended cell by cell (a check pass, then one
+  buffer lookup per append) cost the page JSON +4.9%; written at one
+  position: CRUD index 314.1k -> 246.3k instructions (-21.6%; C 237.8k,
+  Rust 345.4k), page JSON p1 -8.8%, p16 -12.4%.
+* **An included belongs_to written from its row.** A record's
+  `to_json_with(include: { author: ... })` whose author is not loaded
+  reads the author's columns straight into the JSON (`JsonInclude#row_plan`,
+  `Record#facet_json_row_into`: no record, no Strings), under the same
+  conditions as a streamed read. CRUD show 98.7k -> 93.9k (with the row
+  writer; Rust 96.7k, C 71.3k).
+* **LIMIT/OFFSET texts kept** per page on a site relation's memo.
+* **Write parking (record side).** A request's first write (outside a
+  transaction) can try SQLite's lock without waiting, or wait only as long
+  as the event loop allows (`$facet_park_wait_ms`), and unwind with
+  `Facet::WriteBusy` (`App::PARKED`) when another worker holds it, nothing
+  written. A loop-side prototype that kept the request bytes and re-ran
+  the request every pass (2 ms of non-waiting retries, then 2 ms slices in
+  the busy handler, failing at the 5 s busy timeout) measured, CRUD mix:
+  64 connections 55.3k req/s, p99 7.6 ms, writes p99 12.2 ms, against
+  53.5k / 9.9 / 12.4 without it (Rust 37.7k / 5.2 / 20.0); 1,024
+  connections p99 58 ms against 104 without (Rust 134); +11% instructions
+  and +16% cycles for the retries. It was taken out again: setting
+  requests aside and resuming them is the shared parking mechanism of the
+  event loop (also for the PostgreSQL/MySQL clients' socket waits); the
+  record layer's side stays, inert until that mechanism sets
+  `$facet_park_wait_ms`.
+* **The writers' queue is FIFO.** The flock beside the database (Campfire
+  merge) woke whichever waiter the kernel picked; it is now a ticket lock
+  in a small shared file (`facet_sq_wlock`, same interface): waiters are
+  served in arrival order, each polls its own turn (a short spin, then
+  sleeps of 20 us doubling to 500 us: no herd when the lock frees), and a
+  turn whose process is gone is skipped. Campfire posting at 1,024
+  clients had p99 7.7 s with the flock; the measurement with the ticket
+  lock is pending (the benchmark lock was held by other runs for hours).
+* **Group commit and broadcasts.** With `FACET_WRITE_BATCH=1` the
+  after-commit callbacks of a batch ran at its COMMIT, before the answers
+  it held were flushed, so the writer could hear the broadcast of its own
+  write before its answer (the ordering whose absence made the browser
+  gate fail "duplicate or missing message" without group commit); they
+  are now deferred until the held answers are out, and none go out
+  mid-pass while answers are held. The gate has not been re-run with it,
+  so group commit stays off by default.
+* **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Facet
+  with 607 and 14,532 errors at 256 and 1,024 connections and the article
+  count off. With a crudload that sorts its errors (dial, write, read
+  timeout/EOF/reset, `Connection: close`, status), the binary of that
+  commit (2554b0a), the round-3 base and today's branch all ran 0 errors
+  with the count matching at 256 and 1,024 (two runs each), as did C, Rust
+  and Go; the harness at 256/1,024 today: Facet 0 errors, count matching,
+  Rust 28 errors at 1,024. Those errors came from that session (every
+  server had some), not from a write lost or applied twice.
+
 ## Results (before the streamed reads)
 
 Apple M2, 8 cores, macOS; `bench/lock.sh run ruby bench/page_run.rb`
