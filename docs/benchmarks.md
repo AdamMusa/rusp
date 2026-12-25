@@ -233,9 +233,13 @@ MySQL server (same rows; timestamps stay text, as SPEC.md has them), and
 Go (net/http + database/sql with jackc/pgx or go-sql-driver/mysql,
 `bench/page-go-sql`), Rust (axum + sqlx, `bench/page-rust-sqlx`) and Bun
 (Bun.serve + Bun.sql, `bench/page-bun/server-sql.js`), all checked byte
-for byte against the same golden files. Every pool has one connection per
-core (`PAGE_POOL`). With `PAGE_DB_PID` (the postmaster's or mysqld's pid)
-the table also has the database server's CPU per request.
+for byte against the same golden files. Every server gets the same number
+of database connections: three per core by default (Facet runs that many
+single-connection workers for a server database, `FACET_DB_WORKERS_PER_CORE`;
+the others' pools are sized by `PAGE_POOL`, which they read); `PAGE_POOL=n`
+sets it for all of them. `PAGE_PORT_BASE` moves the four ports (default
+8620). With `PAGE_DB_PID` (the postmaster's or mysqld's pid) the table also
+has the database server's CPU per request.
 
 ```sh
 bench/build.sh page-go-sql page-rust-sqlx bun
