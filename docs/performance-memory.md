@@ -533,6 +533,36 @@ which costs 0.7 MB. Only the first request after five quiet minutes pays
 the fork: 3-5 ms at the median on this loaded machine, under 3 ms when
 it is quiet (section 9).
 
+**First request after 1, 10 and 60 s of quiet** (under bench/lock.sh, load
+average 165-390; 20, 10 and 5 spells; "kept" is worker 0 kept with
+`RUSP_WORKER0_IDLE_S=0`, "min 0" is `RUSP_MIN_WORKERS=0` with
+`RUSP_WORKER_IDLE_S=1`):
+
+| | quiet | processes | footprint | first request p50 | p99 |
+|---|--:|--:|--:|--:|--:|
+| page, kept | 1 / 10 / 60 s | 2 | 5.0 / 5.1 / 5.2 MB | 0.89 / 1.16 / 1.08 ms | 14.8 / 4.3 / 2.2 ms |
+| page, min 0 | 1 / 10 / 60 s | 2 / 1 / 1 | 4.9 / 2.4 / 2.5 MB | 0.79 / 6.12 / 7.38 ms | 19.1 / 34.0 / 18.0 ms |
+| CRUD, kept | 1 / 10 / 60 s | 2 | 4.9 / 5.1 / 5.1 MB | 0.61 / 0.71 / 0.80 ms | 1.8 / 1.6 / 0.8 ms |
+| CRUD, min 0 | 1 / 10 / 60 s | 2 / 1 / 1 | 5.3 / 3.1 / 3.1 MB | 0.60 / 5.47 / 6.36 ms | 12.1 / 9.8 / 16.0 ms |
+
+* A kept worker does not get colder with time: after 60 s of quiet its
+  first request is as fast as after 1 s, so a supervisor plus one warm
+  worker costs no latency.
+* It also does not beat the idle numbers: it is the two-process 5 MB
+  case.
+* The fork costs 5-6 ms at the median on this machine, whenever the
+  worker is gone.
+
+So the combination is the one section 11 ships: keep worker 0 warm while
+traffic is recent, and retire it only after a long quiet spell (300 s by
+default). A busy or recently used server pays nothing. A server idle for
+five minutes is at 2.4 MB (page) and pays one fork on its next request.
+
+Delaying the worker's first collection does not help.
+`SPINEL_GC_THRESHOLD_KB=16384` saved 0.1 MB after one request (2.62
+against 2.74 MB; that is the frozen-literal pages copied by the first
+mark), but after 100 requests the heap had grown to 6.4 MB against 3.0.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
