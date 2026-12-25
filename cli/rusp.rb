@@ -3917,6 +3917,13 @@ module RuspCLI
     # its config/environments/<env>.rb: settings become the environment
     # variables Rusp reads as it loads (cli/environments in compile_environments).
     m << "$rusp_default_env = #{(mode == "test" ? "test" : (dev || mode == "runner" ? "development" : "production")).dump}\n"
+    unless compile
+      # The interpreter gets no -D switches (spinel_compile): the features
+      # this app uses are switched on here instead.
+      m << "RUSP_INERTIA = true\n" if inertia_used?
+      m << "RUSP_SPA = true\n" if spa_used?("")
+      m << "RUSP_ERROR_PAGES = true\n" unless Dir.glob("public/{400,404,422,500}.html").empty?
+    end
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
