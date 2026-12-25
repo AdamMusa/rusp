@@ -312,6 +312,11 @@ module Rusp
     # always). A larger budget collects less often under load at the cost
     # of that much more garbage per worker, which goes when the load does.
     GC_BUSY_KB = (ENV["RUSP_GC_BUSY_KB"] || "0").to_i
+    # The collector's next trigger: what survived a collection plus
+    # RUSP_GC_PCT percent of it, at least RUSP_GC_HEADROOM_KB more
+    # (Native.rusp_gc_policy). RUSP_GC_PCT=0: the runtime's own rule.
+    GC_PCT = (ENV["RUSP_GC_PCT"] || "0").to_i
+    GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "2048").to_i
     NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
@@ -346,6 +351,7 @@ module Rusp
       # own when a second passes without a request.
       @gc_busy = false
       @gc_idle_kb = GC_BUSY_KB > 0 && !Native::INTERPRETED ? Native.rusp_gc_floor_kb(0) : 0
+      Native.rusp_gc_policy(GC_HEADROOM_KB, GC_PCT) if GC_PCT > 0 && !Native::INTERPRETED
       # Recycling (Config#recycle_mb): supervised single-loop workers only,
       # staggered by slot so that the workers of an idle server are never
       # all being replaced at once.
@@ -503,6 +509,8 @@ module Rusp
         hub_join
       end
       el_check(Native.rusp_now_ms) if @el
+      # (what the master's boot and this worker's own start touched)
+      Native.rusp_text_release if Native::TEXT_RELEASE && @cfg.threads <= 1 && Native.rusp_text_open == 1
       gc_asked = false # (at most one request per idle moment)
       while true
         interp = Native::INTERPRETED
@@ -1135,6 +1143,8 @@ module Rusp
           # malloc_trim; macOS 27's allocator keeps them, see native.rb).
           @release_step = 0
           Native.rusp_malloc_release
+          # and the text pages the burst ran through
+          Native.rusp_text_release if Native::TEXT_RELEASE && @cfg.threads <= 1
         end
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
@@ -2699,6 +2709,8 @@ module Rusp
     end
 
     def run
+      # (opened before any fork: every process of this program inherits it)
+      Native.rusp_text_open if Native::TEXT_RELEASE
       Hub.setup(@cfg.workers)
       # (decided before the workers fork: they inherit whether to wake us)
       @jobs_started = Rusp.jobs_runner_at_boot?
@@ -2719,6 +2731,8 @@ module Rusp
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
+      # The boot's text pages: the master runs little more than this loop.
+      Native.rusp_text_release if Native::TEXT_RELEASE
       backoff = {}
       # (On demand, no worker may be running while the server is idle.)
       until @children.empty? && (!@on_demand || Rusp.stopping?)
