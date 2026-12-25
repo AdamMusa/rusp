@@ -145,7 +145,7 @@ class ConvertTest < Minitest::Test
       refute_match(/^\s*gem "#{name}"/, g, "#{name} is built in: removed")
     end
     assert_match(/^gem "shouty", "~> 1.2"$/, g)
-    assert_match(/^# rusp: a C extension .*\n# gem "fastparse"/, g)
+    assert_match(/^# rusp: a C extension: .*\n# gem "fastparse"/, g)
     assert_match(/^# rusp: .*rusp generate authentication\n# gem "devise"/, g)
     refute_match(/^ruby /, g)
     refute_match(/^group/, g, "a group left with no gem goes")
