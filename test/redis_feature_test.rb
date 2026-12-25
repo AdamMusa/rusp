@@ -45,6 +45,8 @@ FAKE = BASE + 3
 APP_A = BASE + 4
 APP_B = BASE + 5
 SPARE = BASE + 6 # the restarted server
+APP_C = BASE + 7 # rate limits pointed at a Redis that is not there
+DEAD = BASE + 8  # nothing listens here
 
 PIDS = []
 
@@ -230,17 +232,18 @@ if HAVE_REDIS
               "REDIS_URL" => "redis://127.0.0.1:#{PLAIN}/0", "FACET_CACHE_NAMESPACE" => "facet:test:cache:",
               "FACET_JOBS_EAGER" => "1" }.freeze
   APPS = {}
-  [[APP_A, "a"], [APP_B, "b"]].each do |port, name|
+  [[APP_A, "a", {}], [APP_B, "b", {}], [APP_C, "c", { "FACET_RATE_LIMIT_REDIS_URL" => "redis://127.0.0.1:#{DEAD}" }]].each do |port, name, extra|
     d = File.join(DIR, "app-#{name}")
     FileUtils.mkdir_p(d)
     log = File.join(d, "server.log")
-    pid = Process.spawn(APP_ENV.merge("PORT" => port.to_s, "DATABASE_PATH" => File.join(d, "app.sqlite3")),
+    pid = Process.spawn(APP_ENV.merge("PORT" => port.to_s, "DATABASE_PATH" => File.join(d, "app.sqlite3")).merge(extra),
                         [APP_BIN, APP_BIN], out: log, err: log, chdir: d)
     PIDS << pid
     APPS[name] = [port, pid, log]
   end
   wait_port(APP_A)
   wait_port(APP_B)
+  wait_port(APP_C)
 end
 
 def http(port, verb, path, form = nil)
@@ -412,10 +415,10 @@ class RedisAppTest < Minitest::Test
       s = TCPSocket.new("127.0.0.1", port)
       s.write("GET /events?stream=#{stream} HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n")
       buf = +""
-      Timeout.timeout(5) { buf << s.readpartial(4096) until buf.include?(": ready") }
+      Timeout.timeout(5) { buf << s.readpartial(4096) until buf.include?("text/event-stream") } # the head is out
       [s, buf]
     end
-    sleep 0.4 # both workers' subscribers are connected (they connect on the first ticks)
+    sleep 0.6 # the streams subscribed, and both workers' Redis subscribers are connected (first ticks)
     text = "hello #{rand(1000)}"
     assert_equal 200, http(APP_A, :post, "/broadcast", "stream" => stream, "text" => text)[0]
     socks.each_with_index do |(s, buf), i|
@@ -451,7 +454,7 @@ class RedisAppTest < Minitest::Test
     sleep 1
     assert_nil http(APP_B, :get, "/cache/job:l#{k}")[1]["value"]
     eventually(8) { http(APP_B, :get, "/cache/job:l#{k}")[1]["value"] }
-    assert_operator Time.now - t0, :>=, 1.9
+    assert_operator Time.now - t0, :>=, 1.0 # wait: 2, due times in whole seconds (as the database queue)
 
     a = http(APP_A, :post, "/jobs", "kind" => "unique", "key" => k)[1]["id"]
     b = http(APP_B, :post, "/jobs", "kind" => "unique", "key" => k)[1]["id"]
@@ -475,5 +478,12 @@ class RedisAppTest < Minitest::Test
     who = "w#{rand(1_000_000)}"
     t = 5.times.map { |i| http(i.even? ? APP_B : APP_A, :get, "/throttle?who=#{who}")[1]["throttled"] }
     assert_equal [false, false, false, true, true], t
+  end
+
+  # Redis unreachable: the limit is counted per server (neither open nor closed).
+  def test_rate_limit_falls_back_to_the_server_when_redis_is_down
+    codes = 7.times.map { http(APP_C, :get, "/limited")[0] }
+    assert_equal [200] * 5 + [429, 429], codes
+    assert_includes File.read(APPS["c"][2]), "rate limit: Redis unavailable"
   end
 end
