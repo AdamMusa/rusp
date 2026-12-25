@@ -66,7 +66,11 @@ module Facet
         return (int64_t)v;
       }
       /* A length-encoded integer at m[*p] (m has n bytes): 1, or 0 when it
-         runs past the end or is the NULL marker. */
+         runs past the end or is the NULL marker. An 8-byte value above
+         2^62 is refused too (the callers' `p + l > len` would overflow and
+         pass: a hostile server's 0x7fff... length made memchr and the name
+         copy read far past the packet; such a value is never a length, and
+         an OK's counts that large are read in Ruby). */
       static int facet_my_lenenc(const unsigned char *m, long n, long *p, long *out) {
         if (*p >= n) return 0;
         unsigned c = m[*p];
@@ -76,7 +80,7 @@ module Facet
         if (c == 0xfe) {
           if (*p + 9 > n) return 0;
           int64_t v = facet_my_i64(m + *p + 1);
-          if (v < 0) return 0;
+          if (v < 0 || v > ((int64_t)1 << 62)) return 0;
           *out = (long)v; *p += 9; return 1;
         }
         return 0;
