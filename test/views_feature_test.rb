@@ -25,22 +25,22 @@ def stale?(bin)
   return true unless File.exist?(bin)
   t = File.mtime(bin)
   srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*")) +
-         [File.join(ROOT, "cli/facet.rb")]
+         [File.join(ROOT, "cli/rusp.rb")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > t }
 end
 
 if BIN == File.join(APP_DIR, "bin/ui") && stale?(BIN)
-  facet = File.join(ROOT, "bin/facet")
-  system(File.join(ROOT, "cli/build.sh")) || abort("cannot build bin/facet") unless File.exist?(facet)
-  system(facet, "build", chdir: APP_DIR) || abort("facet build failed in examples/ui")
+  rusp = File.join(ROOT, "bin/rusp")
+  system(File.join(ROOT, "cli/build.sh")) || abort("cannot build bin/rusp") unless File.exist?(rusp)
+  system(rusp, "build", chdir: APP_DIR) || abort("rusp build failed in examples/ui")
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8330 + rand(60))).to_i
-DIR = Dir.mktmpdir("facet-ui")
+PORT = (ENV["RUSP_TEST_PORT"] || (8330 + rand(60))).to_i
+DIR = Dir.mktmpdir("rusp-ui")
 LOG = File.join(DIR, "server.log")
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "ui.sqlite3"),
-                         "FACET_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64, "FACET_MAIL_DELIVERY" => "file",
-                         "FACET_MAIL_PREVIEWS" => "1", "FACET_HOST" => "ui.example.com" },
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "ui.sqlite3"),
+                         "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64, "RUSP_MAIL_DELIVERY" => "file",
+                         "RUSP_MAIL_PREVIEWS" => "1", "RUSP_HOST" => "ui.example.com" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(10) do
   begin
@@ -234,8 +234,8 @@ class TemplatesTest < Minitest::Test
   end
 
   def test_content_for_and_yield_in_layout
-    assert_includes page, "<title>Helpers · Facet UI</title>"
-    assert_includes get("/").body, "<title>Facet UI · Facet UI</title>"
+    assert_includes page, "<title>Helpers · Rusp UI</title>"
+    assert_includes get("/").body, "<title>Rusp UI · Rusp UI</title>"
   end
 
   def test_partials_with_arbitrary_and_strict_locals
@@ -345,7 +345,7 @@ class HelpersTest < Minitest::Test
   def test_text_helpers
     assert_equal '<span class="odd">a</span><span class="even">b</span><span class="odd">c</span>', by_id(page, "cycle")
     assert_equal "...rown fox jump...", by_id(page, "excerpt")
-    assert_equal "Ruby on <mark>Rails</mark> and &lt;<mark>Facet</mark>&gt;", by_id(page, "highlight")
+    assert_equal "Ruby on <mark>Rails</mark> and &lt;<mark>Rusp</mark>&gt;", by_id(page, "highlight")
     assert_equal "Hello world &amp; co", by_id(page, "strip")
     assert_equal "A very lo...", by_id(page, "truncate")
   end
@@ -411,7 +411,7 @@ class HelpersTest < Minitest::Test
   def test_asset_fingerprints
     html = get("/").body
     css = html[%r{href="(/app-[0-9a-f]{16}\.css)"}, 1]
-    js = html[%r{src="(/facet-[0-9a-f]{16}\.js)"}, 1]
+    js = html[%r{src="(/rusp-[0-9a-f]{16}\.js)"}, 1]
     img = html[%r{src="(/logo-[0-9a-f]{16}\.svg)"}, 1]
     refute_nil css
     refute_nil js
@@ -436,7 +436,7 @@ class I18nTest < Minitest::Test
     h = get("/i18n").body
     assert_includes h, '<html lang="en">'
     assert_equal "Translations", by_id(h, "title"), "lazy lookup t('.title')"
-    assert_includes h, "<title>Translations · Facet UI</title>"
+    assert_includes h, "<title>Translations · Rusp UI</title>"
     assert_equal "Hello, Ada!", by_id(h, "greeting")
     assert_equal "No messages", by_id(h, "inbox-0")
     assert_equal "One message", by_id(h, "inbox-1")
@@ -450,7 +450,7 @@ class I18nTest < Minitest::Test
     assert_equal "Tuesday 22 December", by_id(h, "day")
     assert_equal "$1,234.50", by_id(h, "price")
     assert_equal "about 2 hours", by_id(h, "distance")
-    assert_equal "Bonjour, Zoé !", by_id(h, "block"), "Facet.with_locale"
+    assert_equal "Bonjour, Zoé !", by_id(h, "block"), "Rusp.with_locale"
   end
 
   def test_french_with_fallbacks
@@ -544,8 +544,8 @@ end
 class LiveTest < Minitest::Test
   def tokens
     html = get("/live").body
-    { "counter" => html[/id="counter" facet-live="CounterLive" facet-token="([^"]+)" facet-every="1000:tick"/, 1],
-      "search" => html[/id="search" facet-live="SearchLive" facet-token="([^"]+)"/, 1], "html" => html }
+    { "counter" => html[/id="counter" rusp-live="CounterLive" rusp-token="([^"]+)" rusp-every="1000:tick"/, 1],
+      "search" => html[/id="search" rusp-live="SearchLive" rusp-token="([^"]+)"/, 1], "html" => html }
   end
 
   def test_first_render_is_plain_html
@@ -558,7 +558,7 @@ class LiveTest < Minitest::Test
 
   def test_counter_events
     ws = WSClient.new
-    id, confirm, first = ws.subscribe_live(channel: "Facet::LiveChannel", token: tokens["counter"])
+    id, confirm, first = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["counter"])
     assert_equal "confirm_subscription", confirm["type"]
     assert_includes first["message"]["html"], '<output id="count">10</output>', "mounted again on connect"
     ws.perform(id, action: "event", event: "inc", value: { by: "10" })
@@ -581,21 +581,21 @@ class LiveTest < Minitest::Test
 
   def test_broadcast_reaches_handle_info
     ws = WSClient.new
-    id, = ws.subscribe_live(channel: "Facet::LiveChannel", token: tokens["counter"])
+    id, = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["counter"])
     b = Browser.new
     token = b.token("/live")
     r = b.post("/live/bump", "authenticity_token" => token, "by" => "100")
     assert_equal "204", r.code
     info = ws.message
-    assert_equal({ "by" => "100" }, info["message"]["facet_info"], "broadcast arrives (any worker)")
-    ws.perform(id, action: "info", info: info["message"]["facet_info"]) # what facet.js does
+    assert_equal({ "by" => "100" }, info["message"]["rusp_info"], "broadcast arrives (any worker)")
+    ws.perform(id, action: "info", info: info["message"]["rusp_info"]) # what rusp.js does
     assert_includes ws.message["message"]["html"], '<output id="count">110</output>'
     ws.close
   end
 
   def test_live_search
     ws = WSClient.new
-    id, = ws.subscribe_live(channel: "Facet::LiveChannel", token: tokens["search"])
+    id, = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["search"])
     ws.perform(id, action: "event", event: "search", value: { q: "ru" })
     m = ws.message["message"]
     assert_includes m["html"], "<li><mark>Ru</mark>by Handbook <small>$39.50</small></li>"
@@ -610,9 +610,9 @@ class LiveTest < Minitest::Test
     ws = WSClient.new
     good = tokens["counter"]
     data = Base64.urlsafe_encode64(JSON.generate({ "c" => "CounterLive", "i" => "x", "p" => { "start" => "999" } }), padding: false)
-    _, m = ws.subscribe(channel: "Facet::LiveChannel", token: data + "--" + good.split("--").last)
+    _, m = ws.subscribe(channel: "Rusp::LiveChannel", token: data + "--" + good.split("--").last)
     assert_equal "reject_subscription", m["type"]
-    _, m = ws.subscribe(channel: "Facet::LiveChannel", token: "garbage")
+    _, m = ws.subscribe(channel: "Rusp::LiveChannel", token: "garbage")
     assert_equal "reject_subscription", m["type"]
     ws.close
   end
@@ -620,21 +620,21 @@ end
 
 class MailTest < Minitest::Test
   def test_previews
-    idx = get("/facet/mailers").body
-    assert_includes idx, '<a href="/facet/mailers/user_mailer/welcome">user_mailer/welcome</a>'
-    show = get("/facet/mailers/user_mailer/welcome").body
+    idx = get("/rusp/mailers").body
+    assert_includes idx, '<a href="/rusp/mailers/user_mailer/welcome">user_mailer/welcome</a>'
+    show = get("/rusp/mailers/user_mailer/welcome").body
     assert_includes show, "<dt>Subject</dt><dd>Welcome, Ada!</dd>"
-    assert_includes show, "<dt>From</dt><dd>hello@facet.test</dd>"
+    assert_includes show, "<dt>From</dt><dd>hello@rusp.test</dd>"
     assert_includes show, "<dt>Attachments</dt><dd>welcome.txt</dd>"
-    html = get("/facet/mailers/user_mailer/welcome?part=html").body
+    html = get("/rusp/mailers/user_mailer/welcome?part=html").body
     assert_includes html, '<body class="mail">', "mailer layout"
-    assert_includes html, "<h1>Hello Ada, welcome to Facet UI</h1>"
+    assert_includes html, "<h1>Hello Ada, welcome to Rusp UI</h1>"
     assert_includes html, '<a href="http://ui.example.com/">Visit the site</a>', "*_url helpers in mail views"
-    text = get("/facet/mailers/user_mailer/welcome?part=text")
+    text = get("/rusp/mailers/user_mailer/welcome?part=text")
     assert_equal "text/plain; charset=utf-8", text["content-type"]
-    assert_equal "Hello Ada, welcome to Facet UI\n\nVisit http://ui.example.com/ & say hi.\n\n-- \nFacet UI\n", text.body,
+    assert_equal "Hello Ada, welcome to Rusp UI\n\nVisit http://ui.example.com/ & say hi.\n\n-- \nRusp UI\n", text.body,
                  "text templates are not HTML-escaped"
-    assert_equal "404", get("/facet/mailers/user_mailer/nope").code
+    assert_equal "404", get("/rusp/mailers/user_mailer/nope").code
   end
 
   def test_delivery_is_multipart
@@ -645,13 +645,13 @@ class MailTest < Minitest::Test
     files = []
     Timeout.timeout(5) { sleep 0.05 while (files = Dir.glob(File.join(DIR, "tmp/mails/*.eml"))).empty? }
     eml = File.binread(files.first).force_encoding("UTF-8")
-    assert_includes eml, "From: hello@facet.test\r\n"
+    assert_includes eml, "From: hello@rusp.test\r\n"
     assert_includes eml, "To: zoe@example.com\r\n"
     assert_includes eml, "Subject: =?UTF-8?B?#{Base64.strict_encode64("Welcome, Zoé!")}?="
     assert_includes eml, "Content-Type: multipart/mixed;"
     assert_includes eml, "Content-Type: multipart/alternative;"
     assert_includes eml, "Content-Type: text/plain; charset=utf-8"
-    assert_includes eml, "<h1>Hello Zoé, welcome to Facet UI</h1>"
+    assert_includes eml, "<h1>Hello Zoé, welcome to Rusp UI</h1>"
     assert_includes eml, "Content-Disposition: attachment; filename=\"welcome.txt\""
     assert_includes eml, Base64.strict_encode64("Welcome aboard, Zoé!")
     assert_includes b.get("/").body, "Mail sent."

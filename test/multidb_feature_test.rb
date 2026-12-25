@@ -2,7 +2,7 @@
 # form, connects_to per model (through an abstract class), the primary's
 # replica for the reading role, connected_to, transactions on one
 # database, separate migrations per database and their db: tasks, and
-# the automatic role switch (Facet.database_selector).
+# the automatic role switch (Rusp.database_selector).
 #
 #   ruby test/multidb_feature_test.rb
 require "minitest/autorun"
@@ -20,13 +20,13 @@ BIN = File.join(APP_DIR, "bin/multidb")
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
 if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
   warn "building #{APP_DIR} ..."
-  system(File.join(ROOT, "bin/facet"), "build", chdir: APP_DIR) || abort("build failed")
+  system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR) || abort("build failed")
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8300 + rand(60))).to_i
-DIR = Dir.mktmpdir("facet-multidb")
+PORT = (ENV["RUSP_TEST_PORT"] || (8300 + rand(60))).to_i
+DIR = Dir.mktmpdir("rusp-multidb")
 ENVS = {
-  "PORT" => PORT.to_s, "FACET_WORKERS" => "1", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "m" * 64,
+  "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "m" * 64,
   "DATABASE_PATH" => File.join(DIR, "primary.sqlite3"),
   "ANIMALS_DATABASE_PATH" => File.join(DIR, "animals.sqlite3"),
   "PRIMARY_REPLICA_DATABASE_PATH" => File.join(DIR, "replica.sqlite3"),
@@ -161,7 +161,7 @@ class MultiDbTest < Minitest::Test
       refute_includes r["titles"], "aftercopy" # served by the replica
       w = http("POST", "/posts?title=selector")
       assert_equal 201, w.code.to_i
-      cookie = w["set-cookie"].to_s[/_facet_last_write=\d+/]
+      cookie = w["set-cookie"].to_s[/_rusp_last_write=\d+/]
       refute_nil cookie, "a write remembers when it happened"
       mine = json("GET", "/posts", "Cookie" => cookie)
       assert_equal "writing", mine["role"] # reads its own write

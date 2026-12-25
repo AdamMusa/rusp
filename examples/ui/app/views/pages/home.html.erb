@@ -1,10 +1,10 @@
 <% content_for :title, t("home.title") %>
 <h1><%= t("home.title") %></h1>
-<p id="intro"><%= t("home.intro_html", name: "<Facet>") %></p>
+<p id="intro"><%= t("home.intro_html", name: "<Rusp>") %></p>
 <ul>
   <li><%= link_to t("nav.helpers"), "/helpers" %></li>
   <li><%= link_to t("nav.live"), "/live" %></li>
-  <li><%= mail_to "hello@facet.test", t("home.contact"), subject: "Hello there" %></li>
+  <li><%= mail_to "hello@rusp.test", t("home.contact"), subject: "Hello there" %></li>
 </ul>
 <%= form_with url: "/mail", class: "mail-form" do |f| %>
   <input type="text" name="name" value="Ada"> <input type="email" name="email" value="ada@example.com">

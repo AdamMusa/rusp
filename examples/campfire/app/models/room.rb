@@ -36,7 +36,7 @@ class Room < ApplicationRecord
 
   # turbo_stream_from @room, :messages: the room's GlobalID (its STI class) + ":messages"
   def stream_name(suffix)
-    Facet::RailsCompat.gid_param(type.to_s, id.to_i) + ":" + suffix
+    Rusp::RailsCompat.gid_param(type.to_s, id.to_i) + ":" + suffix
   end
 
   # Rooms::Open -> "opens", for /rooms/opens/:id/edit

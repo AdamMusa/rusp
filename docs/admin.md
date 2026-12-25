@@ -1,4 +1,4 @@
-# The admin panel (Facet::Admin)
+# The admin panel (Rusp::Admin)
 
 A back office for your models, built in: what Laravel Filament / Nova and
 Rails ActiveAdmin / Avo give you, without a gem. Resource tables with
@@ -14,20 +14,20 @@ policies, an enum, full-text search, attachments, optimistic locking); its
 black-box suite is `test/admin_feature_test.rb`.
 
 ```
-$ facet generate authentication            # optional: users and sign-in
-$ facet generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb
-$ facet build && bin/app                   # then open http://localhost:3000/admin
+$ rusp generate authentication            # optional: users and sign-in
+$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb
+$ rusp build && bin/app                   # then open http://localhost:3000/admin
 ```
 
 ## Resources
 
-`facet generate admin` (or `facet generate admin Product` for one model)
+`rusp generate admin` (or `rusp generate admin Product` for one model)
 writes one file per model, filled in from the schema and the model, for
 you to edit:
 
 ```ruby
 # app/admin/product_admin.rb
-class ProductAdmin < Facet::Admin::Resource
+class ProductAdmin < Rusp::Admin::Resource
   menu "Catalog"                          # sidebar group
   title_field :name                       # a record's name in links, selects, breadcrumbs
   columns :id, :name, :category, :price, :status, :featured, :stock, :review_count, :created_at
@@ -75,7 +75,7 @@ lives at `/admin/products`. One resource per model.
 ### Fields and widgets
 
 Every column, `belongs_to` association, attachment and (for
-`Facet::SecurePassword` models) `password` is a field. Its type and
+`Rusp::SecurePassword` models) `password` is a field. Its type and
 widget come from the schema; `field :x, as: :widget` changes the widget.
 
 | From | Type | Widget (form) | Index / show | Filter |
@@ -89,7 +89,7 @@ widget come from the schema; `field :x, as: :widget` changes the widget.
 | `belongs_to :category` | belongs_to | select of the target's records, with a search box | link to the record | select |
 | `has_one_attached :image` | attachment | file upload | thumbnail / link | |
 | `has_many_attached :photos` | attachments | multiple file upload | thumbnails / links | |
-| `include Facet::SecurePassword` | password | password (blank keeps the old one) | never shown | |
+| `include Rusp::SecurePassword` | password | password (blank keeps the old one) | never shown | |
 | a method of the resource | computed | read-only | its result | |
 
 Widgets: `text textarea number toggle date datetime select belongs_to file
@@ -111,7 +111,7 @@ field: a save over someone else's change answers 409 and says so.
 
 ### What a declaration may contain
 
-The class body is read as text by `facet build` (see "How it works"). Each
+The class body is read as text by `rusp build` (see "How it works"). Each
 declaration is one call, on one line or continued after a comma or an open
 bracket, with literal arguments: symbols, strings, numbers, `true`/`false`,
 `%w[...]` and `[...]` arrays. An unknown declaration or field name fails
@@ -120,7 +120,7 @@ computed columns, `authorize?`.
 
 ## Pages
 
-Mounted at `/admin` (`Facet::Admin.mount "/backoffice"` to move it):
+Mounted at `/admin` (`Rusp::Admin.mount "/backoffice"` to move it):
 
 | | |
 |---|---|
@@ -138,23 +138,23 @@ Mounted at `/admin` (`Facet::Admin.mount "/backoffice"` to move it):
 | `PATCH .../:id/toggle/:field` | flip a boolean form field (the index's inline switch) |
 | `GET /admin/audit`, `/admin/audit/:id` | the audit log, filterable by resource, action and user; one entry with before/after |
 
-`facet routes` lists them. The slugs `audit`, `search` and `assets` are
+`rusp routes` lists them. The slugs `audit`, `search` and `assets` are
 reserved. An app route with the same path as an admin route wins.
 
-Every page works without JavaScript. `/facet-admin.js` (about 4 KB) adds
+Every page works without JavaScript. `/rusp-admin.js` (about 4 KB) adds
 the dark/light switch (remembered per browser), select-all, confirmation
 dialogs, the belongs_to search boxes, and shortcuts: `/` focuses search,
 `n` opens the new form on an index, `e` edits on a show page, `Esc`
-leaves a field. The inline switches are `data-facet-stream` forms that
-`facet.js` submits with `fetch`; the server answers a Turbo Stream that
+leaves a field. The inline switches are `data-rusp-stream` forms that
+`rusp.js` submits with `fetch`; the server answers a Turbo Stream that
 replaces the cell (without JavaScript the same form redirects back).
 
 ### Dashboard widgets
 
 ```ruby
 # config/admin.rb
-Facet::Admin.metric("Published products") { Product.published.count }
-Facet::Admin.list("Low stock") do
+Rusp::Admin.metric("Published products") { Product.published.count }
+Rusp::Admin.list("Low stock") do
   Product.where("stock < ?", 5).order(:stock).limit(5).map { |p| ["#{p.name} (#{p.stock})", "/admin/products/#{p.id}"] }
 end
 ```
@@ -169,27 +169,27 @@ The panel refuses everyone until you say who may use it.
 
 ```ruby
 # config/admin.rb (loaded after the models and controllers)
-Facet::Admin.brand "Shop admin"
-Facet::Admin.authorize { |request, user| !user.nil? && user.admin? }
-Facet::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # optional; alone, or in front of authorize
+Rusp::Admin.brand "Shop admin"
+Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }
+Rusp::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # optional; alone, or in front of authorize
 ```
 
 * `user` is the controller's `current_user`: the one from
-  `facet generate authentication`, or your own `current_user` in
+  `rusp generate authentication`, or your own `current_user` in
   `ApplicationController`. The admin controller (generated as
-  `FacetAdminController < ApplicationController`) inherits your
+  `RuspAdminController < ApplicationController`) inherits your
   before_actions and authentication.
 * A signed-out visitor is redirected to `/sign_in` (when the app has it;
-  `Facet::Admin.sign_in_path` otherwise) and comes back to the page they
+  `Rusp::Admin.sign_in_path` otherwise) and comes back to the page they
   asked for. Without a sign-in page the answer is 401; a signed-in user
   the rule refuses gets 403. With neither a rule nor `http_basic` (or an
   empty password) every request gets 403 "Admin panel locked".
 * `http_basic` alone guards the panel with HTTP Basic (401 with a
   challenge); with `authorize` too, both must pass.
-* `facet generate admin` writes `config/admin.rb` with a rule that fits
+* `rusp generate admin` writes `config/admin.rb` with a rule that fits
   the app: `user.admin?` when `users` has an `admin` column, a list of
-  emails in `FACET_ADMIN_EMAILS` when it has `email`, HTTP Basic with
-  `FACET_ADMIN_PASSWORD` when there are no users.
+  emails in `RUSP_ADMIN_EMAILS` when it has `email`, HTTP Basic with
+  `RUSP_ADMIN_PASSWORD` when there are no users.
 
 **Per resource and per action.** When the model has a policy
 (`app/policies/product_policy.rb`, see app-services.md), every action asks
@@ -199,13 +199,13 @@ it with Pundit's names: `index?` (index, export, lookup, search), `show?`,
 policy has one, else `update?`. Collection-level checks get a new, unsaved
 record. Then the resource's `authorize?(user, action, record)` must agree.
 Links and buttons the user may not use are not shown, and the request is
-refused (403) if sent anyway. Remember that `Facet::Policy` says no to
+refused (403) if sent anyway. Remember that `Rusp::Policy` says no to
 everything a policy does not define.
 
 **Requests.** Every change is a POST/PATCH/DELETE with the session's CSRF
 token (`protect_from_forgery` on the admin controller whatever the app
 does). A form writes only the resource's `form` fields that are not
-read-only: the generated `facet_admin_assign` has a `when` for those
+read-only: the generated `rusp_admin_assign` has a `when` for those
 columns and nothing else, so `product[id]`, `product[created_at]` or a
 user's `password_digest` in a request are ignored. Every value is
 HTML-escaped; CSV cells that a spreadsheet would run as a formula (`=`,
@@ -216,64 +216,64 @@ are looked up in the resource's own lists, never taken from the request.
 ## Audit log
 
 Every create, update, toggle, delete (single or bulk) and custom action
-writes a row to `facet_admin_audit` (a framework migration creates it):
+writes a row to `rusp_admin_audit` (a framework migration creates it):
 who (`user_id`, `user_label`: the user's email, or the HTTP Basic name),
 `action`, `resource`, `record_id`, `record_label`, `changes` (JSON,
 `{"price": ["10.0", "12.0"]}`; for a delete, every visible field with its
 last value), `ip` and `created_at`. Attachments appear as
 `{"image": ["", "cover.png"]}`. Secret-looking fields are stored as
 `[FILTERED]`. `/admin/audit` browses it; each record's show page lists its
-own history. `Facet::Admin.audit false` turns it off. Custom actions record
+own history. `Rusp::Admin.audit false` turns it off. Custom actions record
 what the action's last `save` changed (`previous_changes`).
 
 ## CLI
 
 | | |
 |---|---|
-| `facet generate admin [Model]` | resources for every model except `Session` (or one model), and `config/admin.rb` if missing; existing files are left alone |
-| `facet destroy admin Model` | removes `app/admin/<model>_admin.rb` |
-| `facet build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
-| `facet routes` | includes the admin's routes |
-| `facet doctor` | lists the resources, warns when no `authorize`/`http_basic` is configured or a resource names a missing model |
+| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and `config/admin.rb` if missing; existing files are left alone |
+| `rusp destroy admin Model` | removes `app/admin/<model>_admin.rb` |
+| `rusp build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
+| `rusp routes` | includes the admin's routes |
+| `rusp doctor` | lists the resources, warns when no `authorize`/`http_basic` is configured or a resource names a missing model |
 
 ## How it works (Spinel)
 
 Spinel compiles the whole program ahead of time; there is no `eval`,
 `define_method` or `send` with a computed name at run time, and the admin
 uses none of them (`test/admin_feature_test.rb` checks the sources).
-`facet build` (`cli/admin.rb`) reads `app/admin/*.rb` as text, together
+`rusp build` (`cli/admin.rb`) reads `app/admin/*.rb` as text, together
 with the schema (`db/migrate`), the models (associations, enums,
 attachments, `searchable`, presence validations, scopes) and
 `app/policies`, and writes `build/admin.rb`:
 
 ```ruby
 class Product                                   # per model: fields by name
-  def facet_admin_text(__name)
+  def rusp_admin_text(__name)
     case __name
     when "id" then self.id.to_s
     when "name" then self.name.to_s
     when "status" then self.status.to_s          # the enum label
     ...
-  def facet_admin_assign(__name, __value)       # only the writable form fields
+  def rusp_admin_assign(__name, __value)       # only the writable form fields
     case __name
     when "name" then self.name = __value
     when "category_id" then self.category_id = __value
     ...
     else return false
-  def facet_admin_attach(__name, __file) ...    # attachments
-  def facet_admin_children(__name) ...          # has_many relations
-  def facet_admin_policy(__user, __query)       # when ProductPolicy exists
-    ProductPolicy.new(__user, self).facet_query(...)
+  def rusp_admin_attach(__name, __file) ...    # attachments
+  def rusp_admin_children(__name) ...          # has_many relations
+  def rusp_admin_policy(__user, __query)       # when ProductPolicy exists
+    ProductPolicy.new(__user, self).rusp_query(...)
 end
 
 class ProductAdmin                              # per resource: model and dispatch
-  def facet_relation; Product.all; end
-  def facet_scope(__rel, __name) ... when "in_stock" then __rel.in_stock ...
-  def facet_member_action(__name, __rec) ... when "publish" then self.publish(__rec) ...
+  def rusp_relation; Product.all; end
+  def rusp_scope(__rel, __name) ... when "in_stock" then __rel.in_stock ...
+  def rusp_member_action(__name, __rec) ... when "publish" then self.publish(__rec) ...
 end
 
-module Facet::Admin                             # the resources as data
-  def self.facet_register_resources
+module Rusp::Admin                             # the resources as data
+  def self.rusp_register_resources
     r = ProductAdmin.new
     r.setup("products", "Product", "products", "Products", "Product", "product")
     f = r.add_field("category", "Category", "belongs_to", "belongs_to", "category_id")
@@ -281,21 +281,21 @@ module Facet::Admin                             # the resources as data
     r.columns = ["id", "name", ...]
     ...
 
-class FacetAdminController < ApplicationController   # thin actions over Facet::Admin::Actions
+class RuspAdminController < ApplicationController   # thin actions over Rusp::Admin::Actions
   ...
-Facet.routes do
-  get Facet::Admin.path + "/:resource", to: "facet_admin#index"
+Rusp.routes do
+  get Rusp::Admin.path + "/:resource", to: "rusp_admin#index"
   ...
 ```
 
 At run time the class-body calls (`columns :id, ...`) are no-ops; the
-library (`lib/facet/admin/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
+library (`lib/rusp/admin/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
 works only with that data and those methods, and with the public Record
 API (relations, `where`/`reorder`/`limit`/`offset`/`count`, `search`,
 `save`, `destroy`, `errors`, `changes`, `previous_changes`). Pages are
-built as strings; forms use `Facet::FormBuilder`. The stylesheet and
-script (`lib/facet/assets/admin.css`, `admin.js`) are embedded, with
-`facet.js`, only in apps that have `app/admin`, and served fingerprinted
+built as strings; forms use `Rusp::FormBuilder`. The stylesheet and
+script (`lib/rusp/assets/admin.css`, `admin.js`) are embedded, with
+`rusp.js`, only in apps that have `app/admin`, and served fingerprinted
 and immutable.
 
 Measured on examples/shop (one worker, Apple M2, 40 sequential curl
@@ -306,7 +306,7 @@ is 18 KB of HTML, median 6.7 ms (fastest 1.9 ms); a search + filter +
 sort of it the same; the dashboard 5 KB, 3.5 ms; show and edit pages
 4-5 KB, about 2.4 ms; the global search 3 KB, 3.3 ms; a CSV export of 26
 rows 4.4 ms. The stylesheet is 10 KB and the script 3.7 KB (plus
-facet.js, 10 KB), fetched once and cached as immutable.
+rusp.js, 10 KB), fetched once and cached as immutable.
 
 ## Limits
 

@@ -1,5 +1,5 @@
 # ./bin/library db:seed -- safe to run any number of times.
-Facet.seed do
+Rusp.seed do
   le_guin = Author.find_or_create_by(name: "Ursula K. Le Guin") { |a| a.biography = "Earthsea, Hainish cycle." }
   herbert = Author.find_or_create_by(name: "Frank Herbert")
   classic = Tag.find_or_create_by(name: "classic")

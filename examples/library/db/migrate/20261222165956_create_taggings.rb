@@ -1,4 +1,4 @@
-Facet.migration 20261222165956, "create taggings" do
+Rusp.migration 20261222165956, "create taggings" do
   create_table :taggings do |t|
     t.references :book
     t.references :tag

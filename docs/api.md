@@ -1,17 +1,17 @@
 # API mode
 
-A Facet app can be the JSON backend of a separate frontend (React, Vue,
-Svelte, a mobile app), Laravel-style. `facet new NAME --api` starts one:
+A Rusp app can be the JSON backend of a separate frontend (React, Vue,
+Svelte, a mobile app), Laravel-style. `rusp new NAME --api` starts one:
 no views, JSON errors, CORS, token authentication, WebSockets and the
 built SPA served from `public/` with client-side-routing fallback.
 `examples/chat` is one; `test/api_cable_test.rb` drives it.
 
 ```
-$ facet new chat --api && cd chat
-$ facet generate api Message room:string body:text user:references
+$ rusp new chat --api && cd chat
+$ rusp generate api Message room:string body:text user:references
 ```
 
-`facet generate api` writes the model, its migration, an `Api::` JSON
+`rusp generate api` writes the model, its migration, an `Api::` JSON
 controller (index/show/create/update/destroy with strong parameters, 422
 with `{"errors": {...}}`) and the routes inside `namespace :api`.
 
@@ -19,8 +19,8 @@ with `{"errors": {...}}`) and the routes inside `namespace :api`.
 
 ```ruby
 # config/app.rb
-Facet.cors origins: ["http://localhost:5173"], credentials: true
-Facet.cors origins: "*", methods: %w[GET POST], headers: %w[Content-Type Authorization], max_age: 600, expose: %w[X-Total]
+Rusp.cors origins: ["http://localhost:5173"], credentials: true
+Rusp.cors origins: "*", methods: %w[GET POST], headers: %w[Content-Type Authorization], max_age: 600, expose: %w[X-Total]
 ```
 
 Preflights (`OPTIONS` with `Access-Control-Request-Method`) are answered
@@ -33,7 +33,7 @@ allowed), `Vary: Origin` and the exposed headers. Requests without an
 
 ```ruby
 class User < ApplicationRecord
-  include Facet::HasApiTokens
+  include Rusp::HasApiTokens
 end
 
 token = user.create_token("cli", abilities: ["posts:read"], expires_in: 30 * 86_400)
@@ -76,7 +76,7 @@ whole server. Over it: `429` with `Retry-After` and `X-RateLimit-Limit`.
 
 ## JSON errors
 
-`Facet.api_only!` makes every framework error (404, 422 CSRF, 500, ...) a
+`Rusp.api_only!` makes every framework error (404, 422 CSRF, 500, ...) a
 JSON body `{"error": "...", "status": 404}`; without it, requests that ask
 for JSON (Accept, a JSON body, or a path under `/api/`) get JSON errors and
 the others plain text.
@@ -85,7 +85,7 @@ the others plain text.
 
 ```ruby
 # app/resources/post_resource.rb
-class PostResource < Facet::Resource
+class PostResource < Rusp::Resource
   attributes :id, :title, :published_at
   attribute(:author) { |post| AuthorResource.new(post.author) }
   attribute(:comments) { |post| CommentResource.collection(post.comments) }
@@ -106,19 +106,19 @@ Laravel's API resources: the JSON shape of a model, apart from the
 model. Plain attributes are read with `read_attribute` (columns,
 `attribute`s, enums as stored); a block gets the record and returns any
 JSON value, another resource or a collection. `app/resources/` is loaded
-by `facet build`; the blocks are kept as procs, so nothing is looked up
+by `rusp build`; the blocks are kept as procs, so nothing is looked up
 by name.
 
 ## OpenAPI documents
 
 ```ruby
 # config/app.rb
-Facet.openapi title: "Chat API", version: "1.2.0"                       # GET /openapi.json
-Facet.openapi title: "Shop", path: "/api/docs.json", prefix: "/api/v1", description: "..."
+Rusp.openapi title: "Chat API", version: "1.2.0"                       # GET /openapi.json
+Rusp.openapi title: "Shop", path: "/api/docs.json", prefix: "/api/v1", description: "..."
 ```
 
 ```
-$ facet openapi > openapi.json            # or bin/<app> openapi on a server
+$ rusp openapi > openapi.json            # or bin/<app> openapi on a server
 ```
 
 An OpenAPI 3.1 document of the API, made from what the app already
@@ -136,7 +136,7 @@ declares, with no annotations to write:
   the model (404, and 422 with the errors object for `update`), `create`
   201 with the model or 422, `destroy` 204; other actions a plain 200 (201
   for POST);
-* **components.schemas** from the models' columns, as `facet build` reads
+* **components.schemas** from the models' columns, as `rusp build` reads
   them from the migrations (digests, passwords, secrets and `*_token`
   columns are left out);
 * **security**: `bearerAuth` on actions behind

@@ -1,8 +1,8 @@
 # Telemetry, tracing and the operations dashboard
 
-Facet has Phoenix-style telemetry (events, handlers, `Telemetry.Metrics`
+Rusp has Phoenix-style telemetry (events, handlers, `Telemetry.Metrics`
 metric definitions), request tracing with W3C `traceparent`, a
-LiveDashboard-style operations dashboard at `/facet/dashboard`, and a
+LiveDashboard-style operations dashboard at `/rusp/dashboard`, and a
 Horizon / Oban Web-style job monitor, all built in: no gem, no agent, no
 external service, no CDN.
 
@@ -27,29 +27,29 @@ the dashboard reads and merges all of them.
 
 | Where | Telemetry | Dashboard |
 |---|---|---|
-| `facet server` (development build, `FACET_ENV=development`) | on | on, no login |
-| release build (`facet build`), no configuration | off | not compiled in |
+| `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login |
+| release build (`rusp build`), no configuration | off | not compiled in |
 | `enabled true` in `config/telemetry.rb` | on | as below |
-| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Facet.dashboard` (or basic-auth credentials) allows, otherwise 404 |
-| `FACET_TELEMETRY=1` / `FACET_TELEMETRY=0` | forces on / off at run time | - |
+| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |
+| `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
-`facet new` writes a fully commented `config/telemetry.rb` and the
-`Facet.dashboard` lines in `config/app.rb`. `facet doctor` reports what is
+`rusp new` writes a fully commented `config/telemetry.rb` and the
+`Rusp.dashboard` lines in `config/app.rb`. `rusp doctor` reports what is
 on.
 
 ## Events and handlers
 
 ```ruby
 # config/app.rb (or anywhere that runs at boot)
-Facet::Telemetry.attach("facet.request.stop") do |measurements, meta|
-  Facet.log("slow: #{meta["route"]}") if measurements["duration"] > 250
+Rusp::Telemetry.attach("rusp.request.stop") do |measurements, meta|
+  Rusp.log("slow: #{meta["route"]}") if measurements["duration"] > 250
 end
 
 # anywhere
-Facet::Telemetry.emit("orders.placed", { "total" => 12.5 }, { "plan" => "pro" })
-Facet::Telemetry.span("charge card") { gateway.charge(order) }   # a span in the current trace
-Facet::Telemetry.traceparent    # "00-<trace id>-<span id>-01" for an outgoing call ("" outside a trace)
-Facet::Telemetry.request_id     # the current request id (X-Request-Id or the trace id)
+Rusp::Telemetry.emit("orders.placed", { "total" => 12.5 }, { "plan" => "pro" })
+Rusp::Telemetry.span("charge card") { gateway.charge(order) }   # a span in the current trace
+Rusp::Telemetry.traceparent    # "00-<trace id>-<span id>-01" for an outgoing call ("" outside a trace)
+Rusp::Telemetry.request_id     # the current request id (X-Request-Id or the trace id)
 ```
 
 Measurements are Floats (durations in milliseconds), metadata Strings.
@@ -57,26 +57,26 @@ A handler that raises is logged and never breaks the request. Handlers run
 in the process where the event happened. When no handler and no metric is
 attached to an event, the framework does not even build its Hashes.
 
-Framework events (ids are fixed, `lib/facet/telemetry/events.rb`):
+Framework events (ids are fixed, `lib/rusp/telemetry/events.rb`):
 
 | Event | Measurements | Metadata |
 |---|---|---|
-| `facet.request.start` | - | method, path |
-| `facet.request.stop` | duration | method, path, route (`GET /posts/:id`), controller, action, status, status_class |
-| `facet.request.exception` | - | kind (class), reason (filtered message), context |
-| `facet.db.query` | duration, rows | sql, operation (`SELECT`, ...) |
-| `facet.job.enqueue` | - | job, queue |
-| `facet.job.start` | attempt | job, queue |
-| `facet.job.stop` | duration, attempt | job, queue, result (`ok`, `retry`, `failed`, `discarded`) |
-| `facet.job.exception` | attempt | job, queue, kind, reason |
-| `facet.job.retry` | attempt, wait (s) | job, queue |
-| `facet.cable.connect` / `facet.cable.disconnect` | - | channel (the socket's path on connect) |
-| `facet.cable.subscribe` | - | channel |
-| `facet.cable.message` | duration | channel, action |
-| `facet.cable.broadcast` | - | stream |
-| `facet.mailer.deliver` | duration | subject |
-| `facet.cache.hit` / `facet.cache.miss` | - | key |
-| `facet.render` | duration | template |
+| `rusp.request.start` | - | method, path |
+| `rusp.request.stop` | duration | method, path, route (`GET /posts/:id`), controller, action, status, status_class |
+| `rusp.request.exception` | - | kind (class), reason (filtered message), context |
+| `rusp.db.query` | duration, rows | sql, operation (`SELECT`, ...) |
+| `rusp.job.enqueue` | - | job, queue |
+| `rusp.job.start` | attempt | job, queue |
+| `rusp.job.stop` | duration, attempt | job, queue, result (`ok`, `retry`, `failed`, `discarded`) |
+| `rusp.job.exception` | attempt | job, queue, kind, reason |
+| `rusp.job.retry` | attempt, wait (s) | job, queue |
+| `rusp.cable.connect` / `rusp.cable.disconnect` | - | channel (the socket's path on connect) |
+| `rusp.cable.subscribe` | - | channel |
+| `rusp.cable.message` | duration | channel, action |
+| `rusp.cable.broadcast` | - | stream |
+| `rusp.mailer.deliver` | duration | subject |
+| `rusp.cache.hit` / `rusp.cache.miss` | - | key |
+| `rusp.render` | duration | template |
 
 App events are declared in `config/telemetry.rb` (`event "orders.placed"`)
 or created by the first `attach` that names them.
@@ -84,12 +84,12 @@ or created by the first `attach` that names them.
 ## Metrics (`config/telemetry.rb`)
 
 ```ruby
-Facet.telemetry do
+Rusp.telemetry do
   enabled true                 # default: development only
   sample_rate 0.1              # share of traces kept (errors and slow ones always are)
   slow_ms 500                  # "slow" request threshold
   dashboard true               # compile the dashboard into release builds
-  prometheus true              # GET /facet/metrics
+  prometheus true              # GET /rusp/metrics
   console every: 10            # summary line on stderr (worker 0)
   otlp "http://127.0.0.1:4318", service: "shop", every: 10
 
@@ -98,17 +98,17 @@ Facet.telemetry do
   sum          "orders.revenue", event: "orders.placed", measurement: :total, unit: "usd"
   last_value   "orders.last",    event: "orders.placed", measurement: :total
   summary      "orders.items",   event: "orders.placed", measurement: :items, tags: [:plan]
-  distribution "http.latency",   event: "facet.request.stop", measurement: :duration, unit: "ms", tags: [:route]
+  distribution "http.latency",   event: "rusp.request.stop", measurement: :duration, unit: "ms", tags: [:route]
 end
 ```
 
-`facet build` reads these lines (it does not run the file: Spinel has no
+`rusp build` reads these lines (it does not run the file: Spinel has no
 `eval`) and writes `build/telemetry.rb`: the settings, the event and metric
 tables, and one generated `case` per event that updates its metrics, for
 example
 
 ```ruby
-def self.facet_metric_dispatch(id, m, meta)
+def self.rusp_metric_dispatch(id, m, meta)
   case id
   when 1
     Telemetry.record_sample(5, "route=" + Telemetry.tag_value(meta, "route"), Telemetry.measurement(m, "duration"))
@@ -154,7 +154,7 @@ are counted as dropped).
 **W3C trace context.** An incoming `traceparent: 00-<trace id>-<span
 id>-<flags>` is honoured: the trace takes its id and records the caller's
 span as parent (read when the trace is kept, when a log line is written or
-when the request id or `traceparent` is asked for); `Facet::Telemetry.traceparent` gives the header to send
+when the request id or `traceparent` is asked for); `Rusp::Telemetry.traceparent` gives the header to send
 downstream. **Request ids:** the client's `X-Request-Id` (letters, digits,
 `_ - . :`, up to 60 characters) or else the trace id; every log line
 written while a request is being served carries it (`[id]` in text logs,
@@ -165,12 +165,12 @@ Each process keeps its newest 48 sampled traces and 32 error/slow ones.
 
 ## The dashboard
 
-`/facet/dashboard` (development, or configured access in production).
+`/rusp/dashboard` (development, or configured access in production).
 Pages, each updated once a second while open:
 
 | Page | Shows |
 |---|---|
-| Home | Facet and Spinel versions, uptime, environment, OS and load, binary size, every process (pid, state, uptime, RSS, CPU time and %, requests, 5xx, sockets, restarts, heartbeat), throughput and latency charts |
+| Home | Rusp and Spinel versions, uptime, environment, OS and load, binary size, every process (pid, state, uptime, RSS, CPU time and %, requests, 5xx, sockets, restarts, heartbeat), throughput and latency charts |
 | Metrics | windows 5 min / 15 min / 1 h (1 s points) and 24 h (1 min points): requests/s, p50/p95/p99 latency, 4xx/5xx per second, SQL/s; per-route table sortable by count, errors, time, p50/p95/p99, max; the app's metrics |
 | Requests | slow requests, failed requests, the most recent kept requests, each linked to its trace |
 | Traces | filter by route/path/name, status (errors, 2xx..5xx), kind (request, job, cable), minimum duration; detail = waterfall with nested spans |
@@ -182,9 +182,9 @@ Pages, each updated once a second while open:
 | Jobs | see below |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
-`Facet::Live` component on the dashboard's own cable endpoint
-(`/facet/dashboard/cable`); the assets are `lib/facet/assets/dashboard.css`,
-`dashboard.js` and `facet.js`, embedded in the binary. If the socket is
+`Rusp::Live` component on the dashboard's own cable endpoint
+(`/rusp/dashboard/cable`); the assets are `lib/rusp/assets/dashboard.css`,
+`dashboard.js` and `rusp.js`, embedded in the binary. If the socket is
 refused (an `ApplicationConnection#connect` that rejects anonymous sockets
 does, for example) `dashboard.js` falls back to fetching the page fragment
 every 2 seconds. The dashboard's own requests, scrapes and refreshes are
@@ -207,31 +207,31 @@ left out of the numbers it shows.
 * Recurring entries of `config/schedule.rb` with their next run, run count
   and last error.
 
-`GET /facet/jobs` (JSON: counts, queues, failed jobs, paused queues, the
-schedule) and its `POST /facet/jobs/:id/retry|discard` (JSON bodies only)
+`GET /rusp/jobs` (JSON: counts, queues, failed jobs, paused queues, the
+schedule) and its `POST /rusp/jobs/:id/retry|discard` (JSON bodies only)
 are the monitor's API. With the dashboard configured they are mounted with
 it and answer only to who may see the dashboard; without it they keep
-their old rule (development, or `FACET_JOBS_DASHBOARD=1`).
+their old rule (development, or `RUSP_JOBS_DASHBOARD=1`).
 
-The same primitives are in `Facet::Jobs`: `pause_queue`, `resume_queue`,
+The same primitives are in `Rusp::Jobs`: `pause_queue`, `resume_queue`,
 `paused_queues`, `retry_all_failed(queue = "")`,
 `discard_all_failed(queue = "")`, `list(state, queue, limit)`, `find(id)`,
 `queue_stats`, `done_per_minute(queue)`.
 
 ## Exporters
 
-**Prometheus** (`prometheus true` or `FACET_PROMETHEUS=1`): `GET
-/facet/metrics`, text format 0.0.4. Per process: RSS, CPU seconds,
-restarts, requests. Per route: `facet_http_requests_total`,
-`facet_http_request_errors_total{status_class}`,
-`facet_http_request_duration_seconds` (histogram, buckets at powers of two
+**Prometheus** (`prometheus true` or `RUSP_PROMETHEUS=1`): `GET
+/rusp/metrics`, text format 0.0.4. Per process: RSS, CPU seconds,
+restarts, requests. Per route: `rusp_http_requests_total`,
+`rusp_http_request_errors_total{status_class}`,
+`rusp_http_request_duration_seconds` (histogram, buckets at powers of two
 from 16 µs to 16.8 s). Totals: responses by status class, SQL statements
 and time, render time, jobs (enqueued, ok, failed, retries), WebSocket
 connections, subscriptions, messages, broadcasts, cache hits and misses,
 mails, uptime, versions. App metrics: counter → counter, sum → counter,
 last_value → gauge, summary → summary (0.5, 0.95, 0.99), distribution →
 histogram (powers-of-two buckets over the observed range). With
-`FACET_METRICS_TOKEN` set, scrapes need `Authorization: Bearer <token>`.
+`RUSP_METRICS_TOKEN` set, scrapes need `Authorization: Bearer <token>`.
 
 **Console** (`console every: 10`): worker 0 logs one line every 10 s:
 `telemetry: 1234.5 req/s, p50<=0.21ms p95<=0.80ms p99<=1.90ms (worst second), 5xx 0, 3.2 SQL/s`.
@@ -242,23 +242,23 @@ cumulative temporality), sent from the **job runner** (never from a
 request worker) every `every` seconds: the traces kept since the last
 export (spans with their parents, attributes `http.request.method`,
 `url.path`, `http.route`, `http.response.status_code`, `db.query.text`,
-`facet.request_id`) and the metrics above. It uses `facet/http_client`
-(Facet's own HTTP and TLS client), so only apps that configure `otlp` carry it; the
+`rusp.request_id`) and the metrics above. It uses `rusp/http_client`
+(Rusp's own HTTP and TLS client), so only apps that configure `otlp` carry it; the
 exporter needs the job runner, so an app with no database exports nothing
-(`facet doctor` says so).
+(`rusp doctor` says so).
 
 ## Security
 
 * **Off in production unless configured.** Release builds include the
   dashboard only with `dashboard true`; even then it answers 404 unless one
   of these is set, and then requires it:
-  * `Facet.dashboard authorize: ->(c) { ... }` (or a block): called with
+  * `Rusp.dashboard authorize: ->(c) { ... }` (or a block): called with
     the dashboard controller (`c.session`, `c.cookies`, `c.request`) on
     every request; false → 403. Several rules must all pass.
-  * HTTP basic auth: `Facet.dashboard username:, password:`, or
-    `FACET_DASHBOARD_USER` / `FACET_DASHBOARD_PASSWORD`, or `dashboard:
+  * HTTP basic auth: `Rusp.dashboard username:, password:`, or
+    `RUSP_DASHBOARD_USER` / `RUSP_DASHBOARD_PASSWORD`, or `dashboard:
     username:/password:` in the encrypted credentials.
-  * `FACET_DASHBOARD=0` turns it off everywhere, development included.
+  * `RUSP_DASHBOARD=0` turns it off everywhere, development included.
 * Every change (job retry/discard, bulk actions, queue pause/resume) is a
   POST with the session's CSRF token, and the page asks for confirmation.
   The live socket only mounts what a page the user was allowed to open
@@ -273,13 +273,13 @@ exporter needs the job runner, so an app with no database exports nothing
   runs over log lines (the dashboard's and, while telemetry is on, stderr),
   exception messages and backtraces, custom span names, cache keys, job
   arguments shown in the dashboard, and the `query` field of JSON request
-  logs. SQL is recorded only as fingerprints. `Facet::Telemetry.filter_secrets(s)`
+  logs. SQL is recorded only as fingerprints. `Rusp::Telemetry.filter_secrets(s)`
   is the filter, for your own logging.
 
 ## Overhead
 
 Measured with `bench/telemetry_run.rb` (through `bench/lock.sh`) on
-`examples/hello` built by `bin/facet build examples/hello/app.rb`, 4
+`examples/hello` built by `bin/rusp build examples/hello/app.rb`, 4
 workers, the Go load generator on the same machine (Apple M2, 8 cores,
 shared with other agents' work), 64 connections, 4 s cells, medians of 5
 interleaved rounds. "master" is the same app built from master (commit
@@ -351,7 +351,7 @@ copied raw and made valid UTF-8 only when read back.
 
 ## How it works
 
-* `lib/facet/telemetry/native.rb`: the C half, in its own `ffi_source`
+* `lib/rusp/telemetry/native.rb`: the C half, in its own `ffi_source`
   block. One `mmap(MAP_SHARED | MAP_ANON)` region created when telemetry
   is enabled in the master, before the supervisor forks: a header, then one
   ~2 MB slot per worker, one for the job runner, one for the master (pages
@@ -368,37 +368,37 @@ copied raw and made valid UTF-8 only when read back.
   (factor-2 buckets from 16 µs); per-route stats with a √2-step histogram;
   SQL fingerprints; app metric series; two trace rings; recent requests;
   log lines; error groups; WebSocket streams.
-* Readers (`TelemetryNative.facet_tm_*` dumps) merge all slots in C and
-  return text records; `lib/facet/telemetry/report.rb` parses them for the
+* Readers (`TelemetryNative.rusp_tm_*` dumps) merge all slots in C and
+  return text records; `lib/rusp/telemetry/report.rb` parses them for the
   dashboard and the exporters.
 
 Instrumentation points added to framework files (each one line, guarded
-by `$facet_telemetry`): `App#call` (start, stop), `App#dispatch` (route),
-`Controller#render_template` (render span), `Facet.log_error` (errors),
+by `$rusp_telemetry`): `App#call` (start, stop), `App#dispatch` (route),
+`Controller#render_template` (render span), `Rusp.log_error` (errors),
 `Logging.write` / `Logging.request_id` / `Logging.request` (log ring,
 request ids, filtering), `Supervisor#spawn` (slot), `EventLoop#tick`
 (process stats), `EventLoop#upgrade`, `#cable_subscribe_command` (confirm),
 `#cable_perform` (message traces), `#cable_drop`, `#cable_disconnected`,
 `#cable_subscribe`, `#cable_unsubscribe` (cable),
-`Facet.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
-`Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#facet_action`
+`Rusp.broadcast`, `MemoryCache#fetch`, `SqliteCache#fetch`,
+`Mailer.deliver`, `Jobs.push`, `Jobs.work_one` and `JobsController#rusp_action`
 (the dashboard's access rules). SQL: `DB.execute` is wrapped
-(`telemetry_db.rb`), as `facet/events` does, and the ORM's `DB.query` /
+(`telemetry_db.rb`), as `rusp/events` does, and the ORM's `DB.query` /
 `DB.value` report through `DB.sql_done` once telemetry sets
-`$facet_sql_watched` (`EventBus#refresh` keeps it set; `facet/events`
-publishes only while something listens, `$facet_sql_events`). Classes reopened (no edits to
-their files): `Route` (`facet_tm_id`), `Request` (`facet_tm_headers`,
-`facet_tm_detail`: read `@raw`, `@head_off`, `@head_len`,
+`$rusp_sql_watched` (`EventBus#refresh` keeps it set; `rusp/events`
+publishes only while something listens, `$rusp_sql_events`). Classes reopened (no edits to
+their files): `Route` (`rusp_tm_id`), `Request` (`rusp_tm_headers`,
+`rusp_tm_detail`: read `@raw`, `@head_off`, `@head_len`,
 `@request_method`, `@path`, `@query_string`), `Channel` / `LiveChannel`
-(`facet_tm_quiet?`), `JobsController` (`facet_dashboard_data`). The
-framework's controllers (`Facet::DashboardController`,
-`Facet::MetricsController`) carry hand-written `facet_action_id` /
-`facet_action` dispatch and register in `Facet::CONTROLLERS`.
+(`rusp_tm_quiet?`), `JobsController` (`rusp_dashboard_data`). The
+framework's controllers (`Rusp::DashboardController`,
+`Rusp::MetricsController`) carry hand-written `rusp_action_id` /
+`rusp_action` dispatch and register in `Rusp::CONTROLLERS`.
 
 ## Limits
 
-* Telemetry assumes Facet's default single-threaded workers; it is not
-  supported with `require "facet/server/threads"` (several event loops in one
+* Telemetry assumes Rusp's default single-threaded workers; it is not
+  supported with `require "rusp/server/threads"` (several event loops in one
   process would share one slot).
 * The shared region is per server generation: a SIGHUP reload (re-exec)
   starts from zero.
