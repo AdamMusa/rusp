@@ -72,7 +72,8 @@ KEEP = [
   "\\bformerly (?:called |named |known as )?Facet\\b",   # README's note on the old name
   "\\b(?:[Ff]acet(?:s|ed|ing)|FACETS)\\b",               # English words, standing alone
   "\"facet-secret\"",                                    # HMAC key of a fixed test vector (test/unit/crypto_test.rb)
-  "\"facet signature test\""                             # message signed by OpenSSL in a fixed test vector (same file)
+  "\"facet signature test\"",                            # message signed by OpenSSL in a fixed test vector (same file)
+  "\"Facet RSA known-answer test\""                      # message of the RSA known-answer vectors (test/unit/rsa_test.rb)
 ].freeze
 TOKEN = Regexp.new((KEEP + %w[facet Facet FACET]).join("|"))
 NAME = { "facet" => "rusp", "Facet" => "Rusp", "FACET" => "RUSP" }.freeze
