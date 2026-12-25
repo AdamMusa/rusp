@@ -72,7 +72,7 @@ def tree(pid)
 end
 
 def stat(pids)
-  `#{File.join(BIN, "pidstat")} #{pids.join(" ")}`.split.map(&:to_i)
+  IO.popen([File.join(BIN, "pidstat"), *pids.map(&:to_s)], &:read).split.map(&:to_i)
 end
 
 def wait_sockets(limit)
