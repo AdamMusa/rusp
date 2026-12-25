@@ -478,6 +478,58 @@ eight-worker measurements of December 23 showed.
 socket moves, that an oversized upgrade stays put and that the
 WebSocket workers are kept while sockets are open.
 
+### Open question for a quiet machine: what spreading costs the fan-out
+
+Spread over four workers, a delivery costs 12-31% more instructions than
+with every socket on one worker (64 in flight: 2,391-2,580 against
+1,966-2,155), and the 64-in-flight cell lost up to 29% of its
+deliveries/s. Two explanations fit, and the measurements so far (load
+average 95-330) cannot tell them apart:
+
+1. **Fewer joins.** Each worker's pass sees fewer broadcasts, so fewer
+   of them are concatenated into one write per socket (`ws_share`), and
+   a delivery costs more `sendto` calls. A coalescing window on the
+   receiving workers (200 or 500 µs) should have raised the joins; it
+   moved nothing beyond the noise, which argues against this one.
+2. **Kernel contention (the working hypothesis).** A `sendto` on a
+   loopback socket runs the receiver's TCP input in the sender's thread;
+   four workers doing that at once contend on the kernel's socket and
+   interface locks and spin, which retires instructions without doing
+   more work. The eight-worker measurements of 2026-12-23 showed the
+   same shape: a delivery cost four times the kernel time with eight
+   workers that it did with one.
+
+How to tell, on a quiet machine (load average under 2), with the same
+`RUSPS="spread=build/wsbench,one=build/wsbench RUSP_WS_WORKERS=1"` rounds
+of `bench/ws_rounds.rb -only Rusp`, cells `fan1000` and `fan1000w`:
+
+* **Write syscalls per delivery, per worker.** Count each worker's
+  `sendto`/`write` calls over a cell (`sudo dtrace -n
+  'syscall::sendto:entry,syscall::write:entry /execname == "wsbench"/
+  { @[pid] = count(); }'`) and divide by its deliveries. Equal for
+  spread and one worker: joins are not the cause (rules out 1). Higher
+  for spread by about the instruction gap: 1 is the cause, and the fix
+  is batching across passes.
+* **Kernel time per syscall.** With the counts equal, compare the time
+  inside each `sendto` (`syscall::sendto:entry/return` with
+  `vtimestamp` deltas, quantized per worker), or the system share of
+  each worker's CPU (`proc_pid_rusage` user against system, as
+  `bench/bin/pidstat` reads them). More kernel time per call with four
+  writers than with one, at equal call counts: contention confirmed.
+* **Where the kernel spends it.** `sudo dtrace -n 'profile-997 /execname
+  == "wsbench"/ { @[stack()] = count(); }'` during a spread cell: lock
+  spinning (`lck_mtx_lock_spin*`, `lck_rw_lock_*`) high in the stacks
+  under `sendto` names the lock. (`sample` cannot see kernel frames, and
+  the earlier profiles in this document are user-space only.)
+* **A control without loopback.** The same rounds with the load
+  generator on a second machine over the network: if spreading stops
+  costing instructions there, the contention is in the loopback path,
+  which a deployment does not have.
+
+If contention is confirmed, the levers are fewer concurrent writers for
+a broadcast (spreading over two workers instead of four, or putting the
+subscribers of one stream on fewer workers), not anything in user space.
+
 ## What still loses, and why
 
 As of round 4 (2026-12-25):
