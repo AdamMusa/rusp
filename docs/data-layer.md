@@ -3,7 +3,7 @@
 Rusp's ORM runs on SQLite, PostgreSQL or MySQL: models, queries, associations,
 validations, callbacks and migrations are plain Ruby classes
 (`class Post < ApplicationRecord`, `class ApplicationRecord <
-ActiveRecord::Base`, `class CreatePosts < ActiveRecord::Migration[8.0]`,
+ActiveRecord::Base`, `class CreatePosts < ActiveRecord::Migration`,
 `rescue ActiveRecord::RecordNotFound`; `ActiveRecord::Base` and the names beside it are
 aliases of Rusp's own classes).
 `examples/parity` is an app covering the API, checked by
@@ -35,7 +35,7 @@ does the model DSL's metaprogramming at build time, as plain Ruby:
   `select("... AS alias")`, `case` dispatches for callbacks, conditions
   and virtual writers, and the model registry
   (`Rusp::MODEL_CLASSES["Post"] = Post`);
-* it rewrites `ActiveRecord::Migration[8.0]` classes into `build/migrate`
+* it rewrites `ActiveRecord::Migration` classes (a version tag such as `[8.0]` is accepted and ignored) into `build/migrate`
   (registered with the version from the file name) and compiles
   `db/schema.rb` in, for `db:schema:load`;
 * it refuses runtime metaprogramming in app code (`send` with a computed
@@ -755,7 +755,7 @@ Migrations are written as classes, one class per file named
 `<version>_<name>.rb`:
 
 ```ruby
-class CreateBooks < ActiveRecord::Migration[8.0]
+class CreateBooks < ActiveRecord::Migration
   def change
     create_table :books do |t|
       t.string :title, null: false, limit: 120
@@ -896,13 +896,12 @@ the API works as listed (on SQLite); notes give the limits.
 | | Options `on:`, `if:`, `unless:`, `allow_nil:`, `allow_blank:`, `strict:`, `message:` (String/Symbol with `%{value}`, `%{count}`, `%{attribute}`) | Done | `message:` as a Proc is not supported. |
 | | `errors.add/[]/messages/details/full_messages/full_messages_for/where/of_kind?/added?/each/delete/import/merge!/to_hash`, I18n (`activerecord.errors.models...`, `activerecord.attributes...`, `errors.format`) | Done | `errors.messages`/`details` are keyed as the attributes were declared (Symbols); `errors.to_h` keeps Rusp's String keys. |
 | Transactions | `transaction` (`requires_new:`), `ActiveRecord::Rollback`, savepoints, `after_commit`/`after_rollback`, optimistic locking (`lock_version`, `StaleObjectError`) | Done | `isolation:` is ignored (SQLite is serializable). |
-| Migrations | `class X < ActiveRecord::Migration[8.0]` with `change`, `up`/`down`, `reversible`, `revert` (block or migration); `create_table` (`id:`, `primary_key:`, `force:`), every column type and `null`/`default` (incl. SQL lambdas)/`limit`/`index:`/`unique:`/`collation:`, `t.references` (`polymorphic:`, `foreign_key:`), `t.timestamps`, `t.index`, `t.check_constraint`, `t.virtual` (generated columns), `change_table` (`t.remove/rename/change/...`), `add/remove/rename_column`, `add/remove/rename_index` (`where:`), `add/remove_reference`, `add/remove_timestamps`, `add/remove_foreign_key`, `add/remove_check_constraint`, `change_column(_default/_null)`, `create/drop_join_table`, `rename_table`, `execute`, `say_with_time` | Done | `comment:`/`precision:`/`scale:` are accepted and ignored (SQLite); decimals are REAL (Float). |
+| Migrations | `class X < ActiveRecord::Migration` with `change`, `up`/`down`, `reversible`, `revert` (block or migration); `create_table` (`id:`, `primary_key:`, `force:`), every column type and `null`/`default` (incl. SQL lambdas)/`limit`/`index:`/`unique:`/`collation:`, `t.references` (`polymorphic:`, `foreign_key:`), `t.timestamps`, `t.index`, `t.check_constraint`, `t.virtual` (generated columns), `change_table` (`t.remove/rename/change/...`), `add/remove/rename_column`, `add/remove/rename_index` (`where:`), `add/remove_reference`, `add/remove_timestamps`, `add/remove_foreign_key`, `add/remove_check_constraint`, `change_column(_default/_null)`, `create/drop_join_table`, `rename_table`, `execute`, `say_with_time` | Done | `comment:`/`precision:`/`scale:` are accepted and ignored (SQLite); decimals are REAL (Float). |
 | | `db:migrate` (`VERSION=`), `db:rollback` (`STEP=`), `db:migrate:redo`, `db:migrate:up/down VERSION=`, `db:migrate:status`, `db:schema:dump` (`db/schema.rb`, and `db/schema.sql`), `db:schema:load`, `db:structure:dump`, `db:seed`, `db:setup`, `db:reset`, `db:version` | Done | `db:schema:load` loads the `db/schema.rb` that was compiled into the binary (run `rusp build` after dumping). |
 | Errors | `RecordNotFound`, `RecordInvalid` (`#record`), `RecordNotSaved`, `RecordNotDestroyed`, `RecordNotUnique`, `NotNullViolation`, `InvalidForeignKey`, `CheckViolation`, `StatementInvalid`, `StaleObjectError`, `ReadOnlyRecord`, `StrictLoadingViolationError`, `AssociationTypeMismatch`, `DeleteRestrictionError`, `SoleRecordExceeded`, `UnknownAttributeError`, `NestedAttributes::TooManyRecords`, `ActiveModel::StrictValidationFailed`, `ActiveRecord::Rollback` | Done | Every `ActiveRecord::Name` constant is an alias of a `Rusp::*` class. A UNIQUE violation during `save` raises `RecordNotUnique`. |
 | Connection | `ActiveRecord::Base.connection.execute/exec_query/select_value/select_values/select_rows/select_one/quote/tables/table_exists?/transaction` | Done | A thin adapter over `Rusp::DB`. |
 | Core extensions | `blank?`, `present?`, `presence`, `squish`, `5.minutes`/`1.hour`/... | Done | Loaded only when app code uses them (reopening core classes widens every dynamic call). |
 
-<a id="differences-from-active-record"></a>
 
 ## Limits of the data layer
 

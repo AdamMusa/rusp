@@ -18,7 +18,7 @@ bench/crud/work-*.sqlite3*
 # Basecamp Campfire ports and the verification harness, cloned by hand (bench/campfire/README.md)
 bench/campfire-ports/
 
-# Competitor implementations (C, Go, Rust, Bun, Node, Phoenix) used by the benchmark
+# Competitor implementations (C, Go, Rust, Bun, Node, Phoenix) and the Go load generators used by the benchmark
 # harnesses. They are kept in the main checkout only and never published;
 # bench/rivals.rb and bench/build.sh find them from any worktree.
 bench/page-phoenix/
@@ -46,3 +46,10 @@ bench/c-ws/
 bench/page-c/
 bench/bun-runtime/
 bench/bun-hello/
+bench/loadgen/
+bench/wsload/
+bench/crudload/
+
+# Local tools, not published: the Facet->Rusp rename and the comment cleanup (their tables quote the old text).
+script/strip_framework_comparisons.rb
+script/rename_to_rusp.rb

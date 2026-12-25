@@ -1,5 +1,5 @@
 # change_table, check constraints, a generated column, reversible and up/down.
-class SchemaFeatures < ActiveRecord::Migration[8.0]
+class SchemaFeatures < ActiveRecord::Migration
   def change
     change_table :authors do |t|
       t.string :nickname
