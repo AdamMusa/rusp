@@ -469,6 +469,70 @@ the new worker faults its pages in and opens SQLite while competing for
 the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
 to checkpoint the WAL.
 
+### 10. Round 4: the db: commands in a binary of their own
+
+A release build of a database app (`rusp build`, one database) is now two
+binaries:
+
+* `bin/<app>-tasks`: the whole program as before, with the migration
+  classes, `db/schema.rb` and the `db:` commands.
+* `bin/<app>`: the server, compiled from `build/main_server.rb` (the same
+  program without those) with `-D RUSP_DB_TASKS=false`.
+
+What the server does instead:
+
+* For any `db:` command (`bin/<app> db:migrate`, `db:rollback`, `db:seed`,
+  `db:migrate:status`, `db:schema:dump`, ...), it execs
+  `bin/<app>-tasks` with the same arguments.
+* At boot (the setup child or worker 0), it compares the applied versions
+  with the migration versions compiled into it, plus the framework parts'
+  own migrations. When one is pending, it runs `bin/<app>-tasks db:migrate`
+  and waits for it.
+* It finds the tasks binary beside `$0`, or on `PATH` when started by name
+  (a container's `CMD`). If the tasks binary is missing and migrations are
+  pending, boot fails with an error naming it.
+
+`RUSP_TASKS_BINARY=0` keeps the single binary. Development builds are
+unchanged, and the generated Dockerfile ships both binaries.
+
+| bytes | one binary (= bin/<app>-tasks) | bin/<app> | |
+|---|--:|--:|--:|
+| page | 7,026,936 | 6,613,736 | -413 KB (-5.9%) |
+| CRUD | 7,059,904 | 6,646,744 | -413 KB (-5.9%) |
+
+The cut is larger than the ~250 KB of migration symbols counted in
+section 9: the migration DSL, the table builder, schema dump and load,
+the seeds and the `db:` dispatch take their helpers with them. A release
+build compiles twice, so `rusp build` takes about twice as long.
+
+### 11. Round 4: worker 0 stops after a long idle spell
+
+With the default on-demand pool (`RUSP_MIN_WORKERS` unset), worker 0 now
+retires too, once it has held no connection and answered nothing for
+`RUSP_WORKER0_IDLE_S` seconds. The default is 300; 0 keeps worker 0, and
+an explicit `RUSP_MIN_WORKERS` keeps its workers as before. A server
+nobody uses is then the master alone, and the next connection forks
+worker 0. The master also clears the worker-0 database-setup flag once
+worker 0 is on the board, so a worker 0 forked again goes straight to its
+event loop. That is the main reason the p99 below is lower than the
+`RUSP_MIN_WORKERS=0` row of round 3, where every new worker 0 checked the
+migrations again.
+
+Measured under bench/lock.sh with `RUSP_WORKER0_IDLE_S=2` (to keep each
+spell short), 30 spells each, at a load average of 270-350:
+
+| | idle, retired / kept | first request p50, retired / kept | p99, retired / kept |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.3 MB | 3.31 / 0.58 ms | 4.4 / 1.4 ms |
+| page | 2.4 / 5.1 MB | 5.31 / 1.06 ms | 10.2 / 1.7 ms |
+| CRUD | 3.0 / 5.1 MB | 5.73 / 0.82 ms | 63.9 / 3.1 ms |
+
+Rust's hello server idles at 2.7 MB. A retired Rusp hello or page server
+is below that; CRUD's master keeps SQLite open for the WAL checkpoints,
+which costs 0.7 MB. Only the first request after five quiet minutes pays
+the fork: 3-5 ms at the median on this loaded machine, under 3 ms when
+it is quiet (section 9).
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
