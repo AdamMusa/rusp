@@ -158,8 +158,7 @@ end
 # `/* */`, `#` in shell and YAML; Markdown is prose, every line of it. A
 # name on a code line (an alias constant, a protocol string, a fixture) is
 # allowed only by an entry of test/framework_comparison_allowlist.txt, each
-# with its reason. script/strip_framework_comparisons.rb rewrites the old
-# comments.
+# with its reason.
 module FrameworkComparisons
   ALLOWLIST = File.join(ROOT, "test/framework_comparison_allowlist.txt")
   WORDS = %w[

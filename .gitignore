@@ -49,3 +49,6 @@ bench/bun-hello/
 bench/loadgen/
 bench/wsload/
 bench/crudload/
+
+# Local tool: its exact-text table quotes the old comments it replaces, so it is not published.
+script/strip_framework_comparisons.rb
