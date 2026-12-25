@@ -12,6 +12,12 @@ BIN="${RUSP_CAMPFIRE_BIN:-$ROOT/examples/campfire/bin/campfire}"
 export CAMPFIRE_STORAGE_PATH="$DATA"
 export RUSP_ENV=production
 export RUSP_WORKERS="${RUSP_WORKERS:-$BENCH_CPUS}"
+# Temporary: elastic WebSocket placement concentrates the cable clients on
+# one or two workers and drops sockets under the 1,000-client cable phase
+# (ready 1000, failed 52-597 per round with elastic on; 0 with it off, with
+# or without worker recycling). Remove this line when WebSocket placement
+# lands. Results taken with it are labelled "RUSP_ELASTIC=0".
+export RUSP_ELASTIC="${RUSP_ELASTIC:-0}"
 export PORT="$PORT"
 export HOST="${RUSP_HOST:-127.0.0.1}"
 cd "$DATA"
