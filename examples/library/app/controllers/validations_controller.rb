@@ -1,4 +1,4 @@
-# POST /validate: Rusp::Validator on raw params, Laravel style.
+# POST /validate: Rusp::Validator on raw params.
 class ValidationsController < ApplicationController
   skip_forgery_protection
 

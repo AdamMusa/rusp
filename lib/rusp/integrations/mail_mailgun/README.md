@@ -1,6 +1,6 @@
 # rusp-mail_mailgun: Mailgun
 
-Mailgun as a mail delivery method (Action Mailer's `delivery_method`).
+Mailgun as a mail delivery method (`Rusp.mail_delivery`).
 It also provides the provider's inbound email webhook for mailboxes.
 
 ```ruby

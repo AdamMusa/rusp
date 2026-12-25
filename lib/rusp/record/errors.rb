@@ -1,5 +1,5 @@
-# The data layer's exceptions, named as Active Record names them (the
-# ActiveRecord::* constants in rusp/active_record are aliases of these).
+# The data layer's exceptions (rusp/active_record aliases each one, e.g.
+# ActiveRecord::RecordNotFound is Rusp::RecordNotFound).
 #
 #   Rusp::RecordNotFound            ActiveRecord::RecordNotFound (a 404 when it escapes a controller)
 #   Rusp::RecordInvalid             save!/create! on an invalid record (#record)

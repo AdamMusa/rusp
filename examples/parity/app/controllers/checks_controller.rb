@@ -1,4 +1,4 @@
-# GET /checks/:name runs one Active Record parity scenario
+# GET /checks/:name runs one data-layer parity scenario
 # (app/helpers/parity_checks.rb) and renders what it observed as JSON.
 class ChecksController < ApplicationController
   def index

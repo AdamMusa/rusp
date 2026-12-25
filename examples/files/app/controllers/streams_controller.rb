@@ -61,7 +61,7 @@ class StreamsController < ApplicationController
     File.open(File.join(ENV["TMPDIR"] || "/tmp", "live_ensure.log"), "a") { |f| f.write("closed #{params[:tag]}\n") }
   end
 
-  # Rails 7.1's send_stream.
+  # send_stream: a download written in chunks.
   def export
     send_stream(filename: "export.csv") do |stream|
       stream.write("id,name\n")

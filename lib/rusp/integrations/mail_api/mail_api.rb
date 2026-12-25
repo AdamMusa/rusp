@@ -1,6 +1,5 @@
-# Mail delivery through a provider's HTTP API (Action Mailer's
-# delivery_method with the postmark-rails / resend / sendgrid /
-# mailgun / aws-sdk-sesv2 gems), over Rusp::HTTP and Rusp's own TLS:
+# Mail delivery through a provider's HTTP API (Postmark, Resend,
+# SendGrid, Mailgun, Amazon SES v2), over Rusp::HTTP and Rusp's own TLS:
 #
 # The helpers the mail_* integrations share (options, addresses, the POST);
 # each provider is its own integration that registers a Rusp::DeliveryMethod.

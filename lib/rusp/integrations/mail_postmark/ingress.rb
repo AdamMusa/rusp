@@ -1,7 +1,7 @@
-# Action Mailbox's Postmark ingress: Postmark's inbound webhook POSTs JSON
+# The Postmark mailbox ingress: Postmark's inbound webhook POSTs JSON
 # to /rusp/mailbox/postmark/inbound_emails. Turn on "Include raw email
 # content in JSON payload": the message is taken from `RawEmail`. Postmark
-# does not sign inbound webhooks; as in Rails, the URL carries HTTP Basic
+# does not sign inbound webhooks, so the URL carries HTTP Basic
 # credentials (https://actionmailbox:PASSWORD@host/rusp/mailbox/postmark/inbound_emails),
 # checked in constant time against RUSP_MAILBOX_PASSWORD.
 #

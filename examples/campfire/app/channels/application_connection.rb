@@ -1,4 +1,4 @@
-# ApplicationCable::Connection: the session_token cookie (Rails-signed)
+# ApplicationCable::Connection: the session_token cookie (signed in the original app's cookie format)
 # names a session; its user is the connection's.
 class ApplicationConnection < Rusp::CableConnection
   def connect

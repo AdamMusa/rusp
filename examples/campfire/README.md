@@ -3,17 +3,17 @@
 Basecamp's [ONCE Campfire](https://github.com/basecamp/once-campfire) (group chat: rooms, direct
 pings, rich-text messages, boosts, mentions, attachments, search, bots and webhooks, unread
 tracking, presence and typing over WebSockets) rebuilt as a Rusp app, against the same
-database, files and sessions as the Rails app and Basecamp's ports:
+database, files and sessions as the original Campfire app and Basecamp's ports:
 
 - **Data**: once-campfire's SQLite schema (90b3300), table for table; the one migration
-  carries Rails' version numbers, so either app opens the other's database.
-  `CAMPFIRE_STORAGE_PATH` (default `storage`) holds `db/production.sqlite3` and Active
-  Storage's Disk files in `files/`.
+  carries the original app's schema version numbers, so either app opens the other's database.
+  `CAMPFIRE_STORAGE_PATH` (default `storage`) holds `db/production.sqlite3` and the
+  blob files (one per `active_storage_blobs` row) in `files/`.
 - **Tokens**: `Rusp::RailsCompat.enable!("campfire")` makes signed cookies, signed ids,
-  GlobalIDs and Turbo stream names Rails' own, so a `session_token` cookie, avatar URL,
-  transfer link or mention made by the Rails app works here and back (same
+  GlobalIDs and Turbo stream names in the original app's formats, so a `session_token` cookie,
+  avatar URL, transfer link or mention made by the original app works here and back (same
   `SECRET_KEY_BASE`).
-- **Frontend**: the Rails app's (Turbo, Stimulus, Lexxy, Action Cable client), see
+- **Frontend**: the original app's (Turbo, Stimulus, Lexxy, WebSocket client), see
   `frontend/README.md`.
 - **Speed**: authentication and membership are checked on every request; the room page, a
   page of messages, the sidebar and search results come from `Rusp::PageCache` (whole

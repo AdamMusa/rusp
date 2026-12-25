@@ -68,7 +68,7 @@ memory-unsafe and must check every length they are given.
 
 * `RUSP_ENV=test`: a fixed test secret.
 * `RUSP_ENV=development`: a random secret kept in
-  `tmp/development_secret.txt` (mode 600), as Rails does.
+  `tmp/development_secret.txt` (mode 600).
 * anything else, an unset `RUSP_ENV` included: a random secret made once
   in the master before the workers fork, with a warning in the log.
   (Earlier versions used the public development secret whenever
@@ -114,7 +114,7 @@ Content-Type could add header lines or end the head. A multipart part's
 Content-Type is kept only when it is a plain media type
 (`Multipart.media_type?`), since storage serves it back.
 
-### WebSockets (Action Cable)
+### WebSockets (cable)
 
 * **Origin** (cross-site WebSocket hijacking): the handshake is refused
   with 403 when the browser's `Origin` is not the request's own host, an
@@ -162,7 +162,7 @@ their address and step around `rate_limit`.
   tables probe linearly, so keys that collide are cheap to compute offline
   and each costs a walk of the whole cluster. Every place request data
   becomes a Hash is bounded: `RUSP_MAX_PARAMS` (1000) parameters per
-  request (query + form or JSON body, as PHP's max_input_vars), JSON from
+  request (query + form or JSON body), JSON from
   clients (`JSON.parse_untrusted`: request bodies, WebSocket commands) at
   most 1000 members per object and `RUSP_MAX_JSON_KEYS` (10000) in all,
   100 header fields, 256 cookies, 128 multipart parts; the WebSocket fast
@@ -185,7 +185,7 @@ every field the client sent -- `admin`, `id`, the STI `type`.
 ### CSRF
 
 On by default for every controller since this audit (it used to need
-`protect_from_forgery`), as in Rails, Laravel and Phoenix; APIs that
+`protect_from_forgery`); APIs that
 authenticate with tokens say `skip_forgery_protection`. Strategies:
 `:token` (default: the session's token in `authenticity_token` or
 `X-CSRF-Token`, compared in constant time), `:header_only` (Sec-Fetch-Site,
@@ -284,14 +284,13 @@ loaded machine where CPU time is not):
   helpers return `SafeString`; `SafeString#+` escapes its argument.
 * **JSON is HTML-safe**: every JSON string Rusp writes (`render json:`,
   `to_json`, `JSON.generate`, cable frames) escapes `<`, `>`, `&` as
-  `< > &` and U+2028/U+2029, as Rails' to_json does, so
+  `< > &` and U+2028/U+2029, so
   `<script>var d = <%== @post.to_json %></script>` cannot be closed by a
   `</script>` in the data. `json_escape(s)` does the same for JSON from
   elsewhere.
 * `link_to`, the block form and `button_to` turn `javascript:`,
   `vbscript:` and `data:` URLs into `#` (whitespace and control bytes
-  inside the scheme are ignored, as browsers do). Rails leaves this to the
-  app; Phoenix refuses it too.
+  inside the scheme are ignored, as browsers do).
 * `button_to confirm:` writes the message as a JSON string literal inside
   the handler: HTML escaping alone let `');alert(1);('` out, since the
   browser decodes `&#39;` before running the handler.
@@ -361,8 +360,8 @@ request; shared-memory ring indexes are masked with the ring size.
   `limit`/`offset` are integers; LIKE patterns from `search`/admin are
   escaped.
 * **`order` / `pluck` with a String** accept column names only (with
-  ASC/DESC and NULLS FIRST/LAST, optionally table-qualified), as Rails
-  6.1+: anything else raises `Rusp::UnknownAttributeReference`.
+  ASC/DESC and NULLS FIRST/LAST, optionally table-qualified):
+  anything else raises `Rusp::UnknownAttributeReference`.
   `Arel.sql("LOWER(title)")` / `Rusp.sql(...)` vouch for trusted SQL.
   Before, `order(params[:sort])` was an injection point.
 * **No stacked statements** from queries a Relation builds: PostgreSQL
@@ -395,7 +394,7 @@ request; shared-memory ring indexes are masked with the ring size.
   as associated data and an expiry enforced inside the payload; keys come
   from HKDF-SHA256 of the secret; `SECRET_KEY_BASE_FALLBACKS` rotates.
 * **Signed cookies** now MAC `name=value` with a key derived for that
-  purpose (Rails' cookie metadata). The MAC used to cover the value alone,
+  purpose (cookie metadata: the cookie's name is the purpose). The MAC used to cover the value alone,
   keyed by the raw secret, so a value signed for one cookie (perhaps one
   holding user input) was valid under any other name. The legacy
   pre-encryption session format, whose MAC bound no name, is no longer
@@ -411,7 +410,7 @@ in a query string, a form body, a multipart part's headers or a
 `filename*`, or a cookie made String methods raise `ArgumentError` deep in
 request handling -- a 500 (and an error log line) for any client that
 sent one. Query and form parameters that do not decode to UTF-8 are now a
-400 (as Rails), multipart headers and fields likewise, an undecodable
+400, multipart headers and fields likewise, an undecodable
 `filename*` falls back to `filename`, and such cookies are ignored.
 
 Also found by the long fuzzer run: an `Accept` header with an absurd
@@ -472,7 +471,7 @@ pads before freeing them.
 * `test/fuzz/parsers.rb` (in process, compiled by Spinel): mutation
   fuzzing of the request parser (with the C head scanners and HttpGuard),
   JSON, multipart, query strings, cookie jars and the signed/encrypted
-  cookie readers, the Action Cable scanner and unmasking; and of the
+  cookie readers, the cable message scanner and unmasking; and of the
   PostgreSQL and MySQL protocol readers against fake servers that answer
   with mutated transcripts. Only the errors a caller handles may escape.
   `--asan` compiles the driver's C with `-fsanitize=address,undefined`
@@ -486,8 +485,8 @@ pads before freeing them.
 
 Every response carries (one precomputed string, no per-request work):
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
-`Referrer-Policy: strict-origin-when-cross-origin` (as Rails), and, beyond
-Rails' defaults, a baseline `Content-Security-Policy: base-uri 'self';
+`Referrer-Policy: strict-origin-when-cross-origin`, and a baseline
+`Content-Security-Policy: base-uri 'self';
 object-src 'none'` (it cannot break a page's own scripts or styles; it
 stops `<base>` injection and plugin content) and `Permissions-Policy:
 camera=(), microphone=(), geolocation=()`.
@@ -495,7 +494,7 @@ camera=(), microphone=(), geolocation=()`.
 `Strict-Transport-Security: max-age=63072000; includeSubDomains` and makes
 the session cookie Secure.
 
-Rails' DSL (`lib/rusp/security/csp.rb`):
+A per-app policy, as a string or through the CSP DSL (`lib/rusp/security/csp.rb`):
 
 ```ruby
 Rusp.content_security_policy do |p|
@@ -544,11 +543,11 @@ checks; RSA public exponents must be odd and at most 2^33.
 
 bcrypt at cost 12 (`RUSP_BCRYPT_COST`), 16-byte salts from the OS CSPRNG,
 constant-time comparison; `has_secure_password` refuses passwords over 72
-bytes (bcrypt ignores the rest), as Rails 7.1. `Rusp::BCrypt.dummy_verify`
+bytes (bcrypt ignores the rest). `Rusp::BCrypt.dummy_verify`
 spends a bcrypt and answers false: the generated sessions controllers (and
 the examples) call it when no account matches, so a login for an unknown
 email takes as long as a wrong password and timing does not reveal which
-emails have accounts (Rails' `authenticate_by`). A digest-less account
+emails have accounts (`authenticate_by` does the same). A digest-less account
 costs a bcrypt too. Generated login actions are rate limited.
 `SecureRandom` reads `arc4random_buf` (macOS/BSD) or `getrandom(2)`.
 
@@ -600,14 +599,14 @@ Reviewed against the defaults above; what each one does about them:
 | S3 (SigV4, presigned URLs) | Expiry clamped to 1 s..7 days; storage redirects sign for the remaining life of Rusp's own token (at least 60 s); the secret key is used only inside the HMAC chain and never formatted into errors or logs; requests do not follow redirects. **Hardened:** `signature` joins the log filter words, so `X-Amz-Signature=` and `signature=` values never reach a log line. |
 | Maintenance mode | The bypass cookie is HMAC(secret_key_base, "maintenance\|" + secret), compared in constant time; a forged cookie is a 503. **Fixed:** the cookie lacked `Secure` under HTTPS or `RUSP_FORCE_SSL`; the secret path is compared in constant time. The path itself is by design a yes/no answer for one guess, so pick a long random `--secret` (it may also appear in the request log line of the visit). |
 | `features:enable`, `down`/`up` | CLI only (`bin/<app>` arguments and a file next to the server); no route reaches them. |
-| Middleware (`Rusp.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, like Rack middleware; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
+| Middleware (`Rusp.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, for every request; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
 | `/openapi.json` | Served only when the app calls `Rusp.openapi`, in every environment (it describes what the API already exposes); columns named like digests, passwords, secrets, tokens and `otp_*` are left out. Leave it out of production configs if the API is private. |
 | Streamed reads (master bc12859: `Relation#to_json_with`, streamed template loops) | A streamed loop is generated only for `<%= %>` output lines (`Rusp.out_into`); `<%==`, `raw` blocks or any other line keep the loop as written. Cells go through the same writers as the ERB path: `rusp_html_append` for TEXT (the escaper `Rusp.out_into` uses), decimal for integers, nothing for NULL, and FLOAT/BLOB (a String with a NUL is stored as a BLOB) through `Rusp.out_into` itself; slices are taken only on ASCII cells, then escaped. `to_json_with` writes TEXT through `rusp_json_str_append`, the same `< > &` U+2028/2029 escaping as `JSON.generate`. Tests: hostile names, descriptions and slices in `/catalog` (views test), and a `</script>` title through streamed JSON (parity test). |
 | `Rusp::SystemTest`, factories | Required only by `rusp test`'s generated `build/test_main.rb`; `rusp build` never loads `lib/rusp/testing` or `test/factories`, and production binaries contain neither. |
 
-Lower-risk notes: sign-in is limited per IP (10 per 3 minutes) as in
-Rails 8, not per account (Laravel's `email|ip` key); the OAuth start is a
-GET link (OmniAuth requires POST since CVE-2015-9284, Socialite does not),
+Lower-risk notes: sign-in is limited per IP (10 per 3 minutes), not per
+account or per email-and-IP pair; the OAuth start is a
+GET link (not a POST, the CVE-2015-9284 mitigation some OAuth clients apply),
 which at worst starts a flow for the victim's own provider account;
 `Rusp.throttled?` shares counts between workers only when the table exists
 before they fork, which any `rate_limit` declaration ensures.
