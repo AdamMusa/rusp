@@ -72,7 +72,7 @@ module Guides
   ALL = [
     Guide.new("introduction", "Introduction", "Getting started",
               "What Rusp is: concurrent, fault tolerant, real time, one native binary.",
-              ["README.md#About Rusp", "README.md#Status"],
+              ["introduction.md"],
               "Rusp is the Rails you already know: models, controllers, views, routes, migrations, jobs, " \
               "mailers and channels, written the way you write them today and compiled by Spinel into one native binary."),
     Guide.new("coming-from-rails", "Coming from Rails", "Getting started",
@@ -101,7 +101,7 @@ module Guides
               ["app-services.md"]),
     Guide.new("channels-and-presence", "Channels and presence", "Real time",
               "WebSocket channels on the Action Cable protocol, broadcasts across workers and servers, presence.",
-              ["README.md#Real time", "views-and-frontend.md#WebSocket channels",
+              ["introduction.md#Real time", "views-and-frontend.md#WebSocket channels",
                "app-services.md#Broadcasts across servers (database adapter)",
                "app-services.md#Presence", "api.md#WebSockets and the SPA"],
               "Rails-style channels (subscribed, stream_from, transmit, broadcast) over the Action Cable wire " \
@@ -231,13 +231,17 @@ module Guides
     out.pop
     cur = +""
     inside = false
+    indent = 0 # a fence inside a list item is indented; so is its code
     section(source(file), heading).split("\n").each do |line|
       if line.lstrip.start_with?("```")
         out << cur if inside
         cur = +""
         inside = !inside
+        indent = line.length - line.lstrip.length
       elsif inside
-        cur << line << "\n"
+        k = 0
+        k += 1 while k < indent && k < line.length && line[k] == " "
+        cur << line[k, line.length - k].to_s << "\n"
       end
     end
     out
@@ -267,6 +271,12 @@ module Guides
         page = links[file]
         target = page.nil? ? base + file : page
         html = html.gsub("<a href=\"#", "<a href=\"" + target + "#")
+      end
+      if whole && !guide.lead.empty?
+        # the page's lead, under the document's own title
+        h1 = html.index("</h1>\n")
+        lead = "<p class=\"page-lead\">" + Rusp.escape_html(guide.lead) + "</p>\n"
+        html = h1.nil? ? lead + html : html[0, h1 + 6].to_s + lead + html[h1 + 6, html.length - h1 - 6].to_s
       end
       out << html
       doc.headings.each { |h| toc << h if h.level == 2 || h.level == 3 }

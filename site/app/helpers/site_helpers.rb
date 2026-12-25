@@ -10,9 +10,17 @@ class Rusp::Controller
   end
 
   # The n-th shell code block of README.md's "Getting Started" section
-  # (the install steps, kept as the README states them).
-  def install_step(n)
-    code = Guides.code_blocks("README.md", "Getting Started")[n].to_s
+  # (the install steps, kept as the README states them), or blocks n to
+  # last as one.
+  def install_step(n, last = -1)
+    blocks = Guides.code_blocks("README.md", "Getting Started")
+    code = +""
+    i = n
+    stop = last < n ? n : last
+    while i <= stop
+      code << blocks[i].to_s
+      i += 1
+    end
     Rusp.raw(Rusp::Markdown.render("```sh\n" + code + "```\n"))
   end
 
