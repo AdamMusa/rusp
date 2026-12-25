@@ -437,8 +437,29 @@ fan-out's throughput, and cost 15-20% more CPU per delivery (each
 broadcast wakes the other workers). The sockets
 of the echo cell connect before there is any load, so the elastic
 controller cannot learn this from saturation; and the workers past the
-first are started on demand. This is the owner of `elastic.rb`'s call;
-the numbers are here for it.
+first were started on demand.
+
+**Placement, implemented.** An upgrade request that is the first request
+on its connection now goes, socket and bytes, to the next of the first
+`RUSP_WS_WORKERS` (default 4) workers in turn (`EventLoop#ws_target`,
+skipping one that is not running or is full), in one SCM_RIGHTS
+datagram on the elastic inbox (`rusp_el_send_ws`: `W` and the request);
+that worker answers the handshake and runs `connect`. Nothing with
+channel state ever moves: placement happens before the handshake, and a
+socket stays on its worker for life. An upgrade whose request does not
+fit in a local datagram (2,000 bytes; macOS caps them at 2,048) stays on
+the worker that read it. With on-demand workers (opt-in since the fixed
+pool became the default) the supervisor keeps the first
+`RUSP_WS_WORKERS` forked while any socket is open, and they do not
+retire. `RUSP_WS_WORKERS=1` puts every socket on its accepting worker,
+as before. Same rounds, spread against one worker
+([bench/ws_rounds_spread.md](../bench/ws_rounds_spread.md); load average
+95-155, so every absolute number is depressed): echo with 64 clients
+27,940 against 17,106 msg/s (p99 67 against 76 ms), 1,000 clients even
+(45k/47k), fan-out to 1,000 166k against 172k deliveries/s at 12% more
+instructions each, and with 64 in flight 201k against 282k at 31% more:
+each worker's pass sees fewer of the broadcasts, so fewer of them are
+joined into one write per socket.
 
 ## What still loses, and why
 
