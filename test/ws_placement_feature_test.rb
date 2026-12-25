@@ -28,7 +28,7 @@ BASE = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
 DIR = Dir.mktmpdir("rusp-placement")
 IDENT = '{"channel":"BenchChannel"}'
 
-# A subscribed Action Cable socket of the bench app.
+# A cable socket of the bench app, subscribed to BenchChannel.
 class Cable
   attr_reader :io
 
