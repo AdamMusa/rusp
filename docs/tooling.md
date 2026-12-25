@@ -215,6 +215,86 @@ associated record with its factory unless the test passes the record or
 its `_id`. Keys a factory does not declare go through
 `assign_attributes`. Fixtures and factories mix freely.
 
+## The app's layout
+
+`rusp new NAME` writes the conventional layout of a Ruby web app, so an
+existing app's files have a place to go (docs/migrating.md). Only files
+Rusp reads are created; a folder that starts empty holds a `.keep`.
+
+```
+app/
+  assets/images/  assets/stylesheets/application.css   served at /assets/<name>, fingerprinted
+  controllers/application_controller.rb  controllers/concerns/
+  helpers/application_helper.rb
+  javascript/application.js  javascript/controllers/    import maps (config/importmap.rb)
+  jobs/application_job.rb  mailers/application_mailer.rb
+  models/application_record.rb  models/concerns/
+  channels/                                           (--api, or rusp generate channel)
+  views/layouts/application.html.erb  mailer.html.erb  mailer.text.erb
+bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
+config/
+  application.rb                                      settings for every environment, then app code
+  environments/{development,test,production}.rb       per-environment settings
+  initializers/                                       run once Rusp has loaded
+  locales/en.yml  routes.rb  importmap.rb  telemetry.rb
+  database.yml  storage.yml  cable.yml  cache.yml  queue.yml
+  credentials.yml.enc  master.key                     (master.key is git-ignored)
+db/migrate/  db/seeds.rb                              (db/schema.rb after the first migration)
+lib/tasks/  log/  storage/  tmp/  vendor/
+public/404.html  422.html  500.html  robots.txt  icon.svg
+test/controllers  models  fixtures  helpers  integration  mailers  system
+test/test_helper.rb  test/application_system_test_case.rb
+Gemfile  README.md  Dockerfile  .dockerignore  .gitignore
+```
+
+* **bin/**: `bin/rusp` runs the rusp command the app was created with
+  (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
+  `bin/setup` checks the toolchain and migrates the database. `rusp build`
+  writes the compiled app to `bin/<app>` (git-ignored); an app named
+  `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
+  replaces a script.
+* **config/application.rb** replaces `config/app.rb` (an app that has
+  `config/app.rb` keeps it; both are read). Its `Application` class body
+  holds settings shared by every environment; `rusp build` moves those
+  `config.*` lines into the boot prelude, ahead of the environment's file,
+  so the precedence is environment variables > `config/environments/<env>.rb`
+  > `config/application.rb` > defaults. The code after the class runs once
+  Rusp has loaded, before the models and controllers (`Rusp.use`,
+  `Rusp.health_check`, ...). `require` lines of an existing app's file
+  (boot, the framework, `Bundler.require`) are commented out by the build,
+  as are settings Rusp has no knob for: `rusp build` names each of them in
+  one warning per file and leaves the rest of the line numbering intact.
+* **config/environments/*.rb** are read in `Rusp.configure do |config|`
+  form or in the `Rails.application.configure do` form an existing app has,
+  with the same filtering; `30.days`-style durations in settings are folded
+  to seconds at build time.
+* **config/initializers/*.rb** are compiled in and run after
+  `config/application.rb`, in file order; their
+  `Rails.application.config.x` lines become `Rusp::Application.config.x`
+  when Rusp has the knob, and are commented out (with the warning)
+  otherwise. Settings read when Rusp loads (log level, hosts) belong in
+  `config/application.rb` or an environment file.
+* **The yml files**, read at build time:
+
+  | File | Read as |
+  |---|---|
+  | `database.yml` | the database per environment (docs/data-layer.md) |
+  | `storage.yml` | named services (`service: Disk` with `root:`, `S3` with `bucket:`, `region:`, keys, `endpoint:`, `GCS`, `AzureStorage`); `config.active_storage.service = :local` selects one and its settings become `RUSP_STORAGE_PATH`, `S3_BUCKET`, ... (an environment variable still wins); an S3/GCS/Azure service compiles that integration in |
+  | `cable.yml` | per environment, `adapter: async` (in-process, the default), `redis` (`Rusp.cable_adapter :redis`, `url:`, `channel_prefix:`), `solid_cable` (`Rusp.cable_adapter :database`) |
+  | `cache.yml` | per environment, `store: memory`, `sqlite` or `redis`; a `database:` entry means `sqlite`; `namespace:` |
+  | `queue.yml` | per environment, the `queues:` of `workers:` (in order) as `RUSP_QUEUES`; `adapter: redis` or `database` |
+
+  ERB in them: `<%= ENV["X"] %>` and `ENV.fetch("X", "default")` are read
+  at run time, `Rails.root.join("x")` is the path `x`; other ERB is dropped.
+* **app/assets/**: every file under `app/assets/<kind>/` is embedded at
+  `/assets/<path under the kind>` with a fingerprinted name;
+  `stylesheet_link_tag "application"` and `image_tag "logo.svg"` find them.
+* **public/404.html, 422.html, 500.html** are the error pages outside
+  development (a JSON client still gets JSON).
+* **test/application_system_test_case.rb** is loaded after
+  `test/test_helper.rb`; system tests subclass `ApplicationSystemTestCase`.
+  `require "test_helper"` lines are dropped as before.
+
 ## The CLI
 
 `rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
@@ -222,13 +302,13 @@ its `_id`. Keys a factory does not declare go through
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
+| `rusp new NAME [--api]` | an app in the conventional layout ([The app's layout](#the-apps-layout)): `config/application.rb`, `config/environments/`, the yml files, credentials, `bin/rusp`, `bin/dev`, `bin/setup`, test folders, a `Dockerfile`; `.env` and `config/master.key` are git-ignored |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `rusp generate mailer Orders confirmation` / `job Restock` | with a test each |
 | `rusp generate resource Product name:string` | model, migration, empty controller, `resources` route |
 | `rusp generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
-| `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/app.rb |
+| `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/application.rb |
 | `rusp generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
 | `rusp generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
 | `rusp generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
@@ -424,7 +504,7 @@ manifest and its files, plus a gemspec. There is one mechanism, not two:
 * It is loaded by `cli/integrations.rb`, exactly as any integration: its
   `needs` (core libraries), `depends` (other integrations) and `file`
   lines, with `require_relative`, after the core's services and before
-  `config/app.rb`. A first-party gem's files may use Rusp's lib freely;
+  `config/application.rb`. A first-party gem's files may use Rusp's lib freely;
   they `require` nothing.
 * **When it is compiled in:** an integration is used when the app's code
   matches one of its `use` lines (as before, for in-tree integrations and
@@ -718,7 +798,7 @@ Only apps with credentials load `rusp/credentials`.
   echoes it in `X-Request-Id`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
   and container health checks. `Rusp.health_check "/healthz", body: "ok"`
-  in `config/app.rb` (or `health_check ...` inside `Rusp.routes`) changes
+  in `config/application.rb` (or `health_check ...` inside `Rusp.routes`) changes
   it; `Rusp.health_check false` removes it; an app route for the same path
   wins.
 * **Health probes** (readiness): `Rusp.health_check "/up", database: true`
@@ -821,7 +901,7 @@ hosts (RUSP_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/
 | `set("RUSP_ANY_KNOB", value)` | that variable | any other knob of docs/deploy.md |
 
 Environment files hold settings; the rest of the app's setup (middleware,
-health probes, `Rusp.inertia`, feature flags) stays in `config/app.rb`,
+health probes, `Rusp.inertia`, feature flags) stays in `config/application.rb`,
 which runs after Rusp has loaded. Since the files run before Rusp
 loads, they can call `Rusp.configure` and `Rusp.env` and nothing
 else of Rusp's. A secret never goes in a config file: the binary

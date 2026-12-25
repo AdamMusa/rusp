@@ -442,7 +442,7 @@ integrations (`lib/rusp/integrations/mail_ses`, `mail_postmark`,
 `Rusp.mail_delivery` passes its options through (`Rusp::MAIL_SETTINGS`).
 
 ```ruby
-# config/app.rb: compiles the provider in and makes it the default
+# config/application.rb: compiles the provider in and makes it the default
 # (RUSP_MAIL_DELIVERY still overrides it at run time)
 Rusp.mail_delivery :postmark, api_token: ENV["POSTMARK_API_TOKEN"].to_s
 Rusp.mail_delivery :resend                                  # RESEND_API_KEY
@@ -468,7 +468,7 @@ timeout): `deliver_later` runs it in the job runner (`MailDeliveryJob`,
 retried with backoff 8 times), while `deliver_now` in a controller holds
 up that worker until the provider answers. A non-2xx answer raises
 `Rusp::Error` naming the provider, the HTTP status and the start of its
-error body (never the key). Only the providers config/app.rb names are
+error body (never the key). Only the providers config/application.rb names are
 compiled in (an app without `Rusp.mail_delivery` carries none of it);
 `test/integrations_feature_test.rb` runs all five against a fake API that
 recomputes the SigV4 signature and decodes each request.
@@ -476,7 +476,7 @@ recomputes the SigV4 signature and decodes each request.
 ### Inbound email (mailboxes)
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
 Rusp.mailbox_routing("billing@example.com", to: :billing)
 Rusp.mailbox_routing(:all, to: :catch_all)
@@ -507,7 +507,7 @@ quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
 ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code.
 
 Provider webhooks are the other ingresses (`Rusp.mailbox_ingress` in
-config/app.rb compiles each one named and mounts its route; the relay is
+config/application.rb compiles each one named and mounts its route; the relay is
 always there):
 
 ```ruby
@@ -685,7 +685,7 @@ Rusp.routes do
   namespace :api do
     resources :todos
   end
-  spa "/app"          # or Rusp.spa "/app" in config/app.rb; spa "/" for every path
+  spa "/app"          # or Rusp.spa "/app" in config/application.rb; spa "/" for every path
 end
 ```
 

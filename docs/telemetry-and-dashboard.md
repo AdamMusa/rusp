@@ -35,13 +35,13 @@ the dashboard reads and merges all of them.
 | `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
 `rusp new` writes a fully commented `config/telemetry.rb` and the
-`Rusp.dashboard` lines in `config/app.rb`. `rusp doctor` reports what is
+`Rusp.dashboard` lines in `config/application.rb`. `rusp doctor` reports what is
 on.
 
 ## Events and handlers
 
 ```ruby
-# config/app.rb (or anywhere that runs at boot)
+# config/application.rb (or anywhere that runs at boot)
 Rusp::Telemetry.attach("rusp.request.stop") do |measurements, meta|
   Rusp.log("slow: #{meta["route"]}") if measurements["duration"] > 250
 end
@@ -310,12 +310,12 @@ export (spans with their parents, attributes `http.request.method`,
 `rusp.request_id`) and the metrics above. It uses `rusp/http_client`
 (Rusp's own HTTP and TLS client), so only apps that configure `otlp` carry it (it is
 the `otel` integration, `lib/rusp/integrations/otel`; `Rusp.telemetry_exporter :otlp,
-endpoint: "...", service: "...", every: 10` in `config/app.rb` is the same); the
+endpoint: "...", service: "...", every: 10` in `config/application.rb` is the same); the
 exporter needs the job runner, so an app with no database exports nothing
 (`rusp doctor` says so).
 
 **Sentry** (the `sentry` integration, `lib/rusp/integrations/sentry`:
-`Rusp.error_reporter :sentry` in `config/app.rb`, `SENTRY_DSN` at run
+`Rusp.error_reporter :sentry` in `config/application.rb`, `SENTRY_DSN` at run
 time, or `dsn: "..."`; `every: 5` sets how often, default 5 s): the errors
 telemetry groups -- everything `Rusp.log_error` sees (requests,
 channels, the event loop) and failed jobs -- go to the DSN's envelope

@@ -14,7 +14,7 @@ Rusp ships it as *integrations*, separate packages:
   registers itself with one of the core's registries when it loads. That
   registration is the only coupling.
 * `rusp build` reads the manifests and compiles an integration in only
-  when the app's code names it, usually one line in `config/app.rb`, or
+  when the app's code names it, usually one line in `config/application.rb`, or
   when the app's Gemfile does (`gem "rusp-<name>"`, see
   [tooling.md](tooling.md#gems)). Other apps get none of its code and pay
   nothing at run time.
@@ -139,7 +139,7 @@ end
 * The app's code is matched without its comment lines:
   `app/**/*.rb` and `config/*.rb`, `config/telemetry.rb` included.
 * Integration files are loaded after the core's services and telemetry,
-  and before `config/app.rb`, so the configuration call finds the
+  and before `config/application.rb`, so the configuration call finds the
   registration.
 * Integrations are searched in `RUSP_INTEGRATIONS_PATH` (colon-separated)
   first, then the app's `vendor/gems/rusp-*`, then `lib/rusp/integrations`,
