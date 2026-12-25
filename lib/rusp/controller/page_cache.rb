@@ -180,6 +180,7 @@ module Rusp
       return unless DB.version == @rusp_page_version
       body = r.body
       return if rusp_page_personal?(r, body)
+      body = Escape.fit(body) # kept until the database moves: its size, not the room it grew
       ct = r.content_type
       # text compresses; images and other binaries are already compressed
       text = ct.start_with?("text/") || ct.include?("json") || ct.include?("javascript") || ct.include?("xml")

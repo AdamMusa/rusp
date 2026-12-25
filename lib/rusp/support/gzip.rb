@@ -264,6 +264,7 @@ module Rusp
       }
 
       #define RUSP_WSIZE 32768
+      #define RUSP_WMASK (RUSP_WSIZE - 1)
       #define RUSP_HBITS 15
       #define RUSP_HSIZE (1 << RUSP_HBITS)
       #define RUSP_SYMS 16384
@@ -274,7 +275,6 @@ module Rusp
       static _Thread_local unsigned char *rusp_gz_buf = NULL;
       static _Thread_local size_t rusp_gz_cap = 0;
       static _Thread_local int32_t *rusp_gz_prev = NULL;
-      static _Thread_local size_t rusp_gz_prevcap = 0;
       static _Thread_local int32_t *rusp_gz_head = NULL;
       static _Thread_local rusp_sym *rusp_gz_syms = NULL;
 
@@ -292,10 +292,12 @@ module Rusp
           if (!nb) return "";
           rusp_gz_buf = nb; rusp_gz_cap = cap;
         }
-        if ((size_t)n + 1 > rusp_gz_prevcap) {
-          int32_t *np = (int32_t *)realloc(rusp_gz_prev, ((size_t)n + 1) * sizeof(int32_t));
-          if (!np) return "";
-          rusp_gz_prev = np; rusp_gz_prevcap = (size_t)n + 1;
+        /* prev links the positions of the last window only (by position
+           modulo its size): matches are never farther than the window, so
+           a 32 K-entry table serves an input of any length */
+        if (!rusp_gz_prev) {
+          rusp_gz_prev = (int32_t *)malloc(RUSP_WSIZE * sizeof(int32_t));
+          if (!rusp_gz_prev) return "";
         }
         if (!rusp_gz_head) rusp_gz_head = (int32_t *)malloc(RUSP_HSIZE * sizeof(int32_t));
         if (!rusp_gz_syms) rusp_gz_syms = (rusp_sym *)malloc(RUSP_SYMS * sizeof(rusp_sym));
@@ -322,12 +324,14 @@ module Rusp
           while (s < len) {
             int cur_len = 2, cur_dist = 0;
             int32_t cand = -1;
-            if (s + 2 < len) { uint32_t h = RUSP_HASH(s); cand = head[h]; prev[s] = cand; head[h] = (int32_t)s; }
-            if (cand >= 0 && prev_len < lazy && s - cand <= RUSP_WSIZE) {
+            if (s + 2 < len) { uint32_t h = RUSP_HASH(s); cand = head[h]; prev[s & RUSP_WMASK] = cand; head[h] = (int32_t)s; }
+            if (cand >= 0 && prev_len < lazy && s - cand < RUSP_WSIZE) {
               long maxlen = len - s > 258 ? 258 : len - s;
               int best = prev_len, chain = prev_len >= good ? chain0 >> 2 : chain0;
               if (best < maxlen) {
-                while (cand >= 0 && s - cand <= RUSP_WSIZE && chain-- > 0) {
+                /* (strictly inside the window: the slot of a position a
+                   whole window back is already the current one's) */
+                while (cand >= 0 && s - cand < RUSP_WSIZE && chain-- > 0) {
                   if (d[cand + best] == d[s + best] && d[cand] == d[s] && d[cand + 1] == d[s + 1]) {
                     int l = 2;
                     while (l < maxlen && d[cand + l] == d[s + l]) l++;
@@ -336,7 +340,7 @@ module Rusp
                       if (l >= nice || l >= maxlen) break;
                     }
                   }
-                  cand = prev[cand];
+                  cand = prev[cand & RUSP_WMASK];
                 }
                 if (cur_dist > 0) cur_len = best;
                 if (cur_len == 3 && cur_dist > 4096) cur_len = 2; /* zlib's TOO_FAR */
@@ -347,7 +351,7 @@ module Rusp
               long end = s - 1 + prev_len;
               done = end;
               for (long p = s + 1; p < end; p++)
-                if (p + 2 < len) { uint32_t h = RUSP_HASH(p); prev[p] = head[h]; head[h] = (int32_t)p; }
+                if (p + 2 < len) { uint32_t h = RUSP_HASH(p); prev[p & RUSP_WMASK] = head[h]; head[h] = (int32_t)p; }
               s = end; avail = 0; prev_len = 2;
               RUSP_FLUSH_IF_FULL();
             } else {
