@@ -188,8 +188,12 @@ traced to a gem:
 
   (outside a request, in a job or a cable message, `route` is `-`).
 
+Integrations count too: time in an integration's own classes is
+reported as `gem="rusp-NAME"` (`rusp-s3`, `rusp-redis`, a first-party
+gem's name), its reopenings of core classes and of `Rusp` left out.
+
 How: `rusp build` generates `build/gem_telemetry.rb`. For every class
-of a gem that the manifest loads, a module of wrappers is prepended on
+of a gem or integration that the manifest loads, a module of wrappers is prepended on
 it, one per public method (instance methods of the gem's classes,
 singleton methods of its classes and modules), each with the method's own
 parameters and a bare `super`:
@@ -221,7 +225,7 @@ lines); time in those counts for the wrapped method that called them.
 When: in builds with telemetry compiled in (development builds; `enabled
 true`, `dashboard true` or `prometheus true`). `gems true` / `gems false`
 in `config/telemetry.rb` (or `RUSP_GEM_TELEMETRY=1` / `0`) decides
-explicitly. A release build without telemetry, or an app without gems,
+explicitly. A release build without telemetry, or an app without gems or integrations,
 has no wrappers: zero cost.
 
 ## The dashboard

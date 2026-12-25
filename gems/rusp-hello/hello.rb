@@ -1,10 +1,6 @@
-# rusp-hello: the example first-party gem (gem "rusp-hello" in an app's
-# Gemfile). A first-party gem may use Rusp's lib: `require "rusp/..."`
-# resolves to the files the app already loads (rusp build adds Rusp's
-# lib/ to Spinel's -I roots when the Gemfile names a first-party gem).
-require "rusp/crypto/digest"
-require "rusp/hello/version"
-
+# rusp-hello: the example first-party gem. Its integration.rusp loads
+# version.rb, then this file, after the core library it needs
+# (crypto/digest): no require here, as in every integration.
 module Rusp
   module Hello
     # Rusp::Hello.greeting("Ada") -> "Hello, Ada! (rusp-hello 0.1.0, 6f1b...)"

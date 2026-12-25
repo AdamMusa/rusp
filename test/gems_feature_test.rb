@@ -5,7 +5,7 @@
 # extensions with Rusp's alternative, run-time loading, missing gems);
 # `rusp build` stopping on a refused gem and mapping Spinel's refusals in a
 # gem's file back to the gem; a real build of a single-file app using
-# fixture gems and the first-party rusp-hello (`bin/app routes`); and a
+# fixture gems and the first-party rusp-hello, an integration (`bin/app routes`); and a
 # full app with `rusp build --report` (size per gem) and per-gem
 # telemetry read from GET /rusp/metrics (port 9561).
 #
@@ -171,16 +171,29 @@ class GemsTest < Minitest::Test
     assert_match(/spinel   lib\/sneaky\.rb:9  Module#define_method/, out)
   end
 
-  def test_first_party_gems_resolve_from_the_rusp_checkout
+  def test_first_party_gems_are_integrations
     dir = app("firstparty", "gem \"rusp-hello\", \"~> 0.1\"\n", [])
-    out, st = rusp(dir, "gems:check", "--fast")
+    out, st = rusp(dir, "gems:check")
     assert st.success?, out
-    assert_match(/ok\s+rusp-hello 0\.1\.0: rusp:gems\/rusp-hello/, out)
-    # an app's vendored copy comes first (vendor/gems, then Rusp's gems/, then RubyGems)
+    # a first-party gem is an integration (gems/rusp-hello/integration.rusp): no probe, no -I root
+    assert_match "ok       rusp-hello 0.1.0: the integration `hello` (gems/rusp-hello), loaded by its integration.rusp, as `rusp integrations` lists it", out
+    assert_match "Integrations compiled in: hello (Gemfile)", out
+    refute_match "probing", out
+    # `rusp integrations` agrees
+    out, = rusp(dir, "integrations")
+    assert_match(/^hello\s+example first-party gem.*\(Gemfile: gem "rusp-hello"\)/, out)
+    # an app's vendored copy comes first (vendor/gems, then the integrations Rusp ships)
     gem_file(dir, "vendor/gems/rusp-hello/rusp-hello.gemspec", "Gem::Specification.new do |s|\n  s.name = \"rusp-hello\"\n  s.version = \"0.1.5\"\nend\n")
-    gem_file(dir, "vendor/gems/rusp-hello/lib/rusp/hello.rb", "module Rusp\n  module Hello\n  end\nend\n")
+    gem_file(dir, "vendor/gems/rusp-hello/integration.rusp", "name hello\nsummary a patched copy\nuse /Rusp::Hello/\ndatabase no\nfile hello.rb\n")
+    gem_file(dir, "vendor/gems/rusp-hello/hello.rb", "module Rusp\n  module Hello\n  end\nend\n")
     out, = rusp(dir, "gems:check", "--fast")
-    assert_match(/ok\s+rusp-hello 0\.1\.5: vendor\/gems\/rusp-hello/, out)
+    assert_match "ok       rusp-hello 0.1.5: the integration `hello` (vendor/gems/rusp-hello)", out
+    # a version requirement is checked against the integration's gemspec
+    File.write(File.join(dir, "Gemfile"), "gem \"rusp-hello\", \">= 1.0\"\ngem \"rusp-nothing\"\n")
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "MISSING  rusp-hello (>= 1.0), needed by Gemfile: the integration hello here", out
+    assert_match "MISSING  rusp-nothing, needed by Gemfile: no first-party gem or integration named nothing", out
   end
 
   def test_c_extensions_are_refused_with_the_rusp_alternative
@@ -272,11 +285,11 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/gems\", to: \"gems#index\"\nend\n")
     out, st = rusp(dir, "build", "--report")
     assert st.success?, out
-    assert_match(/telemetry  time per gem: \d+ class(es)? of shouty, rusp-hello/, out)
+    assert_match(/telemetry  time per gem: \d+ class(es)? of shouty, .*rusp-hello/, out)
     assert_match "size report for bin/tmshop", out
     assert_match(/Rusp \(lib\/\)\s+[\d.]+ (KB|MB)/, out)
     assert_match(/gem shouty 1\.2\.0\s+\d/, out)
-    assert_match(/gem rusp-hello 0\.1\.0\s+\d/, out)
+    assert_match(/integration hello \(gem rusp-hello\)\s+\d/, out)
     assert_match(/code total\s+[\d.]+ MB/, out)
     port = 9561
     log = File.join(work, "server.log")
