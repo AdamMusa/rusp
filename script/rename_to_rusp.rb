@@ -23,9 +23,9 @@
 #     when they stand alone, the phrase "formerly Facet" (README's note on
 #     the old name), the machine-wide benchmark lock /tmp/facet-bench.lock,
 #     which every checkout on the machine must share whether or not it has
-#     been renamed yet (bench/lock.sh, bench/bench_lock.rb), and the key
-#     "facet-secret" of a test vector whose expected HMAC is fixed
-#     (test/unit/crypto_test.rb);
+#     been renamed yet (bench/lock.sh, bench/bench_lock.rb), and two inputs
+#     of fixed test vectors in test/unit/crypto_test.rb (the HMAC key
+#     "facet-secret" and the OpenSSL-signed message "facet signature test");
 #   * never touched (EXCLUDE below): competitor implementations under bench/
 #     (and bench/campfire-ports), vendor/sqlite/sqlite3.[ch], build output,
 #     dependency directories, *.sqlite3 files, and this script.
@@ -68,7 +68,8 @@ KEEP = [
   "facet-bench\\.lock",                                  # machine-wide lock shared with un-renamed checkouts
   "\\bformerly (?:called |named |known as )?Facet\\b",   # README's note on the old name
   "\\b(?:[Ff]acet(?:s|ed|ing)|FACETS)\\b",               # English words, standing alone
-  "\"facet-secret\""                                     # HMAC key of a fixed test vector (test/unit/crypto_test.rb)
+  "\"facet-secret\"",                                    # HMAC key of a fixed test vector (test/unit/crypto_test.rb)
+  "\"facet signature test\""                             # message signed by OpenSSL in a fixed test vector (same file)
 ].freeze
 TOKEN = Regexp.new((KEEP + %w[facet Facet FACET]).join("|"))
 NAME = { "facet" => "rusp", "Facet" => "Rusp", "FACET" => "RUSP" }.freeze

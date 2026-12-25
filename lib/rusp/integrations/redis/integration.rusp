@@ -1,0 +1,21 @@
+# Redis: the client (RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect) and
+# what uses it -- a cache store, a cable adapter, a job queue, a rate-limit
+# store -- each loaded only when config/app.rb names it.
+# Docs: README.md here; tests: test/ here.
+name redis
+summary Redis client, cache store, cable adapter, job queue and rate-limit store
+use /cache_store\s*=\s*:redis\b/
+use /Rusp\.cable_adapter[\s(]+:redis\b/
+use /Rusp\.job_queue[\s(]+:redis\b/
+use /Rusp\.rate_limit_store[\s(]+:redis\b/
+use /\bRusp::Redis\b|\bRusp\.redis\b/
+database no
+needs net/tcp_client
+needs net/tls
+needs support/cache_stores when /cache_store\s*=\s*:redis\b/
+needs cable/adapters when /Rusp\.cable_adapter[\s(]+:redis\b/
+file redis.rb
+file cache.rb when /cache_store\s*=\s*:redis\b/
+file cable.rb when /Rusp\.cable_adapter[\s(]+:redis\b/
+file jobs.rb when /Rusp\.job_queue[\s(]+:redis\b/
+file rate_limit.rb when /Rusp\.rate_limit_store[\s(]+:redis\b/

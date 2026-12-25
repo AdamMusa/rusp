@@ -29,6 +29,8 @@ require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
+require_relative "rivals"
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 DB = ENV["PAGE_DB"] || File.join(ROOT, "bench/page/campfire.sqlite3")
 DUR = (ENV["DUR"] || "5").to_i
@@ -50,7 +52,7 @@ at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 # Prefer the pinned Bun in bench/bun-runtime (bench/build.sh installs it);
 # fall back to whatever `bun` is on PATH.
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
 
@@ -62,15 +64,15 @@ SERVERS = [
   { name: "C (kqueue + sqlite3, hand-written)", port: 8601, cmd: [File.join(BIN, "page-c")] },
   { name: "Go (net/http + go-sqlite3)", port: 8602, cmd: [File.join(BIN, "page-go")] },
   { name: "Rust (axum + rusqlite)", port: 8603, cmd: [File.join(BIN, "page-rust")] },
-  { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8604, cmd: [BUN, File.join(ROOT, "bench/page-bun/server.js")] },
+  { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8604, cmd: [BUN, File.join(RIVALS, "bench/page-bun/server.js")] },
   # One Bun process per core sharing the port via SO_REUSEPORT. Only Linux
   # balances SO_REUSEPORT listeners; on macOS one process would get every
   # connection, so this row only runs on Linux.
-  { name: "Bun (#{NCPU} processes, reusePort)", port: 8605, cmd: [BUN, File.join(ROOT, "bench/page-bun/cluster.js")],
+  { name: "Bun (#{NCPU} processes, reusePort)", port: 8605, cmd: [BUN, File.join(RIVALS, "bench/page-bun/cluster.js")],
     linux_only: true },
   # Phoenix 1.8 on Bandit, Ecto + ecto_sqlite3, HEEx (bench/build.sh phoenix).
   { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8606,
-    cmd: [File.join(ROOT, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"], settle: PHOENIX_SETTLE },
+    cmd: [File.join(RIVALS, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"], settle: PHOENIX_SETTLE },
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
 unless DBKIND.empty?
   pg = DBKIND == "postgresql"
@@ -81,7 +83,7 @@ unless DBKIND.empty?
       cmd: [ENV["RUSP_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
     { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: pb + 2, cmd: [File.join(BIN, "page-go-sql")] },
     { name: "Rust (axum + sqlx)", port: pb + 3, cmd: [File.join(BIN, "page-rust-sqlx")] },
-    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: pb + 4, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
+    { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: pb + 4, cmd: [BUN, File.join(RIVALS, "bench/page-bun/server-sql.js")] },
   ])
   # Every server gets the same number of database connections: Rusp
   # runs RUSP_DB_WORKERS_PER_CORE (default 3) single-connection workers

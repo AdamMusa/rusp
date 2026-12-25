@@ -2,7 +2,7 @@
 
 Rusp implements in Ruby (compiled to C by Spinel) much that other
 frameworks take from libraries: the HTTP/1.1 and WebSocket servers, JSON,
-AES-GCM, bcrypt, SHA-2, X25519, a TLS 1.3 client with X.509 verification,
+AES-GCM, bcrypt, SHA-2, X25519, P-256, a TLS 1.3/1.2 client with X.509 verification,
 the PostgreSQL and MySQL wire protocols. This page is the threat model, the
 secure defaults, and how each class of attack is handled. Regression tests
 for every fix are in `test/security_feature_test.rb` (black box, against
@@ -521,8 +521,16 @@ and pathLen on issuers, validity of every certificate, unknown critical
 extensions refused, SHA-1 refused, the leaf's serverAuth EKU and
 digitalSignature usage, SAN-only hostname matching (one leftmost wildcard
 label, IPs only against IP SANs), CertificateVerify over the transcript,
-constant-time Finished, TLS 1.3 only (no downgrade), HelloRetryRequest
-aborts, records capped at 2^14+256, no switch to turn verification off.
+constant-time Finished, records capped at 2^14+256, no switch to turn
+verification off. TLS 1.2 is offered for servers without 1.3, restricted
+to ECDHE (X25519/P-256) with AES-GCM; the ServerKeyExchange signature is
+checked against the certificate key (whose type must match the suite),
+the RFC 8446 downgrade marker is refused, renegotiation never happens,
+the extended master secret is used when offered (required with
+`RUSP_TLS12_REQUIRE_EMS=1`). A HelloRetryRequest may only ask for P-256
+(once). P-256 ECDH is constant-time C (`lib/rusp/net/p256.rb`): masked
+Montgomery arithmetic, complete formulas, a masked table scan; peer points
+validated on the curve.
 RSA PKCS#1 v1.5 compares the whole encoding (no Bleichenbacher e=3
 forgery); ECDSA checks 0 < r, s < n and points on the curve; X25519
 refuses an all-zero shared secret.
