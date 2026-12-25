@@ -28,7 +28,7 @@ app/controllers/concerns/.keep	left-out	empty folder
 app/helpers/application_helper.rb	left-out	an empty module; add helpers when there are some
 app/jobs/application_job.rb	left-out	rusp generate job writes it with the first job
 app/mailers/application_mailer.rb	left-out	rusp generate mailer writes it with the first mailer
-app/models/application_record.rb	kept	the base class of the app's models (no database is compiled in until a model or migration exists)
+app/models/application_record.rb	kept	the base class of the app's models
 app/models/concerns/.keep	left-out	empty folder
 app/views/layouts/application.html.erb	kept	the layout of every page
 app/views/layouts/mailer.html.erb	left-out	rusp generate mailer writes it with the first mailer

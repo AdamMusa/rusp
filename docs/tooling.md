@@ -230,7 +230,7 @@ app/
   assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
   controllers/application_controller.rb  pages_controller.rb
   javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
-  models/application_record.rb                        (no database is compiled in before a model or migration)
+  models/application_record.rb                        the base class of the app's models
   views/layouts/application.html.erb  views/pages/home.html.erb
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
 config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map

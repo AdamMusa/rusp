@@ -3910,7 +3910,6 @@ module RuspCLI
     root = Dir.pwd
     lib = File.join(RUSP_HOME, "lib")
     models = ruby_files("app/models", "application_record.rb")
-    models = [""].first(0) if models.size == 1 && base_only_file?(models[0]) # a fresh app's ApplicationRecord alone: no database yet
     migrations = Dir.glob("db/migrate/*.rb").sort
     uses_db = !models.empty? || !migrations.empty?
     # model code -> plain Ruby (build/models), migrations -> build/migrate
@@ -4995,9 +4994,9 @@ module RuspCLI
   # links neither.
   #: (String) -> bool
   def self.base_only_file?(f)
-    return false unless File.basename(f).match?(/\Aapplication_(job|mailer|record)\.rb\z/) && File.file?(f)
+    return false unless File.basename(f).match?(/\Aapplication_(job|mailer)\.rb\z/) && File.file?(f)
     File.read(f).lines.map(&:strip).reject { |l| l.empty? || l.start_with?("#") }.all? do |l|
-      l.match?(/\A(class Application(Job|Mailer|Record) < [\w:]+|end|default from: ["'][^"']*["']|layout ["']mailer["']|primary_abstract_class|self\.abstract_class = true)\z/)
+      l.match?(/\A(class Application(Job|Mailer) < [\w:]+|end|default from: ["'][^"']*["']|layout ["']mailer["'])\z/)
     end
   end
 
@@ -5521,6 +5520,7 @@ module RuspCLI
       remove_migrations(underscore(name))
     when "task"
       remove("lib/tasks/#{underscore(name)}.rake")
+      %w[lib/tasks lib].each { |d| Dir.rmdir(d) if Dir.exist?(d) && Dir.children(d).empty? } # rusp generate task made them
     else
       unless destroy_more(kind, name)
         die("unknown generator #{kind} (scaffold model controller api channel mailer job migration #{GEN_KINDS.join(" ")})")
