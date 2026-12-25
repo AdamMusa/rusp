@@ -616,6 +616,59 @@ class ServicesTest < Minitest::Test
     assert_nil json("Get", "/api/demo/cache")["greeting"], "expired"
   end
 
+  def cache_op(query)
+    json("Get", "/api/demo/cache_ops?" + URI.encode_www_form(query))
+  end
+
+  def test_sqlite_cache_writes_leave_the_app_database_alone
+    k = "own-file-" + SecureRandom.hex(3)
+    w = cache_op(op: "write", k: k, v: "x")
+    refute w["db_version_moved"], "a cache write changed the app database (and so every cache_page entry)"
+    assert_equal "x", cache_op(op: "read", k: k)["value"]
+    refute cache_op(op: "delete", k: k)["db_version_moved"]
+    assert File.exist?(File.join(DIR, "services_cache.sqlite3")), "the cache has its own file next to the database"
+  end
+
+  def test_sqlite_cache_versions_and_multi
+    k = "ver-" + SecureRandom.hex(3)
+    cache_op(op: "write", k: k, v: "one", version: "1")
+    assert_equal "one", cache_op(op: "read", k: k, version: "1")["value"]
+    assert_nil cache_op(op: "read", k: k, version: "2")["value"], "another version is a miss"
+    assert_match(/\Atwo@/, cache_op(op: "fetch", k: k, v: "two", version: "2")["value"], "the entry is recycled under the new version")
+    assert_nil cache_op(op: "read", k: k, version: "1")["value"]
+    a = "ma-" + SecureRandom.hex(3)
+    b = "mb-" + SecureRandom.hex(3)
+    cache_op(op: "write", k: a, v: "kept")
+    assert_equal({ a => "kept", b => "made:#{b}" }, cache_op(op: "multi", a: a, b: b)["value"])
+    assert_equal({ a => "kept", b => "made:#{b}" }, cache_op(op: "multi", a: a, b: b)["value"], "the miss was kept")
+  end
+
+  # An expired entry with race_condition_ttl: one worker recomputes it
+  # (slowly), another meanwhile answers the old value at once.
+  def test_sqlite_cache_race_condition_ttl
+    tries = 0
+    begin
+      tries += 1
+      k = "race-" + SecureRandom.hex(3)
+      assert_match(/\Aold@/, cache_op(op: "fetch", k: k, v: "old", ttl: "1")["value"])
+      sleep 1.3
+      slow = Thread.new { t = Time.now; [cache_op(op: "fetch", k: k, v: "new", ttl: "30", race: "10", slow: "2"), Time.now - t] }
+      sleep 0.5
+      t0 = Time.now
+      other = cache_op(op: "fetch", k: k, v: "other", ttl: "30", race: "10")
+      waited = Time.now - t0
+      first, = slow.value
+      raise "same worker" if other["pid"] == first["pid"] && tries < 6
+      assert_match(/\Anew@/, first["value"], "the first to see the expiry computes")
+      assert_match(/\Aold@/, other["value"], "the others answer the old value meanwhile")
+      assert_operator waited, :<, 1.5, "without waiting for the computation"
+      assert_match(/\Anew@/, cache_op(op: "read", k: k)["value"])
+    rescue RuntimeError => e
+      retry if e.message == "same worker"
+      raise
+    end
+  end
+
   # ---- presence ------------------------------------------------------------------------------
 
   def presence_list(stream)

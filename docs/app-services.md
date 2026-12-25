@@ -527,22 +527,28 @@ stored: a resolver should be cheap and deterministic.
 
 ```ruby
 # config/app.rb
-Rusp.cache_store = :sqlite          # default :memory (per process)
+Rusp.cache_store = :sqlite          # default :memory (per worker, coherent)
 
 Rusp.cache.fetch("stats", expires_in: 60) { expensive }   # any JSON value
+Rusp.cache.fetch("report", expires_in: 300, race_condition_ttl: 10) { slow }
+Rusp.cache.fetch(post.cache_key, version: post.cache_version) { ... }
 Rusp.cache.write("k", { "a" => 1 }, expires_in: 300)
 Rusp.cache.read("k")                # {"a" => 1}
+Rusp.cache.read_multi("a", "b") / write_multi(h) / fetch_multi("a", "b") { |k| ... }
 Rusp.cache.increment("hits")        # atomic across processes (one UPSERT)
 Rusp.cache.decrement("left", 2)
 Rusp.cache.delete("k") / exist?("k") / clear
 ```
 
-One table (`rusp_cache`) in the app's database. Values
-go through JSON (Hash keys come back as Strings); expired entries are
-invisible at once and swept by the job runner every minute. The in-memory
-store gained `increment`/`decrement`/`exist?` too, so code runs on either.
-For a cache shared by several servers, `Rusp.cache_store = :redis` (see
-"Redis" below).
+One table in its own SQLite file (`db/production_cache.sqlite3` next to
+the database, or `RUSP_CACHE_PATH`), so cache writes never touch the app
+database or its version (what `cache_page` entries are checked against).
+Values go through JSON (Hash keys come back as Strings); expired entries
+are invisible at once and swept by the job runner. The memory store has
+the same API; an explicit write, delete or clear in one worker makes the
+others miss that key. For a cache shared by several servers,
+`Rusp.cache_store = :redis` (see "Redis" below). The model, the stores
+and their trade-offs: [caching.md](caching.md).
 
 ## Redis: cache, broadcasts, jobs and rate limits across servers
 
