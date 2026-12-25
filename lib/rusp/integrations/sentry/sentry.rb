@@ -129,12 +129,47 @@ module Rusp
       "[" + out.join(",") + "]"
     end
 
+    # A path with every segment that looks like a credential replaced:
+    # reset and confirmation tokens, magic links, signed ids and storage
+    # URLs carry one in the path (/passwords/<token>/edit), and the path
+    # leaves for the error service. Token-like: 20 or more of
+    # [A-Za-z0-9_-] with a digit and a letter, except a lowercase slug or
+    # UUID (words joined by single dashes).
+    #: (String) -> String
+    def self.scrub_path(path)
+      path.split("/", -1).map do |seg|
+        if seg.bytesize >= 20 && seg.match?(/\A[A-Za-z0-9_\-=.~%]+\z/) && seg.match?(/\d/) && seg.match?(/[A-Za-z]/) &&
+           !seg.match?(/\A[a-z0-9]+(?:-[a-z0-9]+)+\z/)
+          "[FILTERED]"
+        else
+          seg
+        end
+      end.join("/")
+    end
+
+    # A request target as sent: the path scrubbed, the query's secret
+    # values filtered.
+    #: (String) -> String
+    def self.scrub_target(target)
+      q = target.index("?")
+      return TelemetrySentry.scrub_path(target) if q.nil?
+      TelemetrySentry.scrub_path(target[0, q].to_s) + "?" + Telemetry.filter_secrets(target[(q + 1)..].to_s)
+    end
+
+    # A context ("GET /x?y", "middleware: POST /z") with its request target scrubbed.
+    #: (String) -> String
+    def self.scrub_where(where)
+      m = where.match(/\A(.*?\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) )(\S+)\z/)
+      return where if m.nil?
+      m[1].to_s + TelemetrySentry.scrub_target(m[2].to_s)
+    end
+
     # One Sentry event for a telemetry error group.
     #: (Array[String], Integer) -> String
     def self.event(r, occurrences)
       cls = TelemetryReport.str(r, 0)
       msg = TelemetryReport.str(r, 1)
-      where = TelemetryReport.str(r, 2)
+      where = TelemetrySentry.scrub_where(TelemetryReport.str(r, 2))
       bt = TelemetryReport.str(r, 3)
       last_us = TelemetryReport.int(r, 6)
       tid = TelemetryReport.str(r, 7)

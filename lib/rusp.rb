@@ -121,6 +121,22 @@ module Rusp
     defined?(Rusp::DB) ? true : false
   end
 
+  # connected_to's routing (role, database, shard, prevent_writes) is
+  # per process; a streaming action's fiber takes it along across its
+  # parks (Rusp::LiveStream#resume_fiber). rusp/record/multi_db replaces
+  # these; without it there is nothing to carry.
+  #: () -> Array[String]
+  def self.db_route_state
+    a = [""]
+    a.pop
+    a
+  end
+
+  #: (Array[String]) -> void
+  def self.db_route_restore(state)
+    nil
+  end
+
   # Extension points: rusp/record and rusp/jobs redefine these.
   def self.boot_database(migrate)
     0

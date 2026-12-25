@@ -57,7 +57,8 @@ module Rusp
     # Mailgun's webhook signature (and a 2-minute freshness window).
     #: (String, String, String, String, Integer) -> bool
     def self.authentic?(key, ts, token, sig, now)
-      return false if key.empty? || !ts.match?(/\A\d{1,12}\z/) || token.empty? || token.bytesize > 256
+      # (a token fits the replay table's varchar(255) with its "mailgun:" prefix)
+      return false if key.empty? || !ts.match?(/\A\d{1,12}\z/) || token.empty? || token.bytesize > 200
       return false unless sig.match?(/\A[0-9a-fA-F]{64}\z/)
       return false if (now - ts.to_i).abs > 120
       Rusp.secure_compare(Rusp.hmac_sha256_hex(key, ts + token), sig.downcase)

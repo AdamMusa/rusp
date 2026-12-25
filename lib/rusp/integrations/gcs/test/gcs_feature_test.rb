@@ -117,6 +117,19 @@ class GCSFeatureTest < Minitest::Test
     assert_equal "PNGDATA", FakeGoogle::OBJECTS["app/du-upload-1"]
   end
 
+  # The declared size is signed (x-goog-content-length-range "n,n"): a
+  # larger body is refused, and the header cannot be dropped.
+  def test_direct_upload_put_url_binds_the_length
+    r = run_client("puturl", "du-upload-2", "image/png", "7", env: { "GCS_CREDENTIALS" => KEYFILE })
+    uri = URI(r["url"].to_s)
+    headers = r["_raw"].lines.grep(/\Aheader=/).to_h { |l| l.chomp.delete_prefix("header=").split(": ", 2) }
+    assert_equal "7,7", headers["x-goog-content-length-range"]
+    put = ->(h, body) { Net::HTTP.start(uri.host, uri.port) { |http| http.send_request("PUT", uri.request_uri, body, h) } }
+    assert_equal "403", put.(headers.reject { |k, _| k == "x-goog-content-length-range" }, "PNGDATA").code, "the range header is signed"
+    assert_equal "400", put.(headers, "PNGDATA" * 1000).code, "a larger body than declared"
+    assert_equal "200", put.(headers, "PNGDATA").code
+  end
+
   def test_metadata_server_and_iam_sign_blob
     drain
     r = run_client("roundtrip")

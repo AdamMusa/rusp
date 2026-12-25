@@ -531,7 +531,22 @@ driver = <<~RUBY
     raise "whole and piecewise parses disagree" unless whole.start_with?(parts) || parts.start_with?(whole)
   end
 
+  # A hostile server's run of RESP3 attributes (4 bytes each): it
+  # recursed without a depth limit, a native stack overflow (the process
+  # gone). It must end in a ProtocolError.
+  def fz_resp_attributes
+    pr = Rusp::Redis::Parser.new(1_000_000)
+    pr.feed(("|0\r\n" * 400_000).b + "+OK\r\n".b)
+    begin
+      pr.read_one
+      raise "a run of 400,000 attributes parsed"
+    rescue Rusp::Redis::ProtocolError
+      nil
+    end
+  end
+
   def fz_run(target, corpus, iters)
+    fz_resp_attributes if target == "resp"
     i = 0
     while i < iters
       base = corpus[fz_rand(corpus.size)]

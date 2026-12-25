@@ -237,7 +237,11 @@ module Rusp
             k += 1
           end
           return h if type == 37
-          parse_value(depth) # an attribute precedes the reply it describes; dropped
+          # An attribute precedes the reply it describes; dropped. One level
+          # deeper: at the same depth, a run of attributes (4 bytes each from
+          # a hostile server) recursed without a limit -- a native stack
+          # overflow, the worker gone.
+          parse_value(depth + 1)
         when 95 # _ null
           raise ProtocolError, "bad null" unless llen == 0
           @i = nl + 2
