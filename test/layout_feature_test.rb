@@ -43,6 +43,7 @@ if SKIP_REASON.nil?
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }
                  .select { |f| File.file?(File.join(APP, f)) }.sort.freeze
+  NEW_HOME = File.read(File.join(APP, "app/views/pages/home.html.erb")).freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)
   File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\nend\n")
@@ -85,7 +86,7 @@ class LayoutTest < Minitest::Test
     end
     # the start page uses the vendored Stimulus through the import map
     assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
-    assert_match "data-controller=\"hello\"", File.read(File.join(APP, "app/views/pages/home.html.erb"))
+    assert_match "data-controller=\"hello\"", NEW_HOME
   end
 
   def test_b_the_guide_says_what_rusp_leaves_out
