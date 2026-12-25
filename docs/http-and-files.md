@@ -512,6 +512,14 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   to keep apps that do not call out small (the TLS stack and the trust
   store parser are about 0.3 MB of code).
 
+### Redis
+
+`Facet::Redis` (`lib/facet/net/redis.rb`) is a Redis client on the same
+sockets and TLS client: RESP2/RESP3, AUTH and ACL users, `rediss://`,
+pipelining, reconnects. It and its uses (the Redis cache store, cable
+adapter, job queue and rate limiter) are described in
+[app-services.md](app-services.md#redis-cache-broadcasts-jobs-and-rate-limits-across-servers).
+
 ## Not done (yet)
 
 * **Streaming request bodies to disk as they arrive.** The event loop

@@ -3,7 +3,7 @@
 # head scanners and Facet::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
 # jars and the signed/encrypted cookie readers, the Action Cable message
-# scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
+# scanner, WebSocket unmasking and the Redis (RESP2/RESP3) reply parser -- plus the PostgreSQL and MySQL client
 # protocol readers, driven by fake servers (CRuby, below) that answer with
 # mutated protocol transcripts.
 #
@@ -26,7 +26,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable resp pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -67,6 +67,14 @@ CORPUS = {
     "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"ChatChannel\\\",\\\"room\\\":\\\"a\\\"}\",\"data\":\"{\\\"action\\\":\\\"speak\\\",\\\"body\\\":\\\"hi\\\",\\\"n\\\":5,\\\"t\\\":true,\\\"z\\\":null}\"}",
     "{\"identifier\":\"{\\\"channel\\\":\\\"X\\\"}\",\"command\":\"subscribe\"}",
     "{\"command\":\"message\",\"data\":\"{\\\"action\\\":\\\"a\\\",\\\"x\\\":-12}\",\"identifier\":\"i\"}"
+  ],
+  "resp" => [
+    "+OK\r\n", "-ERR unknown command\r\n", ":12345\r\n", "$5\r\nhello\r\n", "$-1\r\n", "*-1\r\n",
+    "*3\r\n$7\r\nmessage\r\n$11\r\nfacet:cable\r\n$12\r\n[\"a\",\"b\",1]\r\n",
+    "*2\r\n*2\r\n:1\r\n+two\r\n%2\r\n+k\r\n,1.5e3\r\n$1\r\nx\r\n#t\r\n",
+    "%2\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n", "~2\r\n_\r\n(12345678901234567890123\r\n",
+    ">3\r\n+message\r\n+ch\r\n=8\r\ntxt:body\r\n", "|1\r\n+ttl\r\n:3600\r\n+value\r\n", "!21\r\nSYNTAX invalid syntax\r\n",
+    ",inf\r\n,-nan\r\n#f\r\n", "*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n:1\r\n:2\r\n"
   ]
 }.freeze
 
@@ -81,6 +89,7 @@ driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/facet/net/redis").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -277,6 +286,59 @@ driver = <<~RUBY
     end
   end
 
+  # The Redis reply parser, fed the input whole and in random pieces:
+  # both must give the same replies (or the same ProtocolError).
+  def fz_resp_walk(v, depth)
+    raise "reply nested deeper than the parser allows" if depth > 40
+    if v.is_a?(Array)
+      v.each { |x| fz_resp_walk(x, depth + 1) }
+    elsif v.is_a?(Hash)
+      v.each { |k, x| k.bytesize + fz_resp_walk(x, depth + 1).to_s.size }
+    elsif v.is_a?(String)
+      v.bytesize
+    end
+    0
+  end
+
+  def fz_resp_all(data, piece)
+    pr = Facet::Redis::Parser.new(1_000_000)
+    out = []
+    off = 0
+    n = data.bytesize
+    err = ""
+    begin
+      while off < n
+        len = piece <= 0 ? n : piece
+        len = n - off if off + len > n
+        pr.feed(data.byteslice(off, len).to_s)
+        off += len
+        k = 0
+        while pr.read_one
+          v = pr.value
+          fz_resp_walk(v, 0)
+          out << (v.is_a?(Facet::Redis::CommandError) ? "E:" + v.message.to_s : Facet::JSON.generate([v]))
+          k += 1
+          raise "parser never stops answering" if k > 100_000
+        end
+      end
+    rescue Facet::Redis::ProtocolError => e
+      err = "P"
+    rescue Facet::JSON::GeneratorError
+      err = "G"
+    end
+    out.join("|") + "#" + err
+  end
+
+  def fz_resp(data)
+    whole = fz_resp_all(data, 0)
+    parts = fz_resp_all(data, 1 + fz_rand(7))
+    # a ProtocolError may come earlier or later when fed in pieces (a
+    # malformed line is seen once complete), but every reply before it agrees
+    w = whole.split("#")[0].to_s
+    pp = parts.split("#")[0].to_s
+    raise "whole and piecewise parses disagree" unless w.start_with?(pp) || pp.start_with?(w)
+  end
+
   def fz_run(target, corpus, iters)
     i = 0
     while i < iters
@@ -290,6 +352,7 @@ driver = <<~RUBY
         when "query" then fz_query(data)
         when "cookies" then fz_cookies(data)
         when "cable" then fz_cable(data)
+        when "resp" then fz_resp(data)
         end
       rescue StandardError => e
         fz_fail(target, data, e)

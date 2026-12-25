@@ -4298,6 +4298,11 @@ module FacetCLI
     when "streaming" then "controller/streaming"
     when "mailbox" then "mailer/mailbox"
     when "cable_db" then "cable/database_adapter"
+    when "redis" then "net/redis"
+    when "redis_cache" then "support/redis_cache"
+    when "cable_redis" then "cable/redis_adapter"
+    when "redis_jobs" then "jobs/redis_queue"
+    when "redis_rate_limit" then "security/redis_rate_limit"
     when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
@@ -4331,7 +4336,19 @@ module FacetCLI
       used << "http_client"
       used << "webhooks"
     end
-    used << "cable_db" if src.match?(/Facet\.cable_adapter\b/)
+    redis_cable = src.match?(/Facet\.cable_adapter[\s(]+:redis\b/)
+    used << "cable_db" if src.match?(/Facet\.cable_adapter\b/) && !redis_cable
+    # Redis (facet/net/redis) and what uses it: only apps that ask.
+    redis_cache = src.match?(/cache_store\s*=\s*:redis\b/)
+    redis_jobs = src.match?(/Facet\.job_queue[\s(]+:redis\b/)
+    redis_rl = src.match?(/Facet\.rate_limit_store[\s(]+:redis\b/)
+    if redis_cable || redis_cache || redis_jobs || redis_rl || src.match?(/\bFacet::Redis\b|\bFacet\.redis\b/)
+      used << "redis"
+      used << "redis_cache" if redis_cache
+      used << "cable_redis" if redis_cable
+      used << "redis_jobs" if redis_jobs
+      used << "redis_rate_limit" if redis_rl
+    end
     used << "mailbox" if src.match?(/Facet\.mailbox_routing\b|Facet::Mailbox\b/)
     used << "streaming" if src.match?(/\bFacet::Streaming\b|\bActionController::Live\b|\bFacet::SSE\b|\bsend_stream\b/)
     used << "batch" if src.include?("Facet::Batch") || src.include?("Facet::Chain")
@@ -4342,7 +4359,7 @@ module FacetCLI
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming redis redis_cache cable_redis redis_rate_limit]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
