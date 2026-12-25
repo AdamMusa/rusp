@@ -105,8 +105,8 @@ module Rusp
     end
 
     # The headers that PUT must carry (they are part of the signature).
-    #: (String, String) -> Hash[String, String]
-    def put_headers(content_type, checksum_b64)
+    #: (String, String, Integer) -> Hash[String, String]
+    def put_headers(content_type, checksum_b64, byte_size)
       h = Params.table
       h["Content-Type"] = content_type
       h

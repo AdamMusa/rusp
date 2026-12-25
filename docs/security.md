@@ -504,8 +504,11 @@ pads before freeing them.
   into the `rusp_rr_*` result store, every cell and name read back),
   `escape` (the in-place HTML/JSON/integer writers and the streamed-row
   writer against reference escapers, over a stand-in String runtime whose
-  every growth moves the buffer). `test/run_all.sh` runs 300,000 inputs per
-  target (`FUZZ_NATIVE_ITERS`).
+  every growth moves the buffer), `rsa` (the RSA private operation on
+  mutated keys, messages and blinding pairs: a signature made with a
+  reused pair equals the fresh one, a corrupted pair is refused, never a
+  wrong signature). `test/run_all.sh` runs 300,000 inputs per target
+  (`FUZZ_NATIVE_ITERS`), 1,500 for `rsa` (`FUZZ_NATIVE_RSA_ITERS`).
 
 ### Security headers and Content-Security-Policy
 
@@ -751,6 +754,69 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
 * **Console**: a development tool on the interpreter; the release binary
   has no eval and no console.
 
+### Integrations (audit of 2026-12-25)
+
+* **Mail ingress.** Mailgun: HMAC-SHA256 over timestamp and token,
+  compared in constant time, a 2-minute window, each token claimed once
+  in a table shared by every worker (a replay inside the window stores
+  nothing). Mailgun signs the token and timestamp only, not the message:
+  a signature captured in transit authorizes one message, whichever
+  arrives first. Postmark and SendGrid: HTTP Basic against
+  `RUSP_MAILBOX_PASSWORD` (constant time; refused when unset); SendGrid's
+  optional ECDSA P-256 signature covers timestamp and body. *Fixed:*
+  Postmark's JSON is parsed with the untrusted-input limits; a Mailgun
+  token longer than the replay table's column made the claim fail and the
+  message dropped silently (tokens over 200 bytes are refused). The MIME
+  parser behind all three is the bounded one (Inbound mail above).
+* **Webhook verifiers** (`Rusp::Webhook`): constant-time comparisons,
+  raw-body MACs, Stripe's multi-signature header with one timestamp.
+  *Fixed:* `verify_hmac(timestamp_header:)` with a template that does not
+  sign `{timestamp}` checked a timestamp the signature does not cover (a
+  captured request replays with a fresh one); that call is now an
+  ArgumentError.
+* **Error reports (Sentry)**: the event carries the exception, the
+  backtrace, the method and path; no cookies, headers, bodies or
+  parameters; secret-looking query values and key=value pairs in
+  messages are filtered. *Fixed:* paths carry credentials
+  (`/passwords/<token>/edit`, signed ids, storage URLs) and were sent
+  whole, and a middleware error's context (`middleware: GET /x?token=...`)
+  carried its raw query: token-like path segments become `[FILTERED]` and
+  every request context's query is filtered.
+* **Redis**: replies are bounded (bulk size, element count, line length,
+  nesting). *Fixed:* RESP3 attributes recursed at the same depth, so a run
+  of them (4 bytes each) from a hostile server or a man in the middle on a
+  plain `redis://` connection recursed without a limit (CRuby:
+  SystemStackError; native code: a stack overflow unless the compiler
+  makes it a tail call). Attributes now count against the nesting limit.
+  AUTH over `redis://` sends the password in the clear: use `rediss://`.
+* **RSA** (`lib/rusp/crypto/rsa.rb`, Google service accounts): Montgomery
+  arithmetic with masked selects, fixed windows with masked table reads,
+  CRT, base blinding (refreshed every 32 signatures, squared between),
+  the signature checked with the public exponent before it is returned,
+  secrets wiped. Reviewed and fuzzed (native target `rsa`, and the
+  `gcp_key` parser target): no finding.
+* **TLS client (1.3 and 1.2)**: TLS 1.2 only with ECDHE and AES-GCM, the
+  downgrade sentinel checked, no resumption, no renegotiation (a
+  HelloRequest gets a warning), the ServerKeyExchange signature verified
+  with the certificate's key of the matching type, the extended master
+  secret used when offered (`RUSP_TLS12_REQUIRE_EMS=1` requires it).
+  *Fixed:* after the handshake a server could announce a huge handshake
+  message and have it buffered (now bounded as during the handshake in
+  1.3, and refused at once in 1.2).
+* **Direct uploads to Cloud Storage** now sign
+  `x-goog-content-length-range: n,n` (the declared size): a larger body
+  is refused. Azure's SAS cannot bind a length: on Azure, `byte_size` is
+  the client's word (the blob row records it; the stored object may be
+  larger, up to Azure's limit per PUT).
+* **The gem launcher** (`exe/rusp`) runs the command it compiled into the
+  per-user cache. *Fixed:* the cache was made with the umask's mode and
+  used whoever owned it: with `RUSP_CACHE_DIR` or `XDG_CACHE_HOME` under
+  a shared directory, another user could plant the binary it runs. Cache
+  directories are now 0700, a directory or binary owned by another user
+  or reached through a symbolic link is refused, and group- or
+  world-writable ones of the user's own are tightened. It runs only
+  `SPINEL` (or `spinel` on PATH) and the C compiler.
+
 ## What remains (ranked)
 
 1. Rusp's PostgreSQL and MySQL clients do not speak TLS: across an
@@ -783,3 +849,10 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
    queued output (up to the 1 MB pending cap) indefinitely. Fix: do not
    refresh `last_ms` while `write_wait`, and refresh it when a write makes
    progress instead.
+9. Azure direct uploads cannot bind the declared size (see Integrations).
+10. The telemetry dashboard shows error contexts with their raw request
+    target (query and path), unlike the events sent out; it is behind the
+    dashboard's authentication.
+11. A large Redis reply that arrives in many reads is parsed again from
+    its start on each read (bounded by the reply limits; seconds for a
+    reply of a million elements).

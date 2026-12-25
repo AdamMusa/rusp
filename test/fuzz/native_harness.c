@@ -54,6 +54,7 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_pg.c"      /* lib/rusp/record/adapters/postgresql.rb (PGNative) */
 #include "frag_my.c"      /* lib/rusp/record/adapters/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
+#include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -374,13 +375,53 @@ static void t_escape(const uint8_t *d, size_t n) {
   free(src);
 }
 
+/* ---- rsa ----------------------------------------------------------------- */
+/* input: u32 key length, the packed key (n, e, p, q, dP, dQ, qInv as
+   length-prefixed fields), then the message and the random bytes (|n|
+   each; short inputs are padded). Signs fresh, then with the returned
+   blinding pair, then with a garbage pair: memory safety, and every
+   answer is the full 3|n| or nothing. */
+static void t_rsa(const uint8_t *d, size_t n0) {
+  if (n0 < 4) return;
+  size_t kl = ((size_t)d[0] << 24) | ((size_t)d[1] << 16) | ((size_t)d[2] << 8) | d[3];
+  if (kl > n0 - 4) kl = n0 - 4;
+  uint8_t *key = dup_exact(d + 4, kl);
+  long nb = kl >= 4 ? (long)(((size_t)key[0] << 24) | ((size_t)key[1] << 16) | ((size_t)key[2] << 8) | key[3]) : 0;
+  if (nb < 0 || nb > 1100) nb = 128;
+  if (nb == 0) nb = 128;
+  size_t rest = n0 - 4 - kl;
+  uint8_t *msg = calloc((size_t)nb, 1), *rb = calloc((size_t)nb, 1);
+  for (long i = 0; i < nb; i++) {
+    msg[i] = (size_t)i < rest ? d[4 + kl + i] : (uint8_t)rnd();
+    rb[i] = (size_t)(nb + i) < rest ? d[4 + kl + nb + i] : (uint8_t)rnd();
+  }
+  msg[0] = 0;
+  uint8_t *m = dup_exact(msg, (size_t)nb), *r = dup_exact(rb, (size_t)nb);
+  const char *out = rusp_rsa_private((const char *)key, (long)kl, (const char *)m, nb, (const char *)r, nb, "", 0);
+  long res = rusp_rsa_result();
+  CHECK(res == -1 || (res == nb && sp_ffi_bin_len == 3 * nb));
+  if (res == nb) {
+    deep++;
+    uint8_t *pair = dup_exact((const uint8_t *)out + nb, (size_t)(2 * nb));
+    uint8_t *sig1 = dup_exact((const uint8_t *)out, (size_t)nb);
+    out = rusp_rsa_private((const char *)key, (long)kl, (const char *)m, nb, "", 0, (const char *)pair, 2 * nb);
+    CHECK(rusp_rsa_result() == nb && memcmp(out, sig1, (size_t)nb) == 0); /* deterministic signature, any blinding */
+    for (long i = 0; i < 2 * nb; i++) pair[i] ^= (uint8_t)rnd();
+    out = rusp_rsa_private((const char *)key, (long)kl, (const char *)m, nb, "", 0, (const char *)pair, 2 * nb);
+    res = rusp_rsa_result();
+    CHECK(res == -1 || (res == nb && memcmp(out, sig1, (size_t)nb) == 0)); /* a bad pair: refused, never a wrong signature */
+    free(pair); free(sig1);
+  }
+  free(key); free(msg); free(rb); free(m); free(r);
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
   target = argv[1];
   long iters = atol(argv[2]); rs ^= (uint64_t)atol(argv[3]) * 0x9e3779b97f4a7c15ull;
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
-    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : NULL;
+    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {
