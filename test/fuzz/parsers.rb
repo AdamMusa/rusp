@@ -300,12 +300,13 @@ driver = <<~RUBY
     0
   end
 
+  # The replies of data fed in pieces of `piece` bytes (0: whole), as
+  # one binary String (error texts may hold any bytes).
   def fz_resp_all(data, piece)
     pr = Facet::Redis::Parser.new(1_000_000)
-    out = []
+    out = "".b
     off = 0
     n = data.bytesize
-    err = ""
     begin
       while off < n
         len = piece <= 0 ? n : piece
@@ -316,17 +317,45 @@ driver = <<~RUBY
         while pr.read_one
           v = pr.value
           fz_resp_walk(v, 0)
-          out << (v.is_a?(Facet::Redis::CommandError) ? "E:" + v.message.to_s : Facet::JSON.generate([v]))
+          fz_resp_dump(v, out)
+          out << "|".b
           k += 1
           raise "parser never stops answering" if k > 100_000
         end
       end
-    rescue Facet::Redis::ProtocolError => e
-      err = "P"
-    rescue Facet::JSON::GeneratorError
-      err = "G"
+    rescue Facet::Redis::ProtocolError
+      nil
     end
-    out.join("|") + "#" + err
+    out
+  end
+
+  # A reply as bytes, every kind tagged (to compare two parses).
+  def fz_resp_dump(v, out)
+    if v.is_a?(Array)
+      out << "[".b
+      v.each { |x| fz_resp_dump(x, out) }
+      out << "]".b
+    elsif v.is_a?(Hash)
+      out << "{".b
+      v.each do |k, x|
+        out << "s".b << k.bytesize.to_s.b << ":".b << k.b
+        fz_resp_dump(x, out)
+      end
+      out << "}".b
+    elsif v.is_a?(String)
+      out << "s".b << v.bytesize.to_s.b << ":".b << v.b
+    elsif v.is_a?(Facet::Redis::CommandError)
+      out << "e".b << v.message.to_s.b << ";".b
+    elsif v.nil?
+      out << "n".b
+    elsif v == true
+      out << "t".b
+    elsif v == false
+      out << "f".b
+    else
+      out << "v".b << v.to_s.b << ";".b
+    end
+    nil
   end
 
   def fz_resp(data)
@@ -334,9 +363,7 @@ driver = <<~RUBY
     parts = fz_resp_all(data, 1 + fz_rand(7))
     # a ProtocolError may come earlier or later when fed in pieces (a
     # malformed line is seen once complete), but every reply before it agrees
-    w = whole.split("#")[0].to_s
-    pp = parts.split("#")[0].to_s
-    raise "whole and piecewise parses disagree" unless w.start_with?(pp) || pp.start_with?(w)
+    raise "whole and piecewise parses disagree" unless whole.start_with?(parts) || parts.start_with?(whole)
   end
 
   def fz_run(target, corpus, iters)
