@@ -98,8 +98,9 @@ class CompatTest < Minitest::Test
         end
       end
     RUBY
-    File.write(File.join(APP, "config/app.rb"), File.read(File.join(APP, "config/app.rb")) +
-               "\nmodule Shop\n  class Application < Rails::Application\n  end\nend\n")
+    # config/application.rb as an existing app writes its class line
+    app_rb = File.join(APP, "config/application.rb")
+    File.write(app_rb, File.read(app_rb).sub("class Application < Rusp::Application", "class Application < Rails::Application"))
     write("test/models/compat_test.rb", <<~RUBY)
       class CompatTest < ActiveSupport::TestCase
         test "application names" do

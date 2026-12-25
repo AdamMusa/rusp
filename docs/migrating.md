@@ -112,7 +112,7 @@ with no browser), and `test "does a thing" do` blocks.
 
 The settings files (`config/database.yml`, `storage.yml`, `cable.yml`,
 `cache.yml`, `queue.yml`) and `config/initializers/` are read by `rusp
-build`; [tooling.md](tooling.md) lists what each setting becomes, and the
+build`; [tooling.md](tooling.md#the-apps-layout) lists what each setting becomes, and the
 build reports a setting it does not support.
 
 ## Tasks: `lib/tasks/*.rake`

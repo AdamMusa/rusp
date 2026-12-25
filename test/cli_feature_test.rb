@@ -41,7 +41,7 @@ class CliTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
   def test_a_new_app_layout
-    %w[Dockerfile .dockerignore test/test_helper.rb test/integration/pages_test.rb db/seeds.rb
+    %w[Dockerfile .dockerignore test/test_helper.rb test/controllers/pages_controller_test.rb db/seeds.rb
        test/models/product_test.rb test/fixtures/products.yml test/controllers/products_controller_test.rb
        test/system/products_test.rb app/mailers/orders_mailer.rb app/mailers/application_mailer.rb
        app/views/orders_mailer/confirmation.html.erb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb
@@ -59,7 +59,7 @@ class CliTest < Minitest::Test
        test/integration/storefront_test.rb test/system/browsing_test.rb].each do |f|
       assert File.exist?(File.join(APP, f)), f
     end
-    assert_match "Rusp.use RequestStamp.new", File.read(File.join(APP, "config/app.rb"))
+    assert_match "Rusp.use RequestStamp.new", File.read(File.join(APP, "config/application.rb"))
     assert_match "attributes :id, :name, :price", File.read(File.join(APP, "app/resources/product_resource.rb"))
     assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
@@ -193,7 +193,7 @@ class CliTest < Minitest::Test
        app/validators/sku_validator.rb test/system/browsing_test.rb app/controllers/suppliers_controller.rb].each do |f|
       refute File.exist?(File.join(APP, f)), f
     end
-    refute_match "RequestStamp", File.read(File.join(APP, "config/app.rb"))
+    refute_match "RequestStamp", File.read(File.join(APP, "config/application.rb"))
     refute_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
   end
 
