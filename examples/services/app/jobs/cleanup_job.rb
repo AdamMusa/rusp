@@ -1,4 +1,4 @@
-class CleanupJob < Facet::Job
+class CleanupJob < Rusp::Job
   queue_as :maintenance
 
   def perform(args)

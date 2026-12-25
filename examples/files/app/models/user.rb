@@ -1,5 +1,5 @@
 class User < ApplicationRecord
-  include Facet::SecurePassword   # bcrypt (cost 12; FACET_BCRYPT_COST to change)
+  include Rusp::SecurePassword   # bcrypt (cost 12; RUSP_BCRYPT_COST to change)
 
   has_one_attached :avatar
   has_many_attached :photos

@@ -1,4 +1,4 @@
-# Fuzzer for a running Facet server: random and mutated HTTP/1.x requests
+# Fuzzer for a running Rusp server: random and mutated HTTP/1.x requests
 # and WebSocket frames, sent in random fragments. The server must never
 # crash (no worker restart, no connection-level exception in the log),
 # never hang (every connection answers or closes within a deadline), and
@@ -9,7 +9,7 @@
 #
 # Environment: FUZZ_SEED (default: random, printed), FUZZ_HTTP (cases,
 # default 1500), FUZZ_WS (WebSocket sessions, default 150),
-# FACET_TEST_PORT. A failing case is written to tmp/fuzz/ for replay
+# RUSP_TEST_PORT. A failing case is written to tmp/fuzz/ for replay
 # (`ruby test/fuzz/fuzz.rb BIN --replay tmp/fuzz/case-N.bin`).
 require "socket"
 require "json"
@@ -24,7 +24,7 @@ require "uri"
 ROOT = File.expand_path("../..", __dir__)
 BIN = File.expand_path(ARGV.shift || File.join(ROOT, "examples/chat/bin/chat"))
 REPLAY = ARGV[0] == "--replay" ? ARGV[1] : nil
-PORT = (ENV["FACET_TEST_PORT"] || 8540).to_i
+PORT = (ENV["RUSP_TEST_PORT"] || 8540).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 HTTP_CASES = (ENV["FUZZ_HTTP"] || 1500).to_i
 WS_CASES = (ENV["FUZZ_WS"] || 150).to_i
@@ -38,12 +38,12 @@ OUT_DIR = File.join(ROOT, "tmp/fuzz")
 srand(SEED)
 $stdout.sync = true
 
-DIR = Dir.mktmpdir("facet-fuzz")
+DIR = Dir.mktmpdir("rusp-fuzz")
 LOG = File.join(DIR, "server.log")
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "fuzz.sqlite3"),
-                         "FACET_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64,
-                         "FACET_HEADER_TIMEOUT_MS" => HEADER_TIMEOUT_MS.to_s, "FACET_KEEPALIVE_TIMEOUT_MS" => "1500",
-                         "FACET_MAX_BODY_BYTES" => "65536", "FACET_MAX_HEADER_BYTES" => "8192" },
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "fuzz.sqlite3"),
+                         "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64,
+                         "RUSP_HEADER_TIMEOUT_MS" => HEADER_TIMEOUT_MS.to_s, "RUSP_KEEPALIVE_TIMEOUT_MS" => "1500",
+                         "RUSP_MAX_BODY_BYTES" => "65536", "RUSP_MAX_HEADER_BYTES" => "8192" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 at_exit do
   Process.kill("TERM", MASTER) rescue nil

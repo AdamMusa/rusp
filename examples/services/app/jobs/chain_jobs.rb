@@ -1,5 +1,5 @@
 # A demo chain: each step records that it ran, in order; one can fail.
-class ChainStepJob < Facet::Job
+class ChainStepJob < Rusp::Job
   retry_on attempts: 1
 
   def perform(args)
@@ -8,7 +8,7 @@ class ChainStepJob < Facet::Job
   end
 end
 
-class ChainFailedJob < Facet::Job
+class ChainFailedJob < Rusp::Job
   def perform(args)
     ScheduleRun.create(name: "chain:#{args["chain_id"]}:failed:#{args["failed_job"]}")
   end

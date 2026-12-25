@@ -1,4 +1,4 @@
-class SearchLive < Facet::Live
+class SearchLive < Rusp::Live
   def mount(params)
     @q = params[:q].to_s
     run_search
@@ -7,7 +7,7 @@ class SearchLive < Facet::Live
   def search(params)
     @q = params[:q].to_s
     run_search
-    push_patch(to: "/live?q=" + Facet::Params.escape(@q))
+    push_patch(to: "/live?q=" + Rusp::Params.escape(@q))
   end
 
   private

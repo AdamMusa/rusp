@@ -8,7 +8,7 @@
 #   ruby test/record_feature_test.rb [examples/library/bin/library]
 #
 # Builds the app first when the binary is missing or older than its
-# sources (FACET_SKIP_BUILD=1 to never build).
+# sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -25,21 +25,21 @@ def stale_binary?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   sources = Dir.glob(File.join(APP, "{app,config,db}/**/*.rb")) + Dir.glob(File.join(APP, "app/views/**/*.erb")) +
-            Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [File.join(ROOT, "cli/facet.rb")]
+            Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [File.join(ROOT, "cli/rusp.rb")]
   sources.any? { |f| File.mtime(f) > built }
 end
 
-if ENV["FACET_SKIP_BUILD"] != "1" && stale_binary?
-  facet = File.join(ROOT, "bin/facet")
-  ok = system(facet, "build", chdir: APP, out: File::NULL)
-  abort "facet build failed for examples/library" unless ok
+if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
+  rusp = File.join(ROOT, "bin/rusp")
+  ok = system(rusp, "build", chdir: APP, out: File::NULL)
+  abort "rusp build failed for examples/library" unless ok
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (7900 + rand(90))).to_i
-DIR = Dir.mktmpdir("facet-library")
+PORT = (ENV["RUSP_TEST_PORT"] || (7900 + rand(90))).to_i
+DIR = Dir.mktmpdir("rusp-library")
 DB_PATH = File.join(DIR, "test.sqlite3")
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "DATABASE_PATH" => DB_PATH, "FACET_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64 }
+ENV_VARS = { "DATABASE_PATH" => DB_PATH, "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64 }
 
 # Runs a db:* command of the app binary in its own directory; returns stdout+stderr.
 def app_command(*args, db: DB_PATH, dir: DIR)
@@ -50,7 +50,7 @@ end
 
 SEED_OUTPUT = [app_command("db:seed"), app_command("db:seed")]
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
@@ -304,7 +304,7 @@ class RecordFeatureTest < Minitest::Test
     assert_equal 0, r["after_raise"], "exception rolls back"
     assert_equal 1, r["nested"].size, "inner savepoint rolled back, outer committed"
     assert r["nested"][0].start_with?("outer ")
-    assert_equal 0, r["silent_rollback"], "Facet::Rollback"
+    assert_equal 0, r["silent_rollback"], "Rusp::Rollback"
     assert_equal "boom from after_save", r["after_save_raised"]
     assert_equal 0, r["after_save_rolled_back"], "save undone when after_save raises"
     assert r["rolled_back_record_new"]
@@ -317,7 +317,7 @@ class RecordFeatureTest < Minitest::Test
   def test_optimistic_locking
     r = check("locking")
     assert_equal 1, r["lock_version"]
-    assert_equal "Facet::StaleObjectError", r["stale"]
+    assert_equal "Rusp::StaleObjectError", r["stale"]
     assert_equal "first wins", r["title"]
     assert_equal "stale", r["stale_destroy"]
   end
@@ -464,7 +464,7 @@ class RecordFeatureTest < Minitest::Test
   end
 
   def test_migrations_roll_back_and_forward
-    dir = Dir.mktmpdir("facet-migrate")
+    dir = Dir.mktmpdir("rusp-migrate")
     db = File.join(dir, "m.sqlite3")
     app_command("db:migrate", db: db, dir: dir)
     app_command("db:schema:dump", db: db, dir: dir)

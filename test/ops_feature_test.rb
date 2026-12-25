@@ -13,11 +13,11 @@ require "fileutils"
 
 ROOT = File.expand_path("..", __dir__)
 BIN = File.expand_path(ARGV.shift || File.join(ROOT, "examples/notes/bin/notes"))
-BASE = (ENV["FACET_TEST_PORT"] || 8530).to_i
+BASE = (ENV["RUSP_TEST_PORT"] || 8530).to_i
 
 class OpsTest < Minitest::Test
   def setup
-    @dir = Dir.mktmpdir("facet-ops")
+    @dir = Dir.mktmpdir("rusp-ops")
     @pids = []
   end
 
@@ -31,8 +31,8 @@ class OpsTest < Minitest::Test
 
   def start(env, port, bin: BIN)
     log = File.join(@dir, "server-#{port}.log")
-    base = { "PORT" => port.to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "FACET_ENV" => "production",
-             "SECRET_KEY_BASE" => "s" * 64, "FACET_WORKERS" => "1" }
+    base = { "PORT" => port.to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "production",
+             "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "1" }
     pid = Process.spawn(base.merge(env), [bin, bin], out: log, err: log, chdir: @dir)
     @pids << pid
     wait_port(port)
@@ -69,7 +69,7 @@ class OpsTest < Minitest::Test
 
   def test_json_request_logs_with_request_ids
     port = BASE + 1
-    _pid, log = start({ "FACET_LOG" => "1", "FACET_LOG_FORMAT" => "json" }, port)
+    _pid, log = start({ "RUSP_LOG" => "1", "RUSP_LOG_FORMAT" => "json" }, port)
     r = get(port, "/notes?x=1", "User-Agent" => "ops-test")
     rid = r["x-request-id"]
     refute_nil rid
@@ -99,7 +99,7 @@ class OpsTest < Minitest::Test
 
   def test_log_level_warn_hides_info
     port = BASE + 3
-    _pid, log = start({ "FACET_LOG_LEVEL" => "warn", "FACET_LOG" => "1" }, port)
+    _pid, log = start({ "RUSP_LOG_LEVEL" => "warn", "RUSP_LOG" => "1" }, port)
     get(port, "/up")
     sleep 0.2
     refute_match "listening on", File.read(log)
@@ -108,15 +108,15 @@ class OpsTest < Minitest::Test
 
   def test_dotenv_in_development_only
     port = BASE + 4
-    File.write(File.join(@dir, ".env"), "# local settings\nPORT=#{port}\nFACET_WORKERS=1\nexport GREETING=\"hi there\"\n")
+    File.write(File.join(@dir, ".env"), "# local settings\nPORT=#{port}\nRUSP_WORKERS=1\nexport GREETING=\"hi there\"\n")
     log = File.join(@dir, "dotenv.log")
-    env = { "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "FACET_ENV" => "development", "PORT" => nil, "FACET_WORKERS" => nil }
+    env = { "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "development", "PORT" => nil, "RUSP_WORKERS" => nil }
     pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
     @pids << pid
     wait_port(port)
     assert_equal "200", get(port, "/up").code
     # production ignores .env: it would listen on the default port instead
-    prod = Process.spawn(env.merge("FACET_ENV" => "production", "PORT" => (port + 1).to_s), [BIN, BIN],
+    prod = Process.spawn(env.merge("RUSP_ENV" => "production", "PORT" => (port + 1).to_s), [BIN, BIN],
                          out: File::NULL, err: File::NULL, chdir: @dir)
     @pids << prod
     wait_port(port + 1)
@@ -131,7 +131,7 @@ class OpsTest < Minitest::Test
     port = BASE + 5
     bin = File.join(@dir, "app")
     FileUtils.cp(BIN, bin)
-    master, log = start({ "FACET_WORKERS" => "2" }, port, bin: bin)
+    master, log = start({ "RUSP_WORKERS" => "2" }, port, bin: bin)
     sleep 0.3
     before = `pgrep -P #{master}`.split.map(&:to_i).sort
     assert_equal 3, before.size, "2 workers + the job runner"
@@ -177,7 +177,7 @@ class OpsTest < Minitest::Test
     port = BASE + 6
     bin = File.join(@dir, "app")
     FileUtils.cp(BIN, bin)
-    master, log = start({ "FACET_WORKERS" => "1" }, port, bin: bin)
+    master, log = start({ "RUSP_WORKERS" => "1" }, port, bin: bin)
     File.write(bin + ".new", "#!/bin/sh\nexit 1\n")
     File.chmod(0o755, bin + ".new")
     File.rename(bin + ".new", bin)

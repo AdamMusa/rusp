@@ -7,7 +7,7 @@ fr:
     messages: "Messages"
     live: "En direct"
   home:
-    title: "Facet UI"
+    title: "Rusp UI"
     intro_html: "Tout ce que la couche vue de <strong>%{name}</strong> sait faire."
     contact: "Écrivez-nous"
     send_mail: "Envoyer le mail de bienvenue"
@@ -37,7 +37,7 @@ fr:
     sent: "Mail envoyé."
     welcome:
       subject: "Bienvenue, %{name} !"
-      heading: "Bonjour %{name}, bienvenue sur Facet UI"
+      heading: "Bonjour %{name}, bienvenue sur Rusp UI"
       visit: "Visiter le site"
   date:
     formats:

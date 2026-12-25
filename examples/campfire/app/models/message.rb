@@ -155,11 +155,11 @@ class Message < ApplicationRecord
         msg.attachment = nil
       end
       msg.plain_text = plain
-      Facet::DB.write("INSERT INTO message_search_index(rowid, body) VALUES (?, ?)", [msg.id, plain])
-      Facet::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, room.id])
+      Rusp::DB.write("INSERT INTO message_search_index(rowid, body) VALUES (?, ?)", [msg.id, plain])
+      Rusp::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, room.id])
       msg.fresh!(creator, room)
       cutoff = Clock.db(Time.now.to_i - Membership::CONNECTION_TTL)
-      Facet::DB.write("UPDATE memberships SET unread_at = ?, updated_at = ? WHERE room_id = ? AND user_id <> ? AND unread_at IS NULL " \
+      Rusp::DB.write("UPDATE memberships SET unread_at = ?, updated_at = ? WHERE room_id = ? AND user_id <> ? AND unread_at IS NULL " \
                         "AND (involvement IS NULL OR involvement <> 'invisible') AND (connected_at IS NULL OR connected_at < ?)",
                         [now, now, room.id, creator.id, cutoff])
     end
@@ -176,8 +176,8 @@ class Message < ApplicationRecord
         rt.update_columns(body: body_html, updated_at: now)
       end
       update_columns(updated_at: now)
-      Facet::DB.write("UPDATE message_search_index SET body = ? WHERE rowid = ?", [plain_text_body, id])
-      Facet::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, room_id])
+      Rusp::DB.write("UPDATE message_search_index SET body = ? WHERE rowid = ?", [plain_text_body, id])
+      Rusp::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, room_id])
     end
   end
 
@@ -186,9 +186,9 @@ class Message < ApplicationRecord
       Boost.where(message_id: id).delete_all
       RichText.where(record_type: "Message", record_id: id).delete_all
       ActiveStorageAttachment.where(record_type: "Message", record_id: id).delete_all
-      Facet::DB.write("DELETE FROM message_search_index WHERE rowid = ?", [id])
-      Facet::DB.write("DELETE FROM messages WHERE id = ?", [id])
-      Facet::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [Clock.now_db, room_id])
+      Rusp::DB.write("DELETE FROM message_search_index WHERE rowid = ?", [id])
+      Rusp::DB.write("DELETE FROM messages WHERE id = ?", [id])
+      Rusp::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [Clock.now_db, room_id])
     end
   end
 
