@@ -13,8 +13,11 @@
 #
 # Values go through JSON, so Hash keys come back as Strings. Expired rows
 # are invisible at once and deleted by the job runner (once a minute).
+# Registered as "sqlite" in the cache store registry (rusp/support/cache_stores).
+require_relative "cache_stores"
+
 module Rusp
-  class SqliteCache
+  class SqliteCache < CacheStore
     def initialize
       @ready = false
     end
@@ -172,18 +175,7 @@ module Rusp
   $rusp_cache_sqlite = ENV["RUSP_CACHE_STORE"] == "sqlite" # config.cache_store = :sqlite
   $rusp_cache_next_ms = 0
 
-  # :sqlite (shared by all processes) or :memory (per process).
-  def self.cache_store=(kind)
-    $rusp_cache_sqlite = kind.to_s == "sqlite"
-  end
-
-  def self.cache_store
-    $rusp_cache_sqlite ? :sqlite : :memory
-  end
-
-  def self.cache
-    $rusp_cache_sqlite ? SQLITE_CACHE : CACHE
-  end
+  Rusp.register_cache_store("sqlite", SQLITE_CACHE)
 
   RUNNER_HOOKS << proc {
     now = Native.rusp_now_ms

@@ -5,6 +5,20 @@ $rusp_direct_upload_max = 100 * 1024 * 1024 # (here: storage loads after config/
 $rusp_mailbox = false # Rusp.mailbox_routing (rusp/mailer/mailbox) sets it
 
 module Rusp
+  # Routes the framework or an integration mounts (a mailbox ingress's
+  # webhook, ...): [verb, path, "controller#action"], drawn after the app's
+  # own. Rusp.mount_route adds one (before config/routes.rb is drawn).
+  MOUNTED_ROUTES = [["", "", ""]]
+  MOUNTED_ROUTES.pop
+
+  #: (String, String, String) -> void
+  def self.mount_route(verb, path, target)
+    MOUNTED_ROUTES << [verb, path, target] unless MOUNTED_ROUTES.any? { |r| r[0] == verb && r[1] == path }
+    nil
+  end
+end
+
+module Rusp
   # A compiled route: the verb, pattern and controller#action it maps to,
   # plus everything the dispatcher would otherwise look up per request
   # (controller class, applicable callbacks) resolved once at boot.
@@ -243,6 +257,7 @@ module Rusp
       add("POST", "/rusp/storage/direct_uploads", "rusp/direct_uploads#create", nil) if $rusp_direct_uploads
       # Rusp.mailbox_routing (rusp/mailer/mailbox): the relay ingress
       add("POST", "/rusp/mailbox/relay", "rusp/mailbox_relay#create", nil) if $rusp_mailbox
+      MOUNTED_ROUTES.each { |r| add(r[0], r[1], r[2], nil) } # Rusp.mount_route (mailbox ingresses, integrations)
       self
     end
 

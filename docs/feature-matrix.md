@@ -117,6 +117,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Batches | no (gem) | `Bus::batch` | Oban Pro | present | `Rusp::Batch`: progress, on_success/on_failure/on_complete, cancel |
 | Chains *new* | no (gem) | `Bus::chain` | Oban Pro workflows | present | `Rusp::Chain`: one job after another, stops at a failure, `on_failure` |
 | Jobs dashboard | Mission Control | Horizon | Oban Web | present | in `/rusp/dashboard` |
+| Redis job queue *new* | Sidekiq (gem) | `redis` queue driver | no (Oban is PostgreSQL) | present | `Rusp.job_queue :redis`: same Job API, atomic Lua claim, heartbeats and at-least-once recovery; the dashboard's jobs page reads the database queue only |
 
 ## Mail
 
@@ -127,6 +128,8 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Attachments | yes | yes | yes | present | |
 | Async delivery | `deliver_later` | queued mail | Oban | present | |
 | Inbound email *new* | Action Mailbox | no (package) | no (lib) | present | `Rusp::Mailbox`, `Rusp.mailbox_routing`, relay ingress, MIME parsing, statuses, processed in the job runner |
+| Email API delivery (SES, Postmark, Resend, SendGrid, Mailgun) *new* | `delivery_method` + provider gems | mail drivers (SES, Postmark, Resend, Mailgun) | Swoosh adapters | present | `Rusp.mail_delivery :ses/:postmark/:resend/:sendgrid/:mailgun`: SES v2 raw message signed with SigV4, each provider's API and auth, Bcc kept; only named providers compiled in |
+| Inbound email provider webhooks *new* | Action Mailbox ingresses | no (package) | no (lib) | present | `Rusp.mailbox_ingress :mailgun` (HMAC signature, 2-minute window, replayed tokens ignored), `:postmark` and `:sendgrid` (HTTP Basic as in Rails; optional SendGrid ECDSA signature) |
 
 ## Storage
 
@@ -134,7 +137,10 @@ then are marked *new*); rows changed since carry the feature in the note.
 |---|---|---|---|---|---|
 | Uploads and attachments | Active Storage | Storage | lib | present | signed URLs, range requests |
 | Image variants | yes | package | lib | present | vips/ImageMagick/sips |
-| S3-compatible service | yes | yes | lib | present | SigV4 over Rusp's HTTP/TLS; presigned redirects; R2/MinIO via endpoint |
+| S3-compatible service | yes | yes | lib | present | SigV4 over Rusp's HTTP/TLS; presigned redirects; R2/MinIO via endpoint (the s3 integration) |
+| Google Cloud Storage *new* | Active Storage GCS service (google-cloud-storage gem) | package (flysystem-google-cloud-storage) | lib | present | `Rusp.storage_service :gcs` (the gcs integration): service-account keys (RS256 JWT -> OAuth token, cached), GOOGLE_APPLICATION_CREDENTIALS, the metadata server (+ IAM signBlob), XML API, V4 signed URLs, create-only direct uploads; RSA signing in timing-safe C |
+| Azure Blob Storage *new* | Active Storage Azure service (gem, deprecated) | package (flysystem-azure-blob-storage) | lib | present | `Rusp.storage_service :azure` (the azure integration): Shared Key, service SAS (read; create-only for direct uploads), connection strings, Azurite endpoints |
+| Storage mirror *new* | Active Storage MirrorService | no | no | present | `Rusp.storage_service :mirror, primary:, mirrors:`: writes everywhere, reads from the primary, direct uploads mirrored from the job runner |
 | Direct uploads *new* | Active Storage direct uploads | `temporaryUploadUrl` | LiveView external uploads | present | `Rusp.direct_uploads`, `file_field direct_upload: true`: presigned S3 PUT bound to the checksum, or a signed disk PUT; `attach(signed_id:)` |
 
 ## Realtime
@@ -144,6 +150,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Channels / WebSockets | Action Cable | Reverb | Channels | present | Action Cable protocol, cross-worker broadcasts |
 | Presence | no | presence channels | Presence | present | |
 | Broadcasts across servers *new* | Solid Cable | Reverb + Redis | PubSub (cluster) | present | `Rusp.cable_adapter :database`: broadcasts through the app's database to every server's subscribers (WebSockets, live components, SSE) |
+| Redis pub/sub adapter *new* | `redis` cable adapter | Reverb + Redis | `Phoenix.PubSub.Redis` | present | `Rusp.cable_adapter :redis`: broadcasts PUBLISHed with an origin tag, read by every worker's loop without blocking (~100 ms) |
 | LiveView-style components | no | Livewire | LiveView | present | |
 
 ## Caching
@@ -152,6 +159,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 |---|---|---|---|---|---|
 | Fragment caching | yes | package | no | present | |
 | Low-level cache | `Rails.cache` | `Cache` | lib (Cachex) | present | memory or SQLite (shared by workers) |
+| Redis cache store *new* | `:redis_cache_store` | `redis` cache driver | lib (Cachex + Redix) | present | `Rusp.cache_store = :redis`: the `Rusp.cache` API across servers, namespaced `clear`, atomic counters, fails soft (docs/app-services.md, Redis) |
 | HTTP caching / ETags | `fresh_when`/`stale?` | middleware | no | present | |
 
 ## API mode
@@ -162,6 +170,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Versioning | namespaces | prefixes | scopes | present | by path (namespaces, scopes) or header: `api_version 2 do ... end` (X-API-Version, Accept vendor type or `version=`, `?api_version`, a default) |
 | Serializers / resources | jbuilder, gems | API Resources | views | present | `Rusp::Resource` (attributes, blocks, `if:`, collections with meta) |
 | Rate limiting | `rate_limit` | throttle | lib | present | shared memory across workers |
+| Rate limits across servers *new* | `rate_limit store:` | throttle on a Redis cache | lib (Hammer + Redis) | present | `Rusp.rate_limit_store :redis`: `rate_limit`/`Rusp.throttled?` counted in Redis; per-server fallback when Redis is down |
 | CORS | gem | built in | lib | present | `Rusp.cors` |
 | OpenAPI documents | gem | package | lib | present | `Rusp.openapi`: from routes, strong params, columns; `/openapi.json`, `rusp openapi` |
 
@@ -184,12 +193,14 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Encrypted credentials | yes | `.env` encrypt | runtime config | present | Rails' file format |
 | Per-environment configuration *new* | `config/environments/*.rb` | `.env` + `config/*.php` | `config/{dev,test,prod,runtime}.exs` | present | `config/environments/*.rb` compiled in, picked by RUSP_ENV; `Rusp.configure`, `Rusp.env.production?`; env vars > config files > defaults; `bin/<app> config` |
 | Host authorization | yes | `TrustHosts` | `check_origin` | present | |
+| Outbound TLS client (HTTP APIs, SMTP) *new* | OpenSSL (Net::HTTP) | OpenSSL (Guzzle/curl) | OpenSSL (`:ssl`) | present | Rusp's own: TLS 1.3, and TLS 1.2 restricted to ECDHE (X25519/P-256, constant-time C) with AES-GCM; chain, hostname, ServerKeyExchange and downgrade checks; no CBC/RSA key exchange/renegotiation; no client certificates or resumption |
 
 ## Operations
 
 | Feature | Rails | Laravel | Phoenix | Rusp | Note |
 |---|---|---|---|---|---|
 | Telemetry and live dashboard | no (gems) | Pulse/Telescope | LiveDashboard | present | metrics, traces, Prometheus, OTLP; LiveDashboard's pages (home/OS, metrics, request log, traces, database, sockets, cache, logs, errors, jobs) |
+| Error reporting (Sentry DSN) *new* | `Rails.error` + sentry-ruby (gem) | package (sentry-laravel) | lib (sentry) | present | `Rusp.error_reporter :sentry` (the sentry integration): grouped errors (requests, channels, jobs) to the DSN's envelope endpoint from the job runner; no request secrets |
 | Logging (levels, JSON, request ids) | yes | yes | Logger | present | |
 | Health checks | `/up` | `/up` | no | present | `/up`; `database: true` and `Rusp.health_probe` checks, 503 + JSON details |
 | Maintenance mode | no | `artisan down` | no | present | `bin/<app> down/up`: 503 page, Retry-After, bypass secret, allowed paths |
@@ -221,28 +232,47 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Rich-text editing *new* | Action Text | no (package) | no (lib) | present | `has_rich_text` (sanitized on assignment), `f.rich_text_area` (toolbar editor), `rich_text`; no embedded attachments |
 | Multi-channel notifications | Noticed (gem) | Notifications | lib | present | database, mail, broadcast, webhook, Slack, app-defined channels |
 | Events and listeners | `ActiveSupport::Notifications` | events | PubSub | present | sync and queued listeners |
+| Incoming webhook verification *new* | no (gem per provider) | package (spatie webhook-client) | lib | present | `Rusp::Webhook.verify_stripe` (multiple v1, tolerance), `verify_github` (X-Hub-Signature-256), `verify_hmac` (algorithm, hex/base64, prefix, signed timestamp); constant-time |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
+| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/rusp/integrations/<name>/` (gem-ready: manifest, README, tests); compiled in only when the app names them; core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
+| Redis client *new* | redis gem | `Redis` facade (phpredis/predis) | Redix | present | `Rusp::Redis`/`Rusp.redis`: RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect; Rusp's own sockets and TLS, fuzzed parser |
 
 ## Counts
 
-Rows of the tables above: 118 (107 from the first audit, 8 added on
-2026-12-24, then the Gemfile, JavaScript frameworks and per-environment
-configuration rows). A recount of the tables before this round found 107 rows
-(99 present), one fewer than the earlier tally of 108 (100 present).
+Rows of the tables above: 133 ("Fragment caching" appears twice, so 132
+features). That is 107 from the first audit, 8 added
+earlier on 2026-12-24, 14 added by the integrations round, and 3 by the
+frontend round (the Gemfile, JavaScript frameworks and per-environment
+configuration). The integrations round added:
+
+* Google Cloud Storage, Azure Blob Storage and the storage mirror;
+* the Redis client, cache store, pub/sub adapter, job queue and rate limits
+  across servers;
+* the email APIs and the inbound provider webhooks;
+* incoming webhook verification and Sentry error reporting;
+* the outbound TLS client;
+* separately packaged integrations.
+
+A recount of the tables before the first round found 107 rows (99
+present), one fewer than the earlier tally of 108 (100 present).
 
 | | present | partial | missing |
 |---|--:|--:|--:|
 | Audit (2026-12-23, before this work) | 81 | 7 | 20 |
 | After the first round (recounted, 107 rows) | 99 | 4 | 4 |
-| After this round (115 rows) | 115 | 0 | 0 |
-| With the Gemfile row (116 rows) | 115 | 1 | 0 |
-| With the JavaScript frameworks and environments rows (118 rows) | 117 | 1 | 0 |
+| After the second round (115 rows) | 115 | 0 | 0 |
+| After the integrations round (129 rows) | 129 | 0 | 0 |
+| After the frontend round (133 rows) | 132 | 1 | 0 |
 
 Nothing is missing against the three frameworks' built-in feature sets
-as listed; the one partial row is third-party gems (pure Ruby only, by
-the nature of an ahead-of-time compiler). What remains different is in each area's
-document (for example: no Inertia server-side rendering; a Gemfile compiles pure-Ruby gems only, see
-tooling.md#gems; rich text without
-embedded attachments; the provider-specific inbound-mail webhooks are not
-built in, the relay is).
+as listed; the one partial row is third-party gems (only gems Spinel can
+compile, by the nature of an ahead-of-time compiler). Remaining differences are described in each
+area's document, for example:
+
+* no bundler of its own: `rusp build` runs your Vite build once and
+  embeds it; no Inertia server-side rendering;
+* rich text without embedded attachments;
+* no Redis Cluster or Sentinel;
+* the integrations are directories under `lib/rusp/integrations`, not
+  yet separate gems.
