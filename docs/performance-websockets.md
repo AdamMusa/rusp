@@ -470,10 +470,12 @@ As of round 4 (2026-12-25):
   within 7% of Bun's (53,605 against 50,209; C 46,487), and 83% of a
   message's samples are the three syscalls; the rest is spread thin.
   What C, Go and Rust have and Rusp does not in these cells is more than
-  one core: elastic workers put every socket on one worker. Spreading
-  them over four (Round 4, "Placement") reaches 96-98k with p99 2.5-2.9
-  ms, for 15-20% more CPU per delivery in the fan-out cells. That is a
-  placement decision for `elastic.rb`.
+  one core: elastic workers put every socket on one worker. Sockets are
+  now spread over four workers at their upgrade (Round 4, "Placement,
+  implemented"), which lifts the echo by up to 63% in the same rounds;
+  the price is 12-31% more instructions per delivery in the fan-out
+  cells, and the echo has not yet been measured on a quiet machine
+  against C's 109k.
 * **Echo with 10,000 clients** (21-34k msg/s; Node 52-54k, Bun 24-37k).
   Per message: 68-78k instructions in a run of this cell alone (120k in
   the full rounds, after five other cells in the same process) against
