@@ -343,7 +343,7 @@ module Rusp
       # fresh fork replaces it. Checked once a second, never per request.
       @err_budget = @sv_slot >= 0 ? config.env_i("RUSP_WORKER_ERROR_BUDGET", 50) : 0
       @err_window = config.env_i("RUSP_WORKER_ERROR_WINDOW_S", 10) * 1000
-      @err_base = 0
+      @err_base = $rusp_errors # (what the master had logged before the fork is not this worker's)
       @err_until = 0
       # The hard memory cap (RUSP_WORKER_MAX_MB, 0: none): a worker whose
       # footprint passes it, busy or not, finishes its in-flight requests and
@@ -1248,15 +1248,15 @@ module Rusp
 
     # More errors than the budget in the window: retire and be replaced.
     def budget_check(now)
-      if now >= @err_until
+      @err_until = now + @err_window if @err_until == 0
+      n = $rusp_errors - @err_base
+      if n > @err_budget
+        replace_self(now, Memory::POISONED_STATUS,
+                     "#{n} errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
+      elsif now >= @err_until
         @err_until = now + @err_window
         @err_base = $rusp_errors
-        return
       end
-      n = $rusp_errors - @err_base
-      return if n <= @err_budget
-      replace_self(now, Memory::POISONED_STATUS,
-                   "#{n} errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
     end
 
     def memory_cap_check(now)
