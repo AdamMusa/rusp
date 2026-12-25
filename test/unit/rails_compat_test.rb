@@ -51,4 +51,33 @@ class RailsCompatTest < Facet::TestCase
     assert_equal "Z2lkOi8vY2FtcGZpcmUvUm9vbXM6Ok9wZW4vNQ", Facet::RailsCompat.gid_param("Rooms::Open", 5)
     assert_equal ["Rooms::Open", 5], Facet::RailsCompat.parse_gid("Z2lkOi8vY2FtcGZpcmUvUm9vbXM6Ok9wZW4vNQ")
   end
+
+  # GlobalID 1.0's signed form ({"gid", "purpose", "expires_at"}): Rails
+  # gives these a month by default, so links an app sent before its move
+  # to Facet must still expire.
+  def test_legacy_signed_global_id_expiry
+    legacy = lambda do |exp|
+      json = "{\"gid\":\"gid://campfire/User/7\",\"purpose\":\"attachable\",\"expires_at\":" + exp + "}"
+      Facet::RailsCompat.generate(json, "", "", "signed_global_ids", false, true, true)
+    end
+    assert_nil Facet::RailsCompat.locate_sgid(legacy.call("\"2001-01-01T00:00:00.000Z\""), "attachable"), "expired"
+    assert_equal ["User", 7], Facet::RailsCompat.locate_sgid(legacy.call("\"2999-01-01T00:00:00.000Z\""), "attachable")
+    assert_equal ["User", 7], Facet::RailsCompat.locate_sgid(legacy.call("null"), "attachable"), "no expiry"
+    assert_nil Facet::RailsCompat.locate_sgid(legacy.call("null"), "other")
+  end
+
+  # Tampering, the wrong purpose and expiry, on every token kind.
+  def test_tampered_wrong_purpose_and_expired_tokens_fail
+    sid = Facet::RailsCompat.signed_id("User", 42, "avatar", 3600)
+    assert_equal 42, Facet::RailsCompat.verify_signed_id("User", sid, "avatar")
+    assert_nil Facet::RailsCompat.verify_signed_id("Post", sid, "avatar"), "another model"
+    old = Facet::RailsCompat.generate("42", "user/avatar", "2001-01-01T00:00:00.000Z", "active_record/signed_id", true, true, false)
+    assert_nil Facet::RailsCompat.verify_signed_id("User", old, "avatar"), "expired"
+    body, mac = sid.split("--")
+    assert_nil Facet::RailsCompat.verify_signed_id("User", body + "x--" + mac, "avatar")
+    assert_nil Facet::RailsCompat.verify_signed_id("User", body + "--" + mac[0, 63], "avatar")
+    assert_nil Facet::RailsCompat.verify_signed_id("User", "", "avatar")
+    assert_nil Facet::RailsCompat.verify_stream(STREAM.sub("--9c", "--9d"))
+    assert_nil Facet::RailsCompat.verify_cookie("session_token", COOKIE.sub("eyJf", "eyJg"))
+  end
 end

@@ -46,6 +46,9 @@ module Facet
     signed = t[0, i - 1].to_s
     q = signed.index("?")
     if q
+      # (at most 18 digits: a longer number overflowed Integer -- a 500 --
+      # before the signature was even checked; the app never signs one)
+      return false if signed[(q + 1)..].to_s.match?(/(?:\A|&)expires=\d{19,}\z/)
       m = signed[(q + 1)..].to_s.match(/(?:\A|&)expires=(\d+)\z/)
       return false if m && m[1].to_s.to_i < Time.now.to_i
     end
