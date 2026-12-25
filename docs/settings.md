@@ -31,6 +31,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
+| `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
