@@ -437,12 +437,62 @@ module Rusp
         return (long)(crc1 ^ crc2);
       }
 
+      /* Holes of a fixed length in a page whose bytes are otherwise fixed
+         (Rusp::PageCache): CRC-32 is affine, so crc(page with t in every
+         hole) = crc(page with zeros there) ^ M * crc0(t), crc0 the raw CRC
+         register (no initial or final inversion) and M the XOR, over the
+         holes, of the operator that appends the bytes after that hole.
+         rusp_crc_op_add makes M (32 words, as 128 bytes) one hole at a
+         time when the page is stored; rusp_crc_apply then costs a hit the
+         raw CRC of the token and one 32x32 bit product. */
+      static void rusp_gf2_mul(uint32_t *out, const uint32_t *a, const uint32_t *b) {
+        uint32_t t[32];
+        for (int k = 0; k < 32; k++) t[k] = rusp_gf2_times(a, b[k]);
+        memcpy(out, t, sizeof t);
+      }
+      static char rusp_crc_op_buf[128];
+      const char *rusp_crc_op_add(const char *op, long oplen, long nbytes) {
+        uint32_t m[32], acc[32], p[32], two[32], four[32];
+        memset(acc, 0, sizeof acc);
+        if (oplen == 128) memcpy(acc, op, 128);
+        /* the operator for nbytes zero bytes: (one zero byte)^nbytes */
+        uint32_t odd[32];
+        odd[0] = 0xedb88320u;
+        for (int k = 1; k < 32; k++) odd[k] = 1u << (k - 1);
+        rusp_gf2_square(two, odd);
+        rusp_gf2_square(four, two);
+        rusp_gf2_square(p, four);
+        for (int k = 0; k < 32; k++) m[k] = 1u << k;
+        long r = nbytes < 0 ? 0 : nbytes;
+        while (r) {
+          if (r & 1) rusp_gf2_mul(m, p, m);
+          rusp_gf2_square(two, p);
+          memcpy(p, two, sizeof p);
+          r >>= 1;
+        }
+        for (int k = 0; k < 32; k++) acc[k] ^= m[k];
+        memcpy(rusp_crc_op_buf, acc, 128);
+        sp_ffi_bin_len = 128;
+        return rusp_crc_op_buf;
+      }
+      long rusp_crc_apply(long base, const char *op, long oplen, const char *tok, long n) {
+        if (oplen != 128) return base;
+        rusp_crc_init();
+        uint32_t c = 0, m[32];
+        const unsigned char *p = (const unsigned char *)tok;
+        for (long i = 0; i < n; i++) c = rusp_crc_t[0][(c ^ p[i]) & 0xff] ^ (c >> 8);
+        memcpy(m, op, 128);
+        return (long)((uint32_t)base ^ rusp_gf2_times(m, c));
+      }
+
       long rusp_crc32(const char *data, long n) { return (long)rusp_crc_update(0, (const unsigned char *)data, (size_t)n); }
     C
     ffi_func :rusp_gzip, [:str, :long, :long], :binstr
     ffi_func :rusp_crc32, [:str, :long], :long
     ffi_func :rusp_gzs_part, [:str, :long, :long, :long], :binstr
     ffi_func :rusp_crc32_combine, [:long, :long, :long], :long
+    ffi_func :rusp_crc_op_add, [:str, :long, :long], :binstr
+    ffi_func :rusp_crc_apply, [:long, :str, :long, :str, :long], :long
 
     # Zlib.crc32
     #: (String) -> Integer
@@ -459,6 +509,20 @@ module Rusp
     #: (Integer, Integer, Integer) -> Integer
     def self.crc32_combine(a, b, len_b)
       Gzip.rusp_crc32_combine(a, b, len_b)
+    end
+
+    # The hole operator M of Rusp::PageCache's token holes, with one more
+    # hole followed by `after` bytes (see rusp_crc_op_add). "" to start.
+    #: (String, Integer) -> String
+    def self.crc_op_add(op, after)
+      Gzip.rusp_crc_op_add(op, op.bytesize, after)
+    end
+
+    # The page's CRC-32 with `token` in every hole: base (zeros in the
+    # holes) and M from crc_op_add.
+    #: (Integer, String, String) -> Integer
+    def self.crc_apply(base, op, token)
+      Gzip.rusp_crc_apply(base, op, op.bytesize, token, token.bytesize)
     end
 
     # One raw DEFLATE stream in parts, one per String (see rusp_gzs_part):

@@ -52,6 +52,11 @@ module Rusp
     attr_reader :segs #: Array[String]
     attr_reader :zsegs #: Array[String]
     attr_reader :crcs #: Array[Integer]
+    # The gzip trailer's CRC for any token of tok_len bytes: crc_base (the
+    # page with zeros in the holes) and crc_op (see Gzip.crc_op_add).
+    attr_accessor :tok_len #: Integer
+    attr_accessor :crc_base #: Integer
+    attr_accessor :crc_op #: String
 
     #: (String, String, String, Integer, Array[String], Array[String], Array[Integer]) -> void
     def initialize(body, gzip, content_type, version, segs, zsegs, crcs)
@@ -62,6 +67,28 @@ module Rusp
       @segs = segs
       @zsegs = zsegs
       @crcs = crcs
+      @tok_len = -1
+      @crc_base = 0
+      @crc_op = ""
+    end
+
+    # Precomputes the trailer's CRC pieces for tokens of `len` bytes.
+    #: (Integer) -> void
+    def prepare_crc(len)
+      zeros = "\x00".b * len
+      base = Gzip.crc32(filled(zeros))
+      op = ""
+      after = 0
+      i = @segs.size - 1
+      while i >= 1
+        after += @segs[i].bytesize
+        op = Gzip.crc_op_add(op, after)
+        after += len
+        i -= 1
+      end
+      @tok_len = len
+      @crc_base = base
+      @crc_op = op
     end
 
     #: () -> bool
@@ -100,7 +127,7 @@ module Rusp
     #: (String) -> String
     def filled_gzip(token)
       tl = token.bytesize
-      tcrc = Gzip.crc32(token)
+      tcrc = tl == @tok_len ? 0 : Gzip.crc32(token)
       stored = "\x00".b + PageEntry.le16(tl) + PageEntry.le16(tl ^ 0xffff) + token.b
       n = GZ_HEAD.bytesize + stored.bytesize * @segs.size + 64
       @zsegs.each { |z| n += z.bytesize }
@@ -109,18 +136,20 @@ module Rusp
       crc = 0
       total = 0
       i = 0
+      fast = tl == @tok_len
       while i < @zsegs.size
         if i > 0
           out << stored
-          crc = Gzip.crc32_combine(crc, tcrc, tl)
+          crc = Gzip.crc32_combine(crc, tcrc, tl) unless fast
           total += tl
         end
         out << @zsegs[i]
         n = @segs[i].bytesize
-        crc = i == 0 ? @crcs[0] : Gzip.crc32_combine(crc, @crcs[i], n)
+        crc = i == 0 ? @crcs[0] : Gzip.crc32_combine(crc, @crcs[i], n) unless fast
         total += n
         i += 1
       end
+      crc = Gzip.crc_apply(@crc_base, @crc_op, token) if fast
       out << PageEntry.le32(crc) << PageEntry.le32(total)
       out
     end
@@ -291,7 +320,11 @@ module Rusp
             PageEntry.new(body, zip ? Gzip.compress(body, 6) : "", ct, @rusp_page_version.to_i, segs, none, crcs)
           else
             segs.each { |s| crcs << Gzip.crc32(s) }
-            PageEntry.new("", "", ct, @rusp_page_version.to_i, segs, zip ? Gzip.deflate_parts(segs, 6) : none, crcs)
+            pe = PageEntry.new("", "", ct, @rusp_page_version.to_i, segs, zip ? Gzip.deflate_parts(segs, 6) : none, crcs)
+            ss = @session
+            tl = ss.nil? ? 0 : ss["_csrf_token"].to_s.bytesize
+            pe.prepare_crc(tl) if tl > 0 && !pe.zsegs.empty?
+            pe
           end
       PageCache.store(key, e)
       rusp_page_send(e)

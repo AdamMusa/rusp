@@ -70,9 +70,21 @@ File.write(src, <<~RUBY)
         total += segs[i].bytesize
         i += 1
       end
+      # the hit path's CRC: zeros in the holes, then the hole operator
+      base = Rusp::Gzip.crc32(segs.join(("\\x00" * tok.bytesize).b))
+      op = ""
+      after = 0
+      j = segs.size - 1
+      while j >= 1
+        after += segs[j].bytesize
+        op = Rusp::Gzip.crc_op_add(op, after)
+        after += tok.bytesize
+        j -= 1
+      end
+      fast = segs.size > 1 ? Rusp::Gzip.crc_apply(base, op, tok) : crc
       out << le(crc, 4) << le(total, 4)
       File.binwrite(f[2].to_s, out)
-      puts z.size.to_s
+      puts z.size.to_s + " " + crc.to_s + " " + fast.to_s
     end
   elsif ARGV[1].to_s == "combine"
     # lines: crc1 <TAB> crc2 <TAB> len2; prints crc32_combine
@@ -197,6 +209,11 @@ class GzipFeatureTest < Minitest::Test
     out = IO.popen([BIN, File.join(DIR, "parts_manifest"), "parts"], &:read).split("\n")
     assert $?.success?, "gzip tool (parts) failed"
     assert_equal want.size, out.size
+    out.each_with_index do |line, i|
+      _, crc, fast = line.split.map(&:to_i)
+      assert_equal Zlib.crc32(want[i]), crc, "case #{i}: combined CRC"
+      assert_equal crc, fast, "case #{i}: the hole operator's CRC"
+    end
     want.each_with_index do |w, i|
       gz = File.binread(File.join(DIR, "parts#{i}.gz"))
       assert_equal w, Zlib::GzipReader.new(StringIO.new(gz)).read.b, "case #{i} (seed #{SEED})"
