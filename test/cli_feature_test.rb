@@ -42,8 +42,10 @@ class CliTest < Minitest::Test
 
   def test_a_new_app_layout
     %w[Dockerfile .dockerignore test/test_helper.rb test/integration/pages_test.rb db/seeds.rb
-       test/models/product_test.rb test/fixtures/products.yml test/integration/products_test.rb
-       app/mailers/orders_mailer.rb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb].each do |f|
+       test/models/product_test.rb test/fixtures/products.yml test/controllers/products_controller_test.rb
+       test/system/products_test.rb app/mailers/orders_mailer.rb app/mailers/application_mailer.rb
+       app/views/orders_mailer/confirmation.html.erb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb
+       app/jobs/application_job.rb].each do |f|
       assert File.exist?(File.join(APP, f)), f
     end
     assert_match "config/master.key", File.read(File.join(APP, ".gitignore"))
@@ -161,7 +163,8 @@ class CliTest < Minitest::Test
     rusp("destroy", "scaffold", "Product")
     refute File.exist?(File.join(APP, "app/models/product.rb"))
     refute File.exist?(File.join(APP, "app/views/products"))
-    refute File.exist?(File.join(APP, "test/integration/products_test.rb"))
+    refute File.exist?(File.join(APP, "test/controllers/products_controller_test.rb"))
+    refute File.exist?(File.join(APP, "test/system/products_test.rb"))
     refute File.exist?(File.join(APP, "app/jobs/restock_job.rb"))
     assert Dir.exist?(File.join(APP, "app/jobs")), "standard directories stay"
     refute_match "resources :products", File.read(File.join(APP, "config/routes.rb"))

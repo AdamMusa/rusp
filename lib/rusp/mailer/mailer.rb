@@ -297,8 +297,8 @@ module Rusp
     def mail(to:, subject:, body: nil, html: nil, from: nil, cc: nil, bcc: nil, reply_to: nil, template: nil,
              layout: nil)
       cname = self.class.name.to_s
-      sender = from || MAILER_DEFAULTS[cname] || MAILER_DEFAULTS["Rusp::Mailer"] || "noreply@localhost"
-      rto = reply_to || MAILER_DEFAULTS[cname + "/reply_to"] || ""
+      sender = from || rusp_mailer_default("") || "noreply@localhost"
+      rto = reply_to || rusp_mailer_default("/reply_to") || ""
       atts = @rusp_attachments
       if !html.nil? || !body.nil?
         if html
@@ -313,7 +313,7 @@ module Rusp
       rusp_mail_setup(action)
       dir = Record.underscore(cname)
       key = action.include?("/") ? action : dir + "/" + action
-      lname = layout.nil? ? (LAYOUT_DECLS[cname] || "mailer") : layout.to_s
+      lname = layout.nil? ? (rusp_mailer_layout || "mailer") : layout.to_s
       html_out = rusp_mail_render(key, lname)
       text_out = rusp_mail_render(key + ".text", lname.empty? ? "" : lname + ".text")
       raise Error, "missing mail template app/views/#{key}.html.erb or .text.erb" if html_out.nil? && text_out.nil?
@@ -322,6 +322,31 @@ module Rusp
       main = h.empty? ? t : h
       Message.new(sender.to_s, to.to_s, subject.to_s, main, h.empty? ? "text/plain" : "text/html", html_body: h,
                   text_body: t, cc: cc.to_s, bcc: bcc.to_s, reply_to: rto.to_s, attachments: atts)
+    end
+
+    # `default from:` of this mailer, else of the nearest superclass
+    # that declares one (an ApplicationMailer's), else Rusp::Mailer's.
+    #: (String) -> String?
+    def rusp_mailer_default(suffix)
+      c = self.class
+      while c
+        v = MAILER_DEFAULTS[c.name.to_s + suffix]
+        return v if v
+        c = c.superclass
+      end
+      nil
+    end
+
+    # `layout "x"` of this mailer or the nearest superclass that declares one.
+    #: () -> String?
+    def rusp_mailer_layout
+      c = self.class
+      while c
+        d = LAYOUT_DECLS[c.name.to_s]
+        return d if d
+        c = c.superclass
+      end
+      nil
     end
 
     def rusp_mail_render(key, lname)
@@ -617,4 +642,10 @@ module Rusp
     end
   end
   CONTROLLERS["Rusp::MailerPreviewsController"] = MailerPreviewsController
+end
+
+# `class ApplicationMailer < ActionMailer::Base` (docs/migrating.md): the
+# same class as Rusp::Mailer, under the name an app's mailers inherit.
+module ActionMailer
+  Base = Rusp::Mailer
 end
