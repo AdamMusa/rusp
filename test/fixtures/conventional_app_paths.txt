@@ -1,0 +1,100 @@
+# Every path of a newly generated app of the conventional layout, as the
+# reference generator wrote it (railties from the main branch, Dec 2026,
+# `new APP --skip-bundle --skip-git --skip-docker`), plus the paths its
+# installers add once the bundle is installed (marked "installer").
+# Second column: "same" (rusp new writes it, same name, same place) or
+# "skip" with the reason; docs/migrating.md lists every skipped path.
+# Checked by test/layout_feature_test.rb.
+.env	same
+.github/dependabot.yml	skip	CI configuration for the gem bundle's tools
+.github/workflows/ci.yml	skip	CI configuration for the gem bundle's tools
+.rubocop.yml	skip	a linter of the interpreter's toolchain
+.ruby-version	skip	no interpreter version: Spinel compiles the app
+Gemfile	same
+README.md	same
+Rakefile	skip	tasks run through rusp (lib/tasks)
+app/assets/images/.keep	same
+app/assets/stylesheets/application.css	same
+app/controllers/application_controller.rb	same
+app/controllers/concerns/.keep	same
+app/helpers/application_helper.rb	same
+app/jobs/application_job.rb	same
+app/mailers/application_mailer.rb	same
+app/models/application_record.rb	same
+app/models/concerns/.keep	same
+app/views/layouts/application.html.erb	same
+app/views/layouts/mailer.html.erb	same
+app/views/layouts/mailer.text.erb	same
+app/views/pwa/manifest.json.erb	skip	Rusp compiles HTML, text and Turbo Stream templates; a manifest goes in public/
+app/views/pwa/offline.html.erb	skip	part of the progressive web app files above
+app/views/pwa/service-worker.js	skip	part of the progressive web app files above; a script goes in public/
+bin/brakeman	skip	a scanner of the gem bundle
+bin/bundler-audit	skip	a scanner of the gem bundle (rusp gems:check checks the Gemfile)
+bin/ci	skip	a CI runner script; bin/rusp test runs the tests
+bin/dev	same
+bin/rails	skip	bin/rusp is the app's command
+bin/rake	skip	tasks run through bin/rusp
+bin/rubocop	skip	a linter of the interpreter's toolchain
+bin/setup	same
+bin/thrust	skip	an HTTP proxy for an app server; the binary serves directly
+config.ru	skip	the binary is the server
+config/application.rb	same
+config/boot.rb	skip	rusp build loads the app in its own order
+config/bootsnap.rb	skip	a load-time cache; nothing is loaded at run time
+config/bundler-audit.yml	skip	a scanner of the gem bundle
+config/cable.yml	same
+config/ci.rb	skip	a CI runner's configuration
+config/credentials.yml.enc	same
+config/database.yml	same
+config/environment.rb	skip	rusp build loads the app in its own order
+config/environments/development.rb	same
+config/environments/production.rb	same
+config/environments/test.rb	same
+config/initializers/assets.rb	skip	asset versions: Rusp fingerprints each file by its content
+config/initializers/content_security_policy.rb	same
+config/initializers/filter_parameter_logging.rb	skip	no parameter filter setting
+config/initializers/inflections.rb	skip	no inflection rules setting
+config/locales/en.yml	same
+config/master.key	same
+config/puma.rb	skip	the binary is the server
+config/routes.rb	same
+config/storage.yml	same
+db/seeds.rb	same
+lib/tasks/.keep	same
+log/.keep	same
+public/400.html	same
+public/404.html	same
+public/406-unsupported-browser.html	skip	served for a browser-version gate Rusp does not have
+public/422.html	same
+public/500.html	same
+public/icon.png	same
+public/icon.svg	same
+public/robots.txt	same
+script/.keep	same
+storage/.keep	same
+test/controllers/.keep	skip	the generated test/controllers/pages_controller_test.rb is there instead
+test/fixtures/files/.keep	same
+test/helpers/.keep	same
+test/integration/.keep	same
+test/mailers/.keep	same
+test/models/.keep	same
+test/test_helper.rb	same
+tmp/.keep	same
+tmp/pids/.keep	same
+tmp/storage/.keep	same
+vendor/.keep	same
+app/javascript/application.js	same	installer
+app/javascript/controllers/application.js	skip	installer; the Stimulus library is not vendored
+app/javascript/controllers/hello_controller.js	skip	installer; a Stimulus example
+app/javascript/controllers/index.js	same	installer
+config/importmap.rb	same	installer
+vendor/javascript/.keep	same	installer
+config/cache.yml	same	installer
+config/queue.yml	same	installer
+config/recurring.yml	skip	installer; recurring jobs are config/schedule.rb
+db/cache_schema.rb	skip	installer; Rusp creates its cache table itself
+db/queue_schema.rb	skip	installer; Rusp creates its job tables itself
+db/cable_schema.rb	skip	installer; Rusp creates its broadcast table itself
+bin/jobs	skip	installer; the job runner is part of the binary
+test/application_system_test_case.rb	same	installer
+test/system/.keep	same	installer

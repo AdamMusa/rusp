@@ -182,3 +182,56 @@ and the mailer layouts when missing), `job` (a subclass of
 subclass of `ApplicationCable::Channel`, `test/channels`;
 `app/channels/application_cable/*` when missing). `rusp destroy` removes
 what each wrote.
+
+## Paths `rusp new` does not write
+
+`rusp new` writes the conventional layout path for path
+(test/fixtures/conventional_app_paths.txt, checked by
+test/layout_feature_test.rb). These paths of that layout it leaves out;
+an app moving over can delete them:
+
+| Path | Why |
+|---|---|
+| `.github/dependabot.yml` | CI configuration for the gem bundle's tools |
+| `.github/workflows/ci.yml` | CI configuration for the gem bundle's tools |
+| `.rubocop.yml` | a linter of the interpreter's toolchain |
+| `.ruby-version` | no interpreter version: Spinel compiles the app |
+| `Rakefile` | tasks run through rusp (lib/tasks) |
+| `app/views/pwa/manifest.json.erb` | Rusp compiles HTML, text and Turbo Stream templates; a manifest goes in public/ |
+| `app/views/pwa/offline.html.erb` | part of the progressive web app files above |
+| `app/views/pwa/service-worker.js` | part of the progressive web app files above; a script goes in public/ |
+| `bin/brakeman` | a scanner of the gem bundle |
+| `bin/bundler-audit` | a scanner of the gem bundle (rusp gems:check checks the Gemfile) |
+| `bin/ci` | a CI runner script; bin/rusp test runs the tests |
+| `bin/rails` | bin/rusp is the app's command |
+| `bin/rake` | tasks run through bin/rusp |
+| `bin/rubocop` | a linter of the interpreter's toolchain |
+| `bin/thrust` | an HTTP proxy for an app server; the binary serves directly |
+| `config.ru` | the binary is the server |
+| `config/boot.rb` | rusp build loads the app in its own order |
+| `config/bootsnap.rb` | a load-time cache; nothing is loaded at run time |
+| `config/bundler-audit.yml` | a scanner of the gem bundle |
+| `config/ci.rb` | a CI runner's configuration |
+| `config/environment.rb` | rusp build loads the app in its own order |
+| `config/initializers/assets.rb` | asset versions: Rusp fingerprints each file by its content |
+| `config/initializers/filter_parameter_logging.rb` | no parameter filter setting |
+| `config/initializers/inflections.rb` | no inflection rules setting |
+| `config/puma.rb` | the binary is the server |
+| `public/406-unsupported-browser.html` | served for a browser-version gate Rusp does not have |
+| `test/controllers/.keep` | the generated test/controllers/pages_controller_test.rb is there instead |
+| `app/javascript/controllers/application.js` | installer; the Stimulus library is not vendored |
+| `app/javascript/controllers/hello_controller.js` | installer; a Stimulus example |
+| `config/recurring.yml` | installer; recurring jobs are config/schedule.rb |
+| `db/cache_schema.rb` | installer; Rusp creates its cache table itself |
+| `db/queue_schema.rb` | installer; Rusp creates its job tables itself |
+| `db/cable_schema.rb` | installer; Rusp creates its broadcast table itself |
+| `bin/jobs` | installer; the job runner is part of the binary |
+
+Files whose contents differ though the path is the same: `config/routes.rb`
+(`Rusp.routes do`; the other form is accepted), `config/application.rb` (its
+class inherits `Rusp::Application`), the environment files (only settings Rusp
+has), `bin/setup` and `bin/dev` (they call `bin/rusp`), `Gemfile` (no
+framework gems), `test/test_helper.rb`, and `app/controllers/application_controller.rb`
+(`protect_from_forgery` is written out). `rusp new` also writes a start page
+(`pages#home`, its view and test) and `config/telemetry.rb`, which have no
+counterpart.

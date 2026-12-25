@@ -21,32 +21,13 @@ WORK = Dir.mktmpdir("rusp-layout")
 APP = File.join(WORK, "shop")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
-# The paths a newly generated app of the conventional layout has that Rusp
-# also generates, the same names in the same places.
-LAYOUT = %w[
-  .dockerignore .gitignore Dockerfile Gemfile README.md
-  app/assets/images/.keep app/assets/stylesheets/application.css
-  app/controllers/application_controller.rb app/controllers/concerns/.keep
-  app/helpers/application_helper.rb
-  app/javascript/application.js app/javascript/controllers/index.js
-  app/jobs/application_job.rb app/mailers/application_mailer.rb
-  app/models/application_record.rb app/models/concerns/.keep
-  app/views/layouts/application.html.erb app/views/layouts/mailer.html.erb app/views/layouts/mailer.text.erb
-  bin/dev bin/setup
-  config/application.rb config/cable.yml config/cache.yml config/credentials.yml.enc config/database.yml
-  config/environments/development.rb config/environments/production.rb config/environments/test.rb
-  config/importmap.rb config/locales/en.yml config/master.key config/queue.yml config/routes.rb config/storage.yml
-  db/seeds.rb lib/tasks/.keep log/.keep
-  public/404.html public/422.html public/500.html public/icon.svg public/robots.txt
-  storage/.keep
-  test/application_system_test_case.rb test/fixtures/.keep test/helpers/.keep test/integration/.keep
-  test/mailers/.keep test/models/.keep test/system/.keep test/test_helper.rb
-  tmp/.keep vendor/.keep
-].freeze
-
-# Paths of that layout Rusp does not generate, because nothing in Rusp
-# reads them; docs/migrating.md says what to do with each.
-NOT_GENERATED = %w[config.ru Rakefile config/puma.rb config/boot.rb config/environment.rb bin/rails bin/rake].freeze
+# The conventional layout's paths, checked in (test/fixtures/conventional_app_paths.txt):
+# "same" ones rusp new must write at the same place, "skip" ones not, each
+# with its reason in docs/migrating.md.
+REFERENCE = File.read(File.join(ROOT, "test/fixtures/conventional_app_paths.txt")).lines
+                .reject { |l| l.start_with?("#") || l.strip.empty? }.map { |l| l.chomp.split("\t") }.freeze
+LAYOUT = REFERENCE.select { |r| r[1] == "same" }.map(&:first).freeze
+NOT_GENERATED = REFERENCE.select { |r| r[1] == "skip" }.map(&:first).freeze
 
 def rusp(*args, dir: APP, env: {})
   Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }.merge(env), RUSP, *args, chdir: dir)
@@ -94,19 +75,17 @@ class LayoutTest < Minitest::Test
     NOT_GENERATED.each { |f| refute NEW_FILES.include?(f), "#{f} is not generated" }
     %w[bin/rusp bin/dev bin/setup].each { |f| assert File.executable?(File.join(APP, f)), f }
     refute NEW_FILES.include?("config/app.rb"), "config/application.rb replaces config/app.rb"
-    # each empty folder has a .keep and nothing else
+    # a .keep only in a folder that has no other file
     NEW_FILES.select { |f| f.end_with?("/.keep") }.each do |k|
       dir = File.dirname(k) + "/"
-      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k }
-      assert_empty others, "#{k}: a .keep only in an empty folder"
+      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k && !f[dir.size..].include?("/") }
+      assert_empty others, "#{k}: a .keep only in a folder with no other file"
     end
   end
 
-  def test_b_the_guide_covers_what_is_not_generated
-    guide = File.join(ROOT, "docs/migrating.md")
-    skip "docs/migrating.md is not written yet" unless File.exist?(guide)
-    text = File.read(guide)
-    NOT_GENERATED.each { |f| assert_includes text, File.basename(f), "docs/migrating.md mentions #{f}" }
+  def test_b_the_guide_covers_every_skipped_path
+    text = File.read(File.join(ROOT, "docs/migrating.md"))
+    NOT_GENERATED.each { |f| assert_includes text, "`#{f}`", "docs/migrating.md lists #{f}" }
   end
 
   def test_c_the_build_warns_about_settings_it_does_not_use

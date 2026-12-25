@@ -4657,7 +4657,7 @@ module RuspCLI
     write("app/javascript/controllers/index.js", "// Modules under app/javascript/controllers, one per file, are pinned as\n// controllers/<name>; import them here or from a page.\n")
     write_keeps(%w[app/assets/images])
     write("app/controllers/application_controller.rb",
-          "class ApplicationController < Rusp::Controller\n  protect_from_forgery\nend\n")
+          "class ApplicationController < ActionController::Base\n  protect_from_forgery\nend\n")
     write("app/controllers/pages_controller.rb", "class PagesController < ApplicationController\n  def home\n  end\nend\n")
     write("app/views/layouts/application.html.erb", <<~ERB)
       <!doctype html>

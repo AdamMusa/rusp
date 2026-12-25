@@ -333,8 +333,9 @@ module RuspCLI
     t
   end
 
-  # Does the app use the alias names of an existing app's code (Rails.application,
-  # Rails::Application, ActiveJob::Base, ActionMailer::Base, ActionCable::...)?
+  # Does the app use the alias names of an existing app's code (the
+  # application object, the job, mailer and cable base classes; the regex
+  # below lists them)?
   # Only then is rusp/support/compat (and the settings object it reopens)
   # compiled in.
   #: (String) -> bool
@@ -559,6 +560,9 @@ module RuspCLI
       <<: *default
   YAML
 
+  # A 1x1 blue PNG (base64), the app's icon until it has its own.
+  ICON_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgaPj/HwAEdAJ9kxRfRgAAAABJRU5ErkJggg=="
+
   #: (Integer, String, String) -> String
   def self.error_page(status, title, text)
     "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" \
@@ -572,25 +576,36 @@ module RuspCLI
   def self.write_skeleton(name, api)
     write("config/telemetry.rb", TM_TEMPLATE)
     write_environment_files
-    write_keeps(%w[config/initializers app/controllers/concerns app/models/concerns db/migrate lib/tasks log storage tmp vendor
-                   test/controllers test/models test/fixtures test/helpers test/integration test/mailers test/system])
+    write_keeps(%w[app/controllers/concerns app/models/concerns lib/tasks log script storage tmp tmp/pids tmp/storage vendor
+                   vendor/javascript test/controllers test/models test/fixtures/files test/helpers test/integration test/mailers test/system])
+    write(".env", "# Environment variables for development (bin/dev, bin/rusp): KEY=value lines,\n# read at boot unless the variable is already set. Never read in production.\n")
+    write("config/initializers/content_security_policy.rb", <<~'RUBY')
+      # Content Security Policy, sent with every response:
+      #   https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy
+      #
+      # Rusp.content_security_policy "default-src 'self'; script-src 'self' 'nonce'; object-src 'none'"
+      # Rusp.content_security_policy "default-src 'self'", report_only: true   # report violations only
+    RUBY
     write("config/locales/en.yml", "en:\n  hello: \"Hello world\"\n")
     write("config/database.yml", CONFIG_YML_DATABASE)
     write("config/storage.yml", CONFIG_YML_STORAGE)
     write("config/cable.yml", CONFIG_YML_CABLE)
     write("config/cache.yml", CONFIG_YML_CACHE)
     write("config/queue.yml", CONFIG_YML_QUEUE)
-    write("app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n")
-    write("app/helpers/application_helper.rb", "# Methods every view can call.\nmodule ApplicationHelper\nend\n")
-    write("app/jobs/application_job.rb", "class ApplicationJob < Rusp::Job\nend\n")
-    write("app/mailers/application_mailer.rb", "class ApplicationMailer < Rusp::Mailer\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
-    write("app/views/layouts/mailer.html.erb", "<!doctype html>\n<html>\n<head>\n  <meta charset=\"utf-8\">\n</head>\n<body>\n  <%= yield %>\n</body>\n</html>\n")
+    write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
+    write("app/helpers/application_helper.rb", "module ApplicationHelper\nend\n")
+    write("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\n  # Retry a job that raised: retry_on SomeError, attempts: 5\nend\n")
+    write("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
+    write("app/views/layouts/mailer.html.erb", "<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n    <style>\n      /* Email styles need to be inline */\n    </style>\n  </head>\n\n  <body>\n    <%= yield %>\n  </body>\n</html>\n")
     write("app/views/layouts/mailer.text.erb", "<%= yield %>\n")
     write("db/seeds.rb", "# Runs with `rusp db:seed` / `rusp db:reset` (and bin/<app> db:seed).\n# Note.create!(title: \"Welcome\")\n")
+    write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
     write("public/422.html", error_page(422, "The change you wanted was rejected", "Maybe you tried to change something you didn't have access to."))
     write("public/500.html", error_page(500, "We're sorry, but something went wrong", "The error has been logged; please try again later."))
     write("public/robots.txt", "# See https://www.robotstxt.org/robotstxt.html\n")
+    File.binwrite("public/icon.png", ICON_PNG.unpack1("m"))
+    say "      create  public/icon.png"
     write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n")
     write("Gemfile", "# Gems compiled into the binary with the app (only gems Spinel can\n# compile; see `rusp gems:check` and docs/tooling.md, \"Gems\").\n# gem \"rainbow\"\n")
     write("README.md", "# #{camelize(name)}\n\n```sh\nbin/setup        # check the toolchain, create the database\nbin/dev          # http://localhost:3000, rebuilt on every change\nbin/rusp test    # the tests in test/\nbin/rusp build   # #{release_binary_path}: the whole app, one file to deploy\n```\n")
