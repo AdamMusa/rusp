@@ -397,7 +397,7 @@ module Rusp
         return (long)__atomic_load_n(&((sv_board *)(intptr_t)base)->reqs[i].state, __ATOMIC_ACQUIRE);
       }
       long rusp_sv_req_result(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].result : 0; }
-      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].os_pid : 0; }
+      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].pid : 0; }
       long rusp_sv_req_op(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].op : 0; }
       long rusp_sv_req_restart(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].restart : -1; }
       static const char *sv_req_field(long base, long i, int which) {
