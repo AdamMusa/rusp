@@ -7,8 +7,8 @@
 #   URLs verified with the service account's public key);
 # * azure: Azure Blob Storage against the azure integration's fake (Shared
 #   Key and SAS checked);
-# * mirror: primary disk, mirrors gcs and azure (Active Storage's
-#   MirrorService): uploads land on all three, reads come from disk, a
+# * mirror: primary disk, mirrors gcs and azure (the mirror
+#   service): uploads land on all three, reads come from disk, a
 #   direct upload to the disk is copied to the mirrors by the job runner,
 #   purging deletes everywhere.
 #

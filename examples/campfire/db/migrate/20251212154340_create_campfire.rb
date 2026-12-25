@@ -1,8 +1,8 @@
 # once-campfire's schema (db/schema.rb at 90b3300, version 2025_12_12_154340),
-# table for table and column for column, so this app and the Rails app (and
-# its ports) open each other's databases. The version is Rails' latest: on a
-# Rails-made database this migration is already "run"; on a fresh one it
-# creates everything and records every Rails version, so Rails sees it as
+# table for table and column for column, so this app and the original app (and
+# its ports) open each other's databases. The version is the original app's latest: on a
+# database the original app made, this migration is already "run"; on a fresh one it
+# creates everything and records every one of its versions, so the original app sees it as
 # up to date too.
 class CreateCampfire < ActiveRecord::Migration[8.0]
   def change

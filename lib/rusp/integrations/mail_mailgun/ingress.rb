@@ -1,4 +1,4 @@
-# Action Mailbox's Mailgun ingress: Mailgun's "store and notify" / forward
+# The Mailgun mailbox ingress: Mailgun's "store and notify" / forward
 # route POSTs the raw message as `body-mime` to
 # /rusp/mailbox/mailgun/inbound_emails/mime with `timestamp`, `token` and
 # `signature` = hex HMAC-SHA256(signing key, timestamp + token).
@@ -9,7 +9,7 @@
 #
 # Refused with 401: a missing key, a malformed or wrong signature
 # (compared in constant time), a timestamp more than 2 minutes away from
-# now (Rails' window). A token already seen (Mailgun sends a fresh one
+# now. A token already seen (Mailgun sends a fresh one
 # per request) is answered 200 without storing the message again, so a
 # captured request replayed within the window adds nothing and a retry by
 # Mailgun stays idempotent. Tokens are kept 10 minutes in
@@ -54,7 +54,7 @@ module Rusp
       head :no_content
     end
 
-    # Mailgun's webhook signature (and Rails' 2-minute freshness window).
+    # Mailgun's webhook signature (and a 2-minute freshness window).
     #: (String, String, String, String, Integer) -> bool
     def self.authentic?(key, ts, token, sig, now)
       return false if key.empty? || !ts.match?(/\A\d{1,12}\z/) || token.empty? || token.bytesize > 256

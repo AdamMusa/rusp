@@ -17,8 +17,8 @@
 # When Redis cannot be reached (or answers slower than that), the hit is
 # counted in the server's own shared-memory table instead, and Redis is not
 # tried again for a second: the limit degrades to per server -- it neither
-# fails open (every request let through, as Rails' rate_limit does when its
-# cache store is down) nor closed (every request refused, which would turn
+# fails open (every request let through while the shared store is
+# down) nor closed (every request refused, which would turn
 # a Redis outage into a site outage). The fallback is logged, at most once
 # every ten seconds.
 

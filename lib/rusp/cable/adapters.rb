@@ -1,8 +1,8 @@
 # The cable adapter registry: how broadcasts reach other servers (Action
 # Cable's adapters). Within one server the shared-memory hub (cable.rb)
 # delivers every broadcast to every worker; an adapter also carries them to
-# the other servers. The database adapter (Solid Cable style,
-# rusp/cable/database_adapter) is core; others are integrations (Redis)
+# the other servers. The database adapter
+# (rusp/cable/database_adapter) is core; others are integrations (Redis)
 # that subclass Rusp::CableAdapter and register an instance by name:
 #
 #   Rusp.register_cable_adapter("redis", RedisCableAdapter.new)

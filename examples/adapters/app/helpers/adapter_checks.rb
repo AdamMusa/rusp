@@ -1,5 +1,5 @@
 # The scenarios test/database_adapters_test.rb runs against SQLite,
-# PostgreSQL and MySQL: plain Rails model code, the same on every adapter.
+# PostgreSQL and MySQL: plain model code, the same on every adapter.
 module AdapterChecks
   def self.run(name, id, ms)
     case name

@@ -1,5 +1,4 @@
-# Rusp::Storage -- file attachments in the manner of Active Storage and
-# Laravel's Storage facade.
+# Rusp::Storage -- file attachments on records, and files stored by key.
 #
 #   class User < ApplicationRecord
 #     has_one_attached :avatar
@@ -13,7 +12,7 @@
 #   user.photos.attach_all(params.require(:user).files(:photos))
 #   user.avatar.purge
 #
-#   Rusp::Storage.put("reports/q3.csv", csv)  # Laravel-style keyed files
+#   Rusp::Storage.put("reports/q3.csv", csv)  # files stored by key
 #   Rusp::Storage.get("reports/q3.csv")
 #
 # Files live on disk under RUSP_STORAGE_PATH (default `storage/`) with
@@ -62,7 +61,7 @@ module Rusp
   end
   MIGRATIONS << CreateRuspStorage.new(7_000_100, "create storage blobs and attachments")
 
-  # A storage service (Active Storage's ActiveStorage::Service): where blob
+  # A storage service: where blob
   # bytes live. The disk service below is built in; S3, Google Cloud
   # Storage, Azure Blob Storage and the like are integrations
   # (lib/rusp/integrations/<name>/) that subclass this and register an
@@ -243,7 +242,7 @@ module Rusp
       key
     end
 
-    # ---- storage services (Active Storage's Service) -----------------------------------
+    # ---- storage services --------------------------------------------------------------
     #
     # The disk service is built in. Others are integrations that subclass
     # StorageService and register an instance under a name at load time:
@@ -334,7 +333,7 @@ module Rusp
       path
     end
 
-    # ---- keyed files (Laravel's Storage::put / get) ------------------------------
+    # ---- keyed files (Rusp::Storage.put / get) ------------------------------------
 
     #: (String) -> String
     def self.named_path(name)

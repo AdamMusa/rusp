@@ -116,7 +116,7 @@ class EscapingTest < Rusp::TestCase
   end
 end
 
-# The Action Cable fast path: whatever it accepts it must read exactly as
+# The cable message fast path: whatever it accepts it must read exactly as
 # JSON.parse does; anything else it leaves to JSON.parse.
 class CableScannerTest < Rusp::TestCase
   def scan(text)

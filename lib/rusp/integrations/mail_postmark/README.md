@@ -1,6 +1,6 @@
 # rusp-mail_postmark: Postmark
 
-Postmark as a mail delivery method (Action Mailer's `delivery_method`).
+Postmark as a mail delivery method (`Rusp.mail_delivery`).
 It also provides the provider's inbound email webhook for mailboxes.
 
 ```ruby

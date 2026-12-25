@@ -295,8 +295,8 @@ class CryptoTest < Rusp::TestCase
     refute v.verify(rsa, v::RSA_PKCS1, v::SHA256, msg, hx(RSA_PSS_SIG))
   end
 
-  # A credentials file written by the OpenSSL-based Rusp (and Rails'
-  # layout): ciphertext--iv--tag, AES-256-GCM. It still opens, and what
+  # A credentials file written by the OpenSSL-based Rusp (the
+  # layout ciphertext--iv--tag), AES-256-GCM. It still opens, and what
   # Rusp writes now opens with OpenSSL's layout too.
   def test_credentials_written_by_openssl_still_decrypt
     key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"

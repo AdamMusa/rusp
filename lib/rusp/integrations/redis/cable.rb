@@ -1,5 +1,4 @@
-# Broadcasts across machines through Redis pub/sub (Rails' redis cable
-# adapter).
+# Broadcasts across machines through Redis pub/sub.
 #
 #   # config/app.rb
 #   Rusp.cable_adapter :redis, channel_prefix: "shop"   # REDIS_URL (RUSP_CABLE_REDIS_URL for another server)
@@ -15,7 +14,7 @@
 # components and server-sent event streams within ~100 ms. Messages
 # carrying this server's own origin are skipped: the hub delivered them.
 #
-# Delivery is at most once, as with Rails' adapter: a broadcast made while
+# Delivery is at most once: a broadcast made while
 # a worker's subscriber is disconnected is not replayed. A subscriber that
 # loses its connection reconnects on a later tick, backing off from 1 s to
 # 10 s; a connect attempt waits at most 250 ms (RUSP_CABLE_REDIS_CONNECT_TIMEOUT),

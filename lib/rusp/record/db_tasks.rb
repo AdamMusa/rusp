@@ -11,7 +11,7 @@
 #   db:migrate VERSION=x  migrate (or roll back) to version x
 #   db:migrate:redo       roll back STEP=n (default 1) and migrate again
 #   db:migrate:up VERSION=x / db:migrate:down VERSION=x   one migration
-#   db:schema:dump        db/schema.rb (Rails' format) and db/schema.sql
+#   db:schema:dump        db/schema.rb (ActiveRecord::Schema.define) and db/schema.sql
 #   db:schema:load        the db/schema.rb compiled into this build
 #   db:structure:dump     db/structure.sql
 #

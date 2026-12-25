@@ -1,4 +1,4 @@
-# API resources (Laravel's JsonResource, Rails' serializers): the JSON shape
+# API resources: the JSON shape
 # of a model, kept apart from the model.
 #
 #   # app/resources/post_resource.rb
