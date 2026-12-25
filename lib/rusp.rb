@@ -63,11 +63,22 @@ module Rusp
     APP.router.draw(&block)
   end
 
-  # config/app.rb: Rusp.storage_service :s3 (or :disk) compiles the S3
-  # service in (rusp/storage/s3) and makes it the default;
-  # RUSP_STORAGE_SERVICE overrides it at run time.
-  def self.storage_service(name)
+  # config/app.rb: Rusp.storage_service :gcs (or :disk, :s3, :azure...)
+  # makes that service the default; `rusp build` compiles in the
+  # integration that provides it. RUSP_STORAGE_SERVICE overrides it at
+  # run time (among the services compiled in).
+  #   Rusp.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
+  # writes to every service and reads from the primary (rusp/storage/mirror).
+  #   Rusp.storage_service :disk, also: [:s3]
+  # compiles S3 in as well, for RUSP_STORAGE_SERVICE=s3 to pick at run time.
+  $rusp_storage_primary = ""
+  STORAGE_MIRRORS = [""]
+  STORAGE_MIRRORS.pop
+  def self.storage_service(name, primary: nil, mirrors: nil, also: nil)
     $rusp_storage_service = name.to_s
+    $rusp_storage_primary = primary.to_s unless primary.nil?
+    mirrors.each { |m| STORAGE_MIRRORS << m.to_s unless STORAGE_MIRRORS.include?(m.to_s) } unless mirrors.nil?
+    nil
   end
 
   def self.app

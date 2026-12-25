@@ -16,6 +16,12 @@ set -eu
 cd "$(dirname "$0")"
 BENCH=$(pwd)
 mkdir -p bin
+# The competitor servers are not in the repository: they live in the main
+# checkout's bench/ only (.gitignore, bench/rivals.rb). RIV is where their
+# sources are; their binaries still go to this checkout's bench/bin.
+if [ -n "${RUSP_BENCH_RIVALS:-}" ]; then RIV="$RUSP_BENCH_RIVALS/bench"
+elif [ -d "$BENCH/page-rust" ]; then RIV="$BENCH"
+else RIV="$(dirname "$(git -C "$BENCH" rev-parse --path-format=absolute --git-common-dir)")/bench"; fi
 CC=${CC:-cc}
 CFLAGS=${CFLAGS:--O2}
 case "$(uname)" in Linux) CLIBS="-lpthread" ;; *) CLIBS="" ;; esac
@@ -25,15 +31,17 @@ all="loadgen wsload crudload pidstat c-kqueue c-ws page-c crud-c go-nethttp go-f
 #   bench/build.sh page-go-sql page-rust-sqlx
 [ $# -gt 0 ] && all="$*"
 
-gobuild() { (cd "$BENCH/$1" && go build -o "$BENCH/bin/$1" .); }
+# Our load generators are in this checkout; every other target is a competitor (RIV).
+src() { case $1 in loadgen|wsload|crudload|scaleload) echo "$BENCH/$1" ;; *) echo "$RIV/$1" ;; esac; }
+gobuild() { (cd "$(src "$1")" && go build -o "$BENCH/bin/$1" .); }
 cargobuild() {
-  (cd "$BENCH/$1" && cargo build --release --quiet)
-  cp "$BENCH/$1/target/release/$1" "$BENCH/bin/$1"
+  (cd "$RIV/$1" && cargo build --release --quiet)
+  cp "$RIV/$1/target/release/$1" "$BENCH/bin/$1"
 }
 # A Phoenix release: _build/prod/rel/<app>/bin/<app> (the harnesses run it
 # from there). Hex packages are pinned by each project's mix.lock.
 mixrelease() {
-  (cd "$BENCH/$1" && MIX_ENV=prod mix deps.get --only prod && MIX_ENV=prod mix release --overwrite --quiet)
+  (cd "$RIV/$1" && MIX_ENV=prod mix deps.get --only prod && MIX_ENV=prod mix release --overwrite --quiet)
 }
 
 for t in $all; do
@@ -43,16 +51,16 @@ for t in $all; do
   rm -f "bin/$t"
   case $t in
     loadgen|wsload|crudload|go-nethttp|go-fasthttp|ws-go|page-go|crud-go|page-go-sql) gobuild "$t" ;;
-    c-kqueue) $CC $CFLAGS -o bin/c-kqueue c-kqueue/server.c $CLIBS ;;
-    c-ws) $CC $CFLAGS -o bin/c-ws c-ws/server.c $CLIBS ;;
+    c-kqueue) $CC $CFLAGS -o bin/c-kqueue "$RIV/c-kqueue/server.c" $CLIBS ;;
+    c-ws) $CC $CFLAGS -o bin/c-ws "$RIV/c-ws/server.c" $CLIBS ;;
     pidstat) $CC $CFLAGS -o bin/pidstat pidstat/pidstat.c ;;
-    page-c) $CC $CFLAGS -o bin/page-c page-c/server.c -lsqlite3 $CLIBS ;;
-    crud-c) $CC $CFLAGS -o bin/crud-c crud-c/server.c -lsqlite3 $CLIBS ;;
+    page-c) $CC $CFLAGS -o bin/page-c "$RIV/page-c/server.c" -lsqlite3 $CLIBS ;;
+    crud-c) $CC $CFLAGS -o bin/crud-c "$RIV/crud-c/server.c" -lsqlite3 $CLIBS ;;
     rust-actix|ws-rust|page-rust|crud-rust|page-rust-sqlx) cargobuild "$t" ;;
     phoenix) for p in phoenix-hello page-phoenix ws-phoenix crud-phoenix; do echo "   $p"; mixrelease "$p"; done ;;
     phoenix-hello|page-phoenix|ws-phoenix|crud-phoenix) mixrelease "$t" ;;
-    bun) (cd bun-runtime && npm install --no-audit --no-fund --silent) && bun-runtime/node_modules/.bin/bun --version ;;
-    ws-node) (cd ws-node && npm ci --no-audit --no-fund --silent) ;;
+    bun) (cd "$RIV/bun-runtime" && npm install --no-audit --no-fund --silent) && "$RIV/bun-runtime/node_modules/.bin/bun" --version ;;
+    ws-node) (cd "$RIV/ws-node" && npm ci --no-audit --no-fund --silent) ;;
     page-db) [ -f page/campfire.sqlite3 ] || ruby page/seed.rb ;;
     crud-db) [ -f crud/seed.sqlite3 ] || ruby crud/seed.rb ;;
     crud-rusp)

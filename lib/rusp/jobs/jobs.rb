@@ -37,6 +37,51 @@ module Rusp
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
+
+  # A queue other than the database's (an integration's, e.g. Redis):
+  # subclass this and register an instance by name at load time; config/app.rb
+  # picks it with Rusp.job_queue :name (RUSP_JOBS_ADAPTER overrides, and
+  # "database" goes back to the built-in queue). The Rusp::Job API, retries,
+  # batches and the runner stay the same.
+  class JobQueue
+    # Enqueues; answers the job id (0 for a dropped unique duplicate).
+    def push(class_name, args, run_at, queue, priority, unique)
+      0
+    end
+
+    # Claims and runs one due job; false when there was none.
+    #: () -> bool
+    def work_one
+      false
+    end
+
+    # At runner start: jobs a dead runner held go back to the queue.
+    def recover
+      nil
+    end
+  end
+
+  JOB_QUEUE_ADAPTERS = {} # name -> Rusp::JobQueue
+  $rusp_job_queue = "" # "" = the database queue
+
+  #: (String, Rusp::JobQueue) -> void
+  def self.register_job_queue(name, queue)
+    JOB_QUEUE_ADAPTERS[name.to_s] = queue
+    nil
+  end
+
+  # config/app.rb: Rusp.job_queue :redis (or :database, the default).
+  def self.job_queue(name)
+    n = ENV["RUSP_JOBS_ADAPTER"].to_s
+    n = name.to_s if n.empty?
+    if n == "database" || n.empty?
+      $rusp_job_queue = ""
+      return nil
+    end
+    raise ArgumentError, "job_queue: :#{n} is not compiled in (database, #{JOB_QUEUE_ADAPTERS.keys.join(", ")})" unless JOB_QUEUE_ADAPTERS.key?(n)
+    $rusp_job_queue = n
+    nil
+  end
   # Which queues the runner works, in order; "*" = every other queue.
   # RUSP_QUEUES="critical,default,*" overrides.
   JOB_QUEUE_ORDER = []
@@ -282,6 +327,10 @@ module Rusp
     end
 
     def self.push(class_name, args, run_at, queue, priority, unique)
+      unless $rusp_job_queue.empty? # an integration's queue (Rusp.job_queue)
+        q = JOB_QUEUE_ADAPTERS[$rusp_job_queue]
+        return q.push(class_name, args, run_at, queue, priority, unique) unless q.nil?
+      end
       ensure_setup
       now = Time.now.to_i
       json = JSON.generate(args)
@@ -371,6 +420,10 @@ module Rusp
     # (The runner's own bookkeeping SQL is kept out of the telemetry:
     # $rusp_tm_quiet; the job's queries are in its trace.)
     def self.work_one
+      unless $rusp_job_queue.empty? # an integration's queue (Rusp.job_queue)
+        q = JOB_QUEUE_ADAPTERS[$rusp_job_queue]
+        return q.work_one unless q.nil?
+      end
       now = Time.now.to_i
       $rusp_tm_quiet = true
       rows = DB.execute(claim_sql, [now])
@@ -472,6 +525,10 @@ module Rusp
     # died are put back first: at-least-once delivery.
     def self.run_forever
       DB.execute("UPDATE rusp_jobs SET status = 'ready' WHERE status = 'running'")
+      unless $rusp_job_queue.empty? # an integration's queue: jobs of runners that died
+        q = JOB_QUEUE_ADAPTERS[$rusp_job_queue]
+        q.recover unless q.nil?
+      end
       Rusp.log("job runner started")
       until Rusp.stopping?
         did = false

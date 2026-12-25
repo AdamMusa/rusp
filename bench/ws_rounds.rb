@@ -15,9 +15,11 @@
 require "socket"
 require "timeout"
 require_relative "bench_lock"
+require_relative "rivals"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 ROUNDS = (ENV["ROUNDS"] || "3").to_i
@@ -32,7 +34,7 @@ STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
 # RUSPS: comma-separated "name=binary[ VAR=value...]" (environment per variant).
@@ -50,9 +52,9 @@ SERVERS = facets + [
   { name: "C", port: 7315, cmd: [File.join(BIN, "c-ws")] },
   { name: "Go", port: 7311, cmd: [File.join(BIN, "ws-go")] },
   { name: "Rust", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
-  { name: "Bun", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
-  { name: "Node", port: 7314, cmd: ["node", File.join(ROOT, "bench/ws-node/server.js")] },
-  { name: "Phoenix", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"], boot: 4 },
+  { name: "Bun", port: 7313, cmd: [BUN, File.join(RIVALS, "bench/ws-bun/server.js")] },
+  { name: "Node", port: 7314, cmd: ["node", File.join(RIVALS, "bench/ws-node/server.js")] },
+  { name: "Phoenix", port: 7316, cmd: [File.join(RIVALS, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"], boot: 4 },
 ].each { |s| s[:env] ||= {} }
 
 ALL_CELLS = {

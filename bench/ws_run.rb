@@ -14,6 +14,8 @@ require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
+require_relative "rivals"
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 HOLD = (ENV["HOLD"] || "5000").to_i
@@ -31,7 +33,7 @@ at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 # Prefer the pinned Bun in bench/bun-runtime (bench/build.sh installs it).
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
@@ -42,10 +44,10 @@ SERVERS = [
   { name: "C (hand-written)", port: 7315, cmd: [File.join(BIN, "c-ws")] },
   { name: "Go (gorilla/websocket)", port: 7311, cmd: [File.join(BIN, "ws-go")] },
   { name: "Rust (tokio-tungstenite)", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
-  { name: "Bun (uWebSockets)", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
-  { name: "Node (ws)", port: 7314, cmd: ["node", File.join(ROOT, "bench/ws-node/server.js")] },
+  { name: "Bun (uWebSockets)", port: 7313, cmd: [BUN, File.join(RIVALS, "bench/ws-bun/server.js")] },
+  { name: "Node (ws)", port: 7314, cmd: ["node", File.join(RIVALS, "bench/ws-node/server.js")] },
   # Phoenix 1.8 on Bandit: a WebSock handler speaking Action Cable, fan-out via Phoenix.PubSub (bench/build.sh phoenix).
-  { name: "Phoenix (Bandit + PubSub)", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
+  { name: "Phoenix (Bandit + PubSub)", port: 7316, cmd: [File.join(RIVALS, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
     settle: PHOENIX_SETTLE },
 ]
 

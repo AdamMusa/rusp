@@ -32,8 +32,13 @@
 # Rusp's own sockets (rusp/net). SMTP_TLS: "auto" (default: STARTTLS
 # when the server offers it, as Rails' enable_starttls_auto), "starttls"
 # (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
-# Rusp's TLS 1.3 client (rusp/tls), the server's certificate verified
+# Rusp's TLS client (rusp/tls: TLS 1.3, or 1.2 with ECDHE and AES-GCM for
+# older mail servers), the server's certificate verified
 # against the system trust store (SSL_CERT_FILE to use another).
+# Other delivery methods (the HTTP APIs of SES, Postmark, Resend,
+# SendGrid, Mailgun...) are integrations (lib/rusp/integrations/mail_*)
+# that register a Rusp::DeliveryMethod; `Rusp.mail_delivery :postmark,
+# api_token: ...` in config/app.rb compiles one in and makes it the default.
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
 
@@ -41,6 +46,50 @@ module Rusp
   MAILER_DEFAULTS = {}
   DELIVERIES = []
   $rusp_mail_host = ""
+  $rusp_mail_delivery = "log" # RUSP_MAIL_DELIVERY wins; Rusp.mail_delivery sets it
+
+  # A way to deliver mail (Action Mailer's delivery_method). log, file,
+  # test and smtp are built in; integrations subclass this and register an
+  # instance by name at load time: Rusp.register_delivery_method("postmark", ...).
+  class DeliveryMethod
+    #: (Rusp::Message) -> void
+    def deliver(msg)
+      raise Error, "deliver is not implemented"
+    end
+  end
+
+  DELIVERY_METHODS = {} # name -> Rusp::DeliveryMethod
+  # Options given to Rusp.mail_delivery, as "name.option" -> value
+  # (MAIL_SETTINGS["postmark.api_token"]).
+  MAIL_SETTINGS = {}
+  MAIL_SETTINGS["provider"] = ""
+
+  #: (String, Rusp::DeliveryMethod) -> void
+  def self.register_delivery_method(name, method)
+    DELIVERY_METHODS[name.to_s] = method
+    nil
+  end
+
+  # config/app.rb: the default delivery method and its options.
+  #   Rusp.mail_delivery :smtp
+  #   Rusp.mail_delivery :postmark, api_token: ENV["POSTMARK_API_TOKEN"].to_s
+  #   Rusp.mail_delivery :postmark, env: "production"     # only when RUSP_ENV is production
+  # RUSP_MAIL_DELIVERY overrides the choice at run time.
+  def self.mail_delivery(name, env: nil, **options)
+    n = name.to_s
+    unless %w[log file test smtp].include?(n) || DELIVERY_METHODS.key?(n)
+      raise ArgumentError, "Rusp.mail_delivery: unknown delivery #{n.inspect} (log, file, test, smtp, or an integration's: #{DELIVERY_METHODS.keys.join(", ")})"
+    end
+    unless env.nil?
+      cur = ENV["RUSP_ENV"].to_s
+      cur = "development" if cur.empty?
+      return nil unless env.to_s.split(",").map(&:strip).include?(cur)
+    end
+    MAIL_SETTINGS["provider"] = n
+    options.each { |k, v| MAIL_SETTINGS[n + "." + k.to_s] = v.to_s }
+    $rusp_mail_delivery = n
+    nil
+  end
 
   class Message
     attr_reader :from, :to, :subject, :body, :content_type, :html_body, :text_body, :cc, :bcc, :reply_to,
@@ -298,7 +347,7 @@ module Rusp
 
     def self.deliver(msg)
       tm = $rusp_telemetry ? Telemetry.mail_start(msg.subject.to_s) : -2 # telemetry hook: mail span
-      mode = ENV["RUSP_MAIL_DELIVERY"] || "log"
+      mode = ENV["RUSP_MAIL_DELIVERY"] || $rusp_mail_delivery
       case mode
       when "test"
         DELIVERIES << msg
@@ -309,7 +358,12 @@ module Rusp
       when "smtp"
         smtp(msg)
       else
-        Rusp.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
+        m = DELIVERY_METHODS[mode]
+        if m.nil? # "log", and (as always) any name nothing provides
+          Rusp.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
+        else
+          m.deliver(msg) # an integration's (lib/rusp/integrations/mail_*)
+        end
       end
       Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
     end

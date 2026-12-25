@@ -162,9 +162,10 @@ S3_PREFIX=uploads/                  # optional key prefix
 
 With the S3 service, attachments and keyed files (`Rusp::Storage.put`,
 `get`, `exists?`, `delete`; under `files/`) live in the bucket, written
-and read with AWS Signature Version 4 (`lib/rusp/storage/s3.rb`, over
+and read with AWS Signature Version 4 (the `s3` integration,
+`lib/rusp/integrations/s3`, over
 Rusp's own HTTP and TLS clients; checked against Amazon's published
-examples in `test/unit/storage_test.rb`). Blob URLs stay the app's own
+examples in `lib/rusp/integrations/s3/test/unit/s3_test.rb`). Blob URLs stay the app's own
 signed `/rusp/storage/...` URLs, so expiry and access stay under the app's
 control; they answer with a 302 to a presigned GET URL for the rest of the
 URL's lifetime, carrying the content type and disposition, so the bytes
@@ -174,6 +175,175 @@ the object when no other blob shares it. `Rusp::S3.put/get/head?/delete`
 and `Rusp::S3.presigned_url(key, seconds, disposition:, content_type:)`
 can be used directly. `test/http_feature_test.rb` runs a second server
 against a fake S3 that checks every signature.
+
+## Google Cloud Storage
+
+```ruby
+# config/app.rb: `rusp build` compiles the gcs integration in
+Rusp.storage_service :gcs
+```
+
+```
+GCS_BUCKET=my-app-uploads
+GOOGLE_APPLICATION_CREDENTIALS=/etc/keys/sa.json     # a service-account JSON key; or GCS_CREDENTIALS=<path>,
+                                                     # or GCS_CREDENTIALS_JSON='{...}' (the key itself)
+                                                     # none of these: the GCE / Cloud Run / GKE metadata server
+GCS_PREFIX=uploads/                                  # optional key prefix
+GCS_SCOPE=https://www.googleapis.com/auth/devstorage.read_write   # the default
+GCS_ENDPOINT=http://127.0.0.1:4443                   # emulators, tests (STORAGE_EMULATOR_HOST works too)
+GCE_METADATA_HOST=metadata.google.internal           # the default; GCS_IAM_ENDPOINT for signBlob (tests)
+```
+
+The `gcs` integration (`lib/rusp/integrations/gcs`):
+
+* **Credentials** (`Rusp::GoogleAuth`). With a service-account key, Rusp
+  signs a JWT (RS256, `iss` the account, `aud` the key's `token_uri`,
+  `scope`, one hour) and trades it at the token endpoint for an OAuth 2.0
+  access token (RFC 7523). The token is cached per process and fetched
+  again a minute before it expires (about once an hour). Without a key, the
+  token comes from the metadata server (`Metadata-Flavor: Google`).
+* **Requests** go to the XML API (`PUT/GET/HEAD/DELETE
+  https://storage.googleapis.com/<bucket>/<object>`) with the bearer token.
+* **Blob URLs** redirect to a **V4 signed URL** (`GOOG4-RSA-SHA256`, with
+  `response-content-disposition` and `response-content-type`), valid for the
+  rest of the app URL's lifetime. The signature is RSA-SHA256 with the
+  account's key, made in timing-safe C (`Rusp::RSA`, below). The URL's date
+  is the start of the minute and its lifetime is rounded up to a minute, so
+  repeated requests within a minute reuse one cached URL. A busy blob costs
+  one signature a minute (about 5 ms of CPU for a 2048-bit key). With
+  metadata-server credentials, signatures go through the IAM Credentials
+  `signBlob` API. The instance's account needs
+  `roles/iam.serviceAccountTokenCreator` on itself.
+* **Direct uploads** get a signed `PUT` whose signature covers
+  `Content-Type` and `x-goog-if-generation-match: 0`. That header makes the
+  URL create-only: it cannot replace an existing object. GCS cannot check
+  the browser's SHA-256, so each direct upload gets a random key instead of
+  the content address. One client's upload therefore never replaces another
+  blob's bytes. The bucket needs a CORS rule allowing `PUT` with those two
+  headers from your origin.
+* `Rusp::GCS.put/get/head?/delete`, `Rusp::GCS.signed_url(key, seconds,
+  disposition:, content_type:)` and `Rusp::GoogleAuth.access_token` (for
+  other Google APIs) can be used directly.
+
+Every call blocks the calling worker for one HTTPS round trip, as S3 does.
+`lib/rusp/integrations/gcs/test/gcs_feature_test.rb` runs a Spinel-compiled
+client against fake Google services. The fakes verify the JWT's RS256
+signature and claims, the bearer tokens, every V4 signed URL (rebuilt from
+the request and checked with the account's public key), the metadata
+server's header and `signBlob`. `test/storage_services_feature_test.rb`
+runs `examples/files` on GCS end to end.
+
+### RSA signing (Rusp::RSA)
+
+`lib/rusp/crypto/rsa.rb` signs with RSA private keys:
+
+* `PrivateKey.from_pem(text)` reads PKCS #8 and PKCS #1 keys;
+* `sign_pkcs1(hash, data)` makes RS256/384/512 signatures;
+* `sign_pss(hash, data)` makes PS256/384/512 signatures (MGF1, salt as long
+  as the hash).
+
+The private operation is C, and its timing does not depend on the key or
+the input:
+
+* Montgomery multiplication on 64-bit limbs; the final subtraction is
+  chosen by a mask, not a branch.
+* Fixed 4-bit windows: every window squares four times and multiplies once,
+  and its table entry is read by scanning the whole table with masks.
+* CRT, with the inputs reduced by Montgomery reduction rather than division.
+* Base blinding with a random r. The pair (r^e, r^-1) is computed with
+  Fermat inversions in each prime, then squared after each use and made
+  afresh every 32 signatures, as OpenSSL does.
+* The signature is checked with the public exponent before it is returned,
+  so a fault cannot leak a factor.
+* Secrets are wiped before returning.
+
+`test/unit/rsa_test.rb` compares signatures with known answers made by
+OpenSSL (PKCS #1 v1.5 is deterministic) and checks PSS with the verifier.
+The GCS tests verify the signatures with OpenSSL, and the `gcp_key` fuzz
+target feeds mutated key files and keys to the parser and signer under
+ASan and UBSan. A 2048-bit signature takes about 5 ms; OpenSSL's assembly
+takes 0.7 ms.
+
+## Azure Blob Storage
+
+```ruby
+# config/app.rb: `rusp build` compiles the azure integration in
+Rusp.storage_service :azure
+```
+
+```
+AZURE_STORAGE_ACCOUNT=myaccount
+AZURE_STORAGE_ACCESS_KEY=<base64 account key>
+AZURE_STORAGE_CONTAINER=uploads
+# or AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+AZURE_STORAGE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1   # Azurite, sovereign clouds, tests
+AZURE_STORAGE_PREFIX=uploads/                                     # optional key prefix
+```
+
+The `azure` integration (`lib/rusp/integrations/azure`):
+
+* **Requests** use the Blob REST API (`x-ms-version: 2022-11-02`). Each is
+  signed with Shared Key: an HMAC-SHA256 of the canonical string (verb,
+  standard headers, `x-ms-*` headers, the canonical resource) under the
+  account key.
+* **Blob URLs** redirect to a read-only service SAS (`sp=r`, `rscd` and
+  `rsct` for the disposition and type, five minutes of clock skew allowed).
+* **Direct uploads** get a create-only SAS (`sp=c`: it cannot overwrite a
+  blob), with `x-ms-blob-type: BlockBlob`, and a random key as with GCS.
+  The container needs a CORS rule for `PUT` with `x-ms-blob-type` and
+  `Content-Type`.
+* `Rusp::Azure.put/get/head?/delete` and `Rusp::Azure.sas_url(key,
+  seconds, permissions:, disposition:, content_type:)` can be used directly.
+
+The account key never leaves the process. Every call blocks the calling
+worker for one round trip.
+`lib/rusp/integrations/azure/test/azure_feature_test.rb` checks every
+Shared Key signature and SAS against a fake Blob service, and
+`test/storage_services_feature_test.rb` runs `examples/files` on Azure.
+
+## Mirrors
+
+```ruby
+# config/app.rb
+Rusp.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
+```
+
+This is Active Storage's MirrorService, for moving between providers
+without downtime or keeping a second copy:
+
+* Writes (`attach`, `Rusp::Storage.put`, `purge`) go to the primary, then
+  to each mirror, in the calling worker.
+* Reads, URLs and variants come from the primary.
+* A direct upload goes to the primary. When it is attached, the job runner
+  copies it to the mirrors (`Rusp::StorageMirrorJob`, queue `storage`,
+  retried with backoff), as `mirror_later` does.
+* `Rusp::StorageMirror.sync(key)` copies one blob to the mirrors that lack
+  it, for backfills.
+* `RUSP_STORAGE_PRIMARY` and `RUSP_STORAGE_MIRRORS` (comma-separated)
+  override the configuration at run time.
+* The services named must be compiled in. Name them in `config/app.rb`:
+  `Rusp.storage_service :disk, also: [:s3]` compiles S3 in for
+  `RUSP_STORAGE_SERVICE=s3` to pick at run time. The disk is always
+  compiled in.
+
+`lib/rusp/storage/mirror.rb` is core and is compiled only when
+`config/app.rb` names `:mirror`. `test/storage_services_feature_test.rb`
+runs disk to GCS and Azure.
+
+### Storage services are a registry
+
+The disk service is built in, and every other service registers itself.
+A service subclasses `Rusp::StorageService` and implements:
+
+* `put`, `get`, `exists?` and `delete`;
+* `url`, a signed GET URL, or `""` to serve through the app;
+* `put_url` and `put_headers`, for direct uploads;
+* `verifies_sha256?`, `local?` and `local_path`.
+
+It registers itself when it loads, with
+`Rusp.register_storage_service("name", service)`. The S3, GCS and Azure
+integrations do exactly that. A service of your own works the same way
+(see [integrations.md](integrations.md)).
 
 ## App-wide middleware
 
@@ -483,19 +653,48 @@ Rusp::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 Rusp::HTTP.patch(...); Rusp::HTTP.delete(url); Rusp::HTTP.head(url)
 ```
 
-* HTTPS runs through Rusp's own TLS 1.3 client (`lib/rusp/net/tls.rb`,
-  `x509.rb`, `x25519.rb`, all Ruby): X25519 key exchange,
-  TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384, the server's chain
-  verified up to a root of the system trust store (`/etc/ssl/cert.pem` on
-  macOS, the distribution's CA bundle on Linux; `SSL_CERT_FILE` names
-  another), with validity dates, CA constraints, name constraints and the
-  hostname (subjectAltName, IP addresses included) checked, and its
-  ECDSA (P-256/P-384) or RSA-PSS CertificateVerify signature and Finished
-  MAC verified before anything is sent. Not supported: TLS 1.2 servers,
-  servers without X25519 or AES-GCM (ChaCha20-only, FIPS-mode P-256-only),
-  client certificates, session resumption, revocation checks (OCSP/CRL).
-  `test/tls_feature_test.rb` runs it against local servers (expired,
-  wrong-host, untrusted and incomplete chains are refused).
+* HTTPS runs through Rusp's own TLS client (`lib/rusp/net/tls.rb`,
+  `x509.rb`, `x25519.rb` in Ruby, `p256.rb` in C), which offers TLS 1.3
+  and TLS 1.2 in one ClientHello and lets the server pick:
+  * **TLS 1.3**: X25519, or P-256 after a HelloRetryRequest from a server
+    without X25519 (FIPS-mode servers); TLS_AES_128_GCM_SHA256 /
+    TLS_AES_256_GCM_SHA384.
+  * **TLS 1.2**, for APIs and mail servers that have not moved on: only
+    forward-secret ECDHE (X25519 or P-256) with AES-GCM:
+    ECDHE-ECDSA and ECDHE-RSA with AES-128-GCM-SHA256 and
+    AES-256-GCM-SHA384. The ServerKeyExchange signature (RSA PKCS #1 v1.5,
+    RSA-PSS, ECDSA P-256/P-384) is checked under the certificate's key,
+    whose type must match the suite, before the client sends its share;
+    the extended master secret (RFC 7627) is used whenever the server
+    supports it (`RUSP_TLS12_REQUIRE_EMS=1` refuses servers without it:
+    the client never resumes or renegotiates, which is what the triple
+    handshake attack needs, so it is accepted by default for old servers
+    such as OpenSSL 1.0.2); records use RFC 5288's explicit nonce; the
+    server's Finished is verified before any data is sent. Renegotiation
+    is never done (an empty renegotiation_info is sent; a HelloRequest gets
+    a no_renegotiation warning).
+  * **Refused**: CBC suites, RSA key exchange, finite-field DHE,
+    RC4/3DES/ChaCha20-only servers, TLS 1.1 and older, and a TLS 1.3
+    server answering with TLS 1.2 or older while its random carries RFC
+    8446's downgrade marker (a man in the middle stripping TLS 1.3).
+  * Either way the server's chain is verified up to a root of the system
+    trust store (`/etc/ssl/cert.pem` on macOS, the distribution's CA bundle
+    on Linux; `SSL_CERT_FILE` names another), with validity dates, CA
+    constraints, name constraints and the hostname (subjectAltName, IP
+    addresses included) checked. The ephemeral private keys never touch
+    the variable-time Bignum code used for public signature checks: X25519
+    is constant-time Ruby, P-256 a constant-time C fragment (Montgomery
+    field arithmetic, complete addition formulas, a masked fixed-window
+    ladder; the peer's point is validated).
+  * Not supported: client certificates, session resumption, revocation
+    checks (OCSP/CRL).
+  * Nothing to configure: TLS 1.2 is used only when the server does not
+    speak TLS 1.3. `test/tls_feature_test.rb` runs it against local
+    OpenSSL servers (1.3, 1.2-only with each suite, curve and signature
+    scheme, a 1.2-only SMTP server; expired, wrong-host, untrusted and
+    incomplete chains, CBC/RSA/DHE-only and TLS 1.1 servers, a downgrade
+    and a tampered ServerKeyExchange are refused); the handshake parsers
+    and P-256 are fuzzed under ASan+UBSan (`test/fuzz/parsers.rb tls p256`).
 * Sockets are Rusp's own too: `Rusp::TCPClient` (`lib/rusp/net/tcp_client.rb`)
   on the PostgreSQL/MySQL clients' socket layer (`lib/rusp/net/socket.rb`:
   getaddrinfo, a non-blocking connect, poll(2) waits under the timeout).
@@ -510,7 +709,19 @@ Rusp::HTTP.patch(...); Rusp::HTTP.delete(url); Rusp::HTTP.head(url)
 * The client blocks the calling process. From a web worker it holds up
   that worker's event loop, so call slow services from a job. It is opt-in
   to keep apps that do not call out small (the TLS stack and the trust
-  store parser are about 0.3 MB of code).
+  store parser are about 0.3 MB of code; TLS 1.2 and P-256 added about
+  80 KB of it: 6,162,944 -> 6,245,720 bytes for the test client of
+  `test/tls_feature_test.rb`). The mailer's SMTP delivery uses the same
+  client, so apps with a database (which compile the mailer) link it
+  too; apps with neither pay nothing.
+
+### Redis
+
+`Rusp::Redis` (the `redis` integration, `lib/rusp/integrations/redis`) is a Redis client on the same
+sockets and TLS client: RESP2/RESP3, AUTH and ACL users, `rediss://`,
+pipelining, reconnects. It and its uses (the Redis cache store, cable
+adapter, job queue and rate limiter) are described in
+[app-services.md](app-services.md#redis-cache-broadcasts-jobs-and-rate-limits-across-servers).
 
 ## Not done (yet)
 
@@ -521,5 +732,5 @@ Rusp::HTTP.patch(...); Rusp::HTTP.delete(url); Rusp::HTTP.head(url)
   temp files.
 * Multiple byte ranges in one request (`multipart/byteranges`). Rusp
   answers these with the whole body, which RFC 9110 allows.
-* Mirrors and analyzers (image dimensions, video previews).
+* Analyzers (image dimensions, video previews).
 * Variants are made synchronously in the worker that serves them.
