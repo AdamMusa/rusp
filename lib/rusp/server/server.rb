@@ -336,7 +336,9 @@ module Rusp
       # covers the table once a second, the cable ping once every
       # PING_MS (see tick).
       @sweep_at = 0
-      @ping_at = 0
+      @ping_cursor = 0 # next slot the ping round visits
+      @ping_owed = 0 # slots the round is behind (see sweep_slice)
+      @ping_acc = 0
       @ping_frame = WS_IDLE_OUT
       @ping_sec = 0
       @accepting = true
@@ -1109,6 +1111,8 @@ module Rusp
     # The cable heartbeat interval (default 3 s; the stock client calls a
     # connection stale after 6 s without one). RUSP_CABLE_PING_MS=0: off.
     PING_MS = (ENV["RUSP_CABLE_PING_MS"] || "3000").to_i
+    # Most of a 100 ms tick the heartbeat may take (see ping_round).
+    PING_BUDGET_MS = (ENV["RUSP_CABLE_PING_BUDGET_MS"] || "10").to_i
     TICKS_PER_SWEEP = 10 # ticks of 100 ms: every connection checked once a second
 
     # One tick's share of the housekeeping. Each connection is looked at
@@ -1132,16 +1136,21 @@ module Rusp
       @sweep_at = k + 1 >= TICKS_PER_SWEEP ? 0 : k + 1
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
-      ping_to = 0
-      pfrom = 0
+      pinging = false
       if RUSP_WEBSOCKETS && PING_MS > 0
         pticks = PING_MS / 100
         pticks = 1 if pticks < 1
-        pk = @ping_at
-        pk = 0 if pk >= pticks
-        @ping_at = pk + 1 >= pticks ? 0 : pk + 1
-        pfrom = slots * pk / pticks
-        ping_to = slots * (pk + 1) / pticks
+        # The round owes a tick's share of the table (the whole of it every
+        # PING_MS); what a tick could not send within its time budget is
+        # owed to the next ones, at most one round's worth.
+        # (slots/pticks a tick exactly, the remainder carried: one socket
+        # is pinged every PING_MS, not every tick)
+        acc = @ping_acc + slots
+        owed = @ping_owed + acc / pticks
+        @ping_acc = acc % pticks
+        owed = slots if owed > slots
+        @ping_owed = owed
+        pinging = true
         sec = @date_sec
         if sec != @ping_sec || @ping_frame.empty?
           @ping_sec = sec
@@ -1160,24 +1169,56 @@ module Rusp
           doomed.push(c)
         end
       end
-      if ping_to > pfrom
-        frame = @ping_frame
-        i = pfrom
-        while i < ping_to
-          c = t.slot(i)
-          i += 1
-          next if c.nil?
-          # Queued (corked) with anything else due this pass; a socket with
-          # nothing else queued just points at the shared frame.
-          ws_share(c, frame) if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && ping_due?(c)
-        end
-      end
+      ping_round(t, slots, now) if pinging
       return if doomed.nil?
       i = 0
       while i < doomed.size
         close(doomed.at(i))
         i += 1
       end
+    end
+
+    # The heartbeat for the slots this tick owes, sent in batches of 16 and
+    # stopped once PING_BUDGET_MS of this tick went to it: the rest waits
+    # for the next tick. On loopback a send runs the receiver's TCP input
+    # too, and under memory pressure one took ~250 us: the 33,000 pings a
+    # second of 100,000 sockets kept all eight workers in sendto and left
+    # a connect storm's handshakes unanswered. Within the budget the ping
+    # interval stretches under overload instead.
+    #: (Rusp::ConnTable, Integer, Integer) -> void
+    def ping_round(t, slots, now)
+      frame = @ping_frame
+      owed = @ping_owed
+      i = @ping_cursor
+      i = 0 if i >= slots
+      queued = 0
+      seen = 0
+      while owed > 0
+        c = t.slot(i)
+        i += 1
+        i = 0 if i >= slots
+        owed -= 1
+        seen += 1
+        if !c.nil? && RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && ping_due?(c)
+          # Queued (corked) with anything else due this pass; a socket with
+          # nothing else queued just points at the shared frame.
+          ws_share(c, frame)
+          queued += 1
+        end
+        # Out with every 16 pings, and a look at the clock then and every
+        # 64 slots (a ping_due? is a getsockopt): a send that takes a
+        # millisecond under load overruns the budget by at most 16.
+        if queued == 16 || seen == 64
+          seen = 0
+          if queued > 0
+            queued = 0
+            uncork
+          end
+          break if Native.rusp_now_ms - now >= PING_BUDGET_MS
+        end
+      end
+      @ping_cursor = i
+      @ping_owed = owed
     end
 
     # A socket gets the heartbeat only when nothing is on its way to it:
