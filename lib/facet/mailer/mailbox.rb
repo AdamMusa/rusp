@@ -29,8 +29,22 @@
 # (nested), base64 and quoted-printable bodies, RFC 2047 encoded words in
 # headers, filename= / name= (and RFC 2231 filename*=) for attachments,
 # UTF-8 and ISO-8859-1 text.
+#
+# Anyone can email the domain, so everything here runs on hostile input
+# (the relay password authenticates only the relay) and each cost is
+# bounded: multiparts nest at most MAX_DEPTH deep (a deeper one is kept as
+# one opaque part: the recursion has no stack guard), a message has at most
+# MAX_PARTS parts (the rest are dropped), a header block at most
+# MAX_HEADER_FIELDS fields, a header value at most MAX_WORDS encoded words
+# (the rest stay as written), and repeated fields and encoded words are
+# joined in linear time.
 module Facet
   class MailPart
+    MAX_DEPTH = 16
+    MAX_PARTS = 512
+    MAX_HEADER_FIELDS = 1000
+    MAX_WORDS = 1000
+
     attr_reader :headers #: Hash[String, String]
     attr_reader :body #: String
     attr_reader :parts
@@ -49,6 +63,12 @@ module Facet
 
     #: (String) -> Facet::MailPart
     def self.parse(raw)
+      MailPart.parse_part(raw, 0, [MAX_PARTS])
+    end
+
+    # One part, `depth` multiparts down; budget[0]: parts still allowed.
+    #: (String, Integer, Array[Integer]) -> Facet::MailPart
+    def self.parse_part(raw, depth, budget)
       text = raw.b
       sep = text.index("\r\n\r\n")
       sep2 = text.index("\n\n")
@@ -61,10 +81,12 @@ module Facet
       end
       headers = MailPart.parse_headers(head)
       ct = headers["content-type"] || "text/plain"
-      if ct.downcase.start_with?("multipart/")
+      if ct.downcase.start_with?("multipart/") && depth < MAX_DEPTH
         mp = MailPart.new(headers, "")
         boundary = MailPart.param(ct, "boundary")
-        MailPart.split_multipart(body, boundary).each { |p| mp.add_part(MailPart.parse(p)) } unless boundary.empty?
+        unless boundary.empty?
+          MailPart.split_multipart(body, boundary, budget).each { |p| mp.add_part(MailPart.parse_part(p, depth + 1, budget)) }
+        end
         return mp
       end
       MailPart.new(headers, MailPart.decode_body(body, headers["content-transfer-encoding"].to_s, ct))
@@ -77,12 +99,18 @@ module Facet
       h = Params.table
       name = ""
       val = +""
+      fields = 0
       head.split(/\r?\n/).each do |line|
         if (line.start_with?(" ") || line.start_with?("\t")) && !name.empty?
           val << " " << line.strip
           next
         end
         MailPart.put_header(h, name, val) unless name.empty?
+        fields += 1
+        if fields > MAX_HEADER_FIELDS # the rest of the block is ignored
+          name = ""
+          break
+        end
         i = line.index(":")
         if i.nil?
           name = ""
@@ -99,19 +127,28 @@ module Facet
     def self.put_header(h, name, val)
       v = MailPart.decode_words(val)
       prev = h[name]
-      h[name] = prev.nil? ? v : prev + ", " + v
+      if prev.nil?
+        h[name] = +v
+      else
+        prev << ", " << v # in place: `prev + ", " + v` copied all the earlier values every time
+      end
     end
 
     # The bodies between "--boundary" lines (the preamble and epilogue left out).
-    #: (String, String) -> Array[String]
-    def self.split_multipart(body, boundary)
+    # At most budget[0] of them, taken from the budget.
+    #: (String, String, Array[Integer]) -> Array[String]
+    def self.split_multipart(body, boundary, budget)
       out = [""]
       out.pop
       delim = "--" + boundary
       cur = nil
       body.split(/\r?\n/, -1).each do |line|
         if line.start_with?(delim)
-          out << cur.to_s unless cur.nil?
+          unless cur.nil?
+            break if budget[0] <= 0
+            budget[0] -= 1
+            out << cur.to_s
+          end
           break if line.start_with?(delim + "--")
           cur = +""
           next
@@ -193,24 +230,41 @@ module Facet
     end
 
     # RFC 2047: =?UTF-8?B?...?= and =?ISO-8859-1?Q?...?= in a header.
+    # (A walk by byte offset: matching a regexp against the rest and slicing
+    # it off after each word copied the rest every time -- quadratic.)
     #: (String) -> String
     def self.decode_words(v)
       return v unless v.include?("=?")
+      b = v.b
+      n = b.bytesize
       out = +""
-      rest = v
+      pos = 0  # the end of what is in out
+      from = 0 # where to look for the next "=?"
       last_word = false
-      while (m = rest.match(/=\?([\w-]+)\?([bBqQ])\?([^?]*)\?=/))
-        pre = rest[0, m.begin(0).to_i].to_s
+      words = 0
+      while words < MAX_WORDS && (s = b.byteindex("=?", from))
+        # =?charset?B|Q?data?=  (as /=\?([\w-]+)\?([bBqQ])\?([^?]*)\?=/)
+        q1 = b.byteindex("?", s + 2)
+        e = q1.nil? || q1 + 2 >= n ? nil : b.byteindex("?", q1 + 3)
+        cs = q1.nil? ? "" : b.byteslice(s + 2, q1 - s - 2).to_s
+        enc = q1.nil? || q1 + 1 >= n ? "" : b.byteslice(q1 + 1, 1).to_s
+        if e.nil? || cs.empty? || !cs.match?(/\A[\w-]+\z/) || !"bBqQ".include?(enc) || enc.empty? ||
+           b.byteslice(q1 + 2, 1) != "?" || b.byteslice(e + 1, 1) != "="
+          from = s + 1
+          next
+        end
+        pre = b.byteslice(pos, s - pos).to_s
         # whitespace between two encoded words is not part of the text
         out << pre unless last_word && pre.strip.empty?
-        cs = m[1].to_s
-        data = m[3].to_s
-        raw = m[2].to_s.upcase == "B" ? Base64.decode64(data) : MailPart.qp_decode(data.tr("_", " "))
+        data = b.byteslice(q1 + 3, e - q1 - 3).to_s
+        raw = enc.upcase == "B" ? Base64.decode64(data) : MailPart.qp_decode(data.tr("_", " "))
         out << MailPart.to_utf8(raw, cs, true)
-        rest = rest[m.end(0).to_i..].to_s
+        pos = e + 2
+        from = pos
         last_word = true
+        words += 1
       end
-      out << rest
+      out << b.byteslice(pos, n - pos).to_s
       out
     end
 
@@ -220,11 +274,14 @@ module Facet
       (@headers["content-type"] || "text/plain").split(";").first.to_s.strip.downcase
     end
 
+    # Sanitized as an upload's is (no directories, no "..", no NUL or
+    # control bytes): RFC 2231 and encoded words can spell any of them.
     #: () -> String
     def filename
       f = MailPart.param(@headers["content-disposition"].to_s, "filename")
       f = MailPart.param(@headers["content-type"].to_s, "name") if f.empty?
-      MailPart.decode_words(f)
+      f = MailPart.decode_words(f)
+      f.empty? ? f : UploadedFile.sanitize_filename(f)
     end
 
     #: () -> bool
