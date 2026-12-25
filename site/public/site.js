@@ -1,5 +1,5 @@
-// The site's behaviour, in plain JavaScript: the guides menu on small
-// screens, the table of contents' current section, and the
+// The site's behaviour, in plain JavaScript: the theme toggle, the guides
+// menu on small screens, the table of contents' current section, and the
 // search box over /search.json (loaded the first time the box is used).
 (function () {
   "use strict";
@@ -15,10 +15,31 @@
   }
 
   ready(function () {
+    themeToggle();
     navToggle();
     tocHighlight();
     search();
   });
+
+  // ---- theme ---------------------------------------------------------------
+
+  function themeToggle() {
+    var button = document.querySelector(".theme-toggle");
+    if (!button) return;
+    var root = document.documentElement;
+    function label() {
+      var dark = root.getAttribute("data-theme") === "dark";
+      button.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+      button.setAttribute("aria-pressed", dark ? "true" : "false");
+    }
+    label();
+    button.addEventListener("click", function () {
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("rusp-theme", next); } catch (e) {}
+      label();
+    });
+  }
 
   // ---- the guides menu on small screens -------------------------------------
 

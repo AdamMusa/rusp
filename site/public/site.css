@@ -1,4 +1,5 @@
-/* The Rusp site: system fonts only. */
+/* The Rusp site: system fonts only, light and dark themes (data-theme on
+   <html>, set by theme.js; without it the OS preference applies). */
 
 :root {
   --bg: #fafaf7;
@@ -19,6 +20,45 @@
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --radius: 10px;
   --header-h: 60px;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0d1113;
+  --surface: #13191c;
+  --surface-2: #182024;
+  --text: #e5e9ea;
+  --muted: #9ba6ad;
+  --border: #253035;
+  --accent: #45c9b6;
+  --accent-strong: #7adccd;
+  --accent-soft: #12312d;
+  --on-accent: #06201c;
+  --code-bg: #0f1518;
+  --code-text: #dce3e6;
+  --code-label: #8f9ca4;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 25%);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1113;
+    --surface: #13191c;
+    --surface-2: #182024;
+    --text: #e5e9ea;
+    --muted: #9ba6ad;
+    --border: #253035;
+    --accent: #45c9b6;
+    --accent-strong: #7adccd;
+    --accent-soft: #12312d;
+    --on-accent: #06201c;
+    --code-bg: #0f1518;
+    --code-text: #dce3e6;
+    --code-label: #8f9ca4;
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 25%);
+    color-scheme: dark;
+  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -105,12 +145,15 @@ code, kbd, pre { font-family: var(--mono); font-size: 0.9em; }
 .search-results [aria-selected="true"] a, .search-results a:hover { background: var(--accent-soft); }
 .search-results .empty { padding: 10px; color: var(--muted); }
 
-.nav-toggle {
+.theme-toggle, .nav-toggle {
   display: inline-grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0;
   color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 9px; cursor: pointer;
 }
-.nav-toggle:hover { color: var(--text); background: var(--surface-2); }
-.nav-toggle svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.theme-toggle:hover, .nav-toggle:hover { color: var(--text); background: var(--surface-2); }
+.theme-toggle svg, .nav-toggle svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.theme-toggle .icon-sun { display: none; }
+:root[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
+:root[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
 .nav-toggle { display: none; }
 
 /* ---- buttons and shared blocks ---------------------------------------- */
