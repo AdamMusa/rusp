@@ -465,8 +465,9 @@ module Rusp
     # attachment, a virtual attribute (password) or a computed column (a
     # method of the resource).
     class Field
-      attr_accessor :name, :label, :type, :widget, :column, :readonly, :required, :help, :target,
-                    :choices, :values, :placeholder, :rows, :sortable
+      # (read_only and enum_values, not readonly and values: see Query#sort_column)
+      attr_accessor :name, :label, :type, :widget, :column, :read_only, :required, :help, :target,
+                    :choices, :enum_values, :placeholder, :rows, :sortable
 
       #   type: string text integer float boolean date datetime enum belongs_to
       #         attachment attachments password computed
@@ -478,12 +479,12 @@ module Rusp
         @type = type
         @widget = widget
         @column = column
-        @readonly = false
+        @read_only = false
         @required = false
         @help = ""
         @target = ""
         @choices = Admin.strs
-        @values = Admin.strs
+        @enum_values = Admin.strs
         @placeholder = ""
         @rows = 6
         @sortable = type != "computed" && type != "attachment" && type != "attachments" && type != "password"
@@ -522,7 +523,7 @@ module Rusp
       def value_for(label)
         i = @choices.index(label)
         return "" if i.nil?
-        v = @values[i]
+        v = @enum_values[i]
         v.nil? ? label : v.to_s
       end
     end
@@ -742,7 +743,18 @@ module Rusp
     # filters, sort and page from the query string. Column names come from
     # the resource definition, never from the request.
     class Query
-      attr_reader :rel, :total, :page, :per, :pages, :sort, :dir, :q, :scope, :active
+      attr_reader :rel, :total, :pages, :dir, :q, :scope, :active
+
+      # (page_number, per_page and sort_column, not page, per and sort: an
+      # accessor named like a query method joins every untyped call of that
+      # name in an app -- `results.sort` would dispatch here too and get a
+      # String; see test_no_query_method_names_outside_the_record_layer)
+      #: () -> Integer
+      def page_number; @page; end
+      #: () -> Integer
+      def per_page; @per; end
+      #: () -> String
+      def sort_column; @sort; end
 
       def initialize(res, params, paginate = true)
         rel = res.rusp_relation

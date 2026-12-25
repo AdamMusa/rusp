@@ -396,5 +396,5 @@ signatures in `spinel -c` output catch this kind of regression.
 bench/build.sh                                  # baselines (C, Go, Rust, Bun 1.5, wsload)
 spinel examples/wsbench/app.rb -o build/wsbench
 bench/lock.sh run ruby bench/ws_run.rb          # writes bench/ws_results.md
-ruby bench/c-ws/protocol_test.rb 7310           # RFC 6455 / Action Cable checks against a running server
+ruby bench/ws_protocol_test.rb 7310           # RFC 6455 / Action Cable checks against a running server
 ```

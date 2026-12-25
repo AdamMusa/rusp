@@ -21,6 +21,27 @@ class PostsController < ApplicationController
     render plain: e.message, status: :conflict
   end
 
+  # Writes the classifier must see through, under prevent_writes; and
+  # reads it must still let run.
+  def sneaky
+    writes = ["WITH x AS (SELECT 1) DELETE FROM posts WHERE title = 'never'", "PRAGMA user_version = 7",
+              "EXPLAIN ANALYZE DELETE FROM posts WHERE title = 'never'", "SELECT 1; DELETE FROM posts WHERE title = 'never'",
+              "with x as (select 1) update posts set title = 'x' where title = 'never'"]
+    reads = ["WITH x AS (SELECT 1) SELECT * FROM x", "PRAGMA user_version", "SELECT title FROM posts WHERE title = 'insert into x'",
+             "EXPLAIN SELECT 1"]
+    run = lambda do |s|
+      begin
+        Rusp.connected_to(prevent_writes: true) { Rusp::DB.execute(s) }
+        "ran"
+      rescue Rusp::ReadOnlyError
+        "refused"
+      rescue StandardError
+        "error"
+      end
+    end
+    render json: { writes: writes.map { |s| run.call(s) }, reads: reads.map { |s| run.call(s) } }
+  end
+
   # Raw SQL pinned to a database.
   def raw
     n = Rusp.connected_to(database: :animals) { Rusp::DB.value("SELECT COUNT(*) FROM dogs") }

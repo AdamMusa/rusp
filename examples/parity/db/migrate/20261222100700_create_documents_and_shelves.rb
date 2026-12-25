@@ -1,4 +1,4 @@
-class CreateDocumentsAndShelves < ActiveRecord::Migration[8.0]
+class CreateDocumentsAndShelves < ActiveRecord::Migration
   def change
     create_table :documents do |t|
       t.string :name

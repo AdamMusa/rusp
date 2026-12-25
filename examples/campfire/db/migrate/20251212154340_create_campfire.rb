@@ -4,7 +4,7 @@
 # database the original app made, this migration is already "run"; on a fresh one it
 # creates everything and records every one of its versions, so the original app sees it as
 # up to date too.
-class CreateCampfire < ActiveRecord::Migration[8.0]
+class CreateCampfire < ActiveRecord::Migration
   def change
     create_table :accounts do |t|
       t.datetime :created_at, null: false

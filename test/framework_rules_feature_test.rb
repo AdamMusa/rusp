@@ -14,6 +14,10 @@
 #   FFI); the only C library is the vendored SQLite (ffi_lib in
 #   lib/rusp/record/adapters/sqlite.rb, the one allowed).
 # - cli/: a module method defined twice silently replaces the first.
+# - No framework method outside lib/rusp/record/ named like a query or
+#   collection method (group, sort, values, page, ...): Spinel dispatches an
+#   untyped call over every method of that name, so one Integer `group`
+#   broke `Model.where(...).group(...).count.values.sort` in apps.
 #
 #   ruby test/framework_rules_feature_test.rb
 require "minitest/autorun"
@@ -24,7 +28,9 @@ module FrameworkSource
   # [path, line number, code] for every Ruby line of lib/, without comments
   # and without heredoc bodies (the C of ffi_source blocks).
   def self.lines
-    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.flat_map do |f|
+    # (an integration's test/ directory is its test suite -- CRuby fakes and
+    # fixture apps, not framework code; it moves to gems/rusp-<name>/test)
+    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil
@@ -144,5 +150,359 @@ class FrameworkRulesTest < Minitest::Test
       end
     end
     assert_none dups, "module methods defined twice (the second silently replaces the first)"
+  end
+
+  # ---- method names that collide with query-result methods ----------------
+  # Spinel compiles a call whose receiver it cannot type (a model query
+  # returns a boxed value: Book.where(...)) as a dispatch over every class
+  # that defines a method of that name, and gives the dispatch one C return
+  # type. A framework class whose method shares a name with what app code
+  # calls on query results joins those dispatches: TLS::ServerHello#group (an
+  # Integer) turned Book.where(...).group(:author_id).count into an untyped
+  # value, and the `.values.sort` after it then reached Admin::Query#sort (a
+  # String) and stopped examples/adapters compiling. Outside lib/rusp/record/
+  # (whose relations and records are those methods), a public method or
+  # accessor must not take such a name, unless QUERY_NAME_ALLOWED says why
+  # that one cannot clash.
+  #
+  # The names: Relation's public methods that Array, Hash or Enumerable also
+  # define, the query builders and finders (QUERY_CHAIN, each defined in
+  # lib/rusp/record/), and what app code calls on the Arrays and Hashes
+  # results come back as (QUERY_RESULT, each an Array/Hash/Enumerable method).
+  QUERY_CHAIN = %w[where order group select limit offset joins includes left_joins distinct having
+                   reorder rewhere reselect unscope not or none page per from lock readonly references
+                   only extending merge in_order_of pluck pick ids find_by find_each average
+                   minimum maximum exists? many? sole].freeze
+  QUERY_RESULT = %w[map flat_map sort sort_by values keys group_by uniq compact reverse reject filter
+                    min max min_by max_by sum each_with_object inject reduce partition zip tally
+                    include? dig to_h first last count size].freeze
+
+  # "path:name" (path under lib/rusp/; self.name for a class method) => why a call meant for the query method can never reach it
+  # (or reaching it cannot change the dispatch's type). Grouped by reason.
+  SAME_KIND = "returns what the collection method returns (an Integer size/length/count, a boolean " \
+              "predicate), so a dispatch over both keeps its type"
+  WRAPPER = "a collection wrapper that delegates to an Array or a Relation and returns what they return"
+  HASH_LIKE = "a Hash-like reader (Rails' API) whose results have Hash's kinds; Params#values takes a key, " \
+              "so a call without arguments never reaches it"
+  RAILS_API = "a Rails API name on a receiver apps always hold typed (form builder, tag helper, " \
+              "turbo_stream, a channel's self)"
+  ARITY = "takes arguments the query method does not, or none where the query method needs one, so a " \
+          "call shaped for one never dispatches to the other"
+  CLASS_LEVEL = "a class method (a finder or a DSL declaration read by `rusp build`) called on its own " \
+                "constant, which Spinel types"
+  QUERY_NAME_ALLOWED = {
+    SAME_KIND => %w[cable/cable.rb:size controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
+                    crypto/rsa.rb:size integrations/azure/service.rb:exists? integrations/gcs/service.rb:exists?
+                    integrations/s3/service.rb:exists? integrations/redis/redis.rb:exists? mailer/mailer.rb:empty?
+                    mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?
+                    server/params.rb:empty? server/params.rb:size server/server.rb:size server/server.rb:empty?
+                    server/stream.rb:length storage/image.rb:self.size storage/mirror.rb:exists? storage/storage.rb:exists? storage/storage.rb:self.exists?
+                    view/i18n.rb:self.exists? view/qr_code.rb:size],
+    WRAPPER => %w[storage/storage.rb:count storage/storage.rb:size storage/storage.rb:empty? storage/storage.rb:first
+                  storage/storage.rb:to_a storage/storage.rb:each storage/storage.rb:map
+                  support/notifications.rb:limit support/notifications.rb:find support/notifications.rb:to_a
+                  support/notifications.rb:each support/notifications.rb:first support/notifications.rb:count
+                  support/notifications.rb:size support/notifications.rb:empty? support/notifications.rb:any?],
+    HASH_LIKE => %w[controller/web.rb:to_h controller/web.rb:each crypto/credentials.rb:dig crypto/credentials.rb:keys
+                    crypto/credentials.rb:to_h server/params.rb:each server/params.rb:keys server/params.rb:to_h
+                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each],
+    RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
+                    cable/cable.rb:reject],
+    ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
+                jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
+                cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],
+    CLASS_LEVEL => %w[admin/admin.rb:self.sort admin/admin.rb:self.readonly auth/oauth.rb:self.find
+                      jobs/batch.rb:self.find jobs/chain.rb:self.find jobs/jobs.rb:self.find mailer/mailbox.rb:self.find
+                      storage/storage.rb:self.find]
+  }.freeze
+
+  def self.query_method_names
+    rel = []
+    cls = nil
+    priv = false
+    File.read(File.join(ROOT, "lib/rusp/record/relation.rb"), encoding: "UTF-8").each_line do |l|
+      if (m = l.match(/^  class (\w+)/))
+        cls = m[1]
+        priv = false
+      end
+      priv = true if l.match?(/^    (private|protected)\s*$/)
+      m = l.match(/^    def ([a-z_]\w*[?!]?)/)
+      rel << m[1] if m && cls == "Relation" && !priv
+    end
+    coll = (Array.public_instance_methods(false) | Hash.public_instance_methods(false) |
+            Enumerable.public_instance_methods).map(&:to_s)
+    [rel, coll, ((rel & coll) | QUERY_CHAIN | QUERY_RESULT) - Object.public_instance_methods.map(&:to_s) - ["initialize"]]
+  end
+
+  def test_query_name_lists_are_what_they_claim
+    _rel, coll, = FrameworkRulesTest.query_method_names
+    record = Dir.glob(File.join(ROOT, "lib/rusp/record/**/*.rb")).map { |f| File.read(f, encoding: "UTF-8") }.join
+    assert_none QUERY_CHAIN.reject { |n| record.match?(/def (self\.)?#{Regexp.escape(n)}[\s(;]/) },
+                "QUERY_CHAIN names no query method of lib/rusp/record/ defines"
+    assert_none QUERY_RESULT - coll, "QUERY_RESULT names that are not Array, Hash or Enumerable methods"
+  end
+
+  def test_no_query_method_names_outside_the_record_layer
+    *, names = FrameworkRulesTest.query_method_names
+    set = names.to_h { |n| [n, true] }
+    allowed = {}
+    QUERY_NAME_ALLOWED.each_value { |list| list.each { |e| allowed[e] = true } }
+    hits = []
+    used = {}
+    FrameworkSource.lines.group_by(&:first).each do |path, lines|
+      next if path.start_with?("lib/rusp/record/")
+      short = path.delete_prefix("lib/rusp/")
+      priv = nil # indentation of a bare `private` in force
+      attr_cont = false
+      lines.each do |_p, n, code|
+        ind = code[/\A */].size
+        priv = nil if priv && ind < priv && code.match?(/^\s*(class|module|end)\b/)
+        priv = ind if code.match?(/^\s*(private|protected)\s*$/)
+        priv = nil if priv == ind && code.match?(/^\s*public\s*$/)
+        found = [] # [name, key name] (a class method's key is self.name)
+        if (m = code.match(/^\s*def (self\.)?([a-z_]\w*[?!]?)/))
+          found << [m[2], "#{m[1]}#{m[2]}"] unless priv && ind == priv && !m[1]
+          attr_cont = false
+        elsif (m = code.match(/^\s*attr_(reader|accessor)\s+(.*)/)) || (attr_cont && (m = code.match(/^()\s*(:.*)/)))
+          m[2].scan(/:([a-z_]\w*\??)/).flatten.each { |a| found << [a, a] } unless priv && ind == priv
+          attr_cont = code.rstrip.end_with?(",")
+        else
+          attr_cont = false
+        end
+        found.each do |name, key_name|
+          next unless set[name]
+          key = "#{short}:#{key_name}"
+          if allowed[key]
+            used[key] = true
+          else
+            hits << "#{path}:#{n}: #{name} (#{code.strip[0, 90]})"
+          end
+        end
+      end
+    end
+    assert_none hits, "a public method outside lib/rusp/record/ named like a query or collection method " \
+                      "(rename it, as TLS::ServerHello#named_group; or add it to QUERY_NAME_ALLOWED with the reason)"
+    assert_none allowed.keys.reject { |k| used[k] }, "QUERY_NAME_ALLOWED entries that no longer match a definition"
+  end
+end
+
+# Rusp describes itself on its own terms: no comment in lib/, cli/,
+# examples/, script/ or test/ (and no line of docs/*.md or README.md, except
+# the comparison and measurement pages) names another framework or one of
+# its components. Comments are found per language: Ruby `#` and =begin,
+# the C of ffi_source heredocs (`/* */`, `//`) and other heredoc bodies
+# (`#` lines, `<%# %>`, `<!-- -->`), ERB `<%# %>`, JS and CSS `//` and
+# `/* */`, `#` in shell and YAML; Markdown is prose, every line of it. A
+# name on a code line (an alias constant, a protocol string, a fixture) is
+# allowed only by an entry of test/framework_comparison_allowlist.txt, each
+# with its reason.
+module FrameworkComparisons
+  ALLOWLIST = File.join(ROOT, "test/framework_comparison_allowlist.txt")
+  WORDS = %w[
+    Rails Laravel Phoenix Django Express Sinatra Hanami Spring ASP.NET Next.js Symfony Flask FastAPI Fastify NestJS Actix Axum
+    ActiveRecord ActiveModel ActiveStorage ActiveSupport ActiveJob ActiveAdmin ActionCable ActionMailbox ActionText ActionMailer
+    ActionView ActionController ActionDispatch Sidekiq Devise Pundit Kaminari Resque Livewire Inertia Ecto LiveView LiveDashboard
+    Eloquent Blade Artisan Nova Filament Horizon Telescope Pulse Reverb Sanctum Socialite Fortify Breeze Jetstream Pennant Oban
+    Puma Rack OmniAuth ViewComponent Propshaft Hotwire Flipper FunWithFlags rswag Scramble OpenApiSpex
+    rails laravel phoenix django sinatra hanami sidekiq devise livewire liveview actioncable activerecord activestorage activesupport artisan phx
+  ].freeze
+  PHRASES = ["Active Record", "Active Model", "Active Storage", "Active Support", "Active Job", "Action Cable", "Action Mailbox",
+             "Action Text", "Action Mailer", "Action View", "Action Controller", "Solid Queue", "Solid Cache", "Solid Cable"].freeze
+  NAMES = Regexp.new("(?<!\\w)(?:" + (PHRASES.map { |p| p.split.map { |w| Regexp.escape(w) }.join("\\s+") } +
+                                            WORDS.map { |w| Regexp.escape(w) }).join("|") + ")(?!\\w)")
+  SCAN = %w[lib cli examples script test].freeze
+  SKIP_DIR = %r{(\A|/)(build|tmp|node_modules|log|\.git|\.claude)(/|\z)}
+  SKIP_FILE = %r{\.(sqlite3(-\w+)?|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|gz|zip|o|a)\z}
+  DOCS_EXEMPT = %r{\Adocs/(feature-matrix|benchmarks|performance-[\w-]+)\.md\z}
+  PREPROCESSOR = /\A\s*#\s*(include|define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b/
+
+  Entry = Struct.new(:glob, :scope, :pattern, :reason, :line)
+
+  def self.allowlist
+    @allowlist ||= File.readlines(ALLOWLIST, chomp: true).each_with_index.filter_map do |l, i|
+      next if l.strip.empty? || l.start_with?("#")
+      m = l.match(%r{\A(\S+)\s+(code|comment|any)\s+/(.*)/\s+--\s+(\S.*)\z})
+      m ? Entry.new(m[1], m[2], Regexp.new(m[3]), m[4], i + 1) : Entry.new(nil, nil, nil, nil, i + 1)
+    end
+  end
+
+  # The repository's files (tracked, or new and not ignored): what .gitignore
+  # keeps out -- local tools, build output, benchmark directories that are not
+  # published -- is not checked. Outside a git checkout, every file is.
+  def self.files
+    listed = IO.popen(["git", "-C", ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], err: File::NULL, &:read).to_s.split("\0")
+    if $?.success? && !listed.empty?
+      rels = listed.select { |r| SCAN.any? { |d| r.start_with?("#{d}/") } || (r.match?(%r{\Adocs/[^/]+\.md\z}) && !r.match?(DOCS_EXEMPT)) || r == "README.md" }
+    else
+      rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
+      rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
+    end
+    rels.sort.uniq.select do |r|
+      p = File.join(ROOT, r)
+      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) &&
+        r != "test/framework_comparison_allowlist.txt" &&
+        !File.binread(p, 8192).to_s.include?("\0")
+    end
+  end
+
+  # [[line number, :code | :comment, text]] for one file.
+  def self.segments(rel, text)
+    lines = text.scrub.lines
+    base = File.basename(rel)
+    if rel.end_with?(".rb", ".rake", ".ru", ".gemspec") || %w[Gemfile Rakefile].include?(base) then ruby(lines)
+    elsif rel.end_with?(".md") then lines.each_with_index.map { |l, i| [i + 1, :comment, l] }
+    elsif rel.end_with?(".erb", ".html", ".htm", ".js", ".mjs", ".css", ".c", ".h", ".go")
+      st = {}
+      lines.each_with_index.flat_map { |l, i| embedded(l, st, rel.end_with?(".erb", ".html", ".htm")).map { |k, s| [i + 1, k, s] } }
+    elsif rel.end_with?(".sh", ".yml", ".yaml", ".toml", ".gitignore", ".env", ".rusp") || %w[Procfile Dockerfile].include?(base)
+      lines.each_with_index.flat_map { |l, i| hash_comment(l).map { |k, s| [i + 1, k, s] } }
+    else
+      lines.each_with_index.map { |l, i| [i + 1, :code, l] }
+    end
+  end
+
+  def self.ruby(lines)
+    out = []
+    pending = []
+    tag = nil
+    st = {}
+    in_begin = false
+    lines.each_with_index do |line, i|
+      n = i + 1
+      if tag
+        if line.strip == tag
+          tag = pending.shift
+          st = {}
+        else
+          embedded(line, st, true).each { |k, s| out << [n, k, s] }
+        end
+        next
+      end
+      if in_begin || line.start_with?("=begin")
+        in_begin = !line.start_with?("=end")
+        out << [n, :comment, line]
+        next
+      end
+      code, comment = split_hash(line)
+      out << [n, :code, code]
+      out << [n, :comment, comment] if comment
+      code.scan(/<<[~-]?(["'`]?)([A-Za-z_]\w*)\1/) { pending << $2 }
+      tag = pending.shift if tag.nil?
+    end
+    out
+  end
+
+  # Splits a line at its first `#` outside quotes (not `#{`).
+  def self.split_hash(line)
+    quote = nil
+    prev = ""
+    line.each_char.with_index do |ch, i|
+      if quote
+        quote = nil if ch == quote && prev != "\\"
+      elsif ch == '"' || ch == "'"
+        quote = ch
+      elsif ch == "#" && line[i + 1] != "{" && prev != "?"
+        return [line[0, i], line[i..]]
+      end
+      prev = ch
+    end
+    [line, nil]
+  end
+
+  def self.hash_comment(line)
+    return [[:comment, line]] if line.lstrip.start_with?("#")
+    m = line.match(/\A((?:[^"'#]|"[^"]*"|'[^']*')*?)\s#(.*)\z/m)
+    m ? [[:code, m[1]], [:comment, "#" + m[2]]] : [[:code, line]]
+  end
+
+  BLOCKS = { "/*" => "*/", "<!--" => "-->", "<%#" => "%>" }.freeze
+
+  # Comments of a line of C, JS, CSS, HTML, ERB or a heredoc body; st
+  # carries an open block comment to the next line.
+  def self.embedded(line, st, hash_lines)
+    out = []
+    return [[:comment, line]] if hash_lines && line.lstrip.start_with?("#") && !line.lstrip.start_with?(%q(#{)) && !line.match?(PREPROCESSOR)
+    rest = line
+    until rest.empty?
+      if st[:close]
+        j = rest.index(st[:close])
+        if j.nil?
+          out << [:comment, rest]
+          break
+        end
+        out << [:comment, rest[0, j + st[:close].length]]
+        rest = rest[(j + st[:close].length)..]
+        st[:close] = nil
+        next
+      end
+      quote = nil
+      prev = ""
+      cut = nil
+      rest.each_char.with_index do |ch, i|
+        if quote
+          quote = nil if ch == quote && prev != "\\"
+        elsif ch == '"' || ch == "'" || ch == "`"
+          quote = ch
+        elsif (open = BLOCKS.keys.find { |o| rest[i, o.length] == o })
+          cut = [i, open]
+          break
+        elsif ch == "/" && rest[i + 1] == "/" && prev != ":" && prev != "\\"
+          cut = [i, "//"]
+          break
+        end
+        prev = ch
+      end
+      if cut.nil?
+        out << [:code, rest]
+        break
+      end
+      out << [:code, rest[0, cut[0]]]
+      if cut[1] == "//"
+        out << [:comment, rest[cut[0]..]]
+        break
+      end
+      st[:close] = BLOCKS[cut[1]]
+      rest = rest[cut[0]..]
+      j = rest.index(st[:close], cut[1].length)
+      if j.nil?
+        out << [:comment, rest]
+        break
+      end
+      out << [:comment, rest[0, j + st[:close].length]]
+      rest = rest[(j + st[:close].length)..]
+      st[:close] = nil
+    end
+    out
+  end
+
+  def self.allowed(rel, kind)
+    allowlist.select do |e|
+      e.glob && (e.scope == "any" || e.scope == kind.to_s) &&
+        File.fnmatch?(e.glob, rel, File::FNM_PATHNAME | File::FNM_EXTGLOB | File::FNM_DOTMATCH)
+    end
+  end
+
+  def self.offenders
+    files.flat_map do |rel|
+      segments(rel, File.read(File.join(ROOT, rel), encoding: "UTF-8")).filter_map do |n, kind, s|
+        next unless s.match?(NAMES)
+        rest = allowed(rel, kind).reduce(s) { |t, e| t.gsub(e.pattern, " ") }
+        next unless rest.match?(NAMES)
+        "#{rel}:#{n}: [#{kind}] #{s.strip[0, 160]}"
+      end
+    end
+  end
+end
+
+class FrameworkComparisonTest < Minitest::Test
+  def test_allowlist_entries_are_well_formed
+    bad = FrameworkComparisons.allowlist.reject(&:glob).map { |e| "line #{e.line}" }
+    assert bad.empty?, "test/framework_comparison_allowlist.txt: expected `glob code|comment|any /regex/ -- reason` at #{bad.join(", ")}"
+  end
+
+  def test_no_comment_compares_rusp_to_another_framework
+    list = FrameworkComparisons.offenders
+    assert list.empty?, "#{list.size} line(s) name another framework (rewrite the comment to say what Rusp does, " \
+                        "or, for code, add a reasoned entry to test/framework_comparison_allowlist.txt):\n  " + list.join("\n  ")
   end
 end

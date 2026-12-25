@@ -29,6 +29,12 @@ for t in test/unit_*.rb test/*_feature_test.rb; do
   echo "== $t"
   RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"
 done
+# each integration's own suites (lib/rusp/integrations/<name>/test)
+for t in lib/rusp/integrations/*/test/*_feature_test.rb; do
+  [ -f "$t" ] || continue
+  echo "== $t"
+  RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"
+done
 echo "== test/active_record_parity_test.rb"
 RUSP_TEST_PORT=$((BASE + 35)) ruby test/active_record_parity_test.rb
 echo "== test/database_adapters_test.rb (PostgreSQL and MySQL when installed)"
@@ -39,4 +45,6 @@ echo "== parser fuzz (in process; seed: FUZZ_SEED; size: FUZZ_ITERS, FUZZ_DB_ITE
 ruby test/fuzz/parsers.rb
 echo "== image codec fuzz (ASan+UBSan; size: FUZZ_IMAGE_ITERS)"
 ruby test/fuzz/image.rb
+echo "== native fragment fuzz (ASan+UBSan: head, cable, pg, mysql, escape; size: FUZZ_NATIVE_ITERS)"
+ruby test/fuzz/native.rb
 echo "all suites passed"

@@ -845,6 +845,53 @@ class ServicesTest < Minitest::Test
     assert st["runs"].any? { |r| r.end_with?(":catch-all:sales@example.com") }
   end
 
+  # PageCache keys are the app's: one that forgets the viewer must still
+  # not hand a viewer's CSRF token or flash to the next.
+  def test_page_cache_never_keeps_a_personal_page
+    k = SecureRandom.hex(3)
+    # one connection: one worker, one cache (Net::HTTP keeps no cookies,
+    # so each request is another visitor)
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      tok = h.get("/api/demo/cached_page?k=#{k}&token=1").body[/token=(\S+)/, 1]
+      refute_nil tok
+      refute_includes h.get("/api/demo/cached_page?k=#{k}&token=1").body, tok, "a cached page carried another session's CSRF token"
+      assert_equal "flash=only-for-you", h.get("/api/demo/cached_page?k=f#{k}&flash=only-for-you").body
+      assert_equal "flash=", h.get("/api/demo/cached_page?k=f#{k}").body, "a cached page showed another request's flash"
+    end
+  end
+
+  # Anyone can email the domain, so the MIME parser runs on hostile input
+  # (the relay password only authenticates the relay). Each message used to
+  # pin or crash the worker that parsed it: nesting recursed without a
+  # limit (a stack overflow), repeated headers and encoded words were
+  # joined by copying everything so far (quadratic). Now each is bounded,
+  # answered at once, and the worker survives.
+  def test_inbound_email_hostile_mime_is_bounded
+    tag = SecureRandom.hex(3)
+    log_at = File.size(LOG)
+    head = "From: x@example.org\r\nTo: sales@example.com\r\nMessage-ID: <%s@example.com>\r\nSubject: %s\r\n"
+    nested = format(head, "n#{tag}", "nested #{tag}") +
+             (0...40_000).map { |i| "Content-Type: multipart/mixed; boundary=\"b#{i}\"\r\n\r\n--b#{i}\r\n" }.join + "\r\nleaf\r\n"
+    headers = format(head, "h#{tag}", "headers #{tag}") + ("X-A: a\r\n" * 400_000) + "\r\nbody\r\n"
+    words = format(head, "w#{tag}", "words #{tag} " + ("=?utf-8?q?a?=" * 150_000)) + "\r\nbody\r\n"
+    parts = format(head, "p#{tag}", "parts #{tag}") + "Content-Type: multipart/mixed; boundary=\"z\"\r\n\r\n" +
+            ("--z\r\n\r\nx\r\n" * 300_000) + "--z--\r\n"
+    [nested, headers, words, parts].each do |raw|
+      t = Time.now
+      code = Timeout.timeout(20) { relay(raw).code }
+      assert_equal "204", code
+      assert_operator Time.now - t, :<, 5, "relaying a #{raw.bytesize}-byte hostile message took #{Time.now - t}s"
+    end
+    st = wait_for("the hostile emails to settle", 30) do
+      j = json("Get", "/api/demo/inbound")
+      mine = j["emails"].first(4)
+      mine.size == 4 && mine.all? { |e| %w[delivered bounced failed].include?(e["status"]) } ? j : nil
+    end
+    assert_equal 4, st["emails"].first(4).count { |e| e["mailbox"] == "CatchAllMailbox" }
+    refute_match(/exited \((signal|status)/, File.read(LOG)[log_at..], "a worker died parsing hostile MIME")
+    assert_equal "200", http("Get", "/api/demo/stats?post_id=0").code
+  end
+
   # ---- webhooks and notification channels ------------------------------------------
 
   def rusp_signature_ok?(header, body, secret)

@@ -1,4 +1,4 @@
-class CreateAuthorsAndBooks < ActiveRecord::Migration[8.0]
+class CreateAuthorsAndBooks < ActiveRecord::Migration
   def change
     create_table :authors do |t|
       t.string :name, null: false

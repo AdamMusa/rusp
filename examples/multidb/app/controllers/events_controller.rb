@@ -11,6 +11,11 @@ class EventsController < ApplicationController
     render json: { created: e }, status: :created
   end
 
+  # No connected_to: the shard the request runs on.
+  def current
+    render json: { shard: ActiveRecord::Base.current_shard.to_s, count: Event.count }
+  end
+
   private
 
   def shard

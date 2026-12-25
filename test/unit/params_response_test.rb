@@ -141,4 +141,23 @@ class ResponseTest < Rusp::TestCase
     assert_equal Rusp::CT_JSON, tr.content_type
     assert_equal ["s=v; HttpOnly"], tr.set_cookies
   end
+
+  # Range: one range only; numbers past 64 bits clamp (Integer overflow
+  # raised: a 500 per request) instead of failing.
+  def test_byte_range_edges
+    assert_equal [0, 9], Rusp.byte_range("bytes=0-9", 100)
+    assert_equal [90, 99], Rusp.byte_range("bytes=-10", 100)
+    assert_equal [0, 99], Rusp.byte_range("bytes=-1000", 100)
+    assert_equal [50, 99], Rusp.byte_range("bytes=50-", 100)
+    assert_equal [50, 99], Rusp.byte_range("bytes=50-99999", 100)
+    assert_equal [-1, -1], Rusp.byte_range("bytes=100-", 100)
+    assert_equal [-1, -1], Rusp.byte_range("bytes=9-3", 100)
+    assert_equal [], Rusp.byte_range("bytes=0-1,2-3", 100)
+    assert_equal [], Rusp.byte_range("bytes=-", 100)
+    assert_equal [], Rusp.byte_range("items=0-1", 100)
+    assert_equal [-1, -1], Rusp.byte_range("bytes=99999999999999999999-", 100)
+    assert_equal [5, 99], Rusp.byte_range("bytes=5-99999999999999999999999999", 100)
+    assert_equal [0, 99], Rusp.byte_range("bytes=-99999999999999999999", 100)
+    assert_equal [5, 7], Rusp.byte_range("bytes=000000000000000000000005-0000000000000000000007", 100)
+  end
 end

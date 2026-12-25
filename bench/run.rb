@@ -27,6 +27,8 @@ STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
 ROOT = File.expand_path("..", __dir__)
+require_relative "rivals"
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 CONNS = (ENV["CONNS"] || "64").to_i
@@ -35,9 +37,9 @@ AFTER = (ENV["AFTER"] || "15").to_f
 # RUSP_HELLO_BIN=path measures another build.
 RUSP_HELLO = ENV["RUSP_HELLO_BIN"] || File.join(ROOT, "build/hello")
 # The pinned Bun (bench/build.sh installs it), else the one on PATH.
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
-PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
+PHOENIX_HELLO = File.join(RIVALS, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 
@@ -50,7 +52,7 @@ SERVERS = [
   { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },
   { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")], file: File.join(BIN, "go-nethttp") },
   # One process, one JavaScript thread (see bench/bun-hello/server.js).
-  { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")],
+  { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(RIVALS, "bench/bun-hello/server.js")],
     env: { "PORT" => "3005" }, file: BUN },
   # Phoenix 1.8 on Bandit, a MIX_ENV=prod release (bench/build.sh phoenix).
   # Its "binary" is the release directory (ERTS, compiled BEAM files, start script).

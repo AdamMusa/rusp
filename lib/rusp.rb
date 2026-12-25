@@ -63,11 +63,22 @@ module Rusp
     APP.router.draw(&block)
   end
 
-  # config/app.rb: Rusp.storage_service :s3 (or :disk) compiles the S3
-  # service in (rusp/storage/s3) and makes it the default;
-  # RUSP_STORAGE_SERVICE overrides it at run time.
-  def self.storage_service(name)
+  # config/app.rb: Rusp.storage_service :gcs (or :disk, :s3, :azure...)
+  # makes that service the default; `rusp build` compiles in the
+  # integration that provides it. RUSP_STORAGE_SERVICE overrides it at
+  # run time (among the services compiled in).
+  #   Rusp.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
+  # writes to every service and reads from the primary (rusp/storage/mirror).
+  #   Rusp.storage_service :disk, also: [:s3]
+  # compiles S3 in as well, for RUSP_STORAGE_SERVICE=s3 to pick at run time.
+  $rusp_storage_primary = ""
+  STORAGE_MIRRORS = [""]
+  STORAGE_MIRRORS.pop
+  def self.storage_service(name, primary: nil, mirrors: nil, also: nil)
     $rusp_storage_service = name.to_s
+    $rusp_storage_primary = primary.to_s unless primary.nil?
+    mirrors.each { |m| STORAGE_MIRRORS << m.to_s unless STORAGE_MIRRORS.include?(m.to_s) } unless mirrors.nil?
+    nil
   end
 
   def self.app
@@ -108,6 +119,32 @@ module Rusp
   # is there anything to set up in a child before the workers fork.
   def self.database?
     defined?(Rusp::DB) ? true : false
+  end
+
+  # connected_to's routing (role, database, shard, prevent_writes) is
+  # per process; a streaming action's fiber takes it along across its
+  # parks (Rusp::LiveStream#resume_fiber). rusp/record/multi_db replaces
+  # these; without it there is nothing to carry.
+  #: () -> Array[String]
+  def self.db_route_state
+    a = [""]
+    a.pop
+    a
+  end
+
+  #: (Array[String]) -> void
+  def self.db_route_restore(state)
+    nil
+  end
+
+  # Rusp::DB.readonly? (config/app.rb, DATABASE_READONLY=1) when the app
+  # has a database.
+  def self.database_readonly?
+    if defined?(Rusp::DB)
+      Rusp::DB.readonly?
+    else
+      false
+    end
   end
 
   # Extension points: rusp/record and rusp/jobs redefine these.
@@ -234,6 +271,16 @@ module Rusp
     exit(1)
   end
 
+  # The secret's warnings and the "listening on" line: logged by the
+  # master once its first worker is forked (Supervisor#run), or before a
+  # lone process starts serving.
+  def self.boot_log(cfg)
+    Rusp.check_secret
+    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+        "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)")
+    $stdout.flush
+  end
+
   def self.run(port: nil, host: nil)
     cfg = CONFIG
     # A single-loop worker needs one OS thread, not one per core: re-exec
@@ -258,7 +305,16 @@ module Rusp
       log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with RUSP_WEBSOCKETS=1 rusp build")
       exit(1)
     end
-    Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    # About to serve: settle the secret now (every worker shares it), and
+    # log its warnings with the boot line once the first worker is forked
+    # (boot_log): the first log line costs ~0.5 ms (local time zone, the
+    # secrets filter) that need not delay the first response.
+    serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    if serving
+      Rusp.secret
+    else
+      Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    end
     if ARGV.include?("routes")
       puts APP.routes_table
       return
@@ -280,8 +336,21 @@ module Rusp
     migrate = ENV["RUSP_MIGRATE"] != "0"
     if cfg.workers > 0
       jobs_listen # before the queue is looked at: an enqueue after this wakes the master
-      # (no database: no child to fork and wait for before the socket opens)
-      boot_database_in_child(migrate) if database?
+      # (no database, or a read-only one with no db: command to run: no
+      # child to fork and wait for before the socket opens -- boot_database
+      # does nothing for a read-only database)
+      no_db_command = ARGV.none? { |a| a.to_s.start_with?("db:") }
+      if database? && !(database_readonly? && no_db_command)
+        if no_db_command && !jobs_enabled? && cfg.min_workers >= 0
+          # On-demand workers (the default): worker 0 sets the database up
+          # before it serves (Supervisor#spawn), and no other worker starts
+          # until it does -- one fork and one database open fewer on the way
+          # to the first response than a setup child of its own.
+          $rusp_db_setup = migrate ? 1 : 2
+        else
+          boot_database_in_child(migrate)
+        end
+      end
     else
       boot_database(migrate)
     end
@@ -296,15 +365,16 @@ module Rusp
     extra_listeners(cfg, !inherited.empty?) # RUSP_PORTS (server.rb)
     cfg.workers = Rusp.default_workers if cfg.workers < 0
     cfg.threads = Native.rusp_ncpu if cfg.threads <= 0
-    threads = cfg.threads
-    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
-        "(#{[cfg.workers, 1].max} worker(s) x #{threads} event loops, #{APP.router.routes.size} routes)")
-    $stdout.flush
     install_signal_handlers
     if cfg.workers <= 0
+      boot_log(cfg)
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run
+    end
+    if $rusp_db_setup_failed
+      log("database setup failed; not starting")
+      exit(1)
     end
     log("shut down cleanly")
   end

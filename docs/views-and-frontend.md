@@ -428,6 +428,51 @@ class UserMailerPreview < Rusp::MailerPreview
 end
 ```
 
+### Delivery: SMTP or a provider's HTTP API
+
+`RUSP_MAIL_DELIVERY` picks how messages leave: `log` (the default;
+printed), `file` (`tmp/mails/*.eml`), `test` (`Rusp::DELIVERIES`), `smtp`
+(`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`:
+STARTTLS or SMTPS through Rusp's TLS client), or one of five HTTP APIs:
+Amazon SES, Postmark, Resend, SendGrid or Mailgun. Those five are
+integrations (`lib/rusp/integrations/mail_ses`, `mail_postmark`,
+`mail_resend`, `mail_sendgrid`, `mail_mailgun`; see
+[integrations.md](integrations.md)). Each registers a
+`Rusp::DeliveryMethod` with `Rusp.register_delivery_method`, and
+`Rusp.mail_delivery` passes its options through (`Rusp::MAIL_SETTINGS`).
+
+```ruby
+# config/app.rb: compiles the provider in and makes it the default
+# (RUSP_MAIL_DELIVERY still overrides it at run time)
+Rusp.mail_delivery :postmark, api_token: ENV["POSTMARK_API_TOKEN"].to_s
+Rusp.mail_delivery :resend                                  # RESEND_API_KEY
+Rusp.mail_delivery :sendgrid                                # SENDGRID_API_KEY
+Rusp.mail_delivery :mailgun, domain: "mg.example.com"       # MAILGUN_API_KEY
+Rusp.mail_delivery :ses, region: "eu-west-1"                # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+Rusp.mail_delivery :postmark, env: "production"             # only when RUSP_ENV is production
+```
+
+| Provider | Request | Credentials (option, else environment) | Base URL (`base_url:`, else) |
+|---|---|---|---|
+| `:ses` | Amazon SES v2 `POST /v2/email/outbound-emails`, the raw RFC 822 message, AWS Signature Version 4 (service `ses`) | `access_key_id:`/`secret_access_key:`/`session_token:`, else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`; `region:` else `SES_REGION`/`AWS_REGION`/`AWS_DEFAULT_REGION`; `configuration_set:` | `SES_ENDPOINT` (`https://email.<region>.amazonaws.com`) |
+| `:postmark` | `POST /email` (JSON fields, attachments) | `api_token:` else `POSTMARK_API_TOKEN` (`X-Postmark-Server-Token`); `message_stream:` (default `outbound`) | `POSTMARK_API_BASE` |
+| `:resend` | `POST /emails` | `api_key:` else `RESEND_API_KEY` (Bearer) | `RESEND_API_BASE` |
+| `:sendgrid` | `POST /v3/mail/send` (personalizations; text part first) | `api_key:` else `SENDGRID_API_KEY` (Bearer) | `SENDGRID_API_BASE` (`https://api.eu.sendgrid.com` for EU subusers) |
+| `:mailgun` | `POST /v3/<domain>/messages.mime`, the raw message as a multipart upload | `api_key:` else `MAILGUN_API_KEY` (Basic `api:key`); `domain:` else `MAILGUN_DOMAIN` | `MAILGUN_API_BASE` (`https://api.eu.mailgun.net` for EU domains) |
+
+Every recipient is delivered, Bcc included (SES and Mailgun get the raw
+message, which carries no Bcc header, plus the full recipient list), with
+both parts and the attachments as the mailer built them. A delivery is one
+blocking HTTPS request through Rusp's own HTTP and TLS clients (30 s
+timeout): `deliver_later` runs it in the job runner (`MailDeliveryJob`,
+retried with backoff 8 times), while `deliver_now` in a controller holds
+up that worker until the provider answers. A non-2xx answer raises
+`Rusp::Error` naming the provider, the HTTP status and the start of its
+error body (never the key). Only the providers config/app.rb names are
+compiled in (an app without `Rusp.mail_delivery` carries none of it);
+`test/integrations_feature_test.rb` runs all five against a fake API that
+recomputes the SigV4 signature and decodes each request.
+
 ### Inbound email (mailboxes)
 
 ```ruby
@@ -459,9 +504,46 @@ Delivered-To or X-Original-To address wins. Statuses: `pending`,
 `message_id`, `text_body`, `html_body`, `attachments`, `mail["header"]`.
 The parser handles folded headers, nested multipart, base64 and
 quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
-ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code. The
-provider-specific ingresses (Mailgun, Postmark, SendGrid JSON) are not
-built in: point their raw-MIME forwarding at the relay.
+ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code.
+
+Provider webhooks are the other ingresses (`Rusp.mailbox_ingress` in
+config/app.rb compiles each one named and mounts its route; the relay is
+always there):
+
+```ruby
+Rusp.mailbox_ingress :mailgun    # POST /rusp/mailbox/mailgun/inbound_emails/mime
+Rusp.mailbox_ingress :postmark   # POST /rusp/mailbox/postmark/inbound_emails
+Rusp.mailbox_ingress :sendgrid   # POST /rusp/mailbox/sendgrid/inbound_emails
+```
+
+* **Mailgun** (a route that forwards the MIME message, "store and notify"
+  with `body-mime`): the request's `signature` must be the hex
+  HMAC-SHA256 of `timestamp` + `token` under `MAILGUN_INGRESS_SIGNING_KEY`
+  (Mailgun's HTTP webhook signing key; `MAILGUN_SIGNING_KEY` also works),
+  compared in constant time, with a timestamp within 2 minutes;
+  otherwise 401. A token is accepted once: the same token again
+  answers 204 without storing anything (replays add nothing, Mailgun's
+  retries stay idempotent); seen tokens are kept 10 minutes in
+  `rusp_mailbox_tokens`, shared by every worker and server.
+* **Postmark** (turn on "Include raw email content in JSON payload"): the
+  message is the JSON's `RawEmail` (422 without it). Postmark does not
+  sign inbound webhooks, so the webhook URL carries HTTP Basic
+  credentials, `https://actionmailbox:PASSWORD@host/...`, checked in
+  constant time against `RUSP_MAILBOX_PASSWORD`.
+* **SendGrid** Inbound Parse (check "POST the raw, full MIME message"): the
+  message is the multipart `email` field; HTTP Basic as for Postmark. With
+  `SENDGRID_INBOUND_PUBLIC_KEY` (the base64 P-256 key SendGrid shows for
+  signed webhooks) every request must also carry a valid
+  `X-Twilio-Email-Event-Webhook-Signature` (ECDSA P-256 / SHA-256 over
+  `X-Twilio-Email-Event-Webhook-Timestamp` + the raw body) with a
+  timestamp within `SENDGRID_INBOUND_TOLERANCE` seconds (default 600).
+  This is SendGrid's signed Event Webhook scheme: set the key only if your
+  account signs Inbound Parse requests.
+
+The SendGrid signature parser (DER signatures and keys from request
+headers) is fuzzed under ASan+UBSan with the other parsers
+(`test/fuzz/parsers.rb webhook --asan`); the form and multipart bodies go
+through Rusp's request parsers, fuzzed already.
 
 ## Assets
 

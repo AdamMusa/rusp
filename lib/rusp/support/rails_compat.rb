@@ -273,8 +273,12 @@ module Rusp
       rescue JSON::ParserError
         nil
       end
-      if v.is_a?(Hash) # GlobalID 0.x: {"gid":..,"purpose":..,"expires_at":..}
+      if v.is_a?(Hash) # GlobalID 0.x/1.0: {"gid":..,"purpose":..,"expires_at":..}
         return nil unless v["purpose"].to_s == purpose
+        # (its own expiry, honoured too)
+        exp = v["expires_at"]
+        es = exp.nil? ? "" : exp.to_s
+        return nil if !es.empty? && es != "null" && es <= RailsCompat.now_iso
         return RailsCompat.parse_gid(v["gid"].to_s)
       end
       v.is_a?(String) ? RailsCompat.parse_gid(v) : nil

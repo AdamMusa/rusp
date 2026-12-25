@@ -257,11 +257,19 @@ module Rusp
       i
     end
 
-    # Does this statement only read?
+    # Does this statement only read? Not a WITH whose statement writes
+    # (WITH x AS (...) DELETE ...), a PRAGMA that sets (PRAGMA x = 1), an
+    # EXPLAIN ANALYZE of a write (PostgreSQL runs it), nor several
+    # statements with a write among them: under prevent_writes or the
+    # reading role each of those would run on the primary.
     #: (String) -> bool
     def self.read_sql?(sql)
       h = sql.lstrip[0, 7].to_s.upcase
-      h.start_with?("SELECT") || h.start_with?("WITH") || h.start_with?("PRAGMA") || h.start_with?("EXPLAIN") || h.start_with?("SHOW")
+      read = h.start_with?("SELECT") || h.start_with?("WITH") || h.start_with?("PRAGMA") || h.start_with?("EXPLAIN") || h.start_with?("SHOW")
+      return false unless read
+      return !sql.include?("=") if h.start_with?("PRAGMA")
+      return true unless h.start_with?("WITH") || h.start_with?("EXPLAIN") || sql.include?(";")
+      !sql.match?(/\b(?:INSERT|REPLACE|MERGE)\s+INTO\b|\bDELETE\s+FROM\b|\bUPDATE\s+\S+(?:\s+(?:AS\s+)?\w+)?\s+SET\b|;\s*(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|LOCK|VACUUM|ATTACH|DETACH|PRAGMA)\b/i)
     end
 
     # The table a statement is about: the first FROM / INTO / UPDATE /
@@ -350,6 +358,22 @@ module Rusp
     #: () -> String
     def self.current_shard
       @@shard.empty? ? "default" : @@shard
+    end
+
+    # connected_to's state, to carry a streaming action's across its parks
+    # (Rusp.db_route_state).
+    #: () -> Array[String]
+    def self.route_state
+      [@@reading ? "1" : "", @@prevent_writes ? "1" : "", @@forced, @@shard]
+    end
+
+    #: (Array[String]) -> void
+    def self.route_restore(s)
+      return if s.size != 4
+      @@reading = !s[0].to_s.empty?
+      @@prevent_writes = !s[1].to_s.empty?
+      @@forced = s[2].to_s
+      @@shard = s[3].to_s
     end
 
     # The databases that are shards of another (migrated with its migrations).
@@ -625,6 +649,16 @@ module Rusp
     end
     Record.ensure_search_indexes! if migrate
     n
+  end
+end
+
+module Rusp
+  def self.db_route_state
+    DB.route_state
+  end
+
+  def self.db_route_restore(state)
+    DB.route_restore(state)
   end
 end
 

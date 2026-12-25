@@ -19,6 +19,13 @@
 # kept if it is a 200 and the version did not move while it rendered, so a
 # page that raced a write is never stored under the old version.
 #
+# SQLite only, one database: PostgreSQL and MySQL have no such version,
+# nor does any other database of a multi-database app, so cache_page always
+# misses there (nothing would ever invalidate an entry).
+#
+# A response that sets a cookie, shows a flash or holds the session's CSRF
+# token is sent but not kept: it belongs to one viewer, whatever the key.
+#
 # The gzip form is made once per entry and sent to clients that accept it.
 # Memory is bounded (RUSP_PAGE_CACHE_MB, default 64 MiB per process; 0
 # turns the cache off): the oldest entries go first.
@@ -102,6 +109,11 @@ module Rusp
     #: (String) -> bool
     def cache_page(key)
       return false if PageCache.budget == 0
+      # Only SQLite has the version counter that invalidates entries:
+      # PostgreSQL and MySQL answer 0 (a page would be served unchanged
+      # after any write: deleted messages, revoked access), and with several
+      # databases it is the current one's alone. There, nothing is cached.
+      return false if DB.kind > 0 || $rusp_multi_db
       v = DB.version
       e = PageCache.lookup(key)
       if e && e.version == v
@@ -131,6 +143,21 @@ module Rusp
       @performed = true
     end
 
+    # Is this response one viewer's? It sets a cookie, shows a flash, or
+    # holds the session's CSRF token (a page keyed without the viewer would
+    # hand that token -- and with it forged requests -- to the next one).
+    # Such a response is sent but never kept.
+    #: (Rusp::Response, String) -> bool
+    def rusp_page_personal?(r, body)
+      return true if r.sets_cookies?
+      f = @flash
+      return true if f && f.any?
+      s = @session
+      return false if s.nil?
+      t = s["_csrf_token"]
+      !t.nil? && !t.to_s.empty? && body.include?(t.to_s)
+    end
+
     # After the action: keep the response if it may be (see cache_page).
     #: () -> void
     def rusp_page_store
@@ -142,6 +169,7 @@ module Rusp
       return if DB.batch_open? # it may show a group commit's rows before their COMMIT
       return unless DB.version == @rusp_page_version
       body = r.body
+      return if rusp_page_personal?(r, body)
       ct = r.content_type
       # text compresses; images and other binaries are already compressed
       text = ct.start_with?("text/") || ct.include?("json") || ct.include?("javascript") || ct.include?("xml")

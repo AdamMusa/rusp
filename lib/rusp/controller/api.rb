@@ -86,7 +86,50 @@ module Rusp
   def self.throttled?(key, limit, within)
     $rusp_rl_base = RateLimitTable.rusp_rls_create if $rusp_rl_base == 0
     w = within.to_i > 0 ? within.to_i : 60
-    RateLimitTable.rusp_rls_hit($rusp_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
+    k = "throttle|" + key.to_s
+    n = $rusp_rl_store.empty? ? -1 : Rusp.rate_limit_hit(k, w, Time.now.to_i / w)
+    n = RateLimitTable.rusp_rls_hit($rusp_rl_base, k.hash, Time.now.to_i / w) if n < 0
+    n > limit.to_i
+  end
+
+  # A rate-limit counter other than the shared-memory table (one server):
+  # an integration's (Redis: every server) subclasses this and registers an
+  # instance by name; config/app.rb picks it with Rusp.rate_limit_store.
+  class RateLimitStore
+    # Counts one hit for key in window `win` (of `window` seconds); answers
+    # the hits so far, or -1 to count in the shared-memory table instead
+    # (the store is unavailable).
+    #: (String, Integer, Integer) -> Integer
+    def hit(key, window, win)
+      -1
+    end
+  end
+
+  RATE_LIMIT_STORES = {} # name -> Rusp::RateLimitStore
+  $rusp_rl_store = "" # "" = the shared-memory table
+
+  #: (String, Rusp::RateLimitStore) -> void
+  def self.register_rate_limit_store(name, store)
+    RATE_LIMIT_STORES[name.to_s] = store
+    nil
+  end
+
+  # config/app.rb: Rusp.rate_limit_store :redis (or :memory, the default).
+  def self.rate_limit_store(name)
+    n = name.to_s
+    if n == "memory" || n.empty?
+      $rusp_rl_store = ""
+      return nil
+    end
+    raise ArgumentError, "rate_limit_store: :#{n} is not compiled in (memory, #{RATE_LIMIT_STORES.keys.join(", ")})" unless RATE_LIMIT_STORES.key?(n)
+    $rusp_rl_store = n
+    nil
+  end
+
+  #: (String, Integer, Integer) -> Integer
+  def self.rate_limit_hit(key, window, win)
+    st = RATE_LIMIT_STORES[$rusp_rl_store]
+    st.nil? ? -1 : st.hit(key, window, win)
   end
 
   class Controller
@@ -105,8 +148,9 @@ module Rusp
       ip = request.remote_ip
       rules.each do |rl|
         win = now / rl.window
-        key = (ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s).hash
-        n = RateLimitTable.rusp_rls_hit($rusp_rl_base, key, win)
+        skey = ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s
+        n = $rusp_rl_store.empty? ? -1 : Rusp.rate_limit_hit(skey, rl.window, win) # Rusp.rate_limit_store
+        n = RateLimitTable.rusp_rls_hit($rusp_rl_base, skey.hash, win) if n < 0
         next if n <= rl.limit
         retry_after = rl.window - (now % rl.window)
         @response.headers["Retry-After"] = retry_after.to_s

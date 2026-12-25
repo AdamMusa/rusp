@@ -1,4 +1,4 @@
-class CreateTagsAndTaggings < ActiveRecord::Migration[8.0]
+class CreateTagsAndTaggings < ActiveRecord::Migration
   def change
     create_table :tags do |t|
       t.string :name, null: false

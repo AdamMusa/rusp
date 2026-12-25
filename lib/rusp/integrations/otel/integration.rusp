@@ -1,0 +1,10 @@
+# OpenTelemetry: traces and metrics as OTLP/HTTP JSON to a collector, from
+# the job runner. Docs: README.md here.
+name otel
+summary OpenTelemetry OTLP/HTTP export of traces and metrics (from the job runner)
+use /^\s*otlp\s+"/
+use /Rusp\.telemetry_exporter[\s(]+:otlp\b/
+database yes
+needs net/http_client
+needs telemetry/report
+file otlp.rb

@@ -134,6 +134,48 @@ class MultiDbTest < Minitest::Test
     end
   end
 
+  # A streaming action runs on a fiber of the event loop and parks while
+  # the loop serves others: its connected_to (shard, role, prevent_writes)
+  # must stay its own, not leak into the requests served meanwhile (tenant
+  # A's shard answering tenant B), nor theirs into it.
+  def test_b3_a_parked_stream_keeps_its_shard_to_itself
+    pid = start_server
+    begin
+      s = TCPSocket.new("127.0.0.1", PORT)
+      s.write("GET /live/shard HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+      # the action parks (sleep 0.6) inside connected_to(shard: :shard_one);
+      # meanwhile other requests are served
+      sleep 0.2
+      during = json("GET", "/events/current")
+      assert_equal "default", during["shard"], "the parked stream's shard leaked into another request"
+      assert_equal 1, during["count"]
+      assert_equal({ "created" => "default:2" }, json("POST", "/events?name=d2"))
+      got = +""
+      Timeout.timeout(5) do
+        loop { got << s.readpartial(4096) }
+      rescue EOFError
+        nil
+      end
+      s.close
+      assert_includes got, "before:shard_one:2\n"
+      assert_includes got, "after:shard_one:2\n"
+      assert_equal "default", json("GET", "/events/current")["shard"]
+    ensure
+      stop_server(pid)
+    end
+  end
+
+  def test_b4_prevent_writes_sees_writes_dressed_as_reads
+    pid = start_server
+    begin
+      r = json("GET", "/sneaky")
+      assert_equal %w[refused] * 5, r["writes"]
+      assert_equal %w[ran] * 4, r["reads"]
+    ensure
+      stop_server(pid)
+    end
+  end
+
   def test_c_reading_role_uses_the_replica
     # the "replica": a copy of the primary as it is now (the server
     # stopped, so its WAL is checkpointed)

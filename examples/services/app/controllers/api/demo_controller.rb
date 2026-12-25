@@ -7,6 +7,17 @@ class Api::DemoController < ApplicationController
   skip_forgery_protection
   before_action :demo_only
 
+  # A page cached under a key that does not name the viewer (an app's
+  # mistake): the framework must not keep one viewer's CSRF token or flash
+  # for the next.
+  def cached_page
+    return if cache_page("demo:shared:" + params[:k].to_s)
+    flash.now[:notice] = params[:flash].to_s unless params[:flash].to_s.empty?
+    body = "flash=#{flash[:notice]}"
+    body += " token=#{form_authenticity_token}" if params[:token].to_s == "1"
+    render plain: body
+  end
+
   def jobs
     kind = params[:kind].to_s
     id = case kind

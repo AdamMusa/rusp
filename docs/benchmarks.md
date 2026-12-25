@@ -5,7 +5,14 @@ close as possible to hand-written C. This document describes the measuring
 stick: the workloads, the reference implementations, how to run them
 fairly, and how to read the numbers.
 
-Everything lives in `bench/`:
+Everything lives in `bench/`. The competitor implementations (the C, Go,
+Rust, Bun, Node and Phoenix servers described below) and the Go load
+generators (`loadgen`, `wsload`, `crudload`) are not part of the published
+repository: they are kept locally in `bench/<name>/` (listed in
+`.gitignore`), and `bench/rivals.rb` and `bench/build.sh` find them from any
+checkout. `RUSP_BENCH_RIVALS=/path/to/checkout` points the harnesses at
+another copy.
+
 
 | Path | What |
 |---|---|
@@ -139,9 +146,9 @@ per scheduler): the frame is encoded once and the same binary is
 delivered to every subscribed socket process, which pushes it. It checks
 the channel (`BenchChannel`, else `reject_subscription`) and honours
 `message` only for a subscribed identifier, like the C server, and passes
-all of `bench/c-ws/protocol_test.rb`.
+all of `bench/ws_protocol_test.rb`.
 
-`ruby bench/c-ws/protocol_test.rb [port]` checks a server's RFC 6455 and
+`ruby bench/ws_protocol_test.rb [port]` checks a server's RFC 6455 and
 Action Cable behaviour over raw sockets (handshake accept key, ping/pong,
 fragmentation with an interleaved ping, 64-bit lengths, pipelined
 messages, close codes, broadcast across all loops). The C server passes

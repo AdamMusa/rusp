@@ -796,14 +796,14 @@ module RuspCLI
       code << "      r.recent_field = #{r.recent_field.dump}\n"
       r.fields.each do |f|
         code << "      f = r.add_field(#{f.name.dump}, #{f.label.dump}, #{f.type.dump}, #{f.widget.dump}, #{f.column.dump})\n"
-        code << "      f.readonly = true\n" if f.readonly
+        code << "      f.read_only = true\n" if f.readonly
         code << "      f.required = true\n" if f.required
         code << "      f.help = #{f.help.dump}\n" unless f.help.empty?
         code << "      f.placeholder = #{f.placeholder.dump}\n" unless f.placeholder.empty?
         code << "      f.rows = #{f.rows}\n" if f.rows > 0
         code << "      f.target = #{f.target.dump}\n" unless f.target.empty?
         code << "      f.choices = #{admin_list_lit(f.choices)}\n" unless f.choices.empty?
-        code << "      f.values = #{admin_list_lit(f.values)}\n" unless f.values.empty?
+        code << "      f.enum_values = #{admin_list_lit(f.values)}\n" unless f.values.empty?
       end
       code << "      r.columns = #{admin_list_lit(r.columns)}\n"
       code << "      r.form_fields = #{admin_list_lit(r.form)}\n"

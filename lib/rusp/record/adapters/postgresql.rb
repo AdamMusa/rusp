@@ -148,7 +148,8 @@ module Rusp
         if (!((e >= 6 && (memcmp(m, "INSERT", 6) == 0 || memcmp(m, "UPDATE", 6) == 0 || memcmp(m, "DELETE", 6) == 0 ||
                           memcmp(m, "MERGE ", 6) == 0)) || (e >= 4 && memcmp(m, "COPY", 4) == 0))) return;
         long v = 0;
-        for (long i = sp + 1; i < e && m[i] >= '0' && m[i] <= '9'; i++) v = v * 10 + (m[i] - '0');
+        /* (at most 18 digits: a longer count from a hostile server overflowed) */
+        for (long i = sp + 1; i < e && i <= sp + 18 && m[i] >= '0' && m[i] <= '9'; i++) v = v * 10 + (m[i] - '0');
         rusp_pg_changes_v = v;
       }
       /* Parses the messages in buf[pos, end) into store h; answers the

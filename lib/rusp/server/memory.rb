@@ -19,6 +19,8 @@
 #     that keeps a large heap per worker (an in-memory cache of hundreds
 #     of MB) may want the adaptive cadence back: SPINEL_GC_FULL_INTERVAL=8.
 $rusp_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
+$rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrations, 2 without (Rusp.run)
+$rusp_db_setup_failed = false
 $rusp_retired = false # this worker is exiting for being idle (Config#min_workers)
 $rusp_on_demand = false # workers past Config#min_workers start under load and stop when idle
 
@@ -129,6 +131,9 @@ module Rusp
     # ...and one that stops for being idle (Config#min_workers) with this
     # one; the supervisor forks it again only when the load needs it.
     RETIRE_STATUS = 76
+    # ...and worker 0, when the database setup it does before serving
+    # failed: the supervisor stops the server (Rusp.run exits with 1).
+    DB_SETUP_STATUS = 78
 
     # Load (permille of a core, elastic.rb) of an accepting worker past
     # which the supervisor keeps a spare worker started (on-demand workers).

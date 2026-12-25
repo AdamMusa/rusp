@@ -1,4 +1,4 @@
-class CreateVehiclesAndEntries < ActiveRecord::Migration[8.0]
+class CreateVehiclesAndEntries < ActiveRecord::Migration
   def change
     create_table :vehicles do |t|
       t.string :type

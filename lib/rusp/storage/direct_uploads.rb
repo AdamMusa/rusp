@@ -14,12 +14,19 @@
 # 1. The script asks POST /rusp/storage/direct_uploads (CSRF-protected,
 #    as any form post) for a blob: filename, content type, byte size and
 #    the SHA-256 of the bytes (computed in the browser). Rusp records the
-#    blob (its key is that digest: blobs are content-addressed) and answers
-#    with its signed id and where to PUT the bytes.
+#    blob under a random key of its own (the digest goes in its checksum
+#    column) and answers with its signed id and where to PUT the bytes.
 # 2. The browser PUTs the file there: a presigned S3 URL whose signature
-#    covers the content type and the SHA-256 checksum (S3 refuses other
-#    bytes), or, on the disk service, /rusp/storage/direct/<signed token>,
-#    which checks the size and the digest before it keeps anything.
+#    covers the content type, the length and the SHA-256 checksum (S3
+#    refuses other bytes), or, on the disk service,
+#    /rusp/storage/direct/<signed token>, which checks the size and the
+#    digest before it keeps anything.
+#
+# (Not content-addressed, unlike uploads through the app: with the digest
+# as the key, anyone who knew a stored file's SHA-256 -- it is in the S3
+# key of every presigned download -- could create a blob for it without
+# the bytes, attach it and read the file for good, and keep it alive past
+# the owner's purge. A blob's bytes are only ever ones its creator sent.)
 # 3. The form is submitted with the signed id in place of the file.
 #
 # Upload tokens expire after 10 minutes. A blob nobody attaches stays
@@ -39,21 +46,28 @@ module Rusp
       fname = UploadedFile.sanitize_filename(filename.empty? ? "file" : filename)
       ct = content_type.empty? ? Rusp.mime_type(fname) : content_type
       raise BadRequest, "content_type: one line" unless Response.value_ok?(ct)
-      key = checksum.downcase
+      svc = Storage.service
+      # A key of its own per upload on every service, never the digest:
+      # nothing makes the client send the bytes, so with the digest as the
+      # key anyone who knew a stored file's SHA-256 (it is in the S3 key of
+      # every presigned download) could create a blob for it, attach it and
+      # read the file for good, and keep it alive past the owner's purge.
+      # The digest goes in `checksum`, which the PUT is checked against.
+      key = "du" + SecureRandom.hex(31)
       now = Storage.now_s
       id = DB.synchronize do
         DB.execute("INSERT INTO storage_blobs (key, filename, content_type, byte_size, checksum, created_at) " \
-                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, key, now])
+                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, checksum.downcase, now])
         DB.last_insert_row_id
       end
       blob = Blob.new(id.to_i, key, fname, ct, byte_size, now)
       url = ""
       headers = Params.table
       headers["Content-Type"] = ct
-      if Storage.remote?
-        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(key))
-        headers["x-amz-checksum-sha256"] = b64
-        url = Storage.remote_put_url(key, TTL, ct, b64)
+      unless svc.local?
+        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(checksum.downcase))
+        headers = svc.put_headers(ct, b64, byte_size)
+        url = svc.put_url(key, TTL, ct, b64, byte_size)
       else
         exp = Time.now.to_i + TTL
         payload = "#{blob.id}|#{exp}"
@@ -96,9 +110,10 @@ module Rusp
       return DirectUploads.fail(r, 404, "Not Found") if blob.nil?
       body = request.body
       return DirectUploads.fail(r, 422, "The body is not #{blob.byte_size} bytes") if body.bytesize != blob.byte_size
-      return DirectUploads.fail(r, 422, "The body does not match the checksum") if Digest::SHA256.hexdigest(body) != blob.key
-      path = Storage.path_for(blob.key)
-      Storage.write_file(path, body.b) unless File.exist?(path)
+      rows = DB.execute("SELECT checksum FROM storage_blobs WHERE id = ?", [blob.id])
+      want = rows.empty? ? "" : rows[0]["checksum"].to_s
+      return DirectUploads.fail(r, 422, "The body does not match the checksum") if want.empty? || Digest::SHA256.hexdigest(body) != want
+      Storage.direct_upload_put(blob.key, body.b, blob.content_type)
       r.status = 204
       r.content_type = ""
       r

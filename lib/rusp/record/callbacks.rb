@@ -239,6 +239,12 @@ module Rusp
       rusp_call(name)
     end
 
+    # Does this record's class declare after_commit callbacks? (Group commit
+    # commits a batch at once when one joins it: DB.after_commit.)
+    def rusp_commit_callbacks?
+      !Record.callbacks_for(self.class, "after_commit").empty?
+    end
+
     def run_commit_callbacks(kind)
       run_callbacks("after_commit", kind)
     end

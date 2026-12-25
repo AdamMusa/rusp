@@ -177,16 +177,25 @@ module Rusp
     b = m[2].to_s
     return none if a.empty? && b.empty?
     if a.empty?
-      n = b.to_i
+      n = Rusp.range_num(b, size)
       return [-1, -1] if n == 0 || size == 0
       n = size if n > size
       return [size - n, size - 1]
     end
-    first = a.to_i
-    last = b.empty? ? size - 1 : b.to_i
+    first = Rusp.range_num(a, size)
+    last = b.empty? ? size - 1 : Rusp.range_num(b, size)
     last = size - 1 if last >= size
     return [-1, -1] if first >= size || last < first
     [first, last]
+  end
+
+  # A Range number: past 18 digits (leading zeros aside) it is past any
+  # size, and Integer would overflow (a raise: a 500), so it reads as size + 1.
+  #: (String, Integer) -> Integer
+  def self.range_num(digits, size)
+    i = 0
+    i += 1 while i < digits.bytesize - 1 && digits.getbyte(i) == 48
+    digits.bytesize - i > 18 ? size + 1 : digits.byteslice(i, digits.bytesize - i).to_s.to_i
   end
 
   MONTHS = %w[jan feb mar apr may jun jul aug sep oct nov dec]
@@ -323,6 +332,12 @@ module Rusp
       # Bodies join the (UTF-8) output buffer: label the bytes UTF-8 so a
       # binary String with high bytes never meets UTF-8 text.
       @body = bytes.encoding == Encoding::UTF_8 ? bytes : bytes.dup.force_encoding(Encoding::UTF_8)
+    end
+
+    # Does it set a cookie (so far)?
+    #: () -> bool
+    def sets_cookies?
+      !@set_cookies.nil?
     end
 
     #: (String) -> void

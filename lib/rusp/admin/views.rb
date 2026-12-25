@@ -282,7 +282,7 @@ module Rusp
         o << "<th class=\"sel\"><input type=\"checkbox\" data-select-all aria-label=\"Select all\"></th>" if bulk
         cols.each do |f|
           if f.sortable && (res.columns.include?(f.name) || f.name == "id")
-            active = q.sort == f.name
+            active = q.sort_column == f.name
             next_dir = active && q.dir == "asc" ? "desc" : "asc"
             aria = active ? (q.dir == "asc" ? "ascending" : "descending") : "none"
             arrow = active ? (q.dir == "asc" ? " &#9650;" : " &#9660;") : ""
@@ -299,7 +299,7 @@ module Rusp
           o << "<td class=\"sel\"><input type=\"checkbox\" name=\"ids[" << Admin.h(id) << "]\" value=\"1\" aria-label=\"Select " << Admin.h(res.title_of(rec)) << "\"></td>" if bulk
           cols.each do |f|
             o << "<td data-label=\"" << Admin.h(f.label) << "\">"
-            if f.boolean? && !f.readonly && res.form_fields.include?(f.name) && adm_can?(res, "toggle", rec)
+            if f.boolean? && !f.read_only && res.form_fields.include?(f.name) && adm_can?(res, "toggle", rec)
               fid = "tg-" + res.slug + "-" + id + "-" + f.name
               o << adm_toggle_cell(res, f, rec)
               outside << "<form id=\"" << Admin.h(fid) << "\" method=\"post\" action=\"" << Admin.h(Admin.url(res.slug, id, "toggle", f.name))
@@ -372,29 +372,29 @@ module Rusp
       end
 
       def adm_pager(base, q)
-        return "" if q.pages <= 1 && q.total <= q.per
-        first = (q.page - 1) * q.per + 1
-        last = first + q.per - 1
+        return "" if q.pages <= 1 && q.total <= q.per_page
+        first = (q.page_number - 1) * q.per_page + 1
+        last = first + q.per_page - 1
         last = q.total if last > q.total
         o = +"<nav class=\"pager\" aria-label=\"Pagination\"><span class=\"muted\">" + first.to_s + "&ndash;" + last.to_s + " of " + q.total.to_s + "</span><span>"
-        if q.page > 1
-          o << "<a rel=\"prev\" href=\"" << Admin.h(base + q.query_string({ "page" => (q.page - 1).to_s })) << "\">&larr; Prev</a>"
+        if q.page_number > 1
+          o << "<a rel=\"prev\" href=\"" << Admin.h(base + q.query_string({ "page" => (q.page_number - 1).to_s })) << "\">&larr; Prev</a>"
         end
-        lo = q.page - 2
+        lo = q.page_number - 2
         lo = 1 if lo < 1
         hi = lo + 4
         hi = q.pages if hi > q.pages
         p = lo
         while p <= hi
-          if p == q.page
+          if p == q.page_number
             o << "<span aria-current=\"page\">" << p.to_s << "</span>"
           else
             o << "<a href=\"" << Admin.h(base + q.query_string({ "page" => p.to_s })) << "\">" << p.to_s << "</a>"
           end
           p += 1
         end
-        if q.page < q.pages
-          o << "<a rel=\"next\" href=\"" << Admin.h(base + q.query_string({ "page" => (q.page + 1).to_s })) << "\">Next &rarr;</a>"
+        if q.page_number < q.pages
+          o << "<a rel=\"next\" href=\"" << Admin.h(base + q.query_string({ "page" => (q.page_number + 1).to_s })) << "\">Next &rarr;</a>"
         end
         o << "</span></nav>"
         o
@@ -522,7 +522,7 @@ module Rusp
           o << " <abbr title=\"required\" aria-label=\"required\">*</abbr>" if fld.required
           o << "</label>"
         end
-        ro = fld.readonly || fld.widget == "readonly" || fld.computed?
+        ro = fld.read_only || fld.widget == "readonly" || fld.computed?
         if ro
           v = fld.computed? ? res.rusp_computed(fld.name, rec) : rec.rusp_admin_text(col)
           o << "<div class=\"ro\" id=\"" << Admin.h(fid) << "\">" << (v.empty? ? "&mdash;" : Admin.h(v)) << "</div>"

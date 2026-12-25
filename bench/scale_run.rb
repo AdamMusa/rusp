@@ -36,6 +36,8 @@ require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
+require_relative "rivals"
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 JSONL = File.join(ROOT, "bench/scale_results.jsonl")
 MD = File.join(ROOT, "bench/scale_results.md")
@@ -57,7 +59,7 @@ HOLD = opt("hold", "60").to_f
 RATES = opt("rates", "1").split(",").map(&:to_i)
 ONLY = (o = opt("only", nil)) ? o.split(",") : nil
 SWAP_LIMIT_MB = opt("swap_limit_mb", "3072").to_f
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
 # The rivals exactly as written (bench/ws_run.rb's servers, their own
@@ -74,15 +76,15 @@ SERVERS = [
   { name: "C", port: 7315, cmd: [File.join(BIN, "c-ws")], env: { "PORT" => "7315" } },
   { name: "Rust", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
   { name: "Go", port: 7311, cmd: [File.join(BIN, "ws-go")] },
-  { name: "Bun", port: 7313, cmd: [BUN, File.join(ROOT, "bench/ws-bun/server.js")] },
-  { name: "Node", port: 7314, cmd: ["node", "--max-old-space-size=16384", File.join(ROOT, "bench/ws-node/server.js")] },
+  { name: "Bun", port: 7313, cmd: [BUN, File.join(RIVALS, "bench/ws-bun/server.js")] },
+  { name: "Node", port: 7314, cmd: ["node", "--max-old-space-size=16384", File.join(RIVALS, "bench/ws-node/server.js")] },
   # +Q: the BEAM's port limit (default 65,536) caps sockets otherwise.
-  { name: "Phoenix", port: 7316, cmd: [File.join(ROOT, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
+  { name: "Phoenix", port: 7316, cmd: [File.join(RIVALS, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"],
     env: { "PORT" => "7316", "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
 ].freeze
 
 # The HTTP scenario: the hello-world servers of bench/run.rb, "/" (13-byte text).
-PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
+PHOENIX_HELLO = File.join(RIVALS, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 HTTP_SERVERS = [
   { name: "Rusp", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
@@ -94,7 +96,7 @@ HTTP_SERVERS = [
   { name: "Rust", port: 3004, cmd: [File.join(BIN, "rust-actix")] },
   { name: "Go", port: 3003, cmd: [File.join(BIN, "go-fasthttp")] },
   { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")] },
-  { name: "Bun", port: 3005, cmd: [BUN, File.join(ROOT, "bench/bun-hello/server.js")], env: { "PORT" => "3005" } },
+  { name: "Bun", port: 3005, cmd: [BUN, File.join(RIVALS, "bench/bun-hello/server.js")], env: { "PORT" => "3005" } },
   { name: "Phoenix", port: 3006, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => "3006", "ELIXIR_ERL_OPTIONS" => "+Q 4194304" } },
 ].freeze
 

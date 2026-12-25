@@ -1366,11 +1366,11 @@ module Rusp
         # automatic checkpoint is the safety net for a log it cannot keep
         # short (~40 MB at 4 KB pages).
         exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $rusp_db_ckpt_master
-        # Group commit (RUSP_WRITE_BATCH=1) runs each transaction of a batch
+        # Group commit (on unless RUSP_WRITE_BATCH=0) runs each transaction of a batch
         # in a savepoint; SQLite keeps what a savepoint may need to undo in a
         # sub-journal, which spills to a temporary file past 64 KB unless temp
         # files live in memory (a 64-post batch: 91 -> 32 us per post).
-        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] == "1"
+        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] != "0"
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 

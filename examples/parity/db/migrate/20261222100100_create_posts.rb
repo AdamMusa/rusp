@@ -1,4 +1,4 @@
-class CreatePosts < ActiveRecord::Migration[8.0]
+class CreatePosts < ActiveRecord::Migration
   def change
     create_table :posts do |t|
       t.references :author, foreign_key: true

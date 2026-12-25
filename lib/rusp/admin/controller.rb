@@ -137,7 +137,7 @@ module Rusp
         end
         return errs if sub.nil?
         res.fields_for(res.form_fields).each do |f|
-          next if f.readonly || f.computed? || f.widget == "readonly"
+          next if f.read_only || f.computed? || f.widget == "readonly"
           if f.file?
             sub.files(f.name).each do |file|
               next if file.size == 0 && file.original_filename.to_s.empty?
@@ -460,7 +460,7 @@ module Rusp
         rec = adm_record(res)
         return if rec.nil?
         f = res.field(params[:field].to_s)
-        return adm_not_found("No such field.") if f.nil? || !f.boolean? || f.readonly || !res.form_fields.include?(f.name)
+        return adm_not_found("No such field.") if f.nil? || !f.boolean? || f.read_only || !res.form_fields.include?(f.name)
         return adm_forbidden unless adm_can?(res, "toggle", rec)
         on = Record.truthy?(rec.rusp_admin_text(f.column))
         rec.rusp_admin_assign(f.column, on ? "0" : "1")

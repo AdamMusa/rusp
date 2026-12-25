@@ -1,0 +1,7 @@
+# Shared by the mail_* integrations: delivery options, address lists, the
+# authenticated POST. Loaded only as a dependency.
+name mail_api
+summary helpers shared by the mail API delivery methods (loaded by mail_*)
+database yes
+needs net/http_client
+file mail_api.rb

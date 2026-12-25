@@ -99,7 +99,7 @@ module Rusp
         post "/rusp/dashboard/jobs/:id/discard", to: "rusp/dashboard#discard_job"
         post "/rusp/dashboard/queues/:queue/pause", to: "rusp/dashboard#pause_queue"
         post "/rusp/dashboard/queues/:queue/resume", to: "rusp/dashboard#resume_queue"
-        get "/rusp/dashboard/:page", to: "rusp/dashboard#page"
+        get "/rusp/dashboard/:page", to: "rusp/dashboard#show_page"
       end
       Dashboard.mount_jobs_api
     end
@@ -853,7 +853,7 @@ module Rusp
 
     # Hand-written dispatch (the framework's controllers are not scanned by
     # `rusp build`); every action passes the access guard first.
-    ACTIONS = %w[index page trace job retry_job discard_job retry_all discard_all pause_queue resume_queue]
+    ACTIONS = %w[index show_page trace job retry_job discard_job retry_all discard_all pause_queue resume_queue]
 
     def self.rusp_action_id(name)
       i = ACTIONS.index(name)
@@ -865,7 +865,7 @@ module Rusp
       return nil if performed?
       case id
       when 0 then index
-      when 1 then page
+      when 1 then show_page
       when 2 then trace
       when 3 then job
       when 4 then retry_job
@@ -883,7 +883,7 @@ module Rusp
       rusp_dashboard_page("home")
     end
 
-    def page
+    def show_page
       name = "#{params[:page]}"
       return head(:not_found) unless Dashboard::PAGES.any? { |p| p[0] == name }
       rusp_dashboard_page(name)
