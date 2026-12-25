@@ -70,7 +70,7 @@ module Guides
   ALL = [
     Guide.new("introduction", "Introduction", "Getting started",
               "What Rusp is: concurrent, fault tolerant, real time, one native binary.",
-              ["README.md#About Rusp", "README.md#Status"]),
+              ["introduction.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
               "Install Spinel and the rusp command, create an app, build it.",
               ["README.md#Getting Started"]),
@@ -94,7 +94,7 @@ module Guides
               ["app-services.md"]),
     Guide.new("channels-and-presence", "Channels and presence", "Real time",
               "WebSocket channels, broadcasts across workers and servers, presence.",
-              ["README.md#Real time", "app-services.md#Broadcasts across servers (database adapter)",
+              ["introduction.md#Real time", "app-services.md#Broadcasts across servers (database adapter)",
                "app-services.md#Presence", "api.md#WebSockets and the SPA"]),
     Guide.new("live-components", "Live components and Turbo Streams", "Real time",
               "Server-rendered components that update in place, Turbo Streams and Frames.",
