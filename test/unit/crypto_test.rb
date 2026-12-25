@@ -237,7 +237,7 @@ class CryptoTest < Rusp::TestCase
 
   def test_signatures_made_by_openssl_verify
     v = Rusp::X509
-    msg = "rusp signature test"
+    msg = "facet signature test"
     ec = v.public_key(v.der(hx(EC256_SPKI)))
     assert v.verify(ec, v::ECDSA, v::SHA256, msg, hx(EC256_SIG))
     refute v.verify(ec, v::ECDSA, v::SHA256, msg + "!", hx(EC256_SIG))
