@@ -2,7 +2,7 @@
 # (content_for, partial locals, collections, components, slots, partial
 # layouts, fragment caching), helpers, form builder, i18n, asset
 # fingerprints, Turbo Streams (HTTP and over the WebSocket), live
-# components over Action Cable, mail templates and previews.
+# components over the cable WebSocket, mail templates and previews.
 #
 #   ruby test/views_feature_test.rb [examples/ui/bin/ui]
 # Without an argument the example is (re)built when its sources changed.
@@ -107,7 +107,7 @@ def by_id(html, id)
   html.force_encoding("UTF-8")[/<(\w+) id="#{Regexp.escape(id)}"[^>]*>(.*?)<\/\1>/m, 2].to_s.strip
 end
 
-# A minimal RFC 6455 client speaking the Action Cable protocol.
+# A minimal RFC 6455 client speaking the actioncable-v1-json subprotocol.
 class WSClient
   def initialize(path = "/cable", cookie: nil)
     @sock = TCPSocket.new("127.0.0.1", PORT)
@@ -162,7 +162,7 @@ class WSClient
     nil
   end
 
-  # Next Action Cable message that is not a ping/welcome.
+  # Next cable message that is not a ping/welcome.
   def message(timeout = 10) # generous: suites run on loaded machines
     deadline = Time.now + timeout
     while Time.now < deadline
@@ -203,7 +203,7 @@ class WSClient
 end
 
 # config/importmap.rb: ES modules from app/javascript and vendor/javascript,
-# fingerprinted, in an import map (Rails 8's default for JavaScript).
+# fingerprinted, in an import map.
 class ImportmapTest < Minitest::Test
   def test_import_map_preloads_and_entry_point
     html = get("/importmap").body

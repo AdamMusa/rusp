@@ -1,5 +1,5 @@
 # API mode: what a decoupled frontend (React, Vue, Svelte, mobile apps...)
-# needs from the backend, Laravel-style.
+# needs from the backend.
 #
 #   # config/app.rb
 #   Rusp.cors origins: ["http://localhost:5173"], credentials: true
@@ -16,7 +16,7 @@
 #     rate_limit to: 60, within: 60   # per client IP, across all workers
 #   end
 #
-# Token authentication (Sanctum-style personal access tokens) is in
+# Token authentication (personal access tokens) is in
 # rusp/tokens.
 require_relative "../security/rate_limit" # the shared counters (set-associative, fails closed)
 
@@ -90,7 +90,7 @@ module Rusp
   end
 
   class Controller
-    # Laravel's throttle: at most `to` requests per `within` seconds per
+    # Throttling: at most `to` requests per `within` seconds per
     # client IP (and route), counted in shared memory by all workers.
     # Over the limit: 429 with Retry-After.
     def self.rate_limit(to:, within: 60, only: nil, except: nil)
@@ -119,7 +119,7 @@ module Rusp
   end
 end
 
-# Rails' names for the controller base class, so
+# Alias names for the controller base class, so
 # `class ApplicationController < ActionController::Base` reads as written
 # (`rusp build` already treats both as controller roots).
 module ActionController

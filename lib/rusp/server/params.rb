@@ -1,7 +1,7 @@
 module Rusp
   # Request parameters: path params, query string and form/JSON body merged
   # into one flat String => String table. Keys may be given as Symbols or
-  # Strings, as in Rails. Bracketed keys (`post[title]`) are reached with
+  # Strings. Bracketed keys (`post[title]`) are reached with
   # `params.require(:post)`.
   class Params
     # @rbs @table: Hash[String, String]?
@@ -47,7 +47,7 @@ module Rusp
       @permitted = false
     end
 
-    # Strong parameters, as in Rails: only the result of `permit` (or a
+    # Strong parameters: only the result of `permit` (or a
     # table marked with `permit!`) may be mass-assigned to a record
     # (`Model.new(params.require(:user))` raises ForbiddenAttributesError,
     # so a client cannot write `admin`, `id` or `type` by adding fields).
@@ -116,8 +116,8 @@ module Rusp
       t
     end
 
-    # Parameters one request may carry (query + body), as PHP's
-    # max_input_vars and Rack's params_limit: Spinel's String hash is not
+    # Parameters one request may carry (query + body), capped: Spinel's
+    # String hash is not
     # seeded, so a request of colliding keys (easy to make) would cost a
     # walk of the whole cluster per key -- quadratic (hash flooding).
     MAX_PARAMS = (ENV["RUSP_MAX_PARAMS"] || "1000").to_i
@@ -138,8 +138,8 @@ module Rusp
 
     # JSON `null` in a request body. The table holds Strings only (a typed
     # String => String table drops anything else), so null is kept as this
-    # marker: `params[:x]` answers nil for it and mass assignment writes nil,
-    # as Rails does. (A form field cannot be null; a NUL byte followed by
+    # marker: `params[:x]` answers nil for it and mass assignment writes nil.
+    # (A form field cannot be null; a NUL byte followed by
     # "null" sent by hand also reads as nil.)
     NULL = "\u0000null"
 
@@ -412,7 +412,7 @@ module Rusp
     end
 
     # Every value of a repeated field, in order (`user_ids[]=1&user_ids[]=2`
-    # -> ["1", "2"]): what Rails' params[:user_ids] holds as an Array. The
+    # -> ["1", "2"]): params[:user_ids] as an Array. The
     # table keeps one value per name, so the form body (urlencoded) and the
     # query string are read again for the whole list.
     #: (untyped) -> Array[String]
@@ -454,7 +454,7 @@ module Rusp
       # Walked as bytes by offset (String methods raise on invalid UTF-8,
       # which a client may send raw): one slice per name and value and no
       # copy of a part with nothing escaped. Names or values that do not
-      # decode to UTF-8 are refused: a 400, as Rails does, not a 500 later on.
+      # decode to UTF-8 are refused: a 400, not a 500 later on.
       b = qs.b
       n = b.bytesize
       i = 0

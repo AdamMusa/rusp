@@ -210,7 +210,7 @@ def new_user(prefix = "u")
   [b, email]
 end
 
-# A minimal RFC 6455 client speaking the Action Cable protocol (as in
+# A minimal RFC 6455 client speaking the actioncable-v1-json subprotocol (as in
 # test/api_cable_test.rb), sending the browser's cookies.
 class WSClient
   def initialize(path, cookie = nil)
@@ -266,7 +266,7 @@ class WSClient
     nil
   end
 
-  # The next Action Cable message (not a ping), or nil.
+  # The next cable message (not a ping), or nil.
   def message(timeout = 5)
     return @pending.shift unless @pending.empty?
     deadline = Time.now + timeout
@@ -774,7 +774,7 @@ class ServicesTest < Minitest::Test
     refute_includes page, "alert(1)</script>"
   end
 
-  # ---- inbound email (Action Mailbox) -------------------------------------------------------
+  # ---- inbound email (Rusp::Mailbox) --------------------------------------------------------
 
   def relay(raw, password: "relay-secret")
     r = Net::HTTP::Post.new("/rusp/mailbox/relay")

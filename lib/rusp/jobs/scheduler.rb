@@ -1,4 +1,4 @@
-# The task scheduler (Laravel's scheduler, cron), run by the job runner.
+# The task scheduler (cron-like schedules), run by the job runner.
 #
 #   # config/schedule.rb
 #   Rusp.schedule(timezone: "Europe/Paris") do

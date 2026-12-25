@@ -1,4 +1,4 @@
-# Two databases, a replica of the primary and a shard of it (Rails' three-tier form).
+# Two databases, a replica of the primary and a shard of it (the three-tier form).
 # The test points them at scratch files with DATABASE_PATH,
 # ANIMALS_DATABASE_PATH, PRIMARY_REPLICA_DATABASE_PATH and SHARD_ONE_DATABASE_PATH.
 development:

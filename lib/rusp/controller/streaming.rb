@@ -21,7 +21,7 @@
 #       end
 #     end
 #
-#     def export                                 # Rails 7.1's send_stream
+#     def export                                 # send_stream
 #       send_stream(filename: "notes.csv") do |stream|
 #         stream.write "id,title\n"
 #         Note.find_each { |n| stream.write "#{n.id},#{n.title}\n" }
@@ -29,7 +29,7 @@
 #     end
 #   end
 #
-# Rails runs a Live action on a thread of its own; Rusp runs it on a fiber
+# A Live action runs on a fiber
 # of the event loop that took the request. `response.stream.write` buffers;
 # the first write (or wait) commits the head (status, headers, cookies:
 # set them before), and from then on the loop writes the body as chunks.
@@ -37,7 +37,7 @@
 # the socket has not taken yet (backpressure), when it sleeps, and when it
 # waits for a broadcast; meanwhile the loop serves its other connections.
 # When the client goes away, the action's pending write, sleep or receive
-# raises Rusp::ClientDisconnected (ensure blocks run), as Rails' does.
+# raises Rusp::ClientDisconnected (ensure blocks run).
 #
 # Only apps whose code names Rusp::Streaming, ActionController::Live,
 # Rusp::SSE or send_stream compile this file.
@@ -116,7 +116,7 @@ module Rusp
     end
 
     # Broadcasts to these streams (Rusp.broadcast, Turbo stream
-    # broadcasts, Action Cable's) are queued for `receive`.
+    # broadcasts, cable broadcasts) are queued for `receive`.
     def subscribe(*names)
       names.each do |n|
         s = n.to_s
@@ -175,7 +175,7 @@ module Rusp
       r = @ctl.response
       h = r.headers
       ct = h["Content-Type"]
-      if ct # Rails' `response.headers["Content-Type"] = ...`
+      if ct # set as `response.headers["Content-Type"] = ...`
         r.content_type = ct
         h.delete("Content-Type")
       end

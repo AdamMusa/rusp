@@ -1,5 +1,4 @@
-# Rusp::Storage -- file attachments in the manner of Active Storage and
-# Laravel's Storage facade.
+# Rusp::Storage -- file attachments on records, and files stored by key.
 #
 #   class User < ApplicationRecord
 #     has_one_attached :avatar
@@ -13,7 +12,7 @@
 #   user.photos.attach_all(params.require(:user).files(:photos))
 #   user.avatar.purge
 #
-#   Rusp::Storage.put("reports/q3.csv", csv)  # Laravel-style keyed files
+#   Rusp::Storage.put("reports/q3.csv", csv)  # files stored by key
 #   Rusp::Storage.get("reports/q3.csv")
 #
 # Files live on disk under RUSP_STORAGE_PATH (default `storage/`) with
@@ -161,7 +160,7 @@ module Rusp
       path
     end
 
-    # ---- keyed files (Laravel's Storage::put / get) ------------------------------
+    # ---- keyed files (Rusp::Storage.put / get) ------------------------------------
 
     #: (String) -> String
     def self.named_path(name)

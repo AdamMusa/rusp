@@ -1,4 +1,4 @@
-# Several databases: Rails' multiple-database support.
+# Several databases: primaries, replicas and shards.
 #
 #   # config/database.yml
 #   production:
@@ -39,7 +39,7 @@
 # `connected_to(role: :reading)` reads go to the database's replica and a
 # write raises Rusp::ReadOnlyError; `connected_to(database:)` pins every
 # statement to one database (migrations of a named database run so).
-# Transactions belong to one database, as in Rails: `Dog.transaction`
+# Transactions belong to one database: `Dog.transaction`
 # begins on animals, and a Post saved inside it is not part of it.
 #
 # Migrations: db/<name>_migrate (or the entry's migrations_paths), each
@@ -502,8 +502,8 @@ module Rusp
       DB.connected_to(role: role, database: database, shard: shard, prevent_writes: prevent_writes, &block)
     end
 
-    # The shard's name ("default" outside connected_to(shard:)); a String,
-    # where Rails answers a Symbol.
+    # The shard's name ("default" outside connected_to(shard:)), as a
+    # String.
     def self.current_shard
       DB.current_shard
     end
@@ -525,7 +525,7 @@ module Rusp
     DB.connected_to(role: role, database: database, shard: shard, prevent_writes: prevent_writes, &block)
   end
 
-  # Rails' automatic role switching (config.active_record.database_selector):
+  # Automatic role switching (config.active_record.database_selector):
   # GET and HEAD requests read from the replicas, unless this client wrote
   # within `delay` seconds (a cookie remembers when), so it reads its own
   # writes; other requests use the writers.

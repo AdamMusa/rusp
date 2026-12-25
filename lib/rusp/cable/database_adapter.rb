@@ -1,5 +1,4 @@
-# Broadcasts across machines through the app's database (Rails 8's Solid
-# Cable).
+# Broadcasts across machines through the app's database.
 #
 #   # config/app.rb
 #   Rusp.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400

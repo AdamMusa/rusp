@@ -43,7 +43,7 @@ file.path                       # a temp file holding the bytes
   These are 400s: a missing or malformed boundary, a part without a name,
   or a body cut short.
 
-## Stored files (Rusp::Storage, Active Storage style)
+## Stored files (Rusp::Storage)
 
 ```ruby
 class User < ApplicationRecord
@@ -108,7 +108,7 @@ user.photos.each { |blob| blob.url }
     50 megapixels, and a malformed file answers 422.
   * A variant is made on its first request and cached under
     `storage/variants/`. Making it blocks that worker while it runs.
-* Laravel-style keyed files: `Rusp::Storage.put("reports/q3.csv", csv)`,
+* Keyed files: `Rusp::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 
 ### Direct uploads
@@ -128,7 +128,7 @@ sid = params.require(:user)[:avatar].to_s                   # the blob's signed 
 @user.avatar.attach(signed_id: sid) unless sid.empty?
 ```
 
-Active Storage's direct uploads: on submit, `rusp-direct-upload.js`
+Direct uploads: on submit, `rusp-direct-upload.js`
 hashes each file (SHA-256, in the browser), asks `POST
 /rusp/storage/direct_uploads` (CSRF-protected like any form post) for a
 blob, PUTs the bytes where the answer says, and submits the form with the
@@ -195,8 +195,7 @@ end
 Rusp.use RequestStamp.new
 ```
 
-Rack middleware, Laravel's global middleware, Phoenix's endpoint plugs:
-code that sees every request before routing and every response after it
+App-wide middleware: code that sees every request before routing and every response after it
 (static files, 404s, CORS and the controller included). `before` hooks run
 in the order middleware was added; the `after` hooks of those whose
 `before` ran then run in reverse order, also for a response a `before`
@@ -225,7 +224,7 @@ class OrdersController < ApplicationController
 end
 ```
 
-Rails' semantics: the chain runs in declaration order (a parent's
+The chain runs in declaration order (a parent's
 callbacks first, prepended ones ahead); a `before_action` that renders or
 redirects halts it; an `around_action` runs the rest of the chain where it
 yields, and one that does not yield halts it (code after an inner halt
@@ -248,7 +247,7 @@ end
 ```
 
 * The format comes from a path suffix (`/users/1.json`; routes match
-  without the suffix, as Rails' `(.:format)` does) or from the Accept
+  without the suffix, as if each ended in an optional `(.:format)`) or from the Accept
   header, with q-values honoured. `*/*` picks the first format you
   declared. If the client accepts none of your formats, the response is
   406.
@@ -273,7 +272,7 @@ send_file "/srv/files/manual.pdf", disposition: "inline"
 Last-Modified, and answers 404 if the file is missing. A file (or range)
 larger than 512 KB is not read into memory: the event loop sends it in
 256 KB pieces as the socket drains (`Rusp::FileStream`), so a slow
-download holds one piece, not the file. Active Storage blob URLs go the
+download holds one piece, not the file. Stored-file (blob) downloads go the
 same way.
 
 ## Streaming responses
@@ -307,7 +306,7 @@ class EventsController < ApplicationController
     response.stream.close
   end
 
-  def export                                     # Rails 7.1's send_stream
+  def export                                     # send_stream
     send_stream(filename: "notes.csv") do |stream|
       stream.write "id,title\n"
       Note.find_each { |n| stream.write "#{n.id},#{n.title}\n" }
@@ -316,8 +315,7 @@ class EventsController < ApplicationController
 end
 ```
 
-Rails runs a Live action on a thread of its own and Laravel's
-`response()->stream` holds a PHP worker; Rusp runs the action on a fiber
+Rusp runs a Live action on a fiber
 of the event loop that took the request, so a thousand open event streams
 cost a thousand small fiber stacks, not a thousand threads, and never
 block the loop:
@@ -336,11 +334,11 @@ block the loop:
   the loop and resumes after n seconds (to the loop's 100 ms tick).
 * `response.stream.subscribe("name")` and `receive(timeout:)` (or
   `Rusp::SSE#each_message`) wait for broadcasts: `Rusp.broadcast`,
-  `broadcast_*_to` (Turbo Streams), Action Cable's, from any worker, a job
+  `broadcast_*_to` (Turbo Streams), cable channel broadcasts, from any worker, a job
   or a runner (through the cross-worker hub).
 * When the client disconnects, the pending `write`, `sleep` or `receive`
-  raises `Rusp::ClientDisconnected` (ActionController::Live's
-  `ClientDisconnected`), so `ensure` blocks run; an error after the head
+  raises `Rusp::ClientDisconnected` (also reachable as
+  `ActionController::Live::ClientDisconnected`), so `ensure` blocks run; an error after the head
   is logged and the body cut short (no last chunk).
 * Server-sent event fields: `event:`, `id:`, `retry:` per stream or per
   write; data split on newlines; CR/LF in an event name or id removed.
@@ -377,7 +375,7 @@ end
 request_signature_valid?                     # the same test, by hand
 ```
 
-Laravel's `URL::temporarySignedRoute` and `hasValidSignature`: an
+The signature is an
 HMAC-SHA256 (keyed from SECRET_KEY_BASE; SECRET_KEY_BASE_FALLBACKS still
 verify) over the path and query up to `signature`, so changing the path,
 a parameter or the expiry breaks it. No table, no session; the host is
@@ -406,12 +404,12 @@ not signed. Without `expires_in:` the link does not expire.
   This stops DNS rebinding. A leading dot also matches subdomains, and
   `*` matches anything.
 * **CSRF is on by default** for every controller (since the security
-  audit; as in Rails): non-GET/HEAD requests need the authenticity token
+  audit): non-GET/HEAD requests need the authenticity token
   (or pass the chosen header strategy). JSON APIs that authenticate with
   tokens say `skip_forgery_protection`.
 * **CSRF without tokens**: `protect_from_forgery using: :header_only`
-  trusts the browser's `Sec-Fetch-Site` header (Rails 8 / Campfire
-  style). `same-origin` passes, `cross-site` and `same-site` are refused,
+  trusts the browser's `Sec-Fetch-Site` header (Fetch Metadata).
+  `same-origin` passes, `cross-site` and `same-site` are refused,
   and without the header the Origin must match the Host.
   `using: :header_or_legacy_token` uses the header when the browser sends
   it and the authenticity token when it doesn't. The default stays
@@ -462,15 +460,14 @@ Rusp.session_options expire_after: 14 * 86_400, secure: true, same_site: "Strict
 
 `include Rusp::SecurePassword` (has_secure_password) writes bcrypt
 digests (`$2a$`, cost 12; `RUSP_BCRYPT_COST` changes the cost), the
-format Rails and the bcrypt gem use. It verifies `$2a$`, `$2b$` and
-`$2y$` hashes, so a database moved over from Rails keeps working. It also
+standard bcrypt format (Modular Crypt Format). It verifies `$2a$`, `$2b$` and
+`$2y$` hashes, so a database of bcrypt digests made elsewhere keeps working. It also
 verifies Rusp's older `pbkdf2$...` digests.
 `user.password_digest_outdated?` tells you when to re-save a password
 after login. The EksBlowfish core is C (Spinel FFI). It is checked against
 the OpenBSD test vectors and the bcrypt gem. Use it directly through
 `Rusp::BCrypt.create(pw)` / `Rusp::BCrypt.verify(pw, digest)`. A cost-12
-hash takes about 0.25–0.5 s and blocks the worker it runs on, as it
-blocks a Rails thread.
+hash takes about 0.25–0.5 s and blocks the worker it runs on.
 
 ## Outbound HTTP (Rusp::HTTP)
 

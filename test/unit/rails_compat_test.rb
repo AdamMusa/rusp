@@ -1,7 +1,7 @@
-# Rusp::RailsCompat against tokens Rails itself makes: PBKDF2-HMAC-SHA256
-# (RFC 7914's vector), and a signed id, a signed cookie, a turbo-rails
-# stream name and a signed GlobalID made by Rails 8.1 (ActiveSupport
-# MessageVerifier) under SECRET_KEY_BASE = "0123456789abcdef" * 8.
+# Rusp::RailsCompat against reference tokens: PBKDF2-HMAC-SHA256
+# (RFC 7914's vector), and a signed id, a signed cookie, a signed Turbo
+# stream name and a signed GlobalID made by the reference implementation
+# of these formats (version 8.1) under SECRET_KEY_BASE = "0123456789abcdef" * 8.
 class RailsCompatTest < Rusp::TestCase
   SECRET = "0123456789abcdef" * 8
   SID = "eyJfcmFpbHMiOnsiZGF0YSI6NDIsInB1ciI6InVzZXIvYXZhdGFyIn19--d88a50dc8ac4631883ed5771a9a1be61de599f7ebf36114b3e806ea4c54cfcb8"

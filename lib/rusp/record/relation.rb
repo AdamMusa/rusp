@@ -10,7 +10,7 @@
 module Rusp
   # SQL the app vouches for: Arel.sql("LOWER(title)") / Rusp.sql(...).
   # `order` and `pluck` take a plain String only when it is column names
-  # (with ASC/DESC/NULLS FIRST|LAST), as Rails 6.1+ does: anything else
+  # (with ASC/DESC/NULLS FIRST|LAST): anything else
   # raises UnknownAttributeReference, so order(params[:sort]) cannot inject
   # SQL (on MySQL a whole second statement).
   class SqlFragment
@@ -167,7 +167,7 @@ module Rusp
     end
 
     # where.not(title: nil) / where.not(id: [1, 2]) / where.not(a: 1, b: 2)
-    # (NOT (a = 1 AND b = 2), as in Rails 6.1+)
+    # (NOT (a = 1 AND b = 2))
     def not(cond = nil, *binds, **kw)
       tmp = Relation.new(@klass)
       tmp.where!(cond, binds, kw)
@@ -1289,7 +1289,7 @@ module Rusp
       nil
     end
 
-    # ---- pagination (Kaminari / Laravel style) --------------------------------------
+    # ---- pagination (page / per) ----------------------------------------------------
 
     # Post.order(:id).page(params[:page]).per(20)
     def page(n = 1)
@@ -1997,7 +1997,7 @@ module Rusp
   end
 
   class Relation
-    # "posts.id" -> "posts_id" (the column part of Rails' calculation aliases)
+    # "posts.id" -> "posts_id" (the column part of a calculation's alias)
     def self.alias_part(c)
       c.gsub(/[^a-zA-Z0-9_]/, "_").downcase
     end
