@@ -267,6 +267,11 @@ module Facet
       @corked_spare = ConnList.new
       @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
       @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
+      # The last batch join (ws_share): sockets sharing @join_src that get
+      # @join_add share @join_res. Released at the end of the pass.
+      @join_src = WS_IDLE_OUT
+      @join_add = WS_IDLE_OUT
+      @join_res = WS_IDLE_OUT
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
       @ws_sink = "".b # where frames for a socket being cut off go
@@ -995,6 +1000,7 @@ module Facet
     WS_IDLE_OUT = "".b.freeze
     WS_NO_INPUT = "".b.freeze
     WS_MAX_QUEUE = 8 * 1024 * 1024 # queued for one socket that is not reading: cut it off
+    WS_JOIN_MAX = 32 * 1024 # a pass's broadcasts shared as one batch up to this size (ws_share; each join copies the batch)
     WS_MAX_SUBSCRIPTIONS = (ENV["FACET_CABLE_MAX_SUBSCRIPTIONS"] || "100").to_i # per connection
 
     public
@@ -1071,7 +1077,10 @@ module Facet
         @corked.push(c)
       end
       out = c.out
-      if out.equal?(WS_IDLE_OUT) || out.equal?(Connection::NO_OUTPUT)
+      # Empty: the shared idle buffer (WS_IDLE_OUT, NO_OUTPUT) -- an own
+      # buffer is never left empty between calls. (`empty?` is a length
+      # test; Spinel compiles a String `equal?` to a call.)
+      if out.empty?
         out = @out_pool.pop || "".b
         c.out = out
       elsif c.out_shared
@@ -1107,7 +1116,9 @@ module Facet
         d = list.at(j)
         # (corked: a socket listed twice -- flushed early by its own read,
         # then queued again -- is taken once.)
-        break unless d.corked && d.out_shared && d.out.equal?(f) && d.out_off == 0 && !d.write_wait && !d.closing && live?(d)
+        break unless d.corked && d.out_shared && d.out_off == 0 && !d.write_wait && !d.closing
+        o = d.out # (a local: `d.out.equal?` would box a new String handle per socket)
+        break unless o.equal?(f) && live?(d)
         d.corked = false
         fb.set_value(:s32, k * 4, d.fd)
         k += 1
@@ -1168,6 +1179,9 @@ module Facet
         end
         list.clear
       end
+      @join_src = WS_IDLE_OUT
+      @join_add = WS_IDLE_OUT
+      @join_res = WS_IDLE_OUT
     end
 
     # Fans one broadcast out to this loop's subscribers: the frame is built
@@ -1201,14 +1215,16 @@ module Facet
             frame = WS.prefixed_frame(id.prefix, payload)
           else
             if frames.nil?
-              frames = { last.name => frame }
+              frames = Params.table # (typed String => String: the frame stays unboxed)
+              frames[last.name] = frame
             end
-            f = frames[id.name]
-            if f.nil?
-              f = WS.prefixed_frame(id.prefix, payload)
-              frames[id.name] = f
+            name = id.name
+            if frames.key?(name)
+              frame = frames[name].to_s
+            else
+              frame = WS.prefixed_frame(id.prefix, payload)
+              frames[name] = frame
             end
-            frame = f
           end
           last = id
         end
@@ -1219,16 +1235,39 @@ module Facet
     # Queues a frame that other sockets share (never written to): a socket
     # with nothing queued writes it itself at the end of the pass, no copy
     # (ws_out copies it first if more follows).
+    #
+    # A socket that already shares this pass's earlier broadcasts gets
+    # their concatenation with this frame, built once for all the sockets
+    # that shared the same batch (uWebSockets merges a subscriber's
+    # pending messages the same way): k broadcasts in one pass cost one
+    # copy of each batch, not k frame copies per socket, and every
+    # subscriber still leaves in one write_all at the end of the pass.
     #: (Facet::Connection, String) -> void
     def ws_share(sock, frame)
       o = sock.out
-      if (o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)) && !sock.closing
+      if o.empty? && !sock.closing # (idle: see ws_out)
         unless sock.corked
           sock.corked = true
           @corked.push(sock)
         end
         sock.out = frame
         sock.out_shared = true
+      elsif sock.out_shared && sock.out_off == 0 && !sock.write_wait && !sock.closing && o.bytesize + frame.bytesize <= WS_JOIN_MAX
+        if o.equal?(@join_src) && frame.equal?(@join_add)
+          sock.out = @join_res
+        else
+          j = String.new(capacity: o.bytesize + frame.bytesize) # (binary: a capacity-only String is)
+          j << o
+          j << frame
+          @join_src = o
+          @join_add = frame
+          @join_res = j
+          sock.out = j
+        end
+        unless sock.corked # (a socket flushed early by its own read and queued again)
+          sock.corked = true
+          @corked.push(sock)
+        end
       else
         ws_out(sock) << frame
       end
@@ -1346,7 +1385,7 @@ module Facet
     def hub_input(p, chunk)
       pre = @hub_in[p]
       data = pre.empty? ? chunk : pre + chunk
-      used = Hub.each_record(data) do |stream, payload, _raw|
+      used = Hub.each_record(data) do |stream, payload|
         if stream.getbyte(0) == 0
           Facet.hub_control(stream, payload)
         else
@@ -1787,9 +1826,9 @@ module Facet
       if c.out_shared
         c.out_shared = false
         c.out = WS_IDLE_OUT
-      elsif !out.equal?(WS_IDLE_OUT)
+      elsif !out.empty? # (not the idle buffer: see ws_out)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
+        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out)
           out.clear
           @out_pool << out
         end
