@@ -135,7 +135,8 @@ class GemInstallTest < Minitest::Test
     assert File.executable?(File.join(GemInstall::APP, "bin/blog")), out
     # the compiled command and SQLite are in the per-user cache, nothing in the gem
     assert_equal 1, Dir.glob(File.join(GemInstall.cache, "cli-*/rusp")).size
-    assert File.exist?(File.join(GemInstall.cache, "sqlite/librusp_sqlite3.a"))
+    # with FTS5, or without it (sqlite/nofts) for an app that uses no full-text search
+    assert(%w[sqlite/librusp_sqlite3.a sqlite/nofts/librusp_sqlite3.a].any? { |a| File.exist?(File.join(GemInstall.cache, a)) })
     assert_equal GemInstall.before, GemInstall.files_in_gem_dir
   end
 
@@ -187,6 +188,6 @@ class GemInstallTest < Minitest::Test
     out, = rusp("doctor", dir: GemInstall::APP)
     assert_match "Rusp #{VERSION} at #{File.realpath(GemInstall.gem_dir)}", out
     assert_match "ok    spinel: #{SPINEL_BIN}", out
-    assert_match File.join(GemInstall.cache, "sqlite/librusp_sqlite3.a"), out
+    assert_match %r{#{Regexp.escape(File.join(GemInstall.cache, "sqlite"))}(/nofts)?/librusp_sqlite3\.a}, out
   end
 end

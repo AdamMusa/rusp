@@ -5441,10 +5441,10 @@ module RuspCLI
     cc = capture(["cc", "--version"]).lines.first.to_s.strip
     good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found (macOS: xcode-select --install; Debian/Ubuntu: sudo apt install build-essential)" : cc)
     sq = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
-    arch = File.join(sqlite_dir, "librusp_sqlite3.a")
-    built = File.exist?(arch)
+    # The archive with FTS5, and the one without (apps that use no full-text search).
+    archs = [File.join(sqlite_dir, "librusp_sqlite3.a"), File.join(sqlite_dir, "nofts/librusp_sqlite3.a")].select { |a| File.exist?(a) }
     good &= check(File.exist?(sq), "SQLite (vendored)",
-                  File.exist?(sq) ? (built ? arch : "compiled on the first database build, into #{sqlite_dir}") : "#{sq} is missing")
+                  File.exist?(sq) ? (archs.empty? ? "compiled on the first database build, into #{sqlite_dir}" : archs.join(", ")) : "#{sq} is missing")
     flux = dev_interpreter
     if flux.empty?
       warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(SPINEL)} && make fluxpinel)")
