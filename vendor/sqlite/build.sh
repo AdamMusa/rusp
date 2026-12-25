@@ -1,8 +1,9 @@
 #!/bin/sh
 # Compiles the vendored SQLite amalgamation (vendor/sqlite/sqlite3.c, public
-# domain) once into build/sqlite/librusp_sqlite3.a, which `rusp build`
-# links into every database app (`spinel --link`). Rebuilt only when the
-# source or the flags below change. cli/build.sh and `rusp build` run it.
+# domain) once into build/sqlite/librusp_sqlite3.a (or RUSP_SQLITE_DIR: the
+# rusp gem uses ~/.cache/rusp/<version>/sqlite), which `rusp build` links
+# into every database app (`spinel --link`). Rebuilt only when the source
+# or the flags below change. cli/build.sh and `rusp build` run it.
 #
 # THREADSAFE=0: each Rusp worker is one process, one thread (multi-loop
 # workers serialize every call). MEMSTATUS=0: no allocation statistics (a
@@ -11,7 +12,7 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/vendor/sqlite/sqlite3.c"
-OUT="$ROOT/build/sqlite"
+OUT="${RUSP_SQLITE_DIR:-$ROOT/build/sqlite}"
 LIB="$OUT/librusp_sqlite3.a"
 CC="${CC:-cc}"
 FLAGS="-O2 -ffunction-sections -fdata-sections \
@@ -32,7 +33,7 @@ if [ "$1" = "shared" ]; then
     exit 0
   fi
   mkdir -p "$OUT"
-  echo "rusp: compiling SQLite as a shared library (once, for rusp server) -> ${SO#$ROOT/}" >&2
+  echo "rusp: compiling SQLite as a shared library (once, for rusp server) -> $SO" >&2
   # shellcheck disable=SC2086
   $CC $FLAGS $SOFLAGS "$SRC" -o "$SO.tmp.$$"
   mv -f "$SO.tmp.$$" "$SO"
@@ -43,7 +44,7 @@ if [ -f "$LIB" ] && [ "$(cat "$OUT/stamp" 2>/dev/null)" = "$STAMP" ]; then
   exit 0
 fi
 mkdir -p "$OUT"
-echo "rusp: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> build/sqlite/librusp_sqlite3.a" >&2
+echo "rusp: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> $LIB" >&2
 TMP="$OUT/tmp.$$"
 # shellcheck disable=SC2086
 $CC $FLAGS -c "$SRC" -o "$TMP.o"

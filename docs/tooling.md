@@ -295,6 +295,69 @@ Gemfile  README.md  Dockerfile  .dockerignore  .gitignore
   `test/test_helper.rb`; system tests subclass `ApplicationSystemTestCase`.
   `require "test_helper"` lines are dropped as before.
 
+## Installing the CLI
+
+`gem install rusp` installs the `rusp` command. The gem holds the
+framework (`lib/`), the CLI and its app templates (`cli/`), the vendored
+SQLite (`vendor/sqlite`) and `SPINEL_VERSION`; tests, examples, benchmarks
+and these docs stay in the repository. `rusp.gemspec` takes its file list
+from `git ls-files`, so nothing untracked or ignored is ever packaged.
+
+The `rusp` command is itself a Spinel program (`cli/rusp.rb`). The gem's
+executable, `exe/rusp`, is a small Ruby launcher:
+
+1. It finds Spinel: `SPINEL`, else `spinel` on `PATH`. Without one it
+   prints the install steps (clone https://github.com/matz/spinel, check
+   out the revision in `SPINEL_VERSION`, `make deps && make`, then `export
+   SPINEL=...`) and stops; `rusp doctor` prints the same report, with the C
+   compiler check.
+2. The first time, it compiles `cli/rusp.rb` with that Spinel (about a
+   minute) into the per-user cache: `$RUSP_CACHE_DIR`, else
+   `$XDG_CACHE_HOME/rusp/<version>`, else `~/.cache/rusp/<version>`. Each
+   Spinel build gets its own compiled command (`cli-<key>/rusp`), so a
+   rebuilt or different Spinel compiles it again.
+3. It runs the compiled command with your arguments.
+
+`rusp --version` is answered by the launcher, without Spinel. Nothing is
+ever written inside the installed gem: apps and their builds stay in the
+app's folder, and Rusp's compiled SQLite goes to `<cache>/sqlite`. Delete
+the cache directory to start over.
+
+The compiled command is built for the machine it runs on, by the same
+Spinel that compiles your apps, which is why the gem is a single
+platform-independent gem rather than prebuilt binaries per platform.
+
+### From a clone (contributors)
+
+```sh
+git clone https://github.com/AdamMusa/rusp
+cd rusp
+SPINEL=/path/to/spinel cli/build.sh    # bin/rusp, using this checkout's lib/
+SPINEL=/path/to/spinel test/run_all.sh
+```
+
+`cli/build.sh` writes `cli/config.rb` (the checkout's path, the Spinel,
+`build/` for SQLite) and compiles `bin/rusp`; the gem passes the same
+values to Spinel as `-D` definitions instead.
+
+### Releasing the gem
+
+```sh
+ruby script/release_gem.rb 0.1.1           # bump, commit, build pkg/rusp-0.1.1.gem
+ruby script/release_gem.rb 0.1.1 --test    # the same, then test/gem_install_feature_test.rb on that .gem
+ruby script/release_gem.rb                 # build the current version as it is
+```
+
+The version is `Rusp::VERSION` in `lib/rusp.rb` (the gemspec and
+`cli/build.sh` read it). The script needs a clean working tree, commits
+the bump locally, builds the gem and prints the `gem push` and `git push`
+commands; it never publishes. `test/gem_install_feature_test.rb` checks
+the whole path without publishing: it builds the gem, installs it into a
+scratch `GEM_HOME`, and with only that `bin/` and the system tools on
+`PATH` runs `rusp new`, a scaffold and `rusp build`, starts the binary and
+fetches `/` and `/posts`, then runs `rusp doctor` without Spinel (it skips
+when Spinel is not installed).
+
 ## The CLI
 
 `rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
@@ -327,7 +390,7 @@ Gemfile  README.md  Dockerfile  .dockerignore  .gitignore
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
-| `rusp doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
+| `rusp doctor` | Spinel and its revision (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
 ### Rollbacks
@@ -759,7 +822,8 @@ the script's header.
 
 ## Pinned Spinel
 
-`SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
+`SPINEL_VERSION` holds the Spinel commit Rusp is verified against (`rusp
+--version` prints it).
 `cli/build.sh` and every `rusp build` warn when the compiler in use is
 another revision (`RUSP_SKIP_SPINEL_CHECK=1` silences it); `rusp doctor`
 reports it.

@@ -69,7 +69,8 @@ Pending migrations run once in the master before workers fork.
 
 Spinel produces a native binary for the machine it runs on, so build on (or
 for) Linux: on the server itself (install Spinel at the revision in
-Rusp's `SPINEL_VERSION`), in CI, or with the Dockerfile `rusp new`
+Rusp's `SPINEL_VERSION`, which `rusp --version` prints, then `gem install
+rusp`), in CI, or with the Dockerfile `rusp new`
 writes (its first stage builds Spinel and Rusp, the second holds only the
 binary). From macOS, `script/linux-test.sh` shows the whole Linux setup in
 a Colima VM. SQLite is compiled into the binary (vendor/sqlite), and the
