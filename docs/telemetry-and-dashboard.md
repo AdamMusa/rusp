@@ -183,7 +183,7 @@ Pages, each updated once a second while open:
 | Logs | newest lines of every process, level and text filter, with request ids |
 | Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
 | Jobs | see below |
-| Supervision | the supervision tree, nested groups indented: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit), dynamic children by id; the boot steps with their timing; the unique-task keys running now (runner, time, waiters); docs/fault-tolerance.md |
+| Supervision | the supervision tree, nested groups indented: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit), dynamic children by id; the boot steps with their timing; replacements (crashes, stall kills, heartbeat restarts, error-budget and memory-cap retirements) with reason, time and the exit-to-accepting latency; the unique-task keys running now (runner, time, waiters); docs/fault-tolerance.md |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
 `Rusp::Live` component on the dashboard's own cable endpoint
