@@ -38,26 +38,26 @@ module Facet
       return nil unless env.to_s.split(",").map(&:strip).include?(cur)
     end
     MAIL_SETTINGS["provider"] = n
-    MAIL_SETTINGS["api_token"] = api_token.to_s unless api_token.nil?
-    MAIL_SETTINGS["api_key"] = api_key.to_s unless api_key.nil?
-    MAIL_SETTINGS["domain"] = domain.to_s unless domain.nil?
-    MAIL_SETTINGS["region"] = region.to_s unless region.nil?
-    MAIL_SETTINGS["base_url"] = base_url.to_s unless base_url.nil?
-    MAIL_SETTINGS["access_key_id"] = access_key_id.to_s unless access_key_id.nil?
-    MAIL_SETTINGS["secret_access_key"] = secret_access_key.to_s unless secret_access_key.nil?
-    MAIL_SETTINGS["session_token"] = session_token.to_s unless session_token.nil?
-    MAIL_SETTINGS["message_stream"] = message_stream.to_s unless message_stream.nil?
-    MAIL_SETTINGS["configuration_set"] = configuration_set.to_s unless configuration_set.nil?
+    MAIL_SETTINGS[n + ".api_token"] = api_token.to_s unless api_token.nil?
+    MAIL_SETTINGS[n + ".api_key"] = api_key.to_s unless api_key.nil?
+    MAIL_SETTINGS[n + ".domain"] = domain.to_s unless domain.nil?
+    MAIL_SETTINGS[n + ".region"] = region.to_s unless region.nil?
+    MAIL_SETTINGS[n + ".base_url"] = base_url.to_s unless base_url.nil?
+    MAIL_SETTINGS[n + ".access_key_id"] = access_key_id.to_s unless access_key_id.nil?
+    MAIL_SETTINGS[n + ".secret_access_key"] = secret_access_key.to_s unless secret_access_key.nil?
+    MAIL_SETTINGS[n + ".session_token"] = session_token.to_s unless session_token.nil?
+    MAIL_SETTINGS[n + ".message_stream"] = message_stream.to_s unless message_stream.nil?
+    MAIL_SETTINGS[n + ".configuration_set"] = configuration_set.to_s unless configuration_set.nil?
     $facet_mail_delivery = n
     nil
   end
 
   module MailAPI
-    # An option from Facet.mail_delivery, else the first environment
-    # variable that is set, else `default`.
-    #: (String, Array[String], String) -> String
-    def self.setting(key, envs, default)
-      v = MAIL_SETTINGS[key].to_s
+    # The option `key` given to Facet.mail_delivery :<provider>, else the
+    # first environment variable that is set, else `default`.
+    #: (String, String, Array[String], String) -> String
+    def self.setting(provider, key, envs, default)
+      v = MAIL_SETTINGS[provider + "." + key].to_s
       return v unless v.empty?
       envs.each do |e|
         x = ENV[e].to_s
@@ -66,16 +66,16 @@ module Facet
       default
     end
 
-    #: (String, Array[String], String) -> String
-    def self.required(key, envs, provider)
-      v = MailAPI.setting(key, envs, "")
-      raise Error, "#{provider}: #{envs.first} is not set" if v.empty?
+    #: (String, String, Array[String], String) -> String
+    def self.required(provider, key, envs, label)
+      v = MailAPI.setting(provider, key, envs, "")
+      raise Error, "#{label}: #{envs.first} is not set" if v.empty?
       v
     end
 
     #: (String, String, String) -> String
-    def self.base(key_env, default, provider)
-      b = MailAPI.setting("base_url", [key_env], default)
+    def self.base(provider, key_env, default)
+      b = MailAPI.setting(provider, "base_url", [key_env], default)
       b.sub(%r{/+\z}, "")
     end
 

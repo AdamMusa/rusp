@@ -5,8 +5,8 @@
 module Facet
   module MailAPI
     def self.resend(msg)
-      key = MailAPI.required("api_key", ["RESEND_API_KEY"], "Resend")
-      base = MailAPI.base("RESEND_API_BASE", "https://api.resend.com", "Resend")
+      key = MailAPI.required("resend", "api_key", ["RESEND_API_KEY"], "Resend")
+      base = MailAPI.base("resend", "RESEND_API_BASE", "https://api.resend.com")
       b = +"{\"from\":#{MailAPI.j(msg.from)},\"to\":#{MailAPI.full_json(msg.to)}"
       b << ",\"cc\":#{MailAPI.full_json(msg.cc)}" unless msg.cc.to_s.strip.empty?
       b << ",\"bcc\":#{MailAPI.full_json(msg.bcc)}" unless msg.bcc.to_s.strip.empty?

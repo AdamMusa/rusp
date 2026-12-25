@@ -5,8 +5,8 @@
 module Facet
   module MailAPI
     def self.postmark(msg)
-      token = MailAPI.required("api_token", ["POSTMARK_API_TOKEN"], "Postmark")
-      base = MailAPI.base("POSTMARK_API_BASE", "https://api.postmarkapp.com", "Postmark")
+      token = MailAPI.required("postmark", "api_token", ["POSTMARK_API_TOKEN"], "Postmark")
+      base = MailAPI.base("postmark", "POSTMARK_API_BASE", "https://api.postmarkapp.com")
       b = +"{\"From\":#{MailAPI.j(msg.from)},\"To\":#{MailAPI.j(msg.to)}"
       b << ",\"Cc\":#{MailAPI.j(msg.cc)}" unless msg.cc.to_s.strip.empty?
       b << ",\"Bcc\":#{MailAPI.j(msg.bcc)}" unless msg.bcc.to_s.strip.empty?
@@ -16,7 +16,7 @@ module Facet
       text = msg.text_part
       b << ",\"HtmlBody\":#{MailAPI.j(html)}" unless html.empty?
       b << ",\"TextBody\":#{MailAPI.j(text)}" unless text.empty?
-      b << ",\"MessageStream\":#{MailAPI.j(MailAPI.setting("message_stream", ["POSTMARK_MESSAGE_STREAM"], "outbound"))}"
+      b << ",\"MessageStream\":#{MailAPI.j(MailAPI.setting("postmark", "message_stream", ["POSTMARK_MESSAGE_STREAM"], "outbound"))}"
       unless msg.attachments.empty?
         atts = [""]
         atts.clear

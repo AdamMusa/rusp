@@ -7,7 +7,8 @@
 #   auth = Facet::SigV4.sign("POST", "email.eu-west-1.amazonaws.com", "/v2/email/outbound-emails", "",
 #                            h, body, "ses", "eu-west-1", key_id, secret, session_token)
 #   # h now also holds host, x-amz-date, x-amz-content-sha256 (and
-#   # x-amz-security-token); send them with "Authorization" => auth.
+#   # x-amz-security-token); send them (but host, which Facet::HTTP writes
+#   # itself) with "Authorization" => auth.
 #
 # Checked against the get-vanilla and IAM ListUsers examples of Amazon's
 # SigV4 documentation (test/unit/integrations_test.rb).

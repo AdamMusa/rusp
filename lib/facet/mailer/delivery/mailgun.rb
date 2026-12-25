@@ -7,10 +7,10 @@
 module Facet
   module MailAPI
     def self.mailgun(msg)
-      key = MailAPI.required("api_key", ["MAILGUN_API_KEY"], "Mailgun")
-      domain = MailAPI.required("domain", ["MAILGUN_DOMAIN"], "Mailgun")
+      key = MailAPI.required("mailgun", "api_key", ["MAILGUN_API_KEY"], "Mailgun")
+      domain = MailAPI.required("mailgun", "domain", ["MAILGUN_DOMAIN"], "Mailgun")
       raise Error, "Mailgun: bad domain #{domain[0, 80].inspect}" unless domain.match?(/\A[A-Za-z0-9.\-]+\z/)
-      base = MailAPI.base("MAILGUN_API_BASE", "https://api.mailgun.net", "Mailgun")
+      base = MailAPI.base("mailgun", "MAILGUN_API_BASE", "https://api.mailgun.net")
       rcpts = [msg.to, msg.cc, msg.bcc].map { |l| MailAPI.addresses(l.to_s).map { |a| a[1] } }.flatten.join(",")
       boundary = "facet-" + SecureRandom.hex(16)
       b = +"--#{boundary}\r\nContent-Disposition: form-data; name=\"to\"\r\n\r\n#{rcpts}\r\n"

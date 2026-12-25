@@ -319,6 +319,55 @@ the receiver answers 2xx. With a secret, each request carries
 stays the same across retries, so receivers can drop duplicates. Loaded
 only by apps that use `Facet::Webhook`, `to_webhook` or `to_slack`.
 
+## Incoming webhooks: verifying signatures
+
+```ruby
+class StripeWebhooksController < ApplicationController
+  skip_forgery_protection
+
+  def create
+    return head(:bad_request) unless Facet::Webhook.verify_stripe(request, ENV["STRIPE_WEBHOOK_SECRET"].to_s)
+    event = JSON.parse(request.body)
+    # ...
+    head :ok
+  end
+end
+
+Facet::Webhook.verify_github(request, ENV["GITHUB_WEBHOOK_SECRET"].to_s)
+Facet::Webhook.verify_hmac(request, secret, header: "X-Shopify-Hmac-Sha256", encoding: "base64")
+Facet::Webhook.verify_hmac(request, secret, header: "X-Signature", prefix: "sha256=", algorithm: "sha256",
+                           timestamp_header: "X-Timestamp", template: "{timestamp}.{body}", tolerance: 300)
+
+# on strings (a job, a test):
+Facet::Webhook.stripe_valid?(payload, signature_header, secret, tolerance: 300)
+Facet::Webhook.github_valid?(payload, "sha256=...", secret)
+Facet::Webhook.hmac_valid?(secret, payload, signature, algorithm: "sha512", encoding: "hex", prefix: "")
+```
+
+* **Stripe** (`Stripe-Signature: t=<unix>,v1=<hex>,v1=...`): each `v1` is
+  the HMAC-SHA256 of `"<t>.<raw body>"`; valid when one of them matches
+  (all are compared, so a secret roll with two `v1` values works) and `t`
+  is within `tolerance` seconds (default 300, Stripe's) of now, either
+  way. `v0` and other schemes are ignored; a header with two `t` values is
+  refused.
+* **GitHub** (`X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the body>`);
+  the SHA-1 `X-Hub-Signature` is not accepted.
+* **Generic**: HMAC with `sha1`, `sha256`, `sha384` or `sha512`, encoded
+  `hex` (case-insensitive), `base64` or `base64url`, after an optional
+  `prefix:`; over the body, or over `template:` with `{timestamp}` and
+  `{body}` when the sender signs a timestamp (then `timestamp_header:`
+  names it, and a timestamp more than `tolerance` seconds away is
+  refused). That covers Shopify, Slack (`template: "v0:{timestamp}:{body}"`,
+  `prefix: "v0="`), Twilio-style and most in-house schemes.
+
+Every MAC is compared in constant time; nothing about the secret or the
+signature is logged. Verify `request.body` (the raw bytes) before parsing
+it. These helpers need no HTTP client: an app that only verifies does not
+link it. The header parsing is fuzzed under ASan+UBSan
+(`test/fuzz/parsers.rb webhook`); `test/unit/integrations_test.rb` checks
+GitHub's documented example and OpenSSL-made Stripe and HMAC signatures,
+and `test/integrations_feature_test.rb` drives them through an app.
+
 ## Authorization
 
 ```ruby

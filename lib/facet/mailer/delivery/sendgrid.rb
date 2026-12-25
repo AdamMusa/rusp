@@ -17,8 +17,8 @@ module Facet
     end
 
     def self.sendgrid(msg)
-      key = MailAPI.required("api_key", ["SENDGRID_API_KEY"], "SendGrid")
-      base = MailAPI.base("SENDGRID_API_BASE", "https://api.sendgrid.com", "SendGrid")
+      key = MailAPI.required("sendgrid", "api_key", ["SENDGRID_API_KEY"], "SendGrid")
+      base = MailAPI.base("sendgrid", "SENDGRID_API_BASE", "https://api.sendgrid.com")
       from = MailAPI.addresses(msg.from)
       raise Error, "SendGrid: no from address" if from.empty?
       b = +"{\"personalizations\":[{\"to\":#{MailAPI.sendgrid_list(msg.to)}"

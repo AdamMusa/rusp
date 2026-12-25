@@ -126,6 +126,8 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Attachments | yes | yes | yes | present | |
 | Async delivery | `deliver_later` | queued mail | Oban | present | |
 | Inbound email *new* | Action Mailbox | no (package) | no (lib) | present | `Facet::Mailbox`, `Facet.mailbox_routing`, relay ingress, MIME parsing, statuses, processed in the job runner |
+| Email API delivery (SES, Postmark, Resend, SendGrid, Mailgun) *new* | `delivery_method` + provider gems | mail drivers (SES, Postmark, Resend, Mailgun) | Swoosh adapters | present | `Facet.mail_delivery :ses/:postmark/:resend/:sendgrid/:mailgun`: SES v2 raw message signed with SigV4, each provider's API and auth, Bcc kept; only named providers compiled in |
+| Inbound email provider webhooks *new* | Action Mailbox ingresses | no (package) | no (lib) | present | `Facet.mailbox_ingress :mailgun` (HMAC signature, 2-minute window, replayed tokens ignored), `:postmark` and `:sendgrid` (HTTP Basic as in Rails; optional SendGrid ECDSA signature) |
 
 ## Storage
 
@@ -188,6 +190,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Feature | Rails | Laravel | Phoenix | Facet | Note |
 |---|---|---|---|---|---|
 | Telemetry and live dashboard | no (gems) | Pulse/Telescope | LiveDashboard | present | metrics, traces, Prometheus, OTLP; LiveDashboard's pages (home/OS, metrics, request log, traces, database, sockets, cache, logs, errors, jobs) |
+| Error reporting (Sentry DSN) *new* | `Rails.error` + sentry-ruby (gem) | package (sentry-laravel) | lib (sentry) | present | `sentry true` in config/telemetry.rb: grouped errors (requests, channels, jobs) to the DSN's envelope endpoint from the job runner; no request secrets |
 | Logging (levels, JSON, request ids) | yes | yes | Logger | present | |
 | Health checks | `/up` | `/up` | no | present | `/up`; `database: true` and `Facet.health_probe` checks, 503 + JSON details |
 | Maintenance mode | no | `artisan down` | no | present | `bin/<app> down/up`: 503 page, Retry-After, bypass secret, allowed paths |
@@ -218,6 +221,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Rich-text editing *new* | Action Text | no (package) | no (lib) | present | `has_rich_text` (sanitized on assignment), `f.rich_text_area` (toolbar editor), `rich_text`; no embedded attachments |
 | Multi-channel notifications | Noticed (gem) | Notifications | lib | present | database, mail, broadcast, webhook, Slack, app-defined channels |
 | Events and listeners | `ActiveSupport::Notifications` | events | PubSub | present | sync and queued listeners |
+| Incoming webhook verification *new* | no (gem per provider) | package (spatie webhook-client) | lib | present | `Facet::Webhook.verify_stripe` (multiple v1, tolerance), `verify_github` (X-Hub-Signature-256), `verify_hmac` (algorithm, hex/base64, prefix, signed timestamp); constant-time |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
 
