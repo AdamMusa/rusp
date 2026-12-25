@@ -1,5 +1,5 @@
 # TranslationsHelper: the flags-and-phrases popup next to form fields.
-class Facet::Controller
+class Rusp::Controller
   TRANSLATIONS = {
     "email_address" => [["🇺🇸", "Enter your email address"], ["🇪🇸", "Introduce tu correo electrónico"], ["🇫🇷", "Entrez votre adresse courriel"], ["🇮🇳", "अपना ईमेल पता दर्ज करें"], ["🇩🇪", "Geben Sie Ihre E-Mail-Adresse ein"], ["🇧🇷", "Insira seu endereço de email"], ["🇯🇵", "メールアドレスを入力してください"]],
     "password" => [["🇺🇸", "Enter your password"], ["🇪🇸", "Introduce tu contraseña"], ["🇫🇷", "Saisissez votre mot de passe"], ["🇮🇳", "अपना पासवर्ड दर्ज करें"], ["🇩🇪", "Geben Sie Ihr Passwort ein"], ["🇧🇷", "Insira sua senha"], ["🇯🇵", "パスワードを入力してください"]],
@@ -21,8 +21,8 @@ class Facet::Controller
     s << "<summary class=\"btn\" tabindex=\"-1\">" << img("globe.svg", 20, "color-icon").to_s << "<span class=\"for-screen-reader\">Translate</span></summary>"
     s << "<div class=\"language-list-menu shadow\" data-popup-target=\"menu\"><dl class=\"language-list\">"
     list = TRANSLATIONS[key]
-    list.each { |pair| s << "<dt>" << pair[0].to_s << "</dt><dd class=\"margin-none\">" << Facet.escape_html(pair[1].to_s) << "</dd>" } if list
+    list.each { |pair| s << "<dt>" << pair[0].to_s << "</dt><dd class=\"margin-none\">" << Rusp.escape_html(pair[1].to_s) << "</dd>" } if list
     s << "</dl></div></details>"
-    Facet.raw(s)
+    Rusp.raw(s)
   end
 end

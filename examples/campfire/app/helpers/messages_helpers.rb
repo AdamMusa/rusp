@@ -3,7 +3,7 @@
 # worker process: a message's markup is the same for every viewer (the
 # client marks "mine", "mentioned" and day separators itself), so it is keyed
 # by the message's and its author's updated_at (boosts touch the message).
-class Facet::Controller
+class Rusp::Controller
   MESSAGE_FRAGMENTS = {} #: Hash[String, String]
   $campfire_fragment_bytes = 0
 
@@ -11,7 +11,7 @@ class Facet::Controller
     # keyed as Rails' `cache [ message, "presentation-v3" ]`: the message and its updated_at
     key = m.id.to_s + ":" + m.updated_at.to_s
     hit = MESSAGE_FRAGMENTS[key]
-    return Facet.raw(hit) if hit
+    return Rusp.raw(hit) if hit
     creator = m.known_creator
     creator = m.creator if creator.nil?
     html = creator.nil? ? unrenderable_message_html : build_message_html(m, creator)
@@ -21,13 +21,13 @@ class Facet::Controller
     end
     MESSAGE_FRAGMENTS[key] = html
     $campfire_fragment_bytes += html.bytesize + key.bytesize
-    Facet.raw(html)
+    Rusp.raw(html)
   end
 
   def messages_html(list)
     s = +""
     list.each { |m| s << message_html(m).to_s }
-    Facet.raw(s)
+    Rusp.raw(s)
   end
 
   def unrenderable_message_html
@@ -50,13 +50,13 @@ class Facet::Controller
     s << "    <h2 class=\"message__day-separator\">" << local_datetime_tag(m.created_at, "date").to_s << "</h2>\n\n"
     s << "    <figure class=\"avatar message__avatar\">\n      " << avatar_tag(creator).to_s << "\n    </figure>\n\n"
     s << "    <turbo-frame id=\"edit_" << dom << "\">\n      <div class=\"message__body\">\n        <div class=\"message__body-content\">\n          <div class=\"message__meta\">\n"
-    s << "            <h3 class=\"message__heading\">\n              <span class=\"message__author\" title=\"" << Facet.escape_html(creator.title) << "\">\n"
-    s << "                <strong data-reply-target=\"author\">" << Facet.escape_html(creator.name.to_s) << "</strong>\n              </span>\n"
+    s << "            <h3 class=\"message__heading\">\n              <span class=\"message__author\" title=\"" << Rusp.escape_html(creator.title) << "\">\n"
+    s << "                <strong data-reply-target=\"author\">" << Rusp.escape_html(creator.name.to_s) << "</strong>\n              </span>\n"
     s << "              <a target=\"_top\" class=\"message__permalink\" href=\"" << permalink << "\">" << local_datetime_tag(m.created_at, "time", "message__timestamp").to_s << "</a>\n"
     room = m.known_room
     room = m.room if room.nil?
     room_name = room.nil? ? "" : (room.direct? ? room.display_name(0) : room.name.to_s)
-    s << "              <span class=\"message__room\">\n                <a target=\"_top\" data-reply-target=\"link\" href=\"" << permalink << "\">" << Facet.escape_html(room_name) << "</a>\n              </span>\n            </h3>\n"
+    s << "              <span class=\"message__room\">\n                <a target=\"_top\" data-reply-target=\"link\" href=\"" << permalink << "\">" << Rusp.escape_html(room_name) << "</a>\n              </span>\n            </h3>\n"
     s << message_actions_html(m, dom, id, room_id, permalink)
     s << "          </div>\n"
     s << "          <div id=\"presentation_" << dom << "\" dir=\"auto\" data-reply-target=\"body\" data-messages-target=\"body\">\n  " << message_presentation(m) << "\n</div>\n\n"
@@ -85,10 +85,10 @@ class Facet::Controller
     a = m.attachment
     if a
       dl = blob_path(a, "attachment")
-      s << "          <a class=\"btn message__action-btn center full-width hide-in-ios-pwa\" title=\"Download\" aria-label=\"Download\" href=\"" << Facet.escape_html(dl) << "\">\n            " <<
+      s << "          <a class=\"btn message__action-btn center full-width hide-in-ios-pwa\" title=\"Download\" aria-label=\"Download\" href=\"" << Rusp.escape_html(dl) << "\">\n            " <<
         img("download.svg", 20, "colorize--black").to_s << "\n</a>\n"
       s << "          <button class=\"btn message__action-btn center full-width\" data-controller=\"web-share\" data-action=\"web-share#share\" data-web-share-files-value=\"" <<
-        Facet.escape_html(blob_path(a, "")) << "\" data-web-share-title-value=\"" << Facet.escape_html(a.filename.to_s) << "\" title=\"Share\" aria-label=\"Share\">\n            " <<
+        Rusp.escape_html(blob_path(a, "")) << "\" data-web-share-title-value=\"" << Rusp.escape_html(a.filename.to_s) << "\" title=\"Share\" aria-label=\"Share\">\n            " <<
         img("share.svg", 20, "colorize--black").to_s << "\n</button>\n"
     else
       s << "          <button class=\"btn message__action-btn center full-width\" data-action=\"reply#reply\" title=\"Reply\" aria-label=\"Reply\">\n            " <<
@@ -116,12 +116,12 @@ class Facet::Controller
   def boost_html(b, m)
     booster = b.booster
     return "" if booster.nil?
-    label = Facet.escape_html(booster.name.to_s + " boosted " + b.content.to_s)
+    label = Rusp.escape_html(booster.name.to_s + " boosted " + b.content.to_s)
     s = +"<div id=\"boost_" << b.id.to_s << "\"\n      class=\"boost boost-item flex-inline postion--relative max-width align-center fill-white gap\"\n" \
          "      data-controller=\"boost-delete\" data-boost-delete-perform-class=\"boost--deleting\" data-boost-delete-reveal-class=\"expanded\" data-boost-delete-booster-id-value=\"" << booster.id.to_s << "\">\n"
     s << "    <figure class=\"avatar boost__avatar flex-item-no-shrink\">\n      " << avatar_tag(booster, " aria-label=\"" + label + "\"").to_s << "\n    </figure>\n\n"
     s << "    <span role=\"button\" class=\"txt-small" << (b.all_emoji? ? " txt-medium" : "") << "\" data-action=\"click->boost-delete#reveal keydown.enter->boost-delete#reveal:prevent\" data-boost-delete-target=\"content\">" <<
-      Facet.escape_html(b.content.to_s) << "</span>\n\n    "
+      Rusp.escape_html(b.content.to_s) << "</span>\n\n    "
     s << button_form("/messages/" + m.id.to_s + "/boosts/" + b.id.to_s, img("minus.svg", 20).to_s + "\n      <span class=\"for-screen-reader\">Delete this boost</span>\n",
                      method: "delete", klass: "btn btn--negative flex-item-justify-end boost__delete", data: " data-action=\"boost-delete#perform\" data-boost-delete-target=\"button\"").to_s
     s << "\n  </div>\n  <span id=\"delete_boost_accessible_label\" class=\"for-screen-reader\">Press enter to delete this boost</span>\n"
@@ -146,7 +146,7 @@ class Facet::Controller
     if sound.image?
       s << "<img class=\"align--middle\" src=\"" << asset_url(sound.image) << "\" width=\"" << sound.width.to_s << "\" height=\"" << sound.height.to_s << "\" />"
     else
-      s << Facet.escape_html(sound.text)
+      s << Rusp.escape_html(sound.text)
     end
     s << "</div>"
     s
@@ -167,7 +167,7 @@ class Facet::Controller
     return "" if a.nil?
     if a.video?
       d = preview_dimensions(a)
-      return media_box(d[0], d[1], "<video src=\"" + Facet.escape_html(blob_path(a, "")) + "\" poster=\"" + representation_path(a) +
+      return media_box(d[0], d[1], "<video src=\"" + Rusp.escape_html(blob_path(a, "")) + "\" poster=\"" + representation_path(a) +
                        "\" controls=\"controls\" preload=\"none\" width=\"100%\" height=\"100%\" class=\"message__attachment\"></video>")
     end
     if a.image? && !a.content_type.to_s.include?("bmp")
@@ -175,12 +175,12 @@ class Facet::Controller
       w = d[0]
       h = d[1]
       dims = w.nil? ? "" : " width=\"" + w.to_s + "\" height=\"" + h.to_s + "\""
-      inner = "<a class=\"flex\" data-lightbox-target=\"image\" data-action=\"lightbox#open\" data-lightbox-url-value=\"" + Facet.escape_html(blob_path(a, "attachment")) +
-              "\" href=\"" + Facet.escape_html(blob_path(a, "")) + "\"><img src=\"" + representation_path(a) + "\"" + dims + " class=\"message__attachment\" loading=\"lazy\" /></a>"
+      inner = "<a class=\"flex\" data-lightbox-target=\"image\" data-action=\"lightbox#open\" data-lightbox-url-value=\"" + Rusp.escape_html(blob_path(a, "attachment")) +
+              "\" href=\"" + Rusp.escape_html(blob_path(a, "")) + "\"><img src=\"" + representation_path(a) + "\"" + dims + " class=\"message__attachment\" loading=\"lazy\" /></a>"
       return media_box(w, h, inner)
     end
-    name = Facet.escape_html(a.filename.to_s)
-    dl = Facet.escape_html(blob_path(a, "attachment"))
+    name = Rusp.escape_html(a.filename.to_s)
+    dl = Rusp.escape_html(blob_path(a, "attachment"))
     s = +"<div class=\"flex-inline align-center gap-half\">" << img("common-file-text.svg", 22, "colorize--black").to_s << "<span>" << name << "</span>"
     s << "<a class=\"btn message__action-btn hide-in-ios-pwa\" style=\"--width: auto;\" href=\"" << dl << "\">" << img("download.svg", 20).to_s <<
       "<span class=\"for-screen-reader\">Download " << name << "</span></a>"
@@ -210,7 +210,7 @@ class Facet::Controller
   end
 end
 
-class Facet::Controller
+class Rusp::Controller
   # RichTextHelper#editable_body: the stored body, for the editor's value.
   def editable_body(m)
     m.body_html

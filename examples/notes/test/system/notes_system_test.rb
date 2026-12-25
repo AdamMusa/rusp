@@ -1,7 +1,7 @@
 require "test_helper"
 
-# Driving the pages like a user (Facet::SystemTest: no browser, no JS).
-class NotesSystemTest < Facet::SystemTest
+# Driving the pages like a user (Rusp::SystemTest: no browser, no JS).
+class NotesSystemTest < Rusp::SystemTest
   def test_create_a_note_through_the_form
     visit "/notes"
     click_link "New note"

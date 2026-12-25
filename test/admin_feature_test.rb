@@ -1,4 +1,4 @@
-# Black-box test of the admin panel (lib/facet/admin*.rb, cli/admin.rb)
+# Black-box test of the admin panel (lib/rusp/admin*.rb, cli/admin.rb)
 # through examples/shop, compiled by Spinel: the generator's output, the
 # index (search, filters, scopes, sorting, pagination), forms (validation
 # errors, belongs_to selects, file uploads, optimistic locking), delete,
@@ -10,7 +10,7 @@
 #   ruby test/admin_feature_test.rb [examples/shop/bin/shop]
 #
 # Builds the app first when the binary is missing or older than its
-# sources (FACET_SKIP_BUILD=1 to never build).
+# sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -25,34 +25,34 @@ require "securerandom"
 ROOT = File.expand_path("..", __dir__)
 APP = File.join(ROOT, "examples/shop")
 BIN = File.expand_path(ARGV.shift || File.join(APP, "bin/shop"))
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 
 def stale_binary?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,css,js}")) +
-         [File.join(ROOT, "cli/facet.rb"), File.join(ROOT, "cli/admin.rb")]
+         [File.join(ROOT, "cli/rusp.rb"), File.join(ROOT, "cli/admin.rb")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
-if ENV["FACET_SKIP_BUILD"] != "1" && stale_binary?
-  unless File.exist?(FACET)
+if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
+  unless File.exist?(RUSP)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed for examples/shop" unless system(FACET, "build", chdir: APP, out: File::NULL)
+  abort "rusp build failed for examples/shop" unless system(RUSP, "build", chdir: APP, out: File::NULL)
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8560 + rand(30))).to_i
-DIR = Dir.mktmpdir("facet-admin")
+PORT = (ENV["RUSP_TEST_PORT"] || (8560 + rand(30))).to_i
+DIR = Dir.mktmpdir("rusp-admin")
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "shop.sqlite3"), "FACET_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
-             "FACET_BCRYPT_COST" => "4", "FACET_STORAGE_PATH" => File.join(DIR, "storage") }
+ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "shop.sqlite3"), "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
+             "RUSP_BCRYPT_COST" => "4", "RUSP_STORAGE_PATH" => File.join(DIR, "storage") }
 
 out, st = Open3.capture2e(ENV_VARS, BIN, "db:seed", chdir: DIR)
 abort "db:seed failed: #{out}" unless st.success?
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
@@ -161,18 +161,18 @@ class AdminFeatureTest < Minitest::Test
   # ---- generator -------------------------------------------------------------------
 
   def test_generate_admin_writes_resources_from_the_schema
-    Dir.mktmpdir("facet-gen") do |d|
+    Dir.mktmpdir("rusp-gen") do |d|
       %w[app/models app/controllers db/migrate config].each { |x| FileUtils.mkdir_p(File.join(d, x)) }
       FileUtils.cp_r(Dir.glob(File.join(APP, "app/models/*")), File.join(d, "app/models"))
       FileUtils.cp_r(Dir.glob(File.join(APP, "app/controllers/*")), File.join(d, "app/controllers"))
       FileUtils.cp_r(Dir.glob(File.join(APP, "db/migrate/*")), File.join(d, "db/migrate"))
       FileUtils.cp(File.join(APP, "config/routes.rb"), File.join(d, "config/routes.rb"))
-      out, st = Open3.capture2e(FACET, "generate", "admin", chdir: d)
+      out, st = Open3.capture2e(RUSP, "generate", "admin", chdir: d)
       assert st.success?, out
       assert_match %r{create  app/admin/product_admin\.rb}, out
       refute File.exist?(File.join(d, "app/admin/session_admin.rb")), "sessions hold sign-in tokens: no resource by default"
       prod = File.read(File.join(d, "app/admin/product_admin.rb"))
-      assert_includes prod, "class ProductAdmin < Facet::Admin::Resource"
+      assert_includes prod, "class ProductAdmin < Rusp::Admin::Resource"
       assert_includes prod, "title_field :name"
       assert_match(/^  columns :id, :name, :category, :price, :status, :featured/, prod)
       assert_includes prod, "search :name, :description" # FTS columns (searchable)
@@ -184,26 +184,26 @@ class AdminFeatureTest < Minitest::Test
       assert_match(/^  form :email, :admin, :password$/, user)
       refute_includes user, "password_digest"
       conf = File.read(File.join(d, "config/admin.rb"))
-      assert_includes conf, "Facet::Admin.authorize { |request, user| !user.nil? && user.admin? }"
-      out, = Open3.capture2e(FACET, "generate", "admin", "Product", chdir: d)
+      assert_includes conf, "Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }"
+      out, = Open3.capture2e(RUSP, "generate", "admin", "Product", chdir: d)
       assert_match(/identical  app\/admin\/product_admin\.rb/, out)
-      out, st = Open3.capture2e(FACET, "destroy", "admin", "Review", chdir: d)
+      out, st = Open3.capture2e(RUSP, "destroy", "admin", "Review", chdir: d)
       assert st.success?, out
       refute File.exist?(File.join(d, "app/admin/review_admin.rb"))
       # an unknown declaration fails the build with file:line
-      File.write(File.join(d, "app/admin/category_admin.rb"), "class CategoryAdmin < Facet::Admin::Resource\n  colums :id\nend\n")
-      out, st = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }, FACET, "build", chdir: d)
+      File.write(File.join(d, "app/admin/category_admin.rb"), "class CategoryAdmin < Rusp::Admin::Resource\n  colums :id\nend\n")
+      out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: d)
       refute st.success?
       assert_match %r{app/admin/category_admin\.rb:2: unknown admin declaration `colums`}, out
-      File.write(File.join(d, "app/admin/category_admin.rb"), "class CategoryAdmin < Facet::Admin::Resource\n  columns :id, :nope\nend\n")
-      out, = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }, FACET, "build", chdir: d)
+      File.write(File.join(d, "app/admin/category_admin.rb"), "class CategoryAdmin < Rusp::Admin::Resource\n  columns :id, :nope\nend\n")
+      out, = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: d)
       assert_match(/Category has no field :nope/, out)
     end
   end
 
   def test_generated_code_is_plain_dispatch
     code = File.read(File.join(APP, "build/admin.rb"), encoding: "UTF-8")
-    assigns = code.split("class Product\n", 2)[1].to_s[/def facet_admin_assign.*?\n  end\n/m]
+    assigns = code.split("class Product\n", 2)[1].to_s[/def rusp_admin_assign.*?\n  end\n/m]
     refute_nil assigns
     %w[name sku description category_id price stock status featured released_on lock_version].each do |c|
       assert_includes assigns, "when #{c.dump} then self.#{c} = __value"
@@ -212,14 +212,14 @@ class AdminFeatureTest < Minitest::Test
     user = code[/class User\n.*?\nend\n/m]
     refute_includes user, "password_digest = "
     assert_includes user, "when \"password\" then self.password = __value"
-    assert_includes code, "def facet_admin_policy(__user, __query)\n    ReviewPolicy.new(__user, self)"
+    assert_includes code, "def rusp_admin_policy(__user, __query)\n    ReviewPolicy.new(__user, self)"
     assert_includes code, "when \"publish\" then self.publish(__rec)"
-    assert_includes code, "class FacetAdminController < ApplicationController"
+    assert_includes code, "class RuspAdminController < ApplicationController"
     refute_match(/\bsend\(|define_method|const_get|instance_variable_[gs]et|method_missing/, code)
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
-    files = Dir.glob(File.join(ROOT, "lib/facet/admin/*.rb"))
+    files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
     assert_equal 3, files.size
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)
@@ -387,7 +387,7 @@ class AdminFeatureTest < Minitest::Test
     body = admin.get("/admin/products/#{id}").body
     assert_includes body, name
     refute_includes body, "1999-01-01"
-    url = body[%r{<img src="(/facet/storage/[^"]+)"}, 1]
+    url = body[%r{<img src="(/rusp/storage/[^"]+)"}, 1]
     refute_nil url, "the upload is attached and shown"
     img = admin.get(url)
     assert_equal "200", img.code
@@ -583,9 +583,9 @@ class AdminFeatureTest < Minitest::Test
   # runner is restarted, and jobs found queued at boot start it at once.
   def test_job_runner_starts_on_the_first_enqueue
     port = PORT + 2
-    dir = Dir.mktmpdir("facet-lazy-jobs")
-    env = ENV_VARS.merge("DATABASE_PATH" => File.join(dir, "shop.sqlite3"), "FACET_STORAGE_PATH" => File.join(dir, "storage"),
-                         "FACET_MAIL_DELIVERY" => "file", "PORT" => port.to_s, "FACET_WORKERS" => "2")
+    dir = Dir.mktmpdir("rusp-lazy-jobs")
+    env = ENV_VARS.merge("DATABASE_PATH" => File.join(dir, "shop.sqlite3"), "RUSP_STORAGE_PATH" => File.join(dir, "storage"),
+                         "RUSP_MAIL_DELIVERY" => "file", "PORT" => port.to_s, "RUSP_WORKERS" => "2")
     out, st = Open3.capture2e(env, BIN, "db:seed", chdir: dir)
     assert st.success?, out
     log = File.join(dir, "server.log")
@@ -626,8 +626,8 @@ class AdminFeatureTest < Minitest::Test
     sqlite = ["/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3"].find { |f| File.executable?(f) }
     return if sqlite.nil? # (the test tool only; the app links its own SQLite)
     later = Time.now.to_i + 3600
-    sql = "INSERT INTO facet_jobs (class_name, args, run_at, created_at, queue, priority) " \
-          "VALUES ('Facet::MailDeliveryJob', '{}', #{later}, #{later - 3600}, 'default', 0)"
+    sql = "INSERT INTO rusp_jobs (class_name, args, run_at, created_at, queue, priority) " \
+          "VALUES ('Rusp::MailDeliveryJob', '{}', #{later}, #{later - 3600}, 'default', 0)"
     assert system(sqlite, File.join(dir, "shop.sqlite3"), sql)
     master = boot.call
     begin
@@ -639,7 +639,7 @@ class AdminFeatureTest < Minitest::Test
 
   def test_http_basic_in_front_of_the_panel
     port = PORT + 1
-    pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "FACET_WORKERS" => "0", "SHOP_ADMIN_PASSWORD" => "s3cret"),
+    pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "0", "SHOP_ADMIN_PASSWORD" => "s3cret"),
                         [BIN, BIN], out: File::NULL, err: File::NULL, chdir: DIR)
     begin
       Timeout.timeout(10) do
@@ -675,8 +675,8 @@ class AdminFeatureTest < Minitest::Test
 
   def test_assets_and_page_weight
     body = admin.get("/admin/products").body
-    css = body[%r{href="(/facet-admin-[0-9a-f]{16}\.css)"}, 1]
-    js = body[%r{src="(/facet-admin-[0-9a-f]{16}\.js)"}, 1]
+    css = body[%r{href="(/rusp-admin-[0-9a-f]{16}\.css)"}, 1]
+    js = body[%r{src="(/rusp-admin-[0-9a-f]{16}\.js)"}, 1]
     refute_nil css
     refute_nil js
     r = admin.get(css)

@@ -39,7 +39,7 @@
 
         <% if @user.active? %>
           <div class="pad-inline-double margin-inline margin-block-start">
-            <%= button_form("/rooms/directs", img("messages.svg", nil, nil, true, " aria-label=\"Ping " + Facet.escape_html(@user.name.to_s) + "\"").to_s, klass: "btn btn--reversed full-width txt-large", params: "<input type=\"hidden\" name=\"user_ids[]\" value=\"" + @user.id.to_s + "\" autocomplete=\"off\" />") %>
+            <%= button_form("/rooms/directs", img("messages.svg", nil, nil, true, " aria-label=\"Ping " + Rusp.escape_html(@user.name.to_s) + "\"").to_s, klass: "btn btn--reversed full-width txt-large", params: "<input type=\"hidden\" name=\"user_ids[]\" value=\"" + @user.id.to_s + "\" autocomplete=\"off\" />") %>
           </div>
 
           <% if current_user.can_administer? %>
@@ -52,7 +52,7 @@
         <% if current_user.can_administer? && current_user.id != @user.id %>
           <div class="margin-block-start">
             <% if @user.active? %>
-              <%= button_form("/users/" + @user.id.to_s + "/ban", img("cancel.svg").to_s + "<span>Ban " + Facet.escape_html(@user.name.to_s) + "</span>", klass: "btn full-width", data: " data-turbo-confirm=\"Are you sure you want to ban this user? This will log them out, delete their messages, and block their IP addresses.\"") %>
+              <%= button_form("/users/" + @user.id.to_s + "/ban", img("cancel.svg").to_s + "<span>Ban " + Rusp.escape_html(@user.name.to_s) + "</span>", klass: "btn full-width", data: " data-turbo-confirm=\"Are you sure you want to ban this user? This will log them out, delete their messages, and block their IP addresses.\"") %>
             <% else %>
               <%= button_form("/users/" + @user.id.to_s + "/ban", img("cancel.svg").to_s + "<span>Remove ban</span>", method: "delete", klass: "btn btn--negative full-width", data: " data-turbo-confirm=\"Are you sure you want to remove the ban on this user?\"") %>
             <% end %>

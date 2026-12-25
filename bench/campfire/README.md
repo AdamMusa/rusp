@@ -1,6 +1,6 @@
 # Campfire benchmark (native macOS)
 
-Facet's Campfire against Basecamp's once-campfire and its ports, measured with the shared
+Rusp's Campfire against Basecamp's once-campfire and its ports, measured with the shared
 [once-campfire-verification](https://github.com/basecamp/once-campfire-verification) harness,
 without Docker.
 
@@ -47,8 +47,8 @@ Differences from the Docker flow:
 
 ```sh
 cargo build --release --locked --manifest-path $CAMPFIRE_PORTS/verification/loadgen/Cargo.toml   # rustc 1.99.1 works
-bench/lock.sh run ruby bench/campfire/compare.rb --apps rails,go,rust,facet
-bench/lock.sh run ruby bench/campfire/compare.rb --apps go,facet --concurrencies 16,64,256,1024 --cable-clients 1000
+bench/lock.sh run ruby bench/campfire/compare.rb --apps rails,go,rust,rusp
+bench/lock.sh run ruby bench/campfire/compare.rb --apps go,rusp --concurrencies 16,64,256,1024 --cable-clients 1000
 ruby bench/campfire/compare.rb --no-lock --apps go --rounds 2 --duration 2 --concurrencies 16 --routes up,room_show --cable-clients 100   # smoke
 ```
 
@@ -58,7 +58,7 @@ keeps every check (route contracts on every response, `check_sample`, the acknow
 audits, FTS and rich-text checks, `integrity_check`, the seed's SHA-256). An invalid response or
 failed audit fails that app-round; with `--keep-going` the failure is recorded and the run goes
 on, but nothing from a failed round is counted. It refuses to run without the benchmark lock
-(`FACET_BENCH_LOCK`, see `bench/lock.sh`) unless `--no-lock` is given.
+(`RUSP_BENCH_LOCK`, see `bench/lock.sh`) unless `--no-lock` is given.
 
 Apps start through `apps/<app>.sh DATA_DIR PORT` (contract in `apps/README`), each in its own
 process group on a fresh copy of the seed. Defaults: all apps, 3 alternating rounds, routes
@@ -109,20 +109,20 @@ the A/B runs, so treat single cells as +-20%).
 
 | Change | Before | After |
 |---|---|---|
-| `Facet::RailsCompat`: Rails' signed cookies, signed ids, GlobalIDs/SGIDs, Turbo stream names | Rails' `session_token` cookie and avatar/stream tokens rejected | accepted both ways (vectors from MRI OpenSSL in `test/unit/rails_compat_test.rb`) |
+| `Rusp::RailsCompat`: Rails' signed cookies, signed ids, GlobalIDs/SGIDs, Turbo stream names | Rails' `session_token` cookie and avatar/stream tokens rejected | accepted both ways (vectors from MRI OpenSSL in `test/unit/rails_compat_test.rb`) |
 | Assets past 512 bytes embedded with `.incbin`, copied on first use | `build/assets.rb` 35 MB; Spinel build of the app did not finish in 15 min | 204 KB; app builds in 9-16 min |
-| `Facet::DB.version` + `Facet::PageCache` (whole responses, plain + gzip) + `Facet::Gzip` | room page 6,170 req/s, sidebar 12,055 (64 clients, cache off) | 73,438 / 92,048 |
+| `Rusp::DB.version` + `Rusp::PageCache` (whole responses, plain + gzip) + `Rusp::Gzip` | room page 6,170 req/s, sidebar 12,055 (64 clients, cache off) | 73,438 / 92,048 |
 | `Params#values` (repeated `user_ids[]`) | a direct room with 3 people got the last one only | all of them |
-| SQLite writers queue on an `flock` (DB.transaction) | posting 3,520 msg/s at 256 clients (`FACET_WRITE_QUEUE=0`), p99 196 ms | 4,006, p99 140 ms |
+| SQLite writers queue on an `flock` (DB.transaction) | posting 3,520 msg/s at 256 clients (`RUSP_WRITE_QUEUE=0`), p99 196 ms | 4,006, p99 140 ms |
 | Broadcasts made by a request go out after its response | browser gate "duplicate or missing message" 2 of 5 runs | 0 of 8 |
 | macOS: TZ set to the zone's POSIX rule at startup | `localtime`/`strftime` in a forked worker 220 us a call (re-reads the zone file) | 0.9 us; posting 3,096 -> 4,006 msg/s at 256 clients |
-| Group commit, opt-in (`FACET_WRITE_BATCH=1`) | 4 workers 4,006 msg/s at 256 clients; 1 worker 3,880 | 5,951; 1 worker 5,853 (16 clients: 3,892 -> 5,794) |
+| Group commit, opt-in (`RUSP_WRITE_BATCH=1`) | 4 workers 4,006 msg/s at 256 clients; 1 worker 3,880 | 5,951; 1 worker 5,853 (16 clients: 3,892 -> 5,794) |
 | SQLite mmap/cache knobs (71b12d1) | | reverted: no gain once measured on fresh servers |
 
 Group commit stays off by default: with it on, the browser gate failed "duplicate or missing
 message" in 3 of 12 runs (the sender's tab still showed its message as pending when the other
 tab had it); not explained yet.
 
-Not fixed here (HTTP/server core, reported): worker recycling (`FACET_RECYCLE_MB`) and the
+Not fixed here (HTTP/server core, reported): worker recycling (`RUSP_RECYCLE_MB`) and the
 elastic handoff stalled this app's requests for 0.5-70 s with every worker idle in `kevent`,
-so `apps/facet.sh` turns both off.
+so `apps/rusp.sh` turns both off.

@@ -1,4 +1,4 @@
-class PasswordsMailer < Facet::Mailer
+class PasswordsMailer < Rusp::Mailer
   default from: "noreply@example.com"
 
   def reset(user, url)

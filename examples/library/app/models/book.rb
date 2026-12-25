@@ -42,7 +42,7 @@ class Book < ApplicationRecord
 
   # For the transaction checks: an after_save that raises rolls back the save.
   def explode_on_request
-    raise Facet::Error, "boom from after_save" if title == "explode"
+    raise Rusp::Error, "boom from after_save" if title == "explode"
   end
 
   def remember_commit

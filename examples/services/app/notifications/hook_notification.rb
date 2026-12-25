@@ -1,5 +1,5 @@
 # Webhook, Slack and a custom (:sms) channel; the test runs the receivers.
-class HookNotification < Facet::Notification
+class HookNotification < Rusp::Notification
   def initialize(text)
     @text = text
   end

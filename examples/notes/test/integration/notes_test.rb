@@ -1,6 +1,6 @@
 require "test_helper"
 
-class NotesFlowTest < Facet::IntegrationTest
+class NotesFlowTest < Rusp::IntegrationTest
   def test_home_page
     get "/"
     assert_response :success
@@ -21,7 +21,7 @@ class NotesFlowTest < Facet::IntegrationTest
     assert_response :redirect
     assert_redirected_to "/notes/#{Note.last.id}"
     assert_enqueued NoteCreatedJob, count: 1
-    assert_enqueued "Facet::MailDeliveryJob"
+    assert_enqueued "Rusp::MailDeliveryJob"
     follow_redirect!
     assert_response :success
     assert_select_text "Note was successfully created."

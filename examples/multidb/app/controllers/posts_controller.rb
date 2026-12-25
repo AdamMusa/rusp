@@ -17,14 +17,14 @@ class PostsController < ApplicationController
   def replica_write
     ActiveRecord::Base.connected_to(role: :reading) { Post.create!(title: "nope") }
     render plain: "wrote"
-  rescue Facet::ReadOnlyError => e
+  rescue Rusp::ReadOnlyError => e
     render plain: e.message, status: :conflict
   end
 
   # Raw SQL pinned to a database.
   def raw
-    n = Facet.connected_to(database: :animals) { Facet::DB.value("SELECT COUNT(*) FROM dogs") }
-    tables = Facet.connected_to(database: :animals) { Facet::DB.table_names }
-    render json: { dogs: n, animals_tables: tables, primary_tables: Facet::DB.table_names }
+    n = Rusp.connected_to(database: :animals) { Rusp::DB.value("SELECT COUNT(*) FROM dogs") }
+    tables = Rusp.connected_to(database: :animals) { Rusp::DB.table_names }
+    render json: { dogs: n, animals_tables: tables, primary_tables: Rusp::DB.table_names }
   end
 end

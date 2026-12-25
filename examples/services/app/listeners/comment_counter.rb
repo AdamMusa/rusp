@@ -1,8 +1,8 @@
 # Synchronous: runs inside emit.
-class CommentCounter < Facet::Listener
+class CommentCounter < Rusp::Listener
   listen "comment.posted"
 
   def handle(event)
-    Facet.cache.increment("comments:#{event[:post_id]}")
+    Rusp.cache.increment("comments:#{event[:post_id]}")
   end
 end

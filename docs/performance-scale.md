@@ -1,6 +1,6 @@
 # Extreme concurrency: 10,000 to 500,000 connections
 
-How Facet holds and serves hundreds of thousands of WebSockets and HTTP
+How Rusp holds and serves hundreds of thousands of WebSockets and HTTP
 keep-alive connections on one machine, what broke on the way, and how it
 compares with hand-written C, Rust (tokio-tungstenite, actix-web), Go
 (gorilla/websocket, fasthttp), Bun (uWebSockets), Node (ws, http) and
@@ -35,9 +35,9 @@ bench/lock.sh run ruby bench/scale_run.rb http 50000
   `lports[(g / (P*S)) % L]` with SO_REUSEPORT, so one local port serves
   every (server port, source) pair: P x S x L tuples. The servers run
   **as written**, each on its own single port (P = 1; bench/ws_run.rb's
-  and bench/run.rb's ports, PORT where a server reads it; Facet on 44100),
+  and bench/run.rb's ports, PORT where a server reads it; Rusp on 44100),
   so the clients spread over the 8 lo0 aliases: 8 x 24,000 = 192,000
-  tuples. (Facet can also listen on a range, `FACET_PORTS`, below; the
+  tuples. (Rusp can also listen on a range, `RUSP_PORTS`, below; the
   comparison does not use it.)
 * **Rivals as written.** No rival's code is edited. A scenario a rival
   cannot run as written is recorded "not supported as written": the
@@ -90,8 +90,8 @@ for i in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$i up; done
 
 **Every cell in this section is withdrawn.** It was measured while the
 rival servers carried bench-side edits (a `PORTS` range of listeners,
-subscribers keyed by identifier) and Facet listened on 8 ports
-(`FACET_PORTS`). The rivals have since been reverted to their code as
+subscribers keyed by identifier) and Rusp listened on 8 ports
+(`RUSP_PORTS`). The rivals have since been reverted to their code as
 written; the rerun (single port each, clients over the lo0 aliases,
 many-channel "not supported as written" for the rivals) is in
 bench/scale_results.md as it completes. The rows stay in
@@ -102,16 +102,16 @@ every rival cell below; the many-channel rows of all six rivals become
 Full tables, every row with its load average and build: bench/scale_results.md
 and bench/scale_results.jsonl. The machine was shared with other agents'
 benchmarks and builds the whole day (load average 6-95); latency at this
-scale moves with it. "Facet" is the default (Action Cable's ping every
-3 s); "Facet-noping" the same build with `FACET_CABLE_PING_MS=0` -- the
+scale moves with it. "Rusp" is the default (Action Cable's ping every
+3 s); "Rusp-noping" the same build with `RUSP_CABLE_PING_MS=0` -- the
 rivals send no heartbeat.
 
-**Idle: 100,000 subscribed sockets held 60 s** (eight workers for Facet)
+**Idle: 100,000 subscribed sockets held 60 s** (eight workers for Rusp)
 
 | | connect/s (99%) | footprint / socket | RSS peak | idle CPU (% of a core) | pings/s |
 |---|--:|--:|--:|--:|--:|
-| Facet | 14,500 | 0.85 KB | 115 MB | 25.2 | 29,984 |
-| Facet-noping | **19,269** | 0.86 KB | 117 MB | 0.95 | 0 |
+| Rusp | 14,500 | 0.85 KB | 115 MB | 25.2 | 29,984 |
+| Rusp-noping | **19,269** | 0.86 KB | 117 MB | 0.95 | 0 |
 | C | 9,477 | **0.20 KB** | **21 MB** | **0.0** | 0 |
 | Bun | 12,657 | 0.85 KB | 97 MB | 0.08 | 0 |
 | Node | 6,718 | 3.99 KB | 404 MB | 1.42 | 0 |
@@ -122,7 +122,7 @@ rivals send no heartbeat.
 **Fan-out: 10,000 subscribers, one channel** (delivered, p50 / p99 delivery
 latency, median time until the last subscriber has a broadcast, server CPU)
 
-| msg/s | Facet | Facet-noping | C | Bun | Node | Go | Rust | Phoenix |
+| msg/s | Rusp | Rusp-noping | C | Bun | Node | Go | Rust | Phoenix |
 |--:|---|---|---|---|---|---|---|---|
 | 1 | 100%, 47/168 ms, all 153 ms | 100%, 43/184, 172 | 100%, 46/184, 183 | 100%, 48/164, **87** | 100%, 44/**76**, 73 | 100%, 48/209, 180 | 100%, 53/201, 188 | 100%, 52/197, 186 |
 | 10 (100k deliveries/s) | **100%, 26/57 ms, all 46 ms**, CPU 33% | 100%, 27/58, 47 | 100%, 40/287, 203, CPU 64% | 100%, 46/311, 76, CPU 46% | 100%, 25/56, 46, CPU 41% | 100%, 0.8/8.1 s | 99.99%, 0.9/9.7 s | 100%, 37/164, 58, CPU 145% |
@@ -133,8 +133,8 @@ latency, median time until the last subscriber has a broadcast, server CPU)
 
 | | p50 | p99 | to all (median) | CPU | footprint |
 |---|--:|--:|--:|--:|--:|
-| Facet | **0.9 ms** | **21.5 ms** | **1.4 ms** | 21.5% | 74 MB |
-| Facet-noping | 1.3 ms | 31.2 ms | 2.1 ms | 12.2% | 69 MB |
+| Rusp | **0.9 ms** | **21.5 ms** | **1.4 ms** | 21.5% | 74 MB |
+| Rusp-noping | 1.3 ms | 31.2 ms | 2.1 ms | 12.2% | 69 MB |
 | C | 1.3 ms | 33.8 ms | 2.2 ms | 11.1% | **14 MB** |
 | Bun | 1.5 ms | 35.8 ms | 2.4 ms | **8.8%** | 45 MB |
 | Go | 1.3 ms | 31.2 ms | 2.1 ms | 19.5% | 2,753 MB |
@@ -147,7 +147,7 @@ previous response arrives; all connections open before the loop starts)
 
 | | 10,000: req/s, p50, CPU | 50,000 | 100,000 |
 |---|---|---|---|
-| Facet | 46,051, 80 ms, 42% | 13,736, 1.1 s, 8,780 connections dropped | **1,391**, fails |
+| Rusp | 46,051, 80 ms, 42% | 13,736, 1.1 s, 8,780 connections dropped | **1,391**, fails |
 | C | **47,157**, 76 ms, 45% | 14,941, 1.0 s | 14,228, 1.5 s |
 | Go fasthttp | 42,691, 84 ms, 87% | 13,014, 1.2 s | 14,064, 1.7 s |
 | Rust actix | 42,632, 84 ms, 66% | 19,948 connected | 22,566 connected |
@@ -158,10 +158,10 @@ previous response arrives; all connections open before the loop starts)
 
 From 50,000 connections every server is capped at 13-15k req/s with
 second-long latencies by the same machine limit (one client, loopback).
-Facet loses here: at 50,000 it dropped 8,780 connections and at 100,000
+Rusp loses here: at 50,000 it dropped 8,780 connections and at 100,000
 it served a tenth of the others -- the elastic controller keeps idle
 HTTP connections on as few workers as the load needs and passes them
-between workers (SCM_RIGHTS) as it grows; a Facet-static row (FACET_ELASTIC=0)
+between workers (SCM_RIGHTS) as it grows; a Rusp-static row (RUSP_ELASTIC=0)
 is in bench/scale_results.md when its run completes.
 
 ## What this machine allows (2026-12-24)
@@ -172,7 +172,7 @@ stops at the same place, and it is the kernel, not the descriptors:
 
 * **About 112,000 connections (224,000 sockets).** At 250,000 requested,
   C held 111,349, Bun 111,805, Node 112,618, Go 112,120, Rust 113,232,
-  Facet 111,575; then `socket(2)` and `connect(2)` fail with ENOBUFS for
+  Rusp 111,575; then `socket(2)` and `connect(2)` fail with ENOBUFS for
   every process on the machine (other agents' test suites failed with it
   while a step held the sockets). The kernel's network memory is
   `kern.ipc.nmbclusters` = 131,072 (256 MB), fixed at boot; `netstat -m`
@@ -195,10 +195,10 @@ sysctls above. Expected memory for 500,000 idle connections: kernel ~2 KB
 per socket pair end (PCB, socket, TCP control block; ~2 GB for 1M
 sockets) plus socket buffers only while data is in flight; client
 (scaleload) ~0.1 KB per connection (50 MB); server per socket as in the
-idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
+idle table (Rusp 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
 2 GB; Phoenix 11 GB; Go 28 GB and Rust 66 GB would not fit in 24 GB).
 
-## What broke in Facet, and the fixes
+## What broke in Rusp, and the fixes
 
 1. **The connect run stalled at 57,000-70,000 sockets** (8 workers;
    reproduced six times, elastic on and off): the clients' last few
@@ -210,7 +210,7 @@ idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    pass through shared frames (no allocation) stalled too. Now each 100 ms
    tick walks a slice of the fd table: a tenth for the sweep (every
    connection still checked once a second), a thirtieth for the ping (every
-   WebSocket still pinged every 3 s; `FACET_CABLE_PING_MS`, 0 = off). Same
+   WebSocket still pinged every 3 s; `RUSP_CABLE_PING_MS`, 0 = off). Same
    harness: 0 of 100,000 ready in 200 s before, 100,000 in 9.8 s (10,256/s)
    after, held 30 s, 0.90 KB footprint per socket. (Tick k of a round of T covers
    slots [slots*k/T, slots*(k+1)/T); the first version advanced a cursor
@@ -230,12 +230,12 @@ idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    disconnect of 62,500 subscribers per worker was ~2 x 10^9 element moves.
    Swap-remove with the slot kept in the channel: O(1).
 4. **ENOBUFS closed the connection.** At this scale send() fails with
-   ENOBUFS when the kernel is out of mbufs; Facet treated it as a dead
+   ENOBUFS when the kernel is out of mbufs; Rusp treated it as a dead
    socket. Now the bytes stay queued and the write is retried from the
    next tick (no readiness event announces free buffers). A poller
    registration the kernel refuses closes a new connection (it would
    never be read) or retries a write registration from the tick.
-5. **One server port.** `FACET_PORTS=a-b` listens on every port of the
+5. **One server port.** `RUSP_PORTS=a-b` listens on every port of the
    range, each socket shared by the workers like the main one (inherited
    across SIGHUP re-exec): past one source address's ephemeral range
    without lo0 aliases. (Not used in the comparison: every server there
@@ -249,19 +249,19 @@ idle table (Facet 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
   the run stalled at 22,000-87,000; with them (sliced ping, shared
   frames, checked poller registrations) 3 recent runs connected
   100,000 (7.7 s), 96,278 and 88,734 (the rest timed out after 20 s).
-  With `FACET_CABLE_PING_MS=0` every run since the fixes connected all
+  With `RUSP_CABLE_PING_MS=0` every run since the fixes connected all
   100,000 (5.5 s, 18,153/s, the fastest of all servers). Pacing the pings
   in 10 ms slices or sparing sockets younger than 3 s did not cure it. At
   a stalled connection the server's kernel send queue held only ping
   frames (38 bytes each, `lsof -T qs`), the client's receive queue was
   empty and the client still waited for the 101. The rivals send no
-  heartbeat at all; the results list Facet both ways. The next step is a
-  C server that pings like Facet in the same harness (written, not run:
+  heartbeat at all; the results list Rusp both ways. The next step is a
+  C server that pings like Rusp in the same harness (written, not run:
   the benchmark lock was not available long enough).
-* **Connect rate.** Bun connects 11-13k sockets/s; Facet 10k/s in the
+* **Connect rate.** Bun connects 11-13k sockets/s; Rusp 10k/s in the
   good runs but 2-3k/s in others, where a few connections that lost a
   segment wait out TCP's retransmission timer (the 99% column).
-* **Memory per socket.** Facet 0.75-0.9 KB of footprint per idle socket
+* **Memory per socket.** Rusp 0.75-0.9 KB of footprint per idle socket
   (with eight workers) against C's 0.2 KB and Bun's 0.85 KB: about 350 B
   of objects (Connection 88 B, CableConnection 104 B, Channel 72 B, stream
   slots and fd tables 40 B, plus headers) and the collector's headroom.

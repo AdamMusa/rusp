@@ -1,4 +1,4 @@
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   # Browsers that send Sec-Fetch-Site are checked by it; others need the token.
   protect_from_forgery using: :header_or_legacy_token
 

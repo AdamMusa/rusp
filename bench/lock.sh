@@ -10,18 +10,18 @@
 # /tmp/facet-bench.lock, holding `owner` = "<pid> <process start time>"
 # and `cmd` = what is running. A lock whose PID is gone (or was reused by
 # another process, detected through the start time) is stale and is taken
-# over. While the command runs, FACET_BENCH_LOCK=<pid> is exported; the
+# over. While the command runs, RUSP_BENCH_LOCK=<pid> is exported; the
 # harnesses (bench/run.rb, bench/ws_run.rb, bench/page_run.rb) refuse to
 # start unless it names the current holder.
 #
 # Environment:
-#   FACET_BENCH_LOCK_DIR   lock directory (default /tmp/facet-bench.lock)
+#   RUSP_BENCH_LOCK_DIR   lock directory (default /tmp/facet-bench.lock)
 #   LOCK_WAIT              seconds to wait for the lock (default 7200; 0 = fail at once)
 #
 # Humans who know the machine is quiet can skip the lock entirely:
-#   FACET_BENCH_NOLOCK=1 ruby bench/run.rb
+#   RUSP_BENCH_NOLOCK=1 ruby bench/run.rb
 set -u
-LOCK=${FACET_BENCH_LOCK_DIR:-/tmp/facet-bench.lock}
+LOCK=${RUSP_BENCH_LOCK_DIR:-/tmp/facet-bench.lock}
 WAIT=${LOCK_WAIT:-7200}
 
 started() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
@@ -78,7 +78,7 @@ case "${1:-}" in
     trap 'release' EXIT
     trap 'release; exit 130' INT
     trap 'release; exit 143' TERM
-    FACET_BENCH_LOCK=$$ FACET_BENCH_LOCK_DIR=$LOCK "$@"
+    RUSP_BENCH_LOCK=$$ RUSP_BENCH_LOCK_DIR=$LOCK "$@"
     status=$?
     exit $status
     ;;

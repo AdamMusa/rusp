@@ -1,10 +1,10 @@
-class RoomChannel < Facet::Channel
+class RoomChannel < Rusp::Channel
   def subscribed
     stream_from stream_name
   end
 
   def speak(data)
-    Facet.broadcast(stream_name, data)
+    Rusp.broadcast(stream_name, data)
   end
 
   private

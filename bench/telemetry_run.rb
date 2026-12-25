@@ -3,12 +3,12 @@
 # in interleaved rounds through the same load generator as bench/run.rb,
 # recording requests/second and server CPU per request.
 #
-#   bin/facet build examples/hello/app.rb -o build/hello
+#   bin/rusp build examples/hello/app.rb -o build/hello
 #   BASE_BIN=/path/to/hello-without-telemetry \
 #     bench/lock.sh run ruby bench/telemetry_run.rb
 #
 # ROUNDS (default 3), DUR (seconds per cell, default 5), CONNS (64),
-# PIPES ("1,16"), PATHS ("/,/users/42"), FACET_WORKERS (default 4).
+# PIPES ("1,16"), PATHS ("/,/users/42"), RUSP_WORKERS (default 4).
 require "socket"
 require "timeout"
 require_relative "bench_lock"
@@ -23,14 +23,14 @@ CONNS = (ENV["CONNS"] || "64").to_i
 ROUNDS = (ENV["ROUNDS"] || "3").to_i
 PIPES = (ENV["PIPES"] || "1,16").split(",").map(&:to_i)
 PATHS = (ENV["PATHS"] || "/,/users/42").split(",")
-WORKERS = ENV["FACET_WORKERS"] || "4"
+WORKERS = ENV["RUSP_WORKERS"] || "4"
 PORT = (ENV["PORT"] || "8480").to_i
 
 VARIANTS = []
 VARIANTS << ["no telemetry code (BASE_BIN)", ENV["BASE_BIN"], {}] if ENV["BASE_BIN"]
-VARIANTS << ["telemetry off", HELLO, { "FACET_TELEMETRY" => "0" }]
-VARIANTS << ["telemetry on (10% sampled)", HELLO, { "FACET_TELEMETRY" => "1" }]
-VARIANTS << ["telemetry on (100% sampled)", HELLO, { "FACET_TELEMETRY" => "1", "FACET_TELEMETRY_SAMPLE" => "1" }] if ENV["FULL"] == "1"
+VARIANTS << ["telemetry off", HELLO, { "RUSP_TELEMETRY" => "0" }]
+VARIANTS << ["telemetry on (10% sampled)", HELLO, { "RUSP_TELEMETRY" => "1" }]
+VARIANTS << ["telemetry on (100% sampled)", HELLO, { "RUSP_TELEMETRY" => "1", "RUSP_TELEMETRY_SAMPLE" => "1" }] if ENV["FULL"] == "1"
 
 STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("KILL", pid) rescue nil } }
@@ -62,7 +62,7 @@ end
 results = Hash.new { |h, k| h[k] = [] }
 ROUNDS.times do |round|
   VARIANTS.each do |name, bin, env|
-    pid = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => WORKERS }.merge(env), [bin, bin], out: File::NULL, err: File::NULL)
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => WORKERS }.merge(env), [bin, bin], out: File::NULL, err: File::NULL)
     STARTED << pid
     wait_port(PORT)
     sleep 0.5

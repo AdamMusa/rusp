@@ -10,7 +10,7 @@
 #   ruby bench/page_run.rb -write-expected              # golden files in bench/page/expected/
 #
 # The same page against a PostgreSQL or MySQL server (the database loaded
-# by bench/page/load_server.rb; Facet built with the adapters into
+# by bench/page/load_server.rb; Rusp built with the adapters into
 # build/page-remote, see docs/benchmarks.md):
 #   PAGE_DATABASE_URL=postgres://u:p@127.0.0.1:5432/campfire PAGE_DB_PID=<postmaster pid> \
 #     bench/lock.sh run ruby bench/page_run.rb -db postgresql     # -> bench/page_results_postgresql.md
@@ -56,9 +56,9 @@ NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip
 
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
-FACET_BIN = ENV["FACET_PAGE_BIN"] || File.join(ROOT, "build/page")
+RUSP_BIN = ENV["RUSP_PAGE_BIN"] || File.join(ROOT, "build/page")
 SERVERS = [
-  { name: "Facet (Spinel)", port: 8600, cmd: [FACET_BIN] },
+  { name: "Rusp (Spinel)", port: 8600, cmd: [RUSP_BIN] },
   { name: "C (kqueue + sqlite3, hand-written)", port: 8601, cmd: [File.join(BIN, "page-c")] },
   { name: "Go (net/http + go-sqlite3)", port: 8602, cmd: [File.join(BIN, "page-go")] },
   { name: "Rust (axum + rusqlite)", port: 8603, cmd: [File.join(BIN, "page-rust")] },
@@ -77,22 +77,22 @@ unless DBKIND.empty?
   # PAGE_PORT_BASE moves the four ports (default 8620..8624).
   pb = (ENV["PAGE_PORT_BASE"] || "8620").to_i
   SERVERS.replace([
-    { name: "Facet (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: pb,
-      cmd: [ENV["FACET_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
+    { name: "Rusp (Spinel, own #{pg ? "PostgreSQL" : "MySQL"} client)", port: pb,
+      cmd: [ENV["RUSP_PAGE_REMOTE_BIN"] || File.join(ROOT, "build/page-remote")] },
     { name: "Go (net/http + #{pg ? "pgx" : "go-sql-driver/mysql"})", port: pb + 2, cmd: [File.join(BIN, "page-go-sql")] },
     { name: "Rust (axum + sqlx)", port: pb + 3, cmd: [File.join(BIN, "page-rust-sqlx")] },
     { name: "Bun (Bun.serve + Bun.sql, 1 process)", port: pb + 4, cmd: [BUN, File.join(ROOT, "bench/page-bun/server-sql.js")] },
   ])
-  # Every server gets the same number of database connections: Facet
-  # runs FACET_DB_WORKERS_PER_CORE (default 3) single-connection workers
+  # Every server gets the same number of database connections: Rusp
+  # runs RUSP_DB_WORKERS_PER_CORE (default 3) single-connection workers
   # per core, so the others' pools (PAGE_POOL, which they read) are that
   # size too. PAGE_POOL overrides it for all of them.
-  pool = (ENV["PAGE_POOL"] || (NCPU * (ENV["FACET_DB_WORKERS_PER_CORE"] || "3").to_i).to_s)
+  pool = (ENV["PAGE_POOL"] || (NCPU * (ENV["RUSP_DB_WORKERS_PER_CORE"] || "3").to_i).to_s)
   SERVERS.each do |s|
-    s[:env] = { "PORT" => s[:port].to_s, "PAGE_DATABASE_URL" => DB_URL, "DATABASE_URL" => DB_URL, "FACET_ENV" => "production",
+    s[:env] = { "PORT" => s[:port].to_s, "PAGE_DATABASE_URL" => DB_URL, "DATABASE_URL" => DB_URL, "RUSP_ENV" => "production",
                 "PAGE_POOL" => pool, "BUN_BIN" => BUN }
   end
-  SERVERS[0][:env]["FACET_DB_WORKERS_PER_CORE"] = [pool.to_i / NCPU, 1].max.to_s
+  SERVERS[0][:env]["RUSP_DB_WORKERS_PER_CORE"] = [pool.to_i / NCPU, 1].max.to_s
 end
 PATHS = ["/rooms/1", "/rooms/1/messages.json"]
 PIPES = [1, 16]
@@ -364,7 +364,7 @@ File.open(OUT, "w") do |f|
          "and `GET /rooms/1/messages.json` (same rows, #{fmt.(EXPECTED["/rooms/1/messages.json"].bytesize)}-byte JSON); see bench/page/SPEC.md. " \
          "Load generator `bench/loadgen` on the same machine, #{CONNS} keep-alive connections, #{DUR}s per cell after a 1s warm-up. " \
          "Every server's output was checked byte for byte before timing. Generated #{Time.now.utc.strftime("%Y-%m-%d %H:%M UTC")}." +
-         (DBKIND.empty? ? "" : " Every server had #{SERVERS[1][:env]["PAGE_POOL"]} database connections (PAGE_POOL; Facet: as many single-connection workers).")
+         (DBKIND.empty? ? "" : " Every server had #{SERVERS[1][:env]["PAGE_POOL"]} database connections (PAGE_POOL; Rusp: as many single-connection workers).")
   f.puts
   PIPES.each do |p|
     f.puts "## #{p == 1 ? "One request in flight per connection" : "#{p} requests pipelined per connection"}"

@@ -1,5 +1,5 @@
 # Runs in the job-runner process, not in a web worker.
-class NoteCreatedJob < Facet::Job
+class NoteCreatedJob < Rusp::Job
   retry_on attempts: 3
 
   def perform(args)

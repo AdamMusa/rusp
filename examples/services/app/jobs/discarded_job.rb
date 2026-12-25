@@ -1,4 +1,4 @@
-class DiscardedJob < Facet::Job
+class DiscardedJob < Rusp::Job
   discard_on ArgumentError
 
   def perform(args)

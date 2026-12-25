@@ -3,16 +3,16 @@
 # ActiveRecord::Migration[8.0] classes, callbacks with blocks and
 # lambdas, scopes on associations, nested attributes, STI,
 # delegated_type, has_secure_password, encrypts, ...), compiled by Spinel
-# through `facet build`. Each GET /checks/:name runs one scenario
+# through `rusp build`. Each GET /checks/:name runs one scenario
 # (examples/parity/app/helpers/parity_checks.rb); this file asserts the
 # Active Record behavior. It also checks the schema tasks (db:schema:dump
 # to db/schema.rb, db:schema:load, db:migrate:redo, VERSION=) and that
-# `facet build` refuses runtime metaprogramming with a file:line message.
+# `rusp build` refuses runtime metaprogramming with a file:line message.
 #
 #   ruby test/active_record_parity_test.rb [examples/parity/bin/parity]
 #
 # Builds the app first when the binary is missing or older than its
-# sources (FACET_SKIP_BUILD=1 to never build).
+# sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -25,33 +25,33 @@ require "fileutils"
 ROOT = File.expand_path("..", __dir__)
 APP = File.join(ROOT, "examples/parity")
 BIN = File.expand_path(ARGV.first && !ARGV.first.start_with?("-") ? ARGV.shift : File.join(APP, "bin/parity"))
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 
 def stale_binary?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   sources = Dir.glob(File.join(APP, "{app,config,db}/**/*.{rb,yml}")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
-            [File.join(ROOT, "cli/facet.rb")]
+            [File.join(ROOT, "cli/rusp.rb")]
   sources.any? { |f| File.mtime(f) > built }
 end
 
-# FACET_PARITY_DATABASE_URL=postgres://... (or mysql2://...) runs the same
+# RUSP_PARITY_DATABASE_URL=postgres://... (or mysql2://...) runs the same
 # checks against PostgreSQL / MySQL: the app must be built with that
-# adapter (test/database_adapters_test.rb does it, with FACET_PARITY_BIN);
+# adapter (test/database_adapters_test.rb does it, with RUSP_PARITY_BIN);
 # the test drops and creates <database>, <database>_s and <database>_fresh.
-REMOTE_URL = ENV["FACET_PARITY_DATABASE_URL"].to_s
+REMOTE_URL = ENV["RUSP_PARITY_DATABASE_URL"].to_s
 
-if ENV["FACET_SKIP_BUILD"] != "1" && REMOTE_URL.empty? && stale_binary?
+if ENV["RUSP_SKIP_BUILD"] != "1" && REMOTE_URL.empty? && stale_binary?
   File.delete(BIN) if File.exist?(BIN)
-  ok = system(FACET, "build", chdir: APP, out: File::NULL)
-  abort "facet build failed for examples/parity" unless ok
+  ok = system(RUSP, "build", chdir: APP, out: File::NULL)
+  abort "rusp build failed for examples/parity" unless ok
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (7900 + rand(90))).to_i
-DIR = Dir.mktmpdir("facet-parity")
+PORT = (ENV["RUSP_TEST_PORT"] || (7900 + rand(90))).to_i
+DIR = Dir.mktmpdir("rusp-parity")
 DB_PATH = REMOTE_URL.empty? ? File.join(DIR, "test.sqlite3") : REMOTE_URL
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }.merge(REMOTE_URL.empty? ? { "DATABASE_PATH" => DB_PATH } : { "DATABASE_URL" => DB_PATH })
+ENV_VARS = { "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64 }.merge(REMOTE_URL.empty? ? { "DATABASE_PATH" => DB_PATH } : { "DATABASE_URL" => DB_PATH })
 
 def db_vars(db)
   REMOTE_URL.empty? ? { "DATABASE_PATH" => db } : { "DATABASE_URL" => db }
@@ -77,7 +77,7 @@ unless REMOTE_URL.empty?
   app_command("db:create")
 end
 app_command("db:migrate:status")
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "1"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "1"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(20) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
@@ -158,8 +158,8 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal [3], r["find_array"]
     assert_equal 3, r["sole"]
     assert_equal 4, r["find_sole_by"]
-    assert_equal "Facet::SoleRecordExceeded", r["sole_many"]
-    assert_equal "Facet::RecordNotFound", r["sole_none"]
+    assert_equal "Rusp::SoleRecordExceeded", r["sole_many"]
+    assert_equal "Rusp::RecordNotFound", r["sole_none"]
     assert_equal 5, r["find_by_string"]
     assert_equal "not found", r["find_by!"]
     assert r["find_slug"], "find(\"12-slug\")"
@@ -233,7 +233,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 1, r["upsert_rows"]
     assert r["returning"].start_with?("c")
     assert r["timestamps"]
-    assert_equal "Facet::RecordNotUnique", r["insert_all!"]
+    assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
   end
 
   def test_record_api
@@ -337,7 +337,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["has_one_scope"]
     assert_equal 2, r["counter_cache"]
     assert_equal 1, r["comments_count"]
-    assert_equal "Facet::AssociationTypeMismatch", r["type_mismatch"]
+    assert_equal "Rusp::AssociationTypeMismatch", r["type_mismatch"]
     assert_equal ["must exist"], r["required"], "belongs_to is required by default"
     assert_equal "has_many", r["reflect"]
   end
@@ -382,7 +382,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 1, r["destroyed"], "_destroy with allow_destroy"
     assert_equal false, r["invalid_child"]
     assert_equal ["Comments body spam is not allowed"], r["child_errors"]
-    assert_equal "Facet::TooManyRecords", r["limit"]
+    assert_equal "Rusp::TooManyRecords", r["limit"]
     assert_equal 2, r["form_hash"]
   end
 
@@ -496,7 +496,7 @@ class ActiveRecordParityTest < Minitest::Test
 
   def test_locking
     r = check("locking")
-    assert_equal "Facet::StaleObjectError", r["stale"]
+    assert_equal "Rusp::StaleObjectError", r["stale"]
     assert_equal 1, r["lock_version"]
     assert_equal 1, r["with_lock"]
     assert r["lock!"]
@@ -507,17 +507,17 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal false, r["restrict_with_error"]
     assert_equal ["Cannot delete record because dependent books exist"], r["restrict_errors"]
     assert r["shelf_kept"]
-    assert_equal "Facet::DeleteRestrictionError", r["restrict_with_exception"]
+    assert_equal "Rusp::DeleteRestrictionError", r["restrict_with_exception"]
     assert_equal [false, 0, 0], r["destroy_cascade"]
   end
 
   def test_strict_loading_and_readonly
     r = check("strict_readonly")
-    assert_equal "Facet::StrictLoadingViolationError", r["strict_lazy"]
+    assert_equal "Rusp::StrictLoadingViolationError", r["strict_lazy"]
     assert_equal 1, r["strict_eager"]
-    assert_equal "Facet::ReadOnlyRecord", r["readonly"]
+    assert_equal "Rusp::ReadOnlyRecord", r["readonly"]
     assert r["readonly!"]
-    assert_equal "Facet::ReadonlyAttributeError", r["attr_readonly"]
+    assert_equal "Rusp::ReadonlyAttributeError", r["attr_readonly"]
     assert_equal 6, r["generated_column"], "t.virtual ... stored: true"
   end
 
@@ -525,7 +525,7 @@ class ActiveRecordParityTest < Minitest::Test
     r = check("schema")
     assert r["tables"]
     assert_equal false, r["scratch_reverted"], "revert do ... end"
-    assert_equal "Facet::CheckViolation", r["check_constraint"]
+    assert_equal "Rusp::CheckViolation", r["check_constraint"]
     assert r["change_table"]
     assert_equal "none", r["legacy_default"], "def up / def down migration"
     assert_equal [[1]], r["result"]
@@ -535,18 +535,18 @@ class ActiveRecordParityTest < Minitest::Test
     r = check("exceptions")
     assert_equal "Couldn't find Post with 'id'=-1", r["not_found"]
     assert_equal "Author", r["invalid"]
-    assert_equal "Facet::RecordNotSaved", r["not_saved"], "throw :abort in before_save -> save! raises"
+    assert_equal "Rusp::RecordNotSaved", r["not_saved"], "throw :abort in before_save -> save! raises"
     assert_equal false, r["save_false"]
-    assert_equal "Facet::RecordNotUnique", r["not_unique"]
+    assert_equal "Rusp::RecordNotUnique", r["not_unique"]
     assert_equal "unknown attribute 'nope' for Post.", r["unknown_attribute"]
-    assert_equal "Facet::SQLError", r["statement_invalid"]
+    assert_equal "Rusp::SQLError", r["statement_invalid"]
     assert r["base_is_record"]
   end
 
   # db:schema:dump writes Rails' db/schema.rb; the build compiles it, and
   # db:schema:load recreates a database from it.
   def test_schema_dump_and_load
-    dir = Dir.mktmpdir("facet-parity-schema")
+    dir = Dir.mktmpdir("rusp-parity-schema")
     db = scratch_db(dir, "s")
     app_command("db:migrate", db: db, dir: dir)
     app_command("db:schema:dump", db: db, dir: dir)
@@ -575,7 +575,7 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.rm_rf(File.join(copy, "bin"))
     FileUtils.rm_rf(File.join(copy, "build"))
     FileUtils.cp(File.join(dir, "db/schema.rb"), File.join(copy, "db/schema.rb"))
-    assert system(FACET, "build", chdir: copy, out: File::NULL), "facet build with db/schema.rb"
+    assert system(RUSP, "build", chdir: copy, out: File::NULL), "rusp build with db/schema.rb"
     fresh = scratch_db(dir, "fresh")
     out, st = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), File.join(copy, "bin/app"), "db:schema:load", chdir: dir)
     assert st.success?, out
@@ -588,17 +588,17 @@ class ActiveRecordParityTest < Minitest::Test
 
   # Runtime metaprogramming fails the build with file:line.
   def test_build_refuses_metaprogramming
-    dir = Dir.mktmpdir("facet-parity-meta")
+    dir = Dir.mktmpdir("rusp-parity-meta")
     FileUtils.mkdir_p(File.join(dir, "app/models"))
     FileUtils.mkdir_p(File.join(dir, "config"))
-    File.write(File.join(dir, "config/routes.rb"), "Facet.routes do\nend\n")
+    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\nend\n")
     File.write(File.join(dir, "app/models/application_record.rb"), "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
     File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    send(name)\n  end\nend\n")
-    out, st = Open3.capture2e(FACET, "build", chdir: dir)
+    out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
     assert_match(%r{app/models/post\.rb:3: send/public_send with a computed method name is runtime metaprogramming}, out)
     File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  has_many :comments do\n    def x; end\n  end\nend\n")
-    out, st = Open3.capture2e(FACET, "build", chdir: dir)
+    out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
     assert_match(%r{app/models/post\.rb:2: an association extension block}, out)
   ensure

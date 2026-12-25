@@ -1,4 +1,4 @@
-# End-to-end test of a generated, scaffolded Facet app (examples/notes):
+# End-to-end test of a generated, scaffolded Rusp app (examples/notes):
 # HTML forms with sessions/CSRF/flash, the ORM on SQLite shared by every
 # worker process, background jobs in their own supervised process,
 # mailers, the JSON API, embedded assets.
@@ -13,11 +13,11 @@ require "socket"
 require "base64"
 
 BIN = File.expand_path(ARGV.shift || "examples/notes/bin/notes")
-PORT = (ENV["FACET_TEST_PORT"] || (7600 + rand(300))).to_i
-DIR = Dir.mktmpdir("facet-notes")
+PORT = (ENV["RUSP_TEST_PORT"] || (7600 + rand(300))).to_i
+DIR = Dir.mktmpdir("rusp-notes")
 LOG = File.join(DIR, "server.log")
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "test.sqlite3"),
-                         "FACET_MAIL_DELIVERY" => "log", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64 },
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "4", "DATABASE_PATH" => File.join(DIR, "test.sqlite3"),
+                         "RUSP_MAIL_DELIVERY" => "log", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64 },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(10) do
   begin
@@ -123,7 +123,7 @@ class FullStackTest < Minitest::Test
     req = Net::HTTP::Post.new("/notes")
     req.set_form_data("authenticity_token" => "abc", "note[title]" => "x")
     forged = Base64.urlsafe_encode64(JSON.generate("_csrf_token" => "abc"), padding: false) rescue nil
-    req["Cookie"] = "_facet_session=#{forged}--deadbeef"
+    req["Cookie"] = "_rusp_session=#{forged}--deadbeef"
     assert_equal "422", Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(req) }.code
   end
 

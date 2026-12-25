@@ -1,3 +1,3 @@
-Facet::Admin.brand "Adapters"
-Facet::Admin.authorize { |request, user| true }
-Facet::Admin.metric("Books") { Book.count }
+Rusp::Admin.brand "Adapters"
+Rusp::Admin.authorize { |request, user| true }
+Rusp::Admin.metric("Books") { Book.count }

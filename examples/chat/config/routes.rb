@@ -1,4 +1,4 @@
-Facet.routes do
+Rusp.routes do
   namespace :api do
     resources :messages, only: [:index, :create]
     resources :users, only: [:create]

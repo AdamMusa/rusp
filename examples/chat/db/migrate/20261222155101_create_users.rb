@@ -1,4 +1,4 @@
-Facet.migration 20261222155101, "create users" do
+Rusp.migration 20261222155101, "create users" do
   create_table :users do |t|
     t.string :email, null: false
     t.string :name

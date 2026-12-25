@@ -1,4 +1,4 @@
-class AuthorAdmin < Facet::Admin::Resource
+class AuthorAdmin < Rusp::Admin::Resource
   title_field :name
   columns :id, :name, :email, :created_at
   search :name, :email

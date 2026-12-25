@@ -2,7 +2,7 @@
 # blocking, version headers and the last room visited, as Campfire's
 # ApplicationController concerns do them. Unsafe requests are checked with
 # Fetch Metadata (Sec-Fetch-Site / Origin), not tokens, as in the Rails app.
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   protect_from_forgery using: :header_only
 
   before_action :set_version_headers
@@ -36,7 +36,7 @@ class ApplicationController < Facet::Controller
   def restore_authentication
     raw = cookies[SESSION_COOKIE]
     return false if raw.nil? || raw.empty?
-    v = Facet::DB.version
+    v = Rusp::DB.version
     memo = RequestMemo.session(raw, v)
     unless memo.nil?
       @current_session = memo.session

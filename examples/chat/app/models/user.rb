@@ -1,5 +1,5 @@
 class User < ApplicationRecord
-  include Facet::SecurePassword
-  include Facet::HasApiTokens
+  include Rusp::SecurePassword
+  include Rusp::HasApiTokens
   validates :email, presence: true, uniqueness: true, format: { with: /@/ }
 end

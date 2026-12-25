@@ -4,12 +4,12 @@ class OpsController < ApplicationController
 
   # Which worker answered.
   def pid
-    render plain: Facet::Native.facet_getpid.to_s
+    render plain: Rusp::Native.rusp_getpid.to_s
   end
 
   # An app event: /ops/order?plan=pro&total=12.5&items=3&latency=40
   def order
-    Facet::Telemetry.emit("ops.order",
+    Rusp::Telemetry.emit("ops.order",
                           { "total" => params[:total].to_s.to_f, "items" => params[:items].to_s.to_f,
                             "latency" => params[:latency].to_s.to_f },
                           { "plan" => params[:plan].to_s })
@@ -29,15 +29,15 @@ class OpsController < ApplicationController
   def work
     key = "ops:" + params[:k].to_s
     Note.count
-    Facet::Telemetry.span("crunch numbers") { Note.where(title: "x").count }
-    Facet.cache.fetch(key) { "v" }
-    Facet.cache.fetch(key) { "v" }
-    render plain: Facet::Telemetry.traceparent
+    Rusp::Telemetry.span("crunch numbers") { Note.where(title: "x").count }
+    Rusp.cache.fetch(key) { "v" }
+    Rusp.cache.fetch(key) { "v" }
+    render plain: Rusp::Telemetry.traceparent
   end
 
   # A log line holding secrets: the log ring must filter them.
   def secret
-    Facet.log("login attempt password=#{params[:password]} token: #{params[:token]} user=#{params[:user]}")
+    Rusp.log("login attempt password=#{params[:password]} token: #{params[:token]} user=#{params[:user]}")
     render plain: "logged"
   end
 

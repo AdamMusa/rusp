@@ -1,2 +1,2 @@
-class HeartbeatChannel < Facet::Channel
+class HeartbeatChannel < Rusp::Channel
 end

@@ -1,4 +1,4 @@
-Facet.migration 20261222165953, "create books" do
+Rusp.migration 20261222165953, "create books" do
   create_table :books do |t|
     t.string :title, null: false
     t.text :summary

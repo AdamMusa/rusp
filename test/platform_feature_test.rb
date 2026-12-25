@@ -1,9 +1,9 @@
 # Black-box tests of platform features against examples/platform:
-# maintenance mode (bin/<app> down/up and facet down/up), health probes,
+# maintenance mode (bin/<app> down/up and rusp down/up), health probes,
 # feature flags (resolvers, overrides, percentages, the features command),
 # routing (redirect routes, constraints, concerns, shallow nesting), the
 # OpenAPI document (GET /openapi.json and bin/<app> openapi), API resources,
-# app-wide middleware (Facet.use).
+# app-wide middleware (Rusp.use).
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -21,7 +21,7 @@ require "fileutils"
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/platform")
 BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/platform"))
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 
 def platform_stale?
   return true unless File.exist?(BIN)
@@ -32,18 +32,18 @@ def platform_stale?
 end
 
 if platform_stale?
-  unless File.exist?(FACET)
+  unless File.exist?(RUSP)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed" unless system(FACET, "build", chdir: APP_DIR, out: File::NULL)
+  abort "rusp build failed" unless system(RUSP, "build", chdir: APP_DIR, out: File::NULL)
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8660 + rand(30))).to_i
-DIR = Dir.mktmpdir("facet-platform")
+PORT = (ENV["RUSP_TEST_PORT"] || (8660 + rand(30))).to_i
+DIR = Dir.mktmpdir("rusp-platform")
 LOG = File.join(DIR, "server.log")
-ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "FACET_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64,
-            "FACET_TRUST_PROXY" => "1" }
+ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "p" * 64,
+            "RUSP_TRUST_PROXY" => "1" }
 
 def app_command(*args)
   out, status = Open3.capture2e(ENV_VARS, BIN, *args, chdir: DIR)
@@ -51,7 +51,7 @@ def app_command(*args)
   out
 end
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "FACET_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
@@ -259,21 +259,21 @@ class PlatformFeatureTest < Minitest::Test
     assert_equal "pong", get("/webhooks/ping").body, "--allow prefixes pass"
     r = get("/let-me-in")
     assert_equal "302", r.code
-    refute_match(/Secure/, r["set-cookie"], "plain HTTP without FACET_FORCE_SSL")
+    refute_match(/Secure/, r["set-cookie"], "plain HTTP without RUSP_FORCE_SSL")
     assert_match(/HttpOnly/, r["set-cookie"])
     cookie = r["set-cookie"].split(";").first
     assert_match(/Secure/, get("/let-me-in", "X-Forwarded-Proto" => "https")["set-cookie"],
                  "over HTTPS (behind a trusted proxy) the bypass cookie is Secure")
     assert_equal "503", get("/let-me-i").code, "a prefix of the secret is no bypass"
     assert_equal "200", get("/", "Cookie" => cookie).code, "the bypass cookie passes"
-    assert_equal "503", get("/", "Cookie" => "facet_maintenance=forged").code
+    assert_equal "503", get("/", "Cookie" => "rusp_maintenance=forged").code
     app_command("up")
     wait_status("/", "200")
 
-    # facet down / up from the app directory write the same file
+    # rusp down / up from the app directory write the same file
     cli_dir = File.join(DIR, "cli")
     FileUtils.mkdir_p(cli_dir)
-    system(FACET, "down", "--retry", "5", chdir: cli_dir, out: File::NULL)
+    system(RUSP, "down", "--retry", "5", chdir: cli_dir, out: File::NULL)
     st = JSON.parse(File.read(File.join(cli_dir, "tmp/maintenance.json")))
     assert_equal 5, st["retry"]
     FileUtils.mkdir_p(File.join(DIR, "tmp"))
@@ -281,7 +281,7 @@ class PlatformFeatureTest < Minitest::Test
     wait_status("/", "503")
     assert_equal "5", get("/")["retry-after"]
     assert_match "be back shortly", get("/", "Accept" => "application/json").body
-    system(FACET, "up", chdir: cli_dir, out: File::NULL)
+    system(RUSP, "up", chdir: cli_dir, out: File::NULL)
     refute File.exist?(File.join(cli_dir, "tmp/maintenance.json"))
     app_command("up")
     wait_status("/", "200")

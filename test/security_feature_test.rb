@@ -21,24 +21,24 @@ BIN = File.expand_path(ARGV.first.to_s.start_with?("-") || ARGV.empty? ? File.jo
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [APP]
 if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
   warn "building #{APP} ..."
-  system(File.join(ROOT, "bin/facet"), "build", APP, "-o", BIN, chdir: ROOT) || abort("build failed")
+  system(File.join(ROOT, "bin/rusp"), "build", APP, "-o", BIN, chdir: ROOT) || abort("build failed")
 end
 
-BASE = (ENV["FACET_TEST_PORT"] || (8300 + rand(60))).to_i
+BASE = (ENV["RUSP_TEST_PORT"] || (8300 + rand(60))).to_i
 SECRET = "k" * 64
 
-# HKDF + AES-256-GCM as Facet does it (test/http_feature_test.rb checks
+# HKDF + AES-256-GCM as Rusp does it (test/http_feature_test.rb checks
 # the two agree): lets a test forge the cookies an attacker would.
 module Forge
   def self.key(secret)
-    OpenSSL::KDF.hkdf(secret, salt: "facet key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
+    OpenSSL::KDF.hkdf(secret, salt: "rusp key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
   end
 
   def self.session(secret, data)
     c = OpenSSL::Cipher.new("aes-256-gcm").encrypt
     c.key = key(secret)
     iv = c.random_iv
-    c.auth_data = "cookie:_facet_session"
+    c.auth_data = "cookie:_rusp_session"
     ct = c.update(JSON.generate({ "v" => JSON.generate(data) })) + c.final
     [ct, iv, c.auth_tag].map { |x| Base64.urlsafe_encode64(x, padding: false) }.join(".")
   end
@@ -55,10 +55,10 @@ module Servers
     return @running[key] if @running[key]
     port = @next
     @next += 1
-    dir = Dir.mktmpdir("facet-sec")
+    dir = Dir.mktmpdir("rusp-sec")
     @dirs << dir
     log = File.join(dir, "server.log")
-    full = { "PORT" => port.to_s, "FACET_WORKERS" => "1", "FACET_ENV" => nil, "SECRET_KEY_BASE" => nil }.merge(env)
+    full = { "PORT" => port.to_s, "RUSP_WORKERS" => "1", "RUSP_ENV" => nil, "SECRET_KEY_BASE" => nil }.merge(env)
     pid = Process.spawn(full, [BIN, BIN], out: log, err: log, chdir: dir)
     @pids ||= []
     @pids << pid
@@ -92,7 +92,7 @@ Minitest.after_run { Servers.stop }
 
 module Http
   def default_env
-    { "FACET_ENV" => "production", "SECRET_KEY_BASE" => SECRET }
+    { "RUSP_ENV" => "production", "SECRET_KEY_BASE" => SECRET }
   end
 
   def port(env = default_env)
@@ -137,30 +137,30 @@ end
 class SecretTest < Minitest::Test
   include Http
 
-  # Without SECRET_KEY_BASE and FACET_ENV, Facet used to sign and encrypt
-  # with the public "facet-development-secret-change-me": anyone could
+  # Without SECRET_KEY_BASE and RUSP_ENV, Rusp used to sign and encrypt
+  # with the public "rusp-development-secret-change-me": anyone could
   # forge a session. Now that deployment gets a random secret per boot.
   def test_no_public_fallback_secret_when_env_is_unset
-    env = { "FACET_ENV" => nil, "SECRET_KEY_BASE" => nil }
-    forged = Forge.session("facet-development-secret-change-me", { "user_id" => "1" })
-    r = get("/whoami", { "Cookie" => "_facet_session=#{forged}" }, env)
+    env = { "RUSP_ENV" => nil, "SECRET_KEY_BASE" => nil }
+    forged = Forge.session("rusp-development-secret-change-me", { "user_id" => "1" })
+    r = get("/whoami", { "Cookie" => "_rusp_session=#{forged}" }, env)
     assert_equal "user=", r.body
     # ... and the secret it uses is one secret for all its workers
     login = get("/login?id=7", {}, env)
-    c = cookie_value(login, "_facet_session")
+    c = cookie_value(login, "_rusp_session")
     refute_nil c
-    assert_equal "user=7", get("/whoami", { "Cookie" => "_facet_session=#{c}" }, env).body
+    assert_equal "user=7", get("/whoami", { "Cookie" => "_rusp_session=#{c}" }, env).body
   end
 
   def test_staging_like_env_without_secret_is_not_forgeable
-    env = { "FACET_ENV" => "staging", "SECRET_KEY_BASE" => nil }
-    forged = Forge.session("facet-development-secret-change-me", { "user_id" => "1" })
-    assert_equal "user=", get("/whoami", { "Cookie" => "_facet_session=#{forged}" }, env).body
+    env = { "RUSP_ENV" => "staging", "SECRET_KEY_BASE" => nil }
+    forged = Forge.session("rusp-development-secret-change-me", { "user_id" => "1" })
+    assert_equal "user=", get("/whoami", { "Cookie" => "_rusp_session=#{forged}" }, env).body
   end
 
   def test_configured_secret_still_works
     forged = Forge.session(SECRET, { "user_id" => "42" })
-    assert_equal "user=42", get("/whoami", { "Cookie" => "_facet_session=#{forged}" }).body
+    assert_equal "user=42", get("/whoami", { "Cookie" => "_rusp_session=#{forged}" }).body
   end
 end
 
@@ -237,7 +237,7 @@ class WebSocketOriginTest < Minitest::Test
   end
 
   def test_listed_origins_are_accepted
-    env = default_env.merge("FACET_CABLE_ORIGINS" => "https://app.example.com")
+    env = default_env.merge("RUSP_CABLE_ORIGINS" => "https://app.example.com")
     r = raw("GET /cable HTTP/1.1\r\nHost: api.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example.com\r\n\r\n", env, 1.5)
     assert_match(/\AHTTP\/1.1 101/, r)
@@ -286,7 +286,7 @@ class CsrfDefaultTest < Minitest::Test
   def test_a_valid_token_passes
     secret_session = Forge.session(SECRET, { "_csrf_token" => "tok123" })
     body = "authenticity_token=tok123"
-    r = raw("POST /forms HTTP/1.1\r\nHost: a\r\nConnection: close\r\nCookie: _facet_session=#{secret_session}\r\n" \
+    r = raw("POST /forms HTTP/1.1\r\nHost: a\r\nConnection: close\r\nCookie: _rusp_session=#{secret_session}\r\n" \
             "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
     assert_match(/\AHTTP\/1.1 200/, r)
   end
@@ -364,10 +364,10 @@ class SecureHeadersTest < Minitest::Test
   end
 
   def test_force_ssl_adds_hsts_and_secure_session_cookies
-    env = default_env.merge("FACET_FORCE_SSL" => "1")
+    env = default_env.merge("RUSP_FORCE_SSL" => "1")
     r = get("/login?id=1", {}, env)
     assert_match(/max-age=63072000/, r["strict-transport-security"])
-    assert_match(/; Secure/, Array(r.get_fields("set-cookie")).grep(/_facet_session/).first)
+    assert_match(/; Secure/, Array(r.get_fields("set-cookie")).grep(/_rusp_session/).first)
   end
 
   def test_csp_dsl_and_nonce
@@ -404,9 +404,9 @@ class SlowClientTest < Minitest::Test
   include Http
 
   # Slowloris: one header byte every few seconds reset the idle timer
-  # forever; a head must now be complete FACET_HEADER_TOTAL_MS after it began.
+  # forever; a head must now be complete RUSP_HEADER_TOTAL_MS after it began.
   def test_a_head_that_never_completes_is_cut_off
-    env = default_env.merge("FACET_HEADER_TIMEOUT_MS" => "1500", "FACET_HEADER_TOTAL_MS" => "2000")
+    env = default_env.merge("RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_HEADER_TOTAL_MS" => "2000")
     s = TCPSocket.new("127.0.0.1", port(env))
     s.write("GET /ping HTTP/1.1\r\n")
     t0 = Time.now
@@ -442,7 +442,7 @@ class CableLimitsTest < Minitest::Test
 
   # Endless distinct subscriptions on one socket grew memory without bound.
   def test_subscriptions_per_connection_are_capped
-    env = default_env.merge("FACET_CABLE_MAX_SUBSCRIPTIONS" => "3")
+    env = default_env.merge("RUSP_CABLE_MAX_SUBSCRIPTIONS" => "3")
     s = TCPSocket.new("127.0.0.1", port(env))
     s.write("GET /cable HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")

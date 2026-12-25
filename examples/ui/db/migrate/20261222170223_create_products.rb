@@ -1,4 +1,4 @@
-Facet.migration 20261222170223, "create products" do
+Rusp.migration 20261222170223, "create products" do
   create_table :products do |t|
     t.string :name
     t.float :price

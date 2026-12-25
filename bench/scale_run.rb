@@ -1,20 +1,20 @@
 # Extreme-concurrency benchmark: WebSocket fan-out, idle sockets, many
 # channels and HTTP keep-alive with 10k to 500k connections, against
-# Facet and the same rivals as bench/ws_run.rb. One invocation is one
+# Rusp and the same rivals as bench/ws_run.rb. One invocation is one
 # step (one scenario at one N); results are appended to
 # bench/scale_results.jsonl and bench/scale_results.md is rebuilt from it.
 #
 #   bench/lock.sh run ruby bench/scale_run.rb fanout 10000
-#   bench/lock.sh run ruby bench/scale_run.rb idle 100000 -only Facet,C
+#   bench/lock.sh run ruby bench/scale_run.rb idle 100000 -only Rusp,C
 #   bench/lock.sh run ruby bench/scale_run.rb channels 50000 -channels 500
-#   bench/lock.sh run ruby bench/scale_run.rb http 50000 -only Facet
+#   bench/lock.sh run ruby bench/scale_run.rb http 50000 -only Rusp
 #   ruby bench/scale_run.rb plan 500000        # dry run: limits and the memory it would take
 #   ruby bench/scale_run.rb report             # rebuild the .md from the .jsonl
 #
 # Options (flags or environment):
 #   -only A,B        servers whose name contains A or B
 #   (each server on its own single port, as written: the rivals are run
-#    unmodified; Facet on PORT=44100. Beyond one source address's
+#    unmodified; Rusp on PORT=44100. Beyond one source address's
 #    ephemeral range, clients spread over the lo0 aliases instead.)
 #   -src 127.0.0.2-9 client source addresses (lo0 aliases); "" = kernel's choice
 #   -lports 20000-43999  client local ports bound explicitly with SO_REUSEPORT,
@@ -48,8 +48,8 @@ end
 
 SCENARIO = ARGV[0].to_s
 N = ARGV[1].to_i
-FACET_PORT = opt("facet_port", "44100").to_i
-$sport = FACET_PORT # the port of the server being measured
+RUSP_PORT = opt("rusp_port", "44100").to_i
+$sport = RUSP_PORT # the port of the server being measured
 SRC = opt("src", "127.0.0.2-9")
 LPORTS = opt("lports", "20000-43999")
 DUR = opt("dur", "10").to_f
@@ -65,12 +65,12 @@ BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 # many-channel scenario is "not supported as written".
 SERVERS = [
   # A fixed pool of 8 workers (on-demand workers would fork them under load).
-  { name: "Facet", port: FACET_PORT, rooms: true, cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
-    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8" } },
-  # The rivals send no heartbeat; Facet speaks Action Cable's (a ping to
+  { name: "Rusp", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
+    env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8" } },
+  # The rivals send no heartbeat; Rusp speaks Action Cable's (a ping to
   # every socket every 3 s). The same build with it off:
-  { name: "Facet-noping", port: FACET_PORT, rooms: true, cmd: [File.join(ROOT, opt("facet_bin", "build/wsbench"))],
-    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_CABLE_PING_MS" => "0" } },
+  { name: "Rusp-noping", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
+    env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_CABLE_PING_MS" => "0" } },
   { name: "C", port: 7315, cmd: [File.join(BIN, "c-ws")], env: { "PORT" => "7315" } },
   { name: "Rust", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
   { name: "Go", port: 7311, cmd: [File.join(BIN, "ws-go")] },
@@ -84,12 +84,12 @@ SERVERS = [
 # The HTTP scenario: the hello-world servers of bench/run.rb, "/" (13-byte text).
 PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 HTTP_SERVERS = [
-  { name: "Facet", port: FACET_PORT, cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
-    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  { name: "Rusp", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+    env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   # The same with elastic workers off (every worker accepts; no idle
   # connections passed between workers).
-  { name: "Facet-static", port: FACET_PORT, cmd: [File.join(ROOT, opt("facet_hello_bin", "build/hello"))],
-    env: { "PORT" => FACET_PORT.to_s, "FACET_WORKERS" => "8", "FACET_ELASTIC" => "0", "FACET_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  { name: "Rusp-static", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+    env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_ELASTIC" => "0", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   { name: "C", port: 3001, cmd: [File.join(BIN, "c-kqueue")] },
   { name: "Rust", port: 3004, cmd: [File.join(BIN, "rust-actix")] },
   { name: "Go", port: 3003, cmd: [File.join(BIN, "go-fasthttp")] },

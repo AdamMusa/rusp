@@ -1,5 +1,5 @@
-class UserMailer < Facet::Mailer
-  default from: "hello@facet.test"
+class UserMailer < Rusp::Mailer
+  default from: "hello@rusp.test"
 
   def welcome(name, email)
     @name = name

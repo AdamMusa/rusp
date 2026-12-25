@@ -1,0 +1,5831 @@
+# The `rusp` command: project generator, code generators and build tool.
+# It is itself a Spinel program (see cli/build.sh), so it ships as one
+# native binary too.
+#
+#   rusp new blog
+#   rusp generate scaffold Post title:string body:text published:boolean
+#   rusp generate model Comment post:references body:text
+#   rusp generate controller Pages home about
+#   rusp build            # -> bin/<app>, one self-contained executable
+#   rusp server           # build, then run in development mode
+#   rusp test             # compile and run test/**/*_test.rb
+#   rusp routes | rusp db:migrate | rusp db:rollback | rusp doctor
+#   rusp help COMMAND     # every command
+require_relative "config"
+require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
+require_relative "../lib/rusp/crypto/digest"
+require_relative "../lib/rusp/server/native"
+require_relative "../lib/rusp/crypto/credentials"
+require_relative "../lib/rusp/telemetry/events"
+
+module RuspCLI
+  CONTENT_TYPES = {
+    ".css" => "text/css; charset=utf-8", ".js" => "text/javascript; charset=utf-8",
+    ".html" => "text/html; charset=utf-8", ".txt" => "text/plain; charset=utf-8",
+    ".json" => "application/json", ".svg" => "image/svg+xml", ".png" => "image/png",
+    ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif",
+    ".ico" => "image/x-icon", ".webp" => "image/webp", ".woff2" => "font/woff2",
+    ".map" => "application/json", ".xml" => "application/xml", ".pdf" => "application/pdf",
+    ".mp3" => "audio/mpeg", ".mp4" => "video/mp4", ".webm" => "video/webm", ".woff" => "font/woff",
+    ".avif" => "image/avif", ".wasm" => "application/wasm", ".mjs" => "text/javascript; charset=utf-8"
+  }
+
+  def self.say(msg)
+    puts msg
+    $stdout.flush
+  end
+
+  def self.die(msg)
+    $stderr.puts "rusp: #{msg}"
+    exit(1)
+  end
+
+  def self.write(path, content, force: false)
+    if File.exist?(path) && !force
+      say "   identical  #{path}" if File.read(path) == content
+      say "        skip  #{path} (exists)" unless File.read(path) == content
+      return
+    end
+    mkdir_p(File.dirname(path))
+    File.write(path, content)
+    say "      create  #{path}"
+  end
+
+  def self.mkdir_p(dir)
+    return if dir.empty? || dir == "." || Dir.exist?(dir)
+    mkdir_p(File.dirname(dir))
+    Dir.mkdir(dir)
+  end
+
+  # ---- names -------------------------------------------------------------------
+
+  def self.underscore(s)
+    s.gsub(/([a-z\d])([A-Z])/, "\\1_\\2").gsub("::", "/").downcase
+  end
+
+  def self.camelize(s)
+    s.split("/").map { |p| p.split("_").map(&:capitalize).join }.join("::")
+  end
+
+  IRREGULAR = { "person" => "people", "man" => "men", "woman" => "women", "child" => "children", "mouse" => "mice",
+                "ox" => "oxen", "shelf" => "shelves", "leaf" => "leaves", "half" => "halves", "wolf" => "wolves",
+                "knife" => "knives", "life" => "lives", "wife" => "wives", "thief" => "thieves", "status" => "statuses",
+                "bus" => "buses", "alias" => "aliases", "quiz" => "quizzes", "index" => "indices", "matrix" => "matrices",
+                "vertex" => "vertices", "datum" => "data", "medium" => "media", "analysis" => "analyses", "crisis" => "crises" }
+
+  def self.pluralize(w)
+    i = w.rindex("_")
+    last = i ? w[(i + 1)..].to_s : w
+    head = i ? w[0, i + 1].to_s : ""
+    IRREGULAR.each { |s, p| return head + p if last == s }
+    IRREGULAR.each { |_s, p| return w if last == p }
+    if w.end_with?("y") && !"aeiou".include?(w[w.length - 2].to_s) then w[0, w.length - 1] + "ies"
+    elsif w.end_with?("s") then w
+    elsif w.end_with?("x") || w.end_with?("ch") || w.end_with?("sh") then w + "es"
+    else w + "s"
+    end
+  end
+
+  def self.humanize(s)
+    s.delete_suffix("_id").tr("_", " ").capitalize
+  end
+
+  # ---- ERB -> Ruby -------------------------------------------------------------
+
+  # Block helpers whose `do ... end` body is captured from the output buffer:
+  # `<%= render "card" do %>`, `<% content_for :title do %>`, `<% cache @post do %>`.
+  # The compiler passes the buffer (`__o`) as the first argument.
+  BLOCK_HELPERS = {
+    "render" => "view_render_block", "content_for" => "content_for_block", "cache" => "cache_block",
+    "turbo_frame_tag" => "turbo_frame_tag_block", "link_to" => "link_to_block",
+    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block"
+  }
+  # Per model, what a streamed template loop may read (compile_attributes
+  # fills it, stream_views reads it): "Model|col:slot:bool;...|assoc:Target;...".
+  STREAM_FACTS = [""]
+  # The C functions of compiled streamed rows (stream_loop), for build/views.rb.
+  STREAM_ROWS = [""]
+  # The column-list constants of the streamed loops (RuspRows::RS<k>_*).
+  STREAM_CONSTS = [""]
+  # Per compiled row, how many loop invariants it takes (stream_loop).
+  STREAM_ROW_ARGS = [""]
+  # The next relation site number (gen_relation_sites).
+  RELATION_SITES = [0]
+  # Of those, the ones that make sense in a non-output tag (`<% ... do %>`).
+  STATEMENT_BLOCK_HELPERS = %w[content_for cache slot]
+  RUBY_WORDS = %w[if unless else elsif end do while until for in and or not then case when begin rescue ensure
+                  return yield self nil true false def class module super next break redo retry defined? alias undef
+                  __o __content locals local_assigns]
+  # Render options that are never partial locals.
+  RENDER_OPTIONS = %w[partial collection locals object as layout status content_type json html plain body location
+                      spacer_template formats template cached target targets method]
+
+  # Rewrites one Ruby snippet from a template, outside string literals:
+  #   render ...        -> view_render ...   (partials with locals, collections, components)
+  #   yield / yield :x  -> layout content / rusp_yield(:x)   (content_for, slots)
+  #   t(".key")         -> t("posts.index.key")               (lazy lookup, resolved now)
+  #   tag(:br)          -> rusp_tag_legacy(:br)              (tag.div stays the builder)
+  # and collects the bare identifiers it reads (for partial locals).
+  def self.rewrite_code(code, kind, scope, idents)
+    out = +""
+    i = 0
+    n = code.length
+    while i < n
+      c = code[i].to_s
+      if c == "\"" || c == "'"
+        j = i + 1
+        while j < n && code[j].to_s != c
+          j += 1 if code[j].to_s == "\\"
+          j += 1
+        end
+        out << code[i, j - i + 1].to_s
+        i = j + 1
+      elsif c.match?(/[a-z_]/)
+        j = i
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        j += 1 if j < n && (code[j].to_s == "?" || code[j].to_s == "!") && code[j + 1].to_s != "="
+        word = code[i, j - i].to_s
+        prev = i > 0 ? code[i - 1].to_s : ""
+        rest = code[j, n - j].to_s
+        bare = !prev.match?(/[\w.@$:]/) && !(rest.start_with?(":") && !rest.start_with?("::"))
+        if !bare
+          out << word
+        elsif word == "render"
+          out << "view_render"
+        elsif word == "yield"
+          if rest.match?(/\A\s*[(:]/)
+            out << "rusp_yield"
+          elsif kind == "layout"
+            out << "Rusp.raw(__content)"
+          else
+            out << "rusp_yield(nil)"
+          end
+        elsif word == "t" && !scope.empty? && (m = rest.match(/\A(\(\s*|\s+)(["'])\./))
+          out << "t" << m[1].to_s << m[2].to_s << scope << "."
+          j += m[0].to_s.length
+        elsif word == "tag" && rest.match?(/\A(\(\s*|\s+):\w/)
+          out << "rusp_tag_legacy"
+        else
+          out << word
+          idents << word unless rest.start_with?("(") || idents.include?(word)
+        end
+        i = j
+      elsif c == "@" || c == "$" || c == ":"
+        # an ivar, global or symbol: copy its name as is
+        j = i + 1
+        j += 1 if c == ":" && code[j].to_s == ":"
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        out << code[i, j - i].to_s
+        i = j
+      elsif c == "#"
+        out << code[i, n - i].to_s # a comment to the end of the snippet
+        i = n
+      else
+        out << c
+        i += 1
+      end
+    end
+    out
+  end
+
+  # Compiles one template to the body of a method that appends to `__o`.
+  # Rails semantics: <%= %> escapes (unless the value is SafeString),
+  # <%== %> does not, <%# %> is a comment, -%> eats the newline after it.
+  # `<%= helper ... do |f| %>` becomes `helper(__o, ...) do |f|`, so block
+  # helpers (form_with) write straight into the buffer. `kind` is one of
+  # view, layout, partial, live, component; text templates (`.text.erb`)
+  # do not escape.
+  def self.compile_erb(src, path, kind = "view", scope = "", text = false, idents = [])
+    out = +""
+    pos = 0
+    n = src.length
+    lineno = 1
+    while pos < n
+      open_at = src.index("<%", pos)
+      text_part = open_at ? src[pos, open_at - pos] : src[pos..]
+      text_part = text_part.to_s
+      out << "    __o << #{text_part.dump}\n" unless text_part.empty?
+      lineno += text_part.count("\n")
+      break unless open_at
+      close_at = src.index("%>", open_at + 2)
+      die("#{path}:#{lineno}: unclosed <%") unless close_at
+      tag = src[open_at + 2, close_at - open_at - 2].to_s
+      trim = tag.end_with?("-")
+      tag = tag[0, tag.length - 1] if trim
+      tag_line = lineno
+      lineno += tag.count("\n")
+      if tag.start_with?("#")
+        # comment
+      elsif tag.start_with?("==")
+        out << "    __o << (#{rewrite_code(tag[2..].to_s.strip, kind, scope, idents)}).to_s\n"
+      elsif tag.start_with?("=")
+        code = tag[1..].to_s.strip
+        block = compile_block_helper(code, kind, scope, idents, path, tag_line, false)
+        if !block.empty?
+          out << block
+        elsif code == "yield" && kind == "layout"
+          out << "    __o << __content\n"
+        elsif text
+          out << "    __o << (#{rewrite_code(code, kind, scope, idents)}).to_s\n"
+        else
+          # (parenthesized: `f.label :name` is a command call, which Ruby
+          # takes only as a call's sole argument)
+          out << "    Rusp.out_into(__o, (#{rewrite_code(code, kind, scope, idents)}))\n"
+        end
+      else
+        code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
+        block = compile_block_helper(code, kind, scope, idents, path, tag_line, true)
+        out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
+      end
+      pos = close_at + 2
+      pos += 1 if trim && src[pos] == "\n"
+      pos += 2 if trim && src[pos, 2] == "\r\n"
+    end
+    out
+  end
+
+  # `helper args do |x|` / `recv.helper(args) do |x|` -> a call that gets the
+  # output buffer first. Answers "" when `code` is not such a block call.
+  def self.compile_block_helper(code, kind, scope, idents, path, line, statement)
+    m = code.match(/\A(?:([a-z_]\w*)\.)?([a-z_]\w*[?!]?)(.*?)\s+do\s*(\|[^|]*\|)?\z/m)
+    return "" unless m
+    recv = m[1].to_s
+    name = m[2].to_s
+    args = m[3].to_s.strip
+    if args.start_with?("(") && args.end_with?(")") && args.count("(") == 1
+      args = args[1, args.length - 2].to_s.strip
+    end
+    params = m[4].to_s
+    if statement
+      return "" unless recv.empty? && STATEMENT_BLOCK_HELPERS.include?(name)
+    end
+    args = rewrite_code(args, kind, scope, idents)
+    if name == "cache" && recv.empty?
+      # the template and line make two `cache @post` blocks distinct
+      site = "#{path.delete_prefix("app/")}:#{line}"
+      return "    cache_block(__o, #{site.dump}#{args.empty? ? "" : ", " + args}) do #{params}\n"
+    end
+    call = if recv == "tag" then "tag_block(__o, :#{name}#{args.empty? ? "" : ", " + args})"
+           elsif !recv.empty? then "#{recv}.#{name}(__o#{args.empty? ? "" : ", " + args})"
+           else "#{BLOCK_HELPERS[name] || name}(__o#{args.empty? ? "" : ", " + args})"
+           end
+    "    #{call} do #{params}\n"
+  end
+
+  def self.method_suffix(name)
+    name.gsub(/[^a-zA-Z0-9]/, "_")
+  end
+
+  # Every key any `render`, `locals:`, turbo stream or broadcast call in the
+  # app passes, so partials can read them as local variables.
+  def self.local_keys
+    keys = []
+    files = Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")
+    files.each do |f|
+      File.read(f).each_line do |line|
+        next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
+        line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each do |k|
+          key = k[0].to_s
+          keys << key unless keys.include?(key) || RENDER_OPTIONS.include?(key) || RUBY_WORDS.include?(key)
+        end
+        line.scan(/\bas:\s*:(\w+)/).each { |k| keys << k[0].to_s unless keys.include?(k[0].to_s) }
+      end
+    end
+    keys
+  end
+
+  # Strict locals (Rails 7.1): `<%# locals: (title:, compact: false) -%>`
+  # -> [["title", nil], ["compact", "false"]]
+  def self.declared_locals(src)
+    m = src.match(/<%#\s*locals:\s*\((.*?)\)\s*-?%>/m)
+    return [] unless m
+    m[1].to_s.split(",").map do |part|
+      kv = part.split(":", 2)
+      d = kv[1].to_s.strip
+      [kv[0].to_s.strip, d.empty? ? nil : d]
+    end.select { |kv| !kv[0].to_s.empty? }
+  end
+
+  # app/views/**.{html,text,turbo_stream}.erb -> build/views.rb. Every
+  # template becomes a method on Rusp::Controller; the build also writes the
+  # dispatch methods (`rusp_view`, `rusp_partial`, `rusp_layout`) as plain
+  # `case` statements over the template names.
+  def self.compile_views
+    files = Dir.glob("app/views/**/*.erb").sort
+    keys = local_keys
+    code = +"# Generated by `rusp build` from app/views. Do not edit.\n"
+    code << "class Rusp::Controller\n"
+    regs = []
+    views = []
+    partials = []
+    layouts = []
+    nslots = 0
+    files.each do |f|
+      rel = f.delete_prefix("app/views/")
+      format = "html"
+      if rel.end_with?(".html.erb")
+        rel = rel.delete_suffix(".html.erb")
+      elsif rel.end_with?(".text.erb")
+        rel = rel.delete_suffix(".text.erb")
+        format = "text"
+      elsif rel.end_with?(".turbo_stream.erb")
+        rel = rel.delete_suffix(".turbo_stream.erb")
+        format = "turbo_stream"
+      else
+        next
+      end
+      dir = File.dirname(rel)
+      base = File.basename(rel)
+      suffix = format == "html" ? "" : "." + format
+      prefix = format == "html" ? "" : format == "text" ? "t" : "s"
+      src = File.read(f)
+      text = format == "text"
+      if dir == "layouts"
+        body = compile_erb(src, f, "layout", "layouts." + base, text)
+        m = "__l#{prefix}_" + method_suffix(base)
+        code << "  #: (String, String) -> String\n  def #{m}(__o, __content)\n    __s0 = Rusp.view_begin(__o, #{nslots})\n#{body}" \
+                "    Rusp.view_end(__o, #{nslots}, __s0)\n    __o\n  end\n\n"
+        nslots += 1
+        regs << "Rusp::LAYOUTS[#{(base + suffix).dump}] = :#{m}"
+        layouts << [base + suffix, m]
+      elsif base.start_with?("_")
+        local = method_suffix(base[1..].to_s)
+        key = (dir == "." ? "" : dir + "/") + base[1..].to_s
+        idents = []
+        body = compile_erb(src, f, "partial", key.tr("/", "."), text, idents)
+        m = "__p#{prefix}_" + method_suffix(key)
+        pro = +""
+        declared = declared_locals(src)
+        declared.each do |kv|
+          next if kv[0] == local
+          default = kv[1].nil? ? "nil" : kv[1].to_s
+          pro << "    #{kv[0]} = locals && locals.key?(:#{kv[0]}) ? locals[:#{kv[0]}] : #{default}\n"
+        end
+        counters = idents.select { |w| w.end_with?("_counter") }
+        (keys + counters).each do |k|
+          next if k == local || !idents.include?(k) || declared.any? { |kv| kv[0] == k }
+          pro << "    #{k} = locals ? locals[:#{k}] : nil\n"
+        end
+        pro << "    local_assigns = locals\n" if src.include?("local_assigns")
+        code << "  #: (String, untyped, ?untyped) -> String\n  def #{m}(__o, #{local}, locals = nil)\n#{pro}#{body}    __o\n  end\n\n"
+        regs << "Rusp::PARTIALS[#{(key + suffix).dump}] = :#{m}"
+        partials << [key + suffix, m]
+      else
+        body = compile_erb(src, f, "view", rel.tr("/", "."), text)
+        m = "__v#{prefix}_" + method_suffix(rel)
+        code << "  #: (String) -> String\n  def #{m}(__o)\n    __s0 = Rusp.view_begin(__o, #{nslots})\n#{body}" \
+                "    Rusp.view_end(__o, #{nslots}, __s0)\n    __o\n  end\n\n"
+        nslots += 1
+        regs << "Rusp::VIEWS[#{(rel + suffix).dump}] = :#{m}"
+        views << [rel + suffix, m]
+      end
+    end
+    # The output buffer is pinned to String: a buffer the compiler cannot
+    # prove is a String would make every `__o << "..."` a dynamic dispatch.
+    code << "  #: (String, String) -> String\n"
+    code << dispatch_method("rusp_view", "name, __o", views, "(__o)", "missing template \#{name} (app/views/\#{name}.html.erb)")
+    code << "  #: (String, String, untyped, untyped) -> String\n"
+    code << dispatch_method("rusp_partial", "name, __o, obj, locals", partials, "(__o, obj, locals)",
+                            "missing partial \#{name} (app/views/<dir>/_<name>.html.erb)")
+    code << "  #: (String, String, String) -> String\n"
+    code << dispatch_method("rusp_layout", "name, __o, content", layouts, "(__o, content)", "missing layout \#{name}")
+    [["rusp_view?", views], ["rusp_partial?", partials], ["rusp_layout?", layouts]].each do |pair|
+      list = pair[1]
+      code << "  def #{pair[0]}(name)\n"
+      code << (list.empty? ? "    false\n" : "    case name\n    when #{list.map { |v| v[0].dump }.join(", ")} then true\n    else false\n    end\n")
+      code << "  end\n\n"
+    end
+    # name -> Symbol for every local a partial can receive (see
+    # Rusp::Controller#rusp_local_key): no String#to_sym at run time.
+    lnames = keys.dup
+    partials.each do |pv|
+      b = File.basename(pv[0].split(".").first.to_s)
+      [b, b + "_counter"].each { |n| lnames << n unless lnames.include?(n) }
+    end
+    files.each do |f|
+      declared_locals(File.read(f)).each { |kv| lnames << kv[0] unless lnames.include?(kv[0]) }
+    end
+    # every name can carry a collection's counter (`render @words, as: :word`
+    # -> word_counter)
+    lnames.dup.each do |n|
+      c = n + "_counter"
+      lnames << c unless n.end_with?("_counter") || lnames.include?(c)
+    end
+    lnames = lnames.select { |n| n.match?(/\A[a-z_][a-zA-Z0-9_]*\z/) }
+    code << "  def rusp_local_key(name)\n"
+    if lnames.empty?
+      code << "    nil\n"
+    else
+      code << "    case name\n"
+      lnames.each { |n| code << "    when #{n.dump} then :#{n}\n" }
+      code << "    else nil\n    end\n"
+    end
+    code << "  end\n\n"
+    code << "end\n\n" << regs.join("\n") << "\n"
+    code << "Rusp.view_slots(#{nslots})\n"
+    File.write("build/views.rb", code)
+    files.size
+  end
+
+  # ---- streamed template loops ------------------------------------------------
+
+  # Method names a model may inherit from code other than its own file
+  # (ApplicationRecord, abstract models, concerns): a column or association
+  # reader of that name is not streamed.
+  def self.stream_banned_names
+    out = gen_strings
+    files = Dir.glob("app/models/concerns/**/*.rb") + Dir.glob("app/models/**/*.rb").select do |f|
+      src = File.read(f)
+      f.end_with?("application_record.rb") || src.match?(/self\.abstract_class\s*=\s*true/) || src.match?(/^\s*primary_abstract_class\b/)
+    end
+    files.each do |f|
+      File.read(f).scan(/^\s*def\s+([a-z_]\w*[?!]?)/).each { |x| out << x[0].to_s unless out.include?(x[0].to_s) }
+    end
+    out
+  end
+
+  # build/views.rb, after compile_attributes: each display-only loop of a
+  # view over an instance variable,
+  #
+  #   <% @messages.each do |m| %> ... <%= m.body %> <%= m.user.name %> ... <% end %>
+  #
+  # whose body only writes text and expressions that read the loop
+  # variable's columns (m.body) and the columns of its belongs_to
+  # associations (m.user.name), gets a streamed twin: when the variable
+  # holds a relation of the one model that has all those readers, and the
+  # relation can be streamed (Rusp::RowStream.open: its belongs_to are
+  # joined, nothing runs on load, ...), the cells go straight from the
+  # statement into the page with no record. Otherwise the loop runs as
+  # written. Readers a model defines itself, typed/enum/serialized columns
+  # and anything inherited from elsewhere are never streamed; neither is a
+  # variable the templates or helpers use anywhere else.
+  def self.stream_views
+    STREAM_ROWS.clear
+    STREAM_ROW_ARGS.clear
+    STREAM_CONSTS.clear
+    return 0 unless File.exist?("build/views.rb") && !STREAM_FACTS.empty?
+    src = File.read("build/views.rb")
+    lines = src.lines
+    helpers = Dir.glob("app/helpers/**/*.rb").map { |f| File.read(f) }.join("\n")
+    out = +""
+    n = 0
+    i = 0
+    in_view = false
+    while i < lines.size
+      line = lines[i]
+      in_view = line.start_with?("  def __v_") if line.start_with?("  def ")
+      m = in_view ? line.match(/\A    @(\w+)\.each do \|([a-z_]\w*)\|\n\z/) : nil
+      if m
+        ivar = m[1].to_s
+        var = m[2].to_s
+        j = i + 1
+        j += 1 while j < lines.size && lines[j] != "    end\n" && !lines[j].start_with?("  def ")
+        body = j < lines.size && lines[j] == "    end\n" ? lines[i + 1, j - i - 1] : nil
+        uses = src.scan(/@#{ivar}\b/).size
+        twin = body && uses == 1 && !helpers.match?(/@#{ivar}\b/) ? stream_loop(ivar, var, body, n) : ""
+        unless twin.empty?
+          out << twin
+          out << line
+          (i + 1..j).each { |k| out << lines[k] }
+          out << "    end\n"
+          n += 1
+          i = j + 1
+          next
+        end
+      end
+      out << line
+      i += 1
+    end
+    if STREAM_ROWS.empty? && !STREAM_CONSTS.empty?
+      mod = +"# Streamed rows (`rusp build`, stream_loop).\nmodule RuspRows\n"
+      STREAM_CONSTS.each { |c| mod << c }
+      mod << "end\n\n"
+      out = mod + out
+    end
+    unless STREAM_ROWS.empty?
+      # the compiled rows: C functions over Rusp's SQLite and buffer helpers
+      mod = +"# Compiled streamed rows (`rusp build`, stream_loop).\nmodule RuspRows\n"
+      STREAM_CONSTS.each { |c| mod << c }
+      mod << "  ffi_source <<~'C'\n"
+      mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *rusp_out_handle(const char *dst);\n    extern char *rusp_out_at(void *h);\n"
+      mod << "    extern char *rusp_out_need(void *h, char *w, long more);\n    extern void rusp_out_done(void *h, char *end);\n"
+      mod << "    extern char *rusp_row_cell(void *h, char *w, long st, int col);\n    extern char *rusp_row_slice(void *h, char *w, long st, int col, long a, long b);\n"
+      mod << "    extern int rusp_row_has(long st, int idcol);\n    extern char *rusp_out_str(void *h, char *w, const char *s);\n    #endif\n"
+      STREAM_ROWS.each { |f| f.each_line { |fl| mod << "    " << fl } }
+      mod << "  C\n"
+      STREAM_ROWS.each_index { |k| mod << "  ffi_func :rusp_row_#{k}, [:ptr, :long#{", :ptr" * STREAM_ROW_ARGS[k].to_i}], :long\n" }
+      mod << "end\n\n"
+      out = mod + out
+    end
+    File.write("build/views.rb", out) if n > 0
+    n
+  end
+
+  # The streamed twin of one loop (up to and including the `else` before
+  # the loop as written), or "" when the loop cannot be streamed.
+  def self.stream_loop(ivar, var, body, k)
+    # what the body reads: "col" or "assoc.col"
+    reads = gen_strings
+    exprs = gen_strings
+    body.each do |l|
+      next if l.start_with?("    __o << \"") && l.end_with?("\"\n")
+      em = l.match(/\A    Rusp\.out_into\(__o, \((.*)\)\)\n\z/)
+      return "" unless em
+      e = em[1].to_s
+      return "" if e.match?(/["'`%#|\\]/) || e.match?(/\bdo\b/)
+      return "" unless stream_scan(e, var, reads, nil, "", gen_typed_table, "")
+      exprs << e
+    end
+    return "" if reads.empty?
+    # the one model with every reader
+    found = gen_strings
+    STREAM_FACTS.each do |f|
+      m = f.split("|", -1)[0].to_s
+      ok = true
+      reads.each { |r| ok = false if stream_slot(m, r).empty? }
+      found << m if ok
+    end
+    return "" unless found.size == 1
+    model = found[0].to_s
+    # the columns to select: the model's own (in slot order), then per
+    # association its id and the columns read; pos: read -> [position, bool, association index]
+    assocs = gen_strings
+    reads.each do |r|
+      d = r.index(".")
+      assocs << r[0, d].to_s if d && !assocs.include?(r[0, d].to_s)
+    end
+    pos = gen_typed_table
+    own = reads.select { |r| r.index(".").nil? }.map { |r| stream_slot(model, r).split(":")[0].to_i }.uniq.sort
+    reads.each do |r|
+      next if r.index(".")
+      sl = stream_slot(model, r).split(":")
+      pos[r] = [own.index(sl[0].to_i).to_s, sl[1].to_s, "-1"]
+    end
+    at = own.size
+    heads = gen_strings
+    idpos = gen_strings
+    assocs.each_with_index do |a, ai|
+      idpos << at.to_s
+      idslot = stream_slot(model, a + ".id")
+      return "" if idslot.empty?
+      list = [idslot.split(":")[0].to_i]
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sv = stream_slot(model, r).split(":")[0].to_i
+        list << sv unless list.include?(sv)
+      end
+      list = [list[0]] + list[1..].to_a.sort
+      reads.each do |r|
+        next unless r.start_with?(a + ".")
+        sl = stream_slot(model, r).split(":")
+        pos[r] = [(at + list.index(sl[0].to_i).to_i).to_s, sl[1].to_s, ai.to_s]
+      end
+      heads << "[" + list.join(", ") + "]"
+      at += list.size
+    end
+    rs = "__rs#{k}"
+    # the column lists are constants (RuspRows::RS<k>_*), made once, not per request
+    STREAM_CONSTS << "  RS#{k}_USES = #{assocs.empty? ? "[\"\"].first(0)" : "[" + assocs.map(&:dump).join(", ") + "]"}.freeze\n"
+    STREAM_CONSTS << "  RS#{k}_COLS = #{own.empty? ? "[0].first(0)" : "[" + own.join(", ") + "]"}.freeze\n"
+    STREAM_CONSTS << "  RS#{k}_HEADS = #{heads.empty? ? "[[0]].first(0)" : "[" + heads.join(", ") + "]"}.freeze\n"
+    code = +"    #{rs} = Rusp::RowStream.open(@#{ivar}, #{model.dump}, RuspRows::RS#{k}_USES, RuspRows::RS#{k}_COLS, RuspRows::RS#{k}_HEADS)\n"
+    code << "    if #{rs}\n"
+    code << "    #{rs}.each_row do |__st|\n"
+    # each piece: its generic code and, when a compiled row can write it,
+    # its C ("" when not: a boolean, an expression); a run of pieces with a
+    # cell becomes one C function (rusp_row_N), the generic code its
+    # fallback
+    gen = gen_strings
+    cpart = gen_strings
+    invs = gen_strings
+    ei = 0
+    body.each do |l|
+      if l.start_with?("    __o << \"")
+        gen << l
+        lit = stream_c_literal(l.strip.delete_prefix("__o << "))
+        n = lit[0].to_i
+        cpart << (n == 0 ? "" : "  if (!(w = rusp_out_need(h, w, #{n}))) return -1;\n  memcpy(w, \"#{lit[1]}\", #{n});\n  w += #{n};\n")
+        next
+      end
+      e = exprs[ei].to_s
+      ei += 1
+      r = e.match?(/\A#{var}\.\w+(\.\w+)?\z/) ? e.sub("#{var}.", "") : ""
+      pr = r.empty? ? nil : pos[r]
+      sm = e.match(/\A#{var}\.(\w+)\.to_s\[(\d+), *(\d+)\]\z/)
+      ps = sm ? pos[sm[1].to_s] : nil
+      if ps && ps[2].to_s == "-1" && ps[1].to_s != "1" && sm[2].to_s.size <= 9 && sm[3].to_s.size <= 9
+        # var.col.to_s[a, b]: the slice written from the cell in place
+        gen << "    __st.html_slice_into(__o, #{ps[0]}, #{sm[2]}, #{sm[3]})\n"
+        cpart << "  if (!(w = rusp_row_slice(h, w, st, #{ps[0]}, #{sm[2]}L, #{sm[3]}L))) return -1;\n"
+      elsif pr
+        if pr[1].to_s == "1"
+          gen << "    Rusp.out_into(__o, (Rusp::Record.bool_cell(#{stream_value(pr, rs)})))\n"
+          cpart << ""
+        elsif pr[2].to_s != "-1"
+          gen << "    #{rs}.html_into(__o, __st, #{pr[2]}, #{pr[0]})\n"
+          cpart << "  if (!rusp_row_has(st, #{idpos[pr[2].to_i]})) return -1;\n  if (!(w = rusp_row_cell(h, w, st, #{pr[0]}))) return -1;\n"
+        else
+          gen << "    __st.html_into(__o, #{pr[0]})\n"
+          cpart << "  if (!(w = rusp_row_cell(h, w, st, #{pr[0]}))) return -1;\n"
+        end
+      elsif (im = e.match(/\A@\w+\.(\w+)\z/)) && stream_invariant_reader?(im[1].to_s)
+        # a column of a record the loop does not change (@room.id): the
+        # same text on every row, written once into a String on the first
+        # row and copied from it (in the compiled row too)
+        iv = invs.size
+        invs << e
+        gen << "    __o << __inv#{k}_#{iv}\n"
+        cpart << "@INV#{iv}"
+      else
+        rewritten = +""
+        stream_scan(e, var, gen_strings, rewritten, model, pos, rs)
+        gen << "    Rusp.out_into(__o, (#{rewritten}))\n"
+        cpart << ""
+      end
+    end
+    unless invs.empty?
+      pre = +""
+      invs.each_index { |x| pre << "    __inv#{k}_#{x} = +\"\"\n" }
+      pre << "    __invd#{k} = false\n"
+      code = pre + code
+      first = +"    unless __invd#{k}\n"
+      invs.each_with_index { |ex, x| first << "    Rusp.out_into(__inv#{k}_#{x}, (#{ex}))\n" }
+      first << "    __invd#{k} = true\n    end\n"
+      code << first
+    end
+    i = 0
+    while i < gen.size
+      if cpart[i].to_s.empty?
+        code << gen[i].to_s
+        i += 1
+        next
+      end
+      j = i
+      cells = 0
+      while j < gen.size && !cpart[j].to_s.empty?
+        cells += 1 unless gen[j].to_s.start_with?("    __o << ")
+        j += 1
+      end
+      if cells == 0 || j - i < 2
+        (i...j).each { |x| code << gen[x].to_s }
+      else
+        fname = "rusp_row_#{STREAM_ROWS.size}"
+        used = gen_strings # the invariants this row copies: extra :ptr arguments
+        (i...j).each do |x|
+          cp = cpart[x].to_s
+          used << cp.delete_prefix("@INV") if cp.start_with?("@INV") && !used.include?(cp.delete_prefix("@INV"))
+        end
+        params = used.map { |u| ", const char *inv#{u}" }.join
+        f = +"long #{fname}(const char *dst, long st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = rusp_out_handle(dst);\n  if (!h) return -1;\n  char *w = rusp_out_at(h);\n"
+        (i...j).each do |x|
+          cp = cpart[x].to_s
+          f << (cp.start_with?("@INV") ? "  if (!(w = rusp_out_str(h, w, inv#{cp.delete_prefix("@INV")}))) return -1;\n" : cp)
+        end
+        f << "  rusp_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;#{used.map { |u| " (void)inv#{u};" }.join}\n  return -1;\n#endif\n}\n"
+        STREAM_ROWS << f
+        STREAM_ROW_ARGS << used.size.to_s
+        # (a PostgreSQL/MySQL statement's handle names its C result store:
+        # the row's cells are read there as SQLite's are)
+        code << "    if RuspRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
+        (i...j).each { |x| code << gen[x].to_s }
+        code << "    end\n"
+      end
+      i = j
+    end
+    code << "    end\n    else\n"
+    code
+  end
+
+  # A dumped literal ("...", as String#dump writes it) as the contents of
+  # a C string literal: [byte length, text]. Bytes outside printable ASCII,
+  # and " \\ ?, are written as octal escapes.
+  def self.stream_c_literal(lit)
+    bytes = [0]
+    bytes.clear
+    i = 1
+    last = lit.bytesize - 1
+    while i < last
+      c = lit.getbyte(i).to_i
+      if c == 92
+        d = lit.getbyte(i + 1).to_i
+        if d == 117 # \uXXXX or \u{X...}
+          hex = ""
+          if lit.getbyte(i + 2) == 123
+            k = i + 3
+            k += 1 while lit.getbyte(k) != 125
+            hex = lit.byteslice(i + 3, k - i - 3).to_s
+            i = k + 1
+          else
+            hex = lit.byteslice(i + 2, 4).to_s
+            i += 6
+          end
+          cp = hex.to_i(16)
+          if cp < 0x80
+            bytes << cp
+          elsif cp < 0x800
+            bytes << (0xc0 | (cp >> 6)) << (0x80 | (cp & 0x3f))
+          elsif cp < 0x10000
+            bytes << (0xe0 | (cp >> 12)) << (0x80 | ((cp >> 6) & 0x3f)) << (0x80 | (cp & 0x3f))
+          else
+            bytes << (0xf0 | (cp >> 18)) << (0x80 | ((cp >> 12) & 0x3f)) << (0x80 | ((cp >> 6) & 0x3f)) << (0x80 | (cp & 0x3f))
+          end
+          next
+        end
+        if d == 120 # \xHH
+          bytes << lit.byteslice(i + 2, 2).to_s.to_i(16)
+          i += 4
+          next
+        end
+        v = case d
+            when 110 then 10
+            when 116 then 9
+            when 114 then 13
+            when 101 then 27
+            when 97 then 7
+            when 98 then 8
+            when 102 then 12
+            when 118 then 11
+            when 115 then 32
+            when 48 then 0
+            else d
+            end
+        bytes << v
+        i += 2
+      else
+        bytes << c
+        i += 1
+      end
+    end
+    text = +""
+    bytes.each do |b|
+      if b >= 32 && b < 127 && b != 34 && b != 92 && b != 63
+        text << b.chr
+      else
+        text << "\\" << b.to_s(8).rjust(3, "0")
+      end
+    end
+    [bytes.size.to_s, text]
+  end
+
+  # "slot:bool" of read `r` ("col" or "assoc.col") on `model`, "" when the
+  # model has no plain reader for it.
+  def self.stream_slot(model, r)
+    f = STREAM_FACTS.find { |x| x.start_with?(model + "|") }
+    return "" if f.nil?
+    parts = f.split("|", -1)
+    d = r.index(".")
+    if d
+      a = r[0, d].to_s
+      target = ""
+      parts[2].to_s.split(";").each { |b| target = b.split(":")[1].to_s if b.split(":")[0].to_s == a }
+      return "" if target.empty?
+      return stream_slot(target, r[d + 1..].to_s)
+    end
+    parts[1].to_s.split(";").each do |c|
+      cs = c.split(":")
+      return cs[1].to_s + ":" + cs[2].to_s if cs[0].to_s == r
+    end
+    ""
+  end
+
+  # The Ruby value of a read at pos [position, bool, association index] in a streamed row.
+  def self.stream_value(pr, rs)
+    pr[2].to_s == "-1" ? "__st.value(#{pr[0]})" : "#{rs}.cell(__st, #{pr[2]}, #{pr[0]})"
+  end
+
+  # Walks expression `e`: every use of the loop variable must be
+  # `var.col` or `var.assoc.col` (collected into reads). With `into`, also
+  # writes `e` with those reads replaced by the streamed cell's value
+  # (positions from `pos`). False when the variable is used any other way.
+  def self.stream_scan(e, var, reads, into, model, pos, rs)
+    i = 0
+    n = e.length
+    while i < n
+      c = e[i].to_s
+      if c.match?(/[A-Za-z_]/)
+        j = i
+        j += 1 while j < n && e[j].to_s.match?(/\w/)
+        j += 1 if j < n && (e[j].to_s == "?" || e[j].to_s == "!") && e[j + 1].to_s != "="
+        word = e[i, j - i].to_s
+        prev = i > 0 ? e[i - 1].to_s : ""
+        if word == var && !prev.match?(/[\w.@$:]/)
+          names = gen_strings
+          while j < n && e[j].to_s == "." && names.size < 2
+            q = j + 1
+            q += 1 while q < n && e[q].to_s.match?(/\w/)
+            q += 1 if q < n && (e[q].to_s == "?" || e[q].to_s == "!") && e[q + 1].to_s != "="
+            break if q == j + 1
+            names << e[j + 1, q - j - 1].to_s
+            j = q
+            # one name if it is a column, two if the first is an association
+            break if names.size == 1 && !into.nil? && !stream_slot(model, names[0].to_s).empty?
+            break if names.size == 1 && into.nil? && stream_column_anywhere?(names[0].to_s)
+          end
+          return false if names.empty?
+          # not a call with arguments, not an assignment
+          return false if j < n && e[j].to_s == "("
+          q = j
+          q += 1 while q < n && e[q].to_s == " "
+          return false if q < n && e[q].to_s == "=" && !["=", "~", ">"].include?(e[q + 1].to_s)
+          r = names.join(".")
+          if into.nil?
+            reads << r unless reads.include?(r)
+          else
+            pr = pos[r]
+            return false if pr.nil?
+            v = stream_value(pr, rs)
+            if pr[1].to_s == "1"
+              v = "Rusp::Record.bool_cell(#{v})"
+            elsif e[j, 5] == ".to_s" && !e[j + 5, 1].to_s.match?(/[\w(?!]/)
+              # var.col.to_s: the cell as a String, typed
+              v = pr[2].to_s == "-1" ? "__st.str_at(#{pr[0]})" : "#{rs}.str_at(__st, #{pr[2]}, #{pr[0]})"
+              j += 5
+            end
+            into << v
+          end
+          i = j
+        else
+          into << word unless into.nil?
+          i = j
+        end
+      elsif c == "@" || c == "$" || c == ":"
+        j = i + 1
+        j += 1 if c == ":" && e[j].to_s == ":"
+        j += 1 while j < n && e[j].to_s.match?(/\w/)
+        into << e[i, j - i].to_s unless into.nil?
+        i = j
+      else
+        into << c unless into.nil?
+        i += 1
+      end
+    end
+    true
+  end
+
+  # Is `n` a plain column of any model (then var.n is a column read, not
+  # an association)?
+  # `@x.name` in a streamed loop may be written once for all rows: `name`
+  # is a column of a compiled model that no model defines a method for
+  # (a column reader: no side effect, the same value on every row).
+  def self.stream_invariant_reader?(n)
+    return false unless n == "id" || stream_column_anywhere?(n)
+    Dir.glob("app/models/**/*.rb").none? { |f| File.read(f).match?(/\bdef\s+(self\.)?#{n}\b|attr_\w+\s.*:#{n}\b|alias\w*\s+:?#{n}\b/) }
+  end
+
+  def self.stream_column_anywhere?(n)
+    STREAM_FACTS.each do |f|
+      f.split("|", -1)[1].to_s.split(";").each { |c| return true if c.split(":")[0].to_s == n }
+    end
+    false
+  end
+
+  def self.dispatch_method(name, params, list, args, missing)
+    s = +"  def #{name}(#{params})\n"
+    unless list.empty?
+      s << "    case name\n"
+      list.each { |v| s << "    when #{v[0].dump} then #{v[1]}#{args}\n" }
+      s << "    else\n  "
+    end
+    s << "    raise Rusp::Error, \"#{missing}\"\n"
+    s << "    end\n" unless list.empty?
+    s << "  end\n\n"
+    s
+  end
+
+  # Class names and public methods of the classes in `dir`.
+  #   [[class, parent, [[method, arity], ...], file], ...]
+  def self.scan_classes(dir)
+    scan_class_files(Dir.glob("#{dir}/**/*.rb").sort)
+  end
+
+  def self.scan_class_files(files)
+    found = []
+    files.each do |f|
+      cls = ""
+      parent = ""
+      priv = false
+      meths = []
+      File.read(f).each_line do |line|
+        if (m = line.match(/^\s*class\s+([A-Z][\w:]*)\s*(?:<\s*([\w:]+))?/))
+          found << [cls, parent, meths, f] unless cls.empty?
+          cls = m[1].to_s
+          parent = m[2].to_s
+          priv = false
+          meths = []
+        elsif line.match?(/^\s*(private|protected)\s*$/)
+          priv = true
+        elsif !priv && (m = line.match(/^\s*def\s+([a-z_]\w*[?!]?)\s*(\(?)(.*)$/))
+          params = m[3].to_s.sub(/\).*\z/, "").strip
+          params = "" if m[2].to_s.empty? && !params.empty? && !params.match?(/\A[a-z_]/)
+          meths << [m[1].to_s, params]
+        end
+      end
+      found << [cls, parent, meths, f] unless cls.empty?
+    end
+    found
+  end
+
+  # app/live/*.rb (Rusp::Live) and app/components/*.rb (Rusp::Component)
+  # -> build/live.rb: each class's template as a real method, its event
+  # handlers as a `case` dispatch, and a registry of the live classes.
+  LIVE_RESERVED = %w[mount handle_event handle_info handle_params initialize render terminate]
+  def self.compile_live(dashboard = false)
+    code = +"# Generated by `rusp build` from app/live and app/components. Do not edit.\n"
+    names = []
+    names << "Rusp::DashboardLive" if dashboard
+    count = 0
+    (scan_classes("app/live") + scan_classes("app/components")).each do |c|
+      cls = c[0].to_s
+      file = c[3].to_s
+      base = File.basename(file, ".rb")
+      live = file.start_with?("app/live/")
+      tpl = [file.sub(/\.rb\z/, ".html.erb"), "app/views/#{live ? "live" : "components"}/#{base}.html.erb"].find { |t| File.exist?(t) }
+      code << "class #{cls}\n"
+      if live
+        names << cls
+        events = c[2].reject { |mm| LIVE_RESERVED.include?(mm[0].to_s) }
+        code << "  events #{events.map { |e| ":" + e[0].to_s }.join(", ")}\n" unless events.empty?
+        code << "  def rusp_dispatch(name, params)\n"
+        unless events.empty?
+          code << "    case name\n"
+          events.each { |e| code << "    when #{e[0].to_s.dump} then #{e[0]}#{e[1].to_s.empty? ? "" : "(params)"}\n" }
+          code << "    else\n  "
+        end
+        code << "    handle_event(name, params)\n"
+        code << "    end\n" unless events.empty?
+        code << "  end\n"
+      end
+      if tpl
+        count += 1
+        body = compile_erb(File.read(tpl), tpl, live ? "live" : "component", (live ? "live." : "components.") + base)
+        code << "  def rusp_template(__o)\n#{body}    __o\n  end\n"
+      end
+      code << "end\n\n"
+    end
+    code << "module Rusp\n  def self.live_build(name)\n"
+    unless names.empty?
+      code << "    case name\n"
+      names.each { |n| code << "    when #{n.dump} then #{n}.new\n" }
+      code << "    end\n"
+    end
+    code << "    nil\n" if names.empty?
+    code << "  end\nend\n"
+    File.write("build/live.rb", code)
+    count
+  end
+
+  # Mailers: `UserMailer.welcome(user)` class-level entry points (they tell
+  # `mail` which templates to render), and the preview registry for
+  # /rusp/mailers -> build/mailers.rb.
+  def self.compile_mailers
+    code = +"# Generated by `rusp build` from app/mailers. Do not edit.\n"
+    previews = []
+    scan_classes("app/mailers").each do |c|
+      cls = c[0].to_s
+      if cls.end_with?("Preview")
+        c[2].each { |mm| previews << [underscore(cls.delete_suffix("Preview")) + "/" + mm[0].to_s, cls, mm[0].to_s] }
+        next
+      end
+      next if c[2].empty?
+      code << "class #{cls}\n"
+      c[2].each do |mm|
+        name = mm[0].to_s
+        params = mm[1].to_s
+        next if name == "initialize" || name.end_with?("?") || name.end_with?("!")
+        fwd = params.split(",").map do |p|
+          p = p.strip
+          if (km = p.match(/\A(\w+):/)) then "#{km[1]}: #{km[1]}"
+          else p.sub(/\s*=.*\z/, "").sub(/\A&/, "&").sub(/\A\*\*?/) { |s| s }
+          end
+        end.join(", ")
+        code << "  def self.#{name}(#{params})\n    m = new\n    m.rusp_mailer_action = #{name.dump}\n    m.#{name}(#{fwd})\n  end\n"
+      end
+      code << "end\n\n"
+    end
+    code << "module Rusp\n  def self.mail_previews\n    [#{previews.map { |p| p[0].dump }.join(", ")}]\n  end\n\n"
+    code << "  def self.mail_preview(name)\n"
+    unless previews.empty?
+      code << "    case name\n"
+      previews.each { |p| code << "    when #{p[0].dump} then #{p[1]}.new.#{p[2]}\n" }
+      code << "    end\n"
+    end
+    code << "  end\nend\n"
+    unless previews.empty?
+      code << "\nRusp.routes do\n  get \"/rusp/mailers\", to: \"rusp/mailer_previews#index\"\n" \
+              "  get \"/rusp/mailers/*path\", to: \"rusp/mailer_previews#show\"\nend\n"
+    end
+    File.write("build/mailers.rb", code)
+    previews.size
+  end
+
+  # config/database.yml -> build/database.rb: Rusp::DB.compiled_config,
+  # one `when` per environment (Rails' format: adapter, database, host,
+  # port, username, password, socket, url, ...; `<<: *default` merges;
+  # multi-database entries use their `primary`). ERB is limited to
+  # <%= ENV["X"] %>, <%= ENV.fetch("X", "d") %> and
+  # <%= ENV.fetch("X") { "d" } %>, read when the app starts. Answers the
+  # adapters named (plus RUSP_DB_ADAPTERS), which decide the network
+  # clients compiled in.
+  def self.compile_database_config
+    adapters = []
+    ENV["RUSP_DB_ADAPTERS"].to_s.split(",").each { |a| adapters << db_adapter_family(a.strip) unless a.strip.empty? }
+    code = +"# Generated by `rusp build` from config/database.yml. Do not edit.\n"
+    code << "module Rusp\n  module DB\n    #: (String) -> Rusp::DBConfig\n    def self.compiled_config(env)\n      c = DBConfig.new\n"
+    named = [["", "", "", ""]].first(0) # [env, name, key, value] of the other databases
+    if File.exist?("config/database.yml")
+      src = File.read("config/database.yml")
+      src = db_erb_env(src, /<%=\s*ENV\.fetch\(\s*["']([A-Za-z0-9_]+)["']\s*\)\s*\{\s*["']([^"']*)["']\s*\}\s*%>/)
+      src = db_erb_env(src, /<%=\s*ENV\.fetch\(\s*["']([A-Za-z0-9_]+)["']\s*,\s*["']?([^"')]*)["']?\s*\)\s*%>/)
+      src = db_erb_env(src, /<%=\s*ENV\[\s*["']([A-Za-z0-9_]+)["']\s*\]\s*(?:\|\|\s*["']([^"']*)["']\s*)?%>/)
+      src = src.gsub(/<%.*?%>/m, "")
+      data = begin
+        YAML.load(src, aliases: true)
+      rescue StandardError => e
+        die("config/database.yml: #{e.message}")
+      end
+      die("config/database.yml: expected a mapping of environments") unless data.is_a?(Hash)
+      code << "      case env\n"
+      data.each do |env, entry|
+        next unless entry.is_a?(Hash)
+        e = entry
+        if e["primary"].is_a?(Hash)
+          # Rails' three-tier form: primary plus named databases (replicas too)
+          e.each do |dbname, cfg|
+            next if dbname.to_s == "primary" || !cfg.is_a?(Hash)
+            cfg.each do |k, v|
+              next if v.is_a?(Hash) || v.nil?
+              sv = v.is_a?(Array) ? v.map(&:to_s).first.to_s : v.to_s
+              named << [env.to_s, dbname.to_s, k.to_s, sv]
+              adapters << db_adapter_family(sv) if k.to_s == "adapter"
+            end
+          end
+          e = e["primary"]
+        end
+        next if e.key?("adapter") == false && e.key?("url") == false && e.values.all? { |v| v.is_a?(Hash) }
+        code << "      when #{env.to_s.dump}\n"
+        e.each do |k, v|
+          next if v.is_a?(Hash) || v.is_a?(Array) || v.nil?
+          sv = v.to_s
+          code << "        c.set(#{k.to_s.dump}, #{db_config_expr(sv)})\n"
+          adapters << db_adapter_family(sv) if k.to_s == "adapter"
+          adapters << db_adapter_family(sv.split(":").first.to_s) if k.to_s == "url" && !sv.start_with?("$RUSP_ENV(")
+        end
+      end
+      code << "      end\n"
+    end
+    code << "      c\n    end\n"
+    $rusp_cli_named_dbs = named_databases_code(code, named)
+    code << "  end\nend\n"
+    File.write("build/database.rb", code)
+    adapters.uniq
+  end
+
+  # The named databases of config/database.yml as methods
+  # (rusp/record/multi_db); answers [name, migrations path] of each one
+  # that is migrated (not a replica).
+  def self.named_databases_code(code, named)
+    out = [["", ""]].first(0)
+    return out if named.empty?
+    envs = named.map { |x| x[0] }.uniq
+    code << "\n    #: (String) -> Array[String]\n    def self.compiled_database_names(env)\n      case env\n"
+    envs.each do |env|
+      names = named.select { |x| x[0] == env }.map { |x| x[1] }.uniq
+      code << "      when #{env.dump} then [#{names.map(&:dump).join(", ")}]\n"
+    end
+    code << "      else [\"\"].first(0)\n      end\n    end\n"
+    code << "\n    #: (String, String) -> Rusp::DBConfig\n    def self.compiled_named_config(env, name)\n      c = DBConfig.new\n      case env + \"\\t\" + name\n"
+    named.map { |x| [x[0], x[1]] }.uniq.each do |pair|
+      code << "      when #{(pair[0] + "\t" + pair[1]).dump}\n"
+      named.each do |x|
+        next unless x[0] == pair[0] && x[1] == pair[1]
+        next if %w[replica migrations_paths database_tasks].include?(x[2])
+        code << "        c.set(#{x[2].dump}, #{db_config_expr(x[3])})\n"
+      end
+    end
+    code << "      end\n      c\n    end\n"
+    code << "\n    #: (String, String, String) -> String\n    def self.compiled_database_option(env, name, key)\n      case env + \"\\t\" + name + \"\\t\" + key\n"
+    named.each do |x|
+      next unless %w[replica migrations_paths].include?(x[2])
+      code << "      when #{(x[0] + "\t" + x[1] + "\t" + x[2]).dump} then #{x[3].dump}\n"
+    end
+    code << "      else \"\"\n      end\n    end\n"
+    named.map { |x| x[1] }.uniq.each do |n|
+      replica = named.any? { |x| x[1] == n && x[2] == "replica" && x[3] == "true" }
+      next if replica
+      mp = named.find { |x| x[1] == n && x[2] == "migrations_paths" }
+      out << [n, mp.nil? ? "db/#{n}_migrate" : mp[3].to_s]
+    end
+    out
+  end
+
+  # db/<name>_migrate (each named database's migrations) -> build/migrate_<name>.
+  def self.gen_rewrite_named_migrations(name, dir)
+    files = gen_strings
+    dest_dir = "build/migrate_#{name}"
+    mkdir_p(dest_dir)
+    Dir.glob(File.join(dir, "*.rb")).sort.each do |f|
+      src = File.read(f)
+      cm = src.match(/^\s*class\s+([A-Z]\w*)\s*<\s*ActiveRecord::Migration(\[[\d.]+\])?/)
+      die("#{f}: migrations of a named database are ActiveRecord::Migration classes") if cm.nil?
+      base = File.basename(f, ".rb")
+      version = base.split("_").first.to_s
+      die("#{f}: a migration file name starts with its version (20261222120000_create_dogs.rb)") unless version.match?(/\A\d+\z/)
+      mname = base[(version.length + 1)..].to_s
+      out = gen_rewrite_migration_source(src)
+      out << "\nRusp.named_migration(#{name.dump}, #{cm[1]}.new(#{version.to_i}, #{mname.tr("_", " ").dump}))\n"
+      dest = File.join(dest_dir, File.basename(f))
+      File.write(dest, out)
+      files << dest
+    end
+    files
+  end
+
+  # Each match of re (groups: variable, default) as a marker db_config_expr reads.
+  def self.db_erb_env(src, re)
+    out = src
+    while (m = out.match(re))
+      out = out[0, m.begin(0).to_i].to_s + "$RUSP_ENV(" + m[1].to_s + "|" + m[2].to_s + ")$" + out[m.end(0).to_i..].to_s
+    end
+    out
+  end
+
+  #: (String) -> String
+  def self.db_adapter_family(a)
+    case a
+    when "postgresql", "postgres", "pg", "postgis" then "postgresql"
+    when "mysql2", "mysql", "trilogy", "mariadb" then "mysql2"
+    else "sqlite3"
+    end
+  end
+
+  # A database.yml value as Ruby: a literal, or the ENV lookups in it.
+  def self.db_config_expr(v)
+    re = /\$RUSP_ENV\(([A-Za-z0-9_]+)\|([^)]*)\)\$/
+    return v.dump unless v.match?(re)
+    exprs = []
+    rest = v
+    while (m = rest.match(re))
+      pre = rest[0, m.begin(0).to_i].to_s
+      exprs << pre.dump unless pre.empty?
+      exprs << "(ENV[#{m[1].to_s.dump}] || #{m[2].to_s.dump})"
+      rest = rest[m.end(0).to_i..].to_s
+    end
+    exprs << rest.dump unless rest.empty?
+    exprs.join(" + ")
+  end
+
+  # config/locales/*.yml -> build/locales.rb: the translations as one
+  # literal table, flattened to "fr.posts.created" => "...". YAML is read
+  # here, at build time; the app never parses it.
+  def self.compile_locales
+    files = Dir.glob("config/locales/**/*.yml").sort + Dir.glob("config/locales/**/*.yaml").sort
+    pairs = []
+    files.each do |f|
+      data = YAML.load(File.read(f))
+      die("#{f}: expected a mapping of locales") unless data.is_a?(Hash)
+      flatten_locale("", data, pairs)
+    end
+    code = +"# Generated by `rusp build` from config/locales. Do not edit.\n"
+    unless pairs.empty?
+      code << "Rusp::I18n.load_table({\n"
+      pairs.each { |p| code << "  #{p[0].dump} => #{p[1].dump},\n" }
+      code << "})\n"
+    end
+    File.write("build/locales.rb", code)
+    files.size
+  end
+
+  def self.flatten_locale(prefix, v, out)
+    if v.is_a?(Hash)
+      v.each { |k, x| flatten_locale(prefix.empty? ? k.to_s : prefix + "." + k.to_s, x, out) }
+    elsif v.is_a?(Array)
+      v.each_with_index { |x, i| flatten_locale(prefix + "." + i.to_s, x, out) }
+    elsif !v.nil?
+      out << [prefix, v.to_s]
+    end
+  end
+
+  # public/** -> build/assets.rb (embedded in the binary). Each file is also
+  # served under a fingerprinted name (app-<sha>.css, cached forever); the
+  # tag helpers emit that name. Rusp's own client (rusp.js, and the
+  # vendored Turbo when the views ask for it) is embedded when used.
+  def self.compile_assets(dashboard = false)
+    files = Dir.glob("public/**/*").select { |f| File.file?(f) }.sort
+    code = +"# Generated by `rusp build` from public/. Do not edit.\n"
+    srcs = (Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")).map { |f| File.read(f) }.join("\n")
+    builtin = []
+    if dashboard || Dir.exist?("app/live") || srcs.match?(/rusp_javascript_tag|live_render|turbo_stream_from|data-rusp-stream/)
+      builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
+    end
+    if dashboard
+      builtin << ["/rusp/dashboard.css", File.join(RUSP_HOME, "lib/rusp/assets/dashboard.css")]
+      builtin << ["/rusp/dashboard.js", File.join(RUSP_HOME, "lib/rusp/assets/dashboard.js")]
+    end
+    if srcs.include?("rich_text_area") # the rich-text editor's script and styles
+      builtin << ["/rusp-rich-text.js", File.join(RUSP_HOME, "lib/rusp/assets/rich_text.js")]
+      builtin << ["/rusp-rich-text.css", File.join(RUSP_HOME, "lib/rusp/assets/rich_text.css")]
+    end
+    if srcs.include?("direct_upload") # rusp/storage/direct_uploads' browser half
+      builtin << ["/rusp-direct-upload.js", File.join(RUSP_HOME, "lib/rusp/assets/direct_upload.js")]
+    end
+    if srcs.include?("turbo_include_tag")
+      builtin << ["/turbo.min.js", File.join(RUSP_HOME, "lib/rusp/assets/turbo.min.js")]
+    end
+    if admin_used? # the admin panel's stylesheet and script (+ rusp.js for its Turbo Streams)
+      builtin << ["/rusp-admin.css", File.join(RUSP_HOME, "lib/rusp/assets/admin.css")]
+      builtin << ["/rusp-admin.js", File.join(RUSP_HOME, "lib/rusp/assets/admin.js")]
+      unless builtin.any? { |b| b[0] == "/rusp.js" }
+        builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
+      end
+    end
+    entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    entries.concat(compile_importmap) # config/importmap.rb: app/javascript, vendor/javascript under /assets
+    # Files past BLOB_MIN bytes go into the binary as they are, through the
+    # assembler (.incbin), instead of as Ruby string literals: a page of
+    # stylesheets, images and sounds compiles in seconds rather than minutes,
+    # and a worker copies a file into memory only when it first serves it.
+    blobs = [""]
+    blobs.clear
+    entries.each do |e|
+      f = e[1].to_s
+      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    end
+    code << asset_blobs_code(blobs) unless blobs.empty?
+    entries.each do |e|
+      url = e[0].to_s
+      f = e[1].to_s
+      ext = File.extname(f).downcase
+      ctype = CONTENT_TYPES[ext] || "application/octet-stream"
+      body = File.binread(f)
+      bi = blobs.index(File.expand_path(f))
+      if bi
+        etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
+        code << "Rusp.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
+        code << "Rusp.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
+      else
+        code << "Rusp.asset(#{url.dump}, #{ctype.dump}, #{body.dump})\n"
+        code << "Rusp.asset(\"/\", #{ctype.dump}, #{body.dump})\n" if url == "/index.html"
+      end
+      unless ext == ".html" || url.end_with?("robots.txt") || url.end_with?("favicon.ico")
+        digest = Rusp::Digest::SHA256.hexdigest(body)[0, 16]
+        dot = url.rindex(".")
+        fp = dot && dot > url.rindex("/").to_i ? url[0, dot].to_s + "-" + digest + url[dot..].to_s : url + "-" + digest
+        code << "Rusp.fingerprint(#{url.dump}, #{fp.dump})\n"
+      end
+    end
+    File.write("build/assets.rb", code)
+    entries.size
+  end
+
+  BLOB_MIN = 512
+
+  # The C (an `.incbin` per file, read by the assembler at compile time) and
+  # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
+  def self.asset_blobs_code(paths)
+    c = +"module RuspAssetBlobs\n  ffi_source <<~'C'\n"
+    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n"
+    c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rodata\\n\"\n    #endif\n"
+    c << "    __asm__(RUSP_BLOB_SECTION\n"
+    paths.each_with_index do |p, i|
+      q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
+      c << "      \".p2align 4\\n.globl \" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \"\\n\" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
+    end
+    c << "    );\n"
+    paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
+    c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
+    c << "    static const long rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
+    c << "    const char *rusp_asset_blob(long i) {\n"
+    c << "      if (i < 0 || i >= #{paths.size}) { sp_ffi_bin_len = 0; return \"\"; }\n"
+    c << "      sp_ffi_bin_len = (int)rusp_blob_lens[i];\n      return rusp_blob_ptrs[i];\n    }\n"
+    c << "  C\n  ffi_func :rusp_asset_blob, [:long], :binstr\nend\n"
+    c << "Rusp.asset_loader { |i| RuspAssetBlobs.rusp_asset_blob(i) }\n"
+    c
+  end
+
+  # config/importmap.rb (Rails 8's importmap-rails, read here at build
+  # time) -> build/importmap.rb; answers the JavaScript files to embed as
+  # [url, file]: app/javascript/** and vendor/javascript/** at /assets/...
+  #   pin "application"                                  # app/javascript/application.js
+  #   pin "@hotwired/turbo", to: "turbo.min.js"          # vendor/javascript, or Rusp's own Turbo
+  #   pin "chart", to: "https://cdn.example/chart.js", preload: false
+  #   pin_all_from "app/javascript/controllers", under: "controllers"
+  def self.compile_importmap
+    out = [["", ""]].first(0)
+    code = +"# Generated by `rusp build` from config/importmap.rb. Do not edit.\n"
+    unless File.exist?("config/importmap.rb")
+      File.write("build/importmap.rb", code)
+      return out
+    end
+    roots = ["app/javascript", "vendor/javascript"]
+    roots.each do |root|
+      Dir.glob(File.join(root, "**/*.{js,mjs}")).sort.each do |f|
+        url = "/assets/" + f.delete_prefix(root + "/")
+        out << [url, f] unless out.any? { |e| e[0] == url }
+      end
+    end
+    turbo = false
+    ln = -1
+    File.read("config/importmap.rb").each_line do |raw|
+      ln += 1
+      line = raw.strip
+      line = "" if line.start_with?("#")
+      line = line.sub(/\s+#[^"']*\z/, "")
+      next if line.empty?
+      preload = !line.match?(/preload:\s*false/)
+      if (m = line.match(/\Apin_all_from\s+["']([^"']+)["'](.*)\z/))
+        dir = m[1].to_s.delete_suffix("/")
+        under = importmap_option(m[2].to_s, "under")
+        die("config/importmap.rb:#{ln + 1}: #{dir} is not a directory") unless Dir.exist?(dir)
+        root = roots.find { |r| dir == r || dir.start_with?(r + "/") }
+        die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory under app/javascript or vendor/javascript") if root.nil?
+        Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
+          rel = f.delete_prefix(dir + "/").sub(/\.m?js\z/, "")
+          name = rel.end_with?("index") && rel != "index" ? rel.delete_suffix("/index") : rel
+          name = under.empty? ? name : (name == "index" ? under : under + "/" + name)
+          code << "Rusp.importmap_pin(#{name.dump}, #{("/assets/" + f.delete_prefix(root.to_s + "/")).dump}, #{preload})\n"
+        end
+      elsif (m = line.match(/\Apin\s+["']([^"']+)["'](.*)\z/))
+        name = m[1].to_s
+        to = importmap_option(m[2].to_s, "to")
+        to = name + ".js" if to.empty?
+        url = ""
+        if to.start_with?("https://") || to.start_with?("http://") || to.start_with?("/")
+          url = to
+        else
+          hit = out.find { |e| e[0] == "/assets/" + to }
+          if hit
+            url = hit[0].to_s
+          elsif File.basename(to) == "turbo.min.js"
+            url = "/turbo.min.js" # Rusp's vendored Turbo 8
+            turbo = true
+          else
+            die("config/importmap.rb:#{ln + 1}: pin #{name.dump}: no #{to} in app/javascript or vendor/javascript")
+          end
+        end
+        code << "Rusp.importmap_pin(#{name.dump}, #{url.dump}, #{preload})\n"
+      else
+        die("config/importmap.rb:#{ln + 1}: expected `pin \"name\"` or `pin_all_from \"dir\"`")
+      end
+    end
+    out << ["/turbo.min.js", File.join(RUSP_HOME, "lib/rusp/assets/turbo.min.js")] if turbo
+    File.write("build/importmap.rb", code)
+    out
+  end
+
+  # `key: "value"` in the rest of a pin line, or "".
+  def self.importmap_option(rest, key)
+    m = rest.match(/\b#{key}:\s*["']([^"']+)["']/)
+    m.nil? ? "" : m[1].to_s
+  end
+
+  def self.singularize(w)
+    i = w.rindex("_")
+    last = i ? w[(i + 1)..].to_s : w
+    head = i ? w[0, i + 1].to_s : ""
+    IRREGULAR.each { |s, p| return head + s if last == p }
+    if w.end_with?("ies") then w[0, w.length - 3] + "y"
+    elsif w.end_with?("sses") || w.end_with?("xes") || w.end_with?("ches") || w.end_with?("shes") then w[0, w.length - 2]
+    elsif w.end_with?("s") && !w.end_with?("ss") then w[0, w.length - 1]
+    else w
+    end
+  end
+
+  # ---- data layer code generation ---------------------------------------------
+  #
+  # Spinel cannot define methods at run time, so `rusp build` reads the
+  # migrations and the models and writes build/attributes.rb with plain
+  # Ruby: attribute readers/writers and dirty helpers, association
+  # readers/writers, enum methods, scope methods, a `case` dispatch for
+  # callbacks and virtual writers, scope methods on Rusp::Relation that
+  # dispatch on the relation's model, and the model registry
+  # (Rusp::MODEL_CLASSES["Post"] = Post).
+
+  def self.gen_typed_table
+    t = { "" => [""] }
+    t.delete("")
+    t
+  end
+
+  def self.gen_strings
+    a = [""]
+    a.clear
+    a
+  end
+
+  def self.gen_col_add(tables, order, table, name, type)
+    unless tables.key?(table)
+      tables[table] = ["id:integer"]
+      order << table
+    end
+    list = tables[table]
+    return if list.any? { |c| c.split(":")[0].to_s == name }
+    list << name + ":" + type
+  end
+
+  def self.gen_col_remove(tables, table, name)
+    list = tables[table]
+    return if list.nil?
+    list.reject! { |c| c.split(":")[0].to_s == name }
+  end
+
+  # Leading `:sym` arguments of a call ("t.string :a, :b, null: false" -> ["a", "b"]).
+  def self.gen_symbol_args(rest)
+    out = gen_strings
+    rest.split(",").each do |part|
+      p = part.strip
+      m = p.match(/\A:(\w+)\z/) || p.match(/\A"(\w+)"\z/)
+      break unless m
+      out << m[1].to_s
+    end
+    out
+  end
+
+  # Every database's migrations: db/migrate, then each named database's
+  # (db/<name>_migrate, or the migrations_paths of config/database.yml).
+  def self.all_migration_files
+    files = Dir.glob("db/migrate/*.rb").sort
+    dirs = Dir.glob("db/*_migrate").sort
+    if File.exist?("config/database.yml")
+      File.read("config/database.yml").scan(/^\s*migrations_paths:\s*["']?([\w\/.-]+)/).each do |x|
+        d = x[0].to_s
+        dirs << d unless d == "db/migrate" || dirs.include?(d)
+      end
+    end
+    dirs.each { |d| files.concat(Dir.glob(File.join(d, "*.rb")).sort) }
+    files
+  end
+
+  # The schema the migrations build: { "posts" => ["id:integer", "title:string", ...] }.
+  # `down` blocks and `def down` methods are skipped (they undo what the
+  # file does), as are `revert` blocks; `change_table` blocks are read.
+  def self.gen_parse_migrations(tables, order)
+    all_migration_files.each do |f|
+      current = ""
+      changing = false
+      cur_indent = -1
+      skip = -1
+      File.read(f).each_line do |raw|
+        line = gen_strip_comment(raw.chomp)
+        stripped = line.strip
+        ind = line.length - line.lstrip.length
+        if skip >= 0
+          skip = -1 if ind == skip && stripped.match?(/\Aend\b/)
+          next
+        end
+        if stripped.match?(/\A(\w+\.)?down\s*(do\b|\{)/) || stripped.match?(/\Adef\s+down\b/) || stripped.match?(/\Arevert\s*(do\b|\{)/)
+          skip = ind unless stripped.include?("}") || stripped.match?(/\bend\z/)
+          next
+        end
+        unless current.empty?
+          if ind == cur_indent && stripped.match?(/\Aend\b/)
+            current = ""
+            changing = false
+            next
+          end
+          m = stripped.match(/\At\.(\w+)\s*(.*)\z/)
+          next unless m
+          type = m[1].to_s
+          rest = m[2].to_s
+          if type == "timestamps"
+            gen_col_add(tables, order, current, "created_at", "datetime")
+            gen_col_add(tables, order, current, "updated_at", "datetime")
+          elsif type == "references" || type == "belongs_to"
+            gen_symbol_args(rest).each do |n|
+              gen_col_add(tables, order, current, n + "_type", "string") if rest.include?("polymorphic: true")
+              gen_col_add(tables, order, current, n + "_id", "integer")
+            end
+          elsif type == "column"
+            cm = rest.match(/\A[:"](\w+)"?\s*,\s*[:"](\w+)/)
+            gen_col_add(tables, order, current, cm[1].to_s, cm[2].to_s) if cm
+          elsif type == "virtual"
+            vm = rest.match(/\A[:"](\w+)"?.*type:\s*:(\w+)/)
+            gen_col_add(tables, order, current, vm[1].to_s, vm[2].to_s == "boolean" ? "boolean" : "virtual") if vm
+          elsif changing && type == "remove"
+            gen_symbol_args(rest).each { |n| gen_col_remove(tables, current, n) }
+          elsif changing && type == "rename"
+            rm = rest.match(/\A[:"](\w+)"?\s*,\s*[:"](\w+)/)
+            gen_col_rename(tables, current, rm[1].to_s, rm[2].to_s) if rm
+          elsif changing && (type == "remove_references" || type == "remove_belongs_to")
+            gen_symbol_args(rest).each do |n|
+              gen_col_remove(tables, current, n + "_id")
+              gen_col_remove(tables, current, n + "_type")
+            end
+          elsif changing && type == "remove_timestamps"
+            gen_col_remove(tables, current, "created_at")
+            gen_col_remove(tables, current, "updated_at")
+          elsif !%w[index check_constraint remove_index remove_check_constraint change change_default change_null rename_index].include?(type)
+            gen_symbol_args(rest).each { |n| gen_col_add(tables, order, current, n, type) }
+          end
+          next
+        end
+        if (m = stripped.match(/\Acreate_table\s*\(?\s*[:"](\w+)"?(.*)\z/))
+          current = m[1].to_s
+          opts = m[2].to_s
+          pk = "id"
+          pkm = opts.match(/primary_key:\s*[:"](\w+)/)
+          pk = pkm[1].to_s if pkm
+          idm = opts.match(/id:\s*:(\w+)/)
+          pktype = idm && idm[1].to_s != "integer" && idm[1].to_s != "bigint" ? "string" : "integer"
+          tables[current] = opts.include?("id: false") ? gen_strings : [pk + ":" + pktype]
+          order << current unless order.include?(current)
+          cur_indent = ind
+          changing = false
+          current = "" unless opts.match?(/\bdo\b/) && !stripped.match?(/\bend\z/)
+        elsif (m = stripped.match(/\Achange_table\s*\(?\s*[:"](\w+)"?(.*)\z/))
+          current = m[1].to_s
+          cur_indent = ind
+          changing = true
+          current = "" unless m[2].to_s.match?(/\bdo\b/)
+        elsif (m = stripped.match(/\Acreate_join_table\s*\(?\s*:(\w+),\s*:(\w+)(.*)\z/))
+          a = m[1].to_s
+          b = m[2].to_s
+          tn = m[3].to_s.match(/table_name:\s*[:"](\w+)/)
+          jt = tn ? tn[1].to_s : [a, b].sort.join("_")
+          tables[jt] = gen_strings
+          order << jt unless order.include?(jt)
+          gen_col_add(tables, order, jt, singularize(a) + "_id", "integer")
+          gen_col_add(tables, order, jt, singularize(b) + "_id", "integer")
+        elsif (m = stripped.match(/\Adrop_table\s*\(?\s*[:"](\w+)/))
+          tables.delete(m[1].to_s)
+        elsif (m = stripped.match(/\Arename_table\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)/))
+          list = tables.delete(m[1].to_s)
+          if list
+            tables[m[2].to_s] = list
+            order << m[2].to_s unless order.include?(m[2].to_s)
+          end
+        elsif (m = stripped.match(/\Aadd_column\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)"?,\s*:(\w+)/))
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s, m[3].to_s)
+        elsif (m = stripped.match(/\Aremove_column\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)/))
+          gen_col_remove(tables, m[1].to_s, m[2].to_s)
+        elsif (m = stripped.match(/\Aremove_columns\s*\(?\s*[:"](\w+)"?,(.*)\z/))
+          m[2].to_s.sub(/,?\s*type:.*\z/, "").scan(/:(\w+)/).each { |x| gen_col_remove(tables, m[1].to_s, x[0].to_s) }
+        elsif (m = stripped.match(/\Arename_column\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)"?,\s*[:"](\w+)/))
+          gen_col_rename(tables, m[1].to_s, m[2].to_s, m[3].to_s)
+        elsif (m = stripped.match(/\Aadd_(?:reference|belongs_to)\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)"?(.*)\z/))
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s + "_type", "string") if m[3].to_s.include?("polymorphic: true")
+          gen_col_add(tables, order, m[1].to_s, m[2].to_s + "_id", "integer")
+        elsif (m = stripped.match(/\Aremove_(?:reference|belongs_to)\s*\(?\s*[:"](\w+)"?,\s*[:"](\w+)/))
+          gen_col_remove(tables, m[1].to_s, m[2].to_s + "_id")
+          gen_col_remove(tables, m[1].to_s, m[2].to_s + "_type")
+        elsif (m = stripped.match(/\Aadd_timestamps\s*\(?\s*[:"](\w+)/))
+          gen_col_add(tables, order, m[1].to_s, "created_at", "datetime")
+          gen_col_add(tables, order, m[1].to_s, "updated_at", "datetime")
+        elsif (m = stripped.match(/\Aremove_timestamps\s*\(?\s*[:"](\w+)/))
+          gen_col_remove(tables, m[1].to_s, "created_at")
+          gen_col_remove(tables, m[1].to_s, "updated_at")
+        end
+      end
+    end
+  end
+
+  def self.gen_col_rename(tables, table, from, to)
+    list = tables[table]
+    return if list.nil?
+    list.each_index do |i|
+      parts = list[i].split(":")
+      list[i] = to + ":" + parts[1].to_s if parts[0].to_s == from
+    end
+  end
+
+  # The text of a balanced (...) / {...} / [...] starting at s[pos] (an
+  # opener), without the delimiters; quotes are respected.
+  def self.gen_balanced(s, pos)
+    open = s[pos].to_s
+    close = open == "(" ? ")" : (open == "[" ? "]" : "}")
+    depth = 0
+    i = pos
+    quote = ""
+    while i < s.length
+      ch = s[i].to_s
+      if !quote.empty?
+        if ch == "\\"
+          i += 2
+          next
+        end
+        quote = "" if ch == quote
+      elsif ch == "\"" || ch == "'"
+        quote = ch
+      elsif ch == open
+        depth += 1
+      elsif ch == close
+        depth -= 1
+        return s[pos + 1, i - pos - 1].to_s if depth == 0
+      end
+      i += 1
+    end
+    s[pos + 1..].to_s
+  end
+
+  # Call arguments that forward a parameter list ("a, b = 1, *r, k: 2, &blk" -> "a, b, *r, k: k, &blk").
+  def self.gen_forward_args(params)
+    out = gen_strings
+    depth = 0
+    cur = +""
+    parts = gen_strings
+    params.each_char do |ch|
+      if ch == "(" || ch == "[" || ch == "{"
+        depth += 1
+      elsif ch == ")" || ch == "]" || ch == "}"
+        depth -= 1
+      end
+      if ch == "," && depth == 0
+        parts << cur
+        cur = +""
+      else
+        cur << ch
+      end
+    end
+    parts << cur unless cur.strip.empty?
+    parts.each do |p|
+      x = p.strip
+      if (m = x.match(/\A(\*\*|\*|&)(\w*)/))
+        out << m[1].to_s + m[2].to_s
+      elsif (m = x.match(/\A(\w+):/))
+        out << m[1].to_s + ": " + m[1].to_s
+      elsif (m = x.match(/\A(\w+)/))
+        out << m[1].to_s
+      end
+    end
+    out.join(", ")
+  end
+
+  # scope :name, -> (args) { body }  /  lambda { |args| body }  /  -> do ... end
+  # -> [params, body], or [] when the line is not understood.
+  def self.gen_scope_lambda(lines, i)
+    line = lines[i]
+    m = line.match(/\A(\s*)scope\s+:(\w+[?!]?)\s*,\s*(.*)\z/m)
+    return gen_strings if m.nil?
+    indent = m[1].to_s.length
+    rest = m[3].to_s
+    tail = rest + lines[(i + 1)..].to_a.join
+    params = ""
+    pos = 0
+    if tail.start_with?("->")
+      pos = 2
+      pos += 1 while tail[pos] == " "
+      if tail[pos] == "("
+        params = gen_balanced(tail, pos)
+        pos += params.length + 2
+        pos += 1 while tail[pos] == " "
+      end
+    elsif tail.start_with?("lambda") || tail.start_with?("proc")
+      pos = tail.start_with?("lambda") ? 6 : 4
+      pos += 1 while tail[pos] == " "
+    else
+      return gen_strings
+    end
+    if tail[pos] == "{"
+      body = gen_balanced(tail, pos).strip
+      if body.start_with?("|")
+        close = body.index("|", 1).to_i
+        params = body[1, close - 1].to_s
+        body = body[(close + 1)..].to_s.strip
+      end
+      return [params, body]
+    end
+    return gen_strings unless tail[pos, 2] == "do"
+    first = tail[(pos + 2)..].to_s.split("\n")[0].to_s.strip
+    if first.start_with?("|")
+      params = first[1, first.index("|", 1).to_i - 1].to_s
+    end
+    body = gen_strings
+    j = i + 1
+    while j < lines.size
+      l = lines[j]
+      break if l.length - l.lstrip.length == indent && l.strip.match?(/\Aend\b/)
+      body << l.chomp
+      j += 1
+    end
+    [params, body.join("\n")]
+  end
+
+  # enum :status, [:draft, :published], prefix: true  -> [attr, "draft:0,published:1", prefix, suffix]
+  def self.gen_parse_enum(raw)
+    line = raw.chomp
+    m = line.match(/\A\s*enum\s+:(\w+)\s*,\s*(.*)\z/) || line.match(/\A\s*enum\s+(\w+):\s*(.*)\z/)
+    return gen_strings if m.nil?
+    attr = m[1].to_s
+    rest = m[2].to_s
+    pos = rest.index(/[\[{]/)
+    return gen_strings if pos.nil?
+    inner = gen_balanced(rest, pos)
+    opts = rest[(pos + inner.length + 2)..].to_s
+    pairs = gen_strings
+    if rest[pos] == "{"
+      inner.split(",").each do |p|
+        pm = p.strip.match(/\A:?"?(\w+)"?\s*(?::|=>)\s*(-?\d+|"[^"]*"|'[^']*')/)
+        next unless pm
+        v = pm[2].to_s
+        v = v[1, v.length - 2].to_s.dump if v.start_with?("'")
+        pairs << pm[1].to_s + ":" + v
+      end
+    else
+      names = inner.scan(/\w+/).map { |x| x.to_s }
+      names = inner.split(/[\s,]+/).map { |x| x.delete(":").delete("\"").delete("'") }.reject(&:empty?) if names.empty?
+      names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+    end
+    prefix = ""
+    suffix = ""
+    pm = opts.match(/prefix:\s*(true|:(\w+))/)
+    prefix = pm[1].to_s == "true" ? attr : pm[2].to_s if pm
+    sm = opts.match(/suffix:\s*(true|:(\w+))/)
+    suffix = sm[1].to_s == "true" ? attr : sm[2].to_s if sm
+    [attr, pairs.join(","), prefix, suffix]
+  end
+
+  # ---- Rails model code -> plain Ruby (rusp build) ------------------------------
+  #
+  # A model is written as in Rails. Before compiling, `rusp build` copies
+  # app/models to build/models, replacing each block or lambda Active Record
+  # would run with instance_exec (callbacks with blocks, if:/unless:
+  # lambdas, association scopes, default_scope, validates_each, normalizes
+  # with:, generates_token_for, attribute defaults, reject_if:) by a
+  # Rusp::FnRef naming a method it generates in build/attributes.rb. Line
+  # numbers stay the same. It also refuses runtime metaprogramming with a
+  # file:line message.
+
+  CALLBACK_DSLS = %w[before_validation after_validation before_save around_save after_save before_create around_create
+                     after_create before_update around_update after_update before_destroy around_destroy after_destroy
+                     after_commit after_create_commit after_update_commit after_destroy_commit after_save_commit
+                     after_rollback after_initialize after_find after_touch]
+  ASSOC_DSLS = %w[has_many has_one belongs_to has_and_belongs_to_many]
+  FN_DSLS = CALLBACK_DSLS + ASSOC_DSLS + %w[validate validates validates! validates_each validates_with default_scope normalizes
+                                            attribute generates_token_for accepts_nested_attributes_for validates_presence_of
+                                            validates_length_of validates_format_of validates_numericality_of validates_inclusion_of
+                                            validates_exclusion_of validates_uniqueness_of validates_comparison_of validates_absence_of
+                                            validates_confirmation_of validates_acceptance_of]
+
+  # Runtime metaprogramming Spinel cannot compile: [pattern, what].
+  METAPROGRAMMING = [
+    [/(\.\s*(send|public_send|__send__)\s*(\(|\s+)|(\A|[\s;(=!])(send|__send__)\s*\()(?!\s*(:[\w?!]+|""|'')\s*([,)]|\z))/, "send/public_send with a computed method name"],
+    [/\b(public_send|__send__)\b/, "public_send"],
+    [/\bdef\s+(self\.)?method_missing\b/, "method_missing"],
+    [/\bdef\s+(self\.)?respond_to_missing\?/, "respond_to_missing?"],
+    [/\bdefine_(singleton_)?method\b/, "define_method"],
+    [/\binstance_variable_(get|set)\b/, "instance_variable_get/set"],
+    [/\bconst_get\b/, "const_get"],
+    [/\.(safe_)?constantize\b/, "constantize"],
+    [/(\A|[^\w.])(eval|class_eval|module_eval|instance_eval|class_exec|module_exec)\s*[\(\s"']/, "eval/class_eval"],
+    [/\.extending\b/, "extending (methods added to a relation at run time)"],
+    [/\.to_sym\b|\.intern\b/, "to_sym on a runtime String"],
+    [/\bObjectSpace\b/, "ObjectSpace"],
+    [/^\s*class\s*<<\s*\w/, "class << on an object (singleton classes)"]
+  ]
+
+  # file:line for every use of runtime metaprogramming in app code.
+  def self.gen_check_metaprogramming(files)
+    errs = gen_strings
+    files.each do |f|
+      heredoc = ""
+      File.read(f).each_line.with_index do |raw, i|
+        line = raw.chomp
+        if !heredoc.empty?
+          heredoc = "" if line.strip == heredoc
+          next
+        end
+        hm = line.match(/<<[~-]?(['"]?)([A-Z_]+)\1/)
+        heredoc = hm[2].to_s if hm
+        code = gen_strip_comment(line).gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/) { |q| q[0].to_s * 2 }
+        next if code.strip.empty?
+        METAPROGRAMMING.each do |pat|
+          next unless pat[0].match?(code)
+          errs << "#{f}:#{i + 1}: #{pat[1]} is runtime metaprogramming, which Spinel cannot compile " \
+                  "(see docs/data-layer.md, \"Differences from Active Record\")"
+          break
+        end
+      end
+    end
+    errs
+  end
+
+  # The line without a trailing # comment (quotes respected).
+  def self.gen_strip_comment(line)
+    quote = ""
+    i = 0
+    while i < line.length
+      ch = line[i].to_s
+      if !quote.empty?
+        if ch == "\\"
+          i += 2
+          next
+        end
+        quote = "" if ch == quote
+      elsif ch == "\"" || ch == "'"
+        quote = ch
+      elsif ch == "#"
+        return line[0, i].to_s.rstrip
+      end
+      i += 1
+    end
+    line
+  end
+
+  # Net count of open brackets in code (quotes and regexps skipped).
+  def self.gen_depth(code)
+    d = 0
+    quote = ""
+    i = 0
+    while i < code.length
+      ch = code[i].to_s
+      if !quote.empty?
+        if ch == "\\"
+          i += 2
+          next
+        end
+        quote = "" if ch == quote
+      elsif ch == "\"" || ch == "'"
+        quote = ch
+      elsif ch == "/" && gen_regex_start?(code, i)
+        quote = "/"
+      elsif ch == "(" || ch == "[" || ch == "{"
+        d += 1
+      elsif ch == ")" || ch == "]" || ch == "}"
+        d -= 1
+      end
+      i += 1
+    end
+    d
+  end
+
+  # A / that starts a regexp literal (after :, (, ,, =, [, {, |, &, !, or a keyword).
+  def self.gen_regex_start?(s, i)
+    j = i - 1
+    j -= 1 while j >= 0 && s[j] == " "
+    return true if j < 0
+    "(:,=[{|&!".include?(s[j].to_s) || s[0, j + 1].to_s.match?(/\b(with|without|if|unless|when|and|or|not)\z/)
+  end
+
+  # The option key right before position i ("if" for `if: -> {`), or "".
+  def self.gen_key_before(s, i)
+    m = s[0, i].to_s.match(/(\w+):\s*\z/)
+    m ? m[1].to_s : ""
+  end
+
+  # Finds the lambdas/procs in a statement: [[start, stop, params, body], ...]
+  def self.gen_find_lambdas(s)
+    out = []
+    quote = ""
+    i = 0
+    while i < s.length
+      ch = s[i].to_s
+      if !quote.empty?
+        if ch == "\\"
+          i += 2
+          next
+        end
+        quote = "" if ch == quote
+        i += 1
+        next
+      end
+      if ch == "\"" || ch == "'"
+        quote = ch
+        i += 1
+        next
+      end
+      if ch == "/" && gen_regex_start?(s, i)
+        quote = "/"
+        i += 1
+        next
+      end
+      prev = i > 0 ? s[i - 1].to_s : " "
+      word_ok = !prev.match?(/[\w.:]/)
+      kw = ""
+      if s[i, 2] == "->"
+        kw = "->"
+      elsif word_ok && (m = s[i..].to_s.match(/\A(lambda|proc|Proc\.new)\b/))
+        kw = m[1].to_s
+      end
+      if kw.empty?
+        i += 1
+        next
+      end
+      j = i + kw.length
+      j += 1 while s[j] == " "
+      params = ""
+      if kw == "->"
+        if s[j] == "("
+          params = gen_balanced(s, j)
+          j += params.length + 2
+          j += 1 while s[j] == " "
+        elsif s[j].to_s.match?(/[a-z_*&]/)
+          k = j
+          k += 1 while k < s.length && s[k] != "{" && s[k, 3] != "do " && s[k, 3] != "do\n"
+          params = s[j...k].to_s.strip
+          j = k
+        end
+      end
+      if s[j] == "{"
+        body = gen_balanced(s, j)
+        stop = j + body.length + 2
+      elsif s[j, 2] == "do"
+        k = s.rindex(/\bend\b/)
+        return out if k.nil? || k < j
+        body = s[(j + 2)...k].to_s
+        stop = k + 3
+      else
+        i += 1
+        next
+      end
+      b = body.strip
+      if b.start_with?("|")
+        close = b.index("|", 1).to_i
+        params = b[1, close - 1].to_s if params.empty?
+        b = b[(close + 1)..].to_s.strip
+      end
+      out << [i, stop, params.strip, b]
+      i = stop
+    end
+    out
+  end
+
+  # The mode of a generated method: "self" (an instance method, the block's
+  # first parameter is the record), "class", "args" (instance, every
+  # parameter passed), "rel" (a Rusp::Relation method: association scopes,
+  # default_scope, uniqueness conditions).
+  def self.gen_fn_mode(dsl, key)
+    return "rel" if ASSOC_DSLS.include?(dsl) && key.empty?
+    return "rel" if dsl == "default_scope" || key == "conditions"
+    return "class" if dsl == "normalizes"
+    return "args" if key == "reject_if"
+    "self"
+  end
+
+  # Rewrites one model file; adds the methods it needs to `fns`
+  # ([class, name, mode, params, body, around]).
+  def self.gen_rewrite_model(src, file, fns)
+    lines = src.lines
+    out = lines.map { |l| l }
+    cls = ""
+    i = 0
+    while i < lines.size
+      line = lines[i]
+      if (cm = line.match(/\A\s*class\s+([A-Z][\w:]*)/))
+        cls = cm[1].to_s
+        i += 1
+        next
+      end
+      m = line.match(/\A(\s*)(\w+!?)(?=[\s(]|\z)(.*)\z/m)
+      rest = m ? m[3].to_s.lstrip : ""
+      unless m && FN_DSLS.include?(m[2].to_s) && !rest.start_with?("=") && !rest.start_with?(".")
+        i += 1
+        next
+      end
+      indent = m[1].to_s
+      dsl = m[2].to_s
+      code = gen_strip_comment(line.chomp)
+      j = i
+      block_params = ""
+      block_body = ""
+      has_do = false
+      if (dm = code.match(/\A(.*?)\s+do\s*(\|([^|]*)\|)?\s*\z/))
+        # a do ... end block: to the `end` at the statement's indent
+        has_do = true
+        head = dm[1].to_s
+        block_params = dm[3].to_s.strip
+        k = i + 1
+        body = gen_strings
+        while k < lines.size
+          l = lines[k]
+          break if l.length - l.lstrip.length == indent.length && l.strip.match?(/\Aend\b/)
+          body << l.chomp
+          k += 1
+        end
+        die("#{file}:#{i + 1}: no `end` for this block") if k >= lines.size
+        if ASSOC_DSLS.include?(dsl)
+          die("#{file}:#{i + 1}: an association extension block adds methods to a relation at run time, which Spinel cannot compile (write a scope or a class method)")
+        end
+        block_body = body.join("\n")
+        j = k
+        stmt = head
+      else
+        stmt = code
+        while gen_depth(stmt) > 0 || stmt.rstrip.end_with?(",") || stmt.rstrip.end_with?("\\")
+          j += 1
+          break if j >= lines.size
+          stmt = stmt.rstrip.delete_suffix("\\") + "\n" + gen_strip_comment(lines[j].chomp)
+        end
+      end
+      lams = gen_find_lambdas(stmt)
+      # a trailing { |r| ... } block (after the name or a closing paren)
+      brace_at = -1
+      unless has_do
+        d = 0
+        quote = ""
+        p = 0
+        while p < stmt.length
+          ch = stmt[p].to_s
+          if !quote.empty?
+            if ch == "\\"
+              p += 2
+              next
+            end
+            quote = "" if ch == quote
+          elsif ch == "\"" || ch == "'"
+            quote = ch
+          elsif ch == "{" && d == 0
+            q = p - 1
+            q -= 1 while q >= 0 && stmt[q] == " "
+            pc = q >= 0 ? stmt[q].to_s : ""
+            inside = lams.any? { |l| p >= l[0] && p < l[1] }
+            if !inside && (pc.match?(/\w/) || pc == ")") && !stmt[0, q + 1].to_s.end_with?("->")
+              brace_at = p
+              break
+            end
+            d += 1
+          elsif ch == "(" || ch == "[" || ch == "{"
+            d += 1
+          elsif ch == ")" || ch == "]" || ch == "}"
+            d -= 1
+          end
+          p += 1
+        end
+      end
+      if brace_at >= 0
+        body = gen_balanced(stmt, brace_at).strip
+        if body.start_with?("|")
+          close = body.index("|", 1).to_i
+          block_params = body[1, close - 1].to_s.strip
+          body = body[(close + 1)..].to_s.strip
+        end
+        block_body = body
+        stmt = stmt[0, brace_at].to_s.rstrip
+      end
+      if lams.empty? && block_body.empty? && !has_do
+        i = j + 1
+        next
+      end
+      new_stmt = +""
+      pos = 0
+      lams.each do |l|
+        break if brace_at >= 0 && l[0] >= brace_at
+        key = gen_key_before(stmt, l[0])
+        mode = gen_fn_mode(dsl, key)
+        name = "rusp_fn_" + fns.size.to_s
+        fns << [cls, name, mode, l[2], l[3], ""]
+        new_stmt << stmt[pos...l[0]].to_s << "Rusp::FnRef.new(#{name.dump})"
+        pos = l[1]
+      end
+      new_stmt << stmt[pos..].to_s
+      if has_do || brace_at >= 0
+        mode = dsl == "default_scope" ? "rel" : "self"
+        name = "rusp_fn_" + fns.size.to_s
+        fns << [cls, name, mode, block_params, block_body, dsl.start_with?("around_") ? "around" : ""]
+        ref = "Rusp::FnRef.new(#{name.dump})"
+        args = new_stmt.sub(/\A\s*#{Regexp.escape(dsl)}/, "").strip
+        args = args[1, args.length - 2].to_s.strip if args.start_with?("(") && args.end_with?(")")
+        if %w[validates_each generates_token_for default_scope].include?(dsl)
+          new_stmt = indent + dsl + " " + (args.empty? ? "" : args + ", ") + "rusp_fn: " + ref
+        else
+          new_stmt = indent + dsl + " " + ref + (args.empty? ? "" : ", " + args)
+        end
+      end
+      flat = new_stmt.gsub("\n", " ")
+      out[i] = flat.rstrip + "\n"
+      ((i + 1)..j).each { |k| out[k] = "\n" }
+      i = j + 1
+    end
+    out.join
+  end
+
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+
+  def self.gen_uses_core_ext?
+    (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
+      File.read(f).each_line.any? { |l| CORE_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
+
+  # app/models in load order: application_record.rb, then the files that
+  # define no model (custom types, plain classes a model's body uses, as
+  # `attribute :price, MoneyType.new` does), then the models.
+  def self.gen_model_load_order(files)
+    sups = gen_typed_table
+    files.each do |f|
+      File.read(f).scan(/^\s*class\s+([A-Z][\w:]*)\s*<\s*([\w:]+)/).each { |x| (sups[f] ||= gen_strings) << x[1].to_s + "\t" + x[0].to_s }
+    end
+    models = %w[ApplicationRecord ActiveRecord::Base Rusp::Record]
+    changed = true
+    while changed
+      changed = false
+      sups.each_value do |l|
+        l.each do |e|
+          sup = e.split("\t")[0].to_s
+          n = e.split("\t")[1].to_s
+          if models.include?(sup) && !models.include?(n)
+            models << n
+            changed = true
+          end
+        end
+      end
+    end
+    first = files.select { |f| f.end_with?("/application_record.rb") }
+    support = files.select { |f| !first.include?(f) && (sups[f].nil? || sups[f].none? { |e| models.include?(e.split("\t")[0].to_s) }) }
+    # superclasses before subclasses (Car < Vehicle needs vehicle.rb first)
+    rest = files - first - support
+    defined_in = gen_typed_table
+    rest.each { |f| (sups[f] || gen_strings).each { |e| (defined_in[e.split("\t")[1].to_s] ||= gen_strings) << f } }
+    placed = first + support
+    while placed.size < files.size
+      progress = false
+      rest.each do |f|
+        next if placed.include?(f)
+        needs = (sups[f] || gen_strings).map { |e| defined_in[e.split("\t")[0].to_s] }.compact.flatten - [f]
+        next unless needs.all? { |x| placed.include?(x) }
+        placed << f
+        progress = true
+      end
+      unless progress
+        rest.each { |f| placed << f unless placed.include?(f) }
+      end
+    end
+    placed
+  end
+
+  # app/models -> build/models (rewritten); answers the generated methods.
+  def self.gen_preprocess_models
+    fns = [[""]]
+    fns.clear
+    errs = gen_check_metaprogramming(Dir.glob("app/**/*.rb").sort + Dir.glob("lib/**/*.rb").sort)
+    die(errs.join("\n")) unless errs.empty?
+    Dir.glob("build/models/**/*.rb").each { |f| File.delete(f) }
+    Dir.glob("app/models/**/*.rb").sort.each do |f|
+      dest = File.join("build", f.sub(/\Aapp\//, ""))
+      mkdir_p(File.dirname(dest))
+      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(File.read(f)), f, fns))) # macros: cli/features.rb
+    end
+    fns
+  end
+
+  # Relation sites (Rusp::RelationSite): a model method whose body is one
+  # chain of relation builders with literal arguments on one of the
+  # model's plain has_many associations,
+  #
+  #   def latest_messages(n = 40)
+  #     messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)
+  #   end
+  #
+  # (an Integer parameter may be the argument of limit/offset) builds the
+  # same relation for every owner but for the owner's key: it is built once
+  # per worker and argument, then copied per call. The body line is
+  # rewritten in place (line numbers stay).
+  SITE_BUILDERS = %w[includes preload eager_load order reorder limit offset]
+
+  def self.gen_relation_sites(src)
+    lines = src.lines
+    assocs = gen_strings
+    lines.each do |l|
+      m = l.match(/\A\s*has_many\s+:(\w+)\s*\z/)
+      assocs << m[1].to_s if m
+    end
+    return src if assocs.empty?
+    out = +""
+    i = 0
+    while i < lines.size
+      d = lines[i].match(/\A(\s*)def ([a-z_]\w*)(\(\s*([a-z_]\w*)(\s*=\s*\d+)?\s*\))?\s*\z/)
+      body = i + 2 < lines.size ? lines[i + 1].strip : ""
+      if d && lines[i + 2].to_s.match?(/\A#{d[1]}end\s*\z/) && lines[i + 2].to_s.chomp.length == d[1].to_s.length + 3
+        param = d[4].to_s
+        line = gen_relation_site_line(body, param, assocs)
+        unless line.empty?
+          out << lines[i] << lines[i + 1][/\A\s*/].to_s << line << "\n" << lines[i + 2]
+          i += 3
+          next
+        end
+      end
+      out << lines[i]
+      i += 1
+    end
+    out
+  end
+
+  # Relation chains on a model class (`x = Article.includes(:author).order(id: :desc).limit(N).offset(E)`,
+  # one assignment per line, in a controller): the part before limit/offset
+  # (builders with literal arguments only) is built once per worker
+  # (Rusp::RelationSite.get_class/put_class); limit and offset, whatever
+  # their arguments, still run on each call. A file that locates other
+  # files relative to itself is left alone (it would move to build/).
+  # `render json: x` on a line of its own -> `rusp_render_json(x)`
+  # (Controller#rusp_render_json does exactly what render does for it):
+  # render's keyword parameters cost a Hash for **rest and boxed defaults
+  # on every call. Only the plain form: another keyword, a modifier, a
+  # block or a comment on the line leaves it alone.
+  def self.gen_render_json(src)
+    return src unless src.include?("render json:")
+    changed = false
+    out = +""
+    src.lines.each do |line|
+      m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
+      expr = m ? m[2].to_s : ""
+      if m && gen_plain_expr?(expr)
+        out << m[1].to_s << "rusp_render_json(" << expr << ")\n"
+        changed = true
+      else
+        out << line
+      end
+    end
+    changed ? out : src
+  end
+
+  # One complete expression: brackets balanced, strings closed, nothing at
+  # the top level that would make it more than one argument or add a
+  # modifier (a comma, if/unless/rescue/and/or, a comment, a block).
+  def self.gen_plain_expr?(e)
+    depth = 0
+    i = 0
+    n = e.length
+    while i < n
+      c = e[i]
+      if c == "\"" || c == "'"
+        q = c
+        i += 1
+        interp = 0
+        while i < n
+          d = e[i]
+          if d == "\\"
+            i += 2
+            next
+          end
+          if q == "\"" && d == "#" && i + 1 < n && e[i + 1] == "{"
+            interp += 1
+            i += 2
+            next
+          end
+          if interp > 0
+            return false if d == "\"" || d == "'"
+            interp -= 1 if d == "}"
+            i += 1
+            next
+          end
+          break if d == q
+          i += 1
+        end
+        return false if i >= n
+        i += 1
+        next
+      end
+      return false if c == "#" || c == "|"
+      if c == "(" || c == "[" || c == "{"
+        depth += 1
+      elsif c == ")" || c == "]" || c == "}"
+        depth -= 1
+        return false if depth < 0
+      elsif depth == 0
+        return false if c == ","
+        rest = e[i..].to_s
+        return false if rest.match?(/\A\s+(if|unless|rescue|and|or|while|until|do)\b/)
+      end
+      i += 1
+    end
+    depth == 0 && !e.strip.empty?
+  end
+
+  def self.gen_class_sites(src, models)
+    return src if models.empty? || src.match?(/require_relative|__dir__|__FILE__/)
+    lines = src.lines
+    changed = false
+    out = +""
+    lines.each do |line|
+      m = line.match(/\A(\s*)([a-z_]\w*) = ([A-Z]\w*)((?:\.\w+\(.*\))+)\s*\z/)
+      rew = m && models.include?(m[3].to_s) ? gen_class_site_line(m[3].to_s, m[4].to_s) : ""
+      if rew.empty?
+        out << line
+      else
+        out << m[1].to_s << m[2].to_s << " = " << rew << "\n"
+        changed = true
+      end
+    end
+    changed ? out : src
+  end
+
+  # [name, args] of each `.name(args)` of a chain (balanced parentheses), or nil.
+  def self.gen_chain_calls(chain)
+    calls = [[""]]
+    calls.clear
+    i = 0
+    while i < chain.length
+      m = chain[i..].to_s.match(/\A\.(\w+)\(/)
+      return nil unless m
+      name = m[1].to_s
+      j = i + m[0].to_s.length
+      depth = 1
+      k = j
+      while k < chain.length && depth > 0
+        c = chain[k]
+        depth += 1 if c == "("
+        depth -= 1 if c == ")"
+        return nil if c == "\"" || c == "'" || c == "{" || c == "#"
+        k += 1
+      end
+      return nil if depth != 0
+      calls << [name, chain[j, k - 1 - j].to_s]
+      i = k
+    end
+    calls
+  end
+
+  def self.gen_class_site_line(model, chain)
+    calls = gen_chain_calls(chain)
+    return "" if calls.nil? || calls.empty?
+    # the fixed prefix, then only limit/offset
+    n = 0
+    while n < calls.size && SITE_BUILDERS.include?(calls[n][0].to_s) && !%w[limit offset].include?(calls[n][0].to_s)
+      args = calls[n][1].to_s.strip
+      return "" if args.empty?
+      args.split(",").each do |piece|
+        a = piece.strip
+        return "" unless a.match?(/\A:\w+\z/) || a.match?(/\A\d+\z/) || a.match?(/\A\w+:\s*(:\w+|\d+)\z/)
+      end
+      n += 1
+    end
+    return "" if n == 0
+    rest = calls[n..].to_a
+    rest.each do |c|
+      return "" unless %w[limit offset].include?(c[0].to_s) && c[1].to_s.match?(/\A[\w\s+\-*()]+\z/)
+    end
+    id = RELATION_SITES[0].to_i
+    RELATION_SITES[0] = id + 1
+    prefix = model + calls[0, n].map { |c| ".#{c[0]}(#{c[1]})" }.join
+    suffix = rest.map { |c| ".#{c[0]}(#{c[1]})" }.join
+    "(Rusp::RelationSite.get_class(#{id}) || Rusp::RelationSite.put_class(#{id}, #{prefix}))#{suffix}"
+  end
+
+  # The rewritten body of one candidate method, or "".
+  def self.gen_relation_site_line(body, param, assocs)
+    m = body.match(/\A([a-z_]\w*)((?:\.\w+\([^()]*\))+)\z/)
+    return "" unless m && assocs.include?(m[1].to_s)
+    used_param = false
+    m[2].to_s.scan(/\.(\w+)\(([^()]*)\)/).each do |call|
+      meth = call[0].to_s
+      return "" unless SITE_BUILDERS.include?(meth)
+      args = call[1].to_s.strip
+      return "" if args.empty?
+      args.split(",").each do |piece|
+        a = piece.strip
+        next if a.match?(/\A:\w+\z/) || a.match?(/\A\d+\z/) || a.match?(/\A\w+:\s*(:\w+|\d+|"[\w ]*")\z/)
+        if !param.empty? && a == param && (meth == "limit" || meth == "offset")
+          used_param = true
+          next
+        end
+        return ""
+      end
+    end
+    return "" if !param.empty? && !used_param
+    id = RELATION_SITES[0].to_i
+    RELATION_SITES[0] = id + 1
+    key = param.empty? ? "0" : "(#{param}.is_a?(Integer) ? #{param} : -1)"
+    "__fk = #{key}; __fr = Rusp::RelationSite.get(#{id}, self, #{m[1].to_s.dump}, __fk); return __fr unless __fr.nil?; " \
+      "Rusp::RelationSite.put(#{id}, self, #{m[1].to_s.dump}, __fk, (#{body}))"
+  end
+
+  # db/migrate in Rails' class form -> build/migrate (the [8.0] dropped,
+  # registered with its version); db/schema.rb -> build/schema.rb.
+  def self.gen_rewrite_migrations
+    files = gen_strings
+    mkdir_p("build/migrate")
+    Dir.glob("db/migrate/*.rb").sort.each do |f|
+      src = File.read(f)
+      cm = src.match(/^\s*class\s+([A-Z]\w*)\s*<\s*ActiveRecord::Migration(\[[\d.]+\])?/)
+      if cm.nil?
+        # Rusp.migration V, "name" do ... end -> a class (no instance_eval at run time)
+        dest = "build/migrate/" + File.basename(f)
+        File.write(dest, gen_class_form_migrations(src))
+        files << dest
+        next
+      end
+      base = File.basename(f, ".rb")
+      version = base.split("_").first.to_s
+      die("#{f}: a migration file name starts with its version (20261222120000_create_posts.rb)") unless version.match?(/\A\d+\z/)
+      name = base[(version.length + 1)..].to_s
+      out = gen_rewrite_migration_source(src)
+      out << "\nRusp::MIGRATIONS << #{cm[1]}.new(#{version.to_i}, #{name.tr("_", " ").dump})\n"
+      dest = "build/migrate/" + File.basename(f)
+      File.write(dest, out)
+      files << dest
+    end
+    if File.exist?("db/schema.rb")
+      File.write("build/schema.rb", gen_class_form_schema(gen_rewrite_migration_source(File.read("db/schema.rb"))))
+    elsif File.exist?("build/schema.rb")
+      File.delete("build/schema.rb")
+    end
+    files
+  end
+
+  # `Rusp.migration 2026..., "name" do` ... `end` (at the left margin) as a
+  # Rusp::Migration subclass whose `change` is the block.
+  def self.gen_class_form_migrations(src)
+    out = +""
+    open = ""
+    src.each_line do |line|
+      m = line.match(/\ARusp\.migration\s*\(?\s*([\d_]+)\s*,\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\)?\s+do\s*\z/)
+      if m && open.empty?
+        v = m[1].to_s.delete("_")
+        open = "Rusp::MIGRATIONS << RuspMigration#{v}.new(#{v}, #{m[2]})"
+        out << "class RuspMigration#{v} < Rusp::Migration; def change\n"
+      elsif !open.empty? && line.match?(/\Aend\s*\z/)
+        out << "end; end; " << open << "\n"
+        open = ""
+      else
+        out << line
+      end
+    end
+    out
+  end
+
+  # db/schema.rb's `ActiveRecord::Schema.define(version: V) do ... end` as a class.
+  def self.gen_class_form_schema(src)
+    out = +""
+    open = ""
+    src.each_line do |line|
+      m = line.match(/\AActiveRecord::Schema\.define\(version:\s*([\d_]+)\)\s*do\s*\z/)
+      if m && open.empty?
+        v = m[1].to_s.delete("_")
+        open = "Rusp::Schema::DEFINITIONS << RuspCompiledSchema.new(#{v}, \"schema\")"
+        out << "class RuspCompiledSchema < Rusp::Migration; def change\n"
+      elsif !open.empty? && line.match?(/\Aend\s*\z/)
+        out << "end; end; " << open << "\n"
+        open = ""
+      else
+        out << line
+      end
+    end
+    out
+  end
+
+  def self.gen_rewrite_migration_source(src)
+    src.gsub(/ActiveRecord::(Migration|Schema)\[[\d.]+\]/) { "ActiveRecord::" + $1.to_s }
+       .gsub(/->\s*\{\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\}/) { "Rusp.sql_default(" + $1.to_s + ")" }
+       .gsub(/^(\s*)revert\s+([A-Z]\w*)\s*$/) { $1.to_s + "revert " + $2.to_s + ".new" }
+  end
+
+  # The parameter list of a generated method and the line binding the
+  # record ("self" mode: a block's first parameter is the record).
+  def self.gen_fn_def(fn)
+    mode = fn[2]
+    params = fn[3].split(",").map(&:strip).reject(&:empty?)
+    case mode
+    when "self"
+      first = params.shift
+      bind = first.nil? || first == "_" ? "" : "    #{first.delete("*&")} = self\n"
+      ["(" + params.join(", ") + ")", bind, params.size]
+    when "rel"
+      params = ["_rusp_owner"] if params.empty?
+      ["(" + params.join(", ") + ")", "", params.size]
+    else
+      ["(" + params.join(", ") + ")", "", params.size]
+    end
+  end
+
+  # Names a class body hands to callbacks and conditions by Symbol.
+  def self.gen_called_names(body)
+    names = gen_strings
+    arounds = gen_strings
+    body.each_line do |raw|
+      line = gen_strip_comment(raw.chomp)
+      cm = line.match(/\A\s*((?:before|after|around)_\w+|validate)\s+(.*)\z/)
+      if cm
+        args = cm[2].to_s
+        args.scan(/(?:\A|,)\s*:(\w+[?!]?)/).each do |x|
+          (cm[1].to_s.start_with?("around_") ? arounds : names) << x[0].to_s
+        end
+      end
+      next unless line.match?(/\A\s*(before_|after_|around_|validate|validates|has_|belongs_to|accepts_nested|normalizes|attribute)/)
+      line.scan(/\b(?:if|unless):\s*(:\w+[?!]?|\[[^\]]*\])/).each do |x|
+        x[0].to_s.scan(/:(\w+[?!]?)/).each { |y| names << y[0].to_s }
+      end
+      line.scan(/\b(?:greater_than|greater_than_or_equal_to|less_than|less_than_or_equal_to|equal_to|other_than|in|within|is|minimum|maximum):\s*:(\w+[?!]?)/).each do |x|
+        names << x[0].to_s
+      end
+    end
+    [names.uniq, arounds.uniq]
+  end
+
+  # Zero-argument instance methods a class body defines (and its attr_readers).
+  def self.gen_zero_arg_methods(body)
+    out = gen_strings
+    body.scan(/^\s*def\s+([a-z_]\w*[?!]?)\s*(?:\(\s*\))?\s*(?:$|;|=\s)/).each { |x| out << x[0].to_s unless x[0].to_s == "initialize" }
+    body.scan(/^\s*attr_(?:reader|accessor)\s+(.*)$/).each do |x|
+      x[0].to_s.scan(/:(\w+)/).each { |y| out << y[0].to_s }
+    end
+    out.uniq
+  end
+
+  # `store :settings, accessors: [:a, :b]` / `store_accessor :settings, :a, :b, prefix: true`
+  # -> [[store, key, method name], ...]
+  def self.gen_store_accessors(body)
+    out = []
+    body.each_line do |raw|
+      line = gen_strip_comment(raw.chomp)
+      if (m = line.match(/\A\s*store\s+:(\w+)\s*,(.*)\z/))
+        st = m[1].to_s
+        am = m[2].to_s.match(/accessors:\s*\[([^\]]*)\]/)
+        am[1].to_s.scan(/:(\w+)/).each { |x| out << [st, x[0].to_s, x[0].to_s] } if am
+        am2 = m[2].to_s.match(/accessors:\s*%i\[([^\]]*)\]/)
+        am2[1].to_s.split.each { |x| out << [st, x, x] } if am2
+      elsif (m = line.match(/\A\s*store_accessor\s+:(\w+)\s*,(.*)\z/))
+        st = m[1].to_s
+        rest = m[2].to_s
+        pre = ""
+        suf = ""
+        if (pm = rest.match(/prefix:\s*(true|:(\w+))/))
+          pre = (pm[1].to_s == "true" ? st : pm[2].to_s) + "_"
+        end
+        if (sm = rest.match(/suffix:\s*(true|:(\w+))/))
+          suf = "_" + (sm[1].to_s == "true" ? st : sm[2].to_s)
+        end
+        rest.sub(/,?\s*(prefix|suffix):.*\z/, "").scan(/:(\w+)/).each { |x| out << [st, x[0].to_s, pre + x[0].to_s + suf] }
+      end
+    end
+    out
+  end
+
+  # Writers a model has besides its columns: belongs_to/has_one writers,
+  # collection writers and *_ids=, nested attributes, its own `def x=`
+  # methods, attr_writer/attr_accessor, has_secure_password, virtual
+  # attributes, store accessors, aliases, *_confirmation and acceptance.
+  def self.gen_model_writers(body, cols = nil)
+    writers = gen_strings
+    colnames = cols.nil? ? gen_strings : cols.map { |c| c.split(":")[0].to_s }
+    body.each_line do |raw|
+      line = gen_strip_comment(raw.chomp)
+      if (m = line.match(/\A\s*(belongs_to|has_one)\s+:(\w+)(.*)\z/))
+        writers << m[2].to_s unless m[3].to_s.include?("through:")
+      elsif (m = line.match(/\A\s*(has_many|has_and_belongs_to_many)\s+:(\w+)/))
+        writers << m[2].to_s
+        writers << singularize(m[2].to_s) + "_ids"
+      elsif (m = line.match(/\A\s*accepts_nested_attributes_for\s+(.*)\z/))
+        m[1].to_s.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+)/).each { |x| writers << x[0].to_s + "_attributes" }
+      elsif (m = line.match(/\A\s*has_secure_password\b\s*:?(\w+)?/))
+        a = m[1].nil? || m[1].to_s.empty? || m[1].to_s == "validations" || m[1].to_s == "reset_token" ? "password" : m[1].to_s
+        writers << a << a + "_confirmation" << a + "_challenge"
+      elsif (m = line.match(/\A\s*attribute\s+:(\w+)/))
+        writers << m[1].to_s unless colnames.include?(m[1].to_s)
+      elsif (m = line.match(/\A\s*alias_attribute\s+:(\w+)/))
+        writers << m[1].to_s
+      elsif (m = line.match(/\A\s*delegated_type\s+:(\w+)/))
+        writers << m[1].to_s
+      end
+      if (m = line.match(/\A\s*(validates|validates!)\s+(.*)\z/))
+        attrs = m[2].to_s.scan(/(?:\A|,)\s*:(\w+)/).map { |x| x[0].to_s }
+        rest = m[2].to_s
+        attrs.each { |a| writers << a + "_confirmation" } if rest.match?(/confirmation:\s*(true|\{)/)
+        attrs.each { |a| writers << a unless colnames.include?(a) } if rest.match?(/acceptance:\s*(true|\{)/)
+      elsif (m = line.match(/\A\s*validates_confirmation_of\s+(.*)\z/))
+        m[1].to_s.scan(/(?:\A|,)\s*:(\w+)/).each { |x| writers << x[0].to_s + "_confirmation" }
+      elsif (m = line.match(/\A\s*validates_acceptance_of\s+(.*)\z/))
+        m[1].to_s.scan(/(?:\A|,)\s*:(\w+)/).each { |x| writers << x[0].to_s unless colnames.include?(x[0].to_s) }
+      end
+    end
+    gen_store_accessors(body).each { |s| writers << s[2] }
+    body.scan(/^\s*def\s+([a-z_]\w*)=/).each { |x| writers << x[0].to_s }
+    body.scan(/^\s*attr_(?:writer|accessor)\s+(.*)$/).each do |x|
+      x[0].to_s.scan(/:(\w+)/).each { |y| writers << y[0].to_s }
+    end
+    writers << "password" if body.include?("Rusp::SecurePassword")
+    writers.uniq
+  end
+
+  # Names Rusp::Relation already answers (its own methods and
+  # Enumerable's): a scope with one of them gets no relation method.
+  def self.gen_reserved_relation_names
+    names = gen_strings
+    %w[record/relation record/associations record/search].each do |f|
+      path = File.join(RUSP_HOME, "lib/rusp/#{f}.rb")
+      next unless File.exist?(path)
+      File.read(path).scan(/def\s+([a-z_]\w*[?!]?)/).each { |x| names << x[0].to_s }
+    end
+    %w[class new initialize send then tap freeze hash dup clone inspect to_s map each select reject find
+       find_all detect collect flat_map group_by partition sort sort_by min max min_by max_by sum count
+       include? each_slice each_with_index each_with_object inject reduce first take drop zip to_h
+       tally uniq entries filter_map].each { |n| names << n }
+    names.uniq
+  end
+
+  # The instance methods Rusp::Record defines (a select alias of the same
+  # name gets no reader).
+  def self.gen_record_method_names
+    names = gen_strings
+    %w[record/base record/associations record/callbacks record/validations record/attributes record/json record/search controller/web].each do |f|
+      path = File.join(RUSP_HOME, "lib/rusp/#{f}.rb")
+      next unless File.exist?(path)
+      File.read(path).scan(/^\s*def\s+([a-z_]\w*[?!=]?)/).each { |x| names << x[0].to_s }
+    end
+    names.uniq
+  end
+
+  def self.compile_attributes(fns)
+    STREAM_FACTS.clear
+    stream_banned = stream_banned_names
+    tables = gen_typed_table
+    order = gen_strings
+    gen_parse_migrations(tables, order)
+
+    # Model classes, with their superclass and (rewritten) source lines.
+    names = gen_strings
+    supers = gen_strings
+    bodies = gen_strings
+    files = gen_strings
+    Dir.glob("build/models/**/*.rb").sort.each do |f|
+      cur = -1
+      File.read(f).each_line do |line|
+        if (m = line.match(/\A\s*class\s+([A-Z][\w:]*)\s*<\s*([\w:]+)/))
+          names << m[1].to_s
+          supers << m[2].to_s
+          bodies << ""
+          files << f
+          cur = bodies.size - 1
+        elsif cur >= 0
+          bodies[cur] = bodies[cur] + line
+        end
+      end
+    end
+    models = gen_strings
+    changed = true
+    while changed
+      changed = false
+      names.each_with_index do |n, i|
+        next if models.include?(n)
+        s = supers[i]
+        if s == "ApplicationRecord" || s == "Rusp::Record" || s == "Record" || s == "ActiveRecord::Base" || models.include?(s)
+          models << n
+          changed = true
+        end
+      end
+    end
+    abstracts = gen_strings
+    names.each_with_index do |n, i|
+      b = bodies[i]
+      abstracts << n if n == "ApplicationRecord" || b.match?(/self\.abstract_class\s*=\s*true/) || b.match?(/^\s*primary_abstract_class\b/)
+    end
+    reserved = gen_reserved_relation_names
+    rec_names = gen_record_method_names
+    rel_methods = gen_typed_table # name -> ["Class\tparams"]
+    assoc_ids = 0
+    code = +"# Generated by `rusp build` from db/migrate and app/models. Do not edit.\n"
+    registry = +""
+    all_src = bodies.join("\n")
+    registry << "Rusp::MODEL_CLASSES[\"Rusp::ApiToken\"] = Rusp::ApiToken\n" if all_src.include?("HasApiTokens")
+    writers_of = gen_typed_table
+
+    names.each_with_index do |cls, ci|
+      next unless models.include?(cls)
+      body = bodies[ci]
+      lines = body.lines
+      clines = lines.map { |l| gen_strip_comment(l.chomp) }
+      abstract = abstracts.include?(cls)
+      registry << "Rusp::MODEL_CLASSES[#{cls.dump}] = #{cls}\n" unless abstract
+      # single-table inheritance: a subclass of a concrete model shares its table
+      root = cls
+      sti_sub = false
+      pi = names.index(supers[ci])
+      while pi && models.include?(names[pi]) && !abstracts.include?(names[pi])
+        root = names[pi]
+        sti_sub = true
+        pi = names.index(supers[pi])
+      end
+      ri = names.index(root).to_i
+      tm = bodies[ri].match(/self\.table_name\s*=\s*["':](\w+)/)
+      table = tm ? tm[1].to_s : pluralize(underscore(root.split("::").last.to_s))
+      own = body.scan(/^\s*def\s+([a-z_]\w*[?!=]?)/).map { |x| x[0].to_s }
+      own_class = body.scan(/^\s*def\s+self\.([a-z_]\w*[?!]?)\s*(\(([^)]*)\))?/).map { |x| x[0].to_s + "\t" + x[2].to_s }
+      out = +"class #{cls}\n"
+      dump = cls.dump
+      cols = tables[table]
+      colnames = cols.nil? ? gen_strings : cols.map { |c| c.split(":")[0].to_s }
+      # Columns whose Ruby value is kept beside the record's slots (typed,
+      # serialized, encrypted, normalized, with a declared default): their
+      # readers and writers go through read_attribute/write_attribute.
+      typed_cols = gen_strings
+      clines.each do |line|
+        if (tm2 = line.match(/\A\s*(serialize|store|store_accessor|attribute)\s+:(\w+)/))
+          typed_cols << tm2[2].to_s
+        elsif (tm2 = line.match(/\A\s*(encrypts|normalizes)\s+(.*)\z/))
+          tm2[2].to_s.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+)/).each { |x| typed_cols << x[0].to_s }
+        end
+      end
+
+      if sti_sub
+        out << "  def self.base_class; #{root}; end\n"
+        out << "  def self.table_info; #{root}.table_info; end\n"
+        out << "  def self.table_name; #{table.dump}; end\n"
+        out << "  def self.quoted_table; #{("\"" + table + "\"").dump}; end\n"
+      end
+
+      # Enums (their attribute reader returns the label).
+      enum_attrs = gen_strings
+      lines.each do |line|
+        e = gen_parse_enum(line)
+        next if e.empty?
+        attr = e[0]
+        enum_attrs << attr
+        out << "  def #{attr}; Rusp::Record.enum_label(#{dump}, #{attr.dump}, read_attribute(#{attr.dump})); end\n" unless own.include?(attr)
+        out << "  def #{attr}=(v); write_attribute(#{attr.dump}, v); end\n" unless own.include?(attr + "=")
+        plural = attr.end_with?("us") || attr.end_with?("ss") ? attr + "es" : pluralize(attr)
+        out << "  def self.#{plural}; Rusp::Record.enum_mapping(#{dump}, #{attr.dump}); end\n"
+        no_scopes = line.match?(/scopes:\s*false/)
+        no_methods = line.match?(/instance_methods:\s*false/)
+        e[1].split(",").each do |pair|
+          label = pair.split(":", 2)[0].to_s
+          val = pair.split(":", 2)[1].to_s
+          mname = (e[2].empty? ? "" : e[2] + "_") + label + (e[3].empty? ? "" : "_" + e[3])
+          unless no_methods
+            out << "  def #{mname}?; read_attribute(#{attr.dump}) == #{val}; end\n"
+            out << "  def #{mname}!; update!(#{attr.dump} => #{val}); end\n"
+          end
+          next if no_scopes
+          out << "  def self.#{mname}; where(#{attr}: #{val}); end\n"
+          out << "  def self.not_#{mname}; where.not(#{attr}: #{val}); end\n"
+          [mname, "not_" + mname].each do |sn|
+            (rel_methods[sn] ||= gen_strings) << cls + "\t"
+          end
+        end
+      end
+
+      # Attributes, from the schema. A record keeps its column values in
+      # generated ivars, one per column in migration order (Rusp::TableInfo).
+      unless abstract || sti_sub
+        out << "  def self.table_name; #{table.dump}; end\n" unless tm
+        out << "  def self.quoted_table; #{("\"" + table + "\"").dump}; end\n" unless tm
+      end
+      if cols && !abstract && !sti_sub
+        cnames = cols.map { |c| c.split(":")[0].to_s }
+        ctypes = cols.map { |c| c.split(":")[1].to_s }
+        bools = gen_strings
+        ctypes.each_with_index { |t, i| bools << i.to_s if t == "boolean" }
+        out << "  RUSP_COLUMNS = [#{cnames.map(&:dump).join(", ")}]\n"
+        out << "  def self.rusp_columns; RUSP_COLUMNS; end\n"
+        out << (bools.empty? ? "  RUSP_BOOL_SLOTS = Rusp::NO_INDEXES\n" : "  RUSP_BOOL_SLOTS = [#{bools.join(", ")}]\n")
+        out << "  def self.rusp_bool_slots; RUSP_BOOL_SLOTS; end\n"
+        # Column values in ivars, one per column (no Array per record).
+        out << "  #: (Integer) -> untyped\n  def read_slot(s)\n    case s\n"
+        cnames.each_index { |i| out << "    when #{i} then @rusp_v#{i}\n" }
+        out << "    else @vals[s]\n    end\n  end\n"
+        out << "  def slot_set(s, v)\n    case s\n"
+        cnames.each_index { |i| out << "    when #{i} then @rusp_v#{i} = v\n" }
+        out << "    else @vals[s] = v\n    end\n  end\n"
+        out << "  #: (Rusp::SQLite::Statement, Integer) -> void\n  def rusp_fill_cols(st, o)\n"
+        cnames.each_index do |i|
+          at = i.zero? ? "o" : "o + #{i}"
+          out << (ctypes[i] == "boolean" ? "    @rusp_v#{i} = Rusp::Record.bool_cell(st.value(#{at}))\n" : "    @rusp_v#{i} = st.value(#{at})\n")
+        end
+        out << "  end\n"
+        idslot = cnames.index("id")
+        out << "  def id; @rusp_v#{idslot}; end\n" if idslot && !own.include?("id")
+        cols.each_with_index do |col, slot|
+          n = col.split(":")[0].to_s
+          type = col.split(":")[1].to_s
+          next if n == "id"
+          if typed_cols.include?(n) && !enum_attrs.include?(n)
+            out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
+            out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
+          elsif !enum_attrs.include?(n)
+            out << "  def #{n}; @rusp_v#{slot}; end\n" unless own.include?(n)
+            out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
+          end
+          if type == "boolean"
+            out << "  def #{n}?; Rusp::Record.truthy?(read_attribute(#{n.dump})); end\n" unless own.include?(n + "?")
+          elsif !own.include?(n + "?") && !enum_attrs.include?(n) && !rec_names.include?(n + "?")
+            out << "  def #{n}?; !Rusp::Record.blank?(read_attribute(#{n.dump})); end\n"
+          end
+          gen_dirty_methods(out, n, n, own)
+        end
+      end
+
+      # What a streamed template loop may read of this model's rows
+      # (stream_views): the columns whose reader is the plain slot read
+      # generated above, and its plain belongs_to associations.
+      if cols && !abstract && !sti_sub
+        plain = gen_strings
+        cols.each_with_index do |col, slot|
+          n = col.split(":")[0].to_s
+          next if typed_cols.include?(n) || enum_attrs.include?(n) || own.include?(n) || stream_banned.include?(n)
+          plain << "#{n}:#{slot}:#{col.split(":")[1].to_s == "boolean" ? 1 : 0}"
+        end
+        bts = gen_strings
+        clines.each do |line|
+          bm = line.match(/\A\s*belongs_to\s+:(\w+)\s*(.*)\z/)
+          next unless bm
+          a = bm[1].to_s
+          opts = bm[2].to_s
+          next if own.include?(a) || stream_banned.include?(a) || opts.include?("->") || opts.include?("polymorphic") ||
+                  opts.include?("primary_key") || opts.include?("foreign_key")
+          cm = opts.match(/class_name:\s*["']([\w:]+)["']/)
+          bts << "#{a}:#{cm ? cm[1].to_s : camelize(a)}"
+        end
+        STREAM_FACTS << "#{cls}|#{plain.join(";")}|#{bts.join(";")}"
+      end
+
+      # Associations.
+      clines.each do |line|
+        m = line.match(/\A\s*(has_many|has_one|belongs_to|has_and_belongs_to_many)\s+:(\w+)(.*)\z/)
+        next unless m
+        kind = m[1].to_s
+        a = m[2].to_s
+        through = m[3].to_s.include?("through:")
+        if kind == "belongs_to" || kind == "has_one"
+          # The reader finds its Association once (slot `assoc_ids` of
+          # Rusp::ASSOC_SLOTS) instead of by name on every call.
+          out << "  def #{a}; rusp_singular_at(#{assoc_ids}, #{a.dump}); end\n" unless own.include?(a)
+          assoc_ids += 1
+          out << "  def #{a}=(r); rusp_set_singular(#{a.dump}, r); end\n" unless own.include?(a + "=") || through
+          unless through || m[3].to_s.include?("polymorphic: true")
+            out << "  def build_#{a}(attrs = nil, **kw); rusp_build_singular(#{a.dump}, attrs.nil? ? kw : attrs); end\n"
+            out << "  def create_#{a}(attrs = nil, **kw); rusp_create_singular(#{a.dump}, attrs.nil? ? kw : attrs, false); end\n"
+            out << "  def create_#{a}!(attrs = nil, **kw); rusp_create_singular(#{a.dump}, attrs.nil? ? kw : attrs, true); end\n"
+          end
+          out << "  def reload_#{a}; rusp_reload_singular(#{a.dump}); end\n"
+          out << "  def reset_#{a}; rusp_reset_singular(#{a.dump}); end\n"
+          if kind == "belongs_to"
+            out << "  def #{a}_changed?; rusp_assoc_changed?(#{a.dump}); end\n" unless own.include?(a + "_changed?")
+            out << "  def #{a}_previously_changed?; rusp_assoc_previously_changed?(#{a.dump}); end\n"
+          end
+        else
+          out << "  def #{a}; rusp_collection(#{a.dump}); end\n" unless own.include?(a)
+          out << "  def #{a}=(list); rusp_set_collection(#{a.dump}, list); end\n" unless own.include?(a + "=")
+          ids = singularize(a) + "_ids"
+          out << "  def #{ids}; rusp_collection(#{a.dump}).ids; end\n" unless own.include?(ids)
+          out << "  def #{ids}=(list); rusp_set_ids(#{a.dump}, list); end\n" unless own.include?(ids + "=")
+        end
+      end
+      clines.each do |line|
+        m = line.match(/\A\s*accepts_nested_attributes_for\s+(.*)\z/)
+        next unless m
+        m[1].to_s.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+)/).each do |x|
+          a = x[0].to_s
+          out << "  def #{a}_attributes=(attrs); rusp_nested_attributes(#{a.dump}, attrs); end\n" unless own.include?(a + "_attributes=")
+        end
+      end
+
+      # delegated_type :entryable, types: %w[Message Comment]
+      clines.each do |line|
+        m = line.match(/\A\s*delegated_type\s+:(\w+)\s*,\s*types:\s*(%w\[([^\]]*)\]|\[([^\]]*)\])/)
+        next unless m
+        role = m[1].to_s
+        types = m[3].nil? ? m[4].to_s.scan(/["'](\w[\w:]*)["']/).map { |x| x[0].to_s } : m[3].to_s.split
+        out << "  def #{role}; rusp_singular_at(#{assoc_ids}, #{role.dump}); end\n" unless own.include?(role)
+        assoc_ids += 1
+        out << "  def #{role}=(r); rusp_set_singular(#{role.dump}, r); end\n" unless own.include?(role + "=")
+        out << "  def self.#{role}_types; [" + types.map(&:dump).join(", ") + "]; end\n"
+        out << "  def #{role}_class; Rusp::Record.model_class(#{role}_type.to_s); end\n"
+        out << "  def #{role}_name; Rusp::Record.underscore(#{role}_type.to_s.split(\"::\").last.to_s); end\n"
+        types.each do |t|
+          sn = underscore(t.split("::").last.to_s)
+          out << "  def #{sn}?; #{role}_type.to_s == #{t.dump}; end\n"
+          out << "  def #{sn}; #{sn}? ? #{role} : nil; end\n" unless own.include?(sn)
+          out << "  def #{sn}_id; #{sn}? ? #{role}_id : nil; end\n"
+          out << "  def self.#{pluralize(sn)}; where(#{role}_type: #{t.dump}); end\n"
+          (rel_methods[pluralize(sn)] ||= gen_strings) << cls + "\t"
+        end
+      end
+
+      # delegate :name, :email, to: :author, prefix: true, allow_nil: true
+      clines.each do |line|
+        m = line.match(/\A\s*delegate\s+(.*?),\s*to:\s*:(\w+)(.*)\z/)
+        next unless m
+        target = m[2].to_s
+        rest = m[3].to_s
+        pre = ""
+        if (pm = rest.match(/prefix:\s*(true|:(\w+))/))
+          pre = (pm[1].to_s == "true" ? target : pm[2].to_s) + "_"
+        end
+        nil_ok = rest.match?(/allow_nil:\s*true/)
+        m[1].to_s.scan(/:(\w+[?!]?)/).each do |x|
+          meth = x[0].to_s
+          if nil_ok
+            out << "  def #{pre}#{meth}; t = #{target}; t.nil? ? nil : t.#{meth}; end\n"
+          else
+            out << "  def #{pre}#{meth}; #{target}.#{meth}; end\n"
+          end
+        end
+      end
+
+      # The Attributes API, stores, aliases, secure tokens and passwords.
+      vreaders = gen_strings
+      clines.each do |line|
+        if (m = line.match(/\A\s*attribute\s+:(\w+)/))
+          n = m[1].to_s
+          next if colnames.include?(n)
+          vreaders << n
+          out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
+          out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=")
+          out << "  def #{n}?; !Rusp::Record.blank?(read_attribute(#{n.dump})); end\n" unless own.include?(n + "?")
+          gen_dirty_methods(out, n, n, own)
+        elsif (m = line.match(/\A\s*alias_attribute\s+:(\w+)\s*,\s*:(\w+)/))
+          nw = m[1].to_s
+          ol = m[2].to_s
+          vreaders << nw
+          out << "  def #{nw}; read_attribute(#{ol.dump}); end\n" unless own.include?(nw)
+          out << "  def #{nw}=(v); write_attribute(#{ol.dump}, v); end\n" unless own.include?(nw + "=")
+          out << "  def #{nw}?; !Rusp::Record.blank?(read_attribute(#{ol.dump})); end\n" unless own.include?(nw + "?")
+          gen_dirty_methods(out, nw, ol, own)
+        elsif (m = line.match(/\A\s*has_secure_token\b\s*:?(\w+)?/))
+          n = m[1].nil? || m[1].to_s == "length" || m[1].to_s == "on" ? "token" : m[1].to_s
+          out << "  def regenerate_#{n}; rusp_regenerate_token(#{n.dump}); end\n"
+        elsif (m = line.match(/\A\s*has_secure_password\b\s*:?(\w+)?/))
+          a = m[1].nil? || m[1].to_s == "validations" || m[1].to_s == "reset_token" ? "password" : m[1].to_s
+          out << "  def #{a}; e = @extra; e.nil? ? nil : e[#{a.dump}]; end\n" unless own.include?(a)
+          vreaders << a << a + "_confirmation" << a + "_challenge"
+          out << "  def #{a}=(v); rusp_set_secure_password(#{a.dump}, v); end\n" unless own.include?(a + "=")
+          out << "  def #{a}_confirmation; e = @extra; e.nil? ? nil : e[#{(a + "_confirmation").dump}]; end\n"
+          out << "  def #{a}_confirmation=(v); extra_table[#{(a + "_confirmation").dump}] = v; end\n"
+          out << "  def #{a}_challenge; e = @extra; e.nil? ? nil : e[#{(a + "_challenge").dump}]; end\n"
+          out << "  def #{a}_challenge=(v); extra_table[#{(a + "_challenge").dump}] = v; end\n"
+          out << "  def authenticate_#{a}(plain); rusp_authenticate(#{a.dump}, plain); end\n"
+          out << "  def #{a}_salt; read_attribute(#{(a + "_digest").dump}).to_s[0, 29]; end\n"
+          if a == "password"
+            out << "  def authenticate(plain); rusp_authenticate(\"password\", plain); end\n" unless own.include?("authenticate")
+            unless line.match?(/reset_token:\s*false/)
+              out << "  def password_reset_token; generate_token_for(\"password_reset\"); end\n"
+              out << "  def self.find_by_password_reset_token(t); find_by_token_for(\"password_reset\", t); end\n"
+              out << "  def self.find_by_password_reset_token!(t); find_by_token_for!(\"password_reset\", t); end\n"
+            end
+          end
+        end
+        if (m = line.match(/\A\s*(validates|validates!|validates_confirmation_of|validates_acceptance_of)\s+(.*)\z/))
+          attrs = m[2].to_s.scan(/(?:\A|,)\s*:(\w+)/).map { |x| x[0].to_s }
+          rest = m[2].to_s
+          conf = m[1].to_s == "validates_confirmation_of" || rest.match?(/confirmation:\s*(true|\{)/)
+          acc = m[1].to_s == "validates_acceptance_of" || rest.match?(/acceptance:\s*(true|\{)/)
+          attrs.each do |a|
+            if conf && !own.include?(a + "_confirmation")
+              vreaders << a + "_confirmation"
+              out << "  def #{a}_confirmation; e = @extra; e.nil? ? nil : e[#{(a + "_confirmation").dump}]; end\n"
+              out << "  def #{a}_confirmation=(v); extra_table[#{(a + "_confirmation").dump}] = v; end\n"
+            end
+            if acc && !colnames.include?(a) && !own.include?(a)
+              vreaders << a
+              out << "  def #{a}; e = @extra; e.nil? ? nil : e[#{a.dump}]; end\n"
+              out << "  def #{a}=(v); extra_table[#{a.dump}] = v; end\n"
+            end
+          end
+        end
+      end
+      gen_store_accessors(body).each do |s|
+        st = s[0]
+        k = s[1]
+        meth = s[2]
+        vreaders << meth
+        out << "  def #{meth}; rusp_store_read(#{st.dump}, #{k.dump}); end\n" unless own.include?(meth)
+        out << "  def #{meth}=(v); rusp_store_write(#{st.dump}, #{k.dump}, v); end\n" unless own.include?(meth + "=")
+        out << "  def #{meth}_changed?; rusp_store_changed?(#{st.dump}, #{k.dump}); end\n"
+        out << "  def #{meth}_was; rusp_store_was(#{st.dump}, #{k.dump}); end\n"
+      end
+
+      # Scopes: the lambda's body becomes a class method.
+      lines.each_with_index do |line, li|
+        sm = line.match(/\A\s*scope\s+:(\w+[?!]?)/)
+        next unless sm
+        sname = sm[1].to_s
+        lam = gen_scope_lambda(lines, li)
+        die("app/models: cannot read the lambda of `scope :#{sname}` in #{cls} (write `scope :#{sname}, -> { ... }`)") if lam.empty?
+        out << "  def self.#{sname}#{lam[0].empty? ? "" : "(" + lam[0] + ")"}\n    #{lam[1]}\n  end\n"
+        (rel_methods[sname] ||= gen_strings) << cls + "\t" + lam[0]
+      end
+      # Class methods chain on relations too (Post.where(x).recent).
+      own_class.each do |entry|
+        n = entry.split("\t")[0].to_s
+        next if n.start_with?("rusp_") || n.end_with?("=")
+        (rel_methods[n] ||= gen_strings) << cls + "\t" + entry.split("\t", 2)[1].to_s
+      end
+
+      # Methods made from the class's blocks and lambdas.
+      calls0 = gen_strings
+      calls1 = gen_strings
+      calls2 = gen_strings
+      around_fns = gen_strings
+      norm = gen_strings
+      fns.each do |fn|
+        next unless fn[0] == cls && fn[2] != "rel"
+        d = gen_fn_def(fn)
+        if fn[2] == "class"
+          out << "  def self.#{fn[1]}#{d[0]}\n#{fn[4]}\n  end\n"
+          norm << fn[1]
+          next
+        end
+        out << "  def #{fn[1]}#{d[0]}\n#{d[1]}#{fn[4]}\n  end\n"
+        if fn[5] == "around"
+          around_fns << fn[1]
+        elsif d[2] == 0
+          calls0 << fn[1]
+        elsif d[2] == 1
+          calls1 << fn[1]
+        else
+          calls2 << fn[1]
+        end
+      end
+      called = gen_called_names(body)
+      names0 = (called[0] + calls0 + gen_zero_arg_methods(body) + vreaders).uniq - called[1]
+      names0 << "rusp_password_salt_tail" if body.match?(/^\s*has_secure_password\b/)
+      clines.each do |line|
+        rm = line.match(/reject_if:\s*:(\w+[?!]?)/)
+        calls1 << rm[1].to_s if rm && rm[1].to_s != "all_blank"
+      end
+      unless names0.empty?
+        out << "  def rusp_call(name)\n    case name\n"
+        names0.each { |c| out << "    when #{c.dump} then #{c}\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+      unless calls1.empty?
+        out << "  def rusp_call1(name, a)\n    case name\n"
+        calls1.uniq.each { |c| out << "    when #{c.dump} then #{c}(a)\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+      unless calls2.empty?
+        out << "  def rusp_call2(name, a, b)\n    case name\n"
+        calls2.each { |c| out << "    when #{c.dump} then #{c}(a, b)\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+      unless called[1].empty? && around_fns.empty?
+        out << "  def rusp_around(name, &blk)\n    case name\n"
+        called[1].each { |c| out << "    when #{c.dump} then #{c} { blk.call }\n" }
+        around_fns.each { |c| out << "    when #{c.dump} then #{c}(blk)\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+      unless norm.empty?
+        out << "  def self.rusp_normalize(fn, value)\n    case fn\n"
+        norm.each { |c| out << "    when #{c.dump} then #{c}(value)\n" }
+        out << "    else super\n    end\n  end\n"
+      end
+
+      # Writers assign_attributes may call (virtual attributes, association writers...).
+      writers = gen_model_writers(body, cols)
+      writers_of[cls] = writers
+      unless writers.empty?
+        # Inherit the parent's writers when it has any, else stop here.
+        pi = names.index(supers[ci])
+        parent_has = false
+        while pi && !parent_has
+          parent_has = !gen_model_writers(bodies[pi]).empty?
+          pi = names.index(supers[pi])
+        end
+        out << "  def rusp_assign_virtual(key, v)\n    case key\n"
+        writers.each { |w| out << "    when #{w.dump} then self.#{w} = v\n" }
+        out << (parent_has ? "    else return super\n" : "    else return false\n")
+        out << "    end\n    true\n  end\n"
+      end
+      out << "end\n"
+      code << out
+    end
+
+    # Scope / enum / class-method dispatch on relations, and the relation
+    # methods made from association scopes and default_scope.
+    rel = +""
+    rel_methods.each do |mname, entries|
+      # A name Rusp::Relation already defines keeps its built-in meaning.
+      next if reserved.include?(mname)
+      params = entries.map { |e| e.split("\t", 2)[1].to_s }.uniq
+      sig = params.size == 1 ? params[0] : "*args, **kw"
+      fwd = params.size == 1 ? gen_forward_args(params[0]) : "*args, **kw"
+      rel << "  def #{mname}#{sig.empty? ? "" : "(" + sig + ")"}\n"
+      entries.map { |e| e.split("\t")[0].to_s }.uniq.each do |c|
+        rel << "    if @klass == #{c}\n      Rusp::Record.push_scope(self)\n      begin\n" \
+               "        return #{c}.#{mname}#{fwd.empty? ? "" : "(" + fwd + ")"}\n      ensure\n        Rusp::Record.pop_scope\n      end\n    end\n"
+      end
+      rel << "    raise NoMethodError, \"undefined method '#{mname}' for a \" + model_name + \" relation\"\n  end\n"
+    end
+    rfns = fns.select { |fn| fn[2] == "rel" }
+    rfns.each do |fn|
+      d = gen_fn_def(fn)
+      rel << "  def #{fn[1]}#{d[0]}\n#{fn[4]}\n  end\n"
+    end
+    unless rfns.empty?
+      rel << "  def rusp_rcall(name, owner)\n    case name\n"
+      rfns.each { |fn| rel << "    when #{fn[1].dump} then #{fn[1]}(owner)\n" }
+      rel << "    else super\n    end\n  end\n"
+    end
+    code << "class Rusp::Relation\n" << rel << "end\n" unless rel.empty?
+
+    # validates :email, email: true -> EmailValidator
+    vsrc = (Dir.glob("app/validators/**/*.rb") + Dir.glob("app/models/**/*.rb")).sort
+    vsrc.each do |f|
+      File.read(f).scan(/^\s*class\s+([A-Z][\w:]*)Validator\s*<\s*(?:ActiveModel::EachValidator|Rusp::EachValidator)/).each do |x|
+        key = underscore(x[0].to_s.split("::").last.to_s)
+        registry << "Rusp::EACH_VALIDATORS[#{key.dump}] = #{x[0]}Validator\n"
+      end
+    end
+
+    # select("... AS n"): a reader `n` on every record (Rails' attribute
+    # methods for selected aliases).
+    allcols = gen_strings
+    tables.each_value { |l| l.each { |c| allcols << c.split(":")[0].to_s } }
+    aliases = gen_strings
+    Dir.glob("app/**/*.rb").sort.each do |f|
+      File.read(f).each_line do |line|
+        next unless line.include?("select(") || line.include?("select ")
+        line.scan(/\bAS\s+"?([a-z_]\w*)"?/i).each do |x|
+          n = x[0].to_s
+          aliases << n unless allcols.include?(n) || rec_names.include?(n) || reserved.include?(n) || aliases.include?(n)
+        end
+      end
+    end
+    unless aliases.empty?
+      code << "class Rusp::Record\n"
+      aliases.each { |n| code << "  def #{n}; read_attribute(#{n.dump}); end\n" }
+      code << "end\n"
+    end
+
+    code << "Rusp::Record.reserve_association_slots(#{assoc_ids})\n"
+    code << registry
+    # db/seeds.rb is wrapped in RuspSeeds.run by compile_db_tasks, so it
+    # never runs at boot.
+    File.write("build/attributes.rb", code)
+  end
+
+  # name_changed?, name_was, ... for attribute `n` stored as column `col`.
+  def self.gen_dirty_methods(out, n, col, own)
+    c = col.dump
+    [["#{n}_changed?", "(**o); attribute_changed?(#{c}, **o)"], ["#{n}_was", "; attribute_was(#{c})"],
+     ["#{n}_change", "; attribute_change(#{c})"], ["#{n}_in_database", "; attribute_was(#{c})"],
+     ["will_save_change_to_#{n}?", "(**o); attribute_changed?(#{c}, **o)"],
+     ["saved_change_to_#{n}?", "(**o); saved_change_to_attribute?(#{c}, **o)"],
+     ["saved_change_to_#{n}", "; saved_change_to_attribute(#{c})"],
+     ["#{n}_before_last_save", "; attribute_before_last_save(#{c})"],
+     ["#{n}_previously_changed?", "(**o); saved_change_to_attribute?(#{c}, **o)"],
+     ["#{n}_previously_was", "; attribute_before_last_save(#{c})"],
+     ["restore_#{n}!", "; restore_attributes([#{c}])"], ["clear_#{n}_change", "; clear_attribute_changes([#{c}])"],
+     ["#{n}_before_type_cast", "; attribute_before_type_cast(#{c})"]].each do |pair|
+      out << "  def " + pair[0] + pair[1] + "; end\n" unless own.include?(pair[0])
+    end
+  end
+
+  # Attachments (rusp/storage): for each model that declares
+  # `has_one_attached :x` / `has_many_attached :x`, writes plain methods --
+  # the `x` reader, an `x=` writer, and save/destroy overrides that attach
+  # pending files and purge on destroy -- to build/attachments.rb. Also
+  # loads rusp/bcrypt for models with SecurePassword. Answers the
+  # manifest lines to add (after the models).
+  def self.compile_attachments(lib, root)
+    code = +"# Generated by `rusp build` from app/models. Do not edit.\n"
+    uses_storage = false
+    uses_bcrypt = false
+    classes = +""
+    Dir.glob("app/models/**/*.rb").sort.each do |f|
+      src = File.read(f)
+      uses_bcrypt = true if src.include?("SecurePassword") || src.include?("has_secure_password")
+      cm = src.match(/class\s+([A-Z][\w:]*)/)
+      next unless cm
+      cls = cm[1].to_s
+      ones = []
+      manys = []
+      keep = []
+      src.each_line do |line|
+        m = line.match(/^\s*has_(one|many)_attached\s+:(\w+)(.*)$/)
+        next unless m
+        name = m[2].to_s
+        (m[1].to_s == "one" ? ones : manys) << name
+        keep << name if m[3].to_s.match?(/dependent:\s*(false|nil|:keep)/)
+      end
+      next if ones.empty? && manys.empty?
+      uses_storage = true
+      all = ones + manys
+      classes << "class #{cls}\n"
+      all.each do |n|
+        kind = ones.include?(n) ? "AttachedOne" : "AttachedMany"
+        classes << "  def #{n}\n    a = @rusp_att_#{n}\n    return a if a\n" \
+                   "    a = Rusp::#{kind}.new(self, #{cls.dump}, #{n.dump})\n    @rusp_att_#{n} = a\n    a\n  end\n\n"
+        if kind == "AttachedOne"
+          classes << "  def #{n}=(file)\n    #{n}.attach(file) unless file.nil?\n  end\n\n"
+        else
+          classes << "  def #{n}=(files)\n    #{n}.attach_all(files) unless files.nil?\n  end\n\n"
+        end
+      end
+      classes << "  def save(validate: true, context: nil, touch: true)\n    ok = super\n    if ok\n"
+      all.each { |n| classes << "      #{n}.rusp_flush\n" }
+      classes << "    end\n    ok\n  end\n\n"
+      purge = all - keep
+      unless purge.empty?
+        classes << "  def destroy\n    doomed = " + purge.map { |n| "#{n}.rusp_doomed" }.join(" + ") + "\n" \
+                   "    r = super\n    doomed.each(&:purge) if destroyed?\n    r\n  end\n"
+      end
+      classes << "end\n\n"
+    end
+    code << classes
+    File.write("build/attachments.rb", code)
+    lines = +""
+    lines << "require_relative #{File.join(lib, "rusp/crypto/bcrypt").dump}\n" if uses_bcrypt
+    lines << "require_relative #{File.join(lib, "rusp/storage/storage").dump}\n" if uses_storage
+    lines << "require_relative #{File.join(root, "build/attachments").dump}\n" if uses_storage
+    if uses_storage && Dir.glob("config/*.rb").any? { |f| File.read(f).lines.any? { |l| !l.lstrip.start_with?("#") && l.include?("storage_service") } }
+      lines << "require_relative #{File.join(lib, "rusp/net/http_client").dump}\n" # the S3 service (after storage: it redefines the remote hooks)
+      lines << "require_relative #{File.join(lib, "rusp/storage/s3").dump}\n"
+    end
+    lines
+  end
+
+  # app/channels -> build/channels.rb: each channel's public methods as a
+  # `case` (rusp_perform_action: what a client may `perform`), and the
+  # registry of channel classes the server builds subscriptions from.
+  CHANNEL_HOOKS = %w[subscribed unsubscribed receive initialize rusp_perform_action self]
+  def self.compile_channels
+    code = +"# Generated by `rusp build` from app/channels. Do not edit.\n"
+    code << channels_code(Dir.glob("app/channels/**/*.rb").sort, true)
+    File.write("build/channels.rb", code)
+  end
+
+  # ---- telemetry: config/telemetry.rb -> build/telemetry.rb ------------------------------
+
+  TM_KINDS = %w[counter sum last_value summary distribution]
+  TM_TEMPLATE = <<~RUBY
+    # Telemetry, the dashboard and exporters (docs/telemetry-and-dashboard.md in
+    # Rusp). `rusp build` compiles these declarations into plain Ruby
+    # (build/telemetry.rb): each line is read, not run.
+    Rusp.telemetry do
+      # enabled true             # default: on in development only (RUSP_TELEMETRY=1/0 overrides)
+      # sample_rate 0.1          # share of traces kept (errors and slow ones always are)
+      # slow_ms 500              # a request slower than this is "slow"
+      # dashboard true           # compile /rusp/dashboard into release builds too
+      #                          #   (production also needs Rusp.dashboard in config/app.rb)
+      # prometheus true          # GET /rusp/metrics (RUSP_METRICS_TOKEN protects it)
+      # console every: 10        # a summary line on stderr every 10 s
+      # otlp "http://127.0.0.1:4318", service: "myapp", every: 10   # OpenTelemetry (job runner)
+
+      # event "orders.placed"    # Rusp::Telemetry.emit("orders.placed", { "total" => 12.5 }, { "plan" => "pro" })
+      # counter "orders.placed.count", event: "orders.placed", tags: [:plan]
+      # sum "orders.placed.total", event: "orders.placed", measurement: :total
+      # distribution "http.latency", event: "rusp.request.stop", measurement: :duration, unit: "ms", tags: [:route]
+    end
+  RUBY
+
+  # "x" / :x -> x ("" when neither).
+  def self.tm_literal(s)
+    t = s.to_s.strip
+    m = t.match(/\A"([^"]*)"\z/) || t.match(/\A'([^']*)'\z/) || t.match(/\A:([A-Za-z_][\w.]*[?!]?)\z/)
+    m ? m[1].to_s : ""
+  end
+
+  # [settings, events, metrics]: settings by name; metrics as
+  # [kind, name, event, measurement, tags (comma list), unit, description].
+  def self.telemetry_config
+    cfg = { "enabled" => "", "sample_rate" => "", "slow_ms" => "", "dashboard" => "", "prometheus" => "",
+            "console" => "", "otlp" => "", "otlp_service" => "", "otlp_every" => "" }
+    events = [""]
+    events.pop
+    metrics = [[""]]
+    metrics.pop
+    path = "config/telemetry.rb"
+    return [cfg, events, metrics] unless File.exist?(path)
+    names = Rusp::TelemetryEvents::NAMES
+    File.read(path).each_line.with_index do |raw, i|
+      where = "#{path}:#{i + 1}"
+      line = raw.strip
+      next if line.empty? || line.start_with?("#") || line == "end" || line.match?(/\ARusp\.telemetry\s*(do|\{)\s*\z/)
+      line = line.sub(/\s+#[^"']*\z/, "")
+      if (mm = line.match(/\A(enabled|dashboard|prometheus)\s+(true|false)\z/))
+        cfg[mm[1].to_s] = mm[2].to_s
+      elsif (mm = line.match(/\A(sample_rate|slow_ms)\s+([\d.]+)\z/))
+        cfg[mm[1].to_s] = mm[2].to_s
+      elsif (mm = line.match(/\Aconsole\s+(?:every:\s*)?(\d+|false|true)\z/))
+        v = mm[1].to_s
+        cfg["console"] = v == "false" ? "" : v == "true" ? "10" : v
+      elsif (mm = line.match(/\Aotlp\s+("[^"]*")(.*)\z/))
+        cfg["otlp"] = tm_literal(mm[1].to_s)
+        rest = mm[2].to_s
+        sv = rest.match(/service:\s*("[^"]*"|:\w+)/)
+        cfg["otlp_service"] = tm_literal(sv[1].to_s) if sv
+        ev = rest.match(/every:\s*(\d+)/)
+        cfg["otlp_every"] = ev[1].to_s if ev
+      elsif (mm = line.match(/\Aevent\s+("[^"]*"|:[\w.]+)\z/))
+        name = tm_literal(mm[1].to_s)
+        die("#{where}: event #{name.inspect} is a framework event") if names.include?(name)
+        die("#{where}: bad event name #{name.inspect} (letters, digits, _ and .)") unless name.match?(/\A[\w.]+\z/)
+        events << name unless events.include?(name)
+      elsif (mm = line.match(/\A(#{TM_KINDS.join("|")})\s+("[^"]*"|:[\w.]+)(.*)\z/))
+        kind = mm[1].to_s
+        name = tm_literal(mm[2].to_s)
+        opts = {}
+        mm[3].to_s.scan(/(\w+):\s*("[^"]*"|:[\w.]+|\[[^\]]*\])/).each { |kv| opts[kv[0].to_s] = kv[1].to_s }
+        event = tm_literal(opts["event"].to_s)
+        die("#{where}: #{kind} #{name.inspect} needs event: \"...\"") if event.empty?
+        unless names.include?(event) || events.include?(event)
+          die("#{where}: unknown event #{event.inspect} (declare it with `event #{event.inspect}` first, or use a rusp.* event)")
+        end
+        meas = tm_literal(opts["measurement"].to_s)
+        meas = "duration" if meas.empty? && kind != "counter" && names.include?(event)
+        die("#{where}: #{kind} #{name.inspect} needs measurement: :name") if meas.empty? && kind != "counter"
+        tags = opts["tags"].to_s.delete("[]").split(",").map { |t| tm_literal(t) }.reject(&:empty?)
+        tags.each { |t| die("#{where}: bad tag #{t.inspect}") unless t.match?(/\A\w+\z/) }
+        die("#{where}: at most 4 tags per metric") if tags.size > 4
+        metrics << [kind, name, event, meas, tags.join(","), tm_literal(opts["unit"].to_s), tm_literal(opts["description"].to_s)]
+      else
+        die("#{where}: cannot read `#{line}` (see the comments rusp new writes in config/telemetry.rb)")
+      end
+    end
+    [cfg, events, metrics]
+  end
+
+  # Is the dashboard compiled into this build? Development builds always;
+  # release builds when config/telemetry.rb says `dashboard true`, or the
+  # app configures access (Rusp.dashboard) in config/.
+  def self.dashboard_compiled?(mode, dev)
+    return false if mode == "runner"
+    cfg = telemetry_config[0]
+    return false if cfg["dashboard"] == "false"
+    return true if cfg["dashboard"] == "true"
+    return true if mode == "app" && dev
+    Dir.glob("config/*.rb").any? { |f| File.read(f).match?(/^\s*Rusp\.dashboard\b/) }
+  end
+
+  # build/telemetry.rb: settings, the app's events and metrics, and one
+  # generated `case` that updates the metrics of each event.
+  def self.compile_telemetry(dashboard, uses_db)
+    parsed = telemetry_config
+    cfg = parsed[0]
+    events = parsed[1]
+    metrics = parsed[2]
+    names = Rusp::TelemetryEvents::NAMES
+    code = +"# Generated by `rusp build` from config/telemetry.rb. Do not edit.\n"
+    code << "module Rusp\n  module Telemetry\n"
+    code << "    FLAGS[0] = #{cfg["enabled"] == "true" ? 1 : cfg["enabled"] == "false" ? 0 : -1}\n"
+    code << "    FLAGS[1] = #{cfg["prometheus"] == "true" ? 1 : 0}\n"
+    code << "    FLAGS[2] = #{dashboard ? 1 : 0}\n"
+    code << "    SETTINGS[0] = #{cfg["sample_rate"].to_f}\n" unless cfg["sample_rate"].empty?
+    code << "    SETTINGS[1] = #{cfg["slow_ms"].to_f}\n" unless cfg["slow_ms"].empty?
+    code << "    SETTINGS[2] = #{cfg["console"].to_f}\n" unless cfg["console"].empty?
+    code << "    SETTINGS[3] = #{cfg["otlp_every"].to_f}\n" unless cfg["otlp_every"].empty?
+    code << "    STRINGS[0] = #{cfg["otlp"].dump}\n" unless cfg["otlp"].empty?
+    svc = cfg["otlp_service"].empty? ? app_name : cfg["otlp_service"]
+    code << "    STRINGS[1] = #{svc.dump}\n"
+    code << "\n    def self.spinel_revision\n      #{spinel_revision.dump}\n    end\n"
+    # the dispatch: one `when` per event that has metrics
+    ids = {}
+    events.each_with_index { |e, i| ids[e] = Rusp::TelemetryEvents::FIRST_APP_EVENT + i }
+    names.each_with_index { |e, i| ids[e] = i }
+    by_event = {}
+    metrics.each_with_index do |mt, i|
+      id = ids[mt[2].to_s].to_i
+      (by_event[id] ||= []) << i
+    end
+    code << "\n    #: (Integer, Hash[String, Float], Hash[String, String]) -> void\n    def self.rusp_metric_dispatch(id, m, meta)\n"
+    unless by_event.empty?
+      code << "      case id\n"
+      by_event.keys.sort.each do |id|
+        code << "      when #{id}\n"
+        by_event[id].each do |i|
+          mt = metrics[i]
+          tags = mt[4].to_s.split(",")
+          tag_expr = tags.empty? ? "\"\"" : tags.each_with_index.map { |t, k| "#{(k == 0 ? "" : ",") + t + "="}".dump + " + Telemetry.tag_value(meta, #{t.dump})" }.join(" + ")
+          value = mt[0] == "counter" ? (mt[3].to_s.empty? ? "1.0" : "Telemetry.measurement(m, #{mt[3].to_s.dump})") : "Telemetry.measurement(m, #{mt[3].to_s.dump})"
+          code << "        Telemetry.record_sample(#{i}, #{tag_expr}, #{value})\n"
+        end
+      end
+      code << "      end\n"
+    end
+    code << "      nil\n    end\n"
+    if File.exist?("config/credentials.yml.enc")
+      code << "  end\n\n  module Dashboard\n    def self.credentials_pair\n" \
+              "      c = Rusp.credentials\n      [c.dig(:dashboard, :username).to_s, c.dig(:dashboard, :password).to_s]\n    end\n"
+    end
+    code << "  end\nend\n\n"
+    events.each { |e| code << "Rusp::Telemetry.define_event(#{e.dump})\n" }
+    metrics.each do |mt|
+      args = [mt[1], mt[0], mt[2], mt[3], mt[4], mt[5], mt[6]].map { |x| x.to_s.dump }
+      code << "Rusp::Telemetry.define_metric(#{args.join(", ")})\n"
+    end
+    code << "Rusp::Telemetry.enable! if Rusp::Telemetry.wanted?(#{dashboard})\n"
+    File.write("build/telemetry.rb", code)
+    cfg
+  end
+
+  # Manifest lines for telemetry, after the service libraries.
+  def self.telemetry_requires(m, lib, root, uses_db, dashboard, cfg)
+    m << "require_relative #{File.join(root, "build/telemetry").dump}\n"
+    m << "require_relative #{File.join(lib, "rusp/telemetry/db").dump}\n" if uses_db
+    report = dashboard || cfg["prometheus"] == "true" || !cfg["console"].empty? || !cfg["otlp"].empty?
+    m << "require_relative #{File.join(lib, "rusp/telemetry/report").dump}\n" if report
+    if !cfg["otlp"].empty? && uses_db
+      m << "require_relative #{File.join(lib, "rusp/net/http_client").dump}\n"
+      m << "require_relative #{File.join(lib, "rusp/telemetry/otlp").dump}\n"
+    end
+    if dashboard
+      m << "require_relative #{File.join(lib, "rusp/telemetry/dashboard").dump}\n"
+      m << "require_relative #{File.join(lib, "rusp/telemetry/dashboard_db").dump}\n" if uses_db
+    end
+  end
+
+  # The channel classes of `files` -> their rusp_perform_action and the
+  # registry (`app` adds the live/Turbo channels the app uses).
+  def self.channels_code(files, app)
+    code = +""
+    names = []
+    scan_class_files(files).each do |c|
+      cls = c[0].to_s
+      next unless c[1].to_s.end_with?("Channel")
+      names << cls
+      acts = c[2].reject { |mm| CHANNEL_HOOKS.include?(mm[0].to_s) }
+      next if acts.empty?
+      code << "class #{cls}\n  def rusp_perform_action(action, data)\n    case action\n"
+      acts.each { |a| code << "    when #{a[0].to_s.dump} then #{a[0]}#{a[1].to_s.empty? ? "" : "(data)"}\n" }
+      code << "    else super(action, data)\n    end\n  end\nend\n\n"
+    end
+    code << channel_registry(names, files, app)
+    code
+  end
+
+  # The channels a client may subscribe to, by name: the app's, plus the
+  # live-component and Turbo stream channels when the app uses them (so
+  # other apps do not link them).
+  def self.channel_registry(names, files, app)
+    all = names.dup
+    all << "Rusp::LiveChannel" if app && (!scan_classes("app/live").empty? || $rusp_cli_dashboard == true) # the dashboard is a live view
+    all << "Turbo::StreamsChannel" if app && uses_turbo_streams?
+    code = +""
+    unless all.empty? # no channels: no registry (every subscription is rejected)
+      code << "Rusp.channels do |name|\n  case name\n"
+      all.each { |n| code << "  when #{n.dump} then #{n}.new\n" }
+      code << "  end\nend\n"
+    end
+    conn = files.any? { |f| File.read(f).match?(/^\s*class\s+ApplicationConnection\b/) }
+    code << "Rusp.cable_connection { ApplicationConnection.new }\n" if conn
+    code
+  end
+
+  def self.uses_turbo_streams?
+    (Dir.glob("app/**/*.erb") + Dir.glob("app/**/*.rb")).any? { |f| File.read(f).match?(/turbo_stream_from|broadcast_\w+_to/) }
+  end
+
+  # ---- controller dispatch (no `send`, no `const_get`, no `method_missing`) ----
+
+  # What the dispatch generator knows about one class or module of the
+  # app's controller code, read from its source.
+  class CtrlInfo
+    attr_accessor :name #: String
+    attr_accessor :parent #: String
+    attr_accessor :is_module #: bool
+    attr_accessor :publics #: Array[String]
+    attr_accessor :privates #: Array[String]
+    attr_accessor :params #: Hash[String, String]
+    attr_accessor :callbacks #: Array[String]
+    attr_accessor :arounds #: Array[String]
+    attr_accessor :handlers #: Array[String]
+    attr_accessor :includes #: Array[String]
+
+    def initialize(name, parent, is_module)
+      @name = name
+      @parent = parent
+      @is_module = is_module
+      @publics = [""]
+      @publics.pop
+      @privates = [""]
+      @privates.pop
+      @params = { "" => "" }
+      @params.delete("")
+      @callbacks = [""]
+      @callbacks.pop
+      @arounds = [""]
+      @arounds.pop
+      @handlers = [""]
+      @handlers.pop
+      @includes = [""]
+      @includes.pop
+    end
+  end
+
+  CALLBACK_DECLS = %w[before_action after_action prepend_before_action append_before_action
+                      prepend_after_action append_after_action]
+  AROUND_DECLS = %w[around_action prepend_around_action append_around_action]
+
+  # The symbol (or string) arguments of a declaration, up to its first
+  # keyword argument: `before_action :a, :b, only: [:x]` -> ["a", "b"].
+  def self.decl_names(args)
+    names = [""]
+    names.pop
+    rest = args.to_s
+    kw = rest.index(/\b\w+:\s/)
+    rest = rest[0, kw].to_s if kw
+    rest.scan(/[:"'](\w+[?!]?)/).each do |x|
+      n = x[0].to_s
+      names << n unless n.empty? || names.include?(n)
+    end
+    names
+  end
+
+  # Can `def name(params)` be called with no arguments?
+  def self.no_arg_callable?(params)
+    p = params.strip
+    return true if p.empty?
+    p.split(",").all? do |a|
+      x = a.strip
+      x.include?("=") || x.start_with?("*") || x.start_with?("&") || x.match?(/\A\w+:\s*\S/)
+    end
+  end
+
+  # Reads classes and modules (their public and private methods, callback
+  # and rescue_from declarations, includes) from Ruby sources. Nesting is
+  # followed by indentation (`module Api` / `class X` ... the `end` at the
+  # same column), as Rusp's generators and the Ruby style guide write it.
+  def self.scan_controller_sources(files)
+    found = [CtrlInfo.new("", "", true)]
+    found.pop
+    singleton = CtrlInfo.new("", "", true) # stands for `class << self`
+    files.each do |f|
+      # The open classes/modules: their column, info and visibility.
+      st_indent = [0]
+      st_indent.pop
+      st_info = [singleton]
+      st_info.pop
+      st_priv = [false]
+      st_priv.pop
+      heredoc = ""
+      File.read(f).each_line do |raw|
+        line = raw.chomp
+        unless heredoc.empty?
+          heredoc = "" if line.strip == heredoc
+          next
+        end
+        if (h = line.match(/<<[~-]?(['"]?)([A-Z_]\w*)\1/))
+          heredoc = h[2].to_s
+        end
+        next if line.strip.start_with?("#")
+        indent = line.length - line.lstrip.length
+        if line.match?(/\A\s*end\b/)
+          if !st_indent.empty? && st_indent.last == indent
+            st_indent.pop
+            st_info.pop
+            st_priv.pop
+          end
+          next
+        end
+        if line.match?(/\A\s*class\s*<<\s*self\b/)
+          st_indent << indent
+          st_info << singleton
+          st_priv << true
+          next
+        end
+        if (m = line.match(/\A\s*(class|module)\s+([A-Z][\w:]*)\s*(?:<\s*([A-Z][\w:]*))?/))
+          prefix = ""
+          st_info.reverse_each do |e|
+            if !e.equal?(singleton)
+              prefix = e.name + "::"
+              break
+            end
+          end
+          info = CtrlInfo.new(prefix + m[2].to_s, m[3].to_s, m[1].to_s == "module")
+          found << info
+          # A one-line body (`module Api; end`) closes at once.
+          unless line.match?(/;\s*end\s*\z/)
+            st_indent << indent
+            st_info << info
+            st_priv << false
+          end
+          next
+        end
+        next if st_info.empty?
+        info = st_info.last
+        next if info.equal?(singleton)
+        if line.match?(/\A\s*(private|protected)\s*\z/)
+          st_priv[st_priv.size - 1] = true
+          next
+        elsif line.match?(/\A\s*public\s*\z/)
+          st_priv[st_priv.size - 1] = false
+          next
+        elsif (m = line.match(/\A\s*(?:private|protected)\s+(:\w.*)\z/))
+          decl_names(m[1].to_s).each do |n|
+            info.publics.delete(n)
+            info.privates << n unless info.privates.include?(n)
+          end
+          next
+        end
+        if (m = line.match(/\A\s*((?:private|protected)\s+)?def\s+(self\.)?([a-z_]\w*[?!=]?)\s*(\(?)(.*)\z/))
+          next unless m[2].to_s.empty?
+          name = m[3].to_s
+          next if name.end_with?("=")
+          params = m[5].to_s
+          params = params.sub(/\).*\z/, "") unless m[4].to_s.empty?
+          params = "" if m[4].to_s.empty? && !params.match?(/\A[a-z_*&]/)
+          params = params.sub(/\s*[;#].*\z/, "") if m[4].to_s.empty?
+          info.params[name] = params.strip
+          if st_priv.last || !m[1].to_s.empty?
+            info.privates << name unless info.privates.include?(name)
+          else
+            info.publics << name unless info.publics.include?(name)
+          end
+          next
+        end
+        if (m = line.match(/\A\s*(\w+)\s*\(?\s*(.*)\z/))
+          word = m[1].to_s
+          if CALLBACK_DECLS.include?(word)
+            decl_names(m[2].to_s).each { |n| info.callbacks << n unless info.callbacks.include?(n) }
+          elsif word == "require_valid_signature" # (a before_action of the framework's: signed URLs)
+            info.callbacks << "rusp_require_signature" unless info.callbacks.include?("rusp_require_signature")
+          elsif AROUND_DECLS.include?(word)
+            decl_names(m[2].to_s).each { |n| info.arounds << n unless info.arounds.include?(n) }
+          elsif word == "rescue_from"
+            if (w = m[2].to_s.match(/with:\s*[:"']?(\w+[?!]?)/))
+              n = w[1].to_s
+              info.handlers << n unless info.handlers.include?(n)
+            end
+          elsif word == "include"
+            m[2].to_s.scan(/[A-Z][\w:]*/).each { |inc| info.includes << inc.to_s }
+          end
+        end
+      end
+    end
+    found
+  end
+
+  def self.find_info(infos, name, scope)
+    if !scope.empty?
+      parts = scope.split("::")
+      while !parts.empty?
+        full = parts.join("::") + "::" + name
+        hit = infos.find { |i| i.name == full }
+        return hit if hit
+        parts.pop
+      end
+    end
+    infos.find { |i| i.name == name }
+  end
+
+  # The class and its ancestors among the scanned classes, nearest first.
+  def self.info_chain(infos, info)
+    chain = [info]
+    cur = info
+    while !cur.parent.empty?
+      scope = cur.name.include?("::") ? cur.name[0, cur.name.rindex("::").to_i].to_s : ""
+      nxt = find_info(infos, cur.parent, scope)
+      break if nxt.nil? || nxt.is_module || chain.include?(nxt)
+      chain << nxt
+      cur = nxt
+    end
+    chain
+  end
+
+  CONTROLLER_BASES = %w[Rusp::Controller Controller ActionController::Base ActionController::API]
+
+  def self.controller_info?(infos, info)
+    return false if info.is_module
+    chain = info_chain(infos, info)
+    root = chain.last.parent
+    return true if CONTROLLER_BASES.include?(root)
+    # A parent outside the scanned sources: trust the naming convention.
+    info.name.end_with?("Controller") && root.end_with?("Controller")
+  end
+
+  # `def name(params)` as declared in the chain or a module it includes;
+  # nil when no scanned source defines it.
+  def self.def_params(infos, chain, name)
+    chain.each do |c|
+      return c.params[name] if c.params.key?(name)
+      c.includes.each do |inc|
+        mod = find_info(infos, inc, "")
+        return mod.params[name] if mod && mod.params.key?(name)
+      end
+    end
+    nil
+  end
+
+  # A class's `rusp_<kind>_id(name)` (boot: a name to its number, -1 for
+  # none) and `rusp_<kind>(id)` (per request: a `case` over integer
+  # literals, which C compiles to a jump table, calling the method).
+  def self.dispatch_pair(kind, names, extra, fallback)
+    return "" if names.empty?
+    s = +"  def self.rusp_#{kind}_id(name)\n    case name\n"
+    names.each_with_index { |n, i| s << "    when #{n.dump} then #{i}\n" }
+    # Callbacks a framework macro declares are numbered by the framework.
+    s << (kind == "callback" ? "    else rusp_framework_callback_id(name)\n" : "    else -1\n")
+    s << "    end\n  end\n\n"
+    s << "  def rusp_#{kind}(id#{extra})\n    case id\n"
+    names.each_with_index { |n, i| s << "    when #{i} then #{yield(n)}\n" }
+    other = if !fallback.empty? then fallback
+            elsif kind == "callback" then "rusp_framework_callback(id)"
+            else "rusp_no_#{kind}(id)"
+            end
+    s << "    else #{other}\n    end\n    nil\n  end\n\n"
+    s
+  end
+
+  # around_action methods: numbered at boot, called per request with the
+  # rest of the chain as their block.
+  def self.around_dispatch(names)
+    return "" if names.empty?
+    s = +"  def self.rusp_around_id(name)\n    case name\n"
+    names.each_with_index { |n, i| s << "    when #{n.dump} then #{i}\n" }
+    s << "    else -1\n    end\n  end\n\n"
+    s << "  def rusp_around_callback(id, &blk)\n    case id\n"
+    names.each_with_index { |n, i| s << "    when #{i} then #{n} { blk.call }\n" }
+    s << "    else rusp_no_callback(id)\n    end\n    nil\n  end\n\n"
+    s
+  end
+
+  # Ruby for every controller class in `files`: its action, callback and
+  # rescue dispatch as `case` statements over literal names, its entry in
+  # Rusp::CONTROLLERS, and the app's ApplicationConnection if any.
+  def self.dispatch_code(files)
+    infos = scan_controller_sources(files)
+    code = +""
+    regs = +""
+    infos.each do |info|
+      next unless controller_info?(infos, info)
+      chain = info_chain(infos, info)
+      actions = [""]
+      actions.pop
+      callbacks = [""]
+      callbacks.pop
+      handlers = [""]
+      handlers.pop
+      arounds = [""]
+      arounds.pop
+      own_actions = false
+      chain.each_with_index do |c, ci|
+        c.publics.each do |a|
+          next if a.start_with?("rusp_") || actions.include?(a)
+          # made private again nearer the class?
+          next if chain[0, ci + 1].any? { |d| d.privates.include?(a) }
+          next unless no_arg_callable?(c.params[a].to_s)
+          actions << a
+          own_actions = true if ci == 0
+        end
+        c.callbacks.each { |n| callbacks << n unless callbacks.include?(n) }
+        c.handlers.each { |n| handlers << n unless handlers.include?(n) }
+        c.arounds.each { |n| arounds << n unless arounds.include?(n) }
+      end
+      # A class that declares nothing itself inherits its parent's dispatch.
+      callbacks = callbacks[0, 0].to_a if info.callbacks.empty?
+      handlers = handlers[0, 0].to_a if info.handlers.empty?
+      arounds = arounds[0, 0].to_a if info.arounds.empty?
+      actions = actions[0, 0].to_a unless own_actions
+      code << "class #{info.name}\n"
+      code << dispatch_pair("action", actions, "", "") { |a| a }
+      code << dispatch_pair("callback", callbacks, "", "") { |n| n }
+      code << around_dispatch(arounds)
+      code << dispatch_pair("rescue", handlers, ", error", "raise error") do |n|
+        ps = def_params(infos, chain, n)
+        # rescue_from handlers take the error, unless declared without parameters.
+        !ps.nil? && ps.strip.empty? ? n : "#{n}(error)"
+      end
+      code << "end\n\n"
+      regs << "Rusp::CONTROLLERS[#{info.name.dump}] = #{info.name}\n" if info.name.end_with?("Controller")
+    end
+    code << regs
+    code
+  end
+
+  # Every `*_path` / `*_url` helper the sources call (a bare call, not a
+  # method of another object), less the ones they or Rusp define as
+  # methods: each becomes a real method on Rusp::Controller.
+  def self.route_helper_code(sources)
+    defined = { "" => true }
+    defined.delete("")
+    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + sources).each do |f|
+      next unless f.end_with?(".rb")
+      File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
+    end
+    names = [""]
+    names.pop
+    sources.each do |f|
+      File.read(f).scan(/(?<![\w.@$:])([a-z][a-z0-9_]*_(?:path|url))\b(?![?!]|:[^:])/).each do |x|
+        n = x[0].to_s
+        names << n unless defined.key?(n) || names.include?(n)
+      end
+    end
+    code = +"class Rusp::Controller\n"
+    names.sort.each do |n|
+      if n.end_with?("_path")
+        code << "  def #{n}(*args)\n    rusp_route_path(#{n.delete_suffix("_path").dump}, args)\n  end\n\n"
+      else
+        code << "  def #{n}(*args)\n    rusp_route_url(#{n.delete_suffix("_url").dump}, args)\n  end\n\n"
+      end
+    end
+    code << "end\n"
+    code
+  end
+
+  # app/controllers (and app/channels' ApplicationConnection) -> build/dispatch.rb.
+  def self.compile_dispatch
+    ctrl = Dir.glob("app/controllers/**/*.rb").sort + Dir.glob("app/channels/**/*.rb").sort
+    # The admin panel's RuspAdminController is itself generated (build/admin.rb,
+    # written earlier in `build`); it needs dispatch like any app controller.
+    ctrl << "build/admin.rb" if admin_used? && File.exist?("build/admin.rb")
+    code = +"# Generated by `rusp build` from app/controllers. Do not edit.\n"
+    code << dispatch_code(ctrl)
+    srcs = (Dir.glob("app/**/*.rb") + Dir.glob("app/**/*.erb") + Dir.glob("lib/**/*.rb")).sort
+    code << "\n" << route_helper_code(srcs)
+    File.write("build/dispatch.rb", code)
+  end
+
+  # `rusp build app.rb [-o OUT]`: a single-file app (examples/hello,
+  # examples/blog). The app is compiled with its generated dispatch, which
+  # is loaded right before its `Rusp.run` line.
+  def self.build_single(app, out)
+    die("no such file: #{app}") unless File.file?(app)
+    check_spinel_version
+    path = File.expand_path(app)
+    dir = File.dirname(path)
+    base = File.basename(path, ".rb")
+    out = File.join(Dir.pwd, "build", base) if out.empty?
+    out = File.expand_path(out)
+    mkdir_p(File.dirname(out))
+    gen = out + ".dispatch.rb"
+    code = +"# Generated by `rusp build` from #{path}. Do not edit.\n"
+    code << dispatch_code([path]) << "\n" << route_helper_code([path]) << "\n" << channels_code([path], false)
+    File.write(gen, code)
+    main = +"# Generated by `rusp build` from #{path}. Do not edit.\n"
+    loaded = false
+    gen_render_json(File.read(path)).each_line do |line|
+      if !loaded && line.match?(/\ARusp\.run\b/)
+        main << "require_relative #{gen.dump}\n"
+        loaded = true
+      end
+      if (m = line.match(/\A(\s*)require_relative\s+(["'])([^"']+)\2(.*)\z/m))
+        main << m[1].to_s << "require_relative " << File.expand_path(m[3].to_s, dir).dump << m[4].to_s
+      else
+        main << line.gsub("__dir__", dir.dump)
+      end
+    end
+    main << "\nrequire_relative #{gen.dump}\n" unless loaded
+    src = out + ".main.rb"
+    File.write(src, gen_class_form_migrations(main))
+    say "     compile  #{app} -> #{out}"
+    t0 = Time.now
+    die("compilation failed") unless spinel_compile(src, out, false)
+    say "       built  #{out} (#{(File.size(out) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t0).round(1)}s"
+    out
+  end
+
+  def self.app_name
+    File.basename(Dir.pwd).gsub(/[^a-zA-Z0-9_-]/, "_")
+  end
+
+  def self.ruby_files(dir, first = nil)
+    files = Dir.glob("#{dir}/**/*.rb").sort
+    if first
+      f = "#{dir}/#{first}"
+      files = [f] + (files - [f]) if files.include?(f)
+    end
+    files
+  end
+
+  # mode: "app" (bin/<app>, development builds incremental when dev is
+  # true) or "test" (build/test_main.rb + the app's tests, see build_tests).
+  def self.build(mode = "app", dev = false, compile = true)
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    check_spinel_version
+    mkdir_p("build")
+    mkdir_p("bin")
+    dashboard = dashboard_compiled?(mode, dev)
+    $rusp_cli_dashboard = dashboard
+    $rusp_cli_named_dbs = [["", ""]].first(0)
+    nviews = compile_views
+    nassets = compile_assets(dashboard)
+    compile_locales
+    root = Dir.pwd
+    lib = File.join(RUSP_HOME, "lib")
+    models = ruby_files("app/models", "application_record.rb")
+    migrations = Dir.glob("db/migrate/*.rb").sort
+    uses_db = !models.empty? || !migrations.empty?
+    # Rails model code -> plain Ruby (build/models), Rails migrations -> build/migrate
+    fns = uses_db ? gen_preprocess_models : [[""]].first(0)
+    models = gen_model_load_order(models).map { |f| File.join("build", f.sub(/\Aapp\//, "")) }
+    migrations = gen_rewrite_migrations if uses_db
+    m = +"# Generated by `rusp build`. Do not edit.\n"
+    m << "require_relative #{File.join(lib, "rusp").dump}\n"
+    # Active Support's blank?/present?/presence/squish and 5.minutes, only
+    # when the app uses them (reopening core classes widens every dynamic call).
+    if gen_uses_core_ext?
+      m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
+    end
+    m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
+    if uses_db
+      # config/database.yml: the PostgreSQL / MySQL clients only when named
+      db_adapters = compile_database_config
+      m << "require_relative #{File.join(lib, "rusp/record/adapters/postgresql").dump}\n" if db_adapters.include?("postgresql")
+      m << "require_relative #{File.join(lib, "rusp/record/adapters/mysql").dump}\n" if db_adapters.include?("mysql2")
+      m << "require_relative #{File.join(root, "build/database").dump}\n"
+      m << "require_relative #{File.join(lib, "rusp/record/multi_db").dump}\n" unless $rusp_cli_named_dbs.empty?
+    end
+    m << "require_relative #{File.join(lib, "rusp/jobs/jobs").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "rusp/mailer/mailer").dump}\n" if uses_db
+    model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join
+    m << "require_relative #{File.join(lib, "rusp/controller/tokens").dump}\n" if model_src.include?("HasApiTokens")
+    services_requires(m, lib, uses_db)
+    tm_cfg = compile_telemetry(dashboard, uses_db)
+    telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
+    admin_requires(m, lib) if uses_db
+    ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
+    m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
+    m << "Rusp::Dashboard.mount!\n" if dashboard
+    m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
+     ruby_files("app/channels", "application_connection.rb") +
+     ruby_files("app/controllers", "application_controller.rb") +
+     ruby_files("app/components") + ruby_files("app/live")).each do |f|
+      if f.start_with?("app/controllers/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
+        # relation chains on a model class: built once per worker (gen_class_sites);
+        # plain `render json: x` calls without render's keyword handling (gen_render_json)
+        src = File.read(f)
+        out = uses_db ? gen_class_sites(src, model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : src
+        out = gen_render_json(out)
+        if out != src
+          dest = File.join("build", f.sub(/\Aapp\//, ""))
+          mkdir_p(File.dirname(dest))
+          File.write(dest, out)
+          f = dest
+        end
+      end
+      m << "require_relative #{File.join(root, f).dump}\n"
+    end
+    services_app(m, root, uses_db)
+    if uses_db
+      compile_attributes(fns)
+      stream_views
+      m << "require_relative #{File.join(root, "build/attributes").dump}\n"
+    end
+    m << compile_attachments(lib, root) if uses_db
+    m << compile_soft_deletes(lib, root) if uses_db
+    admin_app(m, lib, root) if uses_db
+    compile_channels
+    m << "require_relative #{File.join(root, "build/channels").dump}\n"
+    m << "require_relative #{File.join(root, "build/views").dump}\n"
+    nviews += compile_live(dashboard)
+    m << "require_relative #{File.join(root, "build/live").dump}\n"
+    compile_dispatch
+    m << "require_relative #{File.join(root, "build/dispatch").dump}\n"
+    m << compile_openapi(root) # Rusp.openapi: build/openapi.rb (cli/features.rb)
+    if uses_db
+      compile_mailers
+      m << "require_relative #{File.join(root, "build/mailers").dump}\n"
+    end
+    m << "require_relative #{File.join(root, "build/locales").dump}\n"
+    m << "require_relative #{File.join(root, "build/assets").dump}\n"
+    m << "require_relative #{File.join(root, "build/importmap").dump}\n"
+    migrations.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+    if uses_db
+      $rusp_cli_named_dbs.each do |nd|
+        gen_rewrite_named_migrations(nd[0], nd[1]).each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+      end
+    end
+    m << "require_relative #{File.join(root, "build/schema").dump}\n" if uses_db && File.exist?("build/schema.rb")
+    m << "require_relative #{File.join(root, "config/routes").dump}\n"
+    m << "require_relative #{File.join(root, "build/credentials").dump}\n" if compile_credentials
+    if uses_db
+      compile_db_tasks
+      m << "require_relative #{File.join(root, "build/db_tasks").dump}\n"
+    end
+    return build_tests(m, uses_db) if mode == "test"
+    return build_runner(m, uses_db) if mode == "runner"
+    m << "Rusp::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
+    m << "Rusp::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
+    m << "Rusp::DB.dispatch_named_tasks(ARGV)\n" if uses_db && !$rusp_cli_named_dbs.empty?
+    m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
+    m << "Rusp.run\n"
+    File.write("build/main.rb", m)
+    return "build/main.rb" unless compile # rusp server: the interpreter runs it
+    # Development builds go to build/, so bin/<app> is always a release build.
+    out = dev ? "build/#{app_name}-dev" : "bin/#{app_name}"
+    say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
+    t0 = Time.now
+    ok = spinel_compile("build/main.rb", out, dev)
+    die("compilation failed") unless ok
+    say "       built  #{out} (#{(File.size(out) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t0).round(1)}s"
+    out
+  end
+
+  # ---- generators ----------------------------------------------------------------
+
+  def self.parse_fields(args)
+    args.map do |a|
+      parts = a.split(":")
+      [parts[0].to_s, (parts[1] || "string").to_s]
+    end
+  end
+
+  # A timestamp, but always above every existing version, so two
+  # generators in the same second never collide.
+  def self.migration_version
+    v = Time.now.utc.strftime("%Y%m%d%H%M%S").to_i
+    Dir.glob("db/migrate/*.rb").each do |f|
+      n = File.basename(f).split("_").first.to_i
+      v = n + 1 if n >= v
+    end
+    v.to_s
+  end
+
+  def self.gen_model(name, fields)
+    cls = camelize(name)
+    file = underscore(name)
+    table = pluralize(file)
+    belongs = fields.select { |f| f[1] == "references" || f[1] == "belongs_to" }.map { |f| "  belongs_to :#{f[0]}\n" }.join
+    validates = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
+    vline = validates ? "  validates :#{validates[0]}, presence: true\n" : ""
+    write("app/models/#{file}.rb", "class #{cls} < ApplicationRecord\n#{belongs}#{vline}end\n")
+    cols = fields.map do |f|
+      t = f[1] == "belongs_to" ? "references" : f[1]
+      "    t.#{t} :#{f[0]}\n"
+    end.join
+    version = migration_version
+    write("db/migrate/#{version}_create_#{table}.rb",
+          "Rusp.migration #{version}, \"create #{table}\" do\n  create_table :#{table} do |t|\n#{cols}    t.timestamps\n  end\nend\n")
+    gen_model_test(cls, file, table, fields)
+  end
+
+  # A sample value per field type, for generated fixtures and tests.
+  def self.sample_value(f, i)
+    case f[1]
+    when "integer" then (i + 1).to_s
+    when "float" then "#{i + 1}.5"
+    when "boolean" then i.even? ? "true" : "false"
+    when "datetime" then "2026-01-0#{i + 1} 12:00:00"
+    else "#{humanize(f[0])} #{i + 1}"
+    end
+  end
+
+  def self.gen_model_test(cls, file, table, fields)
+    plain = fields.reject { |f| f[1] == "references" || f[1] == "belongs_to" }
+    unless plain.empty?
+      rows = [0, 1].map { |i| "#{["one", "two"][i]}:\n" + plain.map { |f| "  #{f[0]}: #{sample_value(f, i)}\n" }.join }.join("\n")
+      write("test/fixtures/#{table}.yml", rows) if fields.none? { |f| f[1] == "references" || f[1] == "belongs_to" }
+    end
+    v = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
+    body = +"class #{cls}Test < Rusp::TestCase\n"
+    if v && fields.none? { |f| f[1] == "references" || f[1] == "belongs_to" }
+      body << "  def test_fixtures\n    assert_equal 2, #{cls}.count\n    assert_equal #{sample_value(v, 0).dump}, #{table}(:one).#{v[0]}.to_s\n  end\n\n"
+      body << "  def test_#{v[0]}_is_required\n    record = #{cls}.new\n    refute record.valid?\n    assert_includes record.errors.full_messages, \"#{humanize(v[0])} can't be blank\"\n  end\n"
+    else
+      body << "  def test_truth\n    assert true\n  end\n"
+    end
+    body << "end\n"
+    write("test/models/#{file}_test.rb", body)
+  end
+
+  def self.add_route(line)
+    src = File.read("config/routes.rb")
+    return if src.include?(line.strip)
+    idx = src.rindex("end")
+    File.write("config/routes.rb", src[0, idx].to_s + line + src[idx..].to_s)
+    say "       route  #{line.strip}"
+  end
+
+  def self.gen_controller(name, actions)
+    plural = underscore(name)
+    cls = camelize(plural) + "Controller"
+    body = actions.map { |a| "  def #{a}\n  end\n" }.join("\n")
+    write("app/controllers/#{plural}_controller.rb", "class #{cls} < ApplicationController\n#{body}end\n")
+    actions.each do |a|
+      write("app/views/#{plural}/#{a}.html.erb", "<h1>#{camelize(plural)}##{a}</h1>\n<p>Find me in app/views/#{plural}/#{a}.html.erb</p>\n")
+      add_route("  get \"/#{plural}/#{a}\", to: \"#{plural}##{a}\"\n")
+    end
+  end
+
+  def self.gen_scaffold(name, fields)
+    gen_model(name, fields)
+    sing = underscore(name)
+    plural = pluralize(sing)
+    cls = camelize(sing)
+    attrs = fields.map { |f| f[1] == "references" ? f[0] + "_id" : f[0] }
+    permit = attrs.map { |a| ":#{a}" }.join(", ")
+    write("app/controllers/#{plural}_controller.rb", <<~RUBY)
+      class #{camelize(plural)}Controller < ApplicationController
+        before_action :set_#{sing}, only: [:show, :edit, :update, :destroy]
+
+        def index
+          @#{plural} = #{cls}.order(created_at: :desc).to_a
+        end
+
+        def show
+        end
+
+        def new
+          @#{sing} = #{cls}.new
+        end
+
+        def edit
+        end
+
+        def create
+          @#{sing} = #{cls}.new(#{sing}_params)
+          if @#{sing}.save
+            redirect_to @#{sing}, notice: "#{cls} was successfully created."
+          else
+            render :new, status: :unprocessable_entity
+          end
+        end
+
+        def update
+          if @#{sing}.update(#{sing}_params)
+            redirect_to @#{sing}, notice: "#{cls} was successfully updated.", status: :see_other
+          else
+            render :edit, status: :unprocessable_entity
+          end
+        end
+
+        def destroy
+          @#{sing}.destroy
+          redirect_to #{plural}_path, notice: "#{cls} was successfully destroyed.", status: :see_other
+        end
+
+        private
+
+        def set_#{sing}
+          @#{sing} = #{cls}.find(params[:id])
+        end
+
+        def #{sing}_params
+          params.require(:#{sing}).permit(#{permit})
+        end
+      end
+    RUBY
+    fields_html = fields.map do |f|
+      a = f[1] == "references" ? f[0] + "_id" : f[0]
+      input = case f[1]
+              when "text" then "f.text_area :#{a}"
+              when "boolean" then "f.check_box :#{a}"
+              when "integer", "float", "references" then "f.number_field :#{a}"
+              else "f.text_field :#{a}"
+              end
+      "  <div class=\"field\">\n    <%= f.label :#{a} %>\n    <%= #{input} %>\n  </div>\n"
+    end.join
+    write("app/views/#{plural}/_form.html.erb",
+          "<%= form_with model: form do |f| %>\n  <%= f.errors %>\n#{fields_html}  <div class=\"actions\"><%= f.submit %></div>\n<% end %>\n")
+    cells = attrs.map { |a| "      <td><%= #{sing}.#{a} %></td>\n" }.join
+    heads = attrs.map { |a| "      <th>#{humanize(a)}</th>\n" }.join
+    write("app/views/#{plural}/index.html.erb", <<~ERB)
+      <h1>#{camelize(plural)}</h1>
+      <p><%= link_to "New #{sing.tr("_", " ")}", new_#{sing}_path, class: "button" %></p>
+      <table>
+        <thead><tr>
+      #{heads}      <th></th>
+        </tr></thead>
+        <tbody>
+        <% @#{plural}.each do |#{sing}| %>
+          <tr>
+      #{cells}      <td><%= link_to "Show", #{sing} %> · <%= link_to "Edit", edit_#{sing}_path(#{sing}) %></td>
+          </tr>
+        <% end %>
+        </tbody>
+      </table>
+    ERB
+    details = attrs.map { |a| "<p><strong>#{humanize(a)}:</strong> <%= @#{sing}.#{a} %></p>\n" }.join
+    write("app/views/#{plural}/show.html.erb", <<~ERB)
+      #{details}
+      <p>
+        <%= link_to "Edit", edit_#{sing}_path(@#{sing}) %> ·
+        <%= link_to "Back", #{plural}_path %>
+      </p>
+      <%= button_to "Destroy", @#{sing}, method: :delete, confirm: "Are you sure?" %>
+    ERB
+    write("app/views/#{plural}/new.html.erb", "<h1>New #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Back\", #{plural}_path %></p>\n")
+    write("app/views/#{plural}/edit.html.erb", "<h1>Editing #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Show\", @#{sing} %> · <%= link_to \"Back\", #{plural}_path %></p>\n")
+    add_route("  resources :#{plural}\n")
+    gen_scaffold_test(cls, sing, plural, fields)
+  end
+
+  def self.gen_scaffold_test(cls, sing, plural, fields)
+    refs = fields.any? { |f| f[1] == "references" || f[1] == "belongs_to" }
+    v = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
+    form = fields.reject { |f| f[1] == "references" }.map { |f| "#{f[0]}: #{(f[1] == "boolean" ? "1" : sample_value(f, 2)).dump}" }.join(", ")
+    t = +"class #{camelize(plural)}Test < Rusp::IntegrationTest\n"
+    t << "  def test_index\n    get \"/#{plural}\"\n    assert_response :success\n    assert_select_text \"#{camelize(plural)}\"\n  end\n\n"
+    t << "  def test_new\n    get \"/#{plural}/new\"\n    assert_response :success\n  end\n"
+    unless refs || v.nil?
+      t << "\n  def test_create\n    assert_difference(-> { #{cls}.count }) do\n"
+      t << "      post \"/#{plural}\", params: { #{sing}: { #{form} } }\n    end\n"
+      t << "    assert_redirected_to \"/#{plural}/\#{#{cls}.last.id}\"\n    follow_redirect!\n"
+      t << "    assert_select_text \"#{cls} was successfully created.\"\n  end\n\n"
+      t << "  def test_invalid_create_rerenders_the_form\n    post \"/#{plural}\", params: { #{sing}: { #{v[0]}: \"\" } }\n"
+      t << "    assert_response :unprocessable_entity\n  end\n\n"
+      t << "  def test_update_and_destroy\n    record = #{plural}(:one)\n"
+      t << "    patch \"/#{plural}/\#{record.id}\", params: { #{sing}: { #{form} } }\n    assert_response :see_other\n"
+      t << "    assert_difference(-> { #{cls}.count }, -1) { delete \"/#{plural}/\#{record.id}\" }\n"
+      t << "    assert_redirected_to \"/#{plural}\"\n  end\n"
+    end
+    t << "end\n"
+    write("test/integration/#{plural}_test.rb", t)
+  end
+
+  def self.gen_channel(name, actions)
+    base = underscore(name).delete_suffix("_channel")
+    cls = camelize(base) + "Channel"
+    acts = actions.map { |a| "\n  def #{a}(data)\n    Rusp.broadcast(stream_name, data)\n  end\n" }.join
+    write("app/channels/#{base}_channel.rb", <<~RUBY)
+      class #{cls} < Rusp::Channel
+        def subscribed
+          stream_from stream_name
+        end
+      #{acts}
+        private
+
+        def stream_name
+          "#{base}:\#{params[:id]}"
+        end
+      end
+    RUBY
+    add_route("  cable \"/cable\"\n")
+  end
+
+  # JSON API resource: model + migration + Api:: controller + routes.
+  def self.gen_api(name, fields)
+    gen_model(name, fields)
+    sing = underscore(name)
+    plural = pluralize(sing)
+    cls = camelize(sing)
+    attrs = fields.map { |f| f[1] == "references" ? f[0] + "_id" : f[0] }
+    permit = attrs.map { |a| ":#{a}" }.join(", ")
+    write("app/controllers/api/#{plural}_controller.rb", <<~RUBY)
+      module Api
+      end
+
+      class Api::#{camelize(plural)}Controller < ApplicationController
+        before_action :set_#{sing}, only: [:show, :update, :destroy]
+
+        def index
+          render json: #{cls}.order(created_at: :desc).limit((params[:limit] || 100).to_i).as_json
+        end
+
+        def show
+          render json: @#{sing}.as_json
+        end
+
+        def create
+          #{sing} = #{cls}.new(#{sing}_params)
+          if #{sing}.save
+            render json: #{sing}.as_json, status: :created
+          else
+            render json: { errors: #{sing}.errors.to_h }, status: :unprocessable_entity
+          end
+        end
+
+        def update
+          if @#{sing}.update(#{sing}_params)
+            render json: @#{sing}.as_json
+          else
+            render json: { errors: @#{sing}.errors.to_h }, status: :unprocessable_entity
+          end
+        end
+
+        def destroy
+          @#{sing}.destroy
+          head :no_content
+        end
+
+        private
+
+        def set_#{sing}
+          @#{sing} = #{cls}.find(params[:id])
+        end
+
+        def #{sing}_params
+          params.require(:#{sing}).permit(#{permit})
+        end
+      end
+    RUBY
+    src = File.read("config/routes.rb")
+    if src.include?("namespace :api do\n")
+      File.write("config/routes.rb", src.sub("namespace :api do\n", "namespace :api do\n    resources :#{plural}\n"))
+      say "       route  api/#{plural}"
+    else
+      add_route("  namespace :api do\n    resources :#{plural}\n  end\n")
+    end
+  end
+
+  # ---- application services: scheduler, events, notifications, policies, presence, cache ----
+
+  # The service libraries (lib/rusp/<name>.rb) an app uses, from its sources.
+  # Where each optional service lives under lib/rusp.
+  #: (String) -> String
+  def self.service_path(s)
+    case s
+    when "scheduler" then "jobs/scheduler"
+    when "policy" then "controller/policy"
+    when "presence" then "cable/presence"
+    when "totp" then "auth/totp"
+    when "qr_code" then "view/qr_code"
+    when "health", "health_db", "features" then "support/" + s
+    when "oauth" then "auth/oauth"
+    when "openapi" then "support/openapi"
+    when "webhooks" then "support/webhooks"
+    when "batch" then "jobs/batch"
+    when "chain" then "jobs/chain"
+    when "resource" then "controller/resource"
+    when "streaming" then "controller/streaming"
+    when "mailbox" then "mailer/mailbox"
+    when "cable_db" then "cable/database_adapter"
+    when "http_client" then "net/http_client"
+    else "support/" + s # events, notifications, cache_store
+    end
+  end
+
+  def self.services_used
+    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
+    # (comment lines left out: a commented-out example loads nothing)
+    src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
+    used = []
+    used << "scheduler" if File.exist?("config/schedule.rb") || src.include?("Rusp.schedule")
+    used << "events" if !Dir.glob("app/listeners/**/*.rb").empty? ||
+                        src.match?(/Rusp\.(events|instrument|subscribe)\b|Rusp::(Listener|LogSubscriber)\b/)
+    used << "notifications" if !Dir.glob("app/notifications/**/*.rb").empty? || src.match?(/Rusp::(Notification|Notifiable)\b/)
+    used << "policy" if !Dir.glob("app/policies/**/*.rb").empty? || src.match?(/Rusp\.gate\b|Rusp::Policy\b/)
+    used << "presence" if src.include?("Presence")
+    used << "cache_store" if src.include?("cache_store")
+    views = Dir.glob("app/**/*.erb").sort.map { |f| File.read(f) }.join("\n")
+    used << "totp" if src.include?("Rusp::TOTP")
+    used << "qr_code" if src.include?("QRCode") || src.include?("qr_code_svg") || views.include?("qr_code_svg")
+    if src.include?("health_probe") || src.match?(/health_check[^\n]*database:\s*true/)
+      used << "health"
+      used << "health_db"
+    end
+    if src.include?("Rusp::OAuth") || views.include?("Rusp::OAuth") || src.include?("oauth_profile")
+      used << "http_client"
+      used << "oauth"
+    end
+    used << "openapi" if src.include?("Rusp.openapi")
+    if src.match?(/\bto_webhook\b|\bto_slack\b|Rusp::Webhook\b/)
+      used << "http_client"
+      used << "webhooks"
+    end
+    used << "cable_db" if src.match?(/Rusp\.cable_adapter\b/)
+    used << "mailbox" if src.match?(/Rusp\.mailbox_routing\b|Rusp::Mailbox\b/)
+    used << "streaming" if src.match?(/\bRusp::Streaming\b|\bActionController::Live\b|\bRusp::SSE\b|\bsend_stream\b/)
+    used << "batch" if src.include?("Rusp::Batch") || src.include?("Rusp::Chain")
+    used << "chain" if src.include?("Rusp::Chain")
+    used << "resource" if src.include?("Rusp::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
+    used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
+    used
+  end
+
+  # Services that work without a database (loaded by any app that uses them).
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming]
+
+  # Build hook, before config/app.rb and the models: the service libraries
+  # and app/controllers/concerns (modules ApplicationController includes).
+  def self.services_requires(m, lib, uses_db)
+    services_used.each do |s|
+      next unless uses_db || NO_DB_SERVICES.include?(s)
+      m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
+    end
+    return unless uses_db
+    ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.join(Dir.pwd, f).dump}\n" }
+  end
+
+  # Build hook, after the controllers: listeners, notifications, policies,
+  # the generated dispatch tables (build/services.rb), config/schedule.rb.
+  def self.services_app(m, root, uses_db)
+    return unless uses_db
+    (ruby_files("app/listeners") + ruby_files("app/notifications") + ruby_files("app/policies", "application_policy.rb")).each do |f|
+      m << "require_relative #{File.join(root, f).dump}\n"
+    end
+    compile_policies(m)
+    m << "require_relative #{File.join(root, "build/services").dump}\n"
+    m << "require_relative #{File.join(root, "config/schedule").dump}\n" if File.exist?("config/schedule.rb")
+  end
+
+  # Every `class A < B` of the given files: [name, superclass, file].
+  # Classes in lib/rusp are inside `module Rusp`.
+  # (services) class -> superclass pairs from source files, for lineages.
+  def self.scan_class_lineage(files, prefix)
+    out = []
+    files.each do |f|
+      File.read(f).each_line do |line|
+        mm = line.match(/^\s*class\s+([A-Z][\w:]*)\s*<\s*([A-Z][\w:]*)/)
+        next unless mm
+        sup = mm[2].to_s
+        sup = prefix + sup if !prefix.empty? && !sup.include?("::")
+        out << [prefix + mm[1].to_s, sup, f]
+      end
+    end
+    out
+  end
+
+  def self.class_depth(supers, name)
+    d = 0
+    c = name
+    while supers.key?(c) && d < 64
+      c = supers[c].to_s
+      d += 1
+    end
+    d
+  end
+
+  def self.descends_from?(supers, name, base)
+    c = name
+    n = 0
+    while n < 64
+      return true if c == base || (base == "Rusp::Record" && c == "ActiveRecord::Base")
+      s = supers[c]
+      return false if s.nil?
+      c = s
+      n += 1
+    end
+    false
+  end
+
+  # Writes build/services.rb: plain Ruby, no reflection at run time.
+  #  * Rusp.rusp_job_for(name): job class name -> new instance (the runner)
+  #  * each job's rusp_callback: its `before_perform :sym` methods
+  #  * Rusp.rusp_listener_handle(name, event): listener dispatch
+  #  * each policy's rusp_query and policy_actions (its public `...?`
+  #    methods), and Rusp.rusp_policy_for (model class -> policy)
+  def self.compile_policies(manifest)
+    used = services_used
+    app_files = Dir.glob("app/**/*.rb").sort
+    lib_files = manifest.scan(/^require_relative "([^"]*)"/).map { |a| a[0].to_s }
+                        .select { |p| p.start_with?(File.join(RUSP_HOME, "lib")) }.map { |p| p + ".rb" }
+                        .select { |p| File.exist?(p) }
+    classes = scan_class_lineage(lib_files, "Rusp::") + scan_class_lineage(app_files, "")
+    supers = {}
+    classes.each { |c| supers[c[0]] = c[1] }
+    code = +"# Generated by `rusp build` from app/. Do not edit.\n"
+    jobs = classes.select { |c| c[0] != "Rusp::Job" && descends_from?(supers, c[0], "Rusp::Job") }.map { |c| c[0] }.uniq
+    code << "module Rusp\n  def self.rusp_job_for(name)\n    case name\n"
+    jobs.each { |j| code << "    when #{j.dump} then #{j}.new\n" }
+    code << "    end\n  end\nend\n\n"
+    if used.include?("mailbox") # Rusp.mailbox_routing: mailbox class name -> new instance
+      boxes = classes.select { |c| c[0] != "Rusp::Mailbox" && descends_from?(supers, c[0], "Rusp::Mailbox") }.map { |c| c[0] }.uniq
+      code << "module Rusp\n  def self.rusp_mailbox_for(name)\n    case name\n"
+      boxes.each { |b| code << "    when #{b.dump} then #{b}.new\n" }
+      code << "    else nil\n    end\n  end\nend\n\n"
+    end
+    # Each job and notification class's lineage (itself, then its
+    # ancestors), so inherited settings (queue_as, retry_on, queued, ...)
+    # are looked up without walking classes at run time.
+    lineage_bases = ["Rusp::Job"]
+    lineage_bases << "Rusp::Notification" if used.include?("notifications")
+    classes.map { |c| c[0] }.uniq.each do |cls|
+      base = lineage_bases.find { |b| cls != b && descends_from?(supers, cls, b) }
+      next if base.nil?
+      chain = [cls]
+      c = cls
+      while c != base && chain.size < 64
+        c = supers[c].to_s
+        chain << c
+      end
+      lit = "[" + chain.map(&:dump).join(", ") + "]"
+      code << "class #{cls}\n  RUSP_LINEAGE = #{lit}\n  def self.rusp_lineage\n    RUSP_LINEAGE\n  end\n\n" \
+              "  def rusp_lineage\n    RUSP_LINEAGE\n  end\nend\n\n"
+    end
+    # Symbol callbacks and policy queries, per class, from the class bodies.
+    cbs = {}
+    queries = {}
+    order = []
+    app_files.each do |f|
+      cls = ""
+      priv = false
+      File.read(f).each_line do |line|
+        if (mm = line.match(/^\s*class\s+([A-Z][\w:]*)\s*<\s*([A-Z][\w:]*)/))
+          cls = mm[1].to_s
+          priv = false
+          order << cls unless order.include?(cls)
+        elsif line.match?(/^\s*(private|protected)\s*$/)
+          priv = true
+        elsif !cls.empty? && (mm = line.match(/^\s*(?:before|after)_perform\s+(:[^{\n]*)/))
+          list = (cbs[cls] ||= [])
+          mm[1].to_s.scan(/:(\w+[?!]?)/).each { |a| list << a[0].to_s unless list.include?(a[0].to_s) }
+        elsif !cls.empty? && !priv && (mm = line.match(/^\s*def\s+([a-z_]\w*\?)/))
+          list = (queries[cls] ||= [])
+          list << mm[1].to_s unless list.include?(mm[1].to_s)
+        end
+      end
+    end
+    order.each do |cls|
+      list = cbs[cls]
+      next if list.nil? || !jobs.include?(cls)
+      code << "class #{cls}\n  def rusp_callback(name)\n    case name\n"
+      list.each { |a| code << "    when #{a.dump} then #{a}\n" }
+      code << "    else super\n    end\n  end\nend\n\n"
+    end
+    if used.include?("events")
+      listeners = classes.select { |c| descends_from?(supers, c[0], "Rusp::Listener") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq
+      code << "module Rusp\n  def self.rusp_listener_handle(name, event)\n    case name\n"
+      listeners.each { |l| code << "    when #{l.dump} then #{l}.new.handle(event)\n" }
+      code << "    else raise Error, \"unknown listener \#{name}\"\n    end\n  end\nend\n\n"
+    end
+    if used.include?("policy")
+      policies = classes.select { |c| descends_from?(supers, c[0], "Rusp::Policy") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq
+      models = classes.select { |c| descends_from?(supers, c[0], "Rusp::Record") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }
+      policies.each do |pol|
+        qs = queries[pol] || []
+        next if qs.empty?
+        code << "#{pol}.policy_actions #{qs.map(&:dump).join(", ")}\n"
+        code << "class #{pol}\n  def rusp_query(q)\n    case q\n"
+        qs.each { |q| code << "    when #{q.dump} then #{q}\n" }
+        code << "    else super\n    end\n  end\nend\n\n"
+      end
+      # Deeper model classes first, so a subclass finds its own policy.
+      pairs = []
+      policies.each do |pol|
+        next unless pol.end_with?("Policy") && pol != "ApplicationPolicy"
+        model = pol[0, pol.length - 6].to_s
+        pairs << [model, pol, models.include?(model) ? class_depth(supers, model) : -1]
+      end
+      pairs = pairs.sort_by { |a| -a[2].to_i }
+      code << "module Rusp\n  def self.rusp_policy_for(user, record)\n"
+      pairs.each do |a|
+        if a[2].to_i >= 0
+          code << "    return #{a[1]}.new(user, record) if record.is_a?(#{a[0]}) || record == #{a[0]}\n"
+        end
+      end
+      pairs.each do |a|
+        code << "    return #{a[1]}.new(user, record) if record == :#{underscore(a[0].split("::").last.to_s)}\n"
+      end
+      code << "    nil\n  end\nend\n"
+    end
+    File.write("build/services.rb", code)
+  end
+
+  # `rusp generate authentication` (Rails 8's authentication generator,
+  # Laravel Breeze/Fortify, phx.gen.auth) lives in cli/auth.rb.
+
+  # ---- new app -------------------------------------------------------------------------
+
+  def self.new_app(name)
+    die("#{name} already exists") if Dir.exist?(name)
+    mkdir_p(name)
+    Dir.chdir(name)
+    write("config/routes.rb", "Rusp.routes do\n  root \"pages#home\"\nend\n")
+    write("config/app.rb", "# Runs before your models and controllers load.\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE)
+    write("config/telemetry.rb", TM_TEMPLATE)
+    write("app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n")
+    write("app/controllers/application_controller.rb",
+          "class ApplicationController < Rusp::Controller\n  protect_from_forgery\nend\n")
+    write("app/controllers/pages_controller.rb", "class PagesController < ApplicationController\n  def home\n  end\nend\n")
+    write("app/views/layouts/application.html.erb", <<~ERB)
+      <!doctype html>
+      <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title><%= @title || "#{camelize(name)}" %></title>
+        <%= csrf_meta_tags %>
+        <%= stylesheet_link_tag "app" %>
+      </head>
+      <body>
+        <main>
+          <% if flash.notice %><p class="notice"><%= flash.notice %></p><% end %>
+          <% if flash.alert %><p class="alert"><%= flash.alert %></p><% end %>
+          <%= yield %>
+        </main>
+      </body>
+      </html>
+    ERB
+    write("app/views/pages/home.html.erb", "<h1>Welcome to #{camelize(name)}</h1>\n<p>Edit app/views/pages/home.html.erb, or try <code>rusp generate scaffold Post title:string body:text</code>.</p>\n")
+    write("public/app.css", <<~CSS)
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+      main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
+      a { color: #0b5cad; }
+      table { border-collapse: collapse; width: 100%; }
+      th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5e5e5; }
+      .notice { background: #e8f5e9; padding: 8px 12px; border-radius: 6px; }
+      .alert, .errors { background: #fdecea; padding: 8px 12px; border-radius: 6px; }
+      .field { margin-bottom: 12px; } .field label { display: block; font-weight: 600; }
+      input[type=text], input[type=email], input[type=password], input[type=number], textarea { width: 100%; padding: 8px; box-sizing: border-box; }
+      button, .button { padding: 8px 14px; border-radius: 6px; border: 0; background: #0b5cad; color: #fff; text-decoration: none; cursor: pointer; }
+      .button_to { display: inline; }
+    CSS
+    write(".gitignore", GITIGNORE)
+    write("db/seeds.rb", "# Runs with `rusp db:seed` / `rusp db:reset` (and bin/<app> db:seed).\n# Note.create!(title: \"Welcome\")\n")
+    write("test/test_helper.rb", TEST_HELPER)
+    write("test/integration/pages_test.rb", <<~RUBY)
+      # Run with `rusp test`. See docs/tooling.md in Rusp for the full DSL.
+      class PagesTest < Rusp::IntegrationTest
+        def test_home
+          get "/"
+          assert_response :success
+          assert_select_text "Welcome to #{camelize(name)}"
+        end
+
+        def test_health_check
+          get "/up"
+          assert_response :success
+        end
+      end
+    RUBY
+    write_deploy_files(name)
+    mkdir_p("db/migrate")
+    mkdir_p("app/jobs")
+    mkdir_p("app/mailers")
+    say "\nCreated #{name}. Next:\n  cd #{name}\n  rusp generate scaffold Post title:string body:text\n" \
+        "  rusp generate admin          # an admin panel for every model, at /admin\n  rusp server"
+  end
+
+  GITIGNORE = "build/\nbin/\ndb/*.sqlite3*\ntmp/\n.env\nconfig/master.key\n"
+  DASHBOARD_CONFIG_TEMPLATE = "\n# The operations dashboard (/rusp/dashboard) is on in development. In\n" \
+                              "# production it is off until you say who may see it (and set\n" \
+                              "# `dashboard true` in config/telemetry.rb so release builds include it):\n" \
+                              "# Rusp.dashboard authorize: ->(c) { User.find_by(id: c.session[:user_id])&.admin? }\n" \
+                              "# Rusp.dashboard username: \"ops\", password: ENV[\"DASHBOARD_PASSWORD\"]\n"
+
+  PLATFORM_CONFIG_TEMPLATE = "\n# Health check probes (GET /up answers 503 when one fails):\n" \
+                             "# Rusp.health_check \"/up\", database: true\n" \
+                             "# Rusp.health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n" \
+                             "\n# Feature flags (rusp features; feature_active?(:new_checkout) in views):\n" \
+                             "# Rusp.feature(:new_checkout) { |user| !user.nil? && user.admin? }\n"
+
+  TEST_HELPER = "# Loaded before every test file by `rusp test`. Shared helpers go in\n" \
+                "# Rusp::TestCase (model tests) or Rusp::IntegrationTest (requests).\n" \
+                "class Rusp::TestCase\nend\n"
+
+  # Dockerfile (a Linux build stage with Spinel at the verified revision,
+  # then a slim runtime image holding only the binary) and .dockerignore.
+  def self.write_deploy_files(name)
+    rev = pinned_spinel
+    write("Dockerfile", <<~DOCKER)
+      # Build: docker build -t #{name} --build-context rusp=/path/to/rusp .
+      # Run:   docker run -p 3000:3000 -v #{name}-data:/data -e SECRET_KEY_BASE=... #{name}
+      FROM debian:bookworm AS build
+      RUN apt-get update && apt-get install -y --no-install-recommends \\
+            build-essential git ca-certificates ruby libssl-dev zlib1g-dev pkg-config \\
+       && rm -rf /var/lib/apt/lists/*
+      ARG SPINEL_REV=#{rev.empty? ? "master" : rev}
+      RUN git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout $SPINEL_REV \\
+       && gem install --no-document prism && make deps && make -j"$(nproc)"
+      COPY --from=rusp . /rusp
+      RUN rm -rf /rusp/bin /rusp/build && SPINEL=/spinel/spinel /rusp/cli/build.sh
+      WORKDIR /app
+      COPY . .
+      RUN rm -rf bin build && /rusp/bin/rusp build && cp bin/#{name} /#{name}
+
+      FROM debian:bookworm-slim
+      RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
+       && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
+      COPY --from=build /#{name} /usr/local/bin/#{name}
+      USER app
+      WORKDIR /data
+      ENV RUSP_ENV=production HOST=0.0.0.0 PORT=3000 DATABASE_PATH=/data/production.sqlite3
+      EXPOSE 3000
+      HEALTHCHECK --interval=10s --timeout=3s CMD curl -fsS http://127.0.0.1:3000/up || exit 1
+      CMD ["#{name}"]
+    DOCKER
+    write(".dockerignore", "bin/\nbuild/\ntmp/\ndb/*.sqlite3*\n.env\nconfig/master.key\n.git/\n")
+  end
+
+  # A backend for a decoupled frontend (React, Vue, Svelte, mobile...):
+  # JSON API, token auth, CORS, WebSockets, and the built SPA served from
+  # public/ with client-side-routing fallback.
+  def self.new_api_app(name)
+    die("#{name} already exists") if Dir.exist?(name)
+    mkdir_p(name)
+    Dir.chdir(name)
+    write("config/app.rb", <<~RUBY)
+      # Runs before your models and controllers load.
+      Rusp.api_only!
+      # The dev server of your frontend (Vite, Next, ...). "*" allows any origin.
+      Rusp.cors origins: ["http://localhost:5173", "http://localhost:3000"], credentials: true
+    RUBY
+    write("config/telemetry.rb", TM_TEMPLATE)
+    write("config/routes.rb", <<~RUBY)
+      Rusp.routes do
+        namespace :api do
+          post "/login", to: "sessions#create"
+          delete "/logout", to: "sessions#destroy"
+          get "/me", to: "sessions#show"
+        end
+        cable "/cable"
+        spa_fallback "index.html"
+      end
+    RUBY
+    write("app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n")
+    write("app/models/user.rb", <<~RUBY)
+      class User < ApplicationRecord
+        include Rusp::SecurePassword
+        include Rusp::HasApiTokens
+        validates :email, presence: true, uniqueness: true, format: { with: /@/ }
+      end
+    RUBY
+    uv = migration_version
+    write("db/migrate/#{uv}_create_users.rb", <<~RUBY)
+      Rusp.migration #{uv}, "create users" do
+        create_table :users do |t|
+          t.string :email, null: false
+          t.string :name
+          t.string :password_digest
+          t.timestamps
+        end
+        add_index :users, :email, unique: true
+      end
+    RUBY
+    write("app/controllers/application_controller.rb", "class ApplicationController < Rusp::Controller\n  skip_forgery_protection # API clients authenticate with tokens\nend\n")
+    write("app/controllers/api/sessions_controller.rb", <<~RUBY)
+      module Api
+      end
+
+      class Api::SessionsController < ApplicationController
+        before_action :authenticate_token!, only: [:show, :destroy]
+        rate_limit to: 10, within: 60, only: [:create]
+
+        # POST /api/login {"email": "...", "password": "..."} -> {"token": "..."}
+        def create
+          user = User.find_by(email: params[:email].to_s)
+          if user ? user.authenticate(params[:password].to_s) : Rusp::BCrypt.dummy_verify(params[:password].to_s)
+            render json: user.create_token("login").as_json, status: :created
+          else
+            render json: { error: "Invalid email or password" }, status: :unauthorized
+          end
+        end
+
+        def show
+          render json: token_owner.as_json
+        end
+
+        def destroy
+          current_token.destroy
+          head :no_content
+        end
+      end
+    RUBY
+    write("public/index.html", <<~HTML)
+      <!doctype html>
+      <html lang="en">
+      <head><meta charset="utf-8"><title>#{camelize(name)}</title></head>
+      <body>
+        <h1>#{camelize(name)}</h1>
+        <p>Replace public/ with your frontend's build output (Vite: <code>vite build --outDir ../#{name}/public</code>).
+        Unknown paths fall back to this file, so client-side routing works.</p>
+      </body>
+      </html>
+    HTML
+    write(".gitignore", GITIGNORE)
+    write("test/test_helper.rb", TEST_HELPER)
+    write("test/integration/sessions_test.rb", <<~RUBY)
+      # Run with `rusp test`.
+      class SessionsTest < Rusp::IntegrationTest
+        def test_login_and_me
+          User.create!(email: "ada@example.com", password: "password123")
+          post "/api/login", json: { email: "ada@example.com", password: "password123" }
+          assert_response :created
+          token = json_response["token"]
+          get "/api/me", headers: { "Authorization" => "Bearer \#{token}" }
+          assert_response :success
+          assert_equal "ada@example.com", json_response["email"]
+        end
+
+        def test_bad_password
+          post "/api/login", json: { email: "nobody@example.com", password: "x" }
+          assert_response :unauthorized
+        end
+      end
+    RUBY
+    write_deploy_files(name)
+    mkdir_p("app/channels")
+    mkdir_p("app/jobs")
+    say "\nCreated #{name} (API mode). Next:\n  cd #{name}\n  rusp generate api Post title:string body:text\n  rusp generate channel Chat speak\n  rusp server"
+  end
+
+  # ---- spinel ---------------------------------------------------------------------
+
+  # The Spinel revision Rusp is verified against (SPINEL_VERSION at the
+  # repository root) versus the compiler in use. A mismatch is a warning:
+  # other revisions usually work, but are untested.
+  def self.spinel_revision
+    out = capture([SPINEL, "-v"])
+    m = out.match(/\(([0-9a-f]{7,40})\)/)
+    m ? m[1].to_s : ""
+  end
+
+  def self.pinned_spinel
+    f = File.join(RUSP_HOME, "SPINEL_VERSION")
+    File.exist?(f) ? File.read(f).strip : ""
+  end
+
+  def self.spinel_matches?(have, want)
+    return true if want.empty? || have.empty?
+    want.start_with?(have) || have.start_with?(want)
+  end
+
+  def self.check_spinel_version
+    return if ENV["RUSP_SKIP_SPINEL_CHECK"] == "1"
+    have = spinel_revision
+    want = pinned_spinel
+    return if spinel_matches?(have, want)
+    $stderr.puts "rusp: warning: Spinel #{have} is not the verified revision #{want[0, 12]} (SPINEL_VERSION); " \
+                 "set RUSP_SKIP_SPINEL_CHECK=1 to silence"
+  end
+
+  # Output of a command (argv form, no shell), "" if it cannot run.
+  def self.capture(argv)
+    IO.popen(argv, err: [:child, :out]) { |io| io.read }.to_s
+  rescue SystemCallError
+    ""
+  end
+
+  # Development builds (`rusp server`, `rusp test`) use Spinel's
+  # --incremental: unchanged C units come from a cache, so a rebuild after
+  # a small edit skips most of the C compile. Release builds (`rusp
+  # build`) stay whole-program, with cross-unit inlining.
+  def self.spinel_compile(src, out, incremental)
+    # A new binary must be a new file: on macOS, overwriting an executable
+    # in place can get its next launch SIGKILLed (the kernel still holds
+    # the old file's code signature).
+    File.delete(out) if File.exist?(out)
+    argv = [SPINEL, src, "-o", out]
+    argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
+    # once from vendor/sqlite. --link quotes the path (spaces are fine).
+    if File.read(src).include?("rusp/record/base\"")
+      lib = sqlite_archive
+      return false if lib.empty?
+      argv << "--link" << lib
+    end
+    # An app that registers no WebSocket endpoint (`cable "/path"` in its
+    # routes, or a framework part that does, like the dashboard) is built
+    # without the event loop's WebSocket paths: RUSP_WEBSOCKETS=false
+    # folds them away (~270 KB of a hello app's 2.6 MB).
+    argv << "-D" << "RUSP_WEBSOCKETS=false" unless websockets_used?(src)
+    system(*argv)
+  end
+
+  # Does any file the program loads register a WebSocket endpoint? Asks
+  # Spinel for the files (--dump-load-graph) and looks for the routes DSL's
+  # `cable "/path"` (or `x.cable("/path")`). When in doubt: yes.
+  def self.websockets_used?(src)
+    return true if ENV["RUSP_WEBSOCKETS"] == "1"
+    out = capture([SPINEL, src, "--dump-load-graph"])
+    files = out.scan(/^file \d+ (.+)$/).flatten
+    return true if files.empty?
+    files.each do |f|
+      return true unless File.file?(f)
+      File.read(f).split("\n").each do |line|
+        code = line.lstrip
+        next if code.start_with?("#") || code.start_with?("def ")
+        return true if code.match?(/\Acable(\s|\(|\z)/) || line.match?(/[{;]\s*cable[\s(]/) || line.match?(/\.cable\s*\(?\s*["']/)
+      end
+    end
+    false
+  end
+
+  # build/sqlite/librusp_sqlite3.a under RUSP_HOME, compiled from the
+  # vendored amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
+  def self.sqlite_archive
+    script = File.join(RUSP_HOME, "vendor/sqlite/build.sh")
+    unless system("sh", script)
+      $stderr.puts "rusp: could not compile vendor/sqlite (see the error above)"
+      return ""
+    end
+    File.join(RUSP_HOME, "build/sqlite/librusp_sqlite3.a")
+  end
+
+  # config/credentials.yml.enc -> build/credentials.rb (the ciphertext is
+  # embedded; the key comes from RUSP_MASTER_KEY or config/master.key at
+  # run time). Answers whether the app has credentials.
+  def self.compile_credentials
+    return false unless File.exist?("config/credentials.yml.enc")
+    lib = File.join(RUSP_HOME, "lib")
+    code = +"# Generated by `rusp build` from config/credentials.yml.enc. Do not edit.\n"
+    code << "require_relative #{File.join(lib, "rusp/crypto/credentials").dump}\n"
+    code << "Rusp::Credentials.embed(#{File.read("config/credentials.yml.enc").strip.dump})\n"
+    File.write("build/credentials.rb", code)
+    true
+  end
+
+  # ---- rusp test ------------------------------------------------------------------
+
+  def self.test_files
+    files = Dir.glob("test/**/*_test.rb").sort
+    files.reject { |f| f.start_with?("test/fixtures/") }
+  end
+
+  # Writes build/test_main.rb: the app (as `rusp build` would load it, but
+  # without Rusp.run), Rusp's test support, the copied test sources and
+  # the generated list of tests, then compiles it to build/test_<app>.
+  def self.build_tests(app_manifest, uses_db)
+    lib = File.join(RUSP_HOME, "lib")
+    root = Dir.pwd
+    files = test_files
+    mkdir_p("build/test")
+    m = +"# Generated by `rusp test`. Do not edit.\n"
+    m << "ENV[\"RUSP_ENV\"] = \"test\"\nENV[\"RUSP_MAIL_DELIVERY\"] = \"test\"\n"
+    m << app_manifest.sub("# Generated by `rusp build`. Do not edit.\n", "")
+    m << "require_relative #{File.join(lib, "rusp/testing/test_case").dump}\n"
+    m << "require_relative #{File.join(lib, "rusp/testing/db").dump}\n" if uses_db
+    tests = []
+    helper = "test/test_helper.rb"
+    sources = files.dup
+    sources.unshift(helper) if File.exist?(helper)
+    sources.each do |f|
+      copy = "build/" + f
+      mkdir_p(File.dirname(copy))
+      src = rewrite_test_source(File.read(f), f, tests)
+      File.write(copy, src)
+      m << "require_relative #{File.join(root, copy).dump}\n"
+    end
+    fixtures = compile_fixtures(uses_db)
+    m << "require_relative #{File.join(root, "build/test_fixtures").dump}\n" if uses_db
+    m << compile_factories if uses_db # test/factories.rb (cli/features.rb)
+    s = +"# Generated by `rusp test` from the def test_ lines of test/. Do not edit.\n"
+    s << "module RuspTestSuite\n"
+    s << "  def self.before_each\n"
+    s << "    Rusp::TestDB.reset\n    RuspFixtures.load\n" if uses_db
+    s << "    nil\n  end\n\n"
+    tests.each_with_index do |t, i|
+      cls, meth, file, line = t
+      s << "  def self.t#{i}(r)\n"
+      s << "    return unless r.selected?(#{cls.dump}, #{meth.dump}, #{file.dump}, #{line})\n"
+      s << "    before_each\n"
+      s << "    t = #{cls}.new\n"
+      s << "    r.run(t, #{cls.dump}, #{meth.dump}, #{(file + ":" + line.to_s).dump}) { t.#{meth} }\n"
+      s << "  end\n\n"
+    end
+    s << "  def self.run_all(r)\n"
+    tests.each_index { |i| s << "    t#{i}(r)\n" }
+    s << "    nil\n  end\nend\n\n"
+    s << "Rusp::APP.boot!\n"
+    s << "Rusp::TestDB.prepare\n" if uses_db
+    s << "rusp_runner = Rusp::TestRunner.new(ARGV)\n"
+    s << "puts \"Running #{tests.size} tests from #{files.size} files#{fixtures > 0 ? ", #{fixtures} fixture sets" : ""}\"\n"
+    s << "RuspTestSuite.run_all(rusp_runner)\n"
+    s << "exit(rusp_runner.finish)\n"
+    File.write("build/test_suite.rb", s)
+    m << "require_relative #{File.join(root, "build/test_suite").dump}\n"
+    File.write("build/test_main.rb", m)
+    out = "build/test_#{app_name}"
+    say "     compile  #{tests.size} tests in #{files.size} files -> #{out}"
+    t0 = Time.now
+    die("compilation failed (test sources are copied to build/test/ with the same line numbers)") unless spinel_compile("build/test_main.rb", out, true)
+    say "       built  #{out} in #{(Time.now - t0).round(1)}s"
+    out
+  end
+
+  ASSERT_CALL = /\A\s*(\w+\s*=\s*)?(assert\w*|refute\w*|flunk|follow_redirect!|get|post|put|patch|delete|head|perform_enqueued_jobs)[\s(!]/
+
+  # The copy of a test file that gets compiled. Line numbers are kept:
+  # - `require "test_helper"` lines are blanked (the manifest loads it);
+  # - Rails' `test "does a thing" do` becomes `def test_does_a_thing`;
+  # - assertion lines are prefixed with `$rusp_at = "file:line";`, so a
+  #   failure reports where it happened (a compiled backtrace names only
+  #   the raising frame);
+  # - each `def test_*` of a class is recorded in `tests`.
+  def self.rewrite_test_source(src, file, tests)
+    out = +""
+    cls = ""
+    prev = ""
+    heredoc = ""
+    seen = {}
+    lineno = 0
+    src.each_line do |raw|
+      lineno += 1
+      line = raw.chomp
+      unless heredoc.empty?
+        heredoc = "" if line.strip == heredoc
+        out << line << "\n"
+        next
+      end
+      if (h = line.match(/<<[~-]?(['"]?)([A-Z_]\w*)\1/))
+        heredoc = h[2].to_s
+      end
+      if line.match?(/\A\s*require(_relative)?\s+["'](\.\/)?(test_helper|rusp\/test|minitest\/autorun)["']\s*\z/)
+        out << "\n"
+        prev = ""
+        next
+      end
+      if (t = line.match(/\A(\s*)test\s+["'](.+)["']\s+do\s*\z/))
+        name = "test_" + t[2].to_s.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_+|_+\z/, "")
+        line = t[1].to_s + "def " + name
+      end
+      if (c = line.match(/\A\s*class\s+([A-Z][\w:]*)\s*(<\s*[\w:]+)?/))
+        cls = c[1].to_s
+      end
+      if (d = line.match(/\A\s*def\s+(test_\w+[?!]?)\s*(\(\s*\))?\s*\z/))
+        key = cls + "#" + d[1].to_s
+        if cls.empty?
+          $stderr.puts "rusp: warning: #{file}:#{lineno}: #{d[1]} is outside a class; skipped"
+        elsif seen.key?(key)
+          $stderr.puts "rusp: warning: #{file}:#{lineno}: #{key} is defined twice; the last one runs"
+        else
+          seen[key] = true
+          tests << [cls, d[1].to_s, file, lineno]
+        end
+      end
+      line = rewrite_factory_calls(line) # create(:user) -> create_user (cli/features.rb)
+      cont = prev.rstrip.match?(/(,|\\|\(|\[|\{|\||&&|\|\||\+|-|\*|=|\bdo|\bthen|\band|\bor)\z/) && !prev.rstrip.end_with?("end")
+      if !cont && line.match?(ASSERT_CALL)
+        indent = line[/\A\s*/].to_s
+        line = indent + "$rusp_at = #{(file + ":" + lineno.to_s).dump}; " + line.lstrip
+      end
+      out << line << "\n"
+      prev = line unless line.strip.empty? || line.strip.start_with?("#")
+    end
+    out
+  end
+
+  # test/fixtures/<table>.yml -> build/test_fixtures.rb: inserts for every
+  # row (run before each test) and a reader per table (`notes(:first)`).
+  # Rows get ids 1, 2, ... in file order; `post: first` sets post_id to the
+  # id of label `first` in posts.yml. The YAML is the common subset:
+  #   label:
+  #     column: value
+  def self.compile_fixtures(uses_db)
+    return 0 unless uses_db
+    sets = {}
+    Dir.glob("test/fixtures/*.yml").sort.each do |f|
+      sets[File.basename(f, ".yml")] = parse_fixture_yaml(File.read(f), f)
+    end
+    code = +"# Generated by `rusp test` from test/fixtures. Do not edit.\nmodule RuspFixtures\n  def self.load\n"
+    code << "    Rusp::DB.execute(\"PRAGMA foreign_keys = OFF\")\n" unless sets.empty?
+    readers = +""
+    sets.each do |table, rows|
+      rows.each_with_index do |row, i|
+        label, pairs = row
+        cols = []
+        vals = []
+        pairs.each do |kv|
+          k, v = kv
+          ref = sets[pluralize(k)]
+          idx = ref ? ref.index { |r| r[0] == v } : nil
+          if idx && !k.end_with?("_id")
+            cols << k + "_id"
+            vals << (idx + 1).to_s
+          else
+            cols << k
+            vals << v
+          end
+        end
+        code << "    Rusp::TestDB.insert(#{table.dump}, #{label.dump}, #{i + 1}, #{cols.inspect}, #{vals.inspect})\n"
+      end
+      model = camelize(singularize(table))
+      if File.exist?("app/models/#{singularize(table)}.rb")
+        readers << "  def #{table}(label)\n    #{model}.find(Rusp::TestDB.fixture_id(#{table.dump}, label.to_s))\n  end\n\n"
+      end
+    end
+    code << "    Rusp::DB.execute(\"PRAGMA foreign_keys = ON\")\n" unless sets.empty?
+    code << "    nil\n  end\nend\n\nclass Rusp::TestCase\n" << readers << "end\n"
+    File.write("build/test_fixtures.rb", code)
+    sets.size
+  end
+
+  def self.parse_fixture_yaml(src, file)
+    rows = []
+    src.each_line.with_index do |raw, i|
+      line = raw.chomp
+      next if line.strip.empty? || line.strip.start_with?("#") || line.strip == "---"
+      if (m = line.match(/\A([A-Za-z_][\w-]*):\s*\z/))
+        rows << [m[1].to_s, []]
+      elsif (m = line.match(/\A\s+([A-Za-z_]\w*):\s*(.*)\z/))
+        die("#{file}:#{i + 1}: a column before any fixture label") if rows.empty?
+        rows.last[1] << [m[1].to_s, fixture_value(m[2].to_s.strip)]
+      else
+        die("#{file}:#{i + 1}: unsupported fixture syntax (use `label:` then indented `column: value` lines)")
+      end
+    end
+    rows
+  end
+
+  def self.fixture_value(v)
+    if v.length >= 2 && ((v.start_with?("\"") && v.end_with?("\"")) || (v.start_with?("'") && v.end_with?("'")))
+      inner = v[1, v.length - 2].to_s
+      return v.start_with?("\"") ? inner.gsub("\\n", "\n").gsub("\\\"", "\"") : inner
+    end
+    case v
+    when "true", "yes" then "1"
+    when "false", "no" then "0"
+    when "~", "null" then ""
+    else v.sub(/\s+#.*\z/, "")
+    end
+  end
+
+  def self.run_tests(args)
+    if test_files.empty?
+      say "No tests (test/**/*_test.rb). `rusp generate scaffold` writes some; see docs/tooling.md."
+      return
+    end
+    bin = build("test")
+    exec([bin, bin], *args)
+  end
+
+  # ---- db tasks, runner ---------------------------------------------------------------
+
+  # build/db_tasks.rb: db/seeds.rb wrapped in a method (for db:seed /
+  # db:reset). Rollbacks need nothing generated: rusp/record's migrations
+  # know how to revert themselves.
+  def self.compile_db_tasks
+    lib = File.join(RUSP_HOME, "lib")
+    code = +"# Generated by `rusp build` from db/seeds.rb. Do not edit.\n"
+    code << "require_relative #{File.join(lib, "rusp/record/db_tasks").dump}\n"
+    code << "\nmodule RuspSeeds\n  def self.run\n"
+    if File.exist?("db/seeds.rb")
+      code << File.read("db/seeds.rb").gsub(/^/, "    ") << "\n    true\n"
+    else
+      code << "    false\n"
+    end
+    code << "  end\nend\n"
+    File.write("build/db_tasks.rb", code)
+  end
+
+  def self.sql_name(n)
+    "\"" + n.gsub("\"", "\"\"") + "\""
+  end
+
+  # `rusp runner 'Note.count'` / `rusp runner script.rb args...`: the app
+  # (models, jobs, mailers, config) plus the script, compiled and run once.
+  def self.build_runner(app_manifest, uses_db)
+    root = Dir.pwd
+    m = +"# Generated by `rusp runner`. Do not edit.\n"
+    m << app_manifest.sub("# Generated by `rusp build`. Do not edit.\n", "")
+    m << "Rusp::APP.boot!\n"
+    m << "require_relative #{File.join(root, "build/runner_script").dump}\n"
+    File.write("build/runner_main.rb", m)
+    out = "build/runner_#{app_name}"
+    say "     compile  runner -> #{out}"
+    die("compilation failed (the script is build/runner_script.rb)") unless spinel_compile("build/runner_main.rb", out, true)
+    out
+  end
+
+  def self.run_runner(args)
+    arg = args[0].to_s
+    die("usage: rusp runner 'Ruby code' | rusp runner script.rb [args]") if arg.empty?
+    src = arg.end_with?(".rb") && File.exist?(arg) ? File.read(arg) : arg
+    mkdir_p("build")
+    File.write("build/runner_script.rb", "# Generated by `rusp runner`.\n" + src + "\n")
+    bin = build("runner")
+    exec([bin, bin], *args[1..].to_a)
+  end
+
+  # ---- more generators -----------------------------------------------------------------
+
+  # rusp generate migration AddPinnedToNotes pinned:boolean
+  #                          RemoveBodyFromNotes body:text
+  #                          CreateTags name:string
+  def self.gen_migration(name, fields)
+    version = migration_version
+    file = underscore(name)
+    body = +""
+    if (m = name.match(/\AAdd\w*To([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      fields.each do |f|
+        if f[1] == "references"
+          body << "  add_column :#{table}, :#{f[0]}_id, :integer\n  add_index :#{table}, :#{f[0]}_id\n"
+        else
+          body << "  add_column :#{table}, :#{f[0]}, :#{f[1]}\n"
+        end
+      end
+    elsif (m = name.match(/\ARemove\w*From([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      fields.each do |f|
+        body << "  remove_column :#{table}, :#{f[0]}\n"
+        body << "  # down: ALTER TABLE \"#{table}\" ADD COLUMN \"#{f[0]}\" #{sql_type(f[1])}\n"
+      end
+    elsif (m = name.match(/\ACreate([A-Z]\w*)\z/))
+      table = underscore(m[1].to_s)
+      cols = fields.map { |f| "    t.#{f[1] == "belongs_to" ? "references" : f[1]} :#{f[0]}\n" }.join
+      body << "  create_table :#{table} do |t|\n#{cols}    t.timestamps\n  end\n"
+    else
+      body << "  # create_table, add_column, add_index, remove_column, execute ...\n"
+    end
+    words = file.tr("_", " ")
+    write("db/migrate/#{version}_#{file}.rb", "Rusp.migration #{version}, #{words.dump} do\n#{body}end\n")
+  end
+
+  def self.sql_type(t)
+    case t
+    when "boolean" then "BOOLEAN"
+    when "integer", "references" then "INTEGER"
+    when "float", "decimal" then "REAL"
+    else "TEXT"
+    end
+  end
+
+  def self.gen_mailer(name, actions)
+    base = underscore(name).delete_suffix("_mailer")
+    cls = camelize(base) + "Mailer"
+    acts = actions.empty? ? ["notify"] : actions
+    methods = acts.map do |a|
+      "  def #{a}(to)\n    mail to: to, subject: #{(camelize(base) + " " + a.tr("_", " ")).dump}, body: \"Hello from #{cls}##{a}\"\n  end\n"
+    end.join("\n")
+    write("app/mailers/#{base}_mailer.rb", "class #{cls} < Rusp::Mailer\n  default from: \"noreply@example.com\"\n\n#{methods}end\n")
+    tests = acts.map do |a|
+      "  def test_#{a}\n    msg = #{cls}.new.#{a}(\"someone@example.com\")\n    assert_equal \"someone@example.com\", msg.to\n" \
+        "    assert_emails(1) { msg.deliver_now }\n  end\n"
+    end.join("\n")
+    write("test/mailers/#{base}_mailer_test.rb", "class #{cls}Test < Rusp::TestCase\n#{tests}end\n")
+  end
+
+  def self.gen_job(name)
+    base = underscore(name).delete_suffix("_job")
+    cls = camelize(base) + "Job"
+    write("app/jobs/#{base}_job.rb", <<~RUBY)
+      # Runs in the job-runner process: #{cls}.perform_later("id" => 1)
+      class #{cls} < Rusp::Job
+        retry_on attempts: 5
+
+        def perform(args)
+          # args is a Hash with String keys (it went through JSON)
+        end
+      end
+    RUBY
+    write("test/jobs/#{base}_job_test.rb", <<~RUBY)
+      class #{cls}Test < Rusp::TestCase
+        def test_enqueue_and_perform
+          #{cls}.perform_later("id" => 1)
+          assert_enqueued #{cls}, count: 1
+          assert_equal 1, perform_enqueued_jobs
+        end
+      end
+    RUBY
+  end
+
+  # ---- destroy ------------------------------------------------------------------------
+
+  def self.remove(path)
+    if File.file?(path)
+      File.delete(path)
+      say "      remove  #{path}"
+      prune_dirs(File.dirname(path))
+    end
+  end
+
+  # Removes directories the generator made that are now empty.
+  def self.prune_dirs(dir)
+    d = dir
+    # Only below the standard directories (app/views/posts, app/controllers/api).
+    while d.count("/") >= 2 && Dir.exist?(d) && Dir.children(d).empty?
+      Dir.rmdir(d)
+      say "      remove  #{d}/"
+      d = File.dirname(d)
+    end
+  end
+
+  def self.remove_route(line)
+    return unless File.exist?("config/routes.rb")
+    src = File.read("config/routes.rb")
+    return unless src.include?(line)
+    File.write("config/routes.rb", src.sub(line, ""))
+    say "       route  removed #{line.strip}"
+  end
+
+  def self.remove_migrations(suffix)
+    Dir.glob("db/migrate/*_#{suffix}.rb").each { |f| remove(f) }
+  end
+
+  # rusp destroy scaffold|model|controller|api|channel|mailer|job|migration NAME
+  def self.destroy(kind, name, rest)
+    case kind
+    when "model"
+      file = underscore(name)
+      remove("app/models/#{file}.rb")
+      remove_migrations("create_#{pluralize(file)}")
+      remove("test/models/#{file}_test.rb")
+      remove("test/fixtures/#{pluralize(file)}.yml")
+    when "scaffold"
+      destroy("model", name, rest)
+      plural = pluralize(underscore(name))
+      remove("app/controllers/#{plural}_controller.rb")
+      %w[index show new edit _form].each { |v| remove("app/views/#{plural}/#{v}.html.erb") }
+      remove("test/integration/#{plural}_test.rb")
+      remove_route("  resources :#{plural}\n")
+    when "api"
+      destroy("model", name, rest)
+      plural = pluralize(underscore(name))
+      remove("app/controllers/api/#{plural}_controller.rb")
+      remove_route("    resources :#{plural}\n")
+    when "controller"
+      plural = underscore(name)
+      remove("app/controllers/#{plural}_controller.rb")
+      Dir.glob("app/views/#{plural}/*.html.erb").each { |f| remove(f) }
+      src = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
+      src.scan(/^  get "\/#{plural}\/\w+", to: "#{plural}#\w+"\n/).each { |l| remove_route(l) }
+    when "channel"
+      remove("app/channels/#{underscore(name).delete_suffix("_channel")}_channel.rb")
+    when "mailer"
+      base = underscore(name).delete_suffix("_mailer")
+      remove("app/mailers/#{base}_mailer.rb")
+      remove("test/mailers/#{base}_mailer_test.rb")
+    when "job"
+      base = underscore(name).delete_suffix("_job")
+      remove("app/jobs/#{base}_job.rb")
+      remove("test/jobs/#{base}_job_test.rb")
+    when "migration"
+      remove_migrations(underscore(name))
+    else
+      unless destroy_more(kind, name)
+        die("unknown generator #{kind} (scaffold model controller api channel mailer job migration #{GEN_KINDS.join(" ")})")
+      end
+    end
+  end
+
+  # ---- doctor --------------------------------------------------------------------------
+
+  def self.check(ok, label, detail)
+    say "  #{ok ? "ok  " : "FAIL"}  #{label}#{detail.empty? ? "" : ": " + detail}"
+    ok
+  end
+
+  def self.warn_line(label, detail)
+    say "  warn  #{label}: #{detail}"
+  end
+
+  def self.port_free?(port)
+    fd = Rusp::Native.rusp_listen("127.0.0.1", port, 1)
+    return false if fd < 0
+    Rusp::Native.rusp_close(fd)
+    true
+  end
+
+  # What `rusp doctor` says about telemetry, the dashboard and exporters.
+  def self.doctor_telemetry
+    parsed = telemetry_config
+    cfg = parsed[0]
+    on = cfg["enabled"] == "true" ? "on" : cfg["enabled"] == "false" ? "off" : "on in development only"
+    extra = File.exist?("config/telemetry.rb") ? "#{parsed[1].size} app event(s), #{parsed[2].size} metric(s)" : "no config/telemetry.rb"
+    check(true, "telemetry", "#{on} (RUSP_TELEMETRY=1/0 overrides); #{extra}")
+    rel = dashboard_compiled?("app", false)
+    access = Dir.glob("config/*.rb").any? { |f| File.read(f).match?(/^\s*Rusp\.dashboard\b/) }
+    if rel
+      if access
+        check(true, "dashboard", "/rusp/dashboard in development and release builds; production access configured (Rusp.dashboard)")
+      else
+        warn_line("dashboard", "compiled into release builds, but production shows it only with RUSP_DASHBOARD_PASSWORD or a Rusp.dashboard authorize: rule")
+      end
+    else
+      check(true, "dashboard", "/rusp/dashboard in development builds (`rusp server`); release builds leave it out (`dashboard true` in config/telemetry.rb adds it)")
+    end
+    check(true, "prometheus", cfg["prometheus"] == "true" ? "GET /rusp/metrics#{ENV["RUSP_METRICS_TOKEN"].to_s.empty? ? " (no RUSP_METRICS_TOKEN: anyone who can reach it may read it)" : ""}" : "off (`prometheus true` or RUSP_PROMETHEUS=1)")
+    unless cfg["otlp"].empty?
+      uses_db = !Dir.glob("app/models/**/*.rb").empty? || !Dir.glob("db/migrate/*.rb").empty?
+      if uses_db
+        check(true, "OpenTelemetry", "OTLP/HTTP JSON to #{cfg["otlp"]} from the job runner (through rusp/http_client)")
+      else
+        warn_line("OpenTelemetry", "the exporter runs in the job runner, which needs a database; #{cfg["otlp"]} gets nothing")
+      end
+    end
+  rescue SystemExit
+    warn_line("telemetry", "config/telemetry.rb has an error (rusp build shows it)")
+  end
+
+  def self.doctor
+    say "Rusp #{RUSP_VERSION} at #{RUSP_HOME}"
+    good = true
+    have = File.exist?(SPINEL) ? spinel_revision : ""
+    good &= check(!have.empty?, "spinel", have.empty? ? "#{SPINEL} does not run (set SPINEL when building the CLI)" : "#{SPINEL} (#{have})")
+    want = pinned_spinel
+    if !have.empty? && !spinel_matches?(have, want)
+      warn_line("spinel revision", "#{have} is not the verified #{want[0, 12]} (SPINEL_VERSION); builds may fail or differ")
+    elsif !have.empty?
+      check(true, "spinel revision", "matches SPINEL_VERSION")
+    end
+    cc = capture(["cc", "--version"]).lines.first.to_s.strip
+    good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found" : cc)
+    sq = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
+    built = File.exist?(File.join(RUSP_HOME, "build/sqlite/librusp_sqlite3.a"))
+    good &= check(File.exist?(sq), "SQLite (vendored)",
+                  File.exist?(sq) ? (built ? "build/sqlite/librusp_sqlite3.a" : "compiled on the first database build") : "#{sq} is missing")
+    flux = dev_interpreter
+    if flux.empty?
+      warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(SPINEL)} && make fluxpinel)")
+    else
+      check(true, "Fluxpinel", "#{flux} (rusp console, rusp server reloads)")
+    end
+    port = (ENV["PORT"] || "3000").to_i
+    if port_free?(port)
+      check(true, "port #{port}", "free")
+    else
+      warn_line("port #{port}", "in use (set PORT for `rusp server`)")
+    end
+    if File.exist?("config/routes.rb")
+      say "app #{app_name}:"
+      if File.exist?("config/credentials.yml.enc")
+        key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
+        good &= check(key, "credentials key", key ? "present" : "no config/master.key and no RUSP_MASTER_KEY")
+      end
+      gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
+      if File.exist?("config/master.key") && !gi.include?("master.key")
+        warn_line("config/master.key", "not in .gitignore -- never commit it")
+      end
+      doctor_admin
+      tests = test_files.size
+      tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
+      doctor_telemetry
+      warn_line(".env", "present; loaded in development only") if File.exist?(".env")
+    end
+    say good ? "\nEverything Rusp needs is here." : "\nSome checks failed."
+    exit(good ? 0 : 1)
+  end
+
+  # ---- credentials ---------------------------------------------------------------------
+
+  CREDENTIALS_TEMPLATE = "# Secrets for this app, encrypted in config/credentials.yml.enc.\n" \
+                         "# Read them with Rusp.credentials[:secret_key_base] or\n" \
+                         "# Rusp.credentials.dig(:smtp, :password).\n" \
+                         "#\n# smtp:\n#   password: ...\n"
+
+  def self.credentials_key(create)
+    k = Rusp::Credentials.master_key
+    return k unless k.empty?
+    die("no key: set RUSP_MASTER_KEY or create config/master.key") unless create
+    die("config/credentials.yml.enc exists but config/master.key is missing") if File.exist?("config/credentials.yml.enc")
+    k = Rusp::Credentials.generate_key
+    mkdir_p("config")
+    File.write("config/master.key", k + "\n")
+    File.chmod(0o600, "config/master.key")
+    say "      create  config/master.key (keep it secret; it is in .gitignore)"
+    gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
+    File.write(".gitignore", gi + (gi.empty? || gi.end_with?("\n") ? "" : "\n") + "config/master.key\n") unless gi.include?("config/master.key")
+    k
+  end
+
+  def self.credentials_plain(key)
+    return "" unless File.exist?("config/credentials.yml.enc")
+    Rusp::Credentials.decrypt(File.read("config/credentials.yml.enc"), key)
+  rescue Rusp::CredentialsError => e
+    die(e.message)
+  end
+
+  def self.credentials_edit
+    key = credentials_key(true)
+    plain = credentials_plain(key)
+    plain = CREDENTIALS_TEMPLATE + "secret_key_base: #{Rusp::Credentials.generate_key}#{Rusp::Credentials.generate_key}\n" if plain.empty?
+    mkdir_p("tmp")
+    tmp = "tmp/credentials-#{Rusp::Credentials.generate_key[0, 12]}.yml"
+    File.write(tmp, plain)
+    File.chmod(0o600, tmp)
+    editor = (ENV["VISUAL"] || ENV["EDITOR"] || "vi").to_s.split(" ")
+    ok = system(*editor, tmp)
+    edited = File.exist?(tmp) ? File.read(tmp) : plain
+    File.delete(tmp) if File.exist?(tmp)
+    die("the editor failed; nothing changed") unless ok
+    begin
+      Rusp::Credentials.parse(edited)
+    rescue Rusp::CredentialsError => e
+      die("#{e.message}; nothing changed")
+    end
+    if edited == plain && File.exist?("config/credentials.yml.enc")
+      say "No changes."
+      return
+    end
+    File.write("config/credentials.yml.enc", Rusp::Credentials.encrypt(edited, key) + "\n")
+    say "      update  config/credentials.yml.enc"
+  end
+
+  def self.credentials_show
+    key = credentials_key(false)
+    die("no config/credentials.yml.enc (rusp credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
+    print credentials_plain(key)
+  end
+
+  # ---- help ------------------------------------------------------------------------------
+
+  HELP = {
+    "new" => "rusp new NAME [--api]\n\nCreates an app: app/, config/, db/, public/, test/ (with a sample test),\na Dockerfile and .gitignore. --api makes a JSON backend (token auth, CORS,\nWebSockets, SPA fallback) for a separate JavaScript frontend.",
+    "generate" => "rusp generate KIND NAME [args]   (alias: g)\n\n" \
+                  "  scaffold NAME field:type...   model, migration, controller, views, route, tests\n" \
+                  "  model NAME field:type...      model, migration, model test\n" \
+                  "  controller NAME action...     controller, views, routes\n" \
+                  "  api NAME field:type...        model, migration, Api:: JSON controller, routes\n" \
+                  "  channel NAME action...        WebSocket channel (Action Cable protocol)\n" \
+                  "  migration NAME field:type...  AddXToTable / RemoveXFromTable / CreateTable / empty\n" \
+                  "  mailer NAME action...         mailer + test\n" \
+                  "  job NAME                      background job + test\n" \
+                  "  admin [MODEL]                 admin panel resources (app/admin) for every model, or one\n" \
+                  "  authentication                users, sessions, sign in/up/out (remember me), email\n" \
+                  "                                confirmation, password reset, two-factor (TOTP)\n" \
+                  "  oauth PROVIDER...             \"Sign in with\" github google gitlab microsoft (or any)\n" \
+                  "  resource NAME field:type...   model, migration, empty controller, resources route\n" \
+                  "  policy MODEL                  authorization policy (+ ApplicationPolicy) and test\n" \
+                  "  notification NAME             notification (database, mail, broadcast, webhook...)\n" \
+                  "  listener NAME [event.name]    event listener\n" \
+                  "  middleware NAME               app-wide middleware, registered in config/app.rb\n" \
+                  "  component NAME [param...]     view component (Ruby + template)\n" \
+                  "  live NAME                     live component (server-rendered, WebSocket events)\n" \
+                  "  serializer NAME [attr...]     API resource (JSON serializer) in app/resources\n" \
+                  "  validator NAME                EachValidator (validates :x, name: true)\n" \
+                  "  integration_test NAME         test/integration;  system_test NAME: test/system\n\n" \
+                  "Field types: string text integer float boolean datetime references",
+    "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test.\nRoll the migration back first if it was applied (rusp db:rollback).",
+    "build" => "rusp build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
+    "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.",
+    "test" => "rusp test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
+    "routes" => "rusp routes\n\nBuilds the app and lists every route.",
+    "db:migrate" => "rusp db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<RUSP_ENV>.sqlite3).",
+    "db:rollback" => "rusp db:rollback [STEP=n]\n\nUndoes the last n migrations (default 1). create_table, add_column and\nadd_index reverse automatically; for anything else add `# down: <SQL>` lines.",
+    "db:seed" => "rusp db:seed\n\nRuns db/seeds.rb (after pending migrations).",
+    "db:reset" => "rusp db:reset\n\nDeletes the database, applies every migration, runs db/seeds.rb.",
+    "db:status" => "rusp db:status\n\nLists migrations, up or down.",
+    "runner" => "rusp runner 'CODE' | rusp runner SCRIPT.rb [args...]\n\nCompiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. rusp runner 'puts Note.count'.",
+    "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database (Rails' `rails console`). It runs\n" \
+                 "the app's Ruby on Spinel's interpreter, Fluxpinel, as `rusp server` does: build it\n" \
+                 "once with (cd $SPINEL_DIR && make fluxpinel). ENV is the environment (default\n" \
+                 "development; also -e ENV). --sandbox (-s) rolls back every change on exit.\n" \
+                 "Helpers: reload! (writes the sources again and restarts), app.get \"/path\"\n" \
+                 "(a request through the app; app.response, app.body). See docs/tooling.md.",
+    "credentials:edit" => "rusp credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Rusp.credentials[:key].",
+    "credentials:show" => "rusp credentials:show\n\nPrints the decrypted credentials.",
+    "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
+    "openapi" => "rusp openapi > openapi.json\n\nPrints the app's OpenAPI 3.1 document (needs Rusp.openapi in config/app.rb;\nthe running app serves it at GET /openapi.json). See docs/api.md.",
+    "up" => "rusp up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
+    "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
+                  "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
+                  "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
+    "doctor" => "rusp doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
+    "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with."
+  }
+
+  ALIASES = { "g" => "generate", "d" => "destroy", "s" => "server", "t" => "test" }
+
+  def self.help(cmd)
+    c = ALIASES[cmd] || cmd
+    text = HELP[c]
+    if text.nil?
+      usage
+    else
+      say text
+    end
+  end
+
+  # ---- rusp server: rebuild and reload on every change --------------------------
+
+  # Runs the app and watches it: a change under app/, config/, db/, lib/
+  # or public/ rebuilds it (`rusp build --dev`, in its own process, so a
+  # broken edit only prints its error), moves the new binary into place
+  # and sends the app SIGHUP. The app checks the new binary (`--check`),
+  # re-executes it on the same listening socket and drains the old
+  # workers: no request is refused, no restart by hand. A build that fails
+  # leaves the previous version serving.
+  def self.dev_server
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    cli = File.join(RUSP_HOME, "bin/rusp")
+    interp = dev_interpreter
+    return dev_server_interpreted(cli, interp) unless interp.empty?
+    say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
+    say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
+    built = "build/#{app_name}-dev"
+    run = File.join(Dir.pwd, "build/#{app_name}-dev-run")
+    stamp = dev_stamp
+    pid = 0
+    pid = dev_start(built, run) if dev_rebuild(cli)
+    say "    watching  app/ config/ db/ lib/ public/ (Ctrl-C to stop)"
+    while true
+      sleep 0.25
+      if pid > 0
+        done = Process.wait(pid, Process::WNOHANG)
+        unless done.nil?
+          say "      server  stopped; it starts again after the next change"
+          pid = 0
+        end
+      end
+      now = dev_stamp
+      next if now == stamp
+      sleep 0.1 # an editor saving several files at once: one rebuild
+      stamp = dev_stamp
+      t0 = Time.now
+      say "      change  detected, rebuilding"
+      unless dev_rebuild(cli)
+        say "      failed  still serving the previous version; fix the error above and save"
+        next
+      end
+      if pid > 0
+        File.rename(built, run)
+        Process.kill("HUP", pid)
+        say "    reloaded  in #{(Time.now - t0).round(1)}s"
+      else
+        pid = dev_start(built, run)
+      end
+    end
+  end
+
+  # Development on Spinel's interpreter (Fluxpinel): `rusp build --sources`
+  # writes the app's Ruby (views, routes, models: well under a second) and
+  # the interpreter runs it, Rusp's native calls included (their C is
+  # compiled once and cached). A change regenerates the sources and sends
+  # the app SIGHUP: it checks the new code (`--check`), re-runs itself on
+  # the same socket and drains the old workers -- the next request already
+  # sees the change. Code that does not boot leaves the previous version
+  # serving. `rusp build` still compiles the release binary.
+  def self.dev_server_interpreted(cli, interp)
+    unless system("sh", File.join(RUSP_HOME, "vendor/sqlite/build.sh"), "shared")
+      die("could not compile SQLite as a shared library (see above)")
+    end
+    sq = File.join(RUSP_HOME, "build/sqlite")
+    ENV["DYLD_LIBRARY_PATH"] = sq
+    ENV["LD_LIBRARY_PATH"] = sq
+    ENV["RUSP_INTERPRETER"] = interp
+    main = File.join(Dir.pwd, "build/main.rb")
+    stamp = dev_stamp
+    pid = 0
+    pid = Process.spawn(interp, main) if system(cli, "build", "--sources")
+    say "    watching  app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)"
+    while true
+      sleep 0.1
+      if pid > 0
+        done = Process.wait(pid, Process::WNOHANG)
+        unless done.nil?
+          say "      server  stopped; it starts again after the next change"
+          pid = 0
+        end
+      end
+      now = dev_stamp
+      next if now == stamp
+      sleep 0.05 # an editor saving several files at once: one reload
+      stamp = dev_stamp
+      t0 = Time.now
+      unless system(cli, "build", "--sources")
+        say "      failed  still serving the previous version; fix the error above and save"
+        next
+      end
+      if pid > 0
+        Process.kill("HUP", pid)
+        say "    reloaded  (sources in #{((Time.now - t0) * 1000).round} ms)"
+      else
+        pid = Process.spawn(interp, main)
+      end
+    end
+  end
+
+  # `rusp console [ENV] [--sandbox]`: the app's Ruby (`build --sources`)
+  # on Fluxpinel, with IRB (see lib/rusp/support/console.rb).
+  def self.run_console(args)
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    interp = dev_interpreter
+    if interp.empty?
+      die("rusp console runs the app on Spinel's interpreter, Fluxpinel, which is not built.\n" \
+          "  Build it once: (cd #{File.dirname(SPINEL)} && make fluxpinel)  -- or set RUSP_INTERPRETER.\n" \
+          "  For one-off code without it: rusp runner 'puts Note.count'")
+    end
+    sandbox = false
+    env = ""
+    i = 0
+    while i < args.size
+      a = args[i].to_s
+      if a == "--sandbox" || a == "-s"
+        sandbox = true
+      elsif a == "-e" || a == "--environment"
+        i += 1
+        env = args[i].to_s
+      elsif !a.start_with?("-")
+        env = a
+      end
+      i += 1
+    end
+    ENV["RUSP_ENV"] = env.empty? ? (ENV["RUSP_ENV"] || "development") : env
+    unless system("sh", File.join(RUSP_HOME, "vendor/sqlite/build.sh"), "shared")
+      die("could not compile SQLite as a shared library (see above)")
+    end
+    sq = File.join(RUSP_HOME, "build/sqlite")
+    ENV["DYLD_LIBRARY_PATH"] = sq
+    ENV["LD_LIBRARY_PATH"] = sq
+    ENV["RUSP_INTERPRETER"] = interp
+    main = build("app", true, false)
+    m = +"# Generated by `rusp console`. Do not edit.\n"
+    File.read(main).each_line do |line|
+      next if line.match?(/\ARusp\.run\b/) || line.match?(/\.dispatch\(ARGV\)/)
+      next if line.start_with?("# Generated by")
+      m << line
+    end
+    m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/console").dump}\n"
+    m << "Rusp::Console.start(#{sandbox})\n"
+    path = File.join(Dir.pwd, "build/console.rb")
+    File.write(path, m)
+    ENV["RUSP_CONSOLE_ARGV"] = ([File.join(RUSP_HOME, "bin/rusp"), "console"] + args).join("\u0001")
+    exec(interp, "-r", path, "--irb")
+  end
+
+  # Fluxpinel: RUSP_INTERPRETER, else beside the spinel being used, else "".
+  #: () -> String
+  def self.dev_interpreter
+    e = ENV["RUSP_INTERPRETER"].to_s
+    return e if !e.empty? && File.exist?(e)
+    dir = File.dirname(SPINEL)
+    [File.join(dir, "bin/fluxpinel"), File.join(dir, "fluxpinel/build/fluxpinel")].each do |f|
+      return f if File.exist?(f)
+    end
+    ""
+  end
+
+  # Every watched file with its modification time, as one String: any
+  # edit, new file or deleted file changes it.
+  #: () -> String
+  def self.dev_stamp
+    s = +""
+    ["app/**/*", "config/**/*", "db/migrate/*", "db/*_migrate/*", "db/seeds.rb", "lib/**/*", "public/**/*"].each do |pat|
+      Dir.glob(pat).sort.each do |f|
+        next if File.directory?(f)
+        s << f << " " << File.mtime(f).to_f.to_s << "\n"
+      end
+    end
+    s
+  end
+
+  #: (String) -> bool
+  def self.dev_rebuild(cli)
+    system(cli, "build", "--dev") ? true : false
+  end
+
+  # The app runs from its own copy of the binary (moved into place, never
+  # overwritten: macOS kills a binary rewritten in place), so a rebuild
+  # never touches the running file.
+  #: (String, String) -> Integer
+  def self.dev_start(built, run)
+    File.rename(built, run)
+    Process.spawn(run, "server")
+  end
+
+  def self.run_app(args, env = {}, dev = false)
+    bin = build("app", dev)
+    env.each { |k, v| ENV[k] = v }
+    exec([bin, bin], *args)
+  end
+
+  def self.usage
+    say <<~TXT
+      Rusp #{RUSP_VERSION} -- Rails-style web apps compiled to one native binary by Spinel.
+
+      Usage:
+        rusp new NAME [--api]                      create an app (--api: JSON backend for a JS frontend)
+        rusp generate KIND NAME ...                scaffold model controller api channel migration mailer job
+        rusp generate admin [MODEL]                admin panel at /admin for your models (app/admin)
+        rusp destroy KIND NAME                     undo a generator
+        rusp build                                 compile to bin/<app> (release, whole program)
+        rusp build APP.rb [-o OUT]                 compile a single-file app (default build/APP)
+        rusp server                                build incrementally and run (development)
+        rusp test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
+        rusp routes                                list routes
+        rusp db:migrate | db:rollback [STEP=n]     apply / undo migrations
+        rusp db:seed | db:reset | db:status        seeds, rebuild the database, migration status
+        rusp runner 'CODE' | SCRIPT.rb             run code against the app
+        rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
+        rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
+        rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
+        rusp features [ :enable NAME [SCOPE] ]     feature flags
+        rusp openapi                               the API's OpenAPI document (Rusp.openapi)
+        rusp doctor                                check the toolchain and the app
+        rusp help COMMAND | rusp COMMAND --help   details
+
+      Field types: string text integer float boolean datetime references
+    TXT
+  end
+
+  def self.main(argv)
+    cmd = argv[0].to_s
+    if argv.include?("--help") || argv.include?("-h")
+      help(cmd)
+      return
+    end
+    case cmd
+    when "new"
+      die("usage: rusp new NAME [--api]") if argv[1].nil?
+      if argv.include?("--api")
+        new_api_app(argv[1].to_s)
+      else
+        new_app(argv[1].to_s)
+      end
+    when "generate", "g"
+      kind = argv[1].to_s
+      name = argv[2].to_s
+      return gen_authentication if kind == "authentication"
+      return gen_oauth(argv[2..].to_a.map(&:to_s)) if kind == "oauth"
+      return gen_admin(name) if kind == "admin"
+      die("usage: rusp generate KIND NAME ... (rusp generate --help)") if name.empty?
+      rest = argv[3..].to_a
+      case kind
+      when "scaffold" then gen_scaffold(name, parse_fields(rest))
+      when "model" then gen_model(name, parse_fields(rest))
+      when "controller" then gen_controller(name, rest)
+      when "channel" then gen_channel(name, rest)
+      when "api" then gen_api(name, parse_fields(rest))
+      when "migration" then gen_migration(name, parse_fields(rest))
+      when "mailer" then gen_mailer(name, rest)
+      when "job" then gen_job(name)
+      else
+        die("unknown generator #{kind} (rusp generate --help)") unless gen_more(kind, name, rest.map(&:to_s))
+      end
+    when "destroy", "d"
+      die("usage: rusp destroy KIND NAME (rusp destroy --help)") if argv[2].nil?
+      return destroy_admin(argv[2].to_s) if argv[1].to_s == "admin"
+      destroy(argv[1].to_s, argv[2].to_s, argv[3..].to_a)
+    when "build"
+      if argv[1].to_s.end_with?(".rb")
+        o = argv.index("-o")
+        build_single(argv[1].to_s, o ? argv[o + 1].to_s : "")
+      elsif argv[1].to_s == "--dev"
+        build("app", true) # a compiled development build
+      elsif argv[1].to_s == "--sources"
+        build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
+      else
+        build
+      end
+    when "test", "t"
+      run_tests(argv[1..].to_a)
+    when "server", "s"
+      ENV["RUSP_ENV"] = ENV["RUSP_ENV"] || "development"
+      dev_server
+    when "routes"
+      run_app(["routes"], {}, true)
+    when "db:migrate", "db:rollback", "db:seed", "db:reset", "db:status", "db:version"
+      run_app(argv, {}, true)
+    when "runner", "r"
+      run_runner(argv[1..].to_a)
+    when "down", "up"
+      maintenance(argv)
+    when "openapi"
+      run_app(["openapi"], {}, true)
+    when "features", "features:enable", "features:disable", "features:percentage", "features:forget"
+      run_app(argv, {}, true)
+    when "console", "c"
+      run_console(argv[1..].to_a)
+    when "credentials:edit"
+      credentials_edit
+    when "credentials:show"
+      credentials_show
+    when "doctor"
+      doctor
+    when "help"
+      help(argv[1].to_s)
+    when "version", "-v", "--version"
+      say "Rusp #{RUSP_VERSION} (verified with Spinel #{pinned_spinel[0, 12]})"
+    else
+      usage
+      exit(1) unless cmd.empty?
+    end
+  end
+end
+
+require_relative "admin"
+require_relative "auth"
+require_relative "features"
+require_relative "generators"
+
+RuspCLI.main(ARGV)

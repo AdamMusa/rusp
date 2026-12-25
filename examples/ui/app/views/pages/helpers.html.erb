@@ -23,7 +23,7 @@
 <section id="text">
   <p id="cycle"><% %w[a b c].each do |x| %><span class="<%= cycle("odd", "even") %>"><%= x %></span><% end %></p>
   <p id="excerpt"><%= excerpt("The quick brown fox jumps over the lazy dog", "fox", radius: 5) %></p>
-  <p id="highlight"><%= highlight("Ruby on Rails and <Facet>", ["rails", "facet"]) %></p>
+  <p id="highlight"><%= highlight("Ruby on Rails and <Rusp>", ["rails", "rusp"]) %></p>
   <p id="strip"><%= strip_tags("<p>Hello <b>world</b><script>alert(1)</script> &amp; co</p>") %></p>
   <div id="sanitize"><%= sanitize(%q(<p onclick="x()">Hi <a href="javascript:alert(1)">bad</a> <a href="https://ok.io" target="_blank">ok</a><script>evil()</script><img src=x onerror=alert(1)></p>)) %></div>
   <p id="autolink"><%= auto_link("Visit https://example.com/a?b=1&c=2. Or mail ada@example.com") %></p>

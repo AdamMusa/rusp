@@ -1,5 +1,5 @@
 # Inbound mail to support@...: records what it read.
-class SupportMailbox < Facet::Mailbox
+class SupportMailbox < Rusp::Mailbox
   def process
     if mail.text_body.strip.empty?
       bounce_with "empty message"
@@ -11,7 +11,7 @@ class SupportMailbox < Facet::Mailbox
 end
 
 # Anything else.
-class CatchAllMailbox < Facet::Mailbox
+class CatchAllMailbox < Rusp::Mailbox
   def process
     raise "catch-all refuses #{mail.subject}" if mail.subject.include?("explode")
     ScheduleRun.create(name: "mail:#{inbound_email_id}:catch-all:#{mail.to.first}")

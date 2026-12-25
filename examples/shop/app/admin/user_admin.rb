@@ -1,5 +1,5 @@
 # The admin resource for User (Users at /admin/users).
-class UserAdmin < Facet::Admin::Resource
+class UserAdmin < Rusp::Admin::Resource
   menu "Accounts"
   title_field :email
   columns :id, :email, :admin, :created_at

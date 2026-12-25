@@ -1,4 +1,4 @@
-class RemoveBannedContentJob < Facet::Job
+class RemoveBannedContentJob < Rusp::Job
   def perform(args)
     Message.where(creator_id: args["user_id"].to_i).to_a.each do |m|
       room = Room.find_by(id: m.room_id)

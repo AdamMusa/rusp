@@ -2,12 +2,12 @@
 
 `config/routes.rb` is Rails' routing DSL. It runs once at boot; the
 result is a Hash of static paths (one lookup per request) and a segment
-trie for paths with `:param` and `*glob` segments. `facet routes` (or
+trie for paths with `:param` and `*glob` segments. `rusp routes` (or
 `bin/<app> routes`) prints the table. A route pointing at a controller or
 action that does not exist fails at boot, not at the first request.
 
 ```ruby
-Facet.routes do
+Rusp.routes do
   root "pages#home"                                  # or root to: "pages#home"
   get "/about", to: "pages#about", as: :about        # about_path
   match "/search", to: "search#index", via: [:get, :post]   # via: :all for every verb
@@ -47,7 +47,7 @@ resources :posts, constraints: { id: /\d+/ }
 Nested resources get Rails' helper names, the parents' singular names
 first: `post_comments_path(post)` (`/posts/:post_id/comments`),
 `new_post_comment_path(post)`, `post_comment_path(post, comment)`. The
-short names Facet used before (`comments_path`) still work when no other
+short names Rusp used before (`comments_path`) still work when no other
 route took them.
 
 `shallow: true` (on the nested resource, or on the parent for every level
@@ -98,7 +98,7 @@ get "/beta", to: "beta#show", constraints: ->(req) { req["x-beta"] == "1" }
 get "/items/:id", to: "items#show", constraints: { subdomain: /\Aadm/, id: /\d+/ }
 scope "/shop", constraints: { domain: "example.org" } do ... end
 
-class StaffOnly < Facet::RouteConstraint             # Rails' matches?(request) objects
+class StaffOnly < Rusp::RouteConstraint             # Rails' matches?(request) objects
   def matches?(request) = request["x-staff-token"] == ENV["STAFF_TOKEN"]
 end
 constraints(StaffOnly.new) { get "/staff", to: "staff#index" }
@@ -106,11 +106,11 @@ constraints(StaffOnly.new) { get "/staff", to: "staff#index" }
 
 `subdomain:`, `host:` and `domain:` take a String (equal) or a Regexp;
 `request.subdomain` is Rails' (`"a.b"` for a.b.example.com, `""` for
-example.com, localhost or an IP; `FACET_TLD_LENGTH=2` for
+example.com, localhost or an IP; `RUSP_TLD_LENGTH=2` for
 example.co.uk), `request.domain` too. A lambda gets the request. Objects
-subclass `Facet::RouteConstraint` (Spinel compiles calls to known
+subclass `Rusp::RouteConstraint` (Spinel compiles calls to known
 classes). The check runs only when the matched route has a request
-constraint (one boolean test per request otherwise); `facet routes`
+constraint (one boolean test per request otherwise); `rusp routes`
 lists the constraints.
 
 ### API versions in headers
@@ -156,7 +156,7 @@ get "/docs", to: redirect("https://docs.example.com")               # another ho
 
 ## Named route helpers
 
-`facet build` writes a method for every `*_path` / `*_url` name the app's
+`rusp build` writes a method for every `*_path` / `*_url` name the app's
 code uses (`posts_path`, `edit_post_path(@post)`, `post_comments_path(@post)`)
 over the names the routes registered; a helper no route has raises
 `NameError` naming the route. Records fill `:param` segments with

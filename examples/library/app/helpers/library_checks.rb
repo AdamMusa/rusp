@@ -29,21 +29,21 @@ module LibraryChecks
   # mass-assigned (a client could otherwise add id/admin/type fields).
   def self.mass_assignment
     body = "author[name]=Mass&author[id]=987654&author[biography]=b"
-    req = Facet::Parser.new(8192, 4096).parse(("POST /authors HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+    req = Rusp::Parser.new(8192, 4096).parse(("POST /authors HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
                                                "Content-Length: #{body.bytesize}\r\n\r\n" + body).b, 0)
-    pr = Facet::Params.new(req, nil)
+    pr = Rusp::Params.new(req, nil)
     raised = begin
       Author.new(pr.require(:author))
       "no"
-    rescue Facet::ForbiddenAttributesError
+    rescue Rusp::ForbiddenAttributesError
       "yes"
     end
     a = Author.new(pr.require(:author).permit(:name))
     nul = Author.create!(name: "admin\0x" + uid)
     back = Author.find(nul.id).name.to_s
     t0 = Time.now
-    dummy = Facet::BCrypt.dummy_verify("whatever")
-    { "dummy_verify" => dummy, "dummy_cost" => Facet::BCrypt.cost($facet_bcrypt_dummy), "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
+    dummy = Rusp::BCrypt.dummy_verify("whatever")
+    { "dummy_verify" => dummy, "dummy_cost" => Rusp::BCrypt.cost($rusp_bcrypt_dummy), "nul_kept" => back.start_with?("admin\0x"), "unpermitted_raises" => raised, "permitted_name" => a.name.to_s, "id_assigned" => !a.id.nil?,
       "permitted?" => pr.require(:author).permitted?, "permit_bang" => pr.require(:author).permit!.permitted? }
   end
 
@@ -56,7 +56,7 @@ module LibraryChecks
     found = true
     begin
       Member.find(m.id)
-    rescue Facet::RecordNotFound
+    rescue Rusp::RecordNotFound
       found = false
     end
     out = {
@@ -158,7 +158,7 @@ module LibraryChecks
       "reviews_destroyed" => !Review.exists?(r.id),
       "taggings_deleted" => Tagging.where(book_id: b.id).count,
       "tag_kept" => Tag.exists?(t.id),
-      "join_rows" => Facet::DB.execute("SELECT COUNT(*) AS n FROM books_categories WHERE book_id = ?", [b.id])[0]["n"],
+      "join_rows" => Rusp::DB.execute("SELECT COUNT(*) AS n FROM books_categories WHERE book_id = ?", [b.id])[0]["n"],
       "category_kept" => Category.exists?(cat.id),
       "comment_destroyed" => !Comment.exists?(c.id),
       "nullified" => nullified
@@ -181,20 +181,20 @@ module LibraryChecks
       Comment.create!(body: "c", commentable: b)
     end
     scope = Book.where("title LIKE ?", "Eager % " + u).order(:id)
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     books = scope.includes(:author, :tags, :reviews, comments: :commentable).to_a
     names = books.map { |b| b.author.name }
     tags = books.map { |b| b.tags.to_a.size }
     reviews = books.map { |b| b.reviews.size }
     commentables = books.map { |b| b.comments.to_a.map { |c| c.commentable.title } }
-    with_includes = Facet::DB.query_count - q0
-    q1 = Facet::DB.query_count
+    with_includes = Rusp::DB.query_count - q0
+    q1 = Rusp::DB.query_count
     scope.to_a.each { |b| b.author.name; b.tags.to_a; b.reviews.size }
-    without = Facet::DB.query_count - q1
-    q2 = Facet::DB.query_count
+    without = Rusp::DB.query_count - q1
+    q2 = Rusp::DB.query_count
     authors = Author.where(id: [a1.id, a2.id]).includes(books: :tags).order(:id).to_a
     nested = authors.map { |x| x.books.to_a.map { |b| b.tags.to_a.size }.sum }
-    nested_queries = Facet::DB.query_count - q2
+    nested_queries = Rusp::DB.query_count - q2
     {
       "records" => books.size,
       "authors" => names.uniq.size,
@@ -220,26 +220,26 @@ module LibraryChecks
     b2 = book(a, "J2 " + u)
     b3 = book(a2, "J3 " + u, publisher_id: pub.id)
     ids = [b1.id, b2.id, b3.id]
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     books = Book.where(id: ids).includes(:author, :publisher).order(:id).to_a
-    joined = Facet::DB.query_count - q0
-    q1 = Facet::DB.query_count
+    joined = Rusp::DB.query_count - q0
+    q1 = Rusp::DB.query_count
     authors = books.map { |b| b.author.name }
     publishers = books.map { |b| b.publisher.nil? ? "" : b.publisher.name }
     shared = books[0].publisher.equal?(books[2].publisher) && books[0].author.equal?(books[1].author)
     clean = books.all? { |b| b.persisted? && !b.changed? && b.author.persisted? && !b.author.changed? }
-    reads = Facet::DB.query_count - q1
-    q2 = Facet::DB.query_count
+    reads = Rusp::DB.query_count - q1
+    q2 = Rusp::DB.query_count
     page = Book.where(id: ids).includes(:author).order(id: :desc).limit(2).offset(1).to_a
-    paged = Facet::DB.query_count - q2
-    q3 = Facet::DB.query_count
+    paged = Rusp::DB.query_count - q2
+    q3 = Rusp::DB.query_count
     fb = Book.where("title LIKE ?", "J% " + u).includes(:author).order(:id).to_a
     fb_names = fb.map { |b| b.author.name }
-    fallback = Facet::DB.query_count - q3
-    q4 = Facet::DB.query_count
+    fallback = Rusp::DB.query_count - q3
+    q4 = Rusp::DB.query_count
     nested = Book.where(id: ids).includes(author: :books).order(:id).to_a
     nested_counts = nested.map { |b| b.author.books.size }
-    nested_queries = Facet::DB.query_count - q4
+    nested_queries = Rusp::DB.query_count - q4
     {
       "joined_queries" => joined,
       "reads_after" => reads,
@@ -429,9 +429,9 @@ module LibraryChecks
     begin
       Book.transaction do
         book(a, "tx1 " + u)
-        raise Facet::Error, "abort"
+        raise Rusp::Error, "abort"
       end
-    rescue Facet::Error
+    rescue Rusp::Error
       nil
     end
     after_raise = Book.where(author_id: a.id).count
@@ -440,23 +440,23 @@ module LibraryChecks
       begin
         Book.transaction(requires_new: true) do
           book(a, "inner " + u)
-          raise Facet::Error, "inner fails"
+          raise Rusp::Error, "inner fails"
         end
-      rescue Facet::Error
+      rescue Rusp::Error
         nil
       end
     end
     nested = Book.where(author_id: a.id).pluck(:title).sort
-    Facet.transaction do
+    Rusp.transaction do
       book(a, "silent " + u)
-      raise Facet::Rollback
+      raise Rusp::Rollback
     end
     silent = Book.where(author_id: a.id, title: "silent " + u).count
     boom = Book.new(title: "explode", author_id: a.id)
     raised = ""
     begin
       boom.save
-    rescue Facet::Error => e
+    rescue Rusp::Error => e
       raised = e.message
     end
     commits_before = Book::COMMITS.size
@@ -476,7 +476,7 @@ module LibraryChecks
       "rolled_back_id" => boom.id.nil?,
       "after_commit_waits" => inside,
       "after_commit_ran" => Book::COMMITS.size - commits_before,
-      "depth" => Facet::DB.transaction_depth
+      "depth" => Rusp::DB.transaction_depth
     }
   end
 
@@ -489,11 +489,11 @@ module LibraryChecks
     stale = ""
     begin
       second.update(title: "second loses")
-    rescue Facet::StaleObjectError => e
+    rescue Rusp::StaleObjectError => e
       stale = e.class.name
     end
     { "lock_version" => Book.find(b.id).lock_version, "stale" => stale, "title" => Book.find(b.id).title,
-      "stale_destroy" => (begin; second.destroy; "destroyed"; rescue Facet::StaleObjectError; "stale"; end) }
+      "stale_destroy" => (begin; second.destroy; "destroyed"; rescue Rusp::StaleObjectError; "stale"; end) }
   end
 
   def self.counters
@@ -558,10 +558,10 @@ module LibraryChecks
               "id" => "uuid", "day" => "date", "pin" => "digits:4", "terms" => "accepted", "a" => "same:b",
               "b" => "different:sku", "sku" => "starts_with:SKU-", "kind" => "not_in:banned,spam", "score" => "numeric|max:10",
               "flag" => "boolean", "word" => "size:3" }
-    symbol_keys = Facet::Validator.check({ title: "" }, title: "required")
-    { "good" => Facet::Validator.check(good, rules).to_h, "bad" => Facet::Validator.check(bad, rules).to_h,
-      "bad_count" => Facet::Validator.check(bad, rules).attribute_names.size,
-      "symbol_keys" => symbol_keys.to_h, "valid?" => Facet::Validator.valid?(good, rules),
-      "raises" => (begin; Facet::Validator.validate!(bad, rules); "no"; rescue Facet::ValidationFailed => e; e.errors.size; end) }
+    symbol_keys = Rusp::Validator.check({ title: "" }, title: "required")
+    { "good" => Rusp::Validator.check(good, rules).to_h, "bad" => Rusp::Validator.check(bad, rules).to_h,
+      "bad_count" => Rusp::Validator.check(bad, rules).attribute_names.size,
+      "symbol_keys" => symbol_keys.to_h, "valid?" => Rusp::Validator.valid?(good, rules),
+      "raises" => (begin; Rusp::Validator.validate!(bad, rules); "no"; rescue Rusp::ValidationFailed => e; e.errors.size; end) }
   end
 end

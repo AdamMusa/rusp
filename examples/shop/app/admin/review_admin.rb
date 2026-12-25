@@ -1,5 +1,5 @@
 # The admin resource for Review (Reviews at /admin/reviews).
-class ReviewAdmin < Facet::Admin::Resource
+class ReviewAdmin < Rusp::Admin::Resource
   menu "Catalog"
   title_field :author_name
   columns :id, :author_name, :product, :rating, :created_at

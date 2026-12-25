@@ -1,10 +1,10 @@
 #!/bin/sh
 # Compiles the vendored SQLite amalgamation (vendor/sqlite/sqlite3.c, public
-# domain) once into build/sqlite/libfacet_sqlite3.a, which `facet build`
+# domain) once into build/sqlite/librusp_sqlite3.a, which `rusp build`
 # links into every database app (`spinel --link`). Rebuilt only when the
-# source or the flags below change. cli/build.sh and `facet build` run it.
+# source or the flags below change. cli/build.sh and `rusp build` run it.
 #
-# THREADSAFE=0: each Facet worker is one process, one thread (multi-loop
+# THREADSAFE=0: each Rusp worker is one process, one thread (multi-loop
 # workers serialize every call). MEMSTATUS=0: no allocation statistics (a
 # lock and two counters per malloc). DQS=0: "x" is an identifier, never a
 # string. FTS5 for `searchable`. WAL with synchronous=NORMAL by default.
@@ -12,7 +12,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/vendor/sqlite/sqlite3.c"
 OUT="$ROOT/build/sqlite"
-LIB="$OUT/libfacet_sqlite3.a"
+LIB="$OUT/librusp_sqlite3.a"
 CC="${CC:-cc}"
 FLAGS="-O2 -ffunction-sections -fdata-sections \
  -DSQLITE_THREADSAFE=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_ENABLE_FTS5 \
@@ -20,19 +20,19 @@ FLAGS="-O2 -ffunction-sections -fdata-sections \
  -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_USE_ALLOCA -DSQLITE_OMIT_SHARED_CACHE \
  -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_EXPR_DEPTH=0 -DSQLITE_OMIT_PROGRESS_CALLBACK"
 STAMP="$CC $FLAGS $(cksum < "$SRC")"
-# `build.sh shared`: the same SQLite as a shared library, for `facet server`
+# `build.sh shared`: the same SQLite as a shared library, for `rusp server`
 # running the app on an interpreter (Fluxpinel dlopens it; a compiled app
 # links the static archive below and needs no shared library).
 if [ "$1" = "shared" ]; then
   case "$(uname -s)" in
-    Darwin) SO="$OUT/libfacet_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/libfacet_sqlite3.dylib" ;;
-    *) SO="$OUT/libfacet_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
+    Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+    *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
   esac
   if [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ]; then
     exit 0
   fi
   mkdir -p "$OUT"
-  echo "facet: compiling SQLite as a shared library (once, for facet server) -> ${SO#$ROOT/}" >&2
+  echo "rusp: compiling SQLite as a shared library (once, for rusp server) -> ${SO#$ROOT/}" >&2
   # shellcheck disable=SC2086
   $CC $FLAGS $SOFLAGS "$SRC" -o "$SO.tmp.$$"
   mv -f "$SO.tmp.$$" "$SO"
@@ -43,7 +43,7 @@ if [ -f "$LIB" ] && [ "$(cat "$OUT/stamp" 2>/dev/null)" = "$STAMP" ]; then
   exit 0
 fi
 mkdir -p "$OUT"
-echo "facet: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> build/sqlite/libfacet_sqlite3.a" >&2
+echo "rusp: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> build/sqlite/librusp_sqlite3.a" >&2
 TMP="$OUT/tmp.$$"
 # shellcheck disable=SC2086
 $CC $FLAGS -c "$SRC" -o "$TMP.o"

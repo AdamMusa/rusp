@@ -1,6 +1,6 @@
 # macOS-native Campfire comparison: the verification repo's compare.rb without Docker.
 #
-#   bench/lock.sh run ruby bench/campfire/compare.rb --apps rails,go,facet
+#   bench/lock.sh run ruby bench/campfire/compare.rb --apps rails,go,rusp
 #   ruby bench/campfire/compare.rb --no-lock --apps rails-90b3300 --rounds 2 --duration 2 --concurrencies 16
 #
 # Reuses the verification repo's route contracts (contracts.rb), write audits (validate_acks.rb),
@@ -37,7 +37,7 @@ end
 ports = default_ports_dir
 verification = File.join(ports, "verification")
 options = {
-  apps: "rails,django,laravel,express,elixir,go,rust,c,facet", rounds: 3, duration: 8, warmup: 2,
+  apps: "rails,django,laravel,express,elixir,go,rust,c,rusp", rounds: 3, duration: 8, warmup: 2,
   concurrencies: "64,256,1024", port: 31530, seed: File.join(verification, "fixtures/default"),
   routes: "room_show,messages_page,sidebar,search,avatar,static_css,up,post_message",
   loadgen: ENV.fetch("LOADGEN", File.join(verification, "loadgen/target/release/loadgen")),
@@ -79,7 +79,7 @@ include BenchmarkSupport
 if options[:no_lock]
   $stderr.puts "compare.rb: --no-lock, running without the benchmark lock (smoke test)"
 else
-  abort "compare.rb: FACET_BENCH_LOCK is not set; run through bench/lock.sh run ruby bench/campfire/compare.rb ..." if ENV["FACET_BENCH_LOCK"].to_s.empty?
+  abort "compare.rb: RUSP_BENCH_LOCK is not set; run through bench/lock.sh run ruby bench/campfire/compare.rb ..." if ENV["RUSP_BENCH_LOCK"].to_s.empty?
   ARGV.replace(ORIGINAL_ARGV) # bench_lock.rb prints the command to rerun under the lock
   require File.join(REPO, "bench/bench_lock")
 end
@@ -296,7 +296,7 @@ metadata = {
   lock: options[:no_lock] ? "none (--no-lock)" : "bench/lock.sh", load_start: loadavg, source_revisions: {}
 }
 # Like compare.rb: an app's source must not change between rounds (checked where it is a git checkout:
-# CAMPFIRE_PORTS/<app>, or this repository for facet; the verification checkout too).
+# CAMPFIRE_PORTS/<app>, or this repository for rusp; the verification checkout too).
 source_identity = ->(dir) do
   # Only a checkout of its own: the clones sit inside this repository's ignored bench/ directory.
   marker = File.join(dir, ".verification-revision")
@@ -309,7 +309,7 @@ source_identity = ->(dir) do
 end
 metadata[:verification_revision] = source_identity.(verification)
 check_source = ->(app) do
-  identity = source_identity.(app == "facet" ? REPO : File.join(ports, app))
+  identity = source_identity.(app == "rusp" ? REPO : File.join(ports, app))
   raise "#{app}: source changed between rounds" if metadata[:source_revisions].key?(app) && metadata[:source_revisions][app] != identity
   metadata[:source_revisions][app] = identity
 end

@@ -1,4 +1,4 @@
-Facet.routes do
+Rusp.routes do
   root "pages#home"
   get "/helpers", to: "pages#helpers"
   get "/i18n", to: "pages#i18n"

@@ -1,5 +1,5 @@
 # Queued: runs in the job runner, not in the request.
-class CommentNotifier < Facet::Listener
+class CommentNotifier < Rusp::Listener
   listen "comment.posted", queued: true
 
   def handle(event)

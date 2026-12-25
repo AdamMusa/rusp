@@ -1,4 +1,4 @@
-# Loaded before every test file by `facet test`. Shared helpers go in
-# Facet::TestCase (model tests) or Facet::IntegrationTest (requests).
-class Facet::TestCase
+# Loaded before every test file by `rusp test`. Shared helpers go in
+# Rusp::TestCase (model tests) or Rusp::IntegrationTest (requests).
+class Rusp::TestCase
 end

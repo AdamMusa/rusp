@@ -1,6 +1,6 @@
 # Benchmarks
 
-Facet's goal is to beat Rust, Go and Bun on every metric and to come as
+Rusp's goal is to beat Rust, Go and Bun on every metric and to come as
 close as possible to hand-written C. This document describes the measuring
 stick: the workloads, the reference implementations, how to run them
 fairly, and how to read the numbers.
@@ -20,7 +20,7 @@ Everything lives in `bench/`:
 | `bench/crudload` | the CRUD read/write mix over keep-alive connections (Go) |
 | `bench/page/` | page workload: `SPEC.md`, `seed.rb`, golden outputs in `expected/` |
 | `bench/crud/` | CRUD workload: `SPEC.md`, `seed.rb` (the pristine `seed.sqlite3`; servers get a fresh copy each) |
-| `bench/crud-facet` | the Facet CRUD app (an ordinary Facet app: models, controller, `resources :articles`, migrations) |
+| `bench/crud-rusp` | the Rusp CRUD app (an ordinary Rusp app: models, controller, `resources :articles`, migrations) |
 | `bench/c-kqueue`, `bench/c-ws`, `bench/page-c`, `bench/crud-c` | the hand-written C ceilings |
 | `bench/go-*`, `bench/ws-go`, `bench/page-go`, `bench/crud-go` | Go |
 | `bench/rust-actix`, `bench/ws-rust`, `bench/page-rust`, `bench/crud-rust` | Rust |
@@ -32,13 +32,13 @@ Everything lives in `bench/`:
 
 ```sh
 bench/build.sh                                   # all baselines (C, Go, Rust, Bun, Phoenix), seeds bench/page and bench/crud
-bin/facet build examples/hello/app.rb -o build/hello   # Facet servers (see each harness for the binary it runs);
+bin/rusp build examples/hello/app.rb -o build/hello   # Rusp servers (see each harness for the binary it runs);
                                                         # a single-file app with controllers builds through
-                                                        # `facet build app.rb` (it generates their dispatch)
+                                                        # `rusp build app.rb` (it generates their dispatch)
 spinel examples/wsbench/app.rb -o build/wsbench
-(cd examples/page && ../../bin/facet build) && rm -f build/page && cp examples/page/bin/page build/page
+(cd examples/page && ../../bin/rusp build) && rm -f build/page && cp examples/page/bin/page build/page
                                                  # the room-page app (bench/page/SPEC.md; PORT, PAGE_DB from the environment)
-bench/build.sh crud-facet                        # the CRUD app: (cd bench/crud-facet && ../../bin/facet build) -> build/crud
+bench/build.sh crud-rusp                        # the CRUD app: (cd bench/crud-rusp && ../../bin/rusp build) -> build/crud
                                                  # (bench/crud/SPEC.md; PORT, CRUD_DB from the environment)
 
 bench/lock.sh run ruby bench/run.rb
@@ -55,12 +55,12 @@ script (`_build/prod/rel/<app>/bin/<app> start`).
 
 Useful knobs: `DUR=2` (seconds per cell, default 5), `CONNS=64`,
 `HOLD=5000` (WebSocket idle-socket count), `RESULTS=/tmp/x.md` (write the
-table elsewhere, e.g. for a smoke run), `-only C,Facet` (ws_run.rb,
+table elsewhere, e.g. for a smoke run), `-only C,Rusp` (ws_run.rb,
 page_run.rb and crud_run.rb: substring filter on server names; run.rb takes
-`ONLY=C,Facet` from the environment). Servers whose binaries are missing
+`ONLY=C,Rusp` from the environment). Servers whose binaries are missing
 are skipped.
 
-Ports: `run.rb` 7300 (Facet), 3001–3006; `ws_run.rb` 7310–7316;
+Ports: `run.rb` 7300 (Rusp), 3001–3006; `ws_run.rb` 7310–7316;
 `page_run.rb` 8600–8606; `crud_run.rb` 8700–8705. A harness aborts if a
 port is already taken.
 
@@ -80,10 +80,10 @@ The lock is the directory `/tmp/facet-bench.lock` (`mkdir` is atomic;
 macOS has no `flock(1)`), containing `owner` (`<pid> <process start time>`)
 and `cmd`. A lock whose owner is dead, or whose PID was reused by another
 process (start time differs), is stale and taken over. While the command
-runs, `FACET_BENCH_LOCK=<pid>` is exported; `bench/bench_lock.rb`, required
+runs, `RUSP_BENCH_LOCK=<pid>` is exported; `bench/bench_lock.rb`, required
 by every harness, aborts unless that PID is the current owner.
 Humans who know the machine is quiet can bypass it with
-`FACET_BENCH_NOLOCK=1`. `bench/page_run.rb -validate-only` and
+`RUSP_BENCH_NOLOCK=1`. `bench/page_run.rb -validate-only` and
 `bench/crud_run.rb -validate-only` need no lock (they measure nothing). The lock serializes *benchmarks*; it cannot stop
 other work (compiles, browsers) from running, so check the machine is
 quiet before a run whose numbers you intend to publish.
@@ -96,16 +96,16 @@ quiet before a run whose numbers you intend to publish.
 request), `/users/:id` (dynamic route + JSON). It measures the per-request
 overhead of the HTTP stack: parsing, routing, response writing. With 16
 requests pipelined per connection the network round trip is amortized and
-the server's own cost dominates. Facet vs C (kqueue), Go fasthttp, Go
+the server's own cost dominates. Rusp vs C (kqueue), Go fasthttp, Go
 net/http, Rust actix-web, Bun (`bench/bun-hello`: one process, one
 JavaScript thread; Bun has no in-process multi-core HTTP server) and
 Phoenix (`bench/phoenix-hello`: a router and one controller on Bandit,
 `text/2` and `json/2` with Jason, no request logging). CPU per
 request is reported in total and as user time alone (the server's own
 code, outside the kernel), which is the least noisy signal on a shared
-machine. `FACET_HELLO_BIN=path` measures another Facet build and
-`ONLY=Facet,C` runs a subset. The C, Go and Rust servers use all cores
-(threads sharing one listener), Facet its default of one worker process
+machine. `RUSP_HELLO_BIN=path` measures another Rusp build and
+`ONLY=Rusp,C` runs a subset. The C, Go and Rust servers use all cores
+(threads sharing one listener), Rusp its default of one worker process
 per core, Phoenix one BEAM scheduler per core. How the HTTP path got its numbers: `docs/performance-http.md`.
 
 ### 2. WebSockets (`bench/ws_run.rb`)
@@ -124,7 +124,7 @@ the envelope **and** the inner data JSON and re-serializes
 | CPU µs/delivery | server CPU per delivered frame in the 64-in-flight run |
 | RSS with N sockets / KB per socket | memory cost of idle subscribed connections (fresh process) |
 
-Servers: Facet, C (hand-written, below), Go (gorilla/websocket, hub
+Servers: Rusp, C (hand-written, below), Go (gorilla/websocket, hub
 pattern), Rust (tokio-tungstenite, broadcast channel), Bun (built-in
 uWebSockets with native pub/sub), Node (`ws`), Phoenix (below).
 
@@ -167,7 +167,7 @@ rendering made from the DB by the harness before anything is timed
 differs is reported INVALID with the first differing bytes and is not
 ranked. Golden files: `bench/page/expected/`.
 
-Servers: Facet (`build/page`: `examples/page`, an ordinary Facet app,
+Servers: Rusp (`build/page`: `examples/page`, an ordinary Rusp app,
 see docs/performance-data.md), C (kqueue + sqlite3 C API, hand-written), Go (net/http +
 database/sql + mattn/go-sqlite3), Rust (axum + rusqlite), Bun (Bun.serve
 routes + bun:sqlite), Phoenix (`bench/page-phoenix`: Bandit, Ecto +
@@ -208,34 +208,34 @@ its connections is its own idiomatic choice:
 
 | Server | Connections and writes |
 |---|---|
-| Facet (`bench/crud-facet`, `build/crud`) | the app as `facet generate api` writes it (`validates`, `belongs_to`, `params.require(:article).permit(...)`, `render json: ..., status: :created`, `head :no_content`); one SQLite connection per worker process (one worker per core); Active Record semantics: the author is loaded for the presence check and the JSON, `includes(:author)` on the index |
+| Rusp (`bench/crud-rusp`, `build/crud`) | the app as `rusp generate api` writes it (`validates`, `belongs_to`, `params.require(:article).permit(...)`, `render json: ..., status: :created`, `head :no_content`); one SQLite connection per worker process (one worker per core); Active Record semantics: the author is loaded for the presence check and the JSON, `includes(:author)` on the index |
 | C (`bench/crud-c`) | one read-write connection per event-loop thread, six statements prepared once; each write one autocommit statement; responses rendered from the values in hand; a loop waiting for the write lock blocks its own sockets |
 | Go (`bench/crud-go`) | net/http (1.22 patterns), one `database/sql` pool of 2×GOMAXPROCS go-sqlite3 connections, prepared statements; encoding/json in and out (structs in the spec's key order, HTML escaping off) |
 | Rust (`bench/crud-rust`) | axum on tokio (one worker per core); one rusqlite connection per worker thread in a `thread_local`, `prepare_cached`, queries inline on the worker (as page-rust); serde_json in and out |
 | Bun (`bench/crud-bun`) | `Bun.serve` routes, one bun:sqlite connection, `db.query()` statements; one process, one JavaScript thread |
 | Phoenix (`bench/crud-phoenix`) | laid out as `mix phx.gen.json` does: a `Blog` context, an `Article` changeset (`validate_required`, `validate_length(count: :codepoints)`, an author-exists check with Rails' messages), `ArticleJSON` view, `FallbackController`; Ecto + ecto_sqlite3 pool of 2 connections per scheduler (Exqlite runs queries on dirty schedulers), `preload: [:author]`, timestamps stored as text (`datetime_type: :text_datetime`) |
 
-The Facet app is written as in Rails. (When this benchmark was written,
-Facet stored a JSON `null` for a string column as `""`; it now stores
+The Rusp app is written as in Rails. (When this benchmark was written,
+Rusp stored a JSON `null` for a string column as `""`; it now stores
 NULL as Rails does, and `params[:x]` reads nil. The script still sends no
 JSON null for a string column, so every server is checked on the same
 requests.) Everything else in the app is what
-`facet generate api` produces plus `includes(:author)`, `page`/`offset`
+`rusp generate api` produces plus `includes(:author)`, `page`/`offset`
 and `to_json_with(include: { author: { only: [:id, :name] } })`.
 
 ### The same page on PostgreSQL and MySQL
 
 `bench/page/load_server.rb` copies the page database into a PostgreSQL or
 MySQL server (same rows; timestamps stay text, as SPEC.md has them), and
-`bench/page_run.rb -db postgresql|mysql` runs the page against it: Facet
-(`examples/page` built with `FACET_DB_ADAPTERS=postgresql,mysql2` into
+`bench/page_run.rb -db postgresql|mysql` runs the page against it: Rusp
+(`examples/page` built with `RUSP_DB_ADAPTERS=postgresql,mysql2` into
 `build/page-remote`: its own protocol clients, one connection per worker),
 Go (net/http + database/sql with jackc/pgx or go-sql-driver/mysql,
 `bench/page-go-sql`), Rust (axum + sqlx, `bench/page-rust-sqlx`) and Bun
 (Bun.serve + Bun.sql, `bench/page-bun/server-sql.js`), all checked byte
 for byte against the same golden files. Every server gets the same number
-of database connections: three per core by default (Facet runs that many
-single-connection workers for a server database, `FACET_DB_WORKERS_PER_CORE`;
+of database connections: three per core by default (Rusp runs that many
+single-connection workers for a server database, `RUSP_DB_WORKERS_PER_CORE`;
 the others' pools are sized by `PAGE_POOL`, which they read); `PAGE_POOL=n`
 sets it for all of them. `PAGE_PORT_BASE` moves the four ports (default
 8620). With `PAGE_DB_PID` (the postmaster's or mysqld's pid) the table also
@@ -246,7 +246,7 @@ bench/build.sh page-go-sql page-rust-sqlx bun
 PGHOST=127.0.0.1 PGPORT=5432 PGUSER=me ruby bench/page/load_server.rb postgresql
 MYSQL_PORT=3306 MYSQL_USER=me MYSQL_PWD=... ruby bench/page/load_server.rb mysql
 mkdir -p tmp/page-remote && cp -R examples/page/{app,config,db} tmp/page-remote/
-(cd tmp/page-remote && FACET_DB_ADAPTERS=postgresql,mysql2 ../../bin/facet build) && cp tmp/page-remote/bin/page-remote build/page-remote
+(cd tmp/page-remote && RUSP_DB_ADAPTERS=postgresql,mysql2 ../../bin/rusp build) && cp tmp/page-remote/bin/page-remote build/page-remote
 PAGE_DATABASE_URL=postgres://me:pw@127.0.0.1:5432/campfire PAGE_DB_PID=$(head -1 $PGDATA/postmaster.pid) \
   bench/lock.sh run ruby bench/page_run.rb -db postgresql      # bench/page_results_postgresql.md
 PAGE_DATABASE_URL=mysql://me:pw@127.0.0.1:3306/campfire PAGE_DB_PID=<mysqld pid> \
@@ -255,7 +255,7 @@ PAGE_DATABASE_URL=mysql://me:pw@127.0.0.1:3306/campfire PAGE_DB_PID=<mysqld pid>
 
 ## The hand-written C servers
 
-They exist to answer "how far is Facet from the machine?" Each is what a
+They exist to answer "how far is Rusp from the machine?" Each is what a
 competent C programmer would write for exactly this job, with no
 framework, but doing the same work honestly (parsing what the others
 parse, producing byte-identical output).
@@ -334,7 +334,7 @@ a single core; the numbers in `bench/results.md` from before
   the keys present, looks up the author, UPDATEs; a delete tells 204 from
   404 by `sqlite3_changes()`. Responses are rendered from the values in
   hand. A loop that finds the write lock taken waits in SQLite's busy
-  handler, blocking its own sockets meanwhile, as a single-threaded Facet
+  handler, blocking its own sockets meanwhile, as a single-threaded Rusp
   worker does.
 * JSON bodies go through a small validating parser (every escape,
   `\uXXXX` surrogate pairs to UTF-8, unknown keys and nested values
@@ -350,7 +350,7 @@ Every server uses all cores by default:
 
 | Server | How it uses the cores |
 |---|---|
-| Facet | one single-threaded worker process per core (`FACET_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through shared-memory rings between the workers |
+| Rusp | one single-threaded worker process per core (`RUSP_WORKERS`, default = cores) plus a supervisor; broadcasts cross processes through shared-memory rings between the workers |
 | C | one event-loop thread per core (`THREADS=n` to override) |
 | Go | goroutines on `GOMAXPROCS` OS threads, default = cores |
 | Rust | tokio multi-threaded runtime, one worker thread per core (actix-web: one worker per core) |
@@ -363,7 +363,7 @@ core on the same port with `Bun.serve({ reusePort: true })`. Only Linux
 balances `SO_REUSEPORT` listeners; on macOS one process receives every
 connection (verified: of 4 processes, one used 1.0 s CPU and the others
 0.02 s), so `page_run.rb` runs that row only on Linux and lists it as
-skipped elsewhere. Facet, the C servers and the others share one listener
+skipped elsewhere. Rusp, the C servers and the others share one listener
 instead, which balances everywhere.
 
 Versions: Bun is pinned in `bench/bun-runtime/package.json` (1.5.0) and

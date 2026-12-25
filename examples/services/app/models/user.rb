@@ -1,6 +1,6 @@
 class User < ApplicationRecord
-  include Facet::SecurePassword
-  include Facet::Notifiable
+  include Rusp::SecurePassword
+  include Rusp::Notifiable
   has_many :sessions, dependent: :destroy
 
   validates :email, presence: true, uniqueness: true, format: { with: /\A[^@\s]+@[^@\s]+\z/ }
@@ -24,11 +24,11 @@ class User < ApplicationRecord
     user = find_by(id: parts[0].to_i)
     return nil if user.nil?
     data = parts[0].to_s + "." + parts[1].to_s
-    Facet.secure_compare(parts[2].to_s, password_reset_mac(data, user.password_digest.to_s)) ? user : nil
+    Rusp.secure_compare(parts[2].to_s, password_reset_mac(data, user.password_digest.to_s)) ? user : nil
   end
 
   def self.password_reset_mac(data, digest)
-    Facet.hmac_sha256_hex(Facet.secret, "password_reset|" + data + "|" + digest)
+    Rusp.hmac_sha256_hex(Rusp.secret, "password_reset|" + data + "|" + digest)
   end
 
   private

@@ -59,8 +59,8 @@ def ts(sec) = (BASE + sec).strftime("%Y-%m-%d %H:%M:%S")
 
 [PATH, "#{PATH}-wal", "#{PATH}-shm", "#{PATH}-journal"].each { |f| File.delete(f) if File.exist?(f) }
 db = SQLite3::Database.new(PATH)
-# The schema bench/crud-facet's migrations create (Facet's DDL), and
-# Facet's schema_migrations table recording them as applied.
+# The schema bench/crud-rusp's migrations create (Rusp's DDL), and
+# Rusp's schema_migrations table recording them as applied.
 db.execute_batch(<<~SQL)
   PRAGMA journal_mode = WAL;
   CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);

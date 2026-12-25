@@ -1,6 +1,6 @@
 # The admin resource for Product (Products at /admin/products).
-# `facet build` reads these declarations; see docs/admin.md in Facet.
-class ProductAdmin < Facet::Admin::Resource
+# `rusp build` reads these declarations; see docs/admin.md in Rusp.
+class ProductAdmin < Rusp::Admin::Resource
   menu "Catalog"
   title_field :name
   columns :id, :name, :category, :price, :status, :featured, :stock, :review_count, :created_at

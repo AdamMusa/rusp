@@ -1,28 +1,28 @@
-# Campfire on Facet
+# Campfire on Rusp
 
 Basecamp's [ONCE Campfire](https://github.com/basecamp/once-campfire) (group chat: rooms, direct
 pings, rich-text messages, boosts, mentions, attachments, search, bots and webhooks, unread
-tracking, presence and typing over WebSockets) rebuilt as a Facet app, against the same
+tracking, presence and typing over WebSockets) rebuilt as a Rusp app, against the same
 database, files and sessions as the Rails app and Basecamp's ports:
 
 - **Data**: once-campfire's SQLite schema (90b3300), table for table; the one migration
   carries Rails' version numbers, so either app opens the other's database.
   `CAMPFIRE_STORAGE_PATH` (default `storage`) holds `db/production.sqlite3` and Active
   Storage's Disk files in `files/`.
-- **Tokens**: `Facet::RailsCompat.enable!("campfire")` makes signed cookies, signed ids,
+- **Tokens**: `Rusp::RailsCompat.enable!("campfire")` makes signed cookies, signed ids,
   GlobalIDs and Turbo stream names Rails' own, so a `session_token` cookie, avatar URL,
   transfer link or mention made by the Rails app works here and back (same
   `SECRET_KEY_BASE`).
 - **Frontend**: the Rails app's (Turbo, Stimulus, Lexxy, Action Cable client), see
   `frontend/README.md`.
 - **Speed**: authentication and membership are checked on every request; the room page, a
-  page of messages, the sidebar and search results come from `Facet::PageCache` (whole
-  responses, plain and gzip, per worker, valid while `Facet::DB.version` has not moved), and
+  page of messages, the sidebar and search results come from `Rusp::PageCache` (whole
+  responses, plain and gzip, per worker, valid while `Rusp::DB.version` has not moved), and
   each message's markup from a per-worker fragment cache.
 
 ```sh
 ruby script/build_assets.rb       # once: the frontend, from a precompiled once-campfire checkout
-../../bin/facet build             # bin/campfire
+../../bin/rusp build             # bin/campfire
 SECRET_KEY_BASE=... CAMPFIRE_STORAGE_PATH=/var/campfire PORT=3000 bin/campfire
 ```
 
@@ -34,13 +34,13 @@ Gates (once-campfire-verification, this app): route contracts preflight PASS on 
 browser smoke (Playwright) 3/3 on the final build (5/5 on the build before the last merge);
 frontend checks (sidebar reload, editor preservation, autocomplete JSON) PASS.
 
-`bench/campfire/compare.rb --apps facet,go,rust,c --rounds 3 --duration 8`, validated requests
+`bench/campfire/compare.rb --apps rusp,go,rust,c --rounds 3 --duration 8`, validated requests
 only, median of 3 interleaved rounds, 8-core M2 shared with other work (load average 6-18
-during the runs; `bench/lock.sh`). Each server gets `BENCH_CPUS=4`: Facet 4 workers, Go
+during the runs; `bench/lock.sh`). Each server gets `BENCH_CPUS=4`: Rusp 4 workers, Go
 `GOMAXPROCS=4`, Rust 4 Tokio threads, C 4 loops. The C port runs on macOS through
 epoll-shim (see `bench/campfire/c-macos`), so its numbers here are below its Linux ones.
 
-| req/s (p99 ms) | conc | Facet | C | Go | Rust |
+| req/s (p99 ms) | conc | Rusp | C | Go | Rust |
 |---|---:|---:|---:|---:|---:|
 | Room page | 64 | **79,814** (2.2) | 31,991 (2.8) | 27,775 (6.6) | 33,128 (4.4) |
 | | 1024 | **67,566** (33.9) | 29,775 (53.8) | 22,490 (124) | 27,441 (71.9) |
@@ -56,17 +56,17 @@ epoll-shim (see `bench/campfire/c-macos`), so its numbers here are below its Lin
 
 Posting is not like for like: the C, Go and Rust ports encrypt and send a Web Push
 notification per post to each subscribed member (the seed has 5 in HQ; the benchmark points
-them at a closed port), and this app sends none -- Facet has no Web Push client yet, so push
-subscriptions are stored but never delivered. The read rows do the same work; Facet answers
+them at a closed port), and this app sends none -- Rusp has no Web Push client yet, so push
+subscriptions are stored but never delivered. The read rows do the same work; Rusp answers
 them from `PageCache` (the C port keeps a response body cache too, `CF_CACHE_BYTES`); with
-Facet's cache off the room page is 6,170 req/s.
+Rusp's cache off the room page is 6,170 req/s.
 
-CPU per request (ms, 64 clients): room page 0.039 Facet / 0.133 C / 0.121 Go / 0.086 Rust;
+CPU per request (ms, 64 clients): room page 0.039 Rusp / 0.133 C / 0.121 Go / 0.086 Rust;
 posting 0.278 / 1.572 / 0.501 / 0.875. With 10 posts/s mixed in (`--mixed-write-rate 10`)
-Facet keeps 61-95k req/s on the four read routes against C's 26-35k, Rust's 12-27k and Go's
+Rusp keeps 61-95k req/s on the four read routes against C's 26-35k, Rust's 12-27k and Go's
 2-26k. Startup 0.06 s, idle RSS 35 MiB (4 workers), binary 27 MB with every asset inside.
 
-What Facet still loses: memory under load (posting 600 MiB peak for the 4 workers against
+What Rusp still loses: memory under load (posting 600 MiB peak for the 4 workers against
 150-250 MiB for Go and Rust; the WebSocket fan-out 2.6 GiB peak against 108-143 MiB), the
 posting p99 at 1024 clients (7.7 s: a few connections wait out SYN retransmits while every
 worker is busy writing), and the fan-out's delivered messages/s (225 against Rust's 314,

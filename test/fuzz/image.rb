@@ -1,4 +1,4 @@
-# Fuzzer for the image codec (lib/facet/storage/image.rb: the PNG, JPEG, GIF
+# Fuzzer for the image codec (lib/rusp/storage/image.rb: the PNG, JPEG, GIF
 # and WebP decoders, resize, the four encoders), which runs on uploaded
 # files. Its C is extracted and compiled on its own with AddressSanitizer and
 # UBSan -- stack checks included, no Spinel runtime in the way -- and driven
@@ -26,7 +26,7 @@ FileUtils.rm_f(Dir.glob(File.join(DIR, "seeds/*")))
 
 # The codec's C as Spinel compiles it: the heredoc's indentation removed and
 # its doubled backslashes undone.
-src = File.read(File.join(ROOT, "lib/facet/storage/image.rb"))
+src = File.read(File.join(ROOT, "lib/rusp/storage/image.rb"))
 c = src[/ffi_source <<~C\n(.*?)\n    C\n/m, 1] or abort("image fuzz: no C fragment in image.rb")
 File.write(File.join(DIR, "imgc.c"), "int sp_ffi_bin_len;\n" + c.gsub(/^      /, "").gsub("\\\\", "\\"))
 FileUtils.cp(File.join(__dir__, "image_harness.c"), DIR)

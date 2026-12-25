@@ -1,10 +1,10 @@
-# Facet::Image (lib/facet/storage/image.rb), the in-binary codec behind
+# Rusp::Image (lib/rusp/storage/image.rb), the in-binary codec behind
 # attachment variants: decoders for PNG (palette + tRNS, 1-bit grey,
 # Adam7), JPEG (progressive, restart markers, EXIF orientation), GIF and
 # lossless WebP; resizing; and every encoder, read back by the decoders.
 # The small fixtures (also in test/fixtures/images) were made once with
 # ImageMagick and cwebp, whose pixel values the expectations repeat.
-class ImageTest < Facet::TestCase
+class ImageTest < Rusp::TestCase
   JPEG_ORIENT6_PROGRESSIVE = # 120x80 stored, EXIF orientation 6, 4:2:0, progressive
     "ffd8ffe1002e45786966000049492a000800000002000f0102000400000043616d0012010300010000000600000000000000" \
     "ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706080c" \
@@ -120,7 +120,7 @@ class ImageTest < Facet::TestCase
   end
 
   def rgba(bytes, x, y)
-    Facet::Image.pixel(bytes, x, y)
+    Rusp::Image.pixel(bytes, x, y)
   end
 
   def near(want, got, tol)
@@ -133,43 +133,43 @@ class ImageTest < Facet::TestCase
 
   def test_png_decode_and_resize_every_format
     src = png_halves(8, 4)
-    assert_equal [8, 4], Facet::Image.size(src)
+    assert_equal [8, 4], Rusp::Image.size(src)
     assert_equal 0xff0000ff, rgba(src, 0, 0)
     assert_equal 0x0000ffff, rgba(src, 7, 3)
-    png = Facet::Image.resize(src, 4, 4, "png").to_s
-    assert_equal [4, 2], Facet::Image.size(png)
+    png = Rusp::Image.resize(src, 4, 4, "png").to_s
+    assert_equal [4, 2], Rusp::Image.size(png)
     assert_equal 0xff0000ff, rgba(png, 0, 0)
     assert_equal 0x0000ffff, rgba(png, 3, 1)
-    webp = Facet::Image.resize(src, 4, 4, "webp").to_s
+    webp = Rusp::Image.resize(src, 4, 4, "webp").to_s
     assert_equal "RIFF", webp[0, 4]
-    assert_equal [4, 2], Facet::Image.size(webp)
+    assert_equal [4, 2], Rusp::Image.size(webp)
     assert_equal 0xff0000ff, rgba(webp, 0, 1)
     assert_equal 0x0000ffff, rgba(webp, 3, 0)
-    gif = Facet::Image.resize(src, 4, 4, "gif").to_s
+    gif = Rusp::Image.resize(src, 4, 4, "gif").to_s
     assert_equal "GIF89a", gif[0, 6]
     assert_equal 0xff0000ff, rgba(gif, 1, 1)
     assert_equal 0x0000ffff, rgba(gif, 2, 0)
-    jpg = Facet::Image.resize(src, 16, 16, "jpeg").to_s
-    assert_equal [8, 4], Facet::Image.size(jpg)
+    jpg = Rusp::Image.resize(src, 16, 16, "jpeg").to_s
+    assert_equal [8, 4], Rusp::Image.size(jpg)
     assert near(0xff0000ff, rgba(jpg, 0, 0), 40)
     assert near(0x0000ffff, rgba(jpg, 7, 3), 40)
   end
 
   def test_resize_fits_the_box_and_never_enlarges
     src = png_halves(8, 4)
-    assert_equal [8, 4], Facet::Image.size(Facet::Image.resize(src, 100, 100, "png").to_s)
-    assert_equal [8, 4], Facet::Image.size(Facet::Image.resize(src, 99_999, 99_999, "png").to_s)
-    assert_equal [2, 1], Facet::Image.size(Facet::Image.resize(src, 2, 100, "png").to_s)
-    assert_equal [1, 1], Facet::Image.size(Facet::Image.resize(src, 1, 1, "png").to_s)
-    assert_equal [6, 3], Facet::Image.size(Facet::Image.resize(src, 100, 3, "png").to_s)
+    assert_equal [8, 4], Rusp::Image.size(Rusp::Image.resize(src, 100, 100, "png").to_s)
+    assert_equal [8, 4], Rusp::Image.size(Rusp::Image.resize(src, 99_999, 99_999, "png").to_s)
+    assert_equal [2, 1], Rusp::Image.size(Rusp::Image.resize(src, 2, 100, "png").to_s)
+    assert_equal [1, 1], Rusp::Image.size(Rusp::Image.resize(src, 1, 1, "png").to_s)
+    assert_equal [6, 3], Rusp::Image.size(Rusp::Image.resize(src, 100, 3, "png").to_s)
     # a two-colour box averages to the colour between them
-    mid = Facet::Image.resize(src, 1, 1, "png").to_s
+    mid = Rusp::Image.resize(src, 1, 1, "png").to_s
     assert near(0x800080ff, rgba(mid, 0, 0), 1)
   end
 
   def test_png_palette_trns_grey_and_interlace
     il = hx(PNG_PALETTE_ADAM7)
-    assert_equal [9, 7], Facet::Image.size(il)
+    assert_equal [9, 7], Rusp::Image.size(il)
     assert_equal 0xff000000, rgba(il, 0, 0)
     assert_equal 0xd5002b1c, rgba(il, 1, 1)
     assert_equal 0x0000ffe3, rgba(il, 8, 6)
@@ -181,45 +181,45 @@ class ImageTest < Facet::TestCase
     assert_equal 0xff0000ff, rgba(pt, 3, 0)
     assert_equal 0, rgba(pt, 3, 1) & 255
     # transparency survives a re-encode as PNG and WebP; GIF keeps 1-bit alpha
-    assert_equal 0, rgba(Facet::Image.resize(pt, 4, 2, "png").to_s, 3, 1) & 255
-    assert_equal 0, rgba(Facet::Image.resize(pt, 4, 2, "webp").to_s, 3, 1) & 255
-    assert_equal 0, rgba(Facet::Image.resize(pt, 4, 2, "gif").to_s, 3, 1) & 255
-    assert_equal 0x00ff00ff, rgba(Facet::Image.resize(pt, 4, 2, "gif").to_s, 1, 0)
+    assert_equal 0, rgba(Rusp::Image.resize(pt, 4, 2, "png").to_s, 3, 1) & 255
+    assert_equal 0, rgba(Rusp::Image.resize(pt, 4, 2, "webp").to_s, 3, 1) & 255
+    assert_equal 0, rgba(Rusp::Image.resize(pt, 4, 2, "gif").to_s, 3, 1) & 255
+    assert_equal 0x00ff00ff, rgba(Rusp::Image.resize(pt, 4, 2, "gif").to_s, 1, 0)
   end
 
   def test_jpeg_progressive_with_exif_orientation
     j = hx(JPEG_ORIENT6_PROGRESSIVE)
-    assert_equal [80, 120], Facet::Image.size(j) # shown rotated a quarter turn clockwise
+    assert_equal [80, 120], Rusp::Image.size(j) # shown rotated a quarter turn clockwise
     assert near(0x0000ffff, rgba(j, 5, 5), 40)     # blue (was bottom left)
     assert near(0xff0000ff, rgba(j, 74, 5), 40)    # red (was top left)
     assert near(0xffffffff, rgba(j, 5, 114), 40)   # white
     assert near(0x00ff00ff, rgba(j, 74, 114), 40)  # lime
-    t = Facet::Image.resize(j, 40, 40, "png").to_s
-    assert_equal [27, 40], Facet::Image.size(t)
+    t = Rusp::Image.resize(j, 40, 40, "png").to_s
+    assert_equal [27, 40], Rusp::Image.size(t)
     assert near(0x0000ffff, rgba(t, 1, 1), 40)
     assert near(0x00ff00ff, rgba(t, 25, 38), 40)
   end
 
   def test_jpeg_restart_markers_and_shrink_on_load
     j = hx(JPEG_RESTART)
-    assert_equal [120, 80], Facet::Image.size(j)
+    assert_equal [120, 80], Rusp::Image.size(j)
     assert near(0xff0000ff, rgba(j, 5, 5), 40)
     assert near(0x00ff00ff, rgba(j, 114, 5), 40)
     assert near(0x0000ffff, rgba(j, 5, 74), 40)
     # a 15x10 target decodes the JPEG at 1/8 (DC terms only): same colours
-    t = Facet::Image.resize(j, 15, 15, "png").to_s
-    assert_equal [15, 10], Facet::Image.size(t)
+    t = Rusp::Image.resize(j, 15, 15, "png").to_s
+    assert_equal [15, 10], Rusp::Image.size(t)
     assert near(0xff0000ff, rgba(t, 1, 1), 40)
     assert near(0xffffffff, rgba(t, 13, 8), 40)
   end
 
   def test_gif_and_lossless_webp
     g = hx(GIF_TRANS)
-    assert_equal [60, 40], Facet::Image.size(g)
+    assert_equal [60, 40], Rusp::Image.size(g)
     assert_equal 0xff0000ff, rgba(g, 2, 10)
     assert_equal 0, rgba(g, 50, 10) & 255
     w = hx(WEBP_LOSSLESS)
-    assert_equal [120, 80], Facet::Image.size(w)
+    assert_equal [120, 80], Rusp::Image.size(w)
     assert_equal 0xff0000ff, rgba(w, 5, 5)
     assert_equal 0x00ff00ff, rgba(w, 114, 5)
     assert_equal 0x0000ffff, rgba(w, 5, 74)
@@ -227,29 +227,29 @@ class ImageTest < Facet::TestCase
   end
 
   def test_unreadable_input_answers_nil
-    assert_nil Facet::Image.resize("", 10, 10, "png")
-    assert_nil Facet::Image.resize("not an image at all", 10, 10, "png")
-    assert_nil Facet::Image.resize(hx(WEBP_LOSSY), 10, 10, "png") # lossy WebP: not supported
-    assert_nil Facet::Image.resize(png_halves(8, 4), 10, 10, "bmp") # not a format Facet writes
-    assert_nil Facet::Image.size(png_halves(8, 4)[0, 40])            # truncated
-    assert_nil Facet::Image.size(hx(GIF_TRANS)[0, 30])
+    assert_nil Rusp::Image.resize("", 10, 10, "png")
+    assert_nil Rusp::Image.resize("not an image at all", 10, 10, "png")
+    assert_nil Rusp::Image.resize(hx(WEBP_LOSSY), 10, 10, "png") # lossy WebP: not supported
+    assert_nil Rusp::Image.resize(png_halves(8, 4), 10, 10, "bmp") # not a format Rusp writes
+    assert_nil Rusp::Image.size(png_halves(8, 4)[0, 40])            # truncated
+    assert_nil Rusp::Image.size(hx(GIF_TRANS)[0, 30])
     # a header claiming 100000 x 100000 pixels is refused before any allocation
     huge = hx("89504e470d0a1a0a") + chunk("IHDR", be32(100_000) + be32(100_000) + hx("0802000000")) + chunk("IEND", "".b)
-    assert_nil Facet::Image.size(huge)
+    assert_nil Rusp::Image.size(huge)
     # truncated or corrupted JPEG and WebP data never crash: some pixels or nil
     j = hx(JPEG_ORIENT6_PROGRESSIVE)
-    [100, 300, 600, j.bytesize - 3].each { |n| Facet::Image.resize(j[0, n].to_s, 20, 20, "png") }
+    [100, 300, 600, j.bytesize - 3].each { |n| Rusp::Image.resize(j[0, n].to_s, 20, 20, "png") }
     w = hx(WEBP_LOSSLESS)
-    (12...w.bytesize).each { |n| Facet::Image.resize(w[0, n].to_s, 20, 20, "png") }
+    (12...w.bytesize).each { |n| Rusp::Image.resize(w[0, n].to_s, 20, 20, "png") }
     assert_equal(-1, rgba(png_halves(8, 4), 8, 0)) # outside the image
   end
 
   def test_format_codes
-    assert_equal 1, Facet::Image.format_code("png")
-    assert_equal 2, Facet::Image.format_code("jpg")
-    assert_equal 2, Facet::Image.format_code("jpeg")
-    assert_equal 3, Facet::Image.format_code("gif")
-    assert_equal 4, Facet::Image.format_code("webp")
-    assert_equal 0, Facet::Image.format_code("tiff")
+    assert_equal 1, Rusp::Image.format_code("png")
+    assert_equal 2, Rusp::Image.format_code("jpg")
+    assert_equal 2, Rusp::Image.format_code("jpeg")
+    assert_equal 3, Rusp::Image.format_code("gif")
+    assert_equal 4, Rusp::Image.format_code("webp")
+    assert_equal 0, Rusp::Image.format_code("tiff")
   end
 end

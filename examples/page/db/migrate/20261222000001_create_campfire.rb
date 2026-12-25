@@ -1,6 +1,6 @@
 # The schema bench/page/seed.rb creates (the app never migrates the
-# benchmark database; this is what `facet build` reads the columns from).
-Facet.migration 20261222000001, "create campfire" do
+# benchmark database; this is what `rusp build` reads the columns from).
+Rusp.migration 20261222000001, "create campfire" do
   create_table :users do |t|
     t.string :name, null: false
     t.timestamps

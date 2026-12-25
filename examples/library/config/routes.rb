@@ -1,4 +1,4 @@
-Facet.routes do
+Rusp.routes do
   root "pages#home"
   resources :authors
   get "/checks/:name", to: "checks#show"

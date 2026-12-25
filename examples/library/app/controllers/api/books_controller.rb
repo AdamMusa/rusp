@@ -6,11 +6,11 @@ end
 class Api::BooksController < ApplicationController
   skip_forgery_protection
   before_action :set_book, only: [:show, :update, :destroy]
-  rescue_from Facet::StaleObjectError, with: :stale
+  rescue_from Rusp::StaleObjectError, with: :stale
 
   # GET /api/books?status=published&q=coffee&page=2&per=5
   def index
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     books = Book.includes(:author, :tags).order(:id)
     books = books.where(status: params[:status].to_s) unless params[:status].to_s.empty?
     books = books.search(params[:q].to_s) unless params[:q].to_s.empty?
@@ -19,7 +19,7 @@ class Api::BooksController < ApplicationController
       { "id" => b.id, "title" => b.title, "status" => b.status, "author" => b.author.name,
         "tags" => b.tags.map { |t| t.name } }
     end
-    render json: { "books" => list, "meta" => books.pagination, "queries" => Facet::DB.query_count - q0 }
+    render json: { "books" => list, "meta" => books.pagination, "queries" => Rusp::DB.query_count - q0 }
   end
 
   def show
@@ -27,7 +27,7 @@ class Api::BooksController < ApplicationController
   end
 
   def create
-    errors = Facet::Validator.check(params, title: "required|max:120", author_id: "required|integer",
+    errors = Rusp::Validator.check(params, title: "required|max:120", author_id: "required|integer",
                                             pages: "nullable|integer|min:1", status: "nullable|in:draft,published,archived")
     if errors.any?
       render json: { "errors" => errors.to_h }, status: :unprocessable_entity

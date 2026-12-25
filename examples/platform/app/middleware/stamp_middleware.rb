@@ -1,6 +1,6 @@
-# App-wide middleware (Facet.use in config/app.rb): blocks one path before
+# App-wide middleware (Rusp.use in config/app.rb): blocks one path before
 # routing and stamps every response.
-class StampMiddleware < Facet::Middleware
+class StampMiddleware < Rusp::Middleware
   def before(request)
     return respond(403, "blocked by middleware\n") if request.path == "/wp-login.php"
     nil
@@ -13,7 +13,7 @@ class StampMiddleware < Facet::Middleware
 end
 
 # Added second: its after hook runs first.
-class OrderMiddleware < Facet::Middleware
+class OrderMiddleware < Rusp::Middleware
   def after(request, response)
     response.headers["X-Order"] = response.headers["X-Order"].to_s + "order,"
   end

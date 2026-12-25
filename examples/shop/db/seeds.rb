@@ -1,5 +1,5 @@
 # Demo data for the admin panel: `bin/shop db:seed` (idempotent).
-Facet.seed do
+Rusp.seed do
   admin = User.find_or_initialize_by(email: "admin@example.com")
   if admin.new_record?
     admin.password = "password123"

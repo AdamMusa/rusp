@@ -1,4 +1,4 @@
-/* Mutation fuzzer for the image codec (lib/facet/storage/image.rb), compiled
+/* Mutation fuzzer for the image codec (lib/rusp/storage/image.rb), compiled
    with ASan+UBSan by test/fuzz/image.rb. Seeds: the files given, plus each
    re-encoded by the codec in every output format. Reports inputs slower than SLOW_MS.
    usage: image_harness ITERS SEED SLOW_MS FILE... */
@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "imgc.c" /* the codec, extracted from lib/facet/storage/image.rb by test/fuzz/image.rb */
+#include "imgc.c" /* the codec, extracted from lib/rusp/storage/image.rb by test/fuzz/image.rb */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     static uint8_t buf[1 << 22]; size_t n = fread(buf, 1, sizeof buf, f); fclose(f);
     add(buf, n);
     for (int fmt = 1; fmt <= 4; fmt++) {
-      const char *o = facet_image_resize((const char *)buf, (long)n, 37, 23, fmt);
+      const char *o = rusp_image_resize((const char *)buf, (long)n, 37, 23, fmt);
       if (sp_ffi_bin_len > 0) add((const uint8_t *)o, (size_t)sp_ffi_bin_len);
     }
   }
@@ -53,11 +53,11 @@ int main(int argc, char **argv) {
     long bw = 1 + (long)(rnd() % 300), bh = 1 + (long)(rnd() % 300);
     if (rnd() % 16 == 0) { bw = 16383; bh = 16383; }
     double t0 = now_ms();
-    const char *o = facet_image_resize((const char *)d, (long)n, bw, bh, 1 + (long)(rnd() % 4));
+    const char *o = rusp_image_resize((const char *)d, (long)n, bw, bh, 1 + (long)(rnd() % 4));
     if (sp_ffi_bin_len > 0) { okc++; if (ns < 4096 && rnd() % 64 == 0) add((const uint8_t *)o, (size_t)sp_ffi_bin_len); }
     if (rnd() % 8 == 0) {
       if (getenv("FI_DUMP")) { FILE *f = fopen("last.bin", "wb"); fwrite(d, 1, n, f); fclose(f); }
-      facet_image_size((const char *)d, (long)n);
+      rusp_image_size((const char *)d, (long)n);
     }
     double dt = now_ms() - t0;
     if (dt > slow) {

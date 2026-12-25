@@ -1,5 +1,5 @@
-# The public JSON shape of a project (Facet::Resource).
-class ProjectResource < Facet::Resource
+# The public JSON shape of a project (Rusp::Resource).
+class ProjectResource < Rusp::Resource
   attributes :id, :name
   attribute(:label) { |project| "#{project.name} (#{project.active ? "active" : "archived"})" }
   attribute :budget, if: ->(project) { project.active == true }

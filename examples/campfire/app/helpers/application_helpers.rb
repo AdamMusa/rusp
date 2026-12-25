@@ -1,7 +1,7 @@
 # Campfire's view helpers (ApplicationHelper, RoomsHelper, Users::AvatarsHelper,
-# TimeHelper, ...). They live on Facet::Controller, where compiled templates
+# TimeHelper, ...). They live on Rusp::Controller, where compiled templates
 # run, so pages and the partials broadcasts render both see them.
-class Facet::Controller
+class Rusp::Controller
   def current_user
     @current_user
   end
@@ -34,33 +34,33 @@ class Facet::Controller
     s << " src=\"" << asset_url(name) << "\""
     s << " width=\"" << size.to_s << "\" height=\"" << size.to_s << "\"" unless size.nil?
     s << " />"
-    Facet.raw(s)
+    Rusp.raw(s)
   end
 
   def importmap_tags
-    Facet.raw(AssetPaths::IMPORTMAP_TAGS)
+    Rusp.raw(AssetPaths::IMPORTMAP_TAGS)
   end
 
   def stylesheet_tags
-    Facet.raw(AssetPaths::STYLESHEET_TAGS)
+    Rusp.raw(AssetPaths::STYLESHEET_TAGS)
   end
 
   # ---- layout ------------------------------------------------------------------------
 
   def page_title_tag
-    Facet.raw("<title>" + Facet.escape_html(@page_title.nil? ? "Campfire" : @page_title.to_s) + "</title>")
+    Rusp.raw("<title>" + Rusp.escape_html(@page_title.nil? ? "Campfire" : @page_title.to_s) + "</title>")
   end
 
   def current_user_meta_tags
     u = @current_user
     return "" if u.nil?
-    Facet.raw("<meta name=\"current-user-id\" content=\"" + u.id.to_s + "\" /><meta name=\"current-user-name\" content=\"" + Facet.escape_html(u.name.to_s) + "\" />")
+    Rusp.raw("<meta name=\"current-user-id\" content=\"" + u.id.to_s + "\" /><meta name=\"current-user-name\" content=\"" + Rusp.escape_html(u.name.to_s) + "\" />")
   end
 
   def custom_styles_tag
     a = current_account
     return "" if a.nil? || a.custom_styles.nil?
-    Facet.raw("<style data-turbo-track=\"reload\">" + a.custom_styles.to_s.gsub("</style", "<\\/style") + "</style>")
+    Rusp.raw("<style data-turbo-track=\"reload\">" + a.custom_styles.to_s.gsub("</style", "<\\/style") + "</style>")
   end
 
   def body_classes
@@ -83,12 +83,12 @@ class Facet::Controller
   end
 
   def account_logo_tag(style = nil)
-    Facet.raw("<figure class=\"account-logo avatar " + style.to_s + "\"><img alt=\"Account logo\" src=\"" + Facet.escape_html(fresh_account_logo_path) +
+    Rusp.raw("<figure class=\"account-logo avatar " + style.to_s + "\"><img alt=\"Account logo\" src=\"" + Rusp.escape_html(fresh_account_logo_path) +
               "\" width=\"300\" height=\"300\" /></figure>")
   end
 
   def link_back_to(destination)
-    Facet.raw("<a class=\"btn\" href=\"" + Facet.escape_html(destination) + "\">" + img("arrow-left.svg", 20).to_s +
+    Rusp.raw("<a class=\"btn\" href=\"" + Rusp.escape_html(destination) + "\">" + img("arrow-left.svg", 20).to_s +
               "<span class=\"for-screen-reader\">Go Back</span></a>")
   end
 
@@ -116,30 +116,30 @@ class Facet::Controller
   end
 
   def version_badge
-    Facet.raw("<span class=\"version-badge\">" + Facet.escape_html(Campfire.app_version) + "</span>")
+    Rusp.raw("<span class=\"version-badge\">" + Rusp.escape_html(Campfire.app_version) + "</span>")
   end
 
   # ---- forms -------------------------------------------------------------------------
 
   # button_to: a form (POST, or another method through _method) with one button.
   def button_form(url, inner, method: "post", klass: "", data: "", aria: "", form_class: "button_to", params: "")
-    s = +"<form class=\"" << form_class << "\" method=\"post\" action=\"" << Facet.escape_html(url) << "\">"
+    s = +"<form class=\"" << form_class << "\" method=\"post\" action=\"" << Rusp.escape_html(url) << "\">"
     s << "<input type=\"hidden\" name=\"_method\" value=\"" << method << "\" autocomplete=\"off\" />" unless method == "post"
     s << params
     s << "<button class=\"" << klass << "\"" << aria << data << " type=\"submit\">" << inner.to_s << "</button></form>"
-    Facet.raw(s)
+    Rusp.raw(s)
   end
 
   # ---- people ------------------------------------------------------------------------
 
   def avatar_tag(user, extra = "")
-    Facet.raw("<a title=\"" + Facet.escape_html(user.title) + "\" class=\"btn avatar\" data-turbo-frame=\"_top\" href=\"/users/" + user.id.to_s +
-              "\"><img aria-hidden=\"true\"" + extra + " src=\"" + Facet.escape_html(user.avatar_path) + "\" width=\"48\" height=\"48\" /></a>")
+    Rusp.raw("<a title=\"" + Rusp.escape_html(user.title) + "\" class=\"btn avatar\" data-turbo-frame=\"_top\" href=\"/users/" + user.id.to_s +
+              "\"><img aria-hidden=\"true\"" + extra + " src=\"" + Rusp.escape_html(user.avatar_path) + "\" width=\"48\" height=\"48\" /></a>")
   end
 
   def avatar_image(user, size = 48, extra = "")
     sz = size.nil? ? "" : " width=\"" + size.to_s + "\" height=\"" + size.to_s + "\""
-    Facet.raw("<img aria-hidden=\"true\"" + extra + " src=\"" + Facet.escape_html(user.avatar_path) + "\"" + sz + " />")
+    Rusp.raw("<img aria-hidden=\"true\"" + extra + " src=\"" + Rusp.escape_html(user.avatar_path) + "\"" + sz + " />")
   end
 
   # ---- rooms -------------------------------------------------------------------------
@@ -151,7 +151,7 @@ class Facet::Controller
 
   def local_datetime_tag(time, style, klass = nil)
     k = klass.nil? ? "" : " class=\"" + klass + "\""
-    Facet.raw("<time" + k + " datetime=\"" + Clock.iso8601(time.to_s) + "\" data-local-time-target=\"" + style + "\"></time>")
+    Rusp.raw("<time" + k + " datetime=\"" + Clock.iso8601(time.to_s) + "\" data-local-time-target=\"" + style + "\"></time>")
   end
 
   def sidebar_turbo_frame_tag(src = nil)
@@ -159,7 +159,7 @@ class Facet::Controller
     s << " src=\"" << src << "\"" unless src.nil?
     s << " target=\"_top\" data-turbo-permanent=\"true\" data-controller=\"rooms-list read-rooms turbo-frame\" data-rooms-list-unread-class=\"unread\" " \
          "data-action=\"presence:present@window->rooms-list#read read-rooms:read->rooms-list#read turbo:frame-load->rooms-list#loaded refresh-room:visible@window->turbo-frame#reload\">"
-    Facet.raw(s)
+    Rusp.raw(s)
   end
 
   def can_create_rooms?
@@ -170,25 +170,25 @@ class Facet::Controller
   end
 end
 
-class Facet::Controller
+class Rusp::Controller
   # <turbo-cable-stream-source> for a stream name (turbo_stream_from), signed as turbo-rails signs it.
   def stream_source(name, channel = "Turbo::StreamsChannel")
-    Facet.raw("<turbo-cable-stream-source channel=\"" + channel + "\" signed-stream-name=\"" +
-              Facet.escape_html(Facet::RailsCompat.sign_stream(name)) + "\"></turbo-cable-stream-source>")
+    Rusp.raw("<turbo-cable-stream-source channel=\"" + channel + "\" signed-stream-name=\"" +
+              Rusp.escape_html(Rusp::RailsCompat.sign_stream(name)) + "\"></turbo-cable-stream-source>")
   end
 
   # turbo_stream_from Current.user, :rooms
   def user_stream_name(user, suffix)
-    Facet::RailsCompat.gid_param("User", user.id.to_i) + ":" + suffix
+    Rusp::RailsCompat.gid_param("User", user.id.to_i) + ":" + suffix
   end
 end
 
-class Facet::Controller
+class Rusp::Controller
   # users/sidebars/rooms/_shared.html.erb
   def shared_room_link(room, unread)
     "<a class=\"align-center gap room btn txt-nowrap" + (unread ? " unread" : "") + "\" style=\"--column-gap: 0.5em\" id=\"" + room.dom("list") +
       "\" data-rooms-list-target=\"room\" data-room-id=\"" + room.id.to_s + "\" data-badge-dot-target=\"unread\" data-sorted-list-target=\"item\" data-sorted-list-name=\"" +
-      Facet.escape_html(room.name.to_s) + "\" href=\"/rooms/" + room.id.to_s + "\">\n  <span class=\"overflow-ellipsis\">" + Facet.escape_html(room.name.to_s) + "</span>\n</a>"
+      Rusp.escape_html(room.name.to_s) + "\" href=\"/rooms/" + room.id.to_s + "\">\n  <span class=\"overflow-ellipsis\">" + Rusp.escape_html(room.name.to_s) + "</span>\n</a>"
   end
 
   # users/sidebars/rooms/_direct.html.erb (membership of `user` in a direct room)
@@ -210,12 +210,12 @@ class Facet::Controller
               members[0].name.to_s.split(" ")[0].to_s
             end
     s << "\n    <span class=\"direct__author flex align-center gap max-width min-width border-radius txt-small\">\n      <span class=\"txt-nowrap overflow-ellipsis\">\n" \
-         "        <span class=\"for-screen-reader\">Ping with</span>\n        " << Facet.escape_html(label) << "\n      </span>\n    </span>\n</a>"
+         "        <span class=\"for-screen-reader\">Ping with</span>\n        " << Rusp.escape_html(label) << "\n      </span>\n    </span>\n</a>"
     s
   end
 end
 
-class Facet::Controller
+class Rusp::Controller
   INVOLVEMENT_LABELS = { "mentions" => "Notifying about @ mentions", "everything" => "Notifying about all messages",
                          "nothing" => "Notifications are off", "invisible" => "Notifications are off and room invisible in sidebar" }
   SHARED_INVOLVEMENTS = %w[mentions everything nothing invisible]

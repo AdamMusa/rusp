@@ -3,7 +3,7 @@ class FlagsController < ApplicationController
   def show
     actor = params[:actor].to_s
     render json: { "name" => params[:name].to_s,
-                   "active" => Facet::Feature.active?(params[:name].to_s, actor.empty? ? nil : actor),
+                   "active" => Rusp::Feature.active?(params[:name].to_s, actor.empty? ? nil : actor),
                    "helper" => feature_active_for?(params[:name].to_s, actor.empty? ? nil : actor) }
   end
 end

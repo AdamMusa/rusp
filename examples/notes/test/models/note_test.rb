@@ -1,6 +1,6 @@
 require "test_helper"
 
-class NoteTest < Facet::TestCase
+class NoteTest < Rusp::TestCase
   def test_fixtures_are_loaded
     assert_equal 2, Note.count
     assert_equal "Groceries", notes(:groceries).title
@@ -30,7 +30,7 @@ class NoteTest < Facet::TestCase
   end
 
   def test_find_missing_raises
-    assert_raises(Facet::RecordNotFound) { Note.find(999_999) }
+    assert_raises(Rusp::RecordNotFound) { Note.find(999_999) }
   end
 
   test "update and reload" do

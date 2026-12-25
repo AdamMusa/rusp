@@ -1,5 +1,5 @@
-# Run with `facet test`. See docs/tooling.md in Facet for the full DSL.
-class PagesTest < Facet::IntegrationTest
+# Run with `rusp test`. See docs/tooling.md in Rusp for the full DSL.
+class PagesTest < Rusp::IntegrationTest
   def test_home
     get "/"
     assert_response :success

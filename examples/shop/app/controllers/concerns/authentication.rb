@@ -1,4 +1,4 @@
-# Included in ApplicationController by `facet generate authentication`.
+# Included in ApplicationController by `rusp generate authentication`.
 #
 #   before_action :require_authentication            # in any controller
 #   current_user / authenticated?                    # actions and views

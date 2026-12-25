@@ -19,7 +19,7 @@ class Rooms::OpensController < ApplicationController
     # Rooms::Open grants itself to every active user once it is saved as open
     now = Clock.now_db
     User.where(status: User.statuses["active"]).pluck(:id).each { |uid| Membership.grant(room.id, uid, "mentions", now) }
-    Facet.broadcast("rooms", "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + shared_room_link(room, false) + "</template></turbo-stream>")
+    Rusp.broadcast("rooms", "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + shared_room_link(room, false) + "</template></turbo-stream>")
     redirect_to "/rooms/" + room.id.to_s
   end
 
@@ -41,7 +41,7 @@ class Rooms::OpensController < ApplicationController
       now = Clock.now_db
       User.where(status: User.statuses["active"]).pluck(:id).each { |uid| Membership.grant(@room.id, uid, "mentions", now) }
     end
-    Facet.broadcast("rooms", "<turbo-stream action=\"replace\" target=\"" + @room.dom("list") + "\"><template>" + shared_room_link(@room, false) + "</template></turbo-stream>")
+    Rusp.broadcast("rooms", "<turbo-stream action=\"replace\" target=\"" + @room.dom("list") + "\"><template>" + shared_room_link(@room, false) + "</template></turbo-stream>")
     redirect_to "/rooms/" + @room.id.to_s
   end
 

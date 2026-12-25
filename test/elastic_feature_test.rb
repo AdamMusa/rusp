@@ -1,4 +1,4 @@
-# Elastic workers (lib/facet/server/elastic.rb), black-box against
+# Elastic workers (lib/rusp/server/elastic.rb), black-box against
 # examples/ops:
 #   * with two workers pinned active, keep-alive connections are evened out
 #     between them (descriptors passed over SCM_RIGHTS) and every request on
@@ -7,7 +7,7 @@
 #     served by another worker meanwhile;
 #   * killing the only accepting worker (kill -9) does not stop new
 #     connections from being served.
-#   FACET_TEST_PORT=8600 ruby test/elastic_feature_test.rb [examples/ops/bin/ops]
+#   RUSP_TEST_PORT=8600 ruby test/elastic_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
 require "timeout"
@@ -21,21 +21,21 @@ def ops_stale?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,js,css}")) +
-         [File.join(ROOT, "bin/facet")]
+         [File.join(ROOT, "bin/rusp")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
 if ops_stale?
-  facet = File.join(ROOT, "bin/facet")
-  unless File.exist?(facet)
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+  abort "rusp build failed" unless system(rusp, "build", chdir: APP_DIR, out: File::NULL)
 end
 
-BASE = (ENV["FACET_TEST_PORT"] || (8600 + rand(40))).to_i
-DIR = Dir.mktmpdir("facet-elastic")
+BASE = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
+DIR = Dir.mktmpdir("rusp-elastic")
 
 # A keep-alive HTTP/1.1 connection.
 class KeepAlive
@@ -63,8 +63,8 @@ class ElasticTest < Minitest::Test
   def start(port, env)
     log = File.join(DIR, "server-#{port}.log")
     pid = Process.spawn({ "PORT" => port.to_s, "DATABASE_PATH" => File.join(DIR, "ops-#{port}.sqlite3"),
-                          "FACET_ENV" => "production", "SECRET_KEY_BASE" => "e" * 64, "FACET_OTLP_ENDPOINT" => "",
-                          "FACET_ELASTIC_LOG" => "1" }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR)
+                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "e" * 64, "RUSP_OTLP_ENDPOINT" => "",
+                          "RUSP_ELASTIC_LOG" => "1" }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR)
     Timeout.timeout(20) do
       begin
         TCPSocket.new("127.0.0.1", port).close
@@ -94,7 +94,7 @@ class ElasticTest < Minitest::Test
 
   def test_keep_alive_connections_move_between_active_workers
     port = BASE
-    pid, log = start(port, "FACET_WORKERS" => "3", "FACET_ELASTIC_ACTIVE" => "2")
+    pid, log = start(port, "RUSP_WORKERS" => "3", "RUSP_ELASTIC_ACTIVE" => "2")
     begin
       conns = Array.new(24) { KeepAlive.new(port) }
       seen = Hash.new(0)
@@ -122,7 +122,7 @@ class ElasticTest < Minitest::Test
 
   def test_a_stuck_worker_stops_accepting
     port = BASE + 1
-    pid, log = start(port, "FACET_WORKERS" => "2")
+    pid, log = start(port, "RUSP_WORKERS" => "2")
     begin
       first = pid_over_new_connection(port)
       t = Thread.new do
@@ -145,7 +145,7 @@ class ElasticTest < Minitest::Test
 
   def test_killing_the_accepting_worker
     port = BASE + 2
-    pid, log = start(port, "FACET_WORKERS" => "2")
+    pid, log = start(port, "RUSP_WORKERS" => "2")
     begin
       victim = pid_over_new_connection(port)
       Process.kill("KILL", victim)

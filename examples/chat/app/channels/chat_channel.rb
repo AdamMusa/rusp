@@ -1,4 +1,4 @@
-class ChatChannel < Facet::Channel
+class ChatChannel < Rusp::Channel
   def subscribed
     reject if room.empty?
     stream_from "chat:#{room}"
@@ -11,7 +11,7 @@ class ChatChannel < Facet::Channel
 
   # perform("typing") -> everyone else sees an indicator
   def typing(data)
-    Facet.broadcast("chat:#{room}", { "type" => "typing", "user_id" => connection[:user_id] })
+    Rusp.broadcast("chat:#{room}", { "type" => "typing", "user_id" => connection[:user_id] })
   end
 
   private

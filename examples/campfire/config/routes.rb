@@ -1,5 +1,5 @@
 # once-campfire's config/routes.rb, path for path.
-Facet.routes do
+Rusp.routes do
   root "welcome#show"
 
   get "/first_run", to: "first_runs#show"

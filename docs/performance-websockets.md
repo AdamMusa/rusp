@@ -1,7 +1,7 @@
 # WebSocket performance
 
-How Facet's WebSocket server (Action Cable protocol, `lib/facet/cable/cable.rb`
-and the WebSocket half of `lib/facet/server/server.rb`) is built for speed, what
+How Rusp's WebSocket server (Action Cable protocol, `lib/rusp/cable/cable.rb`
+and the WebSocket half of `lib/rusp/server/server.rb`) is built for speed, what
 it measures against hand-written C, Bun (uWebSockets), Rust, Go and Node,
 and where it still loses.
 
@@ -10,13 +10,13 @@ and where it still loses.
 `bench/lock.sh run ruby bench/ws_run.rb`, 2026-12-24 00:00-01:00 UTC
 (Apple M2, 8 cores, load generator on the same machine, load average
 ~19 from other work; full table with p99s and memory:
-[bench/ws_results.md](../bench/ws_results.md)). "Facet, 12-23" is the tree
+[bench/ws_results.md](../bench/ws_results.md)). "Rusp, 12-23" is the tree
 this round started from (the previous results file, measured the same way).
 
 | | Echo msg/s (64) | Echo µs/msg | Fan-out/s, 100 | Fan-out/s, 1,000 | p99, 1,000 | Fan-out/s, 1,000, 64 in flight | µs/delivery | Echo msg/s (10,000) | Fan-out/s, 10,000 | Footprint +5,000 sockets |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| **Facet** | 81,846 | 10.6 | 477,878 | 536,132 | 24.0 ms | 1,296,117 | 0.43 | 27,445 | 607,838 | 4.8 MB (1.0 KB/socket) |
-| Facet, 12-23 | 117,217 | 12.8 | 576,593 | 201,366 | 43.0 ms | 1,602,711 | 0.45 | -- | -- | (RSS 4.6 KB/socket) |
+| **Rusp** | 81,846 | 10.6 | 477,878 | 536,132 | 24.0 ms | 1,296,117 | 0.43 | 27,445 | 607,838 | 4.8 MB (1.0 KB/socket) |
+| Rusp, 12-23 | 117,217 | 12.8 | 576,593 | 201,366 | 43.0 ms | 1,602,711 | 0.45 | -- | -- | (RSS 4.6 KB/socket) |
 | Bun (uWebSockets) | **118,481** | **8.1** | **621,541** | **744,032** | **14.1 ms** | **1,517,698** | **0.30** | 33,363 | **627,702** | 11.4 MB (2.3 KB) |
 | C (hand-written) | 115,583 | 11.8 | 563,015 | 494,749 | 26.7 ms | 858,230 | 0.62 | 26,006 | 193,051 | 2.3 MB (0.5 KB) |
 | Rust (tokio-tungstenite) | 84,380 | 23.2 | 255,910 | 223,851 | 86.3 ms | 252,619 | 8.10 | 25,727 | 100,437 | 647 MB |
@@ -29,7 +29,7 @@ The 1,000-subscriber fan-out, the cell that was furthest behind, went from
 Node and Phoenix; memory per held socket fell from 4.6 KB (RSS) to 1.0 KB
 (footprint; the RSS delta is no longer meaningful: idle workers hand pages
 back while the sockets are held). **Bun still wins every WebSocket cell of
-this run but the 10,000-client echo (Node).** Facet ran first, at the
+this run but the 10,000-client echo (Node).** Rusp ran first, at the
 noisiest moment: in the run before (load 25 -> 12) the same build measured
 echo 101k at 8.9 µs, fan-out 564k/603k, and 1.36M deliveries/s with 64 in
 flight against Bun's 109k at 8.8 µs, 622k/640k and 961k. Throughput across
@@ -41,37 +41,37 @@ delivery (0.30 vs 0.35-0.43 µs).
 
 Nothing on the WebSocket path is looked up by name at run time.
 
-* **Channel registry.** `facet build` reads `app/channels` and writes
-  `build/channels.rb`: one `Facet.channels` call whose block is a `case`
+* **Channel registry.** `rusp build` reads `app/channels` and writes
+  `build/channels.rb`: one `Rusp.channels` call whose block is a `case`
   over the class names (`when "ChatChannel" then ChatChannel.new`).
-  `Facet::LiveChannel` and `Turbo::StreamsChannel` are listed only when
+  `Rusp::LiveChannel` and `Turbo::StreamsChannel` are listed only when
   the app has live components or uses Turbo streams. An unknown name
   (`"Object"`, `"NoSuchChannel"`) matches no `when`, so the subscription
   is rejected -- there is no class lookup to trick.
 * **Actions.** For each channel class the build writes
-  `facet_perform_action(action, data)`, a `case` over the class's public
+  `rusp_perform_action(action, data)`, a `case` over the class's public
   methods that calls them directly (`when "speak" then speak(data)`,
-  `else super`); `Facet::Channel#facet_perform_action` sends anything
+  `else super`); `Rusp::Channel#rusp_perform_action` sends anything
   else to `receive`. This replaces `CHANNEL_ACTIONS` + `send`.
-* **Connection class.** `Facet.cable_connection { ApplicationConnection.new }`
+* **Connection class.** `Rusp.cable_connection { ApplicationConnection.new }`
   is generated when the app defines one; the default is a plain
-  `Facet::CableConnection`. This replaces `const_get("ApplicationConnection")`
-  and the class-valued `facet_build`.
-* **Single-file apps** built with `facet build app.rb -o out` get the
+  `Rusp::CableConnection`. This replaces `const_get("ApplicationConnection")`
+  and the class-valued `rusp_build`.
+* **Single-file apps** built with `rusp build app.rb -o out` get the
   same generated registry and actions (next to the controller dispatch,
   in `out.dispatch.rb`).
 * **Hand-written programs** compiled with `spinel` directly (like
   `examples/wsbench/app.rb`) write the same three things:
 
   ```ruby
-  Facet.channels do |name|
+  Rusp.channels do |name|
     case name
     when "BenchChannel" then BenchChannel.new
     end
   end
 
-  class BenchChannel < Facet::Channel
-    def facet_perform_action(action, data)
+  class BenchChannel < Rusp::Channel
+    def rusp_perform_action(action, data)
       case action
       when "echo" then echo(data)
       when "broadcast" then broadcast(data)
@@ -81,7 +81,7 @@ Nothing on the WebSocket path is looked up by name at run time.
   end
   ```
 
-`grep -nE "const_get|send\(|method_missing|define_method|facet_build"`
+`grep -nE "const_get|send\(|method_missing|define_method|rusp_build"`
 over `cable.rb`, `server.rb`, `presence.rb`, `live.rb` finds only the C
 `send(2)` syscall in the native glue.
 
@@ -100,7 +100,7 @@ pending never allocates an empty String per read.
 
     {"command":"message","identifier":"{\"channel\":\"C\"}","data":"{\"action\":\"echo\",\"id\":1}"}
 
-is recognized by a small scanner (`Facet::CableScanner`) that runs over
+is recognized by a small scanner (`Rusp::CableScanner`) that runs over
 the unmasked bytes in the read buffer, keys in any order:
 
 * it locates the identifier's bytes and matches them against the
@@ -166,7 +166,7 @@ The harness measures (RSS with 5,000 sockets − RSS idle) / 5,000, summed
 over all processes. With eight worker processes each worker pays a fixed
 cost the first time it serves a WebSocket (code pages of the handshake
 and WebSocket paths, its first slabs): about 0.4 MB per worker, which is
-most of the difference between Facet's figure and its marginal cost per
+most of the difference between Rusp's figure and its marginal cost per
 socket (about 1.3 KB with one worker).
 
 ## Broadcasts between workers
@@ -176,7 +176,7 @@ broadcast record and wrote it to every other worker -- two extra
 syscalls per receiving worker and a second process wake-up on the path.
 
 Now the master maps one block of shared memory before it forks anything
-(`Facet::Hub.setup`), so every worker -- and every restarted one --
+(`Rusp::Hub.setup`), so every worker -- and every restarted one --
 sees the same pages:
 
 * one **single-producer/single-consumer byte ring** (256 KB) per
@@ -204,7 +204,7 @@ tells the others which process is gone. The `kill -9` test in
 
 ## Elastic workers (2026-12-23)
 
-The 1,000-subscriber fan-out was Facet's worst cell (201k deliveries/s
+The 1,000-subscriber fan-out was Rusp's worst cell (201k deliveries/s
 against Bun's 789k), and the profile said why: 77% of a worker's time was
 `sendto`, and a delivery cost four times as much kernel time with eight
 workers as with one. The same workload, one A/B run per worker count:
@@ -224,10 +224,10 @@ worker sleeps between broadcasts and, on a machine whose other cores are
 busy (the load generator alone keeps eight threads runnable), waits for a
 core when it wakes.
 
-Elastic workers (`lib/facet/server/elastic.rb`, described in
+Elastic workers (`lib/rusp/server/elastic.rb`, described in
 [performance-http.md](performance-http.md#part-3-elastic-workers-2026-12-23))
 put new connections on as few workers as the load needs: WebSockets fill
-the first accepting worker up to 16,384 sockets (`FACET_WORKER_SOCKETS`),
+the first accepting worker up to 16,384 sockets (`RUSP_WORKER_SOCKETS`),
 then the next. WebSockets do not move once connected (their channels live
 in the process), so a saturated worker only diverts *new* sockets to the
 worker the controller adds. A crash takes at most 16,384 sockets down; the
@@ -252,7 +252,7 @@ Two effects besides CPU per message:
 
 ## Presence
 
-`Facet::Presence` used to keep entries in SQLite (a write per join and
+`Rusp::Presence` used to keep entries in SQLite (a write per join and
 leave, and a sweeper in the job runner). Each worker now holds a replica
 of every entry in memory. Joins and leaves travel over the hub as framework
 records (streams beginning with a NUL byte), queued just ahead of the
@@ -280,7 +280,7 @@ the hub ring of each of the seven *other* workers and woke each of them
 receiver), though all the sockets lived on one worker. Each consumer
 slot of the hub now carries a 256-bit filter of the streams it has
 subscribers for (FNV-1a of the name); `hub_publish` and
-`Hub.publish_blocking` ask `facet_hub_targets` for the live workers whose
+`Hub.publish_blocking` ask `rusp_hub_targets` for the live workers whose
 bit is set and write to those only. A worker sets the bit before it
 confirms the subscription, so a broadcast made after the confirmation
 always reaches it; bits are cleared only by a rebuild at the next tick
@@ -294,14 +294,14 @@ before, but a socket with nothing else queued now points at the frame
 itself instead of copying it into a pooled buffer (`Connection#out_shared`;
 `ws_out` copies it first if a second frame follows in the same pass).
 At the end of the pass, runs of corked sockets that share one frame go
-to `Native.facet_write_all`: one FFI call writes the frame to each
+to `Native.rusp_write_all`: one FFI call writes the frame to each
 descriptor and returns what each `send` answered (a partial write keeps
 the shared frame with its offset and waits for room). Action Cable's
 three-second ping goes the same way.
 
 **The scanner in C.** `CableScanner#message` (the common `message`
 command, its identifier and its flat data object) is now
-`CableNative.facet_cable_scan`: the same grammar, decision for decision,
+`CableNative.rusp_cable_scan`: the same grammar, decision for decision,
 over the unmasked bytes in the read buffer, writing offsets, types and
 integers into a token buffer; Ruby only builds the Hash the action
 receives (interned keys come from a per-scanner C table mirrored by
@@ -311,8 +311,8 @@ the reference): 200,000 generated messages (spaces, duplicate keys,
 40-byte keys, 80 fields, -0, 2^63, escapes, non-ASCII, floats) and the
 parser fuzzer's cable corpus run both against one pair of long-lived
 scanners, and they agree on every message (53,117 accepted). Unmasking
-is `facet_ws_unmask`, eight bytes at a time, and the identifier is
-compared with `memcmp` (`facet_buf_eq`), not a byte loop over
+is `rusp_ws_unmask`, eight bytes at a time, and the identifier is
+compared with `memcmp` (`rusp_buf_eq`), not a byte loop over
 `IO::Buffer#get_value`.
 
 **No String per reply.** `Channel#transmit` serializes into a per-loop
@@ -336,7 +336,7 @@ is most of it); the echo is 12% above Bun's. Throughput and CPU-time
 cells from the full runs are in [bench/ws_results.md](../bench/ws_results.md).
 
 **A measuring trap: `nice`.** A server started from a shell that nices
-background jobs (zsh's `BG_NICE`, +5) runs its Facet workers at
+background jobs (zsh's `BG_NICE`, +5) runs its Rusp workers at
 scheduler priority 26 while Bun's, C's and Rust's threads stay at 31
 (`ps -M`): a process forked by a Spinel program loses the nice value on
 its priority where a CRuby fork, a Rust thread or Bun's do not (a
@@ -350,10 +350,10 @@ separately.
 
 As of round 3 (2026-12-24):
 
-* **Bun, on CPU per delivery** (1.40-1.47 µs against Facet's 1.69-1.98
+* **Bun, on CPU per delivery** (1.40-1.47 µs against Rusp's 1.69-1.98
   in the full runs; instructions per delivery 6,370 against 5,792). The
   hub no longer wakes idle workers and frames are shared and written in
-  one native call; what is left is Facet's own share of each pass (the
+  one native call; what is left is Rusp's own share of each pass (the
   per-socket bookkeeping in Ruby: the cork list, `ws_share`, the result
   loop of `ws_send_shared`) and more cycles per instruction than Bun's
   loop retires (a larger runtime and a process per core).
@@ -373,7 +373,7 @@ As of round 3 (2026-12-24):
   cell can show too little (0.50-0.70 µs per delivery in the last run,
   even a negative value once). Instructions counted per process while it
   lives (`proc_pid_rusage`) do not have this problem.
-* **Memory:** C holds 5,000 sockets in 0.3-0.5 KB each; Facet in 1.6-1.8
+* **Memory:** C holds 5,000 sockets in 0.3-0.5 KB each; Rusp in 1.6-1.8
   KB (the connection, its `CableConnection`, the channel, the stream
   entry, and the collector's headroom).
 

@@ -1,0 +1,111 @@
+# `rusp console`: IRB against the app's models, on Spinel's interpreter
+# (Fluxpinel), over the same database the app uses.
+#
+# The binary Spinel compiles has no eval, so the console does not run in
+# it: `rusp console` writes the app's Ruby as `rusp server` does
+# (`rusp build --sources`: models, views, routes, the generated
+# dispatch) and starts Fluxpinel on it with IRB. Fluxpinel is a whole Ruby
+# (eval, send, define_method), and Rusp's native calls -- SQLite, crypto,
+# the JSON escaper -- run in it as their C, so a query in the console is
+# the query the app makes.
+#
+# This file is loaded only by the console (build/console.rb), never
+# compiled into an app.
+module Rusp
+  module Console
+    def self.start(sandbox)
+      APP.boot!
+      env = ENV["RUSP_ENV"] || "development"
+      puts "Loading #{env} environment (Rusp #{VERSION})"
+      Console.sandbox! if sandbox
+      nil
+    end
+
+    # --sandbox: one transaction around the session, rolled back on exit.
+    # Records' own transactions become savepoints inside it.
+    def self.sandbox!
+      DB.execute("BEGIN IMMEDIATE")
+      DB.class_variable_set(:@@depth, 1)
+      puts "Any modifications you make will be rolled back on exit"
+      at_exit do
+        begin
+          DB.class_variable_set(:@@depth, 0)
+          DB.execute("ROLLBACK")
+        rescue StandardError
+          nil
+        end
+      end
+    end
+  end
+
+  # `app` in the console: requests through the app in process, as an
+  # integration test makes them (Rails' `app.get "/"`).
+  class ConsoleSession
+    attr_reader :response
+
+    def get(path, headers: {})
+      process("GET", path, "", headers)
+    end
+
+    def head(path, headers: {})
+      process("HEAD", path, "", headers)
+    end
+
+    def post(path, params: nil, json: nil, headers: {})
+      body_for("POST", path, params, json, headers)
+    end
+
+    def patch(path, params: nil, json: nil, headers: {})
+      body_for("PATCH", path, params, json, headers)
+    end
+
+    def delete(path, headers: {})
+      process("DELETE", path, "", headers)
+    end
+
+    def body
+      @response&.body
+    end
+
+    def status
+      @response&.status
+    end
+
+    private
+
+    def body_for(verb, path, params, json, headers)
+      h = headers.dup
+      if json
+        h["Content-Type"] = "application/json"
+        return process(verb, path, json.is_a?(String) ? json : JSON.generate(json), h)
+      end
+      form = (params || {}).map { |k, v| "#{Params.escape(k.to_s)}=#{Params.escape(v.to_s)}" }.join("&")
+      h["Content-Type"] = "application/x-www-form-urlencoded"
+      process(verb, path, form, h)
+    end
+
+    def process(verb, path, body, headers)
+      head = +"#{verb} #{path} HTTP/1.1\r\nHost: localhost\r\n"
+      head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
+      headers.each { |k, v| head << "#{k}: #{v}\r\n" }
+      head << "\r\n"
+      req = Parser.new(1 << 30, 1 << 30).parse((head + body).b, 0)
+      raise ArgumentError, "the request could not be parsed" if req.nil?
+      res = APP.call(req)
+      res.materialize_stream unless res.stream.nil?
+      @response = res
+      res.status
+    end
+  end
+end
+
+# Console helpers (top level, as in Rails).
+def app
+  $rusp_console_app ||= Rusp::ConsoleSession.new
+end
+
+# Writes the sources again and restarts the console on them.
+def reload!
+  puts "Reloading..."
+  exec(*ENV["RUSP_CONSOLE_ARGV"].to_s.split("\u0001"))
+end

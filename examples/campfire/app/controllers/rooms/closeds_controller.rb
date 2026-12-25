@@ -21,7 +21,7 @@ class Rooms::ClosedsController < ApplicationController
     room = Room.create_for(Room::CLOSED, name, current_user, ids)
     html = shared_room_link(room, false)
     room.user_ids.each do |uid|
-      Facet.broadcast(Facet::RailsCompat.gid_param("User", uid.to_i) + ":rooms", "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + html + "</template></turbo-stream>")
+      Rusp.broadcast(Rusp::RailsCompat.gid_param("User", uid.to_i) + ":rooms", "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + html + "</template></turbo-stream>")
     end
     redirect_to "/rooms/" + room.id.to_s
   end
@@ -50,7 +50,7 @@ class Rooms::ClosedsController < ApplicationController
     end
     html = shared_room_link(@room, false)
     @room.user_ids.each do |uid|
-      Facet.broadcast(Facet::RailsCompat.gid_param("User", uid.to_i) + ":rooms", "<turbo-stream action=\"replace\" target=\"" + @room.dom("list") + "\"><template>" + html + "</template></turbo-stream>")
+      Rusp.broadcast(Rusp::RailsCompat.gid_param("User", uid.to_i) + ":rooms", "<turbo-stream action=\"replace\" target=\"" + @room.dom("list") + "\"><template>" + html + "</template></turbo-stream>")
     end
     redirect_to "/rooms/" + @room.id.to_s
   end

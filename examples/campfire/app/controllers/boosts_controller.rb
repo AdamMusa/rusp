@@ -24,7 +24,7 @@ class BoostsController < ApplicationController
       return
     end
     Boosting.unboost!(@message, b)
-    render html: "<turbo-stream action=\"remove\" target=\"boost_" + b.id.to_s + "\"></turbo-stream>", content_type: Facet::TURBO_STREAM_CONTENT_TYPE
+    render html: "<turbo-stream action=\"remove\" target=\"boost_" + b.id.to_s + "\"></turbo-stream>", content_type: Rusp::TURBO_STREAM_CONTENT_TYPE
   end
 
   private

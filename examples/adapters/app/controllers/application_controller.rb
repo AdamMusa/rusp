@@ -1,2 +1,2 @@
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
 end

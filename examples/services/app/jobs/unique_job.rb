@@ -1,4 +1,4 @@
-class UniqueJob < Facet::Job
+class UniqueJob < Rusp::Job
   queue_as :held
   unique_for 60
 

@@ -1,7 +1,7 @@
-# Facet::Parser: framing, pipelining, chunked bodies, limits, smuggling.
-class HttpParserTest < Facet::TestCase
+# Rusp::Parser: framing, pipelining, chunked bodies, limits, smuggling.
+class HttpParserTest < Rusp::TestCase
   def parser(max_header = 8192, max_body = 1024)
-    Facet::Parser.new(max_header, max_body)
+    Rusp::Parser.new(max_header, max_body)
   end
 
   def req(s)

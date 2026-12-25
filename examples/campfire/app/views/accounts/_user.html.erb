@@ -21,7 +21,7 @@
     <% end %>
 
     <% unless user.id == current_user.id %>
-      <%= button_form("/account/users/" + user.id.to_s, img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete " + Facet.escape_html(user.name.to_s) + "</span>", method: "delete", klass: "btn txt-small flex-item-no-shrink btn--negative", data: " data-turbo-confirm=\"Are you sure you want to permanently remove this person from the account? This can’t be undone.\"") %>
+      <%= button_form("/account/users/" + user.id.to_s, img("minus.svg", 20).to_s + "<span class=\"for-screen-reader\">Delete " + Rusp.escape_html(user.name.to_s) + "</span>", method: "delete", klass: "btn txt-small flex-item-no-shrink btn--negative", data: " data-turbo-confirm=\"Are you sure you want to permanently remove this person from the account? This can’t be undone.\"") %>
     <% end %>
   <% end %>
   <% if user.id == current_user.id %>

@@ -7,7 +7,7 @@ class StreamsController < ApplicationController
   def ticker
     n = (params[:n] || 3).to_i
     pause = (params[:pause] || "0.2").to_f
-    sse = Facet::SSE.new(response.stream, event: "tick", retry: 1500)
+    sse = Rusp::SSE.new(response.stream, event: "tick", retry: 1500)
     n.times do |i|
       sse.write({ "n" => i })
       sleep pause
@@ -37,7 +37,7 @@ class StreamsController < ApplicationController
 
   # Broadcasts to "files:feed" as events, until the client leaves.
   def feed
-    sse = Facet::SSE.new(response.stream)
+    sse = Rusp::SSE.new(response.stream)
     sse.comment("subscribed")
     sse.each_message("files:feed", heartbeat: 1) do |payload|
       sse.write(payload, event: "announce")
@@ -45,7 +45,7 @@ class StreamsController < ApplicationController
   end
 
   def announce
-    Facet.broadcast("files:feed", { "msg" => params[:msg].to_s })
+    Rusp.broadcast("files:feed", { "msg" => params[:msg].to_s })
     render plain: "sent"
   end
 

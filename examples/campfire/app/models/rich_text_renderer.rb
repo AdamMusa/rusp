@@ -19,7 +19,7 @@ module RichTextRenderer
   def self.mentioned_user(tag)
     sgid = tag["sgid"].to_s
     return nil if sgid.empty?
-    ref = Facet::RailsCompat.locate_sgid(sgid, "attachable")
+    ref = Rusp::RailsCompat.locate_sgid(sgid, "attachable")
     ref = RichTextRenderer.unverified_user(sgid) if ref.nil?
     return nil if ref.nil? || ref[0].to_s != "User"
     User.find_by(id: ref[1].to_i)
@@ -28,14 +28,14 @@ module RichTextRenderer
   def self.unverified_user(sgid)
     dash = sgid.index("--")
     payload = dash ? sgid[0, dash].to_s : sgid
-    raw = Facet::RailsCompat.decode(payload)
+    raw = Rusp::RailsCompat.decode(payload)
     return nil if raw.nil?
     text = raw.force_encoding(Encoding::BINARY)
     m = text.match(/gid:\/\/[a-z_-]+\/User\/(\d+)/)
     if m.nil?
       inner = text.match(/"message":"([^"]+)"/)
       return nil if inner.nil?
-      d = Facet::RailsCompat.decode(inner[1].to_s)
+      d = Rusp::RailsCompat.decode(inner[1].to_s)
       return nil if d.nil?
       m = d.force_encoding(Encoding::BINARY).match(/gid:\/\/[a-z_-]+\/User\/(\d+)/)
       return nil if m.nil?
@@ -105,7 +105,7 @@ module RichTextRenderer
         next unless ATTRIBUTES.include?(an)
         v = a[1].to_s
         next if (an == "href" || an == "src" || an == "cite") && !RichTextRenderer.safe_url?(v)
-        out << " " << an << "=\"" << Facet.escape_html(v) << "\""
+        out << " " << an << "=\"" << Rusp.escape_html(v) << "\""
       end
       out << ">"
     end
@@ -119,7 +119,7 @@ module RichTextRenderer
   end
 
   def self.escape_text(t)
-    Facet.escape_html(HtmlScan.decode(t))
+    Rusp.escape_html(HtmlScan.decode(t))
   end
 
   URL = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/
@@ -127,18 +127,18 @@ module RichTextRenderer
   # Rails' auto_link on a text run: http(s) URLs become links (target _blank).
   def self.auto_link(t)
     s = HtmlScan.decode(t)
-    return Facet.escape_html(s) unless s.include?("http")
+    return Rusp.escape_html(s) unless s.include?("http")
     out = +""
     rest = s
     while (m = rest.match(URL))
       pre = m.pre_match.to_s
       url = m[0].to_s
-      out << Facet.escape_html(pre)
-      e = Facet.escape_html(url)
+      out << Rusp.escape_html(pre)
+      e = Rusp.escape_html(url)
       out << "<a target=\"_blank\" href=\"" << e << "\">" << e << "</a>"
       rest = m.post_match.to_s
     end
-    out << Facet.escape_html(rest)
+    out << Rusp.escape_html(rest)
     out
   end
 
@@ -147,8 +147,8 @@ module RichTextRenderer
     if ct == MENTION
       u = RichTextRenderer.mentioned_user(tag)
       return "" if u.nil?
-      return "<span class=\"mention\"><a title=\"" + Facet.escape_html(u.title) + "\" class=\"btn avatar\" href=\"/users/" + u.id.to_s +
-             "\"><img src=\"" + Facet.escape_html(u.avatar_path) + "\" width=\"48\" height=\"48\"></a> " + Facet.escape_html(u.name.to_s) + "</span>"
+      return "<span class=\"mention\"><a title=\"" + Rusp.escape_html(u.title) + "\" class=\"btn avatar\" href=\"/users/" + u.id.to_s +
+             "\"><img src=\"" + Rusp.escape_html(u.avatar_path) + "\" width=\"48\" height=\"48\"></a> " + Rusp.escape_html(u.name.to_s) + "</span>"
     end
     return RichTextRenderer.opengraph(tag) if ct == OPENGRAPH
     ""
@@ -182,11 +182,11 @@ module RichTextRenderer
     url = "" unless RichTextRenderer.web_url?(url)
     twitter = url.start_with?("https://pbs.twimg.com/profile_images")
     out = +"\n    <div class=\"og-embed gap " + (twitter ? "og-embed--twitter-avatar" : "") + "\">\n      <div class=\"og-embed__content\">\n        <div class=\"og-embed__title\">\n          "
-    t = Facet.escape_html(RichTextRenderer.truncate(title, 280))
-    out << (href.empty? ? t : "<a href=\"" + Facet.escape_html(href) + "\">" + t + "</a>")
-    out << "\n        </div>\n        <div class=\"og-embed__description\">" << Facet.escape_html(RichTextRenderer.truncate(desc, 560)) << "</div>\n      </div>"
+    t = Rusp.escape_html(RichTextRenderer.truncate(title, 280))
+    out << (href.empty? ? t : "<a href=\"" + Rusp.escape_html(href) + "\">" + t + "</a>")
+    out << "\n        </div>\n        <div class=\"og-embed__description\">" << Rusp.escape_html(RichTextRenderer.truncate(desc, 560)) << "</div>\n      </div>"
     unless url.empty?
-      out << "\n        <div class=\"og-embed__image\">\n          <img src=\"" << Facet.escape_html(url) << "\" class=\"image center\" alt=\"\">\n        </div>"
+      out << "\n        <div class=\"og-embed__image\">\n          <img src=\"" << Rusp.escape_html(url) << "\" class=\"image center\" alt=\"\">\n        </div>"
     end
     out << "\n    </div>\n  "
     out

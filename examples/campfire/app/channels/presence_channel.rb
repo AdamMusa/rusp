@@ -1,4 +1,4 @@
-class PresenceChannel < Facet::Channel
+class PresenceChannel < Rusp::Channel
   def subscribed
     m = RoomChannelSupport.membership(connection[:user_id].to_i, params["room_id"].to_i)
     room = m.nil? ? nil : Room.find_by(id: m.room_id)
@@ -9,7 +9,7 @@ class PresenceChannel < Facet::Channel
     @room_id = room.id.to_i
     stream_from("presence:" + RoomChannelSupport.stream(room))
     m.present
-    Facet.broadcast("user_" + connection[:user_id].to_s + "_reads", { "room_id" => @room_id })
+    Rusp.broadcast("user_" + connection[:user_id].to_s + "_reads", { "room_id" => @room_id })
   end
 
   def unsubscribed

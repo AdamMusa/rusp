@@ -9,19 +9,19 @@ module MessageBroadcasts
 
   # broadcast_create: append to the room, then tell each member the room is active.
   def self.created(room, html)
-    Facet.broadcast(room.stream_name("messages"), MessageBroadcasts.stream_html("append", room.dom("messages"), html))
+    Rusp.broadcast(room.stream_name("messages"), MessageBroadcasts.stream_html("append", room.dom("messages"), html))
     Membership.where(room_id: room.id).pluck(:user_id).each do |uid|
-      Facet.broadcast("user_" + uid.to_s + "_unreads", { "roomId" => room.id.to_i })
+      Rusp.broadcast("user_" + uid.to_s + "_unreads", { "roomId" => room.id.to_i })
     end
   end
 
   def self.replaced_presentation(room, message, presentation_html)
     t = "<turbo-stream action=\"replace\" target=\"presentation_" + message.dom_key + "\" maintain_scroll=\"true\"><template>" + presentation_html + "</template></turbo-stream>"
-    Facet.broadcast(room.stream_name("messages"), t)
+    Rusp.broadcast(room.stream_name("messages"), t)
   end
 
   def self.removed(room, message)
-    Facet.broadcast(room.stream_name("messages"), "<turbo-stream action=\"remove\" target=\"" + message.dom_key + "\"></turbo-stream>")
+    Rusp.broadcast(room.stream_name("messages"), "<turbo-stream action=\"remove\" target=\"" + message.dom_key + "\"></turbo-stream>")
   end
 
   # Bots hear about messages in their direct rooms and messages mentioning them.
@@ -37,7 +37,7 @@ module MessageBroadcasts
 
   # Room::PushMessageJob sends Web Push (VAPID-signed, aes128gcm) to the
   # members involved in everything (or mentioned) who are not looking at the
-  # room. Facet has no Web Push client yet, so nothing is sent: push
+  # room. Rusp has no Web Push client yet, so nothing is sent: push
   # subscriptions are stored and listed, not delivered to.
   def self.push_later(room, message)
     nil

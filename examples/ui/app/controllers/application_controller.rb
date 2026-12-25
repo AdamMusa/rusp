@@ -1,4 +1,4 @@
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   protect_from_forgery
   before_action :set_locale
 

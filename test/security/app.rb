@@ -1,10 +1,10 @@
 # The app test/security_feature_test.rb attacks: one endpoint per class of
 # attack the framework must stop (it is not an example of good code: most
 # actions pass request data straight to the API under test).
-#   bin/facet build test/security/app.rb -o build/security
-require_relative "../../lib/facet"
+#   bin/rusp build test/security/app.rb -o build/security
+require_relative "../../lib/rusp"
 
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
 end
 
 class SecController < ApplicationController
@@ -71,13 +71,13 @@ end
 
 # A cookie-authenticated WebSocket: exactly what a hostile page would
 # like to open in a victim's browser.
-class ApplicationConnection < Facet::CableConnection
+class ApplicationConnection < Rusp::CableConnection
   def connect
     self[:user_id] = session[:user_id].to_s
   end
 end
 
-class EchoChannel < Facet::Channel
+class EchoChannel < Rusp::Channel
   def subscribed
     stream_from "echo"
   end
@@ -96,19 +96,19 @@ end
 
 # The CSP DSL (Rails' content_security_policy), when the test asks for it.
 if ENV["SEC_CSP_DSL"] == "1"
-  Facet.content_security_policy do |p|
+  Rusp.content_security_policy do |p|
     p.default_src :self
     p.img_src :self, :data, "https://cdn.example.com"
     p.object_src :none
     p.script_src :self, :nonce
   end
-  Facet.permissions_policy do |p|
+  Rusp.permissions_policy do |p|
     p.camera :none
     p.geolocation :self
   end
 end
 
-Facet.routes do
+Rusp.routes do
   post "/forms", to: "forms#create"
   cable "/cable"
   get "/ping", to: "sec#ping"
@@ -127,4 +127,4 @@ Facet.routes do
   get "/echo_param", to: "sec#echo_param"
 end
 
-Facet.run
+Rusp.run

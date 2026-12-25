@@ -1,4 +1,4 @@
-# Black-box tests for a compiled Facet binary (the blog example).
+# Black-box tests for a compiled Rusp binary (the blog example).
 # Runs under CRuby: it starts the native server, talks raw HTTP to it, and
 # checks routing, controllers, HTTP edge cases and fault tolerance.
 #
@@ -9,15 +9,15 @@ require "json"
 require "timeout"
 
 BIN = File.expand_path(ARGV.shift || "build/blog")
-PORT = (ENV["FACET_TEST_PORT"] || (7400 + rand(400))).to_i
+PORT = (ENV["RUSP_TEST_PORT"] || (7400 + rand(400))).to_i
 
 module Server
   def self.start(env = {})
-    log = File.open(File.join(Dir.tmpdir, "facet-test-#{PORT}.log"), "w")
+    log = File.open(File.join(Dir.tmpdir, "rusp-test-#{PORT}.log"), "w")
     defaults = {
-      "PORT" => PORT.to_s, "FACET_WORKERS" => "1", "FACET_THREADS" => "2",
-      "FACET_HEADER_TIMEOUT_MS" => "1500", "FACET_KEEPALIVE_TIMEOUT_MS" => "3000",
-      "FACET_MAX_BODY_BYTES" => "65536", "FACET_SHUTDOWN_GRACE_MS" => "3000"
+      "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2",
+      "RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_KEEPALIVE_TIMEOUT_MS" => "3000",
+      "RUSP_MAX_BODY_BYTES" => "65536", "RUSP_SHUTDOWN_GRACE_MS" => "3000"
     }
     pid = Process.spawn(defaults.merge(env), [BIN, BIN], out: log, err: log)
     Timeout.timeout(5) do
@@ -105,7 +105,7 @@ class RoutingAndControllersTest < Minitest::Test
     r = http("GET", "/")
     assert_equal 200, r.status
     assert_match "text/html", r.headers["content-type"]
-    assert_match "<h1>Facet blog</h1>", r.body
+    assert_match "<h1>Rusp blog</h1>", r.body
     assert r.headers["date"], "Date header"
   end
 
@@ -120,7 +120,7 @@ class RoutingAndControllersTest < Minitest::Test
     r = http("GET", "/posts/1")
     assert_equal 200, r.status
     assert_equal 1, JSON.parse(r.body)["id"]
-    assert_equal "show", r.headers["x-facet-action"]
+    assert_equal "show", r.headers["x-rusp-action"]
   end
 
   def test_rescue_from_record_not_found
@@ -406,8 +406,8 @@ end
 class GracefulShutdownTest < Minitest::Test
   def test_sigterm_drains_and_exits_zero
     alt_port = PORT + 1000
-    log = File.join(Dir.tmpdir, "facet-shutdown-#{alt_port}.log")
-    pid = Process.spawn({ "PORT" => alt_port.to_s, "FACET_WORKERS" => "1", "FACET_THREADS" => "2" }, [BIN, BIN], out: log, err: log)
+    log = File.join(Dir.tmpdir, "rusp-shutdown-#{alt_port}.log")
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2" }, [BIN, BIN], out: log, err: log)
     Timeout.timeout(5) do
       begin
         TCPSocket.new("127.0.0.1", alt_port).close

@@ -7,7 +7,7 @@ en:
     messages: "Messages"
     live: "Live"
   home:
-    title: "Facet UI"
+    title: "Rusp UI"
     intro_html: "Everything the view layer of <strong>%{name}</strong> can do."
     contact: "Write to us"
     send_mail: "Send welcome mail"
@@ -41,5 +41,5 @@ en:
     sent: "Mail sent."
     welcome:
       subject: "Welcome, %{name}!"
-      heading: "Hello %{name}, welcome to Facet UI"
+      heading: "Hello %{name}, welcome to Rusp UI"
       visit: "Visit the site"

@@ -1,2 +1,2 @@
-class ApplicationRecord < Facet::Record
+class ApplicationRecord < Rusp::Record
 end

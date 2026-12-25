@@ -14,7 +14,7 @@ class AutocompletableUsersController < ApplicationController
     rel = rel.where("name LIKE ?", "%" + q + "%") unless q.empty?
     @users = rel.ordered.limit(20).to_a
     if request["accept"].to_s.include?("application/json")
-      render json: @users.map { |u| { "name" => Facet.escape_html(u.name.to_s), "value" => u.id.to_i, "avatar_url" => request.base_url.to_s + u.avatar_path, "sgid" => u.attachable_sgid } }
+      render json: @users.map { |u| { "name" => Rusp.escape_html(u.name.to_s), "value" => u.id.to_i, "avatar_url" => request.base_url.to_s + u.avatar_path, "sgid" => u.attachable_sgid } }
     else
       render "autocompletable_users/index", layout: false
     end

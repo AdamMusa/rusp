@@ -263,7 +263,7 @@ module ParityChecks
       "serialize" => Account.find(acc.id).preferences, "inplace_change" => inplace,
       "store" => [back.theme, Account.find(acc.id).settings], "store_changed" => (back.theme = "light"; back.theme_changed?),
       "normalizes" => back.nickname, "normalize_value_for" => Account.normalize_value_for(:nickname, "  A  B "),
-      "encrypted_at_rest" => raw.to_s.start_with?("facet1:") && !raw.to_s.include?("6789"),
+      "encrypted_at_rest" => raw.to_s.start_with?("rusp1:") && !raw.to_s.include?("6789"),
       "decrypted" => back.ssn, "deterministic_query" => Account.where(ssn: "123-45-6789").exists?,
       "encrypted_attribute" => back.encrypted_attribute?(:ssn),
       "attribute_names" => Account.attribute_names.include?("remember_me")
@@ -298,7 +298,7 @@ module ParityChecks
   end
 
   # to_json(include: ...) of relations: what each record's own JSON says,
-  # whichever way the relation writes it (Facet streams most of these
+  # whichever way the relation writes it (Rusp streams most of these
   # straight off the query; the rest go through the records).
   def self.json
     u = uid
@@ -376,9 +376,9 @@ module ParityChecks
   end
 
   def self.json_queries(mine)
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     mine.includes(:author).order(:id).to_json_with(include: :author)
-    Facet::DB.query_count - q0
+    Rusp::DB.query_count - q0
   end
 
   def self.enums
@@ -406,9 +406,9 @@ module ParityChecks
     Profile.create!(author: a, bio: "bio").create_avatar!(url: "pic.png")
     t = Tag.create!(name: "t#{u}")
     p1.tags << t
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     inverse_same = p1.comments.to_a.first.post.equal?(p1)
-    inverse_queries = Facet::DB.query_count - q0
+    inverse_queries = Rusp::DB.query_count - q0
     {
       "scoped_has_many" => a.published_posts.count, "ordered" => a.posts.map(&:title).first == "as1 #{u}",
       "through" => a.comments.count, "has_one_through" => a.avatar.url,
@@ -740,7 +740,7 @@ module ParityChecks
       "not_unique" => (begin; Tag.connection.execute("INSERT INTO accounts (email) VALUES ('nu@x'), ('nu@x')"); "inserted"; rescue ActiveRecord::RecordNotUnique => e; e.class.name; end),
       "unknown_attribute" => (begin; Post.new(nope: 1); "assigned"; rescue ActiveRecord::UnknownAttributeError => e; e.message; end),
       "statement_invalid" => (begin; Post.where("nope = 1").to_a; "ran"; rescue ActiveRecord::StatementInvalid => e; e.class.name; end),
-      "base_is_record" => ActiveRecord::Base == Facet::Record
+      "base_is_record" => ActiveRecord::Base == Rusp::Record
     }
   end
 end
