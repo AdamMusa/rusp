@@ -2512,7 +2512,7 @@ module Rusp
       end
       parents = {} # group -> its parent ("" for a root)
       first = {} # group -> the first declaration naming it (its place)
-      Rusp::SUPERVISED.each { |sp| first[sp.group] = sp.seq unless first.key?(sp.group) }
+      Rusp::SUPERVISED.each { |sp| first[sp.group_name] = sp.seq unless first.key?(sp.group_name) }
       Rusp::GROUP_SETTINGS.each do |st|
         first[st.name] = st.seq unless first.key?(st.name)
         parents[st.name] = st.parent unless st.parent.empty?
@@ -2581,7 +2581,7 @@ module Rusp
       subs = subs.sort_by { |k| first[k].to_i }
       si = 0
       Rusp::SUPERVISED.each_with_index do |sp, i|
-        next unless sp.group == name
+        next unless sp.group_name == name
         while si < subs.size && first[subs[si]].to_i < sp.seq
           add_subgroup(g, subs[si], n, parents, first, beats)
           si += 1
@@ -3389,7 +3389,7 @@ module Rusp
         else
           sp = Rusp::SUPERVISED[app]
           begin
-            sp.block.call(SupervisedChild.new(sp.name, beat, restarts, sp.group, ""))
+            sp.block.call(SupervisedChild.new(sp.name, beat, restarts, sp.group_name, ""))
           rescue => e
             Rusp.log_error(e, "supervised child #{sp.name}")
             code = 1

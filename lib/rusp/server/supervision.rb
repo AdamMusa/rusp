@@ -518,7 +518,7 @@ module Rusp
     attr_reader :name #: String
     attr_reader :restart #: Integer
     attr_reader :shutdown_ms #: Integer
-    attr_reader :group #: String
+    attr_reader :group_name #: String
     attr_reader :heartbeat_ms #: Integer
     attr_reader :block
     attr_reader :seq #: Integer
@@ -530,7 +530,7 @@ module Rusp
       @name = name
       @restart = restart
       @shutdown_ms = shutdown_ms
-      @group = group
+      @group_name = group
       @heartbeat_ms = heartbeat_ms
       @block = block
       @step = step
@@ -587,14 +587,14 @@ module Rusp
 
   # What Rusp.supervisor.start_child answers.
   class ChildRef
-    attr_reader :group #: String
+    attr_reader :group_name #: String
     attr_reader :id #: String
     attr_reader :pid #: Integer
     attr_reader :created #: bool
 
     #: (String, String, Integer, bool) -> void
     def initialize(group, id, pid, created)
-      @group = group
+      @group_name = group
       @id = id
       @pid = pid
       @created = created
@@ -659,7 +659,7 @@ module Rusp
       raise Error, "Rusp.supervision_group #{n}: a dynamic group is one_for_one" if strategy.to_s != "one_for_one"
       raise Error, "Rusp.supervision_group #{n}: the built-in groups are not dynamic" if Supervision::BUILT_IN.include?(n)
       DYNAMIC_GROUPS.each { |d| raise Error, "Rusp.supervision_group #{n}: declared dynamic twice" if d.name == n }
-      SUPERVISED.each { |sp| raise Error, "Rusp.supervision_group #{n}: a dynamic group holds only its dynamic children (#{sp.name})" if sp.group == n }
+      SUPERVISED.each { |sp| raise Error, "Rusp.supervision_group #{n}: a dynamic group holds only its dynamic children (#{sp.name})" if sp.group_name == n }
       DYNAMIC_GROUPS << DynamicTemplate.new(n, max_children.to_i, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i,
                                             (heartbeat.to_f * 1000).to_i, block)
     end
@@ -678,7 +678,7 @@ module Rusp
   class SupervisedChild
     attr_reader :name #: String
     attr_reader :restarts #: Integer
-    attr_reader :group #: String
+    attr_reader :group_name #: String
     attr_reader :arg #: String
 
     #: (String, Integer, Integer, String, String) -> void
@@ -686,7 +686,7 @@ module Rusp
       @name = name
       @beat = beat
       @restarts = restarts
-      @group = group
+      @group_name = group
       @arg = arg
     end
 
@@ -927,7 +927,7 @@ module Rusp
         Native.rusp_close(lfd) if lfd >= 0
         code = 0
         begin
-          sp.block.call(SupervisedChild.new(name, -1, 0, sp.group, ""))
+          sp.block.call(SupervisedChild.new(name, -1, 0, sp.group_name, ""))
         rescue => e
           Rusp.log_error(e, "boot step #{name}")
           code = 1
