@@ -6,8 +6,9 @@ stick: the workloads, the reference implementations, how to run them
 fairly, and how to read the numbers.
 
 Everything lives in `bench/`. The competitor implementations (the C, Go,
-Rust, Bun, Node and Phoenix servers described below) are not part of the
-published repository: they are kept locally in `bench/<name>/` (listed in
+Rust, Bun, Node and Phoenix servers described below) and the Go load
+generators (`loadgen`, `wsload`, `crudload`) are not part of the published
+repository: they are kept locally in `bench/<name>/` (listed in
 `.gitignore`), and `bench/rivals.rb` and `bench/build.sh` find them from any
 checkout. `RUSP_BENCH_RIVALS=/path/to/checkout` points the harnesses at
 another copy.
