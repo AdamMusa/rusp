@@ -505,7 +505,7 @@ pads before freeing them.
   `escape` (the in-place HTML/JSON/integer writers and the streamed-row
   writer against reference escapers, over a stand-in String runtime whose
   every growth moves the buffer). `test/run_all.sh` runs 300,000 inputs per
-  target (`FUZZ_NATIVE_ITERS`); 5,000,000 per target ran clean.
+  target (`FUZZ_NATIVE_ITERS`).
 
 ### Security headers and Content-Security-Policy
 
