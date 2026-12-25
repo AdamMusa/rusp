@@ -427,10 +427,12 @@ end
 ## Caching and downloads
 
 ```ruby
-fresh_when @post                           # weak ETag from class/id/updated_at -> 304
+fresh_when @post                           # weak ETag from class/id/updated_at (+ the build, the session) -> 304
+fresh_when @messages                       # a list: every record; Last-Modified = the newest updated_at
 fresh_when etag: [@post.id, current_user.id], last_modified: @post.updated_at, public: true
 return unless stale?(@post)                # same, as a condition
 expires_in 1.hour.to_i, public: true       # Cache-Control: max-age=3600, public
+expires_in 30.minutes, public: true, stale_while_revalidate: 1.week   # ..., stale-while-revalidate=604800
 expires_now
 
 send_data csv, filename: "report.csv", type: "text/csv"           # attachment by default

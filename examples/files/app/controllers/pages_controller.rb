@@ -26,6 +26,16 @@ class PagesController < ApplicationController
     end
   end
 
+  # The same ETag source for everyone, a body that names the viewer: the
+  # ETag must still differ per session.
+  def viewer_cached
+    reset_session if params[:signout] # signing out
+    session[:who] = params[:who].to_s unless params[:who].to_s.empty?
+    form_authenticity_token # a signed-in page with a form: the session holds a token
+    expires_in 0, stale_while_revalidate: 60, stale_if_error: 300
+    render plain: "hello #{session[:who]}\n" if stale?(etag: "shared-v1")
+  end
+
   def show_cookies
     render json: { signed: cookies.signed[:sig], encrypted: cookies.encrypted[:enc], plain: cookies[:plain] }
   end
