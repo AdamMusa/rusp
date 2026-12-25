@@ -243,7 +243,8 @@ its `_id`. Keys a factory does not declare go through
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
 | `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
-| `facet gems:check [--verbose]` | resolves the Gemfile (vendor/gems, then the local RubyGems install) and reports what Spinel cannot compile in each gem; exit 1 when one is refused or missing ([Gems](#gems)) |
+| `facet gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Facet's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `facet build --report` | the release build, then the code size Facet, the app and each gem add ([Gems](#gems)) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
@@ -336,11 +337,16 @@ than the binary, which does not matter at a prompt.
 
 ## Gems
 
+**Facet supports a gem only if Spinel can compile it into the binary.
+Every other gem is refused. No fallback interpreter, no embedded CRuby,
+no loading at run time, and no C-extension shims.** `facet build` and
+`facet gems:check` refuse a gem that does not compile, naming the file,
+line and construct, and Facet's built-in alternative when there is one.
+
 An app can have a Gemfile. `facet build` resolves it from gems already on
-the machine and compiles the pure-Ruby ones into the binary with the app.
-Many gems' jobs are built into Facet (the table below), so most apps need
-few or none, and many gems cannot be compiled at all: Spinel compiles
-Ruby ahead of time into C, with no interpreter in the binary.
+the machine (or in the Facet checkout) and compiles them into the binary
+with the app. Many gems' jobs are built into Facet (the table below), so
+most apps need few or none.
 
 ```ruby
 # Gemfile
@@ -348,6 +354,7 @@ source "https://rubygems.org"
 
 gem "rainbow", "~> 3.1"
 gem "word_wrap"
+gem "facet-hello"                 # a first-party gem, from Facet's gems/
 gem "my_lib", path: "../my_lib"
 
 group :development, :test do
@@ -358,7 +365,7 @@ end
 ```ruby
 # app code: the Gemfile's gems are already required (as Bundler.require
 # does); a gem's other files, or a dependency, by name:
-require "mustermann/sinatra"
+require "terminal-table"
 puts Rainbow("ready").green
 ```
 
@@ -377,12 +384,19 @@ the Gemfile is the one beside APP.rb.
 resolved, checked or compiled into the binary.
 
 **Resolution.** Each gem is looked up, newest matching version first, in
-`vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its version read from
-its gemspec), then in the local RubyGems install (`gem env gempath`, or
-`FACET_GEM_PATH=dir1:dir2`; `FACET_GEM_PATH=` with nothing uses
-vendor/gems only): `DIR/specifications/NAME-VERSION.gemspec` and
-`DIR/gems/NAME-VERSION/`. A vendored copy wins over an installed one. The
-gemspec is read with regular expressions, never evaluated: its
+this order:
+
+1. `path:` (the directory given);
+2. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
+   version read from its gemspec): an app can pin or patch any gem,
+   first-party ones included;
+3. Facet's first-party gems, `FACET_HOME/gems/NAME/` in the Facet checkout
+   (versioned with Facet itself, so they always match the framework);
+4. the local RubyGems install (`gem env gempath`, or
+   `FACET_GEM_PATH=dir1:dir2`; `FACET_GEM_PATH=` with nothing skips it):
+   `DIR/specifications/NAME-VERSION.gemspec` and `DIR/gems/NAME-VERSION/`.
+
+The gemspec is read with regular expressions, never evaluated: its
 `require_paths`, `extensions` and runtime dependencies, which are
 resolved the same way. Nothing is downloaded: a gem that is not there is
 reported with the command that would install it
@@ -392,56 +406,90 @@ uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
 `packages/`) are not taken from RubyGems: `require` already resolves to
 Spinel's version.
 
+**First-party gems.** What Laravel ships as separate packages becomes a
+Facet gem under `gems/facet-NAME/` in the Facet repository (facet-admin,
+facet-s3, facet-redis, facet-oauth, ... as features move there; today
+`gems/facet-hello` is the example). An app adds `gem "facet-hello"`;
+`facet build` finds it in `FACET_HOME/gems/`, checks and compiles it like
+any other gem. A first-party gem may use Facet's lib: when the Gemfile
+names one, Facet's `lib/` is also a `-I` root, so `require "facet/..."`
+in the gem resolves to the very files the app loads (Spinel loads a file
+once, whichever way it is named).
+
 **How a gem reaches the binary.** Each resolved gem's require paths
 (`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
-in Spinel), so a
-`require "rainbow"` in the app resolves at compile time and the gem's
-Ruby is compiled with the app, type-inferred like the app's own code.
-The generated manifest (`build/main.rb`) requires the Gemfile's gems
-(not their dependencies, not `require: false` ones, not Spinel's own
-libraries) right after Facet. The interpreter `facet server` runs gets
-`$LOAD_PATH` lines instead. Facet's own `lib/` still requires no package;
-only app code does.
+in Spinel), so a `require "rainbow"` in the app resolves at compile time
+and the gem's Ruby is compiled with the app, type-inferred like the app's
+own code. The generated manifest (`build/main.rb`) requires the
+Gemfile's gems (not their dependencies, not `require: false` ones, not
+Spinel's own libraries) right after Facet. The interpreter `facet server`
+runs gets `$LOAD_PATH` lines instead. Facet's own `lib/` still requires
+no package; only app code (and gems) do.
 
-**The compatibility check.** Before compiling, `facet build` (and `facet
-gems:check`, for every group) reads each gem's Ruby: the gem's entry
-file and the files it reaches by literal `require` / `require_relative` /
-`autoload`, plus the gem files the app requires by name. A gem is
-**refused** (the build stops, with the report) for:
+**The check.** Two passes, and Spinel's is the one that counts:
+
+1. *The source scan* (fast, every build): each gem's entry file and the
+   files it reaches by literal `require` / `require_relative` / `autoload`
+   (a literal list's `%w[a b].each { |f| require "x/#{f}" }` included),
+   plus the gem files the app requires by name, read line by line.
+2. *Spinel's verdict*: `facet gems:check` compiles a probe for each
+   Gemfile gem: a one-route app that requires it, with the whole of
+   Facet's lib, as a real app is (a gem can make Spinel refuse a line
+   elsewhere: in Facet's lib or a Spinel package). It is `facet build` in
+   a child process with Spinel's `-c` (Spinel's analysis and C
+   generation, which is where every refusal is; the C compiler's step is
+   left to the real build), about ten seconds per gem. Spinel's refusal
+   lines (`spinel: FILE:LINE: ...`) are put on the gem whose directory
+   holds FILE; one in Facet's lib or a Spinel package is put on the probed
+   gem, saying where it is. Verdicts are cached in
+   `~/.cache/facet/gems/` (or `$XDG_CACHE_HOME/facet/gems`,
+   `FACET_CACHE_DIR`), keyed by the gem, its dependencies' files, the
+   Spinel revision and Facet's lib, so a second check is instant.
+   `--fast` skips this pass. A probe proves what requiring the gem
+   reaches; a method only the app calls is compiled by the build.
+
+`facet build` runs the scan and reads the cached verdicts (it does not
+probe: its own compile is Spinel's verdict on everything), and stops on a
+refusal before compiling. When Spinel refuses the build itself, the
+refusal lines in a gem's files are mapped back to the gem and printed as
+the same report.
+
+A gem is **refused** for:
 
 | Refused | Why |
 |---|---|
-| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API; Facet does not build extensions (Spinel's own packages carry a few, like sqlite3, through its C-extension layer) |
+| a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Facet loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
+| `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
 | `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
 | `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
-| `ObjectSpace` (`each_object`, `count_objects`; `define_finalizer` is fine) | no allocation registry |
+| `ObjectSpace.each_object` and the like (`define_finalizer` and `ObjectSpace::WeakMap` are fine) | no allocation registry |
 | `TracePoint`, `set_trace_func`, `callcc` | need an interpreter loop |
 | refinements (`using`) | scope-keyed dispatch |
 | `include`/`prepend`/`extend` of an expression (`prepend(Module.new { })`), include on a class held in a variable, `Class.new(variable)` | the class graph is fixed at compile time |
 | `require "objspace"` / `"ripper"` / `"coverage"` | CRuby C libraries Spinel does not have |
+| a dependency that is refused | |
 
-and warned about (**check**: it compiles, or not, depending on how it is
-used):
+The scan also lists constructs **to check** (they compile, or not,
+depending on how they are used; Spinel's verdict settles it):
 
 | Check | What happens |
 |---|---|
 | `def method_missing` | dispatched where Spinel knows the receiver's class; a DSL whose calls reach it on receivers it cannot follow raises NoMethodError / NameError |
 | `send` / `public_send` with a computed name | compiles; a name the program never spells raises NoMethodError |
-| `define_method` with a computed name | compiled for a loop over a literal list or a constant table, or a class macro called with literals; refused otherwise |
+| `define_method` with a computed name, or in a method body | compiled for a loop over a literal list or a constant table, or a class macro called with literals; refused otherwise |
 | `class_eval` of an interpolated String or heredoc | compiled only when the interpolations are the loop variable of an enclosing `each` over a literal list |
-| `require` / `autoload` of a computed path (`require "x/#{name}"`), `Kernel#load` | only files compiled in can load; others raise LoadError (require the file literally in the app) |
 | `File.read(... __dir__ ...)` | reads a data file beside the gem at run time: works only where the gem is installed |
 | `obj.extend(Mod)` | compiled when Spinel traces the object to one `.new`, or in an `included` hook |
 
 Block forms (`instance_eval { }`, `class_eval do ... end`),
 `instance_variable_get`/`set` and `const_get` with computed names,
-`method_missing` with a known receiver class and `autoload` (an eager
-require) are not reported: Spinel compiles them. The check is a
-heuristic over source lines; Spinel itself has the last word, and its
-refusals name `file:line` in the gem. When the check is wrong, or to see
-what Spinel says, `FACET_GEMS_FORCE=1 facet build` compiles anyway.
-`facet gems:check --verbose` lists every finding (otherwise six of each
-kind per gem).
+`method_missing` with a known receiver class and literal `autoload` (an
+eager require) are not reported: Spinel compiles them.
+`FACET_GEMS_FORCE=1` lets a build go past the *scan's* refusals (it is a
+heuristic over source lines and can be wrong); C extensions and Spinel's
+refusals always stop it. `facet gems:check --verbose` lists every finding
+(otherwise six of each kind per gem).
 
 **Built in instead.** A gem whose job Facet does gets a note (pure Ruby)
 or the alternative with its refusal (C extension):
@@ -467,31 +515,82 @@ or the alternative with its refusal (C extension):
 | nokogiri | no DOM: Facet::RichText.sanitize for HTML, Spinel's REXML for XML |
 | rails, activerecord, actionpack, activesupport, ... | Facet is the framework |
 
-**Tried on this machine** (Spinel 76523c459, each gem required by a
-single-file app, `facet build app.rb -o build/app`, then `build/app routes`):
+**What each gem adds: `facet build --report`.** The release build, then
+the code size Facet, the app, Spinel's packages, the runtime and each gem
+add:
 
-| Gem | `facet gems:check` | Spinel | Binary |
+```
+$ facet build app.rb -o build/app --report     # shouty, facet-hello, rainbow
+size report for build/app: 2.87 MB (release binary)
+  code by origin, from build/report/app-profile (Spinel --profile: the same program, not stripped) and its symbol map:
+    C with no Ruby file: Spinel's runtime, glue, Facet's C, SQLite    1.41 MB  60.2%
+    Facet (lib/)                                           871.4 KB  36.4%
+    gem rainbow 3.1.1                                       41.9 KB  1.7%
+    app                                                     31.9 KB  1.3%
+    Spinel packages (io)                                     3.8 KB  0.1%
+    gem facet-hello 0.1.0                                     896 B  0.0%
+    gem tinydep 0.3.0                                         576 B  0.0%
+    gem shouty 1.2.0                                            0 B  0.0%
+    code total                                              2.34 MB
+```
+
+(shouty's two one-line methods were inlined into their callers.)
+
+How: the release binary keeps no local symbols (Spinel strips them), so
+`--report` makes a second, `--profile` build of the same program (the
+same C at the same -O2, not stripped; it goes to `build/report/`) and
+reads Spinel's symbol map (`<out>.symbols.json`: each C function and the
+Ruby file and line it was compiled from). Each function's size is the
+distance to the next symbol in `nm -n`, and it is counted for the gem
+whose directory holds its Ruby file (Facet's lib, the app, Spinel's
+packages likewise; C with no Ruby file is the runtime). This is code
+only: data, strings and tables are not attributed, and a method Spinel
+inlined into its caller counts for the caller (a gem's small methods can
+show up as the app's). A build-with/without comparison would catch those
+too but takes one full build per gem; the symbol map is exact for what it
+counts and costs one extra build.
+
+**Time per gem in telemetry.** With telemetry compiled in (a development
+build, or `enabled`, `dashboard` or `prometheus true` in
+config/telemetry.rb; `gems true|false` there, or
+`FACET_GEM_TELEMETRY=1|0`, decides explicitly), `facet build` writes
+`build/gem_telemetry.rb`: for each gem class the manifest loads, a module
+of wrappers prepended on it, timing the gem's public methods (bare
+`super`, the same parameters: plain Ruby, no run-time metaprogramming).
+The outermost call into a gem becomes a `gem NAME` span in the request's
+trace and an observation of the summary metric `facet.gem.duration`
+(ms, tags `gem` and `route`), shown on the dashboard's Metrics page and
+in `GET /facet/metrics` (`facet_gem_duration{gem="rainbow",route="GET /"}`).
+A release build without telemetry, or an app without gems, has no
+wrappers at all. See docs/telemetry-and-dashboard.md.
+
+**Tried on this machine** (Spinel 76523c459; `facet gems:check` with
+its probe, then a single-file app using the gem, `facet build app.rb -o
+build/app`, `build/app routes`):
+
+| Gem | Verdict | Why (file:line as reported) | Binary |
 |---|---|---|---|
-| rainbow 3.1.1 | ok (2 `method_missing` to check) | compiles | right: the same ANSI codes as CRuby |
-| word_wrap 1.0.0 | ok | compiles | right |
-| naturally 2.3.0 | ok | compiles | right |
-| tty-cursor 0.7.1 | ok | compiles | right |
-| terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | ok (a computed require_relative to check) | compiles | right |
-| unicode-display_width 3.2.0 (+ unicode-emoji 4.2.0) | ok (4 computed `autoload`s to check) | compiles | LoadError: unicode-emoji picks its generated file by `RbConfig` at run time |
-| dotenv 3.2.0 | ok | refused: dotenv/rails.rb uses Pathname without `require "pathname"` (strict require; the file is loaded because `defined?(Rails)` is not folded) | (Facet loads .env itself) |
-| tomlrb 2.0.4 | ok | internal compiler error (`DateTime#hour`, a replaced version no call kept reachable) | |
-| rotp 6.4.0 | ok | compiler errors in Spinel's own digest package once compiled with Facet (alone it compiles, then raises RangeError in `<<`) | (Facet::TOTP is built in) |
-| babosa 1.0.4 | ok (5 to check) | refused a line of Facet's own lib/ (a `respond_to?` reader after babosa's conditional defs): a whole-program interaction | |
-| colored2 3.1.2 | refused: include on a class held in a variable (colored2.rb:6) | refused at the same line | |
-| tilt 2.10.0 | refused: `prepend(Module.new ...)` (tilt.rb:28), class_eval of a String variable | refused at tilt.rb:28 | |
-| hashie 5.1.0 | refused: `Class.new(variable)`, mixins of expressions (7 lines) | refused: define_method in a method body reading its locals | |
-| mustermann 3.1.1 | refused: `Class.new(superclass.parser)` (3 lines); define_method in method bodies to check | refused: define_method in a method body reading its locals (translator.rb:69) | |
+| rainbow 3.1.1 | supported | probe compiles; 2 `method_missing` to check | right: the same ANSI codes as CRuby |
+| word_wrap 1.0.0 | supported | probe compiles | right |
+| naturally 2.3.0 | supported | probe compiles | right |
+| tty-cursor 0.7.1 | supported | probe compiles | right |
+| terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | supported | probe compiles; its `%w[...].each { require_relative "./terminal-table/#{f}" }` resolves at compile time | right |
+| facet-hello 0.1.0 (first-party) | supported | probe compiles | right |
+| unicode-display_width 3.2.0 | refused | its dependency unicode-emoji 4.2.0: `autoload` of a computed path (emoji.rb:61, a generated file picked by `RbConfig`): run-time loading | (built with the earlier, warning-only check: LoadError at run time) |
+| rotp 6.4.0 | refused by the build | the probe (requiring it) compiles; a build that calls `ROTP::TOTP#at` is refused in Spinel's own packages/digest/digest.rb:158 ("unsupported equality"), reported as outside the gem's files | (Facet::TOTP is built in) |
+| tomlrb 2.0.4 | refused | Spinel: internal error ("a call names the replaced version UploadedFile#size, which no call kept reachable") once it is compiled with Facet | |
+| dotenv 3.2.0 | refused | Spinel: dotenv/rails.rb:58 uses Pathname without `require "pathname"` (the file loads because `defined?(Rails)` cannot be folded) | (Facet loads .env itself) |
+| babosa 1.0.4 | refused | Spinel: Facet's lib/facet/controller/app.rb:261 (a `respond_to?`-kind reader after babosa's conditional defs), reported against babosa | |
+| colored2 3.1.2 | refused | Spinel and the scan: include on a class held in a variable (colored2.rb:6) | |
+| tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
+| hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
+| mustermann 3.1.1 | refused | the scan: computed require (mustermann.rb:102: pattern types load at run time), `Class.new(superclass.parser)`; Spinel, once `mustermann/sinatra` is required: define_method in a method body (translator.rb:69) | |
 
 So: small, plain gems (string formatting, terminal output, sorting)
-compile and run; gems built on runtime class building, computed requires
-or Rails' metaprogramming do not, and a clean check does not guarantee a
-build (the last word is Spinel's). Try a gem with `facet gems:check`,
-then `facet build`.
+compile and run; gems built on run-time loading, run-time class building
+or Rails' metaprogramming do not. A gem can also be refused because of
+what it does to the whole program (babosa, tomlrb), which only Spinel can
+tell: hence the probe.
 
 ## Testing Facet itself
 

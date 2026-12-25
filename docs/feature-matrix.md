@@ -201,7 +201,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Console | `rails console` | tinker | iex | present | `facet console [ENV] [--sandbox]`: IRB with the app's models on Spinel's interpreter (Fluxpinel) over the app's database; `app.get`, `reload!` |
 | Database tasks | yes | yes | yes | present | migrate, rollback, seed, reset, status, schema |
 | Routes listing | yes | yes | yes | present | |
-| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | a Gemfile resolved from vendor/gems or the local RubyGems install (no fetching), pure-Ruby gems compiled into the binary through Spinel `-I` roots; C extensions and gems built on `eval`/`ObjectSpace`/`binding` are refused, with the built-in alternative; `facet gems:check` ([tooling.md](tooling.md#gems)) |
+| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | Facet supports a gem only if Spinel compiles it into the binary: a Gemfile resolved from vendor/gems, Facet's first-party `gems/` or the local RubyGems install (no fetching); `facet gems:check` scans each gem and probes it with Spinel (refusals by gem, file and line, with the built-in alternative); C extensions and run-time loading refused; `facet build --report` (size per gem); time per gem in telemetry ([tooling.md](tooling.md#gems)) |
 
 ## Deployment
 

@@ -37,7 +37,7 @@ module FacetCLI
   # A resolved gem.
   class GemFound
     attr_accessor :name, :version, :dir, :origin, :spec, :require_paths, :deps, :cext,
-                  :groups, :wanted_by, :autoreq, :bundled, :refused, :checks, :files
+                  :groups, :wanted_by, :autoreq, :bundled, :refused, :checks, :files, :paths, :probe, :spinel
 
     def initialize(name)
       @name = name
@@ -55,6 +55,9 @@ module FacetCLI
       @refused = [""].first(0) # "file:line  what"
       @checks = [""].first(0)
       @files = 0
+      @paths = [""].first(0)  # the gem's files the check reached (instrumented for telemetry)
+      @probe = ""             # Spinel's verdict: "" (not probed), "ok", "refused"
+      @spinel = [""].first(0) # Spinel's refusals: "file:line  message"
     end
   end
 
@@ -167,15 +170,30 @@ module FacetCLI
   $facet_cli_gem_dirs = [""].first(0)
   $facet_cli_gem_rubygems = [""].first(0)
   $facet_cli_gem_rubygems_read = false
+  $facet_cli_gem_found = [GemFound.new("")].first(0) # the build's gems (refusals are mapped back to them)
+  $facet_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for facet build --report)
+  $facet_cli_spinel_rev = ""
+  $facet_cli_facet_print = ""
 
-  # The -I roots of the resolved gems (spinel_compile, websockets_used?).
+  # The -I roots of the resolved gems (websockets_used?'s load graph).
   #: () -> Array[String]
-  def self.gems_include_args
+  def self.gems_include_roots
     out = [""].first(0)
     $facet_cli_gem_dirs.each do |d|
       out << "-I"
       out << d
     end
+    out
+  end
+
+  # Spinel flags of a compile (spinel_compile): the -I roots, plus -c for a
+  # gem probe (C only: Spinel's analysis is where refusals are) and the
+  # extra flags of a report build.
+  #: () -> Array[String]
+  def self.gems_include_args
+    out = gems_include_roots
+    out << "-c" if ENV["FACET_GEMS_PROBE"] == "1"
+    $facet_cli_spinel_extra.each { |a| out << a }
     out
   end
 
@@ -455,7 +473,8 @@ module FacetCLI
     "0"
   end
 
-  # Installed copies of a gem: [version, dir, origin, gemspec file], vendor/gems first.
+  # Installed copies of a gem: [version, dir, origin, gemspec file]: the
+  # app's vendor/gems, then Facet's first-party gems, then RubyGems.
   #: (String, String) -> Array[Array[String]]
   def self.gems_candidates(name, root)
     out = [["", "", "", ""]].first(0)
@@ -469,6 +488,11 @@ module FacetCLI
         spec = Dir.glob(File.join(dir, "*.gemspec")).first.to_s
         out << [gems_strip_platform(base[(name.length + 1)..].to_s), dir, "vendor/gems", spec]
       end
+    end
+    # first-party gems: FACET_HOME/gems/<name>/, versioned with Facet itself
+    fp = File.join(FACET_HOME, "gems", name)
+    if File.directory?(fp)
+      out << [gems_dir_version(fp), fp, "Facet", Dir.glob(File.join(fp, "*.gemspec")).first.to_s]
     end
     gems_rubygems_dirs.each do |gd|
       Dir.glob(File.join(gd, "specifications", name + "-*.gemspec")).sort.each do |spec|
@@ -520,6 +544,16 @@ module FacetCLI
           g.cext = "it ships a compiled library (#{bin.delete_prefix(g.dir + "/")})" if g.cext.empty? && !bin.empty?
         end
       end
+    end
+  end
+
+  # Where a copy comes from, in the order resolution prefers them.
+  #: (String) -> Integer
+  def self.gems_origin_rank(origin)
+    case origin
+    when "vendor/gems" then 0
+    when "Facet" then 1
+    else 2
     end
   end
 
@@ -597,7 +631,7 @@ module FacetCLI
         cands.each do |c|
           next unless gems_satisfies?(c[0].to_s, want)
           better = best[1].empty? ||
-                   (c[2] == "vendor/gems" && best[2] != "vendor/gems") ||
+                   gems_origin_rank(c[2].to_s) < gems_origin_rank(best[2].to_s) ||
                    (c[2] == best[2] && gems_vcmp(c[0].to_s, best[0].to_s) > 0)
           best = c if better
         end
@@ -645,9 +679,31 @@ module FacetCLI
       f = files[i]
       i += 1
       next unless File.file?(f)
+      list = [""].first(0) # the words of a literal list's `each` just above
+      var = ""
+      left = 0
       File.read(f).each_line do |line|
         code = line.lstrip
         next if code.start_with?("#")
+        if (lm = code.match(/%[wi][(\[{<]([^)\]}>]*)[)\]}>]\.each\s*(do|\{)\s*\|\s*(\w+)/))
+          list = lm[1].to_s.split(" ").reject { |x| x.empty? }
+          var = lm[3].to_s
+          left = 3
+        elsif left > 0
+          left -= 1
+          if (rm = code.match(/(require|require_relative)\s*\(?\s*"([^"]*)"/)) && rm[2].to_s.include?("\#{" + var + "}")
+            list.each do |w|
+              feat = rm[2].to_s.gsub("\#{" + var + "}", w)
+              target = if rm[1].to_s == "require_relative"
+                         p = File.expand_path(feat, File.dirname(f))
+                         p.end_with?(".rb") ? p : p + ".rb"
+                       else
+                         gems_feature_file(feat, roots)
+                       end
+              files << target if !target.empty? && File.file?(target) && !files.include?(target)
+            end
+          end
+        end
         code.scan(/(?:\A|[\s;(])(require|require_relative|autoload)\s*\(?\s*(?::\w+\s*,\s*)?["']([^"'#]+)["']/).each do |m|
           kind = m[0].to_s
           feat = m[1].to_s
@@ -696,8 +752,26 @@ module FacetCLI
     out
   end
 
-  #: (String) -> Array[Array[String]]
-  def self.gems_line_findings(raw)
+  # Is a require's argument a path Spinel resolves when it compiles? A
+  # literal; an interpolation of only the loop variable of a literal list
+  # (`%w[a b].each { |f| require "x/#{f}" }`); File.expand_path("lit",
+  # __FILE__ / __dir__) and File.join(__dir__, "lit").
+  #: (String, String) -> bool
+  def self.gems_static_path?(arg, loop_var)
+    lit = arg.match(/\A(["'])([^"']*)\1/)
+    if lit
+      body = lit[2].to_s
+      return true if lit[1] == "'" || !body.include?("\#{")
+      return false if loop_var.empty?
+      return body.gsub("\#{" + loop_var + "}", "").gsub("\#{" + loop_var + ".to_s}", "").include?("\#{") == false
+    end
+    return true if arg.match?(/\AFile\.expand_path\(\s*["'][^"'#]*["']\s*,\s*(__FILE__|__dir__)\s*\)/)
+    return true if arg.match?(/\AFile\.join\(\s*__dir__\s*(,\s*["'][^"'#]*["']\s*)+\)/)
+    false
+  end
+
+  #: (String, String) -> Array[Array[String]]
+  def self.gems_line_findings(raw, loop_var)
     out = [["", ""]].first(0)
     code = gems_strip_strings(raw)
     if code.match?(/\bdef\s+method_missing\b/)
@@ -750,24 +824,24 @@ module FacetCLI
     if code.match?(/(\A|[.\s(])(send|__send__|public_send)\s*\(?\s*[^\s:"'()]/)
       out << ["check", "send with a computed name: compiles; a name the program never spells raises NoMethodError"]
     end
-    if (rq = raw.match(/(\A|[^\w.:@$])(require|require_relative)\b\s*\(?\s*(.*)\z/))
-      arg = rq[3].to_s
+    if (rq = raw.match(/(\A|[^\w.:@$])(require|require_relative|load)\b\s*\(?\s*(.*)\z/))
+      kind = rq[2].to_s
+      arg = rq[3].to_s.strip
       next_ch = arg[0].to_s
-      if !arg.empty? && next_ch != "=" && next_ch != "?" && next_ch != ")" && (!arg.match?(/\A["']/) || arg.match?(/\A"[^"]*#\{/))
-        out << ["check", "#{rq[2]} of a path computed at run time: only files compiled in can load (LoadError otherwise); require the file literally"]
+      if kind == "load" && !arg.match?(/\A(File\.|__dir__|["'][^"']*\.rb["'])/)
+        arg = "" # some other `load` (a DSL's own method), not Kernel#load of a file
+      end
+      if !arg.empty? && next_ch != "=" && next_ch != "?" && next_ch != ")" && next_ch != "," && !gems_static_path?(arg, loop_var)
+        out << ["refused", "#{kind} of a path computed at run time: Facet refuses run-time loading (the binary holds only the files it was compiled with); require the file literally"]
       end
       if arg.match?(/\A["'](objspace|ripper|coverage|continuation|tracer)["']/)
         out << ["refused", "require of a CRuby C library Spinel does not provide"]
       end
     end
     if (al = raw.match(/(\A|[^\w.:@$])autoload\s*\(?\s*[^,]+,\s*(.*)\z/))
-      arg = al[2].to_s
-      if !arg.match?(/\A["']/) || arg.match?(/\A"[^"]*#\{/)
-        out << ["check", "autoload of a path computed at run time: only files compiled in can load (LoadError otherwise)"]
+      unless gems_static_path?(al[2].to_s.strip, loop_var)
+        out << ["refused", "autoload of a path computed at run time: Facet refuses run-time loading"]
       end
-    end
-    if code.match?(/(\A|[^\w.:@$])(Kernel\.)?load\s*\(?\s*(File\.|__dir__)/) || raw.match?(/(\A|[^\w.:@$])load\s*\(?\s*"[^"]*\.rb"/)
-      out << ["check", "Kernel#load of a file at run time: only files compiled in can load"]
     end
     if code.match?(/File\.(read|binread|readlines|foreach|open)\b.*(__dir__|__FILE__)/) || code.match?(/(__dir__|__FILE__).*File\.(read|binread|readlines|foreach|open)\b/)
       out << ["check", "reads a file beside the gem at run time: works only where the gem is installed"]
@@ -822,6 +896,9 @@ module FacetCLI
       heredoc = ""
       in_doc = false
       def_indent = -1 # inside a method body when >= 0 (the def's indentation)
+      loop_var = ""   # the variable of a literal list's `each` just above
+      loop_line = 0
+      owner.paths << f
       n = 0
       File.read(f).each_line do |line|
         n += 1
@@ -850,7 +927,12 @@ module FacetCLI
         elsif def_indent >= 0 && code.match?(/define_method\s*\(?\s*[:"']/)
           owner.checks << "#{rel}:#{n}  define_method in a method body: refused when its block reads the method's locals and a subclass (or another object) may run it"
         end
-        gems_line_findings(code).each do |fd|
+        if (lm = code.match(/(%[wi][(\[{<][^)\]}>]*[)\]}>]|\[[^\]]*\])\.each(_with_index)?\s*(do|\{)\s*\|\s*(\w+)/))
+          loop_var = lm[4].to_s
+          loop_line = n
+        end
+        loop_var = "" if n - loop_line > 3
+        gems_line_findings(code, loop_var).each do |fd|
           entry = "#{rel}:#{n}  #{fd[1]}"
           if fd[0] == "refused"
             owner.refused << entry
@@ -897,9 +979,20 @@ module FacetCLI
 
   # ---- reports ---------------------------------------------------------------------
 
+  # Refused: a C extension or a Spinel refusal always; the source scan's
+  # refusals unless FACET_GEMS_FORCE=1 (the scan is a heuristic, Spinel's
+  # verdict is not).
   #: (FacetCLI::GemFound) -> bool
   def self.gems_blocked?(g)
-    !g.cext.empty? || !g.refused.empty?
+    return true if !g.cext.empty? || !g.spinel.empty?
+    !g.refused.empty? && ENV["FACET_GEMS_FORCE"] != "1"
+  end
+
+  # Where a copy was found, for the report.
+  #: (FacetCLI::GemFound) -> String
+  def self.gems_where(g)
+    return "facet:" + g.dir.delete_prefix(FACET_HOME + "/") if g.origin == "Facet"
+    g.origin == "RubyGems" ? g.dir : g.dir.delete_prefix(Dir.pwd + "/")
   end
 
   # Prints the report of a check; answers whether nothing is refused or missing.
@@ -916,19 +1009,34 @@ module FacetCLI
         say "           note: #{alt}" unless alt.empty?
         next
       end
-      where = g.origin == "RubyGems" ? g.dir : g.dir.delete_prefix(Dir.pwd + "/")
       if !g.cext.empty?
         ok = false
-        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions."
-        say "           #{alt.empty? ? "No built-in Facet alternative; look for a pure-Ruby gem, or bind the C library with Spinel's FFI (docs/FFI.md in Spinel)." : "Built in: " + alt}"
+        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions, and Facet loads nothing at run time."
+        say "           #{alt.empty? ? "No built-in Facet alternative." : "Built in instead: " + alt}"
         next
       end
-      status = g.refused.empty? ? "ok     " : "REFUSED"
-      ok = false unless g.refused.empty?
-      counts = g.refused.empty? && g.checks.empty? ? "" : " -- #{g.refused.length} refused, #{g.checks.length} to check"
-      say "  #{status}  #{label}#{grp}#{via}: #{where} (#{g.files} file#{g.files == 1 ? "" : "s"} scanned)#{counts}"
-      say "           note: Facet already does this job -- #{alt}" unless alt.empty?
+      blocked = gems_blocked?(g)
+      bad_dep = found.find { |d| d.name != g.name && gems_blocked?(d) && gems_depends_on?(found, g, d) }
+      ok = false if blocked || !bad_dep.nil?
+      status = blocked || !bad_dep.nil? ? "REFUSED" : "ok     "
+      verdict = case g.probe
+                when "ok" then "; Spinel's probe compiles it"
+                when "refused" then "; Spinel refuses it"
+                else ""
+                end
+      counts = g.refused.empty? && g.checks.empty? && g.spinel.empty? ? "" : " -- #{g.spinel.length + g.refused.length} refused, #{g.checks.length} to check"
+      say "  #{status}  #{label}#{grp}#{via}: #{gems_where(g)} (#{g.files} file#{g.files == 1 ? "" : "s"} scanned#{verdict})#{counts}"
+      say "           its dependency #{bad_dep.name} is refused" unless bad_dep.nil?
+      if blocked && !alt.empty?
+        say "           built in instead: #{alt}"
+      elsif !alt.empty?
+        say "           note: Facet already does this job -- #{alt}"
+      end
       limit = verbose ? 100000 : 6
+      g.spinel.each_with_index do |r, k|
+        say "           spinel   #{r}" if k < limit
+      end
+      say "           ... #{g.spinel.length - limit} more (facet gems:check --verbose)" if g.spinel.length > limit
       g.refused.each_with_index do |r, k|
         say "           refused  #{r}" if k < limit
       end
@@ -951,7 +1059,258 @@ module FacetCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
-  # `facet gems:check [--verbose]`: every group of the Gemfile. Exits 1
+  # The -I roots of the found gems (Facet's own lib/ too when a first-party
+  # gem is among them: `require "facet/..."` in such a gem resolves to the
+  # files the app already loads).
+  #: (Array[FacetCLI::GemFound]) -> Array[String]
+  def self.gems_roots(found)
+    out = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      g.require_paths.each do |p|
+        d = File.join(g.dir, p)
+        out << d if Dir.exist?(d) && !out.include?(d)
+      end
+    end
+    out << File.join(FACET_HOME, "lib") if found.any? { |g| g.origin == "Facet" }
+    out
+  end
+
+  # ---- Spinel's verdict: probes ----------------------------------------------------
+
+  #: () -> String
+  def self.gems_cache_dir
+    d = ENV["FACET_CACHE_DIR"].to_s
+    if d.empty?
+      x = ENV["XDG_CACHE_HOME"].to_s
+      x = File.join(ENV["HOME"].to_s, ".cache") if x.empty?
+      d = File.join(x, "facet")
+    end
+    File.join(d, "gems")
+  end
+
+  #: (Array[String]) -> String
+  def self.gems_fingerprint(files)
+    s = +""
+    files.each do |f|
+      next unless File.file?(f)
+      s << f << " " << File.size(f).to_s << " " << File.mtime(f).to_f.to_s << "\n"
+    end
+    s
+  end
+
+  # What a probe's verdict depends on besides the gem: the Spinel revision
+  # and Facet's lib/ (whole-program interactions), read once.
+  #: () -> String
+  def self.gems_toolchain_print
+    if $facet_cli_facet_print.empty?
+      $facet_cli_spinel_rev = spinel_revision
+      $facet_cli_facet_print = $facet_cli_spinel_rev + "\n" + gems_fingerprint(Dir.glob(File.join(FACET_HOME, "lib/**/*.rb")).sort)
+    end
+    $facet_cli_facet_print
+  end
+
+  # The probe's cache key: the gem and its dependencies (their files), the toolchain.
+  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound]) -> String
+  def self.gems_probe_key(g, found)
+    s = +"probe 2\n#{g.name} #{g.version} #{g.dir}\n"
+    found.each do |o|
+      next unless o.name == g.name || gems_depends_on?(found, g, o)
+      s << o.name << " " << o.version << " " << o.dir << "\n"
+      s << gems_fingerprint(o.paths)
+    end
+    s << gems_toolchain_print
+    g.name.gsub(/[^\w.-]/, "_") + "-" + g.version + "-" + Facet::Digest::SHA256.hexdigest(s)[0, 16]
+  end
+
+  # Spinel's refusal lines in a compile's output: [file, line, message]
+  # ("" file for an internal error that names none).
+  #: (String) -> Array[Array[String]]
+  def self.gems_spinel_refusals(out)
+    res = [["", "", ""]].first(0)
+    out.each_line do |raw|
+      l = raw.chomp
+      next unless l.start_with?("spinel: ")
+      next if l.include?(": warning: ") || l.match?(/\Aspinel: \d+ refusals?, nothing written/)
+      m = l.match(/\Aspinel: (\/[^:]+):(\d+)(?::\d+)?: (.*)\z/)
+      if m
+        res << [m[1].to_s, m[2].to_s, m[3].to_s]
+      elsif l.match?(/\Aspinel: (internal error|error)/)
+        res << ["", "", l.delete_prefix("spinel: ")]
+      end
+    end
+    res
+  end
+
+  # Puts each refusal on the gem whose files hold it; one outside every
+  # gem (Facet's lib, Spinel's packages) goes to `blame` (the gem whose
+  # probe or build it appeared in), saying where it is. Answers how many
+  # refusals no gem took (blame nil).
+  #: (Array[Array[String]], Array[FacetCLI::GemFound], FacetCLI::GemFound?) -> Integer
+  def self.gems_attribute(refusals, found, blame)
+    loose = 0
+    pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
+    lib = File.join(FACET_HOME, "lib") + "/"
+    refusals.each do |r|
+      file = r[0].to_s
+      owner = nil
+      best = 0
+      found.each do |g|
+        next if g.dir.empty? || g.bundled
+        if file.start_with?(g.dir + "/") && g.dir.length > best
+          best = g.dir.length
+          owner = g
+        end
+      end
+      if owner
+        owner.spinel << "#{file.delete_prefix(owner.dir + "/")}:#{r[1]}  #{r[2]}"
+        owner.probe = "refused"
+        next
+      end
+      where = if file.empty?
+                "the compiler"
+              elsif file.start_with?(lib)
+                "Facet's lib/#{file.delete_prefix(lib)}:#{r[1]}"
+              elsif file.start_with?(pkgs)
+                "Spinel's packages/#{file.delete_prefix(pkgs)}:#{r[1]}"
+              else
+                "#{file}:#{r[1]}"
+              end
+      if blame
+        blame.spinel << "in #{where}, once this gem is compiled in: #{r[2]}"
+        blame.probe = "refused"
+      else
+        loose += 1
+        say "           spinel   #{where}: #{r[2]}"
+      end
+    end
+    loose
+  end
+
+  # Reads a cached probe verdict into the gem; answers whether there was one.
+  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound], String) -> bool
+  def self.gems_probe_cached(g, found, key)
+    path = File.join(gems_cache_dir, key + ".txt")
+    return false unless File.exist?(path)
+    lines = File.read(path).split("\n")
+    return false if lines.empty?
+    if lines[0] == "ok"
+      g.probe = "ok"
+      return true
+    end
+    refusals = [["", "", ""]].first(0)
+    lines[1..].to_a.each do |l|
+      parts = l.split("\t")
+      refusals << [parts[0].to_s, parts[1].to_s, parts[2..].to_a.join("\t")]
+    end
+    g.probe = "refused"
+    gems_attribute(refusals, found, g)
+    true
+  end
+
+  # Spinel's verdict on one gem: a one-route app that requires it (the
+  # whole of Facet's lib with it, as in a real app, since a gem can make
+  # Spinel refuse a line elsewhere), compiled to C by `facet build` in a
+  # child process (`-c`: Spinel's analysis, where every refusal is; the C
+  # compiler's step is the real build's). Cached by gems_probe_key.
+  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound]) -> void
+  def self.gems_probe(g, found)
+    key = gems_probe_key(g, found)
+    return if gems_probe_cached(g, found, key)
+    feature = gems_autorequire_feature(g)
+    if feature.empty?
+      g.checks << "no entry file (lib/#{g.name}.rb) to probe: Spinel compiles what the app requires of it"
+      return
+    end
+    dir = File.join(gems_cache_dir, "probe-" + key)
+    mkdir_p(dir)
+    app = File.join(dir, "app.rb")
+    File.write(app, "# Generated by `facet gems:check`: does Spinel compile #{g.name} #{g.version} with Facet?\n" \
+                    "require_relative #{File.join(FACET_HOME, "lib/facet").dump}\nrequire #{feature.dump}\n\n" \
+                    "class FacetGemProbeController < Facet::Controller\n  def index\n    render plain: \"ok\"\n  end\nend\n\n" \
+                    "Facet.routes do\n  root \"facet_gem_probe#index\"\nend\n\nFacet.run\n")
+    out_c = File.join(dir, "probe.c")
+    File.delete(out_c) if File.exist?(out_c)
+    say "     probing  #{g.name} #{g.version} with Spinel (cached after the first time)"
+    ENV["FACET_GEMS_PROBE"] = "1"
+    ENV["FACET_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
+    ENV["FACET_WEBSOCKETS"] = "1"
+    ENV["FACET_SKIP_SPINEL_CHECK"] = "1"
+    out = capture([File.join(FACET_HOME, "bin/facet"), "build", app, "-o", out_c])
+    ENV.delete("FACET_GEMS_PROBE")
+    ENV.delete("FACET_GEMS_PROBE_DIRS")
+    ok = File.exist?(out_c)
+    File.write(File.join(dir, "probe.log"), out)
+    refusals = gems_spinel_refusals(out)
+    if !ok && refusals.empty?
+      tail = out.split("\n").last(3).join(" / ")
+      refusals << ["", "", "the probe failed without a refusal line: #{tail}"]
+    end
+    cache = +(ok ? "ok\n" : "refused\n")
+    refusals.each { |r| cache << r[0].to_s << "\t" << r[1].to_s << "\t" << r[2].to_s << "\n" }
+    File.write(File.join(gems_cache_dir, key + ".txt"), cache)
+    File.delete(out_c) if ok
+    if ok
+      g.probe = "ok"
+    else
+      g.probe = "refused"
+      gems_attribute(refusals, found, g)
+    end
+  end
+
+  # The feature that loads a gem (`require "x"`), "" when it has no entry file.
+  #: (FacetCLI::GemFound) -> String
+  def self.gems_autorequire_feature(g)
+    return g.autoreq unless g.autoreq.empty? || g.autoreq == "-"
+    e = gems_entry_file(g)
+    return "" if e.empty?
+    g.require_paths.each do |p|
+      r = File.join(g.dir, p) + "/"
+      return e.delete_prefix(r).delete_suffix(".rb") if e.start_with?(r)
+    end
+    ""
+  end
+
+  # spinel_compile's run of Spinel: as system(), but when the build has
+  # gems its output is read too, and a refusal in a gem's file is reported
+  # against that gem (with Facet's alternative when there is one).
+  #: (Array[String]) -> bool
+  def self.gems_spinel_system(argv)
+    return system(*argv) if $facet_cli_gem_found.empty?
+    o = argv.index("-o")
+    out_path = o ? argv[o + 1].to_s : ""
+    buf = +""
+    IO.popen(argv, err: [:child, :out]) do |io|
+      io.each_line do |l|
+        $stdout.print(l)
+        $stdout.flush
+        buf << l
+      end
+    end
+    return true if !out_path.empty? && File.exist?(out_path)
+    refusals = gems_spinel_refusals(buf)
+    unless refusals.empty?
+      found = $facet_cli_gem_found
+      found.each { |g| g.spinel.clear }
+      say ""
+      say "        gems  Spinel refused the build:"
+      loose = gems_attribute(refusals, found, nil)
+      found.each do |g|
+        next if g.spinel.empty?
+        alt = GEM_ALTERNATIVES[g.name].to_s
+        say "  REFUSED  #{g.name} #{g.version}: #{gems_where(g)}"
+        g.spinel.each { |r| say "           spinel   #{r}" }
+        say "           built in instead: #{alt}" unless alt.empty?
+      end
+      if loose > 0
+        say "           (#{loose} refusal#{loose == 1 ? "" : "s"} outside the gems' files: a gem can cause one in Facet's lib or a Spinel package; `facet gems:check` probes each gem alone)"
+      end
+    end
+    false
+  end
+
+  # `facet gems:check [--verbose] [--fast]`: every group of the Gemfile;
+  # each Gemfile gem is probed with Spinel (cached) unless --fast. Exits 1
   # when a gem is refused or missing.
   #: (Array[String]) -> void
   def self.gems_check_command(args)
@@ -963,28 +1322,64 @@ module FacetCLI
     notes = [""].first(0)
     found = gems_resolve(root, decls, ["*"], errors, notes)
     gems_scan(found, gems_app_sources(root))
+    fast = args.include?("--fast")
+    unless fast
+      found.each do |g|
+        next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
+        if found.any? { |d| !d.cext.empty? && gems_depends_on?(found, g, d) }
+          next # a dependency is a C extension: refused already
+        end
+        gems_probe(g, found)
+      end
+    end
     n = decls.count { |d| !d.name.empty? }
     dev = decls.count { |d| !d.name.empty? && !d.groups.include?("default") }
     deps = found.count { |g| g.wanted_by != "Gemfile" }
     say "Gemfile: #{n} gem#{n == 1 ? "" : "s"}, #{deps} dependenc#{deps == 1 ? "y" : "ies"}#{dev > 0 ? "; #{dev} only in other groups (development, test): not compiled into the release binary" : ""}"
     ok = gems_report(found, errors, notes, args.include?("--verbose") || args.include?("-v"))
     if ok
-      say "All gems can be compiled (as far as this check can tell: Spinel's own refusals name file:line)."
+      say fast ? "No refusals found by the source scan (--fast: Spinel was not asked; a gem passes only when Spinel compiles it)." : "All gems compile with Spinel."
     else
-      say "Some gems cannot be compiled into the binary (above). `facet build` stops on these; FACET_GEMS_FORCE=1 tries anyway."
+      say "Facet supports a gem only if Spinel can compile it into the binary: the gems above are refused."
       exit(1)
     end
   end
 
+  # Does gem g (transitively) depend on gem d?
+  #: (Array[FacetCLI::GemFound], FacetCLI::GemFound, FacetCLI::GemFound) -> bool
+  def self.gems_depends_on?(found, g, d)
+    seen = [g.name]
+    i = 0
+    while i < seen.length
+      cur = found.find { |x| x.name == seen[i] }
+      i += 1
+      next if cur.nil?
+      cur.deps.each do |dep|
+        n = dep[0].to_s
+        return true if n == d.name
+        seen << n unless seen.include?(n)
+      end
+    end
+    false
+  end
+
   # Called by build / build_single: resolves the Gemfile in root for the
-  # build's groups, runs the check (stopping the build on a refusal unless
-  # FACET_GEMS_FORCE=1), sets the -I roots, and answers the manifest lines
-  # (the default group's requires; $LOAD_PATH lines for the interpreter).
+  # build's groups, runs the source scan and reads cached probe verdicts
+  # (the build's own compile is Spinel's verdict on the rest), stops on a
+  # refusal, sets the -I roots, and answers the manifest lines: the
+  # Gemfile gems' requires ($LOAD_PATH lines for the interpreter) and, when
+  # telemetry wants it, build/gem_telemetry.rb.
   # mode: "app", "test", "runner". A release build takes the default and
   # :production groups, a development build :development, `facet test` :test too.
   #: (String, String, bool, bool) -> String
   def self.gems_prepare(root, mode, dev, compile)
     $facet_cli_gem_dirs = [""].first(0)
+    $facet_cli_gem_found = [GemFound.new("")].first(0)
+    probe_dirs = ENV["FACET_GEMS_PROBE_DIRS"].to_s
+    if ENV["FACET_GEMS_PROBE"] == "1"
+      probe_dirs.split("\n").each { |d| $facet_cli_gem_dirs << d unless d.empty? }
+      return ""
+    end
     gemfile = File.join(root, "Gemfile")
     return "" unless File.exist?(gemfile)
     groups = ["default"]
@@ -996,15 +1391,17 @@ module FacetCLI
     notes = [""].first(0)
     found = gems_resolve(root, decls, groups, errors, notes)
     gems_scan(found, gems_app_sources(root))
-    blocked = !errors.empty? || found.any? { |g| gems_blocked?(g) }
-    if blocked
+    found.each do |g|
+      next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
+      gems_probe_cached(g, found, gems_probe_key(g, found))
+    end
+    if !errors.empty? || found.any? { |g| gems_blocked?(g) }
       say "        gems  the Gemfile's gems (#{groups.join(", ")}) cannot all be compiled:"
       gems_report(found, errors, notes, false)
-      if ENV["FACET_GEMS_FORCE"] == "1"
-        say "        gems  FACET_GEMS_FORCE=1: compiling anyway"
-      else
-        die("gems refused (above); fix the Gemfile, or FACET_GEMS_FORCE=1 to let Spinel try (`facet gems:check --verbose` for every finding)")
-      end
+      die("gems refused (above): Facet supports a gem only if Spinel can compile it into the binary (`facet gems:check --verbose` for every finding)")
+    end
+    if ENV["FACET_GEMS_FORCE"] == "1" && found.any? { |g| !g.refused.empty? }
+      say "        gems  FACET_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands"
     end
     lines = +"# gems (Gemfile, groups: #{groups.join(", ")})\n"
     names = [""].first(0)
@@ -1012,21 +1409,330 @@ module FacetCLI
       next if g.dir.empty? && !g.bundled
       names << (g.bundled ? g.name : "#{g.name} #{g.version}")
       next if g.bundled
-      g.require_paths.each do |p|
-        d = File.join(g.dir, p)
-        next unless Dir.exist?(d)
-        $facet_cli_gem_dirs << d unless $facet_cli_gem_dirs.include?(d)
-        lines << "$LOAD_PATH.unshift(#{d.dump})\n" unless compile
-      end
+      $facet_cli_gem_found << g
       unless g.checks.empty?
         say "     warning  #{g.name}: #{g.checks.length} construct#{g.checks.length == 1 ? "" : "s"} Spinel may not follow (facet gems:check)"
       end
+    end
+    gems_roots(found).each do |d|
+      $facet_cli_gem_dirs << d
+      lines << "$LOAD_PATH.unshift(#{d.dump})\n" unless compile
     end
     found.each do |g|
       r = gems_autorequire(g)
       lines << "require #{r.dump}\n" unless r.empty?
     end
+    lines << gems_telemetry(root, found, mode, dev)
     say "        gems  #{names.join(", ")}" unless names.empty?
     lines
+  end
+
+  # ---- facet build --report ------------------------------------------------------
+
+  # `facet build [APP.rb [-o OUT]] --report`: the release build, then the
+  # size each part of the program adds. Method: Spinel's --profile build of
+  # the same program (same C, -O2, not stripped: the release binary keeps
+  # no local symbols) and its symbol map (C function -> Ruby file); each
+  # function's size is the distance to the next symbol in `nm -n`. Code
+  # Spinel inlined into a caller counts for the caller; data and strings
+  # are not attributed.
+  #: (Array[String]) -> void
+  def self.gems_build_report(argv)
+    args = argv.reject { |a| a == "--report" }
+    out = ""
+    src = ""
+    if args[1].to_s.end_with?(".rb")
+      o = args.index("-o")
+      out = build_single(args[1].to_s, o ? args[o + 1].to_s : "")
+      src = out + ".main.rb"
+    else
+      out = build
+      src = "build/main.rb"
+    end
+    dir = File.join(File.dirname(src), "report")
+    mkdir_p(dir)
+    prof = File.join(dir, File.basename(out) + "-profile")
+    say "      report  profile build (unstripped, for symbol sizes) -> #{prof}"
+    $facet_cli_spinel_extra = ["--profile"]
+    ok = spinel_compile(src, prof, false)
+    $facet_cli_spinel_extra = [""].first(0)
+    die("the profile build failed (above)") unless ok
+    map = prof + ".symbols.json"
+    die("Spinel wrote no symbol map (#{map})") unless File.exist?(map)
+    say gems_size_table(out, prof, map, $facet_cli_gem_found)
+  end
+
+  # The report's table (see gems_build_report).
+  #: (String, String, String, Array[FacetCLI::GemFound]) -> String
+  def self.gems_size_table(out, prof, map, found)
+    files = {} # C symbol -> Ruby file
+    prefixes = {} # "sp_Presenter_" -> a Ruby file of that class
+    File.read(map).each_line do |line|
+      m = line.match(/"c":"([^"]+)".*?"ruby":"([^"]*)".*?"file":"([^"]*)"/)
+      next if m.nil?
+      files[m[1].to_s] = m[3].to_s
+      cls = m[2].to_s.split(/[#.]/).first.to_s.split("::").last.to_s
+      prefixes["sp_" + cls + "_"] = m[3].to_s unless cls.empty?
+    end
+    syms = [["", ""]].first(0) # [address hex, name]
+    capture(["nm", "-n", prof]).each_line do |line|
+      m = line.chomp.match(/\A([0-9a-f]+) [tT] _?(\S+)\z/)
+      syms << [m[1].to_s, m[2].to_s] if m
+    end
+    groups = [""].first(0)
+    sizes = [0].first(0)
+    pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
+    lib = File.join(FACET_HOME, "lib") + "/"
+    total = 0
+    syms.each_with_index do |sy, k|
+      nxt = syms[k + 1]
+      next if nxt.nil?
+      size = nxt[0].to_s.to_i(16) - sy[0].to_s.to_i(16)
+      next if size <= 0
+      name = sy[1].to_s
+      file = files[name].to_s
+      if file.empty? && name.start_with?("sp_")
+        prefixes.each { |pre, f| file = f if file.empty? && name.start_with?(pre) }
+      end
+      group = "C with no Ruby file: Spinel's runtime, glue, Facet's C, SQLite"
+      unless file.empty?
+        group = "app"
+        group = "Facet (lib/)" if file.start_with?(lib)
+        group = "Spinel packages (" + file.delete_prefix(pkgs).split("/").first.to_s + ")" if file.start_with?(pkgs)
+        best = 0
+        found.each do |g|
+          if !g.dir.empty? && file.start_with?(g.dir + "/") && g.dir.length > best
+            best = g.dir.length
+            group = "gem #{g.name} #{g.version}"
+          end
+        end
+      end
+      i = groups.index(group)
+      if i.nil?
+        groups << group
+        sizes << size
+      else
+        sizes[i] += size
+      end
+      total += size
+    end
+    t = +"size report for #{out}: #{gems_bytes(File.size(out))} (release binary)\n"
+    t << "  code by origin, from #{prof} (Spinel --profile: the same program, not stripped) and its symbol map:\n"
+    order = (0...groups.length).to_a.sort { |a, b| sizes[b] <=> sizes[a] }
+    found.each do |g|
+      label = "gem #{g.name} #{g.version}"
+      next if groups.include?(label)
+      groups << label
+      sizes << 0
+      order << groups.length - 1
+    end
+    order.each do |i|
+      pct = total > 0 ? (sizes[i] * 1000 / total) / 10.0 : 0.0
+      t << "    #{groups[i].ljust(52)} #{gems_bytes(sizes[i]).rjust(10)}  #{pct}%\n"
+    end
+    t << "    #{"code total".ljust(52)} #{gems_bytes(total).rjust(10)}\n"
+    t << "  (inlined code counts for its caller: a gem's small methods can show as the app's; the rest of the binary is data, strings and tables)\n"
+    t
+  end
+
+  #: (Integer) -> String
+  def self.gems_bytes(n)
+    return "#{n} B" if n < 1024
+    return "#{(n / 1024.0).round(1)} KB" if n < 1024 * 1024
+    "#{(n / 1024.0 / 1024.0).round(2)} MB"
+  end
+
+  # ---- telemetry: time per gem -----------------------------------------------------
+
+  # Is per-gem time compiled in? `gems true|false` in config/telemetry.rb,
+  # else FACET_GEM_TELEMETRY=1/0, else when the build has telemetry on
+  # (a development build, or `enabled`, `dashboard` or `prometheus true`).
+  #: (String, bool) -> bool
+  def self.gems_telemetry_wanted?(mode, dev)
+    e = ENV["FACET_GEM_TELEMETRY"].to_s
+    cfg = File.exist?("config/telemetry.rb") ? telemetry_config[0] : { "gems" => "" }
+    return cfg["gems"] == "true" if cfg["gems"].to_s != ""
+    return e == "1" unless e.empty?
+    return false if mode != "app"
+    dev || cfg["enabled"] == "true" || cfg["dashboard"] == "true" || cfg["prometheus"] == "true"
+  end
+
+  # build/gem_telemetry.rb: a wrapper module per instrumented class,
+  # prepended, whose methods time the gem's own (bare `super`, the same
+  # parameters) -- plain Ruby, no metaprogramming at run time. Covered:
+  # public instance methods of the gem's classes and singleton methods
+  # (`def self.x`, `class << self`) of its classes and modules, in the files
+  # its entry file loads, for gems the manifest requires. Not covered:
+  # instance methods of modules (mixins), methods Ruby calls by itself
+  # (to_s, ==, each, ...), operators, setters, and signatures this reader
+  # cannot copy safely (a default naming a constant, `...`, several lines).
+  # Answers the manifest line ("" when nothing is instrumented).
+  #: (String, Array[FacetCLI::GemFound], String, bool) -> String
+  def self.gems_telemetry(root, found, mode, dev)
+    return "" unless gems_telemetry_wanted?(mode, dev)
+    roots = gems_roots(found)
+    entries = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty? || gems_autorequire(g).empty?
+      e = gems_entry_file(g)
+      entries << e unless e.empty?
+    end
+    return "" if entries.empty?
+    names = [""].first(0)
+    code = +""
+    k = 0
+    gems_reachable(entries, roots).each do |f|
+      owner = found.find { |g| !g.dir.empty? && f.start_with?(g.dir + "/") }
+      next if owner.nil?
+      gi = names.index(owner.name)
+      if gi.nil?
+        names << owner.name
+        gi = names.length - 1
+      end
+      gems_methods_of(f).each do |cls|
+        # cls: [class name, "class"/"module", "i"/"s", "sig\nsig..."]
+        sigs = cls[3].to_s.split("\n").reject { |x| x.empty? }
+        next if sigs.empty?
+        k += 1
+        mod = "FacetGemTm#{k}"
+        code << "module #{mod}\n"
+        sigs.each do |sig|
+          code << "  def #{sig}\n    facet_gem_t__ = Facet::GemTelemetry.enter(#{gi})\n    begin\n      super\n" \
+                  "    ensure\n      Facet::GemTelemetry.leave(#{gi}, facet_gem_t__)\n    end\n  end\n\n"
+        end
+        code << "end\n"
+        if cls[2] == "i"
+          code << "#{cls[0]}.prepend(#{mod})\n\n"
+        else
+          code << "class << #{cls[0]}\n  prepend #{mod}\nend\n\n"
+        end
+      end
+    end
+    return "" if k == 0
+    head = +"# Generated by `facet build` (cli/gems.rb): time per gem for telemetry. Do not edit.\n"
+    head << "require_relative #{File.join(FACET_HOME, "lib/facet").dump}\n" # (a single-file app loads it after its gems)
+    head << "require_relative #{File.join(FACET_HOME, "lib/facet/telemetry/gems").dump}\n"
+    head << "Facet::GemTelemetry.setup([#{names.map { |n| n.dump }.join(", ")}])\n\n"
+    mkdir_p(File.join(root, "build"))
+    path = File.join(root, "build", "gem_telemetry.rb")
+    File.write(path, head + code)
+    say "   telemetry  time per gem: #{k} class#{k == 1 ? "" : "es"} of #{names.join(", ")} instrumented (build/gem_telemetry.rb)"
+    "require_relative #{path.dump}\n"
+  end
+
+  GEMS_TM_SKIP = %w[new allocate initialize method_missing respond_to_missing? respond_to? to_s inspect hash eql? equal? coerce to_str to_ary
+                    to_a to_h to_hash to_proc to_i to_f to_sym each initialize_copy initialize_dup initialize_clone included
+                    extended inherited prepended method_added freeze dup clone class instance_of? is_a? kind_of? frozen? nil?
+                    send public_send __send__ object_id instance_variable_get instance_variable_set]
+
+  # The classes and modules of one file with the methods telemetry wraps:
+  # [name, kind, "i" (instance) or "s" (singleton), signatures joined by
+  # "\n"]. Read by indentation: a class/module at the top level starts in
+  # column 0, a nested one deeper, and its `end` is at its own column.
+  #: (String) -> Array[Array[String]]
+  def self.gems_methods_of(file)
+    out = [["", "", "", ""]].first(0)
+    stack = [["", "", "", ""]].first(0) # [indent, kind ("class"/"module"/"sclass"/"skip"), full name, visibility]
+    seen = [""].first(0)                # "Name i meth" already taken (a second def of a name drops both)
+    dups = [""].first(0)
+    defs = [["", "", ""]].first(0)      # [class name, "i"/"s", sig] in order
+    kinds = [["", ""]].first(0)         # [class name, kind]
+    def_indent = -1
+    heredoc = ""
+    File.read(file).each_line do |line|
+      if !heredoc.empty?
+        heredoc = "" if line.strip == heredoc
+        next
+      end
+      break if line.start_with?("__END__")
+      code = gen_strip_comment(line.chomp)
+      next if code.strip.empty?
+      hm = code.match(/<<[~-]?(["']?)([A-Z_][A-Z0-9_]*)\1/)
+      heredoc = hm[2].to_s if hm && !code.match?(/\w\s*<<\s*[A-Z]/)
+      indent = code.length - code.lstrip.length
+      st = code.strip
+      if def_indent >= 0
+        def_indent = -1 if indent <= def_indent && st.match?(/\Aend\b/)
+        next
+      end
+      top = stack.last
+      if !top.nil? && indent == top[0].to_i && st.match?(/\A(end\b|[}\])])/)
+        stack.pop
+        next
+      end
+      if (cm = st.match(/\A(class|module)\s+(::)?([A-Z][\w:]*)\s*(<\s*[\w:]+\s*)?\z/))
+        parent_ok = top.nil? ? indent == 0 : (indent > top[0].to_i && top[1] != "skip" && top[1] != "sclass")
+        name = cm[3].to_s
+        name = top[2].to_s + "::" + name if !top.nil? && cm[2].to_s.empty? && parent_ok
+        stack << [indent.to_s, parent_ok ? cm[1].to_s : "skip", name, "public"]
+        kinds << [name, cm[1].to_s] if parent_ok && kinds.none? { |x| x[0] == name }
+        next
+      end
+      if st.match?(/\Aclass\s*<<\s*self\z/)
+        stack << [indent.to_s, top.nil? || top[1] == "skip" ? "skip" : "sclass", top.nil? ? "" : top[2].to_s, "public"]
+        next
+      end
+      if st.match?(/\A(class|module)\b/) || st.match?(/\A(if|unless|while|until|case|begin)\b/) || st.match?(/\b(do|\{)\s*(\|[^|]*\|)?\z/)
+        # some other block: whatever it holds is not a plain definition
+        stack << [indent.to_s, "skip", "", "public"] unless st.match?(/\bend\z/)
+        next
+      end
+      next if top.nil? || top[1] == "skip"
+      if st.match?(/\A(private|protected|public)\z/)
+        top[3] = st
+        next
+      end
+      if st.match?(/\Amodule_function\b/)
+        top[1] = "skip" # module functions: copies on both sides, not wrapped
+        next
+      end
+      dm = st.match(/\A(private\s+|protected\s+|public\s+)?def\s+(self\.)?([a-z_]\w*[?!]?)(.*)\z/)
+      if st.start_with?("def ") && dm.nil?
+        def_indent = indent unless st.match?(/\bend\z/) || st.match?(/\)\s*=[^=~]|\A\s*def\s+[\w.?!]+\s+=\s/)
+        next
+      end
+      next if dm.nil?
+      vis = dm[1].to_s.strip
+      vis = top[3].to_s if vis.empty?
+      single = !dm[2].to_s.empty? || top[1] == "sclass"
+      meth = dm[3].to_s
+      rest = dm[4].to_s
+      endless = rest.match?(/\A(\([^)]*\))?\s*=[^=~]/) || rest.match?(/\A\s+=\s/)
+      oneline = rest.match?(/;\s*end\z/) || rest.match?(/\bend\z/)
+      def_indent = indent unless endless || oneline
+      next if vis != "public" && !single
+      next if GEMS_TM_SKIP.include?(meth)
+      next if !single && top[1] != "class" # instance methods of modules are mixins: not wrapped
+      params = ""
+      if rest.start_with?("(")
+        inner = gen_balanced(rest, 0)
+        next unless rest.start_with?("(" + inner + ")")
+        params = "(" + inner + ")"
+      elsif !rest.strip.empty? && !rest.strip.start_with?(";") && !endless
+        next # `def m a, b` without parentheses
+      end
+      next if params.include?("...") || gems_strip_strings(params).match?(/=\s*[^,)]*[A-Z]/)
+      key = "#{top[2]} #{single ? "s" : "i"} #{meth}"
+      if seen.include?(key)
+        dups << key
+        next
+      end
+      seen << key
+      defs << [top[2].to_s, single ? "s" : "i", meth + params]
+    end
+    kinds.each do |kn|
+      ["i", "s"].each do |side|
+        next if side == "i" && kn[1] != "class"
+        sigs = [""].first(0)
+        defs.each do |d|
+          next unless d[0] == kn[0] && d[1] == side
+          meth = d[2].to_s[/\A[\w?!]+/].to_s
+          next if dups.include?("#{kn[0]} #{side} #{meth}")
+          sigs << d[2].to_s
+        end
+        out << [kn[0], kn[1], side, sigs.join("\n")] unless sigs.empty?
+      end
+    end
+    out
   end
 end

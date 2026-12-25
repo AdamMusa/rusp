@@ -3255,7 +3255,7 @@ module FacetCLI
   # [settings, events, metrics]: settings by name; metrics as
   # [kind, name, event, measurement, tags (comma list), unit, description].
   def self.telemetry_config
-    cfg = { "enabled" => "", "sample_rate" => "", "slow_ms" => "", "dashboard" => "", "prometheus" => "",
+    cfg = { "enabled" => "", "sample_rate" => "", "slow_ms" => "", "dashboard" => "", "prometheus" => "", "gems" => "",
             "console" => "", "otlp" => "", "otlp_service" => "", "otlp_every" => "" }
     events = [""]
     events.pop
@@ -3269,7 +3269,7 @@ module FacetCLI
       line = raw.strip
       next if line.empty? || line.start_with?("#") || line == "end" || line.match?(/\AFacet\.telemetry\s*(do|\{)\s*\z/)
       line = line.sub(/\s+#[^"']*\z/, "")
-      if (mm = line.match(/\A(enabled|dashboard|prometheus)\s+(true|false)\z/))
+      if (mm = line.match(/\A(enabled|dashboard|prometheus|gems)\s+(true|false)\z/))
         cfg[mm[1].to_s] = mm[2].to_s
       elsif (mm = line.match(/\A(sample_rate|slow_ms)\s+([\d.]+)\z/))
         cfg[mm[1].to_s] = mm[2].to_s
@@ -4821,7 +4821,7 @@ module FacetCLI
     # without the event loop's WebSocket paths: FACET_WEBSOCKETS=false
     # folds them away (~270 KB of a hello app's 2.6 MB).
     argv << "-D" << "FACET_WEBSOCKETS=false" unless websockets_used?(src)
-    system(*argv)
+    gems_spinel_system(argv) # system(*argv); maps a refusal in a gem's file to the gem (cli/gems.rb)
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
@@ -4829,7 +4829,7 @@ module FacetCLI
   # `cable "/path"` (or `x.cable("/path")`). When in doubt: yes.
   def self.websockets_used?(src)
     return true if ENV["FACET_WEBSOCKETS"] == "1"
-    out = capture([SPINEL, src, "--dump-load-graph"] + gems_include_args)
+    out = capture([SPINEL, src, "--dump-load-graph"] + gems_include_roots)
     files = out.scan(/^file \d+ (.+)$/).flatten
     return true if files.empty?
     files.each do |f|
@@ -5479,7 +5479,7 @@ module FacetCLI
                   "  integration_test NAME         test/integration;  system_test NAME: test/system\n\n" \
                   "Field types: string text integer float boolean datetime references",
     "destroy" => "facet destroy KIND NAME   (alias: d)\n\nRemoves what `facet generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test.\nRoll the migration back first if it was applied (facet db:rollback).",
-    "build" => "facet build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
+    "build" => "facet build [--report]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\n--report: then the code size Facet, the app and each gem add (docs/tooling.md#gems).",
     "server" => "facet server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with FACET_ENV=development: request logs, exception pages, .env.\nPORT, HOST, FACET_WORKERS etc. are read from the environment.",
     "test" => "facet test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
     "routes" => "facet routes\n\nBuilds the app and lists every route.",
@@ -5504,7 +5504,7 @@ module FacetCLI
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Facet.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
     "doctor" => "facet doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
-    "gems:check" => "facet gems:check [--verbose]\n\nResolves the Gemfile (vendor/gems first, then the local RubyGems install;\nnothing is fetched) and reports, per gem, what Spinel cannot compile: C\nextensions (with Facet's built-in alternative), eval of a String, ObjectSpace,\nbinding, computed mixins (refused), and method_missing, computed send /\ndefine_method / require (to check). Exits 1 when a gem is refused or missing.\n`facet build` runs the same check first (FACET_GEMS_FORCE=1 compiles anyway).\nSee docs/tooling.md#gems.",
+    "gems:check" => "facet gems:check [--verbose] [--fast]\n\nFacet supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Facet's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `facet build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "facet version\n\nPrints Facet's version and the Spinel revision it was verified with."
   }
 
@@ -5724,6 +5724,7 @@ module FacetCLI
         facet destroy KIND NAME                     undo a generator
         facet build                                 compile to bin/<app> (release, whole program)
         facet build APP.rb [-o OUT]                 compile a single-file app (default build/APP)
+        facet build --report                        build, then the size Facet, the app and each gem add
         facet server                                build incrementally and run (development)
         facet test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
         facet routes                                list routes
@@ -5735,7 +5736,7 @@ module FacetCLI
         facet down [--secret S] | facet up          maintenance mode (503 page, bypass secret)
         facet features [ :enable NAME [SCOPE] ]     feature flags
         facet openapi                               the API's OpenAPI document (Facet.openapi)
-        facet gems:check [--verbose]                what of the Gemfile's gems Spinel can compile
+        facet gems:check [--verbose] [--fast]       which of the Gemfile's gems Spinel compiles (and why not)
         facet doctor                                check the toolchain and the app
         facet help COMMAND | facet COMMAND --help   details
 
@@ -5782,6 +5783,7 @@ module FacetCLI
       return destroy_admin(argv[2].to_s) if argv[1].to_s == "admin"
       destroy(argv[1].to_s, argv[2].to_s, argv[3..].to_a)
     when "build"
+      return gems_build_report(argv) if argv.include?("--report") # size per gem (cli/gems.rb)
       if argv[1].to_s.end_with?(".rb")
         o = argv.index("-o")
         build_single(argv[1].to_s, o ? argv[o + 1].to_s : "")

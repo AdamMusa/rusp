@@ -15,6 +15,7 @@ the dashboard reads and merges all of them.
 - [Events and handlers](#events-and-handlers)
 - [Metrics (`config/telemetry.rb`)](#metrics-configtelemetryrb)
 - [Tracing](#tracing)
+- [Time per gem](#time-per-gem)
 - [The dashboard](#the-dashboard)
 - [Jobs](#jobs)
 - [Exporters: Prometheus, console, OpenTelemetry](#exporters)
@@ -92,6 +93,7 @@ Facet.telemetry do
   prometheus true              # GET /facet/metrics
   console every: 10            # summary line on stderr (worker 0)
   otlp "http://127.0.0.1:4318", service: "shop", every: 10
+  gems true                    # time per gem (default: when telemetry is compiled in)
 
   event "orders.placed"
   counter      "orders.count",   event: "orders.placed", tags: [:plan]
@@ -162,6 +164,65 @@ written while a request is being served carries it (`[id]` in text logs,
 request logging is on.
 
 Each process keeps its newest 48 sampled traces and 32 error/slow ones.
+
+## Time per gem
+
+An app with gems (a Gemfile, [tooling.md](tooling.md#gems)) can see how
+much of each request is spent in each gem's code, so a slowdown can be
+traced to a gem:
+
+* a span `gem NAME` in the request's trace (the Traces page's waterfall),
+  for the outermost call into the gem (its calls into itself are not
+  counted again);
+* the summary metric `facet.gem.duration` (milliseconds, tags `gem` and
+  `route`): count, sum, p50/p95/p99 and max per gem and route on the
+  dashboard's Metrics page (the app metrics table), and in
+  `GET /facet/metrics`:
+
+  ```
+  # TYPE facet_gem_duration summary
+  facet_gem_duration{gem="rainbow",route="GET /posts/:id",quantile="0.5"} 0.012
+  facet_gem_duration_sum{gem="rainbow",route="GET /posts/:id"} 0.84
+  facet_gem_duration_count{gem="rainbow",route="GET /posts/:id"} 61
+  ```
+
+  (outside a request, in a job or a cable message, `route` is `-`).
+
+How: `facet build` generates `build/gem_telemetry.rb`. For every class
+of a gem that the manifest loads, a module of wrappers is prepended on
+it, one per public method (instance methods of the gem's classes,
+singleton methods of its classes and modules), each with the method's own
+parameters and a bare `super`:
+
+```ruby
+module FacetGemTm8
+  def red
+    facet_gem_t__ = Facet::GemTelemetry.enter(2)
+    begin
+      super
+    ensure
+      Facet::GemTelemetry.leave(2, facet_gem_t__)
+    end
+  end
+end
+Rainbow::Presenter.prepend(FacetGemTm8)
+```
+
+Plain Ruby, generated at build time: nothing is looked up or defined at
+run time (`lib/facet/telemetry/gems.rb` has the two counters). Off, a
+wrapper is one global read; on, the outermost call costs two clock reads,
+a span and one metric observation (`facet_tm_metric`, as for the app's
+metrics). Not wrapped: instance methods of modules (mixins), methods Ruby
+calls by itself (`to_s`, `==`, `each`, `initialize`, `new`, ...),
+operators, setters, `module_function`s, and methods whose signature the
+generator cannot copy safely (a default naming a constant, `...`, several
+lines); time in those counts for the wrapped method that called them.
+
+When: in builds with telemetry compiled in (development builds; `enabled
+true`, `dashboard true` or `prometheus true`). `gems true` / `gems false`
+in `config/telemetry.rb` (or `FACET_GEM_TELEMETRY=1` / `0`) decides
+explicitly. A release build without telemetry, or an app without gems,
+has no wrappers: zero cost.
 
 ## The dashboard
 
