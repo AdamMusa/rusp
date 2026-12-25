@@ -4,7 +4,7 @@
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums
              associations collections singular nested sti delegated scopes default_scope callbacks validations
-             errors_api transactions locking dependents strict_readonly schema exceptions json sites]
+             errors_api transactions locking dependents strict_readonly schema exceptions json sites mixed_timestamps]
 
   def self.run(name)
     case name
@@ -15,6 +15,7 @@ module ParityChecks
     when "persistence" then persistence
     when "bulk" then bulk
     when "record_api" then record_api
+    when "mixed_timestamps" then mixed_timestamps
     when "attributes" then attributes
     when "secure" then secure
     when "enums" then enums
@@ -216,6 +217,27 @@ module ParityChecks
       "returning" => r3.first["name"], "timestamps" => !Tag.find(r1.rows[1][0]).created_at.nil?,
       "insert_all!" => dup
     }
+  end
+
+  # Rows stored to the second (older data) next to rows with fractions
+  # (another program's, and today's): they read, order and compare together.
+  def self.mixed_timestamps
+    u = uid
+    a = author("Mixed #{u}")
+    old = post(a, "old #{u}")
+    frac = post(a, "frac #{u}")
+    fresh = post(a, "fresh #{u}")
+    ids = [old.id, frac.id, fresh.id]
+    Post.where(id: old.id).update_all(updated_at: "2026-01-01 10:00:00")
+    Post.where(id: frac.id).update_all(updated_at: "2026-01-01 10:00:00.250000")
+    o = Post.find(old.id)
+    r = Post.find(frac.id)
+    versions = [o.cache_version.to_s, r.cache_version.to_s, Post.find(fresh.id).cache_version.to_s.length]
+    order = Post.where(id: ids).order(:updated_at).pluck(:id) == ids
+    newer = Post.where(id: ids).where("updated_at > ?", "2026-01-01 10:00:00").order(:id).pluck(:id) == [frac.id, fresh.id]
+    o.update!(views: 9)
+    resaved = Post.find(old.id).cache_version.to_s > r.cache_version.to_s && Post.where(id: ids).order(updated_at: :desc).first.id == old.id
+    { "versions" => versions, "order" => order, "newer" => newer, "resaved" => resaved }
   end
 
   def self.record_api

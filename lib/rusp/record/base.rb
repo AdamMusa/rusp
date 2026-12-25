@@ -2559,8 +2559,17 @@ module Rusp
     def cache_version
       u = read_attribute("updated_at")
       return nil if u.nil?
-      digits = u.to_s.gsub(/[^0-9]/, "")
-      digits.length >= 20 ? digits[0, 20].to_s : digits + "0" * (20 - digits.length)
+      s = u.to_s
+      out = String.new(capacity: 20)
+      i = 0
+      n = s.bytesize
+      while i < n && out.bytesize < 20
+        c = s.getbyte(i).to_i
+        out << c if c >= 48 && c <= 57
+        i += 1
+      end
+      out << 48 while out.bytesize < 20
+      out
     end
 
     def cache_key_with_version

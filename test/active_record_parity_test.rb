@@ -236,6 +236,14 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
   end
 
+  def test_mixed_timestamp_precision
+    r = check("mixed_timestamps")
+    assert_equal ["20260101100000000000", "20260101100000250000", 20], r["versions"], "a value stored to the second reads as .000000"
+    assert r["order"], "rows to the second and with fractions sort together"
+    assert r["newer"], "and compare against a bound value"
+    assert r["resaved"], "an old row saved again gets a microsecond timestamp, newest of all"
+  end
+
   def test_record_api
     r = check("record_api")
     assert r["attributes"]
