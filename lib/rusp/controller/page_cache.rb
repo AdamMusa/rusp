@@ -27,7 +27,7 @@
 # token is sent but not kept: it belongs to one viewer, whatever the key.
 #
 # The gzip form is made once per entry and sent to clients that accept it.
-# Memory is bounded (RUSP_PAGE_CACHE_MB, default 64 MiB per process; 0
+# Memory is bounded (RUSP_PAGE_CACHE_MB, default 16 MiB per process; 0
 # turns the cache off): the oldest entries go first.
 module Rusp
   class PageEntry
@@ -61,7 +61,7 @@ module Rusp
       b = $rusp_page_cache_budget
       return b if b >= 0
       e = ENV["RUSP_PAGE_CACHE_MB"].to_s
-      b = e.empty? ? 64 * 1024 * 1024 : e.to_i * 1024 * 1024
+      b = e.empty? ? 16 * 1024 * 1024 : e.to_i * 1024 * 1024
       $rusp_page_cache_budget = b
       b
     end
