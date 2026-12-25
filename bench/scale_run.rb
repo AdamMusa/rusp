@@ -311,7 +311,15 @@ def connect_all(mode, n, watch_holder, extra = [])
   end
   secs = Time.now - t0
   conn = ready.values.sum { |l| l[/connected=(\d+)/, 1].to_i }
-  failed = ready.values.sum { |l| l[/failed=(\d+)/, 1].to_i } + (clients.size - ready.size) * per
+  failed = ready.values.sum { |l| l[/failed=(\d+)/, 1].to_i }
+  # A client not done by the deadline: what it reported so far counts as
+  # connected, the rest of its share as not connected.
+  clients.each do |c|
+    next if ready[c]
+    got = progress[c].to_i
+    conn += got
+    failed += [per - got, 0].max
+  end
   t99 ||= secs
   [clients, watch, { connected: conn, failed: failed, connect_s: secs.round(2), connect_rate: (conn / secs).round,
                      connect99_s: t99.round(2), connect_rate99: (n * 0.99 / t99).round }]
