@@ -34,6 +34,9 @@
 # (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
 # Facet's TLS 1.3 client (facet/tls), the server's certificate verified
 # against the system trust store (SSL_CERT_FILE to use another).
+# HTTP APIs: "ses", "postmark", "resend", "sendgrid", "mailgun"
+# (facet/mailer/delivery_api; `Facet.mail_delivery :postmark, ...` in
+# config/app.rb compiles the provider in and makes it the default).
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
 
@@ -41,6 +44,7 @@ module Facet
   MAILER_DEFAULTS = {}
   DELIVERIES = []
   $facet_mail_host = ""
+  $facet_mail_delivery = "log" # FACET_MAIL_DELIVERY wins; Facet.mail_delivery (facet/mailer/delivery_api) sets it
 
   class Message
     attr_reader :from, :to, :subject, :body, :content_type, :html_body, :text_body, :cc, :bcc, :reply_to,
@@ -298,7 +302,7 @@ module Facet
 
     def self.deliver(msg)
       tm = $facet_telemetry ? Telemetry.mail_start(msg.subject.to_s) : -2 # telemetry hook: mail span
-      mode = ENV["FACET_MAIL_DELIVERY"] || "log"
+      mode = ENV["FACET_MAIL_DELIVERY"] || $facet_mail_delivery
       case mode
       when "test"
         DELIVERIES << msg
@@ -308,10 +312,19 @@ module Facet
         File.write("tmp/mails/#{Time.now.to_i}-#{SecureRandom.hex(4)}.eml", msg.to_rfc822)
       when "smtp"
         smtp(msg)
+      when "ses", "postmark", "resend", "sendgrid", "mailgun"
+        Mailer.deliver_api(mode, msg) # HTTP APIs (facet/mailer/delivery_api)
       else
         Facet.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
       end
       Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
+    end
+
+    # Redefined by facet/mailer/delivery_api, which `facet build` compiles in
+    # when config/app.rb names Facet.mail_delivery.
+    #: (String, Facet::Message) -> void
+    def self.deliver_api(mode, msg)
+      raise Error, "mail delivery #{mode} is not compiled in: add `Facet.mail_delivery :#{mode}` to config/app.rb"
     end
 
     def self.smtp(msg)

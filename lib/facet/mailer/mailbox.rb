@@ -448,6 +448,22 @@ module Facet
     end
   end
 
+  # config/app.rb: Facet.mailbox_ingress :mailgun (also :postmark, :sendgrid;
+  # :relay is always mounted). `facet build` compiles each named provider's
+  # webhook (facet/mailer/ingress/<name>) and the router mounts it.
+  def self.mailbox_ingress(name)
+    n = name.to_s
+    unless %w[relay mailgun postmark sendgrid].include?(n)
+      raise ArgumentError, "Facet.mailbox_ingress: :relay, :mailgun, :postmark or :sendgrid"
+    end
+    $facet_mailbox = true
+    return nil if n == "relay"
+    cur = $facet_mailbox_ingress
+    cur = "," if cur.empty?
+    $facet_mailbox_ingress = cur + n + "," unless cur.include?("," + n + ",")
+    nil
+  end
+
   # [kind ("re", "address", "all"), Regexp source / address, mailbox class name]
   MAILBOX_ROUTES = [["", "", ""]]
   MAILBOX_ROUTES.pop
@@ -491,15 +507,20 @@ module Facet
   class MailboxRelayController < Controller
     skip_forgery_protection
 
-    def create
+    # HTTP Basic `actionmailbox` / FACET_MAILBOX_PASSWORD (Rails' ingress
+    # password), compared as digests in constant time; asks for credentials
+    # and answers false when they do not match.
+    def facet_ingress_password_ok?
       pw = ENV["FACET_MAILBOX_PASSWORD"].to_s
       cred = http_basic_credentials
       ok = !pw.empty? && !cred.nil? && Facet.secure_compare(Digest::SHA256.hexdigest(cred[0]), Digest::SHA256.hexdigest("actionmailbox")) &&
            Facet.secure_compare(Digest::SHA256.hexdigest(cred[1]), Digest::SHA256.hexdigest(pw))
-      unless ok
-        request_http_basic_authentication("Facet Mailbox")
-        return
-      end
+      request_http_basic_authentication("Facet Mailbox") unless ok
+      ok
+    end
+
+    def create
+      return unless facet_ingress_password_ok?
       raw = request.body
       if raw.empty?
         render plain: "empty message\n", status: :unprocessable_entity

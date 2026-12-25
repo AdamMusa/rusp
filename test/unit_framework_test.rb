@@ -31,6 +31,8 @@ main << "require_relative #{File.join(ROOT, "lib/facet/storage/image").dump}\n" 
 main << "require_relative #{File.join(ROOT, "lib/facet/auth/totp").dump}\n" # test/unit/auth_test.rb
 main << "require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}\n" # (Facet::S3 uses it)
 main << "require_relative #{File.join(ROOT, "lib/facet/storage/s3").dump}\n" # test/unit/storage_test.rb
+main << "require_relative #{File.join(ROOT, "lib/facet/net/sigv4").dump}\n" # test/unit/integrations_test.rb
+main << "require_relative #{File.join(ROOT, "lib/facet/support/webhook_verify").dump}\n" # test/unit/integrations_test.rb
 Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""

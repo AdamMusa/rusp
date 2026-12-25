@@ -1,0 +1,39 @@
+# Amazon SES (API v2): POST /v2/email/outbound-emails with the raw RFC 822
+# message (attachments and both parts as Facet built them), signed with
+# AWS Signature Version 4 for the service "ses". Recipients (Bcc included,
+# which the raw message does not carry) go in Destination.
+#
+#   Facet.mail_delivery :ses, region: "eu-west-1", configuration_set: "transactional"
+#   AWS_REGION (or AWS_DEFAULT_REGION), AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+#   AWS_SESSION_TOKEN (temporary credentials), SES_ENDPOINT (default
+#   https://email.<region>.amazonaws.com)
+require_relative "../../net/sigv4"
+
+module Facet
+  module MailAPI
+    def self.ses(msg)
+      region = MailAPI.setting("region", ["SES_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"], "us-east-1")
+      access = MailAPI.required("access_key_id", ["AWS_ACCESS_KEY_ID"], "SES")
+      secret = MailAPI.required("secret_access_key", ["AWS_SECRET_ACCESS_KEY"], "SES")
+      token = MailAPI.setting("session_token", ["AWS_SESSION_TOKEN"], "")
+      base = MailAPI.base("SES_ENDPOINT", "https://email.#{region}.amazonaws.com", "SES")
+      m = base.match(%r{\A(https?)://([^/]+)})
+      raise Error, "SES: bad endpoint #{base}" if m.nil?
+      host = m[2].to_s
+      path = "/v2/email/outbound-emails"
+      body = +"{\"FromEmailAddress\":#{MailAPI.j(msg.from)},\"Destination\":{\"ToAddresses\":#{MailAPI.emails_json(msg.to)}"
+      body << ",\"CcAddresses\":#{MailAPI.emails_json(msg.cc)}" unless msg.cc.to_s.strip.empty?
+      body << ",\"BccAddresses\":#{MailAPI.emails_json(msg.bcc)}" unless msg.bcc.to_s.strip.empty?
+      body << "},\"Content\":{\"Raw\":{\"Data\":#{MailAPI.j(Base64.strict_encode64(msg.to_rfc822.b))}}}"
+      cs = MailAPI.setting("configuration_set", ["SES_CONFIGURATION_SET"], "")
+      body << ",\"ConfigurationSetName\":#{MailAPI.j(cs)}" unless cs.empty?
+      body << "}"
+      h = Params.table
+      h["content-type"] = "application/json"
+      auth = SigV4.sign("POST", host, path, "", h, body, "ses", region, access, secret, token)
+      h["authorization"] = auth
+      MailAPI.post("SES", base + path, body, h)
+      nil
+    end
+  end
+end
