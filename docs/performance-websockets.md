@@ -346,6 +346,98 @@ at 19.3 µs per message niced and 94.8k at 9.75 µs not. Run the harness
 from a foreground shell (or `nice -n 0`); the Spinel side is reported
 separately.
 
+## Round 4 (2026-12-25): measuring, batches, no boxed identity, two security fixes
+
+**Measuring.** `bench/ws_rounds.rb` runs the throughput cells of
+`ws_run.rb` with every server once per round, the server order rotated
+from round to round, and reports medians of msg/s, p50, p99, CPU time
+and the instructions and cycles retired per message, summed per process
+over the server's tree (`bench/bin/pidstat`, `proc_pid_rusage`, kernel
+included). Per process: an on-demand worker that exits during a cell is
+left out instead of subtracted (round 3's negative CPU cells). `RUSPS`
+compares builds or environments in the same rounds; the rivals run as
+written, each on its own port. Every number below comes from it, at nice
+0, under the benchmark lock, on a machine shared with other work (load
+average 7-22).
+
+**Where an echo goes.** A `sample` of the worker under the 64-client
+echo: 83% of its samples are in `sendto`, `read` and `kevent`; the scanner,
+the Hash the action receives, the JSON of the reply and the rest of
+Rusp's code are the other 17%, spread over twenty functions, none above
+2%. The fan-out profile before this round had two Rusp costs worth
+fixing (below); after them it is `sendto` and nothing else.
+
+**A pass's broadcasts as one shared batch.** A socket that already
+shared a broadcast frame and got a second one in the same pass used to
+copy the first into a buffer of its own and append the second: with 64
+broadcasts in flight and 1,000 subscribers, a copy of every frame per
+socket. Now it points at the concatenation of the two, built once for
+all the sockets that shared the first (and frozen, like the frames), so
+the whole run still leaves in one `write_all` at the end of the pass.
+Batches stop at 32 KB.
+
+**No boxed String identity on the delivery path.** Spinel compiles a
+String `equal?` to a call into its polymorphic runtime, and
+`d.out.equal?(f)` in `ws_send_shared` also allocated a String handle per
+socket (an attribute read boxed for the call). The idle-buffer tests are
+length tests now (an own buffer is never left empty between calls), the
+shared-frame test reads the frame into a local first, and the
+per-identifier frame table of `cable_deliver` is a typed String table,
+so the frame stays unboxed in the per-subscriber loop. `Hub.each_record`
+reads a record's head in C (`facet_hub_head`): two Strings per record
+instead of six.
+
+Instructions per delivery, master against this round, same rounds
+(3 x 5 s, medians):
+
+| | master | Round 4 | Bun | C |
+|---|--:|--:|--:|--:|
+| fan-out to 100 | 7,699 | 7,496 | 6,980 | 7,387 |
+| fan-out to 1,000 | 6,905 | 6,415 | 6,280 | 6,183 |
+| fan-out to 1,000, 64 in flight | 2,008 | 1,539 | 1,933 | 1,503 |
+| fan-out to 10,000 | 6,580 | 5,707 | 6,315 | 6,900 |
+| echo, 64 clients (per message) | 56,097 | 53,605 | 50,209 | 46,487 |
+
+**Security (from the audit).** `ws_read` copied a partial frame whole
+into a buffer and back out on every read, so a 1 MiB frame trickled in
+small segments cost quadratic CPU (1 MB in 256-byte segments: 0.65 s of
+server CPU). While a frame is incomplete (`ws_frame_need` reads its
+declared length from the header) the new bytes are now appended to the
+socket's own `inbuf` and the frame is parsed once it is all there (under
+0.2 s). And a WebSocket that was not waiting to write was never closed,
+however long it stayed silent: `RUSP_WS_IDLE_TIMEOUT_MS` (default 60 s,
+0 = off) sends a protocol ping to a socket silent for half the period (a
+client answers with a pong, which counts as traffic) and closes it when
+the whole period passes. Neither touches the echo or fan-out path: the
+first runs only for a socket that already holds a partial frame, the
+second in the once-a-second sweep. Tests:
+`test_a_large_frame_trickled_in_small_pieces_costs_linear_time`,
+`test_an_idle_websocket_is_pinged_then_closed`
+(`test/security_feature_test.rb`).
+
+**Placement: the biggest lever, not in this round.** All of a server's
+WebSockets go to one worker while it has fewer than 16,384 (elastic
+workers), which is what makes the fan-out cheap; it also makes every
+echo cell a single-core cell against Go, Rust, C and Phoenix, which use
+every core. Spreading the sockets over workers (measured with
+`RUSP_ELASTIC=0` and 2, 4 or 8 workers, 2 rounds, load 12-20):
+
+| | one worker | 2 workers | 4 workers | 8 workers |
+|---|--:|--:|--:|--:|
+| echo, 64 clients, msg/s | 52-84k | 71-83k | 96-98k | 58-85k |
+| echo, 64 clients, p99 | 4.0-17.9 ms | 3.4-6.5 ms | 2.5-2.9 ms | 8.2-8.4 ms |
+| fan-out to 1,000, deliveries/s | 343-494k | 430-440k | 412-481k | 518-563k |
+| CPU per delivery, fan-out to 1,000 | 1.67 µs | 1.72-1.74 µs | 1.91-1.93 µs | 1.98-2.00 µs |
+
+Four workers bring the echo to 96-98k msg/s (C 109k, Go 99k, Rust 91k,
+Bun 89k in the run above) and cut its p99 by two to six, keep the
+fan-out's throughput, and cost 15-20% more CPU per delivery (each
+broadcast wakes the other workers). The sockets
+of the echo cell connect before there is any load, so the elastic
+controller cannot learn this from saturation; and the workers past the
+first are started on demand. This is the owner of `elastic.rb`'s call;
+the numbers are here for it.
+
 ## What still loses, and why
 
 As of round 3 (2026-12-24):
