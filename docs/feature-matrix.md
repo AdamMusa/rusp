@@ -214,7 +214,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Console | `rails console` | tinker | iex | present | `rusp console [ENV] [--sandbox]`: IRB with the app's models on Spinel's interpreter (Fluxpinel) over the app's database; `app.get`, `reload!` |
 | Database tasks | yes | yes | yes | present | migrate, rollback, seed, reset, status, schema |
 | Routes listing | yes | yes | yes | present | |
-| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | Rusp supports a gem only if Spinel compiles it into the binary: a Gemfile resolved from vendor/gems or the local RubyGems install (no fetching); first-party gems (`gem "rusp-x"`) are integrations, loaded by their manifest; `rusp gems:check` scans each gem and probes it with Spinel (refusals by gem, file and line, with the built-in alternative); C extensions and run-time loading refused; `rusp build --report` (size per gem and integration); time per gem and integration in telemetry ([tooling.md](tooling.md#gems)) |
+| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | Rusp supports a gem only if Spinel compiles it into the binary: a Gemfile resolved from vendor/gems or the local RubyGems install (no fetching); first-party gems (`gem "rusp_x"`) are integrations, loaded by their manifest; `rusp gems:check` scans each gem and probes it with Spinel (refusals by gem, file and line, with the built-in alternative); C extensions and run-time loading refused; `rusp build --report` (size per gem and integration); time per gem and integration in telemetry ([tooling.md](tooling.md#gems)) |
 
 ## Deployment
 
@@ -235,7 +235,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Incoming webhook verification *new* | no (gem per provider) | package (spatie webhook-client) | lib | present | `Rusp::Webhook.verify_stripe` (multiple v1, tolerance), `verify_github` (X-Hub-Signature-256), `verify_hmac` (algorithm, hex/base64, prefix, signed timestamp); constant-time |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
-| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/rusp/integrations/<name>/` and first-party gems `gems/rusp-<name>/` (manifest, README, tests); compiled in only when the app names them (code or Gemfile); core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
+| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/rusp/integrations/<name>/` and first-party gems `gems/rusp_<name>/` (manifest, README, tests); compiled in only when the app names them (code or Gemfile); core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
 | Redis client *new* | redis gem | `Redis` facade (phpredis/predis) | Redix | present | `Rusp::Redis`/`Rusp.redis`: RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect; Rusp's own sockets and TLS, fuzzed parser |
 
 ## Counts

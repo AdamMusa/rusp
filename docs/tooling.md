@@ -499,7 +499,7 @@ source "https://rubygems.org"
 
 gem "rainbow", "~> 3.1"
 gem "word_wrap"
-gem "rusp-hello"                 # a first-party gem: an integration (gems/rusp-hello)
+gem "rusp_hello"                 # a first-party gem: an integration (gems/rusp_hello)
 gem "my_lib", path: "../my_lib"
 
 group :development, :test do
@@ -532,7 +532,7 @@ resolved, checked or compiled into the binary.
 this order:
 
 1. `path:` (the directory given);
-2. a first-party gem, `rusp-NAME`, is an integration and resolves as one
+2. a first-party gem, `rusp_NAME`, is an integration and resolves as one
    (below);
 3. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
    version read from its gemspec): an app can pin or patch any gem;
@@ -551,16 +551,16 @@ uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
 Spinel's version.
 
 **First-party gems are integrations.** A feature packaged on its own
-becomes a Rusp gem, `gems/rusp-NAME/` in the Rusp repository
-(rusp-admin, rusp-s3, rusp-redis, ... as features move there; today
-`gems/rusp-hello` is the example), and such a gem *is* an integration
+becomes a Rusp gem, `gems/rusp_NAME/` in the Rusp repository
+(rusp_admin, rusp_s3, rusp_redis, ... as features move there; today
+`gems/rusp_hello` is the example), and such a gem *is* an integration
 directory ([integrations.md](integrations.md)): an `integration.rusp`
 manifest and its files, plus a gemspec. There is one mechanism, not two:
 
-* `gem "rusp-NAME"` resolves to the integration named NAME, looked up
+* `gem "rusp_NAME"` resolves to the integration named NAME, looked up
   where integrations are: `RUSP_INTEGRATIONS_PATH`, the app's
-  `vendor/gems/rusp-NAME/` (an integration directory: an app can pin or
-  patch one), `lib/rusp/integrations/NAME/`, `gems/rusp-NAME/`. Its
+  `vendor/gems/rusp_NAME/` (an integration directory: an app can pin or
+  patch one), `lib/rusp/integrations/NAME/`, `gems/rusp_NAME/`. Its
   version is its gemspec's (an in-tree integration's is Rusp's own), and
   the Gemfile's requirement is checked against it. Nothing else is
   resolved: no `-I` root, no source scan, no probe (it is Rusp's own code,
@@ -572,16 +572,16 @@ manifest and its files, plus a gemspec. There is one mechanism, not two:
   they `require` nothing.
 * **When it is compiled in:** an integration is used when the app's code
   matches one of its `use` lines (as before, for in-tree integrations and
-  `gems/rusp-*` alike) **or** when the Gemfile names it, in a group the
-  build compiles: naming it forces it on. So `gem "rusp-s3"` and
+  `gems/rusp_*` alike) **or** when the Gemfile names it, in a group the
+  build compiles: naming it forces it on. So `gem "rusp_s3"` and
   `Rusp.storage_service :s3` both turn the S3 integration on, and moving
-  S3 from `lib/rusp/integrations/s3` to `gems/rusp-s3` changes neither.
+  S3 from `lib/rusp/integrations/s3` to `gems/rusp_s3` changes neither.
   A single-file app (`rusp build APP.rb`) has no `use` detection: its
-  Gemfile's `rusp-*` lines are the only way in.
-* `rusp gems:check` lists it as "the integration `hello` (gems/rusp-hello),
+  Gemfile's `rusp_*` lines are the only way in.
+* `rusp gems:check` lists it as "the integration `hello` (gems/rusp_hello),
   loaded by its integration.rusp" and ends with the integrations the
   build compiles in; `rusp integrations` marks it
-  `(Gemfile: gem "rusp-hello")`.
+  `(Gemfile: gem "rusp_hello")`.
 
 **How a gem reaches the binary.** Each resolved gem's require paths
 (`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
@@ -684,11 +684,11 @@ or the alternative with its refusal (C extension):
 
 **What each gem adds: `rusp build --report`.** The release build, then
 the code size Rusp, the app, Spinel's packages, the runtime, each
-integration (`lib/rusp/integrations/NAME/` and `gems/rusp-NAME/`) and each
+integration (`lib/rusp/integrations/NAME/` and `gems/rusp_NAME/`) and each
 third-party gem add:
 
 ```
-$ rusp build app.rb -o build/app --report     # shouty, rusp-hello, rainbow
+$ rusp build app.rb -o build/app --report     # shouty, rusp_hello, rainbow
 size report for build/app: 2.87 MB (release binary)
   code by origin, from build/report/app-profile (Spinel --profile: the same program, not stripped) and its symbol map:
     C with no Ruby file: Spinel's runtime, glue, Rusp's C, SQLite    1.41 MB  60.2%
@@ -696,7 +696,7 @@ size report for build/app: 2.87 MB (release binary)
     gem rainbow 3.1.1                                       41.9 KB  1.7%
     app                                                     31.9 KB  1.3%
     Spinel packages (io)                                     3.8 KB  0.1%
-    integration hello (gem rusp-hello)                       896 B  0.0%
+    integration hello (gem rusp_hello)                       896 B  0.0%
     gem tinydep 0.3.0                                         576 B  0.0%
     gem shouty 1.2.0                                            0 B  0.0%
     code total                                              2.34 MB
@@ -725,7 +725,7 @@ config/telemetry.rb; `gems true|false` there, or
 `build/gem_telemetry.rb`: for each class of a gem or of an integration
 the manifest loads, a module of wrappers prepended on it, timing its
 public methods (bare `super`, the same parameters: plain Ruby, no
-run-time metaprogramming); an integration counts as `rusp-NAME` (its
+run-time metaprogramming); an integration counts as `rusp_NAME` (its
 reopenings of core classes, and of `Rusp` itself, are left out).
 The outermost call into a gem becomes a `gem NAME` span in the request's
 trace and an observation of the summary metric `rusp.gem.duration`
@@ -745,7 +745,7 @@ build/app`, `build/app routes`):
 | naturally 2.3.0 | supported | probe compiles | right |
 | tty-cursor 0.7.1 | supported | probe compiles | right |
 | terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | supported | probe compiles; its `%w[...].each { require_relative "./terminal-table/#{f}" }` resolves at compile time | right |
-| rusp-hello 0.1.0 (first-party) | supported | probe compiles | right |
+| rusp_hello 0.1.0 (first-party) | supported | probe compiles | right |
 | unicode-display_width 3.2.0 | refused | its dependency unicode-emoji 4.2.0: `autoload` of a computed path (emoji.rb:61, a generated file picked by `RbConfig`): run-time loading | (built with the earlier, warning-only check: LoadError at run time) |
 | rotp 6.4.0 | refused by the build | the probe (requiring it) compiles; a build that calls `ROTP::TOTP#at` is refused in Spinel's own packages/digest/digest.rb:158 ("unsupported equality"), reported as outside the gem's files | (Rusp::TOTP is built in) |
 | tomlrb 2.0.4 | refused | Spinel: internal error ("a call names the replaced version UploadedFile#size, which no call kept reachable") once it is compiled with Rusp | |

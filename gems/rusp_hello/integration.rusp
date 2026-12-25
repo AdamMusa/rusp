@@ -1,6 +1,6 @@
-# rusp-hello: the example first-party gem. A first-party gem is an
+# rusp_hello: the example first-party gem. A first-party gem is an
 # integration directory (this manifest and its files) plus a gemspec:
-# `gem "rusp-hello"` in an app's Gemfile turns it on (docs/tooling.md#gems);
+# `gem "rusp_hello"` in an app's Gemfile turns it on (docs/tooling.md#gems);
 # without the Gemfile line, the `use` line below still does.
 name hello
 summary example first-party gem (Rusp::Hello.greeting, Rusp::Hello::Greeter)

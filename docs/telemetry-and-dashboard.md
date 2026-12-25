@@ -189,7 +189,7 @@ traced to a gem:
   (outside a request, in a job or a cable message, `route` is `-`).
 
 Integrations count too: time in an integration's own classes is
-reported as `gem="rusp-NAME"` (`rusp-s3`, `rusp-redis`, a first-party
+reported as `gem="rusp_NAME"` (`rusp_s3`, `rusp_redis`, a first-party
 gem's name), its reopenings of core classes and of `Rusp` left out.
 
 How: `rusp build` generates `build/gem_telemetry.rb`. For every class

@@ -6,7 +6,7 @@
 #   rusp build --report  code size per gem, integration, core and app
 #
 # Two kinds of gem, one report:
-# - a first-party gem, `gem "rusp-<name>"`, is an integration (an
+# - a first-party gem, `gem "rusp_<name>"`, is an integration (an
 #   integration.rusp directory, cli/integrations.rb): naming it in the
 #   Gemfile turns the integration on (integrations_used asks
 #   gems_forced_integration?), and its manifest loads it;
@@ -184,7 +184,7 @@ module RuspCLI
   $rusp_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for rusp build --report)
   $rusp_cli_spinel_rev = ""
   $rusp_cli_rusp_print = ""
-  $rusp_cli_forced_int = [""].first(0) # integrations the Gemfile names (gem "rusp-<name>")
+  $rusp_cli_forced_int = [""].first(0) # integrations the Gemfile names (gem "rusp_<name>")
   $rusp_cli_forced_set = false
   $rusp_cli_gem_tm = false              # per-gem telemetry wanted by this build
 
@@ -487,7 +487,7 @@ module RuspCLI
   end
 
   # Installed copies of a gem: [version, dir, origin, gemspec file]: the
-  # app's vendor/gems, then RubyGems. (A first-party gem, rusp-<name>, is
+  # app's vendor/gems, then RubyGems. (A first-party gem, rusp_<name>, is
   # an integration: gems_integration_named.)
   #: (String, String) -> Array[Array[String]]
   def self.gems_candidates(name, root)
@@ -556,11 +556,11 @@ module RuspCLI
     end
   end
 
-  # A first-party gem's integration: the app's vendor/gems/rusp-<name>/
+  # A first-party gem's integration: the app's vendor/gems/rusp_<name>/
   # (with an integration.rusp) first, then the integrations Rusp finds
-  # (RUSP_INTEGRATIONS_PATH, lib/rusp/integrations, gems/rusp-*).
+  # (RUSP_INTEGRATIONS_PATH, lib/rusp/integrations, gems/rusp_*).
   def self.gems_integration_named(n, root)
-    Dir.glob(File.join(root, "vendor/gems/rusp-*", "integration.rusp")).sort.each do |f|
+    Dir.glob(File.join(root, "vendor/gems/rusp_*", "integration.rusp")).sort.each do |f|
       it = Integration.new(File.dirname(f))
       return it if it.name == n
     end
@@ -575,7 +575,7 @@ module RuspCLI
     v == "0" ? RUSP_VERSION : v
   end
 
-  # Does the Gemfile name integration n (gem "rusp-n")? Naming it turns it
+  # Does the Gemfile name integration n (gem "rusp_n")? Naming it turns it
   # on whatever the app's code says (integrations_used); set by
   # gems_prepare for a build, read from ./Gemfile otherwise (default and
   # :production groups).
@@ -585,8 +585,8 @@ module RuspCLI
       $rusp_cli_forced_set = true
       if File.exist?("Gemfile")
         gems_parse_gemfile(File.read("Gemfile"), Dir.pwd).each do |d|
-          next unless d.name.start_with?("rusp-") && (d.groups.include?("default") || d.groups.include?("production"))
-          $rusp_cli_forced_int << d.name.delete_prefix("rusp-")
+          next unless d.name.start_with?("rusp_") && (d.groups.include?("default") || d.groups.include?("production"))
+          $rusp_cli_forced_int << d.name.delete_prefix("rusp_")
         end
       end
     end
@@ -596,7 +596,7 @@ module RuspCLI
   # `rusp integrations`' note for an integration the Gemfile names.
   #: (String) -> String
   def self.gems_integration_note(n)
-    gems_forced_integration?(n) ? "  (Gemfile: gem \"rusp-#{n}\")" : ""
+    gems_forced_integration?(n) ? "  (Gemfile: gem \"rusp_#{n}\")" : ""
   end
 
   # Where a copy comes from, in the order resolution prefers them.
@@ -661,8 +661,8 @@ module RuspCLI
       g.wanted_by = wanted_by
       g.autoreq = autoreq
       g.groups = grp
-      if path.empty? && name.start_with?("rusp-")
-        it = gems_integration_named(name.delete_prefix("rusp-"), root)
+      if path.empty? && name.start_with?("rusp_")
+        it = gems_integration_named(name.delete_prefix("rusp_"), root)
         unless it.nil?
           g.origin = "integration"
           g.integration = it.name
@@ -678,7 +678,7 @@ module RuspCLI
           next
         end
         if gems_candidates(name, root).empty?
-          errors << "MISSING  #{name}, needed by #{wanted_by}: no first-party gem or integration named #{name.delete_prefix("rusp-")} (gems/#{name}/, lib/rusp/integrations/#{name.delete_prefix("rusp-")}/, vendor/gems/#{name}/ with an integration.rusp)"
+          errors << "MISSING  #{name}, needed by #{wanted_by}: no first-party gem or integration named #{name.delete_prefix("rusp_")} (gems/#{name}/, lib/rusp/integrations/#{name.delete_prefix("rusp_")}/, vendor/gems/#{name}/ with an integration.rusp)"
           next
         end
       end
@@ -1630,7 +1630,7 @@ module RuspCLI
         ints.each do |it|
           next unless file.start_with?(it.dir + "/")
           group = "integration #{it.name}"
-          group += " (gem rusp-#{it.name})" if it.dir.start_with?(File.join(RUSP_HOME, "gems") + "/")
+          group += " (gem rusp_#{it.name})" if it.dir.start_with?(File.join(RUSP_HOME, "gems") + "/")
         end
         group = "Spinel packages (" + file.delete_prefix(pkgs).split("/").first.to_s + ")" if file.start_with?(pkgs)
         best = 0
@@ -1720,7 +1720,7 @@ module RuspCLI
     ints.each do |it|
       it.files.each do |fl|
         next unless fl[1].empty? || src.match?(Regexp.new(fl[1]))
-        files << [File.join(it.dir, fl[0].to_s), "rusp-" + it.name, "integration"]
+        files << [File.join(it.dir, fl[0].to_s), "rusp_" + it.name, "integration"]
       end
     end
     return "" if files.empty?

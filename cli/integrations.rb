@@ -1,7 +1,7 @@
 # Integrations: the parts of Rusp that talk to one outside service
 # (S3, Google Cloud Storage, Azure, Redis, the mail APIs, Sentry,
 # OpenTelemetry, webhook signatures...). Each is one self-contained
-# directory -- lib/rusp/integrations/<name>/ today, gems/rusp-<name>/
+# directory -- lib/rusp/integrations/<name>/ today, gems/rusp_<name>/
 # once gems land -- with an `integration.rusp` manifest that `rusp build`
 # reads. The core never requires or names an integration: integrations
 # register themselves with the core's registries (storage services, mail
@@ -25,8 +25,8 @@
 # comment lines (what services_used reads).
 module RuspCLI
   # Where integration directories are looked for: RUSP_INTEGRATIONS_PATH
-  # (colon-separated), the app's vendor/gems/rusp-* (a vendored first-party
-  # gem, cli/gems.rb), lib/rusp/integrations, gems/rusp-*.
+  # (colon-separated), the app's vendor/gems/rusp_* (a vendored first-party
+  # gem, cli/gems.rb), lib/rusp/integrations, gems/rusp_*.
   #: () -> Array[String]
   def self.integration_dirs
     roots = ENV["RUSP_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
@@ -35,9 +35,9 @@ module RuspCLI
     roots.each do |r|
       Dir.glob(File.join(r, "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     end
-    Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp-*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
-    Dir.glob(File.join(RUSP_HOME, "gems", "rusp-*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     out
   end
 
@@ -48,7 +48,7 @@ module RuspCLI
 
     def initialize(dir)
       @dir = dir
-      @name = File.basename(dir).sub(/\Arusp-/, "")
+      @name = File.basename(dir).sub(/\Arusp_/, "")
       @summary = ""
       @database = "yes"
       @uses = [""]
@@ -111,7 +111,7 @@ module RuspCLI
   def self.integrations_used(src = app_source)
     all = integrations
     order = []
-    # its code matches a `use` line, or the Gemfile names it (gem "rusp-<name>", cli/gems.rb)
+    # its code matches a `use` line, or the Gemfile names it (gem "rusp_<name>", cli/gems.rb)
     all.each { |i| integration_add(all, order, i, 0, src) if i.used_by?(src) || gems_forced_integration?(i.name) }
     order
   end
