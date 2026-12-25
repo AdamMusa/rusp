@@ -1790,7 +1790,7 @@ module RuspCLI
         METAPROGRAMMING.each do |pat|
           next unless pat[0].match?(code)
           errs << "#{f}:#{i + 1}: #{pat[1]} is runtime metaprogramming, which Spinel cannot compile " \
-                  "(see docs/data-layer.md, \"Differences from Active Record\")"
+                  "(see docs/data-layer.md, \"Limits of the data layer\")"
           break
         end
       end
@@ -5457,7 +5457,7 @@ module RuspCLI
                   "  model NAME field:type...      model, migration, model test\n" \
                   "  controller NAME action...     controller, views, routes\n" \
                   "  api NAME field:type...        model, migration, Api:: JSON controller, routes\n" \
-                  "  channel NAME action...        WebSocket channel (Action Cable protocol)\n" \
+                  "  channel NAME action...        WebSocket channel (actioncable-v1-json)\n" \
                   "  migration NAME field:type...  AddXToTable / RemoveXFromTable / CreateTable / empty\n" \
                   "  mailer NAME action...         mailer + test\n" \
                   "  job NAME                      background job + test\n" \
@@ -5487,7 +5487,7 @@ module RuspCLI
     "db:reset" => "rusp db:reset\n\nDeletes the database, applies every migration, runs db/seeds.rb.",
     "db:status" => "rusp db:status\n\nLists migrations, up or down.",
     "runner" => "rusp runner 'CODE' | rusp runner SCRIPT.rb [args...]\n\nCompiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. rusp runner 'puts Note.count'.",
-    "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database (Rails' `rails console`). It runs\n" \
+    "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database. It runs\n" \
                  "the app's Ruby on Spinel's interpreter, Fluxpinel, as `rusp server` does: build it\n" \
                  "once with (cd $SPINEL_DIR && make fluxpinel). ENV is the environment (default\n" \
                  "development; also -e ENV). --sandbox (-s) rolls back every change on exit.\n" \
@@ -5712,7 +5712,7 @@ module RuspCLI
 
   def self.usage
     say <<~TXT
-      Rusp #{RUSP_VERSION} -- Rails-style web apps compiled to one native binary by Spinel.
+      Rusp #{RUSP_VERSION} -- full-stack web apps compiled to one native binary by Spinel.
 
       Usage:
         rusp new NAME [--api]                      create an app (--api: JSON backend for a JS frontend)

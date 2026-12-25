@@ -902,7 +902,6 @@ the API works as listed (on SQLite); notes give the limits.
 | Connection | `ActiveRecord::Base.connection.execute/exec_query/select_value/select_values/select_rows/select_one/quote/tables/table_exists?/transaction` | Done | A thin adapter over `Rusp::DB`. |
 | Core extensions | `blank?`, `present?`, `presence`, `squish`, `5.minutes`/`1.hour`/... | Done | Loaded only when app code uses them (reopening core classes widens every dynamic call). |
 
-<a id="differences-from-active-record"></a>
 
 ## Limits of the data layer
 

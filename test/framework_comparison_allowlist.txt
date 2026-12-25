@@ -34,7 +34,6 @@ examples/campfire/**/*  code  /@hotwired\/turbo-rails|@rails(\/|--)[\w.-]+|\/ass
 examples/campfire/**/*  any  /\/rails\/active_storage[\w\/]*/  -- the file URLs the original app's pages and database contain
 
 # ---- strings and fixtures (code, not comments; changing them changes behaviour or a test's expected bytes)
-cli/rusp.rb  code  /Differences from Active Record|WebSocket channel \(Action Cable protocol\)|\(Rails' `rails console`\)|Rails-style web apps/  -- CLI output strings (help and version text), outside the comment-only scope of script/strip_framework_comparisons.rb
 examples/blog/app.rb  code  /Rails ergonomics/  -- seed data of the blog example
 examples/ui/app/views/pages/helpers.html.erb  code  /Ruby on Rails|"rails"/  -- highlight() demo input, asserted by test/views_feature_test.rb
 examples/ui/db/migrate/*_seed.rb  code  /Rails Atlas/  -- seed product name, asserted by test/views_feature_test.rb
