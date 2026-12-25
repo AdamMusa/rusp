@@ -428,6 +428,66 @@ class FaultToleranceTest < Minitest::Test
   end
 end
 
+class SlowReaderTest < Minitest::Test
+  # A client that pipelines, never reads its answers, and sends a byte now
+  # and then: its queued output is cut off at the write timeout, however
+  # often it writes.
+  def test_a_trickling_non_reader_is_cut_off_at_the_write_timeout
+    alt_port = PORT + 1001
+    log = File.join(Dir.tmpdir, "rusp-slowreader-#{alt_port}.log")
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_WRITE_TIMEOUT_MS" => "2000" }, [BIN, BIN], out: log, err: log)
+    begin
+      Timeout.timeout(5) do
+        begin
+          TCPSocket.new("127.0.0.1", alt_port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      s = Socket.new(:INET, :STREAM)
+      s.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, 4096)
+      s.connect(Socket.sockaddr_in(alt_port, "127.0.0.1"))
+      # Far more answers than the socket buffers and MAX_PENDING_OUT hold.
+      req = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+      begin
+        Timeout.timeout(10) { 8.times { s.write(req * 2000) } }
+      rescue Timeout::Error, Errno::EPIPE, Errno::ECONNRESET
+        nil # the server stopped reading (backpressure): enough is queued
+      end
+      # Trickle a byte a second, as a client keeping the connection alive.
+      cut = false
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 12
+        begin
+          s.write_nonblock("X")
+        rescue IO::WaitWritable
+          nil
+        rescue Errno::EPIPE, Errno::ECONNRESET
+          cut = true
+          break
+        end
+        sleep 1
+      end
+      unless cut
+        # Closed by the server: reading drains what was sent, then EOF.
+        cut = begin
+          Timeout.timeout(10) { nil while s.readpartial(1 << 20) }
+        rescue EOFError, Errno::ECONNRESET
+          true
+        rescue Timeout::Error
+          false
+        end
+      end
+      assert cut, "a non-reader that trickles bytes must be cut off at the write timeout"
+    ensure
+      s&.close rescue nil
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+end
+
 class GracefulShutdownTest < Minitest::Test
   def test_sigterm_drains_and_exits_zero
     alt_port = PORT + 1000

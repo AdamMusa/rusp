@@ -598,7 +598,11 @@ module Rusp
         close(c)
         return
       end
-      c.last_ms = now
+      # A connection waiting to write is timed from its last write
+      # progress (flush), not from what it sends: a client that pipelines,
+      # never reads, and trickles a byte now and then kept its queued
+      # output (up to MAX_PENDING_OUT) alive forever.
+      c.last_ms = now unless c.write_wait
       c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
       if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
@@ -805,6 +809,7 @@ module Rusp
       out = c.out
       total = out.bytesize
       fd = c.fd
+      start = c.out_off
       while c.out_off < total
         # Every argument a plain local: then Spinel hands C the String's
         # own bytes. With an expression among them it passed a copy of the
@@ -813,6 +818,9 @@ module Rusp
         len = total - off
         w = Native.rusp_write(fd, out, off, len)
         if w == -1 || w == -3
+          # Still blocked, but the socket took some: that is progress
+          # (sweep_check times a waiting connection from it).
+          c.last_ms = Native.rusp_now_ms if c.write_wait && off > start
           http_keep_rest(c, out, off, total)
           write_blocked(c, w == -3)
           return
@@ -829,6 +837,7 @@ module Rusp
       c.out_off = 0
       if c.write_wait
         c.write_wait = false
+        c.last_ms = Native.rusp_now_ms
         Native.rusp_watch(@pfd, c.fd, 2)
       end
       if c.closing
