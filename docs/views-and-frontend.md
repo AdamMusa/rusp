@@ -442,7 +442,7 @@ integrations (`lib/rusp/integrations/mail_ses`, `mail_postmark`,
 `Rusp.mail_delivery` passes its options through (`Rusp::MAIL_SETTINGS`).
 
 ```ruby
-# config/app.rb: compiles the provider in and makes it the default
+# config/application.rb: compiles the provider in and makes it the default
 # (RUSP_MAIL_DELIVERY still overrides it at run time)
 Rusp.mail_delivery :postmark, api_token: ENV["POSTMARK_API_TOKEN"].to_s
 Rusp.mail_delivery :resend                                  # RESEND_API_KEY
@@ -468,7 +468,7 @@ timeout): `deliver_later` runs it in the job runner (`MailDeliveryJob`,
 retried with backoff 8 times), while `deliver_now` in a controller holds
 up that worker until the provider answers. A non-2xx answer raises
 `Rusp::Error` naming the provider, the HTTP status and the start of its
-error body (never the key). Only the providers config/app.rb names are
+error body (never the key). Only the providers config/application.rb names are
 compiled in (an app without `Rusp.mail_delivery` carries none of it);
 `test/integrations_feature_test.rb` runs all five against a fake API that
 recomputes the SigV4 signature and decodes each request.
@@ -476,7 +476,7 @@ recomputes the SigV4 signature and decodes each request.
 ### Inbound email (mailboxes)
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
 Rusp.mailbox_routing("billing@example.com", to: :billing)
 Rusp.mailbox_routing(:all, to: :catch_all)
@@ -507,7 +507,7 @@ quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
 ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code.
 
 Provider webhooks are the other ingresses (`Rusp.mailbox_ingress` in
-config/app.rb compiles each one named and mounts its route; the relay is
+config/application.rb compiles each one named and mounts its route; the relay is
 always there):
 
 ```ruby
@@ -593,9 +593,238 @@ directory's name). A pin that names a file Rusp cannot find stops the
 build. Pins to URLs go into the map as they are; vendoring a package is
 copying its ES module build into `vendor/javascript/`.
 
-Bundling (one file from many, TypeScript, JSX) is not built in:
-run esbuild or Bun yourself into `public/` or
-`vendor/javascript/`.
+Import maps bundle nothing: no TypeScript, no JSX, no single-file
+components. For those, use a Vite frontend (next section).
+
+## JavaScript frameworks
+
+React, Vue, Svelte, Solid and the rest work with Rusp in three ways. In
+none of them does production carry Node, `node_modules` or a `dist/`
+folder: the server gets one binary.
+
+| | Import maps | Vite build | Inertia (on a Vite build) |
+|---|---|---|---|
+| What it is | ES modules served as they are, the default | a frontend built once by `rusp build` and embedded | React/Vue/Svelte pages rendered by Rusp controllers |
+| JSX, TypeScript, `.vue`, `.svelte` | no | yes | yes |
+| Node or Bun needed | never | on the build machine only | on the build machine only |
+| Routing | the server | the client (`spa "/app"`) or the server | the server (`config/routes.rb`) |
+| Data | HTML (and Turbo) | a JSON API (`render json:`) | props from the controller, no API to write |
+| Sessions, auth, CSRF, validation | Rusp | Rusp, through the API | Rusp, as for HTML pages |
+| Good for | sprinkles of JavaScript, Turbo | an existing SPA, a separate frontend team | a server-side team that wants React or Vue pages |
+
+### A Vite frontend
+
+```
+frontend/                       (or app/frontend/, or the app root)
+  package.json                  react, @inertiajs/react, vite, @vitejs/plugin-react, ...
+  package-lock.json             (or bun.lock, pnpm-lock.yaml, yarn.lock)
+  vite.config.js                your config: plugins, rollupOptions.input
+  index.html                    a single-page app's entry (optional)
+  src/inertia.jsx               an entry a layout loads with vite_javascript_tag
+```
+
+`rusp build` finds the first of `frontend/`, `app/frontend/` and the
+app root that has a `package.json` with a Vite config (or a `"build"`
+script), and then:
+
+1. runs `vite build` once with the JavaScript runtime of the build
+   machine: the one the lockfile names (`bun.lock` -> Bun; otherwise Node,
+   for npm, pnpm and yarn projects; `RUSP_JS_RUNTIME=bun|node` decides).
+   It runs your own `vite.config` with three settings added: `base:
+   "/vite/"` (unless your config sets another base), `build.manifest`, and
+   an output directory under `build/frontend/`. The sources' timestamps are
+   remembered: an unchanged frontend is not built again;
+2. embeds every output file under `/vite/` (files over 512 bytes through
+   `.incbin`, as `public/` files are), with a gzip copy (`gzip -9`) of each
+   text file over 1 KB, served to clients that accept gzip (`Vary:
+   Accept-Encoding`, an ETag per encoding). Files under `/vite/assets/`
+   (Vite's hashed names) are served `Cache-Control: public,
+   max-age=31536000, immutable`; `index.html` with `no-cache`;
+3. turns Vite's manifest into tables (`build/vite.rb`) for the helpers
+   below, and its digest into Inertia's asset version.
+
+Rusp never installs packages. Without `node_modules` the build stops
+with the command to run (`(cd frontend && npm ci)`); the binary it then
+builds needs none of them.
+
+In a layout:
+
+```erb
+<head>
+  <%= vite_client_tag %>                 <%# development only: Vite's HMR client %>
+  <%= vite_react_refresh_tag %>          <%# development only: @vitejs/plugin-react's preamble %>
+  <%= vite_javascript_tag "inertia" %>   <%# src/inertia.jsx %>
+  <%= vite_stylesheet_tag "styles.css" %><%# a CSS entry of its own %>
+</head>
+```
+
+| Helper | Production | Development (`rusp server`) |
+|---|---|---|
+| `vite_javascript_tag "name", ...` (also `vite_typescript_tag`) | `<script type="module">` for the hashed file, `<link rel="modulepreload">` for every chunk it imports, `<link rel="stylesheet">` for every CSS file of the entry and those chunks (`skip_preload_tags:`, `skip_style_tags:`) | `<script type="module">` for the source on the dev server |
+| `vite_stylesheet_tag "name"` | the hashed CSS file | the source on the dev server |
+| `vite_client_tag`, `vite_react_refresh_tag` | nothing | Vite's client, plugin-react's preamble |
+| `vite_asset_path "images/logo.svg"`, `vite_image_tag` | the hashed URL | the dev server's URL |
+
+An entry is named by its path under the frontend's root
+(`"src/inertia.jsx"`), without the extension, or without `src/` or
+`entrypoints/` (`"inertia"`). With a nonce-based Content-Security-Policy
+every tag carries the response's nonce; `config.asset_host` prefixes the
+URLs. An entry the build does not have renders as an HTML comment saying
+so.
+
+Frontends without Vite: a `package.json` whose `"build"` script writes
+`dist/` (or `build/`, or the directory in `"rusp": { "outDir": "..." }`)
+is built with its package manager (`npm run build`, `bun run build`, ...)
+and embedded at `/` the same way (gzip copies, `index.html` not cached);
+there is no manifest, so the helpers do not apply.
+
+### Single-page apps: `spa "/app"`
+
+```ruby
+Rusp.routes do
+  namespace :api do
+    resources :todos
+  end
+  spa "/app"          # or Rusp.spa "/app" in config/application.rb; spa "/" for every path
+end
+```
+
+A `GET` (or `HEAD`) under `/app` that no route and no embedded file
+answers, from a client that accepts HTML, gets the frontend's
+`index.html` (else `public/index.html`; `spa "/admin", index:
+"admin.html"` names another file), so a reload of `/app/settings/42`
+works and the client's router takes over. Routes and assets always win;
+`/app/missing.js` (a file name) and JSON requests stay 404. The older
+`spa_fallback "index.html"` (every unknown GET) still works.
+
+### Inertia
+
+[Inertia](https://inertiajs.com) lets a controller pick a page component
+and its props; the official client adapters (`@inertiajs/react`,
+`@inertiajs/vue3`, `@inertiajs/svelte`) render it. Routing, sessions,
+authentication, authorization, validation and redirects stay in Rusp;
+there is no API to write:
+
+```ruby
+class ApplicationController < Rusp::Controller
+  protect_from_forgery
+  inertia_share appName: "Shop"                 # props every page gets
+  inertia_share do                              # computed per request, in the controller
+    { auth: { user: current_user&.name } }
+  end
+end
+
+class ProductsController < ApplicationController
+  def index
+    render inertia: "Products/Index", props: {
+      products: Product.order(:name).map { |p| { id: p.id, name: p.name } },
+      stats: -> { Stats.compute },               # evaluated only when sent
+      report: inertia_optional { Report.slow },  # only when a partial reload asks for it
+      filters: inertia_always(params[:q])        # even on partial reloads that do not name it
+    }
+  end
+
+  def create
+    product = Product.new(product_params)
+    if product.save
+      redirect_to "/products", notice: "Created"
+    else
+      inertia_errors(product.errors)              # or a Hash: { name: "is taken" }
+      redirect_to "/products/new"
+    end
+  end
+end
+```
+
+```jsx
+// frontend/src/inertia.jsx
+import { createInertiaApp } from "@inertiajs/react"
+import { createRoot } from "react-dom/client"
+const pages = import.meta.glob("./pages/**/*.jsx", { eager: true })
+createInertiaApp({
+  resolve: (name) => pages[`./pages/${name}.jsx`],
+  setup: ({ el, App, props }) => createRoot(el).render(<App {...props} />),
+})
+```
+
+What Rusp implements of [the protocol](https://inertiajs.com/the-protocol):
+
+* **First visit:** the layout (`application`, or `Rusp.inertia layout:
+  "inertia"`, or `render inertia: ..., layout: "x"`) around `<script
+  data-page="app" type="application/json">` (what the 3.x adapters read)
+  and `<div id="app" data-page="...">` (what 1.x and 2.x read). `Rusp.inertia
+  initial_page: :script` (or `:attribute`) writes only one; `root: "app"`
+  renames the element.
+* **Client visits** (`X-Inertia: true`): the page object as JSON
+  (`component`, `props`, `url`, `version`, `flash`, `encryptHistory`,
+  `clearHistory`), with `X-Inertia: true` and `Vary: X-Inertia`.
+* **Asset version:** the digest of the build's manifest (`Rusp.inertia
+  version: "..."` or `RUSP_INERTIA_VERSION` to choose one; `"dev"` under
+  `rusp server`). A `GET` client visit with another `X-Inertia-Version`
+  gets **409** with `X-Inertia-Location`, before routing, and the client
+  reloads the page with the new assets.
+* **Partial reloads:** `X-Inertia-Partial-Component` (the same component)
+  with `X-Inertia-Partial-Data` (only these props) or
+  `X-Inertia-Partial-Except`; lambdas are called only for props that are
+  sent; `inertia_optional { }` (also `inertia_lazy`) only when asked for;
+  `inertia_always(v)` always; `errors` always.
+* **Shared props:** `inertia_share key: value` in a controller class
+  (inherited, a subclass adds to them) and one `inertia_share do ... end`
+  block per controller class (a subclass's block replaces its parent's).
+  Page props win over shared props of the same name.
+* **Validation errors:** `inertia_errors(hash_or_record_errors)` keeps them
+  in the session for the next Inertia page, as `props.errors` (one message
+  per attribute, as the adapters' `useForm` expects), under
+  `X-Inertia-Error-Bag`'s name when the client sends one.
+* **Redirects:** `redirect_to` answering a `PUT`, `PATCH` or `DELETE`
+  client visit is a **303** (so the client follows it with a `GET`);
+  `inertia_location(url)` is a 409 with `X-Inertia-Location` for a client
+  visit (an external site, or a non-Inertia page) and a plain redirect
+  otherwise.
+* **Flash:** `flash[:notice]` and the rest go out as the page's `flash`
+  (Inertia 3's `page.flash`; read `usePage().flash`).
+* **CSRF:** the session's token is also set as the `XSRF-TOKEN` cookie
+  (not HttpOnly), which the adapters send back as `X-XSRF-TOKEN`;
+  `protect_from_forgery` accepts that header beside `X-CSRF-Token`.
+
+`render inertia:` is compiled to `render_inertia` (which you may call
+directly) and an `inertia_share do` block to a method, by `rusp build`;
+props go out through Rusp's JSON encoder (records through their
+`to_json`). Not implemented: server-side rendering (it would need Node
+beside the binary), deferred and merge props, history encryption (sent as
+`false`).
+
+### Development: `rusp server`
+
+`rusp server` starts the frontend's dev server beside the app: Vite with
+your config plus Rusp's (port 5173, or `RUSP_VITE_PORT`; `base`;
+`server.origin`, so CSS `url()`s and imports resolve to it; CORS for the
+app's origin), in a process group of its own, restarted if it exits, and
+sets `RUSP_VITE_DEV_SERVER=http://localhost:5173` for the app. The
+helpers then point at the dev server: `vite_client_tag` loads Vite's HMR
+client, edits to components hot-reload in place (with
+`@vitejs/plugin-react` and `vite_react_refresh_tag`, keeping React state),
+and a single-page app's `index.html` is served with its script tags
+pointing at the dev server. Ruby edits reload the app as before. Ctrl-C
+(or `kill -INT`/`-TERM` of `rusp server`) stops the app and the dev
+server's whole process group (Vite and its esbuild workers), then exits.
+A frontend without a Vite config gets its `"dev"` script run the same
+way. `RUSP_VITE=0` starts no dev server: development builds then run `vite
+build` and embed its output, as a release build does.
+
+The example app `examples/spa` has all of it: Inertia pages (login with
+validation errors, a dashboard with lazy and optional props, deletes),
+a JSON API, a single-page app under `/app` with client-side routes, and
+`test/frontend_feature_test.rb` drives its binary from an empty directory,
+and `rusp server`'s dev loop.
+
+```sh
+(cd examples/spa/frontend && npm ci)   # once, on the build machine
+cd examples/spa
+rusp server                           # http://localhost:3000, Vite on :5173
+rusp build                            # bin/spa: the whole app, frontend included
+scp bin/spa server:                    # nothing else to copy
+```
 
 ## Under Spinel
 

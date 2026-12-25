@@ -651,3 +651,37 @@ module Rusp
 end
 
 require_relative "browser" # visit / fill_in / click_button (Rusp::SystemTest)
+
+module Rusp
+  class TestCase
+    # `fixtures :all` and `parallelize(workers: ...)` in a test helper:
+    # every fixture set is loaded before each test anyway, and the tests of
+    # one program run in one process.
+    def self.fixtures(*names)
+      nil
+    end
+
+    def self.parallelize(workers: 0)
+      nil
+    end
+  end
+
+  class SystemTest
+    # `driven_by :selenium, ...`: system tests drive the app in process,
+    # with no browser, whatever the line asks for.
+    def self.driven_by(*args, **options)
+      nil
+    end
+  end
+end
+
+# The test base classes under the names an existing app's tests inherit
+# (docs/migrating.md): the same classes, plain constant aliases.
+module ActiveSupport
+  TestCase = Rusp::TestCase
+end
+
+module ActionDispatch
+  IntegrationTest = Rusp::IntegrationTest
+  SystemTestCase = Rusp::SystemTest
+end

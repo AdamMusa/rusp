@@ -18,7 +18,7 @@ with `{"errors": {...}}`) and the routes inside `namespace :api`.
 ## CORS
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.cors origins: ["http://localhost:5173"], credentials: true
 Rusp.cors origins: "*", methods: %w[GET POST], headers: %w[Content-Type Authorization], max_age: 600, expose: %w[X-Total]
 ```
@@ -112,7 +112,7 @@ by name.
 ## OpenAPI documents
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.openapi title: "Chat API", version: "1.2.0"                       # GET /openapi.json
 Rusp.openapi title: "Shop", path: "/api/docs.json", prefix: "/api/v1", description: "..."
 ```

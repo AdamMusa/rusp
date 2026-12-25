@@ -10,6 +10,8 @@
 #
 # Only apps whose code says `cache_store` compile this file; the others keep
 # Rusp.cache as the memory store with no dispatch at all.
+$rusp_cache_env_read = false
+
 module Rusp
   class CacheStore
     def read(key)
@@ -82,6 +84,16 @@ module Rusp
 
   def self.cache
     s = $rusp_cache_store
+    if s.empty? && !$rusp_cache_env_read
+      # RUSP_CACHE_STORE (config.cache_store in a config file), once the
+      # stores have registered
+      $rusp_cache_env_read = true
+      e = ENV["RUSP_CACHE_STORE"].to_s
+      if !e.empty? && e != "memory" && CACHE_STORES.key?(e)
+        Rusp.cache_store = e
+        s = e
+      end
+    end
     return CACHE if s.empty?
     st = CACHE_STORES[s]
     st.nil? ? CACHE : st

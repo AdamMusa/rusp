@@ -59,7 +59,8 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Turbo / Hotwire | yes | Livewire | LiveView | present | vendored Turbo 8, streams over Rusp's cable |
 | Components with slots | ViewComponent (gem) | Blade components | function components | present | |
 | Live components | no | Livewire | LiveView | present | full-HTML diff morphed by the client |
-| Asset pipeline (fingerprinting, JavaScript) | Propshaft + importmap | Vite | esbuild | present | fingerprinted, embedded in the binary; JavaScript through import maps (`config/importmap.rb`, `javascript_importmap_tags`, modulepreload), Rails 8's default; no bundler, as in Rails 8 |
+| Asset pipeline (fingerprinting, JavaScript) | Propshaft + importmap | Vite | esbuild | present | fingerprinted, embedded in the binary; import maps (`config/importmap.rb`, `javascript_importmap_tags`), Rails 8's default; or a Vite frontend built once by `rusp build` and embedded (hashed, immutable, gzip), `vite_javascript_tag` & co. (docs/views-and-frontend.md#javascript-frameworks) |
+| JavaScript frameworks: SPA, Inertia, dev server *new* | vite_ruby, inertia-rails (gems) | Vite, Inertia | esbuild (no Inertia) | present | React/Vue/Svelte through Vite with no Node at run time; `spa "/app"`; `render inertia:` (the Inertia protocol for the official adapters); `rusp server` runs Vite's dev server (HMR); no Inertia SSR |
 | Fragment caching | `cache` | `@cache` (pkg) | no | present | |
 
 ## Active Record / data layer
@@ -190,6 +191,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | CSP | yes | package | plug | present | `Rusp.content_security_policy` |
 | Secure headers | yes | middleware | `put_secure_browser_headers` | present | |
 | Encrypted credentials | yes | `.env` encrypt | runtime config | present | Rails' file format |
+| Per-environment configuration *new* | `config/environments/*.rb` | `.env` + `config/*.php` | `config/{dev,test,prod,runtime}.exs` | present | `config/environments/*.rb` compiled in, picked by RUSP_ENV; `Rusp.configure`, `Rusp.env.production?`; env vars > config files > defaults; `bin/<app> config` |
 | Host authorization | yes | `TrustHosts` | `check_origin` | present | |
 | Outbound TLS client (HTTP APIs, SMTP) *new* | OpenSSL (Net::HTTP) | OpenSSL (Guzzle/curl) | OpenSSL (`:ssl`) | present | Rusp's own: TLS 1.3, and TLS 1.2 restricted to ECDHE (X25519/P-256, constant-time C) with AES-GCM; chain, hostname, ServerKeyExchange and downgrade checks; no CBC/RSA key exchange/renegotiation; no client certificates or resumption |
 
@@ -212,6 +214,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Console | `rails console` | tinker | iex | present | `rusp console [ENV] [--sandbox]`: IRB with the app's models on Spinel's interpreter (Fluxpinel) over the app's database; `app.get`, `reload!` |
 | Database tasks | yes | yes | yes | present | migrate, rollback, seed, reset, status, schema |
 | Routes listing | yes | yes | yes | present | |
+| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | Rusp supports a gem only if Spinel compiles it into the binary: a Gemfile resolved from vendor/gems or the local RubyGems install (no fetching); first-party gems (`gem "rusp-x"`) are integrations, loaded by their manifest; `rusp gems:check` scans each gem and probes it with Spinel (refusals by gem, file and line, with the built-in alternative); C extensions and run-time loading refused; `rusp build --report` (size per gem and integration); time per gem and integration in telemetry ([tooling.md](tooling.md#gems)) |
 
 ## Deployment
 
@@ -232,13 +235,16 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Incoming webhook verification *new* | no (gem per provider) | package (spatie webhook-client) | lib | present | `Rusp::Webhook.verify_stripe` (multiple v1, tolerance), `verify_github` (X-Hub-Signature-256), `verify_hmac` (algorithm, hex/base64, prefix, signed timestamp); constant-time |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
-| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/rusp/integrations/<name>/` (gem-ready: manifest, README, tests); compiled in only when the app names them; core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
+| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/rusp/integrations/<name>/` and first-party gems `gems/rusp-<name>/` (manifest, README, tests); compiled in only when the app names them (code or Gemfile); core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
 | Redis client *new* | redis gem | `Redis` facade (phpredis/predis) | Redix | present | `Rusp::Redis`/`Rusp.redis`: RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect; Rusp's own sockets and TLS, fuzzed parser |
 
 ## Counts
 
-Rows of the tables above: 129. That is 107 from the first audit, 8 added
-earlier on 2026-12-24, and 14 added by the integrations round:
+Rows of the tables above: 133 ("Fragment caching" appears twice, so 132
+features). That is 107 from the first audit, 8 added
+earlier on 2026-12-24, 14 added by the integrations round, and 3 by the
+frontend round (the Gemfile, JavaScript frameworks and per-environment
+configuration). The integrations round added:
 
 * Google Cloud Storage, Azure Blob Storage and the storage mirror;
 * the Redis client, cache store, pub/sub adapter, job queue and rate limits
@@ -257,12 +263,15 @@ present), one fewer than the earlier tally of 108 (100 present).
 | After the first round (recounted, 107 rows) | 99 | 4 | 4 |
 | After the second round (115 rows) | 115 | 0 | 0 |
 | After the integrations round (129 rows) | 129 | 0 | 0 |
+| After the frontend round (133 rows) | 132 | 1 | 0 |
 
-Nothing is missing or partial against the three frameworks' built-in
-feature sets as listed. Remaining differences are described in each
+Nothing is missing against the three frameworks' built-in feature sets
+as listed; the one partial row is third-party gems (only gems Spinel can
+compile, by the nature of an ahead-of-time compiler). Remaining differences are described in each
 area's document, for example:
 
-* no bundler, as in Rails 8;
+* no bundler of its own: `rusp build` runs your Vite build once and
+  embeds it; no Inertia server-side rendering;
 * rich text without embedded attachments;
 * no Redis Cluster or Sentinel;
 * the integrations are directories under `lib/rusp/integrations`, not

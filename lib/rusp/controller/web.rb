@@ -683,14 +683,51 @@ module Rusp
 
   class Asset
     attr_reader :content_type, :etag
+    # Cache-Control for this file ("" = the default: immutable for a
+    # fingerprinted name, an hour otherwise); "no-cache" for a frontend's
+    # index.html, which names the hashed files of the current build.
+    attr_accessor :cache_control #: String
     # @rbs @body: String?
     # @rbs @blob: Integer
+    # @rbs @gz_blob: Integer
+    # @rbs @gz: String?
 
     def initialize(content_type, body, blob = -1, etag = "")
       @content_type = content_type
       @body = body
       @blob = blob
       @etag = etag.empty? ? "\"" + Digest::SHA256.hexdigest(body.to_s)[0, 16] + "\"" : etag
+      @cache_control = ""
+      @gz_blob = -1
+      @gz = nil
+    end
+
+    # A gzip copy compressed by `rusp build` (embedded as a blob), served
+    # to clients that accept gzip.
+    #: (Integer) -> void
+    def gzip_blob=(i)
+      @gz_blob = i
+    end
+
+    #: () -> bool
+    def gzip?
+      @gz_blob >= 0
+    end
+
+    #: () -> String
+    def gzip_body
+      g = @gz
+      return g if g
+      l = $rusp_asset_loader
+      g = l.nil? ? "" : l.call(@gz_blob).to_s
+      @gz = g
+      g
+    end
+
+    # The gzip representation's validator (a strong ETag names one encoding).
+    #: () -> String
+    def gzip_etag
+      @etag[0, @etag.size - 1].to_s + "-gz\""
     end
 
     # The bytes; a blob embedded with .incbin is copied out on first use.
@@ -717,6 +754,19 @@ module Rusp
   # A file embedded as a blob (cli: asset_blobs_code), read when first served.
   def self.asset_blob(path, content_type, index, etag)
     ASSETS[path] = Asset.new(content_type, nil, index, etag)
+  end
+
+  # The gzip copy of an embedded file (cli: compile_frontend).
+  #: (String, Integer) -> void
+  def self.asset_gzip(path, index)
+    a = ASSETS[path]
+    a.gzip_blob = index if a
+  end
+
+  #: (String, String) -> void
+  def self.asset_cache_control(path, value)
+    a = ASSETS[path]
+    a.cache_control = value if a
   end
 
   # The blob reader `rusp build` generates.

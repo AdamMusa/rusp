@@ -19,6 +19,18 @@ lib/rusp/controller/{api,streaming}.rb  code  /\bmodule ActionController\b/  -- 
 cli/generators.rb  code  /\bActiveModel::EachValidator\b/  -- generated validator subclasses the alias base class
 cli/rusp.rb  code  /ActiveRecord::(\(|"|Base\b|Migration\b)/  -- rusp build recognises and rewrites the alias names in app source
 
+# ---- application-layout alias API (docs/migrating.md; lib/rusp/support/compat.rb, cli/compat.rb)
+**/*  any   /\bRails(::Application|\.(application|env|root|logger))\b(\.\w+[?!]?)*/  -- Rails.application, Rails::Application, Rails.env, Rails.root, Rails.logger: Rusp's alias API for its application object
+**/*  any   /\bActiveJob::Base\b/  -- alias of Rusp::Job (lib/rusp/jobs/jobs.rb)
+**/*  any   /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
+**/*  any   /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
+**/*  any   /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+lib/rusp/support/compat.rb  code  /\bmodule (Rails|ActionCable)\b/  -- the alias modules themselves
+lib/rusp/jobs/jobs.rb  code  /\bmodule ActiveJob\b/  -- the alias module itself
+lib/rusp/mailer/mailer.rb  code  /\bmodule ActionMailer\b/  -- the alias module itself
+lib/rusp/testing/test_case.rb  code  /\bmodule (ActiveSupport|ActionDispatch)\b/  -- the alias modules themselves
+docs/migrating.md  comment  /\bbin\/rails\b/  -- the file name an existing app has, which the page says what to do with
+
 # ---- protocol and data names Rusp speaks
 **/*  any   /\bactioncable-(v1-json|unsupported)\b/  -- the WebSocket subprotocol names Rusp's cable server negotiates
 **/*  any   /\bactiverecord\.(errors|attributes|models)(\.[\w<>]+)*/  -- I18n keys apps' locale files define for model errors and names
@@ -49,3 +61,19 @@ test/database_adapters_test.rb  code  /as in Rails/  -- assertion message
 # bench/*results*.md, bench/*.jsonl, bench/campfire/ports.md, bench/campfire/README.md, bench/campfire/results/ -- measurements of named competitors
 # bench/ws_run.rb's results header string "Action Cable JSON protocol" -- code (text written into bench/ws_results.md)
 # .gitignore -- lists the untracked competitor directories
+
+# ---- the page protocol of examples/spa and lib/rusp/controller/inertia.rb (inertiajs.com)
+**/*  any   /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
+**/*  any   /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it
+examples/spa/frontend/package-lock.json  code  /laravel-precognition/  -- a dependency of the client adapter package, recorded in the lockfile
+
+# ---- gem names (third-party packages the Gemfile support resolves, refuses or points at a built-in feature)
+cli/gems.rb  code  /^\s*"[\w.-]+" =>/  -- gem names, the keys of the table of built-in alternatives
+docs/tooling.md  comment  /^\| [\w.*, -]+ \|/  -- gem names, the first column of the built-in alternatives and results tables
+docs/tooling.md  comment  /dotenv\/rails\.rb(:\d+)?|defined\?\(Rails\)|mustermann\/sinatra/  -- a gem's file paths and code, quoted in the compatibility results
+
+# ---- an existing app's config files, read unchanged by rusp build (cli/environments.rb)
+**/*  any   /\bRails\.(application(\.(configure|config|routes|credentials))?|root(\.join)?|env|groups|logger)\b/  -- API names of an existing app's config files (config/application.rb, environments, initializers, *.yml ERB) that the build reads or rewrites
+**/*  any   /["']rails\/all["']|\brails\/all\b|\(boot\|rails\|rails\\\/\[[^)]*\)|\bbin\/rails\b/  -- require lines and file names of an existing app that the build strips or the layout test checks are not generated
+test/fixtures/existing_app/**/*  code  /.*/  -- an existing app's config files as such apps have them; test/layout_feature_test.rb builds them unchanged
+cli/environments.rb  code  /Rails\\\.(application|root)(\\\.\w+)*/  -- the same API names, as the regexes that find them in an existing app's config files
