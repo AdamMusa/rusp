@@ -53,15 +53,15 @@
   <section class="install" aria-labelledby="install-title">
     <div class="section-head">
       <h2 id="install-title">Install</h2>
-      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command), a C compiler, and Spinel.</p>
+      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command) and a C compiler; <code>rusp check --fix</code> sets up the rest.</p>
     </div>
     <ol class="steps">
       <li>
-        <h3>Install Spinel at the revision Rusp is verified with</h3>
+        <h3>Install Rusp</h3>
         <%= install_step(0) %>
       </li>
       <li>
-        <h3>Install Rusp</h3>
+        <h3>Set up Spinel and the toolchain</h3>
         <%= install_step(1) %>
       </li>
       <li>

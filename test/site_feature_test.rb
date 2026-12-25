@@ -118,7 +118,7 @@ class SiteTest < Minitest::Test
     end
     ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb"].each { |f| assert_includes body, f }
     assert_includes body, "gem install rusp"                    # the install steps, from docs/installation.md
-    assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
+    assert_includes body, "rusp check --fix"                    # sets up Spinel at the pinned revision
     assert_includes body, "href=\"/guides\""
     assert_includes body, "href=\"https://github.com/AdamMusa/rusp\""
     assert_match(/<svg class="mark"/, body)                     # the wordmark

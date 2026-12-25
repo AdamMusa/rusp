@@ -1,18 +1,20 @@
 # Installation
 
-1. Install [Spinel](https://github.com/matz/spinel) at the revision Rusp is
-   verified with, and point Rusp to it:
-
-   ```sh
-   git clone https://github.com/matz/spinel ~/spinel
-   (cd ~/spinel && git checkout 76523c459a8b && make deps && make)
-   export SPINEL=~/spinel/spinel
-   ```
-
-2. Install Rusp:
+1. Install Rusp:
 
    ```sh
    gem install rusp
+   ```
+
+2. Set up its toolchain. `rusp check --fix` clones and builds
+   [Spinel](https://github.com/matz/spinel), the compiler Rusp apps are
+   built with, at the revision this Rusp is verified with, together with
+   its interpreter for instant reloads, into `~/.cache/rusp/spinel`, and
+   compiles Rusp's SQLite. It takes several minutes, once; run it again
+   any time, it only does what is missing:
+
+   ```sh
+   rusp check --fix
    ```
 
 3. Create a new application, where `myapp` is its name:
@@ -30,8 +32,16 @@
 
 5. Open http://localhost:3000 and you'll see the welcome page.
 
-6. When you're ready to deploy, `rusp build` writes the executable to
-   `bin/myapp`.
+6. When you're ready to deploy, build the executable, one file to copy to
+   the server:
 
-Rusp runs on macOS and Linux, and needs a C compiler. `rusp doctor` checks
-your setup.
+   ```sh
+   rusp build    # writes bin/myapp
+   ```
+
+Rusp runs on macOS and Linux and needs Ruby (for the `rusp` command) and a
+C compiler; when the compiler is missing, `rusp check --fix` prints the
+command that installs it. `rusp check` verifies the setup, and in an app
+that the app builds. Each app's `rusp.lock` pins the Spinel it is built
+with ([Pinning Spinel](tooling.md#pinning-spinel)); installing Spinel by
+hand is described in [Installing the CLI](tooling.md#installing-the-cli).

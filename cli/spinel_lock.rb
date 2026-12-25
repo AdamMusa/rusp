@@ -58,7 +58,7 @@ module RuspCLI
   #: (String, String, Array[Array[String]]) -> String
   def self.lock_text(root, rev, gems)
     s = +"# rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.\n" \
-         "# `rusp spinel:install` builds this revision, `rusp spinel:update [REV]` moves\n" \
+         "# `rusp check --fix` builds this revision, `rusp spinel:update [REV]` moves\n" \
          "# the app to another one (docs/tooling.md, \"Pinning Spinel\").\n"
     s << "spinel #{rev}\n"
     s << "rusp #{RUSP_VERSION}\n"
@@ -162,7 +162,7 @@ module RuspCLI
   def self.spinel_lock_problem(write)
     bin = spinel_bin
     have = spinel_revision
-    return "Spinel at #{bin} does not run (SPINEL=/path/to/spinel, or `rusp spinel:install`)" if have.empty?
+    return "Spinel at #{bin} does not run (`rusp check --fix` builds the pinned one; or SPINEL=/path/to/spinel)" if have.empty?
     want = lock_spinel(".")
     if want.empty?
       return "" unless write
@@ -192,7 +192,7 @@ module RuspCLI
   def self.spinel_mismatch_message(want, have, bin)
     installed = spinel_cached(want)
     use = if installed.empty?
-            "  rusp spinel:install            builds #{want[0, 12]} into #{spinel_cache_root}; Rusp then uses it here" +
+            "  rusp check --fix               builds #{want[0, 12]} into #{spinel_cache_root}; Rusp then uses it here" +
               (ENV["SPINEL"].to_s.empty? ? "" : "\n  unset SPINEL                   SPINEL overrides the locked Spinel")
           else
             "  unset SPINEL                   the locked Spinel is installed (#{installed}) and is used without it"
@@ -296,7 +296,7 @@ module RuspCLI
     end
     ok = !have.empty? && spinel_matches?(have, want)
     check(ok, "rusp.lock", ok ? "Spinel #{want[0, 12]}, the one in use" :
-                             "locked to Spinel #{want[0, 12]}, the one in use is #{have.empty? ? "missing" : have} (`rusp spinel:install`, or `rusp spinel:update #{have}`)")
+                             "locked to Spinel #{want[0, 12]}, the one in use is #{have.empty? ? "missing" : have} (`rusp check --fix`, or `rusp spinel:update #{have}`)")
     ok
   end
 end

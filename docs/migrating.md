@@ -185,9 +185,9 @@ rusp spinel:update          # to the revision this Rusp is verified with
 git add rusp.lock && git commit -m "Spinel <rev>"
 ```
 
-On another machine (a colleague, CI, the build server), `rusp
-spinel:install` builds the locked revision once into
-`~/.cache/rusp/spinel/`, and the app's builds use it from then on. See
+On another machine (a colleague, CI, the build server), `rusp check
+--fix` builds the locked revision once into `~/.cache/rusp/spinel/`, and
+the app's builds use it from then on. See
 [Pinning Spinel](tooling.md#pinning-spinel).
 
 ## Generators

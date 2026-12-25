@@ -72,7 +72,7 @@ module Guides
               "What Rusp is: concurrent, fault tolerant, real time, one native binary.",
               ["introduction.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
-              "Install Spinel and the rusp command, create an app, build it.",
+              "Install the rusp command, set up Spinel with rusp check --fix, create an app, build it.",
               ["installation.md"]),
     Guide.new("tooling", "Tests and the CLI", "Getting started",
               "rusp test, generators, builds, the console, credentials and logging.",
