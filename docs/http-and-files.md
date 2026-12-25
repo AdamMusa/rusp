@@ -545,6 +545,14 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   client, so apps with a database (which compile the mailer) link it
   too; apps with neither pay nothing.
 
+### Redis
+
+`Facet::Redis` (`lib/facet/net/redis.rb`) is a Redis client on the same
+sockets and TLS client: RESP2/RESP3, AUTH and ACL users, `rediss://`,
+pipelining, reconnects. It and its uses (the Redis cache store, cable
+adapter, job queue and rate limiter) are described in
+[app-services.md](app-services.md#redis-cache-broadcasts-jobs-and-rate-limits-across-servers).
+
 ## Not done (yet)
 
 * **Streaming request bodies to disk as they arrive.** The event loop

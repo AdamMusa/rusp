@@ -383,7 +383,8 @@ skipped: the hub delivered them. Rows older than `message_retention`
 seconds are trimmed once a minute. SQLite (one machine, several server
 processes), PostgreSQL and MySQL all work. Only apps that call
 `Facet.cable_adapter` compile it; others pay one global test per
-broadcast.
+broadcast. `Facet.cable_adapter :redis` does the same through Redis
+pub/sub (see "Redis" below).
 
 ## Presence
 
@@ -491,6 +492,105 @@ Solid Cache style: one table (`facet_cache`) in the app's database. Values
 go through JSON (Hash keys come back as Strings); expired entries are
 invisible at once and swept by the job runner every minute. The in-memory
 store gained `increment`/`decrement`/`exist?` too, so code runs on either.
+For a cache shared by several servers, `Facet.cache_store = :redis` (see
+"Redis" below).
+
+## Redis: cache, broadcasts, jobs and rate limits across servers
+
+```ruby
+# config/app.rb: each line compiles in what it names, and nothing else
+Facet.cache_store = :redis                               # Rails' RedisCacheStore
+Facet.cable_adapter :redis, channel_prefix: "shop"       # Rails' redis cable adapter
+Facet.job_queue :redis                                    # Sidekiq-style queue (the database queue stays the default)
+Facet.rate_limit_store :redis                             # rate_limit / Facet.throttled? across servers
+```
+
+```
+REDIS_URL=redis://:password@10.0.0.5:6379/0       # or redis://user:password@host/db (ACL), rediss://... (TLS)
+REDIS_PROTOCOL=3                                  # RESP3 (HELLO 3); default RESP2
+REDIS_TIMEOUT=5                                   # seconds, connect and each reply
+REDIS_CA_FILE=/etc/ssl/redis-ca.pem               # rediss://: trust this CA (default: the system store)
+FACET_CACHE_REDIS_URL / FACET_CABLE_REDIS_URL / FACET_JOBS_REDIS_URL / FACET_RATE_LIMIT_REDIS_URL   # a server per use (optional)
+```
+
+Facet's own Redis client (`lib/facet/net/redis.rb`) is in Ruby over
+Facet's sockets and TLS client, like the PostgreSQL and MySQL clients: no
+hiredis, no gem. It speaks RESP2 and RESP3, logs in with a password or an
+ACL user, selects the database, pipelines, and reconnects when the server
+closed an idle connection (a restart, an idle timeout). Apps can use it
+directly:
+
+```ruby
+r = Facet.redis                                 # one connection per process (re-made after fork)
+r.call("SET", "k", "v", "PX", 60_000)           # => "OK"; replies as String/Integer/nil/Array/Hash
+r.pipeline([["INCR", "a"], ["GET", "a"]])       # one round trip; an error reply stays in its slot
+r.get("k"); r.set("k", "v", px: 1000, nx: true); r.del("k"); r.publish("ch", "m")
+Facet::Redis.new("rediss://cache.internal:6380/1", timeout: 2.0, protocol: 3)
+```
+
+An error reply raises `Facet::Redis::CommandError`; a lost connection
+`Facet::Redis::ConnectionError` (a command that was sent when it broke is
+sent again only if it is idempotent: reads such as GET, MGET, EXISTS, SCAN;
+`call_retry` marks your own); a hostile or broken server
+`Facet::Redis::ProtocolError` (the reply parser bounds bulk strings to
+`FACET_REDIS_MAX_BULK`, default 64 MiB, aggregates to 1,048,576 elements,
+nesting to 32 and lines to 64 KiB; it is fuzzed in process under
+ASan+UBSan, `ruby test/fuzz/parsers.rb --asan resp`).
+
+**Every call blocks the calling worker** until Redis answers: a fraction
+of a millisecond on a local network, at most `REDIS_TIMEOUT`. Call Redis
+from jobs for anything slow; the four uses below are designed around it.
+An app that uses none of them (and does not name `Facet::Redis` or
+`Facet.redis`) compiles none of this code and pays nothing.
+
+* **Cache** (`Facet.cache_store = :redis`): the `Facet.cache` API of the
+  SQLite store (`fetch`, `read`, `write`, `delete`, `exist?`, `clear`,
+  atomic `increment`/`decrement`), shared by every server. Keys live under
+  `FACET_CACHE_NAMESPACE` (default `facet:cache:`); `clear` deletes only
+  those (SCAN + UNLINK), never FLUSHDB, so the cache can share a database.
+  Values go through JSON; `expires_in:` is a PX expiry (Redis expires
+  entries itself). Counters are one EVAL each and get their expiry when
+  created. Reads and writes fail soft when Redis is down or slow (a miss;
+  logged at most every 10 s), as Rails' Redis store does; counters raise.
+* **Broadcasts across servers** (`Facet.cable_adapter :redis`): every
+  broadcast (`Facet.broadcast`, Turbo Streams, live components, channels)
+  is also PUBLISHed on `<channel_prefix>:facet_cable` with the server's
+  origin; the first event loop of every worker holds a SUBSCRIBE
+  connection and reads it on the loop's tick without blocking, so a
+  broadcast reaches WebSockets, live components and server-sent event
+  streams on the other servers within ~100 ms (on its own server, at once,
+  through the shared-memory hub; its own messages are skipped). Delivery
+  is at most once, like Rails' adapter. A lost subscription is re-made on a
+  later tick (backoff 1-10 s; a connect attempt waits at most 250 ms,
+  `FACET_CABLE_REDIS_CONNECT_TIMEOUT`).
+* **Job queue** (`Facet.job_queue :redis`; `FACET_JOBS_ADAPTER=database`
+  switches back at run time): the Facet::Job API unchanged (`perform_later`,
+  `set(wait:, wait_until:, queue:, priority:)`, `unique_for`, `retry_on`,
+  `discard_on`, callbacks, `FACET_QUEUES`, batches and chains). Jobs are
+  hashes under `FACET_JOBS_NAMESPACE` (default `facet:jobs:`), waiting in a
+  sorted set by due time; a runner claims one with a Lua script that moves
+  the best due job (queue order, priority, due time, among the 100
+  earliest due) into a `running` set atomically, so runners on any number
+  of servers never take the same job. Runners refresh a heartbeat key; the
+  jobs of a runner that stopped beating go back to the queue (on start and
+  every 30 s): at-least-once delivery. `Facet::RedisJobs.counts`, `dead`,
+  `retry_dead(id)`, `discard(id)` replace the dashboard's jobs page, which
+  shows the database queue only.
+* **Rate limits** (`Facet.rate_limit_store :redis`): `rate_limit to:,
+  within:` and `Facet.throttled?` count in Redis (one EVAL: INCR, PEXPIRE
+  on a new window), so a limit holds across every server instead of one
+  server's workers. That is a round trip on the request path of limited
+  routes only, bounded by `FACET_RATE_LIMIT_REDIS_TIMEOUT` (default
+  0.25 s). If Redis is unreachable the hit is counted in the server's
+  shared-memory table and Redis is left alone for a second: the limit
+  degrades to per server, failing neither open (Rails lets every request
+  through when its cache store is down) nor closed (a Redis outage would
+  become a site outage).
+
+`examples/redis` uses all four; `test/redis_feature_test.rb` runs two of
+its servers against one real `redis-server` (started on private ports,
+with a password, an ACL user and TLS), plus a fake server that answers
+garbage.
 
 ## Authentication generator
 

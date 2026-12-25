@@ -116,6 +116,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Batches | no (gem) | `Bus::batch` | Oban Pro | present | `Facet::Batch`: progress, on_success/on_failure/on_complete, cancel |
 | Chains *new* | no (gem) | `Bus::chain` | Oban Pro workflows | present | `Facet::Chain`: one job after another, stops at a failure, `on_failure` |
 | Jobs dashboard | Mission Control | Horizon | Oban Web | present | in `/facet/dashboard` |
+| Redis job queue *new* | Sidekiq (gem) | `redis` queue driver | no (Oban is PostgreSQL) | present | `Facet.job_queue :redis`: same Job API, atomic Lua claim, heartbeats and at-least-once recovery; the dashboard's jobs page reads the database queue only |
 
 ## Mail
 
@@ -143,6 +144,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Channels / WebSockets | Action Cable | Reverb | Channels | present | Action Cable protocol, cross-worker broadcasts |
 | Presence | no | presence channels | Presence | present | |
 | Broadcasts across servers *new* | Solid Cable | Reverb + Redis | PubSub (cluster) | present | `Facet.cable_adapter :database`: broadcasts through the app's database to every server's subscribers (WebSockets, live components, SSE) |
+| Redis pub/sub adapter *new* | `redis` cable adapter | Reverb + Redis | `Phoenix.PubSub.Redis` | present | `Facet.cable_adapter :redis`: broadcasts PUBLISHed with an origin tag, read by every worker's loop without blocking (~100 ms) |
 | LiveView-style components | no | Livewire | LiveView | present | |
 
 ## Caching
@@ -151,6 +153,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 |---|---|---|---|---|---|
 | Fragment caching | yes | package | no | present | |
 | Low-level cache | `Rails.cache` | `Cache` | lib (Cachex) | present | memory or SQLite (shared by workers) |
+| Redis cache store *new* | `:redis_cache_store` | `redis` cache driver | lib (Cachex + Redix) | present | `Facet.cache_store = :redis`: the `Facet.cache` API across servers, namespaced `clear`, atomic counters, fails soft (docs/app-services.md, Redis) |
 | HTTP caching / ETags | `fresh_when`/`stale?` | middleware | no | present | |
 
 ## API mode
@@ -161,6 +164,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Versioning | namespaces | prefixes | scopes | present | by path (namespaces, scopes) or header: `api_version 2 do ... end` (X-API-Version, Accept vendor type or `version=`, `?api_version`, a default) |
 | Serializers / resources | jbuilder, gems | API Resources | views | present | `Facet::Resource` (attributes, blocks, `if:`, collections with meta) |
 | Rate limiting | `rate_limit` | throttle | lib | present | shared memory across workers |
+| Rate limits across servers *new* | `rate_limit store:` | throttle on a Redis cache | lib (Hammer + Redis) | present | `Facet.rate_limit_store :redis`: `rate_limit`/`Facet.throttled?` counted in Redis; per-server fallback when Redis is down |
 | CORS | gem | built in | lib | present | `Facet.cors` |
 | OpenAPI documents | gem | package | lib | present | `Facet.openapi`: from routes, strong params, columns; `/openapi.json`, `facet openapi` |
 
@@ -221,6 +225,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Events and listeners | `ActiveSupport::Notifications` | events | PubSub | present | sync and queued listeners |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
+| Redis client *new* | redis gem | `Redis` facade (phpredis/predis) | Redix | present | `Facet::Redis`/`Facet.redis`: RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect; Facet's own sockets and TLS, fuzzed parser |
 
 ## Counts
 

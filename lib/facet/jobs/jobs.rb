@@ -37,6 +37,7 @@ module Facet
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
+  $facet_jobs_redis = false # Facet.job_queue :redis (facet/jobs/redis_queue)
   # Which queues the runner works, in order; "*" = every other queue.
   # FACET_QUEUES="critical,default,*" overrides.
   JOB_QUEUE_ORDER = []
@@ -282,6 +283,7 @@ module Facet
     end
 
     def self.push(class_name, args, run_at, queue, priority, unique)
+      return Jobs.redis_push(class_name, args, run_at, queue, priority, unique) if $facet_jobs_redis # facet/jobs/redis_queue
       ensure_setup
       now = Time.now.to_i
       json = JSON.generate(args)
@@ -371,6 +373,7 @@ module Facet
     # (The runner's own bookkeeping SQL is kept out of the telemetry:
     # $facet_tm_quiet; the job's queries are in its trace.)
     def self.work_one
+      return Jobs.redis_work_one if $facet_jobs_redis # facet/jobs/redis_queue
       now = Time.now.to_i
       $facet_tm_quiet = true
       rows = DB.execute(claim_sql, [now])
@@ -439,6 +442,21 @@ module Facet
       $facet_tm_quiet = false
     end
 
+    # The Redis queue (Facet.job_queue :redis, facet/jobs/redis_queue)
+    # replaces these and sets $facet_jobs_redis; the database queue never
+    # calls them.
+    def self.redis_push(class_name, args, run_at, queue, priority, unique)
+      0
+    end
+
+    def self.redis_work_one
+      false
+    end
+
+    def self.redis_recover
+      nil
+    end
+
     # A batch's job finished (ok) or failed for good: facet/jobs/batch
     # redefines this; without batches it does nothing.
     def self.batch_progress(args_json, ok)
@@ -472,6 +490,7 @@ module Facet
     # died are put back first: at-least-once delivery.
     def self.run_forever
       DB.execute("UPDATE facet_jobs SET status = 'ready' WHERE status = 'running'")
+      Jobs.redis_recover if $facet_jobs_redis # facet/jobs/redis_queue: jobs of runners that died
       Facet.log("job runner started")
       until Facet.stopping?
         did = false

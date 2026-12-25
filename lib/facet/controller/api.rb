@@ -86,7 +86,19 @@ module Facet
   def self.throttled?(key, limit, within)
     $facet_rl_base = RateLimitTable.facet_rls_create if $facet_rl_base == 0
     w = within.to_i > 0 ? within.to_i : 60
-    RateLimitTable.facet_rls_hit($facet_rl_base, ("throttle|" + key.to_s).hash, Time.now.to_i / w) > limit.to_i
+    k = "throttle|" + key.to_s
+    n = $facet_rl_redis ? Facet.redis_rate_hit(k, w, Time.now.to_i / w) : -1 # facet/security/redis_rate_limit
+    n = RateLimitTable.facet_rls_hit($facet_rl_base, k.hash, Time.now.to_i / w) if n < 0
+    n > limit.to_i
+  end
+
+  # Facet.rate_limit_store :redis (facet/security/redis_rate_limit) replaces
+  # this and sets $facet_rl_redis: the count in Redis, or -1 to count here.
+  $facet_rl_redis = false
+
+  #: (String, Integer, Integer) -> Integer
+  def self.redis_rate_hit(key, window, win)
+    -1
   end
 
   class Controller
@@ -105,8 +117,9 @@ module Facet
       ip = request.remote_ip
       rules.each do |rl|
         win = now / rl.window
-        key = (ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s).hash
-        n = RateLimitTable.facet_rls_hit($facet_rl_base, key, win)
+        skey = ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s
+        n = $facet_rl_redis ? Facet.redis_rate_hit(skey, rl.window, win) : -1 # facet/security/redis_rate_limit
+        n = RateLimitTable.facet_rls_hit($facet_rl_base, skey.hash, win) if n < 0
         next if n <= rl.limit
         retry_after = rl.window - (now % rl.window)
         @response.headers["Retry-After"] = retry_after.to_s
