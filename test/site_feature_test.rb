@@ -116,7 +116,9 @@ class SiteTest < Minitest::Test
     ["Concurrent from the ground up", "Fault tolerant", "Real time", "Everything built in", "One native binary"].each do |point|
       assert_includes body, point
     end
-    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb"].each { |f| assert_includes body, f }
+    assert_includes body, "Rails you already know"
+    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb", "config/routes.rb",
+     "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
     assert_includes body, "gem install rusp"                    # the install steps, from README.md
     assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
     assert_includes body, "href=\"/guides\""

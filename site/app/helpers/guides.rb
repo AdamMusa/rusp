@@ -14,15 +14,17 @@ class Guide
   attr_reader :summary #: String
   attr_reader :sources #: Array[String]
   attr_reader :canonical #: String
+  attr_reader :lead #: String
 
   # sources: "file.md" (the whole file) or "file.md#Heading" (that section)
-  #: (String, String, String, String, Array[String]) -> void
-  def initialize(slug, title, category, summary, sources)
+  #: (String, String, String, String, Array[String], ?String) -> void
+  def initialize(slug, title, category, summary, sources, lead = "")
     @slug = slug
     @title = title
     @category = category
     @summary = summary
     @sources = sources
+    @lead = lead
     @canonical = sources.size == 1 && !sources[0].include?("#") ? sources[0] : ""
     @html = nil
     @toc = [Rusp::Markdown::Heading.new(0, "", "", "")]
@@ -70,7 +72,9 @@ module Guides
   ALL = [
     Guide.new("introduction", "Introduction", "Getting started",
               "What Rusp is: concurrent, fault tolerant, real time, one native binary.",
-              ["README.md#About Rusp", "README.md#Status"]),
+              ["README.md#About Rusp", "README.md#Status"],
+              "Rusp is the Rails you already know: models, controllers, views, routes, migrations, jobs, " \
+              "mailers and channels, written the way you write them today and compiled by Spinel into one native binary."),
     Guide.new("getting-started", "Installation", "Getting started",
               "Install Spinel and the rusp command, create an app, build it.",
               ["README.md#Getting Started"]),
@@ -243,6 +247,7 @@ module Guides
     whole = !guide.canonical.empty?
     unless whole
       out << "<h1 id=\"top\">" << Rusp.escape_html(guide.title) << "</h1>\n"
+      out << "<p class=\"page-lead\">" << Rusp.escape_html(guide.lead) << "</p>\n" unless guide.lead.empty?
     end
     guide.sources.each do |spec|
       hash = spec.index("#")

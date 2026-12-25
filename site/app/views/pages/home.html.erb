@@ -3,7 +3,7 @@
     <div class="hero-inner">
       <p class="eyebrow">Ruby, compiled ahead of time</p>
       <h1 id="hero-title">Rusp is a Ruby full-stack web framework built on top of Spinel.</h1>
-      <p class="lead">You write your application in Ruby: models, controllers, views, background jobs and real-time channels. Your code and the framework become a single native executable.</p>
+      <p class="lead">Rusp is the Rails you already know: you write models, controllers, views, background jobs and real-time channels the way you always have, and your code and the framework become a single native executable.</p>
       <div class="actions">
         <a class="button button-primary" href="<%= guide_path("getting-started") %>">Get started</a>
         <a class="button" href="<%= guides_path %>">Read the guides</a>
@@ -40,13 +40,19 @@
 
   <section class="sample-section" aria-labelledby="sample-title">
     <div class="section-head">
-      <h2 id="sample-title">Ruby you already know</h2>
-      <p>Models, controllers and ERB views, compiled ahead of time with the rest of the app.</p>
+      <h2 id="sample-title">Rails you already know</h2>
+      <p>The same models, controllers, views, routes, migrations, jobs, mailers and channels, compiled ahead of time with the rest of the app.</p>
     </div>
     <div class="samples">
-      <%= code_sample("app/models/post.rb", "ruby", Samples::MODEL) %>
-      <%= code_sample("app/controllers/posts_controller.rb", "ruby", Samples::CONTROLLER) %>
-      <%= code_sample("app/views/posts/index.html.erb", "erb", Samples::VIEW) %>
+      <div class="sample-column">
+        <%= code_sample("db/migrate/20261225090000_create_posts.rb", "ruby", Samples::MIGRATION) %>
+        <%= code_sample("app/models/post.rb", "ruby", Samples::MODEL) %>
+        <%= code_sample("config/routes.rb", "ruby", Samples::ROUTES) %>
+      </div>
+      <div class="sample-column">
+        <%= code_sample("app/controllers/posts_controller.rb", "ruby", Samples::CONTROLLER) %>
+        <%= code_sample("app/views/posts/index.html.erb", "erb", Samples::VIEW) %>
+      </div>
     </div>
   </section>
 

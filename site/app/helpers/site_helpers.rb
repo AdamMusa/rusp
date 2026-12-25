@@ -22,8 +22,30 @@ class Rusp::Controller
   end
 end
 
-# The landing page's code sample: a model, a controller and a view.
+# The landing page's code sample: a migration, a model, routes, a controller and a view.
 module Samples
+  MIGRATION = <<~'RUBY'
+    class CreatePosts < ActiveRecord::Migration
+      def change
+        create_table :posts do |t|
+          t.string :title, null: false
+          t.text :body
+          t.boolean :published, default: false
+          t.timestamps
+        end
+      end
+    end
+  RUBY
+
+  ROUTES = <<~'RUBY'
+    Rusp.routes do
+      root "posts#index"
+      resources :posts do
+        resources :comments, only: [:create]
+      end
+    end
+  RUBY
+
   MODEL = <<~'RUBY'
     class Post < ApplicationRecord
       has_many :comments, dependent: :destroy
