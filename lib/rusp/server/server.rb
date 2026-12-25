@@ -143,6 +143,13 @@ module Rusp
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
     attr_accessor :out_shared #: bool
+    # WebSockets: frames waiting behind `out`, oldest first -- broadcast
+    # frames shared with other sockets (never copied) and, last, at most
+    # one buffer of the socket's own still being added to (not frozen).
+    # nil until a socket first has more than `out` queued.
+    attr_accessor :q #: Array[String]?
+    # Bytes in q, own buffers counted once sealed (EventLoop#ws_seal).
+    attr_accessor :qbytes #: Integer
     # A response body still being produced (lib/rusp/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Rusp::BodyStream?
@@ -173,6 +180,8 @@ module Rusp
       @held = false
       @head_ms = now
       @out_shared = false
+      @q = nil
+      @qbytes = 0
       @stream = nil
     end
   end
@@ -284,6 +293,17 @@ module Rusp
     def clear
       @items.clear
     end
+
+    #: (Integer, Rusp::Connection) -> void
+    def put(i, c)
+      @items[i] = c
+    end
+
+    # Keeps the first n.
+    #: (Integer) -> void
+    def truncate(n)
+      @items.pop while @items.size > n
+    end
   end
 
   # One event loop per core. Each owns a kqueue/epoll instance and the
@@ -295,6 +315,11 @@ module Rusp
     READ_SIZE = 65536
     MAX_PENDING_OUT = 1024 * 1024
     GC_IDLE_PCT = 50 # collect while idle once the next collection is this far due
+    # The collector's floor in KB while the loop answers requests
+    # (RUSP_GC_BUSY_KB; 0: the runtime's, SPINEL_GC_THRESHOLD_KB or 256 KB,
+    # always). A larger budget collects less often under load at the cost
+    # of that much more garbage per worker, which goes when the load does.
+    GC_BUSY_KB = (ENV["RUSP_GC_BUSY_KB"] || "0").to_i
     NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
@@ -325,6 +350,10 @@ module Rusp
       @worked = false # requests answered in the current second
       @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
       @quiet_secs = 0 # whole seconds without a request
+      # The collector's floor while busy (GC_BUSY_KB), back to the runtime's
+      # own when a second passes without a request.
+      @gc_busy = false
+      @gc_idle_kb = GC_BUSY_KB > 0 && !Native::INTERPRETED ? Native.rusp_gc_floor_kb(0) : 0
       # Recycling (Config#recycle_mb): supervised single-loop workers only,
       # staggered by slot so that the workers of an idle server are never
       # all being replaced at once.
@@ -368,7 +397,20 @@ module Rusp
       @join_res = WS_IDLE_OUT
       @out_pool = [+""] # drained WebSocket output buffers, reused
       @out_pool.pop
+      # Backpressure on broadcasts (see bp_update): WebSockets waiting to
+      # write, whether this loop's are behind, and the answers held meanwhile.
+      @ws_waiting = ConnList.new
+      @bp_local = false
+      @bp_conns = ConnList.new # held answers, oldest first
+      @bp_counts = [0] # broadcasts each held answer made
+      @bp_counts.pop
+      @bp_streams = [""] # ... and those broadcasts, in order
+      @bp_streams.pop
+      @bp_payloads = [""]
+      @bp_payloads.pop
+      @pass_ms = 0
       @ws_sink = "".b # where frames for a socket being cut off go
+      @ws_tmp = "".b # a socket's queued frames, gathered for one write (ws_flush_queue)
       @wbuf = IO::Buffer.new(READ_SIZE) # a frame split across reads, reassembled
       @scanner = CableScanner.new
       @heads = Params.table # interned request heads of WebSockets (see cable_intern_head)
@@ -500,6 +542,7 @@ module Rusp
         end
         gc_asked = false
         now = Native.rusp_now_ms
+        @pass_ms = now
         tick(now) if now >= @next_tick
         i = 0
         ev = @events
@@ -543,6 +586,7 @@ module Rusp
         $rusp_in_pass = false
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
+        bp_update(now) if RUSP_WEBSOCKETS && (@bp_local || !@ws_waiting.empty? || !@bp_conns.empty?)
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
     end
@@ -756,6 +800,9 @@ module Rusp
         end
         return
       end
+      # Subscribers that are behind: the answer and its broadcasts wait
+      # (bp_hold), so a closed-loop writer cannot outrun the readers.
+      return if RUSP_WEBSOCKETS && !$rusp_deferred_streams.empty? && @batch_held.empty? && bp_hold(c, out)
       flush(c)
       # (not while answers of this pass are held for its group commit: the
       # broadcasts of their writes go out after them, in batch_release)
@@ -774,6 +821,28 @@ module Rusp
       $rusp_defer_broadcasts = false
       ok = false if Rusp.write_batch_failed?
       list = @batch_held
+      if ok && RUSP_WEBSOCKETS && !$rusp_deferred_streams.empty? && bp_behind($rusp_deferred_streams)
+        # Subscribers are behind (bp_hold): the batch's answers wait, then
+        # its broadcasts, in that order.
+        last = -1
+        i = 0
+        while i < list.size
+          last = i if live?(list.at(i))
+          i += 1
+        end
+        if last >= 0
+          i = 0
+          while i < list.size
+            c = list.at(i)
+            c.held = false
+            # (the last one carries the broadcasts: they follow every answer)
+            bp_park(c, i == last) if live?(c)
+            i += 1
+          end
+          list.clear
+          return
+        end
+      end
       i = 0
       n = list.size
       while i < n
@@ -969,6 +1038,16 @@ module Rusp
     def write_blocked(c, nobufs)
       return if c.write_wait
       c.write_wait = true
+      if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
+        # Waiting from now: the write timeout and the stalled test count
+        # from here (or from its last progress, ws_flush), not from the last
+        # time the client sent anything.
+        c.last_ms = @pass_ms
+        unless c.held
+          c.held = true # (on a WebSocket: listed in @ws_waiting)
+          @ws_waiting.push(c)
+        end
+      end
       # (A refused registration is retried from the tick, like ENOBUFS.)
       @nobufs.push(c) if nobufs || Native.rusp_watch(@pfd, c.fd, 1) < 0
     end
@@ -1075,6 +1154,10 @@ module Rusp
         @date = EventLoop.date_lines
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
         @quiet_secs = @worked ? 0 : @quiet_secs + 1
+        if @gc_idle_kb > 0 && @worked != @gc_busy
+          @gc_busy = @worked
+          Native.rusp_gc_floor_kb(@worked ? GC_BUSY_KB : @gc_idle_kb)
+        end
         if @worked
           @worked = false
           @release_step = 3
@@ -1083,6 +1166,13 @@ module Rusp
           # buffers until the GC sweeps them, and nothing allocates while
           # idle, so ask for a collection now (it runs at the next allocation)...
           @release_step = 2
+          # The loop's own buffers keep the size the burst grew them to (a
+          # large page, a long JSON, pipelined answers): fresh, small ones,
+          # and the old ones become garbage for this collection.
+          @http_out = +""
+          @scratch = +""
+          @cable_scratch = +""
+          @out_pool.clear
           GC.start
         elsif @release_step == 2
           @release_step = 1
@@ -1209,7 +1299,7 @@ module Rusp
         # timeout, or whose queue passed 8 MB, is cut loose. (Only a
         # socket waiting to write can be either: an idle one costs one
         # field read here, not a look at its buffer.)
-        return true if c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
+        return true if c.write_wait && (idle > @cfg.write_timeout_ms || ws_queued(c) > WS_MAX_QUEUE)
         # Idle: nothing read from it (a pong included) for the idle
         # timeout. Half way there it is sent a protocol ping, which an
         # RFC 6455 client answers by itself; a dead peer or one that holds
@@ -1392,29 +1482,48 @@ module Rusp
       if out.empty?
         out = @out_pool.pop || "".b
         c.out = out
-      elsif c.out_shared
-        # A second frame this pass: what is left of the shared one is
-        # copied first (a partial write leaves out_off into it).
-        own = @out_pool.pop || "".b
-        off = c.out_off
-        if off > 0
-          own << out.byteslice(off, out.bytesize - off).to_s
-          c.out_off = 0
-        else
-          own << out
-        end
-        c.out = own
-        c.out_shared = false
-        out = own
-      elsif out.bytesize > WS_MAX_QUEUE
+      elsif ws_queued(c) > WS_MAX_QUEUE
         # A slow consumer: nothing more is queued for it, and the end of
         # this pass closes it (ws_flush).
         c.closing = true
         sink = @ws_sink
         sink.clear
         return sink
+      else
+        q = c.q
+        if c.out_shared || (q && !q.empty?)
+          # Frames are queued behind `out`: new bytes go into an own buffer
+          # at the end of the queue (shared frames ahead stay shared).
+          last = q && !q.empty? ? q[q.size - 1] : WS_IDLE_OUT
+          return last unless last.frozen?
+          own = @out_pool.pop || "".b
+          if q.nil?
+            c.q = [own]
+          else
+            q << own
+          end
+          return own
+        end
       end
       out
+    end
+
+    # Bytes queued for a WebSocket: what is left of `out` and the queue.
+    #: (Rusp::Connection) -> Integer
+    def ws_queued(c)
+      c.out.bytesize - c.out_off + c.qbytes
+    end
+
+    # The own buffer at the end of a socket's queue takes no more bytes:
+    # counted, and frozen so that later ones go into a new one.
+    #: (Rusp::Connection) -> void
+    def ws_seal(c)
+      q = c.q
+      return if q.nil? || q.empty?
+      last = q[q.size - 1]
+      return if last.frozen?
+      c.qbytes += last.bytesize
+      last.freeze
     end
 
     # A broadcast's frame to the run of corked sockets from i that share it
@@ -1432,7 +1541,7 @@ module Rusp
         d = list.at(j)
         # (corked: a socket listed twice -- flushed early by its own read,
         # then queued again -- is taken once.)
-        break unless d.corked && d.out_shared && d.out_off == 0 && !d.write_wait && !d.closing
+        break unless d.corked && d.out_shared && d.out_off == 0 && d.qbytes == 0 && (d.q.nil? || d.q.empty?) && !d.write_wait && !d.closing
         o = d.out # (a local: `d.out.equal?` would box a new String handle per socket)
         break unless o.equal?(f) && live?(d)
         d.corked = false
@@ -1567,7 +1676,9 @@ module Rusp
         end
         sock.out = frame
         sock.out_shared = true
-      elsif sock.out_shared && sock.out_off == 0 && !sock.write_wait && !sock.closing && o.bytesize + frame.bytesize <= WS_JOIN_MAX
+      elsif sock.out_shared && sock.out_off == 0 && sock.qbytes == 0 && (sock.q.nil? || sock.q.empty?) &&
+            !sock.write_wait && !sock.closing && o.bytesize + frame.bytesize <= WS_JOIN_MAX
+        # (nothing queued behind `out`: the join keeps the order)
         if o.equal?(@join_src) && frame.equal?(@join_add)
           sock.out = @join_res
         else
@@ -1585,7 +1696,20 @@ module Rusp
           @corked.push(sock)
         end
       else
-        ws_out(sock) << frame
+        # Behind something already: queued by reference, not copied.
+        cork(sock)
+        if ws_queued(sock) > WS_MAX_QUEUE
+          sock.closing = true # (a slow consumer: ws_flush closes it)
+          return
+        end
+        ws_seal(sock)
+        q = sock.q
+        if q.nil?
+          sock.q = [frame]
+        else
+          q << frame
+        end
+        sock.qbytes += frame.bytesize
       end
     end
 
@@ -1675,12 +1799,16 @@ module Rusp
       return if base == 0
       me = $rusp_hub_slot
       CableNative.rusp_hub_awake(base, me)
+      # While this worker's WebSockets are behind (bp_update), a little at a
+      # time: what stays in the rings holds the senders' writers (their
+      # bp_hub_behind) instead of growing this worker's socket queues.
+      max_rounds = @bp_local ? 1 : 16
       p = 0
       n = @hub_in.size
       while p < n
         if p != me
           rounds = 0
-          while rounds < 16
+          while rounds < max_rounds
             if Native::INTERPRETED
               bytes = CableNative.rusp_hub_get_bin(base, me, p, READ_SIZE)
               break if bytes.empty?
@@ -1749,6 +1877,192 @@ module Rusp
         j += 1
       end
       @hub_pending = pending
+    end
+
+    # ---- Backpressure on broadcasts ----------------------------------------------
+    #
+    # A broadcast is one frame shared by its subscribers, but a socket that
+    # is still writing earlier frames queues a copy of its own. Writers in a
+    # closed loop (a chat under load: post, get the answer, post again) can
+    # produce frames faster than a thousand readers take them, and every
+    # reader then held a queue up to WS_MAX_QUEUE: 2.6 GB at 1,000 clients
+    # (a chat app's fan-out, docs/performance-memory.md). So the publisher
+    # waits instead, as on a full bounded channel: the
+    # answer to a request that broadcast is held, with its broadcasts,
+    # while subscribers it reaches are behind: this loop's own WebSockets
+    # (more than WS_BACKLOG bytes waiting to be written, until they are
+    # back under a quarter of it), or another worker's (its flag in the
+    # hub, Rusp::Hub). Reads, and requests that broadcast nothing, are not
+    # held; nothing is dropped. At most WS_BACKLOG_PER_SOCKET of one
+    # socket's queue counts, and a socket that has taken nothing for
+    # WS_STALLED_MS counts no more: a dead client is the sweep's to cut
+    # off (WS_MAX_QUEUE, the write timeout), not a reason to hold everyone
+    # for long. (A slow client can go seconds without taking a byte: the
+    # kernel holds ~150 KB in its send buffer and the client's receive
+    # queue several hundred more, all of which it reads first.)
+    WS_BACKLOG = (ENV["RUSP_WS_BACKLOG_KB"] || "4096").to_i * 1024
+    WS_BACKLOG_PER_SOCKET = 256 * 1024
+    WS_STALLED_MS = 10_000
+
+    # Holds `c`'s answer and this request's broadcasts if subscribers are
+    # behind (or answers are held already: they keep their order).
+    #: (Rusp::Connection, String) -> bool
+    def bp_hold(c, out)
+      return false unless bp_behind($rusp_deferred_streams)
+      c.out = out.byteslice(0, out.bytesize).to_s if out.equal?(@http_out)
+      bp_park(c, true)
+      true
+    end
+
+    # Must answers that broadcast to these streams wait?
+    #: (Array[String]) -> bool
+    def bp_behind(streams)
+      return true if !@bp_conns.empty? || @bp_local || bp_hub_behind
+      base = $rusp_hub_base
+      return false if base == 0
+      me = $rusp_hub_slot
+      i = 0
+      while i < streams.size
+        return true if CableNative.rusp_hub_backlogged(base, me, Hub.bit(streams[i])) == 1
+        i += 1
+      end
+      false
+    end
+
+    # Holds `c` (its answer in a buffer of its own already), and with it,
+    # when `take`, the broadcasts made so far ($rusp_deferred_*).
+    #: (Rusp::Connection, bool) -> void
+    def bp_park(c, take)
+      c.paused = true # (further requests on it wait too: flush resumes them)
+      @bp_conns.push(c)
+      streams = $rusp_deferred_streams
+      unless take
+        @bp_counts << 0
+        return
+      end
+      @bp_counts << streams.size
+      i = 0
+      while i < streams.size
+        @bp_streams << streams[i]
+        @bp_payloads << $rusp_deferred_payloads[i]
+        i += 1
+      end
+      $rusp_deferred_streams.clear
+      $rusp_deferred_payloads.clear
+    end
+
+    # The end of a pass with WebSockets waiting to write or answers held:
+    # how far behind this loop's sockets are, the flag other workers read,
+    # and the held answers once nothing they reach is behind.
+    #: (Integer) -> void
+    def bp_update(now)
+      list = @ws_waiting
+      total = 0
+      kept = 0
+      i = 0
+      n = list.size
+      while i < n
+        c = list.at(i)
+        i += 1
+        if c.write_wait && live?(c)
+          list.put(kept, c)
+          kept += 1
+          if now - c.last_ms < WS_STALLED_MS
+            q = ws_queued(c)
+            total += q > WS_BACKLOG_PER_SOCKET ? WS_BACKLOG_PER_SOCKET : q
+          end
+        else
+          c.held = false
+        end
+      end
+      list.truncate(kept)
+      was = @bp_local
+      @bp_local = was ? total > WS_BACKLOG / 4 : total > WS_BACKLOG
+      if @bp_local != was
+        base = $rusp_hub_base
+        me = $rusp_hub_slot
+        if base != 0 && me >= 0 && me < $rusp_hub_workers
+          CableNative.rusp_hub_set_backlog(base, me, @bp_local ? 1 : 0)
+          # Caught up: producers holding answers for us look again now, and
+          # what waits in our rings comes in at full speed.
+          unless @bp_local
+            j = 0
+            while j < $rusp_hub_workers
+              CableNative.rusp_hub_wake(base, j) if j != me && CableNative.rusp_hub_alive(base, j) == 1
+              j += 1
+            end
+            unless @hub.nil?
+              hub_drain
+              uncork unless @corked.empty?
+            end
+          end
+        end
+      end
+      bp_release if !@bp_conns.empty? && !@bp_local && !bp_hub_behind && !bp_remote_behind
+    end
+
+    # Broadcasts for another worker that its ring has not taken yet (it
+    # is busy): past WS_HUB_BACKLOG for one, writers wait for it too.
+    WS_HUB_BACKLOG = 1024 * 1024
+
+    #: () -> bool
+    def bp_hub_behind
+      return false unless @hub_pending
+      j = 0
+      n = @hub_out.size
+      while j < n
+        return true if @hub_out[j].bytesize - @hub_off[j] > WS_HUB_BACKLOG
+        j += 1
+      end
+      false
+    end
+
+    # Is another worker that the held broadcasts reach still behind?
+    #: () -> bool
+    def bp_remote_behind
+      base = $rusp_hub_base
+      return false if base == 0
+      me = $rusp_hub_slot
+      list = @bp_streams
+      i = 0
+      while i < list.size
+        return true if CableNative.rusp_hub_backlogged(base, me, Hub.bit(list[i])) == 1
+        i += 1
+      end
+      false
+    end
+
+    # Sends the held answers and then their broadcasts, oldest first (a
+    # connection closed meanwhile still has its broadcasts delivered: its
+    # write happened).
+    def bp_release
+      conns = @bp_conns
+      counts = @bp_counts
+      streams = @bp_streams
+      payloads = @bp_payloads
+      @bp_conns = ConnList.new
+      @bp_counts = [0]
+      @bp_counts.pop
+      @bp_streams = [""]
+      @bp_streams.pop
+      @bp_payloads = [""]
+      @bp_payloads.pop
+      k = 0
+      i = 0
+      while i < conns.size
+        c = conns.at(i)
+        flush(c) if live?(c) && !c.write_wait
+        m = counts[i]
+        j = 0
+        while j < m
+          hub_publish(streams[k], payloads[k])
+          cable_deliver(streams[k], payloads[k])
+          k += 1
+          j += 1
+        end
+        i += 1
+      end
+      uncork unless @corked.empty?
     end
 
     # ---- Elastic workers (see elastic.rb) ----------------------------------------
@@ -2229,12 +2543,14 @@ module Rusp
     # the pool and the socket holds the shared empty one.
     #: (Rusp::Connection) -> void
     def ws_flush(c)
-      out = c.out
-      total = out.bytesize
-      if total > WS_MAX_QUEUE
+      if ws_queued(c) > WS_MAX_QUEUE
         close(c)
         return
       end
+      q = c.q
+      return ws_flush_queue(c, q) if q && !q.empty?
+      out = c.out
+      total = out.bytesize
       off = c.out_off
       fd = c.fd
       while off < total
@@ -2253,8 +2569,17 @@ module Rusp
           return
         end
         off += w
+        c.last_ms = @pass_ms if c.write_wait # draining: not stalled (sweep_check, bp_update)
       end
       c.out_off = 0
+      ws_drop_head(c, out, total)
+      ws_drained(c)
+    end
+
+    # `out` has been written: back to the shared empty buffer (an own one
+    # of up to 16 KB goes back to the pool).
+    #: (Rusp::Connection, String, Integer) -> void
+    def ws_drop_head(c, out, total)
       if c.out_shared
         c.out_shared = false
         c.out = WS_IDLE_OUT
@@ -2265,11 +2590,99 @@ module Rusp
           @out_pool << out
         end
       end
+    end
+
+    # Nothing is left to write.
+    #: (Rusp::Connection) -> void
+    def ws_drained(c)
       if c.write_wait
         c.write_wait = false
         Native.rusp_watch(@pfd, c.fd, 2)
       end
       close(c) if c.closing
+    end
+
+    # Writes `out` and the frames queued behind it, up to 64 KB a write,
+    # gathered in the loop's buffer (the frames themselves stay shared).
+    #: (Rusp::Connection, Array[String]) -> void
+    def ws_flush_queue(c, q)
+      ws_seal(c)
+      fd = c.fd
+      out = c.out
+      if out.equal?(@http_out)
+        # (the handshake's 101 in the loop's buffer: copied out first)
+        c.out = out.byteslice(c.out_off, out.bytesize - c.out_off).to_s
+        c.out_off = 0
+      end
+      tmp = @ws_tmp
+      while true
+        out = c.out
+        off = c.out_off
+        tmp.clear
+        if off == 0
+          tmp << out
+        else
+          tmp << out.byteslice(off, out.bytesize - off).to_s
+        end
+        i = 0
+        while i < q.size && tmp.bytesize < 65_536
+          tmp << q[i]
+          i += 1
+        end
+        len = tmp.bytesize
+        if len == 0
+          ws_drop_head(c, out, 0)
+          ws_drained(c)
+          return
+        end
+        w = Native.rusp_write(fd, tmp, 0, len)
+        if w == -1 || w == -3
+          write_blocked(c, w == -3)
+          return
+        end
+        if w < 0
+          close(c)
+          return
+        end
+        c.last_ms = @pass_ms if c.write_wait # draining: not stalled (sweep_check, bp_update)
+        # Consume w bytes: the rest of `out`, then whole frames, then part
+        # of one, which becomes the new `out`.
+        rest = out.bytesize - off
+        if w < rest
+          c.out_off = off + w
+          next
+        end
+        w -= rest
+        ws_drop_head(c, out, out.bytesize)
+        c.out_off = 0
+        while !q.empty?
+          e = q.shift
+          c.qbytes -= e.bytesize
+          if w < e.bytesize
+            c.out = e
+            c.out_shared = e.frozen?
+            c.out_off = w
+            w = 0
+            break
+          end
+          w -= e.bytesize
+        end
+        if q.empty?
+          c.qbytes = 0
+          if c.out.equal?(WS_IDLE_OUT)
+            ws_drained(c)
+            return
+          end
+          # (the part-written frame is the last: written as `out` alone)
+          return ws_flush(c)
+        end
+        if c.out.equal?(WS_IDLE_OUT)
+          e = q.shift
+          c.qbytes -= e.bytesize
+          c.out = e
+          c.out_shared = e.frozen?
+        end
+      end
     end
 
     # One complete text/binary message in b[p, p + n). The common

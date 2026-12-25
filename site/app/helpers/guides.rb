@@ -14,15 +14,17 @@ class Guide
   attr_reader :summary #: String
   attr_reader :sources #: Array[String]
   attr_reader :canonical #: String
+  attr_reader :lead #: String
 
   # sources: "file.md" (the whole file) or "file.md#Heading" (that section)
-  #: (String, String, String, String, Array[String]) -> void
-  def initialize(slug, title, category, summary, sources)
+  #: (String, String, String, String, Array[String], ?String) -> void
+  def initialize(slug, title, category, summary, sources, lead = "")
     @slug = slug
     @title = title
     @category = category
     @summary = summary
     @sources = sources
+    @lead = lead
     @canonical = sources.size == 1 && !sources[0].include?("#") ? sources[0] : ""
     @html = nil
     @toc = [Rusp::Markdown::Heading.new(0, "", "", "")]
@@ -70,10 +72,15 @@ module Guides
   ALL = [
     Guide.new("introduction", "Introduction", "Getting started",
               "What Rusp is: concurrent, fault tolerant, real time, one native binary.",
-              ["README.md#About Rusp", "README.md#Status"]),
+              ["introduction.md"],
+              "Rusp is the Rails you already know: models, controllers, views, routes, migrations, jobs, " \
+              "mailers and channels, written the way you write them today and compiled by Spinel into one native binary."),
+    Guide.new("coming-from-rails", "Coming from Rails", "Getting started",
+              "If you know Rails, you know almost all of Rusp: the few things that are new.",
+              ["coming-from-rails.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
               "Install Spinel and the rusp command, create an app, build it.",
-              ["README.md#Getting Started"]),
+              ["installation.md"]),
     Guide.new("tooling", "Tests and the CLI", "Getting started",
               "rusp test, generators, builds, the console, credentials and logging.",
               ["tooling.md"]),
@@ -93,9 +100,13 @@ module Guides
               "Jobs, the scheduler, events, notifications, webhooks, feature flags, caching.",
               ["app-services.md"]),
     Guide.new("channels-and-presence", "Channels and presence", "Real time",
-              "WebSocket channels, broadcasts across workers and servers, presence.",
-              ["README.md#Real time", "app-services.md#Broadcasts across servers (database adapter)",
-               "app-services.md#Presence", "api.md#WebSockets and the SPA"]),
+              "WebSocket channels on the Action Cable protocol, broadcasts across workers and servers, presence.",
+              ["introduction.md#Real time", "views-and-frontend.md#WebSocket channels",
+               "app-services.md#Broadcasts across servers (database adapter)",
+               "app-services.md#Presence", "api.md#WebSockets and the SPA"],
+              "Rails-style channels (subscribed, stream_from, transmit, broadcast) over the Action Cable wire " \
+              "protocol, so Action Cable clients connect unchanged, served by an event-loop WebSocket server that " \
+              "shares broadcast frames and corks writes."),
     Guide.new("live-components", "Live components and Turbo Streams", "Real time",
               "Server-rendered components that update in place, Turbo Streams and Frames.",
               ["views-and-frontend.md#Turbo Streams and Frames", "views-and-frontend.md#Live components (Rusp::Live)"]),
@@ -123,9 +134,6 @@ module Guides
     Guide.new("integrations", "Integrations", "Operations",
               "Storage services, mail providers, Redis and how integrations are built.",
               ["integrations.md"]),
-    Guide.new("benchmarks", "Benchmarks", "Reference",
-              "How Rusp is measured: workloads, method, fairness and how to read the numbers.",
-              ["benchmarks.md"]),
     Guide.new("contributing", "Contributing", "Reference",
               "Working on Rusp itself, reporting vulnerabilities, the license.",
               ["README.md#Contributing", "README.md#Security Vulnerabilities", "README.md#License"])
@@ -223,13 +231,17 @@ module Guides
     out.pop
     cur = +""
     inside = false
+    indent = 0 # a fence inside a list item is indented; so is its code
     section(source(file), heading).split("\n").each do |line|
       if line.lstrip.start_with?("```")
         out << cur if inside
         cur = +""
         inside = !inside
+        indent = line.length - line.lstrip.length
       elsif inside
-        cur << line << "\n"
+        k = 0
+        k += 1 while k < indent && k < line.length && line[k] == " "
+        cur << line[k, line.length - k].to_s << "\n"
       end
     end
     out
@@ -243,6 +255,7 @@ module Guides
     whole = !guide.canonical.empty?
     unless whole
       out << "<h1 id=\"top\">" << Rusp.escape_html(guide.title) << "</h1>\n"
+      out << "<p class=\"page-lead\">" << Rusp.escape_html(guide.lead) << "</p>\n" unless guide.lead.empty?
     end
     guide.sources.each do |spec|
       hash = spec.index("#")
@@ -258,6 +271,12 @@ module Guides
         page = links[file]
         target = page.nil? ? base + file : page
         html = html.gsub("<a href=\"#", "<a href=\"" + target + "#")
+      end
+      if whole && !guide.lead.empty?
+        # the page's lead, under the document's own title
+        h1 = html.index("</h1>\n")
+        lead = "<p class=\"page-lead\">" + Rusp.escape_html(guide.lead) + "</p>\n"
+        html = h1.nil? ? lead + html : html[0, h1 + 6].to_s + lead + html[h1 + 6, html.length - h1 - 6].to_s
       end
       out << html
       doc.headings.each { |h| toc << h if h.level == 2 || h.level == 3 }

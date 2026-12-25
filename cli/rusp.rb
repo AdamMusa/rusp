@@ -4368,6 +4368,7 @@ module RuspCLI
     when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
     when "markdown" then "view/markdown"
+    when "highlight" then "view/highlight"
     when "web_push" then "net/web_push"
     else "support/" + s # events, notifications, cache_store
     end
@@ -4418,12 +4419,13 @@ module RuspCLI
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
     used << "embedded" if src.include?("Rusp.embed_files")
     used << "static_export" if src.include?("Rusp.export_paths") || $rusp_cli_export == true # (rusp export)
+    used << "highlight" if src.include?("Rusp::Highlight") || views.include?("Rusp::Highlight") || views.match?(/\bhighlight\([^)\n]*,\s*:\w/) || src.match?(/\bhighlight\([^)\n]*,\s*:\w/)
     used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown embedded static_export]
+  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown highlight embedded static_export]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
