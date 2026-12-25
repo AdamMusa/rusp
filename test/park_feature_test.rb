@@ -1,5 +1,5 @@
-# Writes parked on another connection's SQLite lock (Facet::DB.parkable?,
-# EventLoop#park_try in lib/facet/server/park.rb), black-box against bench/crud-facet with one
+# Writes parked on another connection's SQLite lock (Rusp::DB.parkable?,
+# EventLoop#park_try in lib/rusp/server/park.rb), black-box against bench/crud-rusp with one
 # worker:
 #   * while another process holds the database's write lock, a write
 #     request waits for it -- and the same worker goes on answering reads
@@ -10,7 +10,7 @@
 #     in order;
 #   * a write that waits longer than the busy timeout (5 s) fails as
 #     before (500), and the worker keeps serving.
-#   FACET_TEST_PORT=8600 ruby test/park_feature_test.rb [bench/crud-facet/bin/crud-facet]
+#   RUSP_TEST_PORT=8600 ruby test/park_feature_test.rb [bench/crud-rusp/bin/crud-rusp]
 require "minitest/autorun"
 require "socket"
 require "timeout"
@@ -20,15 +20,15 @@ require "json"
 require "sqlite3"
 
 ROOT = File.expand_path("..", __dir__)
-APP_DIR = File.join(ROOT, "bench/crud-facet")
-BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/crud-facet"))
+APP_DIR = File.join(ROOT, "bench/crud-rusp")
+BIN = File.expand_path(ARGV.shift || File.join(APP_DIR, "bin/crud-rusp"))
 SEED = File.join(ROOT, "bench/crud/seed.sqlite3")
 
 def crud_stale?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
-         [File.join(ROOT, "bin/facet")]
+         [File.join(ROOT, "bin/rusp")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
@@ -36,22 +36,22 @@ unless File.exist?(SEED)
   abort "bench/crud/seed.sqlite3 missing (ruby bench/crud/seed.rb)" unless system("ruby", File.join(ROOT, "bench/crud/seed.rb"))
 end
 if crud_stale?
-  facet = File.join(ROOT, "bin/facet")
-  unless File.exist?(facet)
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+  abort "rusp build failed" unless system(rusp, "build", chdir: APP_DIR, out: File::NULL)
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8600 + rand(40))).to_i
-DIR = Dir.mktmpdir("facet-park")
+PORT = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
+DIR = Dir.mktmpdir("rusp-park")
 DB_PATH = File.join(DIR, "crud.sqlite3")
 FileUtils.cp(SEED, DB_PATH)
 
 class ParkTest < Minitest::Test
   def setup
-    @pid = Process.spawn({ "PORT" => PORT.to_s, "CRUD_DB" => DB_PATH, "FACET_WORKERS" => "1" }, [BIN, BIN],
+    @pid = Process.spawn({ "PORT" => PORT.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "1" }, [BIN, BIN],
                          out: File.join(DIR, "server.log"), err: File.join(DIR, "server.log"), pgroup: true)
     Timeout.timeout(20) do
       begin

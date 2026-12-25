@@ -1,13 +1,13 @@
 # Performance: the data path
 
-How a database-backed page gets from SQLite to the socket in Facet, what
+How a database-backed page gets from SQLite to the socket in Rusp, what
 was changed to make that fast, what it measures against hand-written C,
 Rust, Go and Bun, and what still costs. The workload is the room page of
 `bench/page/` (see `bench/page/SPEC.md`): `GET /rooms/1` renders the newest
 40 of 5,000 messages with their authors as a 22.5 KB escaped HTML page,
-`GET /rooms/1/messages.json` the same rows as 12.2 KB of JSON. The Facet
-entry is `examples/page`, an ordinary Facet app (models, a controller, an
-ERB view, a JSON action) built with `facet build`:
+`GET /rooms/1/messages.json` the same rows as 12.2 KB of JSON. The Rusp
+entry is `examples/page`, an ordinary Rusp app (models, a controller, an
+ERB view, a JSON action) built with `rusp build`:
 
 ```ruby
 class Room < ApplicationRecord
@@ -34,8 +34,8 @@ end
 
 ```sh
 bench/build.sh                                    # baselines + bench/page/campfire.sqlite3
-(cd examples/page && ../../bin/facet build)       # -> examples/page/bin/page
-FACET_PAGE_BIN=$PWD/examples/page/bin/page bench/lock.sh run ruby bench/page_run.rb
+(cd examples/page && ../../bin/rusp build)       # -> examples/page/bin/page
+RUSP_PAGE_BIN=$PWD/examples/page/bin/page bench/lock.sh run ruby bench/page_run.rb
 ```
 
 ## Streamed reads (2026-12-24)
@@ -48,7 +48,7 @@ not turned into records at all (docs/data-layer.md, "Streamed reads"):
 * `relation.to_json_with(...)` (page JSON, CRUD index) writes each cell
   from the statement into the JSON buffer, when every `include:` is a
   joined belongs_to;
-* `facet build` gives a display-only `@messages.each` loop of a template a
+* `rusp build` gives a display-only `@messages.each` loop of a template a
   streamed twin (columns and joined belongs_to columns only, the variable
   used nowhere else); at run time it is used only when the relation can be
   streamed (compiled models matching their migrations, no STI, no load
@@ -106,19 +106,19 @@ connections; 256 and 1,024 connections below) were taken on a machine
 running other agents' builds and test suites (load average 17-27), so
 every server's numbers are depressed and noisy (Rust's page HTML read
 44k req/s at 64 connections and 64k at 256 in the same session); CPU µs
-per request is the more comparable figure. In that session Facet beat
+per request is the more comparable figure. In that session Rusp beat
 Rust on the pipelined page (HTML 79.0k vs 43.5k req/s, JSON 85.3k vs
 58.1k at 64 connections) and on 1,024-connection HTML (42.9k vs 43.6k is
 a tie; JSON 48.5k vs 56.5k is not), and lost the one-in-flight page
 (HTML 37.4k vs 44.2k, JSON 37.5k vs 47.3k) and CRUD (38.6k vs 40.9k at
-64; 32.9k vs 43.3k at 256). Facet's p99 is the weak spot: 33-38 ms on the
+64; 32.9k vs 43.3k at 256). Rusp's p99 is the weak spot: 33-38 ms on the
 one-in-flight page and 141 ms on CRUD at 256 connections, against Rust's
 6-7 ms and 23 ms.
 
 ### Second round (2026-12-24)
 
-* **Compiled streamed rows.** `facet build` writes each run of a streamed
-  loop's literals and cells as one C function (`FacetRows.facet_row_N`
+* **Compiled streamed rows.** `rusp build` writes each run of a streamed
+  loop's literals and cells as one C function (`RuspRows.rusp_row_N`
   in build/views.rb: the literals are C constants, each cell is read and
   escaped in place). A FLOAT or BLOB cell, a missing association or a
   slice it cannot take in place abandons the row before anything counts
@@ -129,7 +129,7 @@ one-in-flight page and 141 ms on CRUD at 256 connections, against Rust's
   -4.5%, CRUD index -4.9%, CRUD mix -2.9%.
 * **Saves of a model with no callbacks** run the block alone: CRUD mix
   -0.7%.
-* **`Facet::JSON.escape_html_entities = false`**: the security merge made
+* **`Rusp::JSON.escape_html_entities = false`**: the security merge made
   JSON escape `< > &` and U+2028/2029 (Rails' default), which made both
   benchmark apps INVALID (their SPECs require raw JSON, as every other
   implementation writes it); the two apps opt out, the default stays on.
@@ -166,16 +166,16 @@ rather than in the record layer.
 
 * **Checkpoints off the request path.** Under the supervisor the master
   runs `PRAGMA wal_checkpoint(PASSIVE)` every 200 ms
-  (`Facet::DB.checkpoint_interval_ms`, `FACET_DB_CHECKPOINT_MS`, 0 = off),
-  from `Facet.master_tick` (one call per turn of `Supervisor#run`); its
+  (`Rusp::DB.checkpoint_interval_ms`, `RUSP_DB_CHECKPOINT_MS`, 0 = off),
+  from `Rusp.master_tick` (one call per turn of `Supervisor#run`); its
   connection is closed by `before_fork` like any other. Workers forked
   under it keep `wal_autocheckpoint = 10000` as a safety net. CRUD mix
   29.1k -> 32.2k req/s (+10.6%), 154.7k -> 144.2k cycles/request.
 * **BEGIN IMMEDIATE / COMMIT / SAVEPOINT through the statement cache**
   (not `sqlite3_exec`, which parses each time): -2.2% instructions on the
   mix.
-* **Relation sites** (`Facet::RelationSite`, `gen_relation_sites` /
-  `gen_class_sites` in cli/facet.rb). A model method whose body is one
+* **Relation sites** (`Rusp::RelationSite`, `gen_relation_sites` /
+  `gen_class_sites` in cli/rusp.rb). A model method whose body is one
   chain of builders with literal arguments on a plain has_many
   (`messages.includes(:user).order(created_at: :desc, id: :desc).limit(n)`)
   is built once per worker and Integer argument, then copied per owner with
@@ -187,7 +187,7 @@ rather than in the record layer.
   build the chain differently for another call (no scoping block, default
   scope, association scope or `as:`, STI, enum or typed foreign key,
   unsaved owner, preloaded association).
-* **Streamed loops**: the column lists are `FacetRows::RS<k>_*` constants;
+* **Streamed loops**: the column lists are `RuspRows::RS<k>_*` constants;
   a loop-invariant `@x.col` (a column reader no model defines a method for)
   is written once, on the first row, into a String the compiled row copies:
   the page's row is one C function (it was two, with an `out_into`
@@ -209,8 +209,8 @@ rather than in the record layer.
   `fcntl`; with one connection per worker process none of those calls is
   absorbed in process (the C and Rust servers' threads share one process),
   and they were ~18% of the page's samples. A GET's reads now share one
-  lazily begun read transaction (`Facet.request_begin` / `request_done`
-  around `Controller#facet_process`; a write, a transaction or `execute`
+  lazily begun read transaction (`Rusp.request_begin` / `request_done`
+  around `Controller#rusp_process`; a write, a transaction or `execute`
   ends it first). Page -2.1 to -2.7% instructions, -3.6 to -5.4% cycles;
   CRUD show -8.4%; the one-query CRUD index +0.7%. For every request it
   cost the CRUD mix +2.5% (BEGIN/COMMIT around the reads next to a write),
@@ -234,7 +234,7 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
 
 ### Fourth round (2026-12-24): rows in one C call, write parking
 
-* **Streamed JSON rows in one call.** `facet_sq_json_cells` writes a whole
+* **Streamed JSON rows in one call.** `rusp_sq_json_cells` writes a whole
   row of a streamed `to_json_with` -- the cells, booleans, the included
   records and their NULL case -- from one descriptor (`"KKK<key>CCCt"`
   per cell, made once per plan: `StreamJson#row_desc`), at one write
@@ -247,14 +247,14 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
 * **An included belongs_to written from its row.** A record's
   `to_json_with(include: { author: ... })` whose author is not loaded
   reads the author's columns straight into the JSON (`JsonInclude#row_plan`,
-  `Record#facet_json_row_into`: no record, no Strings), under the same
+  `Record#rusp_json_row_into`: no record, no Strings), under the same
   conditions as a streamed read. CRUD show 98.7k -> 93.9k (with the row
   writer; Rust 96.7k, C 71.3k).
 * **LIMIT/OFFSET texts kept** per page on a site relation's memo.
 * **Write parking (record side).** A request's first write (outside a
   transaction) can try SQLite's lock without waiting, or wait only as long
-  as the event loop allows (`$facet_park_wait_ms`), and unwind with
-  `Facet::WriteBusy` (`App::PARKED`) when another worker holds it, nothing
+  as the event loop allows (`$rusp_park_wait_ms`), and unwind with
+  `Rusp::WriteBusy` (`App::PARKED`) when another worker holds it, nothing
   written. A loop-side prototype that kept the request bytes and re-ran
   the request every pass (2 ms of non-waiting retries, then 2 ms slices in
   the busy handler, failing at the 5 s busy timeout) measured, CRUD mix:
@@ -265,16 +265,16 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   requests aside and resuming them is the shared parking mechanism of the
   event loop (also for the PostgreSQL/MySQL clients' socket waits); the
   record layer's side stays, inert until that mechanism sets
-  `$facet_park_wait_ms`.
+  `$rusp_park_wait_ms`.
 * **The writers' queue is FIFO.** The flock beside the database (Campfire
   merge) woke whichever waiter the kernel picked; it is now a ticket lock
-  in a small shared file (`facet_sq_wlock`, same interface): waiters are
+  in a small shared file (`rusp_sq_wlock`, same interface): waiters are
   served in arrival order, each polls its own turn (a short spin, then
   sleeps of 20 us doubling to 500 us: no herd when the lock frees), and a
   turn whose process is gone is skipped. Campfire posting at 1,024
   clients had p99 7.7 s with the flock; the measurement with the ticket
   lock is pending (the benchmark lock was held by other runs for hours).
-* **Group commit and broadcasts.** With `FACET_WRITE_BATCH=1` the
+* **Group commit and broadcasts.** With `RUSP_WRITE_BATCH=1` the
   after-commit callbacks of a batch ran at its COMMIT, before the answers
   it held were flushed, so the writer could hear the broadcast of its own
   write before its answer (the ordering whose absence made the browser
@@ -282,13 +282,13 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   are now deferred until the held answers are out, and none go out
   mid-pass while answers are held. The gate has not been re-run with it,
   so group commit stays off by default.
-* **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Facet
+* **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Rusp
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read
   timeout/EOF/reset, `Connection: close`, status), the binary of that
   commit (2554b0a), the round-3 base and today's branch all ran 0 errors
   with the count matching at 256 and 1,024 (two runs each), as did C, Rust
-  and Go; the harness at 256/1,024 today: Facet 0 errors, count matching,
+  and Go; the harness at 256/1,024 today: Rusp 0 errors, count matching,
   Rust 28 errors at 1,024. Those errors came from that session (every
   server had some), not from a write lost or applied twice.
 
@@ -300,29 +300,29 @@ server's output checked byte for byte first; `bench/page_results.md`).
 The machine was shared with other builds while these ran (load average
 20-40), so absolute numbers are inflated for every server; CPU µs per
 request is the comparable figure. This run is after merging the HTTP core
-work, with which every Facet app, database apps included, links Spinel's
+work, with which every Rusp app, database apps included, links Spinel's
 single-threaded runtime.
 
 | Server | HTML req/s | HTML µs CPU/req | JSON req/s | JSON µs CPU/req |
 |---|--:|--:|--:|--:|
 | **1 in flight** | | | | |
-| Facet | 26,107 | 115.9 | 23,845 | 117.4 |
+| Rusp | 26,107 | 115.9 | 23,845 | 117.4 |
 | C (kqueue + sqlite3) | 39,717 | 45.7 | 46,704 | 42.9 |
 | Go (net/http + go-sqlite3) | 21,641 | 144.6 | 23,996 | 134.5 |
 | Rust (axum + rusqlite) | 40,903 | 67.7 | 39,469 | 57.1 |
 | Bun (1 process) | 3,395 | 134.5 | 5,726 | 71.9 |
 | **16 pipelined** | | | | |
-| Facet | 23,927 | 103.6 | 23,840 | 100.9 |
+| Rusp | 23,927 | 103.6 | 23,840 | 100.9 |
 | C | 71,442 | 36.3 | 103,110 | 33.0 |
 | Go | 23,763 | 136.1 | 25,984 | 130.5 |
 | Rust | 42,758 | 56.7 | 47,129 | 48.7 |
 | Bun (1 process) | 2,908 | 144.4 | 5,776 | 72.7 |
 
-Facet now uses less CPU per request than Go and Bun on the HTML page and
+Rusp now uses less CPU per request than Go and Bun on the HTML page and
 serves more requests per second than both; it uses ~1.7-2x Rust's CPU per
-request and ~2.5x C's, and Bun's JSON (72 µs) is cheaper than Facet's.
+request and ~2.5x C's, and Bun's JSON (72 µs) is cheaper than Rusp's.
 
-Before (master: Spinel's `sqlite3` package, Hash rows, `Facet.out`; the
+Before (master: Spinel's `sqlite3` package, Hash rows, `Rusp.out`; the
 same app with a hand-built JSON action, run under the lock the same way,
 before the HTTP merge):
 
@@ -345,11 +345,11 @@ before the HTTP merge):
    shares them with its parent), the SQL is assembled in one buffer, the
    statement is the cached one, and the 40 rows are read off it straight
    into 40 `Message` objects: each column into its own generated instance
-   variable (`facet_fill_cols`, generated by `facet build` from the
+   variable (`rusp_fill_cols`, generated by `rusp build` from the
    migrations), no Hash, no slot Array.
 3. `includes(:user)` is part of that query (since 2026-12-23): the
    relation's conditions and ordering all name their table, so the users
-   come by `LEFT OUTER JOIN "users" "facet_j0" ON "facet_j0"."id" =
+   come by `LEFT OUTER JOIN "users" "rusp_j0" ON "rusp_j0"."id" =
    "messages"."user_id"`, and each row fills a `Message` and, from the
    columns after it, its `User` (one object per id, found in a small
    Integer table; the column maps are kept on the cached statement). On
@@ -359,7 +359,7 @@ before the HTTP merge):
    saves a round trip: +11.5% req/s on PostgreSQL, +9.8% on MySQL
    (interleaved A/B, 64 connections, same machine).
 4. The view (compiled ERB): literal text is appended to the buffer;
-   `<%= value %>` becomes `Facet.out_into(__o, value)`, which escapes a
+   `<%= value %>` becomes `Rusp.out_into(__o, value)`, which escapes a
    String *into the buffer* in C (16 bytes at a time with NEON/SSE2 while
    nothing needs escaping, one growth to the worst case, runs copied whole)
    and writes Integers in decimal in place. `m.user` is a cached
@@ -378,7 +378,7 @@ next cost:
 
 | Step | HTML µs/req (multi-worker) | Main effect |
 |---|--:|---|
-| master: `sqlite3` package, Hash rows, `Facet.out` | 6,063 | |
+| master: `sqlite3` package, Hash rows, `Rusp.out` | 6,063 | |
 | own binding, slot storage, first page app | 775 | correct but slow: every `<%= %>` copied the whole page buffer (see "pointer slots") |
 | escaping through pointer slots | 212 | the 54% that was buffer copies is gone |
 | typed record lists, `allocate` for rows, COW relations, json_each preload, cached `find` | ~180 | fewer dynamic dispatches and allocations |
@@ -387,7 +387,7 @@ next cost:
 | templates reserve last render's size (no buffer doubling) | 132 | |
 | merged with the HTTP core (single-threaded runtime, faster writes) | 116 | |
 
-### Own SQLite binding (`lib/facet/record/adapters/sqlite.rb`, `vendor/sqlite`)
+### Own SQLite binding (`lib/rusp/record/adapters/sqlite.rb`, `vendor/sqlite`)
 
 Spinel's bundled `sqlite3` package (the gem's API) had three costs:
 its fork tracking holds a `Mutex`, which links the threaded Spinel runtime
@@ -407,7 +407,7 @@ keyed by SQL text, per connection.
 
 The first version passed the output buffer to C as a `:str` argument.
 Spinel hands C a String's live bytes there only when no Ruby code can run
-behind the call's back; Facet installs signal handlers (`trap`), so every
+behind the call's back; Rusp installs signal handlers (`trap`), so every
 such call got a *copy* of the buffer: rendering became quadratic in the
 page size. A String in a `:ptr` slot is handed over as its bytes, always;
 C finds the String that owns them (the payload header names it), checks it
@@ -420,7 +420,7 @@ escaped copy.
 Spinel compiles a call on a value of unknown type as a dispatch over every
 class that could answer it. Two things made that expensive:
 
-* `Facet::Controller#method_missing` (named route helpers): every class
+* `Rusp::Controller#method_missing` (named route helpers): every class
   with a `method_missing` is a candidate for every call, so each call on
   an untyped value (a record from the ORM, a controller ivar read in a
   view) first compared the receiver against nine controller classes
@@ -431,7 +431,7 @@ class that could answer it. Two things made that expensive:
   generator; the HTTP core did the same in `build/dispatch.rb`, and the
   merge keeps theirs.
 * Records in untyped containers. `Relation#to_a` answers a list of
-  `Facet::Record`s and the preload works on such lists, so calls on them
+  `Rusp::Record`s and the preload works on such lists, so calls on them
   dispatch over the models only. A block given to `Relation#each` is
   compiled as a Proc whose parameter is untyped: iterate `.to_a` (an
   Array) in hot templates.
@@ -446,7 +446,7 @@ one String per text column.
 
 ## Where the time goes now
 
-A `sample(1)` call tree of one Facet process serving the HTML page
+A `sample(1)` call tree of one Rusp process serving the HTML page
 (profile build, 16 connections, before the HTTP merge, so the last two
 rows have since shrunk), by share of the process's CPU:
 
@@ -455,8 +455,8 @@ rows have since shrunk), by share of the process's CPU:
 | ~18% | SQLite executing the three statements (room, messages, users); C and Rust run two (one JOIN) |
 | ~16% | rows into records: `Statement#value` (a type call and a value call per column), one String per text column (`sp_String_new_inline_len`: the runtime gives a 200-byte body a 416-byte payload), the record object |
 | ~7% | the preload around its query: the id list, the by-id table, caching each message's user |
-| ~26% | the template: escaping in C (~9%), `Facet.out_into` and the dispatch on each value, `m.user` (cached association), `created_at.to_s[11, 5]` (a new String per message) |
-| ~15% | HTTP: reading the request, writing the 22.5 KB response (`facet_write` / `sendto`), the event loop |
+| ~26% | the template: escaping in C (~9%), `Rusp.out_into` and the dispatch on each value, `m.user` (cached association), `created_at.to_s[11, 5]` (a new String per message) |
+| ~15% | HTTP: reading the request, writing the 22.5 KB response (`rusp_write` / `sendto`), the event loop |
 | ~8% | garbage collection (a collection every few requests: the live set is ~1 MB, so the trigger is ~2 MB) |
 | ~7% | thread-local storage lookups (`_tlv_get_addr`): the threaded runtime (see below) |
 
@@ -467,11 +467,11 @@ rows have since shrunk), by share of the process's CPU:
   (`sqlite3_column_text` pointers are written escaped into the page, no
   String is made); they run two statements, not three; they allocate
   nothing per row (C) or a few owned Strings with no collector (Rust).
-  Facet makes a record and a String per text column per row, runs a
+  Rusp makes a record and a String per text column per row, runs a
   preload query, and dispatches each value of unknown type through
-  `out_into`. The remaining Facet cost is spread over many small items:
+  `out_into`. The remaining Rusp cost is spread over many small items:
   there is no single hot spot left in the data path.
-* **The threaded runtime: fixed.** Before the merge every Facet app,
+* **The threaded runtime: fixed.** Before the merge every Rusp app,
   hello included, linked Spinel's threaded runtime (~7% of this page in
   `_tlv_get_addr`). With the HTTP core's fix and this branch, database apps
   link the single-threaded one: `nm bin/app | grep -c sp_sched` is 9 for
@@ -494,7 +494,7 @@ rows have since shrunk), by share of the process's CPU:
   dispatch; it is cheap now that no class has a `method_missing`).
 * **Bun's JSON (72 µs vs 117).** Bun builds the JSON with its native
   serializer over rows the SQLite binding hands out as objects in one
-  call; Facet still makes a record and Strings per row first.
+  call; Rusp still makes a record and Strings per row first.
 
 Ideas not done: a C row reader that fills a record's ivars in one call;
 creating column Strings at their exact size; a JOIN-based `includes` for
@@ -517,7 +517,7 @@ it was:
 * the rarely used parts of a record (flags, built records, validation
   context) and of a relation (`none`, readonly/strict, WITH, FROM,
   annotations, `create_with`) sit in side objects created on first use;
-* no `instance_eval` of blocks whose origin Spinel cannot trace: `facet
+* no `instance_eval` of blocks whose origin Spinel cannot trace: `rusp
   build` rewrites block-form migrations into classes, and the model
   blocks and lambdas Rails would `instance_exec` become generated
   methods (an untraced `instance_eval` made every block in the program
@@ -529,7 +529,7 @@ it was:
 ## PostgreSQL and MySQL adapters
 
 The adapters (docs/data-layer.md, "PostgreSQL and MySQL") reuse the SQLite
-row loop: a network adapter buffers its rows in `Facet::SQLite::Statement`
+row loop: a network adapter buffers its rows in `Rusp::SQLite::Statement`
 (remote mode), and each reader (`step`, `type`, `value`, ...) first tests a
 boolean ivar. The adapter is picked once per statement (`DB.kind`), never
 per row, and record loading stays monomorphic.
@@ -547,7 +547,7 @@ rounds of 5 s cells, µs CPU per request, mean of the three:
 
 No difference beyond the round-to-round noise (±5% here). A SQLite app's
 binary grows by ~0.2 MB (8.17 -> 8.37 MB for `examples/page`): the
-configuration, the abstract `Facet::RemoteDB` and the migration branches;
+configuration, the abstract `Rusp::RemoteDB` and the migration branches;
 the protocol clients (`pg.rb`, `mysql.rb`, `db_remote.rb`, `db_net.rb`) are
 compiled in only when database.yml names them (`examples/page` with both:
 9.13 MB). Every app still links the single-threaded runtime
@@ -555,11 +555,11 @@ compiled in only when database.yml names them (`examples/page` with both:
 builds alike).
 
 On a server (`bench/page_results_postgresql.md`, `bench/page_results_mysql.md`;
-same page, same machine, the database on the same host) Facet's CPU per
+same page, same machine, the database on the same host) Rusp's CPU per
 request is in the range of Go's and Rust's clients (PostgreSQL, HTML, one
-in flight: Facet 176 µs, Go/pgx 145, Rust/sqlx 167, Bun.sql 144; plus the
+in flight: Rusp 176 µs, Go/pgx 145, Rust/sqlx 167, Bun.sql 144; plus the
 server's own ~95-145 µs), but its throughput is lower (13.3k req/s against
-Go's 17.4k): a Facet worker blocks on its database socket while the query
+Go's 17.4k): a Rusp worker blocks on its database socket while the query
 runs, so at most one query per worker is in flight, where Go and Rust keep
 many going. Non-blocking database I/O in the event loop is the next step
 (see "PostgreSQL and MySQL round" below for what was done meanwhile).
@@ -569,7 +569,7 @@ many going. Non-blocking database I/O in the event loop is the next step
 The setup: a private PostgreSQL 18.4 and a private MySQL 9.7.1 on the
 same machine (TCP on 127.0.0.1, SCRAM / caching_sha2_password), loaded by
 `bench/page/load_server.rb`. Every server got the same number of database
-connections (24: Facet's 24 workers with one connection each, and
+connections (24: Rusp's 24 workers with one connection each, and
 `PAGE_POOL=24` for Go, Rust and Bun, which read it). No rival's code was
 changed. Runs were interleaved (each round starts every server in turn)
 on the shared 8-core M2, with other agents' builds and suites running
@@ -583,7 +583,7 @@ What cost was the client:
 * every cell of a result was a Ruby String (one per TEXT cell, one per
   row's packet on MySQL, one per column name on every MySQL execution),
   read in a per-cell Ruby loop, and the streamed page escaped each cell
-  through the generic `Facet.out_into` (a compiled streamed row was
+  through the generic `Rusp.out_into` (a compiled streamed row was
   skipped for remote statements);
 * small Strings on the send path (a String per byte of every wire
   integer);
@@ -594,7 +594,7 @@ What cost was the client:
 
 **What changed.**
 
-1. *Rows parsed in C into a C result store* (`facet_rr_*` in the SQLite
+1. *Rows parsed in C into a C result store* (`rusp_rr_*` in the SQLite
    binding; `PGNative` in postgresql.rb, `MyNative` in mysql.rb). A
    remote statement's result is one buffer of cell bytes plus a cell table
    (type, decoded integer or double, or offset and length). PGNative parses
@@ -605,7 +605,7 @@ What cost was the client:
    remote statement's handle is the store's address with the low bit set,
    so `html_into`, `json_kv_into` and the compiled streamed row write
    cells from the store exactly as they do from a SQLite statement (the
-   `__st.remote? ||` guard is gone from `facet build`'s output). Errors,
+   `__st.remote? ||` guard is gone from `rusp build`'s output). Errors,
    notices, 16 MB packets and FLOAT columns still take the Ruby path.
 2. *Send path*: PostgreSQL's Bind header is made once per statement and
    the Execute/Sync tail is a constant; a MySQL command is one packet
@@ -613,7 +613,7 @@ What cost was the client:
 3. *One system call less per query*: the socket polls before its first
    read after a request (the answer cannot be there yet).
 4. *Three workers per core for a server database*
-   (`FACET_DB_WORKERS_PER_CORE`, default 3, at most 60 in all), each with
+   (`RUSP_DB_WORKERS_PER_CORE`, default 3, at most 60 in all), each with
    its own connection, so the cores have requests to run while workers
    wait; elastic workers still decide how many accept.
 
@@ -633,11 +633,11 @@ first was taken at load average 22-25, the second (with the pre-round
 binary, "before") at 22-35, so the absolute numbers move by up to 40%
 between sessions and even between rounds; compare within a session.
 
-PostgreSQL, session 1 (Facet 24 workers; Go, Rust 24 connections):
+PostgreSQL, session 1 (Rusp 24 workers; Go, Rust 24 connections):
 
 | | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
 |---|--:|--:|--:|--:|
-| Facet | 18,544 / 10.5 ms / 72 µs | 21,023 / 10.0 ms / 75 µs | 20,741 / 40.7 ms / 83 µs | 22,753 / 52.4 ms / 89 µs |
+| Rusp | 18,544 / 10.5 ms / 72 µs | 21,023 / 10.0 ms / 75 µs | 20,741 / 40.7 ms / 83 µs | 22,753 / 52.4 ms / 89 µs |
 | Go (pgx) | 16,572 / 14.6 ms / 144 µs | 20,130 / 8.5 ms / 137 µs | 19,625 / 39.7 ms / 144 µs | 20,539 / 38.2 ms / 135 µs |
 | Rust (sqlx) | 12,854 / 9.5 ms / 203 µs | 13,362 / 7.7 ms / 199 µs | 12,353 / 33.6 ms / 203 µs | 12,764 / 33.0 ms / 202 µs |
 
@@ -645,8 +645,8 @@ PostgreSQL, session 2:
 
 | | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
 |---|--:|--:|--:|--:|
-| Facet before (8 workers, Ruby rows) | 16,806 / 19.2 ms / 83 µs | 19,737 / 31.0 ms / 81 µs | 19,129 / 96.9 ms / 100 µs | 20,031 / 78.9 ms / 92 µs |
-| Facet after | 16,897 / 12.1 ms / 62 µs | 18,354 / 17.3 ms / 68 µs | 19,831 / 97.2 ms / 75 µs | 17,036 / 88.3 ms / 78 µs |
+| Rusp before (8 workers, Ruby rows) | 16,806 / 19.2 ms / 83 µs | 19,737 / 31.0 ms / 81 µs | 19,129 / 96.9 ms / 100 µs | 20,031 / 78.9 ms / 92 µs |
+| Rusp after | 16,897 / 12.1 ms / 62 µs | 18,354 / 17.3 ms / 68 µs | 19,831 / 97.2 ms / 75 µs | 17,036 / 88.3 ms / 78 µs |
 | Go (pgx) | 14,612 / 15.3 ms / 130 µs | 12,834 / 21.2 ms / 118 µs | 12,483 / 68.7 ms / 130 µs | 15,059 / 58.1 ms / 128 µs |
 | Rust (sqlx) | 9,534 / 20.8 ms / 146 µs | 10,132 / 18.2 ms / 148 µs | 9,985 / 44.8 ms / 153 µs | 10,197 / 50.0 ms / 148 µs |
 | Bun (Bun.sql) | 4,270 / 93.3 ms / 204 µs | 5,121 / 64.9 ms / 104 µs | 4,370 / 140.3 ms / 207 µs | 7,576 / 74.5 ms / 99 µs |
@@ -655,7 +655,7 @@ MySQL, session 1:
 
 | | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
 |---|--:|--:|--:|--:|
-| Facet | 13,905 / 10.5 ms / 81 µs | 15,717 / 9.7 ms / 93 µs | 15,579 / 83.7 ms / 100 µs | 15,302 / 63.4 ms / 101 µs |
+| Rusp | 13,905 / 10.5 ms / 81 µs | 15,717 / 9.7 ms / 93 µs | 15,579 / 83.7 ms / 100 µs | 15,302 / 63.4 ms / 101 µs |
 | Go (go-sql-driver) | 13,042 / 21.4 ms / 132 µs | 13,887 / 17.8 ms / 120 µs | 14,887 / 54.6 ms / 126 µs | 15,249 / 55.9 ms / 116 µs |
 | Rust (sqlx) | 11,262 / 11.4 ms / 197 µs | 11,755 / 9.2 ms / 210 µs | 10,353 / 43.5 ms / 216 µs | 11,140 / 36.4 ms / 208 µs |
 
@@ -663,52 +663,52 @@ MySQL, session 2:
 
 | | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
 |---|--:|--:|--:|--:|
-| Facet before | 11,292 / 33.2 ms / 86 µs | 12,651 / 38.4 ms / 96 µs | 10,047 / 179.1 ms / 108 µs | 11,023 / 154.6 ms / 97 µs |
-| Facet after | 10,878 / 75.8 ms / 67 µs | 13,377 / 47.3 ms / 79 µs | 13,295 / 108.5 ms / 86 µs | 14,086 / 137.4 ms / 85 µs |
+| Rusp before | 11,292 / 33.2 ms / 86 µs | 12,651 / 38.4 ms / 96 µs | 10,047 / 179.1 ms / 108 µs | 11,023 / 154.6 ms / 97 µs |
+| Rusp after | 10,878 / 75.8 ms / 67 µs | 13,377 / 47.3 ms / 79 µs | 13,295 / 108.5 ms / 86 µs | 14,086 / 137.4 ms / 85 µs |
 | Go | 10,755 / 32.7 ms / 126 µs | 10,692 / 35.9 ms / 117 µs | 11,593 / 94.1 ms / 117 µs | 11,626 / 96.0 ms / 104 µs |
 | Rust | 8,494 / 23.5 ms / 163 µs | 9,055 / 18.4 ms / 153 µs | 9,754 / 42.0 ms / 168 µs | 9,908 / 57.6 ms / 167 µs |
 | Bun | 4,657 / 33.4 ms / 189 µs | 9,161 / 18.5 ms / 90 µs | 5,106 / 103.4 ms / 182 µs | 9,084 / 72.9 ms / 82 µs |
 
-What is solid: Facet's CPU per request fell by 20-25% (PostgreSQL 81-100
+What is solid: Rusp's CPU per request fell by 20-25% (PostgreSQL 81-100
 → 62-78 µs, MySQL 86-108 → 67-86 µs in the same session) and is now about
-half of Go's and a third to a half of Rust's; Facet led every throughput
+half of Go's and a third to a half of Rust's; Rusp led every throughput
 cell in both sessions on both databases (by 0-59% over Go, 23-99% over
-Rust). What is not: p99. In the quieter session Facet's p99 at 64
+Rust). What is not: p99. In the quieter session Rusp's p99 at 64
 connections (10-11 ms) was below Go's on HTML and at Rust's level, but at
 256 connections it was 40-84 ms against Rust's 33-44 ms and Go's 38-56 ms,
-and in the loaded session Facet's tail moved by 2-5x from round to round
+and in the loaded session Rusp's tail moved by 2-5x from round to round
 (MySQL HTML at 64: 54-98 ms). The bench/page_results_postgresql.md and
 bench/page_results_mysql.md tables are one bench/page_run.rb pass each
 (not interleaved), taken in the same loaded hours: PostgreSQL, one in
-flight, HTML / JSON: Facet 18,943 / 21,478 req/s (p99 14.0 / 15.8 ms,
+flight, HTML / JSON: Rusp 18,943 / 21,478 req/s (p99 14.0 / 15.8 ms,
 63 / 72 µs CPU), Go 11,361 / 12,379 (39.0 / 28.3 ms, 137 / 130 µs), Rust
 12,656 / 11,088 (8.8 / 14.1 ms, 182 / 174 µs), Bun 4,116 / 6,255; 16
-pipelined, Facet 23,811 / 24,172 against 11-12k for Go and Rust. MySQL,
-one in flight: Facet 10,950 / 14,264 (p99 84.8 / 66.2 ms, 63 / 78 µs),
+pipelined, Rusp 23,811 / 24,172 against 11-12k for Go and Rust. MySQL,
+one in flight: Rusp 10,950 / 14,264 (p99 84.8 / 66.2 ms, 63 / 78 µs),
 Go 13,544 / 12,792 (16.6 / 21.1 ms, 121 / 112 µs), Rust 8,012 / 7,583
-(26.9 / 35.4 ms), Bun 4,791 / 8,173; 16 pipelined, Facet 14,550 / 15,097,
+(26.9 / 35.4 ms), Bun 4,791 / 8,173; 16 pipelined, Rusp 14,550 / 15,097,
 Go 13,562 / 13,036, Rust 10,006 / 10,298. (Before this round, on
-2026-12-23: PostgreSQL HTML Facet 13,283 at p99 47.9 ms and 176 µs, Go
-17,393; MySQL HTML Facet 8,546 at 85.7 ms and 204 µs, Go 15,113.)
+2026-12-23: PostgreSQL HTML Rusp 13,283 at p99 47.9 ms and 176 µs, Go
+17,393; MySQL HTML Rusp 8,546 at 85.7 ms and 204 µs, Go 15,113.)
 
-Also measured: all 24 workers accepting (`FACET_ELASTIC=0` or
-`FACET_ELASTIC_ACTIVE=24`) gives p50 0.8-1.4 ms but p99 45-90 ms at 64
+Also measured: all 24 workers accepting (`RUSP_ELASTIC=0` or
+`RUSP_ELASTIC_ACTIVE=24`) gives p50 0.8-1.4 ms but p99 45-90 ms at 64
 connections and 150-310 ms at 256: connections pile onto some workers and
 starve, so the elastic default (which evens them out) stays. Against 8
 workers, 16, 24 and 32 were within the noise on this saturated machine.
 
-**What still loses, and why.** The tail. A Facet worker still runs its
+**What still loses, and why.** The tail. A Rusp worker still runs its
 connections' requests one at a time, and each request holds the worker
 for its two database round trips (~80% of its wall time): a request that
 arrives behind three others on the same worker waits for six round trips
 it has nothing to do with. Go's goroutines and Rust's tasks give every
 request its own wait. More workers spread the connections thinner but add
 runnable processes on a machine whose cores are already the bottleneck
-(24 Facet workers + 24 database backends + the load generator + other
+(24 Rusp workers + 24 database backends + the load generator + other
 agents' jobs). The fix is in the server, not in the adapters: run a
 request on a Fiber (Spinel has them), let the database client yield on
 EAGAIN with its socket registered in the worker's kqueue/epoll, and
 resume it when the answer arrives; with that, one connection per worker
 can also carry several requests' queries pipelined (PostgreSQL's extended
 protocol allows any number of Bind/Execute/Sync in flight). That needs
-changes to lib/facet/server/server.rb's event loop (owned elsewhere).
+changes to lib/rusp/server/server.rb's event loop (owned elsewhere).

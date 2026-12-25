@@ -15,9 +15,9 @@ class Rooms::InvolvementsController < ApplicationController
     unless @room.direct?
       stream = user_stream_name(current_user, "rooms")
       if now_inv == "invisible"
-        Facet.broadcast(stream, "<turbo-stream action=\"remove\" target=\"" + @room.dom("list") + "\"></turbo-stream>")
+        Rusp.broadcast(stream, "<turbo-stream action=\"remove\" target=\"" + @room.dom("list") + "\"></turbo-stream>")
       elsif was == "invisible"
-        Facet.broadcast(stream, "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + shared_room_link(@room, false) + "</template></turbo-stream>")
+        Rusp.broadcast(stream, "<turbo-stream action=\"prepend\" target=\"shared_rooms\"><template>" + shared_room_link(@room, false) + "</template></turbo-stream>")
       end
     end
     redirect_to "/rooms/" + @room.id.to_s + "/involvement"

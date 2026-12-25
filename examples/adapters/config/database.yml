@@ -1,5 +1,5 @@
-# Rails' format. FACET_ENV picks the entry (development by default);
-# DATABASE_URL, when set, overrides it. facet build compiles this file and
+# Rails' format. RUSP_ENV picks the entry (development by default);
+# DATABASE_URL, when set, overrides it. rusp build compiles this file and
 # links the PostgreSQL and MySQL clients because entries below name them.
 default: &default
   pool: 5
@@ -21,8 +21,8 @@ postgres:
   encoding: unicode
   host: <%= ENV.fetch("PGHOST", "127.0.0.1") %>
   port: <%= ENV.fetch("PGPORT", "5432") %>
-  database: <%= ENV.fetch("PGDATABASE", "facet_adapters") %>
-  username: <%= ENV.fetch("PGUSER", "facet") %>
+  database: <%= ENV.fetch("PGDATABASE", "rusp_adapters") %>
+  username: <%= ENV.fetch("PGUSER", "rusp") %>
   password: <%= ENV["PGPASSWORD"] %>
 
 mysql:
@@ -31,8 +31,8 @@ mysql:
   encoding: utf8mb4
   host: <%= ENV.fetch("MYSQL_HOST", "127.0.0.1") %>
   port: <%= ENV.fetch("MYSQL_PORT", "3306") %>
-  database: <%= ENV.fetch("MYSQL_DATABASE", "facet_adapters") %>
-  username: <%= ENV.fetch("MYSQL_USER", "facet") %>
+  database: <%= ENV.fetch("MYSQL_DATABASE", "rusp_adapters") %>
+  username: <%= ENV.fetch("MYSQL_USER", "rusp") %>
   password: <%= ENV["MYSQL_PASSWORD"] %>
   # caching_sha2_password over TCP without TLS: trust the RSA key the
   # server sends (a local test server; see docs/security.md)

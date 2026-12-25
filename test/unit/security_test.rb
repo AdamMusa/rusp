@@ -1,8 +1,8 @@
 # Security regressions at unit level (docs/security.md); the black-box
 # ones are in test/security_feature_test.rb.
-class SecurityTest < Facet::TestCase
+class SecurityTest < Rusp::TestCase
   def parse_status(head)
-    pr = Facet::Parser.new(8192, 1024)
+    pr = Rusp::Parser.new(8192, 1024)
     r = pr.parse(head.b, 0)
     r.nil? ? pr.status : 200
   end
@@ -49,26 +49,26 @@ class SecurityTest < Facet::TestCase
   # and a default security header set by the action replaces the default
   # whether the action sets one field or many.
   def test_response_field_checks
-    assert Facet::Response.value_ok?("caf\u00e9 \t ok")
-    refute Facet::Response.value_ok?("a\0b")
-    refute Facet::Response.value_ok?("a\rb")
-    refute Facet::Response.value_ok?("a\nb")
-    assert Facet::Response.value_ok?("")
-    assert Facet::Response.field_ok?("X-Ok", "v")
-    refute Facet::Response.field_ok?("", "v")
-    refute Facet::Response.field_ok?("X:Y", "v")
-    refute Facet::Response.field_ok?("X Y", "v")
-    refute Facet::Response.field_ok?("X\0Y", "v")
-    refute Facet::Response.field_ok?("X-Ok", "v\r\nX-Evil: 1")
-    date = "Server: Facet\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
-    one = Facet::Response.new
+    assert Rusp::Response.value_ok?("caf\u00e9 \t ok")
+    refute Rusp::Response.value_ok?("a\0b")
+    refute Rusp::Response.value_ok?("a\rb")
+    refute Rusp::Response.value_ok?("a\nb")
+    assert Rusp::Response.value_ok?("")
+    assert Rusp::Response.field_ok?("X-Ok", "v")
+    refute Rusp::Response.field_ok?("", "v")
+    refute Rusp::Response.field_ok?("X:Y", "v")
+    refute Rusp::Response.field_ok?("X Y", "v")
+    refute Rusp::Response.field_ok?("X\0Y", "v")
+    refute Rusp::Response.field_ok?("X-Ok", "v\r\nX-Evil: 1")
+    date = "Server: Rusp\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
+    one = Rusp::Response.new
     one.headers["X-Frame-Options"] = "DENY"
     out = +"".b
     one.write_to(out, date, true, false)
     assert_equal 1, out.scan("X-Frame-Options").size
     assert out.include?("X-Frame-Options: DENY\r\n")
     assert out.include?("Permissions-Policy: camera=()")
-    many = Facet::Response.new
+    many = Rusp::Response.new
     %w[A B C D E F G].each { |x| many.headers["X-" + x] = x }
     many.headers["Referrer-Policy"] = "no-referrer"
     out = +"".b
@@ -92,13 +92,13 @@ class SecurityTest < Facet::TestCase
     body = "--XB\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n" \
            "Content-Type: image/png\nX-Injected: 1\r\n\r\nPNG\r\n--XB\r\n" \
            "Content-Disposition: form-data; name=\"g\"; filename=\"b.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhi\r\n--XB--\r\n"
-    m = Facet::Multipart.parse(body, "XB")
+    m = Rusp::Multipart.parse(body, "XB")
     assert_equal "application/octet-stream", m.files[0].content_type
     assert_equal "text/plain; charset=utf-8", m.files[1].content_type
   end
 
   def test_response_drops_header_fields_with_crlf
-    r = Facet::Response.new
+    r = Rusp::Response.new
     r.headers["Location"] = "/x\r\nSet-Cookie: a=1"
     r.headers["X-Ok"] = "fine"
     r.headers["X-Bad\r\nX-Evil"] = "1"
@@ -113,21 +113,21 @@ class SecurityTest < Facet::TestCase
   # ---- CORS -----------------------------------------------------------------
 
   def test_cors_wildcard_with_credentials_is_refused
-    assert_raises(ArgumentError) { Facet.cors(origins: "*", credentials: true) }
-    assert_nil Facet::APP.cors
+    assert_raises(ArgumentError) { Rusp.cors(origins: "*", credentials: true) }
+    assert_nil Rusp::APP.cors
   end
 
   # ---- client IP behind a proxy ----------------------------------------------
 
   def test_remote_ip_takes_the_entry_the_trusted_proxy_appended
-    ENV["FACET_TRUST_PROXY"] = "1"
-    r = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
+    ENV["RUSP_TRUST_PROXY"] = "1"
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
     # the client wrote "6.6.6.6"; the proxy appended the address it saw
     assert_equal "203.0.113.9", r.remote_ip
-    ENV["FACET_PROXY_HOPS"] = "2"
+    ENV["RUSP_PROXY_HOPS"] = "2"
     assert_equal "6.6.6.6", r.remote_ip
-    ENV.delete("FACET_PROXY_HOPS")
-    ENV.delete("FACET_TRUST_PROXY")
+    ENV.delete("RUSP_PROXY_HOPS")
+    ENV.delete("RUSP_TRUST_PROXY")
   end
 
   # ---- JSON and params DoS ----------------------------------------------------
@@ -149,17 +149,17 @@ class SecurityTest < Facet::TestCase
 
   def test_too_many_query_params_is_a_bad_request
     qs = (0...1200).map { |i| "k#{i}=v" }.join("&")
-    assert_raises(Facet::BadRequest) { Facet::Params.parse_query(qs, Facet::Params.table) }
-    assert_equal 900, Facet::Params.parse_query((0...900).map { |i| "k#{i}=v" }.join("&"), Facet::Params.table).size
+    assert_raises(Rusp::BadRequest) { Rusp::Params.parse_query(qs, Rusp::Params.table) }
+    assert_equal 900, Rusp::Params.parse_query((0...900).map { |i| "k#{i}=v" }.join("&"), Rusp::Params.table).size
   end
 
   def test_a_form_value_never_reads_as_json_null
-    r = Facet::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\n\r\n".b, 0)
-    pr = Facet::Params.new(r, nil)
+    r = Rusp::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\n\r\n".b, 0)
+    pr = Rusp::Params.new(r, nil)
     refute_nil pr[:t]
     assert_equal "x", pr[:u]
-    j = Facet::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
-    assert_nil Facet::Params.new(j, nil)[:t] # JSON null still is nil, as in Rails
+    j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
+    assert_nil Rusp::Params.new(j, nil)[:t] # JSON null still is nil, as in Rails
   end
 
   # ---- slowly sent bodies -------------------------------------------------------
@@ -167,7 +167,7 @@ class SecurityTest < Facet::TestCase
   # A chunked body that arrives a few bytes at a time into one growing
   # buffer is resumed, not re-walked (and still decodes exactly).
   def test_chunked_body_grown_in_place_resumes
-    pr = Facet::Parser.new(8192, 1_000_000)
+    pr = Rusp::Parser.new(8192, 1_000_000)
     full = +"POST /u HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
     want = +""
     200.times do |i|
@@ -199,60 +199,60 @@ class SecurityTest < Facet::TestCase
     assert_equal "{\"a\":\"\\u003c/script\\u003e\\u003cb\\u003e\\u0026\\u2028\\u2029\u201c\"}", j
     assert_equal "</script><b>&\u2028\u2029\u201c", JSON.parse(j)["a"]
     assert_equal "\"a\\u003cb\"", JSON.quote("a<b")
-    assert_equal "x\\u003c/script\\u003e", Facet.json_escape("x</script>")
+    assert_equal "x\\u003c/script\\u003e", Rusp.json_escape("x</script>")
   end
 
   def test_script_urls_never_reach_href
-    assert_equal "#", Facet.safe_href("javascript:alert(1)")
-    assert_equal "#", Facet.safe_href(" JaVa\tScRiPt:alert(1)")
-    assert_equal "#", Facet.safe_href("data:text/html,<script>x</script>")
-    assert_equal "#", Facet.safe_href("vbscript:x")
-    assert_equal "https://example.com/a:b", Facet.safe_href("https://example.com/a:b")
-    assert_equal "/posts/1", Facet.safe_href("/posts/1")
+    assert_equal "#", Rusp.safe_href("javascript:alert(1)")
+    assert_equal "#", Rusp.safe_href(" JaVa\tScRiPt:alert(1)")
+    assert_equal "#", Rusp.safe_href("data:text/html,<script>x</script>")
+    assert_equal "#", Rusp.safe_href("vbscript:x")
+    assert_equal "https://example.com/a:b", Rusp.safe_href("https://example.com/a:b")
+    assert_equal "/posts/1", Rusp.safe_href("/posts/1")
   end
 
   # redirect_to's same-host check: browsers drop TAB/CR/LF inside URLs, so
   # "/\t/evil.com" (?return_to=%2F%09%2Fevil.com) went to evil.com.
   def test_redirects_with_control_characters_are_not_same_host
-    assert_equal true, Facet.same_host_url?("/posts/1?a=b", "example.com")
-    assert_equal false, Facet.same_host_url?("//evil.com", "example.com")
-    assert_equal false, Facet.same_host_url?("/\t/evil.com", "example.com")
-    assert_equal false, Facet.same_host_url?("/\n/evil.com", "example.com")
-    assert_equal false, Facet.same_host_url?("/\r\n/evil.com", "example.com")
-    assert_equal false, Facet.same_host_url?("https://example.com\t.evil.com/", "example.com")
-    assert_equal false, Facet.same_host_url?("/\x00/evil.com", "example.com")
-    assert_equal true, Facet.same_host_url?("https://example.com/x", "example.com")
+    assert_equal true, Rusp.same_host_url?("/posts/1?a=b", "example.com")
+    assert_equal false, Rusp.same_host_url?("//evil.com", "example.com")
+    assert_equal false, Rusp.same_host_url?("/\t/evil.com", "example.com")
+    assert_equal false, Rusp.same_host_url?("/\n/evil.com", "example.com")
+    assert_equal false, Rusp.same_host_url?("/\r\n/evil.com", "example.com")
+    assert_equal false, Rusp.same_host_url?("https://example.com\t.evil.com/", "example.com")
+    assert_equal false, Rusp.same_host_url?("/\x00/evil.com", "example.com")
+    assert_equal true, Rusp.same_host_url?("https://example.com/x", "example.com")
   end
 
   # The rate-limit table was direct-mapped: a colliding key reset another
   # key's window (fail open). Sets of 4 ways keep a busy key through
   # collisions, evicting the slot with the fewest hits.
   def test_rate_limit_counts_survive_collisions
-    t = Facet::RateLimitTable.facet_rls_create
+    t = Rusp::RateLimitTable.rusp_rls_create
     a = 123_456_789
-    10.times { Facet::RateLimitTable.facet_rls_hit(t, a, 7) }
-    set = Facet::RateLimitTable.facet_rls_set_of(t, a)
+    10.times { Rusp::RateLimitTable.rusp_rls_hit(t, a, 7) }
+    set = Rusp::RateLimitTable.rusp_rls_set_of(t, a)
     others = []
     k = 1
     while others.size < 6
-      others << k if k != a && Facet::RateLimitTable.facet_rls_set_of(t, k) == set
+      others << k if k != a && Rusp::RateLimitTable.rusp_rls_set_of(t, k) == set
       k += 1
     end
     # three fill the free ways, the rest evict each other (1 hit each), never a
-    others.each { |o| assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, o, 7) }
-    assert_equal 11, Facet::RateLimitTable.facet_rls_hit(t, a, 7), "a's count survived 6 colliding keys"
+    others.each { |o| assert_equal 1, Rusp::RateLimitTable.rusp_rls_hit(t, o, 7) }
+    assert_equal 11, Rusp::RateLimitTable.rusp_rls_hit(t, a, 7), "a's count survived 6 colliding keys"
     # two hits make a key outrank the single-hit ones
-    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, others[5], 7)
-    assert_equal 12, Facet::RateLimitTable.facet_rls_hit(t, a, 7)
+    assert_equal 2, Rusp::RateLimitTable.rusp_rls_hit(t, others[5], 7)
+    assert_equal 12, Rusp::RateLimitTable.rusp_rls_hit(t, a, 7)
     # a new window starts at 1, and key 0 is a key like any other
-    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, a, 8)
-    assert_equal 1, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
-    assert_equal 2, Facet::RateLimitTable.facet_rls_hit(t, 0, 8)
-    assert_equal 0, Facet::RateLimitTable.facet_rls_hit(0, a, 8), "no table: no limit (as before)"
+    assert_equal 1, Rusp::RateLimitTable.rusp_rls_hit(t, a, 8)
+    assert_equal 1, Rusp::RateLimitTable.rusp_rls_hit(t, 0, 8)
+    assert_equal 2, Rusp::RateLimitTable.rusp_rls_hit(t, 0, 8)
+    assert_equal 0, Rusp::RateLimitTable.rusp_rls_hit(0, a, 8), "no table: no limit (as before)"
   end
 
   def test_attribute_names_from_data_are_dropped
-    out = Facet.tag_attributes({ "x onmouseover=alert(1) y" => "1", "class" => "a", "data" => { "ok" => "1", "a b" => "2" } })
+    out = Rusp.tag_attributes({ "x onmouseover=alert(1) y" => "1", "class" => "a", "data" => { "ok" => "1", "a b" => "2" } })
     refute out.include?("onmouseover")
     refute out.include?("data-a b")
     assert out.include?("class=\"a\"")
@@ -261,29 +261,29 @@ class SecurityTest < Facet::TestCase
 
   def test_escaping_a_buffer_into_itself
     out = +"<a&b>"
-    Facet::Escape.html_into(out, out)
+    Rusp::Escape.html_into(out, out)
     assert_equal "<a&b>&lt;a&amp;b&gt;", out
   end
 
   # ---- uploads: temp files ------------------------------------------------------
 
   def test_multipart_temp_files_are_private_and_removed_on_errors
-    dir = "/private/tmp/facet-unit-uploads-" + SecureRandom.hex(4)
+    dir = "/private/tmp/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)
     old = ENV["TMPDIR"]
     ENV["TMPDIR"] = dir
-    ENV["FACET_UPLOAD_MEMORY_BYTES"] = "16"
+    ENV["RUSP_UPLOAD_MEMORY_BYTES"] = "16"
     big = "x" * 100
     ok = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B--\r\n"
-    m = Facet::Multipart.parse(ok, "B")
+    m = Rusp::Multipart.parse(ok, "B")
     files = Dir.children(dir)
     assert_equal 1, files.size
     assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8)
     m.cleanup
     bad = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B\r\nX: y\r\n\r\nno name\r\n--B--\r\n"
-    assert_raises(Facet::BadRequest) { Facet::Multipart.parse(bad, "B") }
+    assert_raises(Rusp::BadRequest) { Rusp::Multipart.parse(bad, "B") }
     assert_equal 0, Dir.children(dir).size
-    ENV.delete("FACET_UPLOAD_MEMORY_BYTES")
+    ENV.delete("RUSP_UPLOAD_MEMORY_BYTES")
     if old
       ENV["TMPDIR"] = old
     else
@@ -301,7 +301,7 @@ class SecurityTest < Facet::TestCase
     k = 1000
     while k < 1040
       sql = "a" * k + " (1) " + "b" * 50
-      ok = false if Facet::TelemetryNative.facet_tm_sql_norm_check(sql, sql.bytesize) != 1
+      ok = false if Rusp::TelemetryNative.rusp_tm_sql_norm_check(sql, sql.bytesize) != 1
       k += 1
     end
     assert ok
@@ -310,19 +310,19 @@ class SecurityTest < Facet::TestCase
   # ---- found by the parser fuzzer -------------------------------------------------
 
   def test_absurd_accept_q_values_do_not_raise
-    r = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
     assert_equal :html, r.format
-    r2 = Facet::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
+    r2 = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
     assert_equal :json, r2.format
   end
 
   def test_hmac_of_non_ascii_data
-    a = Facet.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3")
+    a = Rusp.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3")
     assert_equal 64, a.bytesize
-    assert_equal a, Facet.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3".b)
+    assert_equal a, Rusp.hmac_sha256_hex("k" * 70, "caf\u00e9 \u06e3".b)
   end
 
-  # ---- image codec (lib/facet/storage/image.rb) --------------------------------------
+  # ---- image codec (lib/rusp/storage/image.rb) --------------------------------------
 
   def jseg(marker, data)
     n = data.bytesize + 2
@@ -347,16 +347,16 @@ class SecurityTest < Facet::TestCase
   # took 15 s. A scan now stops where its data ends.
   def test_jpeg_scans_without_data_are_cheap
     t = Time.now
-    Facet::Image.resize(empty_scan_jpeg(300), 64, 64, "png")
+    Rusp::Image.resize(empty_scan_jpeg(300), 64, 64, "png")
     assert Time.now - t < 3.0
   end
 
   # A small file can describe a huge image; one call gets a memory budget.
   def test_image_memory_budget
-    old = Facet::Image.max_memory
-    Facet::Image.max_memory = 64 * 1024 * 1024 # the frame's coefficients alone are 300 MB
-    assert_nil Facet::Image.resize(empty_scan_jpeg(2), 64, 64, "png")
-    Facet::Image.max_memory = old
-    assert_equal old, Facet::Image.max_memory
+    old = Rusp::Image.max_memory
+    Rusp::Image.max_memory = 64 * 1024 * 1024 # the frame's coefficients alone are 300 MB
+    assert_nil Rusp::Image.resize(empty_scan_jpeg(2), 64, 64, "png")
+    Rusp::Image.max_memory = old
+    assert_equal old, Rusp::Image.max_memory
   end
 end

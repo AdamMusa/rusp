@@ -1,5 +1,5 @@
 # Queued: rendered now, delivered by the job runner.
-class WelcomeNotification < Facet::Notification
+class WelcomeNotification < Rusp::Notification
   queued
 
   def via
