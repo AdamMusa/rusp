@@ -5,6 +5,7 @@
 name gcs
 summary Google Cloud Storage (service accounts, metadata server, V4 signed URLs, direct uploads)
 use /Rusp\.storage_service\b[^\n]*:gcs\b/
+use /active_storage\.service\s*=\s*:?["']?gcs\b/
 use /\bRusp::(GCS|GoogleAuth)\b/
 database yes
 needs net/http_client

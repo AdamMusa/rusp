@@ -1,5 +1,5 @@
 # Operations: log levels and formats, request logs with request ids, the
-# built-in health check, and .env loading in development.
+# built-in health check. (.env loading: rusp/support/environment.)
 #
 #   RUSP_LOG_LEVEL=debug|info|warn|error   (default info; warn under test)
 #   RUSP_LOG_FORMAT=json                   one JSON object per line
@@ -14,46 +14,7 @@
 #
 #   GET /up -> 200 "OK"   (Rusp.health_check "/healthz", body: "ok" to
 #                          change it, Rusp.health_check false to drop it)
-module Rusp
-  # ---- .env ------------------------------------------------------------------------
-
-  # KEY=value lines (optionally `export KEY=value`, quoted values, # comments)
-  # into ENV, never overriding a variable that is already set.
-  module DotEnv
-    #: (String) -> Integer
-    def self.load(path)
-      return 0 unless File.exist?(path)
-      n = 0
-      File.read(path).each_line do |raw|
-        line = raw.strip
-        next if line.empty? || line.start_with?("#")
-        line = line.delete_prefix("export ").strip
-        eq = line.index("=")
-        next if eq.nil?
-        k = line[0, eq].to_s.strip
-        next unless k.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
-        v = line[(eq + 1)..].to_s.strip
-        if v.length >= 2 && v.start_with?("\"") && v.end_with?("\"")
-          v = v[1, v.length - 2].to_s.gsub("\\n", "\n").gsub("\\\"", "\"")
-        elsif v.length >= 2 && v.start_with?("'") && v.end_with?("'")
-          v = v[1, v.length - 2].to_s
-        else
-          v = v.sub(/\s+#.*\z/, "")
-        end
-        next if ENV.key?(k)
-        ENV[k] = v
-        n += 1
-      end
-      n
-    end
-  end
-end
-
-# Development (and an unset RUSP_ENV) reads .env from the working
-# directory before anything reads the environment. Production never does.
-if ENV["RUSP_DOTENV"] != "0" && (ENV["RUSP_ENV"].to_s.empty? || ENV["RUSP_ENV"] == "development")
-  Rusp::DotEnv.load(".env")
-end
+require_relative "environment" # Rusp::DotEnv, Rusp.env (loaded first by lib/rusp.rb)
 
 module Rusp
   module Logging

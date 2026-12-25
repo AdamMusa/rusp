@@ -63,7 +63,7 @@ sh!(RUSP, "generate", "model", "Note", "title:string", "body:text", chdir: APP)
 sh!(RUSP, "build", chdir: APP, log: File.join(WORK, "build-base.log"))
 BASE_SIZE = File.size(File.join(APP, "bin/intapp"))
 
-write("config/app.rb", File.read(File.join(APP, "config/app.rb")) + <<~'RUBY')
+write("config/application.rb", File.read(File.join(APP, "config/application.rb")) + <<~'RUBY')
   Rusp.mail_delivery :ses, region: "us-east-1"
   Rusp.mail_delivery :postmark, api_token: "pm-server-token"
   Rusp.mail_delivery :resend

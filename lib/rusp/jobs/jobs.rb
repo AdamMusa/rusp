@@ -949,3 +949,9 @@ module Rusp
     n
   end
 end
+
+# `class ApplicationJob < ActiveJob::Base` (docs/migrating.md): the same
+# class as Rusp::Job, under the name an app's jobs inherit.
+module ActiveJob
+  Base = Rusp::Job
+end

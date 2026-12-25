@@ -58,9 +58,9 @@ module RuspCLI
       base = underscore(name)
       remove("app/middleware/#{base}.rb")
       line = "Rusp.use #{camelize(base)}.new\n"
-      if File.exist?("config/app.rb") && File.read("config/app.rb").include?(line)
-        File.write("config/app.rb", File.read("config/app.rb").sub(line, ""))
-        say "      remove  #{line.strip} (config/app.rb)"
+      if File.exist?(app_config_file) && File.read(app_config_file).include?(line)
+        File.write(app_config_file, File.read(app_config_file).sub(line, ""))
+        say "      remove  #{line.strip} (#{app_config_file})"
       end
     when "component"
       base = underscore(name).delete_suffix("_component")
@@ -212,10 +212,10 @@ module RuspCLI
       end
     RUBY
     line = "Rusp.use #{cls}.new\n"
-    src = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
+    src = File.exist?(app_config_file) ? File.read(app_config_file) : ""
     unless src.include?(line)
-      File.write("config/app.rb", src + (src.empty? || src.end_with?("\n") ? "" : "\n") + line)
-      say "      append  #{line.strip} (config/app.rb)"
+      File.write(app_config_file, src + (src.empty? || src.end_with?("\n") ? "" : "\n") + line)
+      say "      append  #{line.strip} (#{app_config_file})"
     end
   end
 

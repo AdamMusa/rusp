@@ -274,7 +274,7 @@ ActiveRecord::Base.connected_to(role: :reading) { Post.create! } # Rusp::ReadOnl
 Rusp.connected_to(database: :animals) { Rusp::DB.execute("VACUUM") }
 Dog.transaction { ... }                              # BEGIN on animals
 
-# config/app.rb: GET/HEAD read from replicas unless this client wrote
+# config/application.rb: GET/HEAD read from replicas unless this client wrote
 # within 2 s (a cookie): automatic role switching
 Rusp.database_selector delay: 2
 ```

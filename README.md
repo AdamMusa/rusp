@@ -117,6 +117,7 @@ rusp new chat --api
 - [Security](docs/security.md)
 - [Tooling, tests and the CLI](docs/tooling.md)
 - [Deployment](docs/deploy.md)
+- [Moving an existing app to Rusp](docs/migrating.md)
 - [Feature overview](docs/feature-matrix.md)
 - [Benchmarks](docs/benchmarks.md)
 

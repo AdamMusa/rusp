@@ -114,7 +114,7 @@ user.photos.each { |blob| blob.url }
 ### Direct uploads
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.direct_uploads max_size: 100 * 1024 * 1024
 ```
 
@@ -147,7 +147,7 @@ input: `direct-upload:start`, `direct-upload:end`, `direct-upload:error`.
 ## S3 and S3-compatible storage
 
 ```ruby
-# config/app.rb: compiles the S3 service in and makes it the default
+# config/application.rb: compiles the S3 service in and makes it the default
 Rusp.storage_service :s3          # or :disk, with RUSP_STORAGE_SERVICE=s3 in production
 ```
 
@@ -180,7 +180,7 @@ against a fake S3 that checks every signature.
 ## Google Cloud Storage
 
 ```ruby
-# config/app.rb: `rusp build` compiles the gcs integration in
+# config/application.rb: `rusp build` compiles the gcs integration in
 Rusp.storage_service :gcs
 ```
 
@@ -268,7 +268,7 @@ takes 0.7 ms.
 ## Azure Blob Storage
 
 ```ruby
-# config/app.rb: `rusp build` compiles the azure integration in
+# config/application.rb: `rusp build` compiles the azure integration in
 Rusp.storage_service :azure
 ```
 
@@ -305,7 +305,7 @@ Shared Key signature and SAS against a fake Blob service, and
 ## Mirrors
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
 ```
 
@@ -322,13 +322,13 @@ without downtime or keeping a second copy:
   it, for backfills.
 * `RUSP_STORAGE_PRIMARY` and `RUSP_STORAGE_MIRRORS` (comma-separated)
   override the configuration at run time.
-* The services named must be compiled in. Name them in `config/app.rb`:
+* The services named must be compiled in. Name them in `config/application.rb`:
   `Rusp.storage_service :disk, also: [:s3]` compiles S3 in for
   `RUSP_STORAGE_SERVICE=s3` to pick at run time. The disk is always
   compiled in.
 
 `lib/rusp/storage/mirror.rb` is core and is compiled only when
-`config/app.rb` names `:mirror`. `test/storage_services_feature_test.rb`
+`config/application.rb` names `:mirror`. `test/storage_services_feature_test.rb`
 runs disk to GCS and Azure.
 
 ### Storage services are a registry
@@ -361,7 +361,7 @@ class RequestStamp < Rusp::Middleware
   end
 end
 
-# config/app.rb
+# config/application.rb
 Rusp.use RequestStamp.new
 ```
 
@@ -370,7 +370,7 @@ App-wide middleware: code that sees every request before routing and every respo
 in the order middleware was added; the `after` hooks of those whose
 `before` ran then run in reverse order, also for a response a `before`
 returned. Host authorization and maintenance mode come first. An exception
-in a hook is a 500. `app/middleware/` is loaded before `config/app.rb`;
+in a hook is a 500. `app/middleware/` is loaded before `config/application.rb`;
 with no middleware a request pays one empty-array check. For per-controller
 logic, use `before_action`.
 
@@ -642,7 +642,7 @@ hash takes about 0.25–0.5 s and blocks the worker it runs on.
 ## Outbound HTTP (Rusp::HTTP)
 
 ```ruby
-require_relative ".../lib/rusp/net/http_client"   # in config/app.rb
+require_relative ".../lib/rusp/net/http_client"   # in config/application.rb
 res = Rusp::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer #{t}" })
 res.status; res.ok?; res.headers; res["content-type"]; res.body; res.json
 Rusp::HTTP.post(url, json: { event: "paid" }, timeout: 5)

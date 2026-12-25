@@ -1,7 +1,7 @@
 # Integrations: the parts of Rusp that talk to one outside service
 # (S3, Google Cloud Storage, Azure, Redis, the mail APIs, Sentry,
 # OpenTelemetry, webhook signatures...). Each is one self-contained
-# directory -- lib/rusp/integrations/<name>/ today, gems/rusp-<name>/
+# directory -- lib/rusp/integrations/<name>/ today, gems/rusp_<name>/
 # once gems land -- with an `integration.rusp` manifest that `rusp build`
 # reads. The core never requires or names an integration: integrations
 # register themselves with the core's registries (storage services, mail
@@ -25,17 +25,19 @@
 # comment lines (what services_used reads).
 module RuspCLI
   # Where integration directories are looked for: RUSP_INTEGRATIONS_PATH
-  # (colon-separated), lib/rusp/integrations, gems/rusp-*.
+  # (colon-separated), the app's vendor/gems/rusp_* (a vendored first-party
+  # gem, cli/gems.rb), lib/rusp/integrations, gems/rusp_*.
   #: () -> Array[String]
   def self.integration_dirs
     roots = ENV["RUSP_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
-    roots << File.join(RUSP_HOME, "lib/rusp/integrations")
     out = [""]
     out.clear
     roots.each do |r|
       Dir.glob(File.join(r, "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     end
-    Dir.glob(File.join(RUSP_HOME, "gems", "rusp-*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     out
   end
 
@@ -46,7 +48,7 @@ module RuspCLI
 
     def initialize(dir)
       @dir = dir
-      @name = File.basename(dir).sub(/\Arusp-/, "")
+      @name = File.basename(dir).sub(/\Arusp_/, "")
       @summary = ""
       @database = "yes"
       @uses = [""]
@@ -101,15 +103,16 @@ module RuspCLI
 
   # The app's code as services_used reads it.
   def self.app_source
-    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
-    files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
+    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb") + Dir.glob("config/environments/*.rb")).sort
+    files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
   end
 
   # The integrations this app uses, dependencies first.
   def self.integrations_used(src = app_source)
     all = integrations
     order = []
-    all.each { |i| integration_add(all, order, i, 0, src) if i.used_by?(src) }
+    # its code matches a `use` line, or the Gemfile names it (gem "rusp_<name>", cli/gems.rb)
+    all.each { |i| integration_add(all, order, i, 0, src) if i.used_by?(src) || gems_forced_integration?(i.name) }
     order
   end
 
@@ -139,13 +142,14 @@ module RuspCLI
         m << "require_relative #{File.join(i.dir, f[0].sub(/\.rb\z/, "")).dump}\n"
       end
     end
+    m << gems_telemetry_late(src, uses_db) # time per gem and integration, when telemetry wants it (cli/gems.rb)
   end
 
   # `rusp integrations`: what is installed and what this app uses.
   def self.list_integrations
     used = File.exist?("config/routes.rb") ? integrations_used.map(&:name) : []
     integrations.each do |i|
-      say i.name.ljust(16) + " " + i.summary + (used.include?(i.name) ? "  (used by this app)" : "")
+      say i.name.ljust(16) + " " + i.summary + (used.include?(i.name) ? "  (used by this app)" : "") + gems_integration_note(i.name)
     end
   end
 end
