@@ -3,7 +3,10 @@
 # head scanners and Facet::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
 # jars and the signed/encrypted cookie readers, the Action Cable message
-# scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
+# scanner and WebSocket unmasking, the TLS client's handshake message
+# parsers (ServerHello / HelloRetryRequest, TLS 1.2 ServerKeyExchange,
+# Certificate lists and the X.509 parser under them) and P-256 point
+# decoding and ECDH (C) -- plus the PostgreSQL and MySQL client
 # protocol readers, driven by fake servers (CRuby, below) that answer with
 # mutated protocol transcripts.
 #
@@ -18,6 +21,7 @@
 # A failing input is written to tmp/fuzz/<target>-<n>.bin.
 require "socket"
 require "fileutils"
+require "openssl"
 require "timeout"
 
 ROOT = File.expand_path("../..", __dir__)
@@ -26,7 +30,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -68,7 +72,56 @@ CORPUS = {
     "{\"identifier\":\"{\\\"channel\\\":\\\"X\\\"}\",\"command\":\"subscribe\"}",
     "{\"command\":\"message\",\"data\":\"{\\\"action\\\":\\\"a\\\",\\\"x\\\":-12}\",\"identifier\":\"i\"}"
   ]
-}.freeze
+}
+
+# TLS handshake messages as servers send them (header included).
+module TLSCorpus
+  def self.msg(type, body) = [type].pack("C") + [body.bytesize].pack("N").byteslice(1, 3) + body
+  def self.ext(t, d) = [t, d.bytesize].pack("nn") + d
+
+  def self.hello(random, sid, suite, exts)
+    e = exts.join
+    msg(2, "\x03\x03".b + random + [sid.bytesize].pack("C") + sid + [suite].pack("n") + "\x00".b + [e.bytesize].pack("n") + e)
+  end
+
+  def self.build
+    key = OpenSSL::PKey::EC.generate("prime256v1")
+    c = OpenSSL::X509::Certificate.new
+    c.version = 2
+    c.serial = 1
+    c.subject = c.issuer = OpenSSL::X509::Name.parse("/CN=localhost")
+    c.public_key = key
+    c.not_before = Time.now - 60
+    c.not_after = Time.now + 3600
+    ef = OpenSSL::X509::ExtensionFactory.new
+    ef.subject_certificate = ef.issuer_certificate = c
+    c.add_extension(ef.create_extension("subjectAltName", "DNS:localhost", false))
+    c.sign(key, OpenSSL::Digest.new("SHA256"))
+    der = c.to_der.b
+    u24 = ->(n) { [n].pack("N").byteslice(1, 3) }
+    pt = key.public_key.to_bn.to_s(2).b
+    params = "\x03\x00\x17".b + [pt.bytesize].pack("C") + pt
+    sig = key.sign("SHA256", "x")
+    rnd = "\x11".b * 32
+    sid = "\x22".b * 32
+    hrr = ["cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"].pack("H*").b
+    [
+      hello(rnd, "".b, 0xc02f, [ext(0xff01, "\x00".b), ext(23, "".b), ext(11, "\x01\x00".b)]),
+      hello(rnd, sid, 0x1301, [ext(43, "\x03\x04".b), ext(51, "\x00\x1d\x00\x20".b + "\x09".b * 32)]),
+      hello(hrr, sid, 0x1302, [ext(43, "\x03\x04".b), ext(51, "\x00\x17".b), ext(44, "\x00\x04abcd".b)]),
+      hello(rnd.byteslice(0, 24) + "DOWNGRD\x01".b, sid, 0xc02b, []),
+      msg(12, params + "\x04\x03".b + [sig.bytesize].pack("n") + sig),
+      msg(12, "\x03\x00\x1d\x20".b + "\x05".b * 32 + "\x08\x04\x01\x00".b + "\x01".b * 256),
+      msg(11, u24.(der.bytesize + 3) + u24.(der.bytesize) + der),
+      msg(11, u24.(2 * der.bytesize + 6) + u24.(der.bytesize) + der + u24.(der.bytesize) + der)
+    ]
+  end
+end
+CORPUS["tls"] = TLSCorpus.build
+P256_POINTS = Array.new(3) { OpenSSL::PKey::EC.generate("prime256v1") }
+CORPUS["p256"] = P256_POINTS.map { |k| ("\x42".b * 31 + "\x07".b) + k.public_key.to_bn.to_s(2).b } +
+                 [("\xff".b * 32) + "\x04".b + "\x00".b * 64, ("\x00".b * 32) + "\x04".b]
+CORPUS.freeze
 
 # ---- the Spinel driver --------------------------------------------------------------
 
@@ -81,6 +134,7 @@ driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -277,6 +331,46 @@ driver = <<~RUBY
     end
   end
 
+  # Each handshake parser on the input (with its message type forced, so
+  # most inputs reach the parser); only Facet::TLS::Error may come out.
+  def fz_tls(data)
+    return if data.bytesize < 1
+    rest = data.byteslice(1, data.bytesize - 1).to_s
+    begin
+      h = Facet::TLS.parse_server_hello("\x02".b + rest)
+      h.random.bytesize + h.key.bytesize + h.cookie.bytesize + h.session_id.bytesize
+    rescue Facet::TLS::Error
+      nil
+    end
+    begin
+      k = Facet::TLS.parse_key_exchange("\x0c".b + rest)
+      k.point.bytesize + k.params.bytesize + k.sig.bytesize
+    rescue Facet::TLS::Error
+      nil
+    end
+    begin
+      Facet::TLS.parse_certificates("\x0b".b + rest, false).each { |c| c.public_key }
+    rescue Facet::TLS::Error, Facet::X509::Error
+      nil
+    end
+    begin
+      Facet::TLS.parse_certificates("\x0b".b + rest, true).size
+    rescue Facet::TLS::Error, Facet::X509::Error
+      nil
+    end
+  end
+
+  # P-256: a scalar (32 bytes) and a peer point (the rest); a valid
+  # result must agree both ways.
+  def fz_p256(data)
+    priv = data.byteslice(0, 32).to_s
+    peer = data.byteslice(32, data.bytesize < 32 ? 0 : data.bytesize - 32).to_s
+    pub = Facet::P256.public_key(priv)
+    s = Facet::P256.shared(priv, peer)
+    return if s.nil? || pub.nil?
+    raise "shared secret of the wrong size" unless s.bytesize == 32
+  end
+
   def fz_run(target, corpus, iters)
     i = 0
     while i < iters
@@ -290,6 +384,8 @@ driver = <<~RUBY
         when "query" then fz_query(data)
         when "cookies" then fz_cookies(data)
         when "cable" then fz_cable(data)
+        when "tls" then fz_tls(data)
+        when "p256" then fz_p256(data)
         end
       rescue StandardError => e
         fz_fail(target, data, e)
@@ -338,7 +434,8 @@ driver = <<~RUBY
   iters = ARGV[2].to_i
   corpora = {
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
-    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])}
+    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
+    "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])}
   }
   if target == "pg" || target == "mysql"
     fz_db(target, ARGV[3].to_i, iters)

@@ -1,5 +1,5 @@
 # Facet's own JSON, Base64, digests, random bytes, AES-GCM, HMAC/HKDF,
-# X25519 and signature verification (lib/facet/{json,base64,digest,
+# X25519, P-256 ECDH, the TLS 1.2 PRF and signature verification (lib/facet/{json,base64,digest,
 # secure_random,crypto,x25519,x509}.rb), against the published test
 # vectors (RFC 4648, FIPS 180-4 / RFC 1321, RFC 4231, RFC 5869, the GCM
 # spec, RFC 7748) and signatures made by OpenSSL.
@@ -233,6 +233,47 @@ class CryptoTest < Facet::TestCase
     assert_equal "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", x.public_key(b).unpack1("H*")
     assert_equal "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", x.shared(a, x.public_key(b)).to_s.unpack1("H*")
     assert_nil x.shared(a, ("\0" * 32).b)
+  end
+
+  # RFC 5903 8.1 (ECDH over P-256), plus the edges of the scalar range
+  # and points that must be refused.
+  def test_p256_rfc5903_vectors
+    p = Facet::P256
+    i = hx("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")
+    r = hx("c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53")
+    gi = "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"
+    gr = "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"
+    assert_equal gi, p.public_key(i).to_s.unpack1("H*")
+    assert_equal gr, p.public_key(r).to_s.unpack1("H*")
+    shared = "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+    assert_equal shared, p.shared(i, hx(gr)).to_s.unpack1("H*")
+    assert_equal shared, p.shared(r, hx(gi)).to_s.unpack1("H*")
+    # n - 1 gives -G; 0 and n are not private keys
+    nm1 = hx("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")
+    assert_equal "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a",
+                 p.public_key(nm1).to_s.unpack1("H*")
+    assert_nil p.public_key(("\0" * 32).b)
+    assert_nil p.public_key(hx("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+    # off the curve, compressed, wrong length, coordinates not below p
+    bad = hx(gr)
+    bad.setbyte(64, bad.getbyte(64) ^ 1)
+    assert_nil p.shared(i, bad)
+    assert_nil p.shared(i, hx("02" + gr[2, 64]))
+    assert_nil p.shared(i, hx(gr[0, 128]))
+    assert_nil p.shared(i, hx("04" + "ff" * 64))
+    kp = p.keypair
+    assert_equal 32, kp[0].bytesize
+    assert_equal kp[1], p.public_key(kp[0])
+    other = p.keypair
+    assert_equal p.shared(kp[0], other[1]), p.shared(other[0], kp[1])
+  end
+
+  # The TLS 1.2 PRF (P_SHA256), against the widely used test vector
+  # (www.ietf.org/mail-archive/web/tls/current/msg03416.html).
+  def test_tls12_prf_sha256
+    out = Facet::TLS.prf(2, hx("9bbe436ba940f017b17652849a71db35"), "test label", hx("a0ba9f936cda311827a6f796ffd5198c"), 100)
+    assert_equal "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66",
+                 out.unpack1("H*")
   end
 
   def test_signatures_made_by_openssl_verify

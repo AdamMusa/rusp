@@ -182,6 +182,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Secure headers | yes | middleware | `put_secure_browser_headers` | present | |
 | Encrypted credentials | yes | `.env` encrypt | runtime config | present | Rails' file format |
 | Host authorization | yes | `TrustHosts` | `check_origin` | present | |
+| Outbound TLS client (HTTP APIs, SMTP) *new* | OpenSSL (Net::HTTP) | OpenSSL (Guzzle/curl) | OpenSSL (`:ssl`) | present | Facet's own: TLS 1.3, and TLS 1.2 restricted to ECDHE (X25519/P-256, constant-time C) with AES-GCM; chain, hostname, ServerKeyExchange and downgrade checks; no CBC/RSA key exchange/renegotiation; no client certificates or resumption |
 
 ## Operations
 

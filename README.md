@@ -94,7 +94,7 @@ end
 | Sessions & security | cookies (signed and encrypted, AES-GCM), encrypted session cookie, flash, CSRF protection (`protect_from_forgery`, including Sec-Fetch-Site checks), HTTP basic/digest auth, security headers and CSP, host allow-list, bcrypt passwords, encrypted credentials, constant-time token checks, HTML escaping by default, request smuggling (CL+TE) rejected, header/body limits | |
 | Files & HTTP | multipart uploads, Active Storage-style attachments (`has_one_attached`/`has_many_attached`, disk or S3-compatible storage, signed URLs, image variants), `respond_to` content negotiation, range requests, an outbound HTTP/HTTPS client (`Facet::HTTP.get/post/...`) | See [docs/http-and-files.md](docs/http-and-files.md). |
 | Background jobs | `Facet::Job` with `perform_later`, `set(wait:)`, `perform_now`, retries with exponential backoff, dead-job retention, batches (`Facet::Batch`), outgoing webhooks (`Facet::Webhook`, signed, retried); durable in the app's database | Runs in its own supervised process; a crashing job never touches web workers. At-least-once. |
-| Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP (STARTTLS or implicit TLS through Facet's own TLS 1.3 client) | |
+| Mail | `Facet::Mailer`, `mail(to:, subject:, body:/html:)`, `deliver_now`/`deliver_later`; delivery via log, files or SMTP (STARTTLS or implicit TLS through Facet's own TLS 1.3/1.2 client) | |
 | Caching | `Facet.cache.fetch(key, expires_in:) { ... }` | Per-process, bounded. |
 | WebSockets | RFC 6455 with the Action Cable protocol (welcome, subscribe/confirm/reject, actions, broadcasts, heartbeat), channels with `stream_from`/`stream_for`/`transmit`/`reject`, `ApplicationConnection#connect` for auth, `Facet.broadcast` from controllers, models, jobs | Broadcasts cross worker processes through shared-memory rings (no Redis). The channel registry and action dispatch are generated code (no `const_get`/`send`). Fragmentation, ping/pong, 1 MiB cap, slow-consumer cutoff, reconnect hint on deploy. |
 | API mode | `facet new --api`, `Facet.cors` (preflight, credentials), OpenAPI 3.1 documents (`Facet.openapi`, `facet openapi`), Sanctum-style tokens (`HasApiTokens`, `create_token`, abilities, expiry, `authenticate_token!`, `token_can?`), `rate_limit to:, within:` (429 + Retry-After), JSON errors, nested JSON params, `spa_fallback` for client-side routing | Rate-limit counters live in shared memory, so a limit holds across all workers. See [docs/api.md](docs/api.md). |
@@ -399,7 +399,7 @@ on any `require` of anything but Facet's own files):
 | client sockets (PostgreSQL, MySQL, HTTP client, SMTP) | `lib/facet/net/socket.rb` (+ `net.rb`'s `TCPClient`) | getaddrinfo, non-blocking connect, poll(2) |
 | PostgreSQL / MySQL clients | `lib/facet/record/adapters/postgresql.rb`, `mysql.rb` (Ruby wire protocols) | the sockets above; SCRAM/caching_sha2 over Facet's digests |
 | server sockets, kqueue/epoll | `lib/facet/server/native.rb` | the syscalls |
-| TLS 1.3 client | `lib/facet/net/tls.rb`, `x509.rb`, `x25519.rb` (Ruby) | the system CA bundle |
+| TLS 1.3 / 1.2 client | `lib/facet/net/tls.rb`, `x509.rb`, `x25519.rb` (Ruby), `p256.rb` (C) | the system CA bundle |
 | shared-state lock (opt-in threads) | `lib/facet/server/threads.rb` | Ruby's core Mutex (Spinel's scheduler must see the wait) |
 | database | `lib/facet/record/adapters/sqlite.rb` | **the one embedded C library**: SQLite, vendored in `vendor/sqlite` |
 
@@ -419,8 +419,9 @@ yet:
   detection, `relation.extending` and association extensions (they add
   methods at run time, which Spinel cannot compile)
 * HTTP/2, TLS termination (put a proxy such as Caddy or nginx in front),
-  WebSocket compression (permessage-deflate); the outbound TLS client is
-  TLS 1.3 only (X25519, AES-GCM; no resumption, no revocation checks)
+  WebSocket compression (permessage-deflate); the outbound TLS client
+  speaks TLS 1.3 and 1.2 with ECDHE and AES-GCM only (no resumption, no
+  client certificates, no revocation checks)
 * Streaming large request bodies to disk (only multipart file parts go to
   temp files); JS bundling (import maps instead, as Rails 8)
 * Memory: idle and under-load RSS (see the benchmarks), and p99 latency
@@ -455,7 +456,7 @@ lib/facet/
     adapters/             sqlite.rb (vendor/sqlite: the one embedded C library),
                           postgresql.rb, mysql.rb (+ mysql_rsa.rb): wire protocols in Ruby
   net/                    socket.rb (outbound FFI sockets), tcp_client.rb, http_client.rb,
-                          tls.rb (TLS 1.3 client), x509.rb, x25519.rb
+                          tls.rb (TLS 1.3/1.2 client), x509.rb, x25519.rb, p256.rb
   crypto/                 aes_gcm.rb (AES-GCM, HMAC, HKDF), bcrypt.rb, digest.rb (SHA, MD5),
                           secure_random.rb, base64.rb, credentials.rb
   cable/                  WebSockets, channels, the shared-memory broadcast hub; presence

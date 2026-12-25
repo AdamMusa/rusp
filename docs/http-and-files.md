@@ -483,19 +483,48 @@ Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 ```
 
-* HTTPS runs through Facet's own TLS 1.3 client (`lib/facet/net/tls.rb`,
-  `x509.rb`, `x25519.rb`, all Ruby): X25519 key exchange,
-  TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384, the server's chain
-  verified up to a root of the system trust store (`/etc/ssl/cert.pem` on
-  macOS, the distribution's CA bundle on Linux; `SSL_CERT_FILE` names
-  another), with validity dates, CA constraints, name constraints and the
-  hostname (subjectAltName, IP addresses included) checked, and its
-  ECDSA (P-256/P-384) or RSA-PSS CertificateVerify signature and Finished
-  MAC verified before anything is sent. Not supported: TLS 1.2 servers,
-  servers without X25519 or AES-GCM (ChaCha20-only, FIPS-mode P-256-only),
-  client certificates, session resumption, revocation checks (OCSP/CRL).
-  `test/tls_feature_test.rb` runs it against local servers (expired,
-  wrong-host, untrusted and incomplete chains are refused).
+* HTTPS runs through Facet's own TLS client (`lib/facet/net/tls.rb`,
+  `x509.rb`, `x25519.rb` in Ruby, `p256.rb` in C), which offers TLS 1.3
+  and TLS 1.2 in one ClientHello and lets the server pick:
+  * **TLS 1.3**: X25519, or P-256 after a HelloRetryRequest from a server
+    without X25519 (FIPS-mode servers); TLS_AES_128_GCM_SHA256 /
+    TLS_AES_256_GCM_SHA384.
+  * **TLS 1.2**, for APIs and mail servers that have not moved on: only
+    forward-secret ECDHE (X25519 or P-256) with AES-GCM:
+    ECDHE-ECDSA and ECDHE-RSA with AES-128-GCM-SHA256 and
+    AES-256-GCM-SHA384. The ServerKeyExchange signature (RSA PKCS #1 v1.5,
+    RSA-PSS, ECDSA P-256/P-384) is checked under the certificate's key,
+    whose type must match the suite, before the client sends its share;
+    the extended master secret (RFC 7627) is used whenever the server
+    supports it (`FACET_TLS12_REQUIRE_EMS=1` refuses servers without it:
+    the client never resumes or renegotiates, which is what the triple
+    handshake attack needs, so it is accepted by default for old servers
+    such as OpenSSL 1.0.2); records use RFC 5288's explicit nonce; the
+    server's Finished is verified before any data is sent. Renegotiation
+    is never done (an empty renegotiation_info is sent; a HelloRequest gets
+    a no_renegotiation warning).
+  * **Refused**: CBC suites, RSA key exchange, finite-field DHE,
+    RC4/3DES/ChaCha20-only servers, TLS 1.1 and older, and a TLS 1.3
+    server answering with TLS 1.2 or older while its random carries RFC
+    8446's downgrade marker (a man in the middle stripping TLS 1.3).
+  * Either way the server's chain is verified up to a root of the system
+    trust store (`/etc/ssl/cert.pem` on macOS, the distribution's CA bundle
+    on Linux; `SSL_CERT_FILE` names another), with validity dates, CA
+    constraints, name constraints and the hostname (subjectAltName, IP
+    addresses included) checked. The ephemeral private keys never touch
+    the variable-time Bignum code used for public signature checks: X25519
+    is constant-time Ruby, P-256 a constant-time C fragment (Montgomery
+    field arithmetic, complete addition formulas, a masked fixed-window
+    ladder; the peer's point is validated).
+  * Not supported: client certificates, session resumption, revocation
+    checks (OCSP/CRL).
+  * Nothing to configure: TLS 1.2 is used only when the server does not
+    speak TLS 1.3. `test/tls_feature_test.rb` runs it against local
+    OpenSSL servers (1.3, 1.2-only with each suite, curve and signature
+    scheme, a 1.2-only SMTP server; expired, wrong-host, untrusted and
+    incomplete chains, CBC/RSA/DHE-only and TLS 1.1 servers, a downgrade
+    and a tampered ServerKeyExchange are refused); the handshake parsers
+    and P-256 are fuzzed under ASan+UBSan (`test/fuzz/parsers.rb tls p256`).
 * Sockets are Facet's own too: `Facet::TCPClient` (`lib/facet/net/tcp_client.rb`)
   on the PostgreSQL/MySQL clients' socket layer (`lib/facet/net/socket.rb`:
   getaddrinfo, a non-blocking connect, poll(2) waits under the timeout).
@@ -510,7 +539,8 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 * The client blocks the calling process. From a web worker it holds up
   that worker's event loop, so call slow services from a job. It is opt-in
   to keep apps that do not call out small (the TLS stack and the trust
-  store parser are about 0.3 MB of code).
+  store parser are about 0.3 MB of code; TLS 1.2 and P-256 added about
+  SIZE_TBD of it).
 
 ## Not done (yet)
 

@@ -32,7 +32,8 @@
 # Facet's own sockets (facet/net). SMTP_TLS: "auto" (default: STARTTLS
 # when the server offers it, as Rails' enable_starttls_auto), "starttls"
 # (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
-# Facet's TLS 1.3 client (facet/tls), the server's certificate verified
+# Facet's TLS client (facet/tls: TLS 1.3, or 1.2 with ECDHE and AES-GCM for
+# older mail servers), the server's certificate verified
 # against the system trust store (SSL_CERT_FILE to use another).
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
