@@ -1,6 +1,11 @@
-# OpenTelemetry export: OTLP over HTTP with JSON bodies, to a collector
-# (`otlp "http://127.0.0.1:4318", service: "notes", every: 10` in
-# config/telemetry.rb). It runs in the job runner, never in a request
+# OpenTelemetry export: OTLP over HTTP with JSON bodies, to a collector:
+#
+#   # config/telemetry.rb (the telemetry DSL)
+#   otlp "http://127.0.0.1:4318", service: "notes", every: 10
+#   # or config/app.rb
+#   Rusp.telemetry_exporter :otlp, endpoint: "http://127.0.0.1:4318", service: "notes", every: 10
+#
+# Either compiles this integration in (lib/rusp/integrations/otel). It runs in the job runner, never in a request
 # worker: every `every` seconds it posts the traces kept since the last
 # export (POST /v1/traces) and the current metrics (POST /v1/metrics,
 # cumulative). This file pulls in rusp/http_client and so OpenSSL; apps
@@ -228,4 +233,23 @@ module Rusp
   Telemetry.on_enable do
     RUNNER_HOOKS << proc { TelemetryOTLP.tick } unless Telemetry::STRINGS[0].to_s.empty?
   end
+
+  # The exporter registered as "otlp" (Rusp.telemetry_exporter :otlp, endpoint: ...).
+  class OTLPExporter < TelemetryExporter
+    #: (Hash[String, String]) -> void
+    def configure(options)
+      was = Telemetry::STRINGS[0].to_s
+      ep = options["endpoint"]
+      Telemetry::STRINGS[0] = ep unless ep.nil? || ep.empty?
+      sv = options["service"]
+      Telemetry::STRINGS[1] = sv unless sv.nil? || sv.empty?
+      ev = options["every"]
+      Telemetry::SETTINGS[3] = ev.to_f unless ev.nil? || ev.empty?
+      # telemetry may already be on with no endpoint then: install the tick now
+      RUNNER_HOOKS << proc { TelemetryOTLP.tick } if $rusp_telemetry && was.empty? && !Telemetry::STRINGS[0].to_s.empty?
+      nil
+    end
+  end
+
+  Rusp.register_telemetry_exporter("otlp", OTLPExporter.new)
 end

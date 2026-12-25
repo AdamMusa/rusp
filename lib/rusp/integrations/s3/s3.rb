@@ -2,7 +2,7 @@
 # the S3-compatible stores (Cloudflare R2, MinIO, Backblaze B2, DigitalOcean
 # Spaces, Wasabi, Ceph), over Rusp::HTTP with AWS Signature Version 4.
 #
-#   # config/app.rb (compiles the S3 service in; RUSP_STORAGE_SERVICE overrides it)
+#   # config/app.rb (`rusp build` compiles this integration in; RUSP_STORAGE_SERVICE overrides the choice)
 #   Rusp.storage_service :s3                 # or :disk, and RUSP_STORAGE_SERVICE=s3 in production
 #
 #   S3_BUCKET=my-app-uploads
@@ -24,13 +24,6 @@
 module Rusp
   module S3
     class Error < Rusp::Error; end
-
-    # RUSP_STORAGE_SERVICE, else Rusp.storage_service in config/app.rb.
-    def self.enabled?
-      svc = ENV["RUSP_STORAGE_SERVICE"].to_s
-      svc = $rusp_storage_service.to_s if svc.empty?
-      svc == "s3"
-    end
 
     #: (String, String) -> String
     def self.env(a, b)
@@ -240,37 +233,6 @@ module Rusp
       res = S3.request("DELETE", key, "", Params.table)
       raise Error, "S3 DELETE #{key}: HTTP #{res.status}" unless res.ok? || res.status == 404
       true
-    end
-  end
-
-  # The remote hooks of Rusp::Storage (rusp/storage/storage), for S3.
-  module Storage
-    def self.remote?
-      S3.enabled?
-    end
-
-    def self.remote_put(key, bytes)
-      S3.put(key, bytes, "application/octet-stream")
-    end
-
-    def self.remote_get(key)
-      S3.get(key)
-    end
-
-    def self.remote_exists?(key)
-      S3.head?(key)
-    end
-
-    def self.remote_delete(key)
-      S3.delete(key)
-    end
-
-    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
-      S3.presigned_put_url(key, expires_in, content_type, checksum_b64)
-    end
-
-    def self.remote_url(key, expires_in, disposition, content_type)
-      S3.presigned_url(key, expires_in, disposition: disposition, content_type: content_type)
     end
   end
 end
