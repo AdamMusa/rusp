@@ -9,6 +9,10 @@ class FilesController < ApplicationController
     path = @blob.path
     return head(:not_found) unless File.exist?(path)
     disposition = params[:disposition].to_s == "attachment" ? "attachment" : "inline"
+    # The type is the uploader's: only images, video, audio, PDF and plain
+    # text are shown inline (Rusp.inline_safe_type?);
+    # an uploaded text/html or SVG inline would run its script on this origin.
+    disposition = "attachment" unless Rusp.inline_safe_type?(@blob.content_type.to_s)
     send_file path, type: @blob.content_type.to_s, disposition: disposition, filename: @blob.filename.to_s
   end
 
@@ -19,7 +23,8 @@ class FilesController < ApplicationController
     file = v.nil? ? b : v
     return head(:not_found) unless File.exist?(file.path)
     headers["Cache-Control"] = "max-age=31536000, private"
-    send_file file.path, type: file.content_type.to_s, disposition: "inline", filename: file.filename.to_s
+    disposition = Rusp.inline_safe_type?(file.content_type.to_s) ? "inline" : "attachment" # (the original, when there is no variant)
+    send_file file.path, type: file.content_type.to_s, disposition: disposition, filename: file.filename.to_s
   end
 
   private

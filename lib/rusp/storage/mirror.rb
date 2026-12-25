@@ -79,9 +79,9 @@ module Rusp
       primary.url(key, expires_in, disposition, content_type)
     end
 
-    #: (String, Integer, String, String) -> String
-    def put_url(key, expires_in, content_type, checksum_b64)
-      primary.put_url(key, expires_in, content_type, checksum_b64)
+    #: (String, Integer, String, String, Integer) -> String
+    def put_url(key, expires_in, content_type, checksum_b64, byte_size)
+      primary.put_url(key, expires_in, content_type, checksum_b64, byte_size)
     end
 
     #: (String, String) -> Hash[String, String]

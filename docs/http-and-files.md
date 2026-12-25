@@ -134,10 +134,11 @@ hashes each file (SHA-256, in the browser), asks `POST
 blob, PUTs the bytes where the answer says, and submits the form with the
 blob's signed id in place of the file. With S3 the PUT goes straight to
 the bucket: a presigned URL (10 minutes) whose signature covers the
-content type and the `x-amz-checksum-sha256` header, so S3 refuses any
-other bytes. On the disk service it goes to
+content type, the length and the `x-amz-checksum-sha256` header, so S3
+refuses any other bytes. On the disk service it goes to
 `/rusp/storage/direct/<signed token>`, which checks the size and the
-SHA-256 (blobs are content-addressed: the key is the digest) before
+SHA-256 (a direct upload's key is random, not the digest: knowing a
+file's digest must not give its bytes) before
 keeping anything; its size is bounded by `RUSP_MAX_BODY_BYTES` too.
 `Blob#signed_id` / `Rusp::Blob.find_signed` are the signed references
 (HMAC, keyed from SECRET_KEY_BASE); a forged one is a 404. Events on the

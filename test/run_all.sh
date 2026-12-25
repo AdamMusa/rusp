@@ -45,4 +45,6 @@ echo "== parser fuzz (in process; seed: FUZZ_SEED; size: FUZZ_ITERS, FUZZ_DB_ITE
 ruby test/fuzz/parsers.rb
 echo "== image codec fuzz (ASan+UBSan; size: FUZZ_IMAGE_ITERS)"
 ruby test/fuzz/image.rb
+echo "== native fragment fuzz (ASan+UBSan: head, cable, pg, mysql, escape; size: FUZZ_NATIVE_ITERS)"
+ruby test/fuzz/native.rb
 echo "all suites passed"

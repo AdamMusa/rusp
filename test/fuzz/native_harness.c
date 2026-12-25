@@ -1,0 +1,429 @@
+/* Mutation fuzzer for the C fragments that read untrusted bytes, compiled
+   with ASan+UBSan by test/fuzz/native.rb (which extracts the fragments from
+   the Ruby sources). Every input is copied into a buffer of exactly its
+   size, so a read one byte past it is reported -- in the server the bytes
+   sit in a larger Spinel buffer, where an over-read goes unnoticed.
+
+   Targets (each also checks its results, not only that it does not crash):
+     head    HttpGuard.rusp_head_parse, against rusp_head_valid and against
+             itself on every prefix (incremental parsing must agree);
+     cable   CableNative.rusp_cable_scan (offsets in bounds) and
+             rusp_ws_unmask (unmasking twice restores the bytes);
+     pg      PGNative.rusp_pg_rows into the rusp_rr_* result store, driven
+             as PG::Connection#read_rows drives it, then every cell read back;
+     mysql   MyNative.rusp_my_cols + rusp_my_rows, as the MySQL adapter
+             drives them, then every cell and name read back;
+     escape  Escape's in-place writers (html, JSON string, integer, the
+             streamed-row html) against reference escapers, over a stand-in
+             for Spinel's String runtime whose growth moves the buffer.
+
+   usage: native_harness TARGET ITERS SEED FILE... */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <limits.h>
+
+int sp_ffi_bin_len;
+
+/* ---- a stand-in for the Spinel String runtime (Escape) ------------------ */
+#define SP_RUNTIME_H 1
+typedef struct { char *data; int64_t len, cap; int frozen; } sp_String;
+static sp_String *fz_out;
+static sp_String *sp_str_fd_owner(const char *p) { return fz_out && fz_out->data == p ? fz_out : NULL; }
+static int sp_String_is_immutable(sp_String *s) { return s->frozen; }
+/* as the runtime's: afterwards cap > need. The bytes move every time (the
+   old block freed), and the new block is exactly cap bytes, so ASan sees
+   any write past what was asked for and any use of the old block. */
+static int sp_fd_grow(sp_String *s, int64_t need) {
+  if (need < s->cap) return 1;
+  int64_t cap = need + 1;
+  char *n = (char *)malloc((size_t)cap);
+  if (!n) return 0;
+  memcpy(n, s->data, (size_t)s->cap);
+  free(s->data);
+  s->data = n;
+  s->cap = cap;
+  return 1;
+}
+static void sp_fd_publish(sp_String *s) { (void)s; }
+
+#include "frag_guard.c"   /* lib/rusp/security/http_guard.rb */
+#include "frag_cable.c"   /* lib/rusp/cable/cable.rb (CableNative) */
+#include "frag_rr.c"      /* lib/rusp/record/adapters/sqlite.rb (rusp_rr_*) */
+#include "frag_pg.c"      /* lib/rusp/record/adapters/postgresql.rb (PGNative) */
+#include "frag_my.c"      /* lib/rusp/record/adapters/mysql.rb (MyNative) */
+#include "frag_escape.c"  /* lib/rusp/view/escape.rb */
+
+static uint64_t rs = 88172645463325252ull;
+static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
+typedef struct { uint8_t *p; size_t n; } blob;
+static blob seeds[4096]; static int ns = 0;
+static void add(const uint8_t *p, size_t n) {
+  if (ns < 4096 && n) { seeds[ns].p = malloc(n); memcpy(seeds[ns].p, p, n); seeds[ns].n = n; ns++; }
+}
+static long fails = 0, deep = 0; /* deep: inputs that got all the way (a head, a message, rows) */
+static const char *target;
+static uint8_t *cur; static size_t curn;
+#define CHECK(c, ...) do { if (!(c)) { fz_fail(__LINE__, #c); } } while (0)
+static void fz_fail(int line, const char *what) {
+  fails++;
+  char path[64]; snprintf(path, sizeof path, "fail-%s-%ld.bin", target, fails);
+  FILE *f = fopen(path, "wb"); if (f) { fwrite(cur, 1, curn, f); fclose(f); }
+  fprintf(stderr, "FAILED CHECK (line %d): %s -> %s\n", line, what, path);
+  if (fails > 20) exit(1);
+}
+static uint8_t *dup_exact(const uint8_t *d, size_t n) {
+  uint8_t *b = malloc(n ? n : 1);
+  if (n) memcpy(b, d, n);
+  return b;
+}
+
+/* ---- head ---------------------------------------------------------------- */
+static long first_end(const uint8_t *b, long off, long n) {
+  for (long i = off; i + 4 <= n; i++)
+    if (b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10) return i;
+  return -1;
+}
+static void t_head(const uint8_t *d, size_t n0) {
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  long off = rnd() % 8 == 0 && n > 0 ? (long)(rnd() % (uint64_t)n) : 0;
+  long max = 1 + (long)(rnd() % 100);
+  long r = rusp_head_parse((const char *)b, off, n, max);
+  CHECK(r >= -3);
+  long fe = first_end(b, off, n);
+  if (r >= 0) {
+    deep++;
+    CHECK(r >= off && r + 4 <= n);
+    CHECK(fe == r);
+    CHECK(rusp_head_valid((const char *)b, off, r, max) == 1);
+    long info = rusp_head_info();
+    if (info != -1) {
+      long le = info & 0xFFFFF, s1 = (info >> 20) & 0xFFFFF, s2 = (info >> 40) & 0xFFFFF;
+      CHECK(off + le + 1 < n && b[off + le] == 13 && b[off + le + 1] == 10);
+      if (s1 != 0xFFFFF) CHECK(s1 < le && b[off + s1] == 32);
+      if (s2 != 0xFFFFF) CHECK(s1 != 0xFFFFF && s2 > s1 && s2 < le && b[off + s2] == 32);
+    }
+  } else if (r == -1) {
+    CHECK(fe < 0);
+  } else if (fe >= 0) {
+    long v = rusp_head_valid((const char *)b, off, fe, max);
+    /* both refuse (a 400 or a 431: the two may count a malformed
+       blank line differently) */
+    CHECK(v != 1);
+  }
+  /* incremental: a prefix answers "more" or the same verdict */
+  if (n > off) {
+    long k = off + (long)(rnd() % (uint64_t)(n - off + 1));
+    uint8_t *pb = dup_exact(b, (size_t)k);
+    long r2 = rusp_head_parse((const char *)pb, off, k, max);
+    if (r >= 0 && k < r + 4) CHECK(r2 == -1);
+    else CHECK(r2 == r || r2 == -1);
+    free(pb);
+  }
+  free(b);
+}
+
+/* ---- cable --------------------------------------------------------------- */
+static int64_t cs_tok[8 + 6 * 64];
+static unsigned char cs_kt[16 + 64 * 40];
+static void t_cable(const uint8_t *d, size_t n0) {
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  long p = rnd() % 8 == 0 && n > 0 ? (long)(rnd() % (uint64_t)n) : 0;
+  if (rnd() % 512 == 0) memset(cs_kt, 0, sizeof cs_kt);
+  long r = rusp_cable_scan(b, p, n, cs_tok, cs_kt);
+  CHECK(r == 0 || r == 1);
+  int64_t kc = ((int64_t *)cs_kt)[0];
+  CHECK(kc >= 0 && kc <= 64);
+  if (r == 1) {
+    deep++;
+    CHECK(cs_tok[0] >= p && cs_tok[1] >= 0 && cs_tok[0] + cs_tok[1] <= n);
+    int64_t nf = cs_tok[2];
+    CHECK(nf >= 0 && nf <= 64);
+    for (int64_t j = 0; j < nf && j < 64; j++) {
+      int64_t *f = cs_tok + 8 + 6 * j;
+      CHECK(f[0] >= -1 && f[0] < kc);
+      CHECK(f[1] >= p && f[2] >= 0 && f[1] + f[2] <= n);
+      CHECK(f[3] >= 0 && f[3] <= 4);
+      if (f[3] == 0) CHECK(f[4] >= p && f[5] >= 0 && f[4] + f[5] <= n);
+      if (f[0] >= 0) {
+        unsigned char *k = cs_kt + 16 + 40 * f[0];
+        CHECK(k[0] == f[2] && memcmp(k + 1, b + f[1], (size_t)f[2]) == 0);
+      }
+    }
+  }
+  if (n >= 4) {
+    uint8_t *o = dup_exact(b, n0);
+    long m = (long)(rnd() % (uint64_t)(n - 3));
+    long pl = n - m - 4;
+    long len = pl > 0 ? (long)(rnd() % (uint64_t)(pl + 1)) : 0;
+    rusp_ws_unmask(b, m, m + 4, len);
+    for (long i = 0; i < len; i++) CHECK(b[m + 4 + i] == (o[m + 4 + i] ^ o[m + (i & 3)]));
+    rusp_ws_unmask(b, m, m + 4, len);
+    CHECK(memcmp(b, o, n0) == 0);
+    free(o);
+  }
+  free(b);
+}
+
+/* ---- the result store, read back ----------------------------------------- */
+static void rr_readback(long h, long ncols) {
+  rusp_rr *r = RUSP_RR(h);
+  if (r->nrows > 0) deep++;
+  CHECK(r->dlen <= r->dcap && r->n <= r->cap);
+  for (long k = 0; k < r->n; k++) {
+    rusp_rr_cell *c = &r->cells[k];
+    if (c->num == 0) CHECK(c->off >= 0 && c->len >= 0 && c->off + c->len <= r->dlen);
+  }
+  long rows = 0;
+  while (rusp_rr_step(h) && rows < 100000) {
+    rows++;
+    for (long i = -1; i <= ncols + 1; i++) {
+      long t = rusp_rr_type(h, i), nm = rusp_rr_num(h, i);
+      CHECK(t >= 1 && t <= 5 && nm >= 0 && nm <= 2);
+      (void)rusp_rr_int(h, i); (void)rusp_rr_dbl(h, i);
+      const char *s = rusp_rr_text(h, i);
+      volatile unsigned x = 0;
+      for (int q = 0; q < sp_ffi_bin_len; q++) x += (unsigned char)s[q];
+    }
+  }
+  CHECK(rows == rusp_rr_rows(h));
+}
+
+/* ---- pg ------------------------------------------------------------------ */
+static long pg_h;
+static void t_pg(const uint8_t *d, size_t n0) {
+  if (n0 < 1) return;
+  long ncols = d[0] & 7;
+  if ((long)n0 < 1 + ncols) return;
+  if (!pg_h) pg_h = rusp_rr_new();
+  long h = pg_h;
+  rusp_rr_begin(h);
+  rusp_rr_set_ncols(h, ncols);
+  for (long i = 0; i < ncols; i++) rusp_rr_set_kind(h, i, d[1 + i] % 6, 0);
+  long n = (long)n0 - 1 - ncols;
+  uint8_t *b = dup_exact(d + 1 + ncols, (size_t)n);
+  long pos = 0;
+  rusp_pg_changes_take();
+  for (int guard = 0; guard < 10000; guard++) {
+    long np = rusp_pg_rows(h, (const char *)b, pos, n);
+    long st = rusp_pg_stop();
+    CHECK(np >= pos && np <= n);
+    if (st == 2) { pos = np; if (pos >= n) break; continue; }
+    if (st == 1) { CHECK(rusp_pg_need() > n - np); break; }
+    if (st != 4) { CHECK(st == 3 || st == 6); break; }
+    /* a message for Ruby: take it whole, as take_message would */
+    if (n - np < 5) break;
+    uint32_t len = rusp_pg_u32(b + np + 1);
+    if (len < 4 || (long)len + 1 > n - np) break;
+    pos = np + (long)len + 1;
+  }
+  (void)rusp_pg_changes_take();
+  rr_readback(h, ncols);
+  free(b);
+}
+
+/* ---- mysql --------------------------------------------------------------- */
+static long my_h;
+static void t_mysql(const uint8_t *d, size_t n0) {
+  if (n0 < 2) return;
+  long ncols = d[0] & 7, eof = d[1] & 1;
+  if (!my_h) my_h = rusp_rr_new();
+  long h = my_h;
+  rusp_rr_begin(h);
+  long n = (long)n0 - 2;
+  uint8_t *b = dup_exact(d + 2, (size_t)n);
+  long pos = rusp_my_cols(h, (const char *)b, 0, n, ncols, eof);
+  long st = rusp_my_stop();
+  CHECK(pos >= 0 && pos <= n);
+  if (st == 0) {
+    rusp_rr_set_ncols(h, ncols);
+    for (long i = 0; i <= ncols; i++) {
+      const char *s = rusp_rr_name(h, i);
+      volatile unsigned x = 0;
+      for (int q = 0; q < sp_ffi_bin_len; q++) x += (unsigned char)s[q];
+    }
+    for (int guard = 0; guard < 10000; guard++) {
+      long np = rusp_my_rows(h, (const char *)b, pos, n, ncols);
+      st = rusp_my_stop();
+      CHECK(np >= pos && np <= n);
+      if (st == 2) {
+        (void)rusp_my_eofkind(); (void)rusp_my_status(); (void)rusp_my_changes(); (void)rusp_my_lastid();
+        pos = np;
+        break;
+      }
+      if (st == 1) { CHECK(rusp_my_need() > n - np); break; }
+      if (st != 4 && st != 5) { CHECK(st == 3 || st == 6); break; }
+      /* a packet for Ruby (read_packet) */
+      if (n - np < 4) break;
+      long len = rusp_my_u24(b + np);
+      if (4 + len > n - np) break;
+      pos = np + 4 + len;
+    }
+  } else {
+    CHECK(pos == 0);
+    CHECK(st == 1 || st == 3 || st == 5 || st == 6);
+  }
+  rr_readback(h, ncols);
+  free(b);
+}
+
+/* ---- escape -------------------------------------------------------------- */
+static size_t ref_html(const uint8_t *s, size_t n, char *o) {
+  size_t k = 0;
+  for (size_t i = 0; i < n; i++) {
+    switch (s[i]) {
+      case '&': memcpy(o + k, "&amp;", 5); k += 5; break;
+      case '<': memcpy(o + k, "&lt;", 4); k += 4; break;
+      case '>': memcpy(o + k, "&gt;", 4); k += 4; break;
+      case '"': memcpy(o + k, "&quot;", 6); k += 6; break;
+      case '\'': memcpy(o + k, "&#39;", 5); k += 5; break;
+      default: o[k++] = (char)s[i];
+    }
+  }
+  return k;
+}
+static size_t ref_json(const uint8_t *s, size_t n, char *o, int safe) {
+  static const char hex[] = "0123456789abcdef";
+  size_t k = 0;
+  o[k++] = '"';
+  for (size_t i = 0; i < n; i++) {
+    uint8_t c = s[i];
+    if (safe && c == 0xE2 && i + 2 < n && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9)) {
+      memcpy(o + k, s[i + 2] == 0xA8 ? "\\u2028" : "\\u2029", 6); k += 6; i += 2; continue;
+    }
+    if (c == '"') { o[k++] = '\\'; o[k++] = '"'; }
+    else if (c == '\\') { o[k++] = '\\'; o[k++] = '\\'; }
+    else if (c == '\n') { o[k++] = '\\'; o[k++] = 'n'; }
+    else if (c == '\r') { o[k++] = '\\'; o[k++] = 'r'; }
+    else if (c == '\t') { o[k++] = '\\'; o[k++] = 't'; }
+    else if (c == '\b') { o[k++] = '\\'; o[k++] = 'b'; }
+    else if (c == '\f') { o[k++] = '\\'; o[k++] = 'f'; }
+    else if (c < 0x20 || (safe && (c == '<' || c == '>' || c == '&'))) {
+      o[k++] = '\\'; o[k++] = 'u'; o[k++] = '0'; o[k++] = '0'; o[k++] = hex[c >> 4]; o[k++] = hex[c & 15];
+    } else o[k++] = (char)c;
+  }
+  o[k++] = '"';
+  return k;
+}
+static sp_String *new_out(size_t prefix) {
+  sp_String *s = calloc(1, sizeof *s);
+  s->cap = (int64_t)prefix + 1 + (int64_t)(rnd() % 64);
+  s->data = malloc((size_t)s->cap);
+  memset(s->data, 'p', prefix);
+  s->len = (int64_t)prefix;
+  s->data[prefix] = 0;
+  return s;
+}
+static void free_out(sp_String *s) { free(s->data); free(s); }
+static void t_escape(const uint8_t *d, size_t n) {
+  uint8_t *src = dup_exact(d, n);
+  char *ref = malloc(n * 12 + 64);
+  size_t pre = rnd() % 40;
+  /* html */
+  fz_out = new_out(pre);
+  long r = rusp_html_append(fz_out->data, (const char *)src, (long)n);
+  size_t k = ref_html(src, n, ref);
+  CHECK(r == (long)(pre + k) && fz_out->len == r && fz_out->data[r] == 0 && memcmp(fz_out->data + pre, ref, k) == 0);
+  long sc = rusp_html_scan((const char *)src, (long)n);
+  size_t fi = 0; while (fi < n && !rusp_html_extra[src[fi]]) fi++;
+  CHECK(sc == (fi == n ? -1 : (long)fi));
+  /* aliasing: src inside the buffer is declined */
+  CHECK(rusp_html_append(fz_out->data, fz_out->data + 1, fz_out->len - 1 > 0 ? fz_out->len - 1 : 0) == -1);
+  free_out(fz_out);
+  /* JSON */
+  int safe = (int)(rnd() & 1);
+  rusp_json_set_html_safe(safe);
+  fz_out = new_out(pre);
+  r = rusp_json_str_append(fz_out->data, (const char *)src, (long)n);
+  k = ref_json(src, n, ref, safe);
+  CHECK(r == (long)(pre + k) && fz_out->len == r && memcmp(fz_out->data + pre, ref, k) == 0);
+  free_out(fz_out);
+  rusp_json_set_html_safe(1);
+  /* integer */
+  long v = 0;
+  if (n >= 8) memcpy(&v, src, 8); else v = (long)(rnd() % 2000) - 1000;
+  if (rnd() % 16 == 0) v = rnd() & 1 ? LONG_MIN : LONG_MAX;
+  fz_out = new_out(pre);
+  r = rusp_int_append(fz_out->data, v);
+  char tmp[32]; int tk = snprintf(tmp, sizeof tmp, "%ld", v);
+  CHECK(r == (long)pre + tk && memcmp(fz_out->data + pre, tmp, (size_t)tk) == 0);
+  free_out(fz_out);
+  /* a streamed row: html at a write position, twice, then done */
+  fz_out = new_out(pre);
+  void *hv = rusp_out_handle(fz_out->data);
+  char *w = rusp_out_at(hv);
+  w = rusp_out_html(hv, w, (const char *)src, (long)n);
+  CHECK(w != NULL);
+  if (w) {
+    size_t half = n / 2;
+    w = rusp_out_html(hv, w, (const char *)src, (long)half);
+    CHECK(w != NULL);
+    if (w) {
+      rusp_out_done(hv, w);
+      k = ref_html(src, n, ref);
+      size_t k2 = ref_html(src, half, ref + k);
+      CHECK(fz_out->len == (int64_t)(pre + k + k2) && memcmp(fz_out->data + pre, ref, k + k2) == 0);
+    }
+  }
+  free_out(fz_out);
+  fz_out = NULL;
+  free(ref);
+  free(src);
+}
+
+int main(int argc, char **argv) {
+  if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
+  target = argv[1];
+  long iters = atol(argv[2]); rs ^= (uint64_t)atol(argv[3]) * 0x9e3779b97f4a7c15ull;
+  void (*fn)(const uint8_t *, size_t) =
+    !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
+    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : NULL;
+  if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
+  static uint8_t fbuf[1 << 20];
+  for (int i = 4; i < argc; i++) {
+    FILE *f = fopen(argv[i], "rb"); if (!f) continue;
+    size_t n = fread(fbuf, 1, sizeof fbuf, f); fclose(f);
+    add(fbuf, n);
+  }
+  if (!ns) { fprintf(stderr, "no seeds\n"); return 2; }
+  int nseed = ns;
+  static uint8_t d[1 << 18];
+  /* every seed once as it is (ITERS 0: replay the files given) */
+  for (int i = 0; i < nseed; i++) { cur = seeds[i].p; curn = seeds[i].n; fn(seeds[i].p, seeds[i].n); }
+  for (long it = 0; it < iters; it++) {
+    blob *s = &seeds[rnd() % (uint64_t)ns];
+    size_t n = s->n < sizeof d ? s->n : sizeof d;
+    memcpy(d, s->p, n);
+    int k = rnd() % 10 == 0 ? 0 : 1 + (int)(rnd() % 6);
+    while (k--) {
+      size_t i = n ? rnd() % n : 0;
+      switch (rnd() % 11) {
+      case 0: if (n) d[i] = (uint8_t)rnd(); break;
+      case 1: if (n) d[i] ^= (uint8_t)(1 << (rnd() % 8)); break;
+      case 2: if (n > 1) n = i + 1; break;
+      case 3: if (n + 9 < sizeof d) {
+          static const uint8_t magic[][9] = { {0xff,0xff,0xff,0xff}, {0x7f,0xff,0xff,0xff}, {0,0,0,0}, {0x80,0,0,0},
+            {0xfe,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f}, {0xfc,0xff,0xff}, {0xfd,0xff,0xff,0xff}, {0xfb}, {0,0,0,4} };
+          int mi = (int)(rnd() % 9); size_t ml = mi == 4 ? 9 : 4;
+          memmove(d + i + ml, d + i, n - i); memcpy(d + i, magic[mi], ml); n += ml;
+        } break;
+      case 4: if (n) { size_t l = 1 + rnd() % 64; if (i + l > n) l = n - i; memmove(d + i, d + i + l, n - i - l); n -= l; } break;
+      case 5: if (n && n + 300 < sizeof d) { size_t l = 1 + rnd() % 256; if (i + l > n) l = n - i; memmove(d + i + l, d + i, n - i); n += l; } break;
+      case 6: { blob *o = &seeds[rnd() % (uint64_t)ns]; size_t j = rnd() % o->n, l = o->n - j; if (i + l > sizeof d) l = sizeof d - i; memcpy(d + i, o->p + j, l); n = i + l; } break;
+      case 7: if (n + 2 < sizeof d) { static const char cs[] = "\r\n\0\t \\\"{}:,%&<>'\xe2\x80\xa8"; memmove(d + i + 1, d + i, n - i); d[i] = (uint8_t)cs[rnd() % (sizeof cs - 1)]; n++; } break;
+      case 8: if (n) { uint32_t v = (uint32_t)rnd() % 300; d[i] = (uint8_t)v; } break;
+      case 9: if (n > 1 && n + 2 < sizeof d) { size_t r = 1 + rnd() % 32; if (n + r * 16 < sizeof d) { size_t l = 1 + rnd() % 16; if (i + l > n) l = n - i; for (size_t q = 0; q < r; q++) { memmove(d + i + l, d + i, n - i); n += l; } } } break;
+      default: if (n > 8) { size_t a = rnd() % n, b = rnd() % n; uint8_t t = d[a]; d[a] = d[b]; d[b] = t; } break;
+      }
+    }
+    cur = d; curn = n;
+    fn(d, n);
+    if (ns < 4096 && rnd() % 2048 == 0) add(d, n);
+    if ((it + 1) % 200000 == 0) fprintf(stderr, "%s: %ld inputs\n", target, it + 1);
+  }
+  fprintf(stderr, "%s done: %ld inputs (%ld parsed whole), %d seeds, %ld failed checks\n", target, iters, deep, nseed, fails);
+  return fails ? 1 : 0;
+}

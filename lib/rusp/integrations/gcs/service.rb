@@ -32,8 +32,9 @@ module Rusp
         GCS.signed_url(key, expires_in, disposition: disposition, content_type: content_type)
       end
 
-      #: (String, Integer, String, String) -> String
-      def put_url(key, expires_in, content_type, checksum_b64)
+      # (the declared byte_size is not bound to the signature here)
+      #: (String, Integer, String, String, Integer) -> String
+      def put_url(key, expires_in, content_type, checksum_b64, byte_size)
         GCS.signed_put_url(key, expires_in, content_type)
       end
 
