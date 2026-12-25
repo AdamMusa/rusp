@@ -550,6 +550,7 @@ module Rusp
     def listen(on)
       return if on == @listening
       @listening = on
+      ElasticNative.rusp_el_set_listening($rusp_el_base, $rusp_hub_slot, on ? 1 : 0) if @el
       watch_listeners(on ? 3 : 4)
     end
 
@@ -575,9 +576,16 @@ module Rusp
         conns = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
         left = ElasticNative.rusp_el_room($rusp_el_base, $rusp_hub_slot, conns, @el_acc_mask)
         if left <= 0
-          @el_gated = true
-          listen(false)
-          return
+          # Over its share: off the listener while another accepting worker
+          # is on it (looking again within 2 ms); never the last one off
+          # (that left nobody accepting for a while on a loaded machine:
+          # 17,426 of 50,000 connects failed).
+          if ElasticNative.rusp_el_others_listening($rusp_el_base, @el_acc_mask, $rusp_hub_slot) > 0
+            @el_gated = true
+            listen(false)
+            return
+          end
+          left = 1
         end
         left = 64 if left > 64
       end

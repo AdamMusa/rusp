@@ -74,7 +74,7 @@ module Rusp
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns; uint32_t pad[4]; } rusp_el_w;
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; uint32_t pad[3]; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -137,6 +137,16 @@ module Rusp
       /* How many more connections worker me may take before it passes the
          mean of the workers in mask plus the slack (publishes its count);
          64 when it is alone in mask. */
+      long rusp_el_set_listening(long b, long i, long v) {
+        __atomic_store_n(&rusp_el_wk(b, i)->listening, (int32_t)v, __ATOMIC_RELEASE); return 0;
+      }
+      /* Workers in mask other than me that are on the listener now. */
+      long rusp_el_others_listening(long b, long mask, long me) {
+        long n = 0;
+        for (long j = 0; j < 62; j++)
+          if (j != me && ((mask >> j) & 1) && __atomic_load_n(&rusp_el_wk(b, j)->listening, __ATOMIC_ACQUIRE)) n++;
+        return n;
+      }
       long rusp_el_room(long b, long me, long mine, long mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
         long n = 0, sum = 0;
@@ -255,6 +265,8 @@ module Rusp
     ffi_func :rusp_el_gate, [:long, :long, :long, :long], :long
     ffi_func :rusp_el_room, [:long, :long, :long, :long], :long
     ffi_func :rusp_el_poke, [:long, :long], :long
+    ffi_func :rusp_el_set_listening, [:long, :long, :long], :long
+    ffi_func :rusp_el_others_listening, [:long, :long, :long], :long
     ffi_func :rusp_el_conns, [:long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
