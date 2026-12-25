@@ -75,6 +75,9 @@ module Guides
               ["README.md#About Rusp", "README.md#Status"],
               "Rusp is the Rails you already know: models, controllers, views, routes, migrations, jobs, " \
               "mailers and channels, written the way you write them today and compiled by Spinel into one native binary."),
+    Guide.new("coming-from-rails", "Coming from Rails", "Getting started",
+              "If you know Rails, you know almost all of Rusp: the few things that are new.",
+              ["coming-from-rails.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
               "Install Spinel and the rusp command, create an app, build it.",
               ["README.md#Getting Started"]),
