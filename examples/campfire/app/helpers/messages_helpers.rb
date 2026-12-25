@@ -15,10 +15,7 @@ class Rusp::Controller
     creator = m.known_creator
     creator = m.creator if creator.nil?
     html = creator.nil? ? unrenderable_message_html : build_message_html(m, creator)
-    # 4 MB holds a few thousand messages' markup, far more than the pages
-    # in use show; every post adds one, so the bound is what a busy room
-    # costs each worker (32 MB took Campfire's posting run to 582 MB).
-    if $campfire_fragment_bytes > 4 * 1024 * 1024
+    if $campfire_fragment_bytes > 32 * 1024 * 1024
       MESSAGE_FRAGMENTS.clear
       $campfire_fragment_bytes = 0
     end
