@@ -294,16 +294,39 @@ module Rusp
           msg = r == -1 ? "timed out waiting for the database" : "lost the connection to the database"
           raise ConnectionNotEstablished, msg
         end
-        if @pos >= @in.bytesize
-          @in = chunk.force_encoding(Encoding::BINARY) # (a fresh String: no copy)
+        append(chunk)
+      end
+      nil
+    end
+
+    # One read without waiting (the event loop said the socket is
+    # readable): true when bytes came, false when there were none yet.
+    #: () -> bool
+    def fill_nb
+      raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
+      chunk = DBNet.rusp_dbn_read_bin(@fd, READ_SIZE, 0)
+      r = DBNet.rusp_dbn_read_res
+      return false if r == -1
+      if r <= 0
+        shut
+        raise ConnectionNotEstablished, "lost the connection to the database"
+      end
+      @sent = false
+      append(chunk)
+      true
+    end
+
+    #: (String) -> void
+    def append(chunk)
+      if @pos >= @in.bytesize
+        @in = chunk.force_encoding(Encoding::BINARY) # (a fresh String: no copy)
+        @pos = 0
+      else
+        if @pos > 65536
+          @in = @in.byteslice(@pos, @in.bytesize - @pos).to_s.b
           @pos = 0
-        else
-          if @pos > 65536
-            @in = @in.byteslice(@pos, @in.bytesize - @pos).to_s.b
-            @pos = 0
-          end
-          @in << chunk
         end
+        @in << chunk
       end
       nil
     end

@@ -277,6 +277,33 @@ module Rusp
       true
     end
 
+    # Its socket, watched by the event loop for parked requests, is
+    # readable (lib/rusp/server/park.rb): read what arrived and wake the
+    # requests whose results are complete.
+    #: (Integer) -> void
+    def pump_ready(fd)
+      nil
+    end
+
+    # Queries in flight (pipelined) on it.
+    #: () -> Integer
+    def inflight
+      0
+    end
+
+    # Its socket's descriptor (-1: none).
+    #: () -> Integer
+    def socket_fd
+      -1
+    end
+
+    # Before a transaction: the queries in flight answered (in a parked
+    # request, waiting parked).
+    #: () -> void
+    def park_drain
+      nil
+    end
+
     #: () -> bool
     def alive?
       false
@@ -498,11 +525,88 @@ module Rusp
       r
     end
 
+    # More connections for the reads of parked requests (RUSP_DB_POOL,
+    # connections per worker in all, default 1): a parked request's SELECT
+    # outside a transaction goes to the connection of this worker with the
+    # fewest queries in flight, so the server runs several of the worker's
+    # queries at once (one connection runs its pipelined queries one after
+    # another). Writes, transactions and everything else use DB.remote, so
+    # changes, insert ids and transactions stay on one connection.
+    @@pool = [RemoteDB.new]
+    @@pool.clear
+    @@pool_pid = 0
+    POOL_SIZE = (ENV["RUSP_DB_POOL"] || "1").to_i
+
+    # The connection a parked request's read goes to (DB.remote when there
+    # is no pool or this is not such a read).
+    #: () -> Rusp::RemoteDB
+    def self.remote_read
+      r = DB.remote
+      return r if POOL_SIZE <= 1
+      pid = Native.rusp_getpid
+      if @@pool_pid != pid
+        @@pool.each { |x| x.abandon }
+        @@pool.clear
+        @@pool_pid = pid
+      end
+      best = r
+      n = r.inflight
+      return r if n == 0
+      @@pool.each do |x|
+        next unless x.usable?
+        k = x.inflight
+        if k < n
+          best = x
+          n = k
+        end
+      end
+      if n > 0 && @@pool.size < POOL_SIZE - 1
+        c = DB.config
+        x = c.kind == 1 ? DB.open_postgresql(c) : DB.open_mysql(c)
+        @@pool << x
+        return x
+      end
+      best
+    end
+
+    # A pooled connection failed: forgotten (the next read opens another).
+    #: (Rusp::RemoteDB) -> void
+    def self.drop_pooled(r)
+      return nil if r.equal?(@@remote)
+      list = [RemoteDB.new]
+      list.clear
+      @@pool.each { |x| list << x unless x.equal?(r) }
+      @@pool = list
+      r.shut
+      nil
+    end
+
+    # The event loop's call when a remote connection's socket is readable
+    # while parked requests wait on it (Rusp.park_fd_ready).
+    #: (Integer) -> void
+    def self.remote_fd_ready(fd)
+      pid = Native.rusp_getpid
+      r = @@remote
+      if r && @@remote_pid == pid && r.socket_fd == fd
+        r.pump_ready(fd)
+        return nil
+      end
+      return nil unless @@pool_pid == pid
+      @@pool.each do |x|
+        if x.socket_fd == fd
+          x.pump_ready(fd)
+          return nil
+        end
+      end
+      nil
+    end
+
     # Forgets the remote connection (closing it when it is this process's).
     def self.disconnect_remote
       r = @@remote
+      mine = @@remote_pid == Native.rusp_getpid
       if r
-        if @@remote_pid == Native.rusp_getpid
+        if mine
           r.shut
         else
           r.abandon
@@ -510,6 +614,10 @@ module Rusp
       end
       @@remote = nil
       @@remote_pid = 0
+      mine_pool = @@pool_pid == Native.rusp_getpid
+      @@pool.each { |x| mine_pool ? x.shut : x.abandon }
+      @@pool.clear
+      @@pool_pid = 0
       nil
     end
 
@@ -709,5 +817,56 @@ module Rusp
   #: (String) -> String
   def self.schema_dump_remote(header)
     header
+  end
+end
+
+module Rusp
+  # Parked requests (lib/rusp/server/park.rb): with a PostgreSQL or MySQL
+  # database every request runs parkable -- a query waits for its answer
+  # parked, so the worker serves its other connections meanwhile, and
+  # several requests' queries share the worker's one connection
+  # (RemoteBase#run_pipelined). On by default with PostgreSQL
+  # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
+  # the default 24 workers each has few connections to serve, and the
+  # parked path cost MySQL about a quarter more CPU per request than the
+  # blocking one, which outweighed what overlapping the waits gained;
+  # PostgreSQL gains. With one worker and many connections parking doubles
+  # MySQL's rate too (docs/performance-data.md).
+  #: () -> bool
+  #
+  # With SQLite, a request that may write (not GET/HEAD) is parked by
+  # retrying when its first write meets another worker's lock or waits
+  # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
+  # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
+  def self.park_requests?
+    return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
+    return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
+    !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
+  end
+
+  #: (bool) -> bool
+  def self.park_request?(get)
+    DB.kind > 0 || !get
+  end
+
+  #: () -> bool
+  def self.park_by_retry?
+    DB.kind == 0
+  end
+
+  #: (Integer) -> bool
+  def self.park_ticket_ready?(t)
+    SQLite.rusp_sq_wready(DB.path + "-wlock", t) != 0 # (1: its turn; -1: lost, a new ticket when it runs)
+  end
+
+  #: (Integer) -> void
+  def self.park_ticket_drop(t)
+    SQLite.rusp_sq_wdrop(DB.path + "-wlock", t)
+    nil
+  end
+
+  #: (Integer) -> void
+  def self.park_fd_ready(fd)
+    DB.remote_fd_ready(fd)
   end
 end
