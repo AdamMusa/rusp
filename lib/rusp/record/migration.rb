@@ -1089,7 +1089,18 @@ module Rusp
     # (CHECK constraints and generated columns kept; check: adds or, with
     # a leading "-", removes one). Runs with foreign keys off (migrations
     # turn them off).
+    # A table rebuild (SQLite cannot alter most of a table): the column
+    # specs, the caller's changes to them, then the copy. Kept as two plain
+    # methods around a small yielding one: Spinel compiles a method that
+    # yields into each caller, and seven callers each carried the whole
+    # rebuild (~35 KB apiece in every database app's binary).
     def self.rebuild_table(table, drop = "", check_name = "", check_expr = "")
+      specs = rebuild_specs(table)
+      yield specs
+      rebuild_with(table, specs, drop, check_name, check_expr)
+    end
+
+    def self.rebuild_specs(table)
       q = DB.quote_name(table)
       create = create_sql(table)
       specs = [ColumnSpec.new("", "")]
@@ -1117,8 +1128,12 @@ module Rusp
         cols = DB.execute("PRAGMA index_info(#{DB.quote_name(ix["name"].to_s)})").map { |r| r["name"].to_s }
         specs.each { |c| c.unique = true if cols.size == 1 && cols[0] == c.name }
       end
+      specs
+    end
+
+    def self.rebuild_with(table, specs, drop, check_name, check_expr)
+      q = DB.quote_name(table)
       checks = table_checks(table)
-      yield specs
       specs = specs.reject { |c| c.name == drop } unless drop.empty?
       if check_name.start_with?("-")
         gone = check_name[1..].to_s

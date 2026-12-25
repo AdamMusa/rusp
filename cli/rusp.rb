@@ -4829,7 +4829,9 @@ module RuspCLI
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
     # runtime looks its own symbols up by name; backtraces are unchanged.
-    argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && ENV["RUSP_EXPORT_ALL"] != "1"
+    # (Release builds only: an incremental build compiles its units with
+    # -c, where clang warns that the linker flag is unused.)
+    argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
     system(*argv)
   end
 
