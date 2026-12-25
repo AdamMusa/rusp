@@ -147,20 +147,45 @@ module Facet
       @idents[i]
     end
 
+    # A channel's first stream is about to be this one (Channel#stream_from
+    # assigns it after this returns): it remembers its slot, so leaving
+    # is O(1) instead of a search and three shifts of the whole list (with
+    # 60,000 subscribers on one stream, everyone disconnecting at once took
+    # seconds of CPU).
     #: (Facet::Channel) -> void
     def add(ch)
+      ch.facet_pos = @subs.size if ch.facet_first_stream.nil?
       @subs << ch
       @socks << ch.connection.facet_sock
       @idents << ch.facet_ident
     end
 
+    # Swap-remove: the last subscriber takes the slot (delivery order
+    # between sockets carries no meaning).
     #: (Facet::Channel) -> void
     def remove(ch)
-      i = @subs.index(ch)
-      return if i.nil?
-      @subs.delete_at(i)
-      @socks.delete_at(i)
-      @idents.delete_at(i)
+      subs = @subs
+      i = -1
+      if ch.facet_first_stream.equal?(self)
+        pos = ch.facet_pos
+        i = pos if pos >= 0 && pos < subs.size && subs[pos].equal?(ch)
+      end
+      if i < 0
+        j = subs.index(ch) # a channel's second and later streams (rare)
+        return if j.nil?
+        i = j
+      end
+      last = subs.size - 1
+      if i != last
+        m = subs[last]
+        subs[i] = m
+        @socks[i] = @socks[last]
+        @idents[i] = @idents[last]
+        m.facet_pos = i if m.facet_first_stream.equal?(self)
+      end
+      subs.pop
+      @socks.pop
+      @idents.pop
     end
 
     #: () -> Hash[String, Facet::CableStream]
@@ -412,6 +437,7 @@ module Facet
     # @rbs @rejected: bool
     # @rbs @stream: Facet::CableStream?
     # @rbs @more_streams: Array[Facet::CableStream]?
+    # @rbs @facet_pos: Integer
     # @rbs @facet_presence_refs: Array[String]?
 
     # Every field is set here, in one order: a plain struct.
@@ -422,7 +448,23 @@ module Facet
       @rejected = false
       @stream = nil
       @more_streams = nil
+      @facet_pos = -1 # slot in the first stream's subscriber list (CableStream#remove)
       @facet_presence_refs = nil # Facet::Presence entries of this subscription
+    end
+
+    #: () -> Facet::CableStream?
+    def facet_first_stream
+      @stream
+    end
+
+    #: () -> Integer
+    def facet_pos
+      @facet_pos
+    end
+
+    #: (Integer) -> void
+    def facet_pos=(i)
+      @facet_pos = i
     end
 
     #: () -> Facet::CableConnection

@@ -6,7 +6,48 @@ require_relative "elastic"
 # `cable` route turns up after all (Facet.run).
 FACET_WEBSOCKETS = true unless defined?(FACET_WEBSOCKETS)
 
+# Listening sockets besides the main one (FACET_PORTS, see Facet.extra_listeners).
+$facet_extra_lfds = [0]
+$facet_extra_lfds.pop
+
 module Facet
+  # FACET_PORTS=a-b: also listen on every other port of the range (same
+  # host), each socket shared by every worker like the main one. Clients
+  # on one machine are capped by the 4-tuple (source address, source port,
+  # server address, server port): one server port gives each source
+  # address at most the ephemeral range (16k-55k ports); several server
+  # ports multiply that (bench/scale_run.rb). After a SIGHUP re-exec the
+  # sockets are inherited, named by FACET_EXTRA_LISTEN_FDS.
+  #: (Facet::Config, bool) -> void
+  def self.extra_listeners(cfg, inherited)
+    list = $facet_extra_lfds
+    if inherited
+      ENV["FACET_EXTRA_LISTEN_FDS"].to_s.split(",").each { |x| list << x.to_i if x.to_i > 0 }
+      return
+    end
+    spec = ENV["FACET_PORTS"].to_s
+    return if spec.empty?
+    parts = spec.split("-")
+    lo = parts[0].to_i
+    hi = parts.size > 1 ? parts[1].to_i : lo
+    names = +""
+    port = lo
+    while port <= hi
+      if port != cfg.port
+        fd = Native.facet_listen(cfg.host, port, cfg.backlog)
+        if fd < 0
+          log("cannot listen on #{cfg.host}:#{port} (FACET_PORTS)")
+          exit(1)
+        end
+        list << fd
+        names << "," unless names.empty?
+        names << fd.to_s
+      end
+      port += 1
+    end
+    ENV["FACET_EXTRA_LISTEN_FDS"] = names
+  end
+
   # Group commit's hooks for the event loop (FACET_WRITE_BATCH=1); the
   # database layer (facet/record/base.rb) replaces them. An app without it
   # never opens a batch.
@@ -178,6 +219,17 @@ module Facet
       @count
     end
 
+    # Slots, for walks spread over several ticks (EventLoop#sweep_slice).
+    #: () -> Integer
+    def slot_count
+      @slots.size
+    end
+
+    #: (Integer) -> Facet::Connection?
+    def slot(i)
+      @slots[i]
+    end
+
     def each_value
       s = @slots
       i = 0
@@ -248,6 +300,9 @@ module Facet
       @id = id
       @app = app
       @lfd = lfd
+      @lfds = $facet_extra_lfds # more listeners (FACET_PORTS)
+      @lfd_max = 0
+      @lfds.each { |x| @lfd_max = x if x > @lfd_max }
       @cfg = config
       @conns = ConnTable.new
       @events = IO::Buffer.new(MAX_EVENTS * 8)
@@ -276,12 +331,21 @@ module Facet
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       @next_tick = 0
       @next_sweep = 0
+      # Housekeeping walks a slice of the connection table per tick, so
+      # 100,000 sockets never stall the loop for one long pass: the sweep
+      # covers the table once a second, the Action Cable ping once every
+      # PING_MS (see tick).
+      @sweep_at = 0
+      @ping_at = 0
+      @ping_frame = WS_IDLE_OUT
+      @ping_sec = 0
       @accepting = true
       @drain_deadline = 0
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Facet::CableIdent, while subscribed
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
+      @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
       # Group commit (FACET_WRITE_BATCH=1, one loop per process): responses
       # written while this pass's transaction is open wait here for its COMMIT.
       @batch = ENV["FACET_WRITE_BATCH"] == "1" && config.threads <= 1
@@ -303,7 +367,6 @@ module Facet
       @hub_pending = false
       @hub_filter_stale = false # streams left since the hub filter was built
       @hub = nil
-      @next_ping = 0
       # The hot path finds a connection by its fd in a plain array (fds are
       # small integers); @conns, keyed the same, is for iteration and size.
       @by_fd = [Connection.new(-1, 0)]
@@ -438,8 +501,8 @@ module Facet
                 kind = ev.get_value(:s32, i * 8 + 4)
               end
               c = nil
-              if fd == @lfd
-                accept_all(now) if @accepting
+              if fd == @lfd || (fd <= @lfd_max && @lfds.include?(fd))
+                accept_all(fd, now) if @accepting
               elsif fd >= 0 && fd < bf.size
                 c = bf[fd]
                 if c
@@ -468,22 +531,31 @@ module Facet
     def listen(on)
       return if on == @listening
       @listening = on
-      Native.facet_watch(@pfd, @lfd, on ? 3 : 4)
+      watch_listeners(on ? 3 : 4)
     end
 
     #: (Integer) -> void
-    def accept_all(now)
+    def watch_listeners(mode)
+      Native.facet_watch(@pfd, @lfd, mode)
+      @lfds.each { |x| Native.facet_watch(@pfd, x, mode) }
+    end
+
+    #: (Integer, Integer) -> void
+    def accept_all(lfd, now)
       left = @accept_batch
       while left > 0
-        fd = Native.facet_accept(@lfd)
+        fd = Native.facet_accept(lfd)
         return if fd < 0
         left -= 1
         if @conns.size >= @cfg.max_connections
           Native.facet_close(fd)
           next
         end
-        track(Connection.new(fd, now))
-        Native.facet_watch(@pfd, fd, 0)
+        c = Connection.new(fd, now)
+        track(c)
+        # The kernel can refuse the registration (out of memory with
+        # 100k+ sockets): a connection the poller never reports would hang.
+        close(c) if Native.facet_watch(@pfd, fd, 0) < 0
       end
     end
 
@@ -710,12 +782,9 @@ module Facet
         off = c.out_off
         len = total - off
         w = Native.facet_write(fd, out, off, len)
-        if w == -1
+        if w == -1 || w == -3
           http_keep_rest(c, out, off, total)
-          unless c.write_wait
-            c.write_wait = true
-            Native.facet_watch(@pfd, c.fd, 1)
-          end
+          write_blocked(c, w == -3)
           return
         end
         if w < 0
@@ -837,6 +906,32 @@ module Facet
       end
     end
 
+    # The socket takes no more for now: wait until it drains (the poller
+    # says when), or -- the kernel out of network buffers (ENOBUFS), which
+    # no readiness event announces -- retry from the next tick. Either
+    # way the bytes stay queued and the connection stays open.
+    #: (Facet::Connection, bool) -> void
+    def write_blocked(c, nobufs)
+      return if c.write_wait
+      c.write_wait = true
+      # (A refused registration is retried from the tick, like ENOBUFS.)
+      @nobufs.push(c) if nobufs || Native.facet_watch(@pfd, c.fd, 1) < 0
+    end
+
+    # Ten times a second: writes that met ENOBUFS go again.
+    def retry_nobufs
+      list = @nobufs
+      @nobufs = ConnList.new
+      i = 0
+      while i < list.size
+        c = list.at(i)
+        i += 1
+        next unless c.write_wait && live?(c)
+        c.write_wait = false
+        flush(c)
+      end
+    end
+
     # A partial write from the loop's buffer: the rest moves into a buffer
     # of the connection's own, so the loop's is free for the next one.
     #: (Facet::Connection, String, Integer, Integer) -> void
@@ -913,6 +1008,7 @@ module Facet
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
       el_tick(now) if @el
       stream_tick(now) unless @stream_conns.empty?
@@ -948,7 +1044,7 @@ module Facet
       if @accepting && Facet.stopping?
         @accepting = false
         el_leave if @el
-        Native.facet_watch(@pfd, @lfd, 4)
+        watch_listeners(4)
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
@@ -964,44 +1060,108 @@ module Facet
         end
         doomed.each { |c| close(c) }
       end
-      if now >= @next_ping
-        # Action Cable's heartbeat: lets clients notice dead connections.
-        @next_ping = now + 3000
-        ping = WS.frame(1, "{\"type\":\"ping\",\"message\":#{Time.now.to_i}}")
-        # Queued (corked): written with anything else due this pass; a
-        # socket with nothing queued writes the shared frame itself.
-        @conns.each_value { |c| ws_share(c, ping) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing }
-      end
-      return if now < @next_sweep
-      @next_sweep = now + 1000
-      if @master > 1 && @accepting && Native.facet_getppid != @master
-        Facet.log("the master (pid #{@master}) is gone; draining")
-        $facet_stopping = true
-      end
-      doomed = []
-      @conns.each_value do |c|
-        idle = now - c.last_ms
-        next if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
-        if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
-          # Slow consumers: a socket that has not drained for the write
-          # timeout, or whose queue passed 8 MB, is cut loose.
-          doomed << c if (c.write_wait && idle > @cfg.write_timeout_ms) || c.out.bytesize > WS_MAX_QUEUE
-          next
-        end
-        if c.write_wait
-          doomed << c if idle > @cfg.write_timeout_ms
-        elsif !c.stream.nil?
-          # a streamed body waiting for its producer is not an idle client
-          doomed << c unless @accepting
-        elsif c.inbuf.empty?
-          doomed << c if idle > @cfg.keepalive_timeout_ms || !@accepting
-        else
-          # idle too long, or a head still incomplete long after it began
-          doomed << c if idle > @cfg.header_timeout_ms ||
-                         (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+      if now >= @next_sweep
+        @next_sweep = now + 1000
+        if @master > 1 && @accepting && Native.facet_getppid != @master
+          Facet.log("the master (pid #{@master}) is gone; draining")
+          $facet_stopping = true
         end
       end
-      doomed.each { |c| close(c) }
+      sweep_slice(now)
+    end
+
+    # Action Cable's heartbeat interval (Rails: 3 s; its client calls a
+    # connection stale after 6 s without one). FACET_CABLE_PING_MS=0: off.
+    PING_MS = (ENV["FACET_CABLE_PING_MS"] || "3000").to_i
+    TICKS_PER_SWEEP = 10 # ticks of 100 ms: every connection checked once a second
+
+    # One tick's share of the housekeeping. Each connection is looked at
+    # once a second (timeouts, slow consumers) and pinged once every
+    # PING_MS, a slice of the table at a time: with 100,000 sockets a full
+    # pass every second (and a ping to every one at once every three) held
+    # the loop for tens of milliseconds, and broadcasts queued behind it.
+    #: (Integer) -> void
+    def sweep_slice(now)
+      t = @conns
+      slots = t.slot_count
+      return if slots == 0
+      # Tick k of a round of T covers slots [slots*k/T, slots*(k+1)/T): each
+      # connection once per round whatever the table's size. (A cursor
+      # advancing slots/T + 1 a tick went round in far fewer ticks when the
+      # table was small: with 20 slots it pinged every socket every 2 s, with
+      # one slot every 100 ms -- a client that reads until 1.5 s of quiet
+      # never returned.)
+      k = @sweep_at
+      k = 0 if k >= TICKS_PER_SWEEP
+      @sweep_at = k + 1 >= TICKS_PER_SWEEP ? 0 : k + 1
+      from = slots * k / TICKS_PER_SWEEP
+      to = slots * (k + 1) / TICKS_PER_SWEEP
+      ping_to = 0
+      pfrom = 0
+      if FACET_WEBSOCKETS && PING_MS > 0
+        pticks = PING_MS / 100
+        pticks = 1 if pticks < 1
+        pk = @ping_at
+        pk = 0 if pk >= pticks
+        @ping_at = pk + 1 >= pticks ? 0 : pk + 1
+        pfrom = slots * pk / pticks
+        ping_to = slots * (pk + 1) / pticks
+        sec = @date_sec
+        if sec != @ping_sec || @ping_frame.empty?
+          @ping_sec = sec
+          @ping_frame = WS.frame(1, "{\"type\":\"ping\",\"message\":#{sec}}").freeze
+        end
+      end
+      doomed = nil
+      i = from
+      while i < to
+        c = t.slot(i)
+        i += 1
+        next if c.nil?
+        reason = sweep_check(c, now)
+        if reason
+          doomed = ConnList.new if doomed.nil?
+          doomed.push(c)
+        end
+      end
+      if ping_to > pfrom
+        frame = @ping_frame
+        i = pfrom
+        while i < ping_to
+          c = t.slot(i)
+          i += 1
+          next if c.nil?
+          # Queued (corked) with anything else due this pass; a socket with
+          # nothing else queued just points at the shared frame.
+          ws_share(c, frame) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing
+        end
+      end
+      return if doomed.nil?
+      i = 0
+      while i < doomed.size
+        close(doomed.at(i))
+        i += 1
+      end
+    end
+
+    # Should the sweep close `c`?
+    #: (Facet::Connection, Integer) -> bool
+    def sweep_check(c, now)
+      return false if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
+      idle = now - c.last_ms
+      if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
+        # Slow consumers: a socket that has not drained for the write
+        # timeout, or whose queue passed 8 MB, is cut loose. (Only a
+        # socket waiting to write can be either: an idle one costs one
+        # field read here, not a look at its buffer.)
+        return c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
+      end
+      return idle > @cfg.write_timeout_ms if c.write_wait
+      return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
+      return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
+      # idle too long, or a head still incomplete long after it began
+      idle > @cfg.header_timeout_ms ||
+        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
     end
 
     # Quiet, no connection, and grown past its start: stop accepting and let
@@ -1015,7 +1175,7 @@ module Facet
       $facet_recycled = true
       @accepting = false
       el_leave if @el
-      Native.facet_watch(@pfd, @lfd, 4)
+      watch_listeners(4)
       @drain_deadline = now
     end
 
@@ -1162,9 +1322,16 @@ module Facet
         out = @out_pool.pop || "".b
         c.out = out
       elsif c.out_shared
-        # A second frame this pass: the shared one is copied first.
+        # A second frame this pass: what is left of the shared one is
+        # copied first (a partial write leaves out_off into it).
         own = @out_pool.pop || "".b
-        own << out
+        off = c.out_off
+        if off > 0
+          own << out.byteslice(off, out.bytesize - off).to_s
+          c.out_off = 0
+        else
+          own << out
+        end
         c.out = own
         c.out_shared = false
         out = own
@@ -1217,10 +1384,10 @@ module Facet
         elsif w == -2
           close(d)
         else
-          # Partial (or none): the rest of the shared frame waits for room.
+          # Partial (or none, or ENOBUFS: -3): the rest of the shared
+          # frame waits for room.
           d.out_off = w > 0 ? w : 0
-          d.write_wait = true
-          Native.facet_watch(@pfd, d.fd, 1)
+          write_blocked(d, w == -3)
         end
         m += 1
       end
@@ -1285,14 +1452,14 @@ module Facet
           # compare by identity: no hashing on the common path. (Frames
           # are never written to once built: sockets share them.)
           if last.nil?
-            frame = WS.prefixed_frame(id.prefix, payload)
+            frame = WS.prefixed_frame(id.prefix, payload).freeze
           else
             if frames.nil?
               frames = { last.name => frame }
             end
             f = frames[id.name]
             if f.nil?
-              f = WS.prefixed_frame(id.prefix, payload)
+              f = WS.prefixed_frame(id.prefix, payload).freeze
               frames[id.name] = f
             end
             frame = f
@@ -1678,8 +1845,9 @@ module Facet
             Native.facet_close(fd)
             next
           end
-          track(Connection.new(fd, now))
-          Native.facet_watch(@pfd, fd, 0)
+          c = Connection.new(fd, now)
+          track(c)
+          close(c) if Native.facet_watch(@pfd, fd, 0) < 0 # (see accept_all)
           @el_quiet_until = now + 300
         end
       end
@@ -1855,13 +2023,10 @@ module Facet
         # own bytes (no copy of the buffer per write).
         len = total - off
         w = Native.facet_write(fd, out, off, len)
-        if w == -1
+        if w == -1 || w == -3
           c.out_off = off
           http_keep_rest(c, out, off, total) # (the handshake's 101, from the loop's buffer)
-          unless c.write_wait
-            c.write_wait = true
-            Native.facet_watch(@pfd, c.fd, 1)
-          end
+          write_blocked(c, w == -3)
           return
         end
         if w < 0
@@ -1876,7 +2041,7 @@ module Facet
         c.out = WS_IDLE_OUT
       elsif !out.equal?(WS_IDLE_OUT)
         c.out = WS_IDLE_OUT
-        if total <= 16_384 && @out_pool.size < 64 && !out.equal?(@http_out) && !out.equal?(Connection::NO_OUTPUT)
+        if total <= 16_384 && @out_pool.size < 64 && !out.frozen? && !out.equal?(@http_out)
           out.clear
           @out_pool << out
         end

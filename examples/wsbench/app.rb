@@ -4,8 +4,11 @@
 require_relative "../../lib/facet"
 
 class BenchChannel < Facet::Channel
+  # One stream per identifier, as every rival server keys its topics:
+  # bench/ws_run.rb subscribes everyone with {"channel":"BenchChannel"}
+  # (one stream); bench/scale_run.rb adds "room":"r<N>" for many channels.
   def subscribed
-    stream_from "bench"
+    stream_from identifier
   end
 
   # Reply to the sender only.
@@ -15,7 +18,7 @@ class BenchChannel < Facet::Channel
 
   # Every subscriber, on every worker.
   def broadcast(data)
-    Facet.broadcast("bench", data)
+    Facet.broadcast(identifier, data)
   end
 
   def facet_perform_action(action, data)
