@@ -16,7 +16,7 @@ Each section has a status:
 Three differences apply to every guide:
 
 * **There is no `rails` command.** Every command is a `rusp` command:
-  `rusp new`, `rusp server`, `rusp db:migrate` (see [the Command Line](#the-command-line)).
+  `rusp new`, `rusp server`, `rusp db:migrate` (see [the Command Line](#the-rails-command-line)).
 * **The app is compiled.** `rusp build` turns your code and Rusp into one
   native executable with Spinel. Code that makes or looks up methods while
   the program runs cannot be compiled: `define_method`, `method_missing`,
@@ -212,10 +212,14 @@ Three differences apply to every guide:
 
 [Rails guide: Active Storage Overview](https://guides.rubyonrails.org/active_storage_overview.html). **Same, with differences.**
 
-* `has_one_attached`, `has_many_attached`, variants, signed URLs, direct
-  uploads and the disk, S3, Google Cloud Storage, Azure and mirror services.
-* Variants are made by vips, ImageMagick or sips, synchronously in the
-  worker that serves them.
+* `has_one_attached`, `has_many_attached`, signed URLs, direct uploads and
+  the disk, S3, Google Cloud Storage, Azure and mirror services.
+* Several files attach with `photos.attach_all(files)`; uploaded files come
+  from `params.require(:user).file(:avatar)` / `.files(:photos)`.
+* Variants are `variant(resize: "100x100", format: "webp")`, made by Rusp's
+  own image code inside the binary (PNG, JPEG, GIF and lossless WebP; no
+  lossy WebP or HEIC, no image tool to install), on the first request in
+  the worker that serves it, then cached.
 * Not supported yet: analyzers (image dimensions, video previews).
 * [http-and-files.md](http-and-files.md#stored-files-ruspstorage).
 

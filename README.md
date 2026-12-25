@@ -13,10 +13,10 @@ Ruby you already know, organized the way you already know, and Rusp turns it
 into a single native executable you can copy to any server. Rusp takes care
 of the work most web applications share, such as:
 
-- [Simple, fast routing](docs/routing.md).
+- [Simple, fast routing](docs/http-and-files.md#routing).
 - [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
 - [Views, components and live updates](docs/views-and-frontend.md).
-- [WebSocket channels and presence](docs/introduction.md#real-time).
+- [WebSocket channels and presence](docs/views-and-frontend.md#websocket-channels).
 - [Background jobs, mail and scheduling](docs/app-services.md).
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
