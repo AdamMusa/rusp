@@ -32,7 +32,9 @@ executable.
 
 ### Real time
 
-- WebSocket channels with streams and broadcasting across workers, and
+- Rusp's own WebSocket channels: clients subscribe to a channel, the
+  channel streams from named streams, receives messages and transmits
+  replies, and a broadcast reaches every subscriber, across workers and
   across servers through the database or Redis.
 - Presence: track who is connected to a channel, with join and leave
   updates pushed to every subscriber.
@@ -50,8 +52,8 @@ Rusp includes everything needed to build a database-backed web application:
   streaming responses and file downloads.
 - **Views**: ERB templates, layouts, partials, components, form helpers,
   i18n, Turbo Streams and Frames, and live components.
-- **Real time**: WebSocket channels (actioncable-v1-json subprotocol),
-  presence, live components and server-sent events.
+- **Real time**: WebSocket channels, presence, live components and
+  server-sent events.
 - **Jobs and mail**: background jobs, batches, chains and scheduling;
   sending mail over SMTP and receiving inbound mail.
 - **Security and accounts**: an authentication generator (passwords,
