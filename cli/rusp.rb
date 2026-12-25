@@ -1253,7 +1253,22 @@ module RuspCLI
       f = e[1].to_s
       blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
     end
+    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
+    embeds.each do |e|
+      f = e[1].to_s
+      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN && !blobs.include?(File.expand_path(f))
+    end
     code << asset_blobs_code(blobs) unless blobs.empty?
+    embeds.each do |e|
+      body = File.binread(e[1].to_s)
+      bi = blobs.index(File.expand_path(e[1].to_s))
+      if bi
+        etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
+        code << "Rusp.embed_blob(#{e[0].to_s.dump}, #{bi}, #{etag.dump})\n"
+      else
+        code << "Rusp.embed_file(#{e[0].to_s.dump}, #{body.dump})\n"
+      end
+    end
     entries.each do |e|
       url = e[0].to_s
       f = e[1].to_s
@@ -1281,6 +1296,32 @@ module RuspCLI
   end
 
   BLOB_MIN = 512
+
+  # The files config/app.rb embeds for the app to read, as [name, path]:
+  #   Rusp.embed_files "docs", "../docs/*.md", "../README.md"
+  # (one call per line, String literals: the group, then glob patterns
+  # relative to the app; each file is named "<group>/<file name>").
+  def self.embed_entries
+    out = [["", ""]].first(0)
+    return out unless File.exist?("config/app.rb")
+    File.read("config/app.rb").each_line do |line|
+      next if line.lstrip.start_with?("#")
+      m = line.match(/\bRusp\.embed_files[\s(]+(.*)/)
+      next unless m
+      args = m[1].to_s.scan(/"([^"]*)"/).flatten.map(&:to_s)
+      next if args.size < 2
+      group = args[0].to_s
+      args[1..].to_a.each do |pat|
+        found = Dir.glob(pat.to_s).select { |f| File.file?(f) }.sort
+        say "        warn  Rusp.embed_files #{group.dump}: #{pat.to_s.dump} matches no file" if found.empty?
+        found.each do |f|
+          name = group + "/" + File.basename(f)
+          out << [name, f] unless out.any? { |e| e[0] == name }
+        end
+      end
+    end
+    out
+  end
 
   # The C (an `.incbin` per file, read by the assembler at compile time) and
   # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
@@ -4348,12 +4389,13 @@ module RuspCLI
     used << "chain" if src.include?("Rusp::Chain")
     used << "resource" if src.include?("Rusp::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
+    used << "embedded" if src.include?("Rusp.embed_files")
     used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters markdown]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters markdown embedded]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -5779,6 +5821,7 @@ module RuspCLI
         s << f << " " << File.mtime(f).to_f.to_s << "\n"
       end
     end
+    embed_entries.each { |e| s << e[1].to_s << " " << File.mtime(e[1].to_s).to_f.to_s << "\n" } # Rusp.embed_files
     s
   end
 

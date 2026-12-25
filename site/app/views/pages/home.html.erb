@@ -1,0 +1,75 @@
+<main id="main" class="home">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-inner">
+      <p class="eyebrow">Ruby, compiled ahead of time</p>
+      <h1 id="hero-title">Rusp is a Ruby full-stack web framework built on top of Spinel.</h1>
+      <p class="lead">You write your application in Ruby: models, controllers, views, background jobs and real-time channels. Your code and the framework become a single native executable.</p>
+      <div class="actions">
+        <a class="button button-primary" href="<%= Guides::REPO %>#getting-started">Get started</a>
+        <a class="button" href="<%= Guides::REPO %>/tree/master/docs">Read the docs</a>
+        <a class="button button-ghost" href="<%= Guides::REPO %>">View on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="points" aria-labelledby="points-title">
+    <h2 id="points-title" class="visually-hidden">Why Rusp</h2>
+    <ul class="point-grid">
+      <li class="point">
+        <h3>Concurrent from the ground up</h3>
+        <p>Every worker runs a non-blocking event loop (kqueue on macOS, epoll on Linux), one worker per CPU core, each serving thousands of connections at once. WebSockets, server-sent events and streamed downloads never hold up other requests.</p>
+      </li>
+      <li class="point">
+        <h3>Fault tolerant</h3>
+        <p>A supervisor watches every worker and job runner and restarts any that crashes, with backoff. Deploys are zero-downtime: on <code>SIGHUP</code> the new build is checked before it takes over, and in-flight requests finish on the old workers.</p>
+      </li>
+      <li class="point">
+        <h3>Real time</h3>
+        <p>WebSocket channels with broadcasts across workers and servers, presence with join and leave updates, and live components that re-render on the server and update the page in place.</p>
+      </li>
+      <li class="point">
+        <h3>Everything built in</h3>
+        <p>Routing, an ORM on SQLite, PostgreSQL or MySQL, views and components, jobs and mail, authentication, an admin panel, a telemetry dashboard and file storage, all in the framework.</p>
+      </li>
+      <li class="point">
+        <h3>One native binary</h3>
+        <p>Your app and the framework compile to one executable. Deploying means copying one file to the server: no Ruby installation, gems or system libraries are needed there.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="sample-section" aria-labelledby="sample-title">
+    <div class="section-head">
+      <h2 id="sample-title">Ruby you already know</h2>
+      <p>Models, controllers and ERB views, compiled ahead of time with the rest of the app.</p>
+    </div>
+    <div class="samples">
+      <%= code_sample("app/models/post.rb", "ruby", Samples::MODEL) %>
+      <%= code_sample("app/controllers/posts_controller.rb", "ruby", Samples::CONTROLLER) %>
+      <%= code_sample("app/views/posts/index.html.erb", "erb", Samples::VIEW) %>
+    </div>
+  </section>
+
+  <section class="install" aria-labelledby="install-title">
+    <div class="section-head">
+      <h2 id="install-title">Install</h2>
+      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command), a C compiler, and Spinel.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <h3>Install Spinel at the revision Rusp is verified with</h3>
+        <%= install_step(0) %>
+      </li>
+      <li>
+        <h3>Install Rusp, then create and run an application</h3>
+        <%= install_step(1) %>
+      </li>
+      <li>
+        <h3>Build the release executable to deploy</h3>
+        <%= install_step(2) %>
+      </li>
+    </ol>
+    <p class="more"><a href="<%= Guides::SOURCE_BASE %>README.md#getting-started">The full installation steps</a> · <a href="<%= Guides::SOURCE_BASE %>docs/deploy.md">Deploying a Rusp app</a></p>
+  </section>
+
+</main>
