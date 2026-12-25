@@ -53,3 +53,7 @@ bench/crudload/
 # Local tools, not published: the Facet->Rusp rename and the comment cleanup (their tables quote the old text).
 script/strip_framework_comparisons.rb
 script/rename_to_rusp.rb
+
+# gem build rusp.gemspec, script/release_gem.rb
+*.gem
+pkg/
