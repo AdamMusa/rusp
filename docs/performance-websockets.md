@@ -461,6 +461,75 @@ instructions each, and with 64 in flight 201k against 282k at 31% more:
 each worker's pass sees fewer of the broadcasts, so fewer of them are
 joined into one write per socket.
 
+Two follow-ups. A worker that started to drain (recycling sets its
+deadline to now) used to take a hand-off that reached it in that pass,
+answer the handshake, and close the socket a moment later with the rest
+(one 1,000-subscriber cell failed on it: `close 1006 ... unexpected
+EOF`); a worker that is no longer accepting now leaves its inbox to its
+successor. And a coalescing window for the receiving workers (wait up to
+200 or 500 µs after a drain that found broadcasts, so the next pass
+joins more of them per socket) was measured and dropped: in the same
+rounds it moved the instructions per delivery by less than the noise
+(64 in flight: 2,391 without, 2,450 and 2,471 with; one worker 2,155) at
+load average 200-300. What is left of the cost is probably the kernel's:
+four workers writing to loopback sockets at once contend in it, as the
+eight-worker measurements of December 23 showed.
+`test/ws_placement_feature_test.rb` checks the even split, that no
+socket moves, that an oversized upgrade stays put and that the
+WebSocket workers are kept while sockets are open.
+
+### Open question for a quiet machine: what spreading costs the fan-out
+
+Spread over four workers, a delivery costs 12-31% more instructions than
+with every socket on one worker (64 in flight: 2,391-2,580 against
+1,966-2,155), and the 64-in-flight cell lost up to 29% of its
+deliveries/s. Two explanations fit, and the measurements so far (load
+average 95-330) cannot tell them apart:
+
+1. **Fewer joins.** Each worker's pass sees fewer broadcasts, so fewer
+   of them are concatenated into one write per socket (`ws_share`), and
+   a delivery costs more `sendto` calls. A coalescing window on the
+   receiving workers (200 or 500 µs) should have raised the joins; it
+   moved nothing beyond the noise, which argues against this one.
+2. **Kernel contention (the working hypothesis).** A `sendto` on a
+   loopback socket runs the receiver's TCP input in the sender's thread;
+   four workers doing that at once contend on the kernel's socket and
+   interface locks and spin, which retires instructions without doing
+   more work. The eight-worker measurements of 2026-12-23 showed the
+   same shape: a delivery cost four times the kernel time with eight
+   workers that it did with one.
+
+How to tell, on a quiet machine (load average under 2), with the same
+`RUSPS="spread=build/wsbench,one=build/wsbench RUSP_WS_WORKERS=1"` rounds
+of `bench/ws_rounds.rb -only Rusp`, cells `fan1000` and `fan1000w`:
+
+* **Write syscalls per delivery, per worker.** Count each worker's
+  `sendto`/`write` calls over a cell (`sudo dtrace -n
+  'syscall::sendto:entry,syscall::write:entry /execname == "wsbench"/
+  { @[pid] = count(); }'`) and divide by its deliveries. Equal for
+  spread and one worker: joins are not the cause (rules out 1). Higher
+  for spread by about the instruction gap: 1 is the cause, and the fix
+  is batching across passes.
+* **Kernel time per syscall.** With the counts equal, compare the time
+  inside each `sendto` (`syscall::sendto:entry/return` with
+  `vtimestamp` deltas, quantized per worker), or the system share of
+  each worker's CPU (`proc_pid_rusage` user against system, as
+  `bench/bin/pidstat` reads them). More kernel time per call with four
+  writers than with one, at equal call counts: contention confirmed.
+* **Where the kernel spends it.** `sudo dtrace -n 'profile-997 /execname
+  == "wsbench"/ { @[stack()] = count(); }'` during a spread cell: lock
+  spinning (`lck_mtx_lock_spin*`, `lck_rw_lock_*`) high in the stacks
+  under `sendto` names the lock. (`sample` cannot see kernel frames, and
+  the earlier profiles in this document are user-space only.)
+* **A control without loopback.** The same rounds with the load
+  generator on a second machine over the network: if spreading stops
+  costing instructions there, the contention is in the loopback path,
+  which a deployment does not have.
+
+If contention is confirmed, the levers are fewer concurrent writers for
+a broadcast (spreading over two workers instead of four, or putting the
+subscribers of one stream on fewer workers), not anything in user space.
+
 ## What still loses, and why
 
 As of round 4 (2026-12-25):
@@ -490,6 +559,15 @@ As of round 4 (2026-12-25):
   nothing else at 1,000 subscribers); at 100 a broadcast's fixed cost
   (the action's Hash, `JSON.generate`, the frame) is spread over fewer
   deliveries.
+* **Memory: floor and slope.** Idle sockets held by `bench/scale_run.rb
+  idle` (fixed pool of 8 workers, spread placement, 2026-12-25, load
+  average 300-330: the larger steps did not connect every socket, so
+  the slope uses the counts that did): footprint 17.5 MB idle, 24 MB
+  with 5,000 sockets, 32 MB with 18,185, 47 MB with 47,009; RSS 28, 43
+  and 66 MB. Between 5,000 and 47,009 sockets that is 0.56 KB per socket
+  of footprint and 0.93 KB of RSS; the rest is the per-process floor
+  (about 2.2 MB per worker, 8 forked at boot by default), which
+  placement does not add to with the pool already forked.
 * **Memory per held socket** went from 1.8 KB (RSS) and an 11.4 MB
   footprint with 5,000 sockets to 5.5-5.8 KB and 23-24 MB between round
   3's results and master 645c71a; this round's code changes nothing there
