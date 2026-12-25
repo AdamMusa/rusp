@@ -29,8 +29,9 @@
 #     end
 #   end
 #
-# A Live action runs on a fiber
-# of the event loop that took the request. `response.stream.write` buffers;
+# A Live action runs on a stack of its own (a fiber-backed Enumerator, not
+# Fiber.new: see lib/rusp/server/park.rb for why) on the event loop that
+# took the request. `response.stream.write` buffers;
 # the first write (or wait) commits the head (status, headers, cookies:
 # set them before), and from then on the loop writes the body as chunks.
 # The fiber gives the loop back its turn when its buffer holds 64 KB that
@@ -54,7 +55,8 @@ module Rusp
     MODE_RECEIVE = 2
     MAX_INBOX = 1000
 
-    attr_accessor :fiber #: Fiber?
+    attr_accessor :fiber # the action's stack: an Enumerator run by `next` (nil before it starts)
+    attr_accessor :yielder # its yielder: a value given to it hands the loop its turn back
     attr_reader :finished #: bool
     attr_reader :committed #: bool
     attr_reader :error #: StandardError?
@@ -65,6 +67,7 @@ module Rusp
       @ctl = controller
       @buf = +""
       @fiber = nil
+      @yielder = nil
       @finished = false
       @committed = false
       @closed = false
@@ -196,7 +199,7 @@ module Rusp
       commit unless @committed
       @mode = mode
       @wake = wake
-      Fiber.yield(0)
+      @yielder << 0 # (back to resume_fiber's `next`)
       @mode = MODE_RUN
       raise ClientDisconnected, "client disconnected" if @gone
     end
@@ -208,12 +211,13 @@ module Rusp
     # process, and the loop serves other requests while the fiber is
     # parked -- without this a parked tenant's shard answered the next
     # tenant's request, and theirs ran the stream's queries.
-    #: (Fiber) -> void
     def resume_fiber(f)
       outer = Rusp.db_route_state
       Rusp.db_route_restore(@db_state) unless @db_state.empty?
       begin
-        f.resume
+        f.next
+      rescue StopIteration
+        nil # (the action's body has returned)
       ensure
         @db_state = Rusp.db_route_state
         Rusp.db_route_restore(outer)
@@ -316,7 +320,8 @@ module Rusp
       st = LiveStream.new(self)
       @rusp_live = st
       me = self
-      f = Fiber.new do
+      f = Enumerator.new do |y|
+        st.yielder = y
         begin
           me.rusp_process_core(request, route_params, route)
         rescue ClientDisconnected
@@ -325,7 +330,6 @@ module Rusp
           st.fail(e)
         end
         st.finish
-        0
       end
       st.fiber = f
       st.resume_fiber(f)

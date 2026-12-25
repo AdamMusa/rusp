@@ -1,80 +1,41 @@
-# Lines that may name another framework or one of its components, checked by
-# test/framework_rules_feature_test.rb (FrameworkComparisonTest).
+# Code comments that may name another framework or one of its components,
+# checked by test/framework_rules_feature_test.rb (FrameworkComparisonTest).
+# Only comments are checked (lib/, cli/, examples/, script/, site/, test/):
+# code (strings, identifiers, the alias constants) and prose (docs/*.md,
+# README.md, other Markdown) are not.
 #
 # Format, one entry per line:
-#   <path glob>  <code|comment|any>  /<Ruby regex>/  -- <reason>
-# The scope says where the match is excused: on code (strings, identifiers),
-# in comments (Markdown prose counts as comment), or both. The matched text is
-# removed from the line before the names are looked for, so an entry excuses
-# exactly what its regex covers and nothing else on the line.
-test/framework_rules_feature_test.rb  code  /.*/  -- the list of names this test looks for
+#   <path glob>  /<Ruby regex>/  -- <reason>
+# The matched text is removed from the comment before the names are looked
+# for, so an entry excuses exactly what its regex covers and nothing else.
+# An entry that no longer excuses anything fails the test.
 
 # ---- compatibility constant names (API: lib/rusp/record/active_record.rb, lib/rusp/controller/api.rb, lib/rusp/controller/streaming.rb)
-**/*  any   /\bActiveRecord::\w+(::\w+)*(\[[\d.]+\])?/  -- ActiveRecord::* constants are Rusp's alias API for its data-layer classes
-**/*  any   /\bActiveModel::\w+(::\w+)*/  -- ActiveModel::* constants are Rusp's alias API for its validation classes
-**/*  any   /\bActiveSupport::MessageVerifier::InvalidSignature\b/  -- alias of Rusp::InvalidSignature (lib/rusp/record/active_record.rb)
-**/*  any   /\bActionController::(Base|API|Live)(::\w+)*/  -- ActionController::* constants are Rusp's alias API for its controller classes
-lib/rusp/record/active_record.rb  code  /\bmodule (ActiveRecord|ActiveModel|ActiveSupport)\b/  -- the alias modules themselves
-lib/rusp/controller/{api,streaming}.rb  code  /\bmodule ActionController\b/  -- the alias module itself
-cli/generators.rb  code  /\bActiveModel::EachValidator\b/  -- generated validator subclasses the alias base class
-cli/rusp.rb  code  /ActiveRecord::(\(|"|Base\b|Migration\b)/  -- rusp build recognises and rewrites the alias names in app source
-
-# ---- application-layout alias API (docs/migrating.md; lib/rusp/support/compat.rb, cli/compat.rb)
-**/*  any   /\bRails(::Application|\.(application|env|root|logger))\b(\.\w+[?!]?)*/  -- Rails.application, Rails::Application, Rails.env, Rails.root, Rails.logger: Rusp's alias API for its application object
-**/*  any   /\bActiveJob::Base\b/  -- alias of Rusp::Job (lib/rusp/jobs/jobs.rb)
-**/*  any   /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
-**/*  any   /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
-**/*  any   /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
-lib/rusp/support/compat.rb  code  /\bmodule (Rails|ActionCable)\b/  -- the alias modules themselves
-lib/rusp/jobs/jobs.rb  code  /\bmodule ActiveJob\b/  -- the alias module itself
-lib/rusp/mailer/mailer.rb  code  /\bmodule ActionMailer\b/  -- the alias module itself
-lib/rusp/testing/test_case.rb  code  /\bmodule (ActiveSupport|ActionDispatch)\b/  -- the alias modules themselves
-docs/migrating.md  comment  /\bbin\/rails\b/  -- the file name an existing app has, which the page says what to do with
+**/*  /\bActiveRecord::\w+(::\w+)*(\[[\d.]+\])?/  -- ActiveRecord::* constants are Rusp's alias API for its data-layer classes
+**/*  /\bActiveModel::\w+(::\w+)*/  -- ActiveModel::* constants are Rusp's alias API for its validation classes
+**/*  /\bActionController::(Base|API|Live)(::\w+)*/  -- ActionController::* constants are Rusp's alias API for its controller classes
 
 # ---- protocol and data names Rusp speaks
-**/*  any   /\bactioncable-(v1-json|unsupported)\b/  -- the WebSocket subprotocol names Rusp's cable server negotiates
-**/*  any   /\bactiverecord\.(errors|attributes|models)(\.[\w<>]+)*/  -- I18n keys apps' locale files define for model errors and names
-examples/parity/config/locales/en.yml  code  /^\s*activerecord:/  -- the same I18n key, as YAML
-lib/rusp/record/migration.rb  code  /Active Record to|ActiveRecord::Schema\[8\.0\]/  -- the header and class line of the db/schema.rb file Rusp writes, kept in the file's established format
-lib/rusp/view/live.rb  code  /\bLiveView\b/  -- Rusp::LiveView, the internal module name of Rusp::Live's token and dispatch code
-lib/rusp/assets/turbo.min.js  any  /.*/  -- vendored Turbo bundle, kept byte for byte (lib/rusp/assets/TURBO-LICENSE)
-lib/rusp/assets/STIMULUS-LICENSE  any  /\bstimulus-rails\b/  -- the name of the gem the vendored Stimulus files were copied from, unchanged
+**/*  /\bactioncable-(v1-json|unsupported)\b/  -- the WebSocket subprotocol names Rusp's cable server negotiates
+**/*  /\bactiverecord\.(errors|attributes|models)(\.[\w<>]+)*/  -- I18n keys apps' locale files define for model errors and names
 
 # ---- Campfire example: reads and writes the original Campfire app's database and URLs
-examples/campfire/**/*.rb  code  /"ActiveStorage::(Blob|VariantRecord)"/  -- polymorphic record_type values stored in the original app's database
-examples/campfire/script/build_assets.rb  any  /\brails\b|CAMPFIRE_RAILS|rails-90b3300/  -- variable and path names of the original app's checkout the script reads assets from
-examples/campfire/**/*  code  /@hotwired\/turbo-rails|@rails(\/|--)[\w.-]+|\/assets\/actioncable[\w.-]*/  -- npm package names (and their asset file names) in the original app's import map and JavaScript
-examples/campfire/**/*  any  /\/rails\/active_storage[\w\/]*/  -- the file URLs the original app's pages and database contain
-
-# ---- strings and fixtures (code, not comments; changing them changes behaviour or a test's expected bytes)
-examples/blog/app.rb  code  /Rails ergonomics/  -- seed data of the blog example
-examples/ui/app/views/pages/helpers.html.erb  code  /Ruby on Rails|"rails"/  -- highlight() demo input, asserted by test/views_feature_test.rb
-examples/ui/db/migrate/*_seed.rb  code  /Rails Atlas/  -- seed product name, asserted by test/views_feature_test.rb
-test/views_feature_test.rb  code  /Rails Atlas|Ruby on <mark>Rails<\/mark>/  -- expected bytes of the ui example's seed data and highlight() demo
-test/http_feature_test.rb  code  /\brails\b|from-rails/  -- local variable and password of a bcrypt-format test
-test/api_cable_test.rb  code  /Action Cable heartbeat every 3s/  -- assertion message
-test/database_adapters_test.rb  code  /as in Rails/  -- assertion message
+examples/campfire/script/build_assets.rb  /\brails\b|CAMPFIRE_RAILS|rails-90b3300/  -- variable and path names of the original app's checkout the script reads assets from
+examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the original app's pages and database contain
 
 # ---- kept outside the test's scope (not scanned; listed here for the record)
-# docs/feature-matrix.md, docs/benchmarks.md, docs/performance-*.md -- comparison and measurement pages, by design
+# docs/*.md, README.md and site content -- prose, which may refer to other frameworks for positioning and migration
 # bench/*.rb, bench/build.sh, bench/rivals.rb, bench/campfire/apps/*.sh, bench/campfire/seed.sh -- name the competitor servers and Campfire ports they build, run and measure
 # bench/crud/SPEC.md, bench/page/SPEC.md -- benchmark workload specs, defined by the reference behaviour every competing implementation reproduces
 # bench/*results*.md, bench/*.jsonl, bench/campfire/ports.md, bench/campfire/README.md, bench/campfire/results/ -- measurements of named competitors
 # bench/ws_run.rb's results header string "Action Cable JSON protocol" -- code (text written into bench/ws_results.md)
 # .gitignore -- lists the untracked competitor directories
 
-# ---- the page protocol of examples/spa and lib/rusp/controller/inertia.rb (inertiajs.com)
-**/*  any   /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
-**/*  any   /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it
-examples/spa/frontend/package-lock.json  code  /laravel-precognition/  -- a dependency of the client adapter package, recorded in the lockfile
-
-# ---- gem names (third-party packages the Gemfile support resolves, refuses or points at a built-in feature)
-cli/gems.rb  code  /^\s*"[\w.-]+" =>/  -- gem names, the keys of the table of built-in alternatives
-docs/tooling.md  comment  /^\| [\w.*, -]+ \|/  -- gem names, the first column of the built-in alternatives and results tables
-docs/tooling.md  comment  /dotenv\/rails\.rb(:\d+)?|defined\?\(Rails\)|mustermann\/sinatra/  -- a gem's file paths and code, quoted in the compatibility results
-
-# ---- an existing app's config files, read unchanged by rusp build (cli/environments.rb)
-**/*  any   /\bRails\.(application(\.(configure|config|routes|credentials))?|root(\.join)?|env|groups|logger)\b/  -- API names of an existing app's config files (config/application.rb, environments, initializers, *.yml ERB) that the build reads or rewrites
-**/*  any   /["']rails\/all["']|\brails\/all\b|\(boot\|rails\|rails\\\/\[[^)]*\)|\bbin\/rails\b/  -- require lines and file names of an existing app that the build strips or the layout test checks are not generated
-test/fixtures/existing_app/**/*  code  /.*/  -- an existing app's config files as such apps have them; test/layout_feature_test.rb builds them unchanged
-cli/environments.rb  code  /Rails\\\.(application|root)(\\\.\w+)*/  -- the same API names, as the regexes that find them in an existing app's config files
+# ---- carried over from the layout, frontend and gems branches
+**/*  /\bRails(::Application|\.(application|env|root|logger))\b(\.\w+[?!]?)*/  -- Rails.application, Rails::Application, Rails.env, Rails.root, Rails.logger: Rusp's alias API for its application object
+**/*  /\bActiveJob::Base\b/  -- alias of Rusp::Job (lib/rusp/jobs/jobs.rb)
+**/*  /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
+**/*  /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
+**/*  /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+**/*  /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
+**/*  /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it

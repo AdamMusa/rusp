@@ -195,6 +195,13 @@ module Rusp
       @@in_request = get && DB.kind == 0
       @@req_active = true
       @@wrote = false
+      @@batch_reqs += 1
+      if @@batch_reqs >= BATCH_WINDOW
+        # (group commit's load estimate, renewed every BATCH_WINDOW requests)
+        @@batch_heavy = @@batch_txns * 2 >= @@batch_reqs
+        @@batch_reqs = 0
+        @@batch_txns = 0
+      end
       nil
     end
 
@@ -238,6 +245,39 @@ module Rusp
       DB.park_wait != -1
     end
 
+    # A parkable write's turn on the writers' queue (DB.write_queue?):
+    # it takes a ticket the first time (kept by the event loop across the
+    # request's attempts in $rusp_park_ticket) and, until its turn comes,
+    # unwinds with Rusp::WriteBusy instead of waiting -- the loop checks
+    # the turn between its other work (Rusp.park_ticket_ready?) and runs
+    # the request again then. True when the turn has come: the queue's
+    # lock is this process's, handed on with rusp_sq_wlock(lock, 0). (The
+    # loop's last attempt, park -2, waits for the turn.)
+    #: (Integer) -> bool
+    def self.park_turn(park)
+      lock = DB.path + "-wlock"
+      t = $rusp_park_ticket
+      if t < 0
+        t = SQLite.rusp_sq_wticket(lock)
+        return false if t < 0 # (no queue file: SQLite's lock alone)
+        $rusp_park_ticket = t
+      end
+      r = SQLite.rusp_sq_wturn(lock, t)
+      if r < 0 # (its turn went to a blocking writer of this process: a new ticket)
+        SQLite.rusp_sq_wdrop(lock, t)
+        t = SQLite.rusp_sq_wticket(lock)
+        $rusp_park_ticket = t
+        return false if t < 0
+        r = SQLite.rusp_sq_wturn(lock, t)
+      end
+      if r != 1
+        raise WriteBusy.new("waiting for the writers' queue: park this request") if park >= 0
+        SQLite.rusp_sq_wwait(lock, t)
+      end
+      $rusp_park_ticket = -1
+      true
+    end
+
     # A write of this request committed (nothing to park after it).
     def self.wrote!
       @@wrote = true
@@ -269,7 +309,9 @@ module Rusp
         if DB.kind > 0
           # PostgreSQL / MySQL: the adapter runs the statement and buffers
           # its rows in the same Statement class the loop below reads
-          r = DB.remote
+          # (a parked request's read may go to another of the worker's
+          # connections: DB.remote_read)
+          r = @@depth == 0 && DB::POOL_SIZE > 1 && Rusp.parking? && sql.start_with?("SELECT") ? DB.remote_read : DB.remote
           st = r.prepare(sql)
           st.busy = true
           begin
@@ -279,7 +321,11 @@ module Rusp
               # the server went away: a read outside a transaction is
               # simply sent again on a new connection
               raise unless DB.retryable?(sql)
-              DB.disconnect_remote
+              if r.equal?(DB.remote)
+                DB.disconnect_remote
+              else
+                DB.drop_pooled(r)
+              end
               r = DB.remote
               st = r.prepare(sql)
               st.busy = true
@@ -422,23 +468,40 @@ module Rusp
       synchronize do
         slot = DB.slot_index # (several databases: statements in the block may route elsewhere)
         c = DB.kind > 0 ? nil : conn
-        DB.remote if DB.kind > 0 && @@depth == 0
+        # (a transaction on a server database first waits, parked, for the
+        # other requests' queries in flight on the connection: RemoteBase#park_drain)
+        DB.remote.park_drain if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
         # (one database: with several, statements of a batch could route to
         # another connection than the one its COMMIT goes to)
-        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && !$rusp_multi_db && DB.write_queue?
+        @@batch_txns += 1 if @@depth == 0
+        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && (@@batch_heavy || @@batch_open) && !$rusp_multi_db && DB.batchable?
         if @@depth == 0 && !c.nil?
-          # A write the event loop can park waits for SQLite's lock there
-          # (DB.parkable?), serving its other connections, not on the queue.
+          # A write the event loop can park (DB.parkable?) waits for its
+          # turn on the writers' queue and for SQLite's lock parked, the
+          # loop serving its other connections meanwhile (DB.park_turn).
           w = DB.park_wait
-          return DB.transaction_body(c, 0, block, true, slot, w) if w != -1
+          if w != -1
+            return DB.transaction_body(c, 0, block, true, slot, w) unless DB.write_queue?
+            # its turn on the writers' queue first, parked until it comes
+            locked = DB.park_turn(w)
+            lock = DB.path + "-wlock"
+            committed = false
+            result = nil
+            begin
+              result = DB.transaction_body(c, 0, block, false, slot, w)
+              committed = true
+            ensure
+              SQLite.rusp_sq_wlock(lock, 0) if locked
+            end
+            run_commit_callbacks if committed
+            return result
+          end
         end
         if @@depth == 0 && !c.nil? && DB.write_queue?
-          # SQLite has one writer at a time. Writers of every worker queue
-          # on an advisory lock beside the database (flock: the kernel wakes
-          # the next one when the lock is released) instead of polling the
-          # database lock in the busy handler, whose sleeps (25 us, doubling)
-          # outlast a short transaction many times over.
+          # RUSP_WRITE_QUEUE=1: writers of every worker queue in arrival
+          # order on a ticket lock beside the database (rusp_sq_wlock)
+          # instead of competing for SQLite's lock in its busy handler.
           # (After-commit callbacks run once the lock is free again.)
           lock = DB.path + "-wlock"
           locked = SQLite.rusp_sq_wlock(lock, 1) == 0
@@ -458,21 +521,36 @@ module Rusp
     end
 
     # A database file on disk (not :memory: or a URI), opened for writing:
-    # its writers queue on DB.path + "-wlock" (RUSP_WRITE_QUEUE=0 turns it off).
-    def self.write_queue?
+    # group commit can apply to it (RUSP_WRITE_BATCH=1, in the loop).
+    def self.batchable?
       p = DB.path
-      return false if p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?
-      ENV["RUSP_WRITE_QUEUE"] != "0"
+      !(p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?)
     end
 
-    # ---- group commit (on by default; RUSP_WRITE_BATCH=0 turns it off) --
+    # Do its writers queue in arrival order on DB.path + "-wlock"? Only with
+    # RUSP_WRITE_QUEUE=1. By default they compete for SQLite's own lock in
+    # its busy handler: a FIFO hand-off waits for the next writer in line to
+    # be scheduled, and with the machine busy the lock sat idle between
+    # writers -- the CRUD mix ran 4.0k req/s with the queue against 21.2k
+    # without it, a chat app posting messages 0.5k against 1.5k at 256
+    # clients (load 120-200).
+    def self.write_queue?
+      batchable? && ENV["RUSP_WRITE_QUEUE"] == "1"
+    end
+
+    # ---- group commit (opt-in: RUSP_WRITE_BATCH=1) ----------------------
+    # Off by default: on a busy machine a batch, which holds SQLite's write
+    # lock to the end of the pass, left the lock idle between batches while
+    # the other workers slept in the busy handler -- a write-heavy posting
+    # benchmark at load 160-200 ran 685-831 req/s with it against
+    # 1,074-1,235 without (docs/performance-data.md).
     # The transactions an event loop runs in one pass over its ready
     # connections share one SQLite transaction: the first takes the writers'
     # lock and BEGINs, each runs in a savepoint of it (a failure undoes only
     # its own), and the loop COMMITs at the end of the pass, before it sends
     # any response written meanwhile (EventLoop#batch_release). One commit
     # writes a page the pass's transactions share (the table's last leaf,
-    # the room, the full-text segment) once instead of once each, and the
+    # a shared parent row, the full-text segment) once instead of once each, and the
     # lock changes hands once per pass. After-commit callbacks wait for the
     # real commit; if it fails, the pass's held connections are closed
     # unanswered. At most RUSP_WRITE_BATCH_MAX (64) transactions per commit.
@@ -481,6 +559,17 @@ module Rusp
     @@batch_count = 0
     @@batch_failed = false
     @@batch_max = 0
+    # Group commit is for write-heavy load: a batch holds SQLite's write
+    # lock to the end of the pass, and the other workers' writers wait for
+    # it while the pass also answers its reads. Over each window of
+    # BATCH_WINDOW requests this worker counts its transactions; a pass
+    # batches only when, in the last window, at least half the requests
+    # ran one (a chat app posting: every request; the CRUD mix's 15% writes:
+    # never, so its writers hold the lock only for their own transaction).
+    BATCH_WINDOW = 32
+    @@batch_reqs = 0
+    @@batch_txns = 0
+    @@batch_heavy = false
     @@batch_must_commit = false # a record with after_commit callbacks joined the batch
 
     def self.batch_open?
@@ -494,9 +583,31 @@ module Rusp
           @@batch_max = m > 0 ? m : 64
         end
         lock = DB.path + "-wlock"
-        @@batch_locked = SQLite.rusp_sq_wlock(lock, 1) == 0
+        park = DB.park_wait
+        if park != -1
+          # The request opening the batch can be parked (DB.parkable?): it
+          # waits for its turn on the writers' queue parked (DB.park_turn),
+          # then for SQLite's lock in the busy handler only as long as the
+          # loop allows; while either is taken nothing has been written,
+          # and the request unwinds and runs again (as the parkable path
+          # of DB.transaction).
+          @@batch_locked = DB.write_queue? && DB.park_turn(park)
+          c.busy_wait_ms(park < 0 ? 0 : park)
+          begin
+            c.exec_cached("BEGIN IMMEDIATE")
+          rescue BusyError => e
+            SQLite.rusp_sq_wlock(lock, 0) if @@batch_locked
+            @@batch_locked = false
+            raise e if park < 0 # (the loop's last attempt)
+            raise WriteBusy.new("the database is locked: park this request")
+          ensure
+            c.busy_wait_ms(-1)
+          end
+        else
+          @@batch_locked = DB.write_queue? && SQLite.rusp_sq_wlock(lock, 1) == 0
+        end
         begin
-          DB.exec_on(c, "BEGIN IMMEDIATE")
+          DB.exec_on(c, "BEGIN IMMEDIATE") if park == -1
         rescue StandardError => e
           SQLite.rusp_sq_wlock(lock, 0) if @@batch_locked
           @@batch_locked = false

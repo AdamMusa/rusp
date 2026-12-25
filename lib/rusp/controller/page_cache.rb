@@ -27,7 +27,7 @@
 # token is sent but not kept: it belongs to one viewer, whatever the key.
 #
 # The gzip form is made once per entry and sent to clients that accept it.
-# Memory is bounded (RUSP_PAGE_CACHE_MB, default 64 MiB per process; 0
+# Memory is bounded (RUSP_PAGE_CACHE_MB, default 16 MiB per process; 0
 # turns the cache off): the oldest entries go first.
 module Rusp
   class PageEntry
@@ -54,13 +54,14 @@ module Rusp
     ENTRIES = {} #: Hash[String, Rusp::PageEntry]
     $rusp_page_cache_bytes = 0
     $rusp_page_cache_budget = -1
+    $rusp_page_cache_version = 0 # the version of every entry
 
     #: () -> Integer
     def self.budget
       b = $rusp_page_cache_budget
       return b if b >= 0
       e = ENV["RUSP_PAGE_CACHE_MB"].to_s
-      b = e.empty? ? 64 * 1024 * 1024 : e.to_i * 1024 * 1024
+      b = e.empty? ? 16 * 1024 * 1024 : e.to_i * 1024 * 1024
       $rusp_page_cache_budget = b
       b
     end
@@ -75,8 +76,17 @@ module Rusp
       ENTRIES[key]
     end
 
+    # Every entry is stored under the version current when it was stored,
+    # so once the database has moved on none of them can be served again:
+    # they go as soon as an entry of a newer version comes in (a busy
+    # writer otherwise filled the whole budget with dead pages in every
+    # worker: a chat app's message posting, docs/performance-memory.md).
     #: (String, Rusp::PageEntry) -> void
     def self.store(key, entry)
+      if entry.version != $rusp_page_cache_version
+        PageCache.clear unless ENTRIES.empty?
+        $rusp_page_cache_version = entry.version
+      end
       old = ENTRIES[key]
       $rusp_page_cache_bytes -= old.bytes if old
       ENTRIES.delete(key) if old

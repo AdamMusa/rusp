@@ -406,6 +406,69 @@ The interleaved spawn-to-response probe against Rust, C and Go (`sp2.sh`)
 and the first request after an idle spell with `RUSP_MIN_WORKERS=0`
 (`firstreq.rb`) were queued behind other jobs and did not run in this round.
 
+### 9. Round 3: SQLite without unused APIs; no search-index setup without a searchable model
+
+* `vendor/sqlite/build.sh` adds `SQLITE_OMIT_AUTHORIZATION`, `_COMPLETE`,
+  `_GET_TABLE`, `_TRACE`, `_UTF16`, `_DESERIALIZE`, `_TCL_VARIABLE`,
+  `SQLITE_UNTESTABLE` and `SQLITE_MAX_MMAP_SIZE=0`, plus `_INCRBLOB` in
+  the archive without FTS5 (FTS5 itself uses the blob API). None of them
+  changes the SQL grammar (the grammar-changing `OMIT_*` options need
+  SQLite's canonical sources, not the amalgamation), and Rusp calls none of
+  those APIs. UTF-16 databases can no longer be opened; Rusp creates UTF-8
+  ones. Page app 7,126,056 -> 7,109,480 bytes (-16.6 KB).
+* `RUSP_SEARCH`: when no app file declares a searchable model (the same
+  test that picks SQLite without FTS5), `rusp build` passes
+  `-D RUSP_SEARCH=false`. `Record.ensure_search_indexes!` and
+  `ensure_search_ready` then return at once, and the per-model index
+  setup is not compiled. Page 7,109,480 -> **7,026,904** (-82.6 KB); CRUD
+  7,142,584 -> **7,043,336**.
+
+What is left in the page app's text (5.8 MB, from a link map):
+* SQLite: 0.9 MB.
+* Spinel's runtime cold paths: ~0.6 MB.
+* The app and Rusp: 3.8 MB. Of that:
+  * the record layer: ~1.4 MB, of which ~60 KB per model class are
+    per-subclass copies of class methods (`load_rows_with` and the like);
+  * migrations, the table builder and the `db:` commands: ~250 KB.
+    Every app binary carries them because `bin/<app> db:migrate` (and
+    rollback, seed, schema dump) is a command of the app itself;
+  * polymorphic dispatchers: 223 KB.
+
+Moving the `db:` commands into a separate tasks binary would take
+~250 KB out of every server binary; that is a feature decision, proposed
+rather than done.
+
+**Measured in round 3 under bench/lock.sh, on a heavily loaded machine.**
+The load average was 165-245 while the lock was held, because builds and
+suites run outside the lock. Absolute times are inflated; the
+comparisons were interleaved in one run.
+
+Spawn to first response (ms, median of 7 starts, two passes, master 8d470b0):
+
+| | Rusp | Rust | C | Go |
+|---|--:|--:|--:|--:|
+| hello | 9.0 / 9.7 | 5.4 / 6.0 | 6.2 / 8.0 | 10.4 / 10.2 |
+| page | 11.1 / 10.7 | 6.5 / 5.7 | 10.8 / 11.1 | 14.4 / 13.0 |
+| CRUD | 11.7 / 12.1 | 5.9 / 7.6 | 9.6 / 10.3 | 15.7 / 16.7 |
+
+First request after an idle spell (`firstreq2.rb`: `RUSP_WORKER_IDLE_S=1`,
+4 s of quiet before each of 30 requests, footprint of the group just
+before). With `RUSP_MIN_WORKERS=0`, the request finds only the master and
+waits for a worker to fork. The default keeps worker 0.
+
+| | idle footprint, min 0 / default | first request p50, min 0 / default | p99, min 0 / default |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.1 MB | 3.36 / 0.53 ms | 28.7 / 3.1 ms |
+| page | 2.5 / 5.1 MB | 5.80 / 0.77 ms | 324 / 3.6 ms |
+| CRUD | 3.1 / 5.2 MB | 5.37 / 0.63 ms | 233 / 1.4 ms |
+
+The fork costs 2.8 ms (hello) to 5 ms (page, CRUD) at the median on this
+machine. An earlier run on a less loaded machine, outside the lock, gave
+CRUD +2.9 ms. Under contention the p99 runs to hundreds of milliseconds:
+the new worker faults its pages in and opens SQLite while competing for
+the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
+to checkpoint the WAL.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
@@ -522,6 +585,210 @@ top-level code and boot, ~0.6 ms from boot to listen, 0.5-2 ms the fork of
 the first worker (depending on the machine's load) and ~0.5 ms that
 worker's setup before it accepts.
 
+## Peak memory under load (round 3)
+
+Campfire (`bench/campfire/compare.rb`, 4 workers) was the worst case: the
+1,000-client WebSocket fan-out peaked at 2.6 GB against 108-143 MB for the
+Go and Rust ports, and posting at 582 MB against Elixir's 117 MB.
+
+### What grew
+
+* **Fan-out: a copy of every broadcast frame per slow socket.** A broadcast
+  is one frame that idle sockets share, but a socket still writing earlier
+  frames had the new one appended to a buffer of its own. Four closed-loop
+  posters produce frames faster than a thousand clients on the same
+  machine read them, so every socket queued copies up to `WS_MAX_QUEUE`
+  (8 MB). `heap` on a worker at the peak (a re-signed, debuggable copy of
+  the binary): 50 blocks of 2,992 KB -- one per socket of that worker --
+  whose bytes were `RoomMessagesChannel` "append" frames, plus their
+  growth chains (16, 24, 48, 96, 192 KB blocks, each step a fresh block;
+  Spinel retires a grown String's old payload until the next full mark).
+  Freed, they stayed: macOS keeps the pages (`Malloc Small (empty)`, 215 MB
+  resident in one worker).
+* **Posting: caches full of dead pages.** `Rusp::PageCache` kept up to
+  64 MiB a process, entries keyed by `DB.version`; every post moves the
+  version, so after a burst of posts each worker held 64 MiB of pages that
+  could never be served again. Campfire's per-worker message fragment
+  cache allowed 32 MB more.
+
+### Changes
+
+1. **Broadcast frames are queued by reference** (`Connection#q`,
+   `EventLoop#ws_flush_queue`). A frame for a socket that is already
+   writing goes into its queue as the same frozen String every other
+   socket holds; bytes of the socket's own (a `transmit`, a confirmation)
+   go into one own buffer at the end of the queue. The writer gathers the
+   rest of `out` and the queued frames into one loop-wide buffer, up to
+   64 KB, for each write. A socket's queue now costs 8 bytes a frame, and
+   the frames once.
+2. **Backpressure on broadcasting requests** (`bp_hold`, `bp_update`).
+   When a loop's WebSockets have more than `RUSP_WS_BACKLOG_KB` (4096)
+   queued (at most 256 KB counted per socket; one that has written
+   nothing for 10 s counts no more), the loop sets its flag in the hub and
+   the answer of any request that broadcast to a backlogged worker is held
+   with its broadcasts -- also a whole group commit's answers -- until the
+   sockets are back under a quarter of it. Reads and requests that
+   broadcast nothing are never held, nothing is dropped, and answers still
+   precede their broadcasts. A worker that is behind also drains the hub
+   one ring-load a pass instead of sixteen, so the backlog stays in the
+   rings (whose writers are then held, `bp_hub_behind`) rather than in its
+   sockets' queues.
+3. **PageCache drops a version's entries when a newer one is stored**
+   (every entry has the version current when it was stored, so once the
+   database moved none can be served), and holds 16 MiB a process by
+   default instead of 64 (`RUSP_PAGE_CACHE_MB`). (The measured build also
+   capped Campfire's own fragment cache at 4 MB a worker; that is the app's
+   code, not the framework's, and was taken back out afterwards: the app
+   allows its fragments 32 MB a worker.)
+4. **Pages render into the loop's scratch buffer** (`render_template_into`),
+   as `render json:` already did: one page-sized String less per request
+   (the layout's output), copied into the output buffer and reused.
+   `Response#body` still hands a String of its own to anything that reads
+   it (PageCache, gzip).
+5. **A quiet loop drops its grown buffers** (output, scratch, the WebSocket
+   buffer pool) before the collection that follows a burst.
+6. **`RUSP_GC_BUSY_KB`**: the collector's floor while a loop is answering
+   requests, back to the runtime's own after a quiet second
+   (`rusp_gc_floor_kb` sets Spinel's `sp_gc_threshold_init`). Off by default;
+   see the A/B below.
+
+### Results
+
+One locked session on 2026-12-25 (09:19-09:48 EST, load average 40-50,
+other agents building): `bench/campfire/compare.rb` with master 4a06855
+(`rusp`) and this branch (`ruspnew`, a second start script pointing at the
+other binary) interleaved with the Go, Rust and Elixir ports, 3 rounds,
+every response and write validated; then `afterload.rb` (page: `/rooms/1`
+and its JSON at 64 connections, 1 and 16 pipelined; CRUD: `crudload` at 64
+for 5 s), 3 rounds interleaved with the Rust servers. Peak RSS is summed
+over the process group (Campfire: master, 4 workers, job runner); footprint
+(fp) as above.
+
+**Campfire, posting** (`post_message`, 256 clients, 8 s):
+
+| | req/s | p99 ms | CPU ms/req | peak RSS MiB |
+|---|--:|--:|--:|--:|
+| Rusp master | 2,558 | 231 | 0.286 | 554 |
+| **Rusp, this round** | **2,497** | **189** | 0.293 | **196** |
+| Go | 1,269 | 905 | 1.192 | 164 |
+| Rust | 680 | 441 | 1.269 | 123 |
+| Elixir | 169 | 1,834 | 5.332 | 237 |
+
+**Campfire, 1,000-client WebSocket fan-out** (30 paced posts, then 4
+closed-loop posters for 8 s; every post delivered to every client):
+
+| | delivered msgs/s | paced p50 / p99 ms | CPU µs/delivery | connected RSS MiB | peak RSS MiB |
+|---|--:|--:|--:|--:|--:|
+| Rusp master | 83 | 13.1 / 21.6 | 8.46 | 74 | 2,182 (1,329 and 2,181; one round failed) |
+| **Rusp, this round** | **149** | **12.0 / 17.2** | **5.65** | 74 | **123** (100-123) |
+| Go | 63 | 21.3 / 57.1 | 24.78 | 104 | 143 |
+| Rust | -- | -- | -- | -- | (all 3 rounds failed: 174-929 subscriptions refused) |
+| Elixir | 13 | 65.4 / 247.6 | 92.18 | 293 | 320 |
+
+Here the queue by reference did the work: with frames no longer copied the
+writes kept up, and a diagnostic build logging the backpressure state
+(smoke runs, not locked) never saw a worker reach the 4 MB mark. The
+backpressure is what bounds a client that really cannot keep up: a probe
+(200 subscribers reading through one Ruby thread, 4 closed-loop HTTP
+posters, 4 workers) peaked at 1,505 MB on 99ffe80, 46 MB with the
+backpressure alone and 27 MB with the queue by reference too, every post
+delivered to every client in order.
+
+**Page and CRUD right after load** (footprint MB, 9 processes for Rusp):
+
+| | p16 `/rooms/1` req/s | p99 ms | peak fp | fp after load | fp 15 s later |
+|---|--:|--:|--:|--:|--:|
+| Page, Rusp master | 48,836-55,977 | 137-155 | 57.6-58.3 | 57.7-58.3 | 9.7-9.9 |
+| **Page, this round** | 39,137-56,153 | 141-250 | **53.2-55.9** | **53.2-55.9** | 9.7-9.8 |
+| Page, Rust | 24,048-38,437 | 110-244 | 6.0-6.7 | 5.7-5.8 | |
+| | crud req/s | p99 ms | | | |
+| CRUD, Rusp master | 8,180-8,475 | 33-72 | 45.7-47.4 | 45.8-47.4 | 5.8-11.1 |
+| **CRUD, this round** | 7,269-9,357 | 38-105 | **44.5-46.8** | **44.6-46.9** | 5.9-11.3 |
+| CRUD, Rust | 23,767-31,642 | 12-21 | 7.5-7.8 | 6.6-6.7 | |
+
+(The CRUD rate of both Rusp builds is a third of what 99ffe80 answered on
+the same harness that morning, 17,135-29,471 req/s: something on master
+between 99ffe80 and 4a06855, not in this round. Campfire's room page on
+4a06855 also renders on every request in a smoke run, 5,000 req/s at
+0.55 ms CPU, against 32,000 for a build of 99ffe80.)
+
+**WebSocket micro-benchmark** (`examples/wsbench`, `wsload`, two rounds;
+99ffe80 against this branch): echo at 64 connections 26,353-28,207 ->
+30,783-32,103 msg/s; fan-out to 1,000 subscribers 325,622-325,916 ->
+223,198-325,621 msg/s (one of the two runs slower) at 32.3-32.8 -> 18.8-22.8
+MB peak footprint; 5,000 held sockets 35.5-39.3 -> 20.9-27.8 MB.
+
+**`RUSP_GC_BUSY_KB`** (CRUD, one start each): 0 -> 8,521 req/s, 44.2 MB
+peak footprint; 1024 -> 8,240, 50.3 MB; 4096 -> 8,733, 85.7 MB. More
+memory, no measurable speed: left off by default (the setting stays for an
+app that measures otherwise).
+
+### Threads instead of processes: not the default
+
+The question was whether one process with N event-loop threads
+(`require "rusp/server/threads"`, `RUSP_WORKERS=1 RUSP_THREADS=8`) should
+replace the process per core, for its memory (one heap, one allocator,
+one floor instead of eight). Measured through `bench/lock.sh` on
+2026-12-25 (load average 6-13), 99ffe80, three starts each, `afterload.rb`
+(64 connections; hello `/users/42`, the page app `/rooms/1` and its JSON,
+each 1 and 16 pipelined):
+
+| | processes (default) | threads (1 x 8) |
+|---|--:|--:|
+| hello x1: req/s, p99 | 100,800-102,960, 1.5 ms | 74,573-76,231, 4.1-8.7 ms |
+| hello x16: req/s, p99 | 1,396,186-1,422,712, 2.5-4.6 ms | 487,292-549,607, 7.6-12.6 ms |
+| hello: peak footprint, right after load | 18.2-18.6 MB, 11.8-14.4 MB | 33.8-34.9 MB, the same |
+| hello: 15 s later | 4.6-4.7 MB | 33.8-34.7 MB |
+| page `/rooms/1` x16: req/s, p99 | 93,553-117,962, 34-48 ms | 24,116-31,658, 74-198 ms |
+| page: errors in 16 s of load | 0 | 325-457 |
+| page: peak footprint | 57.2-60.1 MB | 58.2-62.0 MB |
+
+Threads lose on every row: a third of the requests a second, two to four
+times the p99, and no memory won -- the threaded runtime keeps a larger
+heap per process than eight single-threaded workers keep together, and
+nothing hands it back (recycling and on-demand workers are per process).
+The page app also failed requests under threads. Why:
+
+* **Spinel's threaded runtime costs per operation, on one thread.** A
+  minimal repro (`work.rb`: build a small response String, a Hash and an
+  Array per "request", 5 million times), the same code linked with and
+  without `Thread`: 144-146 ns/op single-threaded, 230 ns/op on the
+  threaded runtime with one thread (1.58x), 452 ns per op per thread with
+  4 threads and 922-930 ns with 8 -- 8.7 million ops/s with 8 cores
+  against 6.9 million with one. A profile of the one-thread case puts 29%
+  of its samples in the collector's stop-the-world handshake (a
+  `pthread_cond_broadcast` to wake every idle helper worker, kqueue kicks,
+  the sweep handed to workers) against 16% of collection in the
+  single-threaded build, and 10% in `_tlv_get_addr`: on macOS every
+  thread-local access (`SP_TLS`: the GC root stack each frame pushes, the
+  string caches, the allocation pools) is a call through a TLV
+  descriptor, whatever `-ftls-model=initial-exec` asks. Proposed to
+  Spinel (not applied; Spinel is pinned): load the thread-local block's
+  address once per function (or keep it in a register-pinned context
+  argument) instead of per access; skip the broadcast to workers that are
+  idle outside the world (they are already counted parked); and give each
+  worker its own young generation, collected without stopping the others,
+  so that eight loops do not stop each other on every minor cycle.
+* **Rusp's shared state is per process.** The broadcast path delivers
+  through `$rusp_loop`, which is loop 0: a broadcast reaches only the
+  subscribers on the first loop, from whichever thread made it (a data
+  race on loop 0's tables); the deferred-broadcast lists, `$rusp_in_pass`,
+  `PageCache::ENTRIES` and the view caches are globals every loop writes
+  without a lock (Spinel's containers are not thread-safe); SQLite is
+  built with `SQLITE_THREADSAFE=0`, so the one connection is shared under
+  `Rusp.synchronize`, serializing every query; elastic workers, recycling
+  and on-demand workers are off with threads. Each is fixable (per-loop
+  broadcast inboxes and deferred lists, a connection per loop with
+  `THREADSAFE=2`, per-loop caches), but none would recover the runtime's
+  1.6-3x.
+* **Crash isolation.** A fault in one loop takes the process and all its
+  connections; with processes it takes one core's share.
+
+Kept: one single-threaded worker process per core, the supervisor
+restarting any that dies. `lib/rusp/server/threads.rb` stays opt-in (for
+apps that must share in-process state); a loop that returned because the
+server is stopping is no longer restarted at shutdown.
+
 ## Tried and not kept
 * **SQLite built with `-Os`** (footprint round 2): 0.31 MB smaller page
   binary, but +3-5% CPU per page request in an interleaved A/B (p=1 HTML
@@ -543,7 +810,8 @@ worker's setup before it accepts.
   req/s against 957k, and the idle footprint was *higher* (27.9 MB against
   17.3: per-thread stacks and allocator caches); 2 workers x 4 threads,
   41.9 MB idle. A database app would also serialize every SQLite call on
-  the worker's one connection. Not a substitute for processes.
+  the worker's one connection. Not a substitute for processes (measured
+  again in round 3: "Threads instead of processes" above).
 * **Capping a connection's pending output** (`MAX_PENDING_OUT` 1 MB → 64 /
   32 / 16 KB, so pipelined responses are written as they accumulate): no
   memory gained (peak 235 MB against 217) and +6–14% CPU per request.
@@ -597,6 +865,29 @@ worker's setup before it accepts.
   same kind of compile-time constant at their call sites.
 
 ## What is left, and why
+
+**Round 3 (memory under load).** The fan-out is now below every port that
+completed it (123 MiB against Go's 143), at more than twice Go's delivery
+rate. What is still above the best competitor:
+
+* **Posting, 196 MiB against Rust's 123** (Go 164, Elixir 237), at 3.7x
+  Rust's posts a second. Six processes each carry their own floor, text
+  pages counted once per process by RSS, SQLite page cache and allocator
+  high-water mark; in a posting worker `heap` found 10.5 MB live and twice
+  that resident in `Malloc Small`, freed blocks macOS keeps. The levers
+  left are fewer processes while the load allows (on-demand workers,
+  which Campfire's start script turns off) and allocations that reuse
+  buffers instead of freeing them.
+* **Page and CRUD right after load, ~45-56 MB against Rust's 6-7.** Eight
+  workers that each served the burst, each ~5-7 MB (a 2.2 MB floor, its
+  slab, ~3-4 MB of allocator blocks). Threads would make it one process,
+  but cost two thirds of the throughput and kept more memory (see
+  "Threads instead of processes"); 15 s later recycling brings it to
+  ~6-10 MB.
+* The Spinel proposals above (thread-local access on macOS, a
+  stop-the-world handshake only with running workers, per-worker young
+  generations) are what would make the threaded model worth measuring
+  again.
 
 **Round 2 (on-demand workers).** An idle Rusp server is now two processes,
 and the per-process cost is what is left: ~2.1 MB of footprint and ~3 MB of
