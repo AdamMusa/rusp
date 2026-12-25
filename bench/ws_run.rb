@@ -1,4 +1,4 @@
-# WebSocket benchmark: the same Action Cable-protocol workload against
+# WebSocket benchmark: the same actioncable-v1-json workload against
 # Rusp, hand-written C, Go (gorilla/websocket), Rust (tokio-tungstenite),
 # Bun (built-in, uWebSockets), Node (ws) and Phoenix (Bandit + PubSub). Writes bench/ws_results.md.
 #

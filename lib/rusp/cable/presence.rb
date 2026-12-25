@@ -1,4 +1,4 @@
-# Presence (Phoenix Presence): who is connected to a stream, consistent
+# Presence: who is connected to a stream, consistent
 # across every worker process.
 #
 #   class RoomChannel < Rusp::Channel
@@ -86,7 +86,7 @@ module Rusp
     end
 
     # Replaces this process's metas for key on stream: one diff that
-    # leaves the old metas and joins the new one (as Phoenix does).
+    # leaves the old metas and joins the new one.
     def self.update(stream, key, meta = {})
       s = stream.to_s
       k = key.to_s
