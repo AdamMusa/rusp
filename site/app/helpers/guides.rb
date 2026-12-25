@@ -134,9 +134,6 @@ module Guides
     Guide.new("integrations", "Integrations", "Operations",
               "Storage services, mail providers, Redis and how integrations are built.",
               ["integrations.md"]),
-    Guide.new("benchmarks", "Benchmarks", "Reference",
-              "How Rusp is measured: workloads, method, fairness and how to read the numbers.",
-              ["benchmarks.md"]),
     Guide.new("contributing", "Contributing", "Reference",
               "Working on Rusp itself, reporting vulnerabilities, the license.",
               ["README.md#Contributing", "README.md#Security Vulnerabilities", "README.md#License"])

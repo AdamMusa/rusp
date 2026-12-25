@@ -152,7 +152,7 @@ class SiteTest < Minitest::Test
       assert_equal "200", r.code, slug
       assert_match(/<article class="prose">\s*<h1 id=/, r.body, slug)
     end
-    assert_equal 21, SLUGS.size
+    assert_equal 20, SLUGS.size
     assert_equal %w[introduction coming-from-rails getting-started], SLUGS.first(3)
   end
 
@@ -181,6 +181,15 @@ class SiteTest < Minitest::Test
       refute_nil body, p["url"]
       p["headings"].each { |_t, id| assert_includes Links.ids(body), id, "#{p["url"]}##{id}" }
     end
+  end
+
+  # The Benchmarks page is not on the site (docs/benchmarks.md stays in
+  # the repository): no page, no link to one, nothing in the search index.
+  def test_no_benchmarks_page
+    assert_equal "404", get("/guides/benchmarks").code
+    refute_includes SLUGS, "benchmarks"
+    CRAWL.each { |path, body| refute_includes body.to_s, "/guides/benchmarks", path }
+    refute_includes get("/search.json").body, "Benchmarks"
   end
 
   def test_not_found
