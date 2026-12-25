@@ -34,7 +34,7 @@ module Facet
     #: () -> Facet::Redis
     def self.client
       c = @@client
-      return c if !c.nil? && c.pid == Native.facet_getpid
+      return c if !c.nil? && c.owner_pid == Native.facet_getpid
       url = ENV["FACET_RATE_LIMIT_REDIS_URL"].to_s
       url = ENV["REDIS_URL"].to_s if url.empty?
       t = (ENV["FACET_RATE_LIMIT_REDIS_TIMEOUT"] || "0.25").to_f

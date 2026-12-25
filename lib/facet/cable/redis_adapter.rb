@@ -74,7 +74,7 @@ module Facet
     #: () -> Facet::Redis
     def self.publisher
       c = @@pub
-      return c if !c.nil? && c.pid == Native.facet_getpid
+      return c if !c.nil? && c.owner_pid == Native.facet_getpid
       c = ENV["FACET_CABLE_REDIS_URL"].to_s.empty? ? Facet.redis : Redis.new(CableRedis.url)
       @@pub = c
       c
@@ -104,7 +104,7 @@ module Facet
     #: () -> Facet::Redis
     def self.subscriber
       s = @@sub
-      if s.nil? || s.pid != Native.facet_getpid
+      if s.nil? || s.owner_pid != Native.facet_getpid
         t = (ENV["FACET_CABLE_REDIS_CONNECT_TIMEOUT"] || "0.25").to_f
         s = Redis.new(CableRedis.url, timeout: t > 0 ? t : 0.25, protocol: 2)
         @@sub = s

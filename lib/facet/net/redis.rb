@@ -313,7 +313,7 @@ module Facet
     attr_reader :host #: String
     attr_reader :port #: Integer
     attr_reader :db #: Integer
-    attr_reader :pid #: Integer
+    attr_reader :owner_pid #: Integer
     attr_reader :protocol #: Integer
 
     #: (?String, ?timeout: Float, ?protocol: Integer) -> void
@@ -345,7 +345,7 @@ module Facet
       @sock = nil
       @conn = nil
       @parser = Parser.new
-      @pid = Native.facet_getpid
+      @owner_pid = Native.facet_getpid
     end
 
     # %XX in a URL's userinfo.
@@ -521,12 +521,12 @@ module Facet
     # command is sent, so a restart costs a reconnect, not an error).
     #: () -> void
     def ensure_connected
-      if @pid != Native.facet_getpid
+      if @owner_pid != Native.facet_getpid
         # a forked child must not share its parent's socket
         @sock = nil
         @conn = nil
         @parser.reset
-        @pid = Native.facet_getpid
+        @owner_pid = Native.facet_getpid
       end
       close if stale?
       connect if @sock.nil?
@@ -732,7 +732,7 @@ module Facet
   #: () -> Facet::Redis
   def self.redis
     r = @@facet_redis
-    return r if !r.nil? && r.pid == Native.facet_getpid
+    return r if !r.nil? && r.owner_pid == Native.facet_getpid
     r = Redis.new("")
     @@facet_redis = r
     r

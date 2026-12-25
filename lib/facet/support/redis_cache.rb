@@ -50,7 +50,7 @@ module Facet
     #: () -> Facet::Redis
     def client
       c = @client
-      return c if !c.nil? && c.pid == Native.facet_getpid
+      return c if !c.nil? && c.owner_pid == Native.facet_getpid
       url = ENV["FACET_CACHE_REDIS_URL"].to_s
       c = url.empty? ? Facet.redis : Redis.new(url)
       @client = c
