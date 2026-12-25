@@ -59,7 +59,8 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Turbo / Hotwire | yes | Livewire | LiveView | present | vendored Turbo 8, streams over Facet's cable |
 | Components with slots | ViewComponent (gem) | Blade components | function components | present | |
 | Live components | no | Livewire | LiveView | present | full-HTML diff morphed by the client |
-| Asset pipeline (fingerprinting, JavaScript) | Propshaft + importmap | Vite | esbuild | present | fingerprinted, embedded in the binary; JavaScript through import maps (`config/importmap.rb`, `javascript_importmap_tags`, modulepreload), Rails 8's default; no bundler, as in Rails 8 |
+| Asset pipeline (fingerprinting, JavaScript) | Propshaft + importmap | Vite | esbuild | present | fingerprinted, embedded in the binary; import maps (`config/importmap.rb`, `javascript_importmap_tags`), Rails 8's default; or a Vite frontend built once by `facet build` and embedded (hashed, immutable, gzip), `vite_javascript_tag` & co. (docs/views-and-frontend.md#javascript-frameworks) |
+| JavaScript frameworks: SPA, Inertia, dev server *new* | vite_ruby, inertia-rails (gems) | Vite, Inertia | esbuild (no Inertia) | present | React/Vue/Svelte through Vite with no Node at run time; `spa "/app"`; `render inertia:` (the Inertia protocol for the official adapters); `facet server` runs Vite's dev server (HMR); no Inertia SSR |
 | Fragment caching | `cache` | `@cache` (pkg) | no | present | |
 
 ## Active Record / data layer
@@ -181,6 +182,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | CSP | yes | package | plug | present | `Facet.content_security_policy` |
 | Secure headers | yes | middleware | `put_secure_browser_headers` | present | |
 | Encrypted credentials | yes | `.env` encrypt | runtime config | present | Rails' file format |
+| Per-environment configuration *new* | `config/environments/*.rb` | `.env` + `config/*.php` | `config/{dev,test,prod,runtime}.exs` | present | `config/environments/*.rb` compiled in, picked by FACET_ENV; `Facet.configure`, `Facet.env.production?`; env vars > config files > defaults; `bin/<app> config` |
 | Host authorization | yes | `TrustHosts` | `check_origin` | present | |
 
 ## Operations

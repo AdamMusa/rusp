@@ -234,15 +234,16 @@ its `_id`. Keys a factory does not declare go through
 | `facet generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
 | `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |
+| `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `facet build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Facet.run` |
-| `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it |
+| `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-facet-server)) |
 | `facet test` | above |
 | `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
 | `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
+| `facet config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
@@ -452,5 +453,92 @@ Only apps with credentials load `facet/credentials`.
   `{"status":"ok","checks":{"database":{"status":"ok","ms":0},"cache":{...}}}`
   (never the error text). Apps that declare no probe compile none of this.
 * `.env` in the working directory is loaded at boot when `FACET_ENV` is
-  unset or `development` (never in production), without overriding
-  variables already set. `FACET_DOTENV=0` disables it.
+  `development` (never in production; a release binary with `FACET_ENV`
+  unset runs as production), without overriding variables already set,
+  and before the environment's config file. `FACET_DOTENV=0` disables it.
+
+## Environments and configuration
+
+`facet new` writes `config/environments/development.rb`, `test.rb` and
+`production.rb` (add any other: `staging.rb`). `facet build` compiles all
+of them into the binary; at boot the one named by `FACET_ENV` runs,
+before Facet itself loads:
+
+| Build | `FACET_ENV` unset means |
+|---|---|
+| `facet build` (release, `bin/<app>`), `facet build APP.rb` | `production` |
+| `facet server`, `facet runner`, `facet routes`, the `db:` tasks | `development` |
+| `facet test` | `test` |
+
+The default is written into `FACET_ENV` at boot, so everything that reads
+it (the database file, `.env`, error pages, request logs) agrees.
+
+```ruby
+# config/environments/production.rb
+Facet.configure do |config|
+  config.log_level = :info
+  config.hosts = ["shop.example.com", ".shop.example.com"]
+  config.force_ssl = true
+  config.cache_store = :sqlite
+  config.action_mailer.delivery_method = :smtp
+  config.action_mailer.default_url_options = { host: "shop.example.com" }
+end
+```
+
+```ruby
+Facet.env                 # "production"
+Facet.env.production?     # also development?, test?; is?(:staging) for others
+Facet.env == "production"
+```
+
+**Precedence:** environment variables override config files, which
+override Facet's defaults. In development `.env` counts as environment
+variables (it is read first). Each setting is one of Facet's existing
+knobs, nearly all of them environment variables, and fills its variable
+only when the environment has not set it: a server's `FACET_LOG_LEVEL=debug`
+beats `config.log_level = :info` without a rebuild. `bin/<app> config`
+(`facet config [ENV]` in development) prints every setting, its
+variable, its value (secrets filtered) and where the value came from:
+
+```
+$ FACET_LOG_LEVEL=debug bin/shop config
+environment: production
+log_level (FACET_LOG_LEVEL) = debug  -- environment variable
+hosts (FACET_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/production.rb
+...
+```
+
+| Setting | Knob | |
+|---|---|---|
+| `log_level` | `FACET_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
+| `log_format` | `FACET_LOG_FORMAT` | `:json` or `:text` |
+| `log_requests` | `FACET_LOG` | a line per request (on in development; `false` turns it off there) |
+| `log_sql` | `FACET_LOG_SQL` | |
+| `show_exceptions` (`consider_all_requests_local`) | `FACET_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
+| `hosts = [...]`, `hosts << "x"` | `FACET_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
+| `force_ssl` | `FACET_FORCE_SSL` | HSTS, Secure cookies |
+| `trust_proxy`, `proxy_hops` | `FACET_TRUST_PROXY`, `FACET_PROXY_HOPS` | |
+| `cache_store` | `FACET_CACHE_STORE` | `:memory` (per process) or `:sqlite` (shared) |
+| `asset_host` | `FACET_ASSET_HOST` | prefix of asset URLs in tags (CDN) |
+| `public_file_server.headers = {...}` | (no variable) | headers added to every embedded file |
+| `action_mailer.delivery_method` | `FACET_MAIL_DELIVERY` | `:log`, `:smtp`, `:file`, `:test` |
+| `action_mailer.smtp_settings = { address:, port:, user_name:, password:, tls: }` | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | keep the password in the environment or credentials |
+| `action_mailer.default_url_options = { host: }` | `FACET_MAIL_HOST`, `FACET_HOST` | |
+| `action_mailer.show_previews` | `FACET_MAIL_PREVIEWS` | |
+| `active_storage.service`, `active_storage.root` | `FACET_STORAGE_SERVICE`, `FACET_STORAGE_PATH` | `:disk` or `:s3` (a config file naming `:s3` compiles the S3 service in) |
+| `port`, `bind`, `workers`, `threads` | `PORT`, `HOST`, `FACET_WORKERS`, `FACET_THREADS` | |
+| `time_zone` | `TZ` | |
+| `database_path`, `database_url` | `DATABASE_PATH`, `DATABASE_URL` | (config/database.yml is also per environment) |
+| `migrate_on_boot` | `FACET_MIGRATE` | |
+| `session_secure`, `session_expire_after` | `FACET_SESSION_SECURE`, `FACET_SESSION_EXPIRE_AFTER` | |
+| `security_headers` | `FACET_SECURITY_HEADERS` | |
+| `jobs_inline` | `FACET_JOBS_EAGER` | |
+| `cable_origins = [...]` | `FACET_CABLE_ORIGINS` | |
+| `set("FACET_ANY_KNOB", value)` | that variable | any other knob of docs/deploy.md |
+
+Environment files hold settings; the rest of the app's setup (middleware,
+health probes, `Facet.inertia`, feature flags) stays in `config/app.rb`,
+which runs after Facet has loaded. Since the files run before Facet
+loads, they can call `Facet.configure` and `Facet.env` and nothing
+else of Facet's. A secret never goes in a config file: the binary
+carries it (use the environment or encrypted credentials).

@@ -50,17 +50,17 @@ module FacetCLI
     # over these, so a deploy can change one without a rebuild.
     Facet.configure do |config|
       config.log_level = :info
-      config.log_format = :json
+      # config.log_format = :json                        # one JSON object per line (journald, Loki)
       # config.hosts = ["example.com", ".example.com"]   # refuse other Host headers
       # config.force_ssl = true                          # HSTS and Secure cookies (TLS at your proxy)
       # config.trust_proxy = true                        # X-Forwarded-For / -Proto from that proxy
       # config.cache_store = :sqlite                     # shared by every worker
       # config.asset_host = "https://cdn.example.com"
-      config.public_file_server.headers = { "X-Content-Type-Options" => "nosniff" }
-      config.action_mailer.delivery_method = :smtp
-      config.action_mailer.default_url_options = { host: "example.com" }
+      # config.public_file_server.headers = { "Cache-Control" => "public, max-age=86400" }
+      # config.action_mailer.delivery_method = :smtp
       # config.action_mailer.smtp_settings = { address: "smtp.example.com", port: 587, user_name: "app", tls: "starttls" }
-      #   (the password: SMTP_PASSWORD in the server's environment, or credentials)
+      #   (the password: SMTP_PASSWORD in the server's environment)
+      config.action_mailer.default_url_options = { host: "example.com" }
       config.active_storage.service = :disk
     end
   RUBY
