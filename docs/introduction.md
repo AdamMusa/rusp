@@ -9,6 +9,11 @@ your application in Ruby (models, controllers, views, background jobs and
 real-time channels), and your code and the framework become a single native
 executable.
 
+Rusp is the Rails you already know: the same models, controllers, views,
+routes, migrations, jobs, mailers and channels, written the way you write
+them today. [Coming from Rails](coming-from-rails.md) lists the few things
+that are new.
+
 ## Concurrent from the ground up
 
 - Every worker runs a non-blocking event loop (kqueue on macOS, epoll on
@@ -32,10 +37,13 @@ executable.
 
 ## Real time
 
-- Rusp's own WebSocket channels: clients subscribe to a channel, the
-  channel streams from named streams, receives messages and transmits
-  replies, and a broadcast reaches every subscriber, across workers and
-  across servers through the database or Redis.
+- WebSocket channels with the Rails channel API (`subscribed`,
+  `stream_from`, `transmit`, broadcasts) that speak the Action Cable wire
+  protocol (the `actioncable-v1-json` subprotocol), so Action Cable
+  clients connect unchanged. A broadcast reaches every subscriber, across
+  workers and across servers through the database or Redis; the
+  event-loop WebSocket server builds each broadcast frame once and corks
+  writes ([views-and-frontend.md](views-and-frontend.md#websocket-channels)).
 - Presence: track who is connected to a channel, with join and leave
   updates pushed to every subscriber.
 - Live components that re-render on the server and update the page in
