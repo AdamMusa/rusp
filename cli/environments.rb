@@ -333,6 +333,19 @@ module RuspCLI
     t
   end
 
+  # Does the app use the alias names of an existing app's code (Rails.application,
+  # Rails::Application, ActiveJob::Base, ActionMailer::Base, ActionCable::...)?
+  # Only then is rusp/support/compat (and the settings object it reopens)
+  # compiled in.
+  #: (String) -> bool
+  def self.compat_names_used?(dir)
+    Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")).each do |f|
+      next if base_only_file?(f)
+      return true if File.read(f).match?(/\bRails\.(application|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
+    end
+    false
+  end
+
   # The file of settings code that runs once Rusp has loaded: config/application.rb
   # (as build/application.rb) or the older config/app.rb.
   #: () -> String

@@ -19,7 +19,6 @@ require_relative "rusp/controller/web"
 require_relative "rusp/view/form_builder"
 require_relative "rusp/cable/cable"
 require_relative "rusp/controller/api"
-require_relative "rusp/support/compat" # the application-layout alias names (docs/migrating.md)
 require_relative "rusp/controller/middleware"
 require_relative "rusp/controller/app"
 require_relative "rusp/server/server"

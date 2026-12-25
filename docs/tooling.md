@@ -917,7 +917,7 @@ end
 ```ruby
 Rusp.env                 # "production"
 Rusp.env.production?     # also development?, test?; is?(:staging) for others
-Rusp.env == "production"
+Rusp.env.name == "production"
 ```
 
 **Precedence:** environment variables override config files, which

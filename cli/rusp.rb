@@ -1005,6 +1005,15 @@ module RuspCLI
       end
       code << "end\n\n"
     end
+    # inherited `default from:` and `layout` (Rusp.mailer_inherit), parents first
+    lineage = scan_class_lineage(ruby_files("app/mailers"), "")
+    names = lineage.map { |l| l[0].to_s }
+    supers = { "" => "" }
+    supers.clear
+    lineage.each { |l| supers[l[0].to_s] = l[1].to_s }
+    lineage.sort_by { |l| class_depth(supers, l[0].to_s) }.each do |l|
+      code << "Rusp.mailer_inherit(#{l[0].to_s.dump}, #{l[1].to_s.dump})\n" if names.include?(l[1].to_s)
+    end
     code << "module Rusp\n  def self.mail_previews\n    [#{previews.map { |p| p[0].dump }.join(", ")}]\n  end\n\n"
     code << "  def self.mail_preview(name)\n"
     unless previews.empty?
@@ -3846,7 +3855,13 @@ module RuspCLI
         loaded = true
       end
       if (m = line.match(/\A(\s*)require_relative\s+(["'])([^"']+)\2(.*)\z/m))
-        main << m[1].to_s << "require_relative " << File.expand_path(m[3].to_s, dir).dump << m[4].to_s
+        target = File.expand_path(m[3].to_s, dir)
+        main << m[1].to_s << "require_relative " << target.dump << m[4].to_s
+        if target == File.join(RUSP_HOME, "lib/rusp") && File.read(path).match?(/\bRails\.(application|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
+          # the alias names (docs/migrating.md)
+          main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/configuration").dump}\n"
+          main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/compat").dump}\n"
+        end
       else
         main << line.gsub("__dir__", dir.dump)
       end
@@ -3903,8 +3918,12 @@ module RuspCLI
     # variables Rusp reads as it loads (cli/environments in compile_environments).
     m << "$rusp_default_env = #{(mode == "test" ? "test" : (dev || mode == "runner" ? "development" : "production")).dump}\n"
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
-    m << "require_relative #{File.join(root, "build/environments").dump}\n" if compile_environments
+    has_config = compile_environments
+    # the settings object only for apps with config files (or the alias names, which reopen it)
+    m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || compat_names_used?(".")
+    m << "require_relative #{File.join(root, "build/environments").dump}\n" if has_config
     m << "require_relative #{File.join(lib, "rusp").dump}\n"
+    m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
