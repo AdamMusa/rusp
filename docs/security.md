@@ -714,8 +714,8 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   sent; routing depends on table names in the SQL Rusp builds, never on
   request input. *Fixed in the audit:* the read/write test took
   `WITH ... DELETE`, `PRAGMA x = 1`, `EXPLAIN ANALYZE DELETE ...` (which
-  PostgreSQL runs) and `SELECT 1; DELETE ...` for reads (as Rails' does):
-  those now count as writes. And a streaming action's fiber shared the
+  PostgreSQL runs) and `SELECT 1; DELETE ...` for reads: those now count
+  as writes. And a streaming action's fiber shared the
   process's `connected_to` state with every request the loop served while
   it was parked: tenant A's stream left `shard: A` set for tenant B's
   request, and resumed on B's shard (cross-tenant reads and writes), or a
@@ -736,9 +736,9 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   multi-database apps.
 * **Signed GlobalIDs**: the hash form (`{"gid","purpose","expires_at"}`)
   inside a purpose-bound message ignored its `expires_at`; honoured now.
-  (Defence in depth: Rails never wraps that form in a purpose envelope,
-  and the bare form is refused whenever a purpose is asked for, so no
-  token Rails issued was affected.)
+  (Defence in depth: the compatible tokens never carry that form inside
+  a purpose envelope, and the bare form is refused whenever a purpose is
+  asked for, so no issued token was affected.)
 * **Range**: a number past 64 bits raised (Integer overflow: a 500 and an
   error log line per request); it now clamps (past any size).
 * **Examples**: Campfire served uploads inline with the uploader's
@@ -747,8 +747,7 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   from a public, unauthenticated URL. Files outside the inline-safe types
   (`Rusp.inline_safe_type?`: raster images, video, audio, PDF, plain
   text) now download as attachments, and avatars are served only as
-  raster images. `send_file` itself serves the type the app gives, as
-  Rails' does.
+  raster images. `send_file` itself serves the type the app gives.
 * **Console**: a development tool on the interpreter; the release binary
   has no eval and no console.
 

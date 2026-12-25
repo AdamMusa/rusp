@@ -10,7 +10,7 @@ class FilesController < ApplicationController
     return head(:not_found) unless File.exist?(path)
     disposition = params[:disposition].to_s == "attachment" ? "attachment" : "inline"
     # The type is the uploader's: only images, video, audio, PDF and plain
-    # text are shown inline (as Active Storage's content_types_allowed_inline);
+    # text are shown inline (Rusp.inline_safe_type?);
     # an uploaded text/html or SVG inline would run its script on this origin.
     disposition = "attachment" unless Rusp.inline_safe_type?(@blob.content_type.to_s)
     send_file path, type: @blob.content_type.to_s, disposition: disposition, filename: @blob.filename.to_s
