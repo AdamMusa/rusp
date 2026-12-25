@@ -18,6 +18,8 @@
 #   collection method (group, sort, values, page, ...): Spinel dispatches an
 #   untyped call over every method of that name, so one Integer `group`
 #   broke `Model.where(...).group(...).count.values.sort` in apps.
+# - No application-specific code: no test or benchmark app is named in
+#   lib/ or cli/; its problems are fixed in general.
 #
 #   ruby test/framework_rules_feature_test.rb
 require "minitest/autorun"
@@ -130,6 +132,18 @@ class FrameworkRulesTest < Minitest::Test
     sqlite_ok = ->(l) { l[0] == "lib/rusp/record/adapters/sqlite.rb" && l[2].strip == 'ffi_lib "rusp_sqlite3"' }
     assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),
                 "a C library linked from lib/ (Rusp's C is ffi_source glue to OS APIs; the one library is vendor/sqlite)"
+  end
+
+  # The framework holds no code for one application: a test or benchmark
+  # app shows where Rusp is slow or wrong, and the fix is general. Its name
+  # appears nowhere in lib/ or cli/, code or comment.
+  def test_no_application_specific_code
+    list = Dir.glob(File.join(ROOT, "{lib,cli}/**/*.rb")).sort.flat_map do |path|
+      File.read(path, encoding: "UTF-8").each_line.with_index(1).filter_map do |line, n|
+        "#{path.delete_prefix(ROOT + "/")}:#{n}: #{line.strip}" if line.match?(/campfire/i)
+      end
+    end
+    assert_empty list, "framework code names an application; make the fix general:\n" + list.join("\n")
   end
 
   def test_no_string_subclass
@@ -286,16 +300,18 @@ class FrameworkRulesTest < Minitest::Test
   end
 end
 
-# Rusp describes itself on its own terms: no comment in lib/, cli/,
-# examples/, script/ or test/ (and no line of docs/*.md or README.md, except
-# the comparison and measurement pages) names another framework or one of
-# its components. Comments are found per language: Ruby `#` and =begin,
-# the C of ffi_source heredocs (`/* */`, `//`) and other heredoc bodies
-# (`#` lines, `<%# %>`, `<!-- -->`), ERB `<%# %>`, JS and CSS `//` and
-# `/* */`, `#` in shell and YAML; Markdown is prose, every line of it. A
-# name on a code line (an alias constant, a protocol string, a fixture) is
-# allowed only by an entry of test/framework_comparison_allowlist.txt, each
-# with its reason.
+# Code comments describe Rusp on its own terms: no comment in lib/, cli/,
+# examples/, script/, site/ or test/ names another framework or one of its
+# components. Comments are found per language: Ruby `#` and =begin, the C
+# of ffi_source heredocs (`/* */`, `//`) and other heredoc bodies (`#`
+# lines, `<%# %>`, `<!-- -->`), ERB `<%# %>`, HTML `<!-- -->`, JS and CSS
+# `//` and `/* */`, `#` in shell and YAML. Code itself (strings,
+# identifiers, the alias constants, page text) and prose (docs/*.md,
+# README.md, every other Markdown file) are not checked: the docs and the
+# site may name other frameworks where it helps positioning and migration. A
+# comment that must name one (a vendored file, the original app a port
+# reads) is allowed only by an entry of test/framework_comparison_allowlist.txt,
+# each with its reason.
 module FrameworkComparisons
   ALLOWLIST = File.join(ROOT, "test/framework_comparison_allowlist.txt")
   WORDS = %w[
@@ -310,19 +326,18 @@ module FrameworkComparisons
              "Action Text", "Action Mailer", "Action View", "Action Controller", "Solid Queue", "Solid Cache", "Solid Cable"].freeze
   NAMES = Regexp.new("(?<!\\w)(?:" + (PHRASES.map { |p| p.split.map { |w| Regexp.escape(w) }.join("\\s+") } +
                                             WORDS.map { |w| Regexp.escape(w) }).join("|") + ")(?!\\w)")
-  SCAN = %w[lib cli examples script test].freeze
+  SCAN = %w[lib cli examples script site test].freeze
   SKIP_DIR = %r{(\A|/)(build|tmp|node_modules|log|\.git|\.claude)(/|\z)}
   SKIP_FILE = %r{\.(sqlite3(-\w+)?|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|gz|zip|o|a)\z}
-  DOCS_EXEMPT = %r{\Adocs/(feature-matrix|benchmarks|performance-[\w-]+)\.md\z}
   PREPROCESSOR = /\A\s*#\s*(include|define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b/
 
-  Entry = Struct.new(:glob, :scope, :pattern, :reason, :line)
+  Entry = Struct.new(:glob, :pattern, :reason, :line)
 
   def self.allowlist
     @allowlist ||= File.readlines(ALLOWLIST, chomp: true).each_with_index.filter_map do |l, i|
       next if l.strip.empty? || l.start_with?("#")
-      m = l.match(%r{\A(\S+)\s+(code|comment|any)\s+/(.*)/\s+--\s+(\S.*)\z})
-      m ? Entry.new(m[1], m[2], Regexp.new(m[3]), m[4], i + 1) : Entry.new(nil, nil, nil, nil, i + 1)
+      m = l.match(%r{\A(\S+)\s+/(.*)/\s+--\s+(\S.*)\z})
+      m ? Entry.new(m[1], Regexp.new(m[2]), m[3], i + 1) : Entry.new(nil, nil, nil, i + 1)
     end
   end
 
@@ -332,15 +347,14 @@ module FrameworkComparisons
   def self.files
     listed = IO.popen(["git", "-C", ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], err: File::NULL, &:read).to_s.split("\0")
     if $?.success? && !listed.empty?
-      rels = listed.select { |r| SCAN.any? { |d| r.start_with?("#{d}/") } || (r.match?(%r{\Adocs/[^/]+\.md\z}) && !r.match?(DOCS_EXEMPT)) || r == "README.md" }
+      rels = listed.select { |r| SCAN.any? { |d| r.start_with?("#{d}/") } }
     else
       rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
-      rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
     end
     rels.sort.uniq.select do |r|
       p = File.join(ROOT, r)
       File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) &&
-        r != "test/framework_comparison_allowlist.txt" &&
+        r != "test/framework_comparison_allowlist.txt" && !r.end_with?(".md") &&
         !File.binread(p, 8192).to_s.include?("\0")
     end
   end
@@ -350,7 +364,7 @@ module FrameworkComparisons
     lines = text.scrub.lines
     base = File.basename(rel)
     if rel.end_with?(".rb", ".rake", ".ru", ".gemspec") || %w[Gemfile Rakefile].include?(base) then ruby(lines)
-    elsif rel.end_with?(".md") then lines.each_with_index.map { |l, i| [i + 1, :comment, l] }
+    elsif rel.end_with?(".md") then []
     elsif rel.end_with?(".erb", ".html", ".htm", ".js", ".mjs", ".css", ".c", ".h", ".go")
       st = {}
       lines.each_with_index.flat_map { |l, i| embedded(l, st, rel.end_with?(".erb", ".html", ".htm")).map { |k, s| [i + 1, k, s] } }
@@ -475,34 +489,70 @@ module FrameworkComparisons
     out
   end
 
-  def self.allowed(rel, kind)
+  def self.allowed(rel)
     allowlist.select do |e|
-      e.glob && (e.scope == "any" || e.scope == kind.to_s) &&
-        File.fnmatch?(e.glob, rel, File::FNM_PATHNAME | File::FNM_EXTGLOB | File::FNM_DOTMATCH)
+      e.glob && File.fnmatch?(e.glob, rel, File::FNM_PATHNAME | File::FNM_EXTGLOB | File::FNM_DOTMATCH)
     end
   end
 
-  def self.offenders
-    files.flat_map do |rel|
-      segments(rel, File.read(File.join(ROOT, rel), encoding: "UTF-8")).filter_map do |n, kind, s|
-        next unless s.match?(NAMES)
-        rest = allowed(rel, kind).reduce(s) { |t, e| t.gsub(e.pattern, " ") }
-        next unless rest.match?(NAMES)
-        "#{rel}:#{n}: [#{kind}] #{s.strip[0, 160]}"
+  # The comments of one file (rel names its language) that name another
+  # framework; used marks the allow-list entries that excused something.
+  def self.offenders_in(rel, text, used = {})
+    segments(rel, text).filter_map do |n, kind, s|
+      next unless kind == :comment && s.match?(NAMES)
+      rest = allowed(rel).reduce(s) do |t, e|
+        u = t.gsub(e.pattern, " ")
+        used[e.line] = true if u != t
+        u
       end
+      next unless rest.match?(NAMES)
+      "#{rel}:#{n}: #{s.strip[0, 160]}"
     end
+  end
+
+  def self.offenders(used = {})
+    files.flat_map { |rel| offenders_in(rel, File.read(File.join(ROOT, rel), encoding: "UTF-8"), used) }
   end
 end
 
 class FrameworkComparisonTest < Minitest::Test
   def test_allowlist_entries_are_well_formed
     bad = FrameworkComparisons.allowlist.reject(&:glob).map { |e| "line #{e.line}" }
-    assert bad.empty?, "test/framework_comparison_allowlist.txt: expected `glob code|comment|any /regex/ -- reason` at #{bad.join(", ")}"
+    assert bad.empty?, "test/framework_comparison_allowlist.txt: expected `glob /regex/ -- reason` at #{bad.join(", ")}"
   end
 
   def test_no_comment_compares_rusp_to_another_framework
-    list = FrameworkComparisons.offenders
-    assert list.empty?, "#{list.size} line(s) name another framework (rewrite the comment to say what Rusp does, " \
-                        "or, for code, add a reasoned entry to test/framework_comparison_allowlist.txt):\n  " + list.join("\n  ")
+    used = {}
+    list = FrameworkComparisons.offenders(used)
+    assert list.empty?, "#{list.size} comment(s) name another framework (rewrite the comment to say what Rusp does, " \
+                        "or add a reasoned entry to test/framework_comparison_allowlist.txt):\n  " + list.join("\n  ")
+    unused = FrameworkComparisons.allowlist.select(&:glob).reject { |e| used[e.line] }
+    assert unused.empty?, "allow-list entries that excuse no comment any more (remove them):\n  " +
+                          unused.map { |e| "line #{e.line}: #{e.glob} /#{e.pattern.source}/" }.join("\n  ")
+  end
+
+  # A comparison in a code comment still fails, in each language; the same
+  # name in code (a string, a constant) or in prose does not.
+  def test_a_comparison_in_a_code_comment_fails
+    flagged = {
+      "lib/rusp/x.rb" => "x = 1 # works like Rails does\n",
+      "cli/x.rb" => "=begin\nborrowed from Laravel\n=end\n",
+      "examples/x/app/views/a.html.erb" => "<%# as in Phoenix LiveView %><p>hi</p>\n",
+      "site/public/x.js" => "let a = 1; // the Express way\n",
+      "site/public/x.css" => "a { color: red } /* Django admin colours */\n",
+      "test/x.sh" => "echo hi # Sidekiq style\n",
+      "lib/rusp/x.c" => "int x; /* Action Cable framing */\n"
+    }
+    flagged.each do |rel, text|
+      refute_empty FrameworkComparisons.offenders_in(rel, text), "#{rel}: #{text.inspect} should be flagged"
+    end
+    passed = {
+      "lib/rusp/x.rb" => "MSG = \"Rails\"\nclass Foo < ActiveRecord::Base; end\n",
+      "site/app/views/pages/home.html.erb" => "<h2>Rails you already know</h2>\n",
+      "docs/x.md" => "Rusp is the Rails you already know.\n"
+    }
+    passed.each do |rel, text|
+      assert_empty FrameworkComparisons.offenders_in(rel, text), "#{rel}: #{text.inspect} is code or prose"
+    end
   end
 end

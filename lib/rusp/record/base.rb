@@ -195,6 +195,13 @@ module Rusp
       @@in_request = get && DB.kind == 0
       @@req_active = true
       @@wrote = false
+      @@batch_reqs += 1
+      if @@batch_reqs >= BATCH_WINDOW
+        # (group commit's load estimate, renewed every BATCH_WINDOW requests)
+        @@batch_heavy = @@batch_txns * 2 >= @@batch_reqs
+        @@batch_reqs = 0
+        @@batch_txns = 0
+      end
       nil
     end
 
@@ -426,7 +433,8 @@ module Rusp
         DB.end_read if @@read_txn && @@depth == 0
         # (one database: with several, statements of a batch could route to
         # another connection than the one its COMMIT goes to)
-        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && !$rusp_multi_db && DB.write_queue?
+        @@batch_txns += 1 if @@depth == 0
+        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && (@@batch_heavy || @@batch_open) && !$rusp_multi_db && DB.batchable?
         if @@depth == 0 && !c.nil?
           # A write the event loop can park waits for SQLite's lock there
           # (DB.parkable?), serving its other connections, not on the queue.
@@ -434,11 +442,9 @@ module Rusp
           return DB.transaction_body(c, 0, block, true, slot, w) if w != -1
         end
         if @@depth == 0 && !c.nil? && DB.write_queue?
-          # SQLite has one writer at a time. Writers of every worker queue
-          # on an advisory lock beside the database (flock: the kernel wakes
-          # the next one when the lock is released) instead of polling the
-          # database lock in the busy handler, whose sleeps (25 us, doubling)
-          # outlast a short transaction many times over.
+          # RUSP_WRITE_QUEUE=1: writers of every worker queue in arrival
+          # order on a ticket lock beside the database (rusp_sq_wlock)
+          # instead of competing for SQLite's lock in its busy handler.
           # (After-commit callbacks run once the lock is free again.)
           lock = DB.path + "-wlock"
           locked = SQLite.rusp_sq_wlock(lock, 1) == 0
@@ -458,21 +464,36 @@ module Rusp
     end
 
     # A database file on disk (not :memory: or a URI), opened for writing:
-    # its writers queue on DB.path + "-wlock" (RUSP_WRITE_QUEUE=0 turns it off).
-    def self.write_queue?
+    # group commit can apply to it (RUSP_WRITE_BATCH=1, in the loop).
+    def self.batchable?
       p = DB.path
-      return false if p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?
-      ENV["RUSP_WRITE_QUEUE"] != "0"
+      !(p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?)
     end
 
-    # ---- group commit (on by default; RUSP_WRITE_BATCH=0 turns it off) --
+    # Do its writers queue in arrival order on DB.path + "-wlock"? Only with
+    # RUSP_WRITE_QUEUE=1. By default they compete for SQLite's own lock in
+    # its busy handler: a FIFO hand-off waits for the next writer in line to
+    # be scheduled, and with the machine busy the lock sat idle between
+    # writers -- the CRUD mix ran 4.0k req/s with the queue against 21.2k
+    # without it, a chat app posting messages 0.5k against 1.5k at 256
+    # clients (load 120-200).
+    def self.write_queue?
+      batchable? && ENV["RUSP_WRITE_QUEUE"] == "1"
+    end
+
+    # ---- group commit (opt-in: RUSP_WRITE_BATCH=1) ----------------------
+    # Off by default: on a busy machine a batch, which holds SQLite's write
+    # lock to the end of the pass, left the lock idle between batches while
+    # the other workers slept in the busy handler -- a write-heavy posting
+    # benchmark at load 160-200 ran 685-831 req/s with it against
+    # 1,074-1,235 without (docs/performance-data.md).
     # The transactions an event loop runs in one pass over its ready
     # connections share one SQLite transaction: the first takes the writers'
     # lock and BEGINs, each runs in a savepoint of it (a failure undoes only
     # its own), and the loop COMMITs at the end of the pass, before it sends
     # any response written meanwhile (EventLoop#batch_release). One commit
     # writes a page the pass's transactions share (the table's last leaf,
-    # the room, the full-text segment) once instead of once each, and the
+    # a shared parent row, the full-text segment) once instead of once each, and the
     # lock changes hands once per pass. After-commit callbacks wait for the
     # real commit; if it fails, the pass's held connections are closed
     # unanswered. At most RUSP_WRITE_BATCH_MAX (64) transactions per commit.
@@ -481,6 +502,17 @@ module Rusp
     @@batch_count = 0
     @@batch_failed = false
     @@batch_max = 0
+    # Group commit is for write-heavy load: a batch holds SQLite's write
+    # lock to the end of the pass, and the other workers' writers wait for
+    # it while the pass also answers its reads. Over each window of
+    # BATCH_WINDOW requests this worker counts its transactions; a pass
+    # batches only when, in the last window, at least half the requests
+    # ran one (a chat app posting: every request; the CRUD mix's 15% writes:
+    # never, so its writers hold the lock only for their own transaction).
+    BATCH_WINDOW = 32
+    @@batch_reqs = 0
+    @@batch_txns = 0
+    @@batch_heavy = false
     @@batch_must_commit = false # a record with after_commit callbacks joined the batch
 
     def self.batch_open?
@@ -494,7 +526,7 @@ module Rusp
           @@batch_max = m > 0 ? m : 64
         end
         lock = DB.path + "-wlock"
-        @@batch_locked = SQLite.rusp_sq_wlock(lock, 1) == 0
+        @@batch_locked = DB.write_queue? && SQLite.rusp_sq_wlock(lock, 1) == 0
         begin
           DB.exec_on(c, "BEGIN IMMEDIATE")
         rescue StandardError => e

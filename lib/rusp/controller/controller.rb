@@ -608,15 +608,18 @@ module Rusp
       else
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
-        sc = @request.rusp_scratch
-        vs = @request.rusp_view_scratch
-        if sc.nil? || vs.nil?
-          r.body = render_template(name, layout, nil, nil)
+        sc = @request.nil? ? nil : @request.rusp_scratch
+        if sc
+          # Served by the event loop: the page is written into its scratch
+          # buffer (copied into the output right after, then reused), not a
+          # String of its own per request -- a page-sized block of garbage
+          # less for every render, which the allocator would keep; a layout's
+          # inner template goes into its second scratch buffer.
+          sc.clear
+          render_template_into(name, layout, sc, @request.rusp_view_scratch)
+          r.rusp_scratch_body(sc)
         else
-          # Served by the event loop: into its scratch buffers (copied into
-          # the output buffer before the next request; Response#body makes
-          # a String of its own for anything that reads it first).
-          r.rusp_scratch_body(render_template(name, layout, sc, vs))
+          r.body = render_template(name, layout)
         end
         r.content_type = "text/html; charset=utf-8"
       end
@@ -626,23 +629,31 @@ module Rusp
       r
     end
 
-    # `into` and `inner`: the event loop's scratch buffers for the body and
-    # the template's own output (nil: new Strings).
-    def render_template(name, layout, into, inner)
+    def render_template(name, layout)
+      out = +""
+      render_template_into(name, layout, out, nil)
+      out
+    end
+
+    # The template (and its layout) appended to `out`. With a layout the
+    # template's own output goes into `inner` first (the event loop's view
+    # scratch buffer; nil: a new String).
+    #: (String, untyped, String, String?) -> void
+    def render_template_into(name, layout, out, inner)
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless rusp_view?(name)
-      content = inner.nil? ? +"" : inner.clear
       tm = $rusp_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
       @rendering_view = true
-      rusp_view(name, content)
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
-      out = content
       if !lname.empty? && rusp_layout?(lname)
-        out = into.nil? ? +"" : into.clear
+        content = inner.nil? ? +"" : inner.clear
+        rusp_view(name, content)
         rusp_layout(lname, out, content)
+      else
+        rusp_view(name, out)
       end
       @rendering_view = false
       Telemetry.render_stop(tm, name) if tm >= 0 # telemetry hook
-      out
+      nil
     end
 
     def current_layout

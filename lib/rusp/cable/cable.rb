@@ -1003,6 +1003,24 @@ module Rusp
         return m;
       }
 
+      /* Backpressure (EventLoop#bp_update): pad[0] of a consumer is 1 while
+         its WebSockets have more queued than they are draining; producers
+         hold the answers of requests that broadcast to it until it clears. */
+      long rusp_hub_set_backlog(long base, long cons, long v) {
+        __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], (uint32_t)v, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* 1 if a live consumer (other than `me`) that wants records of the
+         stream with bit `bit` is backlogged. */
+      long rusp_hub_backlogged(long base, long me, long bit) {
+        long m = rusp_hub_targets(base, me, bit);
+        if (m == 0) return 0;
+        for (long j = 0; j < 62; j++)
+          if (((m >> j) & 1) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
+        return 0;
+      }
+
       /* Makes sure consumer `cons` looks at its rings soon. */
       long rusp_hub_wake(long base, long cons) {
         rusp_hub_cons *c = rusp_hub_c(base, cons);
@@ -1074,6 +1092,7 @@ module Rusp
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&rusp_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], 0, __ATOMIC_SEQ_CST);
         for (int i = 0; i < 4; i++) __atomic_store_n(&rusp_hub_c(base, cons)->bloom[i], 0, __ATOMIC_SEQ_CST);
         return 0;
       }
@@ -1332,6 +1351,8 @@ module Rusp
     ffi_func :rusp_hub_sub_stage, [:long], :long
     ffi_func :rusp_hub_sub_commit, [:long, :long], :long
     ffi_func :rusp_hub_targets, [:long, :long, :long], :long
+    ffi_func :rusp_hub_set_backlog, [:long, :long, :long], :long
+    ffi_func :rusp_hub_backlogged, [:long, :long, :long], :long
     ffi_func :rusp_pipe, [:ptr], :long
     ffi_func :rusp_pipe2, [], :long
     ffi_func :rusp_hub_get_bin, [:long, :long, :long, :long], :binstr

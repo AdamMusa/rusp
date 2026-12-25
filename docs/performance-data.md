@@ -294,6 +294,38 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   callbacks, Campfire among them, keep the batching); and there is no
   batching with several databases (a batch's statements could route to
   another connection than its COMMIT).
+* **The writers' queue is opt-in; group commit adapts.** Measured on a
+  machine at load 160-200 (other agents' work), CRUD mix at 64
+  connections, 3 interleaved rounds: master 4a06855 4.9k req/s, 99ffe80
+  5.6k, the round-3 base (no queue) 28.7k. The writers' ticket lock
+  hands the lock to the next writer in line, which must be scheduled to
+  take it; on a busy machine the lock sat idle between writers (with
+  `RUSP_WRITE_QUEUE=0` the same build ran 21-27k). A successor that spins
+  instead of sleeping did not help (5.1k). The queue is now off unless
+  `RUSP_WRITE_QUEUE=1`; writers compete in SQLite's busy handler as
+  before the Campfire merge. Group commit batches a pass only when, over
+  the last 32 requests, at least half ran a transaction (Campfire
+  posting: all; the CRUD mix: 15%), since a batch holds the write lock to
+  the end of the pass while it also answers reads. Result: 28.5k (25.2k
+  with `RUSP_WRITE_BATCH=0`); show unchanged (46-50k, the same noise for
+  every build).
+* **Group commit is opt-in again** (`RUSP_WRITE_BATCH=1`; the adaptive
+  rule above still applies when it is on). Campfire posting, 2 rounds,
+  load 172 -> 159, msg/s and p99:
+
+  | clients | group commit on (adaptive) | off | Go | Rust |
+  |---|---|---|---|---|
+  | 64 | 685, 787 ms | 1,235, 338 ms | 761, 372 ms | 391, 390 ms |
+  | 256 | 722, 2,914 ms | 1,216, 1,893 ms | 611, 1,844 ms | 359, 1,297 ms |
+  | 1,024 | 831, 7,418 ms | 1,074, 7,883 ms | 615, 6,076 ms | 310, 3,843 ms |
+
+  A batch holds SQLite's write lock to the end of the pass; on a busy
+  machine the other workers sleep in the busy handler and the lock sits
+  idle between batches (the writers' queue lost the same way). The 4.0k ->
+  5.9k msg/s gain of the first measurement was on a quiet machine; it
+  gets another A/B there before it is the default again. Browser gate with
+  the adaptive default: 10 of 10 (the one failure in 25 runs, with it on
+  and off alike, was a 30 s page-load timeout at load 200).
 * **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Rusp
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read

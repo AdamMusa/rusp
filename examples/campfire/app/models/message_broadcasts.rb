@@ -35,11 +35,10 @@ module MessageBroadcasts
     end
   end
 
-  # Room::PushMessageJob sends Web Push (VAPID-signed, aes128gcm) to the
-  # members involved in everything (or mentioned) who are not looking at the
-  # room. Rusp has no Web Push client yet, so nothing is sent: push
-  # subscriptions are stored and listed, not delivered to.
+  # Room#push_later: Room::PushMessageJob sends the Web Push notifications
+  # (MessagePusher), from the job runner. Off when no VAPID keys are set.
   def self.push_later(room, message)
-    nil
+    return if Campfire.vapid.nil?
+    PushMessageJob.perform_later("room_id" => room.id.to_i, "message_id" => message.id.to_i)
   end
 end
