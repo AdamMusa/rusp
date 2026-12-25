@@ -751,17 +751,24 @@ module Rusp
         uint64_t *t = (uint64_t *)(intptr_t)base;
         return (long)(__atomic_load_n(&t[0], __ATOMIC_ACQUIRE) + __atomic_load_n(&t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], __ATOMIC_ACQUIRE));
       }
-      /* Moves the key's slot (h >= 0) or every slot (h < 0: clear). */
+      /* Moves the slot of the key whose hash is h (any value, negative too). */
       long rusp_cg_bump(long base, long h) {
         if (!base) return 0;
         uint64_t *t = (uint64_t *)(intptr_t)base;
-        __atomic_add_fetch(h < 0 ? &t[0] : &t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], 1, __ATOMIC_ACQ_REL);
+        __atomic_add_fetch(&t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], 1, __ATOMIC_ACQ_REL);
+        return 0;
+      }
+      /* Moves every key's generation (clear). */
+      long rusp_cg_clear(long base) {
+        if (!base) return 0;
+        __atomic_add_fetch(&((uint64_t *)(intptr_t)base)[0], 1, __ATOMIC_ACQ_REL);
         return 0;
       }
     C
     ffi_func :rusp_cg_create, [], :long
     ffi_func :rusp_cg_get, [:long, :long], :long
     ffi_func :rusp_cg_bump, [:long, :long], :long
+    ffi_func :rusp_cg_clear, [:long], :long
   end
 
   # One value of the memory store.
@@ -1007,7 +1014,7 @@ module Rusp
 
     def clear
       g = @gens
-      CacheGenerations.rusp_cg_bump(g, -1) if g != 0
+      CacheGenerations.rusp_cg_clear(g) if g != 0
       @data.clear
       @bytes = 0
       nil
