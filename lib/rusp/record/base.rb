@@ -502,9 +502,28 @@ module Rusp
           @@batch_max = m > 0 ? m : 64
         end
         lock = DB.path + "-wlock"
-        @@batch_locked = SQLite.rusp_sq_wlock(lock, 1) == 0
+        park = DB.park_wait
+        if park != -1
+          # The request opening the batch can be parked (DB.parkable?): it
+          # waits for SQLite's lock in the busy handler only as long as the
+          # loop allows, not on the queue, and if the lock is still taken
+          # nothing has been written: the request unwinds and runs again
+          # (as transaction_body's parkable BEGIN).
+          @@batch_locked = false
+          c.busy_wait_ms(park < 0 ? 0 : park)
+          begin
+            c.exec_cached("BEGIN IMMEDIATE")
+          rescue BusyError => e
+            raise e if park < 0 # (the loop's last attempt)
+            raise WriteBusy.new("the database is locked: park this request")
+          ensure
+            c.busy_wait_ms(-1)
+          end
+        else
+          @@batch_locked = SQLite.rusp_sq_wlock(lock, 1) == 0
+        end
         begin
-          DB.exec_on(c, "BEGIN IMMEDIATE")
+          DB.exec_on(c, "BEGIN IMMEDIATE") if park == -1
         rescue StandardError => e
           SQLite.rusp_sq_wlock(lock, 0) if @@batch_locked
           @@batch_locked = false

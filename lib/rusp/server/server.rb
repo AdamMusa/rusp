@@ -537,8 +537,10 @@ module Rusp
           end
         end
         $rusp_in_pass = false
-        park_pass(now) if @park_n > 0
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
+        # (after the pass's COMMIT: a parked write that runs again opens its
+        # own transaction, outside the batch)
+        park_pass(now) if @park_n > 0
         uncork unless @corked.empty?
         return if !@accepting && @park_n == 0 && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
