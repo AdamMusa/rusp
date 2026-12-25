@@ -19,8 +19,12 @@ class Users::AvatarsController < ApplicationController
     if blob
       v = blob.variant_blob
       file = v.nil? ? blob : v
-      if File.exist?(file.path)
-        render body: File.binread(file.path), content_type: v.nil? ? file.content_type.to_s : "image/webp"
+      ctype = v.nil? ? file.content_type.to_s : "image/webp"
+      # (the upload as is only when it is a raster image: its type is the
+      # uploader's, and this URL needs no login and is cached publicly -- an
+      # HTML or SVG "avatar" would run script on this origin)
+      if File.exist?(file.path) && ctype.start_with?("image/") && Rusp.inline_safe_type?(ctype)
+        render body: File.binread(file.path), content_type: ctype
         return
       end
     end

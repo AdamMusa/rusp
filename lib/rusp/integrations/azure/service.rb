@@ -32,13 +32,14 @@ module Rusp
         Azure.sas_url(key, expires_in, permissions: "r", disposition: disposition, content_type: content_type)
       end
 
-      #: (String, Integer, String, String) -> String
-      def put_url(key, expires_in, content_type, checksum_b64)
+      # (a SAS cannot bind the length: the declared byte_size is not enforced)
+      #: (String, Integer, String, String, Integer) -> String
+      def put_url(key, expires_in, content_type, checksum_b64, byte_size)
         Azure.sas_put_url(key, expires_in)
       end
 
-      #: (String, String) -> Hash[String, String]
-      def put_headers(content_type, checksum_b64)
+      #: (String, String, Integer) -> Hash[String, String]
+      def put_headers(content_type, checksum_b64, byte_size)
         Azure.put_headers(content_type)
       end
 

@@ -432,7 +432,9 @@ module Rusp
         # other requests' queries in flight on the connection: RemoteBase#park_drain)
         DB.remote.park_drain if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
-        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && DB.write_queue?
+        # (one database: with several, statements of a batch could route to
+        # another connection than the one its COMMIT goes to)
+        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && !$rusp_multi_db && DB.write_queue?
         if @@depth == 0 && !c.nil?
           # A write the event loop can park waits for SQLite's lock there
           # (DB.parkable?), serving its other connections, not on the queue.
@@ -471,7 +473,7 @@ module Rusp
       ENV["RUSP_WRITE_QUEUE"] != "0"
     end
 
-    # ---- group commit (RUSP_WRITE_BATCH=1) ------------------------------
+    # ---- group commit (on by default; RUSP_WRITE_BATCH=0 turns it off) --
     # The transactions an event loop runs in one pass over its ready
     # connections share one SQLite transaction: the first takes the writers'
     # lock and BEGINs, each runs in a savepoint of it (a failure undoes only
@@ -487,6 +489,7 @@ module Rusp
     @@batch_count = 0
     @@batch_failed = false
     @@batch_max = 0
+    @@batch_must_commit = false # a record with after_commit callbacks joined the batch
 
     def self.batch_open?
       @@batch_open
@@ -528,7 +531,10 @@ module Rusp
       @@depth = 0
       DB.exec_on(c, "RELEASE SAVEPOINT rusp_batch")
       @@batch_count += 1
-      DB.batch_commit if @@batch_count >= @@batch_max
+      # a record of this transaction has after_commit callbacks: commit now,
+      # so they have run when the transaction block returns (as without
+      # group commit); the batch so far commits with it
+      DB.batch_commit if @@batch_count >= @@batch_max || @@batch_must_commit
       result
     end
 
@@ -579,6 +585,7 @@ module Rusp
 
     def self.batch_end(ok)
       @@batch_open = false
+      @@batch_must_commit = false
       @@batch_count = 0
       SQLite.rusp_sq_wlock(DB.path + "-wlock", 0) if @@batch_locked
       @@batch_locked = false
@@ -661,6 +668,13 @@ module Rusp
       if @@depth > 0 || @@batch_open
         @@commit_records << rec
         @@commit_kinds << kind
+        if @@batch_open && rec.rusp_commit_callbacks?
+          # group commit must not delay a callback the code after the write
+          # can observe: a lone write (depth 0) commits the batch now, a
+          # transaction when its block returns (DB.batch_transaction)
+          @@batch_must_commit = true
+          DB.batch_commit if @@depth == 0
+        end
       else
         rec.run_commit_callbacks(kind)
       end

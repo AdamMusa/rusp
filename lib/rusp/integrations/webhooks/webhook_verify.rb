@@ -81,6 +81,11 @@ module Rusp
     #: (String, String, String?, String, String, String, String, String, Integer, Integer, bool) -> bool
     def self.signed_payload_valid?(secret, body, sig, ts, algorithm, encoding, prefix, template, tolerance, now, timed)
       t = ts.b
+      # A timestamp the signature does not cover proves nothing: anyone
+      # replaying a captured request would send a fresh one.
+      if timed && !template.include?("{timestamp}")
+        raise ArgumentError, "webhook: timestamp_header given but the template does not sign {timestamp}"
+      end
       if timed
         return false unless t.match?(/\A\d{1,12}\z/)
         return false if (now - t.to_i).abs > tolerance

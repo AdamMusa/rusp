@@ -32,14 +32,15 @@ module Rusp
         S3.presigned_url(key, expires_in, disposition: disposition, content_type: content_type)
       end
 
-      #: (String, Integer, String, String) -> String
-      def put_url(key, expires_in, content_type, checksum_b64)
-        S3.presigned_put_url(key, expires_in, content_type, checksum_b64)
+      # (signed over the length too: S3 refuses a body of another size)
+      #: (String, Integer, String, String, Integer) -> String
+      def put_url(key, expires_in, content_type, checksum_b64, byte_size)
+        S3.presigned_put_url(key, expires_in, content_type, checksum_b64, byte_size)
       end
 
       # The signature covers the content type and S3's SHA-256 checksum header.
-      #: (String, String) -> Hash[String, String]
-      def put_headers(content_type, checksum_b64)
+      #: (String, String, Integer) -> Hash[String, String]
+      def put_headers(content_type, checksum_b64, byte_size)
         h = Params.table
         h["Content-Type"] = content_type
         h["x-amz-checksum-sha256"] = checksum_b64

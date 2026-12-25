@@ -15,7 +15,7 @@ module Rusp
       return unless rusp_ingress_password_ok?
       raw = ""
       begin
-        doc = JSON.parse(request.body)
+        doc = JSON.parse_untrusted(request.body)
         raw = doc["RawEmail"].to_s if doc.is_a?(Hash)
       rescue JSON::ParserError
         raw = ""
