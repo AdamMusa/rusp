@@ -1,0 +1,11 @@
+# Azure Blob Storage as a Rusp::Storage service: Shared Key requests,
+# service SAS URLs, direct uploads. Docs: README.md here; tests: test/ here.
+name azure
+summary Azure Blob Storage (Shared Key, SAS URLs, direct uploads)
+use /Rusp\.storage_service\b[^\n]*:azure\b/
+use /\bRusp::Azure\b/
+database yes
+needs net/http_client
+needs storage/storage
+file azure.rb
+file service.rb

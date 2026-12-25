@@ -17,3 +17,32 @@ bench/crud/work-*.sqlite3*
 
 # Basecamp Campfire ports and the verification harness, cloned by hand (bench/campfire/README.md)
 bench/campfire-ports/
+
+# Competitor implementations (C, Go, Rust, Bun, Node, Phoenix) used by the benchmark
+# harnesses. They are kept in the main checkout only and never published;
+# bench/rivals.rb and bench/build.sh find them from any worktree.
+bench/page-phoenix/
+bench/crud-phoenix/
+bench/ws-phoenix/
+bench/phoenix-hello/
+bench/ws-rust/
+bench/ws-node/
+bench/ws-go/
+bench/ws-bun/
+bench/rust-actix/
+bench/page-rust-sqlx/
+bench/page-rust/
+bench/page-go-sql/
+bench/page-go/
+bench/page-bun/
+bench/go-fasthttp/
+bench/go-nethttp/
+bench/crud-rust/
+bench/crud-go/
+bench/crud-c/
+bench/crud-bun/
+bench/c-kqueue/
+bench/c-ws/
+bench/page-c/
+bench/bun-runtime/
+bench/bun-hello/

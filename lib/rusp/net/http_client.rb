@@ -11,8 +11,8 @@
 #   Rusp::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
 #   Rusp::HTTP.delete(url)
 #
-# HTTPS goes through Rusp's own TLS 1.3 client (rusp/tls: X25519,
-# AES-GCM / ChaCha20-Poly1305, the server's certificate chain verified
+# HTTPS goes through Rusp's own TLS client (rusp/tls: TLS 1.3, or 1.2
+# with ECDHE and AES-GCM; X25519 or P-256; the server's certificate chain verified
 # against the system trust store, hostname and validity dates checked).
 # Sockets are Rusp's own (rusp/net). Redirects
 # are followed (up to `redirects:`, default 5): 303 (and 301/302 after a

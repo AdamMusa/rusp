@@ -23,6 +23,8 @@ require_relative "mem"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
+require_relative "rivals"
+RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
 SEED = ENV["CRUD_SEED"] || File.join(ROOT, "bench/crud/seed.sqlite3")
 DUR = (ENV["DUR"] || "5").to_i
@@ -36,12 +38,12 @@ require_relative "bench_lock" unless VALIDATE_ONLY
 STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
-LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
+LOCAL_BUN = File.join(RIVALS, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
 
 RUSP_BIN = ENV["RUSP_CRUD_BIN"] || File.join(ROOT, "build/crud")
-PHOENIX_REL = File.join(ROOT, "bench/crud-phoenix/_build/prod/rel/crud/bin/crud")
+PHOENIX_REL = File.join(RIVALS, "bench/crud-phoenix/_build/prod/rel/crud/bin/crud")
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
@@ -49,7 +51,7 @@ SERVERS = [
   { name: "C (kqueue/epoll + sqlite3, hand-written)", port: 8701, cmd: [File.join(BIN, "crud-c")] },
   { name: "Go (net/http + go-sqlite3)", port: 8702, cmd: [File.join(BIN, "crud-go")] },
   { name: "Rust (axum + rusqlite)", port: 8703, cmd: [File.join(BIN, "crud-rust")] },
-  { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8704, cmd: [BUN, File.join(ROOT, "bench/crud-bun/server.js")] },
+  { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8704, cmd: [BUN, File.join(RIVALS, "bench/crud-bun/server.js")] },
   { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8705, cmd: [PHOENIX_REL, "start"], settle: PHOENIX_SETTLE },
 ].each do |s|
   s[:db] = File.join(ROOT, "bench/crud/work-#{s[:port]}.sqlite3")
