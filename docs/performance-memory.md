@@ -469,6 +469,78 @@ the new worker faults its pages in and opens SQLite while competing for
 the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
 to checkpoint the WAL.
 
+### Spinel proposal: one body for an inherited class method that calls an override
+
+In the page app, every model class has its own copy of dozens of the
+record layer's class methods: Room 59.8 KB (98 methods), User 58.6 KB
+(93), Message 50.0 KB (74), ApplicationRecord 30.7 KB (69), on top of the
+generic copies in Record (453 KB). Spinel copies an inherited class
+method into each subclass whose chain overrides a class method the body
+calls on self, directly or through other methods (`table_name`,
+`columns`, the generated attribute readers and the like). A model app
+overrides several of these in every model, so almost everything that
+reaches one is copied once per model.
+
+Minimal repro (`spinel subclass.rb -c -o subclass.c`):
+
+```ruby
+class Base
+  def self.table_name = "base"
+  def self.load_rows(n)
+    rows = []
+    i = 0
+    while i < n
+      rows << table_name + ":" + i.to_s
+      i += 1
+    end
+    rows
+  end
+end
+class Room < Base; def self.table_name = "rooms"; end
+class User < Base; def self.table_name = "users"; end
+class Message < Base; end
+puts Room.load_rows(2).size + User.load_rows(3).size + Message.load_rows(1).size
+```
+
+The generated C has `sp_Base_s_load_rows(sp_Class _sp_cls, n)`, which
+Message uses, plus full copies `sp_Room_s_load_rows(n)` and
+`sp_User_s_load_rows(n)`. The copies differ only in the one call
+`table_name`, which each binds statically to its own class's override. The
+decision is in `src/analyze_scope.c`, `cmethod_needs_specialization_own`:
+
+```c
+if (cmethod_reaches_override(c, mi, ci, def_cls, 0)) need = 1;
+```
+
+Proposed change (not applied to the pinned Spinel):
+
+1. In `cmethod_needs_specialization_own`, when the override is the only
+   reason (no `new`/`allocate`, no class-level `@ivar`, no computed
+   `send`), and every override of each reached name returns the same C
+   type and takes the same parameter types as the definer's, answer 0:
+   keep one body.
+2. In codegen of a receiverless call inside a generic class-method body
+   (the one that takes `_sp_cls`), when the callee has overrides below
+   the definer, emit a switch on `_sp_cls.id` with one arm per overriding
+   class and the definer's method as the default:
+
+   ```c
+   switch (_sp_cls.id) { case SP_CLS_Room: t = sp_Room_s_table_name(); break;
+                         case SP_CLS_User: t = sp_User_s_table_name(); break;
+                         default:          t = sp_Base_s_table_name(_sp_cls); }
+   ```
+
+   This is the class-side twin of the existing `sp_pd_*` dispatchers: a few
+   instructions per call against a full copy of the caller per subclass.
+3. Keep the copy where it pays: a body under a small size threshold
+   (where inlining the override matters), or a method the profile marks
+   hot. A `# spinel: specialize` annotation could force it.
+
+Estimated effect on the page app: the four per-model sets (~200 KB) shrink
+to the switches. Each copied method keeps one generic body, and the
+generic bodies are already linked because Record and ApplicationRecord use
+them.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
