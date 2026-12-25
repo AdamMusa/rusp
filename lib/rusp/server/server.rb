@@ -2440,6 +2440,7 @@ module Rusp
         tree_tick(Native.rusp_now_ms)
         publish(Native.rusp_now_ms)
       end
+      shutdown_tick(Native.rusp_now_ms) if @shutdown # (the steps left hold no process: the system group's tasks)
       publish(Native.rusp_now_ms)
       File.delete(@status_path) if !@status_path.empty? && File.exist?(@status_path)
       Rusp.log("all workers stopped")

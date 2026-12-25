@@ -136,13 +136,18 @@ class SupervisionTest < Minitest::Test
     wait_for(dir, "worker 0 back") { (p = running(dir, "worker.0")) && p != w0 }
     assert_match(/worker 0 \(pid #{w0}\) exited \(signal 9\); restarting in \d+ms/, log(dir))
     assert_equal w1, running(dir, "worker.1"), "one_for_one: worker 1 untouched"
-    Process.kill("SEGV", w1)
-    wait_for(dir, "worker 1 back") { (p = running(dir, "worker.1")) && p != w1 }
-    assert_match(/worker 1 \(pid #{w1}\) exited \(signal 11\); restarting/, log(dir))
+    # a segmentation fault inside a request: that worker only
+    begin
+      get(port, "/crash")
+    rescue StandardError
+      nil
+    end
+    wait_for(dir, "a worker died of SIGSEGV") { log(dir).match?(/worker \d \(pid \d+\) exited \(signal 11\); restarting/) }
+    crashed = log(dir)[/worker (\d) \(pid \d+\) exited \(signal 11\); restarting/, 1]
+    wait_for(dir, "worker #{crashed} back") { running(dir, "worker.#{crashed}") }
     t = tree(dir)
-    assert_equal 1, t["worker.0"][:restarts]
-    assert_equal 1, t["worker.1"][:restarts]
-    assert_equal "signal 11", t["worker.1"][:last]
+    assert_equal "signal 11", t["worker.#{crashed}"][:last]
+    assert_operator t["worker.0"][:restarts] + t["worker.1"][:restarts], :>=, 2
     5.times { assert_equal "200", get(port, "/pid").code }
     assert_equal "200", get(port, "/up").code
     assert_equal "running", group(dir, "web")[:status]
@@ -164,8 +169,9 @@ class SupervisionTest < Minitest::Test
     wait_for(dir, "oneshot exited") { tree(dir)["oneshot"][:state] == "exited" }
     assert_match(/oneshot \(pid #{oneshot}\) exited \(signal 9\); not restarted \(temporary\)/, log(dir))
     # transient: restarted after an abnormal exit...
-    Process.kill("SEGV", once)
+    FileUtils.touch(File.join(dir, "segv"))
     wait_for(dir, "once back") { (p = running(dir, "once")) && p != once }
+    assert_match(/once \(pid #{once}\) exited \(signal 11\); restarting/, log(dir))
     # ...not after a normal one
     once2 = running(dir, "once")
     FileUtils.touch(File.join(dir, "transient.done"))

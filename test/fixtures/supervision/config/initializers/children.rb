@@ -11,9 +11,16 @@ if SV_SET.include?("policy")
   Rusp.supervise :keeper, restart: :permanent do |child|
     child.sleep_for(0.2) until child.stopping?
   end
-  # Returns (status 0) once SV_DIR/transient.done exists: not restarted.
+  # Returns (status 0) once SV_DIR/transient.done exists: not restarted;
+  # dies of a segmentation fault once SV_DIR/segv exists (and removes it).
   Rusp.supervise :once, restart: :transient do |child|
-    child.sleep_for(0.1) until child.stopping? || sv_flag?("transient.done")
+    until child.stopping? || sv_flag?("transient.done")
+      if sv_flag?("segv")
+        File.delete(File.join(SV_DIR, "segv"))
+        SvCrash.sv_segfault
+      end
+      child.sleep_for(0.1)
+    end
   end
   Rusp.supervise :oneshot, restart: :temporary do |child|
     child.sleep_for(0.2) until child.stopping?
@@ -74,4 +81,14 @@ if SV_SET.include?("shutdown")
       sleep 0.1
     end
   end
+end
+
+# A real segmentation fault (a NULL read), for the tests that crash a
+# process the way a native bug does. (A SIGSEGV sent with kill(2) is not
+# one: Spinel's fault handler treats a signal that is no fault as nothing.)
+module SvCrash
+  ffi_source <<~C
+    long sv_segfault(void) { volatile long *p = (volatile long *)0; return *p; }
+  C
+  ffi_func :sv_segfault, [], :long
 end
