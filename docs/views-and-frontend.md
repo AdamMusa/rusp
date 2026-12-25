@@ -433,8 +433,13 @@ end
 `FACET_MAIL_DELIVERY` picks how messages leave: `log` (the default;
 printed), `file` (`tmp/mails/*.eml`), `test` (`Facet::DELIVERIES`), `smtp`
 (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`:
-STARTTLS or SMTPS through Facet's TLS client), or one of five HTTP APIs,
-Action Mailer's `delivery_method` with the provider gems built in:
+STARTTLS or SMTPS through Facet's TLS client), or one of five HTTP APIs:
+Action Mailer's `delivery_method` with the provider gems. Those five are
+integrations (`lib/facet/integrations/mail_ses`, `mail_postmark`,
+`mail_resend`, `mail_sendgrid`, `mail_mailgun`; see
+[integrations.md](integrations.md)). Each registers a
+`Facet::DeliveryMethod` with `Facet.register_delivery_method`, and
+`Facet.mail_delivery` passes its options through (`Facet::MAIL_SETTINGS`).
 
 ```ruby
 # config/app.rb: compiles the provider in and makes it the default

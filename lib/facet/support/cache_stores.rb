@@ -75,8 +75,9 @@ module Facet
     $facet_cache_sqlite = k == "sqlite" # (the dashboard's label and the sweeper)
   end
 
+  # The store's name: "memory", "sqlite", "redis"...
   def self.cache_store
-    $facet_cache_store.empty? ? :memory : $facet_cache_store.to_sym
+    $facet_cache_store.empty? ? "memory" : $facet_cache_store
   end
 
   def self.cache

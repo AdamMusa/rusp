@@ -1,4 +1,5 @@
-# Black-box tests of the service integrations an app talks to over HTTP:
+# Black-box tests of the integrations an app talks to over HTTP
+# (lib/facet/integrations/mail_*, webhooks, sentry), in one app:
 #
 # - mail delivery through Amazon SES v2, Postmark, Resend, SendGrid and
 #   Mailgun (`Facet.mail_delivery`), against a fake API server here that
@@ -11,7 +12,7 @@
 #   P-256 signature made here with OpenSSL), routed to a mailbox;
 # - incoming webhook verification (Facet::Webhook.verify_stripe,
 #   verify_github, verify_hmac) with signatures made by OpenSSL;
-# - error reports to a fake Sentry (`sentry true` in config/telemetry.rb):
+# - error reports to a fake Sentry (`Facet.error_reporter :sentry`):
 #   the X-Sentry-Auth header and the envelope, sent by the job runner, with
 #   no secrets from the request;
 # - the binary-size cost: a build without any of these is compared.
@@ -72,6 +73,7 @@ write("config/app.rb", File.read(File.join(APP, "config/app.rb")) + <<~'RUBY')
   Facet.mailbox_ingress :mailgun
   Facet.mailbox_ingress :postmark
   Facet.mailbox_ingress :sendgrid
+  Facet.error_reporter :sentry, every: 1
 RUBY
 write("app/mailers/notice_mailer.rb", <<~'RUBY')
   class NoticeMailer < Facet::Mailer
@@ -160,7 +162,6 @@ write("config/routes.rb", <<~'RUBY')
     get "/boom", to: "boom#show"
   end
 RUBY
-write("config/telemetry.rb", File.read(File.join(APP, "config/telemetry.rb")).sub("Facet.telemetry do\n", "Facet.telemetry do\n  sentry true, every: 1\n"))
 sh!(FACET, "build", chdir: APP, log: File.join(WORK, "build.log"))
 BIN = File.join(APP, "bin/intapp")
 FULL_SIZE = File.size(BIN)

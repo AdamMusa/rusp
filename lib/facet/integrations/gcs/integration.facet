@@ -12,3 +12,4 @@ needs crypto/rsa
 needs storage/storage
 file google_auth.rb
 file gcs.rb
+file service.rb

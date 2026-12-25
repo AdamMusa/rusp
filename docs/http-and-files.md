@@ -162,9 +162,10 @@ S3_PREFIX=uploads/                  # optional key prefix
 
 With the S3 service, attachments and keyed files (`Facet::Storage.put`,
 `get`, `exists?`, `delete`; under `files/`) live in the bucket, written
-and read with AWS Signature Version 4 (`lib/facet/storage/s3.rb`, over
+and read with AWS Signature Version 4 (the `s3` integration,
+`lib/facet/integrations/s3`, over
 Facet's own HTTP and TLS clients; checked against Amazon's published
-examples in `test/unit/storage_test.rb`). Blob URLs stay the app's own
+examples in `lib/facet/integrations/s3/test/unit/s3_test.rb`). Blob URLs stay the app's own
 signed `/facet/storage/...` URLs, so expiry and access stay under the app's
 control; they answer with a 302 to a presigned GET URL for the rest of the
 URL's lifetime, carrying the content type and disposition, so the bytes
@@ -174,6 +175,175 @@ the object when no other blob shares it. `Facet::S3.put/get/head?/delete`
 and `Facet::S3.presigned_url(key, seconds, disposition:, content_type:)`
 can be used directly. `test/http_feature_test.rb` runs a second server
 against a fake S3 that checks every signature.
+
+## Google Cloud Storage
+
+```ruby
+# config/app.rb: `facet build` compiles the gcs integration in
+Facet.storage_service :gcs
+```
+
+```
+GCS_BUCKET=my-app-uploads
+GOOGLE_APPLICATION_CREDENTIALS=/etc/keys/sa.json     # a service-account JSON key; or GCS_CREDENTIALS=<path>,
+                                                     # or GCS_CREDENTIALS_JSON='{...}' (the key itself)
+                                                     # none of these: the GCE / Cloud Run / GKE metadata server
+GCS_PREFIX=uploads/                                  # optional key prefix
+GCS_SCOPE=https://www.googleapis.com/auth/devstorage.read_write   # the default
+GCS_ENDPOINT=http://127.0.0.1:4443                   # emulators, tests (STORAGE_EMULATOR_HOST works too)
+GCE_METADATA_HOST=metadata.google.internal           # the default; GCS_IAM_ENDPOINT for signBlob (tests)
+```
+
+The `gcs` integration (`lib/facet/integrations/gcs`):
+
+* **Credentials** (`Facet::GoogleAuth`). With a service-account key, Facet
+  signs a JWT (RS256, `iss` the account, `aud` the key's `token_uri`,
+  `scope`, one hour) and trades it at the token endpoint for an OAuth 2.0
+  access token (RFC 7523). The token is cached per process and fetched
+  again a minute before it expires (about once an hour). Without a key, the
+  token comes from the metadata server (`Metadata-Flavor: Google`).
+* **Requests** go to the XML API (`PUT/GET/HEAD/DELETE
+  https://storage.googleapis.com/<bucket>/<object>`) with the bearer token.
+* **Blob URLs** redirect to a **V4 signed URL** (`GOOG4-RSA-SHA256`, with
+  `response-content-disposition` and `response-content-type`), valid for the
+  rest of the app URL's lifetime. The signature is RSA-SHA256 with the
+  account's key, made in timing-safe C (`Facet::RSA`, below). The URL's date
+  is the start of the minute and its lifetime is rounded up to a minute, so
+  repeated requests within a minute reuse one cached URL. A busy blob costs
+  one signature a minute (about 5 ms of CPU for a 2048-bit key). With
+  metadata-server credentials, signatures go through the IAM Credentials
+  `signBlob` API. The instance's account needs
+  `roles/iam.serviceAccountTokenCreator` on itself.
+* **Direct uploads** get a signed `PUT` whose signature covers
+  `Content-Type` and `x-goog-if-generation-match: 0`. That header makes the
+  URL create-only: it cannot replace an existing object. GCS cannot check
+  the browser's SHA-256, so each direct upload gets a random key instead of
+  the content address. One client's upload therefore never replaces another
+  blob's bytes. The bucket needs a CORS rule allowing `PUT` with those two
+  headers from your origin.
+* `Facet::GCS.put/get/head?/delete`, `Facet::GCS.signed_url(key, seconds,
+  disposition:, content_type:)` and `Facet::GoogleAuth.access_token` (for
+  other Google APIs) can be used directly.
+
+Every call blocks the calling worker for one HTTPS round trip, as S3 does.
+`lib/facet/integrations/gcs/test/gcs_feature_test.rb` runs a Spinel-compiled
+client against fake Google services. The fakes verify the JWT's RS256
+signature and claims, the bearer tokens, every V4 signed URL (rebuilt from
+the request and checked with the account's public key), the metadata
+server's header and `signBlob`. `test/storage_services_feature_test.rb`
+runs `examples/files` on GCS end to end.
+
+### RSA signing (Facet::RSA)
+
+`lib/facet/crypto/rsa.rb` signs with RSA private keys:
+
+* `PrivateKey.from_pem(text)` reads PKCS #8 and PKCS #1 keys;
+* `sign_pkcs1(hash, data)` makes RS256/384/512 signatures;
+* `sign_pss(hash, data)` makes PS256/384/512 signatures (MGF1, salt as long
+  as the hash).
+
+The private operation is C, and its timing does not depend on the key or
+the input:
+
+* Montgomery multiplication on 64-bit limbs; the final subtraction is
+  chosen by a mask, not a branch.
+* Fixed 4-bit windows: every window squares four times and multiplies once,
+  and its table entry is read by scanning the whole table with masks.
+* CRT, with the inputs reduced by Montgomery reduction rather than division.
+* Base blinding with a random r. The pair (r^e, r^-1) is computed with
+  Fermat inversions in each prime, then squared after each use and made
+  afresh every 32 signatures, as OpenSSL does.
+* The signature is checked with the public exponent before it is returned,
+  so a fault cannot leak a factor.
+* Secrets are wiped before returning.
+
+`test/unit/rsa_test.rb` compares signatures with known answers made by
+OpenSSL (PKCS #1 v1.5 is deterministic) and checks PSS with the verifier.
+The GCS tests verify the signatures with OpenSSL, and the `gcp_key` fuzz
+target feeds mutated key files and keys to the parser and signer under
+ASan and UBSan. A 2048-bit signature takes about 5 ms; OpenSSL's assembly
+takes 0.7 ms.
+
+## Azure Blob Storage
+
+```ruby
+# config/app.rb: `facet build` compiles the azure integration in
+Facet.storage_service :azure
+```
+
+```
+AZURE_STORAGE_ACCOUNT=myaccount
+AZURE_STORAGE_ACCESS_KEY=<base64 account key>
+AZURE_STORAGE_CONTAINER=uploads
+# or AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+AZURE_STORAGE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1   # Azurite, sovereign clouds, tests
+AZURE_STORAGE_PREFIX=uploads/                                     # optional key prefix
+```
+
+The `azure` integration (`lib/facet/integrations/azure`):
+
+* **Requests** use the Blob REST API (`x-ms-version: 2022-11-02`). Each is
+  signed with Shared Key: an HMAC-SHA256 of the canonical string (verb,
+  standard headers, `x-ms-*` headers, the canonical resource) under the
+  account key.
+* **Blob URLs** redirect to a read-only service SAS (`sp=r`, `rscd` and
+  `rsct` for the disposition and type, five minutes of clock skew allowed).
+* **Direct uploads** get a create-only SAS (`sp=c`: it cannot overwrite a
+  blob), with `x-ms-blob-type: BlockBlob`, and a random key as with GCS.
+  The container needs a CORS rule for `PUT` with `x-ms-blob-type` and
+  `Content-Type`.
+* `Facet::Azure.put/get/head?/delete` and `Facet::Azure.sas_url(key,
+  seconds, permissions:, disposition:, content_type:)` can be used directly.
+
+The account key never leaves the process. Every call blocks the calling
+worker for one round trip.
+`lib/facet/integrations/azure/test/azure_feature_test.rb` checks every
+Shared Key signature and SAS against a fake Blob service, and
+`test/storage_services_feature_test.rb` runs `examples/files` on Azure.
+
+## Mirrors
+
+```ruby
+# config/app.rb
+Facet.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
+```
+
+This is Active Storage's MirrorService, for moving between providers
+without downtime or keeping a second copy:
+
+* Writes (`attach`, `Facet::Storage.put`, `purge`) go to the primary, then
+  to each mirror, in the calling worker.
+* Reads, URLs and variants come from the primary.
+* A direct upload goes to the primary. When it is attached, the job runner
+  copies it to the mirrors (`Facet::StorageMirrorJob`, queue `storage`,
+  retried with backoff), as `mirror_later` does.
+* `Facet::StorageMirror.sync(key)` copies one blob to the mirrors that lack
+  it, for backfills.
+* `FACET_STORAGE_PRIMARY` and `FACET_STORAGE_MIRRORS` (comma-separated)
+  override the configuration at run time.
+* The services named must be compiled in. Name them in `config/app.rb`:
+  `Facet.storage_service :disk, also: [:s3]` compiles S3 in for
+  `FACET_STORAGE_SERVICE=s3` to pick at run time. The disk is always
+  compiled in.
+
+`lib/facet/storage/mirror.rb` is core and is compiled only when
+`config/app.rb` names `:mirror`. `test/storage_services_feature_test.rb`
+runs disk to GCS and Azure.
+
+### Storage services are a registry
+
+The disk service is built in, and every other service registers itself.
+A service subclasses `Facet::StorageService` and implements:
+
+* `put`, `get`, `exists?` and `delete`;
+* `url`, a signed GET URL, or `""` to serve through the app;
+* `put_url` and `put_headers`, for direct uploads;
+* `verifies_sha256?`, `local?` and `local_path`.
+
+It registers itself when it loads, with
+`Facet.register_storage_service("name", service)`. The S3, GCS and Azure
+integrations do exactly that. A service of your own works the same way
+(see [integrations.md](integrations.md)).
 
 ## App-wide middleware
 
@@ -547,7 +717,7 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 
 ### Redis
 
-`Facet::Redis` (`lib/facet/net/redis.rb`) is a Redis client on the same
+`Facet::Redis` (the `redis` integration, `lib/facet/integrations/redis`) is a Redis client on the same
 sockets and TLS client: RESP2/RESP3, AUTH and ACL users, `rediss://`,
 pipelining, reconnects. It and its uses (the Redis cache store, cable
 adapter, job queue and rate limiter) are described in
@@ -562,5 +732,5 @@ adapter, job queue and rate limiter) are described in
   temp files.
 * Multiple byte ranges in one request (`multipart/byteranges`). Facet
   answers these with the whole body, which RFC 9110 allows.
-* Mirrors and analyzers (image dimensions, video previews).
+* Analyzers (image dimensions, video previews).
 * Variants are made synchronously in the worker that serves them.

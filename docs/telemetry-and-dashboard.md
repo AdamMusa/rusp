@@ -243,12 +243,15 @@ request worker) every `every` seconds: the traces kept since the last
 export (spans with their parents, attributes `http.request.method`,
 `url.path`, `http.route`, `http.response.status_code`, `db.query.text`,
 `facet.request_id`) and the metrics above. It uses `facet/http_client`
-(Facet's own HTTP and TLS client), so only apps that configure `otlp` carry it; the
+(Facet's own HTTP and TLS client), so only apps that configure `otlp` carry it (it is
+the `otel` integration, `lib/facet/integrations/otel`; `Facet.telemetry_exporter :otlp,
+endpoint: "...", service: "...", every: 10` in `config/app.rb` is the same); the
 exporter needs the job runner, so an app with no database exports nothing
 (`facet doctor` says so).
 
-**Sentry** (`sentry true` in `config/telemetry.rb`, `SENTRY_DSN` at run
-time; `sentry true, every: 5` sets how often, default 5 s): the errors
+**Sentry** (the `sentry` integration, `lib/facet/integrations/sentry`:
+`Facet.error_reporter :sentry` in `config/app.rb`, `SENTRY_DSN` at run
+time, or `dsn: "..."`; `every: 5` sets how often, default 5 s): the errors
 telemetry groups -- everything `Facet.log_error` sees (requests,
 channels, the event loop) and failed jobs -- go to the DSN's envelope
 endpoint (`POST /api/<project>/envelope/`, `X-Sentry-Auth: Sentry
@@ -265,13 +268,12 @@ and the number of occurrences since the previous event. No cookies,
 headers, bodies or params are sent, and messages and backtraces went
 through the secret filter (see Security) when they were recorded. A 429
 or 503 makes it wait for `Retry-After` (or a minute); other refusals drop
-the event. `sentry` turns telemetry on (unless `enabled false`), since its
+the event. Turning it on turns telemetry on (unless `enabled false`), since its
 errors are what gets reported. Limits: errors are grouped (class + first
 backtrace line), so a burst of one error is one event with a count; a
 restarted job runner sends each group it still holds once more; an app
-without a database has no job runner and reports nothing (`facet doctor`
-says so). Like `otlp`, it pulls in `facet/http_client`, so only apps that
-configure `sentry` carry it. `test/integrations_feature_test.rb` checks
+without a database has no job runner and reports nothing. Like `otlp`, it
+pulls in `facet/http_client`, so only apps that name it carry it. `test/integrations_feature_test.rb` checks
 the auth header and the envelope against a fake Sentry.
 
 The OpenTelemetry and Prometheus exporters are tested in

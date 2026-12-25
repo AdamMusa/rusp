@@ -8,6 +8,7 @@ require_relative "../../../crypto/rsa"
 require_relative "../../../storage/storage"
 require_relative "../google_auth"
 require_relative "../gcs"
+require_relative "../service"
 
 def say(s)
   puts s

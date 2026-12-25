@@ -5,6 +5,7 @@ require_relative "../../../record/base"
 require_relative "../../../net/http_client"
 require_relative "../../../storage/storage"
 require_relative "../azure"
+require_relative "../service"
 
 def say(s)
   puts s

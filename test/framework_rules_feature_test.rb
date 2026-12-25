@@ -24,7 +24,9 @@ module FrameworkSource
   # [path, line number, code] for every Ruby line of lib/, without comments
   # and without heredoc bodies (the C of ffi_source blocks).
   def self.lines
-    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.flat_map do |f|
+    # (an integration's test/ directory is its test suite -- CRuby fakes and
+    # fixture apps, not framework code; it moves to gems/facet-<name>/test)
+    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/facet/integrations/[^/]+/test/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil

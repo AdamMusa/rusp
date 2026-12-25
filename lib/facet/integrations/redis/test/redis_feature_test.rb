@@ -2,20 +2,20 @@
 # test starts on private ports (and stops, by PID), plus a fake server for
 # hostile replies:
 #
-# - the client (test/redis/client.rb, compiled by Spinel): commands,
+# - the client (client.rb here, compiled by Spinel): commands,
 #   binary-safe values, pipelining, error replies, RESP3 (maps, sets,
 #   doubles), AUTH with a password and an ACL user (and a wrong one),
 #   SELECT, TLS (rediss://, a throwaway CA) when redis-server supports it,
 #   reconnecting after the server restarts, pub/sub, and a server that
 #   answers garbage (ProtocolError, never a crash);
-# - examples/redis, two app servers sharing one Redis: the cache store
+# - app/ here, two app servers sharing one Redis: the cache store
 #   across servers (expiry, counters, clear only within its namespace), the
 #   Redis cable adapter (a server-sent event stream on server B gets a
 #   broadcast made on server A, once), the Redis job queue (run, retried,
 #   discarded, dead, scheduled, unique; both servers' runners claim from
 #   one queue), and rate limits counted across both servers.
 #
-#   ruby test/redis_feature_test.rb
+#   ruby lib/facet/integrations/redis/test/redis_feature_test.rb
 #
 # Ports: FACET_TEST_PORT (default 9620) .. +9. Without redis-server the
 # test is skipped (the fake-server test still runs).
@@ -28,11 +28,11 @@ require "tmpdir"
 require "openssl"
 require "fileutils"
 
-ROOT = File.expand_path("..", __dir__)
+ROOT = File.expand_path("../../../../..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
 BASE = (ENV["FACET_TEST_PORT"] || 9620).to_i
 DIR = Dir.mktmpdir("facet-redis")
-APP_DIR = File.join(ROOT, "examples/redis")
+APP_DIR = File.join(__dir__, "app")
 APP_BIN = File.join(APP_DIR, "bin/redis")
 CLIENT = File.join(ROOT, "build/redis_client")
 REDIS = `command -v redis-server 2>/dev/null`.strip
@@ -188,10 +188,10 @@ def stale?(bin, srcs)
 end
 
 lib_srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb"))
-if stale?(CLIENT, lib_srcs + [File.join(ROOT, "test/redis/client.rb")])
+if stale?(CLIENT, lib_srcs + [File.join(__dir__, "client.rb")])
   FileUtils.mkdir_p(File.dirname(CLIENT))
   log = File.join(DIR, "client-build.log")
-  ok = system(SPINEL, File.join(ROOT, "test/redis/client.rb"), "-o", CLIENT, out: log, err: log)
+  ok = system(SPINEL, File.join(__dir__, "client.rb"), "-o", CLIENT, out: log, err: log)
   abort "redis client build failed:\n#{File.read(log).lines.last(30).join}" unless ok
 end
 

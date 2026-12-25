@@ -364,7 +364,7 @@ Every MAC is compared in constant time; nothing about the secret or the
 signature is logged. Verify `request.body` (the raw bytes) before parsing
 it. These helpers need no HTTP client: an app that only verifies does not
 link it. The header parsing is fuzzed under ASan+UBSan
-(`test/fuzz/parsers.rb webhook`); `test/unit/integrations_test.rb` checks
+(`test/fuzz/parsers.rb webhook`); `lib/facet/integrations/webhooks/test/unit/webhook_verify_test.rb` checks
 GitHub's documented example and OpenSSL-made Stripe and HMAC signatures,
 and `test/integrations_feature_test.rb` drives them through an app.
 
@@ -562,7 +562,7 @@ REDIS_CA_FILE=/etc/ssl/redis-ca.pem               # rediss://: trust this CA (de
 FACET_CACHE_REDIS_URL / FACET_CABLE_REDIS_URL / FACET_JOBS_REDIS_URL / FACET_RATE_LIMIT_REDIS_URL   # a server per use (optional)
 ```
 
-Facet's own Redis client (`lib/facet/net/redis.rb`) is in Ruby over
+Facet's own Redis client (the `redis` integration: `lib/facet/integrations/redis/redis.rb`) is in Ruby over
 Facet's sockets and TLS client, like the PostgreSQL and MySQL clients: no
 hiredis, no gem. It speaks RESP2 and RESP3, logs in with a password or an
 ACL user, selects the database, pipelines, and reconnects when the server
@@ -636,7 +636,7 @@ An app that uses none of them (and does not name `Facet::Redis` or
   through when its cache store is down) nor closed (a Redis outage would
   become a site outage).
 
-`examples/redis` uses all four; `test/redis_feature_test.rb` runs two of
+`lib/facet/integrations/redis/test/app` uses all four; `lib/facet/integrations/redis/test/redis_feature_test.rb` runs two of
 its servers against one real `redis-server` (started on private ports,
 with a password, an ACL user and TLS), plus a fake server that answers
 garbage.

@@ -18,21 +18,36 @@
 #
 # The services named must be compiled in (each named in config/app.rb, so
 # `facet build` loads their integrations); "disk" always is.
-# FACET_STORAGE_SERVICE=mirror selects it at run time like any service.
+# FACET_STORAGE_SERVICE=mirror selects it at run time like any service, and
+# FACET_STORAGE_PRIMARY / FACET_STORAGE_MIRRORS (comma-separated) override
+# primary: and mirrors:.
+require_relative "storage"
+
 module Facet
   class MirrorService < StorageService
-    #: () -> Facet::StorageService
-    def primary
-      n = $facet_storage_primary.to_s
-      raise Error, "Facet.storage_service :mirror needs primary:" if n.empty?
-      Storage.service_named(n)
+    # FACET_STORAGE_PRIMARY, else primary: in config/app.rb.
+    #: () -> String
+    def primary_name
+      n = ENV["FACET_STORAGE_PRIMARY"].to_s
+      n = $facet_storage_primary.to_s if n.empty?
+      raise Error, "Facet.storage_service :mirror needs primary: (or FACET_STORAGE_PRIMARY)" if n.empty?
+      n
     end
 
+    #: () -> Facet::StorageService
+    def primary
+      Storage.service_named(primary_name)
+    end
+
+    # FACET_STORAGE_MIRRORS (comma-separated), else mirrors: in config/app.rb.
     #: () -> Array[Facet::StorageService]
     def mirrors
       out = [primary]
       out.clear
-      STORAGE_MIRRORS.each { |m| out << Storage.service_named(m) unless m == $facet_storage_primary.to_s }
+      env = ENV["FACET_STORAGE_MIRRORS"].to_s
+      names = env.empty? ? STORAGE_MIRRORS : env.split(",").map(&:strip).reject(&:empty?)
+      p = primary_name
+      names.each { |m| out << Storage.service_named(m) unless m == p || m == "mirror" }
       out
     end
 

@@ -10,3 +10,4 @@ database yes
 needs net/http_client
 needs storage/storage
 file s3.rb
+file service.rb

@@ -30,10 +30,16 @@ main << "require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}\n" # X255
 main << "require_relative #{File.join(ROOT, "lib/facet/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/facet/auth/totp").dump}\n" # test/unit/auth_test.rb
 main << "require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}\n" # (Facet::S3 uses it)
-main << "require_relative #{File.join(ROOT, "lib/facet/storage/s3").dump}\n" # test/unit/storage_test.rb
-main << "require_relative #{File.join(ROOT, "lib/facet/net/sigv4").dump}\n" # test/unit/integrations_test.rb
-main << "require_relative #{File.join(ROOT, "lib/facet/support/webhook_verify").dump}\n" # test/unit/integrations_test.rb
-Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
+main << "require_relative #{File.join(ROOT, "lib/facet/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
+# Integrations' unit tests (lib/facet/integrations/<name>/test/unit/*_test.rb)
+# with the files they test: what UNIT_FILES lists for each (clients only:
+# the unit program has no record layer).
+UNIT_FILES = { "s3" => %w[s3.rb], "mail_ses" => %w[sigv4.rb], "webhooks" => %w[webhook_verify.rb] }
+UNIT_FILES.each do |name, files|
+  files.each { |f| main << "require_relative #{File.join(ROOT, "lib/facet/integrations", name, f.delete_suffix(".rb")).dump}\n" }
+end
+(Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort +
+ UNIT_FILES.keys.flat_map { |n| Dir.glob(File.join(ROOT, "lib/facet/integrations", n, "test/unit/*_test.rb")).sort }).each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""
   out = +""
@@ -43,7 +49,7 @@ Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
     line = line.sub(/\A(\s*)/) { "#{Regexp.last_match(1)}$facet_at = #{"#{rel}:#{i + 1}".dump}; " } if line.match?(ASSERT_CALL)
     out << line << "\n"
   end
-  copy = File.join(BUILD, File.basename(path))
+  copy = File.join(BUILD, rel.tr("/", "_"))
   File.write(copy, out)
   main << "require_relative #{copy.dump}\n"
 end

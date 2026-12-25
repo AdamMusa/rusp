@@ -3204,11 +3204,8 @@ module FacetCLI
     lines << "require_relative #{File.join(lib, "facet/crypto/bcrypt").dump}\n" if uses_bcrypt
     lines << "require_relative #{File.join(lib, "facet/storage/storage").dump}\n" if uses_storage
     lines << "require_relative #{File.join(root, "build/attachments").dump}\n" if uses_storage
-    # Facet.storage_service :mirror (core): after storage, whose hooks it redefines.
-    # Other services (S3, GCS, Azure) are integrations (cli/integrations.rb).
-    if uses_storage && app_source.match?(/Facet\.storage_service[\s(]+:mirror\b/)
-      lines << "require_relative #{File.join(lib, "facet/storage/mirror").dump}\n"
-    end
+    # (Facet.storage_service :mirror is a service: storage_mirror; S3, GCS and
+    # Azure are integrations: cli/integrations.rb.)
     lines
   end
 
@@ -4298,6 +4295,7 @@ module FacetCLI
     when "mailbox" then "mailer/mailbox"
     when "cable_db" then "cable/database_adapter"
     when "cable_adapters" then "cable/adapters"
+    when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
     else "support/" + s # events, notifications, cache_store
     end
@@ -4336,6 +4334,7 @@ module FacetCLI
     used << "cable_adapters" if src.match?(/Facet\.cable_adapter\b/)
     used << "cable_db" if src.match?(/Facet\.cable_adapter[\s(]+:(database|solid_cable)\b/)
     used << "mailbox" if src.match?(/Facet\.(mailbox_routing|mailbox_ingress)\b|Facet::Mailbox\b/)
+    used << "storage_mirror" if src.match?(/Facet\.storage_service\b[^\n]*:mirror\b/) # (loads storage first)
     used << "streaming" if src.match?(/\bFacet::Streaming\b|\bActionController::Live\b|\bFacet::SSE\b|\bsend_stream\b/)
     used << "batch" if src.include?("Facet::Batch") || src.include?("Facet::Chain")
     used << "chain" if src.include?("Facet::Chain")

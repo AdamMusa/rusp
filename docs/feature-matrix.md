@@ -136,7 +136,10 @@ then are marked *new*); rows changed since carry the feature in the note.
 |---|---|---|---|---|---|
 | Uploads and attachments | Active Storage | Storage | lib | present | signed URLs, range requests |
 | Image variants | yes | package | lib | present | vips/ImageMagick/sips |
-| S3-compatible service | yes | yes | lib | present | SigV4 over Facet's HTTP/TLS; presigned redirects; R2/MinIO via endpoint |
+| S3-compatible service | yes | yes | lib | present | SigV4 over Facet's HTTP/TLS; presigned redirects; R2/MinIO via endpoint (the s3 integration) |
+| Google Cloud Storage *new* | Active Storage GCS service (google-cloud-storage gem) | package (flysystem-google-cloud-storage) | lib | present | `Facet.storage_service :gcs` (the gcs integration): service-account keys (RS256 JWT -> OAuth token, cached), GOOGLE_APPLICATION_CREDENTIALS, the metadata server (+ IAM signBlob), XML API, V4 signed URLs, create-only direct uploads; RSA signing in timing-safe C |
+| Azure Blob Storage *new* | Active Storage Azure service (gem, deprecated) | package (flysystem-azure-blob-storage) | lib | present | `Facet.storage_service :azure` (the azure integration): Shared Key, service SAS (read; create-only for direct uploads), connection strings, Azurite endpoints |
+| Storage mirror *new* | Active Storage MirrorService | no | no | present | `Facet.storage_service :mirror, primary:, mirrors:`: writes everywhere, reads from the primary, direct uploads mirrored from the job runner |
 | Direct uploads *new* | Active Storage direct uploads | `temporaryUploadUrl` | LiveView external uploads | present | `Facet.direct_uploads`, `file_field direct_upload: true`: presigned S3 PUT bound to the checksum, or a signed disk PUT; `attach(signed_id:)` |
 
 ## Realtime
@@ -195,7 +198,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Feature | Rails | Laravel | Phoenix | Facet | Note |
 |---|---|---|---|---|---|
 | Telemetry and live dashboard | no (gems) | Pulse/Telescope | LiveDashboard | present | metrics, traces, Prometheus, OTLP; LiveDashboard's pages (home/OS, metrics, request log, traces, database, sockets, cache, logs, errors, jobs) |
-| Error reporting (Sentry DSN) *new* | `Rails.error` + sentry-ruby (gem) | package (sentry-laravel) | lib (sentry) | present | `sentry true` in config/telemetry.rb: grouped errors (requests, channels, jobs) to the DSN's envelope endpoint from the job runner; no request secrets |
+| Error reporting (Sentry DSN) *new* | `Rails.error` + sentry-ruby (gem) | package (sentry-laravel) | lib (sentry) | present | `Facet.error_reporter :sentry` (the sentry integration): grouped errors (requests, channels, jobs) to the DSN's envelope endpoint from the job runner; no request secrets |
 | Logging (levels, JSON, request ids) | yes | yes | Logger | present | |
 | Health checks | `/up` | `/up` | no | present | `/up`; `database: true` and `Facet.health_probe` checks, 503 + JSON details |
 | Maintenance mode | no | `artisan down` | no | present | `bin/<app> down/up`: 503 page, Retry-After, bypass secret, allowed paths |
@@ -229,22 +232,38 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Incoming webhook verification *new* | no (gem per provider) | package (spatie webhook-client) | lib | present | `Facet::Webhook.verify_stripe` (multiple v1, tolerance), `verify_github` (X-Hub-Signature-256), `verify_hmac` (algorithm, hex/base64, prefix, signed timestamp); constant-time |
 | Broadcasting from anywhere | yes | broadcasting | PubSub | present | |
 | Task scheduling | Solid Queue recurring | scheduler | Oban cron | present | |
+| Separately packaged integrations *new* | gems | first-party packages | hex packages | present | `lib/facet/integrations/<name>/` (gem-ready: manifest, README, tests); compiled in only when the app names them; core registries for storage, mail, cache, cable, jobs, rate limits, mailbox ingresses, telemetry exporters (docs/integrations.md) |
 | Redis client *new* | redis gem | `Redis` facade (phpredis/predis) | Redix | present | `Facet::Redis`/`Facet.redis`: RESP2/RESP3, AUTH/ACL, TLS, pipelining, reconnect; Facet's own sockets and TLS, fuzzed parser |
 
 ## Counts
 
-Rows of the tables above: 115 (107 from the first audit, 8 added on
-2026-12-24). A recount of the tables before this round found 107 rows
-(99 present), one fewer than the earlier tally of 108 (100 present).
+Rows of the tables above: 129. That is 107 from the first audit, 8 added
+earlier on 2026-12-24, and 14 added by the integrations round:
+
+* Google Cloud Storage, Azure Blob Storage and the storage mirror;
+* the Redis client, cache store, pub/sub adapter, job queue and rate limits
+  across servers;
+* the email APIs and the inbound provider webhooks;
+* incoming webhook verification and Sentry error reporting;
+* the outbound TLS client;
+* separately packaged integrations.
+
+A recount of the tables before the first round found 107 rows (99
+present), one fewer than the earlier tally of 108 (100 present).
 
 | | present | partial | missing |
 |---|--:|--:|--:|
 | Audit (2026-12-23, before this work) | 81 | 7 | 20 |
 | After the first round (recounted, 107 rows) | 99 | 4 | 4 |
-| After this round (115 rows) | 115 | 0 | 0 |
+| After the second round (115 rows) | 115 | 0 | 0 |
+| After the integrations round (129 rows) | 129 | 0 | 0 |
 
 Nothing is missing or partial against the three frameworks' built-in
-feature sets as listed. What remains different is in each area's
-document (for example: no bundler, as in Rails 8; rich text without
-embedded attachments; the provider-specific inbound-mail webhooks are not
-built in, the relay is).
+feature sets as listed. Remaining differences are described in each
+area's document, for example:
+
+* no bundler, as in Rails 8;
+* rich text without embedded attachments;
+* no Redis Cluster or Sentinel;
+* the integrations are directories under `lib/facet/integrations`, not
+  yet separate gems.

@@ -1,7 +1,9 @@
-# The Facet::Redis side of test/redis_feature_test.rb, compiled by Spinel:
+# The Facet::Redis side of redis_feature_test.rb, compiled by Spinel:
 #   client MODE URL  -> one line per result on stdout
-require_relative "../../lib/facet"
-require_relative "../../lib/facet/net/redis"
+require_relative "../../../../facet"
+require_relative "../../../net/tcp_client"
+require_relative "../../../net/tls"
+require_relative "../redis"
 
 def out(label, v)
   puts label + "=" + (v.is_a?(Facet::Redis::CommandError) ? "ERR:" + v.message.to_s : Facet::JSON.generate([v]))

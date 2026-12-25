@@ -8,3 +8,4 @@ database yes
 needs net/http_client
 needs storage/storage
 file azure.rb
+file service.rb

@@ -24,6 +24,7 @@
 require "socket"
 require "fileutils"
 require "openssl"
+require "json"
 require "timeout"
 
 ROOT = File.expand_path("../..", __dir__)
@@ -32,7 +33,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp webhook pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -136,6 +137,14 @@ module TLSCorpus
 end
 CORPUS["tls"] = TLSCorpus.build
 P256_POINTS = Array.new(3) { OpenSSL::PKey::EC.generate("prime256v1") }
+# Google service-account key files and the RSA keys in them (the gcs integration).
+FZ_RSA = OpenSSL::PKey::RSA.new(1024)
+CORPUS["gcp_key"] = [
+  JSON.generate("type" => "service_account", "client_email" => "a@b.iam.gserviceaccount.com", "private_key_id" => "k",
+                "private_key" => FZ_RSA.private_to_pem, "token_uri" => "https://oauth2.googleapis.com/token"),
+  FZ_RSA.private_to_pem, FZ_RSA.to_pem, FZ_RSA.private_to_der.b, FZ_RSA.to_der.b,
+  "{\"type\":\"service_account\",\"client_email\":\"x@y\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIB\\n-----END PRIVATE KEY-----\\n\"}"
+]
 CORPUS["p256"] = P256_POINTS.map { |k| ("\x42".b * 31 + "\x07".b) + k.public_key.to_bn.to_s(2).b } +
                  [("\xff".b * 32) + "\x04".b + "\x00".b * 64, ("\x00".b * 32) + "\x04".b]
 CORPUS.freeze
@@ -152,9 +161,12 @@ driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
   require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}
-  require_relative #{File.join(ROOT, "lib/facet/net/redis").dump}
-  require_relative #{File.join(ROOT, "lib/facet/support/webhook_verify").dump}
+  require_relative #{File.join(ROOT, "lib/facet/integrations/redis/redis").dump}
+  require_relative #{File.join(ROOT, "lib/facet/integrations/webhooks/webhook_verify").dump}
   require_relative #{File.join(ROOT, "lib/facet/net/x509").dump}
+  require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}
+  require_relative #{File.join(ROOT, "lib/facet/crypto/rsa").dump}
+  require_relative #{File.join(ROOT, "lib/facet/integrations/gcs/google_auth").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -376,6 +388,10 @@ driver = <<~RUBY
     begin
       Facet::TLS.parse_certificates("\x0b".b + rest, true).size
     rescue Facet::TLS::Error, Facet::X509::Error
+      nil
+    end
+  end
+
   # Incoming webhook signatures (Stripe-Signature, X-Hub-Signature-256,
   # generic HMAC headers) and the SendGrid ingress's ECDSA path: DER
   # signatures and public keys straight from request headers.
@@ -406,6 +422,35 @@ driver = <<~RUBY
     s = Facet::P256.shared(priv, peer)
     return if s.nil? || pub.nil?
     raise "shared secret of the wrong size" unless s.bytesize == 32
+  end
+
+  # A Google key file (JSON) and the RSA private keys in it (PEM, PKCS #8
+  # and PKCS #1 DER): only GoogleAuth::Error / RSA::Error may come out; a
+  # key that parses signs (or refuses with RSA::Error), never crashes.
+  def fz_gcp_key(data)
+    begin
+      c = Facet::GoogleAuth.parse_credentials(data.dup.force_encoding(Encoding::UTF_8))
+      fz_rsa_sign(Facet::RSA::PrivateKey.from_pem(c[3]))
+    rescue Facet::GoogleAuth::Error, Facet::RSA::Error
+      nil
+    end
+    begin
+      fz_rsa_sign(Facet::RSA::PrivateKey.from_pem(data.dup.force_encoding(Encoding::UTF_8)))
+    rescue Facet::RSA::Error
+      nil
+    end
+    begin
+      fz_rsa_sign(Facet::RSA::PrivateKey.from_der(data))
+    rescue Facet::RSA::Error
+      nil
+    end
+  end
+
+  def fz_rsa_sign(k)
+    s = k.sign_pkcs1(Facet::RSA::SHA256, "fuzz")
+    raise "signature of the wrong size" unless s.bytesize == k.size
+  end
+
   # The Redis reply parser, fed the input whole and in random pieces:
   # both must give the same replies (or the same ProtocolError).
   def fz_resp_walk(v, depth)
@@ -503,6 +548,7 @@ driver = <<~RUBY
         when "p256" then fz_p256(data)
         when "resp" then fz_resp(data)
         when "webhook" then fz_webhook(data)
+        when "gcp_key" then fz_gcp_key(data)
         end
       rescue StandardError => e
         fz_fail(target, data, e)
@@ -554,7 +600,8 @@ driver = <<~RUBY
     "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
     "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])},
     "resp" => #{lit(CORPUS["resp"])},
-    "webhook" => #{lit(CORPUS["webhook"])}
+    "webhook" => #{lit(CORPUS["webhook"])},
+    "gcp_key" => #{lit(CORPUS["gcp_key"])}
   }
   if target == "pg" || target == "mysql"
     fz_db(target, ARGV[3].to_i, iters)
