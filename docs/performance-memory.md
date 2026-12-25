@@ -392,6 +392,20 @@ bytes before the two changes below.
   exits with 1, as before.
 * Release builds only get `-Wl,-exported_symbol,_main`.
 
+Startup after both changes, traced the same way as section 7 (median of 6
+starts; the machine was loaded, with other agents' jobs and a test suite
+running, so an empty program's first line came at 3.8-4.1 ms):
+
+| first line of lib/rusp.rb -> first response, ms | section 7 | now |
+|---|--:|--:|
+| hello | 1.93 | 1.47 |
+| page | 2.54 | 4.68 (fork 2.3 ms in this run; not re-measured) |
+| CRUD | 5.41 | **3.17** (no setup child: listen to fork 0.9 ms, against ~2.5 ms for the child) |
+
+The interleaved spawn-to-response probe against Rust, C and Go (`sp2.sh`)
+and the first request after an idle spell with `RUSP_MIN_WORKERS=0`
+(`firstreq.rb`) were queued behind other jobs and did not run in this round.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
