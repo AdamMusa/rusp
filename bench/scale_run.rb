@@ -435,6 +435,9 @@ abort "N must be > 0" if N <= 0
 Dir.mkdir(File.join(ROOT, "tmp")) unless Dir.exist?(File.join(ROOT, "tmp"))
 
 servers = (SCENARIO == "http" ? HTTP_SERVERS : SERVERS).select { |s| ONLY.nil? || ONLY.any? { |o| s[:name].downcase == o.downcase.tr("_", " ") } }
+# -repeat K: each server K times in one lock hold (one lock run per
+# scenario and size; the PCB drain between servers also runs between runs).
+servers = servers.flat_map { |s| [s] * [opt("repeat", "1").to_i, 1].max }
 servers.each do |s|
   exe = s[:cmd][0]
   ok = exe.include?("/") ? File.executable?(exe) : system("command -v #{exe} >/dev/null 2>&1")
