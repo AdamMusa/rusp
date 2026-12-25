@@ -28,7 +28,7 @@ Environment (all optional except the secret):
 | `RUSP_LOG`, `RUSP_LOG_FORMAT=json`, `RUSP_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
 | `RUSP_TRUST_PROXY=1`, `RUSP_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
 | `RUSP_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
-| `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
+| `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `RUSP_MAX_BODY_BYTES`, `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_CONNECTIONS`, `RUSP_HEADER_TIMEOUT_MS`, `RUSP_KEEPALIVE_TIMEOUT_MS`, `RUSP_WRITE_TIMEOUT_MS`, `RUSP_SHUTDOWN_GRACE_MS` | | |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `RUSP_RECYCLE_MB=0` = off (docs/performance-memory.md) |
 | `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |

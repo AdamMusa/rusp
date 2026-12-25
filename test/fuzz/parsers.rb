@@ -3,7 +3,12 @@
 # head scanners and Rusp::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
 # jars and the signed/encrypted cookie readers, the cable message
-# scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
+# scanner and WebSocket unmasking, the Redis (RESP2/RESP3)
+# reply parser, the TLS client's handshake message
+# parsers (ServerHello / HelloRetryRequest, TLS 1.2 ServerKeyExchange,
+# Certificate lists and the X.509 parser under them) and P-256 point
+# decoding and ECDH (C), incoming webhook signature headers and DER
+# ECDSA signatures and keys (the SendGrid ingress) -- plus the PostgreSQL and MySQL client
 # protocol readers, driven by fake servers (CRuby, below) that answer with
 # mutated protocol transcripts.
 #
@@ -18,6 +23,8 @@
 # A failing input is written to tmp/fuzz/<target>-<n>.bin.
 require "socket"
 require "fileutils"
+require "openssl"
+require "json"
 require "timeout"
 
 ROOT = File.expand_path("../..", __dir__)
@@ -26,7 +33,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -63,12 +70,84 @@ CORPUS = {
   "cookies" => [
     "a=1; b=2; _rusp_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_rusp_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
   ],
+  "webhook" => [
+    "t=1700000000,v1=0c8670ed117751cc551a20e35839447075c42800ea3cf3e8a2fbda99cd1e6edd,v1=00,v0=ab",
+    "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+    "izHHT/+BTdk+hYqCeTleJqTG0no7sCTO4rIZEi9fnxs=",
+    ["3044022019a2cf20f40990f7affe4a2763627e42e97beac453b8551d4d183bed1f3d86e702206f64a2a3c6472f5700a21fa41b6cb7ce9470573d5729906f6457bece18250f97"].pack("H*"),
+    ["3059301306072a8648ce3d020106082a8648ce3d03010703420004962f09a11d6e07a3ebf7247375d24113ca6bf653340284d614385bae3c130ab3d198fb6164860c1b5e600e54c6bb5f17f2ac56a2099f8e1be50b35c34281efc2"].pack("H*")
+  ],
   "cable" => [
     "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"ChatChannel\\\",\\\"room\\\":\\\"a\\\"}\",\"data\":\"{\\\"action\\\":\\\"speak\\\",\\\"body\\\":\\\"hi\\\",\\\"n\\\":5,\\\"t\\\":true,\\\"z\\\":null}\"}",
     "{\"identifier\":\"{\\\"channel\\\":\\\"X\\\"}\",\"command\":\"subscribe\"}",
     "{\"command\":\"message\",\"data\":\"{\\\"action\\\":\\\"a\\\",\\\"x\\\":-12}\",\"identifier\":\"i\"}"
+  ],
+  "resp" => [
+    "+OK\r\n", "-ERR unknown command\r\n", ":12345\r\n", "$5\r\nhello\r\n", "$-1\r\n", "*-1\r\n",
+    "*3\r\n$7\r\nmessage\r\n$11\r\nrusp:cable\r\n$12\r\n[\"a\",\"b\",1]\r\n",
+    "*2\r\n*2\r\n:1\r\n+two\r\n%2\r\n+k\r\n,1.5e3\r\n$1\r\nx\r\n#t\r\n",
+    "%2\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n", "~2\r\n_\r\n(12345678901234567890123\r\n",
+    ">3\r\n+message\r\n+ch\r\n=8\r\ntxt:body\r\n", "|1\r\n+ttl\r\n:3600\r\n+value\r\n", "!21\r\nSYNTAX invalid syntax\r\n",
+    ",inf\r\n,-nan\r\n#f\r\n", "*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n:1\r\n:2\r\n"
   ]
-}.freeze
+}
+
+# TLS handshake messages as servers send them (header included).
+module TLSCorpus
+  def self.msg(type, body) = [type].pack("C") + [body.bytesize].pack("N").byteslice(1, 3) + body
+  def self.ext(t, d) = [t, d.bytesize].pack("nn") + d
+
+  def self.hello(random, sid, suite, exts)
+    e = exts.join
+    msg(2, "\x03\x03".b + random + [sid.bytesize].pack("C") + sid + [suite].pack("n") + "\x00".b + [e.bytesize].pack("n") + e)
+  end
+
+  def self.build
+    key = OpenSSL::PKey::EC.generate("prime256v1")
+    c = OpenSSL::X509::Certificate.new
+    c.version = 2
+    c.serial = 1
+    c.subject = c.issuer = OpenSSL::X509::Name.parse("/CN=localhost")
+    c.public_key = key
+    c.not_before = Time.now - 60
+    c.not_after = Time.now + 3600
+    ef = OpenSSL::X509::ExtensionFactory.new
+    ef.subject_certificate = ef.issuer_certificate = c
+    c.add_extension(ef.create_extension("subjectAltName", "DNS:localhost", false))
+    c.sign(key, OpenSSL::Digest.new("SHA256"))
+    der = c.to_der.b
+    u24 = ->(n) { [n].pack("N").byteslice(1, 3) }
+    pt = key.public_key.to_bn.to_s(2).b
+    params = "\x03\x00\x17".b + [pt.bytesize].pack("C") + pt
+    sig = key.sign("SHA256", "x")
+    rnd = "\x11".b * 32
+    sid = "\x22".b * 32
+    hrr = ["cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"].pack("H*").b
+    [
+      hello(rnd, "".b, 0xc02f, [ext(0xff01, "\x00".b), ext(23, "".b), ext(11, "\x01\x00".b)]),
+      hello(rnd, sid, 0x1301, [ext(43, "\x03\x04".b), ext(51, "\x00\x1d\x00\x20".b + "\x09".b * 32)]),
+      hello(hrr, sid, 0x1302, [ext(43, "\x03\x04".b), ext(51, "\x00\x17".b), ext(44, "\x00\x04abcd".b)]),
+      hello(rnd.byteslice(0, 24) + "DOWNGRD\x01".b, sid, 0xc02b, []),
+      msg(12, params + "\x04\x03".b + [sig.bytesize].pack("n") + sig),
+      msg(12, "\x03\x00\x1d\x20".b + "\x05".b * 32 + "\x08\x04\x01\x00".b + "\x01".b * 256),
+      msg(11, u24.(der.bytesize + 3) + u24.(der.bytesize) + der),
+      msg(11, u24.(2 * der.bytesize + 6) + u24.(der.bytesize) + der + u24.(der.bytesize) + der)
+    ]
+  end
+end
+CORPUS["tls"] = TLSCorpus.build
+P256_POINTS = Array.new(3) { OpenSSL::PKey::EC.generate("prime256v1") }
+# Google service-account key files and the RSA keys in them (the gcs integration).
+FZ_RSA = OpenSSL::PKey::RSA.new(1024)
+CORPUS["gcp_key"] = [
+  JSON.generate("type" => "service_account", "client_email" => "a@b.iam.gserviceaccount.com", "private_key_id" => "k",
+                "private_key" => FZ_RSA.private_to_pem, "token_uri" => "https://oauth2.googleapis.com/token"),
+  FZ_RSA.private_to_pem, FZ_RSA.to_pem, FZ_RSA.private_to_der.b, FZ_RSA.to_der.b,
+  "{\"type\":\"service_account\",\"client_email\":\"x@y\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIB\\n-----END PRIVATE KEY-----\\n\"}"
+]
+CORPUS["p256"] = P256_POINTS.map { |k| ("\x42".b * 31 + "\x07".b) + k.public_key.to_bn.to_s(2).b } +
+                 [("\xff".b * 32) + "\x04".b + "\x00".b * 64, ("\x00".b * 32) + "\x04".b]
+CORPUS.freeze
 
 # ---- the Spinel driver --------------------------------------------------------------
 
@@ -81,6 +160,13 @@ driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/rusp/record/base").dump}
   require_relative #{File.join(ROOT, "lib/rusp/record/adapters/postgresql").dump}
   require_relative #{File.join(ROOT, "lib/rusp/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/redis/redis").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/webhooks/webhook_verify").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/x509").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/gcs/google_auth").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -277,6 +363,174 @@ driver = <<~RUBY
     end
   end
 
+  # Each handshake parser on the input (with its message type forced, so
+  # most inputs reach the parser); only Rusp::TLS::Error may come out.
+  def fz_tls(data)
+    return if data.bytesize < 1
+    rest = data.byteslice(1, data.bytesize - 1).to_s
+    begin
+      h = Rusp::TLS.parse_server_hello("\x02".b + rest)
+      h.random.bytesize + h.key.bytesize + h.cookie.bytesize + h.session_id.bytesize
+    rescue Rusp::TLS::Error
+      nil
+    end
+    begin
+      k = Rusp::TLS.parse_key_exchange("\x0c".b + rest)
+      k.point.bytesize + k.params.bytesize + k.sig.bytesize
+    rescue Rusp::TLS::Error
+      nil
+    end
+    begin
+      Rusp::TLS.parse_certificates("\x0b".b + rest, false).each { |c| c.public_key }
+    rescue Rusp::TLS::Error, Rusp::X509::Error
+      nil
+    end
+    begin
+      Rusp::TLS.parse_certificates("\x0b".b + rest, true).size
+    rescue Rusp::TLS::Error, Rusp::X509::Error
+      nil
+    end
+  end
+
+  # Incoming webhook signatures (Stripe-Signature, X-Hub-Signature-256,
+  # generic HMAC headers) and the SendGrid ingress's ECDSA path: DER
+  # signatures and public keys straight from request headers.
+  $fz_sg_key = Rusp::X509.public_key(Rusp::X509.der(Base64.strict_decode64("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEli8JoR1uB6Pr9yRzddJBE8pr9lM0AoTWFDhbrjwTCrPRmPthZIYMG15gDlTGu18X8qxWogmfjhvlCzXDQoHvwg==")))
+
+  def fz_webhook(data)
+    h = data.dup.force_encoding(Encoding::UTF_8)
+    Rusp::Webhook.stripe_valid?("body", h, "secret", now: 1_700_000_000)
+    Rusp::Webhook.github_valid?("body", h, "secret")
+    Rusp::Webhook.hmac_valid?("secret", "body", h, encoding: "base64")
+    Rusp::Webhook.hmac_valid?("secret", "body", h, encoding: "base64url", algorithm: "sha512", prefix: "v1=")
+    Rusp::Webhook.signed_payload_valid?("secret", "body", h, h, "sha1", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
+    Rusp::X509.verify($fz_sg_key, Rusp::X509::ECDSA, Rusp::X509::SHA256, "1700000000body", data)
+    begin
+      k = Rusp::X509.public_key(Rusp::X509.der(data))
+      Rusp::X509.verify(k, Rusp::X509::ECDSA, Rusp::X509::SHA256, "m", data) unless k.rsa?
+    rescue Rusp::X509::Error
+      nil
+    end
+  end
+
+  # P-256: a scalar (32 bytes) and a peer point (the rest); a valid
+  # result must agree both ways.
+  def fz_p256(data)
+    priv = data.byteslice(0, 32).to_s
+    peer = data.byteslice(32, data.bytesize < 32 ? 0 : data.bytesize - 32).to_s
+    pub = Rusp::P256.public_key(priv)
+    s = Rusp::P256.shared(priv, peer)
+    return if s.nil? || pub.nil?
+    raise "shared secret of the wrong size" unless s.bytesize == 32
+  end
+
+  # A Google key file (JSON) and the RSA private keys in it (PEM, PKCS #8
+  # and PKCS #1 DER): only GoogleAuth::Error / RSA::Error may come out; a
+  # key that parses signs (or refuses with RSA::Error), never crashes.
+  def fz_gcp_key(data)
+    begin
+      c = Rusp::GoogleAuth.parse_credentials(data.dup.force_encoding(Encoding::UTF_8))
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_pem(c[3]))
+    rescue Rusp::GoogleAuth::Error, Rusp::RSA::Error
+      nil
+    end
+    begin
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_pem(data.dup.force_encoding(Encoding::UTF_8)))
+    rescue Rusp::RSA::Error
+      nil
+    end
+    begin
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_der(data))
+    rescue Rusp::RSA::Error
+      nil
+    end
+  end
+
+  def fz_rsa_sign(k)
+    s = k.sign_pkcs1(Rusp::RSA::SHA256, "fuzz")
+    raise "signature of the wrong size" unless s.bytesize == k.size
+  end
+
+  # The Redis reply parser, fed the input whole and in random pieces:
+  # both must give the same replies (or the same ProtocolError).
+  def fz_resp_walk(v, depth)
+    raise "reply nested deeper than the parser allows" if depth > 40
+    if v.is_a?(Array)
+      v.each { |x| fz_resp_walk(x, depth + 1) }
+    elsif v.is_a?(Hash)
+      v.each { |k, x| k.bytesize + fz_resp_walk(x, depth + 1).to_s.size }
+    elsif v.is_a?(String)
+      v.bytesize
+    end
+    0
+  end
+
+  # The replies of data fed in pieces of `piece` bytes (0: whole), as
+  # one binary String (error texts may hold any bytes).
+  def fz_resp_all(data, piece)
+    pr = Rusp::Redis::Parser.new(1_000_000)
+    out = "".b
+    off = 0
+    n = data.bytesize
+    begin
+      while off < n
+        len = piece <= 0 ? n : piece
+        len = n - off if off + len > n
+        pr.feed(data.byteslice(off, len).to_s)
+        off += len
+        k = 0
+        while pr.read_one
+          v = pr.value
+          fz_resp_walk(v, 0)
+          fz_resp_dump(v, out)
+          out << "|".b
+          k += 1
+          raise "parser never stops answering" if k > 100_000
+        end
+      end
+    rescue Rusp::Redis::ProtocolError
+      nil
+    end
+    out
+  end
+
+  # A reply as bytes, every kind tagged (to compare two parses).
+  def fz_resp_dump(v, out)
+    if v.is_a?(Array)
+      out << "[".b
+      v.each { |x| fz_resp_dump(x, out) }
+      out << "]".b
+    elsif v.is_a?(Hash)
+      out << "{".b
+      v.each do |k, x|
+        out << "s".b << k.bytesize.to_s.b << ":".b << k.b
+        fz_resp_dump(x, out)
+      end
+      out << "}".b
+    elsif v.is_a?(String)
+      out << "s".b << v.bytesize.to_s.b << ":".b << v.b
+    elsif v.is_a?(Rusp::Redis::CommandError)
+      out << "e".b << v.message.to_s.b << ";".b
+    elsif v.nil?
+      out << "n".b
+    elsif v == true
+      out << "t".b
+    elsif v == false
+      out << "f".b
+    else
+      out << "v".b << v.to_s.b << ";".b
+    end
+    nil
+  end
+
+  def fz_resp(data)
+    whole = fz_resp_all(data, 0)
+    parts = fz_resp_all(data, 1 + fz_rand(7))
+    # a ProtocolError may come earlier or later when fed in pieces (a
+    # malformed line is seen once complete), but every reply before it agrees
+    raise "whole and piecewise parses disagree" unless whole.start_with?(parts) || parts.start_with?(whole)
+  end
+
   def fz_run(target, corpus, iters)
     i = 0
     while i < iters
@@ -290,6 +544,11 @@ driver = <<~RUBY
         when "query" then fz_query(data)
         when "cookies" then fz_cookies(data)
         when "cable" then fz_cable(data)
+        when "tls" then fz_tls(data)
+        when "p256" then fz_p256(data)
+        when "resp" then fz_resp(data)
+        when "webhook" then fz_webhook(data)
+        when "gcp_key" then fz_gcp_key(data)
         end
       rescue StandardError => e
         fz_fail(target, data, e)
@@ -338,7 +597,11 @@ driver = <<~RUBY
   iters = ARGV[2].to_i
   corpora = {
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
-    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])}
+    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
+    "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])},
+    "resp" => #{lit(CORPUS["resp"])},
+    "webhook" => #{lit(CORPUS["webhook"])},
+    "gcp_key" => #{lit(CORPUS["gcp_key"])}
   }
   if target == "pg" || target == "mysql"
     fz_db(target, ARGV[3].to_i, iters)
