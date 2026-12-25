@@ -51,15 +51,18 @@ module Facet
     #: (String, String, String?, ?algorithm: String, ?encoding: String, ?prefix: String) -> bool
     def self.hmac_valid?(secret, payload, signature, algorithm: "sha256", encoding: "hex", prefix: "")
       return false if secret.empty? || signature.nil?
-      sig = signature.to_s.strip
-      unless prefix.empty?
-        return false unless sig.start_with?(prefix)
-        sig = sig[prefix.length..].to_s
+      # Headers are bytes from the network: work on binary copies, so
+      # invalid UTF-8 is just a mismatch, never an exception.
+      sig = signature.to_s.b.strip
+      pre = prefix.b
+      unless pre.empty?
+        return false unless sig.start_with?(pre)
+        sig = sig.byteslice(pre.bytesize, sig.bytesize - pre.bytesize).to_s
       end
       sig = sig.downcase if encoding.to_s == "hex"
       sig = sig.delete("=") if encoding.to_s == "base64url"
       want = Webhook.mac_text(secret, payload, algorithm, encoding)
-      Facet.secure_compare(want, sig)
+      Facet.secure_compare(want.b, sig)
     end
 
     # The generic check on a request: the signature in `header`, over the
@@ -77,12 +80,22 @@ module Facet
 
     #: (String, String, String?, String, String, String, String, String, Integer, Integer, bool) -> bool
     def self.signed_payload_valid?(secret, body, sig, ts, algorithm, encoding, prefix, template, tolerance, now, timed)
+      t = ts.b
       if timed
-        return false unless ts.match?(/\A\d{1,12}\z/)
-        return false if (now - ts.to_i).abs > tolerance
+        return false unless t.match?(/\A\d{1,12}\z/)
+        return false if (now - t.to_i).abs > tolerance
       end
-      data = template == "{body}" ? body : template.sub("{timestamp}", ts).sub("{body}", body)
+      data = template == "{body}" ? body : Webhook.fill(Webhook.fill(template.b, "{timestamp}", t), "{body}", body.b)
       Webhook.hmac_valid?(secret, data, sig, algorithm: algorithm, encoding: encoding, prefix: prefix)
+    end
+
+    # `template` with the first `key` replaced by `value` (bytes; no
+    # backslash escapes, unlike String#sub).
+    #: (String, String, String) -> String
+    def self.fill(template, key, value)
+      i = template.index(key.b)
+      return template if i.nil?
+      template.byteslice(0, i).to_s + value + template.byteslice(i + key.bytesize, template.bytesize - i - key.bytesize).to_s
     end
 
     # Stripe: `Stripe-Signature: t=1492774577,v1=5257a8...,v1=...` (one v1
@@ -92,7 +105,7 @@ module Facet
     #: (String, String?, String, ?tolerance: Integer, ?now: Integer?) -> bool
     def self.stripe_valid?(payload, header, secret, tolerance: 300, now: nil)
       return false if header.nil? || secret.empty?
-      h = header.to_s
+      h = header.to_s.b
       return false if h.bytesize > 8192
       t = ""
       sigs = [""]
@@ -112,7 +125,7 @@ module Facet
       return false if sigs.empty? || !t.match?(/\A\d{1,12}\z/)
       cur = now.nil? ? Time.now.to_i : now.to_i
       return false if tolerance > 0 && (cur - t.to_i).abs > tolerance
-      want = Webhook.mac_text(secret, t + "." + payload, "sha256", "hex")
+      want = Webhook.mac_text(secret, t + "." + payload.b, "sha256", "hex").b
       ok = false
       sigs.each { |s| ok = true if Facet.secure_compare(want, s) }
       ok

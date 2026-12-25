@@ -82,4 +82,16 @@ class IntegrationsWebhookVerifyTest < Facet::TestCase
                                                 "1700000000", "sha512", "hex", "", "{timestamp}.{body}", 300, 1_700_000_400, true)
     refute Facet::Webhook.signed_payload_valid?("k", "body", "x", "abc", "sha256", "hex", "", "{timestamp}.{body}", 300, 0, true)
   end
+
+  # Found by the fuzzer: header bytes that are not UTF-8 raised
+  # ArgumentError; a body with a backslash went through String#sub's
+  # escapes. Both are plain bytes now.
+  def test_raw_bytes
+    refute Facet::Webhook.hmac_valid?("k", "body", "sha256=\xff\xfe".b, prefix: "sha256=")
+    refute Facet::Webhook.stripe_valid?("body", "t=1700000000,v1=\xff,\xc3".b, "k", now: 1_700_000_000)
+    refute Facet::Webhook.github_valid?("body", "\xe2\x82".b, "k")
+    body = "a\\0b\xff".b
+    assert Facet::Webhook.signed_payload_valid?("k", body, "ee5ebaed2c80da99bb723cc6e6a3d9c9c34bfe41a2ba1025be1c4d5b6174d276",
+                                                "1700000000", "sha256", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
+  end
 end
