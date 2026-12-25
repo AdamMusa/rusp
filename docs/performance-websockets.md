@@ -467,8 +467,8 @@ As of round 4 (2026-12-25):
   nothing else at 1,000 subscribers); at 100 a broadcast's fixed cost
   (the action's Hash, `JSON.generate`, the frame) is spread over fewer
   deliveries.
-* **Memory per held socket** went from 1.8 KB (RSS) / 4.2-11.4 MB
-  footprint to 5.5-5.8 KB / 23-24 MB with 5,000 sockets between round
+* **Memory per held socket** went from 1.8 KB (RSS) and an 11.4 MB
+  footprint with 5,000 sockets to 5.5-5.8 KB and 23-24 MB between round
   3's results and master 645c71a; this round's code changes nothing there
   (master and this branch, two runs each: 34.8-35.4 MB and 34.2-35.0 MB
   RSS, 23.9-24.5 and 23.4-24.3 MB footprint). C holds 5,000 sockets in
