@@ -85,18 +85,19 @@ module RuspInstaller
     end
   end
 
-  # Where an asset is read from: --from DIR, RUSP_TOOLCHAIN_URL, or its URL.
-  def self.source(asset, from)
+  # Where an asset is read from: --from DIR, RUSP_TOOLCHAIN_URL (whose
+  # {version} is the version the asset belongs to), or its URL.
+  def self.source(asset, from, version)
     return File.join(from, asset["name"]) unless from.to_s.empty?
     base = ENV["RUSP_TOOLCHAIN_URL"].to_s
-    return "#{base.chomp("/")}/#{asset["name"]}" unless base.empty?
+    return "#{base.gsub("{version}", version.to_s).chomp("/")}/#{asset["name"]}" unless base.empty?
     asset["url"].to_s
   end
 
   # Fetches an asset into dir and checks it against the gem's record.
   # Answers the file; raises Error saying what is wrong.
-  def self.fetch(asset, from, dir)
-    src = source(asset, from)
+  def self.fetch(asset, from, dir, version)
+    src = source(asset, from, version)
     out = File.join(dir, asset["name"])
     case src
     when %r{\Ahttps://}
@@ -111,7 +112,7 @@ module RuspInstaller
     end
     verify(asset, out)
     out
-  rescue SystemCallError, IOError, SocketError, Timeout::Error, Net::HTTPExceptions, Net::OpenTimeout, Net::ReadTimeout, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : IOError) => e
+  rescue URI::InvalidURIError, SystemCallError, IOError, SocketError, Timeout::Error, Net::HTTPExceptions, Net::OpenTimeout, Net::ReadTimeout, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : IOError) => e
     raise Error, "#{asset["name"]}: #{e.message}"
   end
 
@@ -205,10 +206,10 @@ module RuspInstaller
 
   # Fetches, checks and installs one asset into dest; answers dest, or nil
   # with the reason in `notes` when it cannot (the caller falls back).
-  def self.get(asset, from, dest, notes)
+  def self.get(asset, from, dest, notes, version)
     return dest if File.exist?(dest)
     Dir.mktmpdir("rusp-fetch") do |dir|
-      file = fetch(asset, from, dir)
+      file = fetch(asset, from, dir, version)
       install(file, dest)
     end
   rescue Error => e

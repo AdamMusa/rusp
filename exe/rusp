@@ -258,7 +258,7 @@ module RuspLauncher
       say "  done  framework #{v}: installed already (#{fw})"
     elsif dry
       say "  would download  #{tc.framework ? tc.framework["name"] : "(no framework asset!)"}#{mb.call(tc.framework)}"
-    elsif tc.framework && inst.get(tc.framework, from, fw, notes)
+    elsif tc.framework && inst.get(tc.framework, from, fw, notes, v)
       say "  done  framework #{v}: downloaded, sha256 verified, installed in #{fw}"
     else
       warn "rusp: could not install the Rusp #{v} framework: #{notes.last || "toolchain.json lists no framework asset"}"
@@ -273,7 +273,7 @@ module RuspLauncher
       notes.clear
       if dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, File.join(spinel_root, full), notes)
+      elsif asset && inst.get(asset, from, File.join(spinel_root, full), notes, v)
         say "  done  Spinel #{full[0, 12]} with Fluxpinel: downloaded, sha256 verified, installed in #{File.join(spinel_root, full)}"
       else
         why = asset ? notes.last : "no Spinel #{rev[0, 12]} asset for #{plat.empty? ? RUBY_PLATFORM : plat}"
@@ -294,7 +294,7 @@ module RuspLauncher
       notes.clear
       if dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   the rusp command (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, cli, notes)
+      elsif asset && inst.get(asset, from, cli, notes, v)
         say "  done  rusp command #{v}: downloaded, sha256 verified (no compile)"
       else
         why = asset ? notes.last : "no prebuilt rusp command for #{plat.empty? ? RUBY_PLATFORM : plat}"

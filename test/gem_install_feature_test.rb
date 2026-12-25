@@ -1,14 +1,24 @@
-# The rusp gem end to end, without publishing anything: builds
-# rusp.gemspec, installs the .gem into a scratch GEM_HOME and, with a PATH
-# of only that bin/ and the system tools (SPINEL set, a scratch HOME for the
-# per-user cache), runs `rusp --version`, `rusp new blog`, a scaffold and
-# `rusp build`; starts the binary on a port in 9960-9969 and fetches / and
-# /posts; then `rusp doctor` with SPINEL unset. The installed gem is made
-# read-only first, so anything written inside it fails the run.
-# Skips when Spinel is not installed.
+# The rusp gem end to end, offline: every release asset built for this
+# machine (script/release_toolchain.rb) into a scratch directory, the gem
+# built (it must stay under 100 KB: the launcher only) and installed into a
+# scratch GEM_HOME with that toolchain.json, a scratch HOME, no SPINEL, a
+# PATH of that bin/ and the system tools. Then:
 #
-#   SPINEL=/path/to/spinel ruby test/gem_install_feature_test.rb
-#   RUSP_GEM=pkg/rusp-0.1.0.gem ruby test/gem_install_feature_test.rb   # a gem built already
+#   - before --fix: --version and help answer, check reports, new refuses;
+#   - `rusp check --fix` with RUSP_TOOLCHAIN_URL=file://... installs the
+#     framework, the prebuilt command and Spinel, each checked, no compile;
+#   - `rusp new`, a scaffold, `rusp build`, the binary serving / and /posts
+#     (ports 10240-10249), `rusp server` serving /;
+#   - a tampered rusp-cli asset is refused and the command compiled instead;
+#   - a platform with no assets falls back to building (its Spinel is the
+#     one installed above, copied, unless RUSP_TEST_FULL=1: then Spinel is
+#     built from a file clone of the local checkout too, tens of minutes).
+#
+#   ruby test/gem_install_feature_test.rb
+#   RUSP_TEST_ASSETS=DIR ruby test/gem_install_feature_test.rb   # assets built already (DIR/toolchain.json)
+#
+# Needs the local Spinel checkout built with Fluxpinel (SPINEL, or
+# ~/spinel-src-dl/spinel); only read. Skips without it.
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -16,66 +26,65 @@ require "open3"
 require "net/http"
 require "socket"
 require "timeout"
+require "json"
 require "rbconfig"
 
 ROOT = File.expand_path("..", __dir__)
 VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
 PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).strip
-SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel"),
-              *ENV["PATH"].to_s.split(File::PATH_SEPARATOR).map { |d| File.join(d, "spinel") }]
-             .find { |f| !f.empty? && File.file?(f) && File.executable?(f) }
+LOCAL_SPINEL = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
+REPO = LOCAL_SPINEL ? File.dirname(LOCAL_SPINEL) : ""
+GEM_LIMIT = 100 * 1024
 
 module GemInstall
   WORK = Dir.mktmpdir("rusp-gem")
   GEM_HOME = File.join(WORK, "gems")
-  HOME = File.join(WORK, "home")
   APP = File.join(WORK, "blog")
   SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+  def self.assets = @assets
+  def self.gem_file = @gem
   def self.gem_dir = File.join(GEM_HOME, "gems", "rusp-#{VERSION}")
-  def self.cache = File.join(HOME, ".cache", "rusp", VERSION)
+  def self.home(n = "") = File.join(WORK, "home#{n}")
+  def self.cache(n = "") = File.join(home(n), ".cache", "rusp", VERSION)
+  def self.spinels(n = "") = File.join(home(n), ".cache", "rusp", "spinel")
 
   def self.path
     stub = File.join(GEM_HOME, "bin", "rusp")
-    # A binstub that starts with `#!/usr/bin/env ruby` needs ruby on PATH.
     ruby_dir = File.exist?(stub) && File.open(stub, &:gets).to_s.include?("env") ? ":#{RbConfig::CONFIG["bindir"]}" : ""
     "#{File.join(GEM_HOME, "bin")}:#{SYSTEM_PATH}#{ruby_dir}"
   end
 
-  def self.env(spinel: true)
-    e = { "HOME" => HOME, "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME, "PATH" => path,
-          "SPINEL" => spinel ? SPINEL_BIN : nil, "RUSP_CACHE_DIR" => nil, "XDG_CACHE_HOME" => nil,
-          "BUNDLE_GEMFILE" => nil, "RUBYOPT" => nil, "RUBYLIB" => nil }
-    e
+  def self.env(n: "", url: assets, extra: {})
+    { "HOME" => home(n), "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME, "PATH" => path, "SPINEL" => nil,
+      "RUSP_TOOLCHAIN_URL" => "file://#{url}", "RUSP_SPINEL_REPO" => REPO, "RUSP_CACHE_DIR" => nil,
+      "RUSP_SPINEL_CACHE" => nil, "XDG_CACHE_HOME" => nil, "RUSP_SKIP_SPINEL_CHECK" => nil,
+      "BUNDLE_GEMFILE" => nil, "RUBYOPT" => nil, "RUBYLIB" => nil }.merge(extra)
   end
 
-  def self.rusp(*args, dir: WORK, spinel: true)
-    Open3.capture2e(env(spinel: spinel), "rusp", *args, chdir: dir)
+  def self.rusp(*args, dir: WORK, n: "", url: assets, extra: {})
+    FileUtils.mkdir_p(home(n))
+    out, st = Open3.capture2e(env(n: n, url: url, extra: extra), "rusp", *args, chdir: dir)
+    [out.lines.reject { |l| l.include?("warning: inline RBS") }.join, st]
   end
 
-  def self.files_in_gem_dir
-    Dir.glob("**/*", File::FNM_DOTMATCH, base: gem_dir).reject { |f| f.end_with?(".") }.sort
-  end
-
-  # The gem: RUSP_GEM, or built now from this checkout's committed file list.
   def self.setup
-    FileUtils.mkdir_p(HOME)
-    gem = ENV["RUSP_GEM"].to_s
-    if gem.empty?
-      gem = File.join(WORK, "rusp-#{VERSION}.gem")
-      out, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", gem, chdir: ROOT)
-      raise "gem build failed:\n#{out}" unless st.success?
+    @assets = ENV["RUSP_TEST_ASSETS"].to_s.empty? ? File.join(WORK, "assets") : File.expand_path(ENV["RUSP_TEST_ASSETS"])
+    unless File.exist?(File.join(@assets, "toolchain.json"))
+      out, st = Open3.capture2e("ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", @assets,
+                                "--toolchain", File.join(@assets, "toolchain.json"), "--base-url", "https://example.invalid/rusp", chdir: ROOT)
+      raise "release_toolchain failed:\n#{out}" unless st.success?
     end
-    @gem = File.expand_path(gem)
+    @gem = File.join(WORK, "rusp-#{VERSION}.gem")
+    out, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", @gem, chdir: ROOT)
+    raise "gem build failed:\n#{out}" unless st.success?
     out, st = Open3.capture2e({ "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME },
                               "gem", "install", "--local", "--no-document", "--install-dir", GEM_HOME, @gem)
     raise "gem install failed:\n#{out}" unless st.success?
-    @before = files_in_gem_dir
+    # the gem as released with these assets: their toolchain.json is the one it ships
+    FileUtils.cp(File.join(@assets, "toolchain.json"), File.join(gem_dir, "installer/toolchain.json"))
     system("chmod", "-R", "a-w", gem_dir)
   end
-
-  def self.gem_file = @gem
-  def self.before = @before
 
   def self.cleanup
     system("chmod", "-R", "u+w", WORK)
@@ -83,7 +92,8 @@ module GemInstall
   end
 end
 
-if SPINEL_BIN
+READY = LOCAL_SPINEL && (File.executable?(File.join(REPO, "bin/fluxpinel")) || File.executable?(File.join(REPO, "fluxpinel/build/fluxpinel"))) && system("gem", "--version", out: File::NULL, err: File::NULL)
+if READY
   GemInstall.setup
   Minitest.after_run { GemInstall.cleanup }
 end
@@ -92,77 +102,89 @@ class GemInstallTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
   def setup
-    skip "Spinel is not installed (set SPINEL=/path/to/spinel)" unless SPINEL_BIN
+    skip "needs the local Spinel checkout built with Fluxpinel (SPINEL=/path/to/spinel) and gem" unless READY
   end
 
-  def rusp(*args, **kw)
-    out, st = GemInstall.rusp(*args, **kw)
-    [out.lines.reject { |l| l.include?("warning: inline RBS") }.join, st]
-  end
+  def rusp(*args, **kw) = GemInstall.rusp(*args, **kw)
 
-  def test_a_gem_holds_the_framework_and_the_cli_only
-    files = IO.popen(["tar", "-xOf", GemInstall.gem_file, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.split("\n")
-    %w[exe/rusp cli/rusp.rb cli/generators.rb lib/rusp.rb lib/rusp/assets/turbo.min.js
-       vendor/sqlite/sqlite3.c vendor/sqlite/build.sh SPINEL_VERSION LICENSE].each { |f| assert_includes files, f }
-    stray = files.select { |f| f.match?(%r{\A(test|bench|examples|docs|script|bin|build)/}) || f == "cli/config.rb" }
-    assert_empty stray, "files that belong to the repository only"
-    tracked = IO.popen(["git", "-C", ROOT, "ls-files"], &:read).split("\n")
-    assert_empty files - tracked, "files git does not track" if ENV["RUSP_GEM"].to_s.empty?
-    spec = IO.popen(["tar", "-xOf", GemInstall.gem_file, "metadata.gz"]) { |io| IO.popen(%w[gunzip -c], in: io, &:read) }
-    assert_match(/^  version: #{Regexp.escape(VERSION)}$/, spec)
-    assert_match(/rubygems_mfa_required: 'true'|rubygems_mfa_required: "true"/, spec)
-    assert_match "- MIT", spec
-    assert_match "source_code_uri: https://github.com/AdamMusa/rusp", spec
-    assert_match "changelog_uri:", spec
-  end
-
-  def test_b_version
-    out, st = rusp("--version")
-    assert st.success?, out
-    assert_equal "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})", out.strip
-  end
-
-  def test_c_new_scaffold_build
-    out, st = rusp("new", "blog")
-    assert st.success?, out
-    assert_match "compiling the rusp command with Spinel", out
-    assert File.exist?(File.join(GemInstall::APP, "config/routes.rb")), out
-    out, st = rusp("generate", "scaffold", "Post", "title:string", dir: GemInstall::APP)
-    assert st.success?, out
-    assert File.exist?(File.join(GemInstall::APP, "app/models/post.rb")), out
-    out, st = rusp("build", dir: GemInstall::APP)
-    assert st.success?, out
-    assert File.executable?(File.join(GemInstall::APP, "bin/blog")), out
-    # the compiled command and SQLite are in the per-user cache, nothing in the gem
-    assert_equal 1, Dir.glob(File.join(GemInstall.cache, "cli-*/rusp")).size
-    # with FTS5, or without it (sqlite/nofts) for an app that uses no full-text search
-    assert(%w[sqlite/librusp_sqlite3.a sqlite/nofts/librusp_sqlite3.a].any? { |a| File.exist?(File.join(GemInstall.cache, a)) })
-    assert_equal GemInstall.before, GemInstall.files_in_gem_dir
-  end
-
-  def test_d_the_built_app_serves_pages
-    bin = File.join(GemInstall::APP, "bin/blog")
-    skip "no bin/blog (test_c failed)" unless File.executable?(bin)
-    port = (9960..9969).find do |p|
+  def free_port(range)
+    range.find do |p|
       TCPServer.new("127.0.0.1", p).close
       true
     rescue SystemCallError
       false
     end
-    skip "ports 9960-9969 are all in use" unless port
-    log = File.join(GemInstall::WORK, "server.log")
-    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "1", "RUSP_ENV" => "production",
-                          "SECRET_KEY_BASE" => "x" * 64, "DATABASE_PATH" => File.join(GemInstall::WORK, "blog.sqlite3") },
-                        [bin, bin], out: log, err: log, chdir: GemInstall::APP)
+  end
+
+  def test_a_the_gem_is_the_launcher_only
+    size = File.size(GemInstall.gem_file)
+    assert_operator size, :<, GEM_LIMIT, "the gem is #{size} bytes"
+    files = IO.popen(["tar", "-xOf", GemInstall.gem_file, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.split("\n").sort
+    assert_equal %w[LICENSE README.md exe/rusp installer/rusp_installer.rb installer/toolchain.json], files
+    spec = IO.popen(["tar", "-xOf", GemInstall.gem_file, "metadata.gz"]) { |io| IO.popen(%w[gunzip -c], in: io, &:read) }
+    assert_match(/^  version: #{Regexp.escape(VERSION)}$/, spec)
+    assert_match(/rubygems_mfa_required: 'true'|rubygems_mfa_required: "true"/, spec)
+    tc = JSON.parse(File.read(File.join(GemInstall.assets, "toolchain.json")))
+    plat = tc.dig("assets", "cli").keys.first
+    refute_nil plat
+    assert tc.dig("assets", "spinel", PINNED, plat), "a Spinel asset for #{plat}"
+    puts "\n  gem: #{size} bytes; assets: " +
+         Dir.glob(File.join(GemInstall.assets, "*.tar.gz")).map { |f| "#{File.basename(f)} #{(File.size(f) / 1048576.0).round(1)} MB" }.join(", ")
+  end
+
+  def test_b_before_the_fix
+    out, st = rusp("--version")
+    assert st.success?, out
+    assert_equal "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})", out.strip
+    out, st = rusp("help")
+    assert st.success?, out
+    assert_match "rusp check --fix", out
+    out, st = rusp("check")
+    refute st.success?
+    assert_match "FAIL  framework: Rusp #{VERSION} is not installed yet", out
+    out, st = rusp("new", "early")
+    refute st.success?
+    assert_match "rusp check --fix", out
+  end
+
+  def test_c_check_fix_installs_the_assets
+    out, st = rusp("check", "--fix")
+    assert st.success?, out
+    assert_match "framework #{VERSION}: downloaded, sha256 verified", out
+    assert_match(/Spinel #{PINNED[0, 12]} with Fluxpinel: downloaded, sha256 verified/, out)
+    assert_match "rusp command #{VERSION}: downloaded, sha256 verified (no compile)", out
+    refute_match "compiling the rusp command", out
+    assert_match "Everything Rusp needs is here", out
+    assert File.exist?(File.join(GemInstall.cache, "framework/lib/rusp.rb"))
+    assert File.executable?(File.join(GemInstall.cache, "cli/rusp"))
+    assert File.executable?(File.join(GemInstall.spinels, PINNED, "bin/fluxpinel"))
+    out, st = rusp("check", "--fix") # again: only reports
+    assert st.success?, out
+    assert_match "framework #{VERSION}: installed already", out
+  end
+
+  def test_d_new_build_serve_and_server
+    out, st = rusp("new", "blog")
+    assert st.success?, out
+    assert_equal PINNED, File.read(File.join(GemInstall::APP, "rusp.lock"))[/^spinel (\h+)$/, 1]
+    out, st = rusp("generate", "scaffold", "Post", "title:string", dir: GemInstall::APP)
+    assert st.success?, out
+    out, st = rusp("build", dir: GemInstall::APP)
+    assert st.success?, out
+    bin = File.join(GemInstall::APP, "bin/blog")
+    assert File.executable?(bin), out
+    port = free_port(10240..10244)
+    log = File.join(GemInstall::WORK, "app.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "1", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "x" * 64,
+                          "DATABASE_PATH" => File.join(GemInstall::WORK, "blog.sqlite3") }, [bin, bin], out: log, err: log, chdir: GemInstall::APP)
     begin
-      Timeout.timeout(20) do
+      Timeout.timeout(60) do
         TCPSocket.new("127.0.0.1", port).close
       rescue Errno::ECONNREFUSED
-        sleep 0.1
+        sleep 0.2
         retry
       end
-      home = Net::HTTP.get_response("127.0.0.1", "/", port)
-      assert_equal "200", home.code, File.read(log)
+      assert_equal "200", Net::HTTP.get_response("127.0.0.1", "/", port).code, File.read(log)
       posts = Net::HTTP.get_response("127.0.0.1", "/posts", port)
       assert_equal "200", posts.code, File.read(log)
       assert_match(/Posts/, posts.body)
@@ -170,28 +192,85 @@ class GemInstallTest < Minitest::Test
       Process.kill("TERM", pid)
       Process.wait(pid)
     end
-  end
-
-  def test_e_doctor_without_spinel_prints_the_install_steps
-    %w[doctor check].each do |cmd|
-      out, st = rusp(cmd, dir: GemInstall::APP, spinel: false)
-      refute st.success?, out
-      assert_match "FAIL  spinel: not found (SPINEL is not set, no spinel on PATH, none installed by `rusp spinel:install`)", out
-      assert_match "fix: rusp check --fix (clones and builds Spinel", out
+    port = free_port(10245..10249)
+    log = File.join(GemInstall::WORK, "server.log")
+    pid = Process.spawn(GemInstall.env(extra: { "PORT" => port.to_s }), "rusp", "server", chdir: GemInstall::APP, out: log, err: log, pgroup: true)
+    begin
+      code = ""
+      Timeout.timeout(900) do
+        until code == "200"
+          sleep 1
+          code = begin
+            Net::HTTP.get_response("127.0.0.1", "/posts", port).code
+          rescue SystemCallError, EOFError, Net::ReadTimeout
+            ""
+          end
+        end
+      end
+      assert_equal "200", code, File.read(log)
+    ensure
+      begin
+        Process.kill("TERM", -pid)
+        sleep 1
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH, Errno::EPERM # the group is gone (macOS answers EPERM when only a zombie is left)
+        nil
+      end
+      Process.wait(pid)
     end
-    out, st = rusp("server", dir: GemInstall::APP, spinel: false)
-    refute st.success?
-    assert_match "rusp: Spinel not found", out
-    assert_match "rusp check --fix", out
-    assert_match "git clone https://github.com/matz/spinel ~/spinel", out
-    assert_match "cd ~/spinel && git checkout #{PINNED[0, 12]} && make deps && make", out
-    assert_match "export SPINEL=~/spinel/spinel", out
   end
 
-  def test_f_doctor_with_spinel_runs_the_compiled_command
-    out, = rusp("doctor", dir: GemInstall::APP)
-    assert_match "Rusp #{VERSION} at #{File.realpath(GemInstall.gem_dir)}", out
-    assert_match "ok    spinel: #{SPINEL_BIN}", out
-    assert_match %r{#{Regexp.escape(File.join(GemInstall.cache, "sqlite"))}(/nofts)?/librusp_sqlite3\.a}, out
+  def test_e_a_tampered_asset_is_refused
+    tampered = File.join(GemInstall::WORK, "tampered")
+    FileUtils.mkdir_p(tampered)
+    Dir.glob(File.join(GemInstall.assets, "*")).each { |f| FileUtils.cp(f, tampered) }
+    cli = Dir.glob(File.join(tampered, "rusp-cli-*.tar.gz")).first
+    File.open(cli, "ab") { |f| f.write("x") }
+    out, st = rusp("check", "--fix", n: "2", url: tampered)
+    assert st.success?, out
+    assert_match(/rusp-cli-#{Regexp.escape(VERSION)}-[\w-]+\.tar\.gz: \d+ bytes, but the gem's toolchain\.json says \d+/, out)
+    assert_match "compiling it from the framework with Spinel", out
+    refute File.exist?(File.join(GemInstall.cache("2"), "cli/rusp")), "the refused asset is not installed"
+    # a tampered framework has no fallback
+    fw = Dir.glob(File.join(tampered, "rusp-framework-*.tar.gz")).first
+    bytes = File.binread(fw)
+    bytes.setbyte(bytes.size / 2, bytes.getbyte(bytes.size / 2) ^ 1)
+    File.binwrite(fw, bytes)
+    out, st = rusp("check", "--fix", n: "3", url: tampered)
+    refute st.success?
+    assert_match(/sha256 \h+ does not match the gem's toolchain\.json/, out)
+  end
+
+  def test_f_a_platform_with_no_assets_builds_instead
+    bare = File.join(GemInstall::WORK, "bare")
+    FileUtils.mkdir_p(bare)
+    FileUtils.cp(Dir.glob(File.join(GemInstall.assets, "rusp-framework-*.tar.gz")), bare)
+    # the gem's toolchain.json lists no command and no Spinel for this platform
+    json = File.join(GemInstall.gem_dir, "installer/toolchain.json")
+    saved = File.read(json)
+    tc = JSON.parse(saved)
+    tc["assets"]["cli"] = {}
+    tc["assets"]["spinel"] = {}
+    system("chmod", "u+w", File.dirname(json), json)
+    File.write(json, JSON.generate(tc))
+    unless ENV["RUSP_TEST_FULL"] == "1"
+      FileUtils.mkdir_p(GemInstall.spinels("4"))
+      system("cp", "-Rc", File.join(GemInstall.spinels, PINNED), GemInstall.spinels("4")) ||
+        system("cp", "-R", File.join(GemInstall.spinels, PINNED), GemInstall.spinels("4"))
+    end
+    begin
+      out, st = rusp("check", "--fix", n: "4", url: bare)
+      assert st.success?, out
+      assert_match "no prebuilt rusp command for", out
+      assert_match "compiling it from the framework with Spinel", out
+      if ENV["RUSP_TEST_FULL"] == "1"
+        assert_match "building Spinel from source", out
+      else
+        assert_match "Spinel #{PINNED[0, 12]}: installed already", out
+      end
+      assert_match "Everything Rusp needs is here", out
+    ensure
+      File.write(json, saved)
+    end
   end
 end
