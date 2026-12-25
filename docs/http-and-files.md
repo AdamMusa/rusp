@@ -1,6 +1,6 @@
 # HTTP, files and security
 
-This guide covers what Facet does at the HTTP layer beyond routing:
+This guide covers what Rusp does at the HTTP layer beyond routing:
 uploads, stored files, downloads, content negotiation, caching, cookies
 and sessions, passwords, request hardening, and outbound requests. The
 example app `examples/files` uses all of it, and `test/http_feature_test.rb`
@@ -21,7 +21,7 @@ response.
 
 ```ruby
 p = params.require(:user)
-file = p.file(:avatar)          # Facet::UploadedFile or nil
+file = p.file(:avatar)          # Rusp::UploadedFile or nil
 files = p.files(:photos)        # Array (field "user[photos][]")
 file.original_filename          # sanitized: no path, no control characters
 file.content_type               # as the browser sent it
@@ -35,15 +35,15 @@ file.path                       # a temp file holding the bytes
   `require` and `permit` carry the files along with the text.
 * The body is parsed only when something reads params (or
   `request.multipart`) and the Content-Type is `multipart/form-data`.
-* A file larger than `FACET_UPLOAD_MEMORY_BYTES` (default 1 MiB) goes to
+* A file larger than `RUSP_UPLOAD_MEMORY_BYTES` (default 1 MiB) goes to
   a temp file in `$TMPDIR` while parsing. Temp files are deleted once the
   response is built, so attach or copy anything you keep.
-* Limits: `FACET_MAX_BODY_BYTES` (default 8 MiB) for the whole body (413),
-  `FACET_MAX_MULTIPART_PARTS` (default 128) for the number of parts (413).
+* Limits: `RUSP_MAX_BODY_BYTES` (default 8 MiB) for the whole body (413),
+  `RUSP_MAX_MULTIPART_PARTS` (default 128) for the number of parts (413).
   These are 400s: a missing or malformed boundary, a part without a name,
   or a body cut short.
 
-## Stored files (Facet::Storage, Active Storage style)
+## Stored files (Rusp::Storage, Active Storage style)
 
 ```ruby
 class User < ApplicationRecord
@@ -64,19 +64,19 @@ user.avatar.purge                                          # delete row + file
 user.photos.each { |blob| blob.url }
 ```
 
-* `facet build` generates the `avatar`/`photos` readers and writers. It
+* `rusp build` generates the `avatar`/`photos` readers and writers. It
   also generates `save` and `destroy` overrides, which attach files given
   to a new record once it has an id and purge files when the record is
-  destroyed. This happens in `compile_attachments` in `cli/facet.rb`,
+  destroyed. This happens in `compile_attachments` in `cli/rusp.rb`,
   output in `build/attachments.rb`.
-* The files live under `FACET_STORAGE_PATH` (default `storage/`), keyed
+* The files live under `RUSP_STORAGE_PATH` (default `storage/`), keyed
   by the SHA-256 of their bytes, so identical uploads share one file.
   The rows live in `storage_blobs` and `storage_attachments`, which a
   framework migration creates.
-* URLs look like `/facet/storage/<token>/<filename>`. The token is
+* URLs look like `/rusp/storage/<token>/<filename>`. The token is
   signed with HMAC-SHA256 over the blob id, the variant, the expiry and
   the disposition, so it can't be forged or extended.
-  `FACET_STORAGE_URL_TTL` (default 300 s) sets how long a URL lasts. The
+  `RUSP_STORAGE_URL_TTL` (default 300 s) sets how long a URL lasts. The
   expiry is rounded up to a window, so a page rendered twice gets the
   same URL and browser caching still works.
 * Responses carry Content-Type, Content-Disposition (an ASCII fallback
@@ -86,8 +86,8 @@ user.photos.each { |blob| blob.url }
 * Only images, audio, video, PDF and plain text are ever served inline.
   HTML, SVG and anything else is sent as an attachment, so an uploaded
   file can't run script on your origin.
-* Variants are made inside the binary by `Facet::Image`
-  (`lib/facet/storage/image.rb`, C compiled in with the app): no image
+* Variants are made inside the binary by `Rusp::Image`
+  (`lib/rusp/storage/image.rb`, C compiled in with the app): no image
   tool or library has to be installed, and nothing is spawned.
   * Reads PNG (every colour type and bit depth, palette transparency,
     interlaced), JPEG (baseline and progressive, greyscale, CMYK, restart
@@ -108,18 +108,18 @@ user.photos.each { |blob| blob.url }
     50 megapixels, and a malformed file answers 422.
   * A variant is made on its first request and cached under
     `storage/variants/`. Making it blocks that worker while it runs.
-* Laravel-style keyed files: `Facet::Storage.put("reports/q3.csv", csv)`,
+* Laravel-style keyed files: `Rusp::Storage.put("reports/q3.csv", csv)`,
   `get`, `exists?`, `delete`, `path`.
 
 ### Direct uploads
 
 ```ruby
 # config/app.rb
-Facet.direct_uploads max_size: 100 * 1024 * 1024
+Rusp.direct_uploads max_size: 100 * 1024 * 1024
 ```
 
 ```erb
-<%= javascript_include_tag "facet-direct-upload" %>        <%# in the layout %>
+<%= javascript_include_tag "rusp-direct-upload" %>        <%# in the layout %>
 <%= f.file_field :avatar, direct_upload: true %>
 ```
 
@@ -128,19 +128,19 @@ sid = params.require(:user)[:avatar].to_s                   # the blob's signed 
 @user.avatar.attach(signed_id: sid) unless sid.empty?
 ```
 
-Active Storage's direct uploads: on submit, `facet-direct-upload.js`
+Active Storage's direct uploads: on submit, `rusp-direct-upload.js`
 hashes each file (SHA-256, in the browser), asks `POST
-/facet/storage/direct_uploads` (CSRF-protected like any form post) for a
+/rusp/storage/direct_uploads` (CSRF-protected like any form post) for a
 blob, PUTs the bytes where the answer says, and submits the form with the
 blob's signed id in place of the file. With S3 the PUT goes straight to
 the bucket: a presigned URL (10 minutes) whose signature covers the
 content type, the length and the `x-amz-checksum-sha256` header, so S3
 refuses any other bytes. On the disk service it goes to
-`/facet/storage/direct/<signed token>`, which checks the size and the
+`/rusp/storage/direct/<signed token>`, which checks the size and the
 SHA-256 (a direct upload's key is random, not the digest: knowing a
 file's digest must not give its bytes) before
-keeping anything; its size is bounded by `FACET_MAX_BODY_BYTES` too.
-`Blob#signed_id` / `Facet::Blob.find_signed` are the signed references
+keeping anything; its size is bounded by `RUSP_MAX_BODY_BYTES` too.
+`Blob#signed_id` / `Rusp::Blob.find_signed` are the signed references
 (HMAC, keyed from SECRET_KEY_BASE); a forged one is a 404. Events on the
 input: `direct-upload:start`, `direct-upload:end`, `direct-upload:error`.
 
@@ -148,11 +148,11 @@ input: `direct-upload:start`, `direct-upload:end`, `direct-upload:error`.
 
 ```ruby
 # config/app.rb: compiles the S3 service in and makes it the default
-Facet.storage_service :s3          # or :disk, with FACET_STORAGE_SERVICE=s3 in production
+Rusp.storage_service :s3          # or :disk, with RUSP_STORAGE_SERVICE=s3 in production
 ```
 
 ```
-FACET_STORAGE_SERVICE=s3            # overrides Facet.storage_service at run time
+RUSP_STORAGE_SERVICE=s3            # overrides Rusp.storage_service at run time
 S3_BUCKET=my-app-uploads
 S3_REGION=eu-west-1                 # default us-east-1 ("auto" for Cloudflare R2)
 S3_ACCESS_KEY_ID=...  S3_SECRET_ACCESS_KEY=...   (or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
@@ -161,18 +161,18 @@ S3_FORCE_PATH_STYLE=1               # http://host/bucket/key (MinIO, most local 
 S3_PREFIX=uploads/                  # optional key prefix
 ```
 
-With the S3 service, attachments and keyed files (`Facet::Storage.put`,
+With the S3 service, attachments and keyed files (`Rusp::Storage.put`,
 `get`, `exists?`, `delete`; under `files/`) live in the bucket, written
-and read with AWS Signature Version 4 (`lib/facet/storage/s3.rb`, over
-Facet's own HTTP and TLS clients; checked against Amazon's published
+and read with AWS Signature Version 4 (`lib/rusp/storage/s3.rb`, over
+Rusp's own HTTP and TLS clients; checked against Amazon's published
 examples in `test/unit/storage_test.rb`). Blob URLs stay the app's own
-signed `/facet/storage/...` URLs, so expiry and access stay under the app's
+signed `/rusp/storage/...` URLs, so expiry and access stay under the app's
 control; they answer with a 302 to a presigned GET URL for the rest of the
 URL's lifetime, carrying the content type and disposition, so the bytes
 never pass through a worker. Variants are made from a local copy (cached
 under `storage/cache/`) and cached locally like on disk; `purge` deletes
-the object when no other blob shares it. `Facet::S3.put/get/head?/delete`
-and `Facet::S3.presigned_url(key, seconds, disposition:, content_type:)`
+the object when no other blob shares it. `Rusp::S3.put/get/head?/delete`
+and `Rusp::S3.presigned_url(key, seconds, disposition:, content_type:)`
 can be used directly. `test/http_feature_test.rb` runs a second server
 against a fake S3 that checks every signature.
 
@@ -180,7 +180,7 @@ against a fake S3 that checks every signature.
 
 ```ruby
 # app/middleware/request_stamp.rb
-class RequestStamp < Facet::Middleware
+class RequestStamp < Rusp::Middleware
   def before(request)                 # nil: go on; a Response: answer with it
     return respond(403, "Blocked\n") if request.path.start_with?("/wp-admin")
     nil
@@ -192,7 +192,7 @@ class RequestStamp < Facet::Middleware
 end
 
 # config/app.rb
-Facet.use RequestStamp.new
+Rusp.use RequestStamp.new
 ```
 
 Rack middleware, Laravel's global middleware, Phoenix's endpoint plugs:
@@ -232,7 +232,7 @@ yields, and one that does not yield halts it (code after an inner halt
 still runs in the arounds that did yield); `after_action`s run when the
 action finished without halting. Inside arounds the implicit render
 (`posts#index` renders `posts/index`) happens before the after callbacks.
-`facet build` numbers each class's callbacks and arounds and calls them
+`rusp build` numbers each class's callbacks and arounds and calls them
 through a `case` over integers; each route's chain is resolved at boot. A
 route with no around pays one empty-array check.
 
@@ -272,7 +272,7 @@ send_file "/srv/files/manual.pdf", disposition: "inline"
 (304). `send_file` reads only the requested range from disk, sets
 Last-Modified, and answers 404 if the file is missing. A file (or range)
 larger than 512 KB is not read into memory: the event loop sends it in
-256 KB pieces as the socket drains (`Facet::FileStream`), so a slow
+256 KB pieces as the socket drains (`Rusp::FileStream`), so a slow
 download holds one piece, not the file. Active Storage blob URLs go the
 same way.
 
@@ -280,10 +280,10 @@ same way.
 
 ```ruby
 class EventsController < ApplicationController
-  include ActionController::Live                 # or Facet::Streaming
+  include ActionController::Live                 # or Rusp::Streaming
 
   def ticker                                     # server-sent events
-    sse = Facet::SSE.new(response.stream, event: "tick", retry: 2000)
+    sse = Rusp::SSE.new(response.stream, event: "tick", retry: 2000)
     10.times do |i|
       sse.write({ n: i })                        # event: tick\ndata: {"n":0}\n\n
       sleep 1                                    # the event loop serves others meanwhile
@@ -293,7 +293,7 @@ class EventsController < ApplicationController
   end
 
   def feed                                       # broadcasts as events
-    sse = Facet::SSE.new(response.stream)
+    sse = Rusp::SSE.new(response.stream)
     sse.each_message("notifications:#{current_user.id}", heartbeat: 15) do |payload|
       sse.write(payload, event: "notification")
     end
@@ -317,7 +317,7 @@ end
 ```
 
 Rails runs a Live action on a thread of its own and Laravel's
-`response()->stream` holds a PHP worker; Facet runs the action on a fiber
+`response()->stream` holds a PHP worker; Rusp runs the action on a fiber
 of the event loop that took the request, so a thousand open event streams
 cost a thousand small fiber stacks, not a thousand threads, and never
 block the loop:
@@ -335,21 +335,21 @@ block the loop:
   the producer back, not memory). `sleep n` in a Live controller yields to
   the loop and resumes after n seconds (to the loop's 100 ms tick).
 * `response.stream.subscribe("name")` and `receive(timeout:)` (or
-  `Facet::SSE#each_message`) wait for broadcasts: `Facet.broadcast`,
+  `Rusp::SSE#each_message`) wait for broadcasts: `Rusp.broadcast`,
   `broadcast_*_to` (Turbo Streams), Action Cable's, from any worker, a job
   or a runner (through the cross-worker hub).
 * When the client disconnects, the pending `write`, `sleep` or `receive`
-  raises `Facet::ClientDisconnected` (ActionController::Live's
+  raises `Rusp::ClientDisconnected` (ActionController::Live's
   `ClientDisconnected`), so `ensure` blocks run; an error after the head
   is logged and the body cut short (no last chunk).
 * Server-sent event fields: `event:`, `id:`, `retry:` per stream or per
   write; data split on newlines; CR/LF in an event name or id removed.
   `sse.comment("x")` writes a keep-alive comment.
-* Only apps whose code names `ActionController::Live`, `Facet::Streaming`,
-  `Facet::SSE` or `send_stream` compile it. For every other response the
+* Only apps whose code names `ActionController::Live`, `Rusp::Streaming`,
+  `Rusp::SSE` or `send_stream` compile it. For every other response the
   loop pays one nil check (`Response#stream`).
 
-Limits: with `FACET_THREADS` > 1, broadcasts reach streams on the
+Limits: with `RUSP_THREADS` > 1, broadcasts reach streams on the
 worker's first loop at once and on its others within the 100 ms tick. A
 stream holds its request's uploads only until the first yield.
 
@@ -359,7 +359,7 @@ stream holds its request's uploads only until the first yield.
   `self.status = :accepted`. Every RFC 9110 status has a symbol
   (`:partial_content`, `:range_not_satisfiable`,
   `:unprocessable_content`, ...).
-* `redirect_to url` raises `Facet::UnsafeRedirectError` (a 500) when
+* `redirect_to url` raises `Rusp::UnsafeRedirectError` (a 500) when
   the URL points at another host. That covers scheme-relative `//host`,
   `/\host` tricks and non-http schemes such as `javascript:`. Pass
   `allow_other_host: true` when you mean it. `redirect_back` uses the
@@ -368,7 +368,7 @@ stream holds its request's uploads only until the first yield.
 ## Signed URLs
 
 ```ruby
-url = signed_url(unsubscribe_path(user), expires_in: 7 * 86_400)   # controllers, views, mailers: Facet.signed_url
+url = signed_url(unsubscribe_path(user), expires_in: 7 * 86_400)   # controllers, views, mailers: Rusp.signed_url
 # => "/users/5/unsubscribe?expires=1798704000&signature=9f2c..."
 
 class UnsubscribesController < ApplicationController
@@ -385,7 +385,7 @@ not signed. Without `expires_in:` the link does not expire.
 
 ## Request details
 
-`request.ip` (FACET_TRUST_PROXY=1 uses X-Forwarded-For),
+`request.ip` (RUSP_TRUST_PROXY=1 uses X-Forwarded-For),
 `request.format`, `request.subdomain` / `subdomains` / `domain`
 (tld_length 1), `request.host_name`, `request.port`, `request.ssl?`
 (X-Forwarded-Proto behind a trusted proxy), `request.url`,
@@ -396,13 +396,13 @@ not signed. Without `expires_in:` the link does not expire.
 * **Security headers** on every response: `X-Content-Type-Options:
   nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy:
   strict-origin-when-cross-origin`. Change them at boot with
-  `Facet.security_headers "X-Frame-Options" => "DENY"` (`nil` removes a
-  header) and `Facet.content_security_policy "default-src 'self'"`
+  `Rusp.security_headers "X-Frame-Options" => "DENY"` (`nil` removes a
+  header) and `Rusp.content_security_policy "default-src 'self'"`
   (`report_only: true` for the report-only header). A header that an
-  action sets itself replaces the default. `FACET_SECURITY_HEADERS=0`
+  action sets itself replaces the default. `RUSP_SECURITY_HEADERS=0`
   turns them all off.
-* **Host authorization**: with `FACET_HOSTS=example.com,.example.com`
-  (or `Facet.allow_hosts`), a request whose Host isn't listed gets 403.
+* **Host authorization**: with `RUSP_HOSTS=example.com,.example.com`
+  (or `Rusp.allow_hosts`), a request whose Host isn't listed gets 403.
   This stops DNS rebinding. A leading dot also matches subdomains, and
   `*` matches anything.
 * **CSRF is on by default** for every controller (since the security
@@ -415,7 +415,7 @@ not signed. Without `expires_in:` the link does not expire.
   and without the header the Origin must match the Host.
   `using: :header_or_legacy_token` uses the header when the browser sends
   it and the authenticity token when it doesn't. The default stays
-  `:token`, and `FACET_CSRF_STRATEGY` changes the default for every
+  `:token`, and `RUSP_CSRF_STRATEGY` changes the default for every
   controller.
 * **HTTP Basic**: `http_basic_authenticate_with name:, password:,
   realm:, only:, except:`. Credentials are compared as SHA-256 digests in
@@ -431,10 +431,10 @@ cookies.encrypted.set(:remember, id, expires_in: 30 * 86_400)
 cookies.signed[:user_id] = 5                         # readable, tamper-proof (HMAC-SHA256)
 cookies.encrypted[:token]                            # nil if absent, forged or expired
 
-Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Strict"
+Rusp.session_options expire_after: 14 * 86_400, secure: true, same_site: "Strict"
 ```
 
-* The session is an encrypted cookie (`_facet_session`). It used to be
+* The session is an encrypted cookie (`_rusp_session`). It used to be
   a signed one; a signed session from before the change is read once and
   then rewritten encrypted.
 * Encryption is AES-256-GCM with a fresh 96-bit IV per message. The key
@@ -442,15 +442,15 @@ Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Stric
   bound in as associated data, so a value can't be moved to another
   cookie. An expiry is stored inside the encrypted payload and checked on
   every read, whatever the browser does with Max-Age.
-* `expire_after` (or `FACET_SESSION_EXPIRE_AFTER`) is a sliding expiry.
+* `expire_after` (or `RUSP_SESSION_EXPIRE_AFTER`) is a sliding expiry.
   The cookie is refreshed at most once a minute.
 * **Key rotation**: put the old secrets in `SECRET_KEY_BASE_FALLBACKS`
   (comma-separated). Encrypted cookies, signed cookies and storage URLs
   made with an old secret are still accepted, and a session read this way
   is re-encrypted under the current secret.
-* The AES-GCM implementation is Facet's own (`lib/facet/crypto/aes_gcm.rb`), as
-  is everything else Facet needs (JSON, Base64, digests, random bytes,
-  sockets, TLS: see "Facet over the OS" in the README); no Spinel package
+* The AES-GCM implementation is Rusp's own (`lib/rusp/crypto/aes_gcm.rb`), as
+  is everything else Rusp needs (JSON, Base64, digests, random bytes,
+  sockets, TLS: see "Rusp over the OS" in the README); no Spinel package
   is loaded (loading `openssl` alone would link the threaded runtime,
   which costs every request about 0.8 µs). On macOS the AES block cipher
   is CommonCrypto (hardware AES). Elsewhere it's a portable table-based
@@ -460,31 +460,31 @@ Facet.session_options expire_after: 14 * 86_400, secure: true, same_site: "Stric
 
 ## Passwords (bcrypt)
 
-`include Facet::SecurePassword` (has_secure_password) writes bcrypt
-digests (`$2a$`, cost 12; `FACET_BCRYPT_COST` changes the cost), the
+`include Rusp::SecurePassword` (has_secure_password) writes bcrypt
+digests (`$2a$`, cost 12; `RUSP_BCRYPT_COST` changes the cost), the
 format Rails and the bcrypt gem use. It verifies `$2a$`, `$2b$` and
 `$2y$` hashes, so a database moved over from Rails keeps working. It also
-verifies Facet's older `pbkdf2$...` digests.
+verifies Rusp's older `pbkdf2$...` digests.
 `user.password_digest_outdated?` tells you when to re-save a password
 after login. The EksBlowfish core is C (Spinel FFI). It is checked against
 the OpenBSD test vectors and the bcrypt gem. Use it directly through
-`Facet::BCrypt.create(pw)` / `Facet::BCrypt.verify(pw, digest)`. A cost-12
+`Rusp::BCrypt.create(pw)` / `Rusp::BCrypt.verify(pw, digest)`. A cost-12
 hash takes about 0.25–0.5 s and blocks the worker it runs on, as it
 blocks a Rails thread.
 
-## Outbound HTTP (Facet::HTTP)
+## Outbound HTTP (Rusp::HTTP)
 
 ```ruby
-require_relative ".../lib/facet/net/http_client"   # in config/app.rb
-res = Facet::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer #{t}" })
+require_relative ".../lib/rusp/net/http_client"   # in config/app.rb
+res = Rusp::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer #{t}" })
 res.status; res.ok?; res.headers; res["content-type"]; res.body; res.json
-Facet::HTTP.post(url, json: { event: "paid" }, timeout: 5)
-Facet::HTTP.post(url, form: { "a" => "1" })
-Facet::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
-Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
+Rusp::HTTP.post(url, json: { event: "paid" }, timeout: 5)
+Rusp::HTTP.post(url, form: { "a" => "1" })
+Rusp::HTTP.put(url, body: bytes, headers: { "Content-Type" => "image/png" })
+Rusp::HTTP.patch(...); Rusp::HTTP.delete(url); Rusp::HTTP.head(url)
 ```
 
-* HTTPS runs through Facet's own TLS 1.3 client (`lib/facet/net/tls.rb`,
+* HTTPS runs through Rusp's own TLS 1.3 client (`lib/rusp/net/tls.rb`,
   `x509.rb`, `x25519.rb`, all Ruby): X25519 key exchange,
   TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384, the server's chain
   verified up to a root of the system trust store (`/etc/ssl/cert.pem` on
@@ -497,8 +497,8 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   client certificates, session resumption, revocation checks (OCSP/CRL).
   `test/tls_feature_test.rb` runs it against local servers (expired,
   wrong-host, untrusted and incomplete chains are refused).
-* Sockets are Facet's own too: `Facet::TCPClient` (`lib/facet/net/tcp_client.rb`)
-  on the PostgreSQL/MySQL clients' socket layer (`lib/facet/net/socket.rb`:
+* Sockets are Rusp's own too: `Rusp::TCPClient` (`lib/rusp/net/tcp_client.rb`)
+  on the PostgreSQL/MySQL clients' socket layer (`lib/rusp/net/socket.rb`:
   getaddrinfo, a non-blocking connect, poll(2) waits under the timeout).
 * Redirects are followed (`redirects:`, default 5). 303 becomes a GET,
   and so do 301 and 302 after a POST. 307 and 308 keep the method. The
@@ -506,8 +506,8 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   another host.
 * Bodies may be chunked, have a Content-Length, or run until the server
   closes the connection. `timeout:` bounds connecting and each wait for
-  data. Failures raise `Facet::HTTP::Error`, and timeouts raise
-  `Facet::HTTP::TimeoutError`.
+  data. Failures raise `Rusp::HTTP::Error`, and timeouts raise
+  `Rusp::HTTP::TimeoutError`.
 * The client blocks the calling process. From a web worker it holds up
   that worker's event loop, so call slow services from a job. It is opt-in
   to keep apps that do not call out small (the TLS stack and the trust
@@ -516,11 +516,11 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
 ## Not done (yet)
 
 * **Streaming request bodies to disk as they arrive.** The event loop
-  (`server.rb`) buffers a whole request, up to `FACET_MAX_BODY_BYTES`,
+  (`server.rb`) buffers a whole request, up to `RUSP_MAX_BODY_BYTES`,
   before the app sees it. Large uploads therefore cost that much memory
   per in-flight request. Only the multipart parser moves large parts to
   temp files.
-* Multiple byte ranges in one request (`multipart/byteranges`). Facet
+* Multiple byte ranges in one request (`multipart/byteranges`). Rusp
   answers these with the whole body, which RFC 9110 allows.
 * Mirrors and analyzers (image dimensions, video previews).
 * Variants are made synchronously in the worker that serves them.

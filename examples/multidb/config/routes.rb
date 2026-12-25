@@ -1,4 +1,4 @@
-Facet.routes do
+Rusp.routes do
   resources :posts, only: [:index, :create]
   resources :dogs, only: [:index, :create]
   post "/dogs/transfer", to: "dogs#transfer"

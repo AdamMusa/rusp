@@ -4,11 +4,11 @@
 # test/fuzz/native_harness.c: a mutation loop over the seeds below, every
 # input in a buffer of exactly its size.
 #
-#   head    HttpGuard.facet_head_parse / facet_head_valid (request heads)
-#   cable   CableNative.facet_cable_scan, facet_ws_unmask (WebSocket input)
-#   pg      PGNative.facet_pg_rows + the facet_rr_* result store
+#   head    HttpGuard.rusp_head_parse / rusp_head_valid (request heads)
+#   cable   CableNative.rusp_cable_scan, rusp_ws_unmask (WebSocket input)
+#   pg      PGNative.rusp_pg_rows + the rusp_rr_* result store
 #           (a hostile PostgreSQL server or proxy)
-#   mysql   MyNative.facet_my_cols / facet_my_rows + facet_rr_* (MySQL)
+#   mysql   MyNative.rusp_my_cols / rusp_my_rows + rusp_rr_* (MySQL)
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
@@ -43,15 +43,15 @@ def write_frag(name, c)
   File.write(File.join(DIR, name), c)
 end
 
-write_frag("frag_guard.c", fragment("lib/facet/security/http_guard.rb"))
-write_frag("frag_cable.c", fragment("lib/facet/cable/cable.rb", "module CableNative"))
-write_frag("frag_pg.c", fragment("lib/facet/record/adapters/postgresql.rb", "module PGNative"))
-write_frag("frag_my.c", fragment("lib/facet/record/adapters/mysql.rb", "module MyNative"))
-write_frag("frag_escape.c", fragment("lib/facet/view/escape.rb"))
+write_frag("frag_guard.c", fragment("lib/rusp/security/http_guard.rb"))
+write_frag("frag_cable.c", fragment("lib/rusp/cable/cable.rb", "module CableNative"))
+write_frag("frag_pg.c", fragment("lib/rusp/record/adapters/postgresql.rb", "module PGNative"))
+write_frag("frag_my.c", fragment("lib/rusp/record/adapters/mysql.rb", "module MyNative"))
+write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
-sq = fragment("lib/facet/record/adapters/sqlite.rb", "module SQLite")
-a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no facet_rr_cell in sqlite.rb")
-b = sq.index("/* Cells appended straight to an output buffer") or abort("native fuzz: no end of facet_rr_* in sqlite.rb")
+sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
+a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
+b = sq.index("/* Cells appended straight to an output buffer") or abort("native fuzz: no end of rusp_rr_* in sqlite.rb")
 write_frag("frag_rr.c", "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n" + sq[a...b])
 FileUtils.cp(File.join(__dir__, "native_harness.c"), DIR)
 

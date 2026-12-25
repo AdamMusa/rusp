@@ -17,7 +17,7 @@ class PostsController < ApplicationController
   def replica_write
     ActiveRecord::Base.connected_to(role: :reading) { Post.create!(title: "nope") }
     render plain: "wrote"
-  rescue Facet::ReadOnlyError => e
+  rescue Rusp::ReadOnlyError => e
     render plain: e.message, status: :conflict
   end
 
@@ -31,9 +31,9 @@ class PostsController < ApplicationController
              "EXPLAIN SELECT 1"]
     run = lambda do |s|
       begin
-        Facet.connected_to(prevent_writes: true) { Facet::DB.execute(s) }
+        Rusp.connected_to(prevent_writes: true) { Rusp::DB.execute(s) }
         "ran"
-      rescue Facet::ReadOnlyError
+      rescue Rusp::ReadOnlyError
         "refused"
       rescue StandardError
         "error"
@@ -44,8 +44,8 @@ class PostsController < ApplicationController
 
   # Raw SQL pinned to a database.
   def raw
-    n = Facet.connected_to(database: :animals) { Facet::DB.value("SELECT COUNT(*) FROM dogs") }
-    tables = Facet.connected_to(database: :animals) { Facet::DB.table_names }
-    render json: { dogs: n, animals_tables: tables, primary_tables: Facet::DB.table_names }
+    n = Rusp.connected_to(database: :animals) { Rusp::DB.value("SELECT COUNT(*) FROM dogs") }
+    tables = Rusp.connected_to(database: :animals) { Rusp::DB.table_names }
+    render json: { dogs: n, animals_tables: tables, primary_tables: Rusp::DB.table_names }
   end
 end

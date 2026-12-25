@@ -5,13 +5,13 @@
    sit in a larger Spinel buffer, where an over-read goes unnoticed.
 
    Targets (each also checks its results, not only that it does not crash):
-     head    HttpGuard.facet_head_parse, against facet_head_valid and against
+     head    HttpGuard.rusp_head_parse, against rusp_head_valid and against
              itself on every prefix (incremental parsing must agree);
-     cable   CableNative.facet_cable_scan (offsets in bounds) and
-             facet_ws_unmask (unmasking twice restores the bytes);
-     pg      PGNative.facet_pg_rows into the facet_rr_* result store, driven
+     cable   CableNative.rusp_cable_scan (offsets in bounds) and
+             rusp_ws_unmask (unmasking twice restores the bytes);
+     pg      PGNative.rusp_pg_rows into the rusp_rr_* result store, driven
              as PG::Connection#read_rows drives it, then every cell read back;
-     mysql   MyNative.facet_my_cols + facet_my_rows, as the MySQL adapter
+     mysql   MyNative.rusp_my_cols + rusp_my_rows, as the MySQL adapter
              drives them, then every cell and name read back;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
@@ -48,12 +48,12 @@ static int sp_fd_grow(sp_String *s, int64_t need) {
 }
 static void sp_fd_publish(sp_String *s) { (void)s; }
 
-#include "frag_guard.c"   /* lib/facet/security/http_guard.rb */
-#include "frag_cable.c"   /* lib/facet/cable/cable.rb (CableNative) */
-#include "frag_rr.c"      /* lib/facet/record/adapters/sqlite.rb (facet_rr_*) */
-#include "frag_pg.c"      /* lib/facet/record/adapters/postgresql.rb (PGNative) */
-#include "frag_my.c"      /* lib/facet/record/adapters/mysql.rb (MyNative) */
-#include "frag_escape.c"  /* lib/facet/view/escape.rb */
+#include "frag_guard.c"   /* lib/rusp/security/http_guard.rb */
+#include "frag_cable.c"   /* lib/rusp/cable/cable.rb (CableNative) */
+#include "frag_rr.c"      /* lib/rusp/record/adapters/sqlite.rb (rusp_rr_*) */
+#include "frag_pg.c"      /* lib/rusp/record/adapters/postgresql.rb (PGNative) */
+#include "frag_my.c"      /* lib/rusp/record/adapters/mysql.rb (MyNative) */
+#include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -90,15 +90,15 @@ static void t_head(const uint8_t *d, size_t n0) {
   uint8_t *b = dup_exact(d, n0);
   long off = rnd() % 8 == 0 && n > 0 ? (long)(rnd() % (uint64_t)n) : 0;
   long max = 1 + (long)(rnd() % 100);
-  long r = facet_head_parse((const char *)b, off, n, max);
+  long r = rusp_head_parse((const char *)b, off, n, max);
   CHECK(r >= -3);
   long fe = first_end(b, off, n);
   if (r >= 0) {
     deep++;
     CHECK(r >= off && r + 4 <= n);
     CHECK(fe == r);
-    CHECK(facet_head_valid((const char *)b, off, r, max) == 1);
-    long info = facet_head_info();
+    CHECK(rusp_head_valid((const char *)b, off, r, max) == 1);
+    long info = rusp_head_info();
     if (info != -1) {
       long le = info & 0xFFFFF, s1 = (info >> 20) & 0xFFFFF, s2 = (info >> 40) & 0xFFFFF;
       CHECK(off + le + 1 < n && b[off + le] == 13 && b[off + le + 1] == 10);
@@ -108,7 +108,7 @@ static void t_head(const uint8_t *d, size_t n0) {
   } else if (r == -1) {
     CHECK(fe < 0);
   } else if (fe >= 0) {
-    long v = facet_head_valid((const char *)b, off, fe, max);
+    long v = rusp_head_valid((const char *)b, off, fe, max);
     /* both refuse (a 400 or a 431: the two may count a malformed
        blank line differently) */
     CHECK(v != 1);
@@ -117,7 +117,7 @@ static void t_head(const uint8_t *d, size_t n0) {
   if (n > off) {
     long k = off + (long)(rnd() % (uint64_t)(n - off + 1));
     uint8_t *pb = dup_exact(b, (size_t)k);
-    long r2 = facet_head_parse((const char *)pb, off, k, max);
+    long r2 = rusp_head_parse((const char *)pb, off, k, max);
     if (r >= 0 && k < r + 4) CHECK(r2 == -1);
     else CHECK(r2 == r || r2 == -1);
     free(pb);
@@ -133,7 +133,7 @@ static void t_cable(const uint8_t *d, size_t n0) {
   uint8_t *b = dup_exact(d, n0);
   long p = rnd() % 8 == 0 && n > 0 ? (long)(rnd() % (uint64_t)n) : 0;
   if (rnd() % 512 == 0) memset(cs_kt, 0, sizeof cs_kt);
-  long r = facet_cable_scan(b, p, n, cs_tok, cs_kt);
+  long r = rusp_cable_scan(b, p, n, cs_tok, cs_kt);
   CHECK(r == 0 || r == 1);
   int64_t kc = ((int64_t *)cs_kt)[0];
   CHECK(kc >= 0 && kc <= 64);
@@ -159,9 +159,9 @@ static void t_cable(const uint8_t *d, size_t n0) {
     long m = (long)(rnd() % (uint64_t)(n - 3));
     long pl = n - m - 4;
     long len = pl > 0 ? (long)(rnd() % (uint64_t)(pl + 1)) : 0;
-    facet_ws_unmask(b, m, m + 4, len);
+    rusp_ws_unmask(b, m, m + 4, len);
     for (long i = 0; i < len; i++) CHECK(b[m + 4 + i] == (o[m + 4 + i] ^ o[m + (i & 3)]));
-    facet_ws_unmask(b, m, m + 4, len);
+    rusp_ws_unmask(b, m, m + 4, len);
     CHECK(memcmp(b, o, n0) == 0);
     free(o);
   }
@@ -170,26 +170,26 @@ static void t_cable(const uint8_t *d, size_t n0) {
 
 /* ---- the result store, read back ----------------------------------------- */
 static void rr_readback(long h, long ncols) {
-  facet_rr *r = FACET_RR(h);
+  rusp_rr *r = RUSP_RR(h);
   if (r->nrows > 0) deep++;
   CHECK(r->dlen <= r->dcap && r->n <= r->cap);
   for (long k = 0; k < r->n; k++) {
-    facet_rr_cell *c = &r->cells[k];
+    rusp_rr_cell *c = &r->cells[k];
     if (c->num == 0) CHECK(c->off >= 0 && c->len >= 0 && c->off + c->len <= r->dlen);
   }
   long rows = 0;
-  while (facet_rr_step(h) && rows < 100000) {
+  while (rusp_rr_step(h) && rows < 100000) {
     rows++;
     for (long i = -1; i <= ncols + 1; i++) {
-      long t = facet_rr_type(h, i), nm = facet_rr_num(h, i);
+      long t = rusp_rr_type(h, i), nm = rusp_rr_num(h, i);
       CHECK(t >= 1 && t <= 5 && nm >= 0 && nm <= 2);
-      (void)facet_rr_int(h, i); (void)facet_rr_dbl(h, i);
-      const char *s = facet_rr_text(h, i);
+      (void)rusp_rr_int(h, i); (void)rusp_rr_dbl(h, i);
+      const char *s = rusp_rr_text(h, i);
       volatile unsigned x = 0;
       for (int q = 0; q < sp_ffi_bin_len; q++) x += (unsigned char)s[q];
     }
   }
-  CHECK(rows == facet_rr_rows(h));
+  CHECK(rows == rusp_rr_rows(h));
 }
 
 /* ---- pg ------------------------------------------------------------------ */
@@ -198,29 +198,29 @@ static void t_pg(const uint8_t *d, size_t n0) {
   if (n0 < 1) return;
   long ncols = d[0] & 7;
   if ((long)n0 < 1 + ncols) return;
-  if (!pg_h) pg_h = facet_rr_new();
+  if (!pg_h) pg_h = rusp_rr_new();
   long h = pg_h;
-  facet_rr_begin(h);
-  facet_rr_set_ncols(h, ncols);
-  for (long i = 0; i < ncols; i++) facet_rr_set_kind(h, i, d[1 + i] % 6, 0);
+  rusp_rr_begin(h);
+  rusp_rr_set_ncols(h, ncols);
+  for (long i = 0; i < ncols; i++) rusp_rr_set_kind(h, i, d[1 + i] % 6, 0);
   long n = (long)n0 - 1 - ncols;
   uint8_t *b = dup_exact(d + 1 + ncols, (size_t)n);
   long pos = 0;
-  facet_pg_changes_take();
+  rusp_pg_changes_take();
   for (int guard = 0; guard < 10000; guard++) {
-    long np = facet_pg_rows(h, (const char *)b, pos, n);
-    long st = facet_pg_stop();
+    long np = rusp_pg_rows(h, (const char *)b, pos, n);
+    long st = rusp_pg_stop();
     CHECK(np >= pos && np <= n);
     if (st == 2) { pos = np; if (pos >= n) break; continue; }
-    if (st == 1) { CHECK(facet_pg_need() > n - np); break; }
+    if (st == 1) { CHECK(rusp_pg_need() > n - np); break; }
     if (st != 4) { CHECK(st == 3 || st == 6); break; }
     /* a message for Ruby: take it whole, as take_message would */
     if (n - np < 5) break;
-    uint32_t len = facet_pg_u32(b + np + 1);
+    uint32_t len = rusp_pg_u32(b + np + 1);
     if (len < 4 || (long)len + 1 > n - np) break;
     pos = np + (long)len + 1;
   }
-  (void)facet_pg_changes_take();
+  (void)rusp_pg_changes_take();
   rr_readback(h, ncols);
   free(b);
 }
@@ -230,35 +230,35 @@ static long my_h;
 static void t_mysql(const uint8_t *d, size_t n0) {
   if (n0 < 2) return;
   long ncols = d[0] & 7, eof = d[1] & 1;
-  if (!my_h) my_h = facet_rr_new();
+  if (!my_h) my_h = rusp_rr_new();
   long h = my_h;
-  facet_rr_begin(h);
+  rusp_rr_begin(h);
   long n = (long)n0 - 2;
   uint8_t *b = dup_exact(d + 2, (size_t)n);
-  long pos = facet_my_cols(h, (const char *)b, 0, n, ncols, eof);
-  long st = facet_my_stop();
+  long pos = rusp_my_cols(h, (const char *)b, 0, n, ncols, eof);
+  long st = rusp_my_stop();
   CHECK(pos >= 0 && pos <= n);
   if (st == 0) {
-    facet_rr_set_ncols(h, ncols);
+    rusp_rr_set_ncols(h, ncols);
     for (long i = 0; i <= ncols; i++) {
-      const char *s = facet_rr_name(h, i);
+      const char *s = rusp_rr_name(h, i);
       volatile unsigned x = 0;
       for (int q = 0; q < sp_ffi_bin_len; q++) x += (unsigned char)s[q];
     }
     for (int guard = 0; guard < 10000; guard++) {
-      long np = facet_my_rows(h, (const char *)b, pos, n, ncols);
-      st = facet_my_stop();
+      long np = rusp_my_rows(h, (const char *)b, pos, n, ncols);
+      st = rusp_my_stop();
       CHECK(np >= pos && np <= n);
       if (st == 2) {
-        (void)facet_my_eofkind(); (void)facet_my_status(); (void)facet_my_changes(); (void)facet_my_lastid();
+        (void)rusp_my_eofkind(); (void)rusp_my_status(); (void)rusp_my_changes(); (void)rusp_my_lastid();
         pos = np;
         break;
       }
-      if (st == 1) { CHECK(facet_my_need() > n - np); break; }
+      if (st == 1) { CHECK(rusp_my_need() > n - np); break; }
       if (st != 4 && st != 5) { CHECK(st == 3 || st == 6); break; }
       /* a packet for Ruby (read_packet) */
       if (n - np < 4) break;
-      long len = facet_my_u24(b + np);
+      long len = rusp_my_u24(b + np);
       if (4 + len > n - np) break;
       pos = np + 4 + len;
     }
@@ -324,45 +324,45 @@ static void t_escape(const uint8_t *d, size_t n) {
   size_t pre = rnd() % 40;
   /* html */
   fz_out = new_out(pre);
-  long r = facet_html_append(fz_out->data, (const char *)src, (long)n);
+  long r = rusp_html_append(fz_out->data, (const char *)src, (long)n);
   size_t k = ref_html(src, n, ref);
   CHECK(r == (long)(pre + k) && fz_out->len == r && fz_out->data[r] == 0 && memcmp(fz_out->data + pre, ref, k) == 0);
-  long sc = facet_html_scan((const char *)src, (long)n);
-  size_t fi = 0; while (fi < n && !facet_html_extra[src[fi]]) fi++;
+  long sc = rusp_html_scan((const char *)src, (long)n);
+  size_t fi = 0; while (fi < n && !rusp_html_extra[src[fi]]) fi++;
   CHECK(sc == (fi == n ? -1 : (long)fi));
   /* aliasing: src inside the buffer is declined */
-  CHECK(facet_html_append(fz_out->data, fz_out->data + 1, fz_out->len - 1 > 0 ? fz_out->len - 1 : 0) == -1);
+  CHECK(rusp_html_append(fz_out->data, fz_out->data + 1, fz_out->len - 1 > 0 ? fz_out->len - 1 : 0) == -1);
   free_out(fz_out);
   /* JSON */
   int safe = (int)(rnd() & 1);
-  facet_json_set_html_safe(safe);
+  rusp_json_set_html_safe(safe);
   fz_out = new_out(pre);
-  r = facet_json_str_append(fz_out->data, (const char *)src, (long)n);
+  r = rusp_json_str_append(fz_out->data, (const char *)src, (long)n);
   k = ref_json(src, n, ref, safe);
   CHECK(r == (long)(pre + k) && fz_out->len == r && memcmp(fz_out->data + pre, ref, k) == 0);
   free_out(fz_out);
-  facet_json_set_html_safe(1);
+  rusp_json_set_html_safe(1);
   /* integer */
   long v = 0;
   if (n >= 8) memcpy(&v, src, 8); else v = (long)(rnd() % 2000) - 1000;
   if (rnd() % 16 == 0) v = rnd() & 1 ? LONG_MIN : LONG_MAX;
   fz_out = new_out(pre);
-  r = facet_int_append(fz_out->data, v);
+  r = rusp_int_append(fz_out->data, v);
   char tmp[32]; int tk = snprintf(tmp, sizeof tmp, "%ld", v);
   CHECK(r == (long)pre + tk && memcmp(fz_out->data + pre, tmp, (size_t)tk) == 0);
   free_out(fz_out);
   /* a streamed row: html at a write position, twice, then done */
   fz_out = new_out(pre);
-  void *hv = facet_out_handle(fz_out->data);
-  char *w = facet_out_at(hv);
-  w = facet_out_html(hv, w, (const char *)src, (long)n);
+  void *hv = rusp_out_handle(fz_out->data);
+  char *w = rusp_out_at(hv);
+  w = rusp_out_html(hv, w, (const char *)src, (long)n);
   CHECK(w != NULL);
   if (w) {
     size_t half = n / 2;
-    w = facet_out_html(hv, w, (const char *)src, (long)half);
+    w = rusp_out_html(hv, w, (const char *)src, (long)half);
     CHECK(w != NULL);
     if (w) {
-      facet_out_done(hv, w);
+      rusp_out_done(hv, w);
       k = ref_html(src, n, ref);
       size_t k2 = ref_html(src, half, ref + k);
       CHECK(fz_out->len == (int64_t)(pre + k + k2) && memcmp(fz_out->data + pre, ref, k + k2) == 0);

@@ -1,21 +1,21 @@
-# More generators, for the app classes Facet has besides models,
+# More generators, for the app classes Rusp has besides models,
 # controllers, mailers and jobs (Rails' `generate`, Laravel's `make:*`,
 # Phoenix's `phx.gen.*`):
 #
-#   facet generate resource Product name:string     model + migration + controller + `resources` route (Rails)
-#   facet generate policy Product                   app/policies (Pundit / Laravel policies)
-#   facet generate notification OrderShipped        app/notifications (Laravel notifications)
-#   facet generate listener SendReceipt order.placed  app/listeners (Laravel listeners)
-#   facet generate middleware RequestStamp          app/middleware + Facet.use in config/app.rb
-#   facet generate component Card title tone        app/components (ViewComponent / Blade components)
-#   facet generate live Counter                     app/live (LiveView / Livewire)
-#   facet generate serializer Product id name       app/resources (Laravel API resources)
-#   facet generate validator Email                  app/validators (EachValidator)
-#   facet generate integration_test Checkout        test/integration
-#   facet generate system_test Checkout             test/system
+#   rusp generate resource Product name:string     model + migration + controller + `resources` route (Rails)
+#   rusp generate policy Product                   app/policies (Pundit / Laravel policies)
+#   rusp generate notification OrderShipped        app/notifications (Laravel notifications)
+#   rusp generate listener SendReceipt order.placed  app/listeners (Laravel listeners)
+#   rusp generate middleware RequestStamp          app/middleware + Rusp.use in config/app.rb
+#   rusp generate component Card title tone        app/components (ViewComponent / Blade components)
+#   rusp generate live Counter                     app/live (LiveView / Livewire)
+#   rusp generate serializer Product id name       app/resources (Laravel API resources)
+#   rusp generate validator Email                  app/validators (EachValidator)
+#   rusp generate integration_test Checkout        test/integration
+#   rusp generate system_test Checkout             test/system
 #
-# `facet destroy KIND NAME` removes what each wrote.
-module FacetCLI
+# `rusp destroy KIND NAME` removes what each wrote.
+module RuspCLI
   GEN_KINDS = %w[resource policy notification listener middleware component live serializer validator
                  integration_test system_test]
 
@@ -58,7 +58,7 @@ module FacetCLI
     when "middleware"
       base = underscore(name)
       remove("app/middleware/#{base}.rb")
-      line = "Facet.use #{camelize(base)}.new\n"
+      line = "Rusp.use #{camelize(base)}.new\n"
       if File.exist?("config/app.rb") && File.read("config/app.rb").include?(line)
         File.write("config/app.rb", File.read("config/app.rb").sub(line, ""))
         say "      remove  #{line.strip} (config/app.rb)"
@@ -104,7 +104,7 @@ module FacetCLI
     unless File.exist?("app/policies/application_policy.rb")
       write("app/policies/application_policy.rb", <<~RUBY)
         # Everything is refused unless a policy allows it.
-        class ApplicationPolicy < Facet::Policy
+        class ApplicationPolicy < Rusp::Policy
           def index?;   false; end
           def show?;    false; end
           def create?;  false; end
@@ -141,7 +141,7 @@ module FacetCLI
       end
     RUBY
     write("test/policies/#{base}_policy_test.rb", <<~RUBY)
-      class #{cls}Test < Facet::TestCase
+      class #{cls}Test < Rusp::TestCase
         def test_anyone_may_read
           assert #{cls}.new(nil, nil).show?
         end
@@ -152,7 +152,7 @@ module FacetCLI
       end
     RUBY
     src = File.exist?("app/controllers/application_controller.rb") ? File.read("app/controllers/application_controller.rb") : ""
-    say "        note  policies ask `current_user` (facet generate authentication defines it)" unless src.include?("current_user")
+    say "        note  policies ask `current_user` (rusp generate authentication defines it)" unless src.include?("current_user")
   end
 
   def self.gen_notification(name)
@@ -160,7 +160,7 @@ module FacetCLI
     cls = camelize(base)
     write("app/notifications/#{base}.rb", <<~RUBY)
       # user.notify(#{cls}.new(record)) -- or #{cls}.new(record).deliver_to(users)
-      class #{cls} < Facet::Notification
+      class #{cls} < Rusp::Notification
         def initialize(record)
           @record = record
         end
@@ -184,8 +184,8 @@ module FacetCLI
     event = rest.first.to_s
     event = base.tr("_", ".") if event.empty?
     write("app/listeners/#{base}.rb", <<~RUBY)
-      # Runs for every Facet.events.emit(#{event.dump}, ...) -- add `queued: true` to run it in the job runner.
-      class #{cls} < Facet::Listener
+      # Runs for every Rusp.events.emit(#{event.dump}, ...) -- add `queued: true` to run it in the job runner.
+      class #{cls} < Rusp::Listener
         listen #{event.dump}
 
         def handle(event)
@@ -200,7 +200,7 @@ module FacetCLI
     cls = camelize(base)
     write("app/middleware/#{base}.rb", <<~RUBY)
       # Sees every request before routing and every response after it.
-      class #{cls} < Facet::Middleware
+      class #{cls} < Rusp::Middleware
         # nil: go on; a Response: answer with it (respond(403, "No"))
         def before(request)
           nil
@@ -212,7 +212,7 @@ module FacetCLI
         end
       end
     RUBY
-    line = "Facet.use #{cls}.new\n"
+    line = "Rusp.use #{cls}.new\n"
     src = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
     unless src.include?(line)
       File.write("config/app.rb", src + (src.empty? || src.end_with?("\n") ? "" : "\n") + line)
@@ -228,7 +228,7 @@ module FacetCLI
     assigns = params.map { |p| "    @#{p} = #{p}\n" }.join
     write("app/components/#{base}_component.rb", <<~RUBY)
       # <%= render #{cls}.new(#{params.map { |p| "#{p}: ..." }.join(", ")}) do %> ... <% end %>
-      class #{cls} < Facet::Component
+      class #{cls} < Rusp::Component
         def initialize(#{sig})
       #{assigns}  end
       end
@@ -241,8 +241,8 @@ module FacetCLI
     base = underscore(name).delete_suffix("_live")
     cls = camelize(base) + "Live"
     write("app/live/#{base}_live.rb", <<~RUBY)
-      # <%= live_render #{cls} %> in a view; public methods are events (facet-click="inc").
-      class #{cls} < Facet::Live
+      # <%= live_render #{cls} %> in a view; public methods are events (rusp-click="inc").
+      class #{cls} < Rusp::Live
         def mount(params)
           @count = 0
         end
@@ -252,7 +252,7 @@ module FacetCLI
         end
       end
     RUBY
-    write("app/live/#{base}_live.html.erb", "<div class=\"#{base.tr("_", "-")}\">\n  <output><%= @count %></output>\n  <button facet-click=\"inc\">+</button>\n</div>\n")
+    write("app/live/#{base}_live.html.erb", "<div class=\"#{base.tr("_", "-")}\">\n  <output><%= @count %></output>\n  <button rusp-click=\"inc\">+</button>\n</div>\n")
   end
 
   def self.gen_serializer(name, rest)
@@ -262,7 +262,7 @@ module FacetCLI
     attrs = [":id"] if attrs.empty?
     write("app/resources/#{base}_resource.rb", <<~RUBY)
       # render json: #{cls}.new(@#{base}) / #{cls}.collection(@#{pluralize(base)})
-      class #{cls} < Facet::Resource
+      class #{cls} < Rusp::Resource
         attributes #{attrs.join(", ")}
       end
     RUBY
@@ -285,7 +285,7 @@ module FacetCLI
     base = underscore(name).delete_suffix("_test")
     cls = camelize(base) + "Test"
     write("test/integration/#{base}_test.rb", <<~RUBY)
-      class #{cls} < Facet::IntegrationTest
+      class #{cls} < Rusp::IntegrationTest
         def test_home
           get "/"
           assert_response :success
@@ -298,7 +298,7 @@ module FacetCLI
     base = underscore(name).delete_suffix("_test")
     cls = camelize(base) + "Test"
     write("test/system/#{base}_test.rb", <<~RUBY)
-      class #{cls} < Facet::SystemTest
+      class #{cls} < Rusp::SystemTest
         def test_visiting_the_home_page
           visit "/"
           assert_current_path "/"

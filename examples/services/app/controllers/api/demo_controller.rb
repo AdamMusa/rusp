@@ -26,7 +26,7 @@ class Api::DemoController < ApplicationController
          when "discarded" then DiscardedJob.perform_later
          when "unique" then UniqueJob.perform_later("key" => params[:key].to_s)
          when "fix_doomed"
-           Facet.cache.write("doomed:fixed", true)
+           Rusp.cache.write("doomed:fixed", true)
            0
          when "ordered"
            at = Time.now.to_i + 1
@@ -40,29 +40,29 @@ class Api::DemoController < ApplicationController
 
   def stats
     runs = ScheduleRun.order(:id).to_a.map { |r| { "name" => r.name.to_s, "tick" => r.tick.to_i } }
-    render json: { "runs" => runs, "requests" => Facet.cache.read("requests").to_s.to_i,
-                   "sql_queries_here" => $sql_queries, "cache_store" => Facet.cache_store.to_s,
-                   "comments" => Facet.cache.read("comments:#{params[:post_id]}").to_s.to_i,
-                   "flaky_attempts" => Facet.cache.read("flaky:attempts").to_s.to_i,
-                   "last_demo_event" => Facet.cache.read("last_demo_event") }
+    render json: { "runs" => runs, "requests" => Rusp.cache.read("requests").to_s.to_i,
+                   "sql_queries_here" => $sql_queries, "cache_store" => Rusp.cache_store.to_s,
+                   "comments" => Rusp.cache.read("comments:#{params[:post_id]}").to_s.to_i,
+                   "flaky_attempts" => Rusp.cache.read("flaky:attempts").to_s.to_i,
+                   "last_demo_event" => Rusp.cache.read("last_demo_event") }
   end
 
   def counter
-    n = Facet.cache.increment("hits:#{params[:name]}")
-    render json: { "n" => n, "pid" => Facet::Native.facet_getpid }
+    n = Rusp.cache.increment("hits:#{params[:name]}")
+    render json: { "n" => n, "pid" => Rusp::Native.rusp_getpid }
   end
 
   def cache
     ttl = params[:ttl]
     unless params[:text].nil?
-      Facet.cache.write("greeting", { "text" => params[:text].to_s }, expires_in: ttl.nil? ? nil : ttl.to_f)
+      Rusp.cache.write("greeting", { "text" => params[:text].to_s }, expires_in: ttl.nil? ? nil : ttl.to_f)
     end
-    v = Facet.cache.fetch("computed", expires_in: 60) { "computed once" }
-    render json: { "greeting" => Facet.cache.read("greeting"), "computed" => v }
+    v = Rusp.cache.fetch("computed", expires_in: 60) { "computed once" }
+    render json: { "greeting" => Rusp.cache.read("greeting"), "computed" => v }
   end
 
   def presence
-    render json: Facet::Presence.list(params[:stream].to_s)
+    render json: Rusp::Presence.list(params[:stream].to_s)
   end
 
   def make_admin
@@ -72,14 +72,14 @@ class Api::DemoController < ApplicationController
   end
 
   def instrumented
-    v = Facet.instrument("demo.work", size: 3) { [1, 2, 3].sum }
+    v = Rusp.instrument("demo.work", size: 3) { [1, 2, 3].sum }
     render json: { "value" => v }
   end
 
   # POST /api/demo/batch?n=3&fail=2 (the 2nd item fails)
   def batch
     n = params[:n].to_i
-    b = Facet::Batch.new("demo", args: { "label" => "L" })
+    b = Rusp::Batch.new("demo", args: { "label" => "L" })
     n.times { |i| b.add(BatchItemJob, "n" => i + 1, "fail" => params[:fail].to_i == i + 1, "slow" => params[:slow].to_s == "1") }
     b.on_success(BatchSuccessJob).on_failure(BatchFailureJob).on_complete(BatchCompleteJob)
     b.dispatch
@@ -88,38 +88,38 @@ class Api::DemoController < ApplicationController
 
   # POST /api/demo/chain?fail=2: three steps, the 2nd fails
   def chain
-    c = Facet::Chain.new(args: { "label" => "L", "fail" => params[:fail].to_s })
+    c = Rusp::Chain.new(args: { "label" => "L", "fail" => params[:fail].to_s })
     3.times { |i| c.add(ChainStepJob, "step" => (i + 1).to_s) }
     c.on_failure(ChainFailedJob).dispatch
     render json: { "id" => c.id }
   end
 
   def chain_status
-    c = Facet::Chain.find(params[:id].to_i)
+    c = Rusp::Chain.find(params[:id].to_i)
     runs = ScheduleRun.where("name LIKE ?", "chain:#{params[:id].to_i}:%").order(:id).pluck(:name)
     render json: { "chain" => c.nil? ? nil : c.as_json, "runs" => runs }
   end
 
-  # The newest inbound emails (Facet::InboundEmail) and what the mailboxes recorded.
+  # The newest inbound emails (Rusp::InboundEmail) and what the mailboxes recorded.
   def inbound
-    Facet::InboundEmail.setup!
-    rows = Facet::DB.execute("SELECT id, status, mailbox, error FROM facet_inbound_emails ORDER BY id DESC LIMIT 5")
+    Rusp::InboundEmail.setup!
+    rows = Rusp::DB.execute("SELECT id, status, mailbox, error FROM rusp_inbound_emails ORDER BY id DESC LIMIT 5")
     runs = ScheduleRun.where("name LIKE ?", "mail:%").order(:id).pluck(:name)
     render json: { "emails" => rows, "runs" => runs }
   end
 
   def batch_status
-    b = Facet::Batch.find(params[:id].to_i)
+    b = Rusp::Batch.find(params[:id].to_i)
     if b.nil?
       head :not_found
       return
     end
     runs = ScheduleRun.where("name LIKE ?", "batch:%:#{b.id}%").order(:id).pluck(:name)
-    render json: { "batch" => b.as_json, "runs" => runs, "items" => Facet.cache.read("batch:#{b.id}:items").to_s.to_i }
+    render json: { "batch" => b.as_json, "runs" => runs, "items" => Rusp.cache.read("batch:#{b.id}:items").to_s.to_i }
   end
 
   def batch_cancel
-    b = Facet::Batch.find(params[:id].to_i)
+    b = Rusp::Batch.find(params[:id].to_i)
     b.cancel unless b.nil?
     render json: { "batch" => b.nil? ? nil : b.as_json }
   end
@@ -128,21 +128,21 @@ class Api::DemoController < ApplicationController
   def hook
     u = User.find_by(email: params[:email].to_s)
     u.notify_now(HookNotification.new(params[:text].to_s)) if u
-    render json: { "ok" => !u.nil?, "sms" => Facet.cache.read("sms:last") }
+    render json: { "ok" => !u.nil?, "sms" => Rusp.cache.read("sms:last") }
   end
 
-  # POST /api/demo/webhook: Facet::Webhook.deliver directly
+  # POST /api/demo/webhook: Rusp::Webhook.deliver directly
   def webhook
-    id = Facet::Webhook.deliver(ENV["HOOK_URL"].to_s + params[:path].to_s, { "event" => "direct", "n" => 1 }, secret: "hook-secret")
+    id = Rusp::Webhook.deliver(ENV["HOOK_URL"].to_s + params[:path].to_s, { "event" => "direct", "n" => 1 }, secret: "hook-secret")
     render json: { "job" => id }
   end
 
   # POST /api/demo/webhook_private: one delivery attempt as the job makes
-  # it without FACET_WEBHOOK_ALLOW_PRIVATE (the SSRF guard).
+  # it without RUSP_WEBHOOK_ALLOW_PRIVATE (the SSRF guard).
   def webhook_private
     status = begin
-      Facet::Webhook.post(ENV["HOOK_URL"].to_s + "/private", "{}", "", "{}", "x", false).to_s
-    rescue Facet::HTTP::Error => e
+      Rusp::Webhook.post(ENV["HOOK_URL"].to_s + "/private", "{}", "", "{}", "x", false).to_s
+    rescue Rusp::HTTP::Error => e
       e.message
     end
     render json: { "result" => status }
@@ -152,6 +152,6 @@ class Api::DemoController < ApplicationController
 
   # These endpoints exist for the test-suite only.
   def demo_only
-    head :not_found unless ENV["FACET_DEMO"] == "1"
+    head :not_found unless ENV["RUSP_DEMO"] == "1"
   end
 end

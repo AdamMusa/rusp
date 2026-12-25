@@ -1,8 +1,8 @@
 # The benchmark app: the same three endpoints every server in bench/ serves.
-#   bin/facet build examples/hello/app.rb -o build/hello
-require_relative "../../lib/facet"
+#   bin/rusp build examples/hello/app.rb -o build/hello
+require_relative "../../lib/rusp"
 
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
 end
 
 class PagesController < ApplicationController
@@ -22,10 +22,10 @@ class UsersController < ApplicationController
   end
 end
 
-Facet.routes do
+Rusp.routes do
   root "pages#hello"
   get "/json", to: "pages#json"
   resources :users, only: [:show]
 end
 
-Facet.run
+Rusp.run
