@@ -339,7 +339,7 @@ module Rusp
         hr = hook.call(request)
         return hr if hr
       end
-      if $rusp_inertia && verb == "GET" # rusp/controller/inertia: stale asset version -> 409
+      if RUSP_INERTIA && verb == "GET" # rusp/controller/inertia: stale asset version -> 409
         ir = Rusp.inertia_conflict(request)
         return ir if ir
       end
@@ -372,7 +372,7 @@ module Rusp
               idx = ASSETS[spa]
               return asset_response(request, idx) if idx
             end
-            unless @router.spa_prefixes.empty?
+            if RUSP_SPA && !@router.spa_prefixes.empty?
               sr = spa_response(request, path)
               return sr if sr
             end
@@ -441,7 +441,7 @@ module Rusp
     def error_response(code, message, request)
       r = Response.new
       r.status = code
-      page = @show_exceptions || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
+      page = !RUSP_ERROR_PAGES || @show_exceptions || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
       if @json_errors || request.wants_json?
         r.body = JSON.generate({ "error" => message, "status" => code })
         r.content_type = CT_JSON
@@ -459,6 +459,12 @@ module Rusp
   # Redefined by rusp/controller/inertia (loaded by apps that render
   # Inertia pages).
   $rusp_inertia = false
+  # Compile-time switches `rusp build` sets with -D when the app uses the
+  # feature (cli/rusp.rb spinel_compile): Inertia pages, `spa "/x"` routes,
+  # public/404.html-style error pages. Off, their code folds away.
+  RUSP_INERTIA = false unless defined?(RUSP_INERTIA)
+  RUSP_SPA = false unless defined?(RUSP_SPA)
+  RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 
   #: (Rusp::Request) -> Rusp::Response?
   def self.inertia_conflict(request)

@@ -4924,6 +4924,14 @@ module RuspCLI
     # without the event loop's WebSocket paths: RUSP_WEBSOCKETS=false
     # folds them away (~270 KB of a hello app's 2.6 MB).
     argv << "-D" << "RUSP_WEBSOCKETS=false" unless websockets_used?(src)
+    # Embedded files served as public/ always was (no gzip copies, per-file
+    # Cache-Control or public_file_server headers): the extra paths fold away.
+    argv << "-D" << "RUSP_ASSET_EXTRAS=false" unless asset_extras_used?
+    # Inertia pages, `spa "/x"` routes, public/<status>.html error pages
+    # (cli/environments.rb): compiled in only for apps that have them.
+    argv << "-D" << "RUSP_INERTIA=true" if inertia_used?
+    argv << "-D" << "RUSP_SPA=true" if spa_used?(src)
+    argv << "-D" << "RUSP_ERROR_PAGES=true" if !Dir.glob("public/{400,404,422,500}.html").empty? || ENV["RUSP_ERROR_PAGES"] == "1"
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's

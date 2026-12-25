@@ -16,6 +16,7 @@ module Rusp
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
   ASSET_PATHS = Params.table
   IMMUTABLE_ASSETS = Params.table
+  RUSP_ASSET_EXTRAS = true unless defined?(RUSP_ASSET_EXTRAS)
   NO_YIELDS = Params.table
 
   # Registers `fp` as a second name of the asset at `path`; it is served
@@ -98,6 +99,9 @@ module Rusp
     private
 
     def asset_response(request, asset)
+      # (rusp build passes -D RUSP_ASSET_EXTRAS=false to an app with no gzip
+      # copies, per-file Cache-Control or public_file_server headers)
+      return asset_response_plain(request, asset) unless RUSP_ASSET_EXTRAS
       r = Response.new
       gz = asset.gzip? && Rusp.accepts_gzip?(request)
       etag = gz ? asset.gzip_etag : asset.etag
@@ -122,6 +126,20 @@ module Rusp
       else
         r.body = asset.body
       end
+      r
+    end
+
+    def asset_response_plain(request, asset)
+      r = Response.new
+      r.headers["ETag"] = asset.etag
+      r.headers["Cache-Control"] = IMMUTABLE_ASSETS.key?(request.path) ? "public, max-age=31536000, immutable" : "public, max-age=3600"
+      if request["if-none-match"] == asset.etag
+        r.status = 304
+        r.content_type = ""
+        return r
+      end
+      r.content_type = asset.content_type
+      r.body = asset.body
       r
     end
   end

@@ -346,6 +346,34 @@ module RuspCLI
     false
   end
 
+  # Does the build serve embedded files with more than public/'s headers:
+  # a frontend's gzip copies and Cache-Control, or public_file_server
+  # headers from a config file?
+  #: () -> bool
+  def self.asset_extras_used?
+    return true if ENV["RUSP_ASSET_EXTRAS"] == "1"
+    return true if File.exist?("build/assets.rb") && File.read("build/assets.rb").match?(/Rusp\.asset_(gzip|cache_control)\(/)
+    (Dir.glob("config/environments/*.rb") + Dir.glob("config/application.rb") + Dir.glob("config/initializers/*.rb")).any? do |f|
+      File.read(f).lines.any? { |l| !l.lstrip.start_with?("#") && l.include?("public_file_server") }
+    end
+  end
+
+  # Does the program declare a single-page app route (`spa "/x"` in the
+  # routes, Rusp.spa in config)?
+  #: (String) -> bool
+  def self.spa_used?(src)
+    return true if ENV["RUSP_SPA"] == "1"
+    files = Dir.glob("config/*.rb") + Dir.glob("app/**/*.rb") + [src]
+    files.each do |f|
+      next unless File.file?(f)
+      File.read(f).each_line do |l|
+        next if l.lstrip.start_with?("#")
+        return true if l.match?(/(\A|[\s;{(.])spa[\s(]+["':]/)
+      end
+    end
+    false
+  end
+
   # The file of settings code that runs once Rusp has loaded: config/application.rb
   # (as build/application.rb) or the older config/app.rb.
   #: () -> String
