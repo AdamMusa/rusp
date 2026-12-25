@@ -393,6 +393,8 @@ module Rusp
       @listening = false
       @inbox = nil
       @n_ws = 0 # WebSockets on this loop
+      @ws_turn = -1 # the last worker given a WebSocket (ws_target)
+      @ws_handed = false # processing an upgrade another worker handed over
       @work = 0 # requests, WebSocket messages and deliveries so far
       @cpu_last = 0
       @cpu_used = 0 # this process's CPU time at the last tick (us)
@@ -671,6 +673,7 @@ module Rusp
       len = data.bytesize
       draining = !@accepting
       while off < len
+        start = off
         req = @parser.parse(data, off)
         if req.nil?
           st = @parser.status
@@ -692,6 +695,9 @@ module Rusp
             off = len
             break
           end
+          # The first request on the connection, nothing written yet: the
+          # socket and its bytes may go to the worker whose turn it is.
+          return if start == 0 && out.empty? && @el && ws_hand_off(c, data)
           if upgrade(c, req, out)
             # Frames pipelined behind the handshake are read as if they
             # had arrived on their own.
@@ -1247,6 +1253,8 @@ module Rusp
     # (Decided here, between events: no connection is accepted meanwhile.)
     def retire_check(now)
       idle = @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+      # One of the WebSocket workers stays while any socket is open.
+      idle = false if idle && @el && $rusp_hub_slot < Elastic.ws_workers && Elastic.ws_open?($rusp_el_base)
       if idle && @el
         # Not the first spare while an accepting worker is busy: that one
         # is the spare the supervisor keeps for the elastic controller to
@@ -1929,6 +1937,66 @@ module Rusp
       @el_quiet_until = now + 300
     end
 
+    # An upgrade another worker handed over (ws_hand_off): its request is
+    # processed as if read from the socket here. Its failure is its own,
+    # not the inbox's.
+    #: (Rusp::Connection) -> void
+    def ws_received(c)
+      len = ElasticNative.rusp_el_ws_take(@rbuf)
+      return if len <= 0
+      bytes = @rbuf.get_string(0, len)
+      @ws_handed = true
+      begin
+        process(c, bytes)
+      rescue => e
+        Rusp.log_error(e, "connection #{c.fd}")
+        close(c)
+      end
+      @ws_handed = false
+    end
+
+    # WebSocket placement. A worker's sockets share its one core, so the
+    # echo of 64 clients ran on one core against servers that use every
+    # one; spread over a few workers it runs on as many. An upgrade
+    # request (the first request on its connection) goes, socket and
+    # bytes, to the next of the first Elastic.ws_workers workers in turn;
+    # that worker answers the handshake. Not a socket that already
+    # carries channel state: placement happens before `connect`.
+    #: (Rusp::Connection, String) -> bool
+    def ws_hand_off(c, data)
+      return false if Native::INTERPRETED || @ws_handed # (one taken from another worker stays)
+      t = ws_target
+      return false if t < 0
+      fd = c.fd
+      len = data.bytesize
+      return false if ElasticNative.rusp_el_send_ws($rusp_el_base, t, fd, data, len) != 1
+      c.out = Connection::NO_OUTPUT # (process lent it the loop's buffer)
+      @conns.remove(fd)
+      @by_fd[fd] = nil
+      Native.rusp_close(fd)
+      true
+    end
+
+    # The worker for the next WebSocket: the first Elastic.ws_workers in
+    # turn, skipping one that is not running or is full; -1 keeps it here.
+    #: () -> Integer
+    def ws_target
+      base = $rusp_el_base
+      k = Elastic.ws_workers
+      return -1 if k <= 1
+      me = $rusp_hub_slot
+      tries = 0
+      while tries < k
+        r = @ws_turn + 1
+        r = 0 if r >= k
+        @ws_turn = r
+        return -1 if r == me
+        return r if Elastic.available?(base, r) && ElasticNative.rusp_el_ws(base, r) < Elastic::WS_FULL
+        tries += 1
+      end
+      -1
+    end
+
     # Descriptors other workers passed to this one: new connections here.
     #: (Integer) -> void
     def el_receive(now)
@@ -1950,7 +2018,11 @@ module Rusp
           end
           c = Connection.new(fd, now)
           track(c)
-          close(c) if Native.rusp_watch(@pfd, fd, 0) < 0 # (see accept_all)
+          if Native.rusp_watch(@pfd, fd, 0) < 0 # (see accept_all)
+            close(c)
+            next
+          end
+          ws_received(c) if n == 1 && ElasticNative.rusp_el_ws_len > 0
           @el_quiet_until = now + 300
         end
       end
@@ -2630,6 +2702,12 @@ module Rusp
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
       return if live >= n || settling
+      kw = Elastic.ws_workers
+      if live < kw && Elastic.ws_open?(base)
+        # WebSockets spread over the first kw workers (EventLoop#ws_target).
+        grow(live, n, kw, "websockets")
+        return
+      end
       want = ElasticNative.rusp_el_want(base)
       if want > live
         # The elastic controller's next target (a probe): forked now, so
