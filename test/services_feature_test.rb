@@ -23,6 +23,7 @@ require "securerandom"
 require "base64"
 require "digest"
 require "uri"
+require "zlib"
 require "openssl"
 
 ROOT = File.expand_path("..", __dir__)
@@ -852,11 +853,55 @@ class ServicesTest < Minitest::Test
     # one connection: one worker, one cache (Net::HTTP keeps no cookies,
     # so each request is another visitor)
     Net::HTTP.start("127.0.0.1", PORT) do |h|
-      tok = h.get("/api/demo/cached_page?k=#{k}&token=1").body[/token=(\S+)/, 1]
+      a = h.get("/api/demo/cached_page?k=#{k}&token=1&n=1").body
+      tok = a[/token=(\S+)/, 1]
       refute_nil tok
-      refute_includes h.get("/api/demo/cached_page?k=#{k}&token=1").body, tok, "a cached page carried another session's CSRF token"
+      b = h.get("/api/demo/cached_page?k=#{k}&token=1&n=1").body
+      refute_includes b, tok, "a cached page carried another session's CSRF token"
+      assert_equal a[/ n=\d+/], b[/ n=\d+/], "the second visitor got the cached page (no render)"
+      tok_b = b[/token=(\S+)/, 1]
+      assert_equal tok.bytesize, tok_b.bytesize
+      assert_includes b, "again=#{tok_b}.", "every hole holds this visitor's token"
       assert_equal "flash=only-for-you", h.get("/api/demo/cached_page?k=f#{k}&flash=only-for-you").body
       assert_equal "flash=", h.get("/api/demo/cached_page?k=f#{k}").body, "a cached page showed another request's flash"
+    end
+  end
+
+  # The gzip form of a page with token holes: valid gzip (CRC and length
+  # checked by the inflater), this visitor's token in it, and the rest of
+  # the page identical to the plain form.
+  def test_page_cache_gzip_form_fills_the_token
+    k = SecureRandom.hex(3)
+    gz = { "Accept-Encoding" => "gzip" }
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      first = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1", gz)
+      assert_equal "gzip", first["content-encoding"]
+      a = Zlib.gunzip(first.body)
+      hit = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1", gz)
+      assert_equal "gzip", hit["content-encoding"]
+      b = Zlib.gunzip(hit.body)
+      ta = a[/token=(\S+)/, 1]
+      tb = b[/token=(\S+)/, 1]
+      refute_equal ta, tb, "another visitor's token in the gzip form"
+      assert_equal a.gsub(ta, "T"), b.gsub(tb, "T"), "the same page around the token"
+      refute_includes hit.body, ta
+      plain = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1").body
+      assert_equal b.gsub(tb, "T"), plain.gsub(plain[/token=(\S+)/, 1], "T")
+    end
+  end
+
+  # Cookies: one set ahead of cache_page (a before_action's, set again on
+  # every hit) does not stop caching; one set while rendering does.
+  def test_page_cache_and_cookies
+    k = SecureRandom.hex(3)
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      r1 = h.get("/api/demo/cached_page?k=c#{k}&cookie=before&n=1")
+      r2 = h.get("/api/demo/cached_page?k=c#{k}&cookie=before&n=1")
+      assert_equal r1.body, r2.body, "cached despite the before_action's cookie"
+      assert_match(/seen=1/, r2["set-cookie"].to_s, "the hit still sets the request's own cookie")
+      r3 = h.get("/api/demo/cached_page?k=r#{k}&cookie=render&n=1")
+      r4 = h.get("/api/demo/cached_page?k=r#{k}&cookie=render&n=1")
+      refute_equal r3.body, r4.body, "a page whose rendering set a cookie is not kept"
     end
   end
 

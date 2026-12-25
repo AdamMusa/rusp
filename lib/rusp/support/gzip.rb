@@ -280,41 +280,39 @@ module Rusp
 
       #define RUSP_HASH(p) ((((uint32_t)d[p] << 10) ^ ((uint32_t)d[(p) + 1] << 5) ^ (uint32_t)d[(p) + 2]) & (RUSP_HSIZE - 1))
 
-      /* gzip(data[0..n)) at `level` (0-9) as a binary String; empty on failure. */
-      const char *rusp_gzip(const char *data, long n, long level) {
-        sp_ffi_bin_len = 0;
-        if (n < 0) return "";
-        if (level < 0 || level > 9) level = 6;
+      /* The output and match buffers for n input bytes (0 on success). */
+      static int rusp_gz_prepare(long n) {
         rusp_defl_init();
         size_t cap = (size_t)n + (size_t)n / 256 + 1024;
         if (cap > rusp_gz_cap) {
           unsigned char *nb = (unsigned char *)realloc(rusp_gz_buf, cap);
-          if (!nb) return "";
+          if (!nb) return -1;
           rusp_gz_buf = nb; rusp_gz_cap = cap;
         }
         if ((size_t)n + 1 > rusp_gz_prevcap) {
           int32_t *np = (int32_t *)realloc(rusp_gz_prev, ((size_t)n + 1) * sizeof(int32_t));
-          if (!np) return "";
+          if (!np) return -1;
           rusp_gz_prev = np; rusp_gz_prevcap = (size_t)n + 1;
         }
         if (!rusp_gz_head) rusp_gz_head = (int32_t *)malloc(RUSP_HSIZE * sizeof(int32_t));
         if (!rusp_gz_syms) rusp_gz_syms = (rusp_sym *)malloc(RUSP_SYMS * sizeof(rusp_sym));
-        if (!rusp_gz_head || !rusp_gz_syms) return "";
-        const unsigned char *d = (const unsigned char *)data;
+        if (!rusp_gz_head || !rusp_gz_syms) return -1;
+        return 0;
+      }
+
+      /* DEFLATE blocks for d[0..len) into b (the LZ77 window starts empty:
+         nothing refers to bytes before d); the final block is marked last
+         only when `last`. */
+      static void rusp_deflate_into(rusp_bw *bp, const unsigned char *d, long len, long level, int last) {
+        rusp_bw b = *bp;
         int32_t *head = rusp_gz_head, *prev = rusp_gz_prev;
         rusp_sym *syms = rusp_gz_syms;
         for (int i = 0; i < RUSP_HSIZE; i++) head[i] = -1;
-        rusp_bw b = { rusp_gz_buf, 0, 0, 0 };
-        static const unsigned char hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
-        memcpy(b.out, hdr, 10);
-        if (level == 9) b.out[8] = 2; else if (level == 1) b.out[8] = 4;
-        b.pos = 10;
-        long len = n;
         int good = rusp_cfg[level][0], lazy = rusp_cfg[level][1], nice = rusp_cfg[level][2], chain0 = rusp_cfg[level][3];
         int ns = 0;
         long blk = 0, done = 0;
         if (level == 0) {
-          rusp_stored(&b, d, (size_t)len, 1);
+          rusp_stored(&b, d, (size_t)len, last);
         } else {
           long s = 0;
           int prev_len = 2, prev_dist = 0, avail = 0;
@@ -360,20 +358,91 @@ module Rusp
             }
           }
           if (avail) { syms[ns].lit = d[s - 1]; syms[ns].dist = 0; ns++; done = s; }
-          rusp_block(&b, syms, ns, d + blk, (size_t)(done - blk), 1);
+          rusp_block(&b, syms, ns, d + blk, (size_t)(done - blk), last);
+          #undef RUSP_FLUSH_IF_FULL
         }
+        *bp = b;
+      }
+
+      /* gzip(data[0..n)) at `level` (0-9) as a binary String; empty on failure. */
+      const char *rusp_gzip(const char *data, long n, long level) {
+        sp_ffi_bin_len = 0;
+        if (n < 0) return "";
+        if (level < 0 || level > 9) level = 6;
+        if (rusp_gz_prepare(n) != 0) return "";
+        const unsigned char *d = (const unsigned char *)data;
+        rusp_bw b = { rusp_gz_buf, 0, 0, 0 };
+        static const unsigned char hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
+        memcpy(b.out, hdr, 10);
+        if (level == 9) b.out[8] = 2; else if (level == 1) b.out[8] = 4;
+        b.pos = 10;
+        rusp_deflate_into(&b, d, n, level, 1);
         rusp_align(&b);
-        uint32_t crc = rusp_crc_update(0, d, (size_t)len);
+        uint32_t crc = rusp_crc_update(0, d, (size_t)n);
         for (int i = 0; i < 4; i++) b.out[b.pos++] = (unsigned char)(crc >> (8 * i));
-        for (int i = 0; i < 4; i++) b.out[b.pos++] = (unsigned char)((uint32_t)len >> (8 * i));
+        for (int i = 0; i < 4; i++) b.out[b.pos++] = (unsigned char)((uint32_t)n >> (8 * i));
         sp_ffi_bin_len = (int)b.pos;
         return (const char *)b.out;
+      }
+
+      /* One part of a raw DEFLATE stream (Rusp::PageCache): the blocks of
+         data[0..n), compressed on their own (nothing refers to an earlier
+         part), then -- unless `last` -- an empty stored block, so the part
+         ends on a byte boundary (zlib's full flush). Bytes of the caller's
+         (a stored block) can then go between two parts and the whole is
+         still one valid stream. Empty on failure. */
+      const char *rusp_gzs_part(const char *data, long n, long level, long last) {
+        sp_ffi_bin_len = 0;
+        if (n < 0) return "";
+        if (level < 0 || level > 9) level = 6;
+        if (rusp_gz_prepare(n) != 0) return "";
+        const unsigned char *d = (const unsigned char *)data;
+        rusp_bw b = { rusp_gz_buf, 0, 0, 0 };
+        rusp_deflate_into(&b, d, n, level, last ? 1 : 0);
+        if (last) rusp_align(&b);
+        else rusp_stored(&b, d, 0, 0);
+        sp_ffi_bin_len = (int)b.pos;
+        return (const char *)b.out;
+      }
+
+      /* CRC-32 of A then B from crc(A), crc(B) and B's length: zlib's
+         crc32_combine, by squaring the GF(2) operator that appends one
+         zero bit (32x32 bit matrices, O(log len2)). */
+      static uint32_t rusp_gf2_times(const uint32_t *mat, uint32_t vec) {
+        uint32_t sum = 0;
+        while (vec) { if (vec & 1) sum ^= *mat; vec >>= 1; mat++; }
+        return sum;
+      }
+      static void rusp_gf2_square(uint32_t *sq, const uint32_t *mat) {
+        for (int k = 0; k < 32; k++) sq[k] = rusp_gf2_times(mat, mat[k]);
+      }
+      long rusp_crc32_combine(long crc1l, long crc2l, long len2) {
+        uint32_t crc1 = (uint32_t)crc1l, crc2 = (uint32_t)crc2l;
+        if (len2 <= 0) return (long)crc1;
+        uint32_t even[32], odd[32];
+        odd[0] = 0xedb88320u; /* the operator for one zero bit */
+        uint32_t row = 1;
+        for (int k = 1; k < 32; k++) { odd[k] = row; row <<= 1; }
+        rusp_gf2_square(even, odd); /* two zero bits */
+        rusp_gf2_square(odd, even); /* four */
+        do {
+          rusp_gf2_square(even, odd); /* the first square gives one zero byte */
+          if (len2 & 1) crc1 = rusp_gf2_times(even, crc1);
+          len2 >>= 1;
+          if (len2 == 0) break;
+          rusp_gf2_square(odd, even);
+          if (len2 & 1) crc1 = rusp_gf2_times(odd, crc1);
+          len2 >>= 1;
+        } while (len2 != 0);
+        return (long)(crc1 ^ crc2);
       }
 
       long rusp_crc32(const char *data, long n) { return (long)rusp_crc_update(0, (const unsigned char *)data, (size_t)n); }
     C
     ffi_func :rusp_gzip, [:str, :long, :long], :binstr
     ffi_func :rusp_crc32, [:str, :long], :long
+    ffi_func :rusp_gzs_part, [:str, :long, :long, :long], :binstr
+    ffi_func :rusp_crc32_combine, [:long, :long, :long], :long
 
     # Zlib.crc32
     #: (String) -> Integer
@@ -384,6 +453,33 @@ module Rusp
     #: (String, ?Integer) -> String
     def self.compress(data, level = 6)
       Gzip.rusp_gzip(data, data.bytesize, level)
+    end
+
+    # The CRC-32 of a + b from the CRC-32s of a and b and b's length (zlib's crc32_combine).
+    #: (Integer, Integer, Integer) -> Integer
+    def self.crc32_combine(a, b, len_b)
+      Gzip.rusp_crc32_combine(a, b, len_b)
+    end
+
+    # One raw DEFLATE stream in parts, one per String (see rusp_gzs_part):
+    # bytes of the caller's can go between two parts. [] when it failed.
+    #: (Array[String], ?Integer) -> Array[String]
+    def self.deflate_parts(parts, level = 6)
+      out = [""]
+      out.clear
+      last = parts.size - 1
+      i = 0
+      while i <= last
+        s = parts[i]
+        z = Gzip.rusp_gzs_part(s, s.bytesize, level, i == last ? 1 : 0)
+        if z.empty?
+          out.clear
+          return out
+        end
+        out << z
+        i += 1
+      end
+      out
     end
 
     # Does the request's Accept-Encoding allow gzip (and not refuse it with q=0)?
