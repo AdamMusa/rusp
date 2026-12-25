@@ -1,5 +1,5 @@
 /* scaleload: the client side of bench/scale_run.rb. One kqueue loop per
- * process holding tens of thousands of WebSocket (Action Cable protocol)
+ * process holding tens of thousands of WebSocket (actioncable-v1-json)
  * or HTTP/1.1 keep-alive connections in ~100 bytes of user memory each.
  * The harness runs several of these processes and drives them over stdin.
  *

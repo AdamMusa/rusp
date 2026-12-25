@@ -60,7 +60,7 @@ module Rusp
       end
 
       # May the current user run `action` on `rec` (nil: on the resource)?
-      # The resource's `actions` list, the model's policy (Pundit names:
+      # The resource's `actions` list, the model's policy (the queries
       # index? show? create? update? destroy? or the custom action's own
       # query) and the resource's authorize? must all agree.
       def adm_can?(res, action, rec)

@@ -19,6 +19,6 @@ Rusp.notification_channel(:sms) do |user, payload|
   Rusp.cache.write("sms:last", payload["text"].to_s + " -> " + payload["to"].to_s)
 end
 
-# Inbound email (Action Mailbox): POST /rusp/mailbox/relay with the raw message.
+# Inbound email (Rusp::Mailbox): POST /rusp/mailbox/relay with the raw message.
 Rusp.mailbox_routing(/\Asupport@/i, to: :support)
 Rusp.mailbox_routing(:all, to: :catch_all)

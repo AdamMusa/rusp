@@ -1,5 +1,5 @@
-# Personal access tokens for API clients, in the manner of Laravel
-# Sanctum: the plain token is shown once ("<id>|<secret>"); only its
+# Personal access tokens for API clients: the plain token is shown
+# once ("<id>|<secret>"); only its
 # SHA-256 digest is stored. Tokens carry abilities and an optional expiry.
 #
 #   class User < ApplicationRecord

@@ -1,5 +1,4 @@
-# Rusp::Telemetry -- events, metrics and traces (Phoenix's :telemetry and
-# Telemetry.Metrics, built in). See docs/telemetry-and-dashboard.md.
+# Rusp::Telemetry -- events, metrics and traces, built in. See docs/telemetry-and-dashboard.md.
 #
 #   Rusp::Telemetry.attach("rusp.request.stop") do |measurements, meta|
 #     Rusp.log("slow #{meta["route"]}") if measurements["duration"] > 250

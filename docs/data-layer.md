@@ -1,22 +1,23 @@
 # The data layer (Rusp::Record)
 
-Rusp's ORM is Active Record on SQLite, PostgreSQL or MySQL: models, queries, associations,
-validations, callbacks and migrations are written exactly as in Rails 8
+Rusp's ORM runs on SQLite, PostgreSQL or MySQL: models, queries, associations,
+validations, callbacks and migrations are plain Ruby classes
 (`class Post < ApplicationRecord`, `class ApplicationRecord <
 ActiveRecord::Base`, `class CreatePosts < ActiveRecord::Migration[8.0]`,
-`rescue ActiveRecord::RecordNotFound`) and behave as they do there.
-`examples/parity` is a Rails-style app covering the API, checked by
+`rescue ActiveRecord::RecordNotFound`; `ActiveRecord::Base` and the names beside it are
+aliases of Rusp's own classes).
+`examples/parity` is an app covering the API, checked by
 `test/active_record_parity_test.rb`; `examples/library` and
-`test/record_feature_test.rb` cover the rest. The "Active Record
-compatibility" table at the end lists every area, and "Differences from
-Active Record" what is not possible under Spinel, and why.
+`test/record_feature_test.rb` cover the rest. The "API coverage" table at
+the end lists every area, and "Limits of the data layer" what is not
+possible under Spinel, and why.
 
 Spinel compiles the whole program ahead of time and has no `eval`,
 `define_method` or `instance_exec` of arbitrary blocks, so `rusp build`
-does Rails' metaprogramming at build time, as plain Ruby:
+does the model DSL's metaprogramming at build time, as plain Ruby:
 
 * it copies `app/models` to `build/models`, replacing every block or
-  lambda Active Record would run with `instance_exec` (`before_save { ... }`,
+  lambda the model DSL would otherwise run with `instance_exec` (`before_save { ... }`,
   `if: -> { ... }`, `has_many :comments, -> { order(:id) }`,
   `default_scope { ... }`, `validates_each ... do`, `normalizes ..., with:`,
   `generates_token_for ... do`, `attribute ..., default: -> { ... }`,
@@ -84,7 +85,7 @@ the migrations, and the columns of framework models, live in a slot Array.
 ## PostgreSQL and MySQL
 
 The same models, migrations and queries run on PostgreSQL and MySQL.
-`config/database.yml` (Rails' format) picks the database per environment;
+`config/database.yml` (adapter, database, host, ... per environment) picks the database per environment;
 `RUSP_ENV` names the environment (default `development`) and
 `DATABASE_URL`, when set, overrides the entry:
 
@@ -150,8 +151,8 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   statement cache is the SQLite one's: flushed past 1,000 texts, cleared
   after DDL, re-prepared when the server says the plan is stale); text
   results decoded by column type OID; `?` placeholders become `$1, $2, ...`
-  once per statement; `ErrorResponse` SQLSTATEs map to the Active Record
-  errors; NOTICE/WARNING messages are kept (`Rusp::DB.notices`, printed
+  once per statement; `ErrorResponse` SQLSTATEs map to Rusp's error
+  classes; NOTICE/WARNING messages are kept (`Rusp::DB.notices`, printed
   with `RUSP_DB_NOTICES=1`).
 * **MySQL** (`lib/rusp/record/adapters/mysql.rb`): handshake v10; caching_sha2_password
   (the fast path from the server's cache; the full authentication sends
@@ -200,14 +201,14 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
 | `t.references` | `INTEGER` | `bigint` | `bigint` (the foreign key as a table constraint) |
 | `string` / `text` | `varchar(n)` / `TEXT` | `character varying(n)` / `text` | `varchar(n or 255)` / `text` |
 | `boolean` | `BOOLEAN` (0/1) | `boolean` | `tinyint(1)` |
-| `decimal` | `REAL` (Float) | `numeric(p,s)` (read as Float) | `decimal(p,s)`, `decimal(10,0)` without precision (Rails' default) |
+| `decimal` | `REAL` (Float) | `numeric(p,s)` (read as Float) | `decimal(p,s)`, `decimal(10,0)` without precision (the default) |
 | `datetime` | text | `timestamp(6)` | `datetime(6)` |
 | `json` / `jsonb` | text | `json` / `jsonb` | `json` |
 | `binary` | `BLOB` | `bytea` | `blob` |
 | transactions | `BEGIN IMMEDIATE` (database write lock) | `BEGIN`, savepoints | `BEGIN`, savepoints; DDL commits implicitly (a failed migration is not rolled back) |
 | `lock` / `lock!` / `with_lock` | the write transaction is the lock | `SELECT ... FOR UPDATE` (or the clause given: `lock("FOR SHARE")`) | `SELECT ... FOR UPDATE` |
 | `insert_all`/`upsert_all` | `ON CONFLICT` | `ON CONFLICT` | `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` with the `AS excluded` row alias |
-| `returning:` | `RETURNING` | `RETURNING` | the ids of a plain INSERT (consecutive in one statement) and of a one-row upsert; other columns read back by id; none for a multi-row upsert (as Rails) |
+| `returning:` | `RETURNING` | `RETURNING` | the ids of a plain INSERT (consecutive in one statement) and of a one-row upsert; other columns read back by id; none for a multi-row upsert |
 | `find(ids)`/`includes` by id | `json_each(?)` | `jsonb_array_elements_text(?)` | `JSON_TABLE(?)` |
 | partial indexes (`where:`) | yes | yes | ignored (MySQL has none) |
 | full-text `searchable` | FTS5 | not available | not available |
@@ -233,14 +234,14 @@ three).
 `examples/adapters` is one app with sqlite3, postgresql and mysql2
 entries; `test/database_adapters_test.rb` starts its own PostgreSQL and
 MySQL servers (throwaway data directories under `tmp/`, non-default
-ports), runs it against all three, and runs the whole Active Record
+ports), runs it against all three, and runs the whole data-layer
 parity suite against both servers. It skips the servers that are not
 installed.
 
 ## Multiple databases
 
 ```yaml
-# config/database.yml: Rails' three-tier form
+# config/database.yml: the three-tier form (environment, database, settings)
 production:
   primary:
     adapter: sqlite3
@@ -274,7 +275,7 @@ Rusp.connected_to(database: :animals) { Rusp::DB.execute("VACUUM") }
 Dog.transaction { ... }                              # BEGIN on animals
 
 # config/app.rb: GET/HEAD read from replicas unless this client wrote
-# within 2 s (a cookie), as Rails' database_selector
+# within 2 s (a cookie): automatic role switching
 Rusp.database_selector delay: 2
 ```
 
@@ -292,7 +293,7 @@ Rusp.database_selector delay: 2
   `<name>_replica`), opened read-only, and raises `ReadOnlyError` on a
   write; `while_preventing_writes { }` only refuses writes.
   `current_role`, `connected_to?(role:)` answer which.
-* **Transactions** belong to one database, as in Rails: `Dog.transaction`
+* **Transactions** belong to one database: `Dog.transaction`
   begins on animals; a `Post` saved inside it commits on its own.
 * **Migrations** per database: `db/migrate` for the primary,
   `db/<name>_migrate` (or `migrations_paths`) for the others, each with its
@@ -314,7 +315,7 @@ Rusp.database_selector delay: 2
   shard's entry; `current_shard` says which. A shard gets the migrations
   of the database it shards (`db:migrate` runs them on every shard;
   `db:status` lists each). Choosing the shard per request (by tenant) is
-  the app's code, as in Rails.
+  the app's code.
 * Not supported: per-database `db:seed`/`db:reset` (they act on the
   primary).
 
@@ -434,8 +435,7 @@ end
 `Book.published`, `Book.where(x).published.longer_than(100).recent` and
 class methods (`Book.where(x).cheap(5)`) all chain: inside a scope body
 called on a relation, `where`/`order`/`all` continue from that relation
-(Rails' scoping). A scope body that returns `nil` returns `nil` (Rails
-would return `all`).
+(scoping). A scope body that returns `nil` returns `nil` (not `all`).
 
 ### Enums
 
@@ -459,7 +459,7 @@ render json: Book.recent.limit(20).to_json_with(only: [:id, :title], include: { 
 book.as_json(only: [:id], include: [:author, :tags])   # a Hash, for embedding
 ```
 
-`to_json_with(only:, except:, include:)` is Rails' `to_json(options)` (the
+`to_json_with(only:, except:, include:)` is `to_json` with options (the
 options form has its own name, kept from when Spinel's json package routed
 every `x.to_json(...)` call through its generator; Rusp's own
 `JSON.generate` calls a record's `to_json`). It writes straight into one
@@ -485,9 +485,9 @@ selecting only the columns that are written. Two places do it:
   column readers (not defined in the model, a concern or an abstract
   parent; not an enum, serialized, encrypted, normalized or typed
   attribute). The controller assigns the relation (`@messages =
-  @room.latest_messages`, without `.to_a`), as Rails apps usually do; the
-  query then runs when the template reaches the loop, as with Rails' lazy
-  relations.
+  @room.latest_messages`, without `.to_a`); the
+  query then runs when the template reaches the loop, as relations are
+  lazy.
 
 At run time the stream is used only when it writes exactly what the
 records would (`Relation#rusp_stream_heads`): every model involved is a
@@ -584,7 +584,7 @@ book.title_before_last_save
 ```ruby
 before_validation :normalize, on: :create
 before_save :slugify, if: :title_changed?
-before_save { self.slug = title.parameterize }        # blocks and lambdas work as in Rails
+before_save { self.slug = title.parameterize }        # blocks and lambdas work too
 around_save :timed                                    # def timed; ...; yield; ...; end
 after_create_commit -> { NotifyJob.perform_later("id" => id) }
 after_save_commit :reindex, unless: -> { draft? }
@@ -610,14 +610,14 @@ ActiveRecord::Base.transaction do        # also Book.transaction, Rusp.transacti
     charge!                              # if this raises, only the inner block is undone
   end
   Book.transaction do                    # no requires_new: joins the outer transaction
-    raise ActiveRecord::Rollback         # ...so this is swallowed here and undoes nothing (as in Rails)
+    raise ActiveRecord::Rollback         # ...so this is swallowed here and undoes nothing
   end
   raise ActiveRecord::Rollback if suspicious?   # rolls the whole transaction back silently
 end
 order.with_lock { order.update!(paid: true) }  # a transaction that reloads the row first
 ```
 
-Nested transactions follow Active Record: without `requires_new: true`
+Nested transactions: without `requires_new: true`
 they join the enclosing one. A record created in a transaction that rolls
 back is new again (`new_record?`, no id) and gets `after_rollback`.
 An exception rolls the transaction back and propagates. Each `save`
@@ -648,8 +648,8 @@ first transaction to finish. Isolation levels (`isolation:`) are ignored.
 ## Pagination
 
 ```ruby
-books = Book.order(:id).page(params[:page]).per(20)   # Kaminari style
-books = Book.order(:id).paginate(page: params[:page], per_page: 20)   # Laravel style
+books = Book.order(:id).page(params[:page]).per(20)   # page / per
+books = Book.order(:id).paginate(page: params[:page], per_page: 20)   # or paginate in one call
 books.current_page; books.total_pages; books.total_count; books.next_page; books.prev_page
 books.first_page?; books.last_page?; books.out_of_range?; books.limit_value
 render json: { data: books.as_json, meta: books.pagination }
@@ -677,7 +677,7 @@ Member.restore_all        # every deleted row back
 member.really_destroy!    # DELETE, with dependent: associations (force_destroy)
 ```
 
-Laravel's `SoftDeletes` with the paranoia gem's names. `soft_deletes`
+Soft deletes: `soft_deletes`
 becomes a `default_scope { where(deleted_at: nil) }` at build time, so
 everything a default scope does applies: associations and counts skip
 deleted rows, `unscoped` sees them, `Member.new` is not affected. A soft
@@ -699,8 +699,8 @@ Book.search("coffee grinder")              # every word must match; best first
 Book.published.search("espr", prefix: true).limit(10)
 ```
 
-The same API on the three databases, each with its own engine (Laravel
-Scout's database driver, without Scout):
+The same API on the three databases, each with its own engine (the
+database's own full-text search, no separate search service):
 
 * **SQLite**: at boot (after migrations) Rusp creates `books_fts`, an
   external-content FTS5 table, and triggers that keep it current on every
@@ -724,7 +724,7 @@ servers words are reduced to letters and digits. An explicit `order`
 replaces the ranking. `test/database_adapters_test.rb` runs the same
 search checks on the three.
 
-## Validating params (Laravel style)
+## Validating params (Rusp::Validator)
 
 ```ruby
 errors = Rusp::Validator.check(params, title: "required|max:120",
@@ -751,7 +751,7 @@ model has (`to_h`, `full_messages`, `[]`, `any?`, `as_json`).
 
 ## Migrations
 
-Migrations are written as in Rails 8, one class per file named
+Migrations are written as classes, one class per file named
 `<version>_<name>.rb`:
 
 ```ruby
@@ -774,7 +774,7 @@ end
 
 `rusp build` drops the `[8.0]` and registers each class with the version
 from its file name (and turns Rusp's older block form, below, into the
-same kind of class). `db:schema:dump` writes Rails' `db/schema.rb`; the
+same kind of class). `db:schema:dump` writes `db/schema.rb`; the
 next `rusp build` compiles it in, for `db:schema:load`.
 
 ```ruby
@@ -852,19 +852,18 @@ runs each `Rusp.seed` block in a transaction. Write seeds with
 `find_or_create_by` (and `exists?` before `<<`) and running them twice
 changes nothing.
 
-## Active Record compatibility
+## API coverage
 
-What Rusp::Record does of Active Record's public API (Rails 8), checked
-by `test/active_record_parity_test.rb` against `examples/parity` (a
-Rails-style app) and by `test/record_feature_test.rb` against
-`examples/library`. "Done" means the Rails code works as written and
-behaves as in Rails (on SQLite); notes give the differences.
+What Rusp::Record implements, area by area, checked
+by `test/active_record_parity_test.rb` against `examples/parity` and by
+`test/record_feature_test.rb` against `examples/library`. "Done" means
+the API works as listed (on SQLite); notes give the limits.
 
 | Area | API | Status | Notes |
 |---|---|---|---|
 | Models | `class ApplicationRecord < ActiveRecord::Base; primary_abstract_class; end`, `self.abstract_class = true`, `self.table_name =` | Done | `ActiveRecord::Base` is `Rusp::Record`. |
 | Querying | `where` with values, ranges (`a..b`, `a..`, `...b`), arrays (with `nil`), `nil`, records and associations (`where(author: a)`, polymorphic), joined-table hashes (`where(posts: { published: true })`), SQL with `?` (arrays expand) or `:named` binds, `["sql", binds]` | Done | `normalizes` and deterministic `encrypts` apply to hash conditions. |
-| | `where.not` (NAND: `NOT (a AND b)`), `where.missing`, `where.associated`, `or`, `and`, `merge`, `excluding`/`without`, `invert_where`, `rewhere` | Done | `merge` replaces equality conditions on the same column (Rails 7+). |
+| | `where.not` (NAND: `NOT (a AND b)`), `where.missing`, `where.associated`, `or`, `and`, `merge`, `excluding`/`without`, `invert_where`, `rewhere` | Done | `merge` replaces equality conditions on the same column. |
 | | `order` (symbols, hashes, strings, `Arel.sql`), `reorder`, `reverse_order`, `in_order_of` (`filter:`), `limit`, `offset`, `distinct`, `none`, `select` (aliases give readers: `select("... AS n").first.n`), `reselect`, `group`/`regroup`, `having`, `unscope`, `only`, `from`, `with`/`with_recursive` (CTEs), `annotate`, `create_with`, `references`, `optimizer_hints` | Done | `none` runs no query. `optimizer_hints` is accepted and ignored. |
 | | `first`/`last`/`take` (with `n`), `second`…`fifth`, `forty_two`, `second_to_last`, `third_to_last`, `!` forms, `sole`, `find_sole_by`, `find(id)`, `find(*ids)`, `find([ids])`, `find("12-slug")`, `find_by(hash or sql)`, `find_by!`, `exists?(id / hash / array / false)` | Done | |
 | | `count`, `count(:col)`, `distinct.count(:col)`, `sum`, `average`, `minimum`, `maximum`, `calculate`, `pluck` (several columns), `pick`, `ids`, `group(...).count/sum/...` (a Hash; `order("count_all DESC")`) | Done | |
@@ -881,29 +880,31 @@ behaves as in Rails (on SQLite); notes give the differences.
 | Dirty tracking | `changed?`, `changed`, `changes`, `x_changed?(from:, to:)`, `x_was`, `x_change`, `x_in_database`, `will_save_change_to_x?`, `saved_change_to_x?`, `saved_changes`, `x_before_last_save`, `x_previously_changed?`, `restore_attributes`, `clear_changes_information`, in-place changes of serialized attributes | Done | Enum `changes` report the stored values, not the labels. |
 | Attributes | `attribute :x, :type, default:` (value or lambda), virtual attributes, custom types (`ActiveRecord::Type::Value` with `cast`/`serialize`/`deserialize`, `ActiveRecord::Type.register`) | Done | |
 | | `serialize :x, coder: JSON` (`type: Hash/Array`), `store :x, accessors:`, `store_accessor` (`prefix:`/`suffix:`), `normalizes` (`apply_to_nil:`, `normalize_value_for`), `alias_attribute`, `attr_readonly` | Done | Coders: JSON only (no YAML in the binary). |
-| | `has_secure_password` (`password_challenge`, `authenticate_x`, `password_reset_token`), `has_secure_token` (`regenerate_x`), `generates_token_for`/`find_by_token_for`, `signed_id`/`find_signed`/`find_signed!` | Done | bcrypt digests. Tokens are signed with SECRET_KEY_BASE (Rails' MessageVerifier format is not reproduced). |
-| | `encrypts` (`deterministic:`), `encrypted_attribute?`, `ciphertext_for` | Done | AES-256-GCM with a key derived from SECRET_KEY_BASE; the stored format is Rusp's, not Rails' (`rusp1:iv.ciphertext`). |
+| | `has_secure_password` (`password_challenge`, `authenticate_x`, `password_reset_token`), `has_secure_token` (`regenerate_x`), `generates_token_for`/`find_by_token_for`, `signed_id`/`find_signed`/`find_signed!` | Done | bcrypt digests. Tokens are signed with SECRET_KEY_BASE in Rusp's own format (`Rusp::RailsCompat` adds the other token formats, see examples/campfire). |
+| | `encrypts` (`deterministic:`), `encrypted_attribute?`, `ciphertext_for` | Done | AES-256-GCM with a key derived from SECRET_KEY_BASE; the stored format is Rusp's own (`rusp1:iv.ciphertext`). |
 | | `enum` (array/hash, integer or string values, `prefix:`, `suffix:`, `scopes: false`, `instance_methods: false`, `default:`, `validate: true`) | Done | |
 | Associations | `belongs_to` (required by default, `optional:`, polymorphic, `counter_cache:`, `touch:` incl. a column, `primary_key:`, `foreign_key:`, `class_name:`, `inverse_of:`, `dependent:`, scope lambdas), `has_one`, `has_many`, `has_and_belongs_to_many`, `through:` chains, `has_one :through`, `source:`, `source_type:`, `as:` | Done | `inverse_of` must be declared (no automatic inverse detection). `dependent: :destroy_async` destroys at once. |
-| | `dependent:` `:destroy`, `:delete_all`, `:delete`, `:nullify`, `:restrict_with_error`, `:restrict_with_exception` | Done | `dependent:` runs after the model's own `before_destroy` callbacks (as Rails does with `prepend: true` on them). |
+| | `dependent:` `:destroy`, `:delete_all`, `:delete`, `:nullify`, `:restrict_with_error`, `:restrict_with_exception` | Done | `dependent:` runs after the model's own `before_destroy` callbacks (declare those with `prepend: true` to run them first). |
 | | Collections: `<<`/`push`/`concat`, `build`/`new`, `create`/`create!`, `delete`, `destroy`, `delete_all`, `destroy_all`, `clear`, `replace`, `x=`, `x_ids`/`x_ids=`, `size`/`count`/`length`/`empty?`/`any?`/`exists?`/`include?`, `find`, `where` and scopes, `reload`, `reset` | Done | Records built on an unsaved owner are saved with it. |
 | | Singular: `build_x`, `create_x`, `create_x!`, `reload_x`, `reset_x`, `x_changed?`, `x_previously_changed?`; `AssociationTypeMismatch` | Done | |
-| | `accepts_nested_attributes_for` (`allow_destroy:`, `reject_if:` incl. `:all_blank`, `limit:`, `update_only:`), autosave, `validates_associated` | Done | Child errors appear as `comments.body`, as in Rails. |
+| | `accepts_nested_attributes_for` (`allow_destroy:`, `reject_if:` incl. `:all_blank`, `limit:`, `update_only:`), autosave, `validates_associated` | Done | Child errors appear as `comments.body`. |
 | | `delegated_type`, single-table inheritance (`type`, `sti_name`, `base_class`, subclass scoping, `becomes`, `self.inheritance_column = nil`) | Done | Rows of an STI table are read with the generic (slower) column reader. |
 | | Association extensions (`has_many :x do ... end`, `extend:`) | Not possible | See below. |
 | Scopes | `scope` (with arguments), class methods chained on relations, `default_scope` (also on `new`), `unscoped` (with a block), `scoping` | Done | `default_scope` `all_queries:` is ignored. |
-| Callbacks | `before/after/around` `_validation/_save/_create/_update/_destroy`, `after_initialize`, `after_find`, `after_touch`, `after_commit` (`on:`), `after_create/update/destroy/save_commit`, `after_rollback`; symbols, blocks and lambdas; `if:`/`unless:` (symbols, lambdas, arrays), `on:`, `prepend: true`, `throw :abort`, `skip_callback` | Done | `after_commit` runs once per save (Rails runs it once per record per transaction). |
+| Callbacks | `before/after/around` `_validation/_save/_create/_update/_destroy`, `after_initialize`, `after_find`, `after_touch`, `after_commit` (`on:`), `after_create/update/destroy/save_commit`, `after_rollback`; symbols, blocks and lambdas; `if:`/`unless:` (symbols, lambdas, arrays), `on:`, `prepend: true`, `throw :abort`, `skip_callback` | Done | `after_commit` runs once per save (not once per record per transaction). |
 | Validations | `presence`, `absence`, `length` (`in:`/`within:`/`is:`, custom messages), `format` (`with:`/`without:`), `numericality` (all options, raw value), `inclusion`, `exclusion`, `uniqueness` (`scope:`, `case_sensitive:`, `conditions:`), `confirmation`, `acceptance`, `comparison`, `validates_associated`, `validates_with`, `validates_each`, `validate :m` / `validate do`, custom `EachValidator`s (`validates :x, email: true`), `validates!` | Done | |
 | | Options `on:`, `if:`, `unless:`, `allow_nil:`, `allow_blank:`, `strict:`, `message:` (String/Symbol with `%{value}`, `%{count}`, `%{attribute}`) | Done | `message:` as a Proc is not supported. |
 | | `errors.add/[]/messages/details/full_messages/full_messages_for/where/of_kind?/added?/each/delete/import/merge!/to_hash`, I18n (`activerecord.errors.models...`, `activerecord.attributes...`, `errors.format`) | Done | `errors.messages`/`details` are keyed as the attributes were declared (Symbols); `errors.to_h` keeps Rusp's String keys. |
 | Transactions | `transaction` (`requires_new:`), `ActiveRecord::Rollback`, savepoints, `after_commit`/`after_rollback`, optimistic locking (`lock_version`, `StaleObjectError`) | Done | `isolation:` is ignored (SQLite is serializable). |
 | Migrations | `class X < ActiveRecord::Migration[8.0]` with `change`, `up`/`down`, `reversible`, `revert` (block or migration); `create_table` (`id:`, `primary_key:`, `force:`), every column type and `null`/`default` (incl. SQL lambdas)/`limit`/`index:`/`unique:`/`collation:`, `t.references` (`polymorphic:`, `foreign_key:`), `t.timestamps`, `t.index`, `t.check_constraint`, `t.virtual` (generated columns), `change_table` (`t.remove/rename/change/...`), `add/remove/rename_column`, `add/remove/rename_index` (`where:`), `add/remove_reference`, `add/remove_timestamps`, `add/remove_foreign_key`, `add/remove_check_constraint`, `change_column(_default/_null)`, `create/drop_join_table`, `rename_table`, `execute`, `say_with_time` | Done | `comment:`/`precision:`/`scale:` are accepted and ignored (SQLite); decimals are REAL (Float). |
-| | `db:migrate` (`VERSION=`), `db:rollback` (`STEP=`), `db:migrate:redo`, `db:migrate:up/down VERSION=`, `db:migrate:status`, `db:schema:dump` (Rails' `db/schema.rb`, and `db/schema.sql`), `db:schema:load`, `db:structure:dump`, `db:seed`, `db:setup`, `db:reset`, `db:version` | Done | `db:schema:load` loads the `db/schema.rb` that was compiled into the binary (run `rusp build` after dumping). |
-| Errors | `RecordNotFound`, `RecordInvalid` (`#record`), `RecordNotSaved`, `RecordNotDestroyed`, `RecordNotUnique`, `NotNullViolation`, `InvalidForeignKey`, `CheckViolation`, `StatementInvalid`, `StaleObjectError`, `ReadOnlyRecord`, `StrictLoadingViolationError`, `AssociationTypeMismatch`, `DeleteRestrictionError`, `SoleRecordExceeded`, `UnknownAttributeError`, `NestedAttributes::TooManyRecords`, `ActiveModel::StrictValidationFailed`, `ActiveRecord::Rollback` | Done | All `ActiveRecord::*` names are constant aliases of `Rusp::*` classes. A UNIQUE violation during `save` raises `RecordNotUnique` (as in Rails). |
+| | `db:migrate` (`VERSION=`), `db:rollback` (`STEP=`), `db:migrate:redo`, `db:migrate:up/down VERSION=`, `db:migrate:status`, `db:schema:dump` (`db/schema.rb`, and `db/schema.sql`), `db:schema:load`, `db:structure:dump`, `db:seed`, `db:setup`, `db:reset`, `db:version` | Done | `db:schema:load` loads the `db/schema.rb` that was compiled into the binary (run `rusp build` after dumping). |
+| Errors | `RecordNotFound`, `RecordInvalid` (`#record`), `RecordNotSaved`, `RecordNotDestroyed`, `RecordNotUnique`, `NotNullViolation`, `InvalidForeignKey`, `CheckViolation`, `StatementInvalid`, `StaleObjectError`, `ReadOnlyRecord`, `StrictLoadingViolationError`, `AssociationTypeMismatch`, `DeleteRestrictionError`, `SoleRecordExceeded`, `UnknownAttributeError`, `NestedAttributes::TooManyRecords`, `ActiveModel::StrictValidationFailed`, `ActiveRecord::Rollback` | Done | Every `ActiveRecord::Name` constant is an alias of a `Rusp::*` class. A UNIQUE violation during `save` raises `RecordNotUnique`. |
 | Connection | `ActiveRecord::Base.connection.execute/exec_query/select_value/select_values/select_rows/select_one/quote/tables/table_exists?/transaction` | Done | A thin adapter over `Rusp::DB`. |
-| Active Support | `blank?`, `present?`, `presence`, `squish`, `5.minutes`/`1.hour`/... | Done | Loaded only when app code uses them (reopening core classes widens every dynamic call). |
+| Core extensions | `blank?`, `present?`, `presence`, `squish`, `5.minutes`/`1.hour`/... | Done | Loaded only when app code uses them (reopening core classes widens every dynamic call). |
 
-## Differences from Active Record
+<a id="differences-from-active-record"></a>
+
+## Limits of the data layer
 
 What cannot work under Spinel's whole-program, ahead-of-time compilation,
 or works differently on purpose. `rusp build` refuses the first group
@@ -920,7 +921,7 @@ Not possible (the build fails with `file:line`):
   method call ahead of time; a computed name, a method that does not exist
   in the source, or code in a string has nothing to compile to. A
   computed `send` (or `to_sym`, below) would also switch the whole program
-  to dynamic dispatch. Rails' own uses of these (attribute methods,
+  to dynamic dispatch. The model DSL's uses of these (attribute methods,
   dynamic finders, association methods, callbacks by name, scopes) are
   generated as plain Ruby by `rusp build` instead.
 * **`String#to_sym`/`intern` on run-time strings**: every String literal
@@ -938,7 +939,7 @@ Works differently:
 
 * **Dates and times are Strings.** `datetime`/`date`/`time` columns are
   read as the UTC text SQLite stores (`"2026-12-22 10:00:00"`), not
-  `ActiveSupport::TimeWithZone`; assigning a `Time` stores it as UTC
+  as time-zone-aware Time objects; assigning a `Time` stores it as UTC
   text. Parsing every timestamp into a Time on read would cost a
   measurable share of a page (and `require "time"` is excluded from
   Rusp); comparisons, ordering and `where(created_at: a..b)` work on
@@ -952,8 +953,8 @@ Works differently:
 * **Integer primary keys named `id`.** `primary_key:` works on
   associations, but a model's own primary key is `id` (no composite keys,
   no `self.primary_key = "uuid"`).
-* **`inverse_of:` must be declared**: Active Record's automatic inverse
-  detection is not done (it would add work to every association read in
+* **`inverse_of:` must be declared**: there is no automatic inverse
+  detection (it would add work to every association read in
   the hot path).
 * **Unselected attributes read as `nil`** (no `MissingAttributeError`).
 * **Blocks and lambdas in models become methods at build time**: the
@@ -967,10 +968,10 @@ Works differently:
 * **`t.references`** defaults to `null: false` with a cascading foreign
   key, and `t.timestamps` to nullable columns (Rusp's defaults).
 * **Encryption and token formats** are Rusp's own (AES-256-GCM,
-  HMAC-SHA256 keyed by SECRET_KEY_BASE): values encrypted by a Rails app
-  cannot be read, nor the other way round.
+  HMAC-SHA256 keyed by SECRET_KEY_BASE): values encrypted in another
+  format cannot be read, and other software cannot read Rusp's.
 * **`includes`** always preloads with separate queries (`eager_load`
   with conditions on the included table needs `joins` for the conditions);
   `joins` does not alias tables (joining a table twice needs a string join).
-* **A scope body that returns `nil`** returns `nil` (Rails returns `all`).
+* **A scope body that returns `nil`** returns `nil` (not `all`).
 

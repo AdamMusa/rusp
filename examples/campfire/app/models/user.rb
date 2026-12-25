@@ -54,7 +54,7 @@ class User < ApplicationRecord
     ActiveStorageAttachment.find_by(record_type: "User", record_id: id, name: "avatar")
   end
 
-  # ---- mentions (Action Text attachables) ------------------------------------------
+  # ---- mentions (rich-text attachables) --------------------------------------------
 
   def attachable_sgid
     Rusp::RailsCompat.sgid("User", id.to_i, "attachable")

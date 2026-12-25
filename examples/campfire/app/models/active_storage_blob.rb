@@ -1,4 +1,4 @@
-# Active Storage's tables, read and written as Rails does: blobs, attachments
+# The active_storage_* tables, read and written as the original app does: blobs, attachments
 # (polymorphic), variant records, and the Disk service's layout
 # (files/<key[0,2]>/<key[2,2]>/<key>).
 class ActiveStorageBlob < ApplicationRecord

@@ -1,4 +1,4 @@
-# Inbound email (Rails' Action Mailbox).
+# Inbound email: received messages routed to mailbox classes.
 #
 #   # config/app.rb
 #   Rusp.mailbox_routing /\Asupport@/i, to: :support      # -> SupportMailbox
@@ -17,7 +17,7 @@
 # Ingress: an SMTP relay (Postfix, Exim, a mail service's forwarding) POSTs
 # the raw message (RFC 5322, `Content-Type: message/rfc822`) to
 # /rusp/mailbox/relay with HTTP Basic credentials `actionmailbox` and
-# RUSP_MAILBOX_PASSWORD (Rails' relay ingress and its password). The
+# RUSP_MAILBOX_PASSWORD. The
 # message is stored (rusp_inbound_emails: raw, Message-ID, status) and
 # routed by the job runner (a Rusp::MailboxJob): the first route whose
 # matcher matches a To, Cc or Delivered-To address wins; no route marks it

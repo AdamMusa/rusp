@@ -1,4 +1,4 @@
-# Encrypted credentials, as in Rails:
+# Encrypted credentials:
 #
 #   rusp credentials:edit        # decrypts config/credentials.yml.enc into
 #                                 # $EDITOR, re-encrypts on save
@@ -7,8 +7,8 @@
 #
 # The file is AES-256-GCM (Rusp::Crypto: CommonCrypto's AES on macOS, the
 # portable AES elsewhere, GCM in Rusp's own code; no OpenSSL):
-# base64(ciphertext)--base64(iv)--base64(auth tag), the same layout Rails
-# uses, and the one earlier (OpenSSL-based) Rusp versions wrote, so
+# base64(ciphertext)--base64(iv)--base64(auth tag), the layout
+# credentials.yml.enc files commonly use, and the one earlier (OpenSSL-based) Rusp versions wrote, so
 # existing files still open. The key is 32 random bytes in hex, from
 # RUSP_MASTER_KEY or config/master.key (never commit it). `rusp build`
 # embeds the encrypted file in the binary, so a deploy is still one file

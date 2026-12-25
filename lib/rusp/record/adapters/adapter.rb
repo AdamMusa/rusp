@@ -95,7 +95,7 @@ module Rusp
       nil
     end
 
-    # adapter://user:password@host:port/database?key=value, as Rails reads
+    # adapter://user:password@host:port/database?key=value, the form of
     # DATABASE_URL: postgres(ql)://, mysql2://, mysql://, trilogy://,
     # sqlite3:path. Values given in the URL win over the entry's.
     #: (Rusp::DBConfig, String) -> void
@@ -408,12 +408,12 @@ module Rusp
       end
     end
 
-    # The type of a references column (bigint, as Rails).
+    # The type of a references column (bigint).
     def self.fk_type
       DB.kind == 0 ? "INTEGER" : "bigint"
     end
 
-    # A migration column type as PostgreSQL's or MySQL's (Rails' choices).
+    # A migration column type as PostgreSQL's or MySQL's.
     #: (String, untyped, untyped, untyped) -> String
     def self.native_type(t, limit, precision, scale)
       pg = DB.kind == 1

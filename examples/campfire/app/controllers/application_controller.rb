@@ -1,7 +1,7 @@
 # Authentication (Authentication, Authentication::SessionLookup), banned-IP
 # blocking, version headers and the last room visited, as Campfire's
 # ApplicationController concerns do them. Unsafe requests are checked with
-# Fetch Metadata (Sec-Fetch-Site / Origin), not tokens, as in the Rails app.
+# Fetch Metadata (Sec-Fetch-Site / Origin), not tokens, as in the original app.
 class ApplicationController < Rusp::Controller
   protect_from_forgery using: :header_only
 

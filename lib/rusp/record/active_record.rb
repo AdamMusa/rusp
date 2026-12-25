@@ -1,5 +1,5 @@
-# Active Record's names for Rusp's classes, so Rails code reads as it
-# was written: `class ApplicationRecord < ActiveRecord::Base`,
+# Alternative constant names for Rusp's classes, so model code can say
+# `class ApplicationRecord < ActiveRecord::Base`,
 # `rescue ActiveRecord::RecordNotFound`, `class CreatePosts <
 # ActiveRecord::Migration[8.0]` (rusp build drops the [8.0]),
 # `ActiveModel::Validator`. Plain constant aliases: nothing is defined at

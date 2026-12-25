@@ -1,5 +1,5 @@
-# Rusp::Live -- server-rendered reactive components (Phoenix LiveView
-# style) over the Action Cable WebSocket.
+# Rusp::Live -- server-rendered reactive components over the cable
+# WebSocket.
 #
 #   # app/live/counter_live.rb
 #   class CounterLive < Rusp::Live

@@ -1,4 +1,4 @@
-# Callbacks, Active Record style.
+# Model callbacks around validation, save, create, update and destroy.
 #
 #   before_validation :normalize, on: :create
 #   before_save :slugify, if: :title_changed?

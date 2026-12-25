@@ -1,4 +1,4 @@
-# View helpers and the view-side renderer (Action View parity).
+# View helpers and the view-side renderer.
 #
 # Templates are compiled by `rusp build` into methods on Rusp::Controller;
 # inside a template, `render` is compiled to `view_render`, `yield :x` to
@@ -38,7 +38,7 @@ module Rusp
     ASSET_PATHS[path] || path
   end
 
-  # Import maps (config/importmap.rb: Rails 8's default for JavaScript):
+  # Import maps (config/importmap.rb, the default for JavaScript):
   # rusp build writes one Rusp.importmap_pin per pin.
   IMPORTMAP_NAMES = [""]
   IMPORTMAP_NAMES.pop
@@ -633,7 +633,7 @@ module Rusp
     end
 
     # The import map, a modulepreload link per preloaded pin, and the
-    # entry point's import (Rails' javascript_importmap_tags). With a
+    # entry point's import. With a
     # nonce-based CSP the three carry the response's nonce.
     def javascript_importmap_tags(entry = "application")
       nonce = $rusp_csp_nonce_policy.empty? ? "" : content_security_policy_nonce
@@ -671,7 +671,7 @@ module Rusp
       Rusp.raw("<img src=\"#{Rusp.escape_html(Rusp.asset_path(src))}\" alt=\"#{Rusp.escape_html(alt.to_s)}\"#{wh}#{(attrs.empty? ? "" : Rusp.tag_attributes(attrs))}>")
     end
 
-    # Rusp's client (LiveView events, Turbo Stream fallback): embedded by
+    # Rusp's client (Rusp::Live events, Turbo Stream fallback): embedded by
     # `rusp build` when the app uses it.
     def rusp_javascript_tag
       Rusp.raw("<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script>")
@@ -720,14 +720,14 @@ module Rusp
       Rusp.raw(s.gsub("<", "&lt;").gsub(">", "&gt;"))
     end
 
-    # sanitize(html) keeps an allowlist of tags and attributes (Rails'
-    # defaults), drops scripts, event handlers and javascript: URLs.
+    # sanitize(html) keeps an allowlist of tags and attributes (the
+    # default lists), drops scripts, event handlers and javascript: URLs.
     def sanitize(html, tags: nil, attributes: nil)
       Rusp.raw(Rusp::Sanitizer.clean(html.to_s, tags || Rusp::Sanitizer::TAGS, attributes || Rusp::Sanitizer::ATTRIBUTES))
     end
 
     # The HTML of a has_rich_text attribute, sanitized again on the way out
-    # (Action Text's `<%= @post.body %>`), in a .rusp-content element.
+    # (`<%= @post.body %>`), in a .rusp-content element.
     def rich_text(html)
       Rusp.raw("<div class=\"rusp-content\">" + Rusp::RichText.sanitize(html) + "</div>")
     end
@@ -850,7 +850,7 @@ module Rusp
 
     # ---- dates and times ---------------------------------------------------------------
 
-    # distance_of_time_in_words(from, to) -> "about 2 hours" (Rails' thresholds; localized)
+    # distance_of_time_in_words(from, to) -> "about 2 hours" (localized)
     def distance_of_time_in_words(from, to = nil, include_seconds: false)
       a = Rusp.to_time(from)
       b = to.nil? ? Time.now : Rusp.to_time(to)
@@ -1035,7 +1035,7 @@ module Rusp
   end
 
   # The allowlist sanitizer behind `sanitize`.
-  # Rich text (Action Text's has_rich_text, without its separate table):
+  # Rich text (has_rich_text, with no separate table):
   # the HTML an editor produces, kept to the sanitizer's allowlist.
   module RichText
     #: (untyped) -> String

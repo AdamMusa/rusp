@@ -1,4 +1,4 @@
-# Soft deletes (Laravel's SoftDeletes, the paranoia/discard gems):
+# Soft deletes: rows marked deleted_at instead of removed:
 #
 #   class Post < ApplicationRecord
 #     soft_deletes                     # a nullable `deleted_at` datetime column
@@ -10,7 +10,7 @@
 #   Post.all / Post.find    # leave deleted rows out (a default scope)
 #   Post.with_deleted       # every row;  Post.only_deleted: the deleted ones
 #   post.restore            # deleted_at = NULL again (no callbacks, like update_column)
-#   post.really_destroy!    # DELETE, with dependents (Laravel's forceDelete)
+#   post.really_destroy!    # DELETE, with dependents
 #
 # `rusp build` expands the `soft_deletes` line of a model (see
 # RuspCLI.expand_model_macros in cli/rusp.rb) into a default scope, an

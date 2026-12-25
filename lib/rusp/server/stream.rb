@@ -111,7 +111,7 @@ module Rusp
     end
   end
 
-  # send_file / Active Storage downloads larger than FileStream::INLINE
+  # send_file / attachment downloads larger than FileStream::INLINE
   # bytes: the (range of the) file is read CHUNK bytes at a time as the
   # socket drains, instead of into memory whole.
   class FileStream < BodyStream

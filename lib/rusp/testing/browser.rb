@@ -596,7 +596,7 @@ module Rusp
     end
   end
 
-  # Rails' name for tests that drive pages (ActionDispatch::SystemTestCase).
+  # Rusp::SystemTest: another name for tests that drive pages.
   class SystemTest < IntegrationTest
   end
 end

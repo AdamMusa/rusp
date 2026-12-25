@@ -1,5 +1,5 @@
-# Active Record parity scenarios: each is Rails code as a Rails developer
-# writes it, returning what it observed. GET /checks/:name renders one as
+# Data-layer parity scenarios: each is ordinary model code as an app
+# developer writes it, returning what it observed. GET /checks/:name renders one as
 # JSON; test/active_record_parity_test.rb asserts on the values.
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums

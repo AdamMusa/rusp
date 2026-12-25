@@ -1,9 +1,9 @@
-# Job batches (Laravel's Bus::batch, Sidekiq Pro batches):
+# Job batches: jobs dispatched together, with callbacks on the outcome:
 #
 #   batch = Rusp::Batch.new("import", args: { "import_id" => 7 })
 #             .add(ImportRowJob, "row" => 1)
 #             .add(ImportRowJob, "row" => 2)
-#             .on_success(ImportDoneJob)    # every job succeeded            (Laravel's then)
+#             .on_success(ImportDoneJob)    # every job succeeded            (then)
 #             .on_failure(ImportFailedJob)  # the first job that fails for good (catch)
 #             .on_complete(ImportCleanupJob) # finished or cancelled, either way (finally)
 #             .dispatch

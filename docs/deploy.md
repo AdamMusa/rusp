@@ -106,7 +106,7 @@ inode). On SIGHUP the master:
 3. the new program runs pending migrations, forks its workers on that
    socket, then sends SIGTERM to the previous workers and job runner, which
    stop accepting, finish their in-flight requests and exit (within
-   `RUSP_SHUTDOWN_GRACE_MS`). WebSocket clients get Action Cable's
+   `RUSP_SHUTDOWN_GRACE_MS`). WebSocket clients get the subprotocol's
    `reconnect` hint and reconnect to the new workers.
 
 Connections are accepted throughout: `test/ops_feature_test.rb` reloads

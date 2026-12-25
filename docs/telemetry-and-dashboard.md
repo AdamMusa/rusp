@@ -1,9 +1,9 @@
 # Telemetry, tracing and the operations dashboard
 
-Rusp has Phoenix-style telemetry (events, handlers, `Telemetry.Metrics`
-metric definitions), request tracing with W3C `traceparent`, a
-LiveDashboard-style operations dashboard at `/rusp/dashboard`, and a
-Horizon / Oban Web-style job monitor, all built in: no gem, no agent, no
+Rusp has telemetry (events, handlers, metric definitions in
+`config/telemetry.rb`), request tracing with W3C `traceparent`, an
+operations dashboard at `/rusp/dashboard`, and a
+job monitor, all built in: no package, no agent, no
 external service, no CDN.
 
 Everything shown is **for the whole server**: every worker process, the

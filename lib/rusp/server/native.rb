@@ -4,7 +4,7 @@
 # extension layer: each `ffi_func` below becomes a direct C call in the
 # generated program. The `ffi_source` block is syscall glue only -- socket
 # setup and a portable readiness API over kqueue (macOS/BSD) and epoll
-# (Linux), the same job Go's runtime netpoller does. Every decision (HTTP
+# (Linux). Every decision (HTTP
 # parsing, routing, buffering, timeouts, supervision) is made in Ruby.
 require "io/buffer" # built into compiled Spinel; an interpreter loads it
 module Rusp

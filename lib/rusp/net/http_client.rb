@@ -1,5 +1,4 @@
-# Rusp::HTTP -- an outbound HTTP/1.1 client (Laravel's Http facade, Ruby's
-# Net::HTTP made small), for webhooks, push services and APIs.
+# Rusp::HTTP -- a small outbound HTTP/1.1 client, for webhooks, push services and APIs.
 #
 #   res = Rusp::HTTP.get("https://api.example.com/items", headers: { "Authorization" => "Bearer x" })
 #   res.status        # => 200

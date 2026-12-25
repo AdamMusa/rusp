@@ -52,7 +52,7 @@ function show(m) {
   $("log").scrollTop = 1e9;
 }
 
-// The Action Cable protocol, by hand: about 30 lines (or use @rails/actioncable).
+// The actioncable-v1-json subprotocol, by hand: about 30 lines.
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/cable?token=${encodeURIComponent(token)}`, ["actioncable-v1-json"]);
   const identifier = JSON.stringify({ channel: "ChatChannel", room });

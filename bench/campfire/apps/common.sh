@@ -1,7 +1,7 @@
 # Sourced by apps/<name>.sh. Contract: apps/<name>.sh DATA_DIR PORT
 #
 #   - runs the port in the foreground (the last step is `exec`), production mode
-#   - SQLite at DATA_DIR/db/production.sqlite3, Active Storage files at DATA_DIR/files
+#   - SQLite at DATA_DIR/db/production.sqlite3, uploaded files at DATA_DIR/files
 #   - plain HTTP on 127.0.0.1:PORT (some ports can only bind all interfaces; see ports.md)
 #   - the caller exports the seed's env file first (RAILS_ENV, DISABLE_SSL, SECRET_KEY_BASE,
 #     VAPID_*, APP_VERSION, ...); the bench topology values below default to the ones

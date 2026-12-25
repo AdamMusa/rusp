@@ -1,6 +1,6 @@
 # Routing
 
-`config/routes.rb` is Rails' routing DSL. It runs once at boot; the
+`config/routes.rb` holds the routing DSL. It runs once at boot; the
 result is a Hash of static paths (one lookup per request) and a segment
 trie for paths with `:param` and `*glob` segments. `rusp routes` (or
 `bin/<app> routes`) prints the table. A route pointing at a controller or
@@ -26,7 +26,7 @@ Rusp.routes do
   scope path: "/v2", module: "v2", as: "v2" do ... end   # path, controller module, helper prefix
 
   get "/files/*path", to: "files#show"               # params[:path] = "a/b/c.txt"
-  cable "/cable"                                     # WebSockets (Action Cable protocol)
+  cable "/cable"                                     # WebSockets (actioncable-v1-json subprotocol)
   health_check "/up"
 end
 ```
@@ -44,7 +44,7 @@ resources :posts, constraints: { id: /\d+/ }
 
 ## Nested resources and shallow nesting
 
-Nested resources get Rails' helper names, the parents' singular names
+Nested resources get helper names with the parents' singular names
 first: `post_comments_path(post)` (`/posts/:post_id/comments`),
 `new_post_comment_path(post)`, `post_comment_path(post, comment)`. The
 short names Rusp used before (`comments_path`) still work when no other
@@ -67,7 +67,7 @@ end
 
 ## Constraints
 
-A segment pattern must match the whole segment (as in Rails, it is
+A segment pattern must match the whole segment (it is
 anchored at both ends). When it does not, the next route of the same shape
 is tried:
 
@@ -85,7 +85,7 @@ A constraint costs nothing for routes that have none; for a route that
 has one, the path is split and the pattern run only when that route is
 the match.
 
-Request constraints, as in Rails, with the same fall-through to the next
+Request constraints, with the same fall-through to the next
 route of the same verb and path:
 
 ```ruby
@@ -98,14 +98,14 @@ get "/beta", to: "beta#show", constraints: ->(req) { req["x-beta"] == "1" }
 get "/items/:id", to: "items#show", constraints: { subdomain: /\Aadm/, id: /\d+/ }
 scope "/shop", constraints: { domain: "example.org" } do ... end
 
-class StaffOnly < Rusp::RouteConstraint             # Rails' matches?(request) objects
+class StaffOnly < Rusp::RouteConstraint             # any object with matches?(request)
   def matches?(request) = request["x-staff-token"] == ENV["STAFF_TOKEN"]
 end
 constraints(StaffOnly.new) { get "/staff", to: "staff#index" }
 ```
 
 `subdomain:`, `host:` and `domain:` take a String (equal) or a Regexp;
-`request.subdomain` is Rails' (`"a.b"` for a.b.example.com, `""` for
+`request.subdomain` is everything left of the domain (`"a.b"` for a.b.example.com, `""` for
 example.com, localhost or an IP; `RUSP_TLD_LENGTH=2` for
 example.co.uk), `request.domain` too. A lambda gets the request. Objects
 subclass `Rusp::RouteConstraint` (Spinel compiles calls to known
@@ -165,4 +165,4 @@ over the names the routes registered; a helper no route has raises
 ## Formats
 
 `/posts/1.json` matches `/posts/:id` with `request.format == :json`, as
-Rails' `(.:format)` does (see [http-and-files.md](http-and-files.md)).
+if every route ended in an optional `(.:format)` (see [http-and-files.md](http-and-files.md)).

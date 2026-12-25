@@ -1,6 +1,6 @@
 # The dashboard's database-backed pages (`rusp build` adds this file for
 # apps with a database): Database (SQL fingerprints, SQLite file and page
-# stats, migrations) and Jobs (Horizon / Oban Web: queues, states, job
+# stats, migrations) and Jobs (queues, states, job
 # detail, retry / discard / retry-all / pause-resume, the schedule, the
 # runner's heartbeat), plus presence on the WebSockets page.
 module Rusp

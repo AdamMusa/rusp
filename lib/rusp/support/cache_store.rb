@@ -1,4 +1,4 @@
-# A cache shared by every worker process, in SQLite (Rails' Solid Cache).
+# A cache shared by every worker process, in SQLite.
 #
 #   # config/app.rb
 #   Rusp.cache_store = :sqlite          # or :memory (per process, the default)

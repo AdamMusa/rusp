@@ -1,4 +1,4 @@
-# Times as Rails stores them in SQLite ("2026-03-02 15:40:00.123456", UTC)
+# Times as the original app stores them in SQLite ("2026-03-02 15:40:00.123456", UTC)
 # and as Campfire's views print them, without parsing through Time.
 module Clock
   # "YYYY-MM-DD HH:MM:SS.ffffff", now.

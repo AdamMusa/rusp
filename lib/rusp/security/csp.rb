@@ -1,4 +1,4 @@
-# Content-Security-Policy and Permissions-Policy as Rails writes them:
+# Content-Security-Policy and Permissions-Policy, written with a block DSL:
 #
 #   Rusp.content_security_policy do |p|
 #     p.default_src :self, :https
@@ -106,7 +106,7 @@ module Rusp
     end
   end
 
-  # Permissions-Policy: feature=(allowlist), Rails' DSL.
+  # Permissions-Policy: feature=(allowlist), from the block DSL.
   class PermissionsBuilder
     # @rbs @parts: Array[String]
 

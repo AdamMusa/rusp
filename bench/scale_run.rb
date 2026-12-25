@@ -67,7 +67,7 @@ SERVERS = [
   # A fixed pool of 8 workers (on-demand workers would fork them under load).
   { name: "Rusp", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8" } },
-  # The rivals send no heartbeat; Rusp speaks Action Cable's (a ping to
+  # The rivals send no heartbeat; Rusp sends the subprotocol's (a ping to
   # every socket every 3 s). The same build with it off:
   { name: "Rusp-noping", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_CABLE_PING_MS" => "0" } },

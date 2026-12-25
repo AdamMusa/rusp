@@ -1,4 +1,4 @@
-# Rails' format. RUSP_ENV picks the entry (development by default);
+# One entry per environment. RUSP_ENV picks the entry (development by default);
 # DATABASE_URL, when set, overrides it. rusp build compiles this file and
 # links the PostgreSQL and MySQL clients because entries below name them.
 default: &default

@@ -1,4 +1,4 @@
-# The Attributes API and the attribute-level macros of Active Record.
+# The Attributes API and the attribute-level macros of Rusp::Record.
 #
 #   attribute :price_in_cents, :integer, default: 0
 #   attribute :total, MoneyType.new                    # class MoneyType < ActiveRecord::Type::Value (cast/serialize/deserialize)
@@ -246,7 +246,7 @@ module Rusp
       nil
     end
 
-    # A random Base58 token (Rails' alphabet).
+    # A random Base58 token (no 0, O, I or l).
     def self.generate_unique_secure_token(length: 24)
       alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
       bytes = SecureRandom.random_bytes(length)
@@ -645,7 +645,7 @@ module Rusp
 
     # ---- signed ids and tokens -------------------------------------------------------------
 
-    # A tamper-proof, expiring reference to this record (Rails' signed_id).
+    # A tamper-proof, expiring reference to this record (signed_id).
     def signed_id(expires_in: nil, expires_at: nil, purpose: nil)
       if RailsCompat.enabled?
         ttl = expires_in.nil? ? (expires_at.nil? ? 0 : expires_at.to_i - Time.now.to_i) : expires_in.to_i
@@ -761,7 +761,7 @@ module Rusp
       Rusp::BCrypt.verify_digest(plain.to_s, read_attribute(a + "_digest").to_s) ? self : false
     end
 
-    # The last 10 characters of the bcrypt salt (Rails' password_salt.last(10)),
+    # The last 10 characters of the bcrypt salt (password_salt.last(10)),
     # so a reset token stops working once the password changes.
     def rusp_password_salt_tail
       d = read_attribute("password_digest").to_s

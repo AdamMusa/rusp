@@ -94,7 +94,7 @@ class FormsController < ApplicationController
   end
 end
 
-# The CSP DSL (Rails' content_security_policy), when the test asks for it.
+# The CSP DSL (content_security_policy), when the test asks for it.
 if ENV["SEC_CSP_DSL"] == "1"
   Rusp.content_security_policy do |p|
     p.default_src :self

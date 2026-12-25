@@ -1,4 +1,4 @@
-# Maintenance mode (Laravel's `php artisan down`):
+# Maintenance mode (`down` / `up`):
 #
 #   bin/shop down --retry 60 --secret let-me-in --message "Back at 10:00" --allow /webhooks
 #   bin/shop up

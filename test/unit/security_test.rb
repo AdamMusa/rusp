@@ -159,7 +159,7 @@ class SecurityTest < Rusp::TestCase
     refute_nil pr[:t]
     assert_equal "x", pr[:u]
     j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
-    assert_nil Rusp::Params.new(j, nil)[:t] # JSON null still is nil, as in Rails
+    assert_nil Rusp::Params.new(j, nil)[:t] # JSON null still is nil
   end
 
   # ---- slowly sent bodies -------------------------------------------------------

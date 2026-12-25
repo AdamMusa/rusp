@@ -1,4 +1,4 @@
-// wsload: WebSocket load generator speaking the Action Cable JSON protocol.
+// wsload: WebSocket load generator speaking the actioncable-v1-json subprotocol.
 // Every WebSocket server in bench/ is measured with it.
 //
 //	wsload -mode echo   -c 64 -d 5s     request/response round trips

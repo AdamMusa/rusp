@@ -1,5 +1,4 @@
-# Rusp::OAuth -- "Sign in with GitHub / Google / GitLab / ..." (Laravel
-# Socialite, OmniAuth): the OAuth 2.0 authorization-code flow with PKCE
+# Rusp::OAuth -- "Sign in with GitHub / Google / GitLab / ...": the OAuth 2.0 authorization-code flow with PKCE
 # (RFC 7636) and a state parameter, over Rusp::HTTP. `rusp generate
 # oauth github google` writes the controller, routes and identities table
 # around it.

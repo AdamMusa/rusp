@@ -2,7 +2,7 @@
 # sockets, millions of inputs): the HTTP/1.1 request parser (with the C
 # head scanners and Rusp::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
-# jars and the signed/encrypted cookie readers, the Action Cable message
+# jars and the signed/encrypted cookie readers, the cable message
 # scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
 # protocol readers, driven by fake servers (CRuby, below) that answer with
 # mutated protocol transcripts.

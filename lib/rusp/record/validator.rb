@@ -1,4 +1,4 @@
-# Laravel-style validation of request params, independent of any model.
+# Validation of request params by rule strings, independent of any model.
 #
 #   errors = Rusp::Validator.check(params, title: "required|max:120",
 #                                           email: "required|email",

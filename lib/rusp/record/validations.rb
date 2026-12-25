@@ -1,6 +1,6 @@
-# Validations, Active Model style: the error objects (Rusp::Errors,
-# ActiveModel::Errors), the validators and their options, and the
-# messages (I18n, with Rails' English defaults).
+# Validations: the error objects (Rusp::Errors, ActiveModel::Errors),
+# the validators and their options, and the messages (I18n, with
+# built-in English defaults).
 #
 #   validates :title, presence: true, length: { maximum: 120 }, uniqueness: { scope: :author_id, case_sensitive: false }
 #   validates :price, numericality: { greater_than: 0, allow_nil: true }, on: :create, if: :priced?
@@ -301,7 +301,7 @@ module Rusp
 
     # ---- messages ----------------------------------------------------------------
 
-    # Rails' English messages (activemodel/lib/active_model/locale/en.yml).
+    # The built-in English messages.
     DEFAULT_MESSAGES = {
       "model_invalid" => "Validation failed: %{errors}",
       "inclusion" => "is not included in the list",
@@ -339,7 +339,7 @@ module Rusp
     # The message for an error type, from the app's locale files
     # (activerecord.errors.models.<model>.attributes.<attr>.<type>,
     # activerecord.errors.models.<model>.<type>, activerecord.errors.messages.<type>,
-    # errors.attributes.<attr>.<type>, errors.messages.<type>), else Rails' English.
+    # errors.attributes.<attr>.<type>, errors.messages.<type>), else the built-in English.
     #: (untyped, String, String, untyped) -> String
     def self.generate_message(base, attr, type, options)
       model = base.nil? ? "" : Record.i18n_key_of(base.class)

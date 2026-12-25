@@ -1,4 +1,4 @@
-# Feature flags (Laravel Pennant, the Flipper gem, FunWithFlags):
+# Feature flags:
 #
 #   # config/app.rb
 #   Rusp.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver

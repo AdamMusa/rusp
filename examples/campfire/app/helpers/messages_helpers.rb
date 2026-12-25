@@ -8,7 +8,7 @@ class Rusp::Controller
   $campfire_fragment_bytes = 0
 
   def message_html(m)
-    # keyed as Rails' `cache [ message, "presentation-v3" ]`: the message and its updated_at
+    # keyed as the original app's `cache [ message, "presentation-v3" ]`: the message and its updated_at
     key = m.id.to_s + ":" + m.updated_at.to_s
     hit = MESSAGE_FRAGMENTS[key]
     return Rusp.raw(hit) if hit
@@ -152,7 +152,7 @@ class Rusp::Controller
     s
   end
 
-  # /rails/active_storage/blobs/redirect/... in Rails; here the blob by id and key.
+  # /rails/active_storage/blobs/redirect/... in the original app; here the blob by id and key.
   def blob_path(blob, disposition)
     p = "/files/" + blob.id.to_s + "/" + blob.key.to_s + "/" + Campfire.url_encode(blob.filename.to_s)
     disposition.empty? ? p : p + "?disposition=" + disposition

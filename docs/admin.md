@@ -1,7 +1,7 @@
 # The admin panel (Rusp::Admin)
 
-A back office for your models, built in: what Laravel Filament / Nova and
-Rails ActiveAdmin / Avo give you, without a gem. Resource tables with
+A back office for your models, built into the framework, with nothing to
+install. Resource tables with
 search, filters, scope tabs, sorting, pagination, bulk actions and CSV
 export; show pages with associated records; create and edit forms with
 validation errors, belongs_to selects and file uploads; custom actions; a
@@ -193,7 +193,7 @@ Rusp::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # optional; alone, or in f
 
 **Per resource and per action.** When the model has a policy
 (`app/policies/product_policy.rb`, see app-services.md), every action asks
-it with Pundit's names: `index?` (index, export, lookup, search), `show?`,
+it by these predicate names: `index?` (index, export, lookup, search), `show?`,
 `create?` (new, create), `update?` (edit, update, toggle), `destroy?`
 (delete, bulk delete), and for a custom action its own `publish?` if the
 policy has one, else `update?`. Collection-level checks get a new, unsaved

@@ -14,7 +14,7 @@ class DogsController < ApplicationController
   end
 
   # A transaction on the animals database: rolled back as a whole; a post
-  # written meanwhile goes to the primary, outside it (as in Rails).
+  # written meanwhile goes to the primary, outside it.
   def transfer
     Dog.transaction do
       Dog.create!(name: "Rex", age: 3)

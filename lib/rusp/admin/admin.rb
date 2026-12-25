@@ -1,5 +1,4 @@
-# Rusp::Admin -- a built-in admin panel (Filament / Nova / ActiveAdmin
-# style): resource tables with search, filters, scopes, sorting,
+# Rusp::Admin -- a built-in admin panel: resource tables with search, filters, scopes, sorting,
 # pagination, bulk actions and CSV export; show pages with associated
 # records; forms built on Rusp::FormBuilder with validation errors,
 # belongs_to selects and file uploads; a dashboard, a global search and an
@@ -246,7 +245,7 @@ module Rusp
       u && pw
     end
 
-    # The policy query for an admin action (Pundit names).
+    # The policy query for an admin action (index?, show?, create?, ...).
     def self.policy_query(action)
       case action
       when "index", "export" then "index?"

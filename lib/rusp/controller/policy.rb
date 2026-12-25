@@ -1,4 +1,4 @@
-# Authorization: policies and gates (Pundit, Laravel policies and gates).
+# Authorization: policies and gates.
 #
 #   # app/policies/post_policy.rb
 #   class PostPolicy < Rusp::Policy
@@ -194,7 +194,7 @@ module Rusp
   end
 
   # "update" -> "update?"; actions without a policy method of their own
-  # map like Pundit's (new -> new?, which defaults to create?).
+  # map by convention (new -> new?, which defaults to create?).
   def self.query_for_action(action)
     action + "?"
   end

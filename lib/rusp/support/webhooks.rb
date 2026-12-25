@@ -1,4 +1,4 @@
-# Outgoing webhooks (spatie/laravel-webhook-server, Stripe-style signing)
+# Outgoing webhooks (Stripe-style signing)
 # and the HTTP notification channels (:webhook, :slack) that use them:
 #
 #   Rusp::Webhook.deliver("https://example.com/hooks", { "event" => "order.paid", "id" => 5 },

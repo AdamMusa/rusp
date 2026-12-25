@@ -1,5 +1,4 @@
-# /rusp/dashboard -- the operations dashboard (Phoenix LiveDashboard,
-# Laravel Horizon), built in. Every page reads the telemetry every process
+# /rusp/dashboard -- the operations dashboard, built in. Every page reads the telemetry every process
 # writes to shared memory (rusp/telemetry_native), so what it shows is
 # the whole server, whichever worker answers. Pages update once a second
 # over a live component (Rusp::Live on its own cable endpoint); hand-written

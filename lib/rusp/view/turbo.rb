@@ -1,5 +1,5 @@
-# Hotwire compatibility: Turbo Streams (HTTP responses and broadcasts over
-# Rusp's Action Cable WebSockets), Turbo Frames.
+# Turbo support: Turbo Streams (HTTP responses and broadcasts over
+# Rusp's cable WebSockets), Turbo Frames.
 #
 #   # an action answering a Turbo form submission
 #   def create
@@ -301,7 +301,7 @@ module Rusp
   end
 end
 
-# Turbo::StreamsChannel, as turbo-rails names it: <turbo-cable-stream-source>
+# Turbo::StreamsChannel, the channel <turbo-cable-stream-source>
 # elements subscribe with a signed stream name.
 module Turbo
   class StreamsChannel < Rusp::Channel

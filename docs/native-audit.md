@@ -165,7 +165,7 @@ Sample counts are from `sample` on `--profile` builds (one worker):
 `examples/page` /rooms/1 (2344 busy samples) and `examples/notes`
 /notes/new with a session cookie (about 1250 busy samples).
 
-**Record** (ActiveRecord agent)
+**Record** (data-layer agent)
 
 1. `record/associations.rb:1725-1726`: in the per-row loop of a joined
    load, `g = segs[i]` is boxed, so `g.read(st)` and `g.assoc_name` are

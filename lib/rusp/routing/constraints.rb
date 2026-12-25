@@ -1,6 +1,6 @@
 module Rusp
-  # A condition on the request a route needs besides its path: Rails'
-  # request-based constraints.
+  # A condition on the request a route needs besides its path
+  # (request-based constraints).
   #
   #   constraints(subdomain: "api") do ... end
   #   get "/", to: "admin#home", constraints: { host: /\Aadmin\./ }
@@ -9,7 +9,7 @@ module Rusp
   #   api_version 2, header: "X-API-Version" do resources :posts end
   #
   # A route whose constraint fails falls through to the next route of the
-  # same verb and path (declared later), as in Rails.
+  # same verb and path (declared later).
   class RouteConstraint
     #: (Rusp::Request) -> bool
     def matches?(request)
@@ -118,7 +118,7 @@ module Rusp
 
   class Request
     # "api" for api.example.com; "a.b" for a.b.example.com; "" for
-    # example.com, localhost or an IP address (Rails' request.subdomain,
+    # example.com, localhost or an IP address (request.subdomain,
     # tld_length 1; RUSP_TLD_LENGTH for example.co.uk).
     #: () -> String
     def subdomain

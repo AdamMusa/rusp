@@ -1,4 +1,4 @@
-# Signed URLs (Laravel's URL::signedRoute / temporarySignedRoute): a link
+# Signed URLs: a link
 # that proves the app made it, optionally until a time, with no session
 # and no table -- unsubscribe links, one-click confirmations, links in
 # emails to resources whose ids should not be guessable.
@@ -19,7 +19,7 @@
 # SECRET_KEY_BASE_FALLBACKS still verify), over the path and the query
 # without `signature`: changing the path, any parameter or the expiry
 # breaks it. The host is not signed (one link works behind any of the
-# app's names), as Laravel's `absolute: false`.
+# app's names).
 module Rusp
   SIGNED_URL_PURPOSE = "signed url"
 

@@ -2,7 +2,7 @@
 
 Jobs and queues, the scheduler, events and instrumentation, notifications,
 authorization, presence, a shared cache and an authentication generator:
-the parts of Rails, Laravel and Phoenix that sit around the request cycle.
+the parts of a web application that sit around the request cycle.
 All of them are plain Ruby compiled by Spinel; none uses reflection at run
 time. Where behaviour depends on the app's own classes (which job class a
 queued row names, which policy method an action asks, which listener an
@@ -64,7 +64,7 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
 ```
 
 * `wait:` of `retry_on` is seconds, or `:exponentially_longer` /
-  `:polynomially_longer` (attempts⁴ + 2 s, as Rails). Default 3 s for
+  `:polynomially_longer` (attempts⁴ + 2 s). Default 3 s for
   error-specific rules.
 * Unique jobs hold a lock in `rusp_job_locks` from enqueue until the job
   finishes, is discarded or fails for good, or until `unique_for` expires.
@@ -89,7 +89,7 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
 batch = Rusp::Batch.new("import", args: { "import_id" => 7 })
           .add(ImportRowJob, "row" => 1)
           .add(ImportRowJob, "row" => 2)
-          .on_success(ImportDoneJob)        # every job succeeded            (Laravel's then)
+          .on_success(ImportDoneJob)        # every job succeeded            (then)
           .on_failure(ImportFailedJob)      # the first job that failed for good (catch)
           .on_complete(ImportCleanupJob)    # finished or cancelled, either way (finally)
           .dispatch
@@ -129,7 +129,7 @@ c.position; c.total; c.status                               # "running", "finish
 chain_id                                                    # inside a chained job
 ```
 
-Laravel's `Bus::chain`: each job is enqueued only once the previous one
+A chain enqueues each job only once the previous one
 succeeded (after its retries, as its class declares). When a job fails
 for good or is discarded, the chain stops (the rest never runs) and
 `on_failure` is enqueued. The chain is a row of `rusp_chains`; the job
@@ -207,7 +207,7 @@ value = Rusp.instrument("payment.charge", amount: 5) { gateway.charge }
 * `Event#[]` takes Symbols or Strings (queued listeners receive the payload
   through JSON). `e.name`, `e.payload`, `e.duration_ms`.
 * Sync subscribers and listeners run inside `emit`; their errors
-  propagate (as in Laravel).
+  propagate.
 * Built-in events, published only while someone listens:
   `"http.request"` (method, path, status, duration_ms) and `"sql.query"`
   (sql, duration_ms). A failing subscriber of these is logged, never
@@ -353,7 +353,7 @@ Rusp.allows?(:admin, user)
 * A denial raises `Rusp::NotAuthorized` (a `Rusp::Forbidden`): 403,
   `{"error": "not allowed to update? this Post", "status": 403}` for JSON
   clients. `rescue_from Rusp::NotAuthorized` customizes it.
-* Pundit defaults: `index? show? create? update? destroy?` are false;
+* Defaults: `index? show? create? update? destroy?` are false;
   `new?` asks `create?`, `edit?` asks `update?`.
 * Policies are found by name (`Post` → `PostPolicy`; `authorize :dashboard`
   → `DashboardPolicy`); `policy_scope(Post)` calls the policy's
@@ -363,7 +363,7 @@ Rusp.allows?(:admin, user)
 * `rusp build` generates `PostPolicy.policy_actions "update?", ...` and the
   `rusp_query` dispatch from the public `...?` methods of each policy.
 
-## Broadcasts across servers (Solid Cable style)
+## Broadcasts across servers (database adapter)
 
 ```ruby
 # config/app.rb
@@ -404,7 +404,7 @@ Rusp::Presence.list("room:1")
 # {"5" => {"metas" => [{"name" => "Ada", "phx_ref" => "…", "online_at" => 1766400000}]}}
 ```
 
-Subscribers receive Phoenix-style diffs as broadcasts on the stream,
+Subscribers receive join/leave diffs as broadcasts on the stream,
 `{"type":"presence_diff","joins":{...},"leaves":{...}}`, and
 `transmit_presence_state` gives the joining client
 `{"type":"presence_state","state":{...}}`. A key with several connections
@@ -461,7 +461,7 @@ $ bin/shop features:enable dark_mode User:5
 $ bin/shop features:percentage new_checkout 50
 ```
 
-Laravel Pennant's API surface, Flipper's gates. A flag is decided for an
+A flag is decided for an
 actor by the first of: an override for that actor; the global on/off
 override; the percentage of actors (SHA-256 of flag and actor, so an actor
 stays in as the percentage grows, and no actor is never in it); the
@@ -487,7 +487,7 @@ Rusp.cache.decrement("left", 2)
 Rusp.cache.delete("k") / exist?("k") / clear
 ```
 
-Solid Cache style: one table (`rusp_cache`) in the app's database. Values
+One table (`rusp_cache`) in the app's database. Values
 go through JSON (Hash keys come back as Strings); expired entries are
 invisible at once and swept by the job runner every minute. The in-memory
 store gained `increment`/`decrement`/`exist?` too, so code runs on either.
@@ -498,7 +498,7 @@ store gained `increment`/`decrement`/`exist?` too, so code runs on either.
 $ rusp generate authentication
 ```
 
-Creates (Rails 8 / phx.gen.auth style, server-rendered, all of it code
+Creates (server-rendered, all of it code
 the app owns):
 
 * `User` (`email`, `password_digest` (bcrypt via `Rusp::SecurePassword`),
@@ -511,8 +511,8 @@ the app owns):
 * `app/controllers/concerns/authentication.rb`, included in
   `ApplicationController`: `current_user`, `authenticated?`,
   `require_authentication` (a before_action: redirects to `/sign_in` and
-  back afterwards), `require_confirmed_email` (Laravel's `verified`
-  middleware), `start_new_session_for(user, remember:)`, `terminate_session`.
+  back afterwards), `require_confirmed_email` (a before_action that
+  requires a confirmed address), `start_new_session_for(user, remember:)`, `terminate_session`.
   The browser holds the session token in a signed, HttpOnly, SameSite=Lax
   cookie (Secure behind HTTPS); signing in rotates the CSRF token. A
   session row older than 30 days is refused and deleted.
@@ -530,7 +530,7 @@ the app owns):
 * **Password reset**: `/passwords/new` mails a link with a signed token that
   expires after 15 minutes and stops working once the password changes;
   resetting signs the user out everywhere and confirms the address.
-* **Magic-link sign-in** (passwordless, Phoenix 1.8's default):
+* **Magic-link sign-in** (passwordless):
   `/magic_links/new` mails a link valid for 15 minutes. Opening it shows a
   button (a POST, so mail scanners that fetch links do not use it up);
   pressing it signs in once: the token is bound to the user's
@@ -632,7 +632,7 @@ correction level M, versions 1-40, choosing the mask by the standard's
 penalty rules. Both load only when the app mentions them.
 
 `flash.now[:notice] = "..."` sets a message for the page being rendered
-(not the next request), as in Rails.
+(not the next request).
 
 ## Not done (yet)
 

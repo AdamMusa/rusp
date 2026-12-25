@@ -1,5 +1,5 @@
 # Copies Campfire's frontend (Basecamp's once-campfire, MIT) into public/assets,
-# as `rails assets:precompile` (Propshaft + importmap) lays it out, and writes
+# as the original app's precompiled assets (with its importmap) lay it out, and writes
 # app/helpers/asset_paths.rb: logical name -> digested URL, plus the importmap
 # and stylesheet tags of the layout. Run once (and after changing an override):
 #

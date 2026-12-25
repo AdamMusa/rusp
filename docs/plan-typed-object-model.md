@@ -59,7 +59,7 @@ claimed.
 
 ## Revised plan
 
-Every step keeps Active Record semantics, needs green suites and parity on
+Every step keeps the current model semantics, needs green suites and parity on
 SQLite/PostgreSQL/MySQL, and needs an A/B result.
 
 | Step | Change | Expected | Size |
@@ -75,7 +75,7 @@ Record semantics.
 
 **Getting near C needs one more decision.** The remaining ~16 µs is building
 records and Strings that a display-only loop never needs. C writes each cell
-straight from SQLite into the page. Rusp could do the same, keeping the Rails
+straight from SQLite into the page. Rusp could do the same, keeping the model
 DSL, by having the generator compile `@messages.each` in a view into a
 streamed loop when it can prove all of the following:
 
@@ -85,7 +85,7 @@ streamed loop when it can prove all of the following:
 - nothing else uses the records.
 
 That is the original Phase 5, and it changes when the query runs: at render
-time, as Rails' lazy relations allow, not at `to_a`. Estimated page cost:
+time, as lazy relations allow, not at `to_a`. Estimated page cost:
 **~32–38 µs (1.1–1.3× C)**.
 
 ---
@@ -94,14 +94,14 @@ time, as Rails' lazy relations allow, not at `to_a`. Estimated page cost:
 
 ## Goal
 
-Make database pages run close to hand-written C without changing the Rails
+Make database pages run close to hand-written C without changing the model
 DSL. Today the SQLite page costs **81.5 µs** of CPU per request on one core;
 the C version costs **35 µs**. This plan targets **45–55 µs** (1.3–1.6× C).
 It also targets the same relative gain on CRUD index/show and on
 PostgreSQL/MySQL.
 
 The plan does not promise "within a few percent of C". The last part of the
-gap is records existing at all, which Active Record semantics require (see
+gap is records existing at all, which the model semantics require (see
 "What stays slower").
 
 ## Where the time goes (measured, single worker)
@@ -187,7 +187,7 @@ These answer the questions the design depends on before any framework change:
   no boxing.
 - Getters return the typed slot. `id` returns `Integer`.
 - `slot_set` / `write_slot` cast at the boundary, so `m.user_id = "5"` stores
-  `5`. This is Rails' own type casting, so behaviour gets closer to Rails.
+  `5`. This is the attribute type casting the model API documents.
   The raw value stays available for `*_before_type_cast`.
 - SQLite's dynamic typing (TEXT in an INTEGER column) is handled the same way
   as today: the reader converts, and `load_full` already falls back to the
@@ -201,7 +201,7 @@ These answer the questions the design depends on before any framework change:
   `@messages` in `RoomsController` is its own slot, not one shared by the
   whole app.
 - **Typed query results.** The generator emits a relation subclass for each
-  model (`Message::Relation`, as Rails does with `Message::ActiveRecord_Relation`)
+  model (`Message::Relation`)
   and typed class finders (`Room.find` → `Room`). Then
   `@room.latest_messages.to_a` is `Array[Message]`, and the view's
   `.each` compiles to a `for` loop with direct field reads.
@@ -252,7 +252,7 @@ version does not pay for. Each phase's A/B result replaces its estimate in
 
 ## What stays slower than C, and why
 
-- **Records exist.** Active Record semantics need an object per row with
+- **Records exist.** The model semantics need an object per row with
   dirty tracking, callbacks and an identity, and the C version has none.
   That costs one allocation per row plus one per TEXT cell.
 - **GC.** Write barriers and frame roots on every store.
@@ -267,8 +267,8 @@ version does not pay for. Each phase's A/B result replaces its estimate in
 - **Generated code size and build time.** This adds per-model relation
   classes, typed setters and per-controller views. Budget: build time grows
   by at most 10%, and dev-mode reload stays under its current time.
-- **Behaviour changes from type casting on assignment.** This brings Rusp
-  closer to Rails, but it is still a change. It needs parity tests for every
+- **Behaviour changes from type casting on assignment.** This is
+  a change. It needs parity tests for every
   column type, with strings, nil, blanks and out-of-range values.
 - **STI and subclasses.** `Array[Message]` can hold subclasses. Spinel
   dispatch stays correct (a switch over the subclass ids), only less direct.

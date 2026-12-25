@@ -6,7 +6,7 @@
 #   rusp generate oauth github google   "Sign in with ..." (Rusp::OAuth) on top of it
 #
 # Everything is written into the app as ordinary code the developer owns
-# (Rails 8 / phx.gen.auth style), compiled like the rest of the app.
+# and is compiled like the rest of the app.
 module RuspCLI
   AUTH_ROUTES = "  get \"/sign_up\", to: \"registrations#new\", as: \"sign_up\"\n" \
                 "  post \"/sign_up\", to: \"registrations#create\"\n" \
@@ -462,7 +462,7 @@ module RuspCLI
   RUBY
 
   AUTH_MAGIC_LINKS_CONTROLLER = <<~'RUBY'
-    # Passwordless sign-in (Phoenix 1.8's magic links): a link mailed to the
+    # Passwordless sign-in (magic links): a link mailed to the
     # address signs in once, within 15 minutes. Opening it shows a button
     # (a POST): mail scanners that fetch links do not use it up.
     class MagicLinksController < ApplicationController
@@ -505,7 +505,7 @@ module RuspCLI
   RUBY
 
   AUTH_CONFIRMATIONS_CONTROLLER = <<~'RUBY'
-    # Email confirmation (Laravel's MustVerifyEmail): the link mailed at sign
+    # Email confirmation: the link mailed at sign
     # up, a page to ask for another, and `require_confirmed_email` (in
     # concerns/authentication.rb) to keep unconfirmed users out of a page.
     class ConfirmationsController < ApplicationController

@@ -1,6 +1,6 @@
 # Black-box tests for API mode and WebSockets, against the generated
 # examples/chat app: token auth, CORS, rate limits, SPA fallback, JSON
-# errors, and Action Cable-protocol WebSockets with broadcasts that cross
+# errors, and actioncable-v1-json WebSockets with broadcasts that cross
 # worker processes.
 #
 #   ruby test/api_cable_test.rb examples/chat/bin/chat
@@ -54,7 +54,7 @@ def signup(name = "u#{SecureRandom.hex(3)}")
   JSON.parse(r.body)["token"]
 end
 
-# A minimal RFC 6455 client speaking the Action Cable protocol.
+# A minimal RFC 6455 client speaking the actioncable-v1-json subprotocol.
 class WSClient
   attr_reader :sock
 
@@ -126,7 +126,7 @@ class WSClient
     nil
   end
 
-  # Next Action Cable message that is not a ping.
+  # Next cable message that is not a ping.
   def message(timeout = 3)
     deadline = Time.now + timeout
     while Time.now < deadline

@@ -1,11 +1,11 @@
-# Active Record parity: examples/parity is written as a Rails 8 app would
-# be (ApplicationRecord < ActiveRecord::Base, migrations as
+# Data-layer parity: examples/parity is written as ordinary model code
+# (ApplicationRecord < ActiveRecord::Base, migrations as
 # ActiveRecord::Migration[8.0] classes, callbacks with blocks and
 # lambdas, scopes on associations, nested attributes, STI,
 # delegated_type, has_secure_password, encrypts, ...), compiled by Spinel
 # through `rusp build`. Each GET /checks/:name runs one scenario
 # (examples/parity/app/helpers/parity_checks.rb); this file asserts the
-# Active Record behavior. It also checks the schema tasks (db:schema:dump
+# data layer's behavior. It also checks the schema tasks (db:schema:dump
 # to db/schema.rb, db:schema:load, db:migrate:redo, VERSION=) and that
 # `rusp build` refuses runtime metaprogramming with a file:line message.
 #
@@ -543,7 +543,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["base_is_record"]
   end
 
-  # db:schema:dump writes Rails' db/schema.rb; the build compiles it, and
+  # db:schema:dump writes db/schema.rb; the build compiles it, and
   # db:schema:load recreates a database from it.
   def test_schema_dump_and_load
     dir = Dir.mktmpdir("rusp-parity-schema")

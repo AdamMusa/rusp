@@ -177,7 +177,7 @@ class HeaderInjectionTest < Minitest::Test
     r = raw("GET /redirect?to=/x%0D%0ASet-Cookie:%20pwn=1 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
     refute_match(/^Set-Cookie: pwn/i, head_of(r))
     # control characters make the target foreign: UnsafeRedirectError, a
-    # 500 like any other-host redirect_to (as in Rails)
+    # 500 like any other-host redirect_to
     assert_match(/\AHTTP\/1.1 500/, r)
     r = raw("GET /redirect?to=/%09/evil.example HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
     assert_match(/\AHTTP\/1.1 500/, r, "/\\t/evil is //evil to a browser")

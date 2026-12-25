@@ -6,7 +6,7 @@ Start scripts for bench/campfire/compare.rb. One per app: apps/<app>.sh DATA_DIR
   whole group. Do not daemonize or setsid: anything outside the group is neither measured nor
   stopped.
 - Storage: SQLite at DATA_DIR/db/production.sqlite3 (plus any other files in DATA_DIR/db),
-  Active Storage files at DATA_DIR/files, as compare.rb's prepare_storage lays them out from the
+  uploaded files at DATA_DIR/files, as compare.rb's prepare_storage lays them out from the
   seed (seed db/ -> DATA_DIR/db, seed storage/ -> DATA_DIR/files). DATA_DIR/logs is free for logs.
 - Environment: the seed's reference.env is already exported (RAILS_ENV=production, DISABLE_SSL,
   SECRET_KEY_BASE, VAPID_*, APP_VERSION, ...), plus HTTP_PORT=PORT, PORT=PORT and CAMPFIRE_PORTS

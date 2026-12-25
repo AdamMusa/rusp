@@ -1,5 +1,5 @@
 # bcrypt (Provos & Mazieres, "A Future-Adaptable Password Scheme", 1999),
-# the format of Rails' has_secure_password and of the bcrypt gem:
+# in the format has_secure_password stores and the bcrypt gem reads:
 #
 #   Rusp::BCrypt.create("secret")            # -> "$2a$12$<22-char salt><31-char hash>"
 #   Rusp::BCrypt.verify("secret", digest)    # -> true / false
@@ -398,7 +398,7 @@ module Rusp
 
     ALPHABET = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
-    # The cost of new hashes: RUSP_BCRYPT_COST, default 12 (as Rails).
+    # The cost of new hashes: RUSP_BCRYPT_COST, default 12.
     #: () -> Integer
     def self.default_cost
       c = ENV["RUSP_BCRYPT_COST"].to_i
@@ -511,7 +511,7 @@ module Rusp
     # Spends the time a real check would (a bcrypt at the default cost) and
     # answers false: a login form for an unknown account then takes as
     # long as one with a wrong password, so timing does not tell which
-    # emails have accounts (Rails' authenticate_by does the same).
+    # emails have accounts (authenticate_by does the same).
     #   user = User.find_by(email: e)
     #   ok = user ? user.authenticate(pw) : Rusp::BCrypt.dummy_verify(pw)
     #: (String) -> bool

@@ -1,4 +1,4 @@
-# Notifications (Laravel notifications): one message, several channels.
+# Notifications: one message, several channels.
 #
 #   class CommentPosted < Rusp::Notification
 #     queued                                  # deliver through the job runner
@@ -111,7 +111,7 @@ module Rusp
   class Notification
     attr_accessor :notifiable
 
-    # Deliver through the job runner (Laravel's ShouldQueue).
+    # Deliver through the job runner.
     def self.queued(on = true)
       NOTIFICATION_QUEUED[name.to_s] = on
     end

@@ -1,6 +1,6 @@
 # Where Campfire keeps its files: CAMPFIRE_STORAGE_PATH (default "storage"),
-# with the database in db/ and Active Storage's Disk service in files/, as
-# the Rails app and the ports lay them out.
+# with the database in db/ and the blob files in files/, as
+# the original app and the ports lay them out.
 module Storage
   def self.root
     r = ENV["CAMPFIRE_STORAGE_PATH"].to_s

@@ -54,7 +54,7 @@ module Rusp
 
   # ---- security headers ----------------------------------------------------------
   #
-  # Sent on every response, as Rails does by default. They are kept as one
+  # Sent on every response by default. They are kept as one
   # precomputed string that Response#write_to appends with a single `<<`,
   # so they cost no Hash and no per-request work. Change them at boot:
   #
@@ -64,7 +64,7 @@ module Rusp
   # RUSP_SECURITY_HEADERS=0 turns them all off. A header an action sets
   # itself (response.headers["X-Frame-Options"] = ...) replaces the default.
   #
-  # Beyond Rails' defaults: a baseline Content-Security-Policy that cannot
+  # Also by default: a baseline Content-Security-Policy that cannot
   # break a page's own scripts or styles (no <base> injection, no plugin
   # content) and a Permissions-Policy that turns off the powerful device
   # features until the app asks for them (Rusp.content_security_policy /
@@ -104,7 +104,7 @@ module Rusp
   end
 
   # Rusp.content_security_policy / Rusp.permissions_policy: see
-  # lib/rusp/security/csp.rb (a string, or Rails' DSL).
+  # lib/rusp/security/csp.rb (a string, or the builder DSL).
 
   # ---- files and byte ranges -------------------------------------------------------
 
@@ -131,8 +131,8 @@ module Rusp
   end
 
   # Content types a browser may render in our origin's context. Anything
-  # else uploaded by users is served as an attachment (as Active Storage
-  # does), so an uploaded .html or .svg cannot run script on this origin.
+  # else uploaded by users is served as an attachment, so an uploaded
+  # .html or .svg cannot run script on this origin.
   #: (String) -> bool
   def self.inline_safe_type?(type)
     t = type.split(";").first.to_s.strip.downcase

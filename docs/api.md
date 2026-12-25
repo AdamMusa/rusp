@@ -1,7 +1,7 @@
 # API mode
 
 A Rusp app can be the JSON backend of a separate frontend (React, Vue,
-Svelte, a mobile app), Laravel-style. `rusp new NAME --api` starts one:
+Svelte, a mobile app). `rusp new NAME --api` starts one:
 no views, JSON errors, CORS, token authentication, WebSockets and the
 built SPA served from `public/` with client-side-routing fallback.
 `examples/chat` is one; `test/api_cable_test.rb` drives it.
@@ -29,7 +29,7 @@ before routing; responses to allowed origins carry
 allowed), `Vary: Origin` and the exposed headers. Requests without an
 `Origin` header pass straight through.
 
-## Token authentication (Sanctum-style)
+## Token authentication (personal access tokens)
 
 ```ruby
 class User < ApplicationRecord
@@ -102,7 +102,7 @@ render json: PostResource.collection(@posts)                # [{...}, {...}]
 render json: PostResource.collection(page, meta: page.pagination)   # {"data":[...],"meta":{"current_page":1,...}}
 ```
 
-Laravel's API resources: the JSON shape of a model, apart from the
+API resources: the JSON shape of a model, defined apart from the
 model. Plain attributes are read with `read_attribute` (columns,
 `attribute`s, enums as stored); a block gets the record and returns any
 JSON value, another resource or a collection. `app/resources/` is loaded
@@ -149,7 +149,7 @@ document of `examples/platform`.
 
 ## WebSockets and the SPA
 
-`cable "/cable"` in the routes speaks the Action Cable protocol
-(`@rails/actioncable` connects unchanged); `spa_fallback "index.html"`
+`cable "/cable"` in the routes speaks the actioncable-v1-json subprotocol
+(any client of that subprotocol connects unchanged); `spa_fallback "index.html"`
 serves the frontend's entry file for unknown GET paths that do not ask for
 JSON. See the README and [views-and-frontend.md](views-and-frontend.md).
