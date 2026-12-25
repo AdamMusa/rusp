@@ -5,6 +5,7 @@
 name s3
 summary Amazon S3 and S3-compatible storage (SigV4, presigned URLs, direct uploads)
 use /Rusp\.storage_service\b[^\n]*:s3\b/
+use /active_storage\.service\s*=\s*:?["']?s3\b/
 use /\bRusp::S3\b/
 database yes
 needs net/http_client
