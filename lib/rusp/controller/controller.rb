@@ -606,11 +606,12 @@ module Rusp
         sc = @request.nil? ? nil : @request.rusp_scratch
         if sc
           # Served by the event loop: the page is written into its scratch
-          # buffer (copied into the output right after, then reused), not a
-          # String of its own per request -- a page-sized block of garbage
-          # less for every render, which the allocator would keep.
+          # buffer (copied into the output right after, then reused), and a
+          # layout's inner template into its view scratch buffer: no String
+          # of their own per request -- page-sized blocks of garbage less
+          # for every render, which the allocator would keep.
           sc.clear
-          render_template_into(name, layout, sc)
+          render_template_into(name, layout, sc, @request.rusp_view_scratch)
           r.rusp_scratch_body(sc)
         else
           r.body = render_template(name, layout)
@@ -625,19 +626,21 @@ module Rusp
 
     def render_template(name, layout)
       out = +""
-      render_template_into(name, layout, out)
+      render_template_into(name, layout, out, nil)
       out
     end
 
-    # The template (and its layout) appended to `out`.
-    #: (String, untyped, String) -> void
-    def render_template_into(name, layout, out)
+    # The template (and its layout) appended to `out`; `inner` holds the
+    # template's own output while the layout wraps it (the event loop's
+    # view scratch buffer; nil: a String of its own).
+    #: (String, untyped, String, String?) -> void
+    def render_template_into(name, layout, out, inner)
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless rusp_view?(name)
       tm = $rusp_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
       @rendering_view = true
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
       if !lname.empty? && rusp_layout?(lname)
-        content = +""
+        content = inner.nil? ? +"" : inner.clear
         rusp_view(name, content)
         rusp_layout(lname, out, content)
       else

@@ -2281,10 +2281,11 @@ module RuspCLI
     return src unless src.include?("render json:")
     changed = false
     out = +""
-    src.lines.each do |line|
+    lines = src.lines
+    lines.each_with_index do |line, li|
       m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
       expr = m ? m[2].to_s : ""
-      if m && gen_plain_expr?(expr)
+      if m && gen_plain_expr?(expr) && !gen_continued?(expr, lines, li)
         out << m[1].to_s << "rusp_render_json(" << expr << ")\n"
         changed = true
       else
@@ -2292,6 +2293,26 @@ module RuspCLI
       end
     end
     changed ? out : src
+  end
+
+  # Does the expression go on past its line? It ends in an operator, a
+  # backslash or a comma, opens a heredoc, or the next line that is not
+  # blank or a comment starts a method chain (`.map`, `&.x`): then rewriting this line alone
+  # would change what the call receives.
+  def self.gen_continued?(expr, lines, li)
+    e = expr.rstrip
+    return true if e.match?(/(\\|,|[-+*\/%|&^<>=~.]|\s[?:]|\b(and|or|not))\z/) # (`x.valid?` is not an operator)
+    return true if e.include?("<<~") || e.include?("<<-") || e.match?(/<<[A-Z_"'`]/)
+    j = li + 1
+    while j < lines.size
+      t = lines[j].to_s.strip
+      if t.empty? || t.start_with?("#")
+        j += 1
+        next
+      end
+      return t.start_with?(".") || t.start_with?("&.")
+    end
+    false
   end
 
   # One complete expression: brackets balanced, strings closed, nothing at

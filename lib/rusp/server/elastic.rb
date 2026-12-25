@@ -71,6 +71,9 @@ module Rusp
 
       /* want: the workers the controller is about to use (on-demand workers
          are forked up to it ahead of the probe that activates them). */
+      /* A handed-off upgrade request travels in one datagram; macOS caps a
+         local datagram at 2,048 bytes (net.local.dgram.maxdgram). */
+      #define RUSP_EL_WS_MAX 2000
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
@@ -164,15 +167,52 @@ module Rusp
 
       /* Descriptors waiting in inbox socket s, up to max (into out, int32
          each); 0 when none. */
+      /* A WebSocket upgrade handed to worker i (EventLoop#ws_hand_off): one
+         datagram, 'W' and the bytes read from the socket so far, with the
+         socket attached. 1 sent; 0 not (no room, or more than a datagram
+         takes): the caller keeps the connection. */
+      long rusp_el_send_ws(long b, long i, long fd, const char *s, long len) {
+        int sock = rusp_el_wk(b, i)->in_w;
+        if (sock < 0 || len <= 0 || len > RUSP_EL_WS_MAX) return 0;
+        char ctl[CMSG_SPACE(sizeof(int))];
+        memset(ctl, 0, sizeof ctl);
+        char tag = 'W';
+        struct iovec iov[2] = { { &tag, 1 }, { (void *)s, (size_t)len } };
+        struct msghdr m; memset(&m, 0, sizeof m);
+        m.msg_iov = iov; m.msg_iovlen = 2;
+        m.msg_control = ctl; m.msg_controllen = sizeof ctl;
+        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+        int f = (int)fd;
+        memcpy(CMSG_DATA(c), &f, sizeof f);
+        return sendmsg(sock, &m, 0) < 0 ? 0 : 1;
+      }
+
+      /* The bytes of the last 'W' datagram rusp_el_recv_fds took (-1: the
+         last one was not a hand-off), copied into out by rusp_el_ws_take. */
+      static char rusp_el_wbytes[RUSP_EL_WS_MAX];
+      static long rusp_el_wlen = -1;
+      long rusp_el_ws_len(void) { return rusp_el_wlen; }
+      long rusp_el_ws_take(void *out) {
+        if (rusp_el_wlen > 0) memcpy(out, rusp_el_wbytes, (size_t)rusp_el_wlen);
+        return rusp_el_wlen;
+      }
+
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
-        char buf[16];
+        char buf[1 + RUSP_EL_WS_MAX];
         struct iovec iov = { buf, sizeof buf };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = &iov; m.msg_iovlen = 1;
         m.msg_control = ctl; m.msg_controllen = sizeof ctl;
-        if (recvmsg((int)s, &m, 0) < 0) return 0;
+        rusp_el_wlen = -1;
+        ssize_t got = recvmsg((int)s, &m, 0);
+        if (got < 0) return 0;
+        if (got >= 1 && buf[0] == 'W') {
+          rusp_el_wlen = (long)got - 1;
+          memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
+        }
         long n = 0;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
           if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
@@ -219,6 +259,9 @@ module Rusp
     ffi_func :rusp_el_fresh, [:long, :long, :long], :long
     ffi_func :rusp_el_send_fds, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_recv_fds, [:long, :ptr, :long], :long
+    ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long
+    ffi_func :rusp_el_ws_len, [], :long
+    ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_cpu_us, [], :long
   end
 
@@ -230,6 +273,40 @@ module Rusp
     SATURATED = 850 # permille of a core: a loop with no headroom left
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
+    # HTTP connections per worker before the next one accepts
+    # (RUSP_WORKER_HTTP). Idle keep-alive connections cost every worker the
+    # same, but piled onto the few active ones (50,000 opened while the
+    # server was idle all landed on worker 0) they had to be passed to the
+    # others by the tens of thousands once the load came, SCM_RIGHTS
+    # datagrams and kevent registrations by the thousand per tick; past
+    # this many, connections spread as they arrive instead.
+    HTTP_FULL = (ENV["RUSP_WORKER_HTTP"] || "2048").to_i
+    # Connections one worker passes per tick when evening out (a large
+    # imbalance is worked off over a few ticks, not in one burst).
+    MOVE_MAX = 256
+
+    # WebSockets spread over the first this-many workers, a new socket to
+    # each in turn at its upgrade (EventLoop#ws_target); they stay forked
+    # while any socket is open (RUSP_WS_WORKERS; 1 = all on the worker
+    # that accepted them, as before).
+    #: () -> Integer
+    def self.ws_workers
+      k = (ENV["RUSP_WS_WORKERS"] || "4").to_i
+      n = $rusp_el_workers
+      k = n if k > n
+      k < 1 ? 1 : k
+    end
+
+    # Does any worker hold a WebSocket?
+    #: (Integer) -> bool
+    def self.ws_open?(base)
+      j = 0
+      while j < $rusp_el_workers
+        return true if ElasticNative.rusp_el_ws(base, j) > 0
+        j += 1
+      end
+      false
+    end
 
     #: (Integer) -> void
     def self.setup(workers)
@@ -298,7 +375,8 @@ module Rusp
       list.pop
       j = 0
       while j < n && list.size < k
-        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL
+        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL &&
+           ElasticNative.rusp_el_http(base, j) < HTTP_FULL
           list << j
         end
         j += 1
