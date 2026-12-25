@@ -59,6 +59,9 @@ module Rusp
     # unwound and runs again on a timer), and when it was first tried.
     attr_accessor :retry #: bool
     attr_accessor :start_ms #: Integer
+    # Its database routing (connected_to's role, shard, prevent_writes:
+    # per process) while it is set aside.
+    attr_accessor :db_state #: Array[String]
     # Its own scratch buffer for `render json:` (the loop's one would be
     # overwritten by the requests that run while it is parked).
     attr_accessor :scratch #: String
@@ -77,10 +80,12 @@ module Rusp
       @failed = false
       @retry = false
       @start_ms = 0
+      @db_state = ParkedRequest::NO_STATE
       @scratch = ParkedRequest::NO_SCRATCH
     end
 
     NO_SCRATCH = "".freeze
+    NO_STATE = [""].first(0).freeze
 
     #: () -> Array[Rusp::ParkedRequest]
     def self.list
@@ -381,6 +386,10 @@ module Rusp
       return if g.nil?
       pr.state = ParkedRequest::RUNNING
       $rusp_park_cur = pr
+      # (in its own database routing, as a streaming action's stack:
+      # Rusp::LiveStream#resume_fiber)
+      outer = Rusp.db_route_state
+      Rusp.db_route_restore(pr.db_state) unless pr.db_state.empty?
       begin
         g.next
       rescue StopIteration
@@ -390,6 +399,8 @@ module Rusp
         pr.failed = true
         pr.done = true
       end
+      pr.db_state = Rusp.db_route_state unless pr.done
+      Rusp.db_route_restore(outer)
       $rusp_park_cur = nil
       if pr.done
         pr.state = ParkedRequest::RUNNING
