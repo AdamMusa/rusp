@@ -5,3 +5,6 @@ Rusp.routes do
   get "/search.json", to: "search#index", as: :search_index
   get "/*path", to: "pages#not_found"
 end
+
+# `rusp export` writes every guide (the pages behind /guides/:slug).
+Rusp.export_paths { Guides.all.map { |g| "/guides/" + g.slug } }

@@ -4008,6 +4008,7 @@ module RuspCLI
     return build_runner(m, uses_db) if mode == "runner"
     m << "Rusp::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
     m << "Rusp::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
+    m << "Rusp::StaticExport.dispatch(ARGV)\n" if services_used.include?("static_export") # bin/<app> export DIR
     m << "Rusp::DB.dispatch_named_tasks(ARGV)\n" if uses_db && !$rusp_cli_named_dbs.empty?
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Rusp.run\n"
@@ -4390,12 +4391,13 @@ module RuspCLI
     used << "resource" if src.include?("Rusp::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
     used << "embedded" if src.include?("Rusp.embed_files")
+    used << "static_export" if src.include?("Rusp.export_paths") || $rusp_cli_export == true # (rusp export)
     used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters markdown embedded]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters markdown embedded static_export]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -5619,6 +5621,13 @@ module RuspCLI
     "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.",
     "test" => "rusp test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
     "routes" => "rusp routes\n\nBuilds the app and lists every route.",
+    "export" => "rusp export DIR [--base /PATH]\n\nBuilds the app (bin/<app>, with the exporter compiled in) and writes it out as a\n" \
+                "static site: every GET route without :params, the paths Rusp.export_paths { ... }\n" \
+                "returns, public/ files, and every page or file they link to, as DIR/<path>/index.html\n" \
+                "(or DIR/<name> for names with an extension), plus 404.html and .nojekyll. A link that\n" \
+                "answers 404 or an error is listed and makes the command fail. --base prefixes\n" \
+                "root-relative URLs in HTML and CSS, for a site served under a path\n" \
+                "(https://user.github.io/repo/). See docs/deploy.md.",
     "db:migrate" => "rusp db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<RUSP_ENV>.sqlite3).",
     "db:rollback" => "rusp db:rollback [STEP=n]\n\nUndoes the last n migrations (default 1). create_table, add_column and\nadd_index reverse automatically; for anything else add `# down: <SQL>` lines.",
     "db:seed" => "rusp db:seed\n\nRuns db/seeds.rb (after pending migrations).",
@@ -5859,6 +5868,7 @@ module RuspCLI
         rusp server                                build incrementally and run (development)
         rusp test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
         rusp routes                                list routes
+        rusp export DIR [--base /PATH]             write the app out as a static site (GitHub Pages)
         rusp db:migrate | db:rollback [STEP=n]     apply / undo migrations
         rusp db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         rusp runner 'CODE' | SCRIPT.rb             run code against the app
@@ -5876,6 +5886,7 @@ module RuspCLI
   end
 
   def self.main(argv)
+    $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
     cmd = argv[0].to_s
     if argv.include?("--help") || argv.include?("-h")
       help(cmd)
@@ -5931,6 +5942,13 @@ module RuspCLI
       dev_server
     when "routes"
       run_app(["routes"], {}, true)
+    when "export"
+      dir = argv[1].to_s
+      die("usage: rusp export DIR [--base /PATH] (rusp export --help)") if dir.empty? || dir.start_with?("-")
+      $rusp_cli_export = true
+      bin = build
+      args = ["export", File.expand_path(dir)] + argv[2..].to_a.map(&:to_s)
+      exec([bin, bin], *args)
     when "db:migrate", "db:rollback", "db:seed", "db:reset", "db:status", "db:version"
       run_app(argv, {}, true)
     when "runner", "r"
