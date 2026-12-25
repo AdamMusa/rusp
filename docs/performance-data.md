@@ -280,8 +280,35 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   write before its answer (the ordering whose absence made the browser
   gate fail "duplicate or missing message" without group commit); they
   are now deferred until the held answers are out, and none go out
-  mid-pass while answers are held. The gate has not been re-run with it,
-  so group commit stays off by default.
+  mid-pass while answers are held. Browser gate (the verification repo's
+  `browser/smoke.mjs`, a fresh data directory each run, 4 workers) with
+  group commit on: 12 of 12 in a row on the renamed build; 34 of 35 on the
+  round-4 build, the one failure a 30 s timeout at smoke.mjs:250 waiting
+  for the room settings form that the page was showing (a polling stall
+  in the harness, not the pending message); 20 of 20 with it off,
+  interleaved. Group commit is now the default (`RUSP_WRITE_BATCH=0`
+  turns it off). Two fixes came with that, both found by the suite: a
+  record whose class has after_commit callbacks commits the batch when
+  its transaction block returns (a lone write at once), so the callbacks
+  have run when the code after the write looks (apps without such
+  callbacks, Campfire among them, keep the batching); and there is no
+  batching with several databases (a batch's statements could route to
+  another connection than its COMMIT).
+* **The writers' queue is opt-in; group commit adapts.** Measured on a
+  machine at load 160-200 (other agents' work), CRUD mix at 64
+  connections, 3 interleaved rounds: master 4a06855 4.9k req/s, 99ffe80
+  5.6k, the round-3 base (no queue) 28.7k. The writers' ticket lock
+  hands the lock to the next writer in line, which must be scheduled to
+  take it; on a busy machine the lock sat idle between writers (with
+  `RUSP_WRITE_QUEUE=0` the same build ran 21-27k). A successor that spins
+  instead of sleeping did not help (5.1k). The queue is now off unless
+  `RUSP_WRITE_QUEUE=1`; writers compete in SQLite's busy handler as
+  before the Campfire merge. Group commit batches a pass only when, over
+  the last 32 requests, at least half ran a transaction (Campfire
+  posting: all; the CRUD mix: 15%), since a batch holds the write lock to
+  the end of the pass while it also answers reads. Result: 28.5k (25.2k
+  with `RUSP_WRITE_BATCH=0`); show unchanged (46-50k, the same noise for
+  every build).
 * **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Rusp
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read

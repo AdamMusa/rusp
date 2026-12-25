@@ -3911,8 +3911,12 @@ module RuspCLI
       m << "require_relative #{File.join(root, "build/database").dump}\n"
       m << "require_relative #{File.join(lib, "rusp/record/multi_db").dump}\n" unless $rusp_cli_named_dbs.empty?
     end
-    m << "require_relative #{File.join(lib, "rusp/jobs/jobs").dump}\n" if uses_db
-    m << "require_relative #{File.join(lib, "rusp/mailer/mailer").dump}\n" if uses_db
+    # The job queue and the mailer (with its SMTP and TLS client, ~400 KB
+    # of code together) only when the app, a service or the dashboard can
+    # reach them (tests and runner scripts always get them).
+    full = mode != "app" || dashboard || !services_used.empty?
+    m << "require_relative #{File.join(lib, "rusp/jobs/jobs").dump}\n" if uses_db && (full || jobs_used?)
+    m << "require_relative #{File.join(lib, "rusp/mailer/mailer").dump}\n" if uses_db && (full || mailer_used?)
     model_src = Dir.glob("app/models/**/*.rb").map { |f| File.read(f) }.join
     m << "require_relative #{File.join(lib, "rusp/controller/tokens").dump}\n" if model_src.include?("HasApiTokens")
     services_requires(m, lib, uses_db)
@@ -4452,6 +4456,7 @@ module RuspCLI
     jobs = classes.select { |c| c[0] != "Rusp::Job" && descends_from?(supers, c[0], "Rusp::Job") }.map { |c| c[0] }.uniq
     code << "module Rusp\n  def self.rusp_job_for(name)\n    case name\n"
     jobs.each { |j| code << "    when #{j.dump} then #{j}.new\n" }
+    code << "    when \"\" then nil\n" if jobs.empty? # (no job class: the queue is not compiled in, or holds none)
     code << "    end\n  end\nend\n\n"
     if used.include?("mailbox") # Rusp.mailbox_routing: mailbox class name -> new instance
       boxes = classes.select { |c| c[0] != "Rusp::Mailbox" && descends_from?(supers, c[0], "Rusp::Mailbox") }.map { |c| c[0] }.uniq
@@ -4834,16 +4839,31 @@ module RuspCLI
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
     if File.read(src).include?("rusp/record/base\"")
-      lib = sqlite_archive
+      fts = fts_used?(src)
+      lib = sqlite_archive(fts)
       return false if lib.empty?
       argv << "--link" << lib
+      # No model is searchable: the search-index setup (one copy per
+      # model class, ~95 KB in the page app) is folded away too.
+      argv << "-D" << "RUSP_SEARCH=false" unless fts
     end
     # An app that registers no WebSocket endpoint (`cable "/path"` in its
     # routes, or a framework part that does, like the dashboard) is built
     # without the event loop's WebSocket paths: RUSP_WEBSOCKETS=false
     # folds them away (~270 KB of a hello app's 2.6 MB).
     argv << "-D" << "RUSP_WEBSOCKETS=false" unless websockets_used?(src)
+    # macOS: export only main. Every global function was otherwise in the
+    # export trie and, being exported, a root dead-stripping keeps (hello:
+    # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
+    # runtime looks its own symbols up by name; backtraces are unchanged.
+    # (Release builds only: an incremental build compiles its units with
+    # -c, where clang warns that the linker flag is unused.)
+    argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
     system(*argv)
+  end
+
+  def self.darwin?
+    capture(["uname", "-s"]).strip == "Darwin"
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
@@ -4851,8 +4871,7 @@ module RuspCLI
   # `cable "/path"` (or `x.cable("/path")`). When in doubt: yes.
   def self.websockets_used?(src)
     return true if ENV["RUSP_WEBSOCKETS"] == "1"
-    out = capture([SPINEL, src, "--dump-load-graph"])
-    files = out.scan(/^file \d+ (.+)$/).flatten
+    files = program_files(src)
     return true if files.empty?
     files.each do |f|
       return true unless File.file?(f)
@@ -4861,6 +4880,52 @@ module RuspCLI
         next if code.start_with?("#") || code.start_with?("def ")
         return true if code.match?(/\Acable(\s|\(|\z)/) || line.match?(/[{;]\s*cable[\s(]/) || line.match?(/\.cable\s*\(?\s*["']/)
       end
+    end
+    false
+  end
+
+  # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
+  def self.app_source_match?(re)
+    Dir.glob("{app,config,lib,db}/**/*.rb").each do |f|
+      return true if File.read(f).match?(re)
+    end
+    false
+  end
+
+  # The mailer: app/mailers or app/mailboxes, or a mention of one.
+  # RUSP_MAILER=1 forces it in.
+  def self.mailer_used?
+    return true if ENV["RUSP_MAILER"] == "1"
+    return true unless ruby_files("app/mailers").empty? && ruby_files("app/mailboxes").empty?
+    app_source_match?(/Mailer\b|Mailbox|deliver_(later|now)|Rusp::Mail/)
+  end
+
+  # The job queue: jobs, a schedule, the mailer (deliver_later), or a
+  # mention of one. RUSP_JOBS=1 forces it in.
+  def self.jobs_used?
+    return true if ENV["RUSP_JOBS"] == "1"
+    return true if mailer_used? || !ruby_files("app/jobs").empty? || File.exist?("config/schedule.rb")
+    app_source_match?(/perform_(later|now)|ApplicationJob|Rusp::Job|Jobs\.|_later\b|enqueue/)
+  end
+
+  # The files a program loads (spinel --dump-load-graph); [] if unknown.
+  def self.program_files(src)
+    out = capture([SPINEL, src, "--dump-load-graph"])
+    out.scan(/^file \d+ (.+)$/).flatten
+  end
+
+  # Does the app use SQLite's FTS5: a `searchable` model, or an fts5 table
+  # named anywhere in its own sources or db/? When in doubt: yes.
+  def self.fts_used?(src)
+    return true if ENV["RUSP_FTS5"] == "1"
+    files = program_files(src)
+    return true if files.empty?
+    lib = File.join(RUSP_HOME, "lib") + "/"
+    mine = files.reject { |f| f.start_with?(lib) } + Dir.glob("db/**/*").select { |f| File.file?(f) }
+    mine.each do |f|
+      return true unless File.file?(f)
+      t = File.binread(f)
+      return true if t.include?("searchable") || t.include?("fts5") || t.include?("FTS5")
     end
     false
   end
@@ -4881,13 +4946,14 @@ module RuspCLI
   end
 
   # librusp_sqlite3.a in sqlite_dir, compiled from the vendored
-  # amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
-  def self.sqlite_archive
-    unless build_sqlite("")
+  # amalgamation the first time (vendor/sqlite/build.sh; ~15 s); without
+  # FTS5 (sqlite_dir/nofts, ~195 KB less code) when the app does not use it.
+  def self.sqlite_archive(fts = true)
+    unless build_sqlite(fts ? "" : "nofts")
       $stderr.puts "rusp: could not compile vendor/sqlite (see the error above)"
       return ""
     end
-    File.join(sqlite_dir, "librusp_sqlite3.a")
+    File.join(sqlite_dir, fts ? "librusp_sqlite3.a" : "nofts/librusp_sqlite3.a")
   end
 
   # How to get Spinel at the revision Rusp is verified with.
@@ -5400,10 +5466,10 @@ module RuspCLI
     cc = capture(["cc", "--version"]).lines.first.to_s.strip
     good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found (macOS: xcode-select --install; Debian/Ubuntu: sudo apt install build-essential)" : cc)
     sq = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
-    arch = File.join(sqlite_dir, "librusp_sqlite3.a")
-    built = File.exist?(arch)
+    # The archive with FTS5, and the one without (apps that use no full-text search).
+    archs = [File.join(sqlite_dir, "librusp_sqlite3.a"), File.join(sqlite_dir, "nofts/librusp_sqlite3.a")].select { |a| File.exist?(a) }
     good &= check(File.exist?(sq), "SQLite (vendored)",
-                  File.exist?(sq) ? (built ? arch : "compiled on the first database build, into #{sqlite_dir}") : "#{sq} is missing")
+                  File.exist?(sq) ? (archs.empty? ? "compiled on the first database build, into #{sqlite_dir}" : archs.join(", ")) : "#{sq} is missing")
     flux = dev_interpreter
     if flux.empty?
       warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(SPINEL)} && make fluxpinel)")

@@ -137,6 +137,16 @@ module Rusp
     nil
   end
 
+  # Rusp::DB.readonly? (config/app.rb, DATABASE_READONLY=1) when the app
+  # has a database.
+  def self.database_readonly?
+    if defined?(Rusp::DB)
+      Rusp::DB.readonly?
+    else
+      false
+    end
+  end
+
   # Extension points: rusp/record and rusp/jobs redefine these.
   def self.boot_database(migrate)
     0
@@ -261,6 +271,16 @@ module Rusp
     exit(1)
   end
 
+  # The secret's warnings and the "listening on" line: logged by the
+  # master once its first worker is forked (Supervisor#run), or before a
+  # lone process starts serving.
+  def self.boot_log(cfg)
+    Rusp.check_secret
+    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+        "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)")
+    $stdout.flush
+  end
+
   def self.run(port: nil, host: nil)
     cfg = CONFIG
     # A single-loop worker needs one OS thread, not one per core: re-exec
@@ -285,7 +305,16 @@ module Rusp
       log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with RUSP_WEBSOCKETS=1 rusp build")
       exit(1)
     end
-    Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    # About to serve: settle the secret now (every worker shares it), and
+    # log its warnings with the boot line once the first worker is forked
+    # (boot_log): the first log line costs ~0.5 ms (local time zone, the
+    # secrets filter) that need not delay the first response.
+    serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    if serving
+      Rusp.secret
+    else
+      Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    end
     if ARGV.include?("routes")
       puts APP.routes_table
       return
@@ -307,8 +336,21 @@ module Rusp
     migrate = ENV["RUSP_MIGRATE"] != "0"
     if cfg.workers > 0
       jobs_listen # before the queue is looked at: an enqueue after this wakes the master
-      # (no database: no child to fork and wait for before the socket opens)
-      boot_database_in_child(migrate) if database?
+      # (no database, or a read-only one with no db: command to run: no
+      # child to fork and wait for before the socket opens -- boot_database
+      # does nothing for a read-only database)
+      no_db_command = ARGV.none? { |a| a.to_s.start_with?("db:") }
+      if database? && !(database_readonly? && no_db_command)
+        if no_db_command && !jobs_enabled? && cfg.min_workers >= 0
+          # On-demand workers (the default): worker 0 sets the database up
+          # before it serves (Supervisor#spawn), and no other worker starts
+          # until it does -- one fork and one database open fewer on the way
+          # to the first response than a setup child of its own.
+          $rusp_db_setup = migrate ? 1 : 2
+        else
+          boot_database_in_child(migrate)
+        end
+      end
     else
       boot_database(migrate)
     end
@@ -323,15 +365,16 @@ module Rusp
     extra_listeners(cfg, !inherited.empty?) # RUSP_PORTS (server.rb)
     cfg.workers = Rusp.default_workers if cfg.workers < 0
     cfg.threads = Native.rusp_ncpu if cfg.threads <= 0
-    threads = cfg.threads
-    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
-        "(#{[cfg.workers, 1].max} worker(s) x #{threads} event loops, #{APP.router.routes.size} routes)")
-    $stdout.flush
     install_signal_handlers
     if cfg.workers <= 0
+      boot_log(cfg)
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run
+    end
+    if $rusp_db_setup_failed
+      log("database setup failed; not starting")
+      exit(1)
     end
     log("shut down cleanly")
   end

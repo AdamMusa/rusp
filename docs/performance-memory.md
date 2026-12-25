@@ -227,6 +227,249 @@ Rust actix-web's is 2,709,744). Such a binary refuses to boot if its
 routes register `cable` after all (`Rusp.run`); `RUSP_WEBSOCKETS=1 rusp
 build` keeps the paths regardless.
 
+### 6. Binary size: what an app does not use is not linked (footprint round 2)
+
+Measured on master d1bef61 (after the full-stack round): hello 2,426,712
+bytes, page 8,668,696, CRUD 8,684,856. A link map of the page app
+(`cc ... -Wl,-map`, the generated C compiled by hand) put its 6.9 MB of
+code at: 4.66 MB the program (record layer 1.9 MB, of which migrations
+0.55 MB; a TLS client with X.509 and X25519 0.25 MB; jobs 0.1 MB; the
+mailer and SMTP 0.05 MB), 1.11 MB SQLite (FTS5 0.2 MB of it), 0.39 MB
+Spinel's polymorphic cold paths, the rest the runtime. The page app is
+read-only and sends no mail; the TLS client was there for the mailer's
+STARTTLS.
+
+* `rusp build` requires `rusp/jobs` only when the app has jobs, a
+  schedule, a mailer, or mentions one (`perform_later`, `deliver_later`,
+  `ApplicationJob`, ...), and `rusp/mailer` (and with it `net/tls`,
+  `x509`, X25519) only with `app/mailers`, `app/mailboxes` or a mention of
+  a mailer; a service or the dashboard keeps both, and so do test and
+  runner builds. `RUSP_JOBS=1` / `RUSP_MAILER=1` force them in.
+* SQLite is linked from `build/sqlite/nofts/` (built without FTS5) when no
+  file the program loads, nor anything under `db/`, names `searchable` or
+  `fts5`; `RUSP_FTS5=1` forces it.
+* On macOS only `main` is exported (`-Wl,-exported_symbol,_main`): every
+  global function was in the export trie and, exported, a root that
+  dead-stripping keeps. Nothing looks its own symbols up by name; Ruby
+  backtraces are unchanged. `RUSP_EXPORT_ALL=1` restores it.
+
+| Binary (bytes) | d1bef61 | after | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 2,426,712 | **2,343,560** | 2,709,744 | 53 K | 7.9 MB / 7.6 MB |
+| page | 8,668,696 | **7,257,416** (-16%) | 860 K | 40 K | 11.1 MB |
+| CRUD | 8,684,856 | **7,273,880** (-16%) | 940 K | 50 K | 11.5 MB |
+
+The Rust and C page and CRUD servers link the system SQLite dynamically
+(`/usr/lib/libsqlite3.dylib`), so its 0.9 MB is not in their files; Rusp
+links its own (vendored, one version and one set of options everywhere).
+What is left in the page app's 7.26 MB, and what it would take:
+
+* 0.9 MB SQLite. Linking the system library would match what Rust and C
+  measure, but the master now opens the database to checkpoint the WAL,
+  and the system SQLite's os_signpost logging is not fork-safe (see
+  `Rusp.run`); `-Os` for SQLite alone is 0.3 MB smaller (A/B below).
+* 0.55 MB migrations. Seven of the SQLite migration helpers (drop_column,
+  add_foreign_key, change_column_null, ...) call `Migration.rebuild_table`
+  with a block, and Spinel compiles a method that yields into each caller:
+  each carries a ~35 KB copy of the table rebuild (~250 KB in all). Passing
+  the block as a Proc, or a mode argument instead of a block, would make it
+  one function (record layer; proposed, not done).
+* 0.3 MB Spinel polymorphic dispatch (one dispatcher of 40-110 KB per hot
+  method name), 0.46 MB generated procs and helpers, 0.72 MB the record
+  machinery the three models use.
+
+### 7. Idle footprint, startup and memory after load on d1bef61 (footprint round 2)
+
+**The per-process floor.** An empty C program that has called malloc once
+and sleeps is charged 1,568 KB of footprint on this macOS (allocator
+metadata 368 KB, page tables 256 KB, system libraries' data ~230 KB, the
+rest small); an empty Spinel program 1,760 KB. A Rusp hello process is
+2.0-2.1 MB, a page or CRUD process 2.2-2.5 MB: Rusp's own share is 0.3-0.8 MB
+(its heap, ~0.5 MB of slab pages for ~0.2 MB of live objects, and the
+writable data of a larger binary). Rust's hello server is one process at
+2.7 MB. Two processes cannot be below 2 x 1.76 = 3.5 MB, so the idle row is
+not reachable while an idle server keeps a master and a worker; with
+`RUSP_MIN_WORKERS=0` (section 3) an idle server is the master alone after
+`RUSP_WORKER_IDLE_S`, 2.0-2.3 MB, below Rust, at the price of a fork
+(~1-2 ms) on the first request after a quiet spell. The default (one
+worker kept) belongs to the worker policy and was left alone.
+
+Idle (master + worker 0 after one request; footprint MB, `footprint`):
+
+| | d1bef61 | this round | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 2.0 + 2.1 = 4.2 | 2.1 + 2.1 = 4.2 | 2.7 | 1.5 | 3.6-4.5 |
+| page | 2.4 + 2.4 = 4.9 | 2.3 + 2.2 = 4.5 | 2.6 | 3.7 | 4.1 |
+| CRUD | 2.8 + 2.5 = 5.3 | 2.5 + 2.3 = 4.8 | 1.5 | 3.8 | 3.8 |
+
+(The page and CRUD processes shrank with what section 6 no longer
+links: the job and mail classes' constants and tables were part of every
+process's heap: 704 -> 544 KB of slab in a page worker.)
+
+**Startup**, traced (`$stderr` marks with the monotonic clock, median of 6
+starts, from spawn; an empty C program reaches its first line at 3.95 ms
+in the same harness, an empty Spinel program at 3.92):
+
+| hello, d1bef61 | ms |
+|---|--:|
+| exec, dyld, Spinel runtime init -> first line of lib/rusp.rb | 5.22 (+1.30 over an empty program) |
+| top-level code of every file (constants, tables) | +0.48 |
+| `APP.boot!` | +0.08 |
+| `check_secret` (a random secret, its warning: the first log line) | +0.74 |
+| listen, hub and board | +0.09 |
+| fork of worker 0 | +0.74 |
+| worker 0 setup to its event loop | +0.51 |
+| accept to response | +0.24 |
+| **first response** | **8.21** |
+
+After this round (same trace, same session): hello's first response
+came 1.93 ms after the program's first line instead of 2.99, the page
+app's 2.54 ms instead of 4.20, CRUD's 5.41 ms either way. Spawn to first
+response with the C probe (posix_spawn, 0.2 ms poll, median of 7, the
+second of two passes; load average 17-20):
+
+| ms | Rusp d1bef61 | Rusp now | Rust | C | Go |
+|---|--:|--:|--:|--:|--:|
+| hello | 4.36 | 4.30 | 3.29 | 3.04 | 5.77 (fasthttp) |
+| page | 6.57 | **4.83** | 3.22 | 5.14 | 6.57 |
+| CRUD | 7.83 | 7.12 | 3.42 | 5.87 | 7.70 |
+
+Rusp now starts faster than Go everywhere and than C on the page app;
+Rust stays ahead by ~1-1.6 ms (3.7 ms on CRUD, whose database-setup child
+is 2.5 ms of the path: fork, open, migration check).
+
+The page app (read-only) and CRUD add their database step: CRUD's
+database-setup child (fork, open, migration check) took 2.2 ms before
+the socket opened; the page app's child is no longer forked (a read-only
+database has nothing to set up). The secret's warning and the listening
+line are now logged after the first worker is forked. The +1.3 ms before
+the program's first line grows with the program (it is ~0 for an empty
+one) and is Spinel's (`sp_tu_init` and the runtime setup before the main
+body); it is listed with the proposals below.
+
+**Memory after load** (`afterload.rb`: the page harness's four cells, or
+crudload for 5 s, then RSS / footprint at once, and 15 s later; MB):
+
+| | right after load | 15 s later | Rust (page_results / crud_results) |
+|---|--:|--:|--:|
+| page, d1bef61 | 89.9 / 50.6 (9 processes) | 10.3 / 5.3 | 5.9 footprint |
+| page, this round | 95.2 / 55.3 (9) | 9.8 / **4.9** | |
+| CRUD c=64, d1bef61 | 79.2 / 40.9 (8) | 12.8 / 6.0 | 6.6 |
+| CRUD c=64, this round | 66.9 / 34.7 (9) | 11.5 / **5.6** | |
+| CRUD c=1024, d1bef61 | 82.7 / 39.7 (8) | 12.6 / 6.0 | 27.4 |
+| CRUD c=1024, this round | 73.1 / 40.8 (9) | 11.2 / **5.8** | |
+
+(The published 119.6 MB for the page app predates on-demand workers.)
+Fifteen seconds after a load the server is back to the master and a
+recycled worker 0, below Rust on every app. Right after it, every worker
+the load needed is alive: a busy page worker is ~7 MB (2.2 MB floor, slab
+grown from 0.5 to ~1.5 MB -- SPINEL_GC_STATS: 0.4 MB live, a 0.8-0.9 MB
+trigger --, ~4 MB of small malloc blocks: SQLite's page cache, which holds
+most of the 1.5 MB page database, and the response and view buffers
+macOS's allocator keeps). Eight such workers are above a one-process
+server's 6 MB whatever each one keeps: 8 x the 2.2 MB floor alone is
+17.6 MB.
+
+### 8. After the Rusp rename: one table rebuild, and no setup child (footprint round 2)
+
+Master grew between d1bef61 and the rename (integrations, TLS 1.2, more
+record features): the page app built from the merged tree was 7,373,800
+bytes before the two changes below.
+
+* `Migration.rebuild_table` is now two plain methods (`rebuild_specs`,
+  `rebuild_with`) around a three-line method that yields between them.
+  Spinel compiles a yielding method into each caller, so the seven
+  migration helpers that rebuild a table each carried the whole rebuild.
+  Page app 7,373,800 -> **7,142,520** bytes (-231 KB); CRUD 7,142,552.
+  Behaviour unchanged (record layer: flagged for its owner).
+* With on-demand workers (the default) and no job queue, the database setup
+  (migrations, indexes) runs in worker 0 before its event loop starts,
+  instead of in a child the master forks and waits for before it opens the
+  socket. No other worker starts until worker 0 serves, since on-demand
+  growth reads the elastic board that worker 0 joins. With a fixed pool
+  (`RUSP_WORKERS`, `RUSP_MIN_WORKERS` > 1), a job queue (the runner decision
+  needs the child's answer) or a `db:` command, the child still runs. If the
+  setup fails, worker 0 exits with status 78, and the supervisor stops and
+  exits with 1, as before.
+* Release builds only get `-Wl,-exported_symbol,_main`.
+
+Startup after both changes, traced the same way as section 7 (median of 6
+starts; the machine was loaded, with other agents' jobs and a test suite
+running, so an empty program's first line came at 3.8-4.1 ms):
+
+| first line of lib/rusp.rb -> first response, ms | section 7 | now |
+|---|--:|--:|
+| hello | 1.93 | 1.47 |
+| page | 2.54 | 4.68 (fork 2.3 ms in this run; not re-measured) |
+| CRUD | 5.41 | **3.17** (no setup child: listen to fork 0.9 ms, against ~2.5 ms for the child) |
+
+The interleaved spawn-to-response probe against Rust, C and Go (`sp2.sh`)
+and the first request after an idle spell with `RUSP_MIN_WORKERS=0`
+(`firstreq.rb`) were queued behind other jobs and did not run in this round.
+
+### 9. Round 3: SQLite without unused APIs; no search-index setup without a searchable model
+
+* `vendor/sqlite/build.sh` adds `SQLITE_OMIT_AUTHORIZATION`, `_COMPLETE`,
+  `_GET_TABLE`, `_TRACE`, `_UTF16`, `_DESERIALIZE`, `_TCL_VARIABLE`,
+  `SQLITE_UNTESTABLE` and `SQLITE_MAX_MMAP_SIZE=0`, plus `_INCRBLOB` in
+  the archive without FTS5 (FTS5 itself uses the blob API). None of them
+  changes the SQL grammar (the grammar-changing `OMIT_*` options need
+  SQLite's canonical sources, not the amalgamation), and Rusp calls none of
+  those APIs. UTF-16 databases can no longer be opened; Rusp creates UTF-8
+  ones. Page app 7,126,056 -> 7,109,480 bytes (-16.6 KB).
+* `RUSP_SEARCH`: when no app file declares a searchable model (the same
+  test that picks SQLite without FTS5), `rusp build` passes
+  `-D RUSP_SEARCH=false`. `Record.ensure_search_indexes!` and
+  `ensure_search_ready` then return at once, and the per-model index
+  setup is not compiled. Page 7,109,480 -> **7,026,904** (-82.6 KB); CRUD
+  7,142,584 -> **7,043,336**.
+
+What is left in the page app's text (5.8 MB, from a link map):
+* SQLite: 0.9 MB.
+* Spinel's runtime cold paths: ~0.6 MB.
+* The app and Rusp: 3.8 MB. Of that:
+  * the record layer: ~1.4 MB, of which ~60 KB per model class are
+    per-subclass copies of class methods (`load_rows_with` and the like);
+  * migrations, the table builder and the `db:` commands: ~250 KB.
+    Every app binary carries them because `bin/<app> db:migrate` (and
+    rollback, seed, schema dump) is a command of the app itself;
+  * polymorphic dispatchers: 223 KB.
+
+Moving the `db:` commands into a separate tasks binary would take
+~250 KB out of every server binary; that is a feature decision, proposed
+rather than done.
+
+**Measured in round 3 under bench/lock.sh, on a heavily loaded machine.**
+The load average was 165-245 while the lock was held, because builds and
+suites run outside the lock. Absolute times are inflated; the
+comparisons were interleaved in one run.
+
+Spawn to first response (ms, median of 7 starts, two passes, master 8d470b0):
+
+| | Rusp | Rust | C | Go |
+|---|--:|--:|--:|--:|
+| hello | 9.0 / 9.7 | 5.4 / 6.0 | 6.2 / 8.0 | 10.4 / 10.2 |
+| page | 11.1 / 10.7 | 6.5 / 5.7 | 10.8 / 11.1 | 14.4 / 13.0 |
+| CRUD | 11.7 / 12.1 | 5.9 / 7.6 | 9.6 / 10.3 | 15.7 / 16.7 |
+
+First request after an idle spell (`firstreq2.rb`: `RUSP_WORKER_IDLE_S=1`,
+4 s of quiet before each of 30 requests, footprint of the group just
+before). With `RUSP_MIN_WORKERS=0`, the request finds only the master and
+waits for a worker to fork. The default keeps worker 0.
+
+| | idle footprint, min 0 / default | first request p50, min 0 / default | p99, min 0 / default |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.1 MB | 3.36 / 0.53 ms | 28.7 / 3.1 ms |
+| page | 2.5 / 5.1 MB | 5.80 / 0.77 ms | 324 / 3.6 ms |
+| CRUD | 3.1 / 5.2 MB | 5.37 / 0.63 ms | 233 / 1.4 ms |
+
+The fork costs 2.8 ms (hello) to 5 ms (page, CRUD) at the median on this
+machine. An earlier run on a less loaded machine, outside the lock, gave
+CRUD +2.9 ms. Under contention the p99 runs to hundreds of milliseconds:
+the new worker faults its pages in and opens SQLite while competing for
+the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
+to checkpoint the WAL.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
@@ -344,6 +587,14 @@ the first worker (depending on the machine's load) and ~0.5 ms that
 worker's setup before it accepts.
 
 ## Tried and not kept
+* **SQLite built with `-Os`** (footprint round 2): 0.31 MB smaller page
+  binary, but +3-5% CPU per page request in an interleaved A/B (p=1 HTML
+  48.4/50.6 -> 50.8/52.5 µs, JSON 54.6/55.7 -> 56.7). Not kept.
+* **SQLite memory-mapped I/O by default** (`SQLITE_DEFAULT_MMAP_SIZE`, 256 MB),
+  to keep the database's pages out of each worker's page cache: the page
+  app's footprint after load did not move (48.8 / 58.0 MB against 51.6 /
+  49.7) and the CRUD mix cost more CPU (92.8 and 86.7 against 76.7 and 54.1 µs, two pairs).
+  Not kept.
 
 * **Fewer workers.** `RUSP_WORKERS=4` halves the idle and the after-load
   memory but answered 36% fewer page requests a second (10,960 against
@@ -437,6 +688,31 @@ runtime arrays in their own page-aligned section (or `mmap` them on first
 use) so that the small globals share as few pages as possible (~150 KB per
 process), and keep the mark bits of the frozen literals outside their
 objects (two pages copied per forked worker).
+
+**Footprint round 2: Spinel proposals** (written down, not applied to the
+pinned Spinel):
+
+1. A method that yields is compiled into each caller. `Migration.rebuild_table`
+   (a SQLite table rebuild, ~35 KB of code) is called with a block by seven
+   migration helpers, so every database app carries seven copies (~250 KB
+   of the page app's 7.3 MB); above a size threshold the method should be
+   one function taking the block as a closure.
+2. Export only `main` by default on macOS (`-Wl,-exported_symbol,_main`)
+   unless the program uses Fiddle or dynamic lookup: every global was a
+   dead-stripping root (hello: 1,516 symbols, ~85-100 KB). Rusp now passes
+   it itself.
+3. Startup: the runtime's setup before the program's first line
+   (`sp_tu_init`, and what precedes the main body) costs ~1.3 ms for a
+   2.3 MB program and ~0 for an empty one: interning or registering per
+   symbol, class or literal at start is worth making lazy or static.
+4. The large runtime arrays in `__DATA` (`sp_gc_roots`, `sp_gc_remembered`,
+   `sp_alloc_stats`, the exception stacks) share 16 KB pages with small,
+   written globals: 17-20 dirty pages (~0.3 MB) a process; page-align them
+   or map them on first use.
+5. One 16 KB slab page per size class at least: 0.2 MB of live objects
+   after boot sit in ~0.5 MB of pages, in every process.
+6. Polymorphic dispatchers (`sp_pd_*`) are one function per hot method name
+   over every class that answers it (40-110 KB each in the page app).
 
 **Earlier (round 1, before on-demand workers):**
 
