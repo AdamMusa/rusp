@@ -286,7 +286,7 @@ class FrameworkRulesTest < Minitest::Test
   end
 end
 
-# Rusp describes itself on its own terms: no comment in lib/, cli/,
+# Rusp describes itself on its own terms: no comment in lib/, cli/, site/,
 # examples/, script/ or test/ (and no line of docs/*.md or README.md, except
 # the comparison and measurement pages) names another framework or one of
 # its components. Comments are found per language: Ruby `#` and =begin,
@@ -310,7 +310,7 @@ module FrameworkComparisons
              "Action Text", "Action Mailer", "Action View", "Action Controller", "Solid Queue", "Solid Cache", "Solid Cable"].freeze
   NAMES = Regexp.new("(?<!\\w)(?:" + (PHRASES.map { |p| p.split.map { |w| Regexp.escape(w) }.join("\\s+") } +
                                             WORDS.map { |w| Regexp.escape(w) }).join("|") + ")(?!\\w)")
-  SCAN = %w[lib cli examples script test].freeze
+  SCAN = %w[lib cli examples script site test].freeze
   SKIP_DIR = %r{(\A|/)(build|tmp|node_modules|log|\.git|\.claude)(/|\z)}
   SKIP_FILE = %r{\.(sqlite3(-\w+)?|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|gz|zip|o|a)\z}
   DOCS_EXEMPT = %r{\Adocs/(feature-matrix|benchmarks|performance-[\w-]+)\.md\z}

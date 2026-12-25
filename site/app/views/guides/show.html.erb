@@ -1,0 +1,28 @@
+<div class="docs-layout">
+  <%= render "shared/sidebar" %>
+  <main id="main" class="doc" tabindex="-1">
+    <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="<%= guides_path %>">Guides</a> <span aria-hidden="true">/</span> <span><%= @guide.category %></span></nav>
+    <article class="prose">
+      <%= raw(@guide.html) %>
+    </article>
+    <p class="edit-links">Source:
+      <% @guide.source_files.each_with_index do |f, i| %><%= i > 0 ? ", " : "" %><a href="<%= Guides::SOURCE_BASE %><%= f == "README.md" ? f : "docs/" + f %>"><%= f == "README.md" ? f : "docs/" + f %></a><% end %>
+    </p>
+    <nav class="pager" aria-label="Previous and next guide">
+      <% prev = Guides.previous(@guide) %>
+      <% nxt = Guides.following(@guide) %>
+      <% if prev %><a class="pager-prev" href="<%= prev.path %>" rel="prev"><span>Previous</span><%= prev.title %></a><% else %><span></span><% end %>
+      <% if nxt %><a class="pager-next" href="<%= nxt.path %>" rel="next"><span>Next</span><%= nxt.title %></a><% end %>
+    </nav>
+  </main>
+  <% unless @guide.toc.empty? %>
+  <aside class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ul>
+      <% @guide.toc.each do |h| %>
+        <li class="toc-<%= h.level %>"><a href="#<%= h.anchor %>"><%= h.text %></a></li>
+      <% end %>
+    </ul>
+  </aside>
+  <% end %>
+</div>

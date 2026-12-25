@@ -406,6 +406,69 @@ The interleaved spawn-to-response probe against Rust, C and Go (`sp2.sh`)
 and the first request after an idle spell with `RUSP_MIN_WORKERS=0`
 (`firstreq.rb`) were queued behind other jobs and did not run in this round.
 
+### 9. Round 3: SQLite without unused APIs; no search-index setup without a searchable model
+
+* `vendor/sqlite/build.sh` adds `SQLITE_OMIT_AUTHORIZATION`, `_COMPLETE`,
+  `_GET_TABLE`, `_TRACE`, `_UTF16`, `_DESERIALIZE`, `_TCL_VARIABLE`,
+  `SQLITE_UNTESTABLE` and `SQLITE_MAX_MMAP_SIZE=0`, plus `_INCRBLOB` in
+  the archive without FTS5 (FTS5 itself uses the blob API). None of them
+  changes the SQL grammar (the grammar-changing `OMIT_*` options need
+  SQLite's canonical sources, not the amalgamation), and Rusp calls none of
+  those APIs. UTF-16 databases can no longer be opened; Rusp creates UTF-8
+  ones. Page app 7,126,056 -> 7,109,480 bytes (-16.6 KB).
+* `RUSP_SEARCH`: when no app file declares a searchable model (the same
+  test that picks SQLite without FTS5), `rusp build` passes
+  `-D RUSP_SEARCH=false`. `Record.ensure_search_indexes!` and
+  `ensure_search_ready` then return at once, and the per-model index
+  setup is not compiled. Page 7,109,480 -> **7,026,904** (-82.6 KB); CRUD
+  7,142,584 -> **7,043,336**.
+
+What is left in the page app's text (5.8 MB, from a link map):
+* SQLite: 0.9 MB.
+* Spinel's runtime cold paths: ~0.6 MB.
+* The app and Rusp: 3.8 MB. Of that:
+  * the record layer: ~1.4 MB, of which ~60 KB per model class are
+    per-subclass copies of class methods (`load_rows_with` and the like);
+  * migrations, the table builder and the `db:` commands: ~250 KB.
+    Every app binary carries them because `bin/<app> db:migrate` (and
+    rollback, seed, schema dump) is a command of the app itself;
+  * polymorphic dispatchers: 223 KB.
+
+Moving the `db:` commands into a separate tasks binary would take
+~250 KB out of every server binary; that is a feature decision, proposed
+rather than done.
+
+**Measured in round 3 under bench/lock.sh, on a heavily loaded machine.**
+The load average was 165-245 while the lock was held, because builds and
+suites run outside the lock. Absolute times are inflated; the
+comparisons were interleaved in one run.
+
+Spawn to first response (ms, median of 7 starts, two passes, master 8d470b0):
+
+| | Rusp | Rust | C | Go |
+|---|--:|--:|--:|--:|
+| hello | 9.0 / 9.7 | 5.4 / 6.0 | 6.2 / 8.0 | 10.4 / 10.2 |
+| page | 11.1 / 10.7 | 6.5 / 5.7 | 10.8 / 11.1 | 14.4 / 13.0 |
+| CRUD | 11.7 / 12.1 | 5.9 / 7.6 | 9.6 / 10.3 | 15.7 / 16.7 |
+
+First request after an idle spell (`firstreq2.rb`: `RUSP_WORKER_IDLE_S=1`,
+4 s of quiet before each of 30 requests, footprint of the group just
+before). With `RUSP_MIN_WORKERS=0`, the request finds only the master and
+waits for a worker to fork. The default keeps worker 0.
+
+| | idle footprint, min 0 / default | first request p50, min 0 / default | p99, min 0 / default |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.1 MB | 3.36 / 0.53 ms | 28.7 / 3.1 ms |
+| page | 2.5 / 5.1 MB | 5.80 / 0.77 ms | 324 / 3.6 ms |
+| CRUD | 3.1 / 5.2 MB | 5.37 / 0.63 ms | 233 / 1.4 ms |
+
+The fork costs 2.8 ms (hello) to 5 ms (page, CRUD) at the median on this
+machine. An earlier run on a less loaded machine, outside the lock, gave
+CRUD +2.9 ms. Under contention the p99 runs to hundreds of milliseconds:
+the new worker faults its pages in and opens SQLite while competing for
+the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
+to checkpoint the WAL.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the

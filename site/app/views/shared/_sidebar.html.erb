@@ -1,0 +1,12 @@
+<nav id="sidebar" class="sidebar" aria-label="Guides">
+  <% Guides::GROUPS.each do |group| %>
+    <div class="sidebar-group">
+      <h2><%= group %></h2>
+      <ul>
+        <% Guides.in_group(group).each do |g| %>
+          <li><a href="<%= g.path %>"<%= current_attr(@guide && @guide.slug == g.slug) %>><%= g.title %></a></li>
+        <% end %>
+      </ul>
+    </div>
+  <% end %>
+</nav>

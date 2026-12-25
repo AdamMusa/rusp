@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
+  <title><%= @page_title || "Rusp" %></title>
+  <meta name="description" content="<%= @description || "Rusp is a Ruby full-stack web framework built on top of Spinel." %>">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="<%= asset_path("favicon.svg") %>" type="image/svg+xml">
+  <%= stylesheet_link_tag "site" %>
+  <%= javascript_include_tag "theme", defer: false %>
+  <%= javascript_include_tag "site" %>
+</head>
+<body class="<%= @body_class || "page" %>">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <%= render "shared/header" %>
+  <%= yield %>
+  <%= render "shared/footer" %>
+</body>
+</html>

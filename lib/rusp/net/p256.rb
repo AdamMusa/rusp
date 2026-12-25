@@ -1,8 +1,11 @@
-# Rusp::P256 -- ECDH over NIST P-256 (secp256r1) for the TLS client's key
-# exchange, in constant-time C:
+# Rusp::P256 -- NIST P-256 (secp256r1) in constant-time C: ECDH for the TLS
+# client's key exchange and Web Push's message keys, ECDSA signatures for
+# VAPID tokens (Rusp::WebPush):
 #
 #   priv, pub = Rusp::P256.keypair          # 32-byte scalar, 65-byte 04||X||Y
 #   Rusp::P256.shared(priv, peer_pub)       # 32-byte x coordinate, or nil
+#   sig = Rusp::P256.sign(priv, message)    # 64-byte r||s over SHA-256(message)
+#   Rusp::P256.verify(pub, message, sig)    # true / false
 #
 # The private scalar is secret, so none of the Bignum code of rusp/x509
 # (variable time, fine for public signature checks) touches it:
@@ -23,6 +26,7 @@
 # (test/unit/crypto_test.rb, test/tls_feature_test.rb); fuzzed under
 # ASan+UBSan (test/fuzz/parsers.rb p256).
 require_relative "../crypto/secure_random"
+require_relative "../crypto/digest"
 
 module Rusp
   module P256
@@ -228,10 +232,126 @@ module Rusp
         sp_ffi_bin_len = 32;
         return (const char *)rusp_p256_out;
       }
+
+      /* ---- ECDSA (FIPS 186-4) over a 32-byte hash: arithmetic mod n ---- */
+      static uint64_t fn_n0, fn_R2[4], fn_ONE[4];
+      static int fn_ready = 0;
+      /* a - n when a >= n (a < 2n); public values only */
+      static void fn_reduce(uint64_t a[4]) {
+        uint64_t t[4], borrow = 0;
+        for (int j = 0; j < 4; j++) { fp_u128 d = (fp_u128)a[j] - fp_N[j] - borrow; t[j] = (uint64_t)d; borrow = (uint64_t)(d >> 64) & 1; }
+        uint64_t keep = 0 - borrow;
+        for (int j = 0; j < 4; j++) a[j] = (a[j] & keep) | (t[j] & ~keep);
+      }
+      static void fn_add(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]) {
+        uint64_t t[4], s[4], carry = 0, borrow = 0;
+        for (int j = 0; j < 4; j++) { fp_u128 c = (fp_u128)a[j] + b[j] + carry; t[j] = (uint64_t)c; carry = (uint64_t)(c >> 64); }
+        for (int j = 0; j < 4; j++) { fp_u128 d = (fp_u128)t[j] - fp_N[j] - borrow; s[j] = (uint64_t)d; borrow = (uint64_t)(d >> 64) & 1; }
+        uint64_t keep = 0 - ((~carry & borrow) & 1);
+        for (int j = 0; j < 4; j++) r[j] = (t[j] & keep) | (s[j] & ~keep);
+      }
+      /* a * b * 2^-256 mod n (CIOS) */
+      static void fn_mul(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]) {
+        uint64_t t[6] = {0, 0, 0, 0, 0, 0};
+        for (int i = 0; i < 4; i++) {
+          fp_u128 c = 0;
+          for (int j = 0; j < 4; j++) { c += (fp_u128)a[j] * b[i] + t[j]; t[j] = (uint64_t)c; c >>= 64; }
+          c += t[4]; t[4] = (uint64_t)c; t[5] = (uint64_t)(c >> 64);
+          uint64_t m = t[0] * fn_n0;
+          c = (fp_u128)m * fp_N[0] + t[0]; c >>= 64;
+          for (int j = 1; j < 4; j++) { c += (fp_u128)m * fp_N[j] + t[j]; t[j - 1] = (uint64_t)c; c >>= 64; }
+          c += t[4]; t[3] = (uint64_t)c; c >>= 64;
+          t[4] = t[5] + (uint64_t)c;
+        }
+        uint64_t s[4], borrow = 0;
+        for (int j = 0; j < 4; j++) { fp_u128 d = (fp_u128)t[j] - fp_N[j] - borrow; s[j] = (uint64_t)d; borrow = (uint64_t)(d >> 64) & 1; }
+        uint64_t keep = 0 - ((~t[4] & borrow) & 1);
+        for (int j = 0; j < 4; j++) r[j] = (t[j] & keep) | (s[j] & ~keep);
+      }
+      static void fn_init(void) {
+        if (fn_ready) return;
+        uint64_t inv = 1;
+        for (int i = 0; i < 7; i++) inv *= 2 - fp_N[0] * inv;
+        fn_n0 = 0 - inv;
+        uint64_t x[4] = {1, 0, 0, 0};
+        for (int i = 0; i < 512; i++) { fn_add(x, x, x); if (i == 255) memcpy(fn_ONE, x, 32); }
+        memcpy(fn_R2, x, 32);
+        fn_ready = 1;
+      }
+      /* a^(n-2), Montgomery form in and out (the exponent is public) */
+      static void fn_inv(uint64_t r[4], const uint64_t a[4]) {
+        uint64_t e[4] = {fp_N[0] - 2, fp_N[1], fp_N[2], fp_N[3]}, acc[4];
+        memcpy(acc, fn_ONE, 32);
+        for (int i = 255; i >= 0; i--) {
+          fn_mul(acc, acc, acc);
+          if ((e[i / 64] >> (i % 64)) & 1) fn_mul(acc, acc, a);
+        }
+        memcpy(r, acc, 32);
+      }
+      static int fn_zero(const uint64_t a[4]) { return (a[0] | a[1] | a[2] | a[3]) == 0; }
+
+      /* r || s over hash with nonce k; nothing when k (or r, s) is unusable: take another k. */
+      const char *rusp_p256_sign(const char *priv, long privlen, const char *hash, const char *nonce) {
+        sp_ffi_bin_len = 0;
+        if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv) || !fp_scalar_ok((const unsigned char *)nonce)) return "";
+        fn_init();
+        fp_pt g, R;
+        memcpy(g.x, fp_GX, 32); memcpy(g.y, fp_GY, 32); memcpy(g.z, fp_ONE, 32);
+        fp_smul(&R, (const unsigned char *)nonce, &g);
+        unsigned char xb[32];
+        int ok = fp_affine(xb, NULL, &R);
+        fp_wipe(&R, sizeof R);
+        if (!ok) return "";
+        uint64_t r[4], e[4], d[4], k[4], t[4], u[4], ki[4], s[4], one[4] = {1, 0, 0, 0};
+        fp_from_bytes(r, xb); fn_reduce(r);
+        if (fn_zero(r)) return "";
+        fp_from_bytes(e, (const unsigned char *)hash); fn_reduce(e);
+        fp_from_bytes(d, (const unsigned char *)priv);
+        fp_from_bytes(k, (const unsigned char *)nonce);
+        fn_mul(d, d, fn_R2); fn_mul(k, k, fn_R2); fn_mul(t, r, fn_R2); fn_mul(e, e, fn_R2);
+        fn_mul(u, t, d);           /* r d */
+        fn_add(u, u, e);           /* e + r d */
+        fn_inv(ki, k);
+        fn_mul(u, ki, u);          /* k^-1 (e + r d) */
+        fn_mul(s, u, one);
+        fp_wipe(d, sizeof d); fp_wipe(k, sizeof k); fp_wipe(ki, sizeof ki); fp_wipe(u, sizeof u);
+        if (fn_zero(s)) return "";
+        fp_to_bytes(rusp_p256_out, r);
+        fp_to_bytes(rusp_p256_out + 32, s);
+        sp_ffi_bin_len = 64;
+        return (const char *)rusp_p256_out;
+      }
+
+      /* 1 when sig (r || s) is pub's signature of hash (public values only). */
+      long rusp_p256_verify(const char *pub, long publen, const char *hash, const char *sig) {
+        fp_pt q, g, a, b, sum;
+        if (!fp_decode(&q, (const unsigned char *)pub, publen)) return 0;
+        if (!fp_scalar_ok((const unsigned char *)sig) || !fp_scalar_ok((const unsigned char *)sig + 32)) return 0;
+        fn_init();
+        uint64_t r[4], s[4], e[4], w[4], u1[4], u2[4], one[4] = {1, 0, 0, 0};
+        fp_from_bytes(r, (const unsigned char *)sig);
+        fp_from_bytes(s, (const unsigned char *)sig + 32);
+        fp_from_bytes(e, (const unsigned char *)hash); fn_reduce(e);
+        fn_mul(s, s, fn_R2); fn_inv(w, s);
+        fn_mul(e, e, fn_R2); fn_mul(u1, e, w); fn_mul(u1, u1, one);
+        uint64_t rm[4]; fn_mul(rm, r, fn_R2); fn_mul(u2, rm, w); fn_mul(u2, u2, one);
+        unsigned char b1[32], b2[32], xb[32];
+        fp_to_bytes(b1, u1); fp_to_bytes(b2, u2);
+        memcpy(g.x, fp_GX, 32); memcpy(g.y, fp_GY, 32); memcpy(g.z, fp_ONE, 32);
+        fp_smul(&a, b1, &g);
+        fp_smul(&b, b2, &q);
+        fp_padd(&sum, &a, &b);
+        if (!fp_affine(xb, NULL, &sum)) return 0;
+        uint64_t x[4];
+        fp_from_bytes(x, xb); fn_reduce(x);
+        return memcmp(x, r, 32) == 0 ? 1 : 0;
+      }
     C
 
     ffi_func :rusp_p256_public, [:str, :long], :binstr
     ffi_func :rusp_p256_shared, [:str, :long, :str, :long], :binstr
+    ffi_func :rusp_p256_sign, [:str, :long, :str, :str], :binstr
+    ffi_func :rusp_p256_verify, [:str, :long, :str, :str], :long
 
     # The public point (65 bytes, uncompressed) of a 32-byte scalar, or nil
     # when the scalar is 0 or not below the group order.
@@ -249,6 +369,25 @@ module Rusp
         pub = P256.public_key(priv)
         return [priv, pub] unless pub.nil?
       end
+    end
+
+    # ECDSA P-256 / SHA-256 signature of message, as JWS ES256 lays it out:
+    # r || s, 32 bytes each (a fresh random nonce per signature).
+    #: (String, String) -> String
+    def self.sign(priv, message)
+      raise ArgumentError, "not a P-256 private key" if P256.public_key(priv).nil?
+      hash = Digest::SHA256.digest(message)
+      while true
+        sig = P256.rusp_p256_sign(priv, priv.bytesize, hash, SecureRandom.random_bytes(32)).b
+        return sig if sig.bytesize == 64
+      end
+    end
+
+    # Is sig (r || s) pub's ECDSA P-256 / SHA-256 signature of message?
+    #: (String, String, String) -> bool
+    def self.verify(pub, message, sig)
+      return false unless sig.bytesize == 64
+      P256.rusp_p256_verify(pub, pub.bytesize, Digest::SHA256.digest(message), sig) == 1
     end
 
     # The shared secret (the x coordinate, 32 bytes) with a peer's
