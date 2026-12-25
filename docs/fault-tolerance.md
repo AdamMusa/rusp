@@ -301,6 +301,7 @@ run.
 | an error that escapes a worker's event loop, or `Rusp.crash!` | that worker's connections | let it crash: the worker logs the error with its backtrace and exits (status 70); the tree forks a fresh worker from the master, whose state is pristine because the master never serves (`RUSP_LOOP_RESTART=1` restarts the loop in place instead, for setups that cannot afford a fork) |
 | a worker whose loop stops turning (a request stuck in a long computation or a blocking call) | that worker's connections | every worker stores a heartbeat on the supervision board at each housekeeping tick of its loop (every 100 ms); one older than `RUSP_WORKER_STALL_MS` (default 10 s; it must exceed the longest request the app runs in its loop; 0: off) is killed with SIGKILL and replaced, the stall logged and counted as a crash |
 | an exception that escapes one connection's handling | that connection (closed) | the loop carries on; it counts in the worker's error budget |
+| a worker that keeps failing (more than `RUSP_WORKER_ERROR_BUDGET` errors -- requests' 500s, escaped exceptions -- within `RUSP_WORKER_ERROR_WINDOW_S`; defaults 50 in 10 s) | nothing: it is assumed poisoned and retires gracefully (stops accepting, finishes its in-flight requests) | a fresh worker replaces it at once; a retirement is not counted as a crash (the group's restart intensity still escalates crash loops) |
 | an exception in a request | that request (500) | the event loop carries on |
 | the job runner | the job it was running, which is retried (jobs left `running` go back to `ready` when the runner restarts); a scheduler tick missed while it is down is skipped | jobs are durable in the database: workers keep enqueueing; the tree restarts the runner |
 | an app child | that child's work in progress | its group's strategy: alone (one-for-one) or with its dependents; nothing outside its group is touched |
@@ -348,6 +349,7 @@ events, with handlers running in the master:
 | `RUSP_MAX_RESTARTS_WITHIN_S` | 10 | ... within this many seconds |
 | `RUSP_GROUP_COOLDOWN_S` | 10 | how long a failed group's crashed children stay down |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file for `bin/<app> supervisor` (`""`: none) |
+| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | 50, 10 | errors a worker may log within the window before it is retired and replaced (0: off) |
 | `RUSP_WORKER_STALL_MS` | 10000 | a worker whose loop has not ticked for this long is killed and replaced (0: off) |
 | `RUSP_LOOP_RESTART=1` | (off) | restart a crashed event loop inside its worker instead of replacing the worker |
 | `RUSP_CHECKPOINTER=process` | (in the master) | run the WAL checkpointer in a child of its own |

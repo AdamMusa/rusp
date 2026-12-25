@@ -193,6 +193,32 @@ class SupervisionTest < Minitest::Test
     5.times { assert_equal "200", get(port, "/pid").code }
   end
 
+  def test_a_worker_past_its_error_budget_is_retired_and_replaced
+    _pid, dir, port = start("budget", BASE + 15, "RUSP_WORKER_ERROR_BUDGET" => "5", "RUSP_ELASTIC" => "0")
+    before = [running(dir, "worker.0"), running(dir, "worker.1")]
+    codes = []
+    begin
+      Net::HTTP.start("127.0.0.1", port) { |h| 8.times { codes << h.request(Net::HTTP::Get.new("/boom")).code } }
+    rescue StandardError
+      nil
+    end
+    assert_equal ["500"] * codes.size, codes, "each failing request is still its own 500"
+    # (two workers: the errors may land on either; one of them passes 5)
+    10.times do
+      begin
+        get(port, "/boom")
+      rescue StandardError
+        nil
+      end
+    end
+    wait_for(dir, "a retirement") { log(dir).match?(/worker (\d) retiring: \d+ errors within 10s \(RUSP_WORKER_ERROR_BUDGET=5\): assumed poisoned/) }
+    n = log(dir)[/worker (\d) retiring/, 1]
+    wait_for(dir, "its replacement") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
+    assert_match(/worker #{n} \(pid \d+\) retired \(error budget\); replacing it/, log(dir))
+    assert_equal 0, tree(dir)["worker.#{n}"][:restarts], "a retirement is not a crash"
+    assert_equal "running", group(dir, "web")[:status]
+  end
+
   def test_restart_policies
     _pid, dir, = start("policy", BASE + 1, "SV_SET" => "policy")
     keeper = running(dir, "keeper")

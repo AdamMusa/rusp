@@ -41,6 +41,11 @@ class PagesController < ApplicationController
     render plain: "late"
   end
 
+  # A request that fails (500).
+  def boom
+    raise ArgumentError, "boom"
+  end
+
   def items
     render plain: Item.count.to_s
   end

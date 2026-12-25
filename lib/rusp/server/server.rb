@@ -337,6 +337,14 @@ module Rusp
       # This worker's heartbeat on the supervision board (a store per tick):
       # the master kills a worker whose loop stopped turning.
       @sv_slot = $rusp_sv_base != 0 && config.workers > 0 && slot >= 0 && slot < config.workers ? slot : -1
+      # The error budget: more than RUSP_WORKER_ERROR_BUDGET errors logged
+      # (requests' 500s, escaped exceptions) within RUSP_WORKER_ERROR_WINDOW_S
+      # and this worker is assumed poisoned: it retires gracefully and a
+      # fresh fork replaces it. Checked once a second, never per request.
+      @err_budget = @sv_slot >= 0 ? config.env_i("RUSP_WORKER_ERROR_BUDGET", 50) : 0
+      @err_window = config.env_i("RUSP_WORKER_ERROR_WINDOW_S", 10) * 1000
+      @err_base = 0
+      @err_until = 0
       @next_tick = 0
       @next_sweep = 0
       # Housekeeping walks a slice of the connection table per tick, so
@@ -1106,6 +1114,7 @@ module Rusp
           @release_step = 0
           Native.rusp_malloc_release
         end
+        budget_check(now) if @err_budget > 0 && @accepting
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
@@ -1230,6 +1239,31 @@ module Rusp
       # idle too long, or a head still incomplete long after it began
       idle > @cfg.header_timeout_ms ||
         (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+    end
+
+    # More errors than the budget in the window: retire and be replaced.
+    def budget_check(now)
+      if now >= @err_until
+        @err_until = now + @err_window
+        @err_base = $rusp_errors
+        return
+      end
+      n = $rusp_errors - @err_base
+      return if n <= @err_budget
+      replace_self(now, Memory::POISONED_STATUS,
+                   "#{n} errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
+    end
+
+    # Retires this worker to be replaced by a fresh fork: it stops accepting,
+    # finishes its in-flight requests (within RUSP_SHUTDOWN_GRACE_MS) and
+    # exits with `status`.
+    def replace_self(now, status, why)
+      Rusp.log("worker #{$rusp_hub_slot} retiring: #{why}; a fresh worker replaces it")
+      $rusp_exit_status = status
+      @accepting = false
+      el_leave if @el
+      watch_listeners(4)
+      @drain_deadline = now + @cfg.shutdown_grace_ms
     end
 
     # Quiet, no connection, and grown past its start: stop accepting and let
@@ -2514,6 +2548,13 @@ module Rusp
             if status.exitstatus == Memory::RECYCLE_STATUS
               s.exit_reason = "recycled"
               spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
+              next
+            end
+            if status.exitstatus == Memory::POISONED_STATUS
+              # past its error budget: replaced at once, not a crash
+              s.exit_reason = "retired: error budget"
+              Rusp.log("#{s.log_name} (pid #{pid}) retired (error budget); replacing it")
+              spawn(idx)
               next
             end
           end

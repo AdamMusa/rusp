@@ -140,6 +140,9 @@ module Rusp
     # Rusp.crash!): the supervisor forks a fresh one (a crash: it counts in
     # the web group's restart intensity).
     CRASH_STATUS = 70
+    # ...and one retired for its error budget (RUSP_WORKER_ERROR_BUDGET:
+    # assumed poisoned); replaced at once, not counted as a crash.
+    POISONED_STATUS = 71
 
     # Load (permille of a core, elastic.rb) of an accepting worker past
     # which the supervisor keeps a spare worker started (on-demand workers).
