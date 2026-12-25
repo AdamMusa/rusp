@@ -461,6 +461,23 @@ instructions each, and with 64 in flight 201k against 282k at 31% more:
 each worker's pass sees fewer of the broadcasts, so fewer of them are
 joined into one write per socket.
 
+Two follow-ups. A worker that started to drain (recycling sets its
+deadline to now) used to take a hand-off that reached it in that pass,
+answer the handshake, and close the socket a moment later with the rest
+(one 1,000-subscriber cell failed on it: `close 1006 ... unexpected
+EOF`); a worker that is no longer accepting now leaves its inbox to its
+successor. And a coalescing window for the receiving workers (wait up to
+200 or 500 µs after a drain that found broadcasts, so the next pass
+joins more of them per socket) was measured and dropped: in the same
+rounds it moved the instructions per delivery by less than the noise
+(64 in flight: 2,391 without, 2,450 and 2,471 with; one worker 2,155) at
+load average 200-300. What is left of the cost is probably the kernel's:
+four workers writing to loopback sockets at once contend in it, as the
+eight-worker measurements of December 23 showed.
+`test/ws_placement_feature_test.rb` checks the even split, that no
+socket moves, that an oversized upgrade stays put and that the
+WebSocket workers are kept while sockets are open.
+
 ## What still loses, and why
 
 As of round 4 (2026-12-25):
