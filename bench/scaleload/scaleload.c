@@ -133,9 +133,18 @@ static void parse_srcs(const char *s) {
   free(d);
 }
 
-static void watch(int fd, int filt, int flags, void *ud) {
+/* Registers interest; 0 on success. Under memory pressure the kernel can
+ * refuse (ENOMEM): a socket it never reports would sit with its data
+ * unread (seen at 100k connections: Recv-Q full, client still waiting),
+ * so a refusal is retried for up to ~50 ms before giving up. */
+static int watch(int fd, int filt, int flags, void *ud) {
   struct kevent ev; EV_SET(&ev, fd, filt, flags, 0, 0, ud);
-  kevent(kq, &ev, 1, NULL, 0, NULL);
+  for (int i = 0; i < 50; i++) {
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) == 0) return 0;
+    if (errno != ENOMEM && errno != EAGAIN && errno != EINTR && errno != ENOBUFS) return -1;
+    usleep(1000);
+  }
+  return -1;
 }
 
 static void conn_free_bufs(conn_t *c) {
@@ -417,8 +426,10 @@ static int start_conn(conn_t *c) {
     return e == EADDRINUSE || e == EADDRNOTAVAIL ? -2 : -1;
   }
   c->fd = fd; c->state = S_CONNECTING; c->t0 = now_ns();
-  watch(fd, EVFILT_READ, EV_ADD, c);
-  watch(fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c);
+  if (watch(fd, EVFILT_READ, EV_ADD, c) < 0 || watch(fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c) < 0) {
+    c->fd = -1; c->state = S_DEAD; close(fd);
+    return -2; /* (tried again at once, up to 8 times, like a busy port) */
+  }
   return 0;
 }
 
