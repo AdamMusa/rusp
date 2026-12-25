@@ -1,7 +1,7 @@
-# Action Mailbox's SendGrid ingress: Inbound Parse, with "POST the raw,
+# The SendGrid mailbox ingress: Inbound Parse, with "POST the raw,
 # full MIME message" checked, POSTs multipart/form-data whose `email`
-# field is the message, to /rusp/mailbox/sendgrid/inbound_emails. As in
-# Rails, the URL carries HTTP Basic credentials
+# field is the message, to /rusp/mailbox/sendgrid/inbound_emails. The
+# URL carries HTTP Basic credentials
 # (https://actionmailbox:PASSWORD@host/rusp/mailbox/sendgrid/inbound_emails),
 # checked in constant time against RUSP_MAILBOX_PASSWORD.
 #

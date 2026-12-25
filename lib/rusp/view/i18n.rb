@@ -329,7 +329,7 @@ module Rusp
     false
   end
 
-  # Built-in English defaults (as rails-i18n's en.yml); an app's
+  # Built-in English defaults; an app's
   # config/locales override any of them.
   I18n.load_table({
     "en.date.formats.default" => "%Y-%m-%d", "en.date.formats.short" => "%b %-d", "en.date.formats.long" => "%B %-d, %Y",
@@ -388,7 +388,7 @@ module Rusp
   })
 end
 
-# Rails-style top-level entry point: I18n.t, I18n.l, I18n.locale.
+# The top-level entry point: I18n.t, I18n.l, I18n.locale.
 module I18n
   def self.t(key, **opts);          Rusp::I18n.t(key, **opts); end
   def self.translate(key, **opts);  Rusp::I18n.t(key, **opts); end

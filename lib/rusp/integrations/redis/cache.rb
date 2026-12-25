@@ -1,5 +1,4 @@
-# A cache shared by every process of every server, in Redis (Rails'
-# RedisCacheStore).
+# A cache shared by every process of every server, in Redis.
 #
 #   # config/app.rb
 #   Rusp.cache_store = :redis            # REDIS_URL (RUSP_CACHE_REDIS_URL for a separate server)
@@ -18,7 +17,7 @@
 # Redis drops expired entries itself (no sweeper). increment/decrement are
 # one EVAL each: atomic, and the expiry is set when the counter is created.
 #
-# Failures: like Rails' Redis store, reads and writes fail soft -- a Redis
+# Failures: reads and writes fail soft -- a Redis
 # that is down or slow makes `read` answer nil, `fetch` compute the value,
 # `write` and `delete` do nothing; the error is logged (at most once every
 # ten seconds). Counters (increment/decrement) raise Rusp::Redis::Error

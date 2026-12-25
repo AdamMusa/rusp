@@ -950,7 +950,7 @@ class HttpFeatureTest < Minitest::Test
     begin
       require "bcrypt"
       assert BCrypt::Password.new(digest) == "pw-bob", "the bcrypt gem accepts Rusp's hash"
-      # A hash made by the bcrypt gem (as Rails' has_secure_password stores it).
+      # A hash made by the bcrypt gem, as a password_digest column stores it.
       rails = BCrypt::Password.create("from-rails", cost: 4).to_s
       sqlite("UPDATE users SET password_digest = '#{rails}' WHERE id = #{u["id"]}")
       assert_equal "302", login("bob@example.com", "from-rails").last.code
@@ -1140,7 +1140,7 @@ class StreamingTest < Minitest::Test
     s.close
   end
 
-  # Rusp.cable_adapter :database (Solid Cable style): a second server on
+  # Rusp.cable_adapter :database: a second server on
   # the same database delivers what the first one broadcasts, and the
   # other way round.
   def test_broadcasts_cross_servers_through_the_database

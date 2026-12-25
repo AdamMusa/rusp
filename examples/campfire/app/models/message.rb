@@ -11,7 +11,7 @@ class Message < ApplicationRecord
     id.to_s
   end
 
-  # dom_id(message) is message_<client_message_id>, as Rails' to_key makes it.
+  # dom_id(message) is message_<client_message_id>, as the original app's to_key makes it.
   def dom_key
     "message_" + client_message_id.to_s
   end
@@ -100,7 +100,7 @@ class Message < ApplicationRecord
     m.nil? ? nil : Sound.find_by_name(m[1].to_s)
   end
 
-  # The users mentioned in the body (Action Text attachments of mentions).
+  # The users mentioned in the body (the rich text's mention attachments).
   def mentioned_user_ids
     RichTextRenderer.mentioned_user_ids(body_html)
   end

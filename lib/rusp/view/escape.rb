@@ -44,11 +44,10 @@ module Rusp
       #endif
 
       /* Bytes a JSON string literal escapes: quote, backslash, controls,
-         and -- so JSON is safe inside a <script> element or HTML, as
-         Rails' to_json -- < > & (as \\u003c \\u003e \\u0026) and the lead
+         and -- so JSON is safe inside a <script> element or HTML --
+         < > & (as \\u003c \\u003e \\u0026) and the lead
          byte of U+2028/U+2029 (0xE2; other characters it starts are copied). */
-      /* (an app can turn the < > & and U+2028/U+2029 escapes off, as Rails'
-         ActiveSupport.escape_html_entities_in_json = false:
+      /* (an app can turn the < > & and U+2028/U+2029 escapes off with
          Rusp::JSON.escape_html_entities = false; its JSON then holds those
          characters raw) */
       static int rusp_json_html_safe = 1;

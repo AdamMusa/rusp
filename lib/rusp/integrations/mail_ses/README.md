@@ -1,6 +1,6 @@
 # rusp-mail_ses: Amazon SES (API v2, SigV4)
 
-Amazon SES (API v2, SigV4) as a mail delivery method (Action Mailer's `delivery_method`).
+Amazon SES (API v2, SigV4) as a mail delivery method (`Rusp.mail_delivery`).
 
 ```ruby
 # config/app.rb

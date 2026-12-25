@@ -2,7 +2,7 @@
 
 The browser side of this app is Basecamp's [once-campfire](https://github.com/basecamp/once-campfire)
 (MIT, Copyright (c) 37signals, LLC): its stylesheets, images, sounds, Stimulus controllers,
-Turbo, Lexxy and Action Cable client, as `rails assets:precompile` (Propshaft + importmap) lays them
+Turbo, Lexxy and WebSocket client, as the original app's precompiled assets (with its importmap) lay them
 out at revision 90b3300 (the revision the shared verification seed is built from).
 `script/build_assets.rb` copies them into `public/assets/` and writes `app/helpers/asset_paths.rb`.
 

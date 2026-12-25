@@ -1,6 +1,6 @@
 # rusp-mail_resend: Resend
 
-Resend as a mail delivery method (Action Mailer's `delivery_method`).
+Resend as a mail delivery method (`Rusp.mail_delivery`).
 
 ```ruby
 # config/app.rb

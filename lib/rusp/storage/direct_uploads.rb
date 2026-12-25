@@ -1,4 +1,4 @@
-# Direct uploads (Active Storage's): the browser sends a file straight to
+# Direct uploads: the browser sends a file straight to
 # storage -- the S3 bucket, or the app's disk service -- instead of through
 # the form post, and the form carries only the blob's signed id.
 #
@@ -23,7 +23,7 @@
 # 3. The form is submitted with the signed id in place of the file.
 #
 # Upload tokens expire after 10 minutes. A blob nobody attaches stays
-# until purged, as in Rails.
+# until purged.
 module Rusp
   module DirectUploads
     PATH = "/rusp/storage/direct_uploads"
@@ -116,7 +116,7 @@ module Rusp
   end
 
   class Blob
-    # A tamper-proof reference for forms and APIs (Active Storage's signed_id).
+    # A tamper-proof reference for forms and APIs (the blob's signed id).
     #: () -> String
     def signed_id
       Blob.sign_id(@id)

@@ -1,6 +1,6 @@
-# Rusp::Cable -- WebSockets (RFC 6455) speaking the Action Cable protocol,
-# so any frontend can use the stock `@rails/actioncable` client (or ~40
-# lines of plain JS), whatever framework it is built with.
+# Rusp::Cable -- WebSockets (RFC 6455) speaking the actioncable-v1-json
+# subprotocol, so any frontend can use a stock client of that subprotocol
+# (or ~40 lines of plain JS), whatever it is built with.
 #
 #   Rusp.routes { cable "/cable" }
 #
@@ -663,7 +663,7 @@ module Rusp
       Base64.strict_encode64(Digest::SHA1.digest(key + WS_GUID))
     end
 
-    # The JSON envelope Action Cable clients expect for a broadcast.
+    # The JSON envelope cable clients expect for a broadcast.
     # `ident_json` is the identifier already JSON-escaped (cached per
     # subscription).
     def self.message_frame(ident_json, payload_json)
@@ -713,7 +713,7 @@ module Rusp
     if l
       # Broadcast while an HTTP request is being handled: held until its
       # response is on the wire (Rusp.deliver_deferred_broadcasts), so the
-      # client that caused it hears its own answer first, as with Rails.
+      # client that caused it hears its own answer first.
       if $rusp_defer_broadcasts
         $rusp_deferred_streams << s
         $rusp_deferred_payloads << payload
@@ -1097,7 +1097,7 @@ module Rusp
         return rusp_hub_rd;
       }
 
-      /* ---- the Action Cable scanner, in C (Rusp::CableScanner#message) ----
+      /* ---- the cable message scanner, in C (Rusp::CableScanner#message) ----
          The same grammar as CableScanner#message_rb, decision for decision;
          see there. Results go into `tok` (int64 slots): [0] identifier
          offset, [1] its length, [2] data fields, then 6 slots per field at
@@ -1366,7 +1366,7 @@ module Rusp
     ffi_func :rusp_ws_unmask, [:ptr, :long, :long, :long], :long
   end
 
-  # The Action Cable fast path: a small scanner over the unmasked frame in
+  # The cable fast path: a small scanner over the unmasked frame in
   # the read buffer that recognizes the common message shape
   #   {"command":"message","identifier":"...","data":"{\"action\":\"x\",...}"}
   # (keys in any order) without building the envelope: it finds the
