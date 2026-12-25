@@ -135,7 +135,7 @@ if SV_SET.include?("unique")
     Rusp.supervise nm, restart: :temporary do |child|
       r = Rusp.unique_task("once") do
         File.open(File.join(SV_DIR, "once-runs"), "a") { |f| f.puts child.name }
-        sleep 2
+        sleep 4 # (long enough for the test to see it on the dashboard)
       end
       child.log("once: #{r}")
       r = Rusp.unique_task("boom") do

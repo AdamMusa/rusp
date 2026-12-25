@@ -207,7 +207,7 @@ class SupervisionTest < Minitest::Test
     _pid, dir, port = start("stall", BASE + 14, "RUSP_WORKER_STALL_MS" => "1000")
     before = [running(dir, "worker.0"), running(dir, "worker.1")]
     t = Thread.new do
-      get(port, "/stall?ms=6000")
+      KeepAlive.new(port).get("/stall?ms=6000") # (no client retry: one stuck request)
     rescue StandardError
       :reset
     end
@@ -230,8 +230,9 @@ class SupervisionTest < Minitest::Test
       nil
     end
     assert_equal ["500"] * codes.size, codes, "each failing request is still its own 500"
-    # (two workers: the errors may land on either; one of them passes 5)
-    10.times do
+    # (two workers: the errors may land on either; one of them passes 5
+    # within one window)
+    30.times do
       begin
         get(port, "/boom")
       rescue StandardError
@@ -279,7 +280,7 @@ class SupervisionTest < Minitest::Test
         end
       end
     end
-    sleep 0.1
+    sleep 1.2 # (a worker that dies within a second of starting is restarted after a backoff)
     by_pid[victim].first.send_only("/crash") # a real segmentation fault in that worker's request
     load.join
     assert_equal 0, failures, "no request on the other worker failed"
