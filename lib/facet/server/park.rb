@@ -287,19 +287,7 @@ module Facet
       @park_sc_last = nil
       pr.scratch = sc
       req.facet_scratch = sc
-      app = @app
-      pr.gen = Enumerator.new do |y|
-        pr.yielder = y
-        $facet_defer_broadcasts = FACET_WEBSOCKETS
-        begin
-          pr.response = app.call(req)
-        rescue => e
-          Facet.log_error(e, "parked request")
-          pr.failed = true
-        end
-        $facet_defer_broadcasts = false
-        pr.done = true
-      end
+      park_spawn(pr)
       park_resume(pr)
       if pr.state == ParkedRequest::RUNNING
         @park_sc_last = sc # (free once process has written the response)
@@ -307,6 +295,27 @@ module Facet
       end
       c.parked = true
       @park_n += 1
+      nil
+    end
+
+    # The request's own stack. (Its own method: a block's captured locals
+    # are allocated when the method that holds the block is entered, and
+    # park_call is entered by every request of a parking app.)
+    #: (Facet::ParkedRequest) -> void
+    def park_spawn(pr)
+      app = @app
+      pr.gen = Enumerator.new do |y|
+        pr.yielder = y
+        $facet_defer_broadcasts = FACET_WEBSOCKETS
+        begin
+          pr.response = app.call(pr.req)
+        rescue => e
+          Facet.log_error(e, "parked request")
+          pr.failed = true
+        end
+        $facet_defer_broadcasts = false
+        pr.done = true
+      end
       nil
     end
 
