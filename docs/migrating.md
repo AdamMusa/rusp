@@ -48,7 +48,8 @@ or cache; `rusp` is the command, and `rusp task` runs `lib/tasks`. `rusp
 new` itself writes only the files a fresh app uses (the build reads them,
 the app runs them, or a developer needs them on day one): no empty folders
 (Rusp creates `log/`, `tmp/`, `storage/` and `db/` when it first writes
-there), no files that would only restate a default (`config/database.yml`,
+there), no files that would only restate a default (`config/database.yml`
+for SQLite,
 the environment files, `cable.yml`, `cache.yml`, `queue.yml` are read when
 an app writes them), and no base class before its first subclass (`rusp
 generate job` writes `application_job.rb`, `rusp generate mailer` writes
@@ -183,6 +184,10 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
 
 ## What to edit
 
+* **The database gem.** `sqlite3`, `pg`, `mysql2` and `trilogy` are C
+  extensions Spinel cannot compile; `rusp_sqlite`, `rusp_pg` and
+  `rusp_mysql` take their place (`rusp gems:check --fix` rewrites the line,
+  and adds the gem of an adapter config/database.yml uses).
 * **The Gemfile.** Keep only gems Spinel can compile into the binary;
   most of what an app's Gemfile lists is built into Rusp, and `rusp
   gems:check` names the built-in feature for each (database adapters,

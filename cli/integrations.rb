@@ -38,6 +38,9 @@ module RuspCLI
     Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    # an installed rusp (no gems/ beside it): the first-party gems the app's
+    # Gemfile can name come from RubyGems (gem install rusp_pg, cli/gems.rb)
+    gems_installed_first_party.each { |d| out << d } if !Dir.exist?(File.join(RUSP_HOME, "gems")) && File.exist?("Gemfile")
     out
   end
 

@@ -74,10 +74,10 @@ module RuspCLI
   # The gems whose job Rusp already does (docs/feature-matrix.md). Shown
   # for a refused gem (C extensions) and as a note for a pure-Ruby one.
   GEM_ALTERNATIVES = {
-    "pg" => "PostgreSQL is built in: `adapter: postgresql` in config/database.yml (Rusp's own wire-protocol client)",
-    "mysql2" => "MySQL is built in: `adapter: mysql2` in config/database.yml (Rusp's own client)",
-    "trilogy" => "MySQL is built in: `adapter: trilogy` / `mysql2` in config/database.yml",
-    "sqlite3" => "SQLite is built in (vendored, linked into every database app)",
+    "pg" => "add gem \"rusp_pg\": Rusp's PostgreSQL adapter (its own wire-protocol client), `adapter: postgresql` in config/database.yml",
+    "mysql2" => "add gem \"rusp_mysql\": Rusp's MySQL adapter (its own client), `adapter: mysql2` in config/database.yml",
+    "trilogy" => "add gem \"rusp_mysql\": Rusp's MySQL adapter (its own client), `adapter: trilogy` or `mysql2` in config/database.yml",
+    "sqlite3" => "add gem \"rusp_sqlite\": Rusp's SQLite adapter (the vendored SQLite, linked into the binary)",
     "activerecord" => "the data layer is built in: Rusp::Record (docs/data-layer.md)",
     "rails" => "Rusp is the framework itself",
     "railties" => "Rusp is the framework itself (the rusp command)",
@@ -176,6 +176,16 @@ module RuspCLI
   # the runtime's features): their `require` already resolves, so the
   # installed gem is not put on the -I path (it would shadow Spinel's).
   GEMS_SPINEL_PROVIDED = %w[english io-console io-nonblock io-wait net-http net-smtp net-protocol monitor socket stringio strscan json time]
+
+  # Rusp's database adapters as first-party gems: [adapter family of
+  # config/database.yml, gem]. Only the adapters an app's Gemfile names are
+  # compiled into its binary (RUSP_DB_ADAPTERS adds others for a build).
+  ADAPTER_GEMS = [["sqlite3", "rusp_sqlite"], ["postgresql", "rusp_pg"], ["mysql2", "rusp_mysql"]]
+
+  # The database driver gems an existing app's Gemfile names, and the Rusp
+  # gem that takes each one's place (`rusp gems:check --fix`, and the
+  # conversion of an existing app, rewrite the line).
+  DRIVER_GEMS = [["sqlite3", "rusp_sqlite"], ["pg", "rusp_pg"], ["mysql2", "rusp_mysql"], ["trilogy", "rusp_mysql"]]
 
   # Gems that are C extensions (C written against CRuby's C API): refused
   # by name even when no copy is installed here, with the built-in
@@ -570,6 +580,30 @@ module RuspCLI
       return it if it.name == n
     end
     integrations.find { |x| x.name == n }
+  end
+
+  # First-party gems installed with RubyGems (DIR/gems/rusp_<name>-<version>/
+  # with an integration.rusp): one directory per name, the copy whose version
+  # is Rusp's own, else the newest.
+  #: () -> Array[String]
+  def self.gems_installed_first_party
+    best = [["", "", ""]].first(0) # [name, version, dir]
+    gems_rubygems_dirs.each do |gd|
+      Dir.glob(File.join(gd, "gems", "rusp_*-*", "integration.rusp")).sort.each do |f|
+        dir = File.dirname(f)
+        m = File.basename(dir).match(/\A(rusp_\w+)-(\d[\w.]*)\z/)
+        next if m.nil?
+        n = m[1].to_s
+        v = m[2].to_s
+        i = best.index { |b| b[0] == n }
+        if i.nil?
+          best << [n, v, dir]
+        elsif best[i][1] != RUSP_VERSION && (v == RUSP_VERSION || gems_vcmp(v, best[i][1].to_s) > 0)
+          best[i] = [n, v, dir]
+        end
+      end
+    end
+    best.map { |b| b[2].to_s }
   end
 
   # Its version: the gemspec's beside the manifest, else Rusp's own
@@ -1101,7 +1135,7 @@ module RuspCLI
       if !g.cext.empty?
         ok = false
         say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions, and Rusp loads nothing at run time."
-        say "           #{alt.empty? ? "No built-in Rusp alternative." : "Built in instead: " + alt}"
+        say "           #{alt.empty? ? "No built-in Rusp alternative." : "Instead: " + alt}"
         next
       end
       blocked = gems_blocked?(g)
@@ -1117,7 +1151,7 @@ module RuspCLI
       say "  #{status}  #{label}#{grp}#{via}: #{gems_where(g)} (#{g.files} file#{g.files == 1 ? "" : "s"} scanned#{verdict})#{counts}"
       say "           its dependency #{bad_dep.name} is refused" unless bad_dep.nil?
       if blocked && !alt.empty?
-        say "           built in instead: #{alt}"
+        say "           instead: #{alt}"
       elsif !alt.empty?
         say "           note: Rusp already does this job -- #{alt}"
       end
@@ -1387,7 +1421,7 @@ module RuspCLI
         alt = GEM_ALTERNATIVES[g.name].to_s
         say "  REFUSED  #{g.name} #{g.version}: #{gems_where(g)}"
         g.spinel.each { |r| say "           spinel   #{r}" }
-        say "           built in instead: #{alt}" unless alt.empty?
+        say "           instead: #{alt}" unless alt.empty?
       end
       if loose > 0
         say "           (#{loose} refusal#{loose == 1 ? "" : "s"} outside the gems' files: a gem can cause one in Rusp's lib or a Spinel package; `rusp gems:check` probes each gem alone)"
@@ -1403,7 +1437,13 @@ module RuspCLI
   def self.gems_check_command(args)
     root = Dir.pwd
     gemfile = File.join(root, "Gemfile")
-    die("no Gemfile here (see docs/tooling.md#gems)") unless File.exist?(gemfile)
+    gems_adapter_fix(root).each { |c| say "       fixed  #{c}" } if args.include?("--fix")
+    adapter_problems = gems_adapter_check(root)
+    unless File.exist?(gemfile)
+      die("no Gemfile here (see docs/tooling.md#gems)") if adapter_problems.empty?
+      adapter_problems.each { |pr| say "  ADAPTER  #{pr}" }
+      exit(1)
+    end
     decls = gems_parse_gemfile(File.read(gemfile), root)
     errors = [""].first(0)
     notes = [""].first(0)
@@ -1426,13 +1466,16 @@ module RuspCLI
     dev = decls.count { |d| !d.name.empty? && !d.groups.include?("default") }
     deps = found.count { |g| g.wanted_by != "Gemfile" }
     say "Gemfile: #{n} gem#{n == 1 ? "" : "s"}, #{deps} dependenc#{deps == 1 ? "y" : "ies"}#{dev > 0 ? "; #{dev} only in other groups (development, test): not compiled into the release binary" : ""}"
-    ok = gems_report(found, errors, notes, args.include?("--verbose") || args.include?("-v"))
+    gems_ok = gems_report(found, errors, notes, args.include?("--verbose") || args.include?("-v"))
+    adapter_problems.each { |pr| say "  ADAPTER  #{pr}" }
+    ok = gems_ok && adapter_problems.empty?
     used = File.exist?("config/routes.rb") ? integrations_used.map { |i| i.name + (gems_forced_integration?(i.name) ? " (Gemfile)" : "") } : $rusp_cli_forced_int.map { |n| n + " (Gemfile)" }
     say "Integrations compiled in: #{used.join(", ")} (`rusp integrations` lists them all)" unless used.empty?
     if ok
       say fast ? "No refusals found by the source scan (--fast: Spinel was not asked; a gem passes only when Spinel compiles it)." : "All gems compile with Spinel."
     else
-      say "Rusp supports a gem only if Spinel can compile it into the binary: the gems above are refused."
+      say "Rusp supports a gem only if Spinel can compile it into the binary: the gems above are refused." unless gems_ok
+      say "rusp gems:check --fix adds (or puts in place of a driver gem) the adapter gem lines." unless adapter_problems.empty?
       exit(1)
     end
   end
@@ -1565,6 +1608,146 @@ module RuspCLI
     return "" unless $rusp_cli_gem_tm
     ints = integrations_used(src).reject { |i| i.database == "yes" && !uses_db }
     gems_telemetry(Dir.pwd, $rusp_cli_gem_found, ints, src)
+  end
+
+  # ---- database adapters ----------------------------------------------------------
+
+  # The gem names of root's Gemfile (every group), "" when it has none.
+  #: (String) -> Array[String]
+  def self.gems_gemfile_names(root)
+    path = File.join(root, "Gemfile")
+    out = [""].first(0)
+    return out unless File.exist?(path)
+    gems_parse_gemfile(File.read(path), root).each { |d| out << d.name unless d.name.empty? || out.include?(d.name) }
+    out
+  end
+
+  # The adapter families the app's databases use: config/database.yml's
+  # `adapter:` lines (every environment and named database; an entry without
+  # one is SQLite, as is an app with models or migrations and no file).
+  #: (String) -> Array[String]
+  def self.gems_adapter_families(root)
+    out = [""].first(0)
+    yml = File.join(root, "config/database.yml")
+    if File.exist?(yml)
+      src = File.read(yml)
+      (src.scan(/^\s*adapter:\s*["']?([\w-]+)/) + src.scan(/^\s*url:\s*["']?([a-z][\w+-]*):\/\//)).each do |m|
+        f = db_adapter_family(m[0].to_s)
+        out << f unless out.include?(f)
+      end
+      out << "sqlite3" if out.empty?
+    elsif !Dir.glob(File.join(root, "app/models/**/*.rb")).empty? || !Dir.glob(File.join(root, "db/migrate/*.rb")).empty?
+      out << "sqlite3"
+    end
+    out
+  end
+
+  # The adapter gem of an adapter family ("" for none).
+  #: (String) -> String
+  def self.gems_adapter_gem(family)
+    ADAPTER_GEMS.each { |a| return a[1].to_s if a[0] == family }
+    ""
+  end
+
+  # database.yml (or the default SQLite) against the Gemfile: one line per
+  # adapter the app uses whose gem the Gemfile does not name, and per
+  # database driver gem (sqlite3, pg, mysql2, trilogy) whose line the Rusp
+  # adapter gem replaces. Empty when they agree. (`rusp check` calls it.)
+  #: (String) -> Array[String]
+  def self.gems_adapter_check(root)
+    problems = [""].first(0)
+    names = gems_gemfile_names(root)
+    gems_adapter_families(root).each do |f|
+      g = gems_adapter_gem(f)
+      next if g.empty? || names.include?(g)
+      where = File.exist?(File.join(root, "config/database.yml")) ? "config/database.yml uses #{f}" : "the app's database is SQLite (the default)"
+      problems << "#{where}, but the Gemfile has no gem \"#{g}\": add it (rusp gems:check --fix adds it)"
+    end
+    DRIVER_GEMS.each do |d|
+      next unless names.include?(d[0])
+      problems << "the Gemfile names #{d[0]}, a C extension Spinel cannot compile: gem \"#{d[1]}\" takes its place (rusp gems:check --fix replaces the line)"
+    end
+    problems
+  end
+
+  # Fixes what gems_adapter_check reports: replaces the driver gem lines with
+  # their Rusp adapter gem, adds the missing adapter gem lines (writing the
+  # Gemfile when there is none). Answers what it changed, one line each.
+  # (`rusp check --fix` calls it.)
+  #: (String) -> Array[String]
+  def self.gems_adapter_fix(root)
+    done = [""].first(0)
+    path = File.join(root, "Gemfile")
+    src = File.exist?(path) ? File.read(path) : ""
+    out = +""
+    src.each_line do |line|
+      m = line.match(/\A(\s*)gem\s*\(?\s*["']([\w-]+)["'][^\n]*?(\s*#.*)?$/)
+      repl = m.nil? ? nil : DRIVER_GEMS.find { |d| d[0] == m[2].to_s }
+      if repl.nil?
+        out << line
+      else
+        out << "#{m[1]}gem \"#{repl[1]}\"\n"
+        done << "Gemfile: gem \"#{repl[0]}\" -> gem \"#{repl[1]}\""
+      end
+    end
+    names = gems_parse_gemfile(out, root).map { |d| d.name }
+    gems_adapter_families(root).each do |f|
+      g = gems_adapter_gem(f)
+      next if g.empty? || names.include?(g)
+      out << "\n" unless out.empty? || out.end_with?("\n")
+      out << "gem \"#{g}\"\n"
+      names << g
+      done << "Gemfile: added gem \"#{g}\" (the #{f} adapter)"
+    end
+    File.write(path, out) unless done.empty?
+    done
+  end
+
+  $rusp_cli_new_database = "" # rusp new --database=...
+
+  # The adapter family `rusp new --database=NAME` asks for (SQLite by default).
+  #: () -> String
+  def self.gems_new_database_family
+    case $rusp_cli_new_database
+    when "", "sqlite", "sqlite3" then "sqlite3"
+    when "postgresql", "postgres", "pg" then "postgresql"
+    when "mysql", "mysql2", "trilogy", "mariadb" then "mysql2"
+    else die("rusp new --database=#{$rusp_cli_new_database}: sqlite3 (the default), postgresql or mysql")
+    end
+  end
+
+  # config/database.yml of a new PostgreSQL or MySQL app: the server from
+  # the environment (DATABASE_URL, when set, overrides every entry).
+  #: (String, String) -> String
+  def self.gems_database_yml(family, name)
+    pg = family == "postgresql"
+    v = pg ? "PG" : "MYSQL_"
+    db = underscore(name)
+    y = +"# The database of each environment; DATABASE_URL, when set, overrides it.\n"
+    y << "default: &default\n  adapter: #{pg ? "postgresql" : "mysql2"}\n"
+    y << "  host: <%= ENV.fetch(\"#{v}HOST\", \"127.0.0.1\") %>\n"
+    y << "  username: <%= ENV.fetch(\"#{pg ? "PGUSER" : "MYSQL_USER"}\", \"#{pg ? "postgres" : "root"}\") %>\n"
+    y << "  password: <%= ENV[\"#{pg ? "PGPASSWORD" : "MYSQL_PASSWORD"}\"] %>\n"
+    %w[development test production].each { |e| y << "\n#{e}:\n  <<: *default\n  database: #{db}_#{e}\n" }
+    y
+  end
+
+  # Is the adapter of family compiled into this build? When the Gemfile
+  # names its gem, or RUSP_DB_ADAPTERS does. A database.yml that uses it
+  # without either stops the build with the line to add; SQLite stays in
+  # the core for now, so for it a note is enough.
+  #: (String, Array[String]) -> bool
+  def self.gems_adapter_compiled?(family, db_adapters)
+    g = gems_adapter_gem(family)
+    return true if gems_gemfile_names(Dir.pwd).include?(g)
+    return true if ENV["RUSP_DB_ADAPTERS"].to_s.split(",").any? { |a| db_adapter_family(a.strip) == family }
+    return false unless db_adapters.include?(family)
+    if family == "sqlite3"
+      say "        note  the app's database is SQLite: add gem \"rusp_sqlite\" to the Gemfile (rusp gems:check --fix adds it)"
+      return true
+    end
+    die("config/database.yml uses #{family}, but the Gemfile has no gem \"#{g}\": add it (rusp gems:check --fix adds it)")
+    false
   end
 
   # ---- rusp build --report ------------------------------------------------------

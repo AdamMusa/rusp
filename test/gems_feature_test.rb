@@ -201,7 +201,7 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check")
     refute st.success?
     assert_match "REFUSED  bcrypt 3.9.9: a C extension -- its gemspec declares a C extension (ext/mri/extconf.rb)", out
-    assert_match "Built in instead: has_secure_password is built in", out
+    assert_match "Instead: has_secure_password is built in", out
     refute_match "probing", out # nothing to ask Spinel
     # json is Spinel's own library: no gem on the -I path, a note
     assert_match "json (Spinel): Spinel's own library", out
@@ -213,9 +213,9 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check", "--fast")
     refute st.success?
     assert_match "REFUSED  sqlite3: a C extension -- a C extension written against CRuby's C API", out
-    assert_match "Built in instead: SQLite is built in", out
+    assert_match "Instead: add gem \"rusp_sqlite\"", out
     assert_match "REFUSED  pg: a C extension", out
-    assert_match "Built in instead: PostgreSQL is built in", out
+    assert_match "Instead: add gem \"rusp_pg\"", out
     assert_match "REFUSED  mysql2: a C extension", out
     assert_match "REFUSED  trilogy: a C extension", out
     refute_match "gem install", out
@@ -224,8 +224,57 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "Gemfile"), "gem \"sqlite3\"\ngem \"pg\"\n")
     out, st = rusp(dir, "gems:check", "--fast", rubygems: true)
     refute st.success?
-    assert_match(/REFUSED  sqlite3 [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension)/, out)
-    assert_match(/REFUSED  pg [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension)/, out)
+    assert_match(/REFUSED  sqlite3 [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
+    assert_match(/REFUSED  pg [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
+  end
+
+  def test_the_gemfile_names_the_database_adapter
+    dir = app("adapters", "", [])
+    File.delete(File.join(dir, "Gemfile"))
+    gem_file(dir, "config/database.yml", "development:\n  adapter: postgresql\n  database: shop\ntest:\n  adapter: sqlite3\n  database: db/test.sqlite3\n")
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "ADAPTER  config/database.yml uses postgresql, but the Gemfile has no gem \"rusp_pg\"", out
+    assert_match "ADAPTER  config/database.yml uses sqlite3, but the Gemfile has no gem \"rusp_sqlite\"", out
+    out, st = rusp(dir, "gems:check", "--fast", "--fix")
+    assert st.success?, out
+    assert_match "fixed  Gemfile: added gem \"rusp_pg\" (the postgresql adapter)", out
+    assert_equal "gem \"rusp_pg\"\ngem \"rusp_sqlite\"\n", File.read(File.join(dir, "Gemfile"))
+    assert_match(/ok\s+rusp_pg [\d.]+: the integration `pg` \(gems\/rusp_pg\)/, out)
+    # a driver gem's line: refused, and --fix puts the adapter gem in its place
+    File.write(File.join(dir, "Gemfile"), "gem \"pg\", \"~> 1.5\" # the database\ngem \"sqlite3\"\n")
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "the Gemfile names pg, a C extension Spinel cannot compile: gem \"rusp_pg\" takes its place", out
+    out, st = rusp(dir, "gems:check", "--fast", "--fix")
+    assert st.success?, out
+    assert_equal "gem \"rusp_pg\"\ngem \"rusp_sqlite\"\n", File.read(File.join(dir, "Gemfile"))
+  end
+
+  def test_a_build_needs_the_adapter_gem_database_yml_uses
+    dir = app("adapterbuild", "gem \"rusp_sqlite\"\n", [])
+    gem_file(dir, "config/routes.rb", "Rusp.routes do\nend\n")
+    gem_file(dir, "app/models/note.rb", "class Note < ActiveRecord::Base\nend\n")
+    gem_file(dir, "config/database.yml", "production:\n  adapter: mysql2\n  database: shop\n")
+    out, st = rusp(dir, "build")
+    refute st.success?
+    assert_match "config/database.yml uses mysql2, but the Gemfile has no gem \"rusp_mysql\": add it", out
+    refute_match "compile  ", out
+  end
+
+  def test_new_apps_name_their_adapter_gem
+    out, st = rusp(WORK, "new", "pgshop", "--database=postgresql")
+    assert st.success?, out
+    pg = File.join(WORK, "pgshop")
+    assert_match "gem \"rusp_pg\"", File.read(File.join(pg, "Gemfile"))
+    assert_match "adapter: postgresql", File.read(File.join(pg, "config/database.yml"))
+    out, st = rusp(WORK, "new", "liteshop")
+    assert st.success?, out
+    lite = File.join(WORK, "liteshop")
+    assert_match "gem \"rusp_sqlite\"", File.read(File.join(lite, "Gemfile"))
+    refute File.exist?(File.join(lite, "config/database.yml")), "SQLite needs no database.yml"
+    out, = rusp(lite, "gems:check", "--fast")
+    assert_match(/ok\s+rusp_sqlite [\d.]+: the integration `sqlite`/, out)
   end
 
   def test_build_stops_on_a_refused_gem_before_compiling

@@ -585,6 +585,10 @@ module RuspCLI
     # (application_job.rb, application_mailer.rb, the mailer layouts,
     # lib/tasks/*.rake, config/environments/*.rb...) are left out.
     write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
+    # the database adapter gem (rusp new --database=postgresql|mysql; SQLite by default)
+    family = gems_new_database_family
+    write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n")
+    write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
     write("public/422.html", error_page(422, "The change you wanted was rejected", "Maybe you tried to change something you didn't have access to."))

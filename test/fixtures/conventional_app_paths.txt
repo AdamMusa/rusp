@@ -18,7 +18,7 @@
 .github/workflows/ci.yml	kept	runs rusp gems:check and rusp test on every push
 .rubocop.yml	left-out	configuration of a linter Rusp does not run
 .ruby-version	left-out	Spinel compiles the app; no interpreter version to pin
-Gemfile	left-out	empty in a fresh app; write one when the app needs a gem (rusp gems:check)
+Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database)
 README.md	kept	the commands a developer needs on day one
 Rakefile	replaced	rusp task NAME (and rusp tasks) runs lib/tasks/*.rake
 app/assets/images/.keep	left-out	empty folder; Rusp reads app/assets/images when it has files
@@ -53,7 +53,7 @@ config/bundler-audit.yml	left-out	configuration of a scanner Rusp does not run
 config/cable.yml	left-out	the defaults need no file; Rusp reads it when the app writes one
 config/ci.rb	left-out	the CI steps are the rusp commands of .github/workflows/ci.yml
 config/credentials.yml.enc	kept	the app's secret_key_base
-config/database.yml	left-out	the default (SQLite in db/) needs no file; Rusp reads it when the app writes one
+config/database.yml	left-out	SQLite in db/ needs no file (rusp new --database=postgresql|mysql writes one)
 config/environment.rb	left-out	rusp build loads the app in its own order
 config/environments/development.rb	left-out	would restate the defaults; Rusp reads the file when the app writes one
 config/environments/production.rb	left-out	would restate the defaults; Rusp reads the file when the app writes one

@@ -3946,10 +3946,12 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/view/vite").dump}\n" if vite_used?
     m << "require_relative #{File.join(lib, "rusp/controller/inertia").dump}\n" if inertia_used?
     if uses_db
-      # config/database.yml: the PostgreSQL / MySQL clients only when named
+      # the PostgreSQL / MySQL clients only when the Gemfile names their gem
+      # (rusp_pg, rusp_mysql; config/database.yml must agree: cli/gems.rb)
       db_adapters = compile_database_config
-      m << "require_relative #{File.join(lib, "rusp/record/adapters/postgresql").dump}\n" if db_adapters.include?("postgresql")
-      m << "require_relative #{File.join(lib, "rusp/record/adapters/mysql").dump}\n" if db_adapters.include?("mysql2")
+      m << "require_relative #{File.join(lib, "rusp/record/adapters/postgresql").dump}\n" if gems_adapter_compiled?("postgresql", db_adapters)
+      m << "require_relative #{File.join(lib, "rusp/record/adapters/mysql").dump}\n" if gems_adapter_compiled?("mysql2", db_adapters)
+      gems_adapter_compiled?("sqlite3", gems_adapter_families(root)) # (in the core for now: a note when rusp_sqlite is missing)
       m << "require_relative #{File.join(root, "build/database").dump}\n"
       m << "require_relative #{File.join(lib, "rusp/record/multi_db").dump}\n" unless $rusp_cli_named_dbs.empty?
     end
@@ -5692,7 +5694,7 @@ module RuspCLI
   # ---- help ------------------------------------------------------------------------------
 
   HELP = {
-    "new" => "rusp new NAME [--api]\n\nCreates an app: app/, config/, db/, public/, test/ (with a sample test),\na Dockerfile and .gitignore. --api makes a JSON backend (token auth, CORS,\nWebSockets, SPA fallback) for a separate JavaScript frontend.",
+    "new" => "rusp new NAME [--api] [--database=sqlite3|postgresql|mysql]\n\nCreates an app in the conventional layout with only the files a fresh app\nuses (a start page and its test, a Dockerfile, .gitignore). --api makes a JSON\nbackend (token auth, CORS, WebSockets, SPA fallback) for a separate JavaScript\nfrontend. --database picks the adapter gem of the Gemfile (rusp_sqlite, the\ndefault; rusp_pg or rusp_mysql, with a config/database.yml).",
     "generate" => "rusp generate KIND NAME [args]   (alias: g)\n\n" \
                   "  scaffold NAME field:type...   model, migration, controller, views, route, tests\n" \
                   "                                (test/models, test/controllers, test/system, test/fixtures)\n" \
@@ -6007,7 +6009,7 @@ module RuspCLI
       Rusp #{RUSP_VERSION} -- full-stack web apps compiled to one native binary by Spinel.
 
       Usage:
-        rusp new NAME [--api]                      create an app (--api: JSON backend for a JS frontend)
+        rusp new NAME [--api] [--database=DB]       create an app (--api: JSON backend; DB: sqlite3, postgresql, mysql)
         rusp generate KIND NAME ...                scaffold model controller api channel migration mailer job
         rusp generate admin [MODEL]                admin panel at /admin for your models (app/admin)
         rusp destroy KIND NAME                     undo a generator
@@ -6045,7 +6047,8 @@ module RuspCLI
     end
     case cmd
     when "new"
-      die("usage: rusp new NAME [--api]") if argv[1].nil?
+      die("usage: rusp new NAME [--api] [--database=sqlite3|postgresql|mysql]") if argv[1].nil?
+      $rusp_cli_new_database = argv.find { |a| a.start_with?("--database=") }.to_s.delete_prefix("--database=")
       if argv.include?("--api")
         new_api_app(argv[1].to_s)
       else

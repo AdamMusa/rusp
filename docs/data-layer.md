@@ -123,10 +123,23 @@ the YAML is not read at run time). ERB is limited to
 `<%= ENV["X"] %>`, `<%= ENV.fetch("X", "default") %>` and
 `<%= ENV.fetch("X") { "default" } %>`, looked up when the app starts;
 `<<: *default` merges and a multi-database entry's `primary` are read.
-The PostgreSQL and MySQL clients are compiled in only when an entry names
-them (or `RUSP_DB_ADAPTERS=postgresql,mysql2` at build time), so a SQLite
-app's binary is unchanged; a `DATABASE_URL` naming an adapter that is not
-compiled in fails at startup with that message.
+**The Gemfile names the adapters.** Each adapter is a first-party gem:
+`rusp_sqlite`, `rusp_pg` (PostgreSQL), `rusp_mysql` (MySQL, MariaDB);
+`rusp new` writes `gem "rusp_sqlite"`, and `rusp new APP
+--database=postgresql` (or `mysql`) writes `gem "rusp_pg"` (or
+`rusp_mysql`) and a `config/database.yml` for that server. Only the
+adapters the Gemfile names are compiled into the binary
+(`RUSP_DB_ADAPTERS=postgresql,mysql2` adds others for one build), so a
+SQLite app's binary has no PostgreSQL or MySQL client; a `DATABASE_URL`
+naming an adapter that is not compiled in fails at startup with that
+message. database.yml must agree with the Gemfile: an entry whose
+adapter's gem the Gemfile lacks stops `rusp build` with the line to add,
+and `rusp gems:check` lists it (`rusp gems:check --fix` adds the line, and
+puts `rusp_sqlite`, `rusp_pg` or `rusp_mysql` in place of a `sqlite3`,
+`pg`, `mysql2` or `trilogy` line: those gems are C extensions Spinel
+cannot compile). SQLite is still part of Rusp's core for now, so a SQLite
+app without `rusp_sqlite` builds, with a note; the adapters' code moves
+into their gem directories (`gems/rusp_*`) in a later release.
 
 `bin/app db:create` and `db:drop` create and drop the server's database;
 `db:migrate`, `db:rollback`, `db:migrate:redo`, `db:schema:dump` and

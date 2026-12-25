@@ -237,6 +237,7 @@ config/application.rb  routes.rb  importmap.rb       settings and boot code, rou
 config/credentials.yml.enc  master.key               (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
+Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql)
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
 
@@ -249,7 +250,7 @@ the app writes them: `config/environments/<env>.rb`,
 `config/initializers/*.rb`, `config/locales/*.yml`, `config/telemetry.rb`,
 `config/schedule.rb`, `config/database.yml`, `storage.yml`, `cable.yml`,
 `cache.yml`, `queue.yml`, `db/seeds.rb`, `test/test_helper.rb`,
-`test/application_system_test_case.rb`, `Gemfile`, `.env`.
+`test/application_system_test_case.rb`, `.env`.
 test/fixtures/conventional_app_paths.txt records every path of the
 conventional layout and what `rusp new` does with it.
 
@@ -537,6 +538,16 @@ end
 require "terminal-table"
 puts Rainbow("ready").green
 ```
+
+**Database adapters are gems.** `rusp_sqlite`, `rusp_pg` and
+`rusp_mysql` are first-party gems (integrations with a gemspec, versioned
+with Rusp): the Gemfile names the app's adapter and only the named ones
+are compiled in ([data-layer.md](data-layer.md#postgresql-and-mysql)).
+The database driver gems an existing app names (`sqlite3`, `pg`, `mysql2`,
+`trilogy`) are C extensions written against CRuby's C API and are refused;
+`rusp gems:check` also lists an adapter config/database.yml uses without
+its gem, and `rusp gems:check --fix` adds the gem line or puts it in place
+of the driver gem's.
 
 **Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
 version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,

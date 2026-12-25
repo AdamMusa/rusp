@@ -1,0 +1,10 @@
+# rusp_mysql: Rusp's MySQL adapter as a first-party gem. `gem "rusp_mysql"` in an app's
+# Gemfile compiles it in; config/database.yml selects it with `adapter: mysql2`
+# (rusp gems:check reports a database.yml adapter whose gem the Gemfile lacks,
+# and --fix adds the gem line).
+# The adapter's code is lib/rusp/record/adapters/mysql.rb (and mysql_rsa.rb), loaded through the `needs`
+# line below; it moves into this directory in a later release, with no change for the app.
+name mysql
+summary MySQL and MariaDB database adapter for Rusp (its own client)
+database yes
+needs record/adapters/mysql
