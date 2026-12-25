@@ -12,13 +12,6 @@ BIN="${FACET_CAMPFIRE_BIN:-$ROOT/examples/campfire/bin/campfire}"
 export CAMPFIRE_STORAGE_PATH="$DATA"
 export FACET_ENV=production
 export FACET_WORKERS="${FACET_WORKERS:-$BENCH_CPUS}"
-# Worker recycling (FACET_RECYCLE_MB, docs/performance-memory.md) replaces workers that
-# grew past 4 MB after 10 s "idle" -- here while under load, and the fresh forks leave
-# requests waiting 0.5-70 s with every worker in kevent (browser page loads time out).
-# Elastic handoff was off in the same investigation. Both off until that is fixed;
-# FACET_RECYCLE_MB=4 FACET_ELASTIC=1 to measure with them.
-export FACET_RECYCLE_MB="${FACET_RECYCLE_MB:-0}"
-export FACET_ELASTIC="${FACET_ELASTIC:-0}"
 export PORT="$PORT"
 export HOST="${FACET_HOST:-127.0.0.1}"
 cd "$DATA"
