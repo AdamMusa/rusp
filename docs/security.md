@@ -727,9 +727,11 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   0), so an entry was never invalidated (deleted messages and revoked
   access served on): `cache_page` now always misses there and in
   multi-database apps.
-* **Signed GlobalIDs** of GlobalID 1.0's form (`{"gid","purpose",
-  "expires_at"}`, a month by default in Rails) ignored `expires_at`: links
-  a Rails app sent before moving to Facet never expired. Honoured now.
+* **Signed GlobalIDs**: the hash form (`{"gid","purpose","expires_at"}`)
+  inside a purpose-bound message ignored its `expires_at`; honoured now.
+  (Defence in depth: Rails never wraps that form in a purpose envelope,
+  and the bare form is refused whenever a purpose is asked for, so no
+  token Rails issued was affected.)
 * **Range**: a number past 64 bits raised (Integer overflow: a 500 and an
   error log line per request); it now clamps (past any size).
 * **Examples**: Campfire served uploads inline with the uploader's

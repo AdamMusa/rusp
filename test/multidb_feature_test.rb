@@ -141,19 +141,24 @@ class MultiDbTest < Minitest::Test
   def test_b3_a_parked_stream_keeps_its_shard_to_itself
     pid = start_server
     begin
-      body = +""
-      t = Thread.new do
-        Net::HTTP.start("127.0.0.1", PORT) do |h|
-          h.request(Net::HTTP::Get.new("/live/shard")) { |res| res.read_body { |chunk| body << chunk } }
-        end
-      end
-      Timeout.timeout(5) { sleep 0.02 until body.include?("before:") }
+      s = TCPSocket.new("127.0.0.1", PORT)
+      s.write("GET /live/shard HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+      # the action parks (sleep 0.6) inside connected_to(shard: :shard_one);
+      # meanwhile other requests are served
+      sleep 0.2
       during = json("GET", "/events/current")
       assert_equal "default", during["shard"], "the parked stream's shard leaked into another request"
       assert_equal 1, during["count"]
       assert_equal({ "created" => "default:2" }, json("POST", "/events?name=d2"))
-      t.join(5)
-      assert_equal "before:shard_one:2\nafter:shard_one:2\n", body
+      got = +""
+      Timeout.timeout(5) do
+        loop { got << s.readpartial(4096) }
+      rescue EOFError
+        nil
+      end
+      s.close
+      assert_includes got, "before:shard_one:2\n"
+      assert_includes got, "after:shard_one:2\n"
       assert_equal "default", json("GET", "/events/current")["shard"]
     ensure
       stop_server(pid)

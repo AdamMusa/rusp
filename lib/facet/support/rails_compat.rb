@@ -274,10 +274,10 @@ module Facet
       end
       if v.is_a?(Hash) # GlobalID 0.x/1.0: {"gid":..,"purpose":..,"expires_at":..}
         return nil unless v["purpose"].to_s == purpose
-        # (signed by Rails with a month's expiry by default: honoured, or
-        # links sent before the move to Facet would never expire)
+        # (its own expiry, honoured too)
         exp = v["expires_at"]
-        return nil if !exp.nil? && exp.to_s <= RailsCompat.now_iso
+        es = exp.nil? ? "" : exp.to_s
+        return nil if !es.empty? && es != "null" && es <= RailsCompat.now_iso
         return RailsCompat.parse_gid(v["gid"].to_s)
       end
       v.is_a?(String) ? RailsCompat.parse_gid(v) : nil
