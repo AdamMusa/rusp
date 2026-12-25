@@ -379,6 +379,37 @@ module Rusp
     end
   end
 
+  # config/application.rb:
+  #
+  #   module Blog
+  #     class Application < Rusp::Application
+  #       config.time_zone = "UTC"     # shared by every environment
+  #     end
+  #   end
+  #
+  # `rusp build` moves the class body's `config.*` lines into the boot
+  # prelude, ahead of config/environments/<env>.rb (which can override
+  # them); the class itself is then empty. Code that runs later can still
+  # reach the settings object as Rusp::Application.config.
+  class Application
+    $rusp_app_config = nil
+
+    def self.config
+      c = $rusp_app_config
+      return c if c
+      c = Configuration.new("config/application.rb")
+      $rusp_app_config = c
+      c
+    end
+
+    def self.configure
+      c = Application.config
+      yield c
+      c.commit_hosts
+      nil
+    end
+  end
+
   # Rusp.configure do |config| ... end (config/environments/<env>.rb)
   def self.configure
     c = Configuration.new("config/environments/#{Rusp.env.name}.rb")
