@@ -1,0 +1,305 @@
+# Rusp: a Rails-flavoured web framework that Spinel compiles to one
+# native executable. See README.md.
+require_relative "rusp/crypto/base64"
+require_relative "rusp/crypto/digest"
+require_relative "rusp/crypto/secure_random"
+require_relative "rusp/support/json"
+require_relative "rusp/support/rails_compat"
+require_relative "rusp/server/native"
+require_relative "rusp/server/memory" # the runtime's memory defaults, footprint reading
+require_relative "rusp/server/params"
+require_relative "rusp/controller/uploads"
+require_relative "rusp/crypto/aes_gcm"
+require_relative "rusp/server/request"
+require_relative "rusp/server/response"
+require_relative "rusp/routing/router"
+require_relative "rusp/controller/controller"
+require_relative "rusp/controller/web"
+require_relative "rusp/view/form_builder"
+require_relative "rusp/cable/cable"
+require_relative "rusp/controller/api"
+require_relative "rusp/controller/middleware"
+require_relative "rusp/controller/app"
+require_relative "rusp/server/server"
+require_relative "rusp/support/logging"
+require_relative "rusp/support/maintenance"
+require_relative "rusp/routing/redirect_controller"
+require_relative "rusp/view/i18n"
+require_relative "rusp/view/helpers"
+require_relative "rusp/view/turbo"
+require_relative "rusp/view/live"
+require_relative "rusp/telemetry/telemetry" # telemetry: events, metrics, traces (off unless enabled)
+
+# Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb,
+# Ruby over OS APIs, no Spinel packages); application code reaches them
+# under the names it knows.
+JSON = Rusp::JSON
+Base64 = Rusp::Base64
+Digest = Rusp::Digest
+SecureRandom = Rusp::SecureRandom
+
+$rusp_stopping = false
+$rusp_jobs_waiting = false
+$rusp_reload = false
+$rusp_hub_fd = -1
+$rusp_loop = nil
+
+module Rusp
+  VERSION = "0.1.0"
+  APP = App.new
+  CONFIG = Config.new
+
+  # Rusp.routes do
+  #   root "pages#home"
+  #   resources :posts
+  # end
+  def self.routes(&block)
+    APP.router.draw(&block)
+  end
+
+  # config/app.rb: Rusp.storage_service :s3 (or :disk) compiles the S3
+  # service in (rusp/storage/s3) and makes it the default;
+  # RUSP_STORAGE_SERVICE overrides it at run time.
+  def self.storage_service(name)
+    $rusp_storage_service = name.to_s
+  end
+
+  def self.app
+    APP
+  end
+
+  def self.config
+    CONFIG
+  end
+
+  # TERM or INT arrived (see Native.rusp_signals_install), or the
+  # program asked ($rusp_stopping).
+  def self.stopping?
+    $rusp_stopping || Native.rusp_sig_stop != 0
+  end
+
+  # HUP arrived: the supervisor re-executes itself (zero-downtime reload).
+  def self.reload_requested?
+    $rusp_reload || Native.rusp_sig_reload != 0
+  end
+
+  def self.reload_done
+    $rusp_reload = false
+    Native.rusp_sig_reload_clear
+  end
+
+  def self.threaded?
+    false
+  end
+
+  # Shared-state lock. A no-op in the default single-threaded workers;
+  # rusp/threads replaces it with a real (reentrant) lock.
+  def self.synchronize
+    yield
+  end
+
+  # Whether the app has a database (rusp/record is compiled in): only then
+  # is there anything to set up in a child before the workers fork.
+  def self.database?
+    defined?(Rusp::DB) ? true : false
+  end
+
+  # Extension points: rusp/record and rusp/jobs redefine these.
+  def self.boot_database(migrate)
+    0
+  end
+
+  # Worker processes when RUSP_WORKERS is not set: one per core
+  # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
+  # spend part of each request waiting on their database socket).
+  def self.default_workers
+    Native.rusp_ncpu
+  end
+
+  def self.jobs_enabled?
+    false
+  end
+
+  # The job runner (rusp/jobs redefines these): start it with the
+  # workers? -- or only once a worker asks (jobs_runner_requested?).
+  # jobs_listen runs in the master before the database child;
+  # jobs_waiting? runs in that child; jobs_before_exec before a reload.
+  def self.jobs_runner_at_boot?
+    jobs_enabled?
+  end
+
+  def self.jobs_runner_requested?
+    false
+  end
+
+  def self.jobs_listen
+    nil
+  end
+
+  def self.jobs_waiting?
+    false
+  end
+
+  def self.jobs_before_exec(runner_started)
+    nil
+  end
+
+  # Called in the master before each fork (rusp/record closes its
+  # database connection, which a child must not inherit).
+  def self.before_fork
+    nil
+  end
+
+  # Called in the master on each turn of its supervision loop (every
+  # ~50 ms), with the monotonic clock in ms: periodic work that must not
+  # run on a worker's event loop (rusp/record checkpoints the SQLite WAL
+  # here).
+  def self.master_tick(now_ms)
+    nil
+  end
+
+  # Around each controller action (Controller#rusp_process): rusp/record
+  # gives a GET's reads one SQLite read transaction.
+  def self.request_begin(get)
+    nil
+  end
+
+  def self.request_done
+    nil
+  end
+
+  # Called in a worker or the job runner after it has drained, just before
+  # it exits (rusp/record closes its database connection, so SQLite
+  # checkpoints the WAL and the next process to open the file finds it
+  # clean instead of having to recover the wal-index).
+  def self.child_exiting
+    nil
+  end
+
+  def self.run_job_runner
+    nil
+  end
+
+  # In C (lib/rusp/server/native.rb): no Ruby `trap`, which would make Spinel
+  # copy every String passed to C.
+  def self.install_signal_handlers
+    Native.rusp_signals_install
+  end
+
+  # Leveled, optionally JSON (see rusp/logging).
+  def self.log(msg)
+    Logging.write(Logging::INFO, msg)
+  end
+
+  def self.log_error(e, context)
+    Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
+    bt = (e.backtrace || []).first(5).join("\n    ")
+    Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
+  end
+
+  # Boots the app and serves until SIGTERM/SIGINT.
+  #
+  #   RUSP_WORKERS=N   worker processes under a supervisor (default: one
+  #                     per core; 0 serves in this process, no supervisor)
+  #   RUSP_THREADS=N   event loops per worker (default 1; 0 = one per core)
+  #   RUSP_ENV=development  log every request, show exception details
+  #   PORT, HOST        where to listen (default 127.0.0.1:3000)
+  JOBS_WAITING_STATUS = 3
+
+  def self.boot_database_in_child(migrate)
+    pid = Process.fork do
+      code = 0
+      begin
+        boot_database(migrate)
+        code = JOBS_WAITING_STATUS if jobs_waiting? # queued jobs: start the job runner with the workers
+      rescue => e
+        log_error(e, "database setup")
+        code = 1
+      end
+      exit!(code)
+    end
+    _, st = Process.wait2(pid)
+    if !st.signaled? && st.exitstatus == JOBS_WAITING_STATUS
+      $rusp_jobs_waiting = true
+      return
+    end
+    return if st.success?
+    log("database setup failed (#{st.signaled? ? "signal #{st.termsig}" : "status #{st.exitstatus}"}); not starting")
+    exit(1)
+  end
+
+  def self.run(port: nil, host: nil)
+    cfg = CONFIG
+    # A single-loop worker needs one OS thread, not one per core: re-exec
+    # once with the Spinel runtime sized for that (it reads SPINEL_WORKERS
+    # at startup). This takes each worker from ~15 MB to ~6 MB resident.
+    if ENV["SPINEL_WORKERS"].nil? && cfg.threads == 1 && Rusp.threaded?
+      ENV["SPINEL_WORKERS"] = "1"
+      begin
+        exec([$0, $0], *ARGV) # argv form: no shell, so paths with spaces work
+      rescue SystemCallError
+        nil # could not re-exec (e.g. $0 not a path): run as we are
+      end
+    end
+    cfg.port = port unless port.nil?
+    cfg.host = host unless host.nil?
+    dev = ENV["RUSP_ENV"] == "development"
+    APP.log_requests = dev || ENV["RUSP_LOG"] == "1"
+    APP.show_exceptions = dev
+    APP.boot!
+    if !RUSP_WEBSOCKETS && APP.cable_enabled
+      # (rusp build found no `cable` route in the program's sources)
+      log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with RUSP_WEBSOCKETS=1 rusp build")
+      exit(1)
+    end
+    Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    if ARGV.include?("routes")
+      puts APP.routes_table
+      return
+    end
+    return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up
+    return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
+    if ARGV.include?("db:migrate")
+      n = boot_database(true)
+      puts "#{n} migration(s) applied"
+      return
+    end
+    # Pending migrations (and the job tables, search indexes) are set up
+    # once, before any worker forks -- in a short-lived child when there
+    # will be workers, so the master itself never opens SQLite. On macOS,
+    # the system SQLite initializes Apple's logging (os_signpost), which
+    # is not safe to inherit across fork(): children of a master that had
+    # opened a database crashed (SIGSEGV) on their own first open.
+    cfg.workers = Rusp.default_workers if cfg.workers < 0
+    migrate = ENV["RUSP_MIGRATE"] != "0"
+    if cfg.workers > 0
+      jobs_listen # before the queue is looked at: an enqueue after this wakes the master
+      # (no database: no child to fork and wait for before the socket opens)
+      boot_database_in_child(migrate) if database?
+    else
+      boot_database(migrate)
+    end
+    # After a SIGHUP reload the listening socket is inherited, not opened.
+    inherited = ENV["RUSP_LISTEN_FD"].to_s
+    ENV.delete("RUSP_LISTEN_FD")
+    lfd = inherited.empty? ? Native.rusp_listen(cfg.host, cfg.port, cfg.backlog) : inherited.to_i
+    if lfd < 0
+      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
+      exit(1)
+    end
+    extra_listeners(cfg, !inherited.empty?) # RUSP_PORTS (server.rb)
+    cfg.workers = Rusp.default_workers if cfg.workers < 0
+    cfg.threads = Native.rusp_ncpu if cfg.threads <= 0
+    threads = cfg.threads
+    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+        "(#{[cfg.workers, 1].max} worker(s) x #{threads} event loops, #{APP.router.routes.size} routes)")
+    $stdout.flush
+    install_signal_handlers
+    if cfg.workers <= 0
+      Server.new(APP, lfd, cfg).run
+    else
+      Supervisor.new(APP, lfd, cfg).run
+    end
+    log("shut down cleanly")
+  end
+end

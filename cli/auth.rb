@@ -1,13 +1,13 @@
 # Authentication generators (see docs/app-services.md, "Authentication"):
 #
-#   facet generate authentication     users, sessions, sign up/in/out, remember me,
+#   rusp generate authentication     users, sessions, sign up/in/out, remember me,
 #                                     email confirmation, password reset, TOTP
 #                                     two-factor with recovery codes, rate limits
-#   facet generate oauth github google   "Sign in with ..." (Facet::OAuth) on top of it
+#   rusp generate oauth github google   "Sign in with ..." (Rusp::OAuth) on top of it
 #
 # Everything is written into the app as ordinary code the developer owns
 # (Rails 8 / phx.gen.auth style), compiled like the rest of the app.
-module FacetCLI
+module RuspCLI
   AUTH_ROUTES = "  get \"/sign_up\", to: \"registrations#new\", as: \"sign_up\"\n" \
                 "  post \"/sign_up\", to: \"registrations#create\"\n" \
                 "  get \"/sign_in\", to: \"sessions#new\", as: \"sign_in\"\n" \
@@ -32,14 +32,14 @@ module FacetCLI
                 "  post \"/magic_links/:token\", to: \"magic_links#consume\"\n"
 
   def self.gen_authentication
-    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     if File.exist?("app/models/user.rb")
       say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
           "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns)"
     else
       v = migration_version
       write("db/migrate/#{v}_create_users.rb", <<~RUBY)
-        Facet.migration #{v}, "create users" do
+        Rusp.migration #{v}, "create users" do
           create_table :users do |t|
             t.string :email, null: false
             t.string :password_digest, null: false
@@ -58,7 +58,7 @@ module FacetCLI
     end
     v = migration_version
     write("db/migrate/#{v}_create_sessions.rb", <<~RUBY)
-      Facet.migration #{v}, "create sessions" do
+      Rusp.migration #{v}, "create sessions" do
         create_table :sessions do |t|
           t.references :user
           t.string :token, null: false
@@ -107,13 +107,13 @@ module FacetCLI
     say "\nAuthentication added: sign up, sign in (remember me, rate limited), email confirmation,\n" \
         "password reset and two-factor sign-in (/two_factor). Protect a controller with\n" \
         "`before_action :require_authentication` (or :require_confirmed_email); `current_user`\n" \
-        "works in actions and views. Set FACET_HOST in production (the host mailed links use).\n" \
-        "Run `facet build`."
+        "works in actions and views. Set RUSP_HOST in production (the host mailed links use).\n" \
+        "Run `rusp build`."
   end
 
   AUTH_USER_MODEL = <<~'RUBY'
     class User < ApplicationRecord
-      include Facet::SecurePassword
+      include Rusp::SecurePassword
       has_many :sessions, dependent: :destroy
       encrypts :otp_secret
 
@@ -218,11 +218,11 @@ module FacetCLI
         user = find_by(id: parts[0].to_i)
         return nil if user.nil?
         data = parts[0].to_s + "." + parts[1].to_s
-        Facet.secure_compare(parts[2].to_s, auth_token_mac(purpose, data, user.auth_token_binding(purpose))) ? user : nil
+        Rusp.secure_compare(parts[2].to_s, auth_token_mac(purpose, data, user.auth_token_binding(purpose))) ? user : nil
       end
 
       def self.auth_token_mac(purpose, data, binding)
-        Facet.hmac_sha256_hex(Facet.secret, purpose + "|" + data + "|" + binding)
+        Rusp.hmac_sha256_hex(Rusp.secret, purpose + "|" + data + "|" + binding)
       end
 
       private
@@ -245,7 +245,7 @@ module FacetCLI
   RUBY
 
   AUTH_CONCERN = <<~'RUBY'
-    # Included in ApplicationController by `facet generate authentication`.
+    # Included in ApplicationController by `rusp generate authentication`.
     #
     #   before_action :require_authentication            # signed in
     #   before_action :require_confirmed_email           # signed in, address confirmed
@@ -263,7 +263,7 @@ module FacetCLI
         token = raw.nil? ? "" : raw.dup.force_encoding(Encoding::UTF_8)
         s = token.empty? ? nil : Session.find_by(token: token)
         if s
-          born = Facet.to_utc_time(s.created_at)
+          born = Rusp.to_utc_time(s.created_at)
           if born && Time.now.to_i - born.to_i > SESSION_TTL
             s.destroy
             s = nil
@@ -348,10 +348,10 @@ module FacetCLI
         session.delete(:otp_remember)
       end
 
-      # Absolute URL for mailed links: FACET_HOST (set it in production, so a
+      # Absolute URL for mailed links: RUSP_HOST (set it in production, so a
       # forged Host header cannot redirect them), else this request's host.
       def auth_url(path)
-        h = ENV["FACET_HOST"].to_s
+        h = ENV["RUSP_HOST"].to_s
         return request.base_url + path if h.empty?
         (h.start_with?("http://") || h.start_with?("https://") ? h : "https://" + h) + path
       end
@@ -371,7 +371,7 @@ module FacetCLI
 
       def create
         user = User.find_by(email: params[:email].to_s.strip.downcase)
-        if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
+        if user ? user.authenticate(params[:password].to_s) : Rusp::BCrypt.dummy_verify(params[:password].to_s)
           remember = params[:remember_me].to_s == "1"
           if user.two_factor_enabled?
             start_two_factor_challenge(user, remember)
@@ -547,7 +547,7 @@ module FacetCLI
     #   GET    /two_factor/challenge     after the password, at sign in
     #   POST   /two_factor/challenge     the code (or a recovery code)
     class TwoFactorController < ApplicationController
-      ISSUER = "Facet"
+      ISSUER = "Rusp"
       before_action :require_authentication, except: [:challenge, :verify]
       rate_limit to: 10, within: 180, only: [:create, :verify, :destroy]
 
@@ -555,25 +555,25 @@ module FacetCLI
         @user = current_user
         unless @user.two_factor_enabled?
           if @user.otp_secret.to_s.empty?
-            @user.update_column(:otp_secret, Facet::TOTP.random_secret)
+            @user.update_column(:otp_secret, Rusp::TOTP.random_secret)
             @user.reload
           end
           @secret = @user.otp_secret.to_s
-          @uri = Facet::TOTP.provisioning_uri(@secret, @user.email.to_s, issuer: ISSUER)
-          @qr = Facet::QRCode.svg(@uri)
+          @uri = Rusp::TOTP.provisioning_uri(@secret, @user.email.to_s, issuer: ISSUER)
+          @qr = Rusp::QRCode.svg(@uri)
         end
-        @remaining = Facet::TOTP.remaining_codes(@user.otp_recovery_codes.to_s)
+        @remaining = Rusp::TOTP.remaining_codes(@user.otp_recovery_codes.to_s)
       end
 
       def create
         user = current_user
-        step = Facet::TOTP.verify(user.otp_secret.to_s, params[:code].to_s)
+        step = Rusp::TOTP.verify(user.otp_secret.to_s, params[:code].to_s)
         if step.nil?
           redirect_to "/two_factor", alert: "That code didn't match. Check your authenticator app's clock and try again."
           return
         end
-        @codes = Facet::TOTP.recovery_codes
-        user.update_columns(otp_required: true, otp_last_step: step, otp_recovery_codes: Facet::TOTP.digest_codes(@codes))
+        @codes = Rusp::TOTP.recovery_codes
+        user.update_columns(otp_required: true, otp_last_step: step, otp_recovery_codes: Rusp::TOTP.digest_codes(@codes))
         flash.now[:notice] = "Two-factor sign-in is on."
         render :recovery_codes
       end
@@ -584,8 +584,8 @@ module FacetCLI
           redirect_to "/two_factor"
           return
         end
-        @codes = Facet::TOTP.recovery_codes
-        user.update_column(:otp_recovery_codes, Facet::TOTP.digest_codes(@codes))
+        @codes = Rusp::TOTP.recovery_codes
+        user.update_column(:otp_recovery_codes, Rusp::TOTP.digest_codes(@codes))
         render :recovery_codes
       end
 
@@ -611,19 +611,19 @@ module FacetCLI
         end
         # Per account, whatever the address: the per-IP rate limit alone let
         # a botnet holding the password walk the million codes.
-        if Facet.throttled?("two_factor:#{user.id}", 10, 900)
+        if Rusp.throttled?("two_factor:#{user.id}", 10, 900)
           clear_two_factor_challenge
           redirect_to "/sign_in", alert: "Too many attempts. Try signing in again later."
           return
         end
         code = params[:code].to_s.strip
         ok = false
-        step = Facet::TOTP.verify(user.otp_secret.to_s, code, after: user.otp_last_step.to_i)
+        step = Rusp::TOTP.verify(user.otp_secret.to_s, code, after: user.otp_last_step.to_i)
         if step && user.consume_otp_step!(step)
           ok = true
         elsif step.nil?
           before = user.otp_recovery_codes.to_s
-          rest = Facet::TOTP.use_recovery_code(before, code)
+          rest = Rusp::TOTP.use_recovery_code(before, code)
           ok = true if rest && user.consume_recovery_codes!(before, rest)
         end
         if ok
@@ -640,7 +640,7 @@ module FacetCLI
   RUBY
 
   AUTH_MAILER = <<~'RUBY'
-    class AuthenticationMailer < Facet::Mailer
+    class AuthenticationMailer < Rusp::Mailer
       default from: "noreply@example.com"
 
       def password_reset(user, url)
@@ -770,7 +770,7 @@ module FacetCLI
   ERB
 
   AUTH_TEST = <<~'RUBY'
-    class AuthenticationTest < Facet::IntegrationTest
+    class AuthenticationTest < Rusp::IntegrationTest
       def sign_up(email = "ada@example.com")
         post "/sign_up", params: { user: { email: email, password: "password123", password_confirmation: "password123" } }
       end
@@ -803,15 +803,15 @@ module FacetCLI
     end
   RUBY
 
-  # facet generate oauth github [google gitlab microsoft NAME...]
+  # rusp generate oauth github [google gitlab microsoft NAME...]
   def self.gen_oauth(providers)
-    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
-    die("run `facet generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
-    die("usage: facet generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    die("run `rusp generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
+    die("usage: rusp generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
     unless File.exist?("app/models/identity.rb")
       v = migration_version
       write("db/migrate/#{v}_create_identities.rb", <<~RUBY)
-        Facet.migration #{v}, "create identities" do
+        Rusp.migration #{v}, "create identities" do
           create_table :identities do |t|
             t.references :user
             t.string :provider, null: false
@@ -840,7 +840,7 @@ module FacetCLI
       add_route("  get \"/auth/:provider\", to: \"oauth#start\", as: \"oauth\"\n" \
                 "  get \"/auth/:provider/callback\", to: \"oauth#callback\"\n")
       view = "app/views/sessions/new.html.erb"
-      if File.exist?(view) && !File.read(view).include?("Facet::OAuth")
+      if File.exist?(view) && !File.read(view).include?("Rusp::OAuth")
         File.write(view, File.read(view) + OAUTH_BUTTONS)
         say "      update  #{view} (sign-in buttons)"
       end
@@ -848,22 +848,22 @@ module FacetCLI
     cfg = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
     providers.each do |pr|
       name = underscore(pr)
-      next if cfg.include?("Facet::OAuth.provider :#{name},")
+      next if cfg.include?("Rusp::OAuth.provider :#{name},")
       up = name.upcase
-      cfg << "\n# Sign in with #{camelize(name)} (facet generate oauth): register the app at the provider with the\n" \
+      cfg << "\n# Sign in with #{camelize(name)} (rusp generate oauth): register the app at the provider with the\n" \
              "# callback URL https://YOUR-HOST/auth/#{name}/callback, then set #{up}_CLIENT_ID / #{up}_CLIENT_SECRET.\n" \
-             "Facet::OAuth.provider :#{name}, client_id: ENV[\"#{up}_CLIENT_ID\"].to_s, client_secret: ENV[\"#{up}_CLIENT_SECRET\"].to_s"
+             "Rusp::OAuth.provider :#{name}, client_id: ENV[\"#{up}_CLIENT_ID\"].to_s, client_secret: ENV[\"#{up}_CLIENT_SECRET\"].to_s"
       cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
               ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
               "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
-      say "      update  config/app.rb (Facet::OAuth.provider :#{name})"
+      say "      update  config/app.rb (Rusp::OAuth.provider :#{name})"
     end
     File.write("config/app.rb", cfg)
-    say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `facet build`."
+    say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `rusp build`."
   end
 
   OAUTH_CONTROLLER = <<~'RUBY'
-    # "Sign in with ..." (facet generate oauth). The provider's account is an
+    # "Sign in with ..." (rusp generate oauth). The provider's account is an
     # Identity of a user: found again on the next sign-in, linked to the
     # signed-in user, or to the user with the same address when the
     # provider says the address is verified, or a new user.
@@ -872,7 +872,7 @@ module FacetCLI
 
       def start
         provider = params[:provider].to_s
-        if Facet::OAuth.find(provider).nil?
+        if Rusp::OAuth.find(provider).nil?
           redirect_to "/sign_in", alert: "Unknown sign-in provider."
           return
         end
@@ -881,7 +881,7 @@ module FacetCLI
 
       def callback
         provider = params[:provider].to_s
-        prov = Facet::OAuth.find(provider)
+        prov = Rusp::OAuth.find(provider)
         if prov.nil?
           redirect_to "/sign_in", alert: "Unknown sign-in provider."
           return
@@ -889,10 +889,10 @@ module FacetCLI
         profile = nil
         begin
           profile = oauth_profile(provider, auth_url("/auth/#{provider}/callback"))
-        rescue Facet::OAuth::Error => e
+        rescue Rusp::OAuth::Error => e
           redirect_to "/sign_in", alert: e.message
           return
-        rescue Facet::HTTP::Error => e
+        rescue Rusp::HTTP::Error => e
           redirect_to "/sign_in", alert: "#{prov.label} could not be reached (#{e.message})."
           return
         end
@@ -950,7 +950,7 @@ module FacetCLI
 
   OAUTH_BUTTONS = <<~'ERB'
     <div class="oauth">
-      <% Facet::OAuth.providers.each do |p| %>
+      <% Rusp::OAuth.providers.each do |p| %>
         <p><%= link_to "Sign in with " + p.label, "/auth/" + p.name, class: "button" %></p>
       <% end %>
     </div>

@@ -1,5 +1,5 @@
 # WebSocket benchmark: the same Action Cable-protocol workload against
-# Facet, hand-written C, Go (gorilla/websocket), Rust (tokio-tungstenite),
+# Rusp, hand-written C, Go (gorilla/websocket), Rust (tokio-tungstenite),
 # Bun (built-in, uWebSockets), Node (ws) and Phoenix (Bandit + PubSub). Writes bench/ws_results.md.
 #
 #   bench/lock.sh run ruby bench/ws_run.rb
@@ -37,8 +37,8 @@ BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
-  { name: "Facet (Spinel)", port: (ENV["FACET_PORT"] || "7310").to_i, cmd: [File.expand_path(ENV["FACET_BIN"] || "build/wsbench", ROOT)],
-    env: { "PORT" => ENV["FACET_PORT"] || "7310" } },
+  { name: "Rusp (Spinel)", port: (ENV["RUSP_PORT"] || "7310").to_i, cmd: [File.expand_path(ENV["RUSP_BIN"] || "build/wsbench", ROOT)],
+    env: { "PORT" => ENV["RUSP_PORT"] || "7310" } },
   { name: "C (hand-written)", port: 7315, cmd: [File.join(BIN, "c-ws")] },
   { name: "Go (gorilla/websocket)", port: 7311, cmd: [File.join(BIN, "ws-go")] },
   { name: "Rust (tokio-tungstenite)", port: 7312, cmd: [File.join(BIN, "ws-rust")] },

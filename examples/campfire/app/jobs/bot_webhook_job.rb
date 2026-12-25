@@ -1,6 +1,6 @@
 # Bot::WebhookJob: POSTs the message to the bot's webhook; a text/plain or
 # text/html answer is posted back to the room as the bot.
-class BotWebhookJob < Facet::Job
+class BotWebhookJob < Rusp::Job
   def perform(args)
     bot = User.find_by(id: args["bot_id"].to_i)
     message = Message.find_by(id: args["message_id"].to_i)
@@ -16,15 +16,15 @@ class BotWebhookJob < Facet::Job
       "message" => { "id" => message.id.to_i, "body" => { "html" => message.body_html, "plain" => message.plain_text_body.gsub("@" + bot.name.to_s, "").strip },
                      "path" => "/rooms/" + room.id.to_s + "/@" + message.id.to_s }
     })
-    res = Facet::HTTP.post(hook.url.to_s, body: payload, headers: { "Content-Type" => "application/json" })
+    res = Rusp::HTTP.post(hook.url.to_s, body: payload, headers: { "Content-Type" => "application/json" })
     return unless res.status == 200
     ct = res.headers["content-type"].to_s
     return unless ct.start_with?("text/plain") || ct.start_with?("text/html")
     text = res.body.to_s
     return if text.strip.empty?
     reply = Message.post!(room, bot, text, "")
-    MessageBroadcasts.created(room, Facet::Controller.new.message_html(reply).to_s)
+    MessageBroadcasts.created(room, Rusp::Controller.new.message_html(reply).to_s)
   rescue StandardError => e
-    Facet.log("webhook #{args["bot_id"]}: #{e.message}")
+    Rusp.log("webhook #{args["bot_id"]}: #{e.message}")
   end
 end

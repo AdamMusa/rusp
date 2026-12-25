@@ -1,5 +1,5 @@
 # Black-box tests of the application services, against examples/services
-# (generated with `facet new services` + `facet generate authentication`):
+# (generated with `rusp new services` + `rusp generate authentication`):
 # authentication, policies and gates, events and listeners (sync and
 # queued), notifications (database, mail, broadcast), instrumentation,
 # queues/priorities/unique jobs/retries/discards/callbacks, the jobs
@@ -33,22 +33,22 @@ def services_stale?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) +
-         [File.join(ROOT, "bin/facet")]
+         [File.join(ROOT, "bin/rusp")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
 if services_stale?
-  facet = File.join(ROOT, "bin/facet")
-  unless File.exist?(facet)
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+  abort "rusp build failed" unless system(rusp, "build", chdir: APP_DIR, out: File::NULL)
 end
 
-PORT = (ENV["FACET_TEST_PORT"] || (8460 + rand(30))).to_i
+PORT = (ENV["RUSP_TEST_PORT"] || (8460 + rand(30))).to_i
 HOOK_PORT = PORT + 1
-DIR = Dir.mktmpdir("facet-services")
+DIR = Dir.mktmpdir("rusp-services")
 
 # The other end of outgoing webhooks: records every request; /flaky
 # answers 500 the first time.
@@ -83,16 +83,16 @@ module HookReceiver
   end
 end
 LOG = File.join(DIR, "server.log")
-# FACET_WORKER_SOCKETS=3: a worker with three WebSockets is full and the
+# RUSP_WORKER_SOCKETS=3: a worker with three WebSockets is full and the
 # next one accepts, so the presence test's sockets reach other workers
 # (elastic workers would otherwise keep this light load on one).
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "4", "FACET_WORKER_SOCKETS" => "3",
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "4", "RUSP_WORKER_SOCKETS" => "3",
                          "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
-                         "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
-                         "FACET_DEMO" => "1", "FACET_JOBS_DASHBOARD" => "1", "FACET_JOBS_PASSWORD" => "jobs-secret", "FACET_LOG_SQL" => "1",
-                         "FACET_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks,mailboxes",
-                         "FACET_MAILBOX_PASSWORD" => "relay-secret",
-                         "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}", "FACET_WEBHOOK_ALLOW_PRIVATE" => "1" },
+                         "RUSP_MAIL_DELIVERY" => "file", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
+                         "RUSP_DEMO" => "1", "RUSP_JOBS_DASHBOARD" => "1", "RUSP_JOBS_PASSWORD" => "jobs-secret", "RUSP_LOG_SQL" => "1",
+                         "RUSP_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks,mailboxes",
+                         "RUSP_MAILBOX_PASSWORD" => "relay-secret",
+                         "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}", "RUSP_WEBHOOK_ALLOW_PRIVATE" => "1" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -109,7 +109,7 @@ end
 
 def http(verb, path, body: nil, headers: {}, auth: true)
   r = Net::HTTP.const_get(verb.capitalize).new(path)
-  r.basic_auth("ops", "jobs-secret") if auth && path.start_with?("/facet/jobs")
+  r.basic_auth("ops", "jobs-secret") if auth && path.start_with?("/rusp/jobs")
   headers.each { |k, v| r[k] = v }
   if body
     r["Content-Type"] = "application/json"
@@ -127,7 +127,7 @@ def stats(post_id = 0)
 end
 
 def dashboard
-  JSON.parse(http("Get", "/facet/jobs").body)
+  JSON.parse(http("Get", "/rusp/jobs").body)
 end
 
 def wait_for(what, timeout = 10)
@@ -529,17 +529,17 @@ class ServicesTest < Minitest::Test
     j = d["failed"].find { |x| x["id"] == a }
     assert_equal "DoomedJob", j["class"]
     assert_match "broken on purpose", j["error"]
-    assert_equal "415", http("Post", "/facet/jobs/#{a}/retry").code, "JSON requests only"
-    # outside development the monitor needs FACET_JOBS_PASSWORD (it used to be open)
-    assert_equal "401", http("Get", "/facet/jobs", auth: false).code
-    assert_equal "401", http("Post", "/facet/jobs/#{b}/discard", body: {}, auth: false).code
-    assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{b}/discard"))
+    assert_equal "415", http("Post", "/rusp/jobs/#{a}/retry").code, "JSON requests only"
+    # outside development the monitor needs RUSP_JOBS_PASSWORD (it used to be open)
+    assert_equal "401", http("Get", "/rusp/jobs", auth: false).code
+    assert_equal "401", http("Post", "/rusp/jobs/#{b}/discard", body: {}, auth: false).code
+    assert_equal({ "ok" => true }, json("Post", "/rusp/jobs/#{b}/discard"))
     refute dashboard["failed"].any? { |x| x["id"] == b }
     json("Post", "/api/demo/jobs?kind=fix_doomed")
-    assert_equal({ "ok" => true }, json("Post", "/facet/jobs/#{a}/retry"))
+    assert_equal({ "ok" => true }, json("Post", "/rusp/jobs/#{a}/retry"))
     wait_for("retried job") { stats["runs"].any? { |r| r["name"] == "doomed:retried" } }
     refute dashboard["failed"].any? { |x| x["id"] == a }
-    assert_equal "404", http("Post", "/facet/jobs/999999/retry", body: {}).code
+    assert_equal "404", http("Post", "/rusp/jobs/999999/retry", body: {}).code
   end
 
   # ---- scheduler -------------------------------------------------------------------------
@@ -751,13 +751,13 @@ class ServicesTest < Minitest::Test
   def test_rich_text_editor_sanitized_storage_and_rendering
     b = Browser.new
     form = b.get("/articles/new").body
-    assert_match %r{<div class="facet-rich-text" data-facet-rich-text="article_content">}, form
-    assert_includes form, %(<div class="facet-rich-text-editor facet-content" contenteditable="true")
+    assert_match %r{<div class="rusp-rich-text" data-rusp-rich-text="article_content">}, form
+    assert_includes form, %(<div class="rusp-rich-text-editor rusp-content" contenteditable="true")
     assert_includes form, %(data-placeholder="Write something"><p>Start <strong>here</strong></p></div>)
     assert_match %r{<textarea id="article_content" name="article\[content\]" rows="8">&lt;p&gt;Start}, form
-    assert_match %r{<script src="/facet-rich-text-\h{16}\.js"}, form
-    assert_match %r{<link rel="stylesheet" href="/facet-rich-text-\h{16}\.css"}, form
-    assert_match(/contenteditable/, b.get(form[%r{/facet-rich-text-\h{16}\.js}]).body)
+    assert_match %r{<script src="/rusp-rich-text-\h{16}\.js"}, form
+    assert_match %r{<link rel="stylesheet" href="/rusp-rich-text-\h{16}\.css"}, form
+    assert_match(/contenteditable/, b.get(form[%r{/rusp-rich-text-\h{16}\.js}]).body)
     t = form[/name="authenticity_token" value="([^"]+)"/, 1]
     html = %(<h2>News</h2><p onclick="steal()">A <strong>bold</strong> <a href="javascript:alert(1)">trap</a> ) +
            %(and <a href="https://example.com">a link</a></p><script>alert(1)</script><blockquote>quoted</blockquote>)
@@ -769,7 +769,7 @@ class ServicesTest < Minitest::Test
     assert_includes stored, "<strong>bold</strong>"
     assert_includes stored, %(<a href="https://example.com">a link</a>)
     page = b.get(path).body
-    assert_includes page, %(<div class="facet-content"><h2>News</h2>)
+    assert_includes page, %(<div class="rusp-content"><h2>News</h2>)
     assert_includes page, "<blockquote>quoted</blockquote>"
     refute_includes page, "alert(1)</script>"
   end
@@ -777,7 +777,7 @@ class ServicesTest < Minitest::Test
   # ---- inbound email (Action Mailbox) -------------------------------------------------------
 
   def relay(raw, password: "relay-secret")
-    r = Net::HTTP::Post.new("/facet/mailbox/relay")
+    r = Net::HTTP::Post.new("/rusp/mailbox/relay")
     r.basic_auth("actionmailbox", password)
     r["Content-Type"] = "message/rfc822"
     r.body = raw
@@ -847,7 +847,7 @@ class ServicesTest < Minitest::Test
 
   # ---- webhooks and notification channels ------------------------------------------
 
-  def facet_signature_ok?(header, body, secret)
+  def rusp_signature_ok?(header, body, secret)
     t = header[/t=(\d+)/, 1]
     v = header[/v1=(\h+)/, 1]
     !t.nil? && v == OpenSSL::HMAC.hexdigest("SHA256", secret, "#{t}.#{body}")
@@ -863,8 +863,8 @@ class ServicesTest < Minitest::Test
     assert_equal "application/json", hook["headers"]["content-type"]
     assert_equal "acme", hook["headers"]["x-tenant"]
     assert_equal({ "event" => "hook.test", "text" => "ping", "user" => email }, JSON.parse(hook["body"]))
-    assert facet_signature_ok?(hook["headers"]["facet-signature"], hook["body"], "hook-secret"), "signed with the secret"
-    refute_nil hook["headers"]["facet-webhook-id"]
+    assert rusp_signature_ok?(hook["headers"]["rusp-signature"], hook["body"], "hook-secret"), "signed with the secret"
+    refute_nil hook["headers"]["rusp-webhook-id"]
     slack = wait_for("the slack message") { HookReceiver::REQUESTS.find { |q| q["path"] == "/slack" && q["body"].include?("ping") } }
     msg = JSON.parse(slack["body"])
     assert_equal "New: ping", msg["text"]
@@ -875,11 +875,11 @@ class ServicesTest < Minitest::Test
     json("Post", "/api/demo/webhook?path=/flaky")
     ok = wait_for("the retried delivery", 20) { HookReceiver::REQUESTS.select { |q| q["path"] == "/flaky" }.then { |l| l.size >= 2 ? l : nil } }
     assert_equal [500, 200], ok.first(2).map { |q| q["code"] }
-    assert_equal ok[0]["headers"]["facet-webhook-id"], ok[1]["headers"]["facet-webhook-id"], "the same delivery id on retries"
-    assert facet_signature_ok?(ok[1]["headers"]["facet-signature"], ok[1]["body"], "hook-secret")
+    assert_equal ok[0]["headers"]["rusp-webhook-id"], ok[1]["headers"]["rusp-webhook-id"], "the same delivery id on retries"
+    assert rusp_signature_ok?(ok[1]["headers"]["rusp-signature"], ok[1]["body"], "hook-secret")
   end
 
-  # Receiver URLs are often user input: without FACET_WEBHOOK_ALLOW_PRIVATE a
+  # Receiver URLs are often user input: without RUSP_WEBHOOK_ALLOW_PRIVATE a
   # delivery refuses loopback/private/metadata addresses (SSRF).
   def test_webhook_deliveries_refuse_private_addresses_by_default
     r = json("Post", "/api/demo/webhook_private")

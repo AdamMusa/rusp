@@ -40,13 +40,13 @@ class Users::AvatarsController < ApplicationController
   private
 
   def initials_svg(user)
-    color = COLORS[Facet::Gzip.crc32(user.id.to_s) % COLORS.size]
+    color = COLORS[Rusp::Gzip.crc32(user.id.to_s) % COLORS.size]
     initials = user.initials
     adjust = initials.length >= 3 ? "textLength=\"85%\" lengthAdjust=\"spacingAndGlyphs\"" : ""
     "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"\n  viewBox=\"0 0 512 512\" class=\"avatar\" aria-hidden=\"true\">\n" \
       "  <defs>\n    <clipPath id=\"porthole\">\n      <circle cx=\"50%\" cy=\"50%\" r=\"50%\" />\n    </clipPath>\n  </defs>\n\n  <g>\n" \
       "    <rect width=\"100%\" height=\"100%\" rx=\"50\" fill=\"" + color.to_s + "\" />\n\n    <text x=\"50%\" y=\"50%\" fill=\"#FFFFFF\"\n      text-anchor=\"middle\" dy=\"0.35em\"\n      " +
       adjust + "\n      font-family=\"-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif\"\n      font-size=\"230\"\n      font-weight=\"800\"\n      letter-spacing=\"-5\">\n      " +
-      Facet.escape_html(initials) + "\n    </text>\n  </g>\n</svg>\n"
+      Rusp.escape_html(initials) + "\n    </text>\n  </g>\n</svg>\n"
   end
 end

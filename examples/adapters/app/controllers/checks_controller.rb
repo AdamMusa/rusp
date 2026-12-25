@@ -2,7 +2,7 @@
 # renders what it observed as JSON.
 class ChecksController < ApplicationController
   def index
-    render json: { "adapter" => Facet::DB.adapter_name }
+    render json: { "adapter" => Rusp::DB.adapter_name }
   end
 
   def show

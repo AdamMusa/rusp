@@ -6,11 +6,11 @@
 # server's processes, kernel included: bench/bin/pidstat) hardly move.
 #
 #   bench/lock.sh run ruby bench/ws_rounds.rb                    # 3 rounds, every server
-#   ROUNDS=5 CELLS=echo,fan100 bench/lock.sh run ruby bench/ws_rounds.rb -only Facet,Bun
-#   FACETS="base=build/wsbench-base,new=build/wsbench,w4=build/wsbench FACET_WORKER_SOCKETS=16" \
-#     bench/lock.sh run ruby bench/ws_rounds.rb -only Facet
+#   ROUNDS=5 CELLS=echo,fan100 bench/lock.sh run ruby bench/ws_rounds.rb -only Rusp,Bun
+#   FACETS="base=build/wsbench-base,new=build/wsbench,w4=build/wsbench RUSP_WORKER_SOCKETS=16" \
+#     bench/lock.sh run ruby bench/ws_rounds.rb -only Rusp
 #
-# Facet listens on PORT_BASE (default 8900), each variant past the first on
+# Rusp listens on PORT_BASE (default 8900), each variant past the first on
 # PORT_BASE+10+i; every rival on its own fixed port (one server at a time).
 require "socket"
 require "timeout"
@@ -36,10 +36,10 @@ LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 
 # FACETS: comma-separated "name=binary[ VAR=value...]" (environment per variant).
-facets = (ENV["FACETS"] || "Facet=build/wsbench").split(",").each_with_index.map do |spec, i|
+facets = (ENV["FACETS"] || "Rusp=build/wsbench").split(",").each_with_index.map do |spec, i|
   kv, *vars = spec.split
   name, path = kv.split("=", 2)
-  name = "Facet #{name}" unless name.start_with?("Facet")
+  name = "Rusp #{name}" unless name.start_with?("Rusp")
   port = i.zero? ? PB : PB + 10 + i
   env = vars.to_h { |v| v.split("=", 2) }.merge("PORT" => port.to_s)
   { name: name, port: port, cmd: [File.expand_path(path, ROOT)], env: env }

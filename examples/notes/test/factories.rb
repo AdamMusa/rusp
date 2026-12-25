@@ -1,11 +1,11 @@
-# Factories for `facet test`: build(:note), create(:note, title: "x"),
+# Factories for `rusp test`: build(:note), create(:note, title: "x"),
 # create_list(:note, 3), attributes_for(:note).
-Facet.factory :note do
+Rusp.factory :note do
   title { |n| "Note #{n}" }
   body "Some text"
   pinned false
 end
 
-Facet.factory :pinned_note, class: "Note", parent: :note do
+Rusp.factory :pinned_note, class: "Note", parent: :note do
   pinned true
 end

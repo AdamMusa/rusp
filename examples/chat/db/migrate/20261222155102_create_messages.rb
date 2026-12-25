@@ -1,4 +1,4 @@
-Facet.migration 20261222155102, "create messages" do
+Rusp.migration 20261222155102, "create messages" do
   create_table :messages do |t|
     t.string :room
     t.text :body

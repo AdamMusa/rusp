@@ -5,13 +5,13 @@
 #   bench/build.sh c-ws page-c     # only these
 #
 #   bench/build.sh phoenix         # the four Phoenix releases (MIX_ENV=prod)
-#   bench/build.sh crud-facet      # the Facet CRUD app -> build/crud (needs bin/facet)
+#   bench/build.sh crud-rusp      # the Rusp CRUD app -> build/crud (needs bin/rusp)
 #
 # Needs: a C compiler, Go, Rust (cargo), npm (fetches the pinned Bun into
 # bench/bun-runtime), Elixir/Erlang with mix (fetches the pinned hex
 # packages of the Phoenix baselines), CRuby with the sqlite3 gem (seeds
-# bench/page and bench/crud). The Facet servers are built separately with
-# Spinel (see docs/benchmarks.md); `crud-facet` is a shortcut for one.
+# bench/page and bench/crud). The Rusp servers are built separately with
+# Spinel (see docs/benchmarks.md); `crud-rusp` is a shortcut for one.
 set -eu
 cd "$(dirname "$0")"
 BENCH=$(pwd)
@@ -55,10 +55,10 @@ for t in $all; do
     ws-node) (cd ws-node && npm ci --no-audit --no-fund --silent) ;;
     page-db) [ -f page/campfire.sqlite3 ] || ruby page/seed.rb ;;
     crud-db) [ -f crud/seed.sqlite3 ] || ruby crud/seed.rb ;;
-    crud-facet)
-      [ -x ../bin/facet ] || { echo "bin/facet missing: run cli/build.sh first" >&2; exit 1; }
-      (cd crud-facet && ../../bin/facet build)
-      mkdir -p ../build && rm -f ../build/crud && cp crud-facet/bin/crud-facet ../build/crud ;;
+    crud-rusp)
+      [ -x ../bin/rusp ] || { echo "bin/rusp missing: run cli/build.sh first" >&2; exit 1; }
+      (cd crud-rusp && ../../bin/rusp build)
+      mkdir -p ../build && rm -f ../build/crud && cp crud-rusp/bin/crud-rusp ../build/crud ;;
     *) echo "unknown target: $t" >&2; exit 2 ;;
   esac
 done
