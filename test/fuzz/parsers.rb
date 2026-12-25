@@ -7,7 +7,8 @@
 # reply parser, the TLS client's handshake message
 # parsers (ServerHello / HelloRetryRequest, TLS 1.2 ServerKeyExchange,
 # Certificate lists and the X.509 parser under them) and P-256 point
-# decoding and ECDH (C) -- plus the PostgreSQL and MySQL client
+# decoding and ECDH (C), incoming webhook signature headers and DER
+# ECDSA signatures and keys (the SendGrid ingress) -- plus the PostgreSQL and MySQL client
 # protocol readers, driven by fake servers (CRuby, below) that answer with
 # mutated protocol transcripts.
 #
@@ -31,7 +32,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp webhook pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -67,6 +68,13 @@ CORPUS = {
   ],
   "cookies" => [
     "a=1; b=2; _facet_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_facet_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
+  ],
+  "webhook" => [
+    "t=1700000000,v1=0c8670ed117751cc551a20e35839447075c42800ea3cf3e8a2fbda99cd1e6edd,v1=00,v0=ab",
+    "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+    "izHHT/+BTdk+hYqCeTleJqTG0no7sCTO4rIZEi9fnxs=",
+    ["3044022019a2cf20f40990f7affe4a2763627e42e97beac453b8551d4d183bed1f3d86e702206f64a2a3c6472f5700a21fa41b6cb7ce9470573d5729906f6457bece18250f97"].pack("H*"),
+    ["3059301306072a8648ce3d020106082a8648ce3d03010703420004962f09a11d6e07a3ebf7247375d24113ca6bf653340284d614385bae3c130ab3d198fb6164860c1b5e600e54c6bb5f17f2ac56a2099f8e1be50b35c34281efc2"].pack("H*")
   ],
   "cable" => [
     "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"ChatChannel\\\",\\\"room\\\":\\\"a\\\"}\",\"data\":\"{\\\"action\\\":\\\"speak\\\",\\\"body\\\":\\\"hi\\\",\\\"n\\\":5,\\\"t\\\":true,\\\"z\\\":null}\"}",
@@ -145,6 +153,8 @@ driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
   require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}
   require_relative #{File.join(ROOT, "lib/facet/net/redis").dump}
+  require_relative #{File.join(ROOT, "lib/facet/support/webhook_verify").dump}
+  require_relative #{File.join(ROOT, "lib/facet/net/x509").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -366,6 +376,23 @@ driver = <<~RUBY
     begin
       Facet::TLS.parse_certificates("\x0b".b + rest, true).size
     rescue Facet::TLS::Error, Facet::X509::Error
+  # Incoming webhook signatures (Stripe-Signature, X-Hub-Signature-256,
+  # generic HMAC headers) and the SendGrid ingress's ECDSA path: DER
+  # signatures and public keys straight from request headers.
+  $fz_sg_key = Facet::X509.public_key(Facet::X509.der(Base64.strict_decode64("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEli8JoR1uB6Pr9yRzddJBE8pr9lM0AoTWFDhbrjwTCrPRmPthZIYMG15gDlTGu18X8qxWogmfjhvlCzXDQoHvwg==")))
+
+  def fz_webhook(data)
+    h = data.dup.force_encoding(Encoding::UTF_8)
+    Facet::Webhook.stripe_valid?("body", h, "secret", now: 1_700_000_000)
+    Facet::Webhook.github_valid?("body", h, "secret")
+    Facet::Webhook.hmac_valid?("secret", "body", h, encoding: "base64")
+    Facet::Webhook.hmac_valid?("secret", "body", h, encoding: "base64url", algorithm: "sha512", prefix: "v1=")
+    Facet::Webhook.signed_payload_valid?("secret", "body", h, h, "sha1", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
+    Facet::X509.verify($fz_sg_key, Facet::X509::ECDSA, Facet::X509::SHA256, "1700000000body", data)
+    begin
+      k = Facet::X509.public_key(Facet::X509.der(data))
+      Facet::X509.verify(k, Facet::X509::ECDSA, Facet::X509::SHA256, "m", data) unless k.rsa?
+    rescue Facet::X509::Error
       nil
     end
   end
@@ -475,6 +502,7 @@ driver = <<~RUBY
         when "tls" then fz_tls(data)
         when "p256" then fz_p256(data)
         when "resp" then fz_resp(data)
+        when "webhook" then fz_webhook(data)
         end
       rescue StandardError => e
         fz_fail(target, data, e)
@@ -525,7 +553,8 @@ driver = <<~RUBY
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
     "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
     "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])},
-    "resp" => #{lit(CORPUS["resp"])}
+    "resp" => #{lit(CORPUS["resp"])},
+    "webhook" => #{lit(CORPUS["webhook"])}
   }
   if target == "pg" || target == "mysql"
     fz_db(target, ARGV[3].to_i, iters)

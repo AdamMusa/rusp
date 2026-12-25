@@ -3,6 +3,7 @@ require_relative "constraints"
 $facet_direct_uploads = false # Facet.direct_uploads (facet/storage/direct_uploads) sets it
 $facet_direct_upload_max = 100 * 1024 * 1024 # (here: storage loads after config/app.rb)
 $facet_mailbox = false # Facet.mailbox_routing (facet/mailer/mailbox) sets it
+$facet_mailbox_ingress = "" # Facet.mailbox_ingress: ",mailgun,postmark,sendgrid," as named
 
 module Facet
   # A compiled route: the verb, pattern and controller#action it maps to,
@@ -239,6 +240,10 @@ module Facet
       add("POST", "/facet/storage/direct_uploads", "facet/direct_uploads#create", nil) if $facet_direct_uploads
       # Facet.mailbox_routing (facet/mailer/mailbox): the relay ingress
       add("POST", "/facet/mailbox/relay", "facet/mailbox_relay#create", nil) if $facet_mailbox
+      ing = $facet_mailbox_ingress # Facet.mailbox_ingress (facet/mailer/ingress/*): provider webhooks
+      add("POST", "/facet/mailbox/mailgun/inbound_emails/mime", "facet/mailbox_mailgun#create", nil) if ing.include?(",mailgun,")
+      add("POST", "/facet/mailbox/postmark/inbound_emails", "facet/mailbox_postmark#create", nil) if ing.include?(",postmark,")
+      add("POST", "/facet/mailbox/sendgrid/inbound_emails", "facet/mailbox_sendgrid#create", nil) if ing.include?(",sendgrid,")
       self
     end
 

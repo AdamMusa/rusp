@@ -17,7 +17,7 @@ the dashboard reads and merges all of them.
 - [Tracing](#tracing)
 - [The dashboard](#the-dashboard)
 - [Jobs](#jobs)
-- [Exporters: Prometheus, console, OpenTelemetry](#exporters)
+- [Exporters: Prometheus, console, OpenTelemetry, Sentry](#exporters)
 - [Security](#security)
 - [Overhead](#overhead)
 - [How it works](#how-it-works)
@@ -246,6 +246,38 @@ export (spans with their parents, attributes `http.request.method`,
 (Facet's own HTTP and TLS client), so only apps that configure `otlp` carry it; the
 exporter needs the job runner, so an app with no database exports nothing
 (`facet doctor` says so).
+
+**Sentry** (`sentry true` in `config/telemetry.rb`, `SENTRY_DSN` at run
+time; `sentry true, every: 5` sets how often, default 5 s): the errors
+telemetry groups -- everything `Facet.log_error` sees (requests,
+channels, the event loop) and failed jobs -- go to the DSN's envelope
+endpoint (`POST /api/<project>/envelope/`, `X-Sentry-Auth: Sentry
+sentry_version=7, sentry_client=facet/<version>, sentry_key=<public
+key>`), so Sentry, GlitchTip, Bugsink and self-hosted Sentry all work.
+The **job runner** sends, never a request worker: every `every` seconds
+it posts one event per error group that occurred since its last send,
+with the exception's class, message and backtrace frames (oldest first),
+the request's method and URL path (`FACET_HOST` + the path; query values
+that look secret replaced by `[FILTERED]`), `environment`
+(`SENTRY_ENVIRONMENT`, else `FACET_ENV`), `release` (`SENTRY_RELEASE`),
+`server_name` (`SENTRY_SERVER_NAME`, else the host name), the trace id
+and the number of occurrences since the previous event. No cookies,
+headers, bodies or params are sent, and messages and backtraces went
+through the secret filter (see Security) when they were recorded. A 429
+or 503 makes it wait for `Retry-After` (or a minute); other refusals drop
+the event. `sentry` turns telemetry on (unless `enabled false`), since its
+errors are what gets reported. Limits: errors are grouped (class + first
+backtrace line), so a burst of one error is one event with a count; a
+restarted job runner sends each group it still holds once more; an app
+without a database has no job runner and reports nothing (`facet doctor`
+says so). Like `otlp`, it pulls in `facet/http_client`, so only apps that
+configure `sentry` carry it. `test/integrations_feature_test.rb` checks
+the auth header and the envelope against a fake Sentry.
+
+The OpenTelemetry and Prometheus exporters are tested in
+`test/telemetry_feature_test.rb`: a fake collector parses the
+`/v1/traces` and `/v1/metrics` JSON bodies (span parents, attributes,
+histogram buckets) and the suite scrapes and parses `/facet/metrics`.
 
 ## Security
 

@@ -127,10 +127,10 @@ module Facet
     HANDLER_EVENTS.pop
     HANDLER_PROCS = []
     METRICS = []
-    # [sample_rate, slow_ms, console every (s), otlp every (s)]
-    SETTINGS = [0.1, 500.0, 0.0, 10.0]
-    # [otlp endpoint, service name]
-    STRINGS = ["", ""]
+    # [sample_rate, slow_ms, console every (s), otlp every (s), sentry every (s)]
+    SETTINGS = [0.1, 500.0, 0.0, 10.0, 5.0]
+    # [otlp endpoint, service name, sentry ("true": SENTRY_DSN, or a DSN)]
+    STRINGS = ["", "", ""]
     # [compiled-in default: 1 on, 0 off, -1 development only; prometheus; dashboard]
     FLAGS = [-1, 0, 0]
     # Run once telemetry is on (now, if it already is): the job runner's
