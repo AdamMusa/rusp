@@ -578,44 +578,21 @@ module RuspCLI
   # (each documented in docs/tooling.md, "The app's layout").
   #: (String, bool) -> void
   def self.write_skeleton(name, api)
-    write("config/telemetry.rb", TM_TEMPLATE)
-    write_environment_files
-    write_keeps(%w[app/controllers/concerns app/models/concerns lib/tasks log script storage tmp tmp/pids tmp/storage vendor
-                   vendor/javascript test/controllers test/models test/fixtures/files test/helpers test/integration test/mailers test/system])
-    write(".env", "# Environment variables for development (bin/dev, bin/rusp): KEY=value lines,\n# read at boot unless the variable is already set. Never read in production.\n")
-    write("config/initializers/content_security_policy.rb", <<~'RUBY')
-      # Content Security Policy, sent with every response:
-      #   https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy
-      #
-      # Rusp.content_security_policy "default-src 'self'; script-src 'self' 'nonce'; object-src 'none'"
-      # Rusp.content_security_policy "default-src 'self'", report_only: true   # report violations only
-    RUBY
-    write("config/locales/en.yml", "en:\n  hello: \"Hello world\"\n")
-    write("config/database.yml", CONFIG_YML_DATABASE)
-    write("config/storage.yml", CONFIG_YML_STORAGE)
-    write("config/cable.yml", CONFIG_YML_CABLE)
-    write("config/cache.yml", CONFIG_YML_CACHE)
-    write("config/queue.yml", CONFIG_YML_QUEUE)
+    # Only what a fresh app uses (docs/migrating.md, test/layout_feature_test.rb):
+    # the build reads it, the app runs it, or a developer needs it on day one.
+    # Folders Rusp creates when it first writes there (log/, tmp/, storage/,
+    # db/) and files a generator writes when it is first needed
+    # (application_job.rb, application_mailer.rb, the mailer layouts,
+    # lib/tasks/*.rake, config/environments/*.rb...) are left out.
     write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
-    write("app/helpers/application_helper.rb", "module ApplicationHelper\nend\n")
-    write("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\n  # Retry a job that raised: retry_on SomeError, attempts: 5\nend\n")
-    write("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
-    write("app/views/layouts/mailer.html.erb", "<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n    <style>\n      /* Email styles need to be inline */\n    </style>\n  </head>\n\n  <body>\n    <%= yield %>\n  </body>\n</html>\n")
-    write("app/views/layouts/mailer.text.erb", "<%= yield %>\n")
-    write("db/seeds.rb", "# Runs with `rusp db:seed` / `rusp db:reset` (and bin/<app> db:seed).\n# Note.create!(title: \"Welcome\")\n")
     write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
     write("public/422.html", error_page(422, "The change you wanted was rejected", "Maybe you tried to change something you didn't have access to."))
     write("public/500.html", error_page(500, "We're sorry, but something went wrong", "The error has been logged; please try again later."))
-    write("public/robots.txt", "# See https://www.robotstxt.org/robotstxt.html\n")
-    File.binwrite("public/icon.png", ICON_PNG.unpack1("m"))
-    say "      create  public/icon.png"
-    write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n")
-    write("Gemfile", "# Gems compiled into the binary with the app (only gems Spinel can\n# compile; see `rusp gems:check` and docs/tooling.md, \"Gems\").\n# gem \"rainbow\"\n")
+    write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n") unless api
     write("README.md", "# #{camelize(name)}\n\n```sh\nbin/setup        # check the toolchain, create the database\nbin/dev          # http://localhost:3000, rebuilt on every change\nbin/rusp test    # the tests in test/\nbin/rusp build   # #{release_binary_path}: the whole app, one file to deploy\n```\n")
-    write("test/test_helper.rb", TEST_HELPER)
-    write("test/application_system_test_case.rb", "# The base class of test/system/*_test.rb (pages driven like a user).\nclass ApplicationSystemTestCase < Rusp::SystemTest\nend\n")
-    write(".gitignore", "/build/\n/#{release_binary_path}\n/db/*.sqlite3*\n/log/*\n!/log/.keep\n/storage/*\n!/storage/.keep\n/tmp/*\n!/tmp/.keep\n.env\n/config/master.key\n")
+    write(".gitignore", "/build/\n/#{release_binary_path}\n/db/*.sqlite3*\n/log/\n/storage/\n/tmp/\n.env\n/config/master.key\n")
+    write(".github/workflows/ci.yml", CI_WORKFLOW)
     write_bin_scripts(name)
     # encrypted credentials with a secret_key_base, as `rusp credentials:edit` makes them
     key = credentials_key(true)
@@ -623,4 +600,23 @@ module RuspCLI
     say "      create  config/credentials.yml.enc"
     write_deploy_files(name)
   end
+
+  # .github/workflows/ci.yml: the gem check and the tests on every push.
+  CI_WORKFLOW = <<~YAML
+    # Runs on every push and pull request. The runner needs Spinel and Rusp:
+    # bin/rusp uses the rusp command RUSP names, else rusp on PATH.
+    name: CI
+    on:
+      push:
+      pull_request:
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - name: Gems (only gems Spinel compiles into the binary)
+            run: "[ ! -f Gemfile ] || bin/rusp gems:check"
+          - name: Tests
+            run: bin/rusp test
+  YAML
 end

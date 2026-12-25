@@ -34,9 +34,10 @@ the dashboard reads and merges all of them.
 | `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |
 | `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
-`rusp new` writes a fully commented `config/telemetry.rb` and the
-`Rusp.dashboard` lines in `config/application.rb`. `rusp doctor` reports what is
-on.
+`config/telemetry.rb` (below) is written by the app when it has settings
+(`rusp new` writes the commented `Rusp.dashboard` lines in
+`config/application.rb`, and no telemetry file). `rusp doctor` reports what
+is on.
 
 ## Events and handlers
 

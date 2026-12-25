@@ -217,39 +217,47 @@ its `_id`. Keys a factory does not declare go through
 
 ## The app's layout
 
-`rusp new NAME` writes the conventional layout of a Ruby web app, so an
-existing app's files have a place to go (docs/migrating.md). Only files
-Rusp reads are created; a folder that starts empty holds a `.keep`.
+`rusp new NAME` uses the conventional layout's names and places, so an
+existing app's files have a place to go (docs/migrating.md), and writes
+only what a fresh app uses: the build reads it, the app runs it, or a
+developer needs it on day one. Folders are created when something is
+first written into them (by a generator, or by Rusp itself: `log/`,
+`tmp/`, `storage/`, `db/`), and files that would only restate a default
+are left out; each one is read when the app writes it.
 
 ```
 app/
-  assets/images/  assets/stylesheets/application.css   served at /assets/<name>, fingerprinted
-  controllers/application_controller.rb  controllers/concerns/
-  helpers/application_helper.rb
-  javascript/application.js  javascript/controllers/    import maps (config/importmap.rb)
-  jobs/application_job.rb  mailers/application_mailer.rb
-  models/application_record.rb  models/concerns/
-  channels/                                           (--api, or rusp generate channel)
-  views/layouts/application.html.erb  mailer.html.erb  mailer.text.erb
+  assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
+  controllers/application_controller.rb  pages_controller.rb
+  javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
+  models/application_record.rb                        (no database is compiled in before a model or migration)
+  views/layouts/application.html.erb  views/pages/home.html.erb
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
-config/
-  application.rb                                      settings for every environment, then app code
-  environments/{development,test,production}.rb       per-environment settings
-  initializers/                                       run once Rusp has loaded
-  locales/en.yml  routes.rb  importmap.rb  telemetry.rb
-  database.yml  storage.yml  cable.yml  cache.yml  queue.yml
-  credentials.yml.enc  master.key                     (master.key is git-ignored)
-db/migrate/  db/seeds.rb                              (db/schema.rb after the first migration)
-lib/tasks/  log/  storage/  tmp/  vendor/
-public/404.html  422.html  500.html  robots.txt  icon.svg
-test/controllers  models  fixtures  helpers  integration  mailers  system
-test/test_helper.rb  test/application_system_test_case.rb
-Gemfile  README.md  Dockerfile  .dockerignore  .gitignore
+config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
+config/credentials.yml.enc  master.key               (master.key is git-ignored)
+public/400.html  404.html  422.html  500.html  icon.svg
+test/controllers/pages_controller_test.rb
+README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
+
+Written when first needed: `app/jobs/application_job.rb` (`rusp generate
+job`), `app/mailers/application_mailer.rb` and the mailer layouts (`rusp
+generate mailer`), `app/channels/application_cable/*` (`rusp generate
+channel`), `lib/tasks/NAME.rake` (`rusp generate task NAME`), `db/migrate`
+and `db/schema.rb` (`rusp generate model`, `rusp db:migrate`). Read when
+the app writes them: `config/environments/<env>.rb`,
+`config/initializers/*.rb`, `config/locales/*.yml`, `config/telemetry.rb`,
+`config/schedule.rb`, `config/database.yml`, `storage.yml`, `cable.yml`,
+`cache.yml`, `queue.yml`, `db/seeds.rb`, `test/test_helper.rb`,
+`test/application_system_test_case.rb`, `Gemfile`, `.env`.
+test/fixtures/conventional_app_paths.txt records every path of the
+conventional layout and what `rusp new` does with it.
 
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
   (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
-  `bin/setup` checks the toolchain and migrates the database. `rusp build`
+  `bin/setup` checks the toolchain and migrates the database;
+  `.github/workflows/ci.yml` runs `rusp gems:check` and `rusp test` on
+  every push. `rusp build`
   writes the compiled app to `bin/<app>` (git-ignored); an app named
   `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
   replaces a script.
@@ -365,7 +373,7 @@ when Spinel is not installed).
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api]` | an app in the conventional layout ([The app's layout](#the-apps-layout)): `config/application.rb`, `config/environments/`, the yml files, credentials, `bin/rusp`, `bin/dev`, `bin/setup`, test folders, a `Dockerfile`; `.env` and `config/master.key` are git-ignored |
+| `rusp new NAME [--api]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `rusp generate mailer Orders confirmation` / `job Restock` | with a test each; the mailer inherits `ApplicationMailer` and renders `app/views/orders_mailer/confirmation.{html,text}.erb`, the job inherits `ApplicationJob` (both base classes written when missing) |
@@ -381,7 +389,9 @@ when Spinel is not installed).
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
-| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
+| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status` | also `bin/<app> db:...` in production |
+| `rusp dbconsole` (`db`) | the database's own shell: sqlite3, psql or mysql, for `RUSP_ENV` |
+| `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
 | `rusp runner 'puts Note.count'` / `rusp runner script.rb args` | compiles the app's code with the script and runs it once |
 | `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit`, `credentials:show` | encrypted secrets, below |
@@ -392,6 +402,20 @@ when Spinel is not installed).
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
 | `rusp doctor` | Spinel and its revision (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+
+### An existing app's commands
+
+Every command of a Rusp app is a `rusp` command; the app has no other
+entry point.
+
+| An app's | Rusp |
+|---|---|
+| `bin/rails new`, `server` (`s`), `console` (`c`), `generate` (`g`), `destroy` (`d`) | `rusp new`, `rusp server` (`s`), `rusp console` (`c`), `rusp generate` (`g`), `rusp destroy` (`d`) |
+| `bin/rails db:migrate`, `db:rollback`, `db:seed`, `db:prepare`, `db:reset`, `db:schema:load` | the same names after `rusp` |
+| `bin/rails dbconsole`, `routes`, `test`, `runner`, `credentials:edit` | `rusp dbconsole`, `rusp routes`, `rusp test`, `rusp runner`, `rusp credentials:edit` |
+| `bin/rails assets:precompile` | nothing to run: `rusp build` embeds the assets |
+| `bin/rake NAME` | `rusp NAME` or `rusp task NAME` (`rusp tasks` lists them) |
+| | `rusp build`, `rusp gems:check`, `rusp doctor`: no counterpart |
 
 ### Rollbacks
 
@@ -888,9 +912,10 @@ Only apps with credentials load `rusp/credentials`.
 
 ## Environments and configuration
 
-`rusp new` writes `config/environments/development.rb`, `test.rb` and
-`production.rb` (add any other: `staging.rb`). `rusp build` compiles all
-of them into the binary; at boot the one named by `RUSP_ENV` runs,
+An app writes `config/environments/development.rb`, `test.rb`,
+`production.rb` or any other (`staging.rb`) when it has settings for that
+environment (`rusp new` writes none: they would restate the defaults).
+`rusp build` compiles all of them into the binary; at boot the one named by `RUSP_ENV` runs,
 before Rusp itself loads:
 
 | Build | `RUSP_ENV` unset means |

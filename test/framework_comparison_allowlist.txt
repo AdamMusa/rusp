@@ -38,6 +38,7 @@ examples/parity/config/locales/en.yml  code  /^\s*activerecord:/  -- the same I1
 lib/rusp/record/migration.rb  code  /Active Record to|ActiveRecord::Schema\[8\.0\]/  -- the header and class line of the db/schema.rb file Rusp writes, kept in the file's established format
 lib/rusp/view/live.rb  code  /\bLiveView\b/  -- Rusp::LiveView, the internal module name of Rusp::Live's token and dispatch code
 lib/rusp/assets/turbo.min.js  any  /.*/  -- vendored Turbo bundle, kept byte for byte (lib/rusp/assets/TURBO-LICENSE)
+lib/rusp/assets/STIMULUS-LICENSE  any  /\bstimulus-rails\b/  -- the name of the gem the vendored Stimulus files were copied from, unchanged
 
 # ---- Campfire example: reads and writes the original Campfire app's database and URLs
 examples/campfire/**/*.rb  code  /"ActiveStorage::(Blob|VariantRecord)"/  -- polymorphic record_type values stored in the original app's database

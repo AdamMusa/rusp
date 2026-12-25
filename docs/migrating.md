@@ -1,29 +1,61 @@
 # Moving an existing app to Rusp
 
 A Rusp app has the conventional layout: `app/models`, `app/controllers`,
-`app/views`, `app/jobs`, `app/mailers`, `app/channels`, `config/routes.rb`,
-`config/environments`, `db/migrate`, `lib/tasks`, `test/`. An app with
-that layout moves over by copying its directory and going through the
-three lists below: the files Rusp does not use, the shapes that work as
-they are written, and the few things to edit. Then `rusp build`.
+`app/views`, `app/jobs`, `app/mailers`, `app/channels`, `app/javascript`,
+`config/routes.rb`, `config/environments`, `config/initializers`,
+`db/migrate`, `lib/tasks`, `test/`. An app with that layout moves over by
+copying its directory, deleting the files Rusp does not use, and going
+through the shapes that work as written and the few things to edit.
+Then `rusp build`.
 
 What does not move is what an ahead-of-time compiled program cannot do:
 code evaluated or loaded at run time, and gems Spinel cannot compile
 (see [Gems](tooling.md#gems): `rusp gems:check` says which, file by file).
 
+## Commands
+
+Every command of a Rusp app is a `rusp` command (`bin/rusp`, which `rusp
+new` writes); the app has no other command-line entry point.
+
+| An app's | Rusp |
+|---|---|
+| `bin/rails new APP` | `rusp new APP` (`--api` for a JSON backend) |
+| `bin/rails server` (`s`) | `rusp server` (`s`): builds, runs and reloads on every change |
+| `bin/rails console` (`c`) | `rusp console` (`c`) |
+| `bin/rails generate` (`g`), `destroy` (`d`) | `rusp generate` (`g`), `rusp destroy` (`d`) |
+| `bin/rails db:migrate`, `db:rollback`, `db:seed`, `db:reset` | the same names: `rusp db:migrate`, ... |
+| `bin/rails db:prepare`, `db:setup`, `db:create`, `db:drop` | the same names |
+| `bin/rails db:schema:load`, `db:schema:dump`, `db:migrate:status` | the same names |
+| `bin/rails dbconsole` | `rusp dbconsole` (`db`): sqlite3, psql or mysql |
+| `bin/rails routes` | `rusp routes` |
+| `bin/rails test` | `rusp test` |
+| `bin/rails runner` | `rusp runner` |
+| `bin/rails credentials:edit` | `rusp credentials:edit` (`credentials:show`) |
+| `bin/rails assets:precompile` | nothing to run: `rusp build` fingerprints and embeds the assets |
+| `bin/rake NAME`, `bin/rails NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them |
+| | `rusp build`: the whole app as one binary to deploy |
+| | `rusp gems:check`: which gems Spinel compiles into the binary |
+| | `rusp doctor`: checks the toolchain and the app |
+
 ## Files Rusp does not use
 
-| An app that has | Does |
-|---|---|
-| `config.ru` | deletes it: `bin/<app>`, the binary `rusp build` writes, is the server |
-| `config/puma.rb` | deletes it: workers, threads and the port are `RUSP_WORKERS`, `PORT` and the settings of [deploy.md](deploy.md) |
-| `config/boot.rb`, `config/environment.rb` | deletes them: `rusp build` loads the app in its own order (core, gems, integrations, `config/application.rb`, initializers, models, controllers, routes) |
-| `Rakefile` | deletes it: the tasks of `lib/tasks/*.rake` run with `rusp task NAME` (below) |
-| `bin/rails`, `bin/rake` | replaces them with the `rusp` command (`rusp server`, `rusp console`, `rusp db:migrate`, `rusp test`, `rusp task`) |
-| `bin/setup`, `bin/dev` | keeps its own or takes the ones `rusp new` writes; `rusp server` builds, runs and reloads |
-| `config/spring.rb`, `config/bootsnap` settings, `tmp/cache` | deletes them: there is nothing to preload or cache, the app is compiled |
-| `Gemfile`, `Gemfile.lock` | keeps them and edits the Gemfile (below) |
-| `.ruby-version` | may keep it: the app is compiled by Spinel, and Ruby is needed only to run the test suites of Rusp itself |
+An app moving over deletes `config.ru`, `config/puma.rb`, `config/boot.rb`,
+`config/environment.rb`, `config/bootsnap.rb`, `Rakefile`, `bin/rails`,
+`bin/rake` and the other scripts of `bin/` that start an interpreter, and
+the configuration of tools that check a gem bundle. The binary is the
+server and loads nothing at run time, so there is nothing to boot, preload
+or cache; `rusp` is the command, and `rusp task` runs `lib/tasks`. `rusp
+new` itself writes only the files a fresh app uses (the build reads them,
+the app runs them, or a developer needs them on day one): no empty folders
+(Rusp creates `log/`, `tmp/`, `storage/` and `db/` when it first writes
+there), no files that would only restate a default (`config/database.yml`,
+the environment files, `cable.yml`, `cache.yml`, `queue.yml` are read when
+an app writes them), and no base class before its first subclass (`rusp
+generate job` writes `application_job.rb`, `rusp generate mailer` writes
+`application_mailer.rb` and the mailer layouts, `rusp generate task` the
+first `lib/tasks` file). test/fixtures/conventional_app_paths.txt records
+every path of the conventional layout and what `rusp new` does with it,
+each with its reason.
 
 ## What works as written
 
@@ -157,8 +189,9 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
   the server, jobs, cache, cable, authentication, storage, pagination...).
   A gem with a C extension, or one that evaluates or loads code at run
   time, is refused with the file and line ([Gems](tooling.md#gems)).
-* **`test/test_helper.rb`.** Take the one `rusp new` writes: lines that
-  require the test framework or the environment have nothing to load.
+* **`test/test_helper.rb`.** Delete its lines that require the test
+  framework or the environment (there is nothing to load; `rusp test`
+  loads the file, when there is one, before the tests), or the whole file.
 * **Code evaluated at run time.** `eval`, `instance_eval` of a String,
   `send` of a name made at run time, `method_missing`-based DSLs on
   objects the compiler cannot trace: the build reports them, and the fix
@@ -182,56 +215,3 @@ and the mailer layouts when missing), `job` (a subclass of
 subclass of `ApplicationCable::Channel`, `test/channels`;
 `app/channels/application_cable/*` when missing). `rusp destroy` removes
 what each wrote.
-
-## Paths `rusp new` does not write
-
-`rusp new` writes the conventional layout path for path
-(test/fixtures/conventional_app_paths.txt, checked by
-test/layout_feature_test.rb). These paths of that layout it leaves out;
-an app moving over can delete them:
-
-| Path | Why |
-|---|---|
-| `.github/dependabot.yml` | CI configuration for the gem bundle's tools |
-| `.github/workflows/ci.yml` | CI configuration for the gem bundle's tools |
-| `.rubocop.yml` | a linter of the interpreter's toolchain |
-| `.ruby-version` | no interpreter version: Spinel compiles the app |
-| `Rakefile` | tasks run through rusp (lib/tasks) |
-| `app/views/pwa/manifest.json.erb` | Rusp compiles HTML, text and Turbo Stream templates; a manifest goes in public/ |
-| `app/views/pwa/offline.html.erb` | part of the progressive web app files above |
-| `app/views/pwa/service-worker.js` | part of the progressive web app files above; a script goes in public/ |
-| `bin/brakeman` | a scanner of the gem bundle |
-| `bin/bundler-audit` | a scanner of the gem bundle (rusp gems:check checks the Gemfile) |
-| `bin/ci` | a CI runner script; bin/rusp test runs the tests |
-| `bin/rails` | bin/rusp is the app's command |
-| `bin/rake` | tasks run through bin/rusp |
-| `bin/rubocop` | a linter of the interpreter's toolchain |
-| `bin/thrust` | an HTTP proxy for an app server; the binary serves directly |
-| `config.ru` | the binary is the server |
-| `config/boot.rb` | rusp build loads the app in its own order |
-| `config/bootsnap.rb` | a load-time cache; nothing is loaded at run time |
-| `config/bundler-audit.yml` | a scanner of the gem bundle |
-| `config/ci.rb` | a CI runner's configuration |
-| `config/environment.rb` | rusp build loads the app in its own order |
-| `config/initializers/assets.rb` | asset versions: Rusp fingerprints each file by its content |
-| `config/initializers/filter_parameter_logging.rb` | no parameter filter setting |
-| `config/initializers/inflections.rb` | no inflection rules setting |
-| `config/puma.rb` | the binary is the server |
-| `public/406-unsupported-browser.html` | served for a browser-version gate Rusp does not have |
-| `test/controllers/.keep` | the generated test/controllers/pages_controller_test.rb is there instead |
-| `app/javascript/controllers/application.js` | installer; the Stimulus library is not vendored |
-| `app/javascript/controllers/hello_controller.js` | installer; a Stimulus example |
-| `config/recurring.yml` | installer; recurring jobs are config/schedule.rb |
-| `db/cache_schema.rb` | installer; Rusp creates its cache table itself |
-| `db/queue_schema.rb` | installer; Rusp creates its job tables itself |
-| `db/cable_schema.rb` | installer; Rusp creates its broadcast table itself |
-| `bin/jobs` | installer; the job runner is part of the binary |
-
-Files whose contents differ though the path is the same: `config/routes.rb`
-(`Rusp.routes do`; the other form is accepted), `config/application.rb` (its
-class inherits `Rusp::Application`), the environment files (only settings Rusp
-has), `bin/setup` and `bin/dev` (they call `bin/rusp`), `Gemfile` (no
-framework gems), `test/test_helper.rb`, and `app/controllers/application_controller.rb`
-(`protect_from_forgery` is written out). `rusp new` also writes a start page
-(`pages#home`, its view and test) and `config/telemetry.rb`, which have no
-counterpart.

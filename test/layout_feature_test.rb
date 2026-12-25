@@ -1,6 +1,8 @@
-# The app's layout: `rusp new` writes the conventional layout of a Ruby
-# web app (the paths an existing app already has, listed below), creating
-# only files Rusp reads (empty folders get a .keep); then an app built
+# The app's layout: `rusp new` writes the conventional layout's names and
+# places, and only the files a fresh app uses (the build reads them, the
+# app runs them, or a developer needs them on day one): exactly the kept
+# paths of test/fixtures/conventional_app_paths.txt, no empty folders, no
+# empty files. Then an app built
 # from it with an existing app's config files: config/application.rb with
 # its require lines and settings Rusp has no knob for, an environment file
 # in the `Rails.application.configure do` form, an initializer, and
@@ -21,13 +23,14 @@ WORK = Dir.mktmpdir("rusp-layout")
 APP = File.join(WORK, "shop")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
-# The conventional layout's paths, checked in (test/fixtures/conventional_app_paths.txt):
-# "same" ones rusp new must write at the same place, "skip" ones not, each
-# with its reason in docs/migrating.md.
+# The conventional layout's paths and what rusp new does with each, checked
+# in (test/fixtures/conventional_app_paths.txt): kept, renamed (to the path
+# its reason names first), replaced, left-out, or rusp (a file Rusp adds).
 REFERENCE = File.read(File.join(ROOT, "test/fixtures/conventional_app_paths.txt")).lines
                 .reject { |l| l.start_with?("#") || l.strip.empty? }.map { |l| l.chomp.split("\t") }.freeze
-LAYOUT = REFERENCE.select { |r| r[1] == "same" }.map(&:first).freeze
-NOT_GENERATED = REFERENCE.select { |r| r[1] == "skip" }.map(&:first).freeze
+RENAMED = REFERENCE.select { |r| r[1] == "renamed" }.map { |r| r[2].to_s[/\A[^:\s]+/] }.freeze
+LAYOUT = (REFERENCE.select { |r| %w[kept rusp].include?(r[1]) }.map(&:first) + RENAMED).sort.freeze
+NOT_GENERATED = REFERENCE.select { |r| %w[left-out replaced renamed].include?(r[1]) }.map(&:first).freeze
 
 def rusp(*args, dir: APP, env: {})
   Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }.merge(env), RUSP, *args, chdir: dir)
@@ -38,7 +41,8 @@ SKIP_REASON = File.executable?(RUSP) ? nil : "bin/rusp is not built (cli/build.s
 if SKIP_REASON.nil?
   out, st = rusp("new", "shop", dir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
-  NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }.sort.freeze
+  NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }
+                 .select { |f| File.file?(File.join(APP, f)) }.sort.freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)
   File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\nend\n")
@@ -68,24 +72,26 @@ class LayoutTest < Minitest::Test
     skip SKIP_REASON if SKIP_REASON
   end
 
-  def test_a_new_app_has_the_conventional_layout
-    missing = LAYOUT.reject { |f| NEW_FILES.include?(f) }
-    assert missing.empty?, "missing: #{missing.join(", ")}"
-    assert NEW_FILES.include?("test/controllers/pages_controller_test.rb")
+  def test_a_new_app_writes_exactly_the_lean_layout
+    assert_equal LAYOUT, NEW_FILES, "rusp new writes exactly the kept paths (test/fixtures/conventional_app_paths.txt)"
     NOT_GENERATED.each { |f| refute NEW_FILES.include?(f), "#{f} is not generated" }
+    REFERENCE.each { |r| refute r[2].to_s.strip.empty?, "#{r[0]}: a reason" }
     %w[bin/rusp bin/dev bin/setup].each { |f| assert File.executable?(File.join(APP, f)), f }
-    refute NEW_FILES.include?("config/app.rb"), "config/application.rb replaces config/app.rb"
-    # a .keep only in a folder that has no other file
-    NEW_FILES.select { |f| f.end_with?("/.keep") }.each do |k|
-      dir = File.dirname(k) + "/"
-      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k && !f[dir.size..].include?("/") && File.file?(File.join(APP, f)) }
-      assert_empty others, "#{k}: a .keep only in a folder with no other file"
+    refute NEW_FILES.any? { |f| f.end_with?(".keep") }, "no empty folders"
+    NEW_FILES.each do |f|
+      next if f.end_with?(".key", ".enc", ".png")
+      text = File.read(File.join(APP, f))
+      refute text.lines.all? { |l| l.strip.empty? || l.lstrip.start_with?("#") }, "#{f} has content"
     end
+    # the start page uses the vendored Stimulus through the import map
+    assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    assert_match "data-controller=\"hello\"", File.read(File.join(APP, "app/views/pages/home.html.erb"))
   end
 
-  def test_b_the_guide_covers_every_skipped_path
+  def test_b_the_guide_says_what_rusp_leaves_out
     text = File.read(File.join(ROOT, "docs/migrating.md"))
-    NOT_GENERATED.each { |f| assert_includes text, "`#{f}`", "docs/migrating.md lists #{f}" }
+    assert_match "conventional_app_paths.txt", text
+    %w[bin/rails bin/rake Rakefile].each { |f| assert_includes text, "`#{f}`", "docs/migrating.md: #{f}" }
   end
 
   def test_c_the_build_warns_about_settings_it_does_not_use
@@ -135,6 +141,10 @@ class LayoutTest < Minitest::Test
       home = get("/").body
       assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"
       assert_match %r{<img src="/assets/logo-\h{16}\.svg" alt="logo">}, home, "app/assets/images"
+      assert_match %r{"@hotwired/stimulus":\s*"/stimulus\.min[\w-]*\.js"}, home, "the import map pins the vendored Stimulus"
+      stim = get(home[%r{/stimulus\.min[\w-]*\.js}])
+      assert_equal "200", stim.code
+      assert_match "class", stim.body
       css = get(home[%r{/assets/application-\h{16}\.css}])
       assert_equal "200", css.code
       assert_equal "public, max-age=31556952", css["cache-control"], "config.public_file_server.headers"

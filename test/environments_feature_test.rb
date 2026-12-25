@@ -1,5 +1,6 @@
-# Per-environment configuration, end to end: `rusp new` writes
-# config/environments/{development,test,production}.rb; `rusp build`
+# Per-environment configuration, end to end: an app writes
+# config/environments/<env>.rb for the environments it has settings for
+# (`rusp new` writes none: they would restate the defaults); `rusp build`
 # compiles them all into the binary and the one RUSP_ENV names runs at
 # boot (production when RUSP_ENV is unset in a release build). Settings
 # map to Rusp's existing knobs, and an environment variable (or .env in
@@ -56,6 +57,7 @@ if SKIP_REASON.nil?
     end
   RUBY
   File.write(File.join(APP, "config/environments/staging.rb"), "Rusp.configure do |config|\n  config.log_level = :error\nend\n")
+  File.write(File.join(APP, "config/environments/development.rb"), "Rusp.configure do |config|\n  config.log_level = :info\nend\n")
   out, st = rusp("build")
   raise "rusp build failed:\n#{out}" unless st.success?
   FileUtils.cp(File.join(APP, "bin/envapp"), File.join(WORK, "envapp-bin"))
@@ -92,11 +94,8 @@ class EnvironmentsTest < Minitest::Test
     Net::HTTP.start("127.0.0.1", PORT) { |h| h.get(path, headers) }
   end
 
-  def test_new_writes_the_three_files
-    %w[development test production].each do |e|
-      src = File.read(File.join(APP, "config/environments/#{e}.rb"))
-      assert_match "Rusp.configure do |config|", src
-    end
+  def test_new_writes_no_environment_file
+    refute NEW_OUTPUT.include?("config/environments/"), "rusp new writes no file that restates the defaults"
   end
 
   def test_unset_rusp_env_is_production_in_a_release_build
