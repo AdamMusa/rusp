@@ -27,11 +27,12 @@ that crashes, and the server keeps answering while you deploy.
 
 ## Learning Rusp
 
-The [installation guide](docs/installation.md) gets you from `gem install rusp`
-to a running application in a few minutes. The [guides](docs/) then cover
-every part of the framework, from routing to deployment.
-
-Coming from Rails? [Rusp and the Rails Guides](docs/rails-guides.md) lists the few things that are new.
+Rusp follows Rails' conventions, so you learn the framework from the
+[Rails Guides](https://guides.rubyonrails.org/). [Rusp and the Rails Guides](docs/rails-guides.md)
+lists what differs, guide by guide, and what Rusp adds; everything else
+works as the Rails Guides say. The [installation guide](docs/installation.md)
+gets you to a running application, and the [guides](docs/) are the full
+reference for Rusp's own APIs and settings.
 
 ## Contributing
 
