@@ -307,7 +307,7 @@ class TemplatesTest < Minitest::Test
     r["Cookie"] = jar.header unless jar.header.empty?
     res = h.request(r)
     jar.take(res)
-    res.body.to_s.force_encoding("UTF-8")
+    (+res.body.to_s).force_encoding("UTF-8")
   end
 
   def p_at(body, id)
@@ -326,8 +326,8 @@ class TemplatesTest < Minitest::Test
     Net::HTTP.start("127.0.0.1", PORT) do |h|
       jar = Jar.new
       b1 = on(h, "/fragments", jar)
-      ids = b1.scan(/<p data-id="(\d+)"/).flatten
-      assert_equal 2, ids.size
+      ids = b1.scan(/<p data-id="(\d+)"/).flatten.uniq # (other tests may add products to the category)
+      assert_operator ids.size, :>=, 2
       original = b1[/<p data-id="#{ids[1]}" data-at="\d+">([^<]*)</, 1]
       b2 = on(h, "/fragments", jar)
       outer = b2[/<h2 data-at="(\d+)"/, 1]
@@ -379,12 +379,21 @@ class TemplatesTest < Minitest::Test
   # The memory store is per worker, but an explicit write, delete or clear
   # in one worker makes every other worker miss the key.
   def test_memory_store_writes_and_deletes_reach_every_worker
-    conns = []
+    # a worker busy with a slow request cannot accept: the next connection
+    # reaches the other one
     byp = {}
-    40.times do
+    conns = []
+    6.times do
       h = Net::HTTP.start("127.0.0.1", PORT)
       conns << h
       byp[memo(h, {})["pid"]] ||= h
+      break if byp.size >= 2
+      busy = Thread.new { memo(h, op: "sleep", secs: "1") }
+      sleep 0.3
+      h2 = Net::HTTP.start("127.0.0.1", PORT)
+      conns << h2
+      byp[memo(h2, {})["pid"]] ||= h2
+      busy.join
       break if byp.size >= 2
     end
     skip "one worker took every connection" if byp.size < 2

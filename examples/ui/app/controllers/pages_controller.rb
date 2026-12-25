@@ -11,7 +11,7 @@ class PagesController < ApplicationController
     @rendered_at = (Time.now.to_f * 1000).to_i.to_s
   end
 
-  # The memory store, driven by the tests: op = write | read | fetch | delete | clear.
+  # The memory store, driven by the tests: op = write | read | fetch | delete | clear | sleep.
   def memo
     k = params[:k].to_s
     ver = params[:version].to_s
@@ -23,6 +23,7 @@ class PagesController < ApplicationController
     when "fetch" then out = Rusp.cache.fetch(k, version: vopt) { params[:v].to_s }
     when "delete" then Rusp.cache.delete(k)
     when "clear" then Rusp.cache.clear
+    when "sleep" then sleep(params[:secs].to_f) # holds this worker (the test reaches the other one)
     end
     render json: { "value" => out, "pid" => Rusp::Native.rusp_getpid, "shared" => Rusp.cache.shared? }
   end
