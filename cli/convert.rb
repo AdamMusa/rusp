@@ -217,7 +217,7 @@ module RuspCLI
     "nokogiri" => "Nokogiri", "platform_agent" => "PlatformAgent", "faraday" => "Faraday", "httparty" => "HTTParty"
   }
 
-  # A Rails command (`bin/rails X`, `rails X`, `rake X`) as a rusp command ("" = none).
+  # A command of the old stack's command line, or a rake task, as a rusp command ("" = none).
   CONVERT_COMMANDS = {
     "server" => "server", "s" => "server", "console" => "console", "c" => "console",
     "test" => "test", "t" => "test", "test:all" => "test", "test:system" => "test",
@@ -746,7 +746,7 @@ module RuspCLI
     out
   end
 
-  # config/database.yml: the databases of Solid Cache, Queue and Cable go
+  # config/database.yml: the separate cache, queue and cable databases go
   # (Rusp keeps those tables itself); the rest is read as written.
   #: (String, String) -> String
   def self.convert_database_yml(src, rel)
@@ -850,8 +850,8 @@ module RuspCLI
     out.sub(/\A\n+/, "")
   end
 
-  # `bin/rails X`, `rails X`, `rake X`, `bundle exec rails X` as rusp
-  # commands; one with no rusp counterpart is left and listed.
+  # The old stack's commands (its bin/ script, rake, through bundle exec)
+  # as rusp commands; one with no rusp counterpart is left and listed.
   #: (String, String) -> String
   def self.convert_commands(src, rel)
     out = +""

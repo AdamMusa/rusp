@@ -77,3 +77,11 @@ docs/tooling.md  comment  /dotenv\/rails\.rb(:\d+)?|defined\?\(Rails\)|musterman
 **/*  any   /["']rails\/all["']|\brails\/all\b|\(boot\|rails\|rails\\\/\[[^)]*\)|\bbin\/rails\b/  -- require lines and file names of an existing app that the build strips or the layout test checks are not generated
 test/fixtures/existing_app/**/*  code  /.*/  -- an existing app's config files as such apps have them; test/layout_feature_test.rb builds them unchanged
 cli/environments.rb  code  /Rails\\\.(application|root)(\\\.\w+)*/  -- the same API names, as the regexes that find them in an existing app's config files
+
+# ---- rusp convert: reads and rewrites an existing app of another framework (cli/convert.rb, docs/migrating.md)
+cli/convert.rb  code  /.*/  -- the converter's tables and rewrites name the files, gems, commands and constants of the app it converts
+cli/{rusp,convert}.rb  any  /migrate-from-rails/  -- the alias name of rusp convert
+docs/migrating.md  comment  /.*/  -- the migration guide: it names the framework apps move from, and its files, gems and commands
+docs/tooling.md  comment  /migrate-from-rails|\(a Rails app\)/  -- the alias name of rusp convert, and what it converts
+test/convert_feature_test.rb  any  /.*/  -- the expected result of converting such an app: its gem, file and command names
+test/fixtures/rails_app/**/*  any  /.*/  -- the app rusp convert's test converts, as that framework's generator writes it
