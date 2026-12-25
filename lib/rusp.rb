@@ -55,6 +55,25 @@ module Rusp
   APP = App.new
   CONFIG = Config.new
 
+  # A Regexp built from a String, compiled once per process and kept: a
+  # pattern compiled on every call (Regexp.new, or a regexp literal with
+  # #{...} in it) is never freed, so a request that builds one leaks a
+  # little memory each time. Sources come from code (a validation's
+  # pattern, a header parameter's name), so the table stays small; it is
+  # bounded all the same.
+  REGEXPS = {} #: Hash[String, Regexp]
+  REGEXPS_I = {} #: Hash[String, Regexp]
+
+  #: (String, ?bool) -> Regexp
+  def self.regexp(source, ignore_case = false)
+    t = ignore_case ? REGEXPS_I : REGEXPS
+    r = t[source]
+    return r if r
+    r = ignore_case ? Regexp.new(source, Regexp::IGNORECASE) : Regexp.new(source)
+    t[source] = r if t.size < 256
+    r
+  end
+
   # Rusp.routes do
   #   root "pages#home"
   #   resources :posts

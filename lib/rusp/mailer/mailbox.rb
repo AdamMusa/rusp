@@ -162,7 +162,7 @@ module Rusp
     # key="value" / key=value from a header like Content-Type.
     #: (String, String) -> String
     def self.param(header, key)
-      m = header.match(/;\s*#{key}\*?=\s*(?:"([^"]*)"|([^;\s]+))/i)
+      m = header.match(Rusp.regexp(';\s*' + key + '\*?=\s*(?:"([^"]*)"|([^;\s]+))', true))
       return "" if m.nil?
       v = (m[1] || m[2]).to_s
       # RFC 2231: filename*=UTF-8''na%C3%AFve.txt
