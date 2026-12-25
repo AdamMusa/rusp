@@ -90,6 +90,15 @@
 # code is the group's template, given at boot: a process forked by the
 # master cannot carry a closure from a worker's memory.
 #
+# Unique tasks: Rusp.unique_task(key) { ... } runs the block once across
+# the whole server for a key: a caller that finds the key running (in any
+# worker, the job runner, any child) waits for that run and gets the same
+# :ok or :error. The run happens in the first caller's process; the key is
+# released when the run ends, and when its process dies (the waiters get
+# :error), so a crashed runner never leaves a key stuck.
+#
+#   Rusp.unique_task("reindex:#{shop.id}") { Search.reindex(shop) }   # => :ok / :error
+#
 # State is published in a small shared mapping the master creates before
 # it forks (workers read it for /up and the dashboard; app children write
 # their heartbeats into it) and in tmp/supervisor.txt (RUSP_SUPERVISOR_FILE;
@@ -111,6 +120,8 @@ module Rusp
       #include <sys/types.h>
       #include <unistd.h>
       #include <poll.h>
+      #include <stdio.h>
+      #include <sched.h>
 
       #define SV_BEATS 512
       #define SV_REASON 2048
@@ -124,6 +135,14 @@ module Rusp
         char group[64], id[128], arg[1024], err[256];
       } sv_req;
 
+      #define SV_TASKS 128
+      /* a unique task's key (Rusp.unique_task) */
+      typedef struct {
+        int64_t state; /* 0 free, 1 running, 2 finished */
+        int64_t pid, gen, result, started_ms, waiters, prev_gen, prev_result;
+        char key[128];
+      } sv_task;
+
       typedef struct {
         uint64_t magic;
         volatile int64_t seq;     /* odd while the master writes */
@@ -133,6 +152,8 @@ module Rusp
         char reason[SV_REASON];
         char text[SV_TEXT];
         sv_req reqs[SV_REQS];
+        volatile int64_t lock; /* the unique tasks' table: the holder's pid */
+        sv_task tasks[SV_TASKS];
       } sv_board;
 
       static char sv_out[SV_TEXT + 1];
@@ -221,6 +242,129 @@ module Rusp
       }
 
       long rusp_sv_beats_max(void) { return SV_BEATS; }
+
+      static int sv_alive(int64_t pid) { return pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); }
+
+      /* The table's lock: held for a few loads and stores, never across a
+         call that can block; a holder that died is taken over. */
+      static void sv_lock(sv_board *b) {
+        int64_t me = (int64_t)getpid();
+        int spins = 0;
+        while (1) {
+          int64_t z = 0;
+          if (__atomic_compare_exchange_n(&b->lock, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+          if (++spins >= 1000) {
+            spins = 0;
+            if (z > 0 && kill((pid_t)z, 0) != 0 && errno == ESRCH)
+              __atomic_compare_exchange_n(&b->lock, &z, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            sched_yield();
+          }
+        }
+      }
+      static void sv_unlock(sv_board *b) { __atomic_store_n(&b->lock, 0, __ATOMIC_RELEASE); }
+
+      /* gen * 1024 + slot * 4 + role (1: run it, 2: wait for the run);
+         -1 table full, -2 key too long, -3 this process runs it already. */
+      long rusp_sv_task_claim(long base, const char *key) {
+        if (!base) return -1;
+        if (strlen(key) >= 128) return -2;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        int64_t me = (int64_t)getpid();
+        long ret = -1;
+        sv_lock(b);
+        int found = -1, freei = -1, reuse = -1;
+        for (int i = 0; i < SV_TASKS; i++) {
+          sv_task *t = &b->tasks[i];
+          if (t->state != 0 && strcmp(t->key, key) == 0) { found = i; break; }
+          if (t->state == 0 && freei < 0) freei = i;
+          if (t->state == 2 && t->waiters <= 0 && reuse < 0) reuse = i;
+        }
+        int slot = found >= 0 ? found : freei >= 0 ? freei : reuse;
+        if (found >= 0 && b->tasks[found].state == 1) {
+          sv_task *t = &b->tasks[found];
+          if (t->pid == me) { sv_unlock(b); return -3; }
+          if (sv_alive(t->pid)) {
+            t->waiters++;
+            ret = (long)(t->gen * 1024 + found * 4 + 2);
+            sv_unlock(b);
+            return ret;
+          }
+          t->state = 2; t->result = 3; /* its runner died */
+        }
+        if (slot >= 0) {
+          sv_task *t = &b->tasks[slot];
+          if (found >= 0) { t->prev_gen = t->gen; t->prev_result = t->result; }
+          else { t->prev_gen = 0; t->prev_result = 0; t->waiters = 0; sv_copy_str(t->key, sizeof t->key, key); }
+          t->gen++;
+          t->state = 1; t->pid = me; t->result = 0; t->started_ms = sv_now_ms();
+          ret = (long)(t->gen * 1024 + slot * 4 + 1);
+        }
+        sv_unlock(b);
+        return ret;
+      }
+
+      long rusp_sv_task_finish(long base, long slot, long gen, long result) {
+        if (!base || slot < 0 || slot >= SV_TASKS) return 0;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        sv_lock(b);
+        sv_task *t = &b->tasks[slot];
+        if (t->gen == gen && t->state == 1) { t->result = result; t->state = 2; }
+        sv_unlock(b);
+        return 1;
+      }
+
+      /* A waiter: 0 still running, else the run's result (1 ok, 2 error,
+         3 its runner died). */
+      long rusp_sv_task_poll(long base, long slot, long gen) {
+        if (!base || slot < 0 || slot >= SV_TASKS) return 3;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        long r;
+        sv_lock(b);
+        sv_task *t = &b->tasks[slot];
+        if (t->gen == gen) {
+          if (t->state == 1) {
+            if (sv_alive(t->pid)) r = 0;
+            else { t->state = 2; t->result = 3; r = 3; }
+          } else r = (long)t->result;
+        } else if (t->prev_gen == gen) r = (long)t->prev_result;
+        else r = 3;
+        if (r != 0 && t->waiters > 0) t->waiters--;
+        sv_unlock(b);
+        return r;
+      }
+
+      /* The master, as it reaps a process: the keys it was running are released. */
+      long rusp_sv_task_release_pid(long base, long pid) {
+        if (!base) return 0;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        long n = 0;
+        sv_lock(b);
+        for (int i = 0; i < SV_TASKS; i++) {
+          sv_task *t = &b->tasks[i];
+          if (t->state == 1 && t->pid == pid) { t->state = 2; t->result = 3; n++; }
+        }
+        sv_unlock(b);
+        return n;
+      }
+
+      /* Keys running now: "key\tpid\tms running\twaiters\n" each. */
+      const char *rusp_sv_tasks_text(long base) {
+        sv_out[0] = 0;
+        if (!base) return sv_out;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        size_t off = 0;
+        int64_t now = sv_now_ms();
+        sv_lock(b);
+        for (int i = 0; i < SV_TASKS && off < SV_TEXT - 256; i++) {
+          sv_task *t = &b->tasks[i];
+          if (t->state != 1) continue;
+          int n = snprintf(sv_out + off, SV_TEXT - off, "%s\t%lld\t%lld\t%lld\n", t->key, (long long)t->pid,
+                           (long long)(now - t->started_ms), (long long)t->waiters);
+          if (n > 0) off += (size_t)n;
+        }
+        sv_unlock(b);
+        return sv_out;
+      }
 
       static void sv_copy_str(char *dst, size_t cap, const char *src) {
         size_t n = strlen(src);
@@ -360,6 +504,11 @@ module Rusp
     ffi_func :rusp_sv_req_sweep, [:long], :long
     ffi_func :rusp_sv_wake, [:long], :long
     ffi_func :rusp_sv_sleep, [:long, :long], :long, blocking: true
+    ffi_func :rusp_sv_task_claim, [:long, :str], :long
+    ffi_func :rusp_sv_task_finish, [:long, :long, :long, :long], :long
+    ffi_func :rusp_sv_task_poll, [:long, :long, :long], :long
+    ffi_func :rusp_sv_task_release_pid, [:long, :long], :long
+    ffi_func :rusp_sv_tasks_text, [:long], :str
   end
 
   $rusp_sv_wake = -1 # the write end of the master's wake pipe
@@ -999,6 +1148,25 @@ module Rusp
       out
     end
 
+    # A unique task's block, here: :ok, or :error (logged) when it raised.
+    def self.run_task(key, block)
+      block.call
+      :ok
+    rescue Exception => e
+      Rusp.log_error(e, "unique task #{key}")
+      :error
+    end
+
+    # Keys running now: [key, pid, ms running, waiters] each (the dashboard).
+    #: () -> Array[Array[String]]
+    def self.tasks_in_flight
+      out = [[""]]
+      out.pop
+      return out if $rusp_sv_base == 0
+      SupervisionNative.rusp_sv_tasks_text($rusp_sv_base).split("\n").each { |l| out << l.split("\t", -1) unless l.empty? }
+      out
+    end
+
     def self.command?(argv)
       argv[0].to_s == "supervisor"
     end
@@ -1081,5 +1249,34 @@ module Rusp
 
   def self.supervisor
     SUPERVISOR_CLIENT
+  end
+
+  # Runs the block once across the whole server for `key` (see the top of
+  # this file): :ok, or :error when the block raised or its process died.
+  # Callers that find the key running wait (polling every 2 ms) for that
+  # run's result; in a worker that wait holds its event loop, so long tasks
+  # belong in jobs or children. Keys: at most 127 bytes, 128 running at once.
+  def self.unique_task(key, &block)
+    k = key.to_s
+    raise Error, "Rusp.unique_task needs a block" if block.nil?
+    base = $rusp_sv_base
+    return Supervision.run_task(k, block) if base == 0 # (one process: nobody to share with)
+    r = SupervisionNative.rusp_sv_task_claim(base, k)
+    raise Error, "Rusp.unique_task #{k}: keys are at most 127 bytes" if r == -2
+    raise Error, "Rusp.unique_task #{k}: called again from inside its own run" if r == -3
+    raise Error, "Rusp.unique_task #{k}: 128 keys are running already" if r < 0
+    slot = (r / 4) % 256
+    gen = r / 1024
+    if r % 4 == 1
+      res = Supervision.run_task(k, block)
+      SupervisionNative.rusp_sv_task_finish(base, slot, gen, res == :ok ? 1 : 2)
+      return res
+    end
+    while true
+      got = SupervisionNative.rusp_sv_task_poll(base, slot, gen)
+      return got == 1 ? :ok : :error if got != 0
+      Memory.rusp_fd_wait(-1, 2)
+    end
+    :error
   end
 end

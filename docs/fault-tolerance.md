@@ -15,6 +15,7 @@ handled by rules you can read, instead of being retried blindly forever.
 - [App children: `Rusp.supervise`](#app-children-ruspsupervise)
 - [Boot steps and the listener](#boot-steps-and-the-listener)
 - [Dynamic children: `Rusp.supervisor`](#dynamic-children-ruspsupervisor)
+- [Unique tasks: `Rusp.unique_task`](#unique-tasks-ruspunique_task)
 - [Shutdown and reloads](#shutdown-and-reloads)
 - [What a crash affects](#what-a-crash-affects)
 - [Seeing it: `bin/<app> supervisor`, the dashboard, `/up`, telemetry](#seeing-it)
@@ -251,6 +252,30 @@ Rusp.supervisor.children(:tenant_consumers)                  # => ["acme", "glob
 * On shutdown they stop with their group, in reverse order of starting.
 * Nothing exists until the first `start_child`: no process, no request
   slot in use.
+
+## Unique tasks: `Rusp.unique_task`
+
+```ruby
+result = Rusp.unique_task("reindex:#{shop.id}") { Search.reindex(shop) }   # => :ok or :error
+```
+
+The block runs once across the whole server for a key: in the first
+caller's process, while every other caller with the same key -- in any
+worker, the job runner, any child -- waits for that run and gets the same
+`:ok` or `:error` (`:error` when the block raised; the exception is logged
+once, by the runner). When the run ends the key is free: the next call
+runs the block again.
+
+It is crash-safe: if the runner's process dies in the middle (a crash, a
+kill), its waiters get `:error` at once and the key is released (the
+master releases the keys of every process it reaps, and a waiter checks
+that the runner still exists). The keys live in the master's shared
+mapping: no file, no database, nothing until the first call.
+
+A waiter polls every 2 ms; in a worker that holds its event loop, so long
+tasks belong in a job or a child. Keys are at most 127 bytes; at most 128
+keys run at once; calling the same key again from inside its own run
+raises. With `RUSP_WORKERS=0` (one process) the block simply runs.
 
 ## Shutdown and reloads
 

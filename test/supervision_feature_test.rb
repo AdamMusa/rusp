@@ -427,6 +427,20 @@ class SupervisionTest < Minitest::Test
     assert_equal "200", get(port, "/rooms/start?id=attic").code, "room for another"
   end
 
+  def test_unique_tasks
+    _pid, dir, = start("unique", BASE + 12, "SV_SET" => "unique")
+    wait_for(dir, "all done", 30) { log(dir).scan(/die again: /).size == 2 }
+    l = log(dir)
+    assert_equal 1, File.readlines(File.join(dir, "once-runs")).size, "one run for three callers"
+    assert_equal 3, l.scan(/: once: ok/).size
+    assert_equal 3, l.scan(/: boom: error/).size, "the waiters get the run's error"
+    assert_equal 1, l.scan(/unique task boom: RuntimeError: boom/).size
+    assert_match(/exited \(signal 9\); not restarted \(temporary\)/, l)
+    assert_equal 2, l.scan(/: die: error/).size, "the runner died: its waiters get :error"
+    assert_equal 2, l.scan(/: die again: ok/).size, "and the key was released"
+    assert_operator File.readlines(File.join(dir, "die-again")).size, :>=, 1
+  end
+
   def test_checkpointer_in_its_own_process
     _pid, dir, port = start("checkpointer", BASE + 7, "RUSP_CHECKPOINTER" => "process")
     c = tree(dir)["checkpointer"]

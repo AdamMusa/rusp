@@ -127,6 +127,34 @@ if SV_SET.include?("dynamic")
   end
 end
 
+if SV_SET.include?("unique")
+  # Three processes call the same unique tasks at once: one runs each, the
+  # others wait for it and get its result.
+  %w[u1 u2 u3].each do |nm|
+    Rusp.supervise nm, restart: :temporary do |child|
+      r = Rusp.unique_task("once") do
+        File.open(File.join(SV_DIR, "once-runs"), "a") { |f| f.puts child.name }
+        sleep 2
+      end
+      child.log("once: #{r}")
+      r = Rusp.unique_task("boom") do
+        sleep 0.5
+        raise "boom"
+      end
+      child.log("boom: #{r}")
+      # the runner dies in the middle: the others get :error, the key is free
+      r = Rusp.unique_task("die") do
+        sleep 0.5
+        Process.kill("KILL", Rusp::Native.rusp_getpid)
+      end
+      child.log("die: #{r}")
+      r = Rusp.unique_task("die") { File.open(File.join(SV_DIR, "die-again"), "a") { |f| f.puts child.name } }
+      child.log("die again: #{r}")
+      child.sleep_for(0.2) until child.stopping?
+    end
+  end
+end
+
 # A real segmentation fault (a NULL read), for the tests that crash a
 # process the way a native bug does. (A SIGSEGV sent with kill(2) is not
 # one: Spinel's fault handler treats a signal that is no fault as nothing.)

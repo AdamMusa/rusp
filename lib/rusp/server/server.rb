@@ -2448,6 +2448,7 @@ module Rusp
             [nil, nil]
           end
           break if pid.nil?
+          SupervisionNative.rusp_sv_task_release_pid($rusp_sv_base, pid) # (the unique tasks it was running)
           idx = @children.delete(pid)
           next if idx.nil?
           @slot_pid[idx] = 0 if idx < n && @slot_pid[idx] == pid
