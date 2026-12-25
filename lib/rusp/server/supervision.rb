@@ -257,6 +257,26 @@ module Rusp
         if (base && slot >= 0 && slot < SV_WORKERS) ((sv_board *)(intptr_t)base)->wbeats[slot] = now;
         return 0;
       }
+      /* The master's SIGCHLD wakes its loop through the wake pipe, so a
+         child that dies is reaped and replaced at once, not at the next
+         50 ms turn. fd < 0: the default disposition (in a forked child). */
+      static int sv_chld_fd = -1;
+      static void sv_on_chld(int sig) {
+        (void)sig;
+        int e = errno;
+        if (sv_chld_fd >= 0) { char c = 2; ssize_t w = write(sv_chld_fd, &c, 1); (void)w; }
+        errno = e;
+      }
+      long rusp_sv_sigchld(long fd) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sigemptyset(&sa.sa_mask);
+        sv_chld_fd = (int)fd;
+        if (fd >= 0) { sa.sa_handler = sv_on_chld; sa.sa_flags = SA_RESTART | SA_NOCLDSTOP; }
+        else sa.sa_handler = SIG_DFL;
+        return sigaction(SIGCHLD, &sa, NULL) == 0 ? 1 : 0;
+      }
+
       long rusp_sv_wbeat_at(long base, long slot) {
         return base && slot >= 0 && slot < SV_WORKERS ? (long)((sv_board *)(intptr_t)base)->wbeats[slot] : 0;
       }
@@ -501,6 +521,7 @@ module Rusp
     ffi_func :rusp_sv_beats_max, [], :long
     ffi_func :rusp_sv_wbeat, [:long, :long, :long], :long
     ffi_func :rusp_sv_wbeat_at, [:long, :long], :long
+    ffi_func :rusp_sv_sigchld, [:long], :long
     ffi_func :rusp_sv_req_submit, [:long, :long, :str, :str, :str, :long], :long
     ffi_func :rusp_sv_req_state, [:long, :long], :long
     ffi_func :rusp_sv_req_result, [:long, :long], :long
@@ -769,6 +790,8 @@ module Rusp
     attr_accessor :ready_ms #: Integer
     attr_accessor :arg #: String
     attr_accessor :owner_group #: String
+    attr_accessor :exited_ms #: Integer
+    attr_accessor :event_slot #: Integer
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -799,6 +822,8 @@ module Rusp
       @ready_ms = 0
       @arg = ""
       @owner_group = ""
+      @exited_ms = 0
+      @event_slot = -1 # (its last replacement event, until its successor accepts)
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
@@ -1093,6 +1118,22 @@ module Rusp
       out
     end
 
+    # The replacements the master logged (crashes, stalls, heartbeats,
+    # error-budget and memory-cap retirements), newest first:
+    #   [when (wall clock), child, what, reason, restart latency]
+    #: (Array[Array[String]]) -> Array[Array[String]]
+    def self.events(recs)
+      out = [[""]]
+      out.pop
+      recs.reverse_each do |r|
+        next unless field(r, 0) == "E"
+        ms = int(r, 5)
+        out << [Time.at(int(r, 1) / 1000).strftime("%Y-%m-%d %H:%M:%S"), field(r, 2), field(r, 3), field(r, 4),
+                ms >= 0 ? "#{ms} ms" : "-"]
+      end
+      out
+    end
+
     # The tree as text, one line per group and child.
     #: (Array[Array[String]], Integer) -> String
     def self.render_text(recs, now_wall)
@@ -1114,6 +1155,11 @@ module Rusp
       end
       widths = [0] * 10
       table.each { |r| r.each_with_index { |c, i| widths[i] = c.size if r.size > 1 && i < 10 && c.size > widths[i] } }
+      evs = events(recs)
+      unless evs.empty?
+        table << ["Replacements, newest first (time, child, what, reason, exit to accepting):"]
+        evs.first(20).each { |e| table << ["  #{e[0]}  #{e[1]}  #{e[2]}  #{e[3]}  #{e[4]}"] }
+      end
       table.each do |r|
         if r.size == 1
           out << r[0] << "\n"

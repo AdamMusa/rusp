@@ -18,6 +18,7 @@ handled by rules you can read, instead of being retried blindly forever.
 - [Unique tasks: `Rusp.unique_task`](#unique-tasks-ruspunique_task)
 - [Shutdown and reloads](#shutdown-and-reloads)
 - [What a crash affects](#what-a-crash-affects)
+- [Fresh and fast](#fresh-and-fast)
 - [Seeing it: `bin/<app> supervisor`, the dashboard, `/up`, telemetry](#seeing-it)
 - [Settings](#settings)
 - [Cost](#cost)
@@ -61,9 +62,9 @@ worker's shutdown timeout is `RUSP_SHUTDOWN_GRACE_MS` plus 2 s (it stops
 accepting and finishes its in-flight requests within the grace itself),
 the job runner's the grace plus 5 s, the checkpointer's 5 s.
 
-Every child also keeps its own backoff, as before: restarted 50 ms after it
-exits, doubling up to 5 s while it keeps dying within a second of
-starting, back to 50 ms once it lived a second. A worker that exits to
+Every child also keeps its own backoff: restarted at once after it exits,
+but 100 ms, doubling up to 5 s, while it keeps dying within a second of
+starting. A worker that exits to
 hand its memory back (`RUSP_RECYCLE_MB`) or because it was idle
 (`RUSP_MIN_WORKERS`) did not fail: it is replaced (or left idle) without
 backoff and without counting as a restart.
@@ -308,6 +309,31 @@ run.
 | an app child | that child's work in progress | its group's strategy: alone (one-for-one) or with its dependents; nothing outside its group is touched |
 | a child crashing in a loop | the group's crashed children, held for the cool-down | the group is failed and reported; other groups keep running |
 | the master (kill -9) | supervision: nothing restarts children any more | each worker notices its master is gone within a second and drains; your service manager (systemd `Restart=always`, Docker) restarts the binary |
+
+## Fresh and fast
+
+A worker that crashes is replaced at once: the master's SIGCHLD wakes its
+loop, it reaps the worker and forks the replacement in the same turn
+(backoff applies only to a child that keeps dying within a second of
+starting: 100 ms, doubling to 5 s). The replacement is a fork of the
+master, which has the app booted and has never served a request, so it
+starts clean; it inherits the listening socket, and the other workers
+never stop accepting. The master measures the time from the exit to the
+replacement's first loop pass (accepting) and logs it
+(`worker 1 replaced in 3 ms (exit to accepting)`); the dashboard lists every
+replacement with its reason, time and that latency. The target is under 50
+ms on a quiet machine; `test/supervision_feature_test.rb` segfaults a
+worker under load, checks that no request on the other worker fails and
+prints the measured time.
+
+What a crash loses: the requests in flight on that worker (their
+connections are closed or reset: the client sees an error and may retry),
+its keep-alive connections and WebSockets (clients reconnect), and
+anything the worker held only in its memory (an in-process cache, rate
+limit counters, presence entries). Jobs are at-least-once: a job the job
+runner was running when it died goes back to `ready` and runs again, so
+jobs must be safe to repeat. Database transactions that had not committed
+are rolled back by the database.
 
 ## Seeing it
 

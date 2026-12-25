@@ -47,6 +47,33 @@ BASE = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
 TOP = Dir.mktmpdir("rusp-supervision")
 Minitest.after_run { FileUtils.rm_rf(TOP) }
 
+# A keep-alive HTTP/1.1 connection (it stays with the worker that accepted it).
+class KeepAlive
+  def initialize(port)
+    @s = TCPSocket.new("127.0.0.1", port)
+  end
+
+  def get(path)
+    @s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    head = +""
+    head << @s.readpartial(1) until head.end_with?("\r\n\r\n")
+    len = head[/content-length: *(\d+)/i, 1].to_i
+    body = +""
+    body << @s.readpartial(len - body.bytesize) while body.bytesize < len
+    [head[9, 3], body]
+  end
+
+  def send_only(path)
+    @s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  end
+
+  def close
+    @s.close
+  rescue StandardError
+    nil
+  end
+end
+
 class SupervisionTest < Minitest::Test
   def setup
     @servers = []
@@ -228,6 +255,51 @@ class SupervisionTest < Minitest::Test
     wait_for(dir, "its replacement") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
     assert_match(/worker #{n} \(pid \d+\) retired \(memory cap\); replacing it/, log(dir))
     assert_equal "200", get(port, "/pid").code
+  end
+
+  def test_a_segfault_mid_load_spares_the_other_worker_and_is_replaced_fast
+    _pid, dir, port = start("midload", BASE + 17, "RUSP_ELASTIC" => "0")
+    by_pid = Hash.new { |h, k| h[k] = [] }
+    40.times do
+      c = KeepAlive.new(port)
+      by_pid[c.get("/pid")[1].to_i] << c
+      break if by_pid.size == 2 && by_pid.values.all? { |l| l.size >= 2 }
+    end
+    assert_equal 2, by_pid.size, "connections on both workers"
+    victim, other = by_pid.keys
+    failures = 0
+    served = 0
+    load = Thread.new do
+      300.times do
+        by_pid[other].each do |c|
+          st, body = c.get("/pid")
+          if st == "200" && body.to_i == other then served += 1 else failures += 1 end
+        rescue StandardError
+          failures += 1
+        end
+      end
+    end
+    sleep 0.1
+    by_pid[victim].first.send_only("/crash") # a real segmentation fault in that worker's request
+    load.join
+    assert_equal 0, failures, "no request on the other worker failed"
+    assert_operator served, :>, 0
+    wait_for(dir, "the replacement accepting") { log(dir).match?(/worker \d replaced in \d+ ms \(exit to accepting\)/) }
+    ms = log(dir)[/worker \d replaced in (\d+) ms/, 1].to_i
+    puts "\n  crash to accepting: #{ms} ms"
+    assert_operator ms, :<, 1000, "replaced fast (target 50 ms on a quiet machine)"
+    assert_match(/exited \(signal 11\); restarting in 0ms/, log(dir))
+    # the requests left on the crashed worker's connections were cut off
+    assert_raises(EOFError, Errno::ECONNRESET, Errno::EPIPE) { by_pid[victim].last.get("/pid") }
+    seen = []
+    20.times { seen << KeepAlive.new(port).get("/pid")[1].to_i }
+    refute_includes seen, victim
+    b = get(port, "/rusp/dashboard/supervision", "admin", "sv-dashboard-pw").body
+    assert_includes b, "<h2>Replacements</h2>"
+    assert_match(%r{<td>worker \d</td><td class="bad">crash</td><td>pid #{victim}: signal 11</td><td class="n">\d+ ms</td>}, b)
+    out, = Open3.capture2e(BIN, "supervisor", chdir: dir)
+    assert_match(/Replacements, newest first/, out)
+    by_pid.values.flatten.each(&:close)
   end
 
   def test_restart_policies

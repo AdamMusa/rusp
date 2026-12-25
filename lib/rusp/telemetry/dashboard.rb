@@ -755,6 +755,18 @@ module Rusp
         end
         out << "</table>"
       end
+      out << "<h2>Replacements</h2>"
+      evs = Supervision.events(recs)
+      if evs.empty?
+        out << "<p class=\"muted\">None: no child has crashed, stalled or been retired.</p>"
+      else
+        out << "<table><tr><th>When</th><th>Child</th><th>What</th><th>Reason</th><th class=\"n\">Exit to accepting</th></tr>"
+        evs.each do |e|
+          out << "<tr><td>#{h(e[0].to_s)}</td><td>#{h(e[1].to_s)}</td><td class=\"#{e[2] == "crash" || e[2] == "stall" ? "bad" : "warn"}\">#{h(e[2].to_s)}</td>" \
+                 "<td>#{h(e[3].to_s)}</td><td class=\"n\">#{h(e[4].to_s)}</td></tr>"
+        end
+        out << "</table>"
+      end
       out << "<h2>Unique tasks running</h2>"
       if tasks.empty?
         out << "<p class=\"muted\">None (Rusp.unique_task).</p>"

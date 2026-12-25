@@ -2415,6 +2415,19 @@ module Rusp
       @status_path = Supervision.status_path
       @status_failed = false
       @wake_r = -1
+      # Replacements (crashes, stalls, retirements), newest last, with the
+      # time from the exit to the successor accepting: the dashboard's log.
+      @ev_wall = [0]
+      @ev_wall.pop
+      @ev_child = [""]
+      @ev_child.pop
+      @ev_what = [""]
+      @ev_what.pop
+      @ev_reason = [""]
+      @ev_reason.pop
+      @ev_ms = [0]
+      @ev_ms.pop
+      @ev_first = 0 # events dropped from the front (indexes stay valid)
       # A worker whose loop has not ticked for this long is killed and
       # replaced (0: never). It must exceed the longest request the app
       # runs in its loop.
@@ -2444,6 +2457,7 @@ module Rusp
       if fds >= 0
         @wake_r = fds & 0xffffffff
         $rusp_sv_wake = fds >> 32
+        SupervisionNative.rusp_sv_sigchld($rusp_sv_wake) # (a child's death wakes the loop)
       end
       n = @cfg.workers
       k = Rusp::SUPERVISED.size
@@ -2536,6 +2550,7 @@ module Rusp
           now = Native.rusp_now_ms
           s.os_pid = 0
           s.kill_at = 0
+          s.exited_ms = now
           s.exit_reason = describe(status)
           s.exited_wall = Supervision.wall_ms
           @dirty = true
@@ -2566,6 +2581,7 @@ module Rusp
               what = status.exitstatus == Memory::POISONED_STATUS ? "error budget" : "memory cap"
               s.exit_reason = "retired: #{what}"
               Rusp.log("#{s.log_name} (pid #{pid}) retired (#{what}); replacing it")
+              note_event(s, what, "pid #{pid} retired")
               spawn(idx)
               next
             end
@@ -2920,7 +2936,11 @@ module Rusp
         return
       end
       lived = now - s.started_ms
-      delay = lived < 1000 ? [s.backoff_ms * 2, 5000].min : 50
+      # A fresh process at once; one that keeps dying within a second of
+      # starting backs off (100 ms doubling to 5 s).
+      delay = lived < 1000 ? [s.backoff_ms * 2, 5000].min : 0
+      note_event(s, why == Supervision::STOP_STALL ? "stall" : why == Supervision::STOP_HEARTBEAT ? "heartbeat" : "crash",
+                 "pid #{pid}: #{s.exit_reason}")
       s.backoff_ms = delay
       if g.in_failure
         s.state = Supervision::S_HELD
@@ -2941,11 +2961,34 @@ module Rusp
       emit_exit(s, g, "restart", now)
       s.state = Supervision::S_BACKOFF
       s.restart_at = now + delay
-      return if g.strategy == Supervision::ONE_FOR_ONE
+      if g.strategy == Supervision::ONE_FOR_ONE
+        launch_child(s, now) if delay == 0
+        return
+      end
       # rest_for_one / one_for_all: the siblings it takes along are stopped
       # (last first, one at a time: tree_tick) and everyone restarts in order.
       s.in_batch = true
       mark_siblings(g, g.members.index(s).to_i, now + delay)
+    end
+
+    # A replacement for the dashboard's log; its latency is filled in when
+    # the successor accepts (tree_tick).
+    def note_event(s, what, reason)
+      if @ev_wall.size >= 64
+        @ev_wall.shift
+        @ev_child.shift
+        @ev_what.shift
+        @ev_reason.shift
+        @ev_ms.shift
+        @ev_first += 1
+      end
+      @ev_wall << Supervision.wall_ms
+      @ev_child << s.log_name
+      @ev_what << what
+      @ev_reason << reason
+      @ev_ms << -1
+      s.event_slot = @ev_first + @ev_wall.size - 1
+      @dirty = true
     end
 
     # rest_for_one / one_for_all: the members a restart at `pos` takes along
@@ -3158,6 +3201,20 @@ module Rusp
     def tree_tick(now)
       @specs.each_value do |s|
         next if s.os_pid == 0
+        if s.event_slot >= 0
+          # its predecessor's exit to its first loop pass (accepting); for
+          # other children, to their fork
+          ready = s.ctype == Supervision::WORKER ? SupervisionNative.rusp_sv_wbeat_at($rusp_sv_base, s.idx) : s.started_ms
+          if ready > 0
+            i = s.event_slot - @ev_first
+            if i >= 0 && i < @ev_ms.size
+              @ev_ms[i] = ready - s.exited_ms
+              Rusp.log("#{s.log_name} replaced in #{ready - s.exited_ms} ms (exit to accepting)") if s.ctype == Supervision::WORKER
+            end
+            s.event_slot = -1
+            @dirty = true
+          end
+        end
         if s.ctype == Supervision::WORKER && @stall_ms > 0 && s.stop_reason == Supervision::STOP_NONE && !@shutdown
           beat = SupervisionNative.rusp_sv_wbeat_at($rusp_sv_base, s.idx)
           if beat > 0 && now - beat > @stall_ms # (none yet: still starting, the database setup of worker 0)
@@ -3296,6 +3353,11 @@ module Rusp
         reason << "group #{g.name} failed: #{g.reason}"
       end
       @groups.each { |g| publish_group(t, g, now, wall, me) if g.parent < 0 }
+      i = 0
+      while i < @ev_wall.size
+        t << "E\t#{@ev_wall[i]}\t#{tsv(@ev_child[i])}\t#{@ev_what[i]}\t#{tsv(@ev_reason[i])}\t#{@ev_ms[i]}\n"
+        i += 1
+      end
       SupervisionNative.rusp_sv_publish($rusp_sv_base, t, t.bytesize, reason, reason.bytesize, failed)
       write_status(t)
     end
@@ -3423,6 +3485,7 @@ module Rusp
           $rusp_hub_slot = idx
           $rusp_hub_fd = $rusp_hub_rfds[idx] if idx < $rusp_hub_rfds.size
         end
+        SupervisionNative.rusp_sv_sigchld(-1)
         Telemetry.forked(idx) if $rusp_telemetry # telemetry hook: this child's shared-memory slot
         Rusp.install_signal_handlers
         if idx == JOBS_IDX
@@ -3473,6 +3536,7 @@ module Rusp
         $rusp_hub_fd = -1
         $rusp_telemetry = false # (telemetry has a slot per worker and the job runner only)
         $rusp_sv_beat = beat
+        SupervisionNative.rusp_sv_sigchld(-1)
         Rusp.install_signal_handlers
         Native.rusp_close(lfd)
         $rusp_extra_lfds.each { |fd| Native.rusp_close(fd) }
