@@ -782,6 +782,28 @@ module Rusp
       $rusp_defer_broadcasts = false
       ok = false if Rusp.write_batch_failed?
       list = @batch_held
+      if ok && RUSP_WEBSOCKETS && !$rusp_deferred_streams.empty? && bp_behind($rusp_deferred_streams)
+        # Subscribers are behind (bp_hold): the batch's answers wait, then
+        # its broadcasts, in that order.
+        last = -1
+        i = 0
+        while i < list.size
+          last = i if live?(list.at(i))
+          i += 1
+        end
+        if last >= 0
+          i = 0
+          while i < list.size
+            c = list.at(i)
+            c.held = false
+            # (the last one carries the broadcasts: they follow every answer)
+            bp_park(c, i == last) if live?(c)
+            i += 1
+          end
+          list.clear
+          return
+        end
+      end
       i = 0
       n = list.size
       while i < n
@@ -1791,22 +1813,38 @@ module Rusp
     # behind (or answers are held already: they keep their order).
     #: (Rusp::Connection, String) -> bool
     def bp_hold(c, out)
-      streams = $rusp_deferred_streams
-      if @bp_conns.empty? && !@bp_local && !bp_hub_behind
-        base = $rusp_hub_base
-        return false if base == 0
-        me = $rusp_hub_slot
-        behind = false
-        i = 0
-        while i < streams.size && !behind
-          behind = CableNative.rusp_hub_backlogged(base, me, Hub.bit(streams[i])) == 1
-          i += 1
-        end
-        return false unless behind
-      end
+      return false unless bp_behind($rusp_deferred_streams)
       c.out = out.byteslice(0, out.bytesize).to_s if out.equal?(@http_out)
+      bp_park(c, true)
+      true
+    end
+
+    # Must answers that broadcast to these streams wait?
+    #: (Array[String]) -> bool
+    def bp_behind(streams)
+      return true if !@bp_conns.empty? || @bp_local || bp_hub_behind
+      base = $rusp_hub_base
+      return false if base == 0
+      me = $rusp_hub_slot
+      i = 0
+      while i < streams.size
+        return true if CableNative.rusp_hub_backlogged(base, me, Hub.bit(streams[i])) == 1
+        i += 1
+      end
+      false
+    end
+
+    # Holds `c` (its answer in a buffer of its own already), and with it,
+    # when `take`, the broadcasts made so far ($rusp_deferred_*).
+    #: (Rusp::Connection, bool) -> void
+    def bp_park(c, take)
       c.paused = true # (further requests on it wait too: flush resumes them)
       @bp_conns.push(c)
+      streams = $rusp_deferred_streams
+      unless take
+        @bp_counts << 0
+        return
+      end
       @bp_counts << streams.size
       i = 0
       while i < streams.size
@@ -1816,7 +1854,6 @@ module Rusp
       end
       $rusp_deferred_streams.clear
       $rusp_deferred_payloads.clear
-      true
     end
 
     # The end of a pass with WebSockets waiting to write or answers held:
