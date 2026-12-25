@@ -54,10 +54,14 @@ epoll-shim (see `bench/campfire/c-macos`), so its numbers here are below its Lin
 | | 256 | **5,281** (105) | 1,743 (182) | 4,812 (242) | 3,730 (95.7) |
 | | 1024 | **5,379** (7,705) | 1,631 (850) | 4,428 (1,030) | 3,362 (349) |
 
-Posting is not like for like: the C, Go and Rust ports encrypt and send a Web Push
-notification per post to each subscribed member (the seed has 5 in HQ; the benchmark points
-them at a closed port), and this app sends none -- Facet has no Web Push client yet, so push
-subscriptions are stored but never delivered. The read rows do the same work; Facet answers
+Posting in the table above ran before this app sent Web Push. Every port queues Campfire's push
+work per post: Room::PushMessageJob finds the members' subscriptions and counts each one's
+unread rooms for the badge, then each delivery checks the endpoint first. The benchmark points
+every endpoint at a closed local port, so no implementation encrypts or sends anything there
+(each refuses a non-public or non-vendor endpoint before encrypting). This app now does the
+same (Facet::WebPush; see bench/campfire/README.md for posting with it).
+
+The read rows do the same work; Facet answers
 them from `PageCache` (the C port keeps a response body cache too, `CF_CACHE_BYTES`); with
 Facet's cache off the room page is 6,170 req/s.
 
