@@ -50,5 +50,6 @@ bench/loadgen/
 bench/wsload/
 bench/crudload/
 
-# Local tool: its exact-text table quotes the old comments it replaces, so it is not published.
+# Local tools, not published: the Facet->Rusp rename and the comment cleanup (their tables quote the old text).
 script/strip_framework_comparisons.rb
+script/rename_to_rusp.rb
