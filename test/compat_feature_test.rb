@@ -63,9 +63,9 @@ class CompatTest < Minitest::Test
        test/channels/chat_channel_test.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
     assert_match "class Note < ApplicationRecord", File.read(File.join(APP, "app/models/note.rb"))
     assert_match "class OrdersMailer < ApplicationMailer", File.read(File.join(APP, "app/mailers/orders_mailer.rb"))
-    assert_match "class ApplicationMailer < Rusp::Mailer", File.read(File.join(APP, "app/mailers/application_mailer.rb"))
+    assert_match "class ApplicationMailer < ActionMailer::Base", File.read(File.join(APP, "app/mailers/application_mailer.rb"))
     assert_match "class RestockJob < ApplicationJob", File.read(File.join(APP, "app/jobs/restock_job.rb"))
-    assert_match "class ApplicationJob < Rusp::Job", File.read(File.join(APP, "app/jobs/application_job.rb"))
+    assert_match "class ApplicationJob < ActiveJob::Base", File.read(File.join(APP, "app/jobs/application_job.rb"))
     assert_match "class ChatChannel < ApplicationCable::Channel", File.read(File.join(APP, "app/channels/chat_channel.rb"))
     assert_match "class Channel < ActionCable::Channel::Base", File.read(File.join(APP, "app/channels/application_cable/channel.rb"))
     assert_match "class NotesControllerTest < Rusp::IntegrationTest", File.read(File.join(APP, "test/controllers/notes_controller_test.rb"))

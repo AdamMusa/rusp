@@ -5390,7 +5390,7 @@ module RuspCLI
     base = underscore(name).delete_suffix("_mailer")
     cls = camelize(base) + "Mailer"
     acts = actions.empty? ? ["notify"] : actions
-    write_missing("app/mailers/application_mailer.rb", "class ApplicationMailer < Rusp::Mailer\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
+    write_missing("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
     write_missing("app/views/layouts/mailer.html.erb", "<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n  </head>\n  <body>\n    <%= yield %>\n  </body>\n</html>\n")
     write_missing("app/views/layouts/mailer.text.erb", "<%= yield %>\n")
     methods = acts.map do |a|
@@ -5412,7 +5412,7 @@ module RuspCLI
   def self.gen_job(name)
     base = underscore(name).delete_suffix("_job")
     cls = camelize(base) + "Job"
-    write_missing("app/jobs/application_job.rb", "class ApplicationJob < Rusp::Job\nend\n")
+    write_missing("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n")
     write("app/jobs/#{base}_job.rb", <<~RUBY)
       # Runs in the job-runner process: #{cls}.perform_later("id" => 1)
       class #{cls} < ApplicationJob
