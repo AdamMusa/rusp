@@ -7,35 +7,37 @@ and where it still loses.
 
 ## Results
 
-`bench/lock.sh run ruby bench/ws_run.rb`, 2026-12-24 00:00-01:00 UTC
+Round 4 (2026-12-25), `bench/ws_rounds.rb`: three interleaved rounds,
+5 s per cell, medians, every server at nice 0 under the benchmark lock
 (Apple M2, 8 cores, load generator on the same machine, load average
-~19 from other work; full table with p99s and memory:
-[bench/ws_results.md](../bench/ws_results.md)). "Rusp, 12-23" is the tree
-this round started from (the previous results file, measured the same way).
+7-22 from other work). "Rusp, master" is the tree this round started
+from, measured in the same rounds. Instructions are retired per message
+(per delivery for fan-out), all of a server's processes, kernel included.
+Full tables with p50s and cycles: [bench/ws_rounds_results.md](../bench/ws_rounds_results.md);
+the `ws_run.rb` table with memory: [bench/ws_results.md](../bench/ws_results.md).
 
-| | Echo msg/s (64) | Echo µs/msg | Fan-out/s, 100 | Fan-out/s, 1,000 | p99, 1,000 | Fan-out/s, 1,000, 64 in flight | µs/delivery | Echo msg/s (10,000) | Fan-out/s, 10,000 | Footprint +5,000 sockets |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| **Rusp** | 81,846 | 10.6 | 477,878 | 536,132 | 24.0 ms | 1,296,117 | 0.43 | 27,445 | 607,838 | 4.8 MB (1.0 KB/socket) |
-| Rusp, 12-23 | 117,217 | 12.8 | 576,593 | 201,366 | 43.0 ms | 1,602,711 | 0.45 | -- | -- | (RSS 4.6 KB/socket) |
-| Bun (uWebSockets) | **118,481** | **8.1** | **621,541** | **744,032** | **14.1 ms** | **1,517,698** | **0.30** | 33,363 | **627,702** | 11.4 MB (2.3 KB) |
-| C (hand-written) | 115,583 | 11.8 | 563,015 | 494,749 | 26.7 ms | 858,230 | 0.62 | 26,006 | 193,051 | 2.3 MB (0.5 KB) |
-| Rust (tokio-tungstenite) | 84,380 | 23.2 | 255,910 | 223,851 | 86.3 ms | 252,619 | 8.10 | 25,727 | 100,437 | 647 MB |
-| Go (gorilla) | 58,266 | 23.7 | 242,515 | 201,034 | 77.3 ms | 182,501 | 7.32 | 33,590 | 58,955 | 273 MB |
-| Node (ws) | 86,350 | 11.3 | 198,294 | 182,726 | 76.7 ms | 184,705 | 5.17 | **46,367** | 122,428 | 50 MB |
-| Phoenix | 89,290 | 39.5 | 201,965 | 157,572 | 83.1 ms | 172,158 | 11.31 | 35,758 | 80,888 | 166 MB |
+| | Echo msg/s (64) | p99 | instr. | Echo msg/s (1,000) | Fan-out/s, 100 | instr. | Fan-out/s, 1,000 | p99 | instr. | Fan-out/s, 1,000, 64 in flight | Echo msg/s (10,000) | Fan-out/s, 10,000 | instr. |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| **Rusp** | 86,044 | 2.78 ms | 53,605 | 67,209 | 495,679 | 7,496 | **579,943** | 22.6 ms | 6,415 | **1,128,312** | 21,489 | **593,727** | **5,707** |
+| Rusp, master | 62,834 | 8.92 ms | 56,097 | 71,419 | 500,372 | 7,699 | 547,202 | 22.0 ms | 6,905 | 894,077 | 26,840 | 590,336 | 6,580 |
+| C (hand-written) | **108,698** | 2.56 ms | **46,487** | **93,411** | **502,480** | 7,387 | 522,604 | 30.6 ms | **6,183** | 886,468 | 21,605 | 306,492 | 6,900 |
+| Go (gorilla) | 98,723 | 7.36 ms | 137,890 | 88,785 | 296,800 | 24,365 | 236,786 | 44.8 ms | 23,433 | 164,118 | 21,142 | 76,487 | 40,718 |
+| Rust (tokio-tungstenite) | 91,224 | **1.98 ms** | 91,439 | 87,558 | 262,369 | 27,336 | 258,753 | 38.4 ms | 26,353 | 291,088 | 23,444 | 172,379 | 29,377 |
+| Bun (uWebSockets) | 88,799 | 2.36 ms | 50,209 | 76,116 | 473,310 | **6,980** | 508,800 | 27.7 ms | 6,280 | 886,647 | 24,037 | 501,112 | 6,315 |
+| Node (ws) | 34,916 | 18.1 ms | 83,851 | 40,588 | 119,851 | 30,498 | 113,582 | 116.6 ms | 30,963 | 107,863 | **53,843** | 100,566 | 37,775 |
+| Phoenix | 72,749 | 7.94 ms | 168,914 | 78,714 | 192,648 | 52,064 | 180,667 | 64.7 ms | 55,071 | 151,187 | 26,771 | 63,585 | 87,488 |
 
-The 1,000-subscriber fan-out, the cell that was furthest behind, went from
-201k to 536k deliveries/s (p99 43 -> 24 ms) and now beats C, Rust, Go,
-Node and Phoenix; memory per held socket fell from 4.6 KB (RSS) to 1.0 KB
-(footprint; the RSS delta is no longer meaningful: idle workers hand pages
-back while the sockets are held). **Bun still wins every WebSocket cell of
-this run but the 10,000-client echo (Node).** Rusp ran first, at the
-noisiest moment: in the run before (load 25 -> 12) the same build measured
-echo 101k at 8.9 µs, fan-out 564k/603k, and 1.36M deliveries/s with 64 in
-flight against Bun's 109k at 8.8 µs, 622k/640k and 961k. Throughput across
-runs moves by 20-40% for every server; CPU per message is closer to
-stable, and there Bun is ahead on echo (8.1 vs 8.7-10.6 µs) and per
-delivery (0.30 vs 0.35-0.43 µs).
+Rusp leads the three larger fan-out cells (1,000 subscribers, 1,000 with
+64 in flight, 10,000) on throughput, and the 10,000-subscriber one on
+instructions per delivery too (at 1,000 it retires 2-4% more than C and
+Bun); the 100-subscriber fan-out is a three-way tie with C and Bun on
+throughput (Bun retires 7% fewer instructions). It loses every echo cell: C, Go and Rust use every core
+for 64 and 1,000 clients while Rusp's sockets share one worker (see
+"Placement" in Round 4), and at 10,000 clients Node leads everyone by
+2x. The single-run `ws_run.rb` table of the same day agrees (Rusp echo
+84k against C 108k; fan-out 521k/540k/1.11M against C's 541k/560k/1.04M
+and Bun's 504k/540k/1.08M; 625k to 10,000 subscribers against Bun's
+563k).
 
 ## No runtime metaprogramming
 
@@ -440,34 +442,40 @@ the numbers are here for it.
 
 ## What still loses, and why
 
-As of round 3 (2026-12-24):
+As of round 4 (2026-12-25):
 
-* **Bun, on CPU per delivery** (1.40-1.47 µs against Rusp's 1.69-1.98
-  in the full runs; instructions per delivery 6,370 against 5,792). The
-  hub no longer wakes idle workers and frames are shared and written in
-  one native call; what is left is Rusp's own share of each pass (the
-  per-socket bookkeeping in Ruby: the cork list, `ws_share`, the result
-  loop of `ws_send_shared`) and more cycles per instruction than Bun's
-  loop retires (a larger runtime and a process per core).
-* **Echo instructions** (56,212 per message against Bun's 50,145). The
-  scanner runs in C and the reply is not a String of its own any more;
-  the action still receives a Hash built per message (a Hash, its
-  String values and the interned keys' lookup), as Rails does, and the
-  reply is serialized from it. Passing the client's bytes through when
-  the action returns the Hash unchanged stays undone: Spinel's Hash has no
-  change counter, and an identity check plus a walk of the values costs
-  about what serializing them does.
-* **Throughput in noisy runs** moves by a factor of two between runs for
-  every server (Bun's echo: 118k in the previous run, 40k in this one);
-  read the CPU columns and the interleaved instruction counts above.
-* **The CPU columns of the harness under on-demand workers**: a worker
-  that exits while idle takes its CPU time out of the tree `ps` sums, so a
-  cell can show too little (0.50-0.70 µs per delivery in the last run,
-  even a negative value once). Instructions counted per process while it
-  lives (`proc_pid_rusage`) do not have this problem.
-* **Memory:** C holds 5,000 sockets in 0.3-0.5 KB each; Rusp in 1.6-1.8
-  KB (the connection, its `CableConnection`, the channel, the stream
-  entry, and the collector's headroom).
+* **Echo with 64 and 1,000 clients** (86k/67k msg/s against C's 109k/93k,
+  Go's 99k/89k, Rust's 91k/88k). Rusp's instructions per message are
+  within 7% of Bun's (53,605 against 50,209; C 46,487), and 83% of a
+  message's samples are the three syscalls; the rest is spread thin.
+  What C, Go and Rust have and Rusp does not in these cells is more than
+  one core: elastic workers put every socket on one worker. Spreading
+  them over four (Round 4, "Placement") reaches 96-98k with p99 2.5-2.9
+  ms, for 15-20% more CPU per delivery in the fan-out cells. That is a
+  placement decision for `elastic.rb`.
+* **Echo with 10,000 clients** (21-34k msg/s; Node 52-54k, Bun 24-37k).
+  Per message: 68-78k instructions in a run of this cell alone (120k in
+  the full rounds, after five other cells in the same process) against
+  Bun's 52-64k and C's 57-61k. Two parts are measured: the Action Cable
+  heartbeat (a ping to each of 10,000 sockets every 3 s, about 10%:
+  `RUSP_CABLE_PING_MS=0` 68-70k) and the on-demand workers forked under
+  the saturation (about 5-10%: `RUSP_WORKERS=1` 67-74k). The heartbeat
+  is the protocol's (the stock client drops a connection after 6 s
+  without one) and stays.
+* **Fan-out to 100, per delivery** (7,496 instructions against Bun's
+  6,980): the user-space share is gone from the profile (`sendto` and
+  nothing else at 1,000 subscribers); at 100 a broadcast's fixed cost
+  (the action's Hash, `JSON.generate`, the frame) is spread over fewer
+  deliveries.
+* **Memory per held socket** went from 1.8 KB (RSS) / 4.2-11.4 MB
+  footprint to 5.5-5.8 KB / 23-24 MB with 5,000 sockets between round
+  3's results and master 645c71a; this round's code changes nothing there
+  (master and this branch, two runs each: 34.8-35.4 MB and 34.2-35.0 MB
+  RSS, 23.9-24.5 and 23.4-24.3 MB footprint). C holds 5,000 sockets in
+  2.7 MB, Bun in 15.9 MB.
+* **Throughput in noisy runs** still moves by a factor of two between
+  runs of one server (Rusp's echo: 63-87k in one set of rounds, 35-53k in
+  the next at load 30-50); the instruction counts move by a few percent.
 
 ### A Spinel pitfall found on the way
 
