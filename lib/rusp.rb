@@ -323,7 +323,18 @@ module Rusp
       # (no database, or a read-only one with no db: command to run: no
       # child to fork and wait for before the socket opens -- boot_database
       # does nothing for a read-only database)
-      boot_database_in_child(migrate) if database? && !(database_readonly? && ARGV.none? { |a| a.to_s.start_with?("db:") })
+      no_db_command = ARGV.none? { |a| a.to_s.start_with?("db:") }
+      if database? && !(database_readonly? && no_db_command)
+        if no_db_command && !jobs_enabled? && cfg.min_workers >= 0
+          # On-demand workers (the default): worker 0 sets the database up
+          # before it serves (Supervisor#spawn), and no other worker starts
+          # until it does -- one fork and one database open fewer on the way
+          # to the first response than a setup child of its own.
+          $rusp_db_setup = migrate ? 1 : 2
+        else
+          boot_database_in_child(migrate)
+        end
+      end
     else
       boot_database(migrate)
     end
@@ -344,6 +355,10 @@ module Rusp
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run
+    end
+    if $rusp_db_setup_failed
+      log("database setup failed; not starting")
+      exit(1)
     end
     log("shut down cleanly")
   end
