@@ -77,6 +77,9 @@ Framework events (ids are fixed, `lib/rusp/telemetry/events.rb`):
 | `rusp.mailer.deliver` | duration | subject |
 | `rusp.cache.hit` / `rusp.cache.miss` | - | key |
 | `rusp.render` | duration | template |
+| `rusp.supervisor.exit` | uptime (ms), restarts | child, group, reason, action (`restart`, `held`, `exited`); emitted in the master |
+| `rusp.supervisor.group_failed` | restarts, within (s), cooldown (s) | group, reason; emitted in the master |
+| `rusp.supervisor.group_retry` | held | group, reason; emitted in the master |
 
 App events are declared in `config/telemetry.rb` (`event "orders.placed"`)
 or created by the first `attach` that names them.
@@ -180,6 +183,7 @@ Pages, each updated once a second while open:
 | Logs | newest lines of every process, level and text filter, with request ids |
 | Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
 | Jobs | see below |
+| Supervision | the supervision tree: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit); docs/fault-tolerance.md |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
 `Rusp::Live` component on the dashboard's own cable endpoint

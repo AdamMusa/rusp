@@ -117,6 +117,7 @@ rusp new chat --api
 - [Security](docs/security.md)
 - [Tooling, tests and the CLI](docs/tooling.md)
 - [Deployment](docs/deploy.md)
+- [Fault tolerance: the supervision tree](docs/fault-tolerance.md)
 - [Feature overview](docs/feature-matrix.md)
 - [Benchmarks](docs/benchmarks.md)
 
