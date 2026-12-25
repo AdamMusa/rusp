@@ -355,7 +355,7 @@ source "https://rubygems.org"
 
 gem "rainbow", "~> 3.1"
 gem "word_wrap"
-gem "rusp-hello"                 # a first-party gem, from Rusp's gems/
+gem "rusp-hello"                 # a first-party gem: an integration (gems/rusp-hello)
 gem "my_lib", path: "../my_lib"
 
 group :development, :test do
@@ -388,11 +388,10 @@ resolved, checked or compiled into the binary.
 this order:
 
 1. `path:` (the directory given);
-2. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
-   version read from its gemspec): an app can pin or patch any gem,
-   first-party ones included;
-3. Rusp's first-party gems, `RUSP_HOME/gems/NAME/` in the Rusp checkout
-   (versioned with Rusp itself, so they always match the framework);
+2. a first-party gem, `rusp-NAME`, is an integration and resolves as one
+   (below);
+3. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
+   version read from its gemspec): an app can pin or patch any gem;
 4. the local RubyGems install (`gem env gempath`, or
    `RUSP_GEM_PATH=dir1:dir2`; `RUSP_GEM_PATH=` with nothing skips it):
    `DIR/specifications/NAME-VERSION.gemspec` and `DIR/gems/NAME-VERSION/`.
@@ -407,15 +406,38 @@ uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
 `packages/`) are not taken from RubyGems: `require` already resolves to
 Spinel's version.
 
-**First-party gems.** What Laravel ships as separate packages becomes a
-Rusp gem under `gems/rusp-NAME/` in the Rusp repository (rusp-admin,
-rusp-s3, rusp-redis, rusp-oauth, ... as features move there; today
-`gems/rusp-hello` is the example). An app adds `gem "rusp-hello"`;
-`rusp build` finds it in `RUSP_HOME/gems/`, checks and compiles it like
-any other gem. A first-party gem may use Rusp's lib: when the Gemfile
-names one, Rusp's `lib/` is also a `-I` root, so `require "rusp/..."`
-in the gem resolves to the very files the app loads (Spinel loads a file
-once, whichever way it is named).
+**First-party gems are integrations.** What Laravel ships as separate
+packages becomes a Rusp gem, `gems/rusp-NAME/` in the Rusp repository
+(rusp-admin, rusp-s3, rusp-redis, ... as features move there; today
+`gems/rusp-hello` is the example), and such a gem *is* an integration
+directory ([integrations.md](integrations.md)): an `integration.rusp`
+manifest and its files, plus a gemspec. There is one mechanism, not two:
+
+* `gem "rusp-NAME"` resolves to the integration named NAME, looked up
+  where integrations are: `RUSP_INTEGRATIONS_PATH`, the app's
+  `vendor/gems/rusp-NAME/` (an integration directory: an app can pin or
+  patch one), `lib/rusp/integrations/NAME/`, `gems/rusp-NAME/`. Its
+  version is its gemspec's (an in-tree integration's is Rusp's own), and
+  the Gemfile's requirement is checked against it. Nothing else is
+  resolved: no `-I` root, no source scan, no probe (it is Rusp's own code,
+  tested with Rusp; its own `test/` runs in the suite).
+* It is loaded by `cli/integrations.rb`, exactly as any integration: its
+  `needs` (core libraries), `depends` (other integrations) and `file`
+  lines, with `require_relative`, after the core's services and before
+  `config/app.rb`. A first-party gem's files may use Rusp's lib freely;
+  they `require` nothing.
+* **When it is compiled in:** an integration is used when the app's code
+  matches one of its `use` lines (as before, for in-tree integrations and
+  `gems/rusp-*` alike) **or** when the Gemfile names it, in a group the
+  build compiles: naming it forces it on. So `gem "rusp-s3"` and
+  `Rusp.storage_service :s3` both turn the S3 integration on, and moving
+  S3 from `lib/rusp/integrations/s3` to `gems/rusp-s3` changes neither.
+  A single-file app (`rusp build APP.rb`) has no `use` detection: its
+  Gemfile's `rusp-*` lines are the only way in.
+* `rusp gems:check` lists it as "the integration `hello` (gems/rusp-hello),
+  loaded by its integration.rusp" and ends with the integrations the
+  build compiles in; `rusp integrations` marks it
+  `(Gemfile: gem "rusp-hello")`.
 
 **How a gem reaches the binary.** Each resolved gem's require paths
 (`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
@@ -517,8 +539,9 @@ or the alternative with its refusal (C extension):
 | rails, activerecord, actionpack, activesupport, ... | Rusp is the framework |
 
 **What each gem adds: `rusp build --report`.** The release build, then
-the code size Rusp, the app, Spinel's packages, the runtime and each gem
-add:
+the code size Rusp, the app, Spinel's packages, the runtime, each
+integration (`lib/rusp/integrations/NAME/` and `gems/rusp-NAME/`) and each
+third-party gem add:
 
 ```
 $ rusp build app.rb -o build/app --report     # shouty, rusp-hello, rainbow
@@ -529,7 +552,7 @@ size report for build/app: 2.87 MB (release binary)
     gem rainbow 3.1.1                                       41.9 KB  1.7%
     app                                                     31.9 KB  1.3%
     Spinel packages (io)                                     3.8 KB  0.1%
-    gem rusp-hello 0.1.0                                     896 B  0.0%
+    integration hello (gem rusp-hello)                       896 B  0.0%
     gem tinydep 0.3.0                                         576 B  0.0%
     gem shouty 1.2.0                                            0 B  0.0%
     code total                                              2.34 MB
@@ -542,8 +565,8 @@ How: the release binary keeps no local symbols (Spinel strips them), so
 same C at the same -O2, not stripped; it goes to `build/report/`) and
 reads Spinel's symbol map (`<out>.symbols.json`: each C function and the
 Ruby file and line it was compiled from). Each function's size is the
-distance to the next symbol in `nm -n`, and it is counted for the gem
-whose directory holds its Ruby file (Rusp's lib, the app, Spinel's
+distance to the next symbol in `nm -n`, and it is counted for the gem or
+integration whose directory holds its Ruby file (Rusp's lib, the app, Spinel's
 packages likewise; C with no Ruby file is the runtime). This is code
 only: data, strings and tables are not attributed, and a method Spinel
 inlined into its caller counts for the caller (a gem's small methods can
@@ -555,15 +578,17 @@ counts and costs one extra build.
 build, or `enabled`, `dashboard` or `prometheus true` in
 config/telemetry.rb; `gems true|false` there, or
 `RUSP_GEM_TELEMETRY=1|0`, decides explicitly), `rusp build` writes
-`build/gem_telemetry.rb`: for each gem class the manifest loads, a module
-of wrappers prepended on it, timing the gem's public methods (bare
-`super`, the same parameters: plain Ruby, no run-time metaprogramming).
+`build/gem_telemetry.rb`: for each class of a gem or of an integration
+the manifest loads, a module of wrappers prepended on it, timing its
+public methods (bare `super`, the same parameters: plain Ruby, no
+run-time metaprogramming); an integration counts as `rusp-NAME` (its
+reopenings of core classes, and of `Rusp` itself, are left out).
 The outermost call into a gem becomes a `gem NAME` span in the request's
 trace and an observation of the summary metric `rusp.gem.duration`
 (ms, tags `gem` and `route`), shown on the dashboard's Metrics page and
 in `GET /rusp/metrics` (`rusp_gem_duration{gem="rainbow",route="GET /"}`).
-A release build without telemetry, or an app without gems, has no
-wrappers at all. See docs/telemetry-and-dashboard.md.
+A release build without telemetry, or an app without gems or
+integrations, has no wrappers at all. See docs/telemetry-and-dashboard.md.
 
 **Tried on this machine** (Spinel 76523c459; `rusp gems:check` with
 its probe, then a single-file app using the gem, `rusp build app.rb -o
