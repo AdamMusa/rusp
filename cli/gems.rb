@@ -1507,8 +1507,8 @@ module RuspCLI
       gems_report(found, errors, notes, false)
       die("gems refused (above): Rusp supports a gem only if Spinel can compile it into the binary (`rusp gems:check --verbose` for every finding)")
     end
-    if File.exist?(File.join(root, "config/routes.rb"))
-      # no Gemfile.lock: rusp.lock pins the versions resolved (cli/spinel_lock.rb)
+    if File.exist?(File.join(root, "config/routes.rb")) && !$rusp_cli_check
+      # no Gemfile.lock: rusp.lock pins the versions resolved (cli/spinel_lock.rb; `rusp check` writes nothing)
       wanted = decls.map { |d| d.name } + found.map { |g| g.name }
       lock_record_gems(root, wanted, found.reject { |g| g.bundled || g.dir.empty? }.map { |g| [g.name, g.version] })
     end

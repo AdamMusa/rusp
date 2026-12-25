@@ -72,6 +72,10 @@ def tarball(out, entries)
     gz.mtime = Time.at(0)
     Gem::Package::TarWriter.new(gz) do |tar|
       entries.sort_by(&:first).each do |name, path|
+        if path.is_a?(Array) # [:link, target]: a link of the archive's own
+          tar.add_symlink(name, path[1], 0o777)
+          next
+        end
         st = File.lstat(path)
         if st.symlink?
           tar.add_symlink(name, File.readlink(path), 0o777)
@@ -135,7 +139,10 @@ unless opts["no-spinel"]
     add.call("lib/#{c}")
   end
   keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/.*\.(o|d)\z}) }
-  abort "release_toolchain: #{spinel_dir}/bin/fluxpinel is missing (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
+  if keep.none? { |n, _| n == "bin/fluxpinel" } && File.executable?(File.join(spinel_dir, "fluxpinel/build/fluxpinel"))
+    keep << ["bin/fluxpinel", [:link, "../fluxpinel/build/fluxpinel"]] # where Rusp and the installer look for it
+  end
+  abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
   sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
   built << ["spinel", PLATFORM, record(sp)]
   puts "built      #{sp} (#{keep.size} files)"
