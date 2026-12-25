@@ -25,7 +25,7 @@
       </li>
       <li class="point">
         <h3>Real time</h3>
-        <p>WebSocket channels with broadcasts across workers and servers, presence with join and leave updates, and live components that re-render on the server and update the page in place.</p>
+        <p>Channels with the Rails API (<code>subscribed</code>, <code>stream_from</code>, <code>transmit</code>, broadcasts) over the Action Cable wire protocol, so Action Cable clients connect unchanged. The event-loop WebSocket server shares each broadcast frame and corks writes. Presence, and live components that re-render on the server.</p>
       </li>
       <li class="point">
         <h3>Everything built in</h3>

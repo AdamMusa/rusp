@@ -97,9 +97,13 @@ module Guides
               "Jobs, the scheduler, events, notifications, webhooks, feature flags, caching.",
               ["app-services.md"]),
     Guide.new("channels-and-presence", "Channels and presence", "Real time",
-              "WebSocket channels, broadcasts across workers and servers, presence.",
-              ["README.md#Real time", "app-services.md#Broadcasts across servers (database adapter)",
-               "app-services.md#Presence", "api.md#WebSockets and the SPA"]),
+              "WebSocket channels on the Action Cable protocol, broadcasts across workers and servers, presence.",
+              ["README.md#Real time", "views-and-frontend.md#WebSocket channels",
+               "app-services.md#Broadcasts across servers (database adapter)",
+               "app-services.md#Presence", "api.md#WebSockets and the SPA"],
+              "Rails-style channels (subscribed, stream_from, transmit, broadcast) over the Action Cable wire " \
+              "protocol, so Action Cable clients connect unchanged, served by an event-loop WebSocket server that " \
+              "shares broadcast frames and corks writes."),
     Guide.new("live-components", "Live components and Turbo Streams", "Real time",
               "Server-rendered components that update in place, Turbo Streams and Frames.",
               ["views-and-frontend.md#Turbo Streams and Frames", "views-and-frontend.md#Live components (Rusp::Live)"]),
