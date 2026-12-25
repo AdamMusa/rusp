@@ -636,8 +636,10 @@ Go and Rust ports, and posting at 582 MB against Elixir's 117 MB.
 3. **PageCache drops a version's entries when a newer one is stored**
    (every entry has the version current when it was stored, so once the
    database moved none can be served), and holds 16 MiB a process by
-   default instead of 64 (`RUSP_PAGE_CACHE_MB`). Campfire's fragment cache:
-   4 MB a worker.
+   default instead of 64 (`RUSP_PAGE_CACHE_MB`). (The measured build also
+   capped Campfire's own fragment cache at 4 MB a worker; that is the app's
+   code, not the framework's, and was taken back out afterwards: the app
+   allows its fragments 32 MB a worker.)
 4. **Pages render into the loop's scratch buffer** (`render_template_into`),
    as `render json:` already did: one page-sized String less per request
    (the layout's output), copied into the output buffer and reused.
