@@ -526,6 +526,7 @@ module Facet
     end
 
     def self.transaction_body(c, depth, block, callbacks)
+        slot = DB.slot_index # (several databases: the block may route elsewhere; this is the transaction's)
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
         else

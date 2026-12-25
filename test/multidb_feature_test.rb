@@ -134,6 +134,43 @@ class MultiDbTest < Minitest::Test
     end
   end
 
+  # A streaming action runs on a fiber of the event loop and parks while
+  # the loop serves others: its connected_to (shard, role, prevent_writes)
+  # must stay its own, not leak into the requests served meanwhile (tenant
+  # A's shard answering tenant B), nor theirs into it.
+  def test_b3_a_parked_stream_keeps_its_shard_to_itself
+    pid = start_server
+    begin
+      body = +""
+      t = Thread.new do
+        Net::HTTP.start("127.0.0.1", PORT) do |h|
+          h.request(Net::HTTP::Get.new("/live/shard")) { |res| res.read_body { |chunk| body << chunk } }
+        end
+      end
+      Timeout.timeout(5) { sleep 0.02 until body.include?("before:") }
+      during = json("GET", "/events/current")
+      assert_equal "default", during["shard"], "the parked stream's shard leaked into another request"
+      assert_equal 1, during["count"]
+      assert_equal({ "created" => "default:2" }, json("POST", "/events?name=d2"))
+      t.join(5)
+      assert_equal "before:shard_one:2\nafter:shard_one:2\n", body
+      assert_equal "default", json("GET", "/events/current")["shard"]
+    ensure
+      stop_server(pid)
+    end
+  end
+
+  def test_b4_prevent_writes_sees_writes_dressed_as_reads
+    pid = start_server
+    begin
+      r = json("GET", "/sneaky")
+      assert_equal %w[refused] * 5, r["writes"]
+      assert_equal %w[ran] * 4, r["reads"]
+    ensure
+      stop_server(pid)
+    end
+  end
+
   def test_c_reading_role_uses_the_replica
     # the "replica": a copy of the primary as it is now (the server
     # stopped, so its WAL is checkpointed)

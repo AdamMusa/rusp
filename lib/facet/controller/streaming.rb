@@ -78,6 +78,8 @@ module Facet
       @subs.pop
       @owner = nil
       @sse = false
+      @db_state = [""]
+      @db_state.pop
     end
 
     # ---- the action's side (runs in the fiber) -----------------------------------
@@ -201,6 +203,23 @@ module Facet
 
     # ---- the loop's side -------------------------------------------------------------
 
+    # Runs the action's fiber until it parks or ends, in its own database
+    # routing: connected_to's role, shard and prevent_writes are per
+    # process, and the loop serves other requests while the fiber is
+    # parked -- without this a parked tenant's shard answered the next
+    # tenant's request, and theirs ran the stream's queries.
+    #: (Fiber) -> void
+    def resume_fiber(f)
+      outer = Facet.db_route_state
+      Facet.db_route_restore(@db_state) unless @db_state.empty?
+      begin
+        f.resume
+      ensure
+        @db_state = Facet.db_route_state
+        Facet.db_route_restore(outer)
+      end
+    end
+
     def adopt(owner)
       @owner = owner
     end
@@ -221,7 +240,7 @@ module Facet
     def pump(out)
       f = @fiber
       # What is buffered goes first; the action runs on only once it has.
-      f.resume if f && !@finished && @buf.empty?
+      resume_fiber(f) if f && !@finished && @buf.empty?
       unless @buf.empty?
         if @raw
           out << @buf
@@ -241,7 +260,7 @@ module Facet
       f = @fiber
       if f && !@finished
         begin
-          f.resume # the action's pending wait raises ClientDisconnected
+          resume_fiber(f) # the action's pending wait raises ClientDisconnected
         rescue => e
           Facet.log_error(e, "streaming action after disconnect")
         end
@@ -309,7 +328,7 @@ module Facet
         0
       end
       st.fiber = f
-      f.resume
+      st.resume_fiber(f)
       err = st.error
       raise err if err
       r = @response
