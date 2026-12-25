@@ -1,85 +1,50 @@
-# Rusp
+<p align="center"><img src="site/public/favicon.svg" width="96" alt="Rusp"></p>
 
-## What is Rusp?
+<p align="center">
+<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Gem Version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/AdamMusa/rusp" alt="License"></a>
+</p>
+
+## About Rusp
 
 Rusp is a Ruby full-stack web framework built on top of
-[Spinel](https://github.com/matz/spinel), the ahead-of-time Ruby compiler.
-It includes everything needed to create database-backed web applications:
-routing, models and migrations, controllers, views, background jobs, mail,
-WebSocket channels with presence, authentication and an admin panel.
+[Spinel](https://github.com/matz/spinel). You write your application in the
+Ruby you already know, organized the way you already know, and Rusp turns it
+into a single native executable you can copy to any server. Rusp takes care
+of the work most web applications share, such as:
 
-You write your application in Ruby, organized the way you already know:
-models in `app/models`, controllers in `app/controllers`, views in
-`app/views`, routes in `config/routes.rb`. Rusp compiles your code and the
-framework into a single native executable. Deploying means copying that one
-file to a server, with no Ruby, gems or system libraries needed there.
+- [Simple, fast routing](docs/routing.md).
+- [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
+- [Views, components and live updates](docs/views-and-frontend.md).
+- [WebSocket channels and presence](docs/introduction.md#real-time).
+- [Background jobs, mail and scheduling](docs/app-services.md).
+- [Authentication, authorization and secure defaults](docs/security.md).
+- [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
+- [Zero-downtime deploys of one file](docs/deploy.md).
 
 Every worker runs a non-blocking event loop, a supervisor replaces any worker
-that crashes, and deploys reload without dropping a request.
+that crashes, and the server keeps answering while you deploy.
 
-## Getting Started
+## Learning Rusp
 
-1. Install [Spinel](https://github.com/matz/spinel) at the revision Rusp is
-   verified with, and point Rusp to it:
-
-   ```sh
-   git clone https://github.com/matz/spinel ~/spinel
-   (cd ~/spinel && git checkout 76523c459a8b && make deps && make)
-   export SPINEL=~/spinel/spinel
-   ```
-
-2. Install Rusp:
-
-   ```sh
-   gem install rusp
-   ```
-
-3. Create a new application, where `myapp` is its name:
-
-   ```sh
-   rusp new myapp
-   ```
-
-4. Change into the application's directory and start the server:
-
-   ```sh
-   cd myapp
-   rusp server
-   ```
-
-5. Open http://localhost:3000 and you'll see the welcome page.
-
-6. When you're ready to deploy, `rusp build` writes the executable to
-   `bin/myapp`.
-
-Rusp runs on macOS and Linux, and needs a C compiler. `rusp doctor` checks
-your setup.
-
-## Documentation
-
-The [guides](docs/) cover routing, models, views, jobs, real time, security,
-testing and deployment.
+The [installation guide](docs/installation.md) gets you from `gem install rusp`
+to a running application in a few minutes. The [guides](docs/) then cover
+every part of the framework, from routing to deployment.
 
 ## Contributing
 
-Bug reports and pull requests are welcome on
-[GitHub](https://github.com/AdamMusa/rusp). To work on Rusp itself:
-
-```sh
-git clone https://github.com/AdamMusa/rusp
-cd rusp
-cli/build.sh
-test/run_all.sh
-```
-
-See [docs/tooling.md](docs/tooling.md) for how the tests and the gem are
-built.
+Thank you for considering contributing to Rusp! Bug reports and pull requests
+are welcome on [GitHub](https://github.com/AdamMusa/rusp).
+[docs/tooling.md](docs/tooling.md) explains how to build the `rusp` command
+from a clone and run the test suite.
 
 ## Security Vulnerabilities
 
-Please report security vulnerabilities privately rather than in a public
-issue. See [docs/security.md](docs/security.md).
+If you discover a security vulnerability in Rusp, please report it privately
+through GitHub rather than in a public issue. All security vulnerabilities
+will be promptly addressed. [docs/security.md](docs/security.md) describes
+Rusp's security model.
 
 ## License
 
-Rusp is released under the [MIT License](LICENSE).
+Rusp is open-source software licensed under the [MIT license](LICENSE).
