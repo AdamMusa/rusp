@@ -36,8 +36,8 @@ class WebPushTest < Rusp::TestCase
   end
 
   def test_rfc8291_ecdh_both_ways
-    a = Rusp::P256.ecdh(b(AS_PRIV), b(UA_PUB))
-    u = Rusp::P256.ecdh(b(UA_PRIV), b(AS_PUB))
+    a = Rusp::P256.shared(b(AS_PRIV), b(UA_PUB))
+    u = Rusp::P256.shared(b(UA_PRIV), b(AS_PUB))
     assert_equal ECDH, Digest.hex(a.to_s)
     assert_equal ECDH, Digest.hex(u.to_s)
   end
@@ -59,7 +59,7 @@ class WebPushTest < Rusp::TestCase
   def test_rejects_points_off_the_curve
     bad = b(UA_PUB)
     bad.setbyte(64, bad.getbyte(64) ^ 1)
-    assert_nil Rusp::P256.ecdh(b(AS_PRIV), bad)
+    assert_nil Rusp::P256.shared(b(AS_PRIV), bad)
     assert_raises(ArgumentError) { Rusp::WebPush.encrypt("x", Rusp::WebPush.encode64url(bad), AUTH) }
   end
 
@@ -96,10 +96,10 @@ class WebPushTest < Rusp::TestCase
   end
 
   def test_generated_pairs_agree
-    a = Rusp::P256.generate
-    c = Rusp::P256.generate
+    a = Rusp::P256.keypair
+    c = Rusp::P256.keypair
     assert_equal 65, a[1].bytesize
-    assert_equal Rusp::P256.ecdh(a[0], c[1]), Rusp::P256.ecdh(c[0], a[1])
+    assert_equal Rusp::P256.shared(a[0], c[1]), Rusp::P256.shared(c[0], a[1])
   end
 
   def test_vapid_authorization

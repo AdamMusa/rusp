@@ -18,7 +18,7 @@
 # from a background job (Rusp::Job), not from a request. The connection
 # refuses private and loopback addresses (Rusp::HTTP's public-only check
 # on the connected socket), as a push endpoint comes from a browser.
-require_relative "../crypto/p256"
+require_relative "p256"
 require_relative "../crypto/aes_gcm"
 require_relative "../crypto/base64"
 require_relative "../crypto/secure_random"
@@ -62,7 +62,7 @@ module Rusp
       # -> [public_key, private_key] (base64url, unpadded)
       #: () -> Array[String]
       def self.generate
-        pair = P256.generate
+        pair = P256.keypair
         [WebPush.encode64url(pair[1]), WebPush.encode64url(pair[0])]
       end
 
@@ -103,13 +103,14 @@ module Rusp
       priv = as_private
       as_public = ""
       if priv.nil?
-        pair = P256.generate
+        pair = P256.keypair
         priv = pair[0]
         as_public = pair[1]
       else
-        as_public = P256.public_key(priv)
+        as_public = P256.public_key(priv).to_s
+        raise ArgumentError, "as_private: not a P-256 private key" if as_public.empty?
       end
-      shared = P256.ecdh(priv, ua_public)
+      shared = P256.shared(priv, ua_public)
       raise ArgumentError, "p256dh is not a P-256 point" if shared.nil?
       ikm = Crypto.hkdf(shared, secret, "WebPush: info\0".b + ua_public + as_public, 32)
       s = salt.nil? ? SecureRandom.random_bytes(16) : salt.b
