@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-25)
 
 First release of the framework as a gem (pre-release: APIs may change).
 
