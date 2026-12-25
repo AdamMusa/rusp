@@ -116,7 +116,7 @@ the A/B runs, so treat single cells as +-20%).
 | SQLite writers queue on an `flock` (DB.transaction; later a FIFO ticket lock, opt-in since `RUSP_WRITE_QUEUE=1`: on a busy machine the CRUD mix ran 4.9k req/s with it against 28.5k without) | posting 3,520 msg/s at 256 clients (without), p99 196 ms | 4,006, p99 140 ms |
 | Broadcasts made by a request go out after its response | browser gate "duplicate or missing message" 2 of 5 runs | 0 of 8 |
 | macOS: TZ set to the zone's POSIX rule at startup | `localtime`/`strftime` in a forked worker 220 us a call (re-reads the zone file) | 0.9 us; posting 3,096 -> 4,006 msg/s at 256 clients |
-| Group commit (default since data round 4; `RUSP_WRITE_BATCH=0` turns it off) | 4 workers 4,006 msg/s at 256 clients; 1 worker 3,880 | 5,951; 1 worker 5,853 (16 clients: 3,892 -> 5,794) |
+| Group commit (opt-in, `RUSP_WRITE_BATCH=1`; it was the default for a while and lost on a busy machine) | 4 workers 4,006 msg/s at 256 clients; 1 worker 3,880 | 5,951; 1 worker 5,853 (16 clients: 3,892 -> 5,794) |
 | SQLite mmap/cache knobs (71b12d1) | | reverted: no gain once measured on fresh servers |
 
 Group commit stays off by default: with it on, the browser gate failed "duplicate or missing
