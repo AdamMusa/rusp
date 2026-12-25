@@ -173,15 +173,19 @@ class GemInstallTest < Minitest::Test
   end
 
   def test_e_doctor_without_spinel_prints_the_install_steps
-    out, st = rusp("doctor", dir: GemInstall::APP, spinel: false)
-    refute st.success?, out
-    assert_match "FAIL  spinel: not found (SPINEL is not set and there is no spinel on PATH)", out
-    assert_match "git clone https://github.com/matz/spinel ~/spinel", out
-    assert_match "cd ~/spinel && git checkout #{PINNED[0, 12]} && make deps && make", out
-    assert_match "export SPINEL=~/spinel/spinel", out
+    %w[doctor check].each do |cmd|
+      out, st = rusp(cmd, dir: GemInstall::APP, spinel: false)
+      refute st.success?, out
+      assert_match "FAIL  spinel: not found (SPINEL is not set, no spinel on PATH, none installed by `rusp spinel:install`)", out
+      assert_match "fix: rusp check --fix (clones and builds Spinel", out
+    end
     out, st = rusp("server", dir: GemInstall::APP, spinel: false)
     refute st.success?
     assert_match "rusp: Spinel not found", out
+    assert_match "rusp check --fix", out
+    assert_match "git clone https://github.com/matz/spinel ~/spinel", out
+    assert_match "cd ~/spinel && git checkout #{PINNED[0, 12]} && make deps && make", out
+    assert_match "export SPINEL=~/spinel/spinel", out
   end
 
   def test_f_doctor_with_spinel_runs_the_compiled_command
