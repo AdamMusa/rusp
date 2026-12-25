@@ -7,5 +7,12 @@
       <a href="<%= guide_path("getting-started") %>">Install</a>
       <a href="<%= Guides::REPO %>">GitHub</a>
     </nav>
+    <div class="search" role="search">
+      <label class="visually-hidden" for="search-input">Search the guides</label>
+      <input id="search-input" class="search-input" type="search" placeholder="Search the guides" autocomplete="off" spellcheck="false"
+             role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <ul id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></ul>
+    </div>
   </div>
 </header>

@@ -265,5 +265,58 @@ module Guides
     out
   end
 
+  # JSON string literal (with < > & escaped, safe in any page).
+  #: (String) -> String
+  def self.json(s)
+    out = +"\""
+    s.each_char do |ch|
+      case ch
+      when "\"" then out << "\\\""
+      when "\\" then out << "\\\\"
+      when "\n" then out << "\\n"
+      when "\t" then out << "\\t"
+      when "<" then out << "\\u003c"
+      when ">" then out << "\\u003e"
+      when "&" then out << "\\u0026"
+      else
+        if ch.ord < 32
+          out << "\\u" << ch.ord.to_s(16).rjust(4, "0")
+        else
+          out << ch
+        end
+      end
+    end
+    out << "\""
+    out
+  end
+
+  # The search index: every page's title, group, summary and URL, with its
+  # headings (text and id).
+  #: () -> String
+  def self.search_index
+    out = +"{\"pages\":["
+    ALL.each_with_index do |g, i|
+      out << "," if i > 0
+      out << "{\"title\":" << json(g.title) << ",\"group\":" << json(g.category) << ",\"summary\":" << json(g.summary)
+      out << ",\"url\":" << json(g.path) << ",\"headings\":["
+      g.toc.each_with_index do |h, k|
+        out << "," if k > 0
+        out << "[" << json(h.text) << "," << json(h.anchor) << "]"
+      end
+      out << "]}"
+    end
+    out << "]}"
+    out
+  end
 end
 
+module SearchIndex
+  CACHE = [""]
+  CACHE.pop
+
+  #: () -> String
+  def self.json
+    CACHE << Guides.search_index if CACHE.empty?
+    CACHE[0]
+  end
+end
