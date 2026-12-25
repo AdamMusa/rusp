@@ -346,6 +346,14 @@ module Rusp
     # The event loop: the socket is readable.
     #: (Integer) -> void
     def pump_ready(fd)
+      if @pending.empty?
+        # readable with nothing in flight (the server closed the
+        # connection, or sent a notice): out of the poller, or the loop
+        # would be woken for it again and again; the next direct use reads
+        # (or fails on) whatever it is
+        watch(false)
+        return nil
+      end
       pump(false)
       nil
     end
@@ -370,10 +378,12 @@ module Rusp
         Rusp.park_wake(o) unless o.nil?
         grant_slots
       end
-      if @pending.empty?
-        watch(false)
-        wake_drained
-      end
+      # (The socket stays in the loop's poller until the connection
+      # closes: taking it out and putting it back cost two kevent/epoll
+      # calls per pipelined query. While nothing is in flight it is quiet
+      # -- a direct query reads its answer before the loop polls again --
+      # and a wake-up with nothing pending takes it out: pump_ready.)
+      wake_drained if @pending.empty?
       nil
     end
 

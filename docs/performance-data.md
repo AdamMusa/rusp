@@ -822,12 +822,16 @@ the first).
 
 **Measured** (bench/page, 24 workers and 24 database connections per
 server, `PAGE_POOL=24` for the rivals; 3 interleaved rounds of 5 s
-cells, medians; load average 47-62 from other agents' jobs during the
-run, so absolute numbers are low and noisy):
+cells, medians). The machine was shared with other agents' jobs and its
+load is given with each table; at these loads every server's p99 is
+mostly the operating system's (a loop pass of under 1 ms of CPU taking
+60-155 ms of wall time, measured at load 15-22 by the HTTP work), so
+the tails below say more about the machine than about any server.
 
-PostgreSQL, req/s and p99:
+First run, load average 47-57 (PostgreSQL) and 52-62 (MySQL); req/s and
+p99:
 
-| Server | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+| PostgreSQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
 |---|--:|--:|--:|--:|
 | master (no parking) | 16,586 / 120 ms | 18,489 / 72 ms | 18,346 / 287 ms | 19,118 / 292 ms |
 | Rusp, parked + pipelined | 18,049 / 100 ms | 19,414 / 62 ms | 19,687 / 289 ms | 19,851 / 282 ms |
@@ -835,41 +839,61 @@ PostgreSQL, req/s and p99:
 | Rust | 7,883 / 36 ms | 8,586 / 31 ms | 8,468 / 63 ms | 8,770 / 65 ms |
 | Bun | 1,964 / 124 ms | 3,488 / 130 ms | 1,970 / 210 ms | 4,406 / 153 ms |
 
-MySQL, req/s and p99:
-
-| Server | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+| MySQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
 |---|--:|--:|--:|--:|
 | master (no parking) | 13,782 / 88 ms | 13,753 / 97 ms | 13,826 / 252 ms | 13,821 / 297 ms |
 | Rusp, parked + pipelined | 4,652 / 116 ms | 12,540 / 119 ms | 12,353 / 188 ms | 11,584 / 187 ms |
-| same, 8 workers x 3 connections (`RUSP_DB_POOL=3`) | 12,493 / 115 ms | 12,699 / 108 ms | 12,084 / 241 ms | 12,011 / 196 ms |
+| same, 8 workers x 3 connections | 12,493 / 115 ms | 12,699 / 108 ms | 12,084 / 241 ms | 12,011 / 196 ms |
 | Go | 9,369 / 39 ms | 9,393 / 42 ms | 9,375 / 100 ms | 9,738 / 109 ms |
 | Rust | 6,622 / 37 ms | 6,665 / 35 ms | 6,641 / 85 ms | 6,912 / 78 ms |
 | Bun | 1,529 / 197 ms | 3,653 / 126 ms | 1,734 / 273 ms | 4,124 / 160 ms |
+
+Second run, with parked waits counted as load for the elastic
+controller, and every worker accepting (`RUSP_ELASTIC=0`) as a control;
+load average 61-99 (PostgreSQL) and 132-152 (MySQL):
+
+| PostgreSQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master | 10,906 / 186 ms | 11,901 / 170 ms | 11,930 / 324 ms | 14,179 / 310 ms |
+| Rusp, parked + pipelined | 12,397 / 187 ms | 13,176 / 171 ms | 12,108 / 287 ms | 12,217 / 313 ms |
+| same, `RUSP_ELASTIC=0` | 6,931 / 175 ms | 8,933 / 191 ms | 13,807 / 338 ms | 11,883 / 365 ms |
+| master, `RUSP_ELASTIC=0` | 11,424 / 187 ms | 12,023 / 182 ms | 11,992 / 386 ms | 15,593 / 316 ms |
+| Go | 6,618 / 60 ms | 7,287 / 58 ms | 6,028 / 183 ms | 7,693 / 147 ms |
+| Rust | 5,698 / 50 ms | 6,062 / 47 ms | 5,102 / 138 ms | 5,384 / 123 ms |
+
+| MySQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master | 10,386 / 145 ms | 10,604 / 168 ms | 10,934 / 256 ms | 11,040 / 300 ms |
+| Rusp, parked + pipelined | 5,890 / 252 ms | 7,580 / 211 ms | 8,829 / 270 ms | 9,051 / 297 ms |
+| same, 8 workers x 3 connections | 9,873 / 169 ms | 9,460 / 162 ms | 9,676 / 314 ms | 8,388 / 304 ms |
+| Go | 6,290 / 77 ms | 6,100 / 80 ms | 6,227 / 196 ms | 7,420 / 154 ms |
+| Rust | 5,282 / 65 ms | 5,579 / 51 ms | 4,086 / 191 ms | 5,267 / 142 ms |
 
 With one worker, parking doubles what the worker serves (PostgreSQL,
 c=16: 6,263 -> 11,485 req/s, p99 5.7 -> 2.7 ms; c=64: 6,292 -> 11,725,
 p99 18.8 -> 9.2 ms; MySQL c=16: 4,614 -> 8,820, p99 9.5 -> 3.4 ms).
 
-**What still loses.** Every Rusp configuration answers most requests
-faster than the rivals (p50 0.5-1 ms against Go's 3.6 ms and Rust's
-5.5 ms at 64 connections) and serves 1.5-2.3x their requests, but its
-p99 is 2-4x theirs. master shows the same tail without parking, and the
-round before (2026-12-24, load 22-25) measured Rusp's p99 at 14-16 ms
-on the same page. So the tail is not the parking. It came with the
-load (twice the previous run's), with the workers' scheduling changes
-since then, or both; this run cannot tell them apart. A loop
-owns its connections; when the core it needs is taken (load 50 on 8
-cores), every request on its connections waits, where Go's and Rust's
-schedulers move ready work to whichever thread runs. Pinning four
-active workers (`RUSP_ELASTIC_ACTIVE=4`) halves the throughput and does
-not remove the tail (p99 103-113 ms at c=64).
+**What is ours and what is the machine's.**
 
-MySQL with parking fell behind master in some rounds (c=64 HTML: 7,544,
-2,726 and 4,652 req/s). The elastic controller counts a loop's time in
-kevent as idle, and a loop waiting for parked queries waits there, so it
-kept few workers active, and with them few of the 24 connections. A
-MySQL connection runs its commands one at a time, so the few connections
-in use capped throughput. With three connections per worker (`RUSP_DB_POOL=3`)
-the rate stays at master's. A later change counts waits with requests
-parked as busy for the controller (`EventLoop#el_tick`), as a blocking
-read was; it is not measured yet.
+* Ours, and won: on PostgreSQL the parked worker serves 5-14% more than
+  master's at 64 connections and 1.6-2.3x Go's and Rust's, at the
+  lowest p50 (0.5-0.7 ms against Go's 3.6-4.6 ms and Rust's 5.5-8.4 ms).
+* Ours, and lost: on MySQL the parked path costs about 20 us of CPU per
+  request more than the blocking one (92-101 against 70-79 us), and with
+  24 workers each has too few connections for overlapping the waits to
+  pay for it: master's blocking workers serve more (10.4k against 5.9k at
+  64 connections in the second run). The elastic controller was not the
+  cause (counting parked waits as load did not recover it, nor did every
+  worker accepting). Parking is therefore opt-in with MySQL
+  (`RUSP_DB_PARK=1`); the database socket now stays in the poller between
+  pipelined queries (two kevent calls fewer per query), not measured yet.
+* The machine's: p99. Master without parking has the same tail as the
+  parked builds in every cell, and the round before (2026-12-24, load
+  22-25) measured Rusp's p99 at 14-16 ms on the same page against Go's
+  28-39 ms. A Rusp loop owns its connections; when the core it needs is
+  taken (load 50-150 on 8 cores), every request on its connections waits,
+  where Go's and Rust's schedulers hand ready work to whichever thread
+  runs. Pinning four workers (`RUSP_ELASTIC_ACTIVE=4`) or turning the
+  elastic controller off does not remove it. The p99 target -- at or
+  below the best rival -- was not met in these runs, and they cannot say
+  whether it is met on a quiet machine.
