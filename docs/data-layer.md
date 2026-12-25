@@ -627,6 +627,21 @@ record as it was (`new_record?` again for a create). Top-level
 transactions are `BEGIN IMMEDIATE`, so concurrent writers in other worker
 processes wait (busy timeout 5 s) instead of failing on lock upgrade.
 
+Two opt-in settings change how SQLite writers of several workers share the
+lock. Both are off by default because they lost on a busy machine
+(docs/performance-data.md):
+
+- `RUSP_WRITE_QUEUE=1`: top-level transactions queue in arrival order on a
+  ticket lock beside the database file instead of competing for SQLite's
+  lock in its busy handler.
+- `RUSP_WRITE_BATCH=1` (group commit): the transactions an event loop runs
+  in one pass share one SQLite transaction (a savepoint each), committed at
+  the end of the pass before the pass's responses and broadcasts go out. A
+  pass batches only when at least half of the worker's last 32 requests ran
+  a transaction. A transaction whose records have `after_commit` callbacks
+  commits the batch when its block returns, so the callbacks have run by
+  then. There is no batching with several databases.
+
 Optimistic locking: a `lock_version` integer column (default 0) makes
 every update and destroy check it; `Rusp::StaleObjectError` if another
 process changed the row first. Assigning `lock_version` from a form uses

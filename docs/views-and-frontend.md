@@ -1,9 +1,8 @@
 # Views, frontend and mail
 
 Rusp's view layer has templates, partials, helpers and forms, components
-with slots, Turbo Streams and Frames, and live components
-(server-rendered reactive components over a
-WebSocket). Everything is compiled ahead of time: `rusp build` turns
+with slots, WebSocket channels, Turbo Streams and Frames, and live
+components (server-rendered reactive components over a WebSocket). Everything is compiled ahead of time: `rusp build` turns
 templates into Ruby methods and writes every name-based lookup (templates,
 partials, live classes, event handlers, mail previews, translations) as
 plain generated code, so the app never looks a method up by a computed name
@@ -213,7 +212,8 @@ written in Rusp's own Ruby, loaded only by apps that mention it. It
 renders headings (each with a GitHub-style id, so `page.md#some-heading`
 links keep working), paragraphs and hard line breaks, nested bullet and
 ordered lists, tables with column alignment, fenced code blocks with a
-language label (`<div class="code-block" data-lang="ruby">`), indented
+language label (`<div class="code-block" data-lang="ruby">`), highlighted
+when Rusp::Highlight knows the language (below), indented
 code blocks, block quotes, horizontal rules, inline code, links, images,
 autolinks, emphasis, strong text, strikethrough and backslash escapes.
 
@@ -224,6 +224,36 @@ a `#fragment`, or `http`, `https` or `mailto` (a `javascript:` or
 `data:` link renders as its text). Not supported: reference-style links,
 setext (underlined) headings, footnotes and task lists.
 `test/unit/markdown_test.rb` covers each construct and the escaping.
+
+### Syntax highlighting
+
+```erb
+<%= highlight(@snippet.code, :ruby) %>       <%# escaped code with token spans (a SafeString) %>
+```
+
+```ruby
+Rusp::Highlight.html(code, "yaml")            # the same, as a String
+```
+
+`Rusp::Highlight` (`lib/rusp/view/highlight.rb`) highlights on the server,
+with no JavaScript: Ruby (keywords, strings and their `#{}`
+interpolation, symbols and hash keys, constants, numbers, comments,
+`@ivars`, `@@cvars` and `$globals`, regexps, `%w[]` literals, heredocs),
+ERB (its tags, with the Ruby inside highlighted, in HTML), JavaScript and
+TypeScript, shell, SQL, YAML, JSON, HTML and CSS. Other languages come
+back escaped, without markup. Tokens are `<span>`s with short classes
+for a stylesheet to colour: `tok-kw` (keyword), `tok-str` (string,
+regexp), `tok-com` (comment), `tok-num`, `tok-sym` (symbol, hash key),
+`tok-const`, `tok-var`, `tok-fn` (function or method name), `tok-op`,
+`tok-tag` (HTML tag, ERB delimiter) and `tok-attr` (attribute, key).
+`highlight(text, phrases)` with phrases still marks phrases.
+
+The input is never markup: every byte is HTML-escaped and appears once in
+the output, and the only tags written are those spans.
+`test/unit/highlight_test.rb` checks this for hostile and random input in
+every language. Each language is one forward pass over the bytes with no
+regexps, so time grows linearly with the code; an unterminated string or
+comment runs to the end instead of being searched for again.
 
 ## i18n
 
@@ -271,6 +301,58 @@ in views and `"translation missing: fr.x"` elsewhere.
 `rusp build` flattens the YAML into one `"fr.inbox.one" => "..."` table
 compiled into the binary (`build/locales.rb`); YAML is never parsed at run
 time (Spinel's bundled YAML runs inside the `rusp` CLI).
+
+## WebSocket channels
+
+Channels speak the Action Cable wire protocol (the `actioncable-v1-json`
+subprotocol), so Action Cable clients, `@rails/actioncable` in the browser
+or any other client of that protocol, connect unchanged. The channel API
+is the Rails one:
+
+```ruby
+# config/routes.rb
+cable "/cable"
+
+# app/channels/chat_channel.rb
+class ChatChannel < Rusp::Channel
+  def subscribed
+    reject if room.empty?
+    stream_from "chat:#{room}"            # or stream_for record
+  end
+
+  def unsubscribed
+  end
+
+  # perform("speak", { body: "..." }) from the client
+  def speak(data)
+    transmit({ "ok" => true })            # to this subscriber only
+    Rusp.broadcast("chat:#{room}", { "body" => data["body"].to_s })
+  end
+
+  private
+
+  def room
+    params[:room].to_s
+  end
+end
+```
+
+`subscribed`, `unsubscribed`, `reject`, `stream_from`, `stream_for`,
+`stop_all_streams`, `transmit`, `receive`, `params` and `connection` work
+as they do in Rails; `rusp generate channel Chat speak` writes one.
+`Rusp.broadcast(stream, message)` reaches every subscriber of the stream
+on every worker, and on other servers through the database or Redis
+adapters ([app-services.md](app-services.md#broadcasts-across-servers-database-adapter)).
+
+The server is an event-loop WebSocket server in the spirit of Bun's: the
+WebSocket connections live on the same non-blocking loops as HTTP, a
+broadcast frame is built once per identifier and shared by every
+subscriber's socket, and writes are corked, gathered during a pass of the
+event loop so each socket gets one `write` at its end.
+[performance-websockets.md](performance-websockets.md) describes the
+message path and has the measured results (echo, fan-out to 100 to
+10,000 subscribers, memory per socket), and [benchmarks.md](benchmarks.md)
+the method.
 
 ## Turbo Streams and Frames
 

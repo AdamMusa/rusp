@@ -401,6 +401,26 @@ module Rusp
         return 0;
       }
 
+      /* The collector's floor (SPINEL_GC_THRESHOLD_KB, 256 KB by default):
+         the fewest bytes allocated between two collections. Answers the
+         previous floor in KB; kb <= 0 only reads it. Raised while the loop
+         is busy, lowered again when it is idle (EventLoop#gc_floor_tick). */
+      #ifdef SP_RUNTIME_H
+      extern size_t sp_gc_threshold_init;
+      #endif
+      long rusp_gc_floor_kb(long kb) {
+      #ifdef SP_RUNTIME_H
+        long was = (long)(sp_gc_threshold_init / 1024);
+        if (kb > 0) {
+          sp_gc_threshold_init = (size_t)kb * 1024;
+          if (sp_gc_threshold != 0 && sp_gc_threshold < sp_gc_threshold_init) sp_gc_threshold = sp_gc_threshold_init;
+        }
+        return was;
+      #else
+        return 0;
+      #endif
+      }
+
       long rusp_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -477,6 +497,7 @@ module Rusp
     ffi_func :rusp_ncpu, [], :long
     ffi_func :rusp_gc_due, [:long], :long
     ffi_func :rusp_gc_request, [], :long
+    ffi_func :rusp_gc_floor_kb, [:long], :long
     ffi_func :rusp_now_ms, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_malloc_release, [], :long

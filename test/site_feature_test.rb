@@ -116,8 +116,11 @@ class SiteTest < Minitest::Test
     ["Concurrent from the ground up", "Fault tolerant", "Real time", "Everything built in", "One native binary"].each do |point|
       assert_includes body, point
     end
-    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb"].each { |f| assert_includes body, f }
-    assert_includes body, "gem install rusp"                    # the install steps, from README.md
+    assert_includes body, "Rails you already know"
+    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb", "config/routes.rb",
+     "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
+    assert_includes body, "<span class=\"tok-fn\">gem</span> install rusp" # the install steps, from docs/installation.md, highlighted
+    assert_includes body, "<span class=\"tok-kw\">class</span> <span class=\"tok-const\">Post</span>" # the sample, highlighted
     assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
     assert_includes body, "href=\"/guides\""
     assert_includes body, "href=\"https://github.com/AdamMusa/rusp\""
@@ -138,6 +141,7 @@ class SiteTest < Minitest::Test
     assert_includes body, "rel=\"prev\""
     assert_includes body, "rel=\"next\""
     assert_includes body, "<div class=\"code-block\" data-lang=\"ruby\">"
+    assert_match(/<code class="language-ruby"><span class="tok-const">Rusp<\/span>/, body) # the guide's code, highlighted
     assert_includes body, "<a href=\"/guides/http-and-files\">http-and-files.md</a>" # a link between docs, rewritten
     assert_equal "200", get("/guides/routing/").code
   end
@@ -149,6 +153,7 @@ class SiteTest < Minitest::Test
       assert_match(/<article class="prose">\s*<h1 id=/, r.body, slug)
     end
     assert_equal 20, SLUGS.size
+    assert_equal %w[introduction coming-from-rails getting-started], SLUGS.first(3)
   end
 
   def test_excerpt_pages_link_fragments_to_the_whole_file
@@ -176,6 +181,15 @@ class SiteTest < Minitest::Test
       refute_nil body, p["url"]
       p["headings"].each { |_t, id| assert_includes Links.ids(body), id, "#{p["url"]}##{id}" }
     end
+  end
+
+  # The Benchmarks page is not on the site (docs/benchmarks.md stays in
+  # the repository): no page, no link to one, nothing in the search index.
+  def test_no_benchmarks_page
+    assert_equal "404", get("/guides/benchmarks").code
+    refute_includes SLUGS, "benchmarks"
+    CRAWL.each { |path, body| refute_includes body.to_s, "/guides/benchmarks", path }
+    refute_includes get("/search.json").body, "Benchmarks"
   end
 
   def test_not_found
