@@ -473,8 +473,10 @@ module RuspCLI
 
   #: (String) -> void
   def self.write_bin_scripts(name)
+    # (the launcher that ran this command when there is one: the gem's rusp)
+    creator = ENV["RUSP_LAUNCHER"].to_s.empty? ? RUSP_CLI : ENV["RUSP_LAUNCHER"].to_s
     write("bin/rusp", "#!/bin/sh\n# The rusp command for this app: RUSP if set, else the one that created\n# the app, else rusp on PATH.\n" \
-                      "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{RUSP_CLI.dump} ] && exec #{RUSP_CLI.dump} \"$@\"\nexec rusp \"$@\"\n")
+                      "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{creator.dump} ] && exec #{creator.dump} \"$@\"\nexec rusp \"$@\"\n")
     write("bin/dev", "#!/bin/sh\n# The app in development: rebuilds and reloads on every change.\nexec \"$(dirname \"$0\")/rusp\" server \"$@\"\n")
     write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\n" \
                        "# Then: bin/rusp check (does the app build? every problem at once; also in CI),\n" \

@@ -14,6 +14,7 @@
 # fluxpinel, for `rusp server`'s instant reloads), into an installed
 # revision that lacks it too. Prints the installed spinel's path on stdout.
 set -e
+unset SPINEL # Spinel's own Makefiles read SPINEL as their checkout
 REV="$1"
 ROOT="$2"
 REPO="${3:-https://github.com/matz/spinel}"
@@ -22,11 +23,21 @@ if [ -z "$REV" ] || [ -z "$ROOT" ]; then
   echo "usage: sh cli/spinel_install.sh REVISION ROOT [REPOSITORY [fluxpinel]]" >&2
   exit 2
 fi
+# make fluxpinel in DIR; a local REPOSITORY lends the Ruby libraries of
+# its --irb (fluxpinel/deps/libs), which make would fetch otherwise.
+fluxpinel() {
+  if [ -d "$REPO/fluxpinel/deps/libs" ] && [ ! -d "$1/fluxpinel/deps/libs" ]; then
+    mkdir -p "$1/fluxpinel/deps"
+    cp -R "$REPO/fluxpinel/deps/libs" "$1/fluxpinel/deps/"
+    echo "rusp: Fluxpinel's libraries from $REPO/fluxpinel/deps/libs" >&2
+  fi
+  echo "rusp: building Fluxpinel in $1 (make fluxpinel; a few minutes, once)" >&2
+  (cd "$1" && make fluxpinel >&2)
+}
 for d in "$ROOT/$REV"*; do
   if [ -x "$d/spinel" ]; then
     if [ "$FLUX" = "fluxpinel" ] && [ ! -x "$d/bin/fluxpinel" ]; then
-      echo "rusp: building Fluxpinel in $d (make fluxpinel; a few minutes, once)" >&2
-      (cd "$d" && make fluxpinel >&2)
+      fluxpinel "$d"
     fi
     echo "$d/spinel"
     exit 0
@@ -66,8 +77,6 @@ fi
 rm -rf "$ROOT/$FULL"
 mv "$TMP" "$ROOT/$FULL"
 if [ "$FLUX" = "fluxpinel" ]; then
-  # in place: the interpreter is built where it will run
-  echo "rusp: building Fluxpinel (make fluxpinel)" >&2
-  (cd "$ROOT/$FULL" && make fluxpinel >&2)
+  fluxpinel "$ROOT/$FULL" # in place: the interpreter is built where it runs
 fi
 echo "$ROOT/$FULL/spinel"

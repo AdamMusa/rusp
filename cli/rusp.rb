@@ -12,9 +12,14 @@
 #   rusp routes | rusp db:migrate | rusp db:rollback | rusp doctor
 #   rusp help COMMAND     # every command
 # RUSP_HOME, SPINEL, RUSP_VERSION, RUSP_CACHE_DIR and RUSP_CLI: cli/config.rb
-# from cli/build.sh in a clone, or `-D` definitions when the rusp gem's
-# launcher (exe/rusp) compiles this command into the per-user cache.
-require_relative "config" unless defined?(RUSP_HOME)
+# from cli/build.sh in a clone; `-D` definitions when compiled with them; or,
+# for the relocatable command of a release (-D RUSP_PORTABLE=true), read
+# from the environment the launcher sets (cli/portable_config.rb).
+if defined?(RUSP_PORTABLE)
+  require_relative "portable_config"
+else
+  require_relative "config" unless defined?(RUSP_HOME)
+end
 require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
 require_relative "../lib/rusp/crypto/digest"
 require_relative "../lib/rusp/server/native"
@@ -6109,6 +6114,7 @@ module RuspCLI
   end
 
   def self.main(argv)
+    die("this rusp command runs through the rusp launcher (it sets RUSP_HOME); run `rusp`") if RUSP_HOME.empty?
     $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
     cmd = argv[0].to_s
     if argv.include?("--help") || argv.include?("-h")

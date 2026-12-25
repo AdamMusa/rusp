@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
-# The rusp gem: the `rusp` command (exe/rusp, which compiles cli/rusp.rb
-# with Spinel on first use) and everything it compiles apps from.
-#   gem build rusp.gemspec        (script/release_gem.rb does the release)
+# The rusp gem: only the launcher. exe/rusp, installer/rusp_installer.rb
+# and installer/toolchain.json (every release asset of this version with its
+# URL, size and sha256); `rusp check --fix` downloads the framework, the
+# rusp command and Spinel and checks each against it (docs/tooling.md).
+#   gem build rusp.gemspec        (script/release_gem.rb does the release;
+#                                  script/release_toolchain.rb the assets)
 
 VERSION_LINE = /^\s*VERSION = "([^"]+)"/
 
@@ -17,9 +20,9 @@ Gem::Specification.new do |spec|
     controllers, views, background jobs, mail, WebSocket channels) built on
     Spinel, the ahead-of-time Ruby compiler: an application and the framework
     become a single native executable. This is a pre-release; APIs may change
-    between versions. The rusp command needs Spinel and a C compiler; it
-    compiles itself with Spinel the first time it runs (rusp doctor checks the
-    toolchain and prints the install steps).
+    between versions. The gem is the launcher: `rusp check --fix` installs the
+    framework, the rusp command and Spinel for this version into ~/.cache/rusp,
+    each verified against the sha256 the gem carries. Needs a C compiler.
   DESC
   spec.homepage = "https://github.com/AdamMusa/rusp"
   spec.required_ruby_version = ">= 3.1"
@@ -30,18 +33,13 @@ Gem::Specification.new do |spec|
     "bug_tracker_uri" => "https://github.com/AdamMusa/rusp/issues"
   }
 
-  # Committed files only (git ls-files: nothing untracked or ignored), and of
-  # those only what `rusp new`, `rusp build` and `rusp server` read: the
-  # framework, the CLI and its templates, the vendored SQLite, the pinned
-  # Spinel revision. Tests, examples, benchmarks and docs stay in the
-  # repository.
-  dirs = %w[exe/ cli/ lib/ vendor/sqlite/]
-  top = %w[SPINEL_VERSION LICENSE README.md CHANGELOG.md rusp.gemspec]
+  # Committed files only (git ls-files: nothing untracked or ignored): the
+  # launcher, the installer and its toolchain.json, the license and README.
+  # A few tens of kilobytes; test/gem_install_feature_test.rb fails above 100 KB.
+  wanted = %w[exe/rusp installer/rusp_installer.rb installer/toolchain.json LICENSE README.md]
   listed = IO.popen(["git", "-C", __dir__, "ls-files", "-z"], &:read).to_s.split("\0")
-  spec.files = listed.select do |f|
-    (top.include?(f) || dirs.any? { |d| f.start_with?(d) }) && File.file?(File.join(__dir__, f))
-  end
+  spec.files = listed.select { |f| wanted.include?(f) && File.file?(File.join(__dir__, f)) }
   spec.bindir = "exe"
   spec.executables = ["rusp"]
-  spec.require_paths = ["lib"]
+  spec.require_paths = ["installer"]
 end

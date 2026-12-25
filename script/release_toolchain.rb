@@ -1,0 +1,166 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Builds the release assets `rusp check --fix` installs, for this machine's
+# platform, and records them in toolchain.json. Publishes nothing: it
+# prints the `gh release` commands for you to run.
+#
+#   ruby script/release_toolchain.rb --spinel DIR [--out pkg] [--base-url URL] [--no-spinel] [--no-cli]
+#
+#   --spinel DIR    a Spinel checkout built at SPINEL_VERSION's revision, with
+#                   Fluxpinel (make deps && make && make fluxpinel)
+#   --out DIR       where the assets and toolchain.json go (default pkg/)
+#   --base-url URL  where they will be downloaded from (default: this
+#                   version's GitHub release)
+#   --toolchain F   the toolchain.json to merge into and rewrite (default
+#                   installer/toolchain.json, the one the gem ships)
+#   --no-spinel, --no-cli   leave that asset out (another machine builds it)
+#
+# Assets (each a .tar.gz, its sha256 and size in toolchain.json):
+#   rusp-framework-<version>.tar.gz         lib/, cli/, vendor/sqlite/, gems/, SPINEL_VERSION, LICENSE
+#   rusp-cli-<version>-<platform>.tar.gz    the rusp command, relocatable (-D RUSP_PORTABLE=true)
+#   spinel-<rev>-<platform>.tar.gz          spinel, Fluxpinel and the runtime they use (lib/, include/,
+#                                           builtins/, packages/), Spinel's LICENSE; no tools, tests,
+#                                           emscripten, threaded or C-extension runtimes, pch
+# toolchain.json keeps the other platforms' entries, so each platform's
+# machine adds its own; commit it before `gem build`, which ships it.
+require "digest"
+require "fileutils"
+require "json"
+require "open3"
+require "rubygems/package"
+require "tmpdir"
+require "zlib"
+require_relative "../installer/rusp_installer"
+
+ROOT = File.expand_path("..", __dir__)
+VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
+REV = File.read(File.join(ROOT, "SPINEL_VERSION")).strip
+
+opts = { "out" => File.join(ROOT, "pkg"), "toolchain" => File.join(ROOT, "installer/toolchain.json"),
+         "base-url" => "https://github.com/AdamMusa/rusp/releases/download/v#{VERSION}" }
+args = ARGV.dup
+until args.empty?
+  a = args.shift
+  case a
+  when "--no-spinel", "--no-cli" then opts[a.delete_prefix("--")] = true
+  when "--spinel", "--out", "--base-url", "--toolchain" then opts[a.delete_prefix("--")] = args.shift.to_s
+  else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-cli]"
+  end
+end
+PLATFORM = RuspInstaller.platform
+abort "release_toolchain: no assets for this platform (#{RUBY_PLATFORM})" if PLATFORM.empty?
+OUT = File.expand_path(opts["out"])
+FileUtils.mkdir_p(OUT)
+spinel_dir = opts["spinel"].to_s.empty? ? "" : File.expand_path(opts["spinel"])
+need_spinel = !opts["no-spinel"] || !opts["no-cli"]
+if need_spinel
+  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, "spinel"))
+  have = `#{File.join(spinel_dir, "spinel")} -v`[/\(([0-9a-f]+)\)/, 1].to_s
+  abort "release_toolchain: #{spinel_dir} is Spinel #{have}, not #{REV[0, 12]} (SPINEL_VERSION)" unless REV.start_with?(have) && !have.empty?
+end
+
+# A reproducible .tar.gz of [path in the archive, file on disk] pairs
+# (directories implied, links kept as links, fixed times and owners).
+def tarball(out, entries)
+  File.open(out, "wb") do |f|
+    gz = Zlib::GzipWriter.new(f, Zlib::BEST_COMPRESSION)
+    gz.mtime = Time.at(0)
+    Gem::Package::TarWriter.new(gz) do |tar|
+      entries.sort_by(&:first).each do |name, path|
+        st = File.lstat(path)
+        if st.symlink?
+          tar.add_symlink(name, File.readlink(path), 0o777)
+        elsif st.directory?
+          tar.mkdir(name, 0o755)
+        else
+          mode = (st.mode & 0o111).zero? ? 0o644 : 0o755
+          tar.add_file_simple(name, mode, st.size) { |io| File.open(path, "rb") { |src| IO.copy_stream(src, io) } }
+        end
+      end
+    end
+    gz.close
+  end
+  out
+end
+
+def record(out)
+  { "name" => File.basename(out), "size" => File.size(out), "sha256" => Digest::SHA256.file(out).hexdigest }
+end
+
+built = []
+
+# the framework (platform-independent): committed files only
+files = IO.popen(["git", "-C", ROOT, "ls-files", "-z", "--", "lib", "cli", "vendor/sqlite", "gems", "SPINEL_VERSION", "LICENSE"], &:read).split("\0")
+files = files.select { |f| File.file?(File.join(ROOT, f)) || File.symlink?(File.join(ROOT, f)) }
+fw = tarball(File.join(OUT, "rusp-framework-#{VERSION}.tar.gz"), files.map { |f| [f, File.join(ROOT, f)] })
+built << ["framework", nil, record(fw)]
+puts "built      #{fw} (#{files.size} files)"
+
+# the rusp command, relocatable
+unless opts["no-cli"]
+  Dir.mktmpdir("rusp-cli") do |dir|
+    bin = File.join(dir, "rusp")
+    out, st = Open3.capture2e(File.join(spinel_dir, "spinel"), File.join(ROOT, "cli/rusp.rb"), "-o", bin, "-D", "RUSP_PORTABLE=true")
+    abort "release_toolchain: compiling the rusp command failed:\n#{out.lines.last(20).join}" unless st.success? && File.executable?(bin)
+    cli = tarball(File.join(OUT, "rusp-cli-#{VERSION}-#{PLATFORM}.tar.gz"), [["rusp", bin]])
+    built << ["cli", PLATFORM, record(cli)]
+    puts "built      #{cli}"
+  end
+end
+
+# Spinel: what compiling an app and running Fluxpinel read
+unless opts["no-spinel"]
+  keep = []
+  add = lambda do |rel|
+    path = File.join(spinel_dir, rel)
+    next unless File.exist?(path) || File.symlink?(path)
+    if File.directory?(path) && !File.symlink?(path)
+      Dir.glob("**/*", File::FNM_DOTMATCH, base: path).each do |sub|
+        next if sub.end_with?("/.") || sub == "." || sub.split("/").include?(".git")
+        full = File.join(path, sub)
+        keep << ["#{rel}/#{sub}", full] if File.file?(full) || File.symlink?(full)
+      end
+    else
+      keep << [rel, path]
+    end
+  end
+  %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/deps/libs].each { |r| add.call(r) }
+  Dir.children(File.join(spinel_dir, "lib")).each do |c|
+    next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
+    add.call("lib/#{c}")
+  end
+  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/.*\.(o|d)\z}) }
+  abort "release_toolchain: #{spinel_dir}/bin/fluxpinel is missing (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
+  sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
+  built << ["spinel", PLATFORM, record(sp)]
+  puts "built      #{sp} (#{keep.size} files)"
+end
+
+# toolchain.json: this platform's entries replaced, the others kept
+path = File.expand_path(opts["toolchain"])
+tc = File.exist?(path) ? JSON.parse(File.read(path)) : {}
+tc = {} unless tc["version"] == VERSION
+tc["version"] = VERSION
+tc["spinel"] = REV
+tc["assets"] ||= {}
+built.each do |kind, plat, rec|
+  rec["url"] = "#{opts["base-url"].chomp("/")}/#{rec["name"]}"
+  case kind
+  when "framework" then tc["assets"]["framework"] = rec
+  when "cli" then (tc["assets"]["cli"] ||= {})[plat] = rec
+  when "spinel" then ((tc["assets"]["spinel"] ||= {})[REV] ||= {})[plat] = rec
+  end
+end
+json = JSON.pretty_generate(tc) + "\n"
+File.write(path, json)
+File.write(File.join(OUT, "toolchain.json"), json)
+puts "wrote      #{path}"
+puts <<~TXT
+
+  Nothing was published. To publish these assets (the gem's toolchain.json
+  must match them: commit it, then build the gem with script/release_gem.rb):
+
+    gh release create v#{VERSION} --draft --title "Rusp #{VERSION}" --notes-file CHANGELOG.md
+    gh release upload v#{VERSION} #{built.map { |b| File.join(OUT, b[2]["name"]) }.join(" ")} --clobber
+TXT

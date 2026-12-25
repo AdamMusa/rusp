@@ -1,0 +1,218 @@
+# frozen_string_literal: true
+
+# The rusp gem's installer: what `rusp check --fix` downloads, and how it
+# is checked and put in place. The gem holds only the launcher (exe/rusp),
+# this file and toolchain.json; everything else is a release asset:
+#
+#   rusp-framework-<version>.tar.gz          lib/, cli/, vendor/sqlite, gems/, SPINEL_VERSION
+#   rusp-cli-<version>-<platform>.tar.gz     the rusp command, compiled
+#   spinel-<rev>-<platform>.tar.gz           Spinel, Fluxpinel and the runtime they compile with
+#
+# toolchain.json, shipped in the gem, names each asset with its URL, size
+# and sha256: a download is accepted only if it matches the gem's own
+# record (never a checksum fetched next to the file). URLs are https://;
+# RUSP_TOOLCHAIN_URL replaces the base (a mirror, or file:// for tests and
+# offline installs), and `--from DIR` reads the assets from a directory.
+# An archive is unpacked into a scratch directory beside its destination,
+# refusing any entry or link that would land outside it, then renamed into
+# place: an interrupted install leaves nothing half written.
+require "digest"
+require "fileutils"
+require "json"
+require "net/http"
+require "rubygems/package"
+require "tmpdir"
+begin
+  require "openssl"
+rescue LoadError
+  nil # no TLS here: https downloads fail and --fix builds from source
+end
+require "uri"
+require "zlib"
+
+module RuspInstaller
+  class Error < StandardError; end
+
+  PLATFORMS = %w[darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64].freeze
+
+  # darwin-arm64, linux-x86_64, ... ("" for a machine there are no assets for).
+  def self.platform
+    os = RbConfig::CONFIG["host_os"].to_s
+    cpu = RbConfig::CONFIG["host_cpu"].to_s
+    os = if os.include?("darwin") then "darwin"
+         elsif os.include?("linux") then "linux"
+         else ""
+         end
+    cpu = case cpu
+          when "arm64", "aarch64" then "arm64"
+          when "x86_64", "amd64" then "x86_64"
+          else ""
+          end
+    os.empty? || cpu.empty? ? "" : "#{os}-#{cpu}"
+  end
+
+  # The gem's record of its assets.
+  class Toolchain
+    attr_reader :data
+
+    def initialize(path)
+      @data = JSON.parse(File.read(path))
+    end
+
+    def version
+      @data["version"].to_s
+    end
+
+    def spinel
+      @data["spinel"].to_s
+    end
+
+    def framework
+      @data.dig("assets", "framework")
+    end
+
+    def cli(platform)
+      @data.dig("assets", "cli", platform)
+    end
+
+    # The Spinel asset of a revision (full or abbreviated) for a platform.
+    def spinel_asset(rev, platform)
+      (@data.dig("assets", "spinel") || {}).each do |r, by_platform|
+        next unless r.start_with?(rev) || rev.start_with?(r)
+        return [r, by_platform[platform]] if by_platform[platform]
+      end
+      nil
+    end
+  end
+
+  # Where an asset is read from: --from DIR, RUSP_TOOLCHAIN_URL, or its URL.
+  def self.source(asset, from)
+    return File.join(from, asset["name"]) unless from.to_s.empty?
+    base = ENV["RUSP_TOOLCHAIN_URL"].to_s
+    return "#{base.chomp("/")}/#{asset["name"]}" unless base.empty?
+    asset["url"].to_s
+  end
+
+  # Fetches an asset into dir and checks it against the gem's record.
+  # Answers the file; raises Error saying what is wrong.
+  def self.fetch(asset, from, dir)
+    src = source(asset, from)
+    out = File.join(dir, asset["name"])
+    case src
+    when %r{\Ahttps://}
+      download(URI(src), out, 0)
+    when %r{\Afile://}
+      FileUtils.cp(URI(src).path, out)
+    when %r{\A/}
+      raise Error, "#{src}: no such file" unless File.file?(src)
+      FileUtils.cp(src, out)
+    else
+      raise Error, "refusing #{src}: only https:// (or file:// and --from DIR) is used"
+    end
+    verify(asset, out)
+    out
+  rescue SystemCallError, IOError, SocketError, Timeout::Error, Net::HTTPExceptions, Net::OpenTimeout, Net::ReadTimeout, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : IOError) => e
+    raise Error, "#{asset["name"]}: #{e.message}"
+  end
+
+  def self.download(uri, out, hops)
+    raise Error, "#{uri}: too many redirects" if hops > 5
+    raise Error, "refusing #{uri}: not https" unless uri.scheme == "https"
+    Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 120) do |http|
+      http.request(Net::HTTP::Get.new(uri)) do |res|
+        case res
+        when Net::HTTPRedirection
+          return download(URI.join(uri.to_s, res["location"]), out, hops + 1)
+        when Net::HTTPSuccess
+          File.open(out, "wb") { |f| res.read_body { |chunk| f.write(chunk) } }
+        else
+          raise Error, "#{uri}: HTTP #{res.code}"
+        end
+      end
+    end
+  end
+
+  def self.verify(asset, file)
+    size = File.size(file)
+    if asset["size"] && size != asset["size"].to_i
+      raise Error, "#{asset["name"]}: #{size} bytes, but the gem's toolchain.json says #{asset["size"]}"
+    end
+    sum = Digest::SHA256.file(file).hexdigest
+    return if sum == asset["sha256"].to_s
+    raise Error, "#{asset["name"]}: sha256 #{sum} does not match the gem's toolchain.json (#{asset["sha256"]}); refusing it"
+  end
+
+  # Unpacks a .tar.gz into dest (which must not exist), through a scratch
+  # directory renamed into place. Entries and links must stay inside.
+  def self.install(archive, dest)
+    parent = File.dirname(dest)
+    FileUtils.mkdir_p(parent, mode: 0o700)
+    tmp = "#{dest}.tmp-#{Process.pid}"
+    FileUtils.rm_rf(tmp)
+    Dir.mkdir(tmp, 0o700)
+    root = File.realpath(tmp)
+    links = []
+    Zlib::GzipReader.open(archive) do |gz|
+      Gem::Package::TarReader.new(gz).each do |entry|
+        name = entry.full_name.sub(%r{\A\./}, "")
+        next if name.empty? || name == "."
+        path = inside!(root, name)
+        if entry.directory?
+          FileUtils.mkdir_p(path)
+        elsif entry.symlink?
+          links << [path, entry.header.linkname]
+        elsif entry.file?
+          FileUtils.mkdir_p(File.dirname(path))
+          File.open(path, "wb") { |f| IO.copy_stream(entry, f) }
+          File.chmod(entry.header.mode & 0o755, path)
+        else
+          raise Error, "#{File.basename(archive)}: #{name} is neither a file, a directory nor a link"
+        end
+      end
+    end
+    links.each do |path, target|
+      raise Error, "#{File.basename(archive)}: link #{path.delete_prefix(root + "/")} -> #{target} leaves the archive" if target.start_with?("/")
+      inside!(root, File.join(File.dirname(path.delete_prefix(root + "/")), target))
+      FileUtils.mkdir_p(File.dirname(path))
+      File.symlink(target, path)
+    end
+    if File.exist?(dest)
+      FileUtils.rm_rf(tmp) # another install finished first
+    else
+      File.rename(tmp, dest)
+    end
+    dest
+  rescue StandardError
+    FileUtils.rm_rf(tmp) if tmp
+    raise
+  end
+
+  # The absolute path of an archive entry, refusing one outside root.
+  def self.inside!(root, name)
+    raise Error, "refusing the archive entry #{name}: an absolute path" if name.start_with?("/")
+    parts = []
+    name.split("/").each do |p|
+      next if p.empty? || p == "."
+      if p == ".."
+        raise Error, "refusing the archive entry #{name}: it leaves the target directory" if parts.empty?
+        parts.pop
+      else
+        parts << p
+      end
+    end
+    File.join(root, *parts)
+  end
+
+  # Fetches, checks and installs one asset into dest; answers dest, or nil
+  # with the reason in `notes` when it cannot (the caller falls back).
+  def self.get(asset, from, dest, notes)
+    return dest if File.exist?(dest)
+    Dir.mktmpdir("rusp-fetch") do |dir|
+      file = fetch(asset, from, dir)
+      install(file, dest)
+    end
+  rescue Error => e
+    notes << e.message
+    nil
+  end
+end

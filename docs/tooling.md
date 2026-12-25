@@ -298,28 +298,60 @@ Gemfile  rusp.lock  README.md  Dockerfile  .dockerignore  .gitignore
 
 ## Installing the CLI
 
-`gem install rusp` installs the `rusp` command. The gem holds the
-framework (`lib/`), the CLI and its app templates (`cli/`), the vendored
-SQLite (`vendor/sqlite`) and `SPINEL_VERSION`; tests, examples, benchmarks
-and these docs stay in the repository. `rusp.gemspec` takes its file list
-from `git ls-files`, so nothing untracked or ignored is ever packaged.
+`gem install rusp` installs the launcher, and only the launcher: the gem
+holds `exe/rusp`, `installer/rusp_installer.rb` (a downloader and
+verifier) and `installer/toolchain.json`, a few tens of kilobytes.
+`rusp check --fix` installs everything else for the gem's version from
+the GitHub release `v<version>` of AdamMusa/rusp:
 
-The `rusp` command is itself a Spinel program (`cli/rusp.rb`). The gem's
-executable, `exe/rusp`, is a small Ruby launcher:
+| Asset | What | Installed in |
+|---|---|---|
+| `rusp-framework-<version>.tar.gz` | `lib/`, `cli/` (the command's sources and the app templates), `vendor/sqlite`, `gems/`, `SPINEL_VERSION`; the same on every platform | `~/.cache/rusp/<version>/framework/` |
+| `rusp-cli-<version>-<platform>.tar.gz` | the `rusp` command, compiled (relocatable: the launcher tells it where the framework is) | `~/.cache/rusp/<version>/cli/` |
+| `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | `~/.cache/rusp/spinel/<rev>/` |
 
-1. It finds Spinel: `SPINEL`; else the revision the app's `rusp.lock`
-   pins (outside an app, `SPINEL_VERSION`'s) installed in
-   `~/.cache/rusp/spinel/<rev>/`; else `spinel` on `PATH`. Without one,
-   `rusp check --fix` clones and builds that revision there (with
-   Fluxpinel) before anything else; `rusp check` and `rusp doctor` report
-   what is missing, and every other command says to run `rusp check --fix`
-   (or shows the manual route below).
-2. The first time, it compiles `cli/rusp.rb` with that Spinel (about a
-   minute) into the per-user cache: `$RUSP_CACHE_DIR`, else
-   `$XDG_CACHE_HOME/rusp/<version>`, else `~/.cache/rusp/<version>`. Each
-   Spinel build gets its own compiled command (`cli-<key>/rusp`), so a
-   rebuilt or different Spinel compiles it again.
-3. It runs the compiled command with your arguments.
+Platforms: `darwin-arm64`, `darwin-x86_64`, `linux-x86_64`,
+`linux-arm64`. The Spinel revision is the app's `rusp.lock` (outside an
+app, the release's).
+
+**How a download is verified.** `toolchain.json` lists each asset's URL,
+size and sha256, and it comes with the gem: what RubyGems installed is the
+only source of the checksums, so a download is accepted only if it matches
+a sha256 the gem already had, never one fetched next to the file.
+Downloads are `https://` only (redirects too). An archive is unpacked into
+a scratch directory beside its destination, refusing an absolute path, an
+entry with `..` that leaves the directory, or a link that points outside,
+and then renamed into place: an interrupted install leaves nothing behind,
+and a second `--fix` finds what is there and skips it. A size or checksum
+that does not match is refused and named.
+
+**When there is no asset, or it is refused.** No `rusp-cli` for the
+platform, or one that fails: the command is compiled from the framework's
+sources with the installed Spinel (about a minute, once). No `spinel` for
+the platform or revision, or one that fails: Spinel is cloned and built
+from source with Fluxpinel (`cli/spinel_install.sh`, several minutes,
+once). The framework has no fallback: without it `--fix` stops and says
+why. `SPINEL`, when set, wins: nothing is installed for Spinel.
+
+**Mirrors and offline installs.** `RUSP_TOOLCHAIN_URL` replaces the base of
+every asset URL (an https mirror, or `file:///dir` for tests); `rusp
+check --fix --from DIR` installs from a directory of downloaded assets. The
+checksums still come from the gem.
+
+**Before `--fix`.** `rusp --version`, `rusp help` and `rusp check` (a
+report of what is missing) work; every other command says to run `rusp
+check --fix`. (`rusp new` does not run the fix itself: a download of tens
+of megabytes is better asked for once, explicitly.)
+
+**From a checkout.** `exe/rusp` run from a git clone uses the clone's own
+`lib/` and `cli/`, compiles the command from them with Spinel (cached per
+Spinel build in `~/.cache/rusp/<version>/cli-<key>/`), and downloads
+nothing; `rusp check --fix` there builds Spinel from source when none is
+found.
+
+The command runs with `RUSP_HOME` (the framework), `RUSP_DEFAULT_SPINEL`,
+`RUSP_RUNTIME_CACHE` and `RUSP_CLI` set by the launcher
+(`cli/portable_config.rb`); a new app's `bin/rusp` calls the launcher.
 
 **Installing Spinel by hand** (the manual route; `rusp check --fix` does
 the same into `~/.cache/rusp/spinel`):
@@ -330,14 +362,9 @@ git clone https://github.com/matz/spinel ~/spinel
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 
-`rusp --version` is answered by the launcher, without Spinel. Nothing is
-ever written inside the installed gem: apps and their builds stay in the
-app's folder, and Rusp's compiled SQLite goes to `<cache>/sqlite`. Delete
-the cache directory to start over.
-
-The compiled command is built for the machine it runs on, by the same
-Spinel that compiles your apps, which is why the gem is a single
-platform-independent gem rather than prebuilt binaries per platform.
+Nothing is ever written inside the installed gem: apps and their builds
+stay in the app's folder, and Rusp's compiled SQLite goes to
+`<cache>/sqlite`. Delete the cache directory to start over.
 
 ### From a clone (contributors)
 
@@ -349,10 +376,23 @@ SPINEL=/path/to/spinel test/run_all.sh
 ```
 
 `cli/build.sh` writes `cli/config.rb` (the checkout's path, the Spinel,
-`build/` for SQLite) and compiles `bin/rusp`; the gem passes the same
-values to Spinel as `-D` definitions instead.
+`build/` for SQLite) and compiles `bin/rusp`; the launcher's command is
+compiled with `-D RUSP_PORTABLE=true` instead and reads them from the
+environment.
 
 ### Releasing the gem
+
+The assets first, on each platform's machine, from a Spinel checkout built
+at `SPINEL_VERSION` with Fluxpinel:
+
+```sh
+ruby script/release_toolchain.rb --spinel ~/spinel   # pkg/: framework, rusp-cli, spinel; installer/toolchain.json
+```
+
+It keeps the other platforms' entries of `installer/toolchain.json`, so
+each machine adds its own; commit the file, then build the gem, which
+ships it. Both scripts print the `gh release` and `gem push` commands and
+publish nothing.
 
 ```sh
 ruby script/release_gem.rb 0.1.1           # bump, commit, build pkg/rusp-0.1.1.gem
@@ -363,12 +403,16 @@ ruby script/release_gem.rb                 # build the current version as it is
 The version is `Rusp::VERSION` in `lib/rusp.rb` (the gemspec and
 `cli/build.sh` read it). The script needs a clean working tree, commits
 the bump locally, builds the gem and prints the `gem push` and `git push`
-commands; it never publishes. `test/gem_install_feature_test.rb` checks
-the whole path without publishing: it builds the gem, installs it into a
-scratch `GEM_HOME`, and with only that `bin/` and the system tools on
-`PATH` runs `rusp new`, a scaffold and `rusp build`, starts the binary and
-fetches `/` and `/posts`, then runs `rusp doctor` without Spinel (it skips
-when Spinel is not installed).
+commands; it never publishes. It refuses a gem whose
+`installer/toolchain.json` is not this version's or lacks the framework, a
+command or a Spinel. `test/gem_install_feature_test.rb` checks the whole
+path offline: it builds every asset for this machine into a scratch
+directory, the gem with that toolchain.json, installs it into a scratch
+`GEM_HOME` and HOME with no Spinel, runs `rusp check --fix` with
+`RUSP_TOOLCHAIN_URL=file://...`, then `rusp new`, a scaffold, `rusp
+build`, the binary serving `/` and `/posts`, and `rusp server`; a tampered
+asset is refused (and the command compiled instead), a platform with no
+assets falls back to building, and the gem must stay under 100 KB.
 
 ## The CLI
 
