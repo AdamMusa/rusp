@@ -65,7 +65,7 @@ module Rusp
 
   class Config
     attr_accessor :host, :port, :workers, :threads, :backlog,
-                  :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms,
+                  :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms, :ws_idle_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
                   :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
                   :min_workers, :worker_idle_s
@@ -86,6 +86,10 @@ module Rusp
       # with a byte every few seconds).
       @header_total_ms = env_i("RUSP_HEADER_TOTAL_MS", 30_000)
       @write_timeout_ms = env_i("RUSP_WRITE_TIMEOUT_MS", 30_000)
+      # A WebSocket that sends nothing for half this long gets a protocol
+      # ping (clients answer with a pong, which counts as traffic); one
+      # still silent after the whole period is closed. 0 = never.
+      @ws_idle_timeout_ms = env_i("RUSP_WS_IDLE_TIMEOUT_MS", 60_000)
       @max_header_bytes = env_i("RUSP_MAX_HEADER_BYTES", 32 * 1024)
       @max_body_bytes = env_i("RUSP_MAX_BODY_BYTES", 8 * 1024 * 1024)
       @max_connections = env_i("RUSP_MAX_CONNECTIONS", 100_000)
@@ -1166,7 +1170,16 @@ module Rusp
         # timeout, or whose queue passed 8 MB, is cut loose. (Only a
         # socket waiting to write can be either: an idle one costs one
         # field read here, not a look at its buffer.)
-        return c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
+        return true if c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
+        # Idle: nothing read from it (a pong included) for the idle
+        # timeout. Half way there it is sent a protocol ping, which an
+        # RFC 6455 client answers by itself; a dead peer or one that holds
+        # sockets open without reading is closed when the period ends.
+        lim = @cfg.ws_idle_timeout_ms
+        return false if lim <= 0 || idle <= lim / 2
+        return true if idle > lim
+        ws_share(c, WS_PROBE) unless c.closing
+        return false
       end
       return idle > @cfg.write_timeout_ms if c.write_wait
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
@@ -1251,6 +1264,7 @@ module Rusp
     # The output buffer of a socket with nothing queued: shared, never
     # written to (ws_out swaps in a real buffer first), so an idle socket
     # holds no buffer of its own.
+    WS_PROBE = "\x89\x00".b.freeze # a protocol ping, empty payload (sweep_check)
     WS_IDLE_OUT = "".b.freeze
     WS_NO_INPUT = "".b.freeze
     WS_MAX_QUEUE = 8 * 1024 * 1024 # queued for one socket that is not reading: cut it off
@@ -1943,6 +1957,14 @@ module Rusp
       else
         n = pre.bytesize
         len = n + r
+        # The frame is still incomplete after this read: append the new
+        # bytes and wait (pre is this socket's own String). Copying the
+        # partial frame into a buffer and back out on every read made a
+        # 1 MiB frame trickled in small segments cost quadratic time.
+        if ws_frame_need(pre) > len
+          pre << @rbuf.get_string(0, r)
+          return
+        end
         b = @wbuf
         b = IO::Buffer.new(len) if len > READ_SIZE # one big message: a buffer of its own
         b.set_string(pre, 0)
@@ -1955,6 +1977,33 @@ module Rusp
       elsif !pre.empty?
         c.inbuf = WS_NO_INPUT
       end
+    end
+
+    # Bytes the frame starting at s[0] takes, header and mask included;
+    # 0 when its header is not all there yet or the frame is past the
+    # message cap (ws_frames then decides, and fails it).
+    #: (String) -> Integer
+    def ws_frame_need(s)
+      n = s.bytesize
+      return 0 if n < 2
+      b1 = s.getbyte(1).to_i
+      plen = b1 & 0x7f
+      hdr = 2
+      if plen == 126
+        return 0 if n < 4
+        plen = (s.getbyte(2).to_i << 8) | s.getbyte(3).to_i
+        hdr = 4
+      elsif plen == 127
+        return 0 if n < 10
+        # (No shift loop: Spinel would type a value grown by shifting in a
+        # loop as a Bignum. Top bytes set: far past the cap.)
+        return 0 if s.getbyte(2).to_i != 0 || s.getbyte(3).to_i != 0 || s.getbyte(4).to_i != 0 ||
+                    s.getbyte(5).to_i != 0 || s.getbyte(6).to_i != 0
+        plen = (s.getbyte(7).to_i << 16) | (s.getbyte(8).to_i << 8) | s.getbyte(9).to_i
+        hdr = 10
+      end
+      return 0 if plen > WS_MAX_MESSAGE
+      hdr + ((b1 & 0x80) != 0 ? 4 : 0) + plen
     end
 
     # Client frames (always masked) in b[0, len): fragmentation, ping/pong,
