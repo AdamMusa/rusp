@@ -1,10 +1,6 @@
 # Data-layer parity: examples/parity is written as ordinary model code
 # (ApplicationRecord < ActiveRecord::Base, migrations as
-<<<<<<< HEAD
-# ActiveRecord::Migration[8.0] classes, callbacks with blocks and
-=======
 # ActiveRecord::Migration classes, callbacks with blocks and
->>>>>>> master
 # lambdas, scopes on associations, nested attributes, STI,
 # delegated_type, has_secure_password, encrypts, ...), compiled by Spinel
 # through `rusp build`. Each GET /checks/:name runs one scenario
