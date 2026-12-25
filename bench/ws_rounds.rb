@@ -71,8 +71,22 @@ def tree(pid)
   [pid] + kids.flat_map { |k| tree(k) }
 end
 
+# pid => [cpu_ns, instructions, cycles] for the live ones.
 def stat(pids)
-  IO.popen([File.join(BIN, "pidstat"), *pids.map(&:to_s)], &:read).split.map(&:to_i)
+  IO.popen([File.join(BIN, "pidstat"), "-p", *pids.map(&:to_s)], &:read).lines.to_h do |l|
+    pid, *v = l.split.map(&:to_i)
+    [pid, v]
+  end
+end
+
+# What the processes did between two stats: a worker that started in
+# between counts from zero; one that exited (an idle on-demand worker
+# retiring) is left out rather than subtracted.
+def delta(a, b)
+  b.each_with_object([0, 0, 0]) do |(pid, v), d|
+    base = a[pid] || [0, 0, 0]
+    3.times { |k| d[k] += v[k] - base[k] }
+  end
 end
 
 def wait_sockets(limit)
@@ -144,12 +158,12 @@ ROUNDS.times do |round|
       a = stat(pids)
       out = IO.popen([File.join(BIN, "wsload"), "-addr", "127.0.0.1:#{s[:port]}", *ALL_CELLS[cell], "-d", "#{DUR}s"],
                      err: [:child, :out], &:read).force_encoding("UTF-8")
-      b = stat(pids | tree(pid))
+      b = delta(a, stat(pids | tree(pid)))
       m = out.match(/msgs=(\d+) rate=(\d+) p50=(\S+) p99=(\S+)/)
       r = if m
             msgs = m[1].to_i * (DUR + 1.0) / DUR # the warm-up second ran at about the same rate
             { rate: m[2].to_i, p50: dur_ms(m[3]), p99: dur_ms(m[4]),
-              us: (b[0] - a[0]) / 1e3 / msgs, ins: (b[1] - a[1]) / msgs, cyc: (b[2] - a[2]) / msgs }
+              us: b[0] / 1e3 / msgs, ins: b[1] / msgs, cyc: b[2] / msgs }
           else
             $stderr.puts "#{s[:name]} #{cell}: FAILED (#{out.lines.last.to_s.strip})"
             { rate: 0, p50: nil, p99: nil, us: nil, ins: nil, cyc: nil }
