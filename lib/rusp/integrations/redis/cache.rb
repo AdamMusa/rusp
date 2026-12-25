@@ -8,6 +8,9 @@
 #   Rusp.cache.read("k")                 # => {"a" => 1} (or nil)
 #   Rusp.cache.increment("hits")         # atomic across every server
 #   Rusp.cache.delete("k") / exist?("k") / clear
+#   Rusp.cache.fetch(post.cache_key, version: post.cache_version) { ... }
+#   Rusp.cache.fetch("report", expires_in: 300, race_condition_ttl: 10) { slow }
+#   Rusp.cache.read_multi("a", "b") / fetch_multi("a", "b") { |k| ... }   # one MGET
 #
 # Keys live under a namespace, RUSP_CACHE_NAMESPACE (default
 # "rusp:cache:"), so the cache can share a Redis database with other data:
@@ -169,6 +172,13 @@ module Rusp
       Telemetry.cache_event(key, false) if $rusp_telemetry # telemetry hook: miss
       v = yield
       store(key, v, ttl_ms(expires_in), version.nil? ? "" : version.to_s, grace) unless v.nil? && skip_nil
+      if grace > 0
+        begin
+          client.call("DEL", k(key) + ":lock") # (the next expiry may be claimed again)
+        rescue Redis::Error => x
+          soft_fail(x, "unlock")
+        end
+      end
       v
     end
 
