@@ -827,13 +827,23 @@ module Facet
   # several requests' queries share the worker's one connection
   # (RemoteBase#run_pipelined). FACET_DB_PARK=0 turns it off.
   #: () -> bool
+  #
+  # With SQLite, a request that may write (not GET/HEAD) is parked by
+  # retrying when its first write meets another worker's lock
+  # (Facet::DB.park_wait, Facet::WriteBusy); FACET_PARK_WRITES=0 turns it off.
   def self.park_requests?
-    DB.kind > 0 && ENV["FACET_DB_PARK"] != "0"
+    return ENV["FACET_DB_PARK"] != "0" if DB.kind > 0
+    !DB.readonly? && ENV["FACET_PARK_WRITES"] != "0"
   end
 
   #: (bool) -> bool
   def self.park_request?(get)
-    DB.kind > 0
+    DB.kind > 0 || !get
+  end
+
+  #: () -> bool
+  def self.park_by_retry?
+    DB.kind == 0
   end
 
   #: (Integer) -> void

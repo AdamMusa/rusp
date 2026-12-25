@@ -55,6 +55,10 @@ module Facet
     attr_accessor :state #: Integer
     attr_accessor :wake_ms #: Integer
     attr_accessor :failed #: bool
+    # Parked by retrying (a SQLite write that met the lock: the request
+    # unwound and runs again on a timer), and when it was first tried.
+    attr_accessor :retry #: bool
+    attr_accessor :start_ms #: Integer
     # Its own scratch buffer for `render json:` (the loop's one would be
     # overwritten by the requests that run while it is parked).
     attr_accessor :scratch #: String
@@ -71,6 +75,8 @@ module Facet
       @state = RUNNING
       @wake_ms = 0
       @failed = false
+      @retry = false
+      @start_ms = 0
       @scratch = ParkedRequest::NO_SCRATCH
     end
 
@@ -193,6 +199,14 @@ module Facet
 
   # (the database layer, facet/record:)
 
+  # Does this app's database park by retrying the request (SQLite: a write
+  # that meets the lock unwinds with Facet::WriteBusy, App::PARKED) rather
+  # than by suspending it (PostgreSQL/MySQL)?
+  #: () -> bool
+  def self.park_by_retry?
+    false
+  end
+
   # Does this app have requests that may block on a database?
   #: () -> bool
   def self.park_requests?
@@ -254,6 +268,7 @@ module Facet
     # answers it later).
     #: (Facet::Connection, Facet::Request, bool) -> Facet::Response?
     def park_call(c, req, keep)
+      return park_try(c, req, keep, nil) if Facet.park_by_retry? && !(req.get? || req.head?)
       unless Facet.park_request?(req.get? || req.head?)
         $facet_defer_broadcasts = FACET_WEBSOCKETS
         begin
@@ -295,10 +310,64 @@ module Facet
       nil
     end
 
+    # The retry form (SQLite writes): the request runs to the end; a write
+    # that meets the lock waits for it at most what $facet_park_wait_ms
+    # allows -- nothing for the first 2 ms, then a slice that grows with the
+    # time the request has waited (2 ms, plus 1 ms per 200 ms waited, up
+    # to 5 ms: the loop's other connections wait while it does), so a
+    # write that keeps losing the lock to other workers waits for it in
+    # SQLite's busy handler as it frees -- and, if it still could not
+    # write, the request unwinds (App::PARKED, nothing written) and is set
+    # aside on a 1 ms timer, behind the requests set aside before it. At
+    # the 5 s busy timeout the last attempt (-2) fails as before; a draining
+    # loop does not park (-1). Answers the response, or nil when parked.
+    #: (Facet::Connection, Facet::Request, bool, Facet::ParkedRequest?) -> Facet::Response?
+    def park_try(c, req, keep, pr)
+      now = Native.facet_now_ms
+      waited = pr.nil? ? 0 : now - pr.start_ms
+      w = waited < 2 ? 0 : 2 + waited / 200
+      w = 5 if w > 5
+      w = -2 if waited >= 5000
+      w = -1 unless @accepting
+      $facet_park_wait_ms = w
+      $facet_defer_broadcasts = FACET_WEBSOCKETS
+      resp = nil
+      begin
+        resp = @app.call(req)
+      ensure
+        $facet_park_wait_ms = -1
+        $facet_defer_broadcasts = false
+      end
+      return resp unless resp.equal?(App::PARKED)
+      if pr.nil?
+        pr = ParkedRequest.new(c, req, keep)
+        pr.retry = true
+        pr.start_ms = now
+        c.parked = true
+        @park_n += 1
+      end
+      pr.state = ParkedRequest::SLEEPING
+      pr.wake_ms = Native.facet_now_ms + 1
+      park_timer(pr)
+      nil
+    end
+
     # Runs the request until it finishes (state RUNNING afterwards) or
     # parks again.
     #: (Facet::ParkedRequest) -> void
     def park_resume(pr)
+      if pr.retry
+        pr.state = ParkedRequest::RUNNING
+        resp = nil
+        begin
+          resp = park_try(pr.conn, pr.req, pr.keep, pr)
+        rescue => e
+          Facet.log_error(e, "parked request")
+          pr.failed = true
+        end
+        pr.response = resp unless resp.nil?
+        return
+      end
       g = pr.gen
       return if g.nil?
       pr.state = ParkedRequest::RUNNING
