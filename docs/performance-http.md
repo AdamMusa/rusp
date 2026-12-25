@@ -709,6 +709,22 @@ Nothing on the WebSocket path changed between aced79f and this tree
 streams only touch HTTP connections); the earlier +3% came from one
 noisy round.
 
+### Broadcasts after the response, without a setjmp per request
+
+The Campfire merge made `EventLoop#process` hold broadcasts until the
+response is sent: `$facet_defer_broadcasts = FACET_WEBSOCKETS; begin
+@app.call; ensure ... false end`. In the generated C that `ensure` is a
+`setjmp`, an exception-stack push and `sp_unwind_pause`/`restore` on every
+request, in apps without WebSockets too (the flag was set to the
+constant). The flag is now set and cleared around the call only when
+`FACET_WEBSOCKETS`, with no `ensure`: `App#call` never raises (errors
+become responses), and anything that escapes reaches `serve_forever`'s
+per-pass `rescue`, which clears it. Counter build of hello with WebSockets
+compiled in, `/json` x16 on one connection, 8 alternating runs: 4.07
+objects and 1.00 buffers per request before and after (the `ensure`
+allocated nothing); instructions per request 14,260 -> 13,460 (medians;
+the spread of a run is +-1,500, so this is within the counter's noise).
+
 ### `render json:` that continues on the next line
 
 `facet build` rewrites a one-line `render json: x` into
