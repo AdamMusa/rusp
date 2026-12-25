@@ -350,7 +350,7 @@ module RuspCLI
       config.show_exceptions = true
       config.action_mailer.delivery_method = :log
       config.action_mailer.default_url_options = { host: "localhost:3000" }
-      config.active_storage.service = :disk
+      config.active_storage.service = :local
     end
   RUBY
 
@@ -360,7 +360,7 @@ module RuspCLI
       config.log_level = :warn
       config.action_mailer.delivery_method = :test
       config.action_mailer.default_url_options = { host: "www.example.com" }
-      config.active_storage.service = :disk
+      config.active_storage.service = :test
     end
   RUBY
 
@@ -381,7 +381,7 @@ module RuspCLI
       # config.action_mailer.smtp_settings = { address: "smtp.example.com", port: 587, user_name: "app", tls: "starttls" }
       #   (the password: SMTP_PASSWORD in the server's environment)
       config.action_mailer.default_url_options = { host: "example.com" }
-      config.active_storage.service = :disk
+      config.active_storage.service = :local
     end
   RUBY
 

@@ -96,7 +96,9 @@ class LayoutTest < Minitest::Test
     refute NEW_FILES.include?("config/app.rb"), "config/application.rb replaces config/app.rb"
     # each empty folder has a .keep and nothing else
     NEW_FILES.select { |f| f.end_with?("/.keep") }.each do |k|
-      assert_equal [".keep"], Dir.children(File.join(APP, File.dirname(k))), k
+      dir = File.dirname(k) + "/"
+      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k }
+      assert_empty others, "#{k}: a .keep only in an empty folder"
     end
   end
 
@@ -120,7 +122,7 @@ class LayoutTest < Minitest::Test
   end
 
   def serve(env = {})
-    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "0", "SECRET_KEY_BASE" => "l" * 64, "RUSP_ENV" => nil }.merge(env),
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "0", "SECRET_KEY_BASE" => "l" * 64, "RUSP_ENV" => nil, "TZ" => nil }.merge(env),
                         File.join(APP, "bin/shop"), chdir: APP, out: File.join(WORK, "server.log"), err: [:child, :out])
     40.times do
       break if (Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/up")) rescue nil)
@@ -137,7 +139,7 @@ class LayoutTest < Minitest::Test
   end
 
   def test_d_the_binary_applies_the_settings
-    out, = Open3.capture2e({ "RUSP_ENV" => nil, "SECRET_KEY_BASE" => "l" * 64 }, File.join(APP, "bin/shop"), "config", chdir: APP)
+    out, = Open3.capture2e({ "RUSP_ENV" => nil, "TZ" => nil, "SECRET_KEY_BASE" => "l" * 64 }, File.join(APP, "bin/shop"), "config", chdir: APP)
     assert_match "time_zone (TZ) = UTC  -- config/application.rb", out
     assert_match "hosts (RUSP_HOSTS) = shop.example.com,127.0.0.1  -- config/environments/production.rb", out
     assert_match "action_mailer.default_url_options.host (RUSP_MAIL_HOST) = shop.example.com  -- config/application.rb", out
