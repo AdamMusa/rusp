@@ -35,6 +35,12 @@ class PagesController < ApplicationController
     render plain: "unreachable"
   end
 
+  # Blocks the worker's loop (a stuck request).
+  def stall
+    sleep params[:ms].to_s.to_i / 1000.0
+    render plain: "late"
+  end
+
   def items
     render plain: Item.count.to_s
   end

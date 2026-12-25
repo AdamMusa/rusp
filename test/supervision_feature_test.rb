@@ -176,6 +176,23 @@ class SupervisionTest < Minitest::Test
     assert_equal "200", get(port, "/pid").code
   end
 
+  def test_a_stalled_worker_is_killed_and_replaced
+    _pid, dir, port = start("stall", BASE + 14, "RUSP_WORKER_STALL_MS" => "1000")
+    before = [running(dir, "worker.0"), running(dir, "worker.1")]
+    t = Thread.new do
+      get(port, "/stall?ms=6000")
+    rescue StandardError
+      :reset
+    end
+    wait_for(dir, "the stall noticed") { log(dir).match?(/worker (\d) \(pid \d+\) stalled: no loop pass for \ds \(RUSP_WORKER_STALL_MS=1000\); killed/) }
+    n = log(dir)[/worker (\d) \(pid \d+\) stalled/, 1]
+    wait_for(dir, "a fresh worker #{n}") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
+    assert_equal :reset, t.value, "the stuck request's connection is cut"
+    assert_match(/worker #{n} \(pid \d+\) exited \(stalled: no loop pass for 1s or more, killed \(signal 9\)\); restarting/, log(dir))
+    assert_equal 1, tree(dir)["worker.#{n}"][:restarts]
+    5.times { assert_equal "200", get(port, "/pid").code }
+  end
+
   def test_restart_policies
     _pid, dir, = start("policy", BASE + 1, "SV_SET" => "policy")
     keeper = running(dir, "keeper")

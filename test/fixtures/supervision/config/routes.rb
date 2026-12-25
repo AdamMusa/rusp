@@ -3,6 +3,7 @@ Rusp.routes do
   get "/items", to: "pages#items"
   get "/crash", to: "pages#crash"
   get "/crash_loop", to: "pages#crash_loop"
+  get "/stall", to: "pages#stall"
   get "/rooms/start", to: "pages#room_start"
   get "/rooms/stop", to: "pages#room_stop"
   get "/rooms/list", to: "pages#room_list"

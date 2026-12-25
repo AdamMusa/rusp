@@ -334,6 +334,9 @@ module Rusp
       @retire_at = $rusp_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
       @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
+      # This worker's heartbeat on the supervision board (a store per tick):
+      # the master kills a worker whose loop stopped turning.
+      @sv_slot = $rusp_sv_base != 0 && config.workers > 0 && slot >= 0 && slot < config.workers ? slot : -1
       @next_tick = 0
       @next_sweep = 0
       # Housekeeping walks a slice of the connection table per tick, so
@@ -492,6 +495,7 @@ module Rusp
         hub_join
       end
       el_check(Native.rusp_now_ms) if @el
+      SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, Native.rusp_now_ms) if @sv_slot >= 0 # (accepting from now on)
       gc_asked = false # (at most one request per idle moment)
       while true
         interp = Native::INTERPRETED
@@ -1071,6 +1075,7 @@ module Rusp
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, now) if @sv_slot >= 0
       retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
       el_tick(now) if @el
@@ -2365,6 +2370,10 @@ module Rusp
       @status_path = Supervision.status_path
       @status_failed = false
       @wake_r = -1
+      # A worker whose loop has not ticked for this long is killed and
+      # replaced (0: never). It must exceed the longest request the app
+      # runs in its loop.
+      @stall_ms = Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000)
       # dynamic children: free heartbeat and hub slots, the next index
       @dyn_beats = [0]
       @dyn_beats.pop
@@ -2844,7 +2853,10 @@ module Rusp
         s.state = g.in_failure ? Supervision::S_HELD : Supervision::S_WAITING # restarts with its group's batch
         return
       end
-      abnormal = status.signaled? || status.exitstatus != 0 || why == Supervision::STOP_HEARTBEAT
+      abnormal = status.signaled? || status.exitstatus != 0 || why == Supervision::STOP_HEARTBEAT || why == Supervision::STOP_STALL
+      if why == Supervision::STOP_STALL
+        s.exit_reason = "stalled: no loop pass for #{@stall_ms / 1000}s or more, killed (#{s.exit_reason})"
+      end
       s.exit_reason = "no heartbeat for #{s.heartbeat_ms / 1000}s, #{s.exit_reason}" if why == Supervision::STOP_HEARTBEAT
       if s.restart == Supervision::TEMPORARY || (s.restart == Supervision::TRANSIENT && !abnormal)
         s.state = Supervision::S_EXITED
@@ -3093,6 +3105,17 @@ module Rusp
     def tree_tick(now)
       @specs.each_value do |s|
         next if s.os_pid == 0
+        if s.ctype == Supervision::WORKER && @stall_ms > 0 && s.stop_reason == Supervision::STOP_NONE && !@shutdown
+          beat = SupervisionNative.rusp_sv_wbeat_at($rusp_sv_base, s.idx)
+          if beat > 0 && now - beat > @stall_ms # (none yet: still starting, the database setup of worker 0)
+            Logging.write(Logging::WARN, "#{s.log_name} (pid #{s.os_pid}) stalled: no loop pass for #{(now - beat) / 1000}s " \
+                                         "(RUSP_WORKER_STALL_MS=#{@stall_ms}); killed, a fresh worker replaces it")
+            s.stop_reason = Supervision::STOP_STALL
+            s.exit_reason = "stalled #{(now - beat) / 1000}s"
+            kill9(s.os_pid)
+            next
+          end
+        end
         if s.kill_at > 0 && now >= s.kill_at
           kill9(s.os_pid)
           s.kill_at = 0
@@ -3337,6 +3360,7 @@ module Rusp
       cfg = @cfg
       Rusp.before_fork
       workers = @cfg.workers
+      SupervisionNative.rusp_sv_wbeat($rusp_sv_base, idx, 0) if idx < workers # (no heartbeat yet: its predecessor's is gone)
       pid = Process.fork do
         # This process's hub slot; a worker's event loop also watches its
         # wake pipe (the job runner only sends).

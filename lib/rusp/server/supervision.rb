@@ -124,6 +124,7 @@ module Rusp
       #include <sched.h>
 
       #define SV_BEATS 512
+      #define SV_WORKERS 1024
       #define SV_REASON 2048
       #define SV_TEXT (128 * 1024)
 
@@ -154,6 +155,7 @@ module Rusp
         sv_req reqs[SV_REQS];
         volatile int64_t lock; /* the unique tasks' table: the holder's pid */
         sv_task tasks[SV_TASKS];
+        volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
       } sv_board;
 
       static char sv_out[SV_TEXT + 1];
@@ -249,6 +251,15 @@ module Rusp
       }
 
       long rusp_sv_beats_max(void) { return SV_BEATS; }
+
+      /* A worker's heartbeat: one store per housekeeping tick of its loop. */
+      long rusp_sv_wbeat(long base, long slot, long now) {
+        if (base && slot >= 0 && slot < SV_WORKERS) ((sv_board *)(intptr_t)base)->wbeats[slot] = now;
+        return 0;
+      }
+      long rusp_sv_wbeat_at(long base, long slot) {
+        return base && slot >= 0 && slot < SV_WORKERS ? (long)((sv_board *)(intptr_t)base)->wbeats[slot] : 0;
+      }
 
       static int sv_alive(int64_t pid) { return pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); }
 
@@ -488,6 +499,8 @@ module Rusp
     ffi_func :rusp_sv_failed, [:long], :long
     ffi_func :rusp_sv_pid_alive, [:long], :long
     ffi_func :rusp_sv_beats_max, [], :long
+    ffi_func :rusp_sv_wbeat, [:long, :long, :long], :long
+    ffi_func :rusp_sv_wbeat_at, [:long, :long], :long
     ffi_func :rusp_sv_req_submit, [:long, :long, :str, :str, :str, :long], :long
     ffi_func :rusp_sv_req_state, [:long, :long], :long
     ffi_func :rusp_sv_req_result, [:long, :long], :long
@@ -890,6 +903,7 @@ module Rusp
     STOP_SHUTDOWN = 2
     STOP_HEARTBEAT = 3
     STOP_REMOVE = 4 # Rusp.supervisor.stop_child
+    STOP_STALL = 5 # a worker whose loop stopped turning (RUSP_WORKER_STALL_MS)
 
     # requests to the master
     OP_START = 1
