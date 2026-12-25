@@ -139,24 +139,75 @@ module Facet
       long facet_sq_errcode(long db) { return sqlite3_extended_errcode(FACET_SQ_DB(db)); }
       const char *facet_sq_errmsg(long db) { return sqlite3_errmsg(FACET_SQ_DB(db)); }
       long facet_sq_changes(long db) { return sqlite3_changes(FACET_SQ_DB(db)); }
-      /* The writers' queue (DB.transaction): an flock on PATH, opened once
-         per process (a forked worker opens its own: flock belongs to the
-         open file, which a fork would share). on=1 waits for it, 0 frees it. */
-      #include <sys/file.h>
+      /* The writers' queue (DB.transaction): a FIFO ticket lock in a small
+         shared file beside the database (PATH, mapped once per process: a
+         forked worker maps its own). Waiters are served in the order they
+         came: an flock woke whichever waiter the kernel chose, and under
+         load a worker could lose the lock for seconds while the others took
+         it in turn (Campfire posting p99 7.7 s at 1,024 clients). A waiter
+         polls its own turn -- no herd wakes when the lock frees -- spinning
+         briefly, then sleeping 20 us doubling to 500 us. A turn whose
+         process is gone (killed while waiting or holding) is skipped.
+         on=1 takes a ticket and waits for it, 0 hands the lock to the next. */
       #include <fcntl.h>
       #include <errno.h>
-      static long facet_sq_wl_fd = -1;
-      static long facet_sq_wl_pid = 0;
-      long facet_sq_wlock(const char *path, long on) {
+      #include <signal.h>
+      #include <sched.h>
+      #include <sys/mman.h>
+      #include <sys/stat.h>
+      #define FACET_WQ_SLOTS 1024
+      typedef struct { long next; long serving; long pids[FACET_WQ_SLOTS]; } facet_wq_t;
+      static facet_wq_t *facet_wq = NULL;
+      static long facet_wq_pid = 0;
+      static long facet_wq_mine = -1;
+      static facet_wq_t *facet_wq_map(const char *path) {
         long pid = (long)getpid();
-        if (facet_sq_wl_fd < 0 || facet_sq_wl_pid != pid) {
-          facet_sq_wl_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-          facet_sq_wl_pid = pid;
+        if (facet_wq && facet_wq_pid == pid) return facet_wq;
+        int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return NULL;
+        struct stat sb;
+        if (fstat(fd, &sb) != 0) { close(fd); return NULL; }
+        if (sb.st_size < (off_t)sizeof(facet_wq_t) && ftruncate(fd, (off_t)sizeof(facet_wq_t)) != 0) { close(fd); return NULL; }
+        void *m = mmap(NULL, sizeof(facet_wq_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) return NULL;
+        facet_wq = (facet_wq_t *)m;
+        facet_wq_pid = pid;
+        facet_wq_mine = -1;
+        return facet_wq;
+      }
+      static int facet_wq_gone(long owner) {
+        return owner > 0 && kill((pid_t)owner, 0) != 0 && errno == ESRCH;
+      }
+      long facet_sq_wlock(const char *path, long on) {
+        facet_wq_t *q = facet_wq_map(path);
+        if (!q) return -1;
+        if (!on) {
+          if (facet_wq_mine < 0) return -1;
+          q->pids[facet_wq_mine % FACET_WQ_SLOTS] = 0;
+          __atomic_store_n(&q->serving, facet_wq_mine + 1, __ATOMIC_RELEASE);
+          facet_wq_mine = -1;
+          return 0;
         }
-        if (facet_sq_wl_fd < 0) return -1;
-        int rc;
-        do { rc = flock((int)facet_sq_wl_fd, on ? LOCK_EX : LOCK_UN); } while (rc != 0 && errno == EINTR);
-        return rc;
+        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % FACET_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        long spins = 0, nap = 20, waited = 0;
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv == t) { facet_wq_mine = t; return 0; }
+          if (sv > t) { facet_wq_mine = t; return 0; } /* (skipped past: ours, as a dead turn's successor) */
+          long owner = __atomic_load_n(&q->pids[sv % FACET_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (facet_wq_gone(owner) || (owner == 0 && waited > 5000000)) {
+            /* that turn's process is gone (or never wrote its pid): next */
+            __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            waited = 0;
+            continue;
+          }
+          if (spins < 64) { spins++; sched_yield(); continue; }
+          usleep((useconds_t)nap);
+          waited += nap;
+          if (nap < 500) nap *= 2;
+        }
       }
       /* The database's version now: PRAGMA data_version (it changes when
          another connection -- another worker, another program -- commits;
