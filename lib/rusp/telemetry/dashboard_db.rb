@@ -378,6 +378,6 @@ module Rusp
 
   # Which cache Rusp.cache is.
   def self.cache_store_label
-    $rusp_cache_sqlite == true ? "#{DB.adapter_name} (shared by all processes)" : "memory (per process)"
+    $rusp_cache_sqlite == true ? "SQLite file (shared by all processes)" : "memory (per process)"
   end
 end

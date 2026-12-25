@@ -81,40 +81,121 @@ module Rusp
       expires_in.nil? ? 0 : (expires_in.to_f * 1000).to_i
     end
 
-    def read(key)
+    # [value, version, expires_at_ms] of the entry, or nil.
+    #: (String) -> Array[untyped]?
+    def read_entry(key)
       v = client.call("GET", k(key))
       return nil if v.nil?
-      RedisCacheValue.decode(v.to_s)
+      en = RedisCacheValue.entry(v.to_s)
+      exp = en[2].to_i
+      return nil if exp > 0 && exp <= now_ms
+      en
     rescue Redis::Error => e
       soft_fail(e, "read")
       nil
     end
 
-    def exist?(key)
+    def now_ms
+      (Time.now.to_f * 1000).to_i
+    end
+
+    def exist?(key, version: nil)
+      unless version.nil?
+        en = read_entry(key.to_s)
+        return !en.nil? && en[1].to_s == version.to_s
+      end
       client.call("EXISTS", k(key)).to_i > 0
     rescue Redis::Error => e
       soft_fail(e, "exist?")
       false
     end
 
-    def write(key, value, expires_in: nil)
-      ms = ttl_ms(expires_in)
-      if ms > 0
-        client.call("SET", k(key), RedisCacheValue.encode(value), "PX", ms)
-      else
-        client.call("SET", k(key), RedisCacheValue.encode(value))
-      end
-      value
-    rescue Redis::Error => e
-      soft_fail(e, "write")
+    def write(key, value, expires_in: nil, version: nil)
+      store(key.to_s, value, ttl_ms(expires_in), version.nil? ? "" : version.to_s, 0)
       value
     end
 
-    def fetch(key, expires_in: nil)
-      v = read(key)
-      Telemetry.cache_event(key.to_s, !v.nil?) if $rusp_telemetry # telemetry hook: hit/miss
-      return v unless v.nil?
-      write(key, yield, expires_in: expires_in)
+    # A value with a version, or one kept past its expiry for
+    # race_condition_ttl (grace ms), goes in an envelope that records both;
+    # any other is plain JSON (so increment can add to a number written).
+    #: (String, untyped, Integer, String, Integer) -> void
+    def store(key, value, ms, version, grace)
+      text = version.empty? && grace == 0 ? RedisCacheValue.encode(value) : RedisCacheValue.envelope(value, version, ms > 0 ? now_ms + ms : 0)
+      if ms > 0
+        client.call("SET", k(key), text, "PX", ms + grace)
+      else
+        client.call("SET", k(key), text)
+      end
+      nil
+    rescue Redis::Error => e
+      soft_fail(e, "write")
+      nil
+    end
+
+    # As CacheStore#fetch, with race_condition_ttl: the entry stays in
+    # Redis that much past its expiry; the first process to find it expired
+    # takes a short lock (SET NX) and computes the new value, the others
+    # keep answering the old one until it is written.
+    def fetch(key, expires_in: nil, version: nil, race_condition_ttl: nil, force: false, skip_nil: false)
+      key = key.to_s
+      grace = ttl_ms(race_condition_ttl)
+      unless force
+        raw = nil
+        begin
+          raw = client.call("GET", k(key))
+        rescue Redis::Error => x
+          soft_fail(x, "read")
+        end
+        unless raw.nil?
+          en = RedisCacheValue.entry(raw.to_s)
+          if version.nil? || en[1].to_s == version.to_s
+            exp = en[2].to_i
+            if exp == 0 || exp > now_ms
+              Telemetry.cache_event(key, true) if $rusp_telemetry # telemetry hook: hit
+              return en[0]
+            end
+            if grace > 0
+              won = true
+              begin
+                won = !client.call("SET", k(key) + ":lock", "1", "NX", "PX", grace).nil?
+              rescue Redis::Error => x
+                soft_fail(x, "lock")
+              end
+              return en[0] unless won # another process is computing it
+            end
+          end
+        end
+      end
+      Telemetry.cache_event(key, false) if $rusp_telemetry # telemetry hook: miss
+      v = yield
+      store(key, v, ttl_ms(expires_in), version.nil? ? "" : version.to_s, grace) unless v.nil? && skip_nil
+      v
+    end
+
+    # One MGET for all the keys.
+    #: (Array[String], Array[String], ?bool) -> Hash[String, untyped]
+    def read_multi_versioned(keys, versions, check = true)
+      out = MemoryCache.value_table
+      return out if keys.empty?
+      argv = ["MGET"]
+      keys.each { |x| argv << k(x) }
+      r = client.call_argv(argv, true)
+      return out unless r.is_a?(Array)
+      now = now_ms
+      i = 0
+      while i < keys.size
+        raw = r[i]
+        unless raw.nil?
+          en = RedisCacheValue.entry(raw.to_s)
+          exp = en[2].to_i
+          out[keys[i]] = en[0] if (exp == 0 || exp > now) && (!check || en[1].to_s == versions[i])
+        end
+        i += 1
+      end
+      out
+    rescue Redis::Error => e
+      soft_fail(e, "read_multi")
+      MemoryCache.value_table
     end
 
     def delete(key)
@@ -183,6 +264,23 @@ module Rusp
       JSON.parse("[" + text + "]")[0]
     rescue JSON::ParserError
       nil
+    end
+
+    # "\x1e<expires_at_ms>\x1f<version>\x1f<json>" (JSON text never holds
+    # a raw control character, so the separators cannot occur in it).
+    #: (untyped, String, Integer) -> String
+    def self.envelope(value, version, expires_at)
+      "\x1e" + expires_at.to_s + "\x1f" + version + "\x1f" + encode(value)
+    end
+
+    # [value, version, expires_at_ms] of a stored text (plain or enveloped).
+    #: (String) -> Array[untyped]
+    def self.entry(text)
+      return [decode(text), "", 0] unless text.start_with?("\x1e")
+      a = text.index("\x1f")
+      b = a.nil? ? nil : text.index("\x1f", a + 1)
+      return [nil, "", 0] if a.nil? || b.nil?
+      [decode(text[b + 1, text.length - b - 1].to_s), text[a + 1, b - a - 1].to_s, text[1, a - 1].to_s.to_i]
     end
   end
 
