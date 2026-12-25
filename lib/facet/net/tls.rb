@@ -63,6 +63,7 @@ module Facet
     AES_256_GCM_SHA384 = 0x1302
     X25519_GROUP = 0x001d
     SECP256R1_GROUP = 0x0017
+    SECP384R1_GROUP = 0x0018 # (listed for TLS 1.2 certificates; no P-384 key exchange)
 
     # TLS 1.2 suites: ECDHE with AES-GCM only.
     ECDHE_ECDSA_AES128 = 0xc02b
@@ -597,7 +598,11 @@ module Facet
           entry = TLS.u8(0) + TLS.u16(name.bytesize) + name
           exts << TLS.ext(0, TLS.u16(entry.bytesize) + entry) # server_name
         end
-        exts << TLS.ext(10, TLS.u16(4) + TLS.u16(X25519_GROUP) + TLS.u16(SECP256R1_GROUP)) # supported_groups
+        # supported_groups: X25519 and P-256 for the key exchange; P-384 last,
+        # only so that TLS 1.2 servers with a P-384 ECDSA certificate may use
+        # it (RFC 8422 5.1: the list covers certificate curves too). A server
+        # that picks P-384 for the key exchange is refused with a clear error.
+        exts << TLS.ext(10, TLS.u16(6) + TLS.u16(X25519_GROUP) + TLS.u16(SECP256R1_GROUP) + TLS.u16(SECP384R1_GROUP))
         exts << TLS.ext(11, TLS.u8(1) + TLS.u8(0)) # ec_point_formats: uncompressed (TLS 1.2)
         algs = SIG_ALGS.pack("n*").b
         exts << TLS.ext(13, TLS.u16(algs.bytesize) + algs) # signature_algorithms

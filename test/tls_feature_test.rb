@@ -173,6 +173,8 @@ server(:tls11, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: OpenSSL::SSL:
        ciphers: "ECDHE-RSA-AES128-SHA:@SECLEVEL=0", seclevel: 0)
 # TLS 1.3 without X25519: a HelloRetryRequest for P-256
 server(:tls13_p256, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: OpenSSL::SSL::TLS1_3_VERSION, groups: "P-256")
+server(:tls12_p384kx, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, groups: "P-384")
+server(:tls13_p384kx, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: OpenSSL::SSL::TLS1_3_VERSION, groups: "P-384")
 server(:tls13_p256_ec, PKI::LEAF_EC, PKI::LEAF_EC_KEY, min: OpenSSL::SSL::TLS1_3_VERSION, groups: "P-256:X448")
 
 # A man in the middle between the client and a server, editing records:
@@ -487,6 +489,9 @@ class TLSFeatureTest < Minitest::Test
     assert_match(/\AERROR .*handshake_failure/, tls(:tls12_rsakx))
     assert_match(/\AERROR .*handshake_failure/, tls(:tls12_ffdhe))
     assert_match(/\AERROR /, tls(:tls11))
+    # a key exchange on a curve Facet does not compute (P-384)
+    assert_match(/\AERROR the server chose a key exchange curve Facet did not offer/, tls(:tls12_p384kx))
+    assert_match(/\AERROR the server asked for a key exchange Facet does not offer/, tls(:tls13_p384kx))
     # a man in the middle stripping TLS 1.3 from the ClientHello
     assert_match(/\AERROR .*downgrade/, tls(:downgrade))
     # a tampered ServerKeyExchange
