@@ -1,4 +1,4 @@
-class CreateDogs < ActiveRecord::Migration[8.0]
+class CreateDogs < ActiveRecord::Migration
   def change
     create_table :dogs do |t|
       t.string :name
