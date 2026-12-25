@@ -66,7 +66,7 @@ end
 
 module Guides
   REPO = "https://github.com/AdamMusa/rusp"
-  SOURCE_BASE = REPO + "/blob/master/"
+  SOURCE_BASE = REPO + "/blob/main/"
   GROUPS = ["Getting started", "Basics", "Real time", "Data", "Security", "Operations", "Reference"]
 
   ALL = [
