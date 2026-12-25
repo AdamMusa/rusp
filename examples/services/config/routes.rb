@@ -31,6 +31,7 @@ Facet.routes do
     post "/demo/chain", to: "demo#chain"
     get "/demo/chain/:id", to: "demo#chain_status"
     get "/demo/inbound", to: "demo#inbound"
+    get "/demo/cached_page", to: "demo#cached_page"
     get "/demo/batch/:id", to: "demo#batch_status"
     post "/demo/batch/:id/cancel", to: "demo#batch_cancel"
     post "/demo/hook", to: "demo#hook"
