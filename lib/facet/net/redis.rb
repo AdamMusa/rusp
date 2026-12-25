@@ -528,12 +528,31 @@ module Facet
         @parser.reset
         @pid = Native.facet_getpid
       end
-      s = @sock
-      if !s.nil? && DBNet.facet_dbn_alive(s.fd) == 0 && !@parser.pending?
-        close
-      end
+      close if stale?
       connect if @sock.nil?
       nil
+    end
+
+    # Did the server close this idle connection? An idle RESP connection
+    # never has input waiting, except, over TLS 1.3, the session tickets a
+    # server sends after the handshake (read and dropped here).
+    #: () -> bool
+    def stale?
+      s = @sock
+      c = @conn
+      return false if s.nil? || c.nil?
+      return false unless RedisNative.facet_redis_readable(s.fd) == 1 || (c.is_a?(TLS::Connection) && c.facet_buffered?)
+      return true unless @tls
+      s.deadline_in(0.005)
+      begin
+        data = c.read_some
+        return true if data.nil?
+        true # application data nobody asked for: start afresh
+      rescue Net::TimeoutError
+        false # only a ticket
+      rescue Net::Error, TLS::Error
+        true
+      end
     end
 
     # One command; an error reply raises CommandError.

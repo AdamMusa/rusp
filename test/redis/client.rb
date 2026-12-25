@@ -14,6 +14,7 @@ case mode
 when "basic"
   r = Facet::Redis.new(url)
   out("ping", r.ping)
+  first_id = r.call("CLIENT", "ID")
   bin = (0..255).map { |i| i.chr }.join.b
   out("set", r.set("facet:t:bin", bin))
   got = r.get("facet:t:bin").to_s.b
@@ -44,6 +45,7 @@ when "basic"
   out("big_len", r.call("STRLEN", "facet:t:big"))
   out("big_get", r.get("facet:t:big").to_s.bytesize)
   out("shared_same", Facet.redis.equal?(Facet.redis))
+  out("same_connection", r.call("CLIENT", "ID") == first_id) # never reconnected along the way
 when "resp3"
   r = Facet::Redis.new(url, protocol: 3)
   r.call("DEL", "facet:t:h3")

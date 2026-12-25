@@ -290,6 +290,7 @@ class RedisClientTest < Minitest::Test
     assert_equal 300_000, r["big_len"]
     assert_equal 300_000, r["big_get"]
     assert_equal true, r["shared_same"]
+    assert_equal true, r["same_connection"]
   end
 
   def test_resp3
@@ -329,6 +330,7 @@ class RedisClientTest < Minitest::Test
     assert_equal "PONG", r["ping"]
     assert_equal true, r["binary_same"]
     assert_equal 300_000, r["big_get"]
+    assert_equal true, r["same_connection"] # TLS 1.3 session tickets are not mistaken for a closed connection
     r = client("auth", "rediss://127.0.0.1:#{TLSP}") # the system store does not know the test CA
     assert_match(/certificate|TLS/, r["ping"])
   end

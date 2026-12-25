@@ -401,7 +401,8 @@ driver = <<~RUBY
   iters = ARGV[2].to_i
   corpora = {
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
-    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])}
+    "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
+    "resp" => #{lit(CORPUS["resp"])}
   }
   if target == "pg" || target == "mysql"
     fz_db(target, ARGV[3].to_i, iters)
