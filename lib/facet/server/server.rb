@@ -566,6 +566,9 @@ module Facet
         # 100k+ sockets): a connection the poller never reports would hang.
         close(c) if Native.facet_watch(@pfd, fd, 0) < 0
       end
+      # Full of HTTP connections (Elastic::HTTP_FULL): say so now, not at
+      # the next tick, so the next worker takes the rest of a burst.
+      el_full if @el && @conns.size - @n_ws >= Elastic::HTTP_FULL && @accept_batch > 1
     end
 
     #: (Facet::Connection) -> void
@@ -1768,6 +1771,9 @@ module Facet
       total = http
       acc.each { |a| total += ElasticNative.facet_el_http(base, a) if a != me }
       unless mine
+        # Full of HTTP connections (Elastic::HTTP_FULL) is not leaving: it
+        # keeps and serves what it holds while the others take new ones.
+        return if http >= Elastic::HTTP_FULL
         # Leaving: everything goes, filling the active workers up to an
         # even share each.
         n = 1 if n < 1
@@ -1789,10 +1795,11 @@ module Facet
     def el_move(acc, count, below, now)
       base = $facet_el_base
       me = $facet_hub_slot
+      count = Elastic::MOVE_MAX if count > Elastic::MOVE_MAX
       idle = ConnList.new
       @conns.each_value do |c|
-        if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
-           !c.closing && !c.paused && !c.write_wait && idle.size < count
+        if idle.size < count && c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
+           !c.closing && !c.paused && !c.write_wait
           idle.push(c)
         end
       end
