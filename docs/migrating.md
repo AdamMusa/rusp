@@ -22,7 +22,7 @@ code evaluated or loaded at run time, and gems Spinel cannot compile
 | `bin/rails`, `bin/rake` | replaces them with the `rusp` command (`rusp server`, `rusp console`, `rusp db:migrate`, `rusp test`, `rusp task`) |
 | `bin/setup`, `bin/dev` | keeps its own or takes the ones `rusp new` writes; `rusp server` builds, runs and reloads |
 | `config/spring.rb`, `config/bootsnap` settings, `tmp/cache` | deletes them: there is nothing to preload or cache, the app is compiled |
-| `Gemfile`, `Gemfile.lock` | keeps them and edits the Gemfile (below) |
+| `Gemfile`, `Gemfile.lock` | keeps them and edits the Gemfile (below); the first build adds `rusp.lock` beside them |
 | `.ruby-version` | may keep it: the app is compiled by Spinel, and Ruby is needed only to run the test suites of Rusp itself |
 
 ## What works as written
@@ -169,6 +169,25 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
 * **Job arguments.** A job's `perform` receives one Hash with String keys
   (the arguments went through JSON): `perform_later("id" => 1)`, then
   `args["id"]`.
+
+## The Spinel lock
+
+The first `rusp build` of a moved app writes `rusp.lock`, which pins the
+Spinel revision the app is built with (and, when there is no
+Gemfile.lock, the gem versions resolved). Commit it with the app. From
+then on every build checks the active Spinel against it and stops on a
+mismatch, so a Spinel upgrade on the machine never changes the app by
+surprise. To move the app to a newer Spinel deliberately:
+
+```sh
+rusp spinel:update          # to the revision this Rusp is verified with
+git add rusp.lock && git commit -m "Spinel <rev>"
+```
+
+On another machine (a colleague, CI, the build server), `rusp
+spinel:install` builds the locked revision once into
+`~/.cache/rusp/spinel/`, and the app's builds use it from then on. See
+[Pinning Spinel](tooling.md#pinning-spinel).
 
 ## Generators
 

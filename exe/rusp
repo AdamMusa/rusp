@@ -4,8 +4,13 @@
 # The `rusp` executable of the rusp gem.
 #
 # The rusp command is itself a Spinel program (cli/rusp.rb). This launcher
-# finds Spinel (SPINEL, else `spinel` on PATH), compiles the command with
-# it the first time, and then runs the compiled command for every call.
+# finds Spinel, compiles the command with it the first time, and then runs
+# the compiled command for every call. The Spinel: SPINEL when set; else,
+# in an app, the revision its rusp.lock names, installed by `rusp
+# spinel:install` in ~/.cache/rusp/spinel/<rev>/; outside an app, the
+# revision of SPINEL_VERSION installed there; else `spinel` on PATH.
+# `rusp spinel:install` itself runs here (cli/spinel_install.sh), so it
+# works before any Spinel exists.
 # Nothing is written inside the gem: the compiled command and Rusp's
 # compiled SQLite live in the per-user cache,
 #
@@ -75,6 +80,33 @@ module RuspLauncher
     nil
   end
 
+  # Where `rusp spinel:install` builds Spinel, one directory per revision
+  # (the same place cli/spinel_lock.rb looks).
+  def self.spinel_root
+    e = ENV["RUSP_SPINEL_CACHE"].to_s
+    return File.expand_path(e) unless e.empty?
+    base = ENV["XDG_CACHE_HOME"].to_s
+    base = File.join(Dir.home, ".cache") if base.empty?
+    File.join(base, "rusp", "spinel")
+  end
+
+  # The revision rusp.lock names in the current directory ("" if none).
+  def self.locked_revision
+    return "" unless File.file?("rusp.lock")
+    File.read("rusp.lock")[/^spinel\s+([0-9a-f]{7,40})\s*$/, 1].to_s
+  end
+
+  # The installed Spinel of a revision, nil if none.
+  def self.installed(rev)
+    return nil if rev.empty?
+    Dir.glob(File.join(spinel_root, "#{rev}*", "spinel")).sort.each do |f|
+      next unless executable?(f)
+      private!(File.dirname(f), true) # it is a program this launcher runs
+      return f
+    end
+    nil
+  end
+
   # [path, problem]: the Spinel to use, or nil and why there is none.
   def self.spinel
     s = ENV["SPINEL"].to_s
@@ -83,8 +115,29 @@ module RuspLauncher
       return [f, nil] if executable?(f)
       return [nil, "SPINEL=#{s} is not an executable file"]
     end
-    f = on_path("spinel")
-    f ? [f, nil] : [nil, "not found (SPINEL is not set and there is no spinel on PATH)"]
+    rev = locked_revision
+    rev = PINNED if rev.empty? # outside an app, or an app with no lock yet
+    f = installed(rev) || on_path("spinel")
+    f ? [f, nil] : [nil, "not found (SPINEL is not set, no spinel on PATH, none installed by `rusp spinel:install`)"]
+  end
+
+  # `rusp spinel:install [REV]`: REV, else the app's lock, else SPINEL_VERSION.
+  def self.spinel_install(argv)
+    rev = argv[1].to_s
+    rev = locked_revision if rev.empty?
+    rev = PINNED if rev.empty?
+    unless rev.match?(/\A[0-9a-f]{7,40}\z/)
+      warn "usage: rusp spinel:install [REVISION]  (a commit hash, 7 to 40 hex digits)"
+      exit(1)
+    end
+    root = spinel_root
+    unless File.directory?(root)
+      FileUtils.mkdir_p(root, mode: 0o700)
+    end
+    private!(root, true)
+    repo = ENV["RUSP_SPINEL_REPO"].to_s
+    repo = "https://github.com/matz/spinel" if repo.empty?
+    exec("sh", File.join(HOME, "cli/spinel_install.sh"), rev, root, repo)
   end
 
   def self.cc
@@ -105,6 +158,11 @@ module RuspLauncher
       then point Rusp to it (add this line to your shell profile):
 
         export SPINEL=~/spinel/spinel
+
+      Or let Rusp fetch and build that revision into ~/.cache/rusp/spinel, where it
+      finds it without SPINEL:
+
+        rusp spinel:install
     TXT
   end
 
@@ -183,6 +241,7 @@ module RuspLauncher
       puts "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})"
       return
     end
+    spinel_install(argv) if cmd == "spinel:install"
     spinel, problem = self.spinel
     compiler = cc
     doctor(spinel, problem, compiler) if cmd == "doctor" && (spinel.nil? || compiler.nil?)

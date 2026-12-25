@@ -613,7 +613,7 @@ module RuspCLI
   #: (String) -> bool
   def self.gems_spinel_provided?(name)
     return true if GEMS_SPINEL_PROVIDED.include?(name)
-    Dir.exist?(File.join(File.dirname(SPINEL), "packages", name))
+    Dir.exist?(File.join(File.dirname(spinel_bin), "packages", name))
   end
 
   # ---- resolution ----------------------------------------------------------------
@@ -625,6 +625,7 @@ module RuspCLI
   def self.gems_resolve(root, decls, groups, errors, notes)
     found = [GemFound.new("")].first(0)
     pins = gems_lockfile(File.join(root, "Gemfile.lock"))
+    pins = lock_gems(root) unless File.exist?(File.join(root, "Gemfile.lock")) # rusp.lock (cli/spinel_lock.rb)
     queue = [["", "", "", "", "", ""]].first(0) # name, reqs, path, wanted_by, autoreq, groups
     decls.each do |d|
       if d.name.empty?
@@ -1224,7 +1225,7 @@ module RuspCLI
   #: (Array[Array[String]], Array[RuspCLI::GemFound], RuspCLI::GemFound?) -> Integer
   def self.gems_attribute(refusals, found, blame)
     loose = 0
-    pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
+    pkgs = File.join(File.dirname(spinel_bin), "packages") + "/"
     lib = File.join(RUSP_HOME, "lib") + "/"
     refusals.each do |r|
       file = r[0].to_s
@@ -1484,6 +1485,11 @@ module RuspCLI
       gems_report(found, errors, notes, false)
       die("gems refused (above): Rusp supports a gem only if Spinel can compile it into the binary (`rusp gems:check --verbose` for every finding)")
     end
+    if File.exist?(File.join(root, "config/routes.rb"))
+      # no Gemfile.lock: rusp.lock pins the versions resolved (cli/spinel_lock.rb)
+      wanted = decls.map { |d| d.name } + found.map { |g| g.name }
+      lock_record_gems(root, wanted, found.reject { |g| g.bundled || g.dir.empty? }.map { |g| [g.name, g.version] })
+    end
     if ENV["RUSP_GEMS_FORCE"] == "1" && found.any? { |g| !g.refused.empty? }
       say "        gems  RUSP_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands"
     end
@@ -1609,7 +1615,7 @@ module RuspCLI
     end
     groups = [""].first(0)
     sizes = [0].first(0)
-    pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
+    pkgs = File.join(File.dirname(spinel_bin), "packages") + "/"
     lib = File.join(RUSP_HOME, "lib") + "/"
     ints = integrations
     total = 0

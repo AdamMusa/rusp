@@ -244,7 +244,7 @@ lib/tasks/  log/  storage/  tmp/  vendor/
 public/404.html  422.html  500.html  robots.txt  icon.svg
 test/controllers  models  fixtures  helpers  integration  mailers  system
 test/test_helper.rb  test/application_system_test_case.rb
-Gemfile  README.md  Dockerfile  .dockerignore  .gitignore
+Gemfile  rusp.lock  README.md  Dockerfile  .dockerignore  .gitignore
 ```
 
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
@@ -391,7 +391,8 @@ when Spinel is not installed).
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
-| `rusp doctor` | Spinel and its revision (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
+| `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
+| `rusp doctor` | Spinel and its revision, the app's `rusp.lock` (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
 ### Rollbacks
@@ -521,7 +522,9 @@ version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
 require), `group:` / `groups:`, `group :a, :b do ... end` and
 `path "dir" do ... end` blocks. `git:`, `github:` and `gemspec` are not
 supported (Rusp never fetches; vendor the gem instead). A Gemfile.lock
-next to the Gemfile pins the versions it lists. For `rusp build APP.rb`
+next to the Gemfile pins the versions it lists; without one, `rusp.lock`
+records the versions the first build resolved and pins them the same way
+([Pinning Spinel](#pinning-spinel)). For `rusp build APP.rb`
 the Gemfile is the one beside APP.rb.
 
 **Groups.** A release build (`rusp build`) compiles the default and
@@ -821,13 +824,87 @@ the script's header.
 * Server: an event loop restarted after a crash lost its broadcast-hub
   socket (closed, then a stale fd re-registered).
 
-## Pinned Spinel
+## Pinning Spinel
 
-`SPINEL_VERSION` holds the Spinel commit Rusp is verified against (`rusp
---version` prints it).
-`cli/build.sh` and every `rusp build` warn when the compiler in use is
-another revision (`RUSP_SKIP_SPINEL_CHECK=1` silences it); `rusp doctor`
-reports it.
+Every app has a `rusp.lock` beside its Gemfile that pins the Spinel it is
+built with, so a newer Spinel on the machine cannot change or break an
+existing app. Commit it, like Gemfile.lock:
+
+```
+# rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.
+spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
+rusp 0.1.0
+# gems: pinned in Gemfile.lock
+```
+
+* `spinel` is the full commit hash of the Spinel revision; `rusp` the
+  version of Rusp that wrote the file.
+* Gems: when the app has a `Gemfile.lock`, it pins them and `rusp.lock`
+  does not repeat it. Without one, `rusp.lock` holds a `gem NAME VERSION`
+  line per gem a build resolved (pure-Ruby gems compiled into the binary),
+  and later builds pick those versions; a gem the Gemfile drops loses its
+  line.
+* `rusp new` writes it from the Spinel in use. An app that has none (made
+  before this file existed) gets one at its first build, from the Spinel
+  in use, and the build says so once.
+
+**The check.** `rusp build`, `rusp server`, `rusp test`, `rusp console`
+(and everything that builds: `rusp runner`, the `db:` tasks, `rusp
+routes`) compare the active Spinel's revision with the lock. A match
+builds; a mismatch stops before anything is compiled, naming both
+revisions and the fixes:
+
+```
+rusp: Spinel mismatch: this app is locked to Spinel 76523c459a8b (rusp.lock), but the Spinel in use is 1f2e3d4c5 (/opt/spinel/spinel).
+Rusp does not build an app with another Spinel than its lock. Either use the locked one:
+  rusp spinel:install            builds 76523c459a8b into ~/.cache/rusp/spinel; Rusp then uses it here
+or move the app to the one in use (rebuilds, runs the tests; then commit rusp.lock):
+  rusp spinel:update 1f2e3d4c5
+or build once without the lock, for an experiment:
+  RUSP_SPINEL_UNLOCKED=1 rusp build
+```
+
+`RUSP_SPINEL_UNLOCKED=1` builds with whatever Spinel is active, prints a
+warning naming both revisions, and leaves `rusp.lock` as it is.
+
+**Which Spinel is active.** `SPINEL` when it is set (and it is checked
+against the lock like any other); else the locked revision when `rusp
+spinel:install` has built it; else the Spinel the `rusp` command was
+compiled with. Outside an app (`rusp new`), and in an app that has no lock
+yet, the revision of `SPINEL_VERSION` is used when it is installed.
+
+**`rusp spinel:install [REV]`** fetches and builds a revision into
+`~/.cache/rusp/spinel/<full hash>/`: `git clone`, `git checkout REV`,
+`make deps && make` in a scratch directory that is moved into place when
+the build succeeded (cli/spinel_install.sh). REV defaults to the app's
+lock, and outside an app to `SPINEL_VERSION`. Revisions sit side by side,
+so apps locked to different Spinels each find theirs. `RUSP_SPINEL_REPO`
+names another repository (a mirror, or a local checkout: one whose
+`vendor/prism` and `vendor/rbs` are fetched already, at the versions the
+revision's Makefile names, lends them, so no network is needed),
+`RUSP_SPINEL_CACHE` another directory. With the gem, `rusp spinel:install`
+works before any Spinel exists: the launcher runs it itself.
+
+**`rusp spinel:update [REV]`** moves the lock to REV, by default the
+revision this Rusp release is verified with (`SPINEL_VERSION`, which
+`rusp --version` prints). It installs REV when needed (or uses `SPINEL`
+when that is REV), writes the lock, rebuilds the app and runs its tests
+with it if it has any; a failed build or test puts the old lock back.
+Then commit `rusp.lock`.
+
+**`rusp doctor`** shows the active Spinel, whether it is the verified
+revision, and in an app the locked revision and whether they match.
+
+**The gem's launcher** (`exe/rusp`) compiles the `rusp` command itself
+with the same Spinel: inside an app, the locked revision when installed;
+outside, the one of `SPINEL_VERSION`. Each Spinel build gets its own
+compiled command in the cache, so switching between apps locked to
+different revisions does not recompile.
+
+`SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
+`cli/build.sh` and `rusp build APP.rb` (a single-file app, which has no
+lock) warn when the compiler in use is another revision
+(`RUSP_SKIP_SPINEL_CHECK=1` silences it).
 
 ## Encrypted credentials
 

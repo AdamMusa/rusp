@@ -3934,7 +3934,7 @@ module RuspCLI
   # true) or "test" (build/test_main.rb + the app's tests, see build_tests).
   def self.build(mode = "app", dev = false, compile = true)
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
-    check_spinel_version
+    check_spinel_lock # rusp.lock (cli/spinel_lock.rb)
     mkdir_p("build")
     mkdir_p("bin")
     dashboard = dashboard_compiled?(mode, dev)
@@ -4701,6 +4701,7 @@ module RuspCLI
     mkdir_p(name)
     Dir.chdir(name)
     write_skeleton(name, false) # cli/environments.rb: the folders, config files and scripts
+    write_new_lock
     write("config/routes.rb", "Rusp.routes do\n  root \"pages#home\"\nend\n")
     write("config/application.rb", application_rb(name, "\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE))
     write("config/importmap.rb", "# JavaScript modules for the browser, no bundler (javascript_importmap_tags).\npin \"application\"\npin_all_from \"app/javascript/controllers\", under: \"controllers\"\n")
@@ -4792,8 +4793,11 @@ module RuspCLI
       RUN apt-get update && apt-get install -y --no-install-recommends \\
             build-essential git ca-certificates ruby libssl-dev zlib1g-dev pkg-config \\
        && rm -rf /var/lib/apt/lists/*
-      ARG SPINEL_REV=#{rev.empty? ? "master" : rev}
-      RUN git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout $SPINEL_REV \\
+      # The Spinel of rusp.lock (SPINEL_REV=... overrides it)
+      ARG SPINEL_REV=
+      COPY rusp.lock /tmp/rusp.lock
+      RUN rev="${SPINEL_REV:-$(sed -n 's/^spinel //p' /tmp/rusp.lock)}" \\
+       && git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout "${rev:-#{rev.empty? ? "master" : rev}}" \\
        && gem install --no-document prism && make deps && make -j"$(nproc)"
       COPY --from=rusp . /rusp
       RUN rm -rf /rusp/bin /rusp/build && SPINEL=/spinel/spinel /rusp/cli/build.sh
@@ -4823,6 +4827,7 @@ module RuspCLI
     mkdir_p(name)
     Dir.chdir(name)
     write_skeleton(name, true) # cli/environments.rb
+    write_new_lock
     write("config/application.rb", application_rb(name, "\n") + <<~RUBY)
       Rusp.api_only!
       # The dev server of your frontend (Vite, Next, ...). "*" allows any origin.
@@ -4927,7 +4932,7 @@ module RuspCLI
   # repository root) versus the compiler in use. A mismatch is a warning:
   # other revisions usually work, but are untested.
   def self.spinel_revision
-    out = capture([SPINEL, "-v"])
+    out = capture([spinel_bin, "-v"])
     m = out.match(/\(([0-9a-f]{7,40})\)/)
     m ? m[1].to_s : ""
   end
@@ -4967,7 +4972,7 @@ module RuspCLI
     # in place can get its next launch SIGKILLed (the kernel still holds
     # the old file's code signature).
     File.delete(out) if File.exist?(out)
-    argv = [SPINEL, src, "-o", out]
+    argv = [spinel_bin, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
@@ -5066,7 +5071,7 @@ module RuspCLI
 
   # The files a program loads (spinel --dump-load-graph); [] if unknown.
   def self.program_files(src)
-    out = capture([SPINEL, src, "--dump-load-graph"] + gems_include_roots)
+    out = capture([spinel_bin, src, "--dump-load-graph"] + gems_include_roots)
     out.scan(/^file \d+ (.+)$/).flatten
   end
 
@@ -5625,8 +5630,8 @@ module RuspCLI
   def self.doctor
     say "Rusp #{RUSP_VERSION} at #{RUSP_HOME}"
     good = true
-    have = File.exist?(SPINEL) ? spinel_revision : ""
-    good &= check(!have.empty?, "spinel", have.empty? ? "#{SPINEL} does not run" : "#{SPINEL} (#{have})")
+    have = File.exist?(spinel_bin) ? spinel_revision : ""
+    good &= check(!have.empty?, "spinel", have.empty? ? "#{spinel_bin} does not run" : "#{spinel_bin} (#{have})")
     say spinel_install_steps if have.empty?
     want = pinned_spinel
     if !have.empty? && !spinel_matches?(have, want)
@@ -5643,7 +5648,7 @@ module RuspCLI
                   File.exist?(sq) ? (archs.empty? ? "compiled on the first database build, into #{sqlite_dir}" : archs.join(", ")) : "#{sq} is missing")
     flux = dev_interpreter
     if flux.empty?
-      warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(SPINEL)} && make fluxpinel)")
+      warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(spinel_bin)} && make fluxpinel)")
     else
       check(true, "Fluxpinel", "#{flux} (rusp console, rusp server reloads)")
     end
@@ -5655,6 +5660,7 @@ module RuspCLI
     end
     if File.exist?("config/routes.rb")
       say "app #{app_name}:"
+      good &= doctor_spinel_lock # cli/spinel_lock.rb
       if File.exist?("config/credentials.yml.enc")
         key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
         good &= check(key, "credentials key", key ? "present" : "no config/master.key and no RUSP_MASTER_KEY")
@@ -5801,6 +5807,8 @@ module RuspCLI
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
     "doctor" => "rusp doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
+    "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
+    "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with."
   }
@@ -5828,6 +5836,7 @@ module RuspCLI
   # leaves the previous version serving.
   def self.dev_server
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    check_spinel_lock
     cli = RUSP_CLI
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
     interp = dev_interpreter
@@ -5923,10 +5932,11 @@ module RuspCLI
   # on Fluxpinel, with IRB (see lib/rusp/support/console.rb).
   def self.run_console(args)
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    check_spinel_lock
     interp = dev_interpreter
     if interp.empty?
       die("rusp console runs the app on Spinel's interpreter, Fluxpinel, which is not built.\n" \
-          "  Build it once: (cd #{File.dirname(SPINEL)} && make fluxpinel)  -- or set RUSP_INTERPRETER.\n" \
+          "  Build it once: (cd #{File.dirname(spinel_bin)} && make fluxpinel)  -- or set RUSP_INTERPRETER.\n" \
           "  For one-off code without it: rusp runner 'puts Note.count'")
     end
     sandbox = false
@@ -6011,7 +6021,7 @@ module RuspCLI
   def self.dev_interpreter
     e = ENV["RUSP_INTERPRETER"].to_s
     return e if !e.empty? && File.exist?(e)
-    dir = File.dirname(SPINEL)
+    dir = File.dirname(spinel_bin)
     [File.join(dir, "bin/fluxpinel"), File.join(dir, "fluxpinel/build/fluxpinel")].each do |f|
       return f if File.exist?(f)
     end
@@ -6080,6 +6090,8 @@ module RuspCLI
         rusp features [ :enable NAME [SCOPE] ]     feature flags
         rusp openapi                               the API's OpenAPI document (Rusp.openapi)
         rusp gems:check [--verbose] [--fast]       which of the Gemfile's gems Spinel compiles (and why not)
+        rusp spinel:install [REV]                  build the app's locked Spinel (rusp.lock) into ~/.cache/rusp/spinel
+        rusp spinel:update [REV]                   move rusp.lock to another Spinel, rebuild and test
         rusp doctor                                check the toolchain and the app
         rusp integrations                          the integrations installed (S3, GCS, Redis...) and those the app uses
         rusp help COMMAND | rusp COMMAND --help   details
@@ -6174,6 +6186,10 @@ module RuspCLI
       credentials_show
     when "gems:check"
       gems_check_command(argv[1..].to_a)
+    when "spinel:install"
+      spinel_install_command(argv[1..].to_a)
+    when "spinel:update"
+      spinel_update_command(argv[1..].to_a)
     when "task"
       compat_run_task(argv[1..].to_a) # lib/tasks/*.rake (cli/compat.rb)
     when "tasks", "-T"
@@ -6201,6 +6217,7 @@ require_relative "generators"
 require_relative "frontend"
 require_relative "environments"
 require_relative "gems"
+require_relative "spinel_lock"
 require_relative "compat"
 require_relative "integrations"
 
