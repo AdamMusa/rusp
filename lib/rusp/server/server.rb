@@ -420,16 +420,32 @@ module Rusp
       $rusp_loop = self if id == 0
     end
 
-    # Runs until shutdown. An unexpected error at loop level (outside any
-    # one connection) closes this loop's connections and restarts the loop
-    # in place; the process keeps serving.
+    # Runs until shutdown. Let it crash: an error at loop level (outside
+    # any one connection; Rusp.crash!) is logged with its backtrace, this
+    # loop's connections are closed, and the worker exits with
+    # Memory::CRASH_STATUS, so the supervisor replaces it with a fresh fork
+    # of the master, whose state is pristine (the master serves nothing).
+    # An exception in a request is still that request's 500, and one that
+    # escapes a connection closes that connection only (serve_forever).
+    # RUSP_LOOP_RESTART=1 restarts the loop in place instead, keeping the
+    # process (for setups that cannot afford a fork); Rusp.crash! ends the
+    # process either way.
+    LOOP_RESTART = ENV["RUSP_LOOP_RESTART"] == "1"
+
     def run
       while true
         begin
           serve_forever
           break
+        rescue Crash => e
+          crashed(e)
+          break
         rescue => e
-          Rusp.log_error(e, "event loop #{@id} crashed; restarting it")
+          unless LOOP_RESTART && @cfg.workers > 0
+            crashed(e)
+            break
+          end
+          Rusp.log_error(e, "event loop #{@id} crashed; restarting it (RUSP_LOOP_RESTART=1)")
           close_all(true) # the hub socket pair survives: it cannot be reopened
           Native.rusp_close(@pfd) if @pfd >= 0
           @pfd = -1
@@ -438,6 +454,12 @@ module Rusp
         end
       end
       close_all
+    end
+
+    def crashed(e)
+      how = @cfg.workers > 0 ? "the worker exits and the supervisor starts a fresh one" : "the server stops"
+      Rusp.log_error(e, "event loop #{@id} crashed; #{how}")
+      $rusp_exit_status = Memory::CRASH_STATUS
     end
 
     #: () -> String
@@ -3342,7 +3364,7 @@ module Rusp
           Server.new(app, lfd, cfg).run
         end
         Rusp.child_exiting
-        exit!($rusp_recycled ? Memory::RECYCLE_STATUS : $rusp_retired ? Memory::RETIRE_STATUS : 0)
+        exit!($rusp_exit_status != 0 ? $rusp_exit_status : $rusp_recycled ? Memory::RECYCLE_STATUS : $rusp_retired ? Memory::RETIRE_STATUS : 0)
       end
       @children[pid] = idx
       @starts[idx] = Native.rusp_now_ms
@@ -3561,6 +3583,8 @@ module Rusp
     def describe(status)
       if status.signaled?
         "signal #{status.termsig}"
+      elsif status.exitstatus == Memory::CRASH_STATUS
+        "crashed: an error escaped its event loop, status #{status.exitstatus}"
       else
         "status #{status.exitstatus}"
       end

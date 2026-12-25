@@ -47,6 +47,7 @@ $rusp_stopping = false
 $rusp_park_wait_ms = -1
 $rusp_jobs_waiting = false
 $rusp_reload = false
+$rusp_errors = 0 # errors logged by this process (a worker's error budget)
 $rusp_hub_fd = -1
 $rusp_loop = nil
 
@@ -246,7 +247,16 @@ module Rusp
     Logging.write(Logging::INFO, msg)
   end
 
+  # An invariant of this process broke (a corrupted cache, an impossible
+  # state): the process ends -- past every request's rescue -- and the
+  # supervisor replaces it with a fresh fork of the master. Requests in
+  # flight on it are cut off.
+  def self.crash!(reason)
+    raise Crash, reason.to_s
+  end
+
   def self.log_error(e, context)
+    $rusp_errors += 1
     Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
     bt = (e.backtrace || []).first(5).join("\n    ")
     Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")

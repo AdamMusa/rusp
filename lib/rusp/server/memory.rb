@@ -23,6 +23,7 @@ $rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrat
 $rusp_db_setup_failed = false
 $rusp_db_step = 0 # the supervision tree's database boot step: 1 with migrations, 2 without (Rusp.run)
 $rusp_retired = false # this worker is exiting for being idle (Config#min_workers)
+$rusp_exit_status = 0 # why this worker exits, when it is to be replaced (Memory::CRASH_STATUS ...)
 $rusp_on_demand = false # workers past Config#min_workers start under load and stop when idle
 
 module Rusp
@@ -135,6 +136,10 @@ module Rusp
     # ...and worker 0, when the database setup it does before serving
     # failed: the supervisor stops the server (Rusp.run exits with 1).
     DB_SETUP_STATUS = 78
+    # ...and a worker whose event loop crashed (an exception escaped it,
+    # Rusp.crash!): the supervisor forks a fresh one (a crash: it counts in
+    # the web group's restart intensity).
+    CRASH_STATUS = 70
 
     # Load (permille of a core, elastic.rb) of an accepting worker past
     # which the supervisor keeps a spare worker started (on-demand workers).

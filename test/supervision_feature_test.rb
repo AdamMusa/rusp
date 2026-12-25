@@ -159,6 +159,23 @@ class SupervisionTest < Minitest::Test
     assert_equal "running", group(dir, "web")[:status]
   end
 
+  def test_a_crashed_event_loop_is_replaced_not_restarted_in_place
+    _pid, dir, port = start("letcrash", BASE + 13)
+    before = [running(dir, "worker.0"), running(dir, "worker.1")]
+    begin
+      get(port, "/crash_loop")
+    rescue StandardError
+      nil # (the connection is closed with the worker)
+    end
+    wait_for(dir, "the crashed worker replaced") { log(dir).match?(/worker \d \(pid \d+\) exited \(crashed: an error escaped its event loop/) }
+    l = log(dir)
+    assert_match(/event loop 0 crashed; the worker exits and the supervisor starts a fresh one: Rusp::Crash: test: an invariant broke/, l)
+    refute_match(/restarting it \(RUSP_LOOP_RESTART/, l)
+    n = l[/worker (\d) \(pid \d+\) exited \(crashed/, 1].to_i
+    wait_for(dir, "a fresh worker #{n}") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
+    assert_equal "200", get(port, "/pid").code
+  end
+
   def test_restart_policies
     _pid, dir, = start("policy", BASE + 1, "SV_SET" => "policy")
     keeper = running(dir, "keeper")

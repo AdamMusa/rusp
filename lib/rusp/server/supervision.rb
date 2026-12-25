@@ -1147,6 +1147,8 @@ module Rusp
     def self.run_task(key, block)
       block.call
       :ok
+    rescue Crash => e
+      raise e # (Rusp.crash! ends the process: the key is released when it is reaped)
     rescue Exception => e
       Rusp.log_error(e, "unique task #{key}")
       :error

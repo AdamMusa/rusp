@@ -29,6 +29,12 @@ class PagesController < ApplicationController
     render plain: Rusp.supervisor.child?(:rooms, params[:id].to_s) ? "yes" : "no"
   end
 
+  # An invariant broke: the worker crashes on purpose (let it crash).
+  def crash_loop
+    Rusp.crash!("test: an invariant broke")
+    render plain: "unreachable"
+  end
+
   def items
     render plain: Item.count.to_s
   end

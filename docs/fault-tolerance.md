@@ -298,7 +298,8 @@ run.
 | What dies | What is lost | What contains it |
 |---|---|---|
 | a worker (segfault, abort, OOM kill) | that worker's connections only: its in-flight requests, its keep-alive connections, its WebSockets (at most `RUSP_WORKER_SOCKETS`, 16,384 by default, per worker); presence entries it owned are dropped | the other workers keep their connections and take over accepting at once (the listening socket is shared and the kernel keeps queueing); connections being passed to the dead worker wait in its inbox for its successor; the tree restarts it after its backoff |
-| an exception in a worker's event loop | the connections of that loop | the loop is restarted inside the same process; the worker keeps serving |
+| an error that escapes a worker's event loop, or `Rusp.crash!` | that worker's connections | let it crash: the worker logs the error with its backtrace and exits (status 70); the tree forks a fresh worker from the master, whose state is pristine because the master never serves (`RUSP_LOOP_RESTART=1` restarts the loop in place instead, for setups that cannot afford a fork) |
+| an exception that escapes one connection's handling | that connection (closed) | the loop carries on; it counts in the worker's error budget |
 | an exception in a request | that request (500) | the event loop carries on |
 | the job runner | the job it was running, which is retried (jobs left `running` go back to `ready` when the runner restarts); a scheduler tick missed while it is down is skipped | jobs are durable in the database: workers keep enqueueing; the tree restarts the runner |
 | an app child | that child's work in progress | its group's strategy: alone (one-for-one) or with its dependents; nothing outside its group is touched |

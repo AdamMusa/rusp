@@ -1,5 +1,10 @@
 module Rusp
   class Error < StandardError; end
+
+  # Rusp.crash!: the process's state is broken. Not a StandardError, so no
+  # request's rescue turns it into a 500: it ends the worker (or the job
+  # runner, or a child), and the supervisor starts a fresh one.
+  class Crash < Exception; end
   class NotFound < Error; end
   class RecordNotFound < NotFound; end
   class BadRequest < Error; end
