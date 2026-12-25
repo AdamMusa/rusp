@@ -432,7 +432,7 @@ module Rusp
       id = row["id"].to_i
       # The claim is a compare-and-set, so two runners never take one job.
       started = (Time.now.to_f * 1000).to_i
-      DB.execute("UPDATE rusp_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
+      Jobs.locked_write("UPDATE rusp_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
       claimed = DB.changes
       return true if claimed == 0
       cname = row["class_name"].to_s
@@ -446,8 +446,12 @@ module Rusp
         raise Error, "unknown job class #{cname} (not compiled into this binary)" if job.nil?
         execute(job, JSON.parse(row["args"].to_s), id, queue, attempts)
         $rusp_tm_quiet = true
-        DB.execute("DELETE FROM rusp_jobs WHERE id = ?", [id])
-        unlock(ukey)
+        if ukey.empty?
+          Jobs.finished(id)
+        else
+          Jobs.locked_write("DELETE FROM rusp_jobs WHERE id = ?", [id]) # (before its unique lock goes)
+          unlock(ukey)
+        end
         Jobs.batch_progress(row["args"].to_s, true) # rusp/jobs/batch
         Jobs.chain_progress(row["args"].to_s, true, cname) # rusp/jobs/chain
         if $rusp_telemetry
@@ -465,14 +469,14 @@ module Rusp
         bt = (e.backtrace || []).first(15).join("\n")
         max = rule[1].to_i
         if rule[0] == "discard"
-          DB.execute("DELETE FROM rusp_jobs WHERE id = ?", [id])
+          Jobs.locked_write("DELETE FROM rusp_jobs WHERE id = ?", [id])
           unlock(ukey)
           Rusp.log("job #{cname}##{id} discarded: #{msg}")
           Jobs.batch_progress(row["args"].to_s, false)
           Jobs.chain_progress(row["args"].to_s, false, cname)
           Telemetry.job_failed(e, cname, queue, attempts, 3, 0) if $rusp_telemetry # telemetry hook
         elsif attempts >= max
-          DB.execute("UPDATE rusp_jobs SET status = 'dead', attempts = ?, last_error = ?, failed_at = ?, backtrace = ? WHERE id = ?",
+          Jobs.locked_write("UPDATE rusp_jobs SET status = 'dead', attempts = ?, last_error = ?, failed_at = ?, backtrace = ? WHERE id = ?",
                      [attempts, msg, Time.now.to_i, bt, id])
           unlock(ukey)
           Rusp.log("job #{cname}##{id} failed for good after #{attempts} attempts: #{msg}")
@@ -481,7 +485,7 @@ module Rusp
           Telemetry.job_failed(e, cname, queue, attempts, 2, 0) if $rusp_telemetry # telemetry hook
         else
           delay = backoff(rule[2].to_i, attempts)
-          DB.execute("UPDATE rusp_jobs SET status = 'ready', attempts = ?, last_error = ?, run_at = ?, backtrace = ? WHERE id = ?",
+          Jobs.locked_write("UPDATE rusp_jobs SET status = 'ready', attempts = ?, last_error = ?, run_at = ?, backtrace = ? WHERE id = ?",
                      [attempts, msg, Time.now.to_i + delay, bt, id])
           Rusp.log("job #{cname}##{id} failed (attempt #{attempts}/#{max}), retrying in #{delay}s: #{msg}")
           Telemetry.job_failed(e, cname, queue, attempts, 1, delay) if $rusp_telemetry # telemetry hook
@@ -490,6 +494,55 @@ module Rusp
       true
     ensure
       $rusp_tm_quiet = false
+    end
+
+    # The runner's bookkeeping writes (claiming, finishing, retrying) queue
+    # on the writers' lock the event loops' group commits take (an flock
+    # beside the database file), so a worker's transaction and the runner
+    # hand SQLite's write lock over through the kernel instead of meeting in
+    # the busy handler, whose sleeps add latency to the worker's requests.
+    #: (String, Array[untyped]) -> void
+    def self.locked_write(sql, binds)
+      if DB.kind == 0 && DB.batchable?
+        lock = DB.path + "-wlock"
+        got = SQLite.rusp_sq_wlock(lock, 1) == 0
+        begin
+          DB.execute(sql, binds)
+        ensure
+          SQLite.rusp_sq_wlock(lock, 0) if got
+        end
+      else
+        DB.execute(sql, binds)
+      end
+      nil
+    end
+
+    # Finished jobs' rows go in one DELETE (flush_done: when the runner has
+    # nothing to do, or DONE_BATCH of them wait) instead of one write each.
+    # A runner that dies before the flush leaves them 'running', and the next
+    # one runs them again: at-least-once, as for a job interrupted midway.
+    DONE_BATCH = 16
+    $rusp_jobs_done = [0]
+    $rusp_jobs_done.clear
+
+    #: (Integer) -> void
+    def self.finished(id)
+      $rusp_jobs_done << id
+      Jobs.flush_done if $rusp_jobs_done.size >= DONE_BATCH
+    end
+
+    def self.flush_done
+      ids = $rusp_jobs_done
+      return if ids.empty?
+      sql = +"DELETE FROM rusp_jobs WHERE id IN ("
+      binds = []
+      ids.each_with_index do |i, n|
+        sql << (n == 0 ? "?" : ", ?")
+        binds << i
+      end
+      sql << ")"
+      Jobs.locked_write(sql, binds)
+      ids.clear
     end
 
     # A batch's job finished (ok) or failed for good: rusp/jobs/batch
@@ -535,10 +588,16 @@ module Rusp
         run_hooks
         begin
           did = work_one
+          Jobs.flush_done unless did
         rescue => e
           Rusp.log_error(e, "job runner")
         end
         sleep(RUNNER_HOOKS.empty? ? 0.2 : 0.1) unless did
+      end
+      begin
+        Jobs.flush_done
+      rescue => e
+        Rusp.log_error(e, "job runner")
       end
       Rusp.log("job runner stopped")
     end
