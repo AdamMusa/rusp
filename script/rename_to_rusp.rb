@@ -26,6 +26,9 @@
 #     been renamed yet (bench/lock.sh, bench/bench_lock.rb), and two inputs
 #     of fixed test vectors in test/unit/crypto_test.rb (the HMAC key
 #     "facet-secret" and the OpenSSL-signed message "facet signature test");
+#   * fixups (FIXUPS below): code that sliced a renamed literal by its length
+#     (encrypted attributes' "rusp1:" prefix, live views' "rusp-value-"
+#     attributes) is corrected after the rename;
 #   * never touched (EXCLUDE below): competitor implementations under bench/
 #     (and bench/campfire-ports), vendor/sqlite/sqlite3.[ch], build output,
 #     dependency directories, *.sqlite3 files, and this script.
@@ -79,6 +82,27 @@ def rename(text)
   text.gsub(TOKEN) { |m| NAME.fetch(m, m) }
 end
 
+# Code that depends on the length of a renamed literal ("facet1:" is 7
+# characters, "rusp1:" is 6). Applied after the rename, to the renamed path;
+# each is an exact text replacement, done only where the old text is found,
+# so a second run (or a run on an already renamed tree) changes nothing more.
+FIXUPS = [
+  ["lib/rusp/record/attributes.rb", # encrypted attributes: "rusp1:" + iv + "." + sealed
+   'parts = v[7..].to_s.split(".")', 'parts = v[6..].to_s.split(".")'],
+  ["lib/rusp/assets/rusp.js", # live views: rusp-value-* attributes
+   'at.name.startsWith("rusp-value-")) v[at.name.slice(12)]', 'at.name.startsWith("rusp-value-")) v[at.name.slice(11)]']
+].freeze
+$fixed = []
+
+def fixup(path, text)
+  FIXUPS.each do |file, from, to|
+    next unless file == path && text.include?(from)
+    text = text.gsub(from, to)
+    $fixed << path
+  end
+  text
+end
+
 def excluded(path)
   EXCLUDE.each { |re, why| return why if re.match?(path) }
   nil
@@ -108,7 +132,7 @@ entries.each do |path, mode|
     next unless File.file?(full) && !File.symlink?(full)
     data = File.binread(full)
     next if data.include?("\0") # binary
-    renamed = rename(data)
+    renamed = fixup(rename(path), rename(data))
     if renamed != data
       changed << path
       File.binwrite(full, renamed) unless check
@@ -154,6 +178,7 @@ end
 puts(check ? "rename_to_rusp --check (nothing written)" : "rename_to_rusp: done")
 puts "  files with text changes: #{changed.size}"
 puts "  paths moved:             #{moves.size}"
+puts "  length fixups applied:   #{$fixed.size}#{$fixed.empty? ? "" : " (#{$fixed.join(", ")})"}"
 unless check
   moves.group_by { |f, _| f.split("/").first(2).join("/") }.each do |dir, ms|
     puts "    #{dir}: #{ms.size} (#{ms.first[0]} -> #{ms.first[1]}#{ms.size > 1 ? ", ..." : ""})"
