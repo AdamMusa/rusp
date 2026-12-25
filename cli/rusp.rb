@@ -1247,22 +1247,45 @@ module RuspCLI
     # assembler (.incbin), instead of as Ruby string literals: a page of
     # stylesheets, images and sounds compiles in seconds rather than minutes,
     # and a worker copies a file into memory only when it first serves it.
+    # Every file is read once, here, and a blob is assembled from a copy of
+    # those bytes in build/blobs/ (its length and its ETag come from the same
+    # read): the assembler runs minutes later, and a file edited meanwhile
+    # must not end up in the binary half old, half new.
+    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
+    sources = [""]
+    sources.clear
+    bodies = [""]
+    bodies.clear
+    (entries.map { |e| e[1].to_s } + embeds.map { |e| e[1].to_s }).each do |f|
+      x = File.expand_path(f)
+      next if sources.include?(x)
+      sources << x
+      bodies << File.binread(f)
+    end
     blobs = [""]
     blobs.clear
-    entries.each do |e|
-      f = e[1].to_s
-      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    blob_of = [0]
+    blob_of.clear
+    unless bodies.none? { |b| b.bytesize > BLOB_MIN }
+      mkdir_p("build/blobs")
+      Dir.glob("build/blobs/*").each { |old| File.delete(old) }
     end
-    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
-    embeds.each do |e|
-      f = e[1].to_s
-      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN && !blobs.include?(File.expand_path(f))
+    bodies.each do |b|
+      if b.bytesize > BLOB_MIN
+        snap = File.expand_path("build/blobs/#{blobs.size}")
+        File.binwrite(snap, b)
+        blob_of << blobs.size
+        blobs << snap
+      else
+        blob_of << -1
+      end
     end
     code << asset_blobs_code(blobs) unless blobs.empty?
     embeds.each do |e|
-      body = File.binread(e[1].to_s)
-      bi = blobs.index(File.expand_path(e[1].to_s))
-      if bi
+      k = sources.index(File.expand_path(e[1].to_s)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
         etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
         code << "Rusp.embed_blob(#{e[0].to_s.dump}, #{bi}, #{etag.dump})\n"
       else
@@ -1274,9 +1297,10 @@ module RuspCLI
       f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
-      body = File.binread(f)
-      bi = blobs.index(File.expand_path(f))
-      if bi
+      k = sources.index(File.expand_path(f)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
         etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
         code << "Rusp.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
         code << "Rusp.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
