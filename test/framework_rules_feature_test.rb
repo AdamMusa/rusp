@@ -18,6 +18,8 @@
 #   collection method (group, sort, values, page, ...): Spinel dispatches an
 #   untyped call over every method of that name, so one Integer `group`
 #   broke `Model.where(...).group(...).count.values.sort` in apps.
+# - No application-specific code: no test or benchmark app is named in
+#   lib/ or cli/; its problems are fixed in general.
 #
 #   ruby test/framework_rules_feature_test.rb
 require "minitest/autorun"
@@ -130,6 +132,18 @@ class FrameworkRulesTest < Minitest::Test
     sqlite_ok = ->(l) { l[0] == "lib/rusp/record/adapters/sqlite.rb" && l[2].strip == 'ffi_lib "rusp_sqlite3"' }
     assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),
                 "a C library linked from lib/ (Rusp's C is ffi_source glue to OS APIs; the one library is vendor/sqlite)"
+  end
+
+  # The framework holds no code for one application: a test or benchmark
+  # app shows where Rusp is slow or wrong, and the fix is general. Its name
+  # appears nowhere in lib/ or cli/, code or comment.
+  def test_no_application_specific_code
+    list = Dir.glob(File.join(ROOT, "{lib,cli}/**/*.rb")).sort.flat_map do |path|
+      File.read(path, encoding: "UTF-8").each_line.with_index(1).filter_map do |line, n|
+        "#{path.delete_prefix(ROOT + "/")}:#{n}: #{line.strip}" if line.match?(/campfire/i)
+      end
+    end
+    assert_empty list, "framework code names an application; make the fix general:\n" + list.join("\n")
   end
 
   def test_no_string_subclass
@@ -286,7 +300,7 @@ class FrameworkRulesTest < Minitest::Test
   end
 end
 
-# Rusp describes itself on its own terms: no comment in lib/, cli/,
+# Rusp describes itself on its own terms: no comment in lib/, cli/, site/,
 # examples/, script/ or test/ (and no line of docs/*.md or README.md, except
 # the comparison and measurement pages) names another framework or one of
 # its components. Comments are found per language: Ruby `#` and =begin,
@@ -310,7 +324,7 @@ module FrameworkComparisons
              "Action Text", "Action Mailer", "Action View", "Action Controller", "Solid Queue", "Solid Cache", "Solid Cable"].freeze
   NAMES = Regexp.new("(?<!\\w)(?:" + (PHRASES.map { |p| p.split.map { |w| Regexp.escape(w) }.join("\\s+") } +
                                             WORDS.map { |w| Regexp.escape(w) }).join("|") + ")(?!\\w)")
-  SCAN = %w[lib cli examples script test].freeze
+  SCAN = %w[lib cli examples script site test].freeze
   SKIP_DIR = %r{(\A|/)(build|tmp|node_modules|log|\.git|\.claude)(/|\z)}
   SKIP_FILE = %r{\.(sqlite3(-\w+)?|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|gz|zip|o|a)\z}
   DOCS_EXEMPT = %r{\Adocs/(feature-matrix|benchmarks|performance-[\w-]+)\.md\z}

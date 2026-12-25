@@ -3,7 +3,7 @@
 # keep its users signed in:
 #
 #   # config/app.rb
-#   Rusp::RailsCompat.enable!("campfire")   # GlobalID app name (the app's module name, underscored)
+#   Rusp::RailsCompat.enable!("myapp")      # GlobalID app name (the app's module name, underscored)
 #
 # With it on, under the same SECRET_KEY_BASE as the other application:
 #
