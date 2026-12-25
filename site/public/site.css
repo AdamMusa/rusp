@@ -15,6 +15,8 @@
   --code-bg: #f3f5f2;
   --code-text: #23292e;
   --code-label: #5d6870;
+  --tok-kw: #8a3ea8; --tok-str: #2f7a1f; --tok-com: #5f6871; --tok-num: #a34d06; --tok-sym: #0b6e99; --tok-const: #9a5b00;
+  --tok-var: #b0306b; --tok-fn: #2c5fb8; --tok-op: #6b5d52; --tok-tag: #0d6f72; --tok-attr: #9b3f1c;
   --shadow: 0 1px 2px rgb(16 24 20 / 6%), 0 4px 16px rgb(16 24 20 / 5%);
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -37,6 +39,8 @@
   --code-bg: #0f1518;
   --code-text: #dce3e6;
   --code-label: #8f9ca4;
+  --tok-kw: #d19bf0; --tok-str: #9fd77a; --tok-com: #8b98a2; --tok-num: #f2a86b; --tok-sym: #6fc6f0; --tok-const: #e9c46a;
+  --tok-var: #f08fb5; --tok-fn: #82aaff; --tok-op: #b8a79a; --tok-tag: #5fd3c4; --tok-attr: #f5a97f;
   --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 25%);
   color-scheme: dark;
 }
@@ -56,6 +60,8 @@
     --code-bg: #0f1518;
     --code-text: #dce3e6;
     --code-label: #8f9ca4;
+    --tok-kw: #d19bf0; --tok-str: #9fd77a; --tok-com: #8b98a2; --tok-num: #f2a86b; --tok-sym: #6fc6f0; --tok-const: #e9c46a;
+    --tok-var: #f08fb5; --tok-fn: #82aaff; --tok-op: #b8a79a; --tok-tag: #5fd3c4; --tok-attr: #f5a97f;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 20px rgb(0 0 0 / 25%);
     color-scheme: dark;
   }
@@ -321,6 +327,20 @@ a > code { color: inherit; }
 }
 .prose > pre, li > pre { border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); }
 pre code { font-size: inherit; }
+
+/* Syntax highlighting (Rusp::Highlight's token classes); each colour
+   keeps WCAG AA contrast (4.5:1) on the code background of its theme. */
+.tok-kw { color: var(--tok-kw); }
+.tok-str { color: var(--tok-str); }
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-num { color: var(--tok-num); }
+.tok-sym { color: var(--tok-sym); }
+.tok-const { color: var(--tok-const); }
+.tok-var { color: var(--tok-var); }
+.tok-fn { color: var(--tok-fn); }
+.tok-op { color: var(--tok-op); }
+.tok-tag { color: var(--tok-tag); }
+.tok-attr { color: var(--tok-attr); }
 
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .prose table { border-collapse: collapse; width: 100%; font-size: 0.92rem; line-height: 1.5; }

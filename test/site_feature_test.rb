@@ -119,7 +119,8 @@ class SiteTest < Minitest::Test
     assert_includes body, "Rails you already know"
     ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb", "config/routes.rb",
      "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
-    assert_includes body, "gem install rusp"                    # the install steps, from README.md
+    assert_includes body, "<span class=\"tok-fn\">gem</span> install rusp" # the install steps, from README.md, highlighted
+    assert_includes body, "<span class=\"tok-kw\">class</span> <span class=\"tok-const\">Post</span>" # the sample, highlighted
     assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
     assert_includes body, "href=\"/guides\""
     assert_includes body, "href=\"https://github.com/AdamMusa/rusp\""
@@ -140,6 +141,7 @@ class SiteTest < Minitest::Test
     assert_includes body, "rel=\"prev\""
     assert_includes body, "rel=\"next\""
     assert_includes body, "<div class=\"code-block\" data-lang=\"ruby\">"
+    assert_match(/<code class="language-ruby"><span class="tok-const">Rusp<\/span>/, body) # the guide's code, highlighted
     assert_includes body, "<a href=\"/guides/http-and-files\">http-and-files.md</a>" # a link between docs, rewritten
     assert_equal "200", get("/guides/routing/").code
   end

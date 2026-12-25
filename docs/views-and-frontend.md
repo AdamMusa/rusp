@@ -212,7 +212,8 @@ written in Rusp's own Ruby, loaded only by apps that mention it. It
 renders headings (each with a GitHub-style id, so `page.md#some-heading`
 links keep working), paragraphs and hard line breaks, nested bullet and
 ordered lists, tables with column alignment, fenced code blocks with a
-language label (`<div class="code-block" data-lang="ruby">`), indented
+language label (`<div class="code-block" data-lang="ruby">`), highlighted
+when Rusp::Highlight knows the language (below), indented
 code blocks, block quotes, horizontal rules, inline code, links, images,
 autolinks, emphasis, strong text, strikethrough and backslash escapes.
 
@@ -223,6 +224,36 @@ a `#fragment`, or `http`, `https` or `mailto` (a `javascript:` or
 `data:` link renders as its text). Not supported: reference-style links,
 setext (underlined) headings, footnotes and task lists.
 `test/unit/markdown_test.rb` covers each construct and the escaping.
+
+### Syntax highlighting
+
+```erb
+<%= highlight(@snippet.code, :ruby) %>       <%# escaped code with token spans (a SafeString) %>
+```
+
+```ruby
+Rusp::Highlight.html(code, "yaml")            # the same, as a String
+```
+
+`Rusp::Highlight` (`lib/rusp/view/highlight.rb`) highlights on the server,
+with no JavaScript: Ruby (keywords, strings and their `#{}`
+interpolation, symbols and hash keys, constants, numbers, comments,
+`@ivars`, `@@cvars` and `$globals`, regexps, `%w[]` literals, heredocs),
+ERB (its tags, with the Ruby inside highlighted, in HTML), JavaScript and
+TypeScript, shell, SQL, YAML, JSON, HTML and CSS. Other languages come
+back escaped, without markup. Tokens are `<span>`s with short classes
+for a stylesheet to colour: `tok-kw` (keyword), `tok-str` (string,
+regexp), `tok-com` (comment), `tok-num`, `tok-sym` (symbol, hash key),
+`tok-const`, `tok-var`, `tok-fn` (function or method name), `tok-op`,
+`tok-tag` (HTML tag, ERB delimiter) and `tok-attr` (attribute, key).
+`highlight(text, phrases)` with phrases still marks phrases.
+
+The input is never markup: every byte is HTML-escaped and appears once in
+the output, and the only tags written are those spans.
+`test/unit/highlight_test.rb` checks this for hostile and random input in
+every language. Each language is one forward pass over the bytes with no
+regexps, so time grows linearly with the code; an unterminated string or
+comment runs to the end instead of being searched for again.
 
 ## i18n
 
