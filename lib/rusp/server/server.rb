@@ -336,6 +336,8 @@ module Rusp
       # covers the table once a second, the cable ping once every
       # PING_MS (see tick).
       @sweep_at = 0
+      @idle_waits = 0 # wake-ups in a row that found nothing (see idle_wait_ms)
+      @last_tick = 0
       @ping_cursor = 0 # next slot the ping round visits
       @ping_owed = 0 # slots the round is behind (see sweep_slice)
       @ping_acc = 0
@@ -480,8 +482,9 @@ module Rusp
             next
           end
         else
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, 100)
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, idle_wait_ms)
         end
+        @idle_waits = n == 0 ? @idle_waits + 1 : 0
         gc_asked = false
         now = Native.rusp_now_ms
         tick(now) if now >= @next_tick
@@ -1105,7 +1108,31 @@ module Rusp
           $rusp_stopping = true
         end
       end
-      sweep_slice(now)
+      # A tick that came late (the loop slept through an idle second, see
+      # idle_wait_ms) does the housekeeping of every tick it skipped, so
+      # each connection is still looked at once a second.
+      slices = @last_tick > 0 ? (now - @last_tick) / 100 : 1
+      slices = 1 if slices < 1
+      slices = TICKS_PER_SWEEP if slices > TICKS_PER_SWEEP
+      @last_tick = now
+      while slices > 0
+        sweep_slice(now)
+        slices -= 1
+      end
+    end
+
+    # How long the loop may sleep: 100 ms (the tick) normally; a second
+    # once it has been idle for a second and nothing needs the tick sooner
+    # -- no heartbeat due on WebSockets, no stream, no write waiting for
+    # buffers, no broadcast queued or polled for -- so a quiet server
+    # wakes once a second per loop, not ten times. Any event brings the
+    # 100 ms tick back at once.
+    #: () -> Integer
+    def idle_wait_ms
+      return 100 if @idle_waits < 10 || !@accepting
+      return 100 if RUSP_WEBSOCKETS && PING_MS > 0 && @n_ws > 0
+      return 100 unless @nobufs.empty? && @stream_conns.empty? && !@hub_pending && !$rusp_cable_db
+      1000
     end
 
     # The cable heartbeat interval (default 3 s; the stock client calls a
