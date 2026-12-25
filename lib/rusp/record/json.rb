@@ -30,6 +30,42 @@ module Rusp
       @plan = nil
       @owner_info = nil
       @assoc = nil
+      @row_info = nil
+      @row_plan = nil
+      @row_sql = ""
+    end
+
+    # A belongs_to included in one record's JSON, written straight from
+    # its row (Record#rusp_json_into): the plan and `SELECT <its columns>
+    # FROM <table> WHERE id = ? LIMIT 1`, worked out once per target
+    # model; nil when the target's records must be built (not a compiled
+    # model matching its migrations, single-table inheritance, a default
+    # scope, something that runs on load, typed attributes).
+    #: (Rusp::Association) -> Rusp::JsonPlan?
+    def row_plan(a)
+      t = a.target
+      ti = Record.info_of(t)
+      p = @row_plan
+      return p if p && @row_info.equal?(ti)
+      return nil unless ti.fast_fill && ti.type_slot < 0 && ti.default_scope_fn.empty? && !ti.load_hooks(t)
+      p = JsonPlan.new(t, ti, @only, @except, nil)
+      p.slots.each { |s| return nil unless ATTR_SPECS.empty? || Record.attr_spec_for(t, ti.names[s]).nil? }
+      q = t.quoted_table
+      names = ti.quoted_columns
+      sel = +""
+      p.slots.each do |s|
+        sel << ", " unless sel.empty?
+        sel << q << "." << names[s]
+      end
+      sel = q + "." + DB.quote_name(a.primary_key) if sel.empty?
+      @row_sql = "SELECT " + sel + " FROM " + q + " WHERE " + q + "." + DB.quote_name(a.primary_key) + " = ? LIMIT 1"
+      @row_plan = p
+      @row_info = ti
+      p
+    end
+
+    def row_sql
+      @row_sql
     end
 
     # The plan for the included records of `rec`'s model (made once per
@@ -62,6 +98,7 @@ module Rusp
   # only:/except:.
   class JsonColumns
     attr_reader :slots, :keys, :enums, :enum_at, :cell_keys, :plain_at
+    attr_accessor :cells_desc
 
     # @rbs @slots: Array[Integer]
     # @rbs @keys: Array[String]
@@ -85,6 +122,9 @@ module Rusp
       @cell_keys.clear
       @plain_at = [false]
       @plain_at.clear
+      # the cells as one C call writes them (SQLite::Statement#json_cells_into),
+      # "" when one of them cannot be (an enum)
+      @cells_desc = +""
     end
   end
 
@@ -119,7 +159,7 @@ module Rusp
 
   # What to write for the records of one model under one set of options.
   class JsonPlan
-    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at
+    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at, :cells_desc
 
     # @rbs @cell_keys: Array[String]
     # @rbs @plain_at: Array[bool]
@@ -155,6 +195,7 @@ module Rusp
       @enum_at = c.enum_at
       @cell_keys = c.cell_keys
       @plain_at = c.plain_at
+      @cells_desc = c.cells_desc
       @includes = JsonPlan.includes_of(include)
     end
 
@@ -182,6 +223,7 @@ module Rusp
         end
         s += 1
       end
+      c.cells_desc = JsonPlan.cells_desc(c, info)
       # (bounded: options built from request data must not grow it)
       JSON_COLUMNS[key] = c if JSON_COLUMNS.size < 512
       c
@@ -245,6 +287,25 @@ module Rusp
       end
       return false if v.is_a?(Array) || v.is_a?(Hash)
       c == v
+    end
+
+    # "KKK<key>CCCt" per cell (see rusp_sq_json_cells), or "".
+    #: (Rusp::JsonColumns, Rusp::TableInfo) -> String
+    def self.cells_desc(c, info)
+      d = +""
+      i = 0
+      while i < c.slots.size
+        return +"" if c.enum_at[i] || i > 999
+        k = c.cell_keys[i]
+        return +"" if k.bytesize > 999
+        d << JsonPlan.d3(k.bytesize) << k << JsonPlan.d3(i) << (c.plain_at[i] ? "p" : "b")
+        i += 1
+      end
+      d
+    end
+
+    def self.d3(n)
+      (n < 10 ? "00" : (n < 100 ? "0" : "")) + n.to_s
     end
 
     # The column/attribute names an only:/except: option lists.
@@ -381,7 +442,7 @@ module Rusp
             j += 1
           end
           out << "]"
-        else
+        elsif !rusp_json_row_into(out, a, inc)
           v = singular_reader(a)
           if v.nil?
             out << "null"
@@ -391,6 +452,36 @@ module Rusp
         end
       end
       out << "}"
+    end
+  end
+
+  class Record
+    # An included belongs_to that is not loaded, written from its row
+    # (no record, no Strings for its cells), as rusp_json_into would
+    # write the record: false when it has to be loaded (JsonInclude#row_plan,
+    # a polymorphic or scoped association, a nested include, strict loading).
+    #: (String, Rusp::Association, Rusp::JsonInclude) -> bool
+    def rusp_json_row_into(out, a, inc)
+      return false unless a.kind == "belongs_to" && !a.polymorphic && a.scope_fn.empty? && inc.nested.nil? && DB.kind == 0
+      return false if association_cached?(a.name) || strict_loading? || !SCOPE_STACK.empty?
+      plan = inc.row_plan(a)
+      return false if plan.nil?
+      fk = read_attribute(a.foreign_key)
+      if fk.nil?
+        out << "null"
+        return true
+      end
+      found = false
+      DB.query(inc.row_sql, [fk]) do |st|
+        if st.step
+          found = true
+          out << "{"
+          Record.json_cells_into(out, st, 0, plan)
+          out << "}"
+        end
+      end
+      out << "null" unless found
+      true
     end
   end
 
