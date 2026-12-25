@@ -73,6 +73,8 @@ class ViewSupportTest < Rusp::TestCase
     assert_equal Encoding::UTF_8, Rusp.escape_html("<\u00e9>").encoding
     long = ("x" * 100) + "&" + ("y" * 100)
     assert_equal ("x" * 100) + "&amp;" + ("y" * 100), Rusp.escape_html(long)
+    many = "<a href=\"x\">'&'</a> " * 500 # grown once, to the counted size
+    assert_equal "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt; " * 500, Rusp.escape_html(many)
     assert_equal "", Rusp.escape_html("")
   end
 

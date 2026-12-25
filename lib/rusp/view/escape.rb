@@ -147,11 +147,57 @@ module Rusp
         sp_fd_publish(h);
       }
 
+      /* Room in h for need bytes. The runtime's growth doubles (twice
+         what is needed, plus 16); an append that is most of what the
+         buffer will hold -- a document escaped into a fresh buffer, the
+         JSON of a broadcast -- gets its size and an eighth more instead,
+         so a String that is kept (a queued frame, a cached body) carries
+         little unused room. Smaller appends grow as the runtime grows. */
+      static int rusp_room(sp_String *h, int64_t need) {
+        if (need < h->cap) return 1;
+        if (h->len * 2 < need) {
+          int64_t want = need + need / 8 + 32;
+          int64_t half = (want - 15) / 2; /* the runtime makes 2 * half + 16 */
+          if (half >= h->cap) return sp_fd_grow(h, half);
+        }
+        return sp_fd_grow(h, need);
+      }
+
+      /* The bytes the escapes of src[i..len) add (JSON: one for \\" \\\\
+         \\n \\r \\t \\b \\f, five for \\u00XX, three for U+2028/U+2029);
+         i is the first special byte. */
+      static long rusp_json_extra(const unsigned char *p, size_t i, size_t len) {
+        long extra = 0;
+        while (i < len) {
+          unsigned char c = p[i];
+          if (c == 0xE2) {
+            if (i + 2 < len && p[i + 1] == 0x80 && (p[i + 2] == 0xA8 || p[i + 2] == 0xA9)) {
+              extra += 3;
+              i = rusp_json_next(p, i + 3, len);
+            } else {
+              i = rusp_json_next(p, i + 1, len);
+            }
+            continue;
+          }
+          extra += (c == '"' || c == '\\\\' || c == '\\n' || c == '\\r' || c == '\\t' || c == '\\b' || c == '\\f') ? 1 : 5;
+          i = rusp_json_next(p, i + 1, len);
+        }
+        return extra;
+      }
+
+      /* The bytes the HTML escapes of src[i..len) add. */
+      static long rusp_html_extra_of(const unsigned char *p, size_t i, size_t len) {
+        long extra = 0;
+        while (i < len) { extra += rusp_html_extra[p[i]]; i = rusp_html_next(p, i + 1, len); }
+        return extra;
+      }
+
       /* Appends src (n bytes) to dst, HTML-escaped: the five characters
-         & < > " ' and nothing else (ERB::Util.h). One pass: the buffer is
-         grown for the worst case (6 bytes per byte), runs without specials
-         are copied whole. Answers the new length, or -1 when dst is not a
-         live buffer (the caller falls back). */
+         & < > " ' and nothing else (ERB::Util.h). The buffer is grown once
+         (for the worst case, 6 bytes per byte, when it has that room
+         already; else to the exact size, counted first), runs without
+         specials are copied whole. Answers the new length, or -1 when dst
+         is not a live buffer (the caller falls back). */
       long rusp_html_append(const char *dst, const char *src, long n) {
         sp_String *h = rusp_out_buffer(dst);
         if (!h) return -1;
@@ -163,12 +209,12 @@ module Rusp
         size_t i = rusp_html_next(p, 0, len);
         int64_t at = h->len;
         if (i == len) {
-          if (!sp_fd_grow(h, at + n)) return -1;
+          if (!rusp_room(h, at + n)) return -1;
           memcpy(h->data + at, src, len);
           rusp_out_commit(h, at + n);
           return (long)h->len;
         }
-        if (!sp_fd_grow(h, at + (int64_t)len * 6)) return -1;
+        if (at + (int64_t)len * 6 >= h->cap && !rusp_room(h, at + n + rusp_html_extra_of(p, i, len))) return -1;
         char *w = h->data + at;
         size_t from = 0;
         while (i < len) {
@@ -207,7 +253,9 @@ module Rusp
         size_t len = (size_t)n;
         size_t i = rusp_json_next(p, 0, len);
         int64_t at = h->len;
-        if (!sp_fd_grow(h, at + (i == len ? (int64_t)len + 2 : (int64_t)len * 6 + 2))) return -1;
+        if (i == len || at + (int64_t)len * 6 + 2 >= h->cap) {
+          if (!rusp_room(h, at + (int64_t)len + 2 + (i == len ? 0 : rusp_json_extra(p, i, len)))) return -1;
+        }
         char *w = h->data + at;
         *w++ = '"';
         size_t from = 0;
@@ -252,11 +300,15 @@ module Rusp
 
       /* Makes room for n more bytes in one growth (a template reserves what
          it wrote last time, so the page is not built by repeated doubling
-         and copying). -1 when dst is not a live buffer. */
+         and copying; a frame or record of known size reserves it, so it
+         holds no unused room). -1 when dst is not a live buffer. */
       long rusp_reserve(const char *dst, long n) {
         sp_String *h = rusp_out_buffer(dst);
         if (!h) return -1;
-        if (n > 0 && h->len + n > h->cap && !sp_fd_grow(h, h->len + n)) return -1;
+        if (n > 0 && h->len + n >= h->cap) {
+          if (!rusp_room(h, h->len + n)) return -1;
+          sp_fd_publish(h); /* the new payload's header: length and encoding (a binary frame stays binary) */
+        }
         return (long)h->cap;
       }
 
@@ -298,7 +350,9 @@ module Rusp
         const unsigned char *p = (const unsigned char *)src;
         size_t len = (size_t)n;
         size_t i = rusp_json_next(p, 0, len);
-        if (!(w = rusp_out_need(h, w, i == len ? n + 2 : n * 6 + 2))) return NULL;
+        if (i == len || (w - h->data) + n * 6 + 2 >= h->cap) {
+          if (!(w = rusp_out_need(h, w, n + 2 + (i == len ? 0 : rusp_json_extra(p, i, len))))) return NULL;
+        }
         *w++ = '"';
         size_t from = 0;
         static const char hex[] = "0123456789abcdef";
@@ -383,12 +437,19 @@ module Rusp
         return w + (len - from);
       }
 
+      /* The unused room of the String whose bytes s are (0 when s is not
+         a live, mutable String's). */
+      long rusp_slack(const char *s) {
+        sp_String *h = rusp_out_buffer(s);
+        return h ? (long)(h->cap - h->len) : 0;
+      }
+
       /* Appends n bytes as they are; -1 when dst is not a live buffer. */
       long rusp_raw_append(const char *dst, const char *src, long n) {
         sp_String *h = rusp_out_buffer(dst);
         if (!h) return -1;
         int64_t at = h->len;
-        if (!sp_fd_grow(h, at + n)) return -1;
+        if (!rusp_room(h, at + n)) return -1;
         memcpy(h->data + at, src, (size_t)n);
         rusp_out_commit(h, at + n);
         return (long)h->len;
@@ -419,6 +480,7 @@ module Rusp
     ffi_func :rusp_json_str_append, [:ptr, :ptr, :long], :long
     ffi_func :rusp_int_append, [:ptr, :long], :long
     ffi_func :rusp_reserve, [:ptr, :long], :long
+    ffi_func :rusp_slack, [:ptr], :long
     ffi_func :rusp_json_set_html_safe, [:long], :long
 
     # out << h(s), in place.
@@ -460,6 +522,17 @@ module Rusp
         out << JSON.quote(s)
       end
       out
+    end
+
+    # s, or a copy of it at its size when s carries more than a quarter of
+    # unused room (a String built by appending has up to as much again):
+    # for a String that is kept (a cached page).
+    #: (String) -> String
+    def self.fit(s)
+      return s if Native::INTERPRETED
+      n = s.bytesize
+      return s if n < 1024 || Escape.rusp_slack(s) * 4 <= n
+      s.byteslice(0, n).to_s
     end
 
     # out << n.to_s, in place.

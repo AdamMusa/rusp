@@ -634,6 +634,7 @@ module Rusp
     #: (Integer, String) -> String
     def self.frame(opcode, payload)
       out = "".b
+      Escape.rusp_reserve(out, payload.bytesize + 10) unless Native::INTERPRETED # its size, not twice it
       header_into(out, opcode, payload.bytesize)
       out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
       out
@@ -674,7 +675,11 @@ module Rusp
     #: (String, String) -> String
     def self.prefixed_frame(prefix, payload)
       out = "".b
-      header_into(out, 1, prefix.bytesize + payload.bytesize + 1)
+      n = prefix.bytesize + payload.bytesize + 1
+      # (sockets share the frame and may queue it for a while: its size,
+      # not the twice-its-size an append would grow it to)
+      Escape.rusp_reserve(out, n + 10) unless Native::INTERPRETED
+      header_into(out, 1, n)
       out << prefix
       out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
       out << 125 # }
@@ -844,7 +849,10 @@ module Rusp
 
     #: (String, String) -> String
     def self.record(stream, payload)
-      "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
+      head = "#{stream.bytesize}:#{payload.bytesize}\n"
+      out = +""
+      Escape.rusp_reserve(out, head.bytesize + stream.bytesize + payload.bytesize) unless Native::INTERPRETED
+      out << head << stream << payload # one copy of the payload, at its size
     end
 
     # For processes without an event loop (the job runner, the master):
