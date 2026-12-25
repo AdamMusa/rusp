@@ -151,7 +151,7 @@ module Rusp
 
     # around_action :in_transaction -- the method runs the rest of the
     # chain (later callbacks, the action and its implicit render) where it
-    # yields; one that does not yield halts the request, as in Rails.
+    # yields; one that does not yield halts the request.
     def self.around_action(*names, only: nil, except: nil)
       names.each { |n| CALLBACKS << Callback.new(self.name, "around", n.to_s, Controller.names(only), Controller.names(except)) }
     end
@@ -220,8 +220,7 @@ module Rusp
     # using: :token (default) checks the authenticity token;
     # using: :header_only trusts the browser's Sec-Fetch-Site header instead
     # (same-origin passes; cross-site and same-site are refused; without the
-    # header, the Origin header must match the Host) -- no tokens in forms,
-    # as in Rails 8 and Campfire;
+    # header, the Origin header must match the Host) -- no tokens in forms;
     # using: :header_or_legacy_token uses the header when the browser sends
     # it and falls back to the token when it does not.
     def self.protect_from_forgery(with: :exception, using: :token)
@@ -437,7 +436,7 @@ module Rusp
         end
       end
       return if @performed
-      # Implicit render, as in Rails: posts#index renders posts/index.
+      # Implicit render: posts#index renders posts/index.
       vn = route.view_name
       if rusp_view?(vn)
         render(vn)
@@ -453,11 +452,11 @@ module Rusp
     end
 
     # The callback chain of a route with around_action callbacks, from
-    # position i, in declaration order (Rails' semantics): a before
+    # position i, in declaration order: a before
     # callback that renders halts; an around callback runs the rest of the
     # chain where it yields; after callbacks of this level run once the
     # action (and anything nested) has finished without halting. The
-    # implicit render happens inside the arounds, as in Rails. False when
+    # implicit render happens inside the arounds. False when
     # the chain halted.
     #: (Rusp::Route, Integer) -> bool
     def rusp_run_chain(route, i)

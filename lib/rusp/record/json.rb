@@ -3,11 +3,11 @@
 #   render json: post.to_json
 #   render json: Post.recent.limit(20).to_json_with(only: [:id, :title], include: { author: { only: [:id, :name] } })
 #
-# (`to_json_with(...)` is Rails' `to_json(options)`: Spinel's json package routes
+# (`to_json_with(...)` is `to_json(options)`: Spinel's json package routes
 # every `x.to_json(...)` call through its own generator, so the options
 # form has a name of its own.)
 #
-# The shape is as_json's (Rails'): the loaded columns in table order (only:
+# The shape is as_json's: the loaded columns in table order (only:
 # / except: filter them, *_digest columns are left out, enums give their
 # label), then each included association, nested with its own options.
 # Nothing is built on the way: no Hash per record, no intermediate Strings

@@ -337,7 +337,7 @@ module Rusp
       @next_sweep = 0
       # Housekeeping walks a slice of the connection table per tick, so
       # 100,000 sockets never stall the loop for one long pass: the sweep
-      # covers the table once a second, the Action Cable ping once every
+      # covers the table once a second, the cable ping once every
       # PING_MS (see tick).
       @sweep_at = 0
       @ping_at = 0
@@ -1042,7 +1042,7 @@ module Rusp
       hub_tick unless @hub.nil?
       el_tick(now) if @el
       stream_tick(now) unless @stream_conns.empty?
-      Rusp.cable_db_poll(self, now) if $rusp_cable_db && @id == 0 # broadcasts from other servers (Solid Cable style)
+      Rusp.cable_db_poll(self, now) if $rusp_cable_db && @id == 0 # broadcasts from other servers (database adapter)
       Telemetry.tick(now) if $rusp_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
       if sec != @date_sec
@@ -1079,7 +1079,7 @@ module Rusp
         doomed = []
         @conns.each_value do |c|
           if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
-            # Tell Action Cable clients to reconnect (to the next process).
+            # Tell cable clients to reconnect (to the next process).
             out = ws_out(c)
             out << WS_RESTART
             out << WS_GOING_AWAY
@@ -1100,7 +1100,7 @@ module Rusp
       sweep_slice(now)
     end
 
-    # Action Cable's heartbeat interval (Rails: 3 s; its client calls a
+    # The cable heartbeat interval (default 3 s; the stock client calls a
     # connection stale after 6 s without one). RUSP_CABLE_PING_MS=0: off.
     PING_MS = (ENV["RUSP_CABLE_PING_MS"] || "3000").to_i
     TICKS_PER_SWEEP = 10 # ticks of 100 ms: every connection checked once a second
@@ -2127,7 +2127,7 @@ module Rusp
       Telemetry.message_stop(ch, action) if $rusp_telemetry # telemetry hook (failed: the trace is kept)
     end
 
-    # The Action Cable command protocol: subscribe / unsubscribe / message.
+    # The cable command protocol: subscribe / unsubscribe / message.
     #: (Rusp::Connection, String) -> void
     def cable_message(c, text)
       text.force_encoding(Encoding::UTF_8)

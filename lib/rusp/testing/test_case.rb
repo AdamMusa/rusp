@@ -1,6 +1,6 @@
 # Rusp::TestCase and Rusp::IntegrationTest -- app tests compiled by
-# Spinel into one test binary (`rusp test`), in the style of Minitest
-# and Rails' integration tests:
+# Spinel into one test binary (`rusp test`), with Minitest's assertions
+# and integration tests that send requests to the app:
 #
 #   class NotesTest < Rusp::IntegrationTest
 #     def test_create
@@ -131,7 +131,7 @@ module Rusp
       yield
     end
 
-    # Rails' assert_difference with a lambda (Spinel has no eval):
+    # assert_difference with a lambda (Spinel has no eval):
     #   assert_difference(-> { Note.count }) { post "/notes", params: ... }
     #   assert_difference(-> { Note.count }, -1) { ... }
     def assert_difference(expr, difference = 1, msg = nil)
@@ -214,7 +214,7 @@ module Rusp
     def server_error?; @status >= 500; end
   end
 
-  # Rails-style integration tests: a session of requests against the app.
+  # Integration tests: a session of requests against the app.
   class IntegrationTest < TestCase
     DATE_LINES = "Server: Rusp\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
 

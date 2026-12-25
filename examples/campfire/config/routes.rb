@@ -100,7 +100,7 @@ Rusp.routes do
   get "/webmanifest", to: "pwa#manifest"
   get "/service-worker", to: "pwa#service_worker"
 
-  # Active Storage files (Rails: /rails/active_storage/...)
+  # Uploaded files (the original app: /rails/active_storage/...)
   get "/files/:id/:key/representation", to: "files#representation"
   get "/files/:id/:key/:filename", to: "files#show"
 

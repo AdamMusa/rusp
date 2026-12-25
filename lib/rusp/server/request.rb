@@ -210,7 +210,7 @@ module Rusp
       url
     end
 
-    # Subdomains (Rails' tld_length 1): "a.b.example.com" -> ["a", "b"].
+    # Subdomains (tld_length 1): "a.b.example.com" -> ["a", "b"].
     #: (?Integer) -> Array[String]
     def subdomains(tld_length = 1)
       h = host_name
@@ -471,7 +471,7 @@ module Rusp
       verb = intern_verb(data, off, sp1 - off)
       return refuse(400) if verb.nil?
       # The read buffer is binary (offsets are bytes); text handed to the
-      # app is UTF-8, as Rails does.
+      # app is UTF-8.
       target = intern_target(data, sp1 + 1, sp2 - sp1 - 1)
       return refuse(400) if target.empty? || target.getbyte(0) != 47 && target != "*"
       # "HTTP/1.1" / "HTTP/1.0" checked in place: no String is built for it.

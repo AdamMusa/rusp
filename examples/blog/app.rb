@@ -1,4 +1,4 @@
-# A small JSON + HTML blog API showing the Rails-style surface of Rusp.
+# A small JSON + HTML blog API showing the controller, model and view surface of Rusp.
 #
 #   bin/rusp build examples/blog/app.rb -o build/blog && RUSP_ENV=development build/blog
 #   (`rusp build` generates the controllers' dispatch: no send, no const_get)
@@ -263,7 +263,7 @@ class V2::ItemsController < ApplicationController
   end
 end
 
-# Signed URLs (Laravel's signed routes).
+# Signed URLs: links that carry a signature and an optional expiry.
 class SignedController < ApplicationController
   require_valid_signature only: [:show]
 
