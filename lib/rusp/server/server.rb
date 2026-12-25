@@ -1791,7 +1791,7 @@ module Rusp
     # closed loop (a chat under load: post, get the answer, post again) can
     # produce frames faster than a thousand readers take them, and every
     # reader then held a queue up to WS_MAX_QUEUE: 2.6 GB at 1,000 clients
-    # (bench/campfire, docs/performance-memory.md). So the publisher
+    # (a chat app's fan-out, docs/performance-memory.md). So the publisher
     # waits instead, as on a full bounded channel: the
     # answer to a request that broadcast is held, with its broadcasts,
     # while subscribers it reaches are behind: this loop's own WebSockets

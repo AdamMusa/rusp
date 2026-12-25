@@ -80,7 +80,7 @@ module Rusp
     # so once the database has moved on none of them can be served again:
     # they go as soon as an entry of a newer version comes in (a busy
     # writer otherwise filled the whole budget with dead pages in every
-    # worker: Campfire's posting, docs/performance-memory.md).
+    # worker: a chat app's message posting, docs/performance-memory.md).
     #: (String, Rusp::PageEntry) -> void
     def self.store(key, entry)
       if entry.version != $rusp_page_cache_version
