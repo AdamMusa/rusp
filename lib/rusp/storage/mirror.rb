@@ -1,4 +1,4 @@
-# The mirror service (Active Storage's MirrorService): writes go to every
+# The mirror service: writes go to every
 # service, reads come from the primary. For moving between providers
 # without downtime, or keeping a second copy elsewhere.
 #
@@ -11,8 +11,7 @@
 # * get / exists? / url / local files / variants: the primary only.
 # * Direct uploads go to the primary (the browser PUTs there); the copy
 #   to the mirrors is made from the job runner (Rusp::StorageMirrorJob,
-#   queue "storage", retried with backoff), as Active Storage's
-#   mirror_later does.
+#   queue "storage", retried with backoff).
 # * Rusp::StorageMirror.sync(key) copies one blob from the primary to the
 #   mirrors that lack it (e.g. a backfill job over existing blobs).
 #

@@ -1,15 +1,14 @@
 # More generators, for the app classes Rusp has besides models,
-# controllers, mailers and jobs (Rails' `generate`, Laravel's `make:*`,
-# Phoenix's `phx.gen.*`):
+# controllers, mailers and jobs:
 #
-#   rusp generate resource Product name:string     model + migration + controller + `resources` route (Rails)
-#   rusp generate policy Product                   app/policies (Pundit / Laravel policies)
-#   rusp generate notification OrderShipped        app/notifications (Laravel notifications)
-#   rusp generate listener SendReceipt order.placed  app/listeners (Laravel listeners)
+#   rusp generate resource Product name:string     model + migration + controller + `resources` route
+#   rusp generate policy Product                   app/policies (policies and gates)
+#   rusp generate notification OrderShipped        app/notifications
+#   rusp generate listener SendReceipt order.placed  app/listeners (event listeners)
 #   rusp generate middleware RequestStamp          app/middleware + Rusp.use in config/app.rb
-#   rusp generate component Card title tone        app/components (ViewComponent / Blade components)
-#   rusp generate live Counter                     app/live (LiveView / Livewire)
-#   rusp generate serializer Product id name       app/resources (Laravel API resources)
+#   rusp generate component Card title tone        app/components (class components)
+#   rusp generate live Counter                     app/live (Rusp::Live components)
+#   rusp generate serializer Product id name       app/resources (API resources)
 #   rusp generate validator Email                  app/validators (EachValidator)
 #   rusp generate integration_test Checkout        test/integration
 #   rusp generate system_test Checkout             test/system
@@ -87,7 +86,7 @@ module RuspCLI
     true
   end
 
-  # Rails' `generate resource`: the model and its migration, an empty
+  # `generate resource`: the model and its migration, an empty
   # controller, the `resources` route (scaffold without the views).
   def self.gen_resource(name, fields)
     gen_model(name, fields)

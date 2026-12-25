@@ -71,8 +71,7 @@ module Rusp
       @action_id = -1
       @action_missing = false
       # CSRF protection is on unless the controller chain says
-      # skip_forgery_protection (as ActionController::Base, Laravel's web
-      # group and Phoenix's browser pipeline); App#boot! settles it.
+      # skip_forgery_protection; App#boot! settles it.
       @csrf = true
       @rate_limits = []
       # Names of the dynamic segments, in order: "/posts/:post_id/c/*rest"
@@ -129,7 +128,7 @@ module Rusp
 
     # Does path[0, len] satisfy this route's segment constraints? (Only
     # asked of constrained routes.) Each constrained segment must match
-    # its pattern as a whole, as in Rails.
+    # its pattern as a whole.
     #: (String, Integer) -> bool
     def constraints_match?(path, len)
       segs = path[0, len].to_s.split("/")
@@ -274,7 +273,7 @@ module Rusp
       Rusp.health_check(path, body: body)
     end
 
-    # WebSocket endpoint speaking the Action Cable protocol.
+    # WebSocket endpoint speaking the actioncable-v1-json subprotocol.
     def cable(path = "/cable")
       @cable_paths[normalize(path)] = 1
     end
@@ -633,7 +632,7 @@ module Rusp
         # comments, "admin_new_user" in a namespace
         short = prefix.empty? ? nm : prefix.join("_") + "_" + nm
         NAMED_ROUTES[short] = pattern unless NAMED_ROUTES.key?(short)
-        # Rails' names: nested resources carry their parents (post_comments,
+        # Route names: nested resources carry their parents (post_comments,
         # new_post_comment); shallow member routes do not (comment).
         if !shallow_member && !@resource_stack.empty? && nm != "root"
           parents = @resource_stack.map { |t| t[1] }.join("_")
@@ -813,7 +812,7 @@ module Rusp
 
   # Just enough inflection for resource names.
   module Inflect
-    # Rails' irregular nouns (and the -f/-fe words), both ways.
+    # Irregular nouns (and the -f/-fe words), both ways.
     IRREGULAR = { "person" => "people", "man" => "men", "woman" => "women", "child" => "children", "mouse" => "mice",
                   "ox" => "oxen", "shelf" => "shelves", "leaf" => "leaves", "half" => "halves", "wolf" => "wolves",
                   "knife" => "knives", "life" => "lives", "wife" => "wives", "thief" => "thieves", "status" => "statuses",

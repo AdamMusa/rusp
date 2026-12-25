@@ -22,7 +22,7 @@ class NoteTest < Rusp::TestCase
     refute Note.new.valid?
   end
 
-  test "fixtures are loaded" do        # Rails' declarative form works too
+  test "fixtures are loaded" do        # the declarative form works too
     assert_equal "Groceries", notes(:groceries).title
   end
 end
@@ -85,7 +85,7 @@ Expected response to be :redirect, but was 422.
   a file), with every migration applied and the job table created.
 * **Isolation per test:** before each test every table is emptied (ids
   restart at 1) and the fixtures are inserted again. A transaction per test
-  (Rails' default) is not used because SQLite cannot nest `BEGIN`, and the
+  is not used because SQLite cannot nest `BEGIN`, and the
   app's own `transaction` blocks must keep working inside tests.
 * Tests run in file order, one process, `RUSP_ENV=test` (log level
   `warn`), `RUSP_MAIL_DELIVERY=test`.
@@ -226,7 +226,7 @@ its `_id`. Keys a factory does not declare go through
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `rusp generate mailer Orders confirmation` / `job Restock` | with a test each |
-| `rusp generate resource Product name:string` | Rails' resource: model, migration, empty controller, `resources` route |
+| `rusp generate resource Product name:string` | model, migration, empty controller, `resources` route |
 | `rusp generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
 | `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/app.rb |
 | `rusp generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
@@ -301,7 +301,7 @@ irb(main):005> app.body.include?("From the console")
 irb(main):006> reload!                   # after editing app code
 ```
 
-Rails' console, tinker or iex need code evaluated at run time, which the
+A console that evaluates arbitrary code needs code evaluated at run time, which the
 binary Spinel compiles cannot do. Three designs were weighed:
 
 * a REPL over a compiled interpreter of a restricted expression language
@@ -323,7 +323,7 @@ the binary uses, PostgreSQL and MySQL included. The interpreter is slower
 than the binary, which does not matter at a prompt.
 
 * `--sandbox` (`-s`): one transaction around the session (records' own
-  transactions become savepoints), rolled back on exit, as in Rails.
+  transactions become savepoints), rolled back on exit.
 * `app`: requests through the app in process (`app.get`, `app.post
   path, params: {...}`, `app.response`, `app.body`), as an integration
   test makes them.
@@ -643,7 +643,7 @@ tell: hence the probe.
    Content-Lengths, truncation, splicing, pipelining, sent in random
    fragments) and WebSocket sessions (reserved opcodes, unmasked frames,
    fragments, huge or truncated lengths, oversized control frames, invalid
-   UTF-8, random Action Cable commands) against examples/chat. It fails if
+   UTF-8, random cable commands) against examples/chat. It fails if
    a worker restarts or logs a connection-level exception, if a connection
    neither answers nor closes in time, or if any response is not
    well-formed HTTP/1.1 (status line, header syntax, exact Content-Length
@@ -689,7 +689,7 @@ reports it.
 git-ignored) on first use and opens the decrypted
 `config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
 (Rusp::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
-the layout Rails uses and the one earlier OpenSSL-based Rusp versions
+the layout earlier OpenSSL-based Rusp versions
 wrote, so existing files open unchanged (`test/unit/crypto_test.rb` opens
 one OpenSSL wrote); a wrong key or a modified file is refused. `rusp
 build` embeds the encrypted file in the binary; at run time the key comes

@@ -548,7 +548,7 @@ module Rusp
     # and its whole job under an interpreter).
     #: (String) -> String
     # JSON.escape_html_entities = false: < > & and U+2028/U+2029 go out
-    # raw (Rails' ActiveSupport.escape_html_entities_in_json = false), for
+    # raw, for
     # an API whose JSON is never embedded in HTML. On by default.
     #: (bool) -> void
     def self.escape_html_entities=(on)
@@ -569,7 +569,7 @@ module Rusp
       while i < n
         c = s.getbyte(i).to_i
         if c == 34 || c == 92 || c < 32 || ((c == 60 || c == 62 || c == 38) && !RAW_HTML[0])
-          # (< > & as \u00XX: JSON stays safe inside <script>, as Rails' to_json)
+          # (< > & as \u00XX: JSON stays safe inside <script>)
           out << s.byteslice(from, i - from).to_s.force_encoding(Encoding::UTF_8) if i > from
           out << (c == 34 ? "\\\"" : c == 92 ? "\\\\" : c == 10 ? "\\n" : c == 13 ? "\\r" : c == 9 ? "\\t" :
                   c == 8 ? "\\b" : c == 12 ? "\\f" : "\\u00" + HEX[c >> 4].to_s + HEX[c & 15].to_s)

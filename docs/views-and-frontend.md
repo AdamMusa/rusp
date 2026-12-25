@@ -1,8 +1,8 @@
 # Views, frontend and mail
 
-Rusp's view layer follows Action View (templates, partials, helpers,
-forms), Blade (components with slots), Hotwire (Turbo Streams and Frames)
-and Phoenix LiveView (server-rendered reactive components over a
+Rusp's view layer has templates, partials, helpers and forms, components
+with slots, Turbo Streams and Frames, and live components
+(server-rendered reactive components over a
 WebSocket). Everything is compiled ahead of time: `rusp build` turns
 templates into Ruby methods and writes every name-based lookup (templates,
 partials, live classes, event handlers, mail previews, translations) as
@@ -62,7 +62,7 @@ Inside a partial:
   variable (`compact`), `locals` / `local_assigns` hold them all, and keys a
   call did not pass read as `nil`;
 * collections add `<name>_counter` (0-based);
-* strict locals (Rails 7.1) declare required keys and defaults:
+* strict locals declare required keys and defaults:
 
 ```erb
 <%# locals: (label:, tone: "neutral") -%>
@@ -90,7 +90,7 @@ slot:
 <% end %>
 ```
 
-Class components (ViewComponent style) keep their state in instance
+Class components keep their state in instance
 variables and see every helper:
 
 ```ruby
@@ -179,9 +179,9 @@ end
 <%= rich_text @article.content %>
 ```
 
-Action Text's everyday use, without its separate table: `has_rich_text`
+Rich text, stored in the model's own column: `has_rich_text`
 makes the column's HTML pass the sanitizer's allowlist on every
-assignment (Rails' `sanitize` defaults: no scripts, event handlers or
+assignment (`sanitize` defaults: no scripts, event handlers or
 `javascript:` URLs), so what is stored is safe to render;
 `rich_text(html)` sanitizes again on the way out and marks it safe.
 `rich_text_area` is a toolbar (bold, italic, heading, lists, quote, code,
@@ -224,7 +224,7 @@ class ApplicationController < Rusp::Controller
 end
 
 Rusp.with_locale(:fr) { UserMailer.welcome(u).deliver_now }   # a block (jobs, mail)
-I18n.t / I18n.l / I18n.locale / I18n.default_locale = "fr"      # Rails-style entry points
+I18n.t / I18n.l / I18n.locale / I18n.default_locale = "fr"      # top-level I18n entry points
 ```
 
 Lookup falls back from `pt-BR` to `pt`, then to the default locale, then
@@ -238,7 +238,7 @@ in views and `"translation missing: fr.x"` elsewhere.
 compiled into the binary (`build/locales.rb`); YAML is never parsed at run
 time (Spinel's bundled YAML runs inside the `rusp` CLI).
 
-## Hotwire: Turbo Streams and Frames
+## Turbo Streams and Frames
 
 The vendored Turbo 8 (MIT, 37signals; `lib/rusp/assets/turbo.min.js`,
 license alongside) is embedded when a view calls `turbo_include_tag`.
@@ -271,7 +271,7 @@ end
 means its `dom_id`, a record as content renders its partial. Responses are
 `text/vnd.turbo-stream.html; charset=utf-8`.
 
-Broadcasting over Rusp's Action Cable (needs `cable "/cable"` in the routes):
+Broadcasting over Rusp's cable WebSockets (needs `cable "/cable"` in the routes):
 
 ```erb
 <%= turbo_stream_from "messages" %>     <%# <turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name=...> %>
@@ -302,7 +302,7 @@ rejects anything else. Broadcasts reach every worker process.
 `turbo_frame_tag "edit", src: "/x", loading: "lazy"` (or with a block)
 renders `<turbo-frame>`.
 
-**`render turbo_stream:`** — the Rails spelling needs one branch in
+**`render turbo_stream:`** — this spelling needs one branch in
 `Rusp::Controller#render` (lib/rusp/controller/controller.rb, outside this work):
 
 ```ruby
@@ -315,7 +315,7 @@ elsif !json.nil?
 
 Until then use `render_turbo_stream`, which does the same.
 
-## Live components (LiveView)
+## Live components (Rusp::Live)
 
 ```ruby
 # app/live/counter_live.rb
@@ -363,7 +363,7 @@ How it runs:
 1. `live_render` mounts the component, renders it into the page, and
    signs the class name, mount params and DOM id into a token.
 2. `rusp.js` subscribes to `Rusp::LiveChannel` with the token over the
-   Action Cable WebSocket. The worker holding the socket mounts the
+   cable WebSocket. The worker holding the socket mounts the
    component again (`connected?` is now true) and keeps it in memory for
    the life of the socket.
 3. Each event runs its handler; the component re-renders; the server sends
@@ -384,8 +384,8 @@ classes (`Rusp.live_build`). Event names the class does not list go to
 
 Limits: state lives in one worker's memory per socket and is rebuilt from
 the signed mount params on reconnect; the diff is "full HTML, sent only
-when changed, morphed by the client" rather than Phoenix's static/dynamic
-split; `every` timers run in the browser; `push_patch` does not call a
+when changed, morphed by the client", with no split into static and dynamic
+parts; `every` timers run in the browser; `push_patch` does not call a
 `handle_params`.
 
 ## Mail
@@ -434,7 +434,7 @@ end
 printed), `file` (`tmp/mails/*.eml`), `test` (`Rusp::DELIVERIES`), `smtp`
 (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`:
 STARTTLS or SMTPS through Rusp's TLS client), or one of five HTTP APIs:
-Action Mailer's `delivery_method` with the provider gems. Those five are
+Amazon SES, Postmark, Resend, SendGrid or Mailgun. Those five are
 integrations (`lib/rusp/integrations/mail_ses`, `mail_postmark`,
 `mail_resend`, `mail_sendgrid`, `mail_mailgun`; see
 [integrations.md](integrations.md)). Each registers a
@@ -473,7 +473,7 @@ compiled in (an app without `Rusp.mail_delivery` carries none of it);
 `test/integrations_feature_test.rb` runs all five against a fake API that
 recomputes the SigV4 signature and decodes each request.
 
-### Inbound email (Action Mailbox)
+### Inbound email (mailboxes)
 
 ```ruby
 # config/app.rb
@@ -491,7 +491,7 @@ class SupportMailbox < Rusp::Mailbox
 end
 ```
 
-Mail arrives through the relay ingress, as Rails' `relay` does: your MTA
+Mail arrives through the relay ingress: your MTA
 (Postfix's pipe, Exim, a provider's forwarding) POSTs the raw message
 (`Content-Type: message/rfc822`) to `/rusp/mailbox/relay` with HTTP
 Basic `actionmailbox` / `RUSP_MAILBOX_PASSWORD`. The message is stored
@@ -506,7 +506,7 @@ The parser handles folded headers, nested multipart, base64 and
 quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
 ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code.
 
-Provider webhooks, Rails' other ingresses (`Rusp.mailbox_ingress` in
+Provider webhooks are the other ingresses (`Rusp.mailbox_ingress` in
 config/app.rb compiles each one named and mounts its route; the relay is
 always there):
 
@@ -520,14 +520,14 @@ Rusp.mailbox_ingress :sendgrid   # POST /rusp/mailbox/sendgrid/inbound_emails
   with `body-mime`): the request's `signature` must be the hex
   HMAC-SHA256 of `timestamp` + `token` under `MAILGUN_INGRESS_SIGNING_KEY`
   (Mailgun's HTTP webhook signing key; `MAILGUN_SIGNING_KEY` also works),
-  compared in constant time, with a timestamp within 2 minutes (Rails'
-  window); otherwise 401. A token is accepted once: the same token again
+  compared in constant time, with a timestamp within 2 minutes;
+  otherwise 401. A token is accepted once: the same token again
   answers 204 without storing anything (replays add nothing, Mailgun's
   retries stay idempotent); seen tokens are kept 10 minutes in
   `rusp_mailbox_tokens`, shared by every worker and server.
 * **Postmark** (turn on "Include raw email content in JSON payload"): the
   message is the JSON's `RawEmail` (422 without it). Postmark does not
-  sign inbound webhooks, so as in Rails the webhook URL carries HTTP Basic
+  sign inbound webhooks, so the webhook URL carries HTTP Basic
   credentials, `https://actionmailbox:PASSWORD@host/...`, checked in
   constant time against `RUSP_MAILBOX_PASSWORD`.
 * **SendGrid** Inbound Parse (check "POST the raw, full MIME message"): the
@@ -557,7 +557,7 @@ are embedded only when the app uses them.
 
 ### JavaScript: import maps
 
-Rails 8's default, importmap-rails, with no Node and no bundler: the
+JavaScript with no Node and no bundler: the
 browser loads ES modules, and an import map tells it where each bare name
 lives.
 

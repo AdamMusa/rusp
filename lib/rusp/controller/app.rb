@@ -67,7 +67,7 @@ module Rusp
       d.nil? || d.empty? ? "token" : d
     end
 
-    # Host authorization (Rails' config.hosts): with RUSP_HOSTS (or
+    # Host authorization: with RUSP_HOSTS (or
     # Rusp.allow_hosts) set, a request whose Host is not listed gets 403,
     # which defeats DNS rebinding. "example.com" matches itself,
     # ".example.com" also its subdomains, "*" anything.
@@ -121,7 +121,7 @@ module Rusp
                            "(controllers are registered by `rusp build`; build a single-file app with `rusp build app.rb`)"
         end
         route.controller_class = klass
-        # Only public methods are actions, as in Rails: a private callback
+        # Only public methods are actions: a private callback
         # can never be reached from a URL. (rusp_action_id is generated.)
         aid = klass.rusp_action_id(route.action)
         route.action_id = aid
@@ -192,7 +192,7 @@ module Rusp
           key = route.controller_path + "#" + action
           t[key] = ba unless t.key?(key)
         end
-        # Later declarations win, as in Rails; a subclass body runs after its
+        # Later declarations win; a subclass body runs after its
         # parent's, so its handlers come first.
         RESCUE_RULES.reverse_each do |r|
           next unless chain.include?(r.owner)
@@ -351,8 +351,8 @@ module Rusp
       route_params = Params::NONE
       if route.nil?
         rp = Params.table
-        # "/posts/1.json": route without the format suffix, as Rails'
-        # "(.:format)" does, and remember the format for respond_to.
+        # "/posts/1.json": route without the format suffix (an implicit
+        # "(.:format)"), and remember the format for respond_to.
         fmt = Request.path_format(path)
         if fmt
           bare = path[0, path.rindex(".").to_i].to_s

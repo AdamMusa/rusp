@@ -14,7 +14,7 @@ module Rusp
   class Record
     # "Admin::BlogPost" -> "admin/blog_post": an "_" before each capital
     # that follows a lowercase letter or digit (the regexp
-    # /([a-z\d])([A-Z])/ of ActiveSupport, as one byte scan), "::" -> "/".
+    # /([a-z\d])([A-Z])/, as one byte scan), "::" -> "/".
     #: (String) -> String
     def self.underscore(s)
       n = s.bytesize
@@ -127,7 +127,7 @@ module Rusp
   # The secret every key is derived from: SECRET_KEY_BASE (or RUSP_SECRET),
   # else credentials[:secret_key_base]. Without one, a well-known value is
   # used only under RUSP_ENV=test; development keeps a random secret in
-  # tmp/development_secret.txt (as Rails does), and every other environment
+  # tmp/development_secret.txt, and every other environment
   # -- an unset RUSP_ENV included -- gets a random secret made once per
   # boot in the master (Rusp.run), so no deployment ever signs with a
   # public key. See docs/security.md.
@@ -350,8 +350,8 @@ module Rusp
     end
 
     # Tamper-proof: value--HMAC(key, name=value), the key derived from the
-    # secret for this purpose and the cookie's name bound into the MAC (as
-    # Rails' cookie metadata): a value signed for one cookie -- perhaps one
+    # secret for this purpose and the cookie's name bound into the MAC
+    # (cookie metadata): a value signed for one cookie -- perhaps one
     # holding user input -- is not valid under another name. Old secrets
     # (SECRET_KEY_BASE_FALLBACKS) still verify.
     #: (String, String, String) -> String

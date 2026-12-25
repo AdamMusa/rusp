@@ -1,4 +1,4 @@
-# The few Active Support conveniences model code leans on, as plain
+# The few core-class conveniences model code leans on, as plain
 # reopened core classes (Spinel compiles those; nothing is defined at run
 # time):
 #

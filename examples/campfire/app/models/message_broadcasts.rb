@@ -1,5 +1,5 @@
 # What follows a new, changed or removed message: the room's live stream
-# (Turbo Streams over Action Cable), unread notices to its members, bot
+# (Turbo Streams over the cable WebSocket), unread notices to its members, bot
 # webhooks and push notifications (Message::Broadcasts, Room#receive,
 # MessagesController#deliver_webhooks_to_bots).
 module MessageBroadcasts

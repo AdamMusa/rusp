@@ -12,7 +12,7 @@
 #   parameters, binary rows decoded by column type); statements without
 #   binds: COM_QUERY and the text protocol;
 # * column definitions -> SQLite type codes per cell (as lib/rusp/record/adapters/postgresql.rb);
-# * ERR packets -> Active Record's error classes by error number.
+# * ERR packets -> Rusp's error classes (Rusp::RecordNotUnique, ...) by error number.
 #
 # The session runs with sql_mode ANSI_QUOTES (double-quoted identifiers,
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and

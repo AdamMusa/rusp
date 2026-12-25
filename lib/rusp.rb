@@ -1,4 +1,4 @@
-# Rusp: a Rails-flavoured web framework that Spinel compiles to one
+# Rusp: a full-stack Ruby web framework that Spinel compiles to one
 # native executable. See README.md.
 require_relative "rusp/support/environment" # RUSP_ENV, .env, Rusp.configure (first: they set ENV)
 require_relative "rusp/crypto/base64"

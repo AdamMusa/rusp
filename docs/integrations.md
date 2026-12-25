@@ -2,7 +2,7 @@
 
 Code that talks to one outside service lives outside the core: cloud
 storage, mail APIs, Redis, error trackers, collectors, webhook signers.
-Rusp ships it as *integrations*, the way Laravel ships separate packages:
+Rusp ships it as *integrations*, separate packages:
 
 * Each integration is one self-contained directory,
   `lib/rusp/integrations/<name>/`. It holds its code, an
@@ -51,7 +51,7 @@ webhooks in [app-services.md](app-services.md), mail in
 [views-and-frontend.md](views-and-frontend.md), Sentry and OpenTelemetry
 in [telemetry-and-dashboard.md](telemetry-and-dashboard.md).
 
-What stays core, as Laravel keeps it core: authentication, SMTP, the local
+What stays core: authentication, SMTP, the local
 disk, the database job queue, the memory and SQLite caches, broadcasting
 (the shared-memory hub and the database cable adapter), the storage
 mirror, outgoing webhooks, the TLS client and the crypto (RSA signing

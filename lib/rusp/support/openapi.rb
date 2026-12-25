@@ -1,4 +1,4 @@
-# OpenAPI 3.1 documents for API apps (rswag, Laravel Scramble, OpenApiSpex):
+# OpenAPI 3.1 documents for API apps:
 #
 #   # config/app.rb
 #   Rusp.openapi title: "Chat API", version: "1.2.0"     # GET /openapi.json
