@@ -191,6 +191,40 @@ uses it); without JavaScript it is a textarea of the HTML. Not built in:
 Trix's attachments inside the text (attach files to the record instead)
 and its editing features beyond those buttons.
 
+### Markdown
+
+```erb
+<%= markdown(@post.body) %>                  <%# HTML, safe to emit %>
+```
+
+```ruby
+doc = Rusp::Markdown::Document.new(source,
+        links: { "deploy.md" => "/guides/deploy" },          # relative targets -> URLs (#fragments kept)
+        base_url: "https://github.com/me/app/blob/main/docs/", # other relative targets resolve here
+        anchors: true)                                        # a "#" link in each heading
+doc.html       # the HTML
+doc.title      # the text of the first level-1 heading
+doc.headings   # each Heading's level, text, anchor (its id) and html: a table of contents
+Rusp::Markdown.render(source)                # just the HTML
+```
+
+`Rusp::Markdown` (`lib/rusp/view/markdown.rb`) is a small renderer
+written in Rusp's own Ruby, loaded only by apps that mention it. It
+renders headings (each with a GitHub-style id, so `page.md#some-heading`
+links keep working), paragraphs and hard line breaks, nested bullet and
+ordered lists, tables with column alignment, fenced code blocks with a
+language label (`<div class="code-block" data-lang="ruby">`), indented
+code blocks, block quotes, horizontal rules, inline code, links, images,
+autolinks, emphasis, strong text, strikethrough and backslash escapes.
+
+It is safe for text users write: everything that is not Markdown syntax
+is HTML-escaped, raw HTML included (it shows as text), attribute values
+are escaped, and a link or image keeps its URL only when it is relative,
+a `#fragment`, or `http`, `https` or `mailto` (a `javascript:` or
+`data:` link renders as its text). Not supported: reference-style links,
+setext (underlined) headings, footnotes and task lists.
+`test/unit/markdown_test.rb` covers each construct and the escaping.
+
 ## i18n
 
 ```yaml
