@@ -2003,6 +2003,14 @@ module Rusp
     def el_receive(now)
       ib = @inbox
       return if ib.nil?
+      unless @accepting
+        # Draining (shutdown, recycling, retiring): a connection or an
+        # upgrade passed now would be closed with the rest when the loop
+        # ends a moment later. It stays in the inbox for this slot's
+        # successor, which watches the inbox from its start (el_join).
+        Native.rusp_watch(@pfd, ib.fd, 4)
+        return
+      end
       rounds = 0
       while rounds < 64
         n = ElasticNative.rusp_el_recv_fds(ib.fd, @fdbuf, 64)
