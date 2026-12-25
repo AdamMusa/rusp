@@ -61,12 +61,12 @@ module Facet
     end
   end
 
-  JOB_QUEUES = {} # name -> Facet::JobQueue
+  JOB_QUEUE_ADAPTERS = {} # name -> Facet::JobQueue
   $facet_job_queue = "" # "" = the database queue
 
   #: (String, Facet::JobQueue) -> void
   def self.register_job_queue(name, queue)
-    JOB_QUEUES[name.to_s] = queue
+    JOB_QUEUE_ADAPTERS[name.to_s] = queue
     nil
   end
 
@@ -78,7 +78,7 @@ module Facet
       $facet_job_queue = ""
       return nil
     end
-    raise ArgumentError, "job_queue: :#{n} is not compiled in (database, #{JOB_QUEUES.keys.join(", ")})" unless JOB_QUEUES.key?(n)
+    raise ArgumentError, "job_queue: :#{n} is not compiled in (database, #{JOB_QUEUE_ADAPTERS.keys.join(", ")})" unless JOB_QUEUE_ADAPTERS.key?(n)
     $facet_job_queue = n
     nil
   end
@@ -328,7 +328,7 @@ module Facet
 
     def self.push(class_name, args, run_at, queue, priority, unique)
       unless $facet_job_queue.empty? # an integration's queue (Facet.job_queue)
-        q = JOB_QUEUES[$facet_job_queue]
+        q = JOB_QUEUE_ADAPTERS[$facet_job_queue]
         return q.push(class_name, args, run_at, queue, priority, unique) unless q.nil?
       end
       ensure_setup
@@ -421,7 +421,7 @@ module Facet
     # $facet_tm_quiet; the job's queries are in its trace.)
     def self.work_one
       unless $facet_job_queue.empty? # an integration's queue (Facet.job_queue)
-        q = JOB_QUEUES[$facet_job_queue]
+        q = JOB_QUEUE_ADAPTERS[$facet_job_queue]
         return q.work_one unless q.nil?
       end
       now = Time.now.to_i
@@ -526,7 +526,7 @@ module Facet
     def self.run_forever
       DB.execute("UPDATE facet_jobs SET status = 'ready' WHERE status = 'running'")
       unless $facet_job_queue.empty? # an integration's queue: jobs of runners that died
-        q = JOB_QUEUES[$facet_job_queue]
+        q = JOB_QUEUE_ADAPTERS[$facet_job_queue]
         q.recover unless q.nil?
       end
       Facet.log("job runner started")

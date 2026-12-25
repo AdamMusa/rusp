@@ -41,6 +41,7 @@ module Facet
     # Raises GoogleAuth::Error on anything malformed (never echoing the key).
     #: (String) -> Array[String]
     def self.parse_credentials(text)
+      raise Error, "Google credentials: not UTF-8 text" unless text.dup.force_encoding(Encoding::UTF_8).valid_encoding?
       v = begin
         JSON.parse_untrusted(text)
       rescue JSON::ParserError => e

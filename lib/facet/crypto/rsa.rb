@@ -552,16 +552,16 @@ module Facet
       # -----BEGIN PRIVATE KEY----- (PKCS #8) or -----BEGIN RSA PRIVATE KEY----- (PKCS #1).
       #: (String) -> Facet::RSA::PrivateKey
       def self.from_pem(text)
-        t = text.to_s
+        t = text.to_s.b # (any bytes: a broken file must raise RSA::Error, not an encoding error)
         [["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", false],
          ["-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", true]].each do |mark|
-          a = t.index(mark[0].to_s)
+          a = t.index(mark[0].to_s.b)
           next if a.nil?
-          b = t.index(mark[1].to_s, a)
+          b = t.index(mark[1].to_s.b, a)
           raise Error, "RSA key: unterminated PEM block" if b.nil?
           body = t[(a + mark[0].to_s.length)...b].to_s
-          raise Error, "RSA key: bad PEM body" unless body.match?(/\A[A-Za-z0-9+\/=\s]*\z/)
-          der = Base64.decode64(body.gsub(/\s/, ""))
+          raise Error, "RSA key: bad PEM body" unless body.match?(/\A[A-Za-z0-9+\/=\s]*\z/n)
+          der = Base64.decode64(body.gsub(/\s/n, ""))
           return mark[2] == true ? PrivateKey.from_pkcs1(der) : PrivateKey.from_der(der)
         end
         raise Error, "RSA key: no PRIVATE KEY block (encrypted keys are not supported)"
