@@ -275,7 +275,7 @@ module RuspCLI
           next unless cfg.is_a?(Hash) && !%w[default].include?(env.to_s)
           store = cfg["store"].to_s
           store = "sqlite" if store.empty? && cfg.key?("database")
-          per_env << [env.to_s, "Rusp.cache_store = :#{store}"] if %w[sqlite redis memory].include?(store)
+          per_env << [env.to_s, "Rusp.cache_store = :#{store}"] if %w[sqlite redis].include?(store) # (memory: the default, nothing to compile)
           ns = cfg["namespace"] || (cfg["store_options"].is_a?(Hash) ? cfg["store_options"]["namespace"] : nil)
           per_env << [env.to_s, "ENV[\"RUSP_CACHE_NAMESPACE\"] = #{ns.to_s.dump} if ENV[\"RUSP_CACHE_NAMESPACE\"].to_s.empty?"] unless ns.nil?
         end
@@ -349,7 +349,7 @@ module RuspCLI
       config.log_requests = true
       config.show_exceptions = true
       config.action_mailer.delivery_method = :log
-      config.action_mailer.default_url_options = { host: "localhost:3000" }
+      # config.action_mailer.default_url_options = { host: "localhost:3000" }   # URLs outside a request (mail from jobs); a request's own host is used otherwise
       config.active_storage.service = :local
     end
   RUBY
@@ -359,7 +359,7 @@ module RuspCLI
     Rusp.configure do |config|
       config.log_level = :warn
       config.action_mailer.delivery_method = :test
-      config.action_mailer.default_url_options = { host: "www.example.com" }
+      # config.action_mailer.default_url_options = { host: "www.example.com" }   # URLs outside a request (mail from jobs); a request's own host is used otherwise
       config.active_storage.service = :test
     end
   RUBY
@@ -380,7 +380,7 @@ module RuspCLI
       # config.action_mailer.delivery_method = :smtp
       # config.action_mailer.smtp_settings = { address: "smtp.example.com", port: 587, user_name: "app", tls: "starttls" }
       #   (the password: SMTP_PASSWORD in the server's environment)
-      config.action_mailer.default_url_options = { host: "example.com" }
+      # config.action_mailer.default_url_options = { host: "example.com" }   # URLs outside a request (mail from jobs); a request's own host is used otherwise
       config.active_storage.service = :local
     end
   RUBY

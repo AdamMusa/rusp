@@ -3950,7 +3950,8 @@ module RuspCLI
     m << compile_initializers(root)
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
-    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb") + ruby_files("app/mailers", "application_mailer.rb") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
+     ruby_files("app/mailers", "application_mailer.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || mailer_used?)) } + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
      compat_channel_files + # application_cable/* first (cli/compat.rb)
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
@@ -4939,16 +4940,30 @@ module RuspCLI
   # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
   def self.app_source_match?(re)
     Dir.glob("{app,config,lib,db}/**/*.rb").each do |f|
+      next if base_only_file?(f)
       return true if File.read(f).match?(re)
     end
     false
+  end
+
+  # app/jobs/application_job.rb or app/mailers/application_mailer.rb as
+  # `rusp new` writes them (the class line, `default from:`, `layout`, and
+  # nothing else): not a use of the job queue or the mailer, and left out
+  # of a build that has neither, so an app that never enqueues or mails
+  # links neither.
+  #: (String) -> bool
+  def self.base_only_file?(f)
+    return false unless File.basename(f).match?(/\Aapplication_(job|mailer)\.rb\z/) && File.file?(f)
+    File.read(f).lines.map(&:strip).reject { |l| l.empty? || l.start_with?("#") }.all? do |l|
+      l.match?(/\A(class Application(Job|Mailer) < [\w:]+|end|default from: ["'][^"']*["']|layout ["']mailer["'])\z/)
+    end
   end
 
   # The mailer: app/mailers or app/mailboxes, or a mention of one.
   # RUSP_MAILER=1 forces it in.
   def self.mailer_used?
     return true if ENV["RUSP_MAILER"] == "1"
-    return true unless ruby_files("app/mailers").empty? && ruby_files("app/mailboxes").empty?
+    return true unless ruby_files("app/mailers").reject { |f| base_only_file?(f) }.empty? && ruby_files("app/mailboxes").empty?
     app_source_match?(/Mailer\b|Mailbox|deliver_(later|now)|Rusp::Mail/)
   end
 
@@ -4956,7 +4971,7 @@ module RuspCLI
   # mention of one. RUSP_JOBS=1 forces it in.
   def self.jobs_used?
     return true if ENV["RUSP_JOBS"] == "1"
-    return true if mailer_used? || !ruby_files("app/jobs").empty? || File.exist?("config/schedule.rb")
+    return true if mailer_used? || !ruby_files("app/jobs").reject { |f| base_only_file?(f) }.empty? || File.exist?("config/schedule.rb")
     app_source_match?(/perform_(later|now)|ApplicationJob|Rusp::Job|Jobs\.|_later\b|enqueue/)
   end
 
@@ -5341,7 +5356,7 @@ module RuspCLI
     base = underscore(name).delete_suffix("_mailer")
     cls = camelize(base) + "Mailer"
     acts = actions.empty? ? ["notify"] : actions
-    write_missing("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"noreply@example.com\"\n  layout \"mailer\"\nend\n")
+    write_missing("app/mailers/application_mailer.rb", "class ApplicationMailer < Rusp::Mailer\n  default from: \"from@example.com\"\n  layout \"mailer\"\nend\n")
     write_missing("app/views/layouts/mailer.html.erb", "<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n  </head>\n  <body>\n    <%= yield %>\n  </body>\n</html>\n")
     write_missing("app/views/layouts/mailer.text.erb", "<%= yield %>\n")
     methods = acts.map do |a|
@@ -5363,7 +5378,7 @@ module RuspCLI
   def self.gen_job(name)
     base = underscore(name).delete_suffix("_job")
     cls = camelize(base) + "Job"
-    write_missing("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n")
+    write_missing("app/jobs/application_job.rb", "class ApplicationJob < Rusp::Job\nend\n")
     write("app/jobs/#{base}_job.rb", <<~RUBY)
       # Runs in the job-runner process: #{cls}.perform_later("id" => 1)
       class #{cls} < ApplicationJob

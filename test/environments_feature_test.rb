@@ -144,8 +144,8 @@ class EnvironmentsTest < Minitest::Test
       refute_equal "200", get("/env", { "Host" => "evil.example.com" }).code
       # config.asset_host and config.public_file_server.headers
       home = get("/", { "Host" => "127.0.0.1" }).body
-      assert_match %r{href="https://cdn\.example\.com/app-\h{16}\.css"}, home
-      css = get("/app.css", { "Host" => "127.0.0.1" })
+      assert_match %r{href="https://cdn\.example\.com/assets/application-\h{16}\.css"}, home
+      css = get("/assets/application.css", { "Host" => "127.0.0.1" })
       assert_equal "production", css["x-env-file"]
     end
     serve("RUSP_ENV" => "staging") do
