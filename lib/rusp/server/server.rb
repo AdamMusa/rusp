@@ -2419,6 +2419,7 @@ module Rusp
       end
       open_listener if @lfd < 0
       @grown_at = Native.rusp_now_ms
+      publish(@grown_at)
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       retire_previous_generation
       # Until every child has stopped after SIGTERM/SIGINT. (With nothing

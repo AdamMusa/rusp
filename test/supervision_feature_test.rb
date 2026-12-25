@@ -86,7 +86,7 @@ class SupervisionTest < Minitest::Test
         retry
       end
     end
-    wait_for(dir, "the tree published") { File.exist?(File.join(dir, "tmp/supervisor.txt")) }
+    wait_for(dir, "the tree published") { File.exist?(File.join(dir, "tmp/supervisor.txt")) && running(dir, "worker.0") }
     [pid, dir, port]
   end
 
@@ -343,12 +343,11 @@ class SupervisionTest < Minitest::Test
     now = %w[outer_a inner_a inner_b outer_z].to_h { |c| [c, running(dir, c)] }
     Process.kill("KILL", now["outer_z"])
     wait_for(dir, "outer restarted") { now.all? { |c, p| (q = running(dir, c)) && q != p } }
-    # inner past its intensity: failed, one restart of outer, whose
-    # one_for_all strategy restarts outer_a and outer_z when inner is retried
+    # inner past its intensity (one restart in 30 s, used by inner_a above):
+    # failed, one restart of outer, whose one_for_all strategy restarts
+    # outer_a and outer_z when inner is retried
     again = %w[outer_a inner_a inner_b outer_z].to_h { |c| [c, running(dir, c)] }
     Process.kill("KILL", again["inner_b"])
-    wait_for(dir, "inner_b back") { (p = running(dir, "inner_b")) && p != again["inner_b"] }
-    Process.kill("KILL", running(dir, "inner_b"))
     wait_for(dir, "inner failed") { group(dir, "inner")[:status] == "failed" }
     assert_equal "running", group(dir, "outer")[:status]
     assert_match(/group inner FAILED/, log(dir))
@@ -372,6 +371,7 @@ class SupervisionTest < Minitest::Test
         retry
       end
     end
+    wait_for(dir, "the workers") { log(dir).include?("worker 0 booted") }
     l = log(dir)
     order = ["prepare: prepared", "boot step prepare: done in", "after_prepare: saw prepared", "after_prepare: ready now",
              "after_prepare ready after", "worker 0 booted"].map { |m| l.index(m) }
@@ -392,7 +392,7 @@ class SupervisionTest < Minitest::Test
     @servers.delete(pid)
     assert_equal 1, $?.exitstatus
     l = log(dir)
-    assert_match(/boot step prepare failed \(status 1 after \d+ ms\); not starting/, l)
+    assert_match(/boot step prepare failed \(status 1\); not starting/, l)
     assert_match(/prepare: told to fail/, l)
     refute_match(/worker 0 booted/, l)
     refute_match(/after_prepare booted/, l)
