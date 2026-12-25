@@ -72,7 +72,7 @@ if ENV["RUSP_DOTENV"] != "0" && (ENV["RUSP_ENV"].to_s.empty? || ENV["RUSP_ENV"] 
 end
 
 module Rusp
-  # Rusp.env: the environment's name, with Rails' predicates.
+  # Rusp.env: the environment's name, with a predicate per standard environment.
   class EnvironmentName
     def initialize(name)
       @name = name

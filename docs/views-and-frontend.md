@@ -604,13 +604,13 @@ folder: the server gets one binary.
 
 | | Import maps | Vite build | Inertia (on a Vite build) |
 |---|---|---|---|
-| What it is | ES modules served as they are, Rails 8's default | a frontend built once by `rusp build` and embedded | React/Vue/Svelte pages rendered by Rusp controllers |
+| What it is | ES modules served as they are, the default | a frontend built once by `rusp build` and embedded | React/Vue/Svelte pages rendered by Rusp controllers |
 | JSX, TypeScript, `.vue`, `.svelte` | no | yes | yes |
 | Node or Bun needed | never | on the build machine only | on the build machine only |
 | Routing | the server | the client (`spa "/app"`) or the server | the server (`config/routes.rb`) |
 | Data | HTML (and Turbo) | a JSON API (`render json:`) | props from the controller, no API to write |
 | Sessions, auth, CSRF, validation | Rusp | Rusp, through the API | Rusp, as for HTML pages |
-| Good for | sprinkles of JavaScript, Hotwire | an existing SPA, a separate frontend team | a Rails or Laravel team that wants React or Vue pages |
+| Good for | sprinkles of JavaScript, Turbo | an existing SPA, a separate frontend team | a server-side team that wants React or Vue pages |
 
 ### A Vite frontend
 
@@ -647,7 +647,7 @@ Rusp never installs packages. Without `node_modules` the build stops
 with the command to run (`(cd frontend && npm ci)`); the binary it then
 builds needs none of them.
 
-In a layout (the names are vite_rails's):
+In a layout:
 
 ```erb
 <head>
@@ -703,7 +703,7 @@ works and the client's router takes over. Routes and assets always win;
 and its props; the official client adapters (`@inertiajs/react`,
 `@inertiajs/vue3`, `@inertiajs/svelte`) render it. Routing, sessions,
 authentication, authorization, validation and redirects stay in Rusp;
-there is no API to write. This is inertia-rails's server API:
+there is no API to write:
 
 ```ruby
 class ApplicationController < Rusp::Controller

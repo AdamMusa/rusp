@@ -406,8 +406,8 @@ uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
 `packages/`) are not taken from RubyGems: `require` already resolves to
 Spinel's version.
 
-**First-party gems are integrations.** What Laravel ships as separate
-packages becomes a Rusp gem, `gems/rusp-NAME/` in the Rusp repository
+**First-party gems are integrations.** A feature packaged on its own
+becomes a Rusp gem, `gems/rusp-NAME/` in the Rusp repository
 (rusp-admin, rusp-s3, rusp-redis, ... as features move there; today
 `gems/rusp-hello` is the example), and such a gem *is* an integration
 directory ([integrations.md](integrations.md)): an `integration.rusp`
@@ -614,7 +614,7 @@ build/app`, `build/app routes`):
 
 So: small, plain gems (string formatting, terminal output, sorting)
 compile and run; gems built on run-time loading, run-time class building
-or Rails' metaprogramming do not. A gem can also be refused because of
+or heavy run-time metaprogramming do not. A gem can also be refused because of
 what it does to the whole program (babosa, tomlrb), which only Spinel can
 tell: hence the probe.
 
