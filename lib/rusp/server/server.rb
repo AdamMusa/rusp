@@ -78,7 +78,7 @@ module Rusp
       # RUSP_WORKERS=1 RUSP_THREADS=N keeps state in one shared process.
       @workers = env_i("RUSP_WORKERS", -1)
       @threads = env_i("RUSP_THREADS", 1)
-      @backlog = 4096
+      @backlog = 65_535 # (the kernel caps it at somaxconn)
       @keepalive_timeout_ms = env_i("RUSP_KEEPALIVE_TIMEOUT_MS", 15_000)
       @header_timeout_ms = env_i("RUSP_HEADER_TIMEOUT_MS", 10_000)
       # A request head must be complete this long after its first byte,
@@ -393,6 +393,8 @@ module Rusp
       @el_quiet_until = 0
       @el_acc_mask = 0 # the accepting workers (bit j), for the accept gate
       @el_acc_n = 0
+      @el_mine = true # this worker is one of them
+      @el_gated = false # off the listener for holding more than its share
       @el_count_log = 0 # RUSP_ELASTIC_LOG: open connections per worker, once a second
       @el_mask = 0
       @control = ElasticControl.new($rusp_el_workers)
@@ -488,7 +490,7 @@ module Rusp
             next
           end
         else
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, 100)
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @el_gated ? 2 : 100)
         end
         gc_asked = false
         now = Native.rusp_now_ms
@@ -535,6 +537,10 @@ module Rusp
         $rusp_in_pass = false
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
+        if @el_gated && el_gate_ok
+          @el_gated = false
+          listen(@el_mine)
+        end
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
     end
@@ -555,7 +561,26 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def accept_all(lfd, now)
+      # Accept balance: macOS wakes every loop waiting on the shared
+      # listener and the first to call accept wins (at 10k connections
+      # workers held 452 to 1,464 each). A worker past the accepting
+      # workers' mean plus a little leaves the listener to the others and
+      # looks again within 2 ms (serve_forever), so that the least loaded
+      # one is never left waiting on a stale count. (Handing the connection
+      # on instead slowed accepts enough to overflow the listen queue.)
       left = @accept_batch
+      if @el && @el_acc_n > 1
+        # (up to 64 at a time while within the share: one per wake-up
+        # emptied the listen queue too slowly for a burst of thousands)
+        conns = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+        left = ElasticNative.rusp_el_room($rusp_el_base, $rusp_hub_slot, conns, @el_acc_mask)
+        if left <= 0
+          @el_gated = true
+          listen(false)
+          return
+        end
+        left = 64 if left > 64
+      end
       while left > 0
         fd = Native.rusp_accept(lfd)
         return if fd < 0
@@ -564,17 +589,17 @@ module Rusp
           Native.rusp_close(fd)
           next
         end
-        # Accept balance: macOS wakes every loop waiting on the shared
-        # listener and the first to call accept wins (at 10k connections
-        # workers held 452 to 1,464 each). A worker past the accepting
-        # workers' mean plus a little hands the new connection straight to
-        # the least loaded of them (Elastic gate).
-        next if @el && @el_acc_n > 1 && !el_gate_ok && el_forward(fd)
         c = Connection.new(fd, now)
         track(c)
         # The kernel can refuse the registration (out of memory with
         # 100k+ sockets): a connection the poller never reports would hang.
         close(c) if Native.rusp_watch(@pfd, fd, 0) < 0
+      end
+      # Alone on the listener and past Elastic::SPREAD_AT: let the others
+      # in now (el_check wakes them), not at the next tick.
+      if @el && @el_acc_n <= 1 && @conns.size >= Elastic::SPREAD_AT
+        el_gate_ok
+        el_check(now)
       end
       # Full of HTTP connections (Elastic::HTTP_FULL): say so now, not at
       # the next tick, so the next worker takes the rest of a burst.
@@ -1802,20 +1827,6 @@ module Rusp
       Rusp.log("elastic: connections per worker #{parts.join(" ")}")
     end
 
-    # Hands a just-accepted descriptor to the least loaded accepting worker;
-    # false (keep it) when there is none or the send fails.
-    #: (Integer) -> bool
-    def el_forward(fd)
-      base = $rusp_el_base
-      t = ElasticNative.rusp_el_least(base, @el_acc_mask, $rusp_hub_slot)
-      return false if t < 0
-      @fdbuf.set_value(:s32, 0, fd)
-      return false if ElasticNative.rusp_el_send_fds(base, t, @fdbuf, 1) != 1
-      Native.rusp_close(fd)
-      ElasticNative.rusp_el_add_conns(base, t, 1) # (until it publishes its own count)
-      true
-    end
-
     def el_check(now)
       return unless @accepting # draining: nothing moves
       base = $rusp_el_base
@@ -1826,9 +1837,13 @@ module Rusp
       mine = acc.empty? || acc.include?(me)
       m = 0
       acc.each { |a| m |= (1 << a) if a < 62 }
+      # Workers that just joined the accepting set start at once.
+      acc.each { |a| ElasticNative.rusp_el_poke(base, a) if a != me && (@el_acc_mask >> a) & 1 == 0 } if acc.size > @el_acc_n
       @el_acc_mask = m
       @el_acc_n = acc.size
-      listen(mine)
+      @el_mine = mine
+      @el_gated = false if !mine || acc.size < 2
+      listen(mine && !@el_gated)
       # Alone on the listener, take the whole burst; shared, one per
       # wake-up so connections spread as they arrive.
       @accept_batch = acc.size == 1 ? 64 : 1
@@ -1841,6 +1856,10 @@ module Rusp
         # Full of HTTP connections (Elastic::HTTP_FULL) is not leaving: it
         # keeps and serves what it holds while the others take new ones.
         return if http >= Elastic::HTTP_FULL
+        # Nor when the active workers would end up past SPREAD_AT each:
+        # consolidating thousands of connections only to spread them
+        # again passed them back and forth.
+        return if total >= Elastic::SPREAD_AT * (n < 1 ? 1 : n)
         # Leaving: everything goes, filling the active workers up to an
         # even share each.
         n = 1 if n < 1
@@ -1953,6 +1972,10 @@ module Rusp
           @el_quiet_until = now + 300
         end
       end
+      # Handed connections by a worker over its share: the accepting set may
+      # have grown (Elastic::SPREAD_AT) since this loop's last look; take
+      # the listener now rather than at the next tick.
+      el_check(now) if rounds > 0 && @accepting
     end
 
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the

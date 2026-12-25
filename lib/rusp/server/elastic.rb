@@ -131,21 +131,24 @@ module Rusp
       /* Accept balance: publishes worker me's open connections (HTTP and
          WebSocket) and answers 1 while they are at most the mean over the
          workers in mask (bit j: worker j accepts) plus a slack of
-         max(4, mean/16); 0 when this worker should let the others take
+         max(4, mean/32); 0 when this worker should let the others take
          the next connections. A worker alone in mask always may. */
       long rusp_el_conns(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
-      /* The worker in mask (other than me) with the fewest connections; -1 if none. */
-      long rusp_el_least(long b, long mask, long me) {
-        long best = -1, low = 0;
+      /* How many more connections worker me may take before it passes the
+         mean of the workers in mask plus the slack (publishes its count);
+         64 when it is alone in mask. */
+      long rusp_el_room(long b, long me, long mine, long mask) {
+        __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
+        long n = 0, sum = 0;
         for (long j = 0; j < 62; j++) {
-          if (j == me || !((mask >> j) & 1)) continue;
-          long c = __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
-          if (best < 0 || c < low) { best = j; low = c; }
+          if (!((mask >> j) & 1)) continue;
+          n++;
+          sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
-        return best;
-      }
-      long rusp_el_add_conns(long b, long i, long n) {
-        __atomic_add_fetch(&rusp_el_wk(b, i)->conns, (int32_t)n, __ATOMIC_RELAXED); return 0;
+        if (n < 2) return 64;
+        long mean = sum / n, slack = mean / 32;
+        if (slack < 4) slack = 4;
+        return mean + slack - mine;
       }
       long rusp_el_gate(long b, long me, long mine, long mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
@@ -156,7 +159,7 @@ module Rusp
           sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
         if (n < 2) return 1;
-        long mean = sum / n, slack = mean / 16;
+        long mean = sum / n, slack = mean / 32;
         if (slack < 4) slack = 4;
         return mine <= mean + slack ? 1 : 0;
       }
@@ -177,6 +180,14 @@ module Rusp
 
       /* Passes up to n descriptors (int32 each, in fds) to worker i's inbox
          in one datagram; answers how many were sent (0: no room, try later). */
+      /* Wakes worker i: a datagram without descriptors in its inbox (it
+         looks at the board again, EventLoop#el_receive). */
+      long rusp_el_poke(long b, long i) {
+        int s = rusp_el_wk(b, i)->in_w;
+        if (s < 0) return 0;
+        char one = 'W';
+        return send(s, &one, 1, MSG_DONTWAIT) == 1 ? 1 : 0;
+      }
       long rusp_el_send_fds(long b, long i, void *fds, long n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
@@ -242,9 +253,9 @@ module Rusp
     ffi_func :rusp_el_load, [:long, :long], :long
     ffi_func :rusp_el_set_cpu, [:long, :long, :long], :long
     ffi_func :rusp_el_gate, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_room, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_poke, [:long, :long], :long
     ffi_func :rusp_el_conns, [:long, :long], :long
-    ffi_func :rusp_el_least, [:long, :long, :long], :long
-    ffi_func :rusp_el_add_conns, [:long, :long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
     ffi_func :rusp_el_http, [:long, :long], :long
