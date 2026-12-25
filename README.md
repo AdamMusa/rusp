@@ -31,7 +31,7 @@ The [installation guide](docs/installation.md) gets you from `gem install rusp`
 to a running application in a few minutes. The [guides](docs/) then cover
 every part of the framework, from routing to deployment.
 
-Coming from Rails? [Coming from Rails](docs/coming-from-rails.md) lists the few things that are new.
+Coming from Rails? [Rusp and the Rails Guides](docs/rails-guides.md) lists the few things that are new.
 
 ## Contributing
 

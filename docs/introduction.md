@@ -11,7 +11,7 @@ executable.
 
 Rusp is the Rails you already know: the same models, controllers, views,
 routes, migrations, jobs, mailers and channels, written the way you write
-them today. [Coming from Rails](coming-from-rails.md) lists the few things
+them today. [Rusp and the Rails Guides](rails-guides.md) lists the few things
 that are new.
 
 ## Concurrent from the ground up

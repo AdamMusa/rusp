@@ -153,7 +153,7 @@ class SiteTest < Minitest::Test
       assert_match(/<article class="prose">\s*<h1 id=/, r.body, slug)
     end
     assert_equal 20, SLUGS.size
-    assert_equal %w[introduction coming-from-rails getting-started], SLUGS.first(3)
+    assert_equal %w[rails-guides introduction getting-started], SLUGS.first(3)
   end
 
   def test_excerpt_pages_link_fragments_to_the_whole_file
