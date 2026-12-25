@@ -1,4 +1,5 @@
 require_relative "elastic"
+require_relative "supervision"
 
 # false (spinel -D RUSP_WEBSOCKETS=false, which `rusp build` passes for an
 # app that registers no WebSocket endpoint) folds the event loop's
@@ -2288,15 +2289,22 @@ module Rusp
     end
   end
 
-  # The master process. It owns the listening socket, forks the workers
-  # and restarts any that exit unexpectedly (a crash, an abort, an OOM
-  # kill), with backoff so a worker that dies at boot cannot spin.
+  # The master process. It owns the listening socket and supervises every
+  # long-running process of the server as a tree of child specifications
+  # (lib/rusp/server/supervision.rb): the web workers, the job runner, the
+  # app's own children (Rusp.supervise), the WAL checkpointer. A child
+  # that exits is handled by its restart policy and its group's strategy,
+  # with a per-child backoff and a per-group restart intensity, so a child
+  # that dies at boot cannot spin and a crash loop is reported (logs,
+  # telemetry, a 503 from /up) instead of hidden.
   #
   # It maps the broadcast hub (Rusp::Hub) before it forks anything, so
   # the workers exchange broadcasts directly; it only tells them when one
   # of them is gone.
   class Supervisor
     JOBS_IDX = 1_000
+    CHECKPOINT_IDX = 1_001
+    APP_IDX = 2_000 # an app child: APP_IDX + its index in Rusp::SUPERVISED
 
     def initialize(app, lfd, config)
       @app = app
@@ -2304,7 +2312,6 @@ module Rusp
       @cfg = config
       @children = {}
       @starts = {}
-      @signalled = false
       @jobs_started = false
       # On-demand workers (Config#min_workers): which slots run, and the
       # ones asked to stop for being idle (not restarted when they exit).
@@ -2316,10 +2323,28 @@ module Rusp
       @busy_checks = 0 # ... with an accepting worker past Memory::BUSY and none spare
       @grown_at = 0
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
+      # The tree: children by process index, groups in start order.
+      @specs = {}
+      @groups = [SupervisionGroup.new("")]
+      @groups.pop
+      @web = SupervisionGroup.new("web")
+      @shutdown = false
+      @stop_order = [ChildSpec.new("", 0, 0)] # every child, in stop order (the reverse of the tree)
+      @stop_order.pop
+      @stop_i = 0
+      @step_sent = false
+      @ckpt_process = false
+      @dirty = true
+      @heartbeats = false
+      @published_ms = 0
+      @started_wall = Supervision.wall_ms
+      @status_path = Supervision.status_path
+      @status_failed = false
     end
 
     def run
-      Hub.setup(@cfg.workers)
+      Hub.setup(@cfg.workers, Rusp::SUPERVISED.size)
+      $rusp_sv_base = SupervisionNative.rusp_sv_create
       # (decided before the workers fork: they inherit whether to wake us)
       @jobs_started = Rusp.jobs_runner_at_boot?
       n = @cfg.workers
@@ -2334,31 +2359,39 @@ module Rusp
         Rusp.boot_database_in_child($rusp_db_setup == 1)
         $rusp_db_setup = 0
       end
-      first.times { |i| spawn(i) }
+      build_tree(n)
+      # Children start in tree order: system, the app's groups, jobs, web.
+      now = Native.rusp_now_ms
+      @groups.each do |g|
+        g.members.each do |s|
+          next if s.kind == Supervision::WORKER && s.idx >= first
+          next if s.kind == Supervision::JOBS && !@jobs_started
+          start_child(s, now)
+        end
+      end
       @grown_at = Native.rusp_now_ms
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
-      spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
-      backoff = {}
-      # (On demand, no worker may be running while the server is idle.)
-      until @children.empty? && (!@on_demand || Rusp.stopping?)
+      # Until every child has stopped after SIGTERM/SIGINT. (With nothing
+      # running -- on-demand workers all idle, a failed group in its
+      # cool-down -- the master keeps watching.)
+      until Rusp.stopping? && @children.empty?
         reexec if Rusp.reload_requested? && !Rusp.stopping?
         # A lazily started job runner: the first enqueue asks for it.
         if !@jobs_started && !Rusp.stopping? && Rusp.jobs_runner_requested?
           @jobs_started = true
-          spawn(JOBS_IDX)
+          js = @specs[JOBS_IDX]
+          start_child(js, Native.rusp_now_ms) if !js.nil? && js.state == Supervision::S_IDLE
         end
-        if Rusp.stopping? && !@signalled
-          @signalled = true
-          @children.each_key { |pid| signal(pid) }
-        end
+        begin_shutdown if Rusp.stopping? && !@shutdown
+        shutdown_tick(Native.rusp_now_ms) if @shutdown
         if @on_demand && !Rusp.stopping?
           on_demand_wait
           on_demand_tick
         else
           sleep 0.05
         end
-        Rusp.master_tick(Native.rusp_now_ms) unless Rusp.stopping?
+        Rusp.master_tick(Native.rusp_now_ms) unless Rusp.stopping? || @ckpt_process
         while true
           pid, status = begin
             Process.wait2(-1, Process::WNOHANG)
@@ -2369,33 +2402,436 @@ module Rusp
           break if pid.nil?
           idx = @children.delete(pid)
           next if idx.nil?
-          @slot_pid[idx] = 0 if idx != JOBS_IDX && @slot_pid[idx] == pid
-          hub_gone(idx, pid)
-          next if Rusp.stopping?
+          @slot_pid[idx] = 0 if idx < n && @slot_pid[idx] == pid
+          hub_gone(idx, pid) if idx < n || idx == JOBS_IDX
+          s = @specs[idx]
+          next if s.nil?
+          now = Native.rusp_now_ms
+          s.pid = 0
+          s.kill_at = 0
+          s.exit_reason = describe(status)
+          s.exited_wall = Supervision.wall_ms
+          @dirty = true
+          if Rusp.stopping?
+            s.state = Supervision::S_STOPPED
+            s.in_batch = false
+            next
+          end
           if idx == 0 && $rusp_db_setup != 0 && !status.signaled? && status.exitstatus == Memory::DB_SETUP_STATUS
             $rusp_db_setup_failed = true
             $rusp_stopping = true
             next
           end
-          # Stopped for being idle (EventLoop#retire_check): the load forks it again.
-          next if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RETIRE_STATUS
-          if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RECYCLE_STATUS
-            spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
-            next
+          if idx < n && !status.signaled? && s.stop_reason == Supervision::STOP_NONE
+            # Stopped for being idle (EventLoop#retire_check): the load forks it again.
+            if status.exitstatus == Memory::RETIRE_STATUS
+              s.state = Supervision::S_IDLE
+              s.exit_reason = "idle"
+              next
+            end
+            if status.exitstatus == Memory::RECYCLE_STATUS
+              s.exit_reason = "recycled"
+              spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
+              next
+            end
           end
-          lived = Native.rusp_now_ms - @starts[idx]
-          delay = lived < 1000 ? [(backoff[idx] || 50) * 2, 5000].min : 50
-          backoff[idx] = delay
-          what = idx == JOBS_IDX ? "job runner" : "worker #{idx}"
-          Rusp.log("#{what} (pid #{pid}) exited (#{describe(status)}); restarting in #{delay}ms")
-          sleep(delay / 1000.0)
-          spawn(idx) unless Rusp.stopping?
+          child_exited(s, status, pid, now)
         end
+        tree_tick(Native.rusp_now_ms)
+        publish(Native.rusp_now_ms)
       end
+      publish(Native.rusp_now_ms)
+      File.delete(@status_path) if !@status_path.empty? && File.exist?(@status_path)
       Rusp.log("all workers stopped")
     end
 
     private
+
+    # ---- The tree -------------------------------------------------------------
+
+    # system, then the app's groups (in the order first named), then jobs,
+    # then web; each group's built-in children first, then the app's.
+    def build_tree(n)
+      names = ["system"]
+      Rusp::SUPERVISED.each { |sp| names << sp.group unless names.include?(sp.group) || sp.group == "jobs" }
+      names << "jobs"
+      names.each { |nm| @groups << configured_group(nm, n) }
+      @web = configured_group("web", n)
+      @web.strategy = Supervision::ONE_FOR_ONE
+      @groups << @web
+      if Rusp.checkpointer?
+        # (in the master: no process, no memory of its own; RUSP_CHECKPOINTER=process
+        # moves it into a child of its own, so not even SQLite runs in the master)
+        @ckpt_process = ENV["RUSP_CHECKPOINTER"] == "process"
+        c = ChildSpec.new("checkpointer", @ckpt_process ? Supervision::CHECKPOINTER : Supervision::TASK, CHECKPOINT_IDX)
+        c.shutdown_ms = 5000
+        add_child(group_named("system"), c)
+      end
+      beats = SupervisionNative.rusp_sv_beats_max
+      Rusp::SUPERVISED.each_with_index do |sp, i|
+        next if sp.group == "jobs"
+        add_app_child(sp, i, n, beats)
+      end
+      if Rusp.jobs_enabled?
+        j = ChildSpec.new("jobs", Supervision::JOBS, JOBS_IDX)
+        j.shutdown_ms = @cfg.shutdown_grace_ms + 5000
+        add_child(group_named("jobs"), j)
+      end
+      Rusp::SUPERVISED.each_with_index do |sp, i|
+        add_app_child(sp, i, n, beats) if sp.group == "jobs"
+      end
+      w = 0
+      while w < n
+        c = ChildSpec.new("worker.#{w}", Supervision::WORKER, w)
+        # (a worker enforces RUSP_SHUTDOWN_GRACE_MS itself; the kill is the backstop)
+        c.shutdown_ms = @cfg.shutdown_grace_ms + 2000
+        add_child(@web, c)
+        w += 1
+      end
+      all = [ChildSpec.new("", 0, 0)]
+      all.pop
+      @groups.each { |g| g.members.each { |s| all << s } }
+      all.reverse_each { |s| @stop_order << s }
+    end
+
+    def add_app_child(sp, i, n, beats)
+      c = ChildSpec.new(sp.name, Supervision::SERVICE, APP_IDX + i)
+      c.restart = sp.restart
+      c.shutdown_ms = sp.shutdown_ms
+      c.heartbeat_ms = sp.heartbeat_ms
+      c.app = i
+      c.beat = i < beats ? i : -1
+      c.hub_slot = $rusp_hub_base != 0 ? n + 2 + i : -1
+      @heartbeats = true if sp.heartbeat_ms > 0
+      add_child(group_named(sp.group), c)
+    end
+
+    def add_child(g, c)
+      c.gi = @groups.index(g).to_i
+      g.members << c
+      @specs[c.idx] = c
+    end
+
+    #: (String) -> Rusp::SupervisionGroup
+    def group_named(name)
+      @groups.each { |g| return g if g.name == name }
+      @web
+    end
+
+    # A group with the defaults (RUSP_MAX_RESTARTS, RUSP_MAX_RESTARTS_WITHIN_S,
+    # RUSP_GROUP_COOLDOWN_S) and the app's Rusp.supervision_group settings.
+    # The web group allows one restart per worker in the window, at least
+    # the default: a pool of identical children.
+    def configured_group(name, n)
+      g = SupervisionGroup.new(name)
+      g.max_restarts = n if name == "web" && n > g.max_restarts
+      Rusp::GROUP_SETTINGS.each do |st|
+        next unless st.name == name
+        g.strategy = st.strategy
+        g.max_restarts = st.max_restarts if st.max_restarts >= 0
+        g.within_ms = st.within_ms if st.within_ms > 0
+        g.cooldown_ms = st.cooldown_ms if st.cooldown_ms >= 0
+      end
+      g
+    end
+
+    # Starts (or restarts) one child. A restart counts in its restarts.
+    def start_child(s, now)
+      s.restarts += 1 if s.started_wall > 0
+      s.in_batch = false
+      s.stop_reason = Supervision::STOP_NONE
+      case s.kind
+      when Supervision::WORKER
+        spawn(s.idx) if @slot_pid[s.idx] == 0
+      when Supervision::JOBS
+        spawn(JOBS_IDX)
+      when Supervision::TASK
+        s.state = Supervision::S_RUNNING
+        s.pid = 0
+        s.started_ms = now
+        s.started_wall = Supervision.wall_ms
+      else
+        spawn_service(s)
+      end
+      @dirty = true
+    end
+
+    # Sends SIGTERM; SIGKILL follows at the child's shutdown deadline.
+    def stop_child(s, why, now)
+      s.stop_reason = why
+      s.state = Supervision::S_STOPPING
+      s.kill_at = now + s.shutdown_ms
+      signal(s.pid)
+      @dirty = true
+    end
+
+    # A child exited on its own (or after the master stopped it for a
+    # sibling or a stale heartbeat): its restart policy, its group's
+    # intensity and strategy decide what happens.
+    def child_exited(s, status, pid, now)
+      g = @groups[s.gi]
+      why = s.stop_reason
+      s.stop_reason = Supervision::STOP_NONE
+      if why == Supervision::STOP_STRATEGY
+        s.state = g.failed ? Supervision::S_HELD : Supervision::S_WAITING # restarts with its group's batch
+        return
+      end
+      abnormal = status.signaled? || status.exitstatus != 0 || why == Supervision::STOP_HEARTBEAT
+      s.exit_reason = "no heartbeat for #{s.heartbeat_ms / 1000}s, #{s.exit_reason}" if why == Supervision::STOP_HEARTBEAT
+      if s.restart == Supervision::TEMPORARY || (s.restart == Supervision::TRANSIENT && !abnormal)
+        s.state = Supervision::S_EXITED
+        s.in_batch = false
+        Rusp.log("#{s.label} (pid #{pid}) exited (#{s.exit_reason}); not restarted (#{Supervision::POLICIES[s.restart]})")
+        emit_exit(s, g, "exited", now)
+        return
+      end
+      lived = now - s.started_ms
+      delay = lived < 1000 ? [s.backoff_ms * 2, 5000].min : 50
+      s.backoff_ms = delay
+      if g.failed
+        s.state = Supervision::S_HELD
+        s.in_batch = false
+        Rusp.log("#{s.label} (pid #{pid}) exited (#{s.exit_reason}); held until group #{g.name} is retried")
+        emit_exit(s, g, "held", now)
+        return
+      end
+      g.restart_log << now
+      if g.recent(now) > g.max_restarts
+        s.state = Supervision::S_HELD
+        s.in_batch = false
+        fail_group(g, "#{s.label} (pid #{pid}) exited (#{s.exit_reason})", now)
+        emit_exit(s, g, "held", now)
+        return
+      end
+      Rusp.log("#{s.label} (pid #{pid}) exited (#{s.exit_reason}); restarting in #{delay}ms")
+      emit_exit(s, g, "restart", now)
+      s.state = Supervision::S_BACKOFF
+      s.restart_at = now + delay
+      return if g.strategy == Supervision::ONE_FOR_ONE
+      # rest_for_one / one_for_all: the siblings it takes along are stopped
+      # (last first, one at a time: tree_tick) and everyone restarts in order.
+      s.in_batch = true
+      g.batch_at = now + delay if !g.pending || now + delay > g.batch_at
+      g.pending = true
+      pos = g.members.index(s).to_i
+      i = 0
+      while i < g.members.size
+        m = g.members[i]
+        if m.idx != s.idx && (g.strategy == Supervision::ONE_FOR_ALL || i > pos) && m.kind != Supervision::TASK
+          if m.pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
+            m.in_batch = true
+          end
+        end
+        i += 1
+      end
+    end
+
+    # Past its restart intensity: the group's stopped children stay down
+    # until the cool-down ends; /up answers 503 meanwhile.
+    def fail_group(g, last, now)
+      g.failed = true
+      g.failures += 1
+      g.retry_at = now + g.cooldown_ms
+      g.reason = "#{g.restart_log.size} restarts within #{g.within_ms / 1000}s (limit #{g.max_restarts}); last: #{last}"
+      g.pending = false
+      g.members.each do |m|
+        if m.pid == 0 && (m.state == Supervision::S_BACKOFF || m.state == Supervision::S_WAITING)
+          m.state = Supervision::S_HELD
+        end
+        m.in_batch = false
+      end
+      Logging.write(Logging::ERROR, "supervision: group #{g.name} FAILED: #{g.reason}. Its stopped children stay down for " \
+                                    "#{g.cooldown_ms / 1000}s, then the group is retried; the health check answers 503 meanwhile")
+      if $rusp_telemetry
+        Telemetry.emit("rusp.supervisor.group_failed", { "restarts" => g.restart_log.size.to_f, "within" => (g.within_ms / 1000).to_f,
+                                                         "cooldown" => (g.cooldown_ms / 1000).to_f },
+                       { "group" => g.name, "reason" => g.reason })
+      end
+      @dirty = true
+    end
+
+    # The cool-down is over: a fresh count, and the held children start
+    # again, in order.
+    def retry_group(g, now)
+      g.failed = false
+      g.restart_log.clear
+      held = 0
+      g.members.each { |m| held += 1 if m.state == Supervision::S_HELD }
+      Logging.write(Logging::WARN, "supervision: group #{g.name}: cool-down over; restarting #{held} held child(ren)")
+      if $rusp_telemetry
+        Telemetry.emit("rusp.supervisor.group_retry", { "held" => held.to_f }, { "group" => g.name, "reason" => g.reason })
+      end
+      g.reason = ""
+      g.members.each { |m| start_child(m, now) if m.state == Supervision::S_HELD }
+      @dirty = true
+    end
+
+    def emit_exit(s, g, action, now)
+      return unless $rusp_telemetry
+      Telemetry.emit("rusp.supervisor.exit", { "uptime" => (now - s.started_ms).to_f, "restarts" => s.restarts.to_f },
+                     { "child" => s.id, "group" => g.name, "reason" => s.exit_reason, "action" => action })
+    end
+
+    # Every turn of the loop: kill deadlines, heartbeats, due restarts,
+    # batches (rest_for_one, one_for_all), cool-downs.
+    def tree_tick(now)
+      @specs.each_value do |s|
+        next if s.pid == 0
+        if s.kill_at > 0 && now >= s.kill_at
+          kill9(s.pid)
+          s.kill_at = 0
+          Rusp.log("#{s.label} (pid #{s.pid}) did not stop within #{s.shutdown_ms}ms; killed")
+        elsif s.heartbeat_ms > 0 && s.stop_reason == Supervision::STOP_NONE && !@shutdown
+          age = SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat)
+          age = now - s.started_ms if age < 0 # (none yet: counted from its start)
+          if age > s.heartbeat_ms
+            Logging.write(Logging::WARN, "#{s.label} (pid #{s.pid}): no heartbeat for #{age / 1000}s (timeout #{s.heartbeat_ms / 1000}s); restarting it")
+            stop_child(s, Supervision::STOP_HEARTBEAT, now)
+          end
+        end
+      end
+      return if @shutdown
+      @groups.each { |g| group_tick(g, now) }
+    end
+
+    def group_tick(g, now)
+      if g.failed
+        retry_group(g, now) if now >= g.retry_at
+        return
+      end
+      if g.pending
+        # the batch's running members stop one at a time, last first
+        i = g.members.size - 1
+        while i >= 0
+          m = g.members[i]
+          if m.in_batch && m.pid != 0
+            stop_child(m, Supervision::STOP_STRATEGY, now) if m.state != Supervision::S_STOPPING
+            return
+          end
+          i -= 1
+        end
+        return if now < g.batch_at
+        g.pending = false
+        g.members.each do |m|
+          next unless m.in_batch
+          m.in_batch = false
+          if m.restart == Supervision::TEMPORARY && m.state == Supervision::S_WAITING
+            m.state = Supervision::S_EXITED
+          else
+            start_child(m, now)
+          end
+        end
+        return
+      end
+      g.members.each do |m|
+        start_child(m, now) if m.state == Supervision::S_BACKOFF && m.pid == 0 && now >= m.restart_at
+      end
+    end
+
+    # SIGTERM/SIGINT: children stop in the reverse of the tree's order, one
+    # step at a time (all the workers are one step); a step's children
+    # that outlive their shutdown timeout are killed.
+    def begin_shutdown
+      @shutdown = true
+      @stop_i = 0
+      @step_sent = false
+      @specs.each_value do |s|
+        s.in_batch = false
+        s.state = Supervision::S_STOPPED if s.pid == 0
+      end
+      @groups.each { |g| g.pending = false }
+      @dirty = true
+    end
+
+    def shutdown_tick(now)
+      while @stop_i < @stop_order.size
+        j = @stop_i + 1
+        if @stop_order[@stop_i].kind == Supervision::WORKER
+          j += 1 while j < @stop_order.size && @stop_order[j].kind == Supervision::WORKER
+        end
+        unless @step_sent
+          first = @stop_order[@stop_i]
+          if @stop_i == 0 || @stop_order[@stop_i - 1].gi != first.gi
+            Rusp.log("shutdown: stopping group #{@groups[first.gi].name}")
+          end
+          k = @stop_i
+          while k < j
+            s = @stop_order[k]
+            stop_child(s, Supervision::STOP_SHUTDOWN, now) if s.pid != 0
+            s.state = Supervision::S_STOPPED if s.pid == 0
+            k += 1
+          end
+          @step_sent = true
+        end
+        k = @stop_i
+        while k < j
+          return if @stop_order[k].pid != 0
+          k += 1
+        end
+        @stop_i = j
+        @step_sent = false
+      end
+    end
+
+    # Whether on-demand placement may fork this worker slot (not while it
+    # waits out a backoff or its group is failed).
+    def slot_free?(j)
+      s = @specs[j]
+      s.nil? || s.state == Supervision::S_IDLE
+    end
+
+    # The state for /up, the dashboard and `bin/<app> supervisor`: into the
+    # shared mapping and tmp/supervisor.txt, when something changed (and
+    # once a second while children report heartbeats).
+    def publish(now)
+      return unless @dirty || (@heartbeats && now - @published_ms >= 1000)
+      @dirty = false
+      @published_ms = now
+      wall = Supervision.wall_ms
+      me = Native.rusp_getpid
+      t = +"M\t#{me}\t#{@cfg.port}\t#{@started_wall}\t#{wall}\n"
+      failed = 0
+      reason = +""
+      @groups.each do |g|
+        retry_wall = g.failed ? wall + g.retry_at - now : 0
+        t << "G\t#{g.name}\t#{Supervision::STRATEGIES[g.strategy]}\t#{g.max_restarts}\t#{g.within_ms / 1000}\t#{g.cooldown_ms / 1000}\t" \
+             "#{g.failed ? "failed" : "running"}\t#{g.recent(now)}\t#{retry_wall}\t#{tsv(g.reason)}\n"
+        if g.failed
+          failed += 1
+          reason << "; " unless reason.empty?
+          reason << "group #{g.name} failed: #{g.reason}"
+        end
+        g.members.each do |s|
+          age = s.heartbeat_ms > 0 && s.pid != 0 ? SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) : -1
+          pid = s.kind == Supervision::TASK && s.state == Supervision::S_RUNNING ? me : s.pid
+          t << "C\t#{g.name}\t#{s.id}\t#{Supervision::KINDS[s.kind]}\t#{Supervision::POLICIES[s.restart]}\t#{s.shutdown_ms}\t" \
+               "#{Supervision::STATES[s.state]}\t#{pid}\t#{s.started_wall}\t#{s.restarts}\t#{tsv(s.exit_reason)}\t#{s.exited_wall}\t" \
+               "#{s.heartbeat_ms}\t#{age >= 0 ? wall - age : 0}\n"
+        end
+      end
+      SupervisionNative.rusp_sv_publish($rusp_sv_base, t, t.bytesize, reason, reason.bytesize, failed)
+      write_status(t)
+    end
+
+    def tsv(s)
+      s.tr("\t\n", "  ")
+    end
+
+    def write_status(t)
+      path = @status_path
+      return if path.empty?
+      begin
+        dir = File.dirname(path)
+        Dir.mkdir(dir) if !dir.empty? && dir != "." && !Dir.exist?(dir)
+        tmp = "#{path}.#{Native.rusp_getpid}"
+        File.write(tmp, t)
+        File.rename(tmp, path)
+        @status_failed = false
+      rescue StandardError => e
+        Rusp.log("supervision: cannot write #{path} (#{e.message}); `supervisor` will not see this server") unless @status_failed
+        @status_failed = true
+      end
+    end
 
     # Zero-downtime reload (SIGHUP): replace this process's program with
     # the binary now at $0 (deploy by moving the new build into place
@@ -2506,9 +2942,62 @@ module Rusp
         @slot_pid[idx] = pid
         @grown_at = @starts[idx] # (on_demand_tick: give it a moment to join the board)
       end
+      started(idx, pid)
       Rusp.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})") unless @on_demand && idx >= @cfg.min_workers && idx != JOBS_IDX
     end
 
+    # An app child (Rusp.supervise) or the checkpointer in its own process:
+    # forked from the master with the app loaded, serving no HTTP.
+    def spawn_service(s)
+      lfd = @lfd
+      kind = s.kind
+      app = s.app
+      beat = s.beat
+      hub = s.hub_slot
+      restarts = s.restarts
+      Rusp.before_fork
+      SupervisionNative.rusp_sv_beat_reset($rusp_sv_base, beat) if beat >= 0
+      pid = Process.fork do
+        $rusp_hub_slot = hub # its own producer slot: Rusp.broadcast reaches the workers
+        $rusp_hub_fd = -1
+        $rusp_telemetry = false # (telemetry has a slot per worker and the job runner only)
+        $rusp_sv_beat = beat
+        Rusp.install_signal_handlers
+        Native.rusp_close(lfd)
+        $rusp_extra_lfds.each { |fd| Native.rusp_close(fd) }
+        code = 0
+        if kind == Supervision::CHECKPOINTER
+          Rusp.run_checkpointer
+        else
+          sp = Rusp::SUPERVISED[app]
+          begin
+            sp.block.call(SupervisedChild.new(sp.name, beat, restarts))
+          rescue => e
+            Rusp.log_error(e, "supervised child #{sp.name}")
+            code = 1
+          end
+        end
+        Rusp.child_exiting
+        exit!(code)
+      end
+      @children[pid] = s.idx
+      @starts[s.idx] = Native.rusp_now_ms
+      started(s.idx, pid)
+      Rusp.log("#{s.label} booted (pid #{pid})")
+    end
+
+    def started(idx, pid)
+      s = @specs[idx]
+      return if s.nil?
+      s.pid = pid
+      s.state = Supervision::S_RUNNING
+      s.started_ms = @starts[idx].to_i
+      s.started_wall = Supervision.wall_ms
+      s.stop_reason = Supervision::STOP_NONE
+      s.kill_at = 0
+      s.in_batch = false
+      @dirty = true
+    end
     # ---- On-demand workers (Config#min_workers) ----
     #
     # Every 50 ms, from the elastic board (elastic.rb): fork workers when
@@ -2536,8 +3025,9 @@ module Rusp
           elsif ElasticNative.rusp_el_accepting(base, j) == 1
             blocked += 1
           end
-        elsif ElasticNative.rusp_el_inbox(base, j) >= 0 && Memory.rusp_fd_wait(ElasticNative.rusp_el_inbox(base, j), 0) == 1
+        elsif slot_free?(j) && !@web.failed && ElasticNative.rusp_el_inbox(base, j) >= 0 && Memory.rusp_fd_wait(ElasticNative.rusp_el_inbox(base, j), 0) == 1
           # Connections passed to a worker that stopped before reading them.
+          # (One waiting out its backoff reads them when it restarts.)
           spawn(j)
           return
         end
@@ -2562,7 +3052,8 @@ module Rusp
       @stuck_checks = avail == 0 && blocked > 0 ? @stuck_checks + 1 : 0
       # A worker forked a moment ago may not be on the board yet.
       settling = now < @grown_at + 300
-      return if live >= n || settling
+      # (no forks for load while the web group is failed: its crash loop is held)
+      return if live >= n || settling || @web.failed
       want = ElasticNative.rusp_el_want(base)
       if want > live
         # The elastic controller's next target (a probe): forked now, so
@@ -2589,7 +3080,7 @@ module Rusp
     def on_demand_wait
       live = 0
       @slot_pid.each { |p| live += 1 if p != 0 }
-      if live > 0
+      if live > 0 || @web.failed || !slot_free?(0)
         sleep 0.05
       elsif Memory.rusp_fd_wait(@lfd, 50) == 1
         spawn(0)
@@ -2603,7 +3094,7 @@ module Rusp
       added = 0
       j = 0
       while j < n && live + added < want
-        if @slot_pid[j] == 0
+        if @slot_pid[j] == 0 && slot_free?(j)
           spawn(j)
           added += 1
         end
@@ -2637,6 +3128,12 @@ module Rusp
 
     def signal(pid)
       Process.kill("TERM", pid)
+    rescue StandardError
+      nil
+    end
+
+    def kill9(pid)
+      Process.kill("KILL", pid)
     rescue StandardError
       nil
     end

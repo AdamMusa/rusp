@@ -1,0 +1,318 @@
+# The supervision tree (lib/rusp/server/supervision.rb, Supervisor in
+# lib/rusp/server/server.rb), black-box against test/fixtures/supervision,
+# whose app children are chosen by SV_SET (its config/initializers):
+#   * workers killed with SIGKILL and SIGSEGV are restarted, one at a time;
+#   * restart policies: permanent, transient (abnormal exits only), temporary;
+#   * strategies: rest_for_one restarts the later siblings, one_for_all all;
+#   * restart intensity: past it the group is failed, /up answers 503 with
+#     the reason, a telemetry handler hears it, and the group is retried
+#     after its cool-down;
+#   * heartbeats: a child that stops calling alive! is restarted;
+#   * shutdown: groups stop in reverse order, children in reverse order,
+#     and a child that ignores SIGTERM is killed at its timeout;
+#   * `bin/<app> supervisor` and the dashboard's supervision page;
+#   * the WAL checkpointer in its own process (RUSP_CHECKPOINTER=process).
+#   RUSP_TEST_PORT=8600 ruby test/supervision_feature_test.rb [test/fixtures/supervision/bin/supervision]
+require "minitest/autorun"
+require "socket"
+require "timeout"
+require "tmpdir"
+require "fileutils"
+require "net/http"
+require "open3"
+
+ROOT = File.expand_path("..", __dir__)
+APP_DIR = File.join(ROOT, "test/fixtures/supervision")
+GIVEN = ARGV.first && !ARGV.first.start_with?("-") ? ARGV.shift : nil
+BIN = File.expand_path(GIVEN || File.join(APP_DIR, "bin/supervision"))
+
+def fixture_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,js,css}")) +
+         [File.join(ROOT, "bin/rusp")]
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+if GIVEN.nil? && fixture_stale?
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/rusp" unless ok
+  end
+  abort "rusp build failed" unless system(rusp, "build", chdir: APP_DIR, out: File::NULL)
+end
+
+BASE = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
+TOP = Dir.mktmpdir("rusp-supervision")
+Minitest.after_run { FileUtils.rm_rf(TOP) }
+
+class SupervisionTest < Minitest::Test
+  def setup
+    @servers = []
+  end
+
+  def teardown
+    @servers.each do |pid|
+      Process.kill("TERM", pid) rescue nil
+      begin
+        Timeout.timeout(20) { Process.wait(pid) }
+      rescue StandardError
+        Process.kill("KILL", pid) rescue nil
+      end
+    end
+  end
+
+  # Starts the fixture in a directory of its own; answers [pid, dir, port].
+  def start(name, port, env = {})
+    dir = File.join(TOP, name)
+    FileUtils.mkdir_p(dir)
+    log = File.join(dir, "server.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "DATABASE_PATH" => File.join(dir, "sv.sqlite3"), "RUSP_ENV" => "production",
+                          "SECRET_KEY_BASE" => "v" * 64, "RUSP_WORKERS" => "2", "SV_DIR" => dir }.merge(env),
+                        [BIN, BIN], out: log, err: log, chdir: dir)
+    @servers << pid
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    wait_for(dir, "the tree published") { File.exist?(File.join(dir, "tmp/supervisor.txt")) }
+    [pid, dir, port]
+  end
+
+  def log(dir)
+    File.read(File.join(dir, "server.log"))
+  end
+
+  def wait_for(dir, what, secs = 15)
+    Timeout.timeout(secs) { sleep 0.05 until yield }
+  rescue Timeout::Error
+    flunk "timed out waiting for #{what}; log:\n#{dir ? log(dir) : ""}"
+  end
+
+  # The published children: id -> {state:, pid:, restarts:, kind:, last:}.
+  def tree(dir)
+    out = {}
+    File.read(File.join(dir, "tmp/supervisor.txt")).each_line do |l|
+      f = l.chomp.split("\t", -1)
+      next unless f[0] == "C"
+      out[f[2]] = { group: f[1], kind: f[3], policy: f[4], state: f[6], pid: f[7].to_i, restarts: f[9].to_i, last: f[10] }
+    end
+    out
+  end
+
+  def group(dir, name)
+    File.read(File.join(dir, "tmp/supervisor.txt")).each_line do |l|
+      f = l.chomp.split("\t", -1)
+      return { strategy: f[2], status: f[6], reason: f[9] } if f[0] == "G" && f[1] == name
+    end
+    nil
+  end
+
+  def get(port, path, user = nil, pass = nil)
+    Net::HTTP.start("127.0.0.1", port) do |h|
+      r = Net::HTTP::Get.new(path)
+      r.basic_auth(user, pass) if user
+      h.request(r)
+    end
+  end
+
+  def running(dir, id)
+    c = tree(dir)[id]
+    c && c[:state] == "running" && c[:pid] > 0 ? c[:pid] : nil
+  end
+
+  def test_workers_killed_with_sigkill_and_sigsegv_are_restarted
+    _pid, dir, port = start("workers", BASE)
+    w0 = running(dir, "worker.0")
+    w1 = running(dir, "worker.1")
+    refute_nil w0
+    refute_nil w1
+    Process.kill("KILL", w0)
+    wait_for(dir, "worker 0 back") { (p = running(dir, "worker.0")) && p != w0 }
+    assert_match(/worker 0 \(pid #{w0}\) exited \(signal 9\); restarting in \d+ms/, log(dir))
+    assert_equal w1, running(dir, "worker.1"), "one_for_one: worker 1 untouched"
+    Process.kill("SEGV", w1)
+    wait_for(dir, "worker 1 back") { (p = running(dir, "worker.1")) && p != w1 }
+    assert_match(/worker 1 \(pid #{w1}\) exited \(signal 11\); restarting/, log(dir))
+    t = tree(dir)
+    assert_equal 1, t["worker.0"][:restarts]
+    assert_equal 1, t["worker.1"][:restarts]
+    assert_equal "signal 11", t["worker.1"][:last]
+    5.times { assert_equal "200", get(port, "/pid").code }
+    assert_equal "200", get(port, "/up").code
+    assert_equal "running", group(dir, "web")[:status]
+  end
+
+  def test_restart_policies
+    _pid, dir, = start("policy", BASE + 1, "SV_SET" => "policy")
+    keeper = running(dir, "keeper")
+    once = running(dir, "once")
+    oneshot = running(dir, "oneshot")
+    [keeper, once, oneshot].each { |p| refute_nil p }
+    assert_equal "permanent", tree(dir)["keeper"][:policy]
+    assert_equal "services", tree(dir)["keeper"][:group]
+    # permanent: restarted after any exit
+    Process.kill("KILL", keeper)
+    wait_for(dir, "keeper back") { (p = running(dir, "keeper")) && p != keeper }
+    # temporary: never restarted
+    Process.kill("KILL", oneshot)
+    wait_for(dir, "oneshot exited") { tree(dir)["oneshot"][:state] == "exited" }
+    assert_match(/oneshot \(pid #{oneshot}\) exited \(signal 9\); not restarted \(temporary\)/, log(dir))
+    # transient: restarted after an abnormal exit...
+    Process.kill("SEGV", once)
+    wait_for(dir, "once back") { (p = running(dir, "once")) && p != once }
+    # ...not after a normal one
+    once2 = running(dir, "once")
+    FileUtils.touch(File.join(dir, "transient.done"))
+    wait_for(dir, "once done") { tree(dir)["once"][:state] == "exited" }
+    assert_match(/once \(pid #{once2}\) exited \(status 0\); not restarted \(transient\)/, log(dir))
+    sleep 0.5
+    assert_equal "exited", tree(dir)["oneshot"][:state]
+    assert_equal "exited", tree(dir)["once"][:state]
+    refute_nil running(dir, "keeper")
+  end
+
+  def test_rest_for_one_and_one_for_all
+    _pid, dir, = start("strategy", BASE + 2, "SV_SET" => "strategy")
+    assert_equal "rest_for_one", group(dir, "chain")[:strategy]
+    before = %w[conn bridge consumer mesh_a mesh_b].to_h { |c| [c, running(dir, c)] }
+    before.each { |c, p| refute_nil p, c }
+    Process.kill("KILL", before["bridge"])
+    wait_for(dir, "chain restarted") do
+      %w[bridge consumer].all? { |c| (p = running(dir, c)) && p != before[c] }
+    end
+    assert_equal before["conn"], running(dir, "conn"), "rest_for_one: the earlier sibling keeps running"
+    assert_equal before["mesh_a"], running(dir, "mesh_a"), "other groups untouched"
+    # the sibling was stopped (SIGTERM, a clean exit), not crashed
+    assert_match(/status 0/, tree(dir)["consumer"][:last])
+    Process.kill("KILL", before["mesh_b"])
+    wait_for(dir, "mesh restarted") do
+      %w[mesh_a mesh_b].all? { |c| (p = running(dir, c)) && p != before[c] }
+    end
+    assert_equal before["conn"], running(dir, "conn")
+    t = tree(dir)
+    assert_equal 1, t["mesh_a"][:restarts]
+    assert_equal 0, t["conn"][:restarts]
+  end
+
+  def test_restart_intensity_fails_the_group_then_retries_it
+    _pid, dir, port = start("crashy", BASE + 3, "SV_SET" => "crashy", "RUSP_WORKERS" => "1")
+    # (the crash flag is set after boot: the child dies at once on every restart)
+    pid = running(dir, "crasher")
+    refute_nil pid
+    FileUtils.touch(File.join(dir, "crash"))
+    Process.kill("KILL", pid)
+    wait_for(dir, "the group failed", 20) { group(dir, "flaky")[:status] == "failed" }
+    l = log(dir)
+    assert_match(/supervision: group flaky FAILED: 4 restarts within 30s \(limit 3\)/, l)
+    assert_match(/telemetry: group flaky failed after 4 restarts/, l)
+    assert_equal "held", tree(dir)["crasher"][:state]
+    r = get(port, "/up")
+    assert_equal "503", r.code
+    assert_match(/group flaky failed: 4 restarts within 30s/, r.body)
+    assert_equal "200", get(port, "/pid").code, "the web group keeps serving"
+    out, st = Open3.capture2e({ "PORT" => port.to_s }, BIN, "supervisor", chdir: dir)
+    assert_equal 2, st.exitstatus, out
+    assert_match(/flaky \(one_for_one; 3 in 30s, cool-down 2s\): FAILED/, out)
+    # The cool-down retries it (still crashing: failed again) ...
+    wait_for(dir, "a retry") { log(dir).include?("group flaky: cool-down over") }
+    assert_match(/telemetry: group flaky retried/, log(dir))
+    # ... and once the cause is gone, the next retry sticks.
+    File.delete(File.join(dir, "crash"))
+    wait_for(dir, "recovered", 20) { group(dir, "flaky")[:status] == "running" && running(dir, "crasher") }
+    sleep 0.3
+    assert_equal "running", group(dir, "flaky")[:status]
+    assert_equal "200", get(port, "/up").code
+  end
+
+  def test_a_child_without_heartbeat_is_restarted
+    _pid, dir, = start("heartbeat", BASE + 4, "SV_SET" => "heartbeat")
+    pid = running(dir, "beater")
+    refute_nil pid
+    sleep 1.5
+    assert_equal pid, running(dir, "beater"), "beating: left alone"
+    FileUtils.touch(File.join(dir, "hang"))
+    wait_for(dir, "restarted") { (p = running(dir, "beater")) && p != pid }
+    assert_match(/beater \(pid #{pid}\): no heartbeat for 1s \(timeout 1s\); restarting it/, log(dir))
+    assert_match(/no heartbeat for 1s/, tree(dir)["beater"][:last])
+    File.delete(File.join(dir, "hang"))
+    pid2 = running(dir, "beater")
+    sleep 1.5
+    assert_equal pid2, running(dir, "beater")
+  end
+
+  def test_shutdown_stops_in_reverse_order_and_kills_at_the_timeout
+    pid, dir, = start("shutdown", BASE + 5, "SV_SET" => "shutdown")
+    stubborn = running(dir, "stubborn")
+    refute_nil stubborn
+    t0 = Time.now
+    Process.kill("TERM", pid)
+    Timeout.timeout(20) { Process.wait(pid) }
+    @servers.delete(pid)
+    took = Time.now - t0
+    l = log(dir)
+    assert_match(/stubborn \(pid #{stubborn}\) did not stop within 1000ms; killed/, l)
+    web = l.index("shutdown: stopping group web")
+    ordered = l.index("shutdown: stopping group ordered")
+    system_g = l.index("shutdown: stopping group system")
+    refute_nil web
+    refute_nil ordered
+    refute_nil system_g
+    assert_operator web, :<, ordered, "workers drain before the services stop"
+    assert_operator ordered, :<, system_g
+    killed = l.index("did not stop within 1000ms")
+    second = l.index("second_up: stopped")
+    first = l.index("first_up: stopped")
+    refute_nil second
+    refute_nil first
+    assert_operator killed, :<, second, "the last child of the group stops first"
+    assert_operator second, :<, first
+    assert_operator took, :<, 10
+    assert_match(/all workers stopped/, l)
+    assert_match(/shut down cleanly/, l)
+    refute File.exist?(File.join(dir, "tmp/supervisor.txt")), "the state file goes with the server"
+  end
+
+  def test_supervisor_command_and_dashboard_page
+    _pid, dir, port = start("command", BASE + 6, "SV_SET" => "policy")
+    out, st = Open3.capture2e(BIN, "supervisor", chdir: dir)
+    assert_equal 0, st.exitstatus, out
+    assert_match(/Supervision tree: master pid \d+, port #{port}/, out)
+    assert_match(/system \(one_for_one; 5 in 10s, cool-down 10s\): running/, out)
+    assert_match(/^  checkpointer +task +running/, out)
+    assert_match(/services \(one_for_one; 5 in 10s, cool-down 10s\): running/, out)
+    assert_match(/^  keeper +service +running +\d+ /, out)
+    assert_match(/^  once +service +running .* transient/, out)
+    assert_match(/web \(one_for_one; 5 in 10s, cool-down 10s\): running/, out)
+    assert_match(/^  worker\.1 +worker +running/, out)
+    # groups in tree order
+    assert_operator out.index("system ("), :<, out.index("services (")
+    assert_operator out.index("services ("), :<, out.index("web (")
+    r = get(port, "/rusp/dashboard/supervision", "admin", "sv-dashboard-pw")
+    assert_equal "200", r.code
+    assert_includes r.body, "<h1>Supervision</h1>"
+    assert_includes r.body, "keeper"
+    assert_includes r.body, "worker.0"
+    assert_equal "401", get(port, "/rusp/dashboard/supervision").code
+    # no server: the command says so
+    out2, st2 = Open3.capture2e({ "RUSP_SUPERVISOR_FILE" => File.join(dir, "nope.txt") }, BIN, "supervisor", chdir: dir)
+    assert_equal 1, st2.exitstatus
+    assert_match(/no supervision state/, out2)
+  end
+
+  def test_checkpointer_in_its_own_process
+    _pid, dir, port = start("checkpointer", BASE + 7, "RUSP_CHECKPOINTER" => "process")
+    c = tree(dir)["checkpointer"]
+    assert_equal "process", c[:kind]
+    pid = running(dir, "checkpointer")
+    refute_nil pid
+    Process.kill("KILL", pid)
+    wait_for(dir, "checkpointer back") { (p = running(dir, "checkpointer")) && p != pid }
+    assert_equal "200", get(port, "/items").code
+  end
+end

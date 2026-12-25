@@ -201,6 +201,18 @@ module Rusp
     nil
   end
 
+  # The WAL checkpointer (rusp/record redefines these for a writable
+  # SQLite database): whether the supervision tree has one, and its loop
+  # when it runs as a process of its own (RUSP_CHECKPOINTER=process; by
+  # default master_tick does the work inside the master).
+  def self.checkpointer?
+    false
+  end
+
+  def self.run_checkpointer
+    nil
+  end
+
   # Around each controller action (Controller#rusp_process): rusp/record
   # gives a GET's reads one SQLite read transaction.
   def self.request_begin(get)
@@ -296,6 +308,7 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
     APP.log_requests = dev || ENV["RUSP_LOG"] == "1"
     APP.show_exceptions = dev
@@ -368,6 +381,7 @@ module Rusp
     install_signal_handlers
     if cfg.workers <= 0
       boot_log(cfg)
+      log("#{SUPERVISED.size} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") unless SUPERVISED.empty?
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run

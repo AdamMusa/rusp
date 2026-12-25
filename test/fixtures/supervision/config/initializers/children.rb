@@ -1,0 +1,77 @@
+# App children for the supervision test, by SV_SET (a comma-separated list).
+# Each logs what it does; flag files in SV_DIR steer them.
+SV_SET = ENV["SV_SET"].to_s.split(",")
+SV_DIR = ENV["SV_DIR"].to_s
+
+def sv_flag?(name)
+  File.exist?(File.join(SV_DIR, name))
+end
+
+if SV_SET.include?("policy")
+  Rusp.supervise :keeper, restart: :permanent do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  # Returns (status 0) once SV_DIR/transient.done exists: not restarted.
+  Rusp.supervise :once, restart: :transient do |child|
+    child.sleep_for(0.1) until child.stopping? || sv_flag?("transient.done")
+  end
+  Rusp.supervise :oneshot, restart: :temporary do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+end
+
+if SV_SET.include?("strategy")
+  Rusp.supervision_group :chain, strategy: :rest_for_one
+  Rusp.supervise :conn, group: :chain do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervise :bridge, group: :chain do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervise :consumer, group: :chain do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervision_group :mesh, strategy: :one_for_all
+  Rusp.supervise :mesh_a, group: :mesh do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervise :mesh_b, group: :mesh do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+end
+
+if SV_SET.include?("crashy")
+  Rusp.supervision_group :flaky, max_restarts: 3, within: 30, cooldown: 2
+  # Exits with status 1 at once while SV_DIR/crash exists.
+  Rusp.supervise :crasher, group: :flaky do |child|
+    raise "crasher: told to crash" if sv_flag?("crash")
+    child.sleep_for(0.2) until child.stopping?
+  end
+end
+
+if SV_SET.include?("heartbeat")
+  # Stops beating while SV_DIR/hang exists.
+  Rusp.supervise :beater, heartbeat: 1, shutdown: 1 do |child|
+    until child.stopping?
+      child.alive! unless sv_flag?("hang")
+      child.sleep_for(0.1)
+    end
+  end
+end
+
+if SV_SET.include?("shutdown")
+  Rusp.supervise :first_up, group: :ordered do |child|
+    child.sleep_for(0.1) until child.stopping?
+    child.log("stopped")
+  end
+  Rusp.supervise :second_up, group: :ordered do |child|
+    child.sleep_for(0.1) until child.stopping?
+    child.log("stopped")
+  end
+  # Ignores SIGTERM: killed after its 1 s shutdown timeout.
+  Rusp.supervise :stubborn, shutdown: 1, group: :ordered do |child|
+    while true
+      sleep 0.1
+    end
+  end
+end

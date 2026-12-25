@@ -43,7 +43,7 @@ module Rusp
   module Dashboard
     PAGES = [["home", "Home"], ["metrics", "Metrics"], ["requests", "Requests"], ["traces", "Traces"],
              ["database", "Database"], ["websockets", "WebSockets"], ["cache", "Cache"], ["logs", "Logs"],
-             ["errors", "Errors"], ["jobs", "Jobs"]]
+             ["errors", "Errors"], ["jobs", "Jobs"], ["supervision", "Supervision"]]
     BASE = "/rusp/dashboard"
     CABLE = "/rusp/dashboard/cable"
     WINDOWS = [[300, "5 min"], [900, "15 min"], [3600, "1 hour"], [86_400, "24 hours"]]
@@ -369,6 +369,7 @@ module Rusp
              when "logs" then page_logs(o)
              when "errors" then page_errors(o)
              when "jobs" then o["job"].to_s.empty? ? Dashboard.page_jobs(o) : Dashboard.page_job(o)
+             when "supervision" then page_supervision(o)
              else page_home(o)
              end
       "<span class=\"clock\">#{h(Time.now.strftime("%H:%M:%S"))}</span>" + body
@@ -692,6 +693,52 @@ module Rusp
       out << "</div>"
       out << series_charts(TelemetryReport.series(1, 300), 1, ["cache"])
       out << "<p class=\"muted\">Counted at <code>Rusp.cache.fetch</code>; each hit or miss also appears as a span in the request's trace.</p>"
+      out
+    end
+
+    # The supervision tree (lib/rusp/server/supervision.rb), as the master
+    # last published it: groups with their strategy, restart intensity and
+    # status, and each child's state, pid, uptime, restarts and last exit.
+    # `bin/<app> supervisor` prints the same rows.
+    def self.page_supervision(o)
+      recs = Supervision.live_records
+      now = Supervision.wall_ms
+      out = +"<h1>Supervision</h1>"
+      m = recs.find { |r| Supervision.field(r, 0) == "M" }
+      if m.nil?
+        return out + "<p class=\"muted\">No supervision tree: this server runs without a master (RUSP_WORKERS=0).</p>"
+      end
+      rows = Supervision.rows(recs, now)
+      failed = rows.count { |r| r[0] == "group" && r[3] == "FAILED" }
+      children = rows.count { |r| r[0] == "child" }
+      running = rows.count { |r| r[0] == "child" && r[3] == "running" }
+      restarts = 0
+      rows.each { |r| restarts += r[6].to_i if r[0] == "child" }
+      out << "<div class=\"cards\">"
+      out << card("Master PID", Supervision.field(m, 1))
+      out << card("Up", Supervision.span(now - Supervision.int(m, 3)))
+      out << card("Children running", "#{running} of #{children}")
+      out << card("Restarts", num(restarts))
+      out << card("Groups failed", failed.to_s)
+      out << "</div>"
+      out << "<table><tr><th>Child</th><th>Kind</th><th>State</th><th class=\"n\">PID</th><th class=\"n\">Up</th>" \
+             "<th class=\"n\">Restarts</th><th>Policy</th><th class=\"n\">Shutdown</th><th>Heartbeat</th><th>Last exit</th></tr>"
+      rows.each do |r|
+        if r[0] == "group"
+          bad = r[3] == "FAILED"
+          out << "<tr><th colspan=\"10\">#{h(r[1])} <span class=\"muted\">#{h(r[2])}; at most #{h(r[4])}; " \
+                 "#{h(r[5])} restart(s) in the window</span> <span class=\"pill #{bad ? "bad" : "ok"}\">#{h(r[3])}</span>" \
+                 "#{bad ? " <span class=\"bad\">retry in #{h(r[6])}: #{h(r[7])}</span>" : ""}</th></tr>"
+        else
+          st = r[3]
+          cls = st == "running" ? "ok" : st == "held" || st == "restarting" ? "bad" : st == "stopping" ? "warn" : "muted"
+          out << "<tr><td>#{h(r[1])}</td><td>#{h(r[2])}</td><td class=\"#{cls}\">#{h(st)}</td><td class=\"n\">#{h(r[4])}</td>" \
+                 "<td class=\"n\">#{h(r[5])}</td><td class=\"n\">#{h(r[6])}</td><td>#{h(r[7])}</td><td class=\"n\">#{h(r[8])}</td>" \
+                 "<td>#{h(r[9])}</td><td>#{h(r[10])}</td></tr>"
+        end
+      end
+      out << "</table><p class=\"muted\">Groups start in this order and stop in reverse; workers are placed by the elastic " \
+             "controller (idle: not needed by the load). Published by the master on every change.</p>"
       out
     end
 
