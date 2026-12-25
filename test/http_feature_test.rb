@@ -24,22 +24,22 @@ BIN = File.expand_path(ARGV.first.to_s.start_with?("-") || ARGV.empty? ? File.jo
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
 if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
   warn "building #{APP_DIR} ..."
-  system(File.join(ROOT, "bin/facet"), "build", chdir: APP_DIR) || abort("build failed")
+  system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR) || abort("build failed")
 end
 
-BASE_PORT = (ENV["FACET_TEST_PORT"] || (8200 + rand(60))).to_i
+BASE_PORT = (ENV["RUSP_TEST_PORT"] || (8200 + rand(60))).to_i
 PORT = BASE_PORT
 MOCK_PORT = BASE_PORT + 5
-DIR = Dir.mktmpdir("facet-files")
+DIR = Dir.mktmpdir("rusp-files")
 LOG = File.join(DIR, "server.log")
 SECRET = "n" * 64
 OLD_SECRET = "o" * 64
 ENVS = {
-  "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "test.sqlite3"),
-  "FACET_ENV" => "production", "SECRET_KEY_BASE" => SECRET, "SECRET_KEY_BASE_FALLBACKS" => OLD_SECRET,
-  "FACET_BCRYPT_COST" => "5", "FACET_UPLOAD_MEMORY_BYTES" => "1024", "FACET_MAX_BODY_BYTES" => (2 * 1024 * 1024).to_s,
-  "FACET_MAX_MULTIPART_PARTS" => "40", "TMPDIR" => DIR, "FACET_HOSTS" => "127.0.0.1,localhost,.example.com",
-  "ADMIN_PASSWORD" => "s3cret", "FACET_STORAGE_PATH" => File.join(DIR, "storage")
+  "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "test.sqlite3"),
+  "RUSP_ENV" => "production", "SECRET_KEY_BASE" => SECRET, "SECRET_KEY_BASE_FALLBACKS" => OLD_SECRET,
+  "RUSP_BCRYPT_COST" => "5", "RUSP_UPLOAD_MEMORY_BYTES" => "1024", "RUSP_MAX_BODY_BYTES" => (2 * 1024 * 1024).to_s,
+  "RUSP_MAX_MULTIPART_PARTS" => "40", "TMPDIR" => DIR, "RUSP_HOSTS" => "127.0.0.1,localhost,.example.com",
+  "ADMIN_PASSWORD" => "s3cret", "RUSP_STORAGE_PATH" => File.join(DIR, "storage")
 }
 MASTER = Process.spawn(ENVS, [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
@@ -92,7 +92,7 @@ Minitest.after_run do
 end
 
 
-# ---- the S3 storage service: a second server with FACET_STORAGE_SERVICE=s3
+# ---- the S3 storage service: a second server with RUSP_STORAGE_SERVICE=s3
 # against a fake S3 in this process, which checks every request's AWS
 # Signature Version 4 (header and presigned query authentication) with
 # OpenSSL.
@@ -233,10 +233,10 @@ Thread.new do
     end
   end
 end
-S3_DIR = Dir.mktmpdir("facet-files-s3")
+S3_DIR = Dir.mktmpdir("rusp-files-s3")
 S3_MASTER = Process.spawn(ENVS.merge("PORT" => S3_APP_PORT.to_s, "DATABASE_PATH" => File.join(S3_DIR, "s3.sqlite3"),
-                                     "FACET_STORAGE_PATH" => File.join(S3_DIR, "storage"), "FACET_STORAGE_SERVICE" => "s3",
-                                     "S3_BUCKET" => "facet-test", "S3_ENDPOINT" => "http://127.0.0.1:#{S3_PORT}",
+                                     "RUSP_STORAGE_PATH" => File.join(S3_DIR, "storage"), "RUSP_STORAGE_SERVICE" => "s3",
+                                     "S3_BUCKET" => "rusp-test", "S3_ENDPOINT" => "http://127.0.0.1:#{S3_PORT}",
                                      "S3_FORCE_PATH_STYLE" => "1", "S3_ACCESS_KEY_ID" => FakeS3::ACCESS,
                                      "S3_SECRET_ACCESS_KEY" => FakeS3::SECRET, "S3_PREFIX" => "app/"),
                           [BIN, BIN], out: File.join(S3_DIR, "server.log"), err: File.join(S3_DIR, "server.log"), chdir: S3_DIR)
@@ -253,11 +253,11 @@ Minitest.after_run do
   Process.wait(S3_MASTER) rescue nil
 end
 
-# HKDF + AES-256-GCM exactly as Facet does it, with OpenSSL: proves the
+# HKDF + AES-256-GCM exactly as Rusp does it, with OpenSSL: proves the
 # framework's own AES-GCM interoperates, and lets tests forge cookies.
-module FacetCrypto
+module RuspCrypto
   def self.key(secret)
-    OpenSSL::KDF.hkdf(secret, salt: "facet key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
+    OpenSSL::KDF.hkdf(secret, salt: "rusp key derivation", info: "authenticated encrypted cookie", length: 32, hash: "SHA256")
   end
 
   def self.encrypt(secret, name, value, exp = 0)
@@ -303,7 +303,7 @@ class Client
   end
 
   # parts: [[name, value]] or [[name, [filename, content_type, bytes]]]
-  def multipart(path, parts, boundary: "----facetTest#{rand(1_000_000)}", headers: {})
+  def multipart(path, parts, boundary: "----ruspTest#{rand(1_000_000)}", headers: {})
     body = +"".b
     parts.each do |name, v|
       body << "--#{boundary}\r\n".b
@@ -377,7 +377,7 @@ def image_dims(b)
   nil
 end
 
-# A PNG as Facet writes it (8-bit RGB or RGBA, not interlaced), decoded in
+# A PNG as Rusp writes it (8-bit RGB or RGBA, not interlaced), decoded in
 # plain Ruby: [width, height, [[r, g, b, a], ...] row by row].
 def png_pixels(b)
   b = b.b
@@ -423,7 +423,7 @@ end
 def near?(want, got, tol) = want.zip(got).all? { |x, y| (x - y).abs <= tol }
 
 # Pixels of any image through ImageMagick, when it is installed (an
-# independent decoder for the JPEG, GIF and WebP that Facet writes).
+# independent decoder for the JPEG, GIF and WebP that Rusp writes).
 def magick_rgba(bytes)
   return nil unless system("command -v magick >/dev/null 2>&1")
   out = IO.popen(["magick", "-", "-depth", "8", "rgba:-"], "r+b", err: File::NULL) do |io|
@@ -440,8 +440,8 @@ def variant_url(blob_url, spec)
   token = blob_url.split("/")[3]
   id = Base64.urlsafe_decode64(token.rpartition("--").first).split("|").first
   payload = "#{id}|#{spec}|#{Time.now.to_i + 600}|inline"
-  key = OpenSSL::KDF.hkdf(SECRET, salt: "facet key derivation", info: "facet storage url", length: 32, hash: "SHA256")
-  "/facet/storage/#{Base64.urlsafe_encode64(payload, padding: false)}--#{OpenSSL::HMAC.hexdigest("SHA256", key, payload)[0, 32]}/v"
+  key = OpenSSL::KDF.hkdf(SECRET, salt: "rusp key derivation", info: "rusp storage url", length: 32, hash: "SHA256")
+  "/rusp/storage/#{Base64.urlsafe_encode64(payload, padding: false)}--#{OpenSSL::HMAC.hexdigest("SHA256", key, payload)[0, 32]}/v"
 end
 
 class HttpFeatureTest < Minitest::Test
@@ -471,7 +471,7 @@ class HttpFeatureTest < Minitest::Test
   # then the form with the signed blob id.
   def direct_upload(c, bytes, filename, ctype, port = PORT)
     tok = c.get("/users/new").body[/<meta name="csrf-token" content="([^"]+)"/, 1]
-    r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
+    r = Net::HTTP::Post.new("/rusp/storage/direct_uploads")
     r["Content-Type"] = "application/json"
     r["Accept"] = "application/json"
     r["X-CSRF-Token"] = tok.to_s
@@ -518,14 +518,14 @@ class HttpFeatureTest < Minitest::Test
 
   def test_direct_upload_needs_csrf_and_sane_fields
     c = Client.new
-    r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
+    r = Net::HTTP::Post.new("/rusp/storage/direct_uploads")
     r["Content-Type"] = "application/json"
     r.body = JSON.generate(blob: { filename: "x", byte_size: 1, checksum: "0" * 64 })
     assert_equal "422", c.req(r).code, "no authenticity token"
     assert_equal "400", direct_upload(c, "x" * 2_000_000, "big.bin", "application/octet-stream").code, "over max_size"
     form = c.get("/users/new").body
-    assert_includes form, %(data-direct-upload-url="/facet/storage/direct_uploads")
-    assert_match %r{<script src="/facet-direct-upload-\h{16}\.js"}, form
+    assert_includes form, %(data-direct-upload-url="/rusp/storage/direct_uploads")
+    assert_match %r{<script src="/rusp-direct-upload-\h{16}\.js"}, form
   end
 
   def test_direct_upload_to_s3_is_a_presigned_put_with_a_checksum
@@ -534,7 +534,7 @@ class HttpFeatureTest < Minitest::Test
     r = direct_upload(c, bytes, "notes.txt", "text/plain")
     assert_equal "201", r.code, r.body
     up = JSON.parse(r.body)["direct_upload"]
-    assert_match %r{\Ahttp://127\.0\.0\.1:#{S3_PORT}/facet-test/app/\h{64}\?.*X-Amz-Signature=}, up["url"]
+    assert_match %r{\Ahttp://127\.0\.0\.1:#{S3_PORT}/rusp-test/app/\h{64}\?.*X-Amz-Signature=}, up["url"]
     u = URI(up["url"])
     send = lambda do |body, headers|
       q = Net::HTTP::Put.new(u.request_uri)
@@ -545,13 +545,13 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "403", send.call(bytes, up["headers"].merge("Content-Type" => "text/html")).code, "the type is signed"
     assert_equal "400", send.call(bytes.reverse, up["headers"]).code, "the checksum is checked"
     assert_equal "200", send.call(bytes, up["headers"]).code
-    assert_equal bytes, FakeS3::OBJECTS["facet-test/app/#{Digest::SHA256.hexdigest(bytes)}"] || FakeS3::OBJECTS.values.find { |v| v == bytes }
+    assert_equal bytes, FakeS3::OBJECTS["rusp-test/app/#{Digest::SHA256.hexdigest(bytes)}"] || FakeS3::OBJECTS.values.find { |v| v == bytes }
   end
 
   def test_multipart_upload_attaches_files
     _c, u = user_with_files
     assert_equal "ann", u["name"]
-    assert_match %r{\A/facet/storage/[^/]+--[0-9a-f]{32}/me\.png\z}, u["avatar"]
+    assert_match %r{\A/rusp/storage/[^/]+--[0-9a-f]{32}/me\.png\z}, u["avatar"]
     assert_equal %w[a.txt b.bin], u["photos"].map { |p| p["filename"] }
     assert_equal 5000, u["photos"][1]["byte_size"]
   end
@@ -576,14 +576,14 @@ class HttpFeatureTest < Minitest::Test
   end
 
   def test_large_upload_goes_through_temp_file_and_is_cleaned_up
-    big = Random.bytes(300_000) # above FACET_UPLOAD_MEMORY_BYTES=1024
+    big = Random.bytes(300_000) # above RUSP_UPLOAD_MEMORY_BYTES=1024
     _c, u = signup("big", files: [["user[avatar]", ["big.bin", "application/octet-stream", big]]])
     r = Client.new.get(u["avatar"])
     assert_equal big, r.body.b
     # Not a type a browser may render inline: always an attachment.
     assert_match(/\Aattachment;/, r["content-disposition"])
     sleep 0.2
-    assert_empty Dir.glob(File.join(DIR, "facet-upload-*")), "upload temp files are deleted after the request"
+    assert_empty Dir.glob(File.join(DIR, "rusp-upload-*")), "upload temp files are deleted after the request"
   end
 
   def test_identical_content_is_stored_once
@@ -600,10 +600,10 @@ class HttpFeatureTest < Minitest::Test
     token = url.split("/")[3]
     payload, _sep, sig = token.rpartition("--")
     forged = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\A\d+/) { |id| (id.to_i + 1).to_s }, padding: false)
-    assert_equal "404", Client.new.get("/facet/storage/#{forged}--#{sig}/x").code
-    assert_equal "404", Client.new.get("/facet/storage/#{payload}--#{"0" * 32}/x").code
+    assert_equal "404", Client.new.get("/rusp/storage/#{forged}--#{sig}/x").code
+    assert_equal "404", Client.new.get("/rusp/storage/#{payload}--#{"0" * 32}/x").code
     expired = Base64.urlsafe_encode64(Base64.urlsafe_decode64(payload).sub(/\|\d+\|/, "|1000|"), padding: false)
-    assert_equal "404", Client.new.get("/facet/storage/#{expired}--#{sig}/x").code
+    assert_equal "404", Client.new.get("/rusp/storage/#{expired}--#{sig}/x").code
     assert_equal "405", Client.new.post(url, {}).code
   end
 
@@ -632,7 +632,7 @@ class HttpFeatureTest < Minitest::Test
     refute_equal "200", v.code
   end
 
-  # Variants are made in the binary (lib/facet/storage/image.rb): every
+  # Variants are made in the binary (lib/rusp/storage/image.rb): every
   # output format, checked by header, by a plain-Ruby PNG decoder and, when
   # installed, by ImageMagick.
   def test_image_variant_output_formats
@@ -708,7 +708,7 @@ class HttpFeatureTest < Minitest::Test
     refute File.exist?(second[0]), "destroying the record purges its files"
   end
 
-  # ---- the S3 service (FACET_STORAGE_SERVICE=s3) ---------------------------------
+  # ---- the S3 service (RUSP_STORAGE_SERVICE=s3) ---------------------------------
 
   def test_s3_service_stores_signs_redirects_and_purges
     c = Client.new(S3_APP_PORT)
@@ -719,7 +719,7 @@ class HttpFeatureTest < Minitest::Test
     c.multipart("/users", parts, headers: { "Accept" => "application/json" })
     assert_equal "201", c.last.code, c.last.body
     u = JSON.parse(c.last.body)
-    key = "facet-test/app/" + Digest::SHA256.hexdigest(img)
+    key = "rusp-test/app/" + Digest::SHA256.hexdigest(img)
     assert_equal img, FakeS3::OBJECTS[key], "uploaded to the bucket, under S3_PREFIX"
     assert FakeS3::REQUESTS.all? { |q| q[2] }, "every request carried a valid signature: #{FakeS3::REQUESTS.inspect}"
     assert_empty Dir.glob(File.join(S3_DIR, "storage/**/" + Digest::SHA256.hexdigest(img))), "nothing on the local disk"
@@ -891,42 +891,42 @@ class HttpFeatureTest < Minitest::Test
     c.post("/cookies", { "value" => "héllo" })
     enc = c.cookies["enc"]
     refute_includes Base64.urlsafe_decode64(enc.split(".")[0]), "llo"
-    assert_equal "héllo", FacetCrypto.decrypt(SECRET, "enc", enc)["v"].force_encoding("UTF-8")
+    assert_equal "héllo", RuspCrypto.decrypt(SECRET, "enc", enc)["v"].force_encoding("UTF-8")
     j = JSON.parse(c.get("/cookies").body)
     assert_equal "héllo", j["encrypted"]
     assert_equal "héllo", j["signed"]
     # Tampering, or moving the value to another cookie name, yields nil.
     c.cookies["enc"] = enc.sub(/\A./) { |ch| ch == "A" ? "B" : "A" }
     assert_nil JSON.parse(c.get("/cookies").body)["encrypted"]
-    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "other", "x")
+    c.cookies["enc"] = RuspCrypto.encrypt(SECRET, "other", "x")
     assert_nil JSON.parse(c.get("/cookies").body)["encrypted"]
-    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "enc", "late", Time.now.to_i - 5)
+    c.cookies["enc"] = RuspCrypto.encrypt(SECRET, "enc", "late", Time.now.to_i - 5)
     assert_nil JSON.parse(c.get("/cookies").body)["encrypted"], "expired values are refused"
-    c.cookies["enc"] = FacetCrypto.encrypt(SECRET, "enc", "forged-by-openssl")
+    c.cookies["enc"] = RuspCrypto.encrypt(SECRET, "enc", "forged-by-openssl")
     assert_equal "forged-by-openssl", JSON.parse(c.get("/cookies").body)["encrypted"]
   end
 
   def test_session_is_encrypted_expires_and_rotates
     c, _u = signup("sam")
-    raw = c.cookies["_facet_session"]
-    data = JSON.parse(FacetCrypto.decrypt(SECRET, "_facet_session", raw)["v"])
+    raw = c.cookies["_rusp_session"]
+    data = JSON.parse(RuspCrypto.decrypt(SECRET, "_rusp_session", raw)["v"])
     assert data["user_id"]
-    assert_match(/Max-Age=1209600/, c.last.get_fields("set-cookie").grep(/_facet_session/).first)
+    assert_match(/Max-Age=1209600/, c.last.get_fields("set-cookie").grep(/_rusp_session/).first)
     assert_equal "sam", JSON.parse(c.get("/me").body)["user"]
     # A session encrypted under the previous secret is accepted and re-issued.
     old = Client.new
-    old.cookies["_facet_session"] = FacetCrypto.encrypt(OLD_SECRET, "_facet_session", JSON.generate(data), Time.now.to_i + 3600)
+    old.cookies["_rusp_session"] = RuspCrypto.encrypt(OLD_SECRET, "_rusp_session", JSON.generate(data), Time.now.to_i + 3600)
     assert_equal "sam", JSON.parse(old.get("/me").body)["user"]
-    reissued = old.cookies["_facet_session"]
+    reissued = old.cookies["_rusp_session"]
     assert_equal JSON.generate(data).length > 0, true
-    assert FacetCrypto.decrypt(SECRET, "_facet_session", reissued), "re-encrypted under the current secret"
+    assert RuspCrypto.decrypt(SECRET, "_rusp_session", reissued), "re-encrypted under the current secret"
     # An expired session is ignored.
     gone = Client.new
-    gone.cookies["_facet_session"] = FacetCrypto.encrypt(SECRET, "_facet_session", JSON.generate(data), Time.now.to_i - 1)
+    gone.cookies["_rusp_session"] = RuspCrypto.encrypt(SECRET, "_rusp_session", JSON.generate(data), Time.now.to_i - 1)
     assert_nil JSON.parse(gone.get("/me").body)["user"]
     # The pre-encryption signed format is not trusted without a valid MAC.
     forged = Client.new
-    forged.cookies["_facet_session"] = Base64.urlsafe_encode64(JSON.generate(data), padding: false) + "--deadbeef"
+    forged.cookies["_rusp_session"] = Base64.urlsafe_encode64(JSON.generate(data), padding: false) + "--deadbeef"
     assert_nil JSON.parse(forged.get("/me").body)["user"]
   end
 
@@ -949,7 +949,7 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "422", login("bob@example.com", "wrong").last.code
     begin
       require "bcrypt"
-      assert BCrypt::Password.new(digest) == "pw-bob", "the bcrypt gem accepts Facet's hash"
+      assert BCrypt::Password.new(digest) == "pw-bob", "the bcrypt gem accepts Rusp's hash"
       # A hash made by the bcrypt gem (as Rails' has_secure_password stores it).
       rails = BCrypt::Password.create("from-rails", cost: 4).to_s
       sqlite("UPDATE users SET password_digest = '#{rails}' WHERE id = #{u["id"]}")
@@ -1140,13 +1140,13 @@ class StreamingTest < Minitest::Test
     s.close
   end
 
-  # Facet.cable_adapter :database (Solid Cable style): a second server on
+  # Rusp.cable_adapter :database (Solid Cable style): a second server on
   # the same database delivers what the first one broadcasts, and the
   # other way round.
   def test_broadcasts_cross_servers_through_the_database
     port_b = BASE_PORT + 8
     log_b = File.join(DIR, "server-b.log")
-    pid_b = Process.spawn(ENVS.merge("PORT" => port_b.to_s, "FACET_WORKERS" => "1"), [BIN, BIN], out: log_b, err: log_b, chdir: DIR)
+    pid_b = Process.spawn(ENVS.merge("PORT" => port_b.to_s, "RUSP_WORKERS" => "1"), [BIN, BIN], out: log_b, err: log_b, chdir: DIR)
     begin
       Timeout.timeout(15) do
         begin

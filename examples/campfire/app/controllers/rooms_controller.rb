@@ -34,13 +34,13 @@ class RoomsController < ApplicationController
       Message.where(room_id: room_id).pluck(:id).each do |mid|
         Boost.where(message_id: mid).delete_all
         RichText.where(record_type: "Message", record_id: mid).delete_all
-        Facet::DB.write("DELETE FROM message_search_index WHERE rowid = ?", [mid])
+        Rusp::DB.write("DELETE FROM message_search_index WHERE rowid = ?", [mid])
       end
       Message.where(room_id: room_id).delete_all
       Membership.where(room_id: room_id).delete_all
       @room.destroy
     end
-    Facet::Turbo.broadcast_remove_to("rooms", target: list_id)
+    Rusp::Turbo.broadcast_remove_to("rooms", target: list_id)
     redirect_to "/"
   end
 

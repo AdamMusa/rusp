@@ -1,12 +1,12 @@
 # WebSocket framing (RFC 6455) and the supervisor's broadcast records.
-class WebSocketTest < Facet::TestCase
+class WebSocketTest < Rusp::TestCase
   def test_accept_key_matches_the_rfc_example
-    assert_equal "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", Facet::WS.accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert_equal "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", Rusp::WS.accept_key("dGhlIHNhbXBsZSBub25jZQ==")
   end
 
   def test_frame_length_encodings
     [0, 1, 125, 126, 127, 65_535, 65_536, 70_000].each do |n|
-      f = Facet::WS.frame(1, "x" * n)
+      f = Rusp::WS.frame(1, "x" * n)
       assert_equal 0x81, f.getbyte(0)
       if n < 126
         assert_equal n, f.getbyte(1)
@@ -30,19 +30,19 @@ class WebSocketTest < Facet::TestCase
   end
 
   def test_control_and_binary_frames
-    close = Facet::WS.frame(8, "\x03\xE8".b)
+    close = Rusp::WS.frame(8, "\x03\xE8".b)
     assert_equal [0x88, 2, 0x03, 0xE8], close.bytes
-    pong = Facet::WS.frame(0xA, "")
+    pong = Rusp::WS.frame(0xA, "")
     assert_equal [0x8A, 0], pong.bytes
   end
 
   def test_utf8_payload_is_framed_by_bytes
-    f = Facet::WS.frame(1, "héllo ✓")
+    f = Rusp::WS.frame(1, "héllo ✓")
     assert_equal "héllo ✓".bytesize, f.getbyte(1)
   end
 
   def test_message_frame_envelope
-    f = Facet::WS.message_frame("\"{\\\"channel\\\":\\\"C\\\"}\"", "{\"a\":1}")
+    f = Rusp::WS.message_frame("\"{\\\"channel\\\":\\\"C\\\"}\"", "{\"a\":1}")
     payload = f.byteslice(2, f.bytesize - 2).to_s.force_encoding(Encoding::UTF_8)
     h = JSON.parse(payload)
     assert_equal "{\"channel\":\"C\"}", h["identifier"]
@@ -50,15 +50,15 @@ class WebSocketTest < Facet::TestCase
   end
 end
 
-class HubTest < Facet::TestCase
+class HubTest < Rusp::TestCase
   def records(buf)
     got = []
-    used = Facet::Hub.each_record(buf) { |s, p, raw| got << [s, p, raw] }
+    used = Rusp::Hub.each_record(buf) { |s, p, raw| got << [s, p, raw] }
     [used, got]
   end
 
   def test_round_trip_of_several_records
-    buf = Facet::Hub.record("room:1", "{\"a\":1}") + Facet::Hub.record("ré", "\"✓\"") + Facet::Hub.record("", "")
+    buf = Rusp::Hub.record("room:1", "{\"a\":1}") + Rusp::Hub.record("ré", "\"✓\"") + Rusp::Hub.record("", "")
     buf = buf.b # as read from the socket
     used, got = records(buf)
     assert_equal buf.bytesize, used
@@ -71,7 +71,7 @@ class HubTest < Facet::TestCase
   end
 
   def test_partial_record_waits
-    full = Facet::Hub.record("stream", "payload").b
+    full = Rusp::Hub.record("stream", "payload").b
     i = 0
     while i < full.bytesize
       used, got = records(full.byteslice(0, i).to_s)
@@ -86,43 +86,43 @@ class HubTest < Facet::TestCase
   end
 end
 
-class EscapingTest < Facet::TestCase
+class EscapingTest < Rusp::TestCase
   def test_escape_html
-    assert_equal "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;", Facet.escape_html("<a href=\"x\">Tom & Jerry's</a>")
-    assert_equal "plain", Facet.escape_html("plain")
-    assert_equal "&lt;b&gt;", Facet.out("<b>")
-    assert_equal "<b>", Facet.out(Facet.raw("<b>"))
+    assert_equal "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/a&gt;", Rusp.escape_html("<a href=\"x\">Tom & Jerry's</a>")
+    assert_equal "plain", Rusp.escape_html("plain")
+    assert_equal "&lt;b&gt;", Rusp.out("<b>")
+    assert_equal "<b>", Rusp.out(Rusp.raw("<b>"))
   end
 
   def test_secure_compare
-    assert Facet.secure_compare("abc", "abc")
-    refute Facet.secure_compare("abc", "abd")
-    refute Facet.secure_compare("abc", "abcd")
-    assert Facet.secure_compare("", "")
+    assert Rusp.secure_compare("abc", "abc")
+    refute Rusp.secure_compare("abc", "abd")
+    refute Rusp.secure_compare("abc", "abcd")
+    assert Rusp.secure_compare("", "")
   end
 
   def test_hmac_sha256_known_vectors
     # RFC 4231 test case 2
     assert_equal "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
-                 Facet.hmac_sha256_hex("Jefe", "what do ya want for nothing?")
+                 Rusp.hmac_sha256_hex("Jefe", "what do ya want for nothing?")
     # a key longer than the block size is hashed first (RFC 4231 case 6)
     assert_equal "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
-                 Facet.hmac_sha256_hex("\xaa".b * 131, "Test Using Larger Than Block-Size Key - Hash Key First")
+                 Rusp.hmac_sha256_hex("\xaa".b * 131, "Test Using Larger Than Block-Size Key - Hash Key First")
   end
 
   def test_cookie_value_escaping
-    assert_equal "a%20b%3Bc%2C", Facet::Cookies.escape("a b;c,")
-    assert_equal "plain-value_1.2", Facet::Cookies.escape("plain-value_1.2")
+    assert_equal "a%20b%3Bc%2C", Rusp::Cookies.escape("a b;c,")
+    assert_equal "plain-value_1.2", Rusp::Cookies.escape("plain-value_1.2")
   end
 end
 
 # The Action Cable fast path: whatever it accepts it must read exactly as
 # JSON.parse does; anything else it leaves to JSON.parse.
-class CableScannerTest < Facet::TestCase
+class CableScannerTest < Rusp::TestCase
   def scan(text)
     b = IO::Buffer.new(text.bytesize + 8)
     b.set_string(text, 3)
-    sc = Facet::CableScanner.new
+    sc = Rusp::CableScanner.new
     ok = sc.message(b, 3, 3 + text.bytesize)
     [ok, sc, b]
   end
@@ -186,38 +186,38 @@ class CableScannerTest < Facet::TestCase
 end
 
 # The shared-memory rings between workers.
-class HubRingTest < Facet::TestCase
+class HubRingTest < Rusp::TestCase
   def test_bytes_round_trip_and_wrap
-    base = Facet::CableNative.facet_hub_create(3, 2, 4096)
+    base = Rusp::CableNative.rusp_hub_create(3, 2, 4096)
     refute_equal 0, base
     buf = IO::Buffer.new(8192)
     msg = "x" * 1000 + "end"
     got = +""
     10.times do
-      w = Facet::CableNative.facet_hub_put(base, 2, 1, msg, 0, msg.bytesize)
+      w = Rusp::CableNative.rusp_hub_put(base, 2, 1, msg, 0, msg.bytesize)
       assert_equal msg.bytesize, w
-      n = Facet::CableNative.facet_hub_get(base, 1, 2, buf, 8192)
+      n = Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
       got << buf.get_string(0, n)
     end
     assert_equal msg * 10, got
-    assert_equal 0, Facet::CableNative.facet_hub_get(base, 1, 2, buf, 8192)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
   end
 
   def test_a_full_ring_takes_what_fits
-    base = Facet::CableNative.facet_hub_create(2, 2, 4096)
+    base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
     big = "y" * 5000
-    assert_equal 4096, Facet::CableNative.facet_hub_put(base, 0, 1, big, 0, 5000)
-    assert_equal 0, Facet::CableNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_put(base, 0, 1, big, 0, 5000)
+    assert_equal 0, Rusp::CableNative.rusp_hub_put(base, 0, 1, big, 4096, 904)
     buf = IO::Buffer.new(8192)
-    assert_equal 4096, Facet::CableNative.facet_hub_get(base, 1, 0, buf, 8192)
-    assert_equal 904, Facet::CableNative.facet_hub_put(base, 0, 1, big, 4096, 904)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192)
+    assert_equal 904, Rusp::CableNative.rusp_hub_put(base, 0, 1, big, 4096, 904)
   end
 
   def test_reset_drops_what_a_dead_receiver_left
-    base = Facet::CableNative.facet_hub_create(2, 2, 4096)
-    Facet::CableNative.facet_hub_put(base, 0, 1, "stale", 0, 5)
-    Facet::CableNative.facet_hub_reset(base, 1)
+    base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
+    Rusp::CableNative.rusp_hub_put(base, 0, 1, "stale", 0, 5)
+    Rusp::CableNative.rusp_hub_reset(base, 1)
     buf = IO::Buffer.new(64)
-    assert_equal 0, Facet::CableNative.facet_hub_get(base, 1, 0, buf, 64)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 64)
   end
 end

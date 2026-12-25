@@ -1,24 +1,24 @@
 # Black-box tests of the integrations an app talks to over HTTP
-# (lib/facet/integrations/mail_*, webhooks, sentry), in one app:
+# (lib/rusp/integrations/mail_*, webhooks, sentry), in one app:
 #
 # - mail delivery through Amazon SES v2, Postmark, Resend, SendGrid and
-#   Mailgun (`Facet.mail_delivery`), against a fake API server here that
+#   Mailgun (`Rusp.mail_delivery`), against a fake API server here that
 #   recomputes SES's AWS Signature Version 4, checks every provider's
 #   credentials and decodes what each one received (recipients, Bcc,
 #   subject, both parts, the attachment);
-# - inbound email webhooks (`Facet.mailbox_ingress`): Mailgun (HMAC
+# - inbound email webhooks (`Rusp.mailbox_ingress`): Mailgun (HMAC
 #   signature, freshness window, replayed tokens), Postmark (HTTP Basic,
 #   RawEmail) and SendGrid Inbound Parse (HTTP Basic, multipart, ECDSA
 #   P-256 signature made here with OpenSSL), routed to a mailbox;
-# - incoming webhook verification (Facet::Webhook.verify_stripe,
+# - incoming webhook verification (Rusp::Webhook.verify_stripe,
 #   verify_github, verify_hmac) with signatures made by OpenSSL;
-# - error reports to a fake Sentry (`Facet.error_reporter :sentry`):
+# - error reports to a fake Sentry (`Rusp.error_reporter :sentry`):
 #   the X-Sentry-Auth header and the envelope, sent by the job runner, with
 #   no secrets from the request;
 # - the binary-size cost: a build without any of these is compared.
 #
 #   ruby test/integrations_feature_test.rb
-# Ports: FACET_INTEGRATIONS_PORT (default 9640) .. +3.
+# Ports: RUSP_INTEGRATIONS_PORT (default 9640) .. +3.
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -32,17 +32,17 @@ require "fileutils"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 WORK = File.join(ROOT, "build/integrations_feature")
 APP = File.join(WORK, "intapp")
-BASE = (ENV["FACET_INTEGRATIONS_PORT"] || 9640).to_i
+BASE = (ENV["RUSP_INTEGRATIONS_PORT"] || 9640).to_i
 API_PORT = BASE
 SENTRY_PORT = BASE + 1
 PORT = BASE + 2
 
-unless File.exist?(FACET)
+unless File.exist?(RUSP)
   ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-  abort "could not build bin/facet" unless ok
+  abort "could not build bin/rusp" unless ok
 end
 
 def sh!(*cmd, chdir:, log: File::NULL)
@@ -57,26 +57,26 @@ end
 
 FileUtils.rm_rf(APP)
 FileUtils.mkdir_p(WORK)
-sh!(FACET, "new", "intapp", chdir: WORK)
-sh!(FACET, "generate", "model", "Note", "title:string", "body:text", chdir: APP)
+sh!(RUSP, "new", "intapp", chdir: WORK)
+sh!(RUSP, "generate", "model", "Note", "title:string", "body:text", chdir: APP)
 # The same app before any integration: the baseline for the size check.
-sh!(FACET, "build", chdir: APP, log: File.join(WORK, "build-base.log"))
+sh!(RUSP, "build", chdir: APP, log: File.join(WORK, "build-base.log"))
 BASE_SIZE = File.size(File.join(APP, "bin/intapp"))
 
 write("config/app.rb", File.read(File.join(APP, "config/app.rb")) + <<~'RUBY')
-  Facet.mail_delivery :ses, region: "us-east-1"
-  Facet.mail_delivery :postmark, api_token: "pm-server-token"
-  Facet.mail_delivery :resend
-  Facet.mail_delivery :sendgrid
-  Facet.mail_delivery :mailgun, domain: "mg.example.com"
-  Facet.mailbox_routing :all, to: :inbox
-  Facet.mailbox_ingress :mailgun
-  Facet.mailbox_ingress :postmark
-  Facet.mailbox_ingress :sendgrid
-  Facet.error_reporter :sentry, every: 1
+  Rusp.mail_delivery :ses, region: "us-east-1"
+  Rusp.mail_delivery :postmark, api_token: "pm-server-token"
+  Rusp.mail_delivery :resend
+  Rusp.mail_delivery :sendgrid
+  Rusp.mail_delivery :mailgun, domain: "mg.example.com"
+  Rusp.mailbox_routing :all, to: :inbox
+  Rusp.mailbox_ingress :mailgun
+  Rusp.mailbox_ingress :postmark
+  Rusp.mailbox_ingress :sendgrid
+  Rusp.error_reporter :sentry, every: 1
 RUBY
 write("app/mailers/notice_mailer.rb", <<~'RUBY')
-  class NoticeMailer < Facet::Mailer
+  class NoticeMailer < Rusp::Mailer
     default from: "Shop <shop@example.com>"
 
     def notice(to)
@@ -87,7 +87,7 @@ write("app/mailers/notice_mailer.rb", <<~'RUBY')
   end
 RUBY
 write("app/mailboxes/inbox_mailbox.rb", <<~'RUBY')
-  class InboxMailbox < Facet::Mailbox
+  class InboxMailbox < Rusp::Mailbox
     def process
       Note.create!(title: mail.subject.to_s, body: mail.text_body.to_s)
     end
@@ -98,11 +98,11 @@ write("app/controllers/mails_controller.rb", <<~'RUBY')
     skip_forgery_protection
 
     def create
-      ENV["FACET_MAIL_DELIVERY"] = params[:via].to_s
+      ENV["RUSP_MAIL_DELIVERY"] = params[:via].to_s
       begin
         NoticeMailer.new.notice(params[:to].to_s).deliver_now
         render plain: "sent"
-      rescue Facet::Error => e
+      rescue Rusp::Error => e
         render plain: e.message, status: 502
       end
     end
@@ -120,20 +120,20 @@ write("app/controllers/hooks_controller.rb", <<~'RUBY')
     skip_forgery_protection
 
     def stripe
-      answer(Facet::Webhook.verify_stripe(request, "whsec_test"))
+      answer(Rusp::Webhook.verify_stripe(request, "whsec_test"))
     end
 
     def github
-      answer(Facet::Webhook.verify_github(request, "gh-secret"))
+      answer(Rusp::Webhook.verify_github(request, "gh-secret"))
     end
 
     def generic
-      answer(Facet::Webhook.verify_hmac(request, "gen-secret", header: "X-Signature", prefix: "sha256=",
+      answer(Rusp::Webhook.verify_hmac(request, "gen-secret", header: "X-Signature", prefix: "sha256=",
                                         timestamp_header: "X-Timestamp", template: "{timestamp}.{body}"))
     end
 
     def shopify
-      answer(Facet::Webhook.verify_hmac(request, "shop-secret", header: "X-Shopify-Hmac-Sha256", encoding: "base64"))
+      answer(Rusp::Webhook.verify_hmac(request, "shop-secret", header: "X-Shopify-Hmac-Sha256", encoding: "base64"))
     end
 
     private
@@ -151,7 +151,7 @@ write("app/controllers/boom_controller.rb", <<~'RUBY')
   end
 RUBY
 write("config/routes.rb", <<~'RUBY')
-  Facet.routes do
+  Rusp.routes do
     root "pages#home"
     post "/mails", to: "mails#create"
     get "/notes/count", to: "notes#count"
@@ -162,12 +162,12 @@ write("config/routes.rb", <<~'RUBY')
     get "/boom", to: "boom#show"
   end
 RUBY
-sh!(FACET, "build", chdir: APP, log: File.join(WORK, "build.log"))
+sh!(RUSP, "build", chdir: APP, log: File.join(WORK, "build.log"))
 BIN = File.join(APP, "bin/intapp")
 FULL_SIZE = File.size(BIN)
 
-AWS_ID = "AKIDFACETTEST"
-AWS_SECRET = "facet/aws/secret+key"
+AWS_ID = "AKIDRUSPTEST"
+AWS_SECRET = "rusp/aws/secret+key"
 SG_KEY = OpenSSL::PKey::EC.generate("prime256v1")
 SG_PUB = Base64.strict_encode64(SG_KEY.public_to_der)
 MG_SIGNING = "mailgun-signing-key"
@@ -265,19 +265,19 @@ serve(SENTRY_PORT) do |verb, target, headers, body|
   [200, '{"id":"x"}']
 end
 
-DIR = Dir.mktmpdir("facet-integrations")
+DIR = Dir.mktmpdir("rusp-integrations")
 LOG = File.join(DIR, "server.log")
 API = "http://127.0.0.1:#{API_PORT}"
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "FACET_ENV" => "production",
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "RUSP_ENV" => "production",
                          "DATABASE_PATH" => File.join(DIR, "int.sqlite3"), "SECRET_KEY_BASE" => "x" * 64,
                          "SES_ENDPOINT" => API, "AWS_ACCESS_KEY_ID" => AWS_ID, "AWS_SECRET_ACCESS_KEY" => AWS_SECRET,
                          "POSTMARK_API_BASE" => API, "RESEND_API_KEY" => "re_test_key", "RESEND_API_BASE" => API,
                          "SENDGRID_API_KEY" => "SG.test", "SENDGRID_API_BASE" => API,
                          "MAILGUN_API_KEY" => "key-mailgun", "MAILGUN_API_BASE" => API,
-                         "MAILGUN_INGRESS_SIGNING_KEY" => MG_SIGNING, "FACET_MAILBOX_PASSWORD" => MAILBOX_PW,
+                         "MAILGUN_INGRESS_SIGNING_KEY" => MG_SIGNING, "RUSP_MAILBOX_PASSWORD" => MAILBOX_PW,
                          "SENDGRID_INBOUND_PUBLIC_KEY" => SG_PUB,
                          "SENTRY_DSN" => "http://sentrypub@127.0.0.1:#{SENTRY_PORT}/42", "SENTRY_RELEASE" => "v9",
-                         "FACET_HOST" => "https://shop.example.com" },
+                         "RUSP_HOST" => "https://shop.example.com" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Minitest.after_run do
   Process.kill("TERM", MASTER) rescue nil
@@ -407,7 +407,7 @@ class IntegrationsFeatureTest < Minitest::Test
 
   def mailgun_post(subject, ts: Time.now.to_i, token: SecureRandom.hex(25), key: MG_SIGNING)
     sig = OpenSSL::HMAC.hexdigest("SHA256", key, "#{ts}#{token}")
-    http("POST", "/facet/mailbox/mailgun/inbound_emails/mime",
+    http("POST", "/rusp/mailbox/mailgun/inbound_emails/mime",
          body: URI.encode_www_form("body-mime" => raw_mail(subject), "timestamp" => ts.to_s, "token" => token, "signature" => sig),
          headers: { "Content-Type" => "application/x-www-form-urlencoded" })
   end
@@ -421,18 +421,18 @@ class IntegrationsFeatureTest < Minitest::Test
     assert_equal 1, notes("mg-good"), "...but not stored again"
     assert_equal "401", mailgun_post("mg-bad", key: "wrong").code
     assert_equal "401", mailgun_post("mg-old", ts: Time.now.to_i - 600).code
-    assert_equal "401", http("POST", "/facet/mailbox/mailgun/inbound_emails/mime", body: "body-mime=x",
+    assert_equal "401", http("POST", "/rusp/mailbox/mailgun/inbound_emails/mime", body: "body-mime=x",
                              headers: { "Content-Type" => "application/x-www-form-urlencoded" }).code
   end
 
   def test_postmark_inbound
     body = JSON.generate("From" => "ada@example.org", "Subject" => "pm-in", "RawEmail" => raw_mail("pm-in"))
     h = { "Content-Type" => "application/json" }
-    assert_equal "401", http("POST", "/facet/mailbox/postmark/inbound_emails", body: body, headers: h).code
-    assert_equal "401", http("POST", "/facet/mailbox/postmark/inbound_emails", body: body, headers: h, auth: ["actionmailbox", "nope"]).code
-    assert_equal "422", http("POST", "/facet/mailbox/postmark/inbound_emails", body: '{"Subject":"x"}', headers: h,
+    assert_equal "401", http("POST", "/rusp/mailbox/postmark/inbound_emails", body: body, headers: h).code
+    assert_equal "401", http("POST", "/rusp/mailbox/postmark/inbound_emails", body: body, headers: h, auth: ["actionmailbox", "nope"]).code
+    assert_equal "422", http("POST", "/rusp/mailbox/postmark/inbound_emails", body: '{"Subject":"x"}', headers: h,
                              auth: ["actionmailbox", MAILBOX_PW]).code
-    assert_equal "204", http("POST", "/facet/mailbox/postmark/inbound_emails", body: body, headers: h, auth: ["actionmailbox", MAILBOX_PW]).code
+    assert_equal "204", http("POST", "/rusp/mailbox/postmark/inbound_emails", body: body, headers: h, auth: ["actionmailbox", MAILBOX_PW]).code
     wait_for("the mailbox processed the Postmark message") { notes("pm-in") == 1 }
   end
 
@@ -447,7 +447,7 @@ class IntegrationsFeatureTest < Minitest::Test
       h["X-Twilio-Email-Event-Webhook-Timestamp"] = ts.to_s
     end
     body = body.sub("inbox@", "other@") if tamper
-    http("POST", "/facet/mailbox/sendgrid/inbound_emails", body: body, headers: h, auth: ["actionmailbox", MAILBOX_PW])
+    http("POST", "/rusp/mailbox/sendgrid/inbound_emails", body: body, headers: h, auth: ["actionmailbox", MAILBOX_PW])
   end
 
   def test_sendgrid_inbound
@@ -499,7 +499,7 @@ class IntegrationsFeatureTest < Minitest::Test
     end
     assert_equal "POST", verb
     assert_equal "/api/42/envelope/", target
-    assert_match(/\ASentry sentry_version=7, sentry_client=facet\/[\w.]+, sentry_key=sentrypub\z/, headers["x-sentry-auth"])
+    assert_match(/\ASentry sentry_version=7, sentry_client=rusp\/[\w.]+, sentry_key=sentrypub\z/, headers["x-sentry-auth"])
     assert_equal "application/x-sentry-envelope", headers["content-type"]
     head, item, payload = body.split("\n", 3)
     item = JSON.parse(item)

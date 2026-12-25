@@ -1,6 +1,6 @@
 # Security
 
-Facet implements in Ruby (compiled to C by Spinel) much that other
+Rusp implements in Ruby (compiled to C by Spinel) much that other
 frameworks take from libraries: the HTTP/1.1 and WebSocket servers, JSON,
 AES-GCM, bcrypt, SHA-2, X25519, P-256, a TLS 1.3/1.2 client with X.509 verification,
 the PostgreSQL and MySQL wire protocols. This page is the threat model, the
@@ -26,7 +26,7 @@ database and SMTP passwords), and the availability of the service.
 4. *Network attackers* between the app and the services it calls
    (database, SMTP, outbound HTTPS): downgrade, credential theft,
    truncation. Between the browser and the app TLS is a reverse proxy's
-   job; Facet must then trust only that proxy.
+   job; Rusp must then trust only that proxy.
 5. *Hostile upstream servers*: a URL the app fetches, a compromised
    database or mail server answering with crafted protocol messages.
 
@@ -36,7 +36,7 @@ on shared hardware beyond constant-time comparison of secrets (the
 portable AES fallback used off macOS is table based).
 
 **Trust boundaries**: the listening socket (everything that crosses it is
-hostile), the reverse proxy (trusted only with `FACET_TRUST_PROXY=1`),
+hostile), the reverse proxy (trusted only with `RUSP_TRUST_PROXY=1`),
 outbound sockets (hostile), the C fragments (`ffi_source`), which are
 memory-unsafe and must check every length they are given.
 
@@ -44,12 +44,12 @@ memory-unsafe and must check every length they are given.
 
 | Area | Default |
 |---|---|
-| Secrets | `SECRET_KEY_BASE`, else `credentials[:secret_key_base]`; no public fallback outside `FACET_ENV=test` (see below) |
-| Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data; Secure with `FACET_FORCE_SSL=1` |
+| Secrets | `SECRET_KEY_BASE`, else `credentials[:secret_key_base]`; no public fallback outside `RUSP_ENV=test` (see below) |
+| Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data; Secure with `RUSP_FORCE_SSL=1` |
 | Signed cookies | HMAC over `name=value` with a derived key |
 | CSRF | on for every controller (`skip_forgery_protection` for token APIs); WebSocket Origin checked |
 | Strong parameters | mass assignment needs `permit` |
-| Headers | nosniff, X-Frame-Options SAMEORIGIN, strict-origin-when-cross-origin, baseline CSP, Permissions-Policy; HSTS with `FACET_FORCE_SSL=1` |
+| Headers | nosniff, X-Frame-Options SAMEORIGIN, strict-origin-when-cross-origin, baseline CSP, Permissions-Policy; HSTS with `RUSP_FORCE_SSL=1` |
 | Request limits | 32 KB head, 100 fields, 8 MB body, 1000 params, 10000 JSON members, 30 s to send a head, 1 MiB WebSocket messages, 100 subscriptions per socket |
 | JSON | HTML-safe (`< > &` U+2028/2029 escaped), 4300-character numbers, depth 100 |
 | SQL | values bound; `order`/`pluck` take column names; one statement per query |
@@ -63,22 +63,22 @@ memory-unsafe and must check every length they are given.
 
 ### Secrets and key derivation
 
-`Facet.secret` is `SECRET_KEY_BASE` (or `FACET_SECRET`), else
+`Rusp.secret` is `SECRET_KEY_BASE` (or `RUSP_SECRET`), else
 `credentials[:secret_key_base]`. Without either:
 
-* `FACET_ENV=test`: a fixed test secret.
-* `FACET_ENV=development`: a random secret kept in
+* `RUSP_ENV=test`: a fixed test secret.
+* `RUSP_ENV=development`: a random secret kept in
   `tmp/development_secret.txt` (mode 600), as Rails does.
-* anything else, an unset `FACET_ENV` included: a random secret made once
+* anything else, an unset `RUSP_ENV` included: a random secret made once
   in the master before the workers fork, with a warning in the log.
   (Earlier versions used the public development secret whenever
-  `FACET_ENV` was not exactly `production`, so a binary started without
+  `RUSP_ENV` was not exactly `production`, so a binary started without
   it had forgeable sessions.) A `SECRET_KEY_BASE` shorter than 32 bytes
   is logged as a warning.
 
 ### HTTP request parsing (smuggling, limits)
 
-The parser (`lib/facet/server/request.rb`) frames a request from
+The parser (`lib/rusp/server/request.rb`) frames a request from
 Content-Length or chunked Transfer-Encoding only, and refuses what a
 proxy in front could read differently:
 
@@ -86,22 +86,22 @@ proxy in front could read differently:
   whitespace before the colon of a framing field, any coding but
   `chunked` (501), a chunk size line over 4 KB, chunk data not followed
   by CRLF, more hex digits than any body limit (413);
-* since this audit, the whole head goes through `Facet::HttpGuard`
-  (`lib/facet/security/http_guard.rb`, one pass of C): a bare LF or bare
+* since this audit, the whole head goes through `Rusp::HttpGuard`
+  (`lib/rusp/security/http_guard.rb`, one pass of C): a bare LF or bare
   CR, obs-fold (a line starting with SP/HTAB), NUL or other control bytes
   (HTAB is allowed in values), a field line that is not `token ":" value`,
   and control bytes in the request line are a 400; more than
-  `FACET_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
-  inside a value kept a second field hidden from Facet but visible to a
+  `RUSP_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
+  inside a value kept a second field hidden from Rusp but visible to a
   LF-tolerant proxy, and reached `request.headers` (and anything echoing
   it).
 
-Limits: `FACET_MAX_HEADER_BYTES` (32 KB, 431), `FACET_MAX_BODY_BYTES`
-(8 MB, 413), `FACET_HEADER_TIMEOUT_MS` (10 s of silence),
-`FACET_HEADER_TOTAL_MS` (30 s: a head must be complete this long after
+Limits: `RUSP_MAX_HEADER_BYTES` (32 KB, 431), `RUSP_MAX_BODY_BYTES`
+(8 MB, 413), `RUSP_HEADER_TIMEOUT_MS` (10 s of silence),
+`RUSP_HEADER_TOTAL_MS` (30 s: a head must be complete this long after
 its first byte -- slowloris used to keep a connection forever with one
-byte every few seconds), `FACET_KEEPALIVE_TIMEOUT_MS`,
-`FACET_WRITE_TIMEOUT_MS`, `FACET_MAX_CONNECTIONS` per event loop.
+byte every few seconds), `RUSP_KEEPALIVE_TIMEOUT_MS`,
+`RUSP_WRITE_TIMEOUT_MS`, `RUSP_MAX_CONNECTIONS` per event loop.
 
 ### Response splitting and header injection
 
@@ -118,10 +118,10 @@ Content-Type is kept only when it is a plain media type
 
 * **Origin** (cross-site WebSocket hijacking): the handshake is refused
   with 403 when the browser's `Origin` is not the request's own host, an
-  origin in `FACET_CABLE_ORIGINS` / `Facet.cable_allowed_origins`, or one
+  origin in `RUSP_CABLE_ORIGINS` / `Rusp.cable_allowed_origins`, or one
   of an explicit CORS allow-list. No `Origin` (a non-browser client) is
   allowed; `Origin: null` is not. Before this audit any page could open
-  the cable with the visitor's cookies (`lib/facet/security/origin.rb`).
+  the cable with the visitor's cookies (`lib/rusp/security/origin.rb`).
 * Frames: clients must mask; RSV bits refused (no extension is
   negotiated, so no permessage-deflate and no compression bombs); control
   frames are at most 125 bytes and never fragmented; a new data frame
@@ -129,9 +129,9 @@ Content-Type is kept only when it is a plain media type
   messages are capped at 1 MiB (frame and reassembled, 1009); text that
   is not UTF-8 is a 1007 on the generic path.
 * Slow consumers: a socket whose queue passes 8 MB, or that does not drain
-  for `FACET_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
+  for `RUSP_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
   ping's pong is queued like any frame).
-* Subscriptions: at most `FACET_CABLE_MAX_SUBSCRIPTIONS` (100) per
+* Subscriptions: at most `RUSP_CABLE_MAX_SUBSCRIPTIONS` (100) per
   connection and identifiers of at most 4 KB (a client sending endless
   distinct identifiers grew memory without bound).
 * Authorization: `connect` (reject_unauthorized_connection) and each
@@ -140,16 +140,16 @@ Content-Type is kept only when it is a plain media type
 
 ### CORS
 
-`Facet.cors origins: "*", credentials: true` raises at boot: it would
+`Rusp.cors origins: "*", credentials: true` raises at boot: it would
 reflect any Origin with `Access-Control-Allow-Credentials` and let every
 site read logged-in responses (rack-cors refuses the same pair). A `"*"`
 list answers `Access-Control-Allow-Origin: *`, never the reflected Origin.
 
 ### Client IP behind a proxy
 
-With `FACET_TRUST_PROXY=1`, `request.remote_ip` is the `X-Forwarded-For`
+With `RUSP_TRUST_PROXY=1`, `request.remote_ip` is the `X-Forwarded-For`
 entry the trusted proxy appended -- the last one, or the
-`FACET_PROXY_HOPS`-th from the end behind several proxies. It used to be
+`RUSP_PROXY_HOPS`-th from the end behind several proxies. It used to be
 the first entry, which the client writes itself, so anyone could choose
 their address and step around `rate_limit`.
 
@@ -161,10 +161,10 @@ their address and step around `rate_limit`.
 * **Hash flooding**: Spinel's String hash is fast but not seeded, and its
   tables probe linearly, so keys that collide are cheap to compute offline
   and each costs a walk of the whole cluster. Every place request data
-  becomes a Hash is bounded: `FACET_MAX_PARAMS` (1000) parameters per
+  becomes a Hash is bounded: `RUSP_MAX_PARAMS` (1000) parameters per
   request (query + form or JSON body, as PHP's max_input_vars), JSON from
   clients (`JSON.parse_untrusted`: request bodies, WebSocket commands) at
-  most 1000 members per object and `FACET_MAX_JSON_KEYS` (10000) in all,
+  most 1000 members per object and `RUSP_MAX_JSON_KEYS` (10000) in all,
   100 header fields, 256 cookies, 128 multipart parts; the WebSocket fast
   path hands messages with many keys to the limited generic path. Over a
   limit: 400 (431 for header fields, 413 for parts).
@@ -178,7 +178,7 @@ their address and step around `rate_limit`.
 
 `Params` carries a permitted flag, set by `permit` (and `permit!`).
 `assign_attributes` (so `new`, `create`, `update`) raises
-`Facet::ForbiddenAttributesError` (a 400) for a `Params` that was not
+`Rusp::ForbiddenAttributesError` (a 400) for a `Params` that was not
 permitted. Before this audit `Model.new(params.require(:user))` assigned
 every field the client sent -- `admin`, `id`, the STI `type`.
 
@@ -194,7 +194,7 @@ handled by the Origin check above.
 
 ### Mail
 
-`Facet::Message` refuses (ArgumentError) a From, To, Cc, Bcc, Reply-To,
+`Rusp::Message` refuses (ArgumentError) a From, To, Cc, Bcc, Reply-To,
 Subject or content type holding CR, LF or NUL, and malformed `Name <addr>`
 forms; the SMTP envelope uses the bare address; attachment names and
 types lose quotes, backslashes and line breaks. Before, `mail(to:
@@ -204,20 +204,20 @@ With `SMTP_USER` set, the mailer refuses to authenticate unless the
 session is TLS (`SMTP_TLS=auto` used to fall back to plaintext AUTH when a
 man in the middle stripped STARTTLS); `SMTP_TLS=off` opts out.
 
-### Outbound HTTP (Facet::HTTP) and SSRF
+### Outbound HTTP (Rusp::HTTP) and SSRF
 
 * Chunk sizes are strict hex (a negative size, which `to_i(16)` accepted,
   walked the parser backwards forever: a hostile server hung the worker);
   a chunked body must end with its last chunk, else it is an error.
 * The response head is capped at 64 KB and the body at
-  `FACET_HTTP_MAX_BODY` (64 MB); the head and chunk scans resume where
+  `RUSP_HTTP_MAX_BODY` (64 MB); the head and chunk scans resume where
   they stopped instead of rescanning the buffer on every read.
 * URLs with control characters (CR/LF would split the request line) or a
   backslash, userinfo (`http://evil.com:x@allowed.com/` connected to
   evil.com while `URI` saw allowed.com) or a malformed authority are
   refused. Redirects from https to http are refused; Authorization and
   Cookie are dropped when the scheme, host or port changes.
-* `Facet::HTTP.public_only = true` (or `FACET_HTTP_PUBLIC_ONLY=1`)
+* `Rusp::HTTP.public_only = true` (or `RUSP_HTTP_PUBLIC_ONLY=1`)
   refuses loopback, private, link-local (cloud metadata), CGNAT,
   multicast and unspecified peers, checked on the connected socket (so
   every redirect and DNS answer is covered). Use it when fetching URLs
@@ -238,12 +238,12 @@ Measured with the interleaved A/B harness (CPU µs per request, loadgen
 `-c 64 -p 16`, base commit vs this branch, under `bench/lock.sh`):
 `examples/hello` `/` 1.481 -> 1.507 µs (+0.03 µs, inside the run-to-run
 spread); `examples/page` `/rooms/1` 93.4 -> 94.8 µs (inside the spread).
-`facet_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
+`rusp_head_valid` itself costs ~33 ns for loadgen's 70-byte head (eight
 bytes at a time over values). With every fix of this audit in, including
 the two default headers (CSP, Permissions-Policy: ~120 more bytes per
 response): `examples/hello` 1.458 -> 1.538 µs (+0.08 µs, the header
 bytes, on an endpoint that does nothing else) and `examples/page`
-89.26 -> 89.22 µs (no difference). `Facet.security_headers
+89.26 -> 89.22 µs (no difference). `Rusp.security_headers
 "Content-Security-Policy" => nil, "Permissions-Policy" => nil` drops them
 for an API that wants the bytes back.
 
@@ -252,9 +252,9 @@ one worker, `proc_pid_rusage`, interleaved; instructions are stable on a
 loaded machine where CPU time is not):
 
 * The default headers are one precomputed byte block
-  (`$facet_security_headers`), appended once when the action sets no field
-  of its own, rebuilt only when `Facet.security_headers` or the CSP DSL
-  changes it. Turning them off (`FACET_SECURITY_HEADERS=0`) saves 115
+  (`$rusp_security_headers`), appended once when the action sets no field
+  of its own, rebuilt only when `Rusp.security_headers` or the CSP DSL
+  changes it. Turning them off (`RUSP_SECURITY_HEADERS=0`) saves 115
   instructions / ~29 cycles on hello (9,491 -> 9,376): the bytes, nothing
   else.
 * The request-head check is one C pass over bytes already in cache (the
@@ -269,7 +269,7 @@ loaded machine where CPU time is not):
   through 3-5 `String#index` calls (each converts a byte offset to a
   character index), and the clash check looked all five default names up
   in the response's table. Now one C pass per name and per value
-  (`HttpGuard.facet_resp_name_ok` / `facet_resp_value_ok`, same rules, NUL
+  (`HttpGuard.rusp_resp_name_ok` / `rusp_resp_value_ok`, same rules, NUL
   in a name refused too), and the smaller table is looked up in the
   larger: a response setting two fields (`/echo_header` of the security
   fixture) went 22,038 -> 20,658 instructions (-6.3%), 8,130 -> 7,673
@@ -282,7 +282,7 @@ loaded machine where CPU time is not):
 
 * `<%= %>` escapes `& < > " '` (C fast path and Ruby fallback agree);
   helpers return `SafeString`; `SafeString#+` escapes its argument.
-* **JSON is HTML-safe**: every JSON string Facet writes (`render json:`,
+* **JSON is HTML-safe**: every JSON string Rusp writes (`render json:`,
   `to_json`, `JSON.generate`, cable frames) escapes `<`, `>`, `&` as
   `< > &` and U+2028/U+2029, as Rails' to_json does, so
   `<script>var d = <%== @post.to_json %></script>` cannot be closed by a
@@ -308,16 +308,16 @@ loaded machine where CPU time is not):
 
 ### Uploads and storage
 
-* Multipart: at most `FACET_MAX_MULTIPART_PARTS` (128) parts, 16 KB of
+* Multipart: at most `RUSP_MAX_MULTIPART_PARTS` (128) parts, 16 KB of
   part headers, a validated boundary; file names are reduced to their last
   component without control bytes; a part's Content-Type is kept only if
-  it is a plain media type. Parts over `FACET_UPLOAD_MEMORY_BYTES` go to a
+  it is a plain media type. Parts over `RUSP_UPLOAD_MEMORY_BYTES` go to a
   temp file created with `O_EXCL` and mode 600 (it was 666 minus the
   umask, in a shared /tmp), and a request whose body fails to parse after
   large parts removes those files (they used to stay forever: a way to
   fill the disk).
-* Image variants are made by Facet's own codec in the binary
-  (`lib/facet/storage/image.rb`: PNG, JPEG, GIF, lossless WebP in; PNG,
+* Image variants are made by Rusp's own codec in the binary
+  (`lib/rusp/storage/image.rb`: PNG, JPEG, GIF, lossless WebP in; PNG,
   JPEG, GIF, WebP out), not by an external tool, so SVG/MVG/PostScript/PDF
   never reach a decoder; at most 16384 pixels per side and 50 megapixels.
   See "Image codec" below for its review.
@@ -328,10 +328,10 @@ loaded machine where CPU time is not):
 
 ### Job monitor
 
-`/facet/jobs` (failed jobs' arguments and errors, retry, discard) needs
-HTTP Basic with `FACET_JOBS_PASSWORD` outside development, else 403; with
+`/rusp/jobs` (failed jobs' arguments and errors, retry, discard) needs
+HTTP Basic with `RUSP_JOBS_PASSWORD` outside development, else 403; with
 the operations dashboard configured it follows the dashboard's rules.
-`FACET_JOBS_DASHBOARD=1` used to open it to anyone.
+`RUSP_JOBS_DASHBOARD=1` used to open it to anyone.
 
 ### Memory safety of the C fragments
 
@@ -349,7 +349,7 @@ record/adapters/sqlite.rb). Fixed:
 Rules the fragments follow: every pointer+length pair comes from a Ruby
 String's own `bytesize` (callers pass plain locals, never expressions --
 Spinel then passes a copy); reads stay below the offsets the caller
-checked (`facet_head_end` returns the CRLFCRLF offset, so `e + 3` is in
+checked (`rusp_head_end` returns the CRLFCRLF offset, so `e + 3` is in
 bounds); `:binstr` results live in static buffers sized for the largest
 request; shared-memory ring indexes are masked with the ring size.
 
@@ -362,8 +362,8 @@ request; shared-memory ring indexes are masked with the ring size.
   escaped.
 * **`order` / `pluck` with a String** accept column names only (with
   ASC/DESC and NULLS FIRST/LAST, optionally table-qualified), as Rails
-  6.1+: anything else raises `Facet::UnknownAttributeReference`.
-  `Arel.sql("LOWER(title)")` / `Facet.sql(...)` vouch for trusted SQL.
+  6.1+: anything else raises `Rusp::UnknownAttributeReference`.
+  `Arel.sql("LOWER(title)")` / `Rusp.sql(...)` vouch for trusted SQL.
   Before, `order(params[:sort])` was an injection point.
 * **No stacked statements** from queries a Relation builds: PostgreSQL
   used the simple protocol (which runs `a; b`) for any bind-less SQL with a
@@ -381,7 +381,7 @@ request; shared-memory ring indexes are masked with the ring size.
   authentication over TCP trusts the RSA key the server sends only with
   `get_server_public_key: true` (as libmysqlclient), else use a Unix
   socket; a MySQL `ssl_mode` asking for TLS (any case) is refused, never
-  silently downgraded. Facet's database clients do not speak TLS: across
+  silently downgraded. Rusp's database clients do not speak TLS: across
   untrusted networks use a Unix socket or a tunnel.
 * **SQLite NUL bytes**: a String holding NUL is stored as a BLOB (TEXT is
   read back up to the first NUL, so `"admin\0x"` read back as `"admin"`,
@@ -389,9 +389,9 @@ request; shared-memory ring indexes are masked with the ring size.
 
 ### Cookies and sessions
 
-* The session is an AES-256-GCM encrypted cookie (`_facet_session`;
-  HttpOnly, SameSite=Lax; Secure with `FACET_SESSION_SECURE=1` or
-  `FACET_FORCE_SSL=1`); `encrypted` cookies likewise, the cookie name bound
+* The session is an AES-256-GCM encrypted cookie (`_rusp_session`;
+  HttpOnly, SameSite=Lax; Secure with `RUSP_SESSION_SECURE=1` or
+  `RUSP_FORCE_SSL=1`); `encrypted` cookies likewise, the cookie name bound
   as associated data and an expiry enforced inside the payload; keys come
   from HKDF-SHA256 of the secret; `SECRET_KEY_BASE_FALLBACKS` rotates.
 * **Signed cookies** now MAC `name=value` with a key derived for that
@@ -429,7 +429,7 @@ lengths are capped at 1 GB, SCRAM iteration counts at 10^6.
 
 ### Image codec
 
-`lib/facet/storage/image.rb` (about 2,500 lines of C) decodes uploads when
+`lib/rusp/storage/image.rb` (about 2,500 lines of C) decodes uploads when
 variants are made. Reviewed independently after it landed, and fuzzed on
 its own under ASan+UBSan (`test/fuzz/image.rb`):
 
@@ -445,21 +445,21 @@ its own under ASan+UBSan (`test/fuzz/image.rb`):
 * Fixed -- decompression bombs. A 389 KB PNG (16384 x 3051 RGBA at 16
   bits) peaked at 577 MB, 1.3 GB with a large target box (the resize keeps
   16 bytes per pixel). Each call now has a memory budget
-  (`Image.max_memory`, `FACET_IMAGE_MAX_MB`, default 512 MB) charged by the
+  (`Image.max_memory`, `RUSP_IMAGE_MAX_MB`, default 512 MB) charged by the
   large buffers, and a PNG's image is allocated before its inflate so a
   bomb fails before any work: 0.00 s, 2 MB.
 * Fixed -- CPU. A 4.3 KB progressive JPEG of 16384 x 3048 with 300 empty
   scans took 7-15 s: every scan decoded every block from padding. A scan
   now stops where its data ends (a truncated file still decodes what it
   has): 0.04 s.
-* Fixed -- `facet_image_size` / `facet_image_pixel` freed an
+* Fixed -- `rusp_image_size` / `rusp_image_pixel` freed an
   uninitialized pointer for an empty input (the Ruby wrappers never pass
   one; the harness did).
 
 The per-thread result buffers of the codec and of the C crypto (Base64,
 digests, HMAC, AES-GCM) are returned with length 0 on every failure, so a
 caller never receives another request's bytes; MAC and tag checks stay
-constant-time (`Facet.secure_compare`, and the OR-accumulated tag compare
+constant-time (`Rusp.secure_compare`, and the OR-accumulated tag compare
 in C); GHASH is branch- and table-free (PMULL, else BearSSL's
 multiplications with holes). The portable HMAC now zeroes its key-derived
 pads before freeing them.
@@ -491,22 +491,22 @@ Rails' defaults, a baseline `Content-Security-Policy: base-uri 'self';
 object-src 'none'` (it cannot break a page's own scripts or styles; it
 stops `<base>` injection and plugin content) and `Permissions-Policy:
 camera=(), microphone=(), geolocation=()`.
-`FACET_FORCE_SSL=1` (TLS terminated in front) adds
+`RUSP_FORCE_SSL=1` (TLS terminated in front) adds
 `Strict-Transport-Security: max-age=63072000; includeSubDomains` and makes
 the session cookie Secure.
 
-Rails' DSL (`lib/facet/security/csp.rb`):
+Rails' DSL (`lib/rusp/security/csp.rb`):
 
 ```ruby
-Facet.content_security_policy do |p|
+Rusp.content_security_policy do |p|
   p.default_src :self, :https
   p.img_src     :self, :data
   p.object_src  :none
   p.script_src  :self, :nonce     # <script nonce="<%= content_security_policy_nonce %>">
 end
-Facet.content_security_policy(report_only: true) { |p| ... }
-Facet.permissions_policy { |p| p.camera :none; p.geolocation :self }
-Facet.security_headers "X-Frame-Options" => "DENY"   # nil removes one
+Rusp.content_security_policy(report_only: true) { |p| ... }
+Rusp.permissions_policy { |p| p.camera :none; p.geolocation :self }
+Rusp.security_headers "X-Frame-Options" => "DENY"   # nil removes one
 ```
 
 A policy naming `:nonce` is sent without the nonce source until a view
@@ -527,8 +527,8 @@ to ECDHE (X25519/P-256) with AES-GCM; the ServerKeyExchange signature is
 checked against the certificate key (whose type must match the suite),
 the RFC 8446 downgrade marker is refused, renegotiation never happens,
 the extended master secret is used when offered (required with
-`FACET_TLS12_REQUIRE_EMS=1`). A HelloRetryRequest may only ask for P-256
-(once). P-256 ECDH is constant-time C (`lib/facet/net/p256.rb`): masked
+`RUSP_TLS12_REQUIRE_EMS=1`). A HelloRetryRequest may only ask for P-256
+(once). P-256 ECDH is constant-time C (`lib/rusp/net/p256.rb`): masked
 Montgomery arithmetic, complete formulas, a masked table scan; peer points
 validated on the curve.
 RSA PKCS#1 v1.5 compares the whole encoding (no Bleichenbacher e=3
@@ -542,9 +542,9 @@ checks; RSA public exponents must be odd and at most 2^33.
 
 ### Passwords and login
 
-bcrypt at cost 12 (`FACET_BCRYPT_COST`), 16-byte salts from the OS CSPRNG,
+bcrypt at cost 12 (`RUSP_BCRYPT_COST`), 16-byte salts from the OS CSPRNG,
 constant-time comparison; `has_secure_password` refuses passwords over 72
-bytes (bcrypt ignores the rest), as Rails 7.1. `Facet::BCrypt.dummy_verify`
+bytes (bcrypt ignores the rest), as Rails 7.1. `Rusp::BCrypt.dummy_verify`
 spends a bcrypt and answers false: the generated sessions controllers (and
 the examples) call it when no account matches, so a login for an unknown
 email takes as long as a wrong password and timing does not reveal which
@@ -567,15 +567,15 @@ costs a bcrypt too. Generated login actions are rate limited.
   logs, job arguments and backtraces. Since this audit the same filter
   runs on every log line, telemetry or not.
 * Errors: `text/plain` with nosniff; exception class, message and
-  backtrace only with `FACET_ENV=development`; JSON errors for API
+  backtrace only with `RUSP_ENV=development`; JSON errors for API
   clients.
 
 ### Credentials
 
 `config/credentials.yml.enc` is AES-256-GCM with a random 12-byte IV under
-`FACET_MASTER_KEY` or `config/master.key` (64 hex characters, written mode
-600 by `facet credentials:edit`); `credentials[:secret_key_base]` backs
-`Facet.secret`. Keep the master key out of the repository and the image.
+`RUSP_MASTER_KEY` or `config/master.key` (64 hex characters, written mode
+600 by `rusp credentials:edit`); `credentials[:secret_key_base]` backs
+`Rusp.secret`. Keep the master key out of the repository and the image.
 
 ### Denial of service, summary
 
@@ -584,7 +584,7 @@ decoding, in-place buffer growth, no rescans); bounded Hash sizes against
 hash flooding (Spinel's String hash is unseeded); bounded numbers; JSON
 depth 100; head/body/field/part/param/subscription limits; slow-client
 deadlines (head, idle, keep-alive, write); slow WebSocket consumers cut
-off at 8 MB queued; at most `FACET_MAX_CONNECTIONS` per event loop (also
+off at 8 MB queued; at most `RUSP_MAX_CONNECTIONS` per event loop (also
 bounded by the process's file descriptors); regular expressions applied to
 request data are simple (no nested quantifiers).
 
@@ -594,22 +594,22 @@ Reviewed against the defaults above; what each one does about them:
 
 | Feature | Result |
 |---|---|
-| OAuth (`Facet::OAuth`, `facet generate oauth`) | state (24 random bytes, constant-time check, bound to the provider) and PKCE S256 kept in the encrypted session and deleted on the callback; the callback is a GET, so CSRF tokens do not apply and the state is what stops login CSRF; `return_to` is a path the server stored, and `redirect_to` refuses other hosts. Accounts are linked by address only when the provider marks it verified (GitHub's `/user/emails`, OIDC `email_verified`; providers without the flag never link). **Fixed:** an unconfirmed account found by a verified address is reset first (new random password, sessions and two-factor setup dropped), so a squatter who signed up with someone's address before them cannot keep a way in (account pre-hijacking). |
-| Generated authentication (`cli/auth.rb`) | Registrations use `permit`; password reset tokens are HMACs bound to the digest, 15 minutes, single use; confirmation tokens bound to the address, 3 days; session rows are random tokens in a signed cookie (a database leak alone forges nothing), new on each sign-in, server-side 30-day limit, all dropped on reset; the CSRF token is renewed at sign-in; unknown emails run `dummy_verify`. TOTP: RFC 6238, ±1 step, the last used step is stored so a code cannot be replayed, secret stored with `encrypts`; recovery codes are SHA-256 digests (50 random bits each), single use. **Fixed:** two-factor attempts were limited per IP only, so a botnet holding the password could share out the code space; now also 10 per account per 15 minutes from any address (`Facet.throttled?`), after which the pending sign-in is dropped. |
-| `Facet::Webhook.verify` | HMAC-SHA256 over `t.body`, constant-time, timestamps older or newer than 300 s refused; within that window a captured request can be replayed, so receivers should drop repeated `Facet-Webhook-Id`s. **Fixed:** deliveries went to any address; they now refuse loopback, private, link-local and CGNAT peers (the SSRF guard, per connection, so redirects and DNS are covered) unless `FACET_WEBHOOK_ALLOW_PRIVATE=1`. |
-| S3 (SigV4, presigned URLs) | Expiry clamped to 1 s..7 days; storage redirects sign for the remaining life of Facet's own token (at least 60 s); the secret key is used only inside the HMAC chain and never formatted into errors or logs; requests do not follow redirects. **Hardened:** `signature` joins the log filter words, so `X-Amz-Signature=` and `signature=` values never reach a log line. |
-| Maintenance mode | The bypass cookie is HMAC(secret_key_base, "maintenance\|" + secret), compared in constant time; a forged cookie is a 503. **Fixed:** the cookie lacked `Secure` under HTTPS or `FACET_FORCE_SSL`; the secret path is compared in constant time. The path itself is by design a yes/no answer for one guess, so pick a long random `--secret` (it may also appear in the request log line of the visit). |
+| OAuth (`Rusp::OAuth`, `rusp generate oauth`) | state (24 random bytes, constant-time check, bound to the provider) and PKCE S256 kept in the encrypted session and deleted on the callback; the callback is a GET, so CSRF tokens do not apply and the state is what stops login CSRF; `return_to` is a path the server stored, and `redirect_to` refuses other hosts. Accounts are linked by address only when the provider marks it verified (GitHub's `/user/emails`, OIDC `email_verified`; providers without the flag never link). **Fixed:** an unconfirmed account found by a verified address is reset first (new random password, sessions and two-factor setup dropped), so a squatter who signed up with someone's address before them cannot keep a way in (account pre-hijacking). |
+| Generated authentication (`cli/auth.rb`) | Registrations use `permit`; password reset tokens are HMACs bound to the digest, 15 minutes, single use; confirmation tokens bound to the address, 3 days; session rows are random tokens in a signed cookie (a database leak alone forges nothing), new on each sign-in, server-side 30-day limit, all dropped on reset; the CSRF token is renewed at sign-in; unknown emails run `dummy_verify`. TOTP: RFC 6238, ±1 step, the last used step is stored so a code cannot be replayed, secret stored with `encrypts`; recovery codes are SHA-256 digests (50 random bits each), single use. **Fixed:** two-factor attempts were limited per IP only, so a botnet holding the password could share out the code space; now also 10 per account per 15 minutes from any address (`Rusp.throttled?`), after which the pending sign-in is dropped. |
+| `Rusp::Webhook.verify` | HMAC-SHA256 over `t.body`, constant-time, timestamps older or newer than 300 s refused; within that window a captured request can be replayed, so receivers should drop repeated `Rusp-Webhook-Id`s. **Fixed:** deliveries went to any address; they now refuse loopback, private, link-local and CGNAT peers (the SSRF guard, per connection, so redirects and DNS are covered) unless `RUSP_WEBHOOK_ALLOW_PRIVATE=1`. |
+| S3 (SigV4, presigned URLs) | Expiry clamped to 1 s..7 days; storage redirects sign for the remaining life of Rusp's own token (at least 60 s); the secret key is used only inside the HMAC chain and never formatted into errors or logs; requests do not follow redirects. **Hardened:** `signature` joins the log filter words, so `X-Amz-Signature=` and `signature=` values never reach a log line. |
+| Maintenance mode | The bypass cookie is HMAC(secret_key_base, "maintenance\|" + secret), compared in constant time; a forged cookie is a 503. **Fixed:** the cookie lacked `Secure` under HTTPS or `RUSP_FORCE_SSL`; the secret path is compared in constant time. The path itself is by design a yes/no answer for one guess, so pick a long random `--secret` (it may also appear in the request log line of the visit). |
 | `features:enable`, `down`/`up` | CLI only (`bin/<app>` arguments and a file next to the server); no route reaches them. |
-| Middleware (`Facet.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, like Rack middleware; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
-| `/openapi.json` | Served only when the app calls `Facet.openapi`, in every environment (it describes what the API already exposes); columns named like digests, passwords, secrets, tokens and `otp_*` are left out. Leave it out of production configs if the API is private. |
-| Streamed reads (master bc12859: `Relation#to_json_with`, streamed template loops) | A streamed loop is generated only for `<%= %>` output lines (`Facet.out_into`); `<%==`, `raw` blocks or any other line keep the loop as written. Cells go through the same writers as the ERB path: `facet_html_append` for TEXT (the escaper `Facet.out_into` uses), decimal for integers, nothing for NULL, and FLOAT/BLOB (a String with a NUL is stored as a BLOB) through `Facet.out_into` itself; slices are taken only on ASCII cells, then escaped. `to_json_with` writes TEXT through `facet_json_str_append`, the same `< > &` U+2028/2029 escaping as `JSON.generate`. Tests: hostile names, descriptions and slices in `/catalog` (views test), and a `</script>` title through streamed JSON (parity test). |
-| `Facet::SystemTest`, factories | Required only by `facet test`'s generated `build/test_main.rb`; `facet build` never loads `lib/facet/testing` or `test/factories`, and production binaries contain neither. |
+| Middleware (`Rusp.use`) and `redirect("/new/%{id}")` | Hooks run before the router and CSRF, like Rack middleware; their exceptions are 500s without details outside development, and their headers go through the same CR/LF/NUL filter as all headers. `%{}` values are percent-encoded (`/`, `#`, `?`, CR, LF included), so they cannot change the host or split headers. **Fixed (all redirects):** `redirect_to`'s same-host check accepted `/\t/evil.com`, which browsers read as `//evil.com` (they delete TAB/CR/LF inside URLs); control characters now make a URL foreign. |
+| `/openapi.json` | Served only when the app calls `Rusp.openapi`, in every environment (it describes what the API already exposes); columns named like digests, passwords, secrets, tokens and `otp_*` are left out. Leave it out of production configs if the API is private. |
+| Streamed reads (master bc12859: `Relation#to_json_with`, streamed template loops) | A streamed loop is generated only for `<%= %>` output lines (`Rusp.out_into`); `<%==`, `raw` blocks or any other line keep the loop as written. Cells go through the same writers as the ERB path: `rusp_html_append` for TEXT (the escaper `Rusp.out_into` uses), decimal for integers, nothing for NULL, and FLOAT/BLOB (a String with a NUL is stored as a BLOB) through `Rusp.out_into` itself; slices are taken only on ASCII cells, then escaped. `to_json_with` writes TEXT through `rusp_json_str_append`, the same `< > &` U+2028/2029 escaping as `JSON.generate`. Tests: hostile names, descriptions and slices in `/catalog` (views test), and a `</script>` title through streamed JSON (parity test). |
+| `Rusp::SystemTest`, factories | Required only by `rusp test`'s generated `build/test_main.rb`; `rusp build` never loads `lib/rusp/testing` or `test/factories`, and production binaries contain neither. |
 
 Lower-risk notes: sign-in is limited per IP (10 per 3 minutes) as in
 Rails 8, not per account (Laravel's `email|ip` key); the OAuth start is a
 GET link (OmniAuth requires POST since CVE-2015-9284, Socialite does not),
 which at worst starts a flow for the victim's own provider account;
-`Facet.throttled?` shares counts between workers only when the table exists
+`Rusp.throttled?` shares counts between workers only when the table exists
 before they fork, which any `rate_limit` declaration ensures.
 
 **Single use under concurrency (fixed).** The generated code read a
@@ -627,7 +627,7 @@ and expects exactly one success each.
 
 **Rate-limit table (fixed).** It was direct-mapped: a key landing on
 another's slot reset that key's window, so the limiter failed open on
-collisions. It is now 4-way set-associative (`lib/facet/security/rate_limit.rb`):
+collisions. It is now 4-way set-associative (`lib/rusp/security/rate_limit.rb`):
 a key stays in its set while it has hits; a new key takes an empty slot,
 then an expired one, then the one with the fewest hits this window; the
 set index is mixed with a random seed chosen at boot (Spinel's String hash
@@ -657,7 +657,7 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   forms are signed ids (a forged one is a 404). Downloads keep the inline
   rules (HTML/SVG as attachments).
 * **Inbound mail**: the relay refuses everything unless
-  `FACET_MAILBOX_PASSWORD` is set and matches (digest compare); the MIME
+  `RUSP_MAILBOX_PASSWORD` is set and matches (digest compare); the MIME
   parser works on bytes and never evaluates content; mailbox code gets
   decoded text.
 * **Rich text**: stored HTML passes the sanitizer's allowlist on every
@@ -667,24 +667,24 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   that fetch links do not consume them); unknown addresses get the same
   answer.
 * **Several databases**: a write in the reading role raises before it is
-  sent; routing depends on table names in the SQL Facet builds, never on
+  sent; routing depends on table names in the SQL Rusp builds, never on
   request input.
 * **Console**: a development tool on the interpreter; the release binary
   has no eval and no console.
 
 ## What remains (ranked)
 
-1. Facet's PostgreSQL and MySQL clients do not speak TLS: across an
+1. Rusp's PostgreSQL and MySQL clients do not speak TLS: across an
    untrusted network use a Unix socket or a tunnel.
 2. Spinel's String hash is unseeded; the limits above bound the cost of
    colliding keys but a seeded hash in the runtime would remove the class.
 3. Rate limits key on the client address: IPv6 peers behind a proxy need
-   `FACET_TRUST_PROXY`, and one client with many addresses gets a limit
+   `RUSP_TRUST_PROXY`, and one client with many addresses gets a limit
    per address (the per-account two-factor limit does not depend on it).
 4. Off macOS, AES uses a portable table-based implementation (cache-timing
    side channels on shared hardware).
 5. CSRF tokens are not masked per response (BREACH needs response
-   compression, which Facet does not do).
+   compression, which Rusp does not do).
 6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
    rather than `derive_key`, valid for 12 hours, not bound to a session.
 7. The master key file is chmod'ed after it is written (a short window at

@@ -1,4 +1,4 @@
-Facet.migration 20261222165652, "create sessions" do
+Rusp.migration 20261222165652, "create sessions" do
   create_table :sessions do |t|
     t.references :user
     t.string :token, null: false

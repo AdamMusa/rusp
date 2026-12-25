@@ -1,6 +1,6 @@
 # Attachments through the storage services other than disk and S3, end to
 # end in examples/files (which compiles them in with `also:`): one server
-# per service on the same binary, FACET_STORAGE_SERVICE choosing --
+# per service on the same binary, RUSP_STORAGE_SERVICE choosing --
 #
 # * gcs: Google Cloud Storage against the fake Google services of the gcs
 #   integration (token grant with an RS256 JWT, bearer tokens, V4 signed
@@ -18,7 +18,7 @@
 # gives, and destroying the record deletes the object.
 #
 #   ruby test/storage_services_feature_test.rb
-# Ports: FACET_TEST_PORT .. +5.
+# Ports: RUSP_TEST_PORT .. +5.
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -27,8 +27,8 @@ require "timeout"
 require "socket"
 require "digest"
 require "uri"
-require_relative "../lib/facet/integrations/gcs/test/fake_google"
-require_relative "../lib/facet/integrations/azure/test/fake_azure"
+require_relative "../lib/rusp/integrations/gcs/test/fake_google"
+require_relative "../lib/rusp/integrations/azure/test/fake_azure"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/files")
@@ -36,34 +36,34 @@ BIN = File.join(APP_DIR, "bin/files")
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
 if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
   warn "building #{APP_DIR} ..."
-  system(File.join(ROOT, "bin/facet"), "build", chdir: APP_DIR, out: File::NULL) || abort("build failed")
+  system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR, out: File::NULL) || abort("build failed")
 end
 
-BASE = (ENV["FACET_TEST_PORT"] || 9620).to_i
+BASE = (ENV["RUSP_TEST_PORT"] || 9620).to_i
 GCS_PORT = BASE
 AZURE_PORT = BASE + 2
 APPS = { "gcs" => BASE + 3, "azure" => BASE + 4, "mirror" => BASE + 5 }
 FakeGoogle.start(GCS_PORT, BASE + 1)
 FakeAzure.start(AZURE_PORT)
-DIR = Dir.mktmpdir("facet-storage-services")
+DIR = Dir.mktmpdir("rusp-storage-services")
 File.write(File.join(DIR, "sa.json"), FakeGoogle.key_json(GCS_PORT))
 
 COMMON = {
-  "FACET_WORKERS" => "1", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64, "FACET_BCRYPT_COST" => "4",
-  "FACET_HOSTS" => "127.0.0.1,localhost", "ADMIN_PASSWORD" => "s3cret", "FACET_JOBS_EAGER" => "1",
+  "RUSP_WORKERS" => "1", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64, "RUSP_BCRYPT_COST" => "4",
+  "RUSP_HOSTS" => "127.0.0.1,localhost", "ADMIN_PASSWORD" => "s3cret", "RUSP_JOBS_EAGER" => "1",
   "GCS_BUCKET" => FakeGoogle::BUCKET, "GCS_ENDPOINT" => "http://127.0.0.1:#{GCS_PORT}", "GCS_PREFIX" => "files/",
   "GCS_CREDENTIALS" => File.join(DIR, "sa.json"),
   "AZURE_STORAGE_ACCOUNT" => FakeAzure::ACCOUNT, "AZURE_STORAGE_ACCESS_KEY" => FakeAzure::KEY_B64,
   "AZURE_STORAGE_CONTAINER" => FakeAzure::CONTAINER, "AZURE_STORAGE_ENDPOINT" => "http://127.0.0.1:#{AZURE_PORT}/#{FakeAzure::ACCOUNT}",
-  "AZURE_STORAGE_PREFIX" => "files/", "FACET_STORAGE_PRIMARY" => "disk", "FACET_STORAGE_MIRRORS" => "gcs,azure"
+  "AZURE_STORAGE_PREFIX" => "files/", "RUSP_STORAGE_PRIMARY" => "disk", "RUSP_STORAGE_MIRRORS" => "gcs,azure"
 }
 PIDS = {}
 APPS.each do |svc, port|
   d = File.join(DIR, svc)
   Dir.mkdir(d)
   log = File.join(d, "server.log")
-  PIDS[svc] = Process.spawn(COMMON.merge("PORT" => port.to_s, "FACET_STORAGE_SERVICE" => svc, "TMPDIR" => d,
-                                         "DATABASE_PATH" => File.join(d, "app.sqlite3"), "FACET_STORAGE_PATH" => File.join(d, "storage")),
+  PIDS[svc] = Process.spawn(COMMON.merge("PORT" => port.to_s, "RUSP_STORAGE_SERVICE" => svc, "TMPDIR" => d,
+                                         "DATABASE_PATH" => File.join(d, "app.sqlite3"), "RUSP_STORAGE_PATH" => File.join(d, "storage")),
                             [BIN, BIN], out: log, err: log, chdir: d)
 end
 APPS.each_value do |port|
@@ -110,7 +110,7 @@ class StorageClient
   end
 
   def signup(name, files)
-    boundary = "----facet#{rand(1 << 30)}"
+    boundary = "----rusp#{rand(1 << 30)}"
     parts = [["authenticity_token", token], ["user[name]", name], ["user[email]", "#{name}@example.com"],
              ["user[password]", "pw-#{name}"]] + files
     body = +"".b
@@ -139,7 +139,7 @@ class StorageClient
   end
 
   def direct_upload(bytes, filename, ctype)
-    r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
+    r = Net::HTTP::Post.new("/rusp/storage/direct_uploads")
     r["Content-Type"] = "application/json"
     r["Accept"] = "application/json"
     r["X-CSRF-Token"] = csrf.to_s

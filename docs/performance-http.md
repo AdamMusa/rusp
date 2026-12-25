@@ -8,7 +8,7 @@ with `bench/run.rb` against hand-written C, Go (fasthttp, net/http), Rust
 Apple M2 (8 cores) that two other engineers were compiling and
 benchmarking on at the same time (load average 15–25): requests/second
 moved by ±10% between identical runs. The metric optimized is CPU time per
-request, split into **user** (Facet's own code: parsing, routing, the
+request, split into **user** (Rusp's own code: parsing, routing, the
 controller, serialization) and **kernel** (`read`, `sendto`, `kevent`),
 because it is far less sensitive to the machine's other load than req/s.
 
@@ -19,12 +19,12 @@ called actions, callbacks and `rescue_from` handlers with `send(symbol)`,
 checked actions with `public_method_defined?`, rendered templates with
 `send(view_method)` and answered `posts_path` through `method_missing`.
 
-Now `facet build` generates all of it as plain code (`build/dispatch.rb`,
+Now `rusp build` generates all of it as plain code (`build/dispatch.rb`,
 or `<out>.dispatch.rb` for a single-file app):
 
 ```ruby
 class PostsController
-  def self.facet_action_id(name)       # boot: "show" -> 1, else -1
+  def self.rusp_action_id(name)       # boot: "show" -> 1, else -1
     case name
     when "index" then 0
     when "show" then 1
@@ -32,71 +32,71 @@ class PostsController
     end
   end
 
-  def facet_action(id)                 # per request: a switch on an Integer
+  def rusp_action(id)                 # per request: a switch on an Integer
     case id
     when 0 then index
     when 1 then show
-    else facet_no_action(id)
+    else rusp_no_action(id)
     end
     nil
   end
-  # facet_callback_id / facet_callback(id)     before/after_action methods
-  # facet_rescue_id / facet_rescue(id, error)  rescue_from handlers
+  # rusp_callback_id / rusp_callback(id)     before/after_action methods
+  # rusp_rescue_id / rusp_rescue(id, error)  rescue_from handlers
 end
 
-Facet::CONTROLLERS["PostsController"] = PostsController
+Rusp::CONTROLLERS["PostsController"] = PostsController
 
-class Facet::Controller
+class Rusp::Controller
   def posts_path(*args)
-    facet_route_path("posts", args)
+    rusp_route_path("posts", args)
   end
 end
 ```
 
 * Routes resolve their action, callbacks and handlers to integers once, at
   boot (`App#boot!`); a typo in a route or a callback name fails the boot.
-* Controllers are looked up in the literal `Facet::CONTROLLERS` registry.
-  Framework controllers (`/up`, `/facet/jobs`, mailer previews) register
+* Controllers are looked up in the literal `Rusp::CONTROLLERS` registry.
+  Framework controllers (`/up`, `/rusp/jobs`, mailer previews) register
   themselves and carry hand-written dispatch. A callback that a framework
   macro declares (`verify_authorized` is `after_action
   :verify_authorized`) is not in the app's source: the generated dispatch
-  hands names it does not know to `facet_framework_callback_id`, which
-  `facet/policy` defines.
+  hands names it does not know to `rusp_framework_callback_id`, which
+  `rusp/policy` defines.
 * Only public methods the app's controllers define are actions (before,
   any public method, the framework's own helpers included, was).
 * Route helpers are real methods: the build generates one for every
   `*_path`/`*_url` name the app's code calls (and that no method of the
-  app or of Facet already defines).
-* Templates render through the generated `facet_view`/`facet_layout`
+  app or of Rusp already defines).
+* Templates render through the generated `rusp_view`/`rusp_layout`
   `case` dispatch that already existed for partials.
 * Hand-written single-file apps (`examples/hello`, `examples/blog`) build
-  with `bin/facet build app.rb -o out`; the CLI reads the controllers from
-  the file and loads the generated dispatch right before `Facet.run`. A
+  with `bin/rusp build app.rb -o out`; the CLI reads the controllers from
+  the file and loads the generated dispatch right before `Rusp.run`. A
   plain `spinel app.rb` build of an app with controllers stops at boot with
   a message saying so; apps without controllers (`examples/wsbench`) still
   build with plain Spinel.
 
-`grep -nE "send\(|const_get|method_missing|respond_to_missing|method_defined\?|define_method|to_sym" lib/facet.rb lib/facet/{request,response,params,router,app,controller,api,server,native,logging}.rb`
+`grep -nE "send\(|const_get|method_missing|respond_to_missing|method_defined\?|define_method|to_sym" lib/rusp.rb lib/rusp/{request,response,params,router,app,controller,api,server,native,logging}.rb`
 finds nothing on the HTTP path (one hit: `send(2)` inside the C of
 `native.rb`).
 
-Not mine and still dynamic: `lib/facet/cable/cable.rb` (`send(action.to_sym)`
+Not mine and still dynamic: `lib/rusp/cable/cable.rb` (`send(action.to_sym)`
 for channel actions, `Object.const_get` for channel classes),
-`lib/facet/record*.rb`, `tokens.rb`, and `helpers.rb`'s `to_sym` for
+`lib/rusp/record*.rb`, `tokens.rb`, and `helpers.rb`'s `to_sym` for
 partial locals. They matter beyond style, see below.
 
 ## Part 2: what made the request path faster
 
 In the order they were found. "User µs" is CPU outside the kernel per
-request, one event loop (`FACET_WORKERS=0`), 64 connections, measured as
+request, one event loop (`RUSP_WORKERS=0`), 64 connections, measured as
 alternating A/B runs of two builds; pipelined = 16 requests in flight per
 connection.
 
 ### 1. The single-threaded Spinel runtime (−15–20% CPU, pipelined)
 
-Every Facet binary linked Spinel's *threaded* runtime: thread-local
+Every Rusp binary linked Spinel's *threaded* runtime: thread-local
 runtime state (`_tlv_get_addr` was 10% of the profile), a GC sweep thread.
-Nothing in Facet uses threads. The cause: a program that converts a String
+Nothing in Rusp uses threads. The cause: a program that converts a String
 to a Symbol anywhere (`to_sym`, a computed `send`, `const_get`) makes
 Spinel treat every String literal as a method name the program may call,
 and the literal `"pid"` (a JSON log field) named `Thread#pid` from the
@@ -125,12 +125,12 @@ Pipelined user µs: `/` 0.78 → 0.69, `/users/42` 1.42 → 1.21.
 
 ### 3. No copy of the output buffer per write (−13% user, pipelined)
 
-`facet_write(c.fd, out, c.out_off, len)` passed the output buffer to C as
+`rusp_write(c.fd, out, c.out_off, len)` passed the output buffer to C as
 a *copy* — of up to 16 pipelined responses, on every `write(2)`. Spinel
 passes a String's own bytes only when no Ruby can run during the call,
 and a Ruby `trap` anywhere in the program voids that; and only when every
 argument is a plain local. Signals are now handled in C
-(`Native.facet_signals_install`: TERM/INT stop, HUP reload, PIPE ignored;
+(`Native.rusp_signals_install`: TERM/INT stop, HUP reload, PIPE ignored;
 the loops read the flags) and `flush` passes locals.
 
 Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
@@ -139,7 +139,7 @@ Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
 
 * `String#index` counted characters from the start of the read buffer on
   every call (seven calls per request). The parser now uses byte offsets,
-  and `Native.facet_head_scan` finds the head's end, the request line's
+  and `Native.rusp_head_scan` finds the head's end, the request line's
   CRLF and spaces, and whether any header line can be a framing field
   (Content-Length, Connection, Transfer-Encoding all start with C or T) in
   one C pass. The Ruby parser still makes every decision; for a request
@@ -156,7 +156,7 @@ Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
 ### 5. Fewer per-request frames and allocations (a few %)
 
 * One `rescue` frame per event-loop wake-up instead of per event, and none
-  in `Controller#facet_process` unless the route has `rescue_from`.
+  in `Controller#rusp_process` unless the route has `rescue_from`.
 * Content-Length values for bodies under 4 KB come from a table.
 * `Controller#params` is built on first use.
 * With a shared listener (several workers or loops), a wake-up accepts one
@@ -166,8 +166,8 @@ Pipelined user µs: `/` 0.82 → 0.71, `/users/42` 1.45 → 1.29.
 
 ### 6. JSON in Ruby at the C generator's speed
 
-`JSON.generate` used to be Spinel's json package (C, `sp_json.c`). Facet
-now generates and parses JSON itself (`lib/facet/support/json.rb`, see "Facet
+`JSON.generate` used to be Spinel's json package (C, `sp_json.c`). Rusp
+now generates and parses JSON itself (`lib/rusp/support/json.rb`, see "Rusp
 over the OS" in the README). Written plainly, the Ruby generator cost
 `/json` about 0.15 µs of user CPU per request more than the C one,
 because a value of unknown type is a boxed Hash to Spinel: iterating it
@@ -175,20 +175,20 @@ copies its keys into a fresh array first (`sp_hash_snapshot_begin`), looks
 each value up again, and wraps each key and value in a String handle.
 What brought it back to parity:
 
-* `render json:` walks the top-level Hash in `Controller#facet_json_body`
-  (`Channel#facet_json_body` for `transmit`). That method's parameter sees
+* `render json:` walks the top-level Hash in `Controller#rusp_json_body`
+  (`Channel#rusp_json_body` for `transmit`). That method's parameter sees
   only what an app passes to `render json:` -- one Hash type in the hello
   app -- so Spinel iterates it directly, without the copy; nested values
   still go through `JSON.generate`'s generic walk.
 * The output String is made with room for a small document up front
-  (`Escape.facet_reserve`): `String.new(capacity: n)` is not honoured by
+  (`Escape.rusp_reserve`): `String.new(capacity: n)` is not honoured by
   Spinel (it gives an empty binary String, grown append by append).
 * Symbol keys are written from `Symbol#name` (the Symbol's own frozen
   String), not `to_s` (a new String per key).
 * Strings and Integers inside containers are written without a call to
   the generic `emit`.
 
-Pipelined, alternating base (C json) and Facet's, two rounds each on a
+Pipelined, alternating base (C json) and Rusp's, two rounds each on a
 busy machine: `/json` 1.66 and 1.72 µs CPU/req (0.86 and 0.90 user) vs
 1.72 and 1.70 (0.91 and 0.93); `/users/42` 2.06 and 2.12 (1.31, 1.33) vs
 2.21 and 2.04 (1.39, 1.32). The parser is about 2.4x the C one in a
@@ -222,11 +222,11 @@ copies it.
 
 ### What the profile said
 
-The non-pipelined cells were not limited by Facet's code: user time was
+The non-pipelined cells were not limited by Rusp's code: user time was
 1.7 µs of 13.5 µs per request. The rest was kernel, and it depended on how
 many worker processes shared the work, not on what each did. The hello app
 on `/json`, 64 connections, one A/B run per worker count, same session
-(`FACET_WORKERS=n`):
+(`RUSP_WORKERS=n`):
 
 | workers | p=1 req/s | p=1 µs CPU (user) | p=16 req/s | p=16 µs | WS echo msg/s | echo µs | fan-out/s, 1,000 subs |
 |--:|--:|--:|--:|--:|--:|--:|--:|
@@ -244,7 +244,7 @@ wins its cells for this reason only: it is one thread. But one loop cannot
 use more than a core: pipelined, one worker stops at 1.15M req/s where two
 reach 1.69M.
 
-### The design (`lib/facet/server/elastic.rb`)
+### The design (`lib/rusp/server/elastic.rb`)
 
 The workers share a small board the master maps before it forks (next to
 the broadcast hub). Each worker publishes ten times a second its load (the
@@ -269,7 +269,7 @@ WebSocket connection counts and a work counter.
   request, a blocking HTTP call) does not count, so the next one accepts
   until it is back: an app that calls itself still works. A worker holding
   16,384 WebSockets is full and the next one accepts instead
-  (`FACET_WORKER_SOCKETS`).
+  (`RUSP_WORKER_SOCKETS`).
 * **HTTP connections move.** An idle keep-alive connection (nothing read
   of a next request, nothing left to write) is passed to another worker
   over a Unix datagram socket (`SCM_RIGHTS`, up to 64 descriptors per
@@ -284,8 +284,8 @@ WebSocket connection counts and a work counter.
   stuck one stops counting after 500 ms. Descriptors in flight to a dead
   worker wait in its inbox for its successor. Measured: `kill -9` of the
   only accepting worker, next connection served 15 ms later.
-* `FACET_ELASTIC=0` turns it off (every worker accepts, as before);
-  `FACET_ELASTIC_LOG=1` logs every change.
+* `RUSP_ELASTIC=0` turns it off (every worker accepts, as before);
+  `RUSP_ELASTIC_LOG=1` logs every change.
 
 With the default eight workers, interleaved A/B against the previous tree
 (three rounds each, medians; the machine was shared, load average 10-17):
@@ -324,7 +324,7 @@ before, 40.3 / 39.8 MB after; idle unchanged (34 MB RSS, 18 MB footprint).
 
 `request["cookie"]` (the session), `request["accept"]` and friends used to
 build a Hash of every header on first use. `Request#[]` now asks
-`Native.facet_header_find` for the one line it wants (CRLF-split lines,
+`Native.rusp_header_find` for the one line it wants (CRLF-split lines,
 name before the first colon matched case-insensitively, last match wins,
 as the Hash did) and copies out only that value; `request.headers` still
 builds the Hash for code that wants all of them. A browser-like request
@@ -342,24 +342,24 @@ connection resets at 256 and 1,024) came from three things:
   loop, so every other connection of that worker waits too. The vendored
   SQLite is built without `HAVE_USLEEP`, and SQLite's default handler then
   sleeps **one second** per retry (with it, 1, 2, 5, 10 ... ms), while the
-  lock is typically held for tens of microseconds. `facet_sq_busy_timeout`
+  lock is typically held for tens of microseconds. `rusp_sq_busy_timeout`
   now installs its own handler: 20 µs, doubling to at most 1 ms, until the
   same total timeout.
 * **Garbage collection in the middle of a request.** When the next
   collection is at least half due and no event is ready, the loop runs it
-  right there (`Native.facet_gc_due` / `facet_gc_collect`), before it
+  right there (`Native.rusp_gc_due` / `rusp_gc_collect`), before it
   blocks in `kevent`; under saturation nothing changes (the poll that
   finds events ready is the wait the loop does anyway).
 * **Resets** were the load generator's: `bench/crudload` opened all its
   connections at once, and macOS caps a listen backlog at
   `kern.ipc.somaxconn` (128), so a burst of 1,024 SYNs overflowed it. It
   now opens them before the warm-up, 128 at a time (as `bench/loadgen`
-  and `bench/wsload` do), and Facet's elastic accept takes up to 64
+  and `bench/wsload` do), and Rusp's elastic accept takes up to 64
   connections per wake-up when one worker is accepting.
 
 `bench/crud_run.rb`, same session, the new crudload for both builds:
 
-| conns | Facet before | Facet after | Rust (axum) | Bun |
+| conns | Rusp before | Rusp after | Rust (axum) | Bun |
 |--:|--|--|--|--|
 | 64 | 30,845 req/s, p50 1.41 ms, p99 9.8 ms | **43,098**, 1.31 ms, **4.2 ms** | 41,665, 1.32 ms, 4.9 ms | 25,452, 2.27 ms, 8.1 ms |
 | 256 | 30,395, 7.07 ms, 29.9 ms | 40,123, 5.90 ms, **16.6 ms** | **41,971**, 5.14 ms, 23.6 ms | 16,705, 13.0 ms, 39.1 ms |
@@ -373,17 +373,17 @@ No errors in any run. CPU per request rose (59.6 -> 71.8 µs at 64
 connections): the finer busy wait wakes more often, and more requests
 finish per second on more workers. The room page (`bench/page_run.rb`,
 reads only, no lock waits) did not change beyond noise: its p99 is the
-queue in front of a CPU-bound worker (100 µs of Facet code per page
+queue in front of a CPU-bound worker (100 µs of Rusp code per page
 against Rust's 72 µs), which only cheaper rendering shortens.
 
 ## Part 4: the request path against hand-written C (2026-12-24, round 3)
 
 The reference is `bench/c-kqueue`: it parses the request line with
 `memchr`, writes the response with one `sprintf` into a stack buffer and
-allocates nothing. Facet compiles to C too, so the whole gap is the extra
+allocates nothing. Rusp compiles to C too, so the whole gap is the extra
 work the generated C does. Two counters measure it: instructions retired
 (`proc_pid_rusage`, all of a server's processes, kernel included) and,
-for Facet, objects allocated (a build of the Spinel runtime's `sp_slab.c`
+for Rusp, objects allocated (a build of the Spinel runtime's `sp_slab.c`
 with counters in `sp_gc_alloc*` and the payload allocator, read with
 lldb before and after a load; the pinned Spinel is unchanged).
 
@@ -398,39 +398,39 @@ lldb before and after a load; the pinned Spinel is unchanged).
 15,887 after the first of the changes below (the route-parameter fixes came later). 8 workers against C (interleaved, medians of 2-3 rounds, all
 processes):
 
-| instructions per request | Facet before | Facet after | C | Go fasthttp | Rust actix |
+| instructions per request | Rusp before | Rusp after | C | Go fasthttp | Rust actix |
 |---|--:|--:|--:|--:|--:|
 | `/json`, 16 pipelined | 11,758 | 9,536 | 5,320 | -- | -- |
 | `/json`, 1 in flight | 50,159 | 46,103 | 45,286 | 64,700 | 59,064 |
 | `/json`, 1,000 connections | 49,008 | 47,409 | 41,603 | 63,571 | 56,840 |
 
-One request at a time, Facet now retires about as many instructions per
+One request at a time, Rusp now retires about as many instructions per
 request as C (the kernel's `read`, `sendto` and `kevent` are most of
-both); pipelined, where those are shared by 16 requests, Facet's own
+both); pipelined, where those are shared by 16 requests, Rusp's own
 work is the remaining 4,200 instructions.
 
 What was allocated per `/json` request, and what became of it:
 
 | allocation | where | now |
 |---|---|---|
-| the JSON body String (+ its 120-byte buffer) | `Controller#facet_json_body` (`JSON.buffer`, grown append by append) | gone: `render json:` under the event loop serializes into a per-loop scratch String (`Request#facet_scratch`) that `write_to` copies into the output buffer; `Response#body` copies it out only for a reader (middleware, tests) |
+| the JSON body String (+ its 120-byte buffer) | `Controller#rusp_json_body` (`JSON.buffer`, grown append by append) | gone: `render json:` under the event loop serializes into a per-loop scratch String (`Request#rusp_scratch`) that `write_to` copies into the output buffer; `Response#body` copies it out only for a reader (middleware, tests) |
 | the request target String | `Parser#parse` (`byteslice`) | gone for a repeated URL: the last 16 targets are kept frozen and reused (`Parser#intern_target`, one `memcmp`) |
-| a key snapshot Array | (a regression in this round: `facet_json_into` declared `untyped`) | removed again: no signature, so Spinel walks the Hash type the callers pass |
+| a key snapshot Array | (a regression in this round: `rusp_json_into` declared `untyped`) | removed again: no signature, so Spinel walks the Hash type the callers pass |
 | `Request` | `Parser#parse` | kept (the app's object) |
-| the controller | `facet_build` | kept (the app's object; pooled by Spinel) |
-| `Response` | `Controller#facet_process` | kept |
+| the controller | `rusp_build` | kept (the app's object; pooled by Spinel) |
+| `Response` | `Controller#rusp_process` | kept |
 | the JSON Hash `{ message: ... }` (+ payload) | the action itself | kept (the app's code; the benchmark rules want it serialized per request) |
 | `render`'s `**rest` Hash (+ payload) | every `render` call | kept: helpers render partials with arbitrary locals through it; dropping it needs a build-time rewrite of `render json:` calls (not done) |
 | the read chunk String | `EventLoop#readable` (`IO::Buffer#get_string`) | kept: one per read (1/16 of a request pipelined, one per request otherwise) |
 
 Work removed besides allocations:
 
-* **One C pass over the head.** `HttpGuard.facet_head_parse` finds the
+* **One C pass over the head.** `HttpGuard.rusp_head_parse` finds the
   head's end, checks it (bare CR/LF, obs-fold, control bytes, field-line
-  syntax, the field count: the checks of `facet_head_valid`, which stays
+  syntax, the field count: the checks of `rusp_head_valid`, which stays
   for reference) and notes the request line's CRLF and spaces, where
-  three passes did that (`facet_head_end`, `facet_head_valid`,
-  `facet_head_scan`). A malformed line is refused as soon as it is
+  three passes did that (`rusp_head_end`, `rusp_head_valid`,
+  `rusp_head_scan`). A malformed line is refused as soon as it is
   complete. The security checks are unchanged.
 * **No regexp frame per request.** A method that uses a regexp literal
   saves and restores the match registers (a ~400-byte `sp_re_frame`) on
@@ -448,14 +448,14 @@ Work removed besides allocations:
 Where a pipelined `/json` request still goes (one loop, `sample`, share
 of the loop's busy time): `sendto` and `read` (one each per 16
 requests), the dispatch (route lookup, the controller, `render`, about a
-third of Facet's own time), the read chunk's copy, the GC (allocation
+third of Rusp's own time), the read chunk's copy, the GC (allocation
 volume: the five objects above), and `write_to`.
 
 ### Elastic workers on a crowded machine
 
 The p99 and the 1,000-connection cells lost mostly to the elastic
 controller, not to the request path. With other work taking the cores
-(load average 60-150 during this round), `FACET_ELASTIC_LOG=1` showed it
+(load average 60-150 during this round), `RUSP_ELASTIC_LOG=1` showed it
 add workers, see the work rate move by less than the 15% it asks for
 (a rate over 0.6 s on a crowded machine moves by more than the gain),
 take the workers back and every connection with them, and try again a
@@ -486,10 +486,10 @@ scheduler priority the nice value leaves (31 - 5 = 26 under zsh's
 background nice), while the process that forked it, every exec'd server
 (C, Rust, Go, Bun) and every thread created later stay at 31 (`ps -M`; a
 two-line C fork shows it, and so does a CRuby fork's main thread, whose
-extra threads hide it in `ps -o pri`). Facet's workers are forked: on a
+extra threads hide it in `ps -o pri`). Rusp's workers are forked: on a
 busy machine their loops were the first to lose the core. Each worker
 now raises its thread's precedence by the nice value
-(`Native.facet_restore_priority`, `THREAD_PRECEDENCE_POLICY`), which
+(`Native.rusp_restore_priority`, `THREAD_PRECEDENCE_POLICY`), which
 gives it the priority of the process it was forked from and no more.
 Interleaved A/B from a niced shell (three rounds, medians):
 
@@ -501,13 +501,13 @@ Interleaved A/B from a niced shell (three rounds, medians):
 
 ### Worker ramp-up
 
-How many workers serve a cell, and when (`FACET_ELASTIC_LOG=1`, seconds
+How many workers serve a cell, and when (`RUSP_ELASTIC_LOG=1`, seconds
 from the load's start; the load generator measures from +1 s for 5 s).
 One run each, quiet machine (load average 6-14), the first ramp-up
 version of this round (probes judged at 400 ms, first step to four
 workers, on-demand workers forked up to the probe's target):
 
-| cell | on-demand workers | `FACET_WORKERS=8` | Rust |
+| cell | on-demand workers | `RUSP_WORKERS=8` | Rust |
 |---|---|---|--:|
 | page p1, 64 conns | 50.8k, p99 20.4 ms (2 at 0 s, 4-5 at +0.8, 7 at +1.8) | 69.4k, p99 3.3 ms (4-5 at +0.6, 5-6 at +1.6) | 62.9k, p99 2.8 ms |
 | CRUD show, 64 | 107.2k (4-5 at +1.7) | 101.0k (2-3) | 107.1k |
@@ -532,7 +532,7 @@ crowded loop steps straight to all of them, HTTP backpressure), one run
 per cell, all under the lock in one session (load average 16-19, this
 branch's test suite compiling alongside):
 
-| cell | start of round | after (on-demand) | after, `FACET_WORKERS=8` | Rust |
+| cell | start of round | after (on-demand) | after, `RUSP_WORKERS=8` | Rust |
 |---|--:|--:|--:|--:|
 | page p1, 64 conns | 55.0k, p99 8.7 ms | **63.2k**, p99 15.4 ms | 60.9k, p99 15.6 ms | 56.6k, p99 3.4 ms |
 | CRUD show, 64 | 71.5k | 83.4k | 95.4k | **111.0k** |
@@ -561,8 +561,8 @@ no load):
 | start of round (aced79f) | 5.07 | 2.00 | 10.07 | 3.00 |
 | after | 4.06 | 1.00 | 9.06 | 2.00 |
 
-The object and buffer that went are `render`'s `**rest` Hash: `facet
-build` writes a plain `render json: x` line as `facet_render_json(x)`,
+The object and buffer that went are `render`'s `**rest` Hash: `rusp
+build` writes a plain `render json: x` line as `rusp_render_json(x)`,
 which does exactly what render's json path does (`render json: nil` and
 calls inside a template still go through render). The implicit render's
 template name is made once per route (`Route#view_name`), and
@@ -588,7 +588,7 @@ the final tree ([bench/results.md](../bench/results.md)); every server's
 numbers in it are low (Bun's non-pipelined `/` at 57.5k against 128.5k in
 run A). µs = CPU per request, all processes (user).
 
-| Cell | Facet A | Facet B | C (A / B) | Rust actix (A / B) | Bun (A / B) |
+| Cell | Rusp A | Rusp B | C (A / B) | Rust actix (A / B) | Bun (A / B) |
 |---|--:|--:|--:|--:|--:|
 | p=1 `/` req/s | **129,996** | 90,203 | 117,155 / 130,051 | 104,598 / 107,936 | 128,512 / 57,549 |
 | p=1 `/json` req/s | 125,176 | 112,934 | 114,881 / 118,814 | 105,002 / 104,795 | **127,645** / 49,294 |
@@ -611,7 +611,7 @@ that load and paid 13.4 µs.
 ## Results
 
 Final tree, `bench/lock.sh run ruby bench/run.rb` (`bench/results.md`),
-2026-12-22 23:08 UTC, every server in its default configuration: Facet one
+2026-12-22 23:08 UTC, every server in its default configuration: Rusp one
 worker process per core (8), C/Go/Rust one process using all cores, Bun one
 process (it has no multi-core server). µs = CPU per request, total (user).
 
@@ -619,8 +619,8 @@ process (it has no multi-core server). µs = CPU per request, total (user).
 
 | Server | `/` req/s | `/json` | `/users/42` | `/` µs | `/json` µs | `/users/42` µs | p99 `/json` |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| Facet, before | 95,728 | 97,376 | 99,571 | 16.66 (3.80) | 17.01 (4.12) | 19.73 (5.81) | 18.9 ms |
-| **Facet, after** | 103,322 | 100,697 | 105,935 | **14.87 (2.11)** | **15.34 (2.33)** | **17.09 (3.29)** | 10.4 ms |
+| Rusp, before | 95,728 | 97,376 | 99,571 | 16.66 (3.80) | 17.01 (4.12) | 19.73 (5.81) | 18.9 ms |
+| **Rusp, after** | 103,322 | 100,697 | 105,935 | **14.87 (2.11)** | **15.34 (2.33)** | **17.09 (3.29)** | 10.4 ms |
 | C (kqueue) | 112,351 | 109,356 | 110,263 | 13.69 (0.77) | 13.76 (0.76) | 14.16 (1.01) | 4.5 ms |
 | Go fasthttp | 107,003 | 106,841 | 106,368 | 18.99 (3.13) | 19.55 (4.13) | 19.95 (4.50) | 1.5 ms |
 | Rust actix-web | 108,866 | 105,925 | 105,616 | 18.14 (3.98) | 19.26 (4.61) | 20.14 (5.57) | 4.7 ms |
@@ -631,8 +631,8 @@ process (it has no multi-core server). µs = CPU per request, total (user).
 
 | Server | `/` req/s | `/json` | `/users/42` | `/` µs | `/json` µs | `/users/42` µs | p99 `/json` |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| Facet, before | 1,089,619 | 1,111,792 | 891,386 | 2.37 (1.59) | 2.63 (1.83) | 3.80 (2.98) | 15.4 ms |
-| **Facet, after** | 1,450,533 | 1,354,032 | 1,231,301 | **1.68 (0.80)** | **1.80 (0.94)** | **2.22 (1.40)** | 15.3 ms |
+| Rusp, before | 1,089,619 | 1,111,792 | 891,386 | 2.37 (1.59) | 2.63 (1.83) | 3.80 (2.98) | 15.4 ms |
+| **Rusp, after** | 1,450,533 | 1,354,032 | 1,231,301 | **1.68 (0.80)** | **1.80 (0.94)** | **2.22 (1.40)** | 15.3 ms |
 | C (kqueue) | 1,636,252 | 1,617,713 | 1,445,838 | 1.19 (0.30) | 1.21 (0.32) | 1.44 (0.54) | 9.5 ms |
 | Go fasthttp | 1,648,511 | 1,105,403 | 995,928 | 1.47 (0.57) | 2.65 (1.64) | 2.92 (1.93) | 7.5 ms |
 | Rust actix-web | 1,362,849 | 1,235,797 | 992,240 | 2.10 (1.25) | 2.52 (1.74) | 3.47 (2.65) | 11.4 ms |
@@ -640,9 +640,9 @@ process (it has no multi-core server). µs = CPU per request, total (user).
 | Bun (1 process) | 86,995 | 84,775 | 86,527 | 5.94 (1.51) | 6.19 (1.65) | 6.06 (1.81) | 72.6 ms |
 
 ("Before" is the master build this work started from, measured right after,
-under the same load, with `FACET_HELLO_BIN`.)
+under the same load, with `RUSP_HELLO_BIN`.)
 
-**One core** (`FACET_WORKERS=0`, alternating A/B, best of 3 rounds;
+**One core** (`RUSP_WORKERS=0`, alternating A/B, best of 3 rounds;
 `tmp/ab.rb`-style harness, user µs in brackets):
 
 | | `/` p=1 | `/json` p=1 | `/users/42` p=1 | `/` p=16 | `/json` p=16 | `/users/42` p=16 |
@@ -652,25 +652,25 @@ under the same load, with `FACET_HELLO_BIN`.)
 | before, µs | 11.49 (2.76) | 11.58 (2.99) | 13.06 (4.50) | 2.17 (1.48) | 2.43 (1.72) | 3.50 (2.72) |
 | after, µs | 10.11 (1.42) | 10.44 (1.62) | 10.75 (2.24) | 1.13 (0.62) | 1.20 (0.70) | 1.76 (1.17) |
 
-Against Bun, both on one core (a separate A/B): Facet used less CPU per
+Against Bun, both on one core (a separate A/B): Rusp used less CPU per
 request on every cell (unpipelined 10.2–11.4 µs vs 11.0–11.5 µs at the same
 ~80–90k req/s; pipelined 1.1–1.8 µs vs 5.8–6.4 µs, at 490–800k req/s vs
 85–91k: Bun does not overlap pipelined requests).
 
-In short: Facet's own work per request was nearly halved (user µs −43%
+In short: Rusp's own work per request was nearly halved (user µs −43%
 unpipelined, −50% pipelined); total CPU per request fell 10–13% unpipelined (the rest is
 the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 29–42% pipelined; pipelined throughput rose 22–38% with 8 workers and
 72–88% on one core.
 
-## Where Facet still loses, and why
+## Where Rusp still loses, and why
 
 As of 2026-12-24, round 3 (Part 4; two full runs: one before the merge
 of on-demand workers, from a foreground shell, load average 20-24; one
 after it, with three test suites compiling on the machine):
 
 * **C, pipelined** (`/json` 1.11-1.47M vs 1.51-1.75M req/s; 1.44-1.66 vs
-  0.84-0.99 µs). Facet's own work is now 4,200 instructions per request
+  0.84-0.99 µs). Rusp's own work is now 4,200 instructions per request
   above C's (9,536 vs 5,320): the five objects a request allocates
   (`Request`, the controller, `Response`, the action's Hash and
   `render`'s keyword Hash) and the collections they cause, the dispatch
@@ -693,19 +693,19 @@ after it, with three test suites compiling on the machine):
   with p99 10-21 ms after the merge, 99.9k and 2.0 ms before it, in runs
   an hour apart.
 * **Unpipelined `/` and `/users/42`** (C, Go and Rust reach 104-121k
-  where Facet reaches 100-110k in the quieter run): the load generator
-  shares the 8 cores; Facet's CPU per request is the lowest after Bun's
+  where Rusp reaches 100-110k in the quieter run): the load generator
+  shares the 8 cores; Rusp's CPU per request is the lowest after Bun's
   (10.3-13.0 µs vs C's 11.6-12.9, Rust's 16.9-18.3, Go's 17.1-25.9).
 
 Earlier, as of Part 3:
 
 * **C, pipelined** (1.59M vs 1.71M req/s on `/json`; 1.84 vs 1.17 µs):
-  Facet's user time per request (Request, controller, Response, the JSON
-  Hash) is 2-3x C's. The JSON body path (`Controller#facet_json_body`,
+  Rusp's user time per request (Request, controller, Response, the JSON
+  Hash) is 2-3x C's. The JSON body path (`Controller#rusp_json_body`,
   13% of a pipelined worker: a fresh buffer grown per render) is outside
   the server code and the obvious next step.
 * **Bun at 1,000 connections** (124k vs 114k req/s, 7.9 vs 12.0 µs in run
-  A): one Facet loop holding 1,000 connections costs ~30% more per request
+  A): one Rusp loop holding 1,000 connections costs ~30% more per request
   than with 64 (cache misses over the connection table and kernel socket
   state); the controller then adds workers, which costs more per request.
 * **The elastic controller under a noisy machine**: when other work takes
@@ -727,7 +727,7 @@ Earlier notes:
   (unpipelined ~12.8 µs for both); the difference is user time: 2.1–3.3 µs
   vs 0.8–1.0 µs unpipelined, 0.8–1.4 vs 0.3–0.5 pipelined. C does no
   framework work: no Request, controller, Params or Response object, no
-  routing table, no JSON hash (`sprintf` into a stack buffer). Facet still
+  routing table, no JSON hash (`sprintf` into a stack buffer). Rusp still
   allocates ~12–17 objects per request (the request and its target, the
   controller, the response, the `render` keyword hash, the route params
   table and its value, the JSON hash and string, the read String); Spinel's
@@ -735,14 +735,14 @@ Earlier notes:
   user time.
 * **Go fasthttp on pipelined `/`** (1.65M vs 1.45M req/s, 1.47 vs 1.68 µs):
   fasthttp's static-response path reuses everything per connection; on
-  `/json` and `/users/42`, where the framework work starts, Facet is ahead.
+  `/json` and `/users/42`, where the framework work starts, Rusp is ahead.
 * **Unpipelined req/s:** every server sits at ~95–112k because the load
-  generator on the same 8 cores is the ceiling; Facet's 101–106k is within
+  generator on the same 8 cores is the ceiling; Rusp's 101–106k is within
   the noise of Go/Rust (106–109k) and below C (109–112k). CPU per request is
-  the meaningful comparison there, and Facet beats Go and Rust on it (by
+  the meaningful comparison there, and Rusp beats Go and Rust on it (by
   14–22%).
 * **p99 latency** (10 ms vs 1.5–4.7 ms unpipelined under this load; it was
-  19 ms before). Facet runs one single-threaded process per core, and the
+  19 ms before). Rusp runs one single-threaded process per core, and the
   connections do not spread evenly across them on macOS: in repeated
   runs 0–4 of the 8 workers stayed idle while others carried 2× the
   average (the kernel wakes every worker's kqueue for a new connection
@@ -754,8 +754,8 @@ Earlier notes:
   above the minimum, or the supervisor handing out accepted sockets
   (SCM_RIGHTS). Not done here: it touches the supervisor.
 * **Memory:** 26 MB idle for 8 workers + supervisor vs 4.4 MB for Rust.
-* **Bun** uses fewer µs per request than 8-worker Facet unpipelined
+* **Bun** uses fewer µs per request than 8-worker Rusp unpipelined
   (11–12 vs 15–17) only because it is one process: one event loop batches
-  many sockets per `kevent`. Facet on one core uses less than Bun on every
-  cell (above); with 8 workers Facet serves 1.3–1.6× Bun's unpipelined
+  many sockets per `kevent`. Rusp on one core uses less than Bun on every
+  cell (above); with 8 workers Rusp serves 1.3–1.6× Bun's unpipelined
   throughput and 14–17× its pipelined throughput.

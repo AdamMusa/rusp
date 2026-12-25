@@ -1,5 +1,5 @@
 # The admin resource for Category (Categories at /admin/categories).
-class CategoryAdmin < Facet::Admin::Resource
+class CategoryAdmin < Rusp::Admin::Resource
   menu "Catalog"
   title_field :name
   columns :id, :name, :created_at

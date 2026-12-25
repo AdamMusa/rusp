@@ -8,7 +8,7 @@ class Api::SessionsController < ApplicationController
   # POST /api/login {"email": "...", "password": "..."} -> {"token": "..."}
   def create
     user = User.find_by(email: params[:email].to_s)
-    if user ? user.authenticate(params[:password].to_s) : Facet::BCrypt.dummy_verify(params[:password].to_s)
+    if user ? user.authenticate(params[:password].to_s) : Rusp::BCrypt.dummy_verify(params[:password].to_s)
       render json: user.create_token("login").as_json, status: :created
     else
       render json: { error: "Invalid email or password" }, status: :unauthorized

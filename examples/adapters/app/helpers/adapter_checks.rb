@@ -30,17 +30,17 @@ module AdapterChecks
     order_refused = begin
       Author.order("id; DROP TABLE authors").to_a
       "no"
-    rescue Facet::UnknownAttributeReference
+    rescue Rusp::UnknownAttributeReference
       "yes"
     end
     pluck_refused = begin
       Author.pluck("id FROM authors; DROP TABLE authors --")
       "no"
-    rescue Facet::UnknownAttributeReference
+    rescue Rusp::UnknownAttributeReference
       "yes"
     end
     stacked = begin
-      Facet::DB.execute("SELECT 1 AS a; SELECT 2 AS a", [])
+      Rusp::DB.execute("SELECT 1 AS a; SELECT 2 AS a", [])
       "ran"
     rescue StandardError
       "refused"
@@ -52,7 +52,7 @@ module AdapterChecks
       "refused: " + e.message
     end
     { "order_refused" => order_refused, "pluck_refused" => pluck_refused, "stacked" => stacked, "raw" => raw,
-      "safe_order" => Author.order("name DESC, id").limit(1).to_a.size, "arel" => Author.order(Facet.sql("LOWER(name)")).limit(1).to_a.size }
+      "safe_order" => Author.order("name DESC, id").limit(1).to_a.size, "arel" => Author.order(Rusp.sql("LOWER(name)")).limit(1).to_a.size }
   end
 
   def self.uid
@@ -60,7 +60,7 @@ module AdapterChecks
   end
 
   def self.info
-    { "adapter" => Facet::DB.adapter_name, "connection_adapter" => ActiveRecord::Base.connection.adapter_name,
+    { "adapter" => Rusp::DB.adapter_name, "connection_adapter" => ActiveRecord::Base.connection.adapter_name,
       "tables" => ActiveRecord::Base.connection.tables.include?("books") }
   end
 
@@ -85,10 +85,10 @@ module AdapterChecks
     b = Author.create!(name: "Assoc2 #{u}")
     3.times { |i| a.books.create!(title: "A#{i} #{u}", pages: 10 + i, in_print: i.odd?) }
     b.books.create!(title: "B #{u}", pages: 99)
-    q0 = Facet::DB.query_count
+    q0 = Rusp::DB.query_count
     authors = Author.includes(:books).where(id: [a.id, b.id]).order(:id).to_a
     sizes = authors.map { |x| x.books.size }
-    queries = Facet::DB.query_count - q0
+    queries = Rusp::DB.query_count - q0
     {
       "sizes" => sizes, "queries" => queries,
       "joined" => Author.joins(:books).where(books: { in_print: true }).where(id: [a.id, b.id]).distinct.count,

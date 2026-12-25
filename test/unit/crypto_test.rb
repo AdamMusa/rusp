@@ -1,9 +1,9 @@
-# Facet's own JSON, Base64, digests, random bytes, AES-GCM, HMAC/HKDF,
-# X25519, P-256 ECDH, the TLS 1.2 PRF and signature verification (lib/facet/{json,base64,digest,
+# Rusp's own JSON, Base64, digests, random bytes, AES-GCM, HMAC/HKDF,
+# X25519, P-256 ECDH, the TLS 1.2 PRF and signature verification (lib/rusp/{json,base64,digest,
 # secure_random,crypto,x25519,x509}.rb), against the published test
 # vectors (RFC 4648, FIPS 180-4 / RFC 1321, RFC 4231, RFC 5869, the GCM
 # spec, RFC 7748) and signatures made by OpenSSL.
-class CryptoTest < Facet::TestCase
+class CryptoTest < Rusp::TestCase
   EC256_SPKI = "3059301306072a8648ce3d020106082a8648ce3d0301070342000460096b5e1b07bec82b6853f4799cb982f50e2fd66724b7b40912c97fdba3cc824ebe3c2079a0134e3f7911a116362528039ee7f48138abeea6f9b7906f298ea3"
   EC256_SIG = "304502201a496dec9c09965cff5371000c3bdcdbcd20b9d2ef6643bdba9050c0ef7ed9b8022100c0f3a5a3c55bc6285eca1a8435a6e1dfa5193a3e4a90d8fd29eed20528492efb"
   EC384_SPKI = "3076301006072a8648ce3d020106052b81040022036200048fad82dd99f18cdd66d2ae60ccfb3d150cfa55dfea8780f4c4e62028083acc9b8c0f25dbc65285d9d7ecd04a24df86dc0896bbed1b1add23932c9b74bc235b281640dcc11b9d467ee6f6356abe296480c37659b5d4728cc4d71c320077e5586c"
@@ -109,7 +109,7 @@ class CryptoTest < Facet::TestCase
     end
   end
 
-  # The C coder (lib/facet/crypto/base64.rb) against what the Ruby one and
+  # The C coder (lib/rusp/crypto/base64.rb) against what the Ruby one and
   # the base64 gem answer, edge cases included.
   def test_base64_edges_match_the_gem
     all = (0..255).map(&:chr).join.b
@@ -177,39 +177,39 @@ class CryptoTest < Facet::TestCase
   def test_hmac_and_hkdf_vectors
     # RFC 4231 test case 2
     assert_equal "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
-                 Facet::Crypto.hmac(2, "Jefe", "what do ya want for nothing?").unpack1("H*")
+                 Rusp::Crypto.hmac(2, "Jefe", "what do ya want for nothing?").unpack1("H*")
     assert_equal "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649",
-                 Facet::Crypto.hmac(3, "Jefe", "what do ya want for nothing?").unpack1("H*")
+                 Rusp::Crypto.hmac(3, "Jefe", "what do ya want for nothing?").unpack1("H*")
     # RFC 4231 test case 6: a key longer than the block
     assert_equal "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
-                 Facet::Crypto.hmac(2, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
+                 Rusp::Crypto.hmac(2, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
     # RFC 2202 (SHA-1) and RFC 4231 (SHA-512), and the empty key and message
-    assert_equal "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", Facet::Digest.hmac(1, "Jefe", "what do ya want for nothing?").unpack1("H*")
+    assert_equal "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", Rusp::Digest.hmac(1, "Jefe", "what do ya want for nothing?").unpack1("H*")
     assert_equal "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
-                 Facet::Crypto.hmac(4, "Jefe", "what do ya want for nothing?").unpack1("H*")
+                 Rusp::Crypto.hmac(4, "Jefe", "what do ya want for nothing?").unpack1("H*")
     assert_equal "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
-                 Facet::Crypto.hmac(4, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
-    assert_equal "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad", Facet.hmac_sha256_hex("", "")
+                 Rusp::Crypto.hmac(4, ("\xaa" * 131).b, "Test Using Larger Than Block-Size Key - Hash Key First").unpack1("H*")
+    assert_equal "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad", Rusp.hmac_sha256_hex("", "")
     assert_equal "b8fcb99878dc66137514ad6c27c2f5207b66488dc40b7d5b0b5aa7d7c934ff8c",
-                 Facet.hmac_sha256_hex("facet-secret" + "turbo", "Z2lkOi8vYXBwL05vdGUvMQ")
-    assert Facet.secure_compare("abc", "abc")
-    refute Facet.secure_compare("abc", "abd")
-    refute Facet.secure_compare("abc", "ab")
+                 Rusp.hmac_sha256_hex("facet-secret" + "turbo", "Z2lkOi8vYXBwL05vdGUvMQ")
+    assert Rusp.secure_compare("abc", "abc")
+    refute Rusp.secure_compare("abc", "abd")
+    refute Rusp.secure_compare("abc", "ab")
     # RFC 5869 test case 1
-    okm = Facet::Crypto.hkdf(("\x0b" * 22).b, hx("000102030405060708090a0b0c"), hx("f0f1f2f3f4f5f6f7f8f9"), 42)
+    okm = Rusp::Crypto.hkdf(("\x0b" * 22).b, hx("000102030405060708090a0b0c"), hx("f0f1f2f3f4f5f6f7f8f9"), 42)
     assert_equal "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", okm.unpack1("H*")
   end
 
   def test_aes_gcm_vectors
     # GCM spec test cases 2 (AES-128) and 14 (AES-256): zero key, IV and block
-    c128 = Facet::Crypto.seal(("\0" * 16).b, ("\0" * 12).b, "", ("\0" * 16).b)
+    c128 = Rusp::Crypto.seal(("\0" * 16).b, ("\0" * 12).b, "", ("\0" * 16).b)
     assert_equal "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", c128.unpack1("H*")
-    c256 = Facet::Crypto.seal(("\0" * 32).b, ("\0" * 12).b, "", ("\0" * 16).b)
+    c256 = Rusp::Crypto.seal(("\0" * 32).b, ("\0" * 12).b, "", ("\0" * 16).b)
     assert_equal "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919", c256.unpack1("H*")
-    assert_equal ("\0" * 16).b, Facet::Crypto.open(("\0" * 16).b, ("\0" * 12).b, "", c128)
+    assert_equal ("\0" * 16).b, Rusp::Crypto.open(("\0" * 16).b, ("\0" * 12).b, "", c128)
     bad = c128.dup
     bad.setbyte(0, bad.getbyte(0) ^ 1)
-    assert_nil Facet::Crypto.open(("\0" * 16).b, ("\0" * 12).b, "", bad)
+    assert_nil Rusp::Crypto.open(("\0" * 16).b, ("\0" * 12).b, "", bad)
   end
 
   def test_secure_random
@@ -223,7 +223,7 @@ class CryptoTest < Facet::TestCase
   end
 
   def test_x25519_rfc7748_vectors
-    x = Facet::X25519
+    x = Rusp::X25519
     assert_equal "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
                  x.scalarmult(hx("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
                               hx("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")).unpack1("H*")
@@ -238,7 +238,7 @@ class CryptoTest < Facet::TestCase
   # RFC 5903 8.1 (ECDH over P-256), plus the edges of the scalar range
   # and points that must be refused.
   def test_p256_rfc5903_vectors
-    p = Facet::P256
+    p = Rusp::P256
     i = hx("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")
     r = hx("c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53")
     gi = "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"
@@ -271,14 +271,14 @@ class CryptoTest < Facet::TestCase
   # The TLS 1.2 PRF (P_SHA256), against the widely used test vector
   # (www.ietf.org/mail-archive/web/tls/current/msg03416.html).
   def test_tls12_prf_sha256
-    out = Facet::TLS.prf(2, hx("9bbe436ba940f017b17652849a71db35"), "test label", hx("a0ba9f936cda311827a6f796ffd5198c"), 100)
+    out = Rusp::TLS.prf(2, hx("9bbe436ba940f017b17652849a71db35"), "test label", hx("a0ba9f936cda311827a6f796ffd5198c"), 100)
     assert_equal "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66",
                  out.unpack1("H*")
   end
 
   def test_signatures_made_by_openssl_verify
-    v = Facet::X509
-    msg = "facet signature test"
+    v = Rusp::X509
+    msg = "rusp signature test"
     ec = v.public_key(v.der(hx(EC256_SPKI)))
     assert v.verify(ec, v::ECDSA, v::SHA256, msg, hx(EC256_SIG))
     refute v.verify(ec, v::ECDSA, v::SHA256, msg + "!", hx(EC256_SIG))
@@ -295,29 +295,29 @@ class CryptoTest < Facet::TestCase
     refute v.verify(rsa, v::RSA_PKCS1, v::SHA256, msg, hx(RSA_PSS_SIG))
   end
 
-  # A credentials file written by the OpenSSL-based Facet (and Rails'
+  # A credentials file written by the OpenSSL-based Rusp (and Rails'
   # layout): ciphertext--iv--tag, AES-256-GCM. It still opens, and what
-  # Facet writes now opens with OpenSSL's layout too.
+  # Rusp writes now opens with OpenSSL's layout too.
   def test_credentials_written_by_openssl_still_decrypt
     key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
     blob = "cWgypXrMgsi3J8S0MgsZpc6GkZTKd0GmKsXnufozHPecFH9PfcNXSSXmB6t790IW--xKLfEQHdmhVjXrP7--hscwL8cs2FpDojae/eDXpg=="
-    plain = Facet::Credentials.decrypt(blob, key)
+    plain = Rusp::Credentials.decrypt(blob, key)
     assert_equal "api_key: sk_live_123\naws:\n  access_key_id: AKIA\n", plain
-    assert_equal "AKIA", Facet::Credentials.parse(plain)["aws.access_key_id"]
-    again = Facet::Credentials.encrypt(plain, key)
+    assert_equal "AKIA", Rusp::Credentials.parse(plain)["aws.access_key_id"]
+    again = Rusp::Credentials.encrypt(plain, key)
     assert_equal 3, again.split("--").size
-    assert_equal plain, Facet::Credentials.decrypt(again, key)
+    assert_equal plain, Rusp::Credentials.decrypt(again, key)
     wrong = false
     begin
-      Facet::Credentials.decrypt(blob, "ff" * 32)
-    rescue Facet::CredentialsError
+      Rusp::Credentials.decrypt(blob, "ff" * 32)
+    rescue Rusp::CredentialsError
       wrong = true
     end
     assert wrong, "a wrong key is refused"
   end
 
   def test_hostname_matching
-    v = Facet::X509
+    v = Rusp::X509
     assert v.name_matches?("*.example.com", "a.example.com")
     refute v.name_matches?("*.example.com", "a.b.example.com")
     refute v.name_matches?("*.example.com", "example.com")

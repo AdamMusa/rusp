@@ -1,19 +1,19 @@
-# Deploying a Facet app
+# Deploying a Rusp app
 
-A Facet app is one executable (`bin/<app>`) plus a SQLite database file.
+A Rusp app is one executable (`bin/<app>`) plus a SQLite database file.
 Deploying is copying the binary to a Linux server and running it under a
 supervisor; TLS is a reverse proxy's job.
 
 ## Production settings
 
-Set `FACET_ENV=production`. What changes:
+Set `RUSP_ENV=production`. What changes:
 
 | | development | production |
 |---|---|---|
-| request logs | every request | off; `FACET_LOG=1` turns them on (one write per request) |
+| request logs | every request | off; `RUSP_LOG=1` turns them on (one write per request) |
 | error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
 | `.env` | loaded | ignored |
-| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it a random secret is made per boot (whatever `FACET_ENV` says), so sessions and CSRF tokens break on every restart; see docs/security.md |
+| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it a random secret is made per boot (whatever `RUSP_ENV` says), so sessions and CSRF tokens break on every restart; see docs/security.md |
 | database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |
 
 Environment (all optional except the secret):
@@ -21,16 +21,16 @@ Environment (all optional except the secret):
 | Variable | Default | |
 |---|---|---|
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | keep `127.0.0.1` behind a proxy on the same host; `0.0.0.0` in a container |
-| `FACET_WORKERS` | one per core | worker processes; `0` = no supervisor (no reload, no restarts) |
-| `SECRET_KEY_BASE` | | 64+ random hex chars (`openssl rand -hex 64`), or `Facet.credentials[:secret_key_base]` copied into the environment |
-| `FACET_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
+| `RUSP_WORKERS` | one per core | worker processes; `0` = no supervisor (no reload, no restarts) |
+| `SECRET_KEY_BASE` | | 64+ random hex chars (`openssl rand -hex 64`), or `Rusp.credentials[:secret_key_base]` copied into the environment |
+| `RUSP_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
 | `DATABASE_PATH` | `db/<env>.sqlite3` | |
-| `FACET_LOG`, `FACET_LOG_FORMAT=json`, `FACET_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
-| `FACET_TRUST_PROXY=1`, `FACET_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
-| `FACET_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
-| `FACET_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
-| limits: `FACET_MAX_BODY_BYTES`, `FACET_MAX_HEADER_BYTES`, `FACET_MAX_CONNECTIONS`, `FACET_HEADER_TIMEOUT_MS`, `FACET_KEEPALIVE_TIMEOUT_MS`, `FACET_WRITE_TIMEOUT_MS`, `FACET_SHUTDOWN_GRACE_MS` | | |
-| `FACET_RECYCLE_MB`, `FACET_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `FACET_RECYCLE_MB=0` = off (docs/performance-memory.md) |
+| `RUSP_LOG`, `RUSP_LOG_FORMAT=json`, `RUSP_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
+| `RUSP_TRUST_PROXY=1`, `RUSP_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
+| `RUSP_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
+| `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
+| limits: `RUSP_MAX_BODY_BYTES`, `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_CONNECTIONS`, `RUSP_HEADER_TIMEOUT_MS`, `RUSP_KEEPALIVE_TIMEOUT_MS`, `RUSP_WRITE_TIMEOUT_MS`, `RUSP_SHUTDOWN_GRACE_MS` | | |
+| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `RUSP_RECYCLE_MB=0` = off (docs/performance-memory.md) |
 | `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |
 
 Pending migrations run once in the master before workers fork.
@@ -40,13 +40,13 @@ Pending migrations run once in the master before workers fork.
 
 Spinel produces a native binary for the machine it runs on, so build on (or
 for) Linux: on the server itself (install Spinel at the revision in
-Facet's `SPINEL_VERSION`), in CI, or with the Dockerfile `facet new`
-writes (its first stage builds Spinel and Facet, the second holds only the
+Rusp's `SPINEL_VERSION`), in CI, or with the Dockerfile `rusp new`
+writes (its first stage builds Spinel and Rusp, the second holds only the
 binary). From macOS, `script/linux-test.sh` shows the whole Linux setup in
 a Colima VM. SQLite is compiled into the binary (vendor/sqlite), and the
-binary needs nothing else at run time: no OpenSSL (Facet carries its own
+binary needs nothing else at run time: no OpenSSL (Rusp carries its own
 AES-GCM, digests and TLS client). Apps that make HTTPS calls
-(`facet/http_client`) or send mail over STARTTLS read the system CA bundle
+(`rusp/http_client`) or send mail over STARTTLS read the system CA bundle
 (`ca-certificates` on Debian/Ubuntu; `SSL_CERT_FILE` names another file).
 
 ## systemd
@@ -55,7 +55,7 @@ AES-GCM, digests and TLS client). Apps that make HTTPS calls
 
 ```ini
 [Unit]
-Description=shop (Facet)
+Description=shop (Rusp)
 After=network.target
 
 [Service]
@@ -68,10 +68,10 @@ KillSignal=SIGTERM
 TimeoutStopSec=20
 Restart=always
 RestartSec=1
-Environment=FACET_ENV=production PORT=3000 HOST=127.0.0.1
+Environment=RUSP_ENV=production PORT=3000 HOST=127.0.0.1
 Environment=DATABASE_PATH=/srv/shop/db/production.sqlite3
-Environment=FACET_LOG=1 FACET_LOG_FORMAT=json
-EnvironmentFile=/srv/shop/env          # SECRET_KEY_BASE=..., FACET_MASTER_KEY=... (mode 600)
+Environment=RUSP_LOG=1 RUSP_LOG_FORMAT=json
+EnvironmentFile=/srv/shop/env          # SECRET_KEY_BASE=..., RUSP_MASTER_KEY=... (mode 600)
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/srv/shop/db /srv/shop/tmp
@@ -102,11 +102,11 @@ inode). On SIGHUP the master:
    the running version keeps serving;
 2. re-executes the new binary in place: same PID (so systemd keeps
    tracking it), and the listening socket is inherited
-   (`FACET_LISTEN_FD`), never closed;
+   (`RUSP_LISTEN_FD`), never closed;
 3. the new program runs pending migrations, forks its workers on that
    socket, then sends SIGTERM to the previous workers and job runner, which
    stop accepting, finish their in-flight requests and exit (within
-   `FACET_SHUTDOWN_GRACE_MS`). WebSocket clients get Action Cable's
+   `RUSP_SHUTDOWN_GRACE_MS`). WebSocket clients get Action Cable's
    `reconnect` hint and reconnect to the new workers.
 
 Connections are accepted throughout: `test/ops_feature_test.rb` reloads
@@ -124,9 +124,9 @@ bin/shop down --retry 60 --secret let-me-in --message "Back at 10:00" --allow /w
 bin/shop up
 ```
 
-(`facet down` / `facet up` do the same from the app's directory in
+(`rusp down` / `rusp up` do the same from the app's directory in
 development.) `down` writes `tmp/maintenance.json` in the server's working
-directory (`FACET_MAINTENANCE_FILE` names another path); every worker
+directory (`RUSP_MAINTENANCE_FILE` names another path); every worker
 checks for it once a second from its event loop's housekeeping tick, so
 requests pay nothing for the feature. While the file exists:
 
@@ -150,10 +150,10 @@ deploy and migrate, `up`. Background jobs keep running.
 
 ## Docker
 
-`facet new` writes a two-stage `Dockerfile`:
+`rusp new` writes a two-stage `Dockerfile`:
 
 ```sh
-docker build -t shop --build-context facet=/path/to/facet .
+docker build -t shop --build-context rusp=/path/to/rusp .
 docker run -d -p 3000:3000 -v shop-data:/data -e SECRET_KEY_BASE=$(openssl rand -hex 64) shop
 ```
 
@@ -178,10 +178,10 @@ shop.example.com {
 ```
 
 Caddy obtains and renews the certificate, terminates TLS and HTTP/2/3, and
-proxies HTTP/1.1 (with WebSocket upgrades) to Facet. Run the app with
-`HOST=127.0.0.1` and `FACET_TRUST_PROXY=1` so `request.remote_ip` is the
-client's address, and set `FACET_LOG=1`: the `X-Request-Id` Caddy sends is
-the id in Facet's log line and in the response.
+proxies HTTP/1.1 (with WebSocket upgrades) to Rusp. Run the app with
+`HOST=127.0.0.1` and `RUSP_TRUST_PROXY=1` so `request.remote_ip` is the
+client's address, and set `RUSP_LOG=1`: the `X-Request-Id` Caddy sends is
+the id in Rusp's log line and in the response.
 
 nginx works the same way (`proxy_pass`, plus `proxy_set_header Upgrade
 $http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
@@ -189,8 +189,8 @@ $http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
 ## Health and backups
 
 * `GET /up` is 200 once the app booted (see docs/tooling.md to rename it,
-  and for database and custom probes: `Facet.health_check "/up", database: true`,
-  `Facet.health_probe(:name) { ... }`, 503 when one fails).
+  and for database and custom probes: `Rusp.health_check "/up", database: true`,
+  `Rusp.health_probe(:name) { ... }`, 503 when one fails).
 * SQLite runs in WAL mode. Back up with `sqlite3 production.sqlite3
   ".backup '/backups/shop-$(date +%F).sqlite3'"` (safe while serving), or
   stream it with Litestream.

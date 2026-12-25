@@ -1,4 +1,4 @@
-# Facet's TLS 1.3 and 1.2 client (lib/facet/net/tls.rb, x509.rb, x25519.rb, p256.rb), the HTTP
+# Rusp's TLS 1.3 and 1.2 client (lib/rusp/net/tls.rb, x509.rb, x25519.rb, p256.rb), the HTTP
 # client over it, and the mailer's STARTTLS, against local servers that
 # use a throwaway CA made here (CRuby's OpenSSL is only the other side of
 # the wire and the certificate factory):
@@ -15,10 +15,10 @@
 #   the CA flag, TLS 1.2 servers with only CBC, RSA key exchange or DHE,
 #   TLS 1.1, a downgrade (a man in the middle stripping TLS 1.3) and a
 #   tampered ServerKeyExchange;
-# - Facet::HTTP.get over https (1.3 and 1.2), and SMTP STARTTLS delivery
+# - Rusp::HTTP.get over https (1.3 and 1.2), and SMTP STARTTLS delivery
 #   (TLS 1.3 and a 1.2-only server; plus a server
 #   whose certificate does not verify, which must not get the message);
-# - with FACET_TLS_NETWORK=1, a few public HTTPS sites (skipped otherwise).
+# - with RUSP_TLS_NETWORK=1, a few public HTTPS sites (skipped otherwise).
 #
 #   ruby test/tls_feature_test.rb
 require "minitest/autorun"
@@ -30,8 +30,8 @@ require "fileutils"
 
 ROOT = File.expand_path("..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
-BASE = (ENV["FACET_TEST_PORT"] || (7600 + rand(100))).to_i
-DIR = Dir.mktmpdir("facet-tls")
+BASE = (ENV["RUSP_TEST_PORT"] || (7600 + rand(100))).to_i
+DIR = Dir.mktmpdir("rusp-tls")
 BIN = File.join(ROOT, "build/tls_client")
 
 module PKI
@@ -64,12 +64,12 @@ module PKI
   end
 
   ROOT_KEY = OpenSSL::PKey::RSA.new(2048)
-  ROOT = cert("Facet TLS Test Root", ROOT_KEY, ca: true)
+  ROOT = cert("Rusp TLS Test Root", ROOT_KEY, ca: true)
   ROOT_EC_KEY = OpenSSL::PKey::EC.generate("secp384r1")
-  ROOT_EC = cert("Facet TLS Test Root EC", ROOT_EC_KEY, ca: true, digest: "SHA384")
+  ROOT_EC = cert("Rusp TLS Test Root EC", ROOT_EC_KEY, ca: true, digest: "SHA384")
   INTER_KEY = OpenSSL::PKey::EC.generate("prime256v1")
-  INTER = cert("Facet TLS Test Intermediate", INTER_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true)
-  SAN = "DNS:localhost,DNS:*.facet.test,IP:127.0.0.1"
+  INTER = cert("Rusp TLS Test Intermediate", INTER_KEY, issuer: ROOT, issuer_key: ROOT_KEY, ca: true)
+  SAN = "DNS:localhost,DNS:*.rusp.test,IP:127.0.0.1"
   LEAF_KEY = OpenSSL::PKey::RSA.new(2048)
   LEAF = cert("localhost", LEAF_KEY, issuer: INTER, issuer_key: INTER_KEY, san: SAN)
   LEAF_EC_KEY = OpenSSL::PKey::EC.generate("prime256v1")
@@ -356,21 +356,21 @@ smtp_server(PORTS[:smtp_plain], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER], false)
 PORTS[:smtp12] = BASE + PORTS.size
 smtp_server(PORTS[:smtp12], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER], tls12: true)
 
-# The Spinel-compiled client: raw TLS, Facet::HTTP, and the mailer.
+# The Spinel-compiled client: raw TLS, Rusp::HTTP, and the mailer.
 src = File.join(ROOT, "build/tls_client.rb")
 FileUtils.mkdir_p(File.dirname(src))
 File.write(src, <<~RUBY)
-  require_relative #{File.join(ROOT, "lib/facet").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
-  require_relative #{File.join(ROOT, "lib/facet/jobs/jobs").dump}
-  require_relative #{File.join(ROOT, "lib/facet/mailer/mailer").dump}
-  require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}
+  require_relative #{File.join(ROOT, "lib/rusp").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/base").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/jobs/jobs").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/mailer/mailer").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}
   cmd = ARGV[0].to_s
   begin
     if cmd == "tls"
-      sock = Facet::TCPClient.connect(ARGV[1].to_s, ARGV[2].to_i, 10.0)
+      sock = Rusp::TCPClient.connect(ARGV[1].to_s, ARGV[2].to_i, 10.0)
       begin
-        tls = Facet::TLS::Connection.handshake(sock, ARGV[3].to_s, Facet::TLS.trust_store)
+        tls = Rusp::TLS::Connection.handshake(sock, ARGV[3].to_s, Rusp::TLS.trust_store)
         tls.write("GET / HTTP/1.1\\r\\nHost: " + ARGV[3].to_s + "\\r\\nConnection: close\\r\\n\\r\\n")
         out = "".b
         while (c = tls.read_some)
@@ -384,27 +384,27 @@ File.write(src, <<~RUBY)
     elsif cmd == "p256"
       priv = [ARGV[1].to_s].pack("H*")
       peer = [ARGV[2].to_s].pack("H*")
-      puts "OK " + Facet::P256.public_key(priv).to_s.unpack1("H*") + " " + Facet::P256.shared(priv, peer).to_s.unpack1("H*")
+      puts "OK " + Rusp::P256.public_key(priv).to_s.unpack1("H*") + " " + Rusp::P256.shared(priv, peer).to_s.unpack1("H*")
     elsif cmd == "get"
-      r = Facet::HTTP.get(ARGV[1].to_s, timeout: 10)
+      r = Rusp::HTTP.get(ARGV[1].to_s, timeout: 10)
       puts "OK " + r.status.to_s + " " + r.body
     elsif cmd == "smtp"
-      Facet::Mailer.smtp(Facet::Message.new("app@example.com", "ada@example.com", "Hi", "Hello over TLS", "text/plain"))
+      Rusp::Mailer.smtp(Rusp::Message.new("app@example.com", "ada@example.com", "Hi", "Hello over TLS", "text/plain"))
       puts "OK sent"
     elsif cmd == "smtp_inject"
-      Facet::Mailer.smtp(Facet::Message.new("app@example.com", "ada@example.com>\r\nRCPT TO:<eve@example.com", "Hi", "x", "text/plain"))
+      Rusp::Mailer.smtp(Rusp::Message.new("app@example.com", "ada@example.com>\r\nRCPT TO:<eve@example.com", "Hi", "x", "text/plain"))
       puts "OK sent"
     elsif cmd == "subject_inject"
-      Facet::Message.new("app@example.com", "ada@example.com", "Hi\r\nBcc: eve@example.com", "x", "text/plain")
+      Rusp::Message.new("app@example.com", "ada@example.com", "Hi\r\nBcc: eve@example.com", "x", "text/plain")
       puts "OK built"
     end
   rescue ArgumentError => e
     puts "ERROR " + e.message
-  rescue Facet::TLS::Error, Facet::HTTP::Error, Facet::Error, Facet::Net::Error => e
+  rescue Rusp::TLS::Error, Rusp::HTTP::Error, Rusp::Error, Rusp::Net::Error => e
     puts "ERROR " + e.message
   end
 RUBY
-sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+sqlite = File.join(ROOT, "build/sqlite/librusp_sqlite3.a")
 system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
 FileUtils.rm_f(BIN)
 log = File.join(DIR, "compile.log")
@@ -453,8 +453,8 @@ class TLSFeatureTest < Minitest::Test
 
   def test_ip_address_and_wildcard_names
     assert_match(/\AOK /, client("tls", "127.0.0.1", PORTS[:chain], "127.0.0.1"))
-    assert_match(/\AOK /, tls(:chain, "api.facet.test"))
-    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:chain, "a.b.facet.test"))
+    assert_match(/\AOK /, tls(:chain, "api.rusp.test"))
+    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:chain, "a.b.rusp.test"))
   end
 
   def test_expired_certificate_is_refused
@@ -495,7 +495,7 @@ class TLSFeatureTest < Minitest::Test
     assert_match(/\AOK .*hello over ECDHE-ECDSA-AES(128|256)-GCM-SHA(256|384) \| TLS 1.2\z/, tls(:tls12_ec384))
     assert_match(/\AOK .*hello over ECDHE-RSA-.* \| TLS 1.2\z/, tls(:tls12_pkcs1))
     assert_match(/\AOK .*hello over ECDHE-RSA-.* \| TLS 1.2\z/, tls(:tls12_pss))
-    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, "api.facet.test"))
+    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, "api.rusp.test"))
     # many connections: every key exchange and record path, both curves
     10.times { assert_match(/\| TLS 1.2\z/, tls(:tls12_p256)) }
   end
@@ -504,8 +504,8 @@ class TLSFeatureTest < Minitest::Test
   # client never resumes or renegotiates; refused when required.
   def test_tls_1_2_without_extended_master_secret
     assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12_noems))
-    assert_match(/\AERROR .*extended master secret/, tls(:tls12_noems, env: { "FACET_TLS12_REQUIRE_EMS" => "1" }))
-    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, env: { "FACET_TLS12_REQUIRE_EMS" => "1" }))
+    assert_match(/\AERROR .*extended master secret/, tls(:tls12_noems, env: { "RUSP_TLS12_REQUIRE_EMS" => "1" }))
+    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, env: { "RUSP_TLS12_REQUIRE_EMS" => "1" }))
   end
 
   # TLS 1.3 servers without X25519 ask again (HelloRetryRequest) for P-256.
@@ -516,15 +516,15 @@ class TLSFeatureTest < Minitest::Test
 
   def test_tls_1_2_checks_stay_strict
     assert_match(/\AERROR certificate verify failed: certificate expired/, tls(:tls12_expired))
-    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:tls12, "a.b.facet.test"))
-    # what Facet does not offer: CBC, RSA key exchange, finite-field DHE, TLS 1.1
+    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:tls12, "a.b.rusp.test"))
+    # what Rusp does not offer: CBC, RSA key exchange, finite-field DHE, TLS 1.1
     assert_match(/\AERROR .*handshake_failure.*TLS 1.2 with ECDHE and AES-GCM/, tls(:tls12_cbc))
     assert_match(/\AERROR .*handshake_failure/, tls(:tls12_rsakx))
     assert_match(/\AERROR .*handshake_failure/, tls(:tls12_ffdhe))
     assert_match(/\AERROR /, tls(:tls11))
-    # a key exchange on a curve Facet does not compute (P-384)
-    assert_match(/\AERROR the server chose a key exchange curve Facet did not offer/, tls(:tls12_p384kx))
-    assert_match(/\AERROR the server asked for a key exchange Facet does not offer/, tls(:tls13_p384kx))
+    # a key exchange on a curve Rusp does not compute (P-384)
+    assert_match(/\AERROR the server chose a key exchange curve Rusp did not offer/, tls(:tls12_p384kx))
+    assert_match(/\AERROR the server asked for a key exchange Rusp does not offer/, tls(:tls13_p384kx))
     # a man in the middle stripping TLS 1.3 from the ClientHello
     assert_match(/\AERROR .*downgrade/, mitm(:downgrade, :tls13))
     # a tampered ServerKeyExchange
@@ -596,7 +596,7 @@ class TLSFeatureTest < Minitest::Test
   end
 
   def test_public_sites
-    skip "set FACET_TLS_NETWORK=1 to try public HTTPS sites" unless ENV["FACET_TLS_NETWORK"] == "1"
+    skip "set RUSP_TLS_NETWORK=1 to try public HTTPS sites" unless ENV["RUSP_TLS_NETWORK"] == "1"
     %w[example.com www.google.com github.com letsencrypt.org].each do |h|
       out = IO.popen([BIN, "tls", h, "443", h], err: [:child, :out], &:read).force_encoding(Encoding::UTF_8).scrub
       assert_match(/\AOK HTTP\/1.1 [23]\d\d /, out, h)

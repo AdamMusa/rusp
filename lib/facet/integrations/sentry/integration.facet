@@ -1,9 +1,0 @@
-# Error reporting to a Sentry-compatible DSN (Sentry, GlitchTip, Bugsink),
-# from the job runner. Docs: README.md here.
-name sentry
-summary error reports to a Sentry-compatible DSN (from the job runner)
-use /Facet\.error_reporter[\s(]+:sentry\b/
-database yes
-needs net/http_client
-needs telemetry/report
-file sentry.rb

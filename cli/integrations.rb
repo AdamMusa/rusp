@@ -1,41 +1,41 @@
-# Integrations: the parts of Facet that talk to one outside service
+# Integrations: the parts of Rusp that talk to one outside service
 # (S3, Google Cloud Storage, Azure, Redis, the mail APIs, Sentry,
 # OpenTelemetry, webhook signatures...). Each is one self-contained
-# directory -- lib/facet/integrations/<name>/ today, gems/facet-<name>/
-# once gems land -- with an `integration.facet` manifest that `facet build`
+# directory -- lib/rusp/integrations/<name>/ today, gems/rusp-<name>/
+# once gems land -- with an `integration.rusp` manifest that `rusp build`
 # reads. The core never requires or names an integration: integrations
 # register themselves with the core's registries (storage services, mail
 # delivery methods, cache stores, cable adapters, job queues, rate-limit
 # stores, mailbox ingresses, telemetry exporters) when they load.
 #
-# integration.facet, one directive per line (# comments):
+# integration.rusp, one directive per line (# comments):
 #
 #   name gcs
 #   summary Google Cloud Storage service
-#   use /Facet\.storage_service\b[^\n]*:gcs\b/   # the app uses it when its code matches (any `use`)
+#   use /Rusp\.storage_service\b[^\n]*:gcs\b/   # the app uses it when its code matches (any `use`)
 #   database yes                                 # only in apps with a database (default yes)
-#   needs net/http_client                        # a core library (lib/facet/<path>.rb), loaded first
+#   needs net/http_client                        # a core library (lib/rusp/<path>.rb), loaded first
 #   needs support/cache_stores when /cache_store/  # ... only when the app's code matches
 #   depends redis                                # another integration, loaded first
-#   depends mail_api when /Facet\.mail_delivery/  # ... only when the app's code matches
+#   depends mail_api when /Rusp\.mail_delivery/  # ... only when the app's code matches
 #   file gcs.rb                                  # loaded in order
 #   file cache.rb when /cache_store\s*=\s*:redis/  # loaded only when the app's code matches
 #
 # The code matched is the app's app/**/*.rb and config/*.rb without
 # comment lines (what services_used reads).
-module FacetCLI
-  # Where integration directories are looked for: FACET_INTEGRATIONS_PATH
-  # (colon-separated), lib/facet/integrations, gems/facet-*.
+module RuspCLI
+  # Where integration directories are looked for: RUSP_INTEGRATIONS_PATH
+  # (colon-separated), lib/rusp/integrations, gems/rusp-*.
   #: () -> Array[String]
   def self.integration_dirs
-    roots = ENV["FACET_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
-    roots << File.join(FACET_HOME, "lib/facet/integrations")
+    roots = ENV["RUSP_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
+    roots << File.join(RUSP_HOME, "lib/rusp/integrations")
     out = [""]
     out.clear
     roots.each do |r|
-      Dir.glob(File.join(r, "*", "integration.facet")).sort.each { |f| out << File.dirname(f) }
+      Dir.glob(File.join(r, "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     end
-    Dir.glob(File.join(FACET_HOME, "gems", "facet-*", "integration.facet")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "gems", "rusp-*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     out
   end
 
@@ -46,7 +46,7 @@ module FacetCLI
 
     def initialize(dir)
       @dir = dir
-      @name = File.basename(dir).sub(/\Afacet-/, "")
+      @name = File.basename(dir).sub(/\Arusp-/, "")
       @summary = ""
       @database = "yes"
       @uses = [""]
@@ -57,7 +57,7 @@ module FacetCLI
       @depends.clear
       @files = [["", ""]]
       @files.clear
-      path = File.join(dir, "integration.facet")
+      path = File.join(dir, "integration.rusp")
       File.read(path).each_line.with_index do |raw, i|
         line = raw.strip
         next if line.empty? || line.start_with?("#")
@@ -76,7 +76,7 @@ module FacetCLI
         elsif (m = line.match(/\Afile\s+([\w\/.-]+\.rb)(?:\s+when\s+\/(.*)\/)?\z/))
           @files << [m[1].to_s, m[2].to_s]
         else
-          FacetCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
+          RuspCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
         end
       end
     end
@@ -86,13 +86,13 @@ module FacetCLI
     end
   end
 
-  #: () -> Array[FacetCLI::Integration]
+  #: () -> Array[RuspCLI::Integration]
   def self.integrations
     seen = {}
     out = []
     integration_dirs.each do |d|
       i = Integration.new(d)
-      next if seen.key?(i.name) # the first one found wins (FACET_INTEGRATIONS_PATH first)
+      next if seen.key?(i.name) # the first one found wins (RUSP_INTEGRATIONS_PATH first)
       seen[i.name] = true
       out << i
     end
@@ -132,7 +132,7 @@ module FacetCLI
     integrations_used(src).each do |i|
       next if i.database == "yes" && !uses_db
       i.needs.each do |n|
-        m << "require_relative #{File.join(lib, "facet", n[0]).dump}\n" if n[1].empty? || src.match?(Regexp.new(n[1]))
+        m << "require_relative #{File.join(lib, "rusp", n[0]).dump}\n" if n[1].empty? || src.match?(Regexp.new(n[1]))
       end
       i.files.each do |f|
         next unless f[1].empty? || src.match?(Regexp.new(f[1]))
@@ -141,7 +141,7 @@ module FacetCLI
     end
   end
 
-  # `facet integrations`: what is installed and what this app uses.
+  # `rusp integrations`: what is installed and what this app uses.
   def self.list_integrations
     used = File.exist?("config/routes.rb") ? integrations_used.map(&:name) : []
     integrations.each do |i|

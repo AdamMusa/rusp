@@ -1,5 +1,5 @@
 # The database adapters: examples/adapters (one app, a config/database.yml
-# with sqlite3, postgresql and mysql2 entries) built by `facet build` and
+# with sqlite3, postgresql and mysql2 entries) built by `rusp build` and
 # run against SQLite, a PostgreSQL server and a MySQL server this test
 # starts itself (throwaway data directories under tmp/, non-default
 # ports, stopped at the end): CRUD, associations with includes,
@@ -17,8 +17,8 @@
 #   ruby test/database_adapters_test.rb
 #
 # PostgreSQL and MySQL are optional: without initdb/pg_ctl or mysqld the
-# corresponding tests skip with a message. FACET_PG_BIN / FACET_MYSQL_BIN
-# name the directories holding them; FACET_ADAPTERS_PARITY=0 skips the
+# corresponding tests skip with a message. RUSP_PG_BIN / RUSP_MYSQL_BIN
+# name the directories holding them; RUSP_ADAPTERS_PARITY=0 skips the
 # parity runs.
 require "minitest/autorun"
 require "net/http"
@@ -29,14 +29,14 @@ require "socket"
 require "timeout"
 
 ROOT = File.expand_path("..", __dir__)
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 APP = File.join(ROOT, "examples/adapters")
 BIN = File.join(APP, "bin/adapters")
-BASE = (ENV["FACET_TEST_PORT"] || "7960").to_i
+BASE = (ENV["RUSP_TEST_PORT"] || "7960").to_i
 PG_PORT = 54_000 + BASE % 1000
 MY_PORT = 53_000 + BASE % 1000
 WORK = File.join(ROOT, "tmp", "adapters-test-#{Process.pid}")
-SOCK = "/tmp/facet-adt-#{Process.pid}" # short: Unix socket paths are limited to ~100 bytes
+SOCK = "/tmp/rusp-adt-#{Process.pid}" # short: Unix socket paths are limited to ~100 bytes
 SECRET = "s" * 64
 LOCALE = { "LANG" => "en_US.UTF-8", "LC_ALL" => "en_US.UTF-8" }
 
@@ -50,11 +50,11 @@ def find_bin(env, names, dirs)
   path
 end
 
-PG_BIN = find_bin("FACET_PG_BIN", %w[initdb pg_ctl postgres], ["/opt/homebrew/opt/postgresql@18/bin", "/opt/homebrew/opt/postgresql@17/bin",
+PG_BIN = find_bin("RUSP_PG_BIN", %w[initdb pg_ctl postgres], ["/opt/homebrew/opt/postgresql@18/bin", "/opt/homebrew/opt/postgresql@17/bin",
                                                                 "/opt/homebrew/opt/postgresql/bin", "/usr/local/opt/postgresql/bin"] +
                                                                Dir.glob("/usr/lib/postgresql/*/bin").sort.reverse)
 # MySQL 8.4 first: 9.x no longer ships mysql_native_password
-MY_BIN = find_bin("FACET_MYSQL_BIN", %w[mysqld mysql], ["/opt/homebrew/opt/mysql@8.4/bin", "/usr/local/opt/mysql@8.4/bin", "/opt/homebrew/bin", "/usr/sbin"])
+MY_BIN = find_bin("RUSP_MYSQL_BIN", %w[mysqld mysql], ["/opt/homebrew/opt/mysql@8.4/bin", "/usr/local/opt/mysql@8.4/bin", "/opt/homebrew/bin", "/usr/sbin"])
 
 $stderr.puts "database adapters: PostgreSQL #{PG_BIN ? "from #{PG_BIN}" : "not installed (skipping its tests)"}; " \
              "MySQL #{MY_BIN ? "from #{MY_BIN}" : "not installed (skipping its tests)"}"
@@ -103,7 +103,7 @@ module PGServer
     $stderr.puts e.message
   end
 
-  def self.psql(sql, user: "facet", password: "pgpw", db: "postgres")
+  def self.psql(sql, user: "rusp", password: "pgpw", db: "postgres")
     sh!(LOCALE.merge("PGPASSWORD" => password), File.join(PG_BIN, "psql"), "-h", "127.0.0.1", "-p", PG_PORT.to_s, "-U", user, "-d", db,
         "-v", "ON_ERROR_STOP=1", "-qAtc", sql)
   end
@@ -111,13 +111,13 @@ module PGServer
   def self.setup
     pw = File.join(WORK, "pgpw")
     File.write(pw, "pgpw\n")
-    sh!(LOCALE, File.join(PG_BIN, "initdb"), "-D", DATA, "-U", "facet", "--auth=scram-sha-256", "--pwfile=#{pw}", "-E", "UTF8", "--locale=C")
+    sh!(LOCALE, File.join(PG_BIN, "initdb"), "-D", DATA, "-U", "rusp", "--auth=scram-sha-256", "--pwfile=#{pw}", "-E", "UTF8", "--locale=C")
     hba = File.read(File.join(DATA, "pg_hba.conf"))
-    extra = "host all facet_md5 127.0.0.1/32 md5\nhost all facet_clear 127.0.0.1/32 password\n"
+    extra = "host all rusp_md5 127.0.0.1/32 md5\nhost all rusp_clear 127.0.0.1/32 password\n"
     File.write(File.join(DATA, "pg_hba.conf"), extra + hba)
     start
-    psql("SET password_encryption = 'md5'; CREATE ROLE facet_md5 LOGIN SUPERUSER PASSWORD 'md5pw'")
-    psql("CREATE ROLE facet_clear LOGIN SUPERUSER PASSWORD 'clearpw'")
+    psql("SET password_encryption = 'md5'; CREATE ROLE rusp_md5 LOGIN SUPERUSER PASSWORD 'md5pw'")
+    psql("CREATE ROLE rusp_clear LOGIN SUPERUSER PASSWORD 'clearpw'")
   end
 end
 
@@ -164,9 +164,9 @@ module MyServer
   def self.setup
     sh!({}, File.join(MY_BIN, "mysqld"), "--no-defaults", "--initialize-insecure", "--datadir=#{DATA}", "--log-error=#{LOG}")
     start
-    sql("CREATE USER 'facet'@'%' IDENTIFIED WITH caching_sha2_password BY 'sha2pw'; GRANT ALL ON *.* TO 'facet'@'%' WITH GRANT OPTION")
+    sql("CREATE USER 'rusp'@'%' IDENTIFIED WITH caching_sha2_password BY 'sha2pw'; GRANT ALL ON *.* TO 'rusp'@'%' WITH GRANT OPTION")
     if native?
-      sql("CREATE USER 'facet_native'@'%' IDENTIFIED WITH mysql_native_password BY 'nativepw'; GRANT ALL ON *.* TO 'facet_native'@'%'")
+      sql("CREATE USER 'rusp_native'@'%' IDENTIFIED WITH mysql_native_password BY 'nativepw'; GRANT ALL ON *.* TO 'rusp_native'@'%'")
     end
   end
 end
@@ -188,7 +188,7 @@ Minitest.after_run do
   PGServer.stop if PG_BIN
   MyServer.stop if MY_BIN
   FileUtils.rm_rf(SOCK)
-  FileUtils.rm_rf(WORK) unless ENV["FACET_KEEP_DB"] == "1"
+  FileUtils.rm_rf(WORK) unless ENV["RUSP_KEEP_DB"] == "1"
 end
 
 # ---- the app -------------------------------------------------------------------
@@ -196,26 +196,26 @@ end
 def stale?(bin, dir)
   return true unless File.exist?(bin)
   built = File.mtime(bin)
-  (Dir.glob(File.join(dir, "{app,config,db}/**/*.{rb,yml}")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [File.join(ROOT, "cli/facet.rb")])
+  (Dir.glob(File.join(dir, "{app,config,db}/**/*.{rb,yml}")) + Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [File.join(ROOT, "cli/rusp.rb")])
     .any? { |f| File.mtime(f) > built }
 end
 
 if stale?(BIN, APP)
   File.delete(BIN) if File.exist?(BIN)
-  sh!({}, FACET, "build", chdir: APP)
+  sh!({}, RUSP, "build", chdir: APP)
 end
 
-PG_ENV = { "FACET_ENV" => "postgres", "PGHOST" => "127.0.0.1", "PGPORT" => PG_PORT.to_s, "PGUSER" => "facet", "PGPASSWORD" => "pgpw",
-           "PGDATABASE" => "facet_adapters" }.freeze
-MY_ENV = { "FACET_ENV" => "mysql", "MYSQL_HOST" => "127.0.0.1", "MYSQL_PORT" => MY_PORT.to_s, "MYSQL_USER" => "facet", "MYSQL_PASSWORD" => "sha2pw",
-           "MYSQL_DATABASE" => "facet_adapters" }.freeze
+PG_ENV = { "RUSP_ENV" => "postgres", "PGHOST" => "127.0.0.1", "PGPORT" => PG_PORT.to_s, "PGUSER" => "rusp", "PGPASSWORD" => "pgpw",
+           "PGDATABASE" => "rusp_adapters" }.freeze
+MY_ENV = { "RUSP_ENV" => "mysql", "MYSQL_HOST" => "127.0.0.1", "MYSQL_PORT" => MY_PORT.to_s, "MYSQL_USER" => "rusp", "MYSQL_PASSWORD" => "sha2pw",
+           "MYSQL_DATABASE" => "rusp_adapters" }.freeze
 
 def app_env(kind)
-  base = { "SECRET_KEY_BASE" => SECRET, "FACET_LOG" => "0" }
+  base = { "SECRET_KEY_BASE" => SECRET, "RUSP_LOG" => "0" }
   case kind
   when :pg then base.merge(PG_ENV)
   when :mysql then base.merge(MY_ENV)
-  else base.merge("FACET_ENV" => "production", "DATABASE_PATH" => File.join(WORK, "app.sqlite3"))
+  else base.merge("RUSP_ENV" => "production", "DATABASE_PATH" => File.join(WORK, "app.sqlite3"))
   end
 end
 
@@ -232,7 +232,7 @@ class AppServer
     @kind = kind
     @port = port
     @log = File.join(WORK, "app-#{kind}-#{port}.log")
-    @pid = Process.spawn(app_env(kind).merge(env).merge("PORT" => port.to_s, "FACET_WORKERS" => "2"), [BIN, BIN],
+    @pid = Process.spawn(app_env(kind).merge(env).merge("PORT" => port.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN],
                          out: @log, err: @log, chdir: WORK, pgroup: true)
     wait_port(port)
   end
@@ -264,8 +264,8 @@ class DatabaseAdaptersTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
   def need(kind)
-    skip "PostgreSQL is not installed (initdb/pg_ctl not found; set FACET_PG_BIN)" if kind == :pg && !PG_READY
-    skip "MySQL is not installed (mysqld not found; set FACET_MYSQL_BIN)" if kind == :mysql && !MY_READY
+    skip "PostgreSQL is not installed (initdb/pg_ctl not found; set RUSP_PG_BIN)" if kind == :pg && !PG_READY
+    skip "MySQL is not installed (mysqld not found; set RUSP_MYSQL_BIN)" if kind == :mysql && !MY_READY
   end
 
   def fresh_db(kind)
@@ -354,15 +354,15 @@ class DatabaseAdaptersTest < Minitest::Test
       assert r["fk"]
 
       r = s.check("errors")
-      assert_equal "Facet::RecordNotUnique", r["unique"]
-      assert_equal "Facet::NotNullViolation", r["not_null"]
-      assert_equal "Facet::InvalidForeignKey", r["foreign_key"]
-      assert_equal "Facet::SQLError", r["statement_invalid"]
-      assert_equal "Facet::RecordNotUnique", r["insert_all!"]
+      assert_equal "Rusp::RecordNotUnique", r["unique"]
+      assert_equal "Rusp::NotNullViolation", r["not_null"]
+      assert_equal "Rusp::InvalidForeignKey", r["foreign_key"]
+      assert_equal "Rusp::SQLError", r["statement_invalid"]
+      assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
       assert r["still_works"]
 
       r = s.check("locking")
-      assert_equal "Facet::StaleObjectError", r["stale"]
+      assert_equal "Rusp::StaleObjectError", r["stale"]
       assert_equal 11, r["value"]
       assert_equal 2, r["lock_version"]
       assert_equal 1, r["locked"]
@@ -408,15 +408,15 @@ class DatabaseAdaptersTest < Minitest::Test
       assert done, "the job ran"
 
       # the admin panel and the dashboard
-      ["/admin", "/admin/books", "/admin/authors", "/admin/books?q=types", "/facet/dashboard", "/facet/dashboard/database",
-       "/facet/dashboard/jobs", "/facet/dashboard/cache"].each do |path|
+      ["/admin", "/admin/books", "/admin/authors", "/admin/books?q=types", "/rusp/dashboard", "/rusp/dashboard/database",
+       "/rusp/dashboard/jobs", "/rusp/dashboard/cache"].each do |path|
         code, body = s.get(path)
         assert_equal "200", code, "GET #{path}: #{body[0, 300]}\n#{s.log[-1500..]}"
       end
       code, body = s.get("/admin/books?q=types")
       assert_match(/Types [a-z0-9]+/, body, "admin search ignores case")
       unless kind == :sqlite
-        _, db = s.get("/facet/dashboard/database")
+        _, db = s.get("/rusp/dashboard/database")
         assert_match(info["adapter"] == "PostgreSQL" ? /PostgreSQL \d+/ : /Mysql2 \d+/, db)
         assert_match(/books/, db)
       end
@@ -476,21 +476,21 @@ class DatabaseAdaptersTest < Minitest::Test
   def test_postgresql_authentication
     need(:pg)
     fresh_db(:pg)
-    url = "postgres://%s:%s@127.0.0.1:#{PG_PORT}/facet_adapters"
-    # SCRAM-SHA-256 (the facet role, through database.yml) is every other test's
-    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_md5", "md5pw") })
+    url = "postgres://%s:%s@127.0.0.1:#{PG_PORT}/rusp_adapters"
+    # SCRAM-SHA-256 (the rusp role, through database.yml) is every other test's
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "rusp_md5", "md5pw") })
     assert_match(/20261223000100\s+create authors and books/, out, "md5")
     # a cleartext password over TCP is refused unless the config allows it
-    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_clear", "clearpw") + "?allow_cleartext_password=false" }, ok: false)
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "rusp_clear", "clearpw") + "?allow_cleartext_password=false" }, ok: false)
     refute ok
     assert_match(/refusing to send a cleartext password over TCP/, out)
-    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "facet_clear", "clearpw") + "?allow_cleartext_password=true" })
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => format(url, "rusp_clear", "clearpw") + "?allow_cleartext_password=true" })
     assert_match(/20261223000100\s+create authors and books/, out, "cleartext password")
-    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => "postgres://facet:pgpw@/facet_adapters?host=#{SOCK}&port=#{PG_PORT}" })
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => "postgres://rusp:pgpw@/rusp_adapters?host=#{SOCK}&port=#{PG_PORT}" })
     assert_match(/20261223000100\s+create authors and books/, out, "SCRAM over the Unix socket")
     out, ok = app_cmd(:pg, "db:migrate:status", env: { "PGPASSWORD" => "wrong" }, ok: false)
     refute ok
-    assert_match(/password authentication failed for user "facet"/, out)
+    assert_match(/password authentication failed for user "rusp"/, out)
     out, ok = app_cmd(:pg, "db:migrate:status", env: { "PGDATABASE" => "nope" }, ok: false)
     refute ok
     assert_match(/database "nope" does not exist/, out)
@@ -503,7 +503,7 @@ class DatabaseAdaptersTest < Minitest::Test
     # (the password RSA-OAEP encrypted with the server's public key)
     MyServer.sql("FLUSH PRIVILEGES")
     # the server's RSA key is trusted only with get_server_public_key: true
-    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://facet:sha2pw@127.0.0.1:#{MY_PORT}/facet_adapters?get_server_public_key=false" }, ok: false)
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://rusp:sha2pw@127.0.0.1:#{MY_PORT}/rusp_adapters?get_server_public_key=false" }, ok: false)
     refute ok
     assert_match(/set get_server_public_key: true/, out)
     out, = app_cmd(:mysql, "db:migrate:status")
@@ -511,15 +511,15 @@ class DatabaseAdaptersTest < Minitest::Test
     out, = app_cmd(:mysql, "db:migrate:status")
     assert_match(/20261223000100\s+create authors and books/, out, "caching_sha2_password, fast path from the cache")
     MyServer.sql("FLUSH PRIVILEGES")
-    out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://facet:sha2pw@localhost/facet_adapters?socket=#{MyServer::SOCKET}" })
+    out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://rusp:sha2pw@localhost/rusp_adapters?socket=#{MyServer::SOCKET}" })
     assert_match(/20261223000100\s+create authors and books/, out, "caching_sha2_password over the Unix socket")
     if MyServer.native?
-      out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://facet_native:nativepw@127.0.0.1:#{MY_PORT}/facet_adapters" })
+      out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => "mysql2://rusp_native:nativepw@127.0.0.1:#{MY_PORT}/rusp_adapters" })
       assert_match(/20261223000100\s+create authors and books/, out, "mysql_native_password")
     end
     out, ok = app_cmd(:mysql, "db:migrate:status", env: { "MYSQL_PASSWORD" => "wrong" }, ok: false)
     refute ok
-    assert_match(/Access denied for user 'facet'/, out)
+    assert_match(/Access denied for user 'rusp'/, out)
   end
 
   def run_reconnect(kind, port)
@@ -560,7 +560,7 @@ class DatabaseAdaptersTest < Minitest::Test
 
   # The whole Active Record parity suite against each server.
   def run_parity(url, port)
-    skip "FACET_ADAPTERS_PARITY=0" if ENV["FACET_ADAPTERS_PARITY"] == "0"
+    skip "RUSP_ADAPTERS_PARITY=0" if ENV["RUSP_ADAPTERS_PARITY"] == "0"
     copy = File.join(WORK, "parity")
     bin = File.join(copy, "bin/parity")
     unless File.exist?(bin)
@@ -568,10 +568,10 @@ class DatabaseAdaptersTest < Minitest::Test
       FileUtils.cp_r(File.join(ROOT, "examples/parity"), copy)
       FileUtils.rm_rf(File.join(copy, "bin"))
       FileUtils.rm_rf(File.join(copy, "build"))
-      sh!({ "FACET_DB_ADAPTERS" => "postgresql,mysql2" }, FACET, "build", chdir: copy)
+      sh!({ "RUSP_DB_ADAPTERS" => "postgresql,mysql2" }, RUSP, "build", chdir: copy)
     end
-    out, st = Open3.capture2e({ "FACET_DB_ADAPTERS" => "postgresql,mysql2", "FACET_SKIP_BUILD" => "1", "FACET_TEST_PORT" => port.to_s,
-                                "FACET_PARITY_DATABASE_URL" => url },
+    out, st = Open3.capture2e({ "RUSP_DB_ADAPTERS" => "postgresql,mysql2", "RUSP_SKIP_BUILD" => "1", "RUSP_TEST_PORT" => port.to_s,
+                                "RUSP_PARITY_DATABASE_URL" => url },
                               "ruby", File.join(ROOT, "test/active_record_parity_test.rb"), bin, chdir: ROOT)
     summary = out.lines.grep(/runs, .* assertions/).last.to_s.strip
     $stderr.puts "  parity on #{url.split(":").first}: #{summary}"
@@ -580,11 +580,11 @@ class DatabaseAdaptersTest < Minitest::Test
 
   def test_postgresql_parity
     need(:pg)
-    run_parity("postgres://facet:pgpw@127.0.0.1:#{PG_PORT}/facet_parity", BASE + 6)
+    run_parity("postgres://rusp:pgpw@127.0.0.1:#{PG_PORT}/rusp_parity", BASE + 6)
   end
 
   def test_mysql_parity
     need(:mysql)
-    run_parity("mysql2://facet:sha2pw@127.0.0.1:#{MY_PORT}/facet_parity?get_server_public_key=true", BASE + 7)
+    run_parity("mysql2://rusp:sha2pw@127.0.0.1:#{MY_PORT}/rusp_parity?get_server_public_key=true", BASE + 7)
   end
 end

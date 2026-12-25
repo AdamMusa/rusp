@@ -31,9 +31,9 @@ BIN = File.join(ROOT, "bench/bin")
 DUR = (ENV["DUR"] || "5").to_i
 CONNS = (ENV["CONNS"] || "64").to_i
 AFTER = (ENV["AFTER"] || "15").to_f
-# The Facet binary (bin/facet build examples/hello/app.rb -o build/hello);
-# FACET_HELLO_BIN=path measures another build.
-FACET_HELLO = ENV["FACET_HELLO_BIN"] || File.join(ROOT, "build/hello")
+# The Rusp binary (bin/rusp build examples/hello/app.rb -o build/hello);
+# RUSP_HELLO_BIN=path measures another build.
+RUSP_HELLO = ENV["RUSP_HELLO_BIN"] || File.join(ROOT, "build/hello")
 # The pinned Bun (bench/build.sh installs it), else the one on PATH.
 LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? File.realpath(LOCAL_BUN) : `command -v bun`.strip
@@ -41,10 +41,10 @@ PHOENIX_HELLO = File.join(ROOT, "bench/phoenix-hello/_build/prod/rel/hello/bin/h
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 
-# ONLY="Facet,C" runs only the servers whose names contain one of these.
+# ONLY="Rusp,C" runs only the servers whose names contain one of these.
 ONLY = (ENV["ONLY"] || "").split(",").map(&:strip).reject(&:empty?)
 SERVERS = [
-  { name: "Facet (Spinel)", port: 7300, cmd: [FACET_HELLO], env: { "PORT" => "7300" }, file: FACET_HELLO },
+  { name: "Rusp (Spinel)", port: 7300, cmd: [RUSP_HELLO], env: { "PORT" => "7300" }, file: RUSP_HELLO },
   { name: "C (kqueue, hand-written)", port: 3001, cmd: [File.join(BIN, "c-kqueue")], file: File.join(BIN, "c-kqueue") },
   { name: "Go fasthttp", port: 3003, cmd: [File.join(BIN, "go-fasthttp")], file: File.join(BIN, "go-fasthttp") },
   { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },

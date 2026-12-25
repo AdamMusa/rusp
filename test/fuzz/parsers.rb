@@ -1,6 +1,6 @@
-# In-process fuzzers for Facet's parsers, compiled by Spinel (fast: no
+# In-process fuzzers for Rusp's parsers, compiled by Spinel (fast: no
 # sockets, millions of inputs): the HTTP/1.1 request parser (with the C
-# head scanners and Facet::HttpGuard), JSON (parse, parse_untrusted,
+# head scanners and Rusp::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
 # jars and the signed/encrypted cookie readers, the Action Cable message
 # scanner and WebSocket unmasking, the Redis (RESP2/RESP3)
@@ -13,7 +13,7 @@
 # mutated protocol transcripts.
 #
 # A target must never crash or hang, and may only raise the errors its
-# callers handle (e.g. JSON::ParserError, Facet::BadRequest); any other
+# callers handle (e.g. JSON::ParserError, Rusp::BadRequest); any other
 # exception is reported with the input that caused it.
 #
 #   ruby test/fuzz/parsers.rb              # every target
@@ -68,7 +68,7 @@ CORPUS = {
     "a=1&b=2&c=%20%2F%zz&d&&e=+x+", "post[title]=x&post[tags][]=1&post[tags][]=2", "%00null=%00null&x=%E2%9C%93", "=&==&a=%"
   ],
   "cookies" => [
-    "a=1; b=2; _facet_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_facet_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
+    "a=1; b=2; _rusp_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_rusp_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
   ],
   "webhook" => [
     "t=1700000000,v1=0c8670ed117751cc551a20e35839447075c42800ea3cf3e8a2fbda99cd1e6edd,v1=00,v0=ab",
@@ -84,7 +84,7 @@ CORPUS = {
   ],
   "resp" => [
     "+OK\r\n", "-ERR unknown command\r\n", ":12345\r\n", "$5\r\nhello\r\n", "$-1\r\n", "*-1\r\n",
-    "*3\r\n$7\r\nmessage\r\n$11\r\nfacet:cable\r\n$12\r\n[\"a\",\"b\",1]\r\n",
+    "*3\r\n$7\r\nmessage\r\n$11\r\nrusp:cable\r\n$12\r\n[\"a\",\"b\",1]\r\n",
     "*2\r\n*2\r\n:1\r\n+two\r\n%2\r\n+k\r\n,1.5e3\r\n$1\r\nx\r\n#t\r\n",
     "%2\r\n+server\r\n+redis\r\n+proto\r\n:3\r\n", "~2\r\n_\r\n(12345678901234567890123\r\n",
     ">3\r\n+message\r\n+ch\r\n=8\r\ntxt:body\r\n", "|1\r\n+ttl\r\n:3600\r\n+value\r\n", "!21\r\nSYNTAX invalid syntax\r\n",
@@ -156,17 +156,17 @@ def lit(list)
 end
 
 driver = <<~RUBY
-  require_relative #{File.join(ROOT, "lib/facet").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
-  require_relative #{File.join(ROOT, "lib/facet/net/tls").dump}
-  require_relative #{File.join(ROOT, "lib/facet/integrations/redis/redis").dump}
-  require_relative #{File.join(ROOT, "lib/facet/integrations/webhooks/webhook_verify").dump}
-  require_relative #{File.join(ROOT, "lib/facet/net/x509").dump}
-  require_relative #{File.join(ROOT, "lib/facet/net/http_client").dump}
-  require_relative #{File.join(ROOT, "lib/facet/crypto/rsa").dump}
-  require_relative #{File.join(ROOT, "lib/facet/integrations/gcs/google_auth").dump}
+  require_relative #{File.join(ROOT, "lib/rusp").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/base").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/postgresql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/redis/redis").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/webhooks/webhook_verify").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/x509").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/integrations/gcs/google_auth").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -254,7 +254,7 @@ driver = <<~RUBY
   end
 
   def fz_http(data)
-    pr = Facet::Parser.new(8192, 65_536)
+    pr = Rusp::Parser.new(8192, 65_536)
     off = 0
     n = 0
     while n < 64
@@ -276,7 +276,7 @@ driver = <<~RUBY
       r.accept_formats_safe if false
       begin
         r.query_params
-      rescue Facet::BadRequest
+      rescue Rusp::BadRequest
         nil
       end
       break if off >= data.bytesize
@@ -305,8 +305,8 @@ driver = <<~RUBY
   def fz_multipart(data)
     m = nil
     begin
-      m = Facet::Multipart.parse(data, "XB")
-    rescue Facet::BadRequest, Facet::PayloadTooLarge
+      m = Rusp::Multipart.parse(data, "XB")
+    rescue Rusp::BadRequest, Rusp::PayloadTooLarge
       return
     end
     m.fields.each { |k, v| k.bytesize + v.bytesize }
@@ -315,34 +315,34 @@ driver = <<~RUBY
   end
 
   def fz_query(data)
-    t = Facet::Params.table
+    t = Rusp::Params.table
     begin
-      Facet::Params.parse_query(data.dup.force_encoding(Encoding::UTF_8), t)
-    rescue Facet::BadRequest
+      Rusp::Params.parse_query(data.dup.force_encoding(Encoding::UTF_8), t)
+    rescue Rusp::BadRequest
       nil
     end
-    Facet::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
+    Rusp::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
   end
 
   def fz_cookies(data)
     head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
-    r = Facet::Parser.new(70_000, 1024).parse(head, 0)
+    r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
     return if r.nil?
-    c = Facet::Cookies.new(r, Facet::Response.new)
+    c = Rusp::Cookies.new(r, Rusp::Response.new)
     c.jar.each { |k, v| k.bytesize + v.to_s.bytesize }
     c.signed_get("theme")
-    c.encrypted_get("_facet_session")
-    Facet::Session.new(c).data
-    Facet.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
+    c.encrypted_get("_rusp_session")
+    Rusp::Session.new(c).data
+    Rusp.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
   end
 
-  $fz_cable_c = Facet::CableScanner.new
-  $fz_cable_rb = Facet::CableScanner.new
+  $fz_cable_c = Rusp::CableScanner.new
+  $fz_cable_rb = Rusp::CableScanner.new
 
   def fz_cable(data)
     b = IO::Buffer.new(data.bytesize + 8)
     b.set_string(data, 0)
-    sc = Facet::CableScanner.new
+    sc = Rusp::CableScanner.new
     sc.message(b, 0, data.bytesize)
     # The C scanner against the Ruby one, with key tables that persist
     # across messages (their indices must stay in step).
@@ -354,40 +354,40 @@ driver = <<~RUBY
       raise "cable scanners disagree: C " + r1.to_s + " " + ca.data.inspect + " / Ruby " + r2.to_s + " " + cr.data.inspect
     end
     if data.bytesize >= 4
-      Facet::WS.unmask(b, 0, 4, data.bytesize - 4)
+      Rusp::WS.unmask(b, 0, 4, data.bytesize - 4)
     end
     begin
-      Facet::JSON.parse_untrusted(data)
+      Rusp::JSON.parse_untrusted(data)
     rescue JSON::ParserError
       nil
     end
   end
 
   # Each handshake parser on the input (with its message type forced, so
-  # most inputs reach the parser); only Facet::TLS::Error may come out.
+  # most inputs reach the parser); only Rusp::TLS::Error may come out.
   def fz_tls(data)
     return if data.bytesize < 1
     rest = data.byteslice(1, data.bytesize - 1).to_s
     begin
-      h = Facet::TLS.parse_server_hello("\x02".b + rest)
+      h = Rusp::TLS.parse_server_hello("\x02".b + rest)
       h.random.bytesize + h.key.bytesize + h.cookie.bytesize + h.session_id.bytesize
-    rescue Facet::TLS::Error
+    rescue Rusp::TLS::Error
       nil
     end
     begin
-      k = Facet::TLS.parse_key_exchange("\x0c".b + rest)
+      k = Rusp::TLS.parse_key_exchange("\x0c".b + rest)
       k.point.bytesize + k.params.bytesize + k.sig.bytesize
-    rescue Facet::TLS::Error
+    rescue Rusp::TLS::Error
       nil
     end
     begin
-      Facet::TLS.parse_certificates("\x0b".b + rest, false).each { |c| c.public_key }
-    rescue Facet::TLS::Error, Facet::X509::Error
+      Rusp::TLS.parse_certificates("\x0b".b + rest, false).each { |c| c.public_key }
+    rescue Rusp::TLS::Error, Rusp::X509::Error
       nil
     end
     begin
-      Facet::TLS.parse_certificates("\x0b".b + rest, true).size
-    rescue Facet::TLS::Error, Facet::X509::Error
+      Rusp::TLS.parse_certificates("\x0b".b + rest, true).size
+    rescue Rusp::TLS::Error, Rusp::X509::Error
       nil
     end
   end
@@ -395,20 +395,20 @@ driver = <<~RUBY
   # Incoming webhook signatures (Stripe-Signature, X-Hub-Signature-256,
   # generic HMAC headers) and the SendGrid ingress's ECDSA path: DER
   # signatures and public keys straight from request headers.
-  $fz_sg_key = Facet::X509.public_key(Facet::X509.der(Base64.strict_decode64("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEli8JoR1uB6Pr9yRzddJBE8pr9lM0AoTWFDhbrjwTCrPRmPthZIYMG15gDlTGu18X8qxWogmfjhvlCzXDQoHvwg==")))
+  $fz_sg_key = Rusp::X509.public_key(Rusp::X509.der(Base64.strict_decode64("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEli8JoR1uB6Pr9yRzddJBE8pr9lM0AoTWFDhbrjwTCrPRmPthZIYMG15gDlTGu18X8qxWogmfjhvlCzXDQoHvwg==")))
 
   def fz_webhook(data)
     h = data.dup.force_encoding(Encoding::UTF_8)
-    Facet::Webhook.stripe_valid?("body", h, "secret", now: 1_700_000_000)
-    Facet::Webhook.github_valid?("body", h, "secret")
-    Facet::Webhook.hmac_valid?("secret", "body", h, encoding: "base64")
-    Facet::Webhook.hmac_valid?("secret", "body", h, encoding: "base64url", algorithm: "sha512", prefix: "v1=")
-    Facet::Webhook.signed_payload_valid?("secret", "body", h, h, "sha1", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
-    Facet::X509.verify($fz_sg_key, Facet::X509::ECDSA, Facet::X509::SHA256, "1700000000body", data)
+    Rusp::Webhook.stripe_valid?("body", h, "secret", now: 1_700_000_000)
+    Rusp::Webhook.github_valid?("body", h, "secret")
+    Rusp::Webhook.hmac_valid?("secret", "body", h, encoding: "base64")
+    Rusp::Webhook.hmac_valid?("secret", "body", h, encoding: "base64url", algorithm: "sha512", prefix: "v1=")
+    Rusp::Webhook.signed_payload_valid?("secret", "body", h, h, "sha1", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
+    Rusp::X509.verify($fz_sg_key, Rusp::X509::ECDSA, Rusp::X509::SHA256, "1700000000body", data)
     begin
-      k = Facet::X509.public_key(Facet::X509.der(data))
-      Facet::X509.verify(k, Facet::X509::ECDSA, Facet::X509::SHA256, "m", data) unless k.rsa?
-    rescue Facet::X509::Error
+      k = Rusp::X509.public_key(Rusp::X509.der(data))
+      Rusp::X509.verify(k, Rusp::X509::ECDSA, Rusp::X509::SHA256, "m", data) unless k.rsa?
+    rescue Rusp::X509::Error
       nil
     end
   end
@@ -418,8 +418,8 @@ driver = <<~RUBY
   def fz_p256(data)
     priv = data.byteslice(0, 32).to_s
     peer = data.byteslice(32, data.bytesize < 32 ? 0 : data.bytesize - 32).to_s
-    pub = Facet::P256.public_key(priv)
-    s = Facet::P256.shared(priv, peer)
+    pub = Rusp::P256.public_key(priv)
+    s = Rusp::P256.shared(priv, peer)
     return if s.nil? || pub.nil?
     raise "shared secret of the wrong size" unless s.bytesize == 32
   end
@@ -429,25 +429,25 @@ driver = <<~RUBY
   # key that parses signs (or refuses with RSA::Error), never crashes.
   def fz_gcp_key(data)
     begin
-      c = Facet::GoogleAuth.parse_credentials(data.dup.force_encoding(Encoding::UTF_8))
-      fz_rsa_sign(Facet::RSA::PrivateKey.from_pem(c[3]))
-    rescue Facet::GoogleAuth::Error, Facet::RSA::Error
+      c = Rusp::GoogleAuth.parse_credentials(data.dup.force_encoding(Encoding::UTF_8))
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_pem(c[3]))
+    rescue Rusp::GoogleAuth::Error, Rusp::RSA::Error
       nil
     end
     begin
-      fz_rsa_sign(Facet::RSA::PrivateKey.from_pem(data.dup.force_encoding(Encoding::UTF_8)))
-    rescue Facet::RSA::Error
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_pem(data.dup.force_encoding(Encoding::UTF_8)))
+    rescue Rusp::RSA::Error
       nil
     end
     begin
-      fz_rsa_sign(Facet::RSA::PrivateKey.from_der(data))
-    rescue Facet::RSA::Error
+      fz_rsa_sign(Rusp::RSA::PrivateKey.from_der(data))
+    rescue Rusp::RSA::Error
       nil
     end
   end
 
   def fz_rsa_sign(k)
-    s = k.sign_pkcs1(Facet::RSA::SHA256, "fuzz")
+    s = k.sign_pkcs1(Rusp::RSA::SHA256, "fuzz")
     raise "signature of the wrong size" unless s.bytesize == k.size
   end
 
@@ -468,7 +468,7 @@ driver = <<~RUBY
   # The replies of data fed in pieces of `piece` bytes (0: whole), as
   # one binary String (error texts may hold any bytes).
   def fz_resp_all(data, piece)
-    pr = Facet::Redis::Parser.new(1_000_000)
+    pr = Rusp::Redis::Parser.new(1_000_000)
     out = "".b
     off = 0
     n = data.bytesize
@@ -488,7 +488,7 @@ driver = <<~RUBY
           raise "parser never stops answering" if k > 100_000
         end
       end
-    rescue Facet::Redis::ProtocolError
+    rescue Rusp::Redis::ProtocolError
       nil
     end
     out
@@ -509,7 +509,7 @@ driver = <<~RUBY
       out << "}".b
     elsif v.is_a?(String)
       out << "s".b << v.bytesize.to_s.b << ":".b << v.b
-    elsif v.is_a?(Facet::Redis::CommandError)
+    elsif v.is_a?(Rusp::Redis::CommandError)
       out << "e".b << v.message.to_s.b << ";".b
     elsif v.nil?
       out << "n".b
@@ -564,18 +564,18 @@ driver = <<~RUBY
     odd = 0
     ok = 0
     while i < iters
-      cfg = Facet::DBConfig.new
+      cfg = Rusp::DBConfig.new
       url = (kind == "pg" ? "postgres://u:pw@127.0.0.1:" : "mysql2://u:pw@127.0.0.1:") + port.to_s + "/db"
       url += "?get_server_public_key=true&allow_cleartext_password=true&connect_timeout=2&read_timeout=2"
-      Facet::DBConfig.merge_url(cfg, url)
+      Rusp::DBConfig.merge_url(cfg, url)
       c = nil
       begin
-        c = kind == "pg" ? Facet::PG::Connection.new(cfg) : Facet::MySQL::Connection.new(cfg)
+        c = kind == "pg" ? Rusp::PG::Connection.new(cfg) : Rusp::MySQL::Connection.new(cfg)
         c.execute("SELECT a, b FROM t", [])
         c.execute("SELECT a FROM t WHERE id = ?", [i])
         c.execute("SELECT 1", [])
         ok += 1
-      rescue Facet::ConnectionNotEstablished, Facet::SQLiteError
+      rescue Rusp::ConnectionNotEstablished, Rusp::SQLiteError
         nil
       rescue StandardError => e
         odd += 1
@@ -615,7 +615,7 @@ driver = driver.sub("      r.accept_formats_safe if false\n", "")
 src = File.join(BUILD, "driver.rb")
 File.write(src, driver)
 bin = File.join(BUILD, ASAN ? "driver_asan" : "driver")
-sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+sqlite = File.join(ROOT, "build/sqlite/librusp_sqlite3.a")
 system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
 log = File.join(BUILD, "compile.log")
 t0 = Time.now
@@ -629,8 +629,8 @@ if ASAN
   incs = ing.grep(/\Ainclude /).map { |l| "-I" + l.split(" ", 2)[1] }
   defs = ing.grep(/\Adefine /).map { |l| l.split(" ", 2)[1] }
   rt = ing.grep(/\Aruntime /).map { |l| l.split(" ", 2)[1] }
-  # (the static SQLite archive is linked by path: -lfacet_sqlite3 would pick the dylib)
-  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }.reject { |l| l.include?("facet_sqlite3") }
+  # (the static SQLite archive is linked by path: -lrusp_sqlite3 would pick the dylib)
+  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }.reject { |l| l.include?("rusp_sqlite3") }
   # Stack redzones off: Spinel raises with longjmp from its runtime (not
   # instrumented), which leaves stale stack poison behind and makes ASan
   # report overflows in later, innocent frames. Heap checks (every buffer
@@ -813,7 +813,7 @@ TARGETS.each_with_index do |t, i|
   status = nil
   begin
     Timeout.timeout(limit) do
-      IO.popen({ "FACET_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
+      IO.popen({ "RUSP_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
         out << io.read.to_s
       end
       status = $?

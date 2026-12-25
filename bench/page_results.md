@@ -6,7 +6,7 @@ Apple M2, 8 cores. `GET /rooms/1` (two SQLite queries, 40 rows, 22,557-byte HTML
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 37,411 | 71.0 | 451.667µs | 38.050208ms | 37,496 | 67.8 | 558.333µs | 32.833833ms |
+| Rusp (Spinel) | 37,411 | 71.0 | 451.667µs | 38.050208ms | 37,496 | 67.8 | 558.333µs | 32.833833ms |
 | C (kqueue + sqlite3, hand-written) | 63,749 | 49.1 | 622.334µs | 3.981125ms | 85,367 | 45.6 | 410µs | 10.529333ms |
 | Go (net/http + go-sqlite3) | 29,567 | 144.6 | 859.125µs | 12.292083ms | 31,472 | 130.5 | 790.625µs | 12.340416ms |
 | Rust (axum + rusqlite) | 44,193 | 62.5 | 1.123542ms | 6.906834ms | 47,280 | 54.7 | 1.000583ms | 5.980041ms |
@@ -17,7 +17,7 @@ Apple M2, 8 cores. `GET /rooms/1` (two SQLite queries, 40 rows, 22,557-byte HTML
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 79,010 | 56.2 | 8.028459ms | 59.077958ms | 85,275 | 53.2 | 8.003625ms | 53.220375ms |
+| Rusp (Spinel) | 79,010 | 56.2 | 8.028459ms | 59.077958ms | 85,275 | 53.2 | 8.003625ms | 53.220375ms |
 | C (kqueue + sqlite3, hand-written) | 127,484 | 38.4 | 5.068917ms | 34.960625ms | 146,120 | 35.1 | 4.970875ms | 27.378792ms |
 | Go (net/http + go-sqlite3) | 30,942 | 143.2 | 32.303208ms | 51.404291ms | 22,799 | 139.2 | 38.475958ms | 115.062458ms |
 | Rust (axum + rusqlite) | 43,459 | 48.8 | 20.469834ms | 89.3615ms | 58,076 | 46.4 | 15.771667ms | 55.299709ms |
@@ -30,7 +30,7 @@ RSS sums every process of the server (shared pages once per process); footprint 
 
 | Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |
 |---|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 28 ms | 47.6 MB | 157.8 MB | 21.6 MB | 119.6 MB |
+| Rusp (Spinel) | 28 ms | 47.6 MB | 157.8 MB | 21.6 MB | 119.6 MB |
 | C (kqueue + sqlite3, hand-written) | 30 ms | 4.6 MB | 8.8 MB | 3.8 MB | 7.8 MB |
 | Go (net/http + go-sqlite3) | 33 ms | 12.2 MB | 30.2 MB | 4.2 MB | 20.7 MB |
 | Rust (axum + rusqlite) | 36 ms | 3.9 MB | 7.1 MB | 2.6 MB | 5.9 MB |
@@ -52,7 +52,7 @@ The same run with CONNS=256 (Generated 2026-12-24 02:00 UTC.).
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 34,231 | 84.3 | 2.783834ms | 77.049125ms | 40,636 | 66.3 | 2.291917ms | 69.957209ms |
+| Rusp (Spinel) | 34,231 | 84.3 | 2.783834ms | 77.049125ms | 40,636 | 66.3 | 2.291917ms | 69.957209ms |
 | C (kqueue + sqlite3, hand-written) | 58,517 | 49.5 | 1.471583ms | 58.024959ms | 80,184 | 45.5 | 1.3905ms | 38.643167ms |
 | Go (net/http + go-sqlite3) | 34,151 | 137.3 | 6.495584ms | 23.163417ms | 38,366 | 121.9 | 5.768667ms | 20.971959ms |
 | Rust (axum + rusqlite) | 64,191 | 68.6 | 3.626042ms | 11.807125ms | 73,075 | 60.7 | 3.157917ms | 10.235958ms |
@@ -63,7 +63,7 @@ The same run with CONNS=256 (Generated 2026-12-24 02:00 UTC.).
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 50,957 | 56.7 | 78.29575ms | 193.641375ms | 59,369 | 50.8 | 65.758917ms | 184.948083ms |
+| Rusp (Spinel) | 50,957 | 56.7 | 78.29575ms | 193.641375ms | 59,369 | 50.8 | 65.758917ms | 184.948083ms |
 | C (kqueue + sqlite3, hand-written) | 114,232 | 44.9 | 32.365583ms | 87.136541ms | 144,527 | 36.2 | 25.783583ms | 67.772792ms |
 | Go (net/http + go-sqlite3) | 37,078 | 130.1 | 108.7735ms | 161.89425ms | 43,008 | 113.7 | 93.532125ms | 141.140334ms |
 | Rust (axum + rusqlite) | 77,148 | 58.9 | 51.32025ms | 121.231209ms | 89,263 | 50.6 | 43.928125ms | 106.734125ms |
@@ -76,7 +76,7 @@ RSS sums every process of the server (shared pages once per process); footprint 
 
 | Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |
 |---|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 25 ms | 47.7 MB | 201.3 MB | 21.8 MB | 160.6 MB |
+| Rusp (Spinel) | 25 ms | 47.7 MB | 201.3 MB | 21.8 MB | 160.6 MB |
 | C (kqueue + sqlite3, hand-written) | 34 ms | 4.6 MB | 12.0 MB | 3.8 MB | 11.0 MB |
 | Go (net/http + go-sqlite3) | 26 ms | 12.1 MB | 36.2 MB | 4.1 MB | 24.2 MB |
 | Rust (axum + rusqlite) | 33 ms | 3.9 MB | 12.2 MB | 2.6 MB | 10.7 MB |
@@ -91,7 +91,7 @@ The same run with CONNS=1024 (Generated 2026-12-24 02:04 UTC.).
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 42,879 | 81.8 | 21.361292ms | 63.971542ms | 48,466 | 74.6 | 17.595292ms | 65.430125ms |
+| Rusp (Spinel) | 42,879 | 81.8 | 21.361292ms | 63.971542ms | 48,466 | 74.6 | 17.595292ms | 65.430125ms |
 | C (kqueue + sqlite3, hand-written) | 48,351 | 67.0 | 20.728417ms | 54.331375ms | 76,754 | 46.1 | 8.477584ms | 57.674375ms |
 | Go (net/http + go-sqlite3) | 27,260 | 133.9 | 31.6225ms | 126.39025ms | 30,368 | 115.4 | 28.272917ms | 113.289833ms |
 | Rust (axum + rusqlite) | 43,601 | 76.0 | 19.905666ms | 76.076958ms | 56,548 | 63.3 | 13.152833ms | 65.492583ms |
@@ -102,7 +102,7 @@ The same run with CONNS=1024 (Generated 2026-12-24 02:04 UTC.).
 
 | Server | HTML req/s | HTML µs CPU/req | HTML p50 | HTML p99 | JSON req/s | JSON µs CPU/req | JSON p50 | JSON p99 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 41,261 | 63.2 | 164.193833ms | 1.726729875s | 41,986 | 58.4 | 170.969125ms | 1.297745042s |
+| Rusp (Spinel) | 41,261 | 63.2 | 164.193833ms | 1.726729875s | 41,986 | 58.4 | 170.969125ms | 1.297745042s |
 | C (kqueue + sqlite3, hand-written) | 81,110 | 40.5 | 136.681542ms | 541.048833ms | 107,084 | 35.1 | 113.361125ms | 576.26675ms |
 | Go (net/http + go-sqlite3) | 29,743 | 130.4 | 542.279875ms | 807.314667ms | 33,257 | 110.7 | 495.9625ms | 733.679083ms |
 | Rust (axum + rusqlite) | 70,104 | 61.1 | 217.270709ms | 564.019083ms | 82,632 | 51.5 | 187.067875ms | 484.613625ms |
@@ -115,7 +115,7 @@ RSS sums every process of the server (shared pages once per process); footprint 
 
 | Server | Startup to first accept | RSS idle | RSS after load | Footprint idle | Footprint after load |
 |---|--:|--:|--:|--:|--:|
-| Facet (Spinel) | 33 ms | 43.6 MB | 472.5 MB | 21.2 MB | 429.1 MB |
+| Rusp (Spinel) | 33 ms | 43.6 MB | 472.5 MB | 21.2 MB | 429.1 MB |
 | C (kqueue + sqlite3, hand-written) | 30 ms | 4.4 MB | 25.5 MB | 3.6 MB | 24.5 MB |
 | Go (net/http + go-sqlite3) | 70 ms | 11.9 MB | 70.0 MB | 3.9 MB | 56.4 MB |
 | Rust (axum + rusqlite) | 34 ms | 3.9 MB | 34.7 MB | 2.6 MB | 33.2 MB |

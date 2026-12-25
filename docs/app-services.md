@@ -6,22 +6,22 @@ the parts of Rails, Laravel and Phoenix that sit around the request cycle.
 All of them are plain Ruby compiled by Spinel; none uses reflection at run
 time. Where behaviour depends on the app's own classes (which job class a
 queued row names, which policy method an action asks, which listener an
-event reaches), `facet build` writes the dispatch as ordinary code into
+event reaches), `rusp build` writes the dispatch as ordinary code into
 `build/services.rb`:
 
 ```ruby
 # build/services.rb (generated)
-module Facet
-  def self.facet_job_for(name)
+module Rusp
+  def self.rusp_job_for(name)
     case name
-    when "Facet::MailDeliveryJob" then Facet::MailDeliveryJob.new
+    when "Rusp::MailDeliveryJob" then Rusp::MailDeliveryJob.new
     when "CleanupJob" then CleanupJob.new
     end
   end
 end
 
 class PostPolicy
-  def facet_query(q)
+  def rusp_query(q)
     case q
     when "update?" then update?
     else super
@@ -30,8 +30,8 @@ class PostPolicy
 end
 ```
 
-`facet build` loads each service only when the app uses it (it reads the
-sources: `config/schedule.rb`, `app/listeners`, `Facet::Notifiable`,
+`rusp build` loads each service only when the app uses it (it reads the
+sources: `config/schedule.rb`, `app/listeners`, `Rusp::Notifiable`,
 `app/policies`, `Presence`, `cache_store`), so an app pays nothing for
 what it does not use. The example app is [`examples/services`](../examples/services);
 its black-box suite is `test/services_feature_test.rb`.
@@ -42,15 +42,15 @@ App layout additions: `app/listeners/`, `app/notifications/`,
 ## Jobs and queues
 
 ```ruby
-class WelcomeEmailJob < Facet::Job
+class WelcomeEmailJob < Rusp::Job
   queue_as :mailers                 # named queue (default "default")
   queue_with_priority 10            # lower runs first (default 0)
   unique_for 60                     # same class + arguments: dropped for 60 s
   retry_on Net::ReadTimeout, wait: :exponentially_longer, attempts: 8
   retry_on attempts: 5              # any other error (2**n s backoff)
-  discard_on Facet::RecordNotFound  # dropped, not retried, not kept
+  discard_on Rusp::RecordNotFound  # dropped, not retried, not kept
   before_perform :log_start         # or a block: before_perform { |job| ... }
-  after_perform { |job| Facet.log("done #{job.job_id} after #{job.executions} attempt(s)") }
+  after_perform { |job| Rusp.log("done #{job.job_id} after #{job.executions} attempt(s)") }
 
   def perform(args)
     user = User.find(args["user_id"])
@@ -66,27 +66,27 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
 * `wait:` of `retry_on` is seconds, or `:exponentially_longer` /
   `:polynomially_longer` (attempts⁴ + 2 s, as Rails). Default 3 s for
   error-specific rules.
-* Unique jobs hold a lock in `facet_job_locks` from enqueue until the job
+* Unique jobs hold a lock in `rusp_job_locks` from enqueue until the job
   finishes, is discarded or fails for good, or until `unique_for` expires.
-* The runner claims jobs by priority, then due time. `FACET_QUEUES=critical,default,*`
+* The runner claims jobs by priority, then due time. `RUSP_QUEUES=critical,default,*`
   orders queues (and, without `*`, restricts the runner to the listed ones).
 * The supervisor starts the job-runner process with the workers when the
   app defines jobs of its own, uses the scheduler, the SQLite cache or
   telemetry, or finds jobs already queued at boot. An app whose only jobs
-  are Facet's (mail delivery, notifications, event listeners) starts it on
+  are Rusp's (mail delivery, notifications, event listeners) starts it on
   the first enqueue instead (the worker signals the master, SIGUSR2; the
   runner is up within ~50 ms and stays up, restarted if it dies), which
-  saves a process at idle. `FACET_JOBS_EAGER=1` always starts it at boot.
+  saves a process at idle. `RUSP_JOBS_EAGER=1` always starts it at boot.
 * A job instance knows `arguments`, `job_id`, `executions` (attempt number)
   and `queue_name`.
-* Jobs created by older Facet versions are migrated in place (new columns
-  are added to `facet_jobs`); the job tables are created in the master
+* Jobs created by older Rusp versions are migrated in place (new columns
+  are added to `rusp_jobs`); the job tables are created in the master
   before workers fork.
 
 ### Batches
 
 ```ruby
-batch = Facet::Batch.new("import", args: { "import_id" => 7 })
+batch = Rusp::Batch.new("import", args: { "import_id" => 7 })
           .add(ImportRowJob, "row" => 1)
           .add(ImportRowJob, "row" => 2)
           .on_success(ImportDoneJob)        # every job succeeded            (Laravel's then)
@@ -94,11 +94,11 @@ batch = Facet::Batch.new("import", args: { "import_id" => 7 })
           .on_complete(ImportCleanupJob)    # finished or cancelled, either way (finally)
           .dispatch
 
-b = Facet::Batch.find(batch.id)
+b = Rusp::Batch.find(batch.id)
 b.total_jobs; b.pending_jobs; b.processed_jobs; b.failed_jobs; b.progress   # 0..100
-b.finished?; b.cancelled?; b.cancel; b.as_json; Facet::Batch.recent(20)
+b.finished?; b.cancelled?; b.cancel; b.as_json; Rusp::Batch.recent(20)
 
-class ImportRowJob < Facet::Job
+class ImportRowJob < Rusp::Job
   def perform(args)
     return if batch&.cancelled?     # batch / batch_id inside a job
   end
@@ -106,7 +106,7 @@ end
 ```
 
 The batch and its jobs are written in one transaction (a runner never
-sees half a batch), in `facet_batches`. A job counts once: when it
+sees half a batch), in `rusp_batches`. A job counts once: when it
 succeeds, or when it fails for good (its retries used up, or
 `discard_on`). When the last one is done the batch is finished: the
 success job runs if none failed, then the complete job; the failure job
@@ -118,13 +118,13 @@ change the counts.
 ### Chains
 
 ```ruby
-chain = Facet::Chain.new(args: { "podcast_id" => 7 })      # merged into every job's args
+chain = Rusp::Chain.new(args: { "podcast_id" => 7 })      # merged into every job's args
           .add(ProcessPodcastJob, "step" => "process")
           .add(OptimizePodcastJob)
           .add(ReleasePodcastJob)
           .on_failure(PodcastFailedJob)                     # gets "failed_job" and "chain_id"
           .dispatch
-c = Facet::Chain.find(chain.id)
+c = Rusp::Chain.find(chain.id)
 c.position; c.total; c.status                               # "running", "finished", "failed"
 chain_id                                                    # inside a chained job
 ```
@@ -132,18 +132,18 @@ chain_id                                                    # inside a chained j
 Laravel's `Bus::chain`: each job is enqueued only once the previous one
 succeeded (after its retries, as its class declares). When a job fails
 for good or is discarded, the chain stops (the rest never runs) and
-`on_failure` is enqueued. The chain is a row of `facet_chains`; the job
+`on_failure` is enqueued. The chain is a row of `rusp_chains`; the job
 runner enqueues the next step in the same transaction that advances it.
 
 ### Dashboard
 
-In development (or with `FACET_JOBS_DASHBOARD=1`; outside development it then needs HTTP Basic with `FACET_JOBS_PASSWORD`, else 403) the framework mounts:
+In development (or with `RUSP_JOBS_DASHBOARD=1`; outside development it then needs HTTP Basic with `RUSP_JOBS_PASSWORD`, else 403) the framework mounts:
 
 | | |
 |---|---|
-| `GET /facet/jobs` | `{"counts": {"ready","scheduled","running","failed"}, "queues": {name: {...}}, "failed": [{id, class, queue, args, attempts, error, failed_at}], "schedule": [...]}` |
-| `POST /facet/jobs/:id/retry` | a failed job runs again (attempts reset) |
-| `POST /facet/jobs/:id/discard` | deletes a waiting or failed job |
+| `GET /rusp/jobs` | `{"counts": {"ready","scheduled","running","failed"}, "queues": {name: {...}}, "failed": [{id, class, queue, args, attempts, error, failed_at}], "schedule": [...]}` |
+| `POST /rusp/jobs/:id/retry` | a failed job runs again (attempts reset) |
+| `POST /rusp/jobs/:id/discard` | deletes a waiting or failed job |
 
 The POST actions accept JSON requests only (`Content-Type: application/json`),
 which browsers cannot send cross-site without a CORS preflight.
@@ -152,11 +152,11 @@ which browsers cannot send cross-site without a CORS preflight.
 
 ```ruby
 # config/schedule.rb
-Facet.schedule(timezone: "UTC") do
+Rusp.schedule(timezone: "UTC") do
   every 5.minutes, CleanupJob                    # a job class: enqueued
   every 1.hour, PingJob, at: ":15"               # hh:15
   every 10.seconds, name: "heartbeat" do         # a block: runs in the job runner
-    Facet.cache.increment("beats")
+    Rusp.cache.increment("beats")
   end
   daily at: "03:00", timezone: "Asia/Tokyo" do ... end
   hourly ReportJob, at: 30
@@ -168,11 +168,11 @@ end
 
 * Runs inside the supervised job-runner process (no extra daemon).
 * **At most once per tick, across restarts:** each entry's last tick is
-  kept in `facet_schedule`; a tick is claimed with a compare-and-set
+  kept in `rusp_schedule`; a tick is claimed with a compare-and-set
   before it runs, so a runner that crashes and restarts never runs it
   again. Ticks missed while the runner was down are skipped (cron's
   behaviour).
-* **Time zones:** UTC by default (`FACET_SCHEDULE_TZ` changes the default);
+* **Time zones:** UTC by default (`RUSP_SCHEDULE_TZ` changes the default);
   a tz database name (DST-aware, through the C library) or a fixed offset
   (`"+09:00"`), per schedule or per entry.
 * **Overlap prevention:** `without_overlapping: true` enqueues a job entry
@@ -181,26 +181,26 @@ end
 * Cron syntax: five fields, `*`, lists, ranges, steps, `mon`/`jan` names,
   and Vixie cron's either-day-field rule.
 * Durations: `5.minutes`, `2.hours`, `1.day`, `30.seconds`, `1.week`
-  (Integer is reopened), or `Facet.minutes(5)` and friends.
-* `Facet::Scheduler.current_tick` is the tick being run; the dashboard
+  (Integer is reopened), or `Rusp.minutes(5)` and friends.
+* `Rusp::Scheduler.current_tick` is the tick being run; the dashboard
   lists each entry's next run, last tick, run count and last error.
 
 ## Events and instrumentation
 
 ```ruby
-Facet.events.subscribe("order.placed") { |e| Facet.log("order #{e[:order_id]}") }
-Facet.events.subscribe("order.*") { |e| ... }          # prefix wildcard; "*" for all
+Rusp.events.subscribe("order.placed") { |e| Rusp.log("order #{e[:order_id]}") }
+Rusp.events.subscribe("order.*") { |e| ... }          # prefix wildcard; "*" for all
 
-class SendReceipt < Facet::Listener                      # app/listeners/send_receipt.rb
+class SendReceipt < Rusp::Listener                      # app/listeners/send_receipt.rb
   listen "order.placed", queued: true                    # in the job runner (queue "events")
   def handle(event)
     Order.find(event[:order_id])
   end
 end
 
-Facet.events.emit("order.placed", order_id: 1)            # or emit(name, { "order_id" => 1 })
+Rusp.events.emit("order.placed", order_id: 1)            # or emit(name, { "order_id" => 1 })
 
-value = Facet.instrument("payment.charge", amount: 5) { gateway.charge }
+value = Rusp.instrument("payment.charge", amount: 5) { gateway.charge }
 # subscribers get the payload plus duration_ms (and "exception" if it raised)
 ```
 
@@ -212,15 +212,15 @@ value = Facet.instrument("payment.charge", amount: 5) { gateway.charge }
   `"http.request"` (method, path, status, duration_ms) and `"sql.query"`
   (sql, duration_ms). A failing subscriber of these is logged, never
   breaks the request or query.
-* `Facet::LogSubscriber.attach(sql: true, requests: false)` logs them. SQL
-  is logged by default in development (`FACET_LOG_SQL=0` turns it off,
-  `FACET_LOG_SQL=1` on in any environment); the framework's own tables
-  (`facet_jobs`, ...) are not logged.
+* `Rusp::LogSubscriber.attach(sql: true, requests: false)` logs them. SQL
+  is logged by default in development (`RUSP_LOG_SQL=0` turns it off,
+  `RUSP_LOG_SQL=1` on in any environment); the framework's own tables
+  (`rusp_jobs`, ...) are not logged.
 
 ## Notifications
 
 ```ruby
-class CommentPosted < Facet::Notification               # app/notifications/comment_posted.rb
+class CommentPosted < Rusp::Notification               # app/notifications/comment_posted.rb
   queued                                                  # optional: deliver in the job runner
 
   def initialize(comment)
@@ -235,7 +235,7 @@ class CommentPosted < Facet::Notification               # app/notifications/comm
     { "comment_id" => @comment.id, "body" => @comment.body }
   end
 
-  def to_mail                                             # a Facet::Message
+  def to_mail                                             # a Rusp::Message
     mail to: notifiable.email, subject: "New comment", body: @comment.body
   end
 
@@ -245,7 +245,7 @@ class CommentPosted < Facet::Notification               # app/notifications/comm
 end
 
 class User < ApplicationRecord
-  include Facet::Notifiable
+  include Rusp::Notifiable
 end
 
 user.notify(CommentPosted.new(comment))      # queued or not, as the class says
@@ -260,7 +260,7 @@ user.notifications.first.mark_as_read / read? / notification_type
 ### More channels: webhooks, Slack, your own
 
 ```ruby
-class OrderShipped < Facet::Notification
+class OrderShipped < Rusp::Notification
   def via
     [:database, :webhook, :slack, :sms]
   end
@@ -279,7 +279,7 @@ class OrderShipped < Facet::Notification
 end
 
 # config/app.rb
-Facet.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["to"], payload["text"]) }
+Rusp.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["to"], payload["text"]) }
 ```
 
 * `:webhook` and `:slack` always deliver through the job runner (an HTTP
@@ -292,10 +292,10 @@ Facet.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["t
 * The `notifications` table comes from a framework migration (applied
   with the app's own).
 * The broadcast channel sends `{"type":"notification","id":..,"notification_type":..,"data":{..}}`
-  with `Facet.broadcast` to `user.notification_stream`
+  with `Rusp.broadcast` to `user.notification_stream`
   (`"notifications:User:5"`; override it in the model). Stream it from a
   channel that checks the connection's user.
-* Mail uses the mailer API (`Facet::Mailer#mail`), delivered with
+* Mail uses the mailer API (`Rusp::Mailer#mail`), delivered with
   `deliver_now`, or `deliver_later` for queued notifications.
 * Queued notifications render their payloads when `notify` runs (so no
   object needs serializing) and are delivered by `NotificationDeliveryJob`.
@@ -303,21 +303,21 @@ Facet.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["t
 ## Outgoing webhooks
 
 ```ruby
-Facet::Webhook.deliver("https://example.com/hooks", { "event" => "order.paid", "id" => 5 },
+Rusp::Webhook.deliver("https://example.com/hooks", { "event" => "order.paid", "id" => 5 },
                        secret: ENV["HOOK_SECRET"].to_s, headers: { "X-Tenant" => "acme" })
 
-# the receiving side (in a Facet app; other frameworks check the same header)
-Facet::Webhook.verify(ENV["HOOK_SECRET"].to_s, request["facet-signature"], request.body)  # true / false
+# the receiving side (in a Rusp app; other frameworks check the same header)
+Rusp::Webhook.verify(ENV["HOOK_SECRET"].to_s, request["rusp-signature"], request.body)  # true / false
 ```
 
 Deliveries are jobs (`WebhookDeliveryJob`, queue `webhooks`): JSON POSTed
 from the job runner, retried with exponential backoff (6 attempts) until
 the receiver answers 2xx. With a secret, each request carries
-`Facet-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">`
+`Rusp-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">`
 (Stripe's scheme; `verify` refuses signatures older than five minutes,
-`tolerance:` changes it), and every request a `Facet-Webhook-Id` that
+`tolerance:` changes it), and every request a `Rusp-Webhook-Id` that
 stays the same across retries, so receivers can drop duplicates. Loaded
-only by apps that use `Facet::Webhook`, `to_webhook` or `to_slack`.
+only by apps that use `Rusp::Webhook`, `to_webhook` or `to_slack`.
 
 ## Incoming webhooks: verifying signatures
 
@@ -326,22 +326,22 @@ class StripeWebhooksController < ApplicationController
   skip_forgery_protection
 
   def create
-    return head(:bad_request) unless Facet::Webhook.verify_stripe(request, ENV["STRIPE_WEBHOOK_SECRET"].to_s)
+    return head(:bad_request) unless Rusp::Webhook.verify_stripe(request, ENV["STRIPE_WEBHOOK_SECRET"].to_s)
     event = JSON.parse(request.body)
     # ...
     head :ok
   end
 end
 
-Facet::Webhook.verify_github(request, ENV["GITHUB_WEBHOOK_SECRET"].to_s)
-Facet::Webhook.verify_hmac(request, secret, header: "X-Shopify-Hmac-Sha256", encoding: "base64")
-Facet::Webhook.verify_hmac(request, secret, header: "X-Signature", prefix: "sha256=", algorithm: "sha256",
+Rusp::Webhook.verify_github(request, ENV["GITHUB_WEBHOOK_SECRET"].to_s)
+Rusp::Webhook.verify_hmac(request, secret, header: "X-Shopify-Hmac-Sha256", encoding: "base64")
+Rusp::Webhook.verify_hmac(request, secret, header: "X-Signature", prefix: "sha256=", algorithm: "sha256",
                            timestamp_header: "X-Timestamp", template: "{timestamp}.{body}", tolerance: 300)
 
 # on strings (a job, a test):
-Facet::Webhook.stripe_valid?(payload, signature_header, secret, tolerance: 300)
-Facet::Webhook.github_valid?(payload, "sha256=...", secret)
-Facet::Webhook.hmac_valid?(secret, payload, signature, algorithm: "sha512", encoding: "hex", prefix: "")
+Rusp::Webhook.stripe_valid?(payload, signature_header, secret, tolerance: 300)
+Rusp::Webhook.github_valid?(payload, "sha256=...", secret)
+Rusp::Webhook.hmac_valid?(secret, payload, signature, algorithm: "sha512", encoding: "hex", prefix: "")
 ```
 
 * **Stripe** (`Stripe-Signature: t=<unix>,v1=<hex>,v1=...`): each `v1` is
@@ -364,7 +364,7 @@ Every MAC is compared in constant time; nothing about the secret or the
 signature is logged. Verify `request.body` (the raw bytes) before parsing
 it. These helpers need no HTTP client: an app that only verifies does not
 link it. The header parsing is fuzzed under ASan+UBSan
-(`test/fuzz/parsers.rb webhook`); `lib/facet/integrations/webhooks/test/unit/webhook_verify_test.rb` checks
+(`test/fuzz/parsers.rb webhook`); `lib/rusp/integrations/webhooks/test/unit/webhook_verify_test.rb` checks
 GitHub's documented example and OpenSSL-made Stripe and HMAC signatures,
 and `test/integrations_feature_test.rb` drives them through an app.
 
@@ -393,15 +393,15 @@ end
 ```
 
 ```ruby
-Facet.gate(:admin) { |user| !user.nil? && user.admin? }
-Facet.gate(:edit_settings) { |user, team| team.owner_id == user.id }
+Rusp.gate(:admin) { |user| !user.nil? && user.admin? }
+Rusp.gate(:edit_settings) { |user, team| team.owner_id == user.id }
 allowed?(:admin) / denied?(:admin) / authorize_gate(:edit_settings, @team)
-Facet.allows?(:admin, user)
+Rusp.allows?(:admin, user)
 ```
 
-* A denial raises `Facet::NotAuthorized` (a `Facet::Forbidden`): 403,
+* A denial raises `Rusp::NotAuthorized` (a `Rusp::Forbidden`): 403,
   `{"error": "not allowed to update? this Post", "status": 403}` for JSON
-  clients. `rescue_from Facet::NotAuthorized` customizes it.
+  clients. `rescue_from Rusp::NotAuthorized` customizes it.
 * Pundit defaults: `index? show? create? update? destroy?` are false;
   `new?` asks `create?`, `edit?` asks `update?`.
 * Policies are found by name (`Post` → `PostPolicy`; `authorize :dashboard`
@@ -409,20 +409,20 @@ Facet.allows?(:admin, user)
   `resolve(Post.all)`.
 * The user is `current_user` (override `authorization_user`, e.g. to
   return `token_owner` in an API).
-* `facet build` generates `PostPolicy.policy_actions "update?", ...` and the
-  `facet_query` dispatch from the public `...?` methods of each policy.
+* `rusp build` generates `PostPolicy.policy_actions "update?", ...` and the
+  `rusp_query` dispatch from the public `...?` methods of each policy.
 
 ## Broadcasts across servers (Solid Cable style)
 
 ```ruby
 # config/app.rb
-Facet.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400
+Rusp.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400
 ```
 
-Within one machine a broadcast (`Facet.broadcast`, Turbo Stream and live
+Within one machine a broadcast (`Rusp.broadcast`, Turbo Stream and live
 component broadcasts, channels) reaches every worker through the
 shared-memory hub at once. With several servers behind a load balancer,
-the database adapter also writes each broadcast to `facet_cable_messages`
+the database adapter also writes each broadcast to `rusp_cable_messages`
 in the app's database, and the first event loop of every worker reads the
 rows other servers wrote every `polling_interval` seconds (default 0.1;
 the loop's tick) and delivers them to its own subscribers: WebSockets,
@@ -431,26 +431,26 @@ origin tag (inherited by its workers and job runner), so its own rows are
 skipped: the hub delivered them. Rows older than `message_retention`
 seconds are trimmed once a minute. SQLite (one machine, several server
 processes), PostgreSQL and MySQL all work. Only apps that call
-`Facet.cable_adapter` compile it; others pay one global test per
-broadcast. `Facet.cable_adapter :redis` does the same through Redis
+`Rusp.cable_adapter` compile it; others pay one global test per
+broadcast. `Rusp.cable_adapter :redis` does the same through Redis
 pub/sub (see "Redis" below).
 
 ## Presence
 
 ```ruby
-class RoomChannel < Facet::Channel
+class RoomChannel < Rusp::Channel
   def subscribed
     stream_from "room:#{params[:id]}"
-    Facet::Presence.track("room:#{params[:id]}", connection[:user_id].to_s, { "name" => "Ada" })
+    Rusp::Presence.track("room:#{params[:id]}", connection[:user_id].to_s, { "name" => "Ada" })
     transmit_presence_state("room:#{params[:id]}")
   end
 
   def away(data)
-    Facet::Presence.update("room:#{params[:id]}", connection[:user_id].to_s, { "status" => "away" })
+    Rusp::Presence.update("room:#{params[:id]}", connection[:user_id].to_s, { "status" => "away" })
   end
 end
 
-Facet::Presence.list("room:1")
+Rusp::Presence.list("room:1")
 # {"5" => {"metas" => [{"name" => "Ada", "phx_ref" => "…", "online_at" => 1766400000}]}}
 ```
 
@@ -472,7 +472,7 @@ when it ends (unsubscribe, socket closed, rejection). When a worker dies,
 `list` stops returning its entries at once (the process is gone), and the
 master tells the other workers, which drop the entries and send their own
 subscribers the leaves.
-`Facet::Presence.untrack(stream, key)`, `untrack_ref(ref)` and
+`Rusp::Presence.untrack(stream, key)`, `untrack_ref(ref)` and
 `count(stream)` complete the API; `track_presence(key, meta, stream:)` in a
 channel ties an entry to that subscription explicitly.
 
@@ -480,22 +480,22 @@ channel ties an entry to that subscription explicitly.
 
 ```ruby
 # config/app.rb
-Facet.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver
-Facet.feature(:dark_mode)                                          # off unless switched on
-Facet.feature(:search_v2, default: true)
+Rusp.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver
+Rusp.feature(:dark_mode)                                          # off unless switched on
+Rusp.feature(:search_v2, default: true)
 ```
 
 ```ruby
-Facet::Feature.active?(:new_checkout, current_user)
+Rusp::Feature.active?(:new_checkout, current_user)
 feature_active?(:new_checkout)              # controllers and views: for current_user (feature_actor)
 feature_active_for?(:new_checkout, team)    # any actor: a record ("Team:3") or a String
-Facet::Feature.activate(:dark_mode)         # on for everyone
-Facet::Feature.activate(:dark_mode, user)   # on for one actor
-Facet::Feature.deactivate(:dark_mode, user) # off for one actor
-Facet::Feature.activate_percentage(:new_checkout, 25)
-Facet::Feature.forget(:dark_mode, user)     # drop one override (the global one without an actor)
-Facet::Feature.purge(:dark_mode)            # drop every override
-Facet::Feature.list                         # each flag with its global state and counts
+Rusp::Feature.activate(:dark_mode)         # on for everyone
+Rusp::Feature.activate(:dark_mode, user)   # on for one actor
+Rusp::Feature.deactivate(:dark_mode, user) # off for one actor
+Rusp::Feature.activate_percentage(:new_checkout, 25)
+Rusp::Feature.forget(:dark_mode, user)     # drop one override (the global one without an actor)
+Rusp::Feature.purge(:dark_mode)            # drop every override
+Rusp::Feature.list                         # each flag with its global state and counts
 ```
 
 ```erb
@@ -503,7 +503,7 @@ Facet::Feature.list                         # each flag with its global state an
 ```
 
 ```
-$ bin/shop features                         # or `facet features` in development
+$ bin/shop features                         # or `rusp features` in development
 beta_dashboard           default off, resolver
 dark_mode                on, 1 actor override(s)
 new_checkout             default off, 25% of actors
@@ -515,7 +515,7 @@ Laravel Pennant's API surface, Flipper's gates. A flag is decided for an
 actor by the first of: an override for that actor; the global on/off
 override; the percentage of actors (SHA-256 of flag and actor, so an actor
 stays in as the percentage grows, and no actor is never in it); the
-resolver block; the default. Overrides live in `facet_features` (a
+resolver block; the default. Overrides live in `rusp_features` (a
 framework migration) and so hold across workers, restarts and deploys.
 Each check is one indexed query; `feature_active?` memoizes per request.
 Nothing is cached in a worker's memory, so recycled or restarted workers
@@ -527,31 +527,31 @@ stored: a resolver should be cheap and deterministic.
 
 ```ruby
 # config/app.rb
-Facet.cache_store = :sqlite          # default :memory (per process)
+Rusp.cache_store = :sqlite          # default :memory (per process)
 
-Facet.cache.fetch("stats", expires_in: 60) { expensive }   # any JSON value
-Facet.cache.write("k", { "a" => 1 }, expires_in: 300)
-Facet.cache.read("k")                # {"a" => 1}
-Facet.cache.increment("hits")        # atomic across processes (one UPSERT)
-Facet.cache.decrement("left", 2)
-Facet.cache.delete("k") / exist?("k") / clear
+Rusp.cache.fetch("stats", expires_in: 60) { expensive }   # any JSON value
+Rusp.cache.write("k", { "a" => 1 }, expires_in: 300)
+Rusp.cache.read("k")                # {"a" => 1}
+Rusp.cache.increment("hits")        # atomic across processes (one UPSERT)
+Rusp.cache.decrement("left", 2)
+Rusp.cache.delete("k") / exist?("k") / clear
 ```
 
-Solid Cache style: one table (`facet_cache`) in the app's database. Values
+Solid Cache style: one table (`rusp_cache`) in the app's database. Values
 go through JSON (Hash keys come back as Strings); expired entries are
 invisible at once and swept by the job runner every minute. The in-memory
 store gained `increment`/`decrement`/`exist?` too, so code runs on either.
-For a cache shared by several servers, `Facet.cache_store = :redis` (see
+For a cache shared by several servers, `Rusp.cache_store = :redis` (see
 "Redis" below).
 
 ## Redis: cache, broadcasts, jobs and rate limits across servers
 
 ```ruby
 # config/app.rb: each line compiles in what it names, and nothing else
-Facet.cache_store = :redis                               # Rails' RedisCacheStore
-Facet.cable_adapter :redis, channel_prefix: "shop"       # Rails' redis cable adapter
-Facet.job_queue :redis                                    # Sidekiq-style queue (the database queue stays the default)
-Facet.rate_limit_store :redis                             # rate_limit / Facet.throttled? across servers
+Rusp.cache_store = :redis                               # Rails' RedisCacheStore
+Rusp.cable_adapter :redis, channel_prefix: "shop"       # Rails' redis cable adapter
+Rusp.job_queue :redis                                    # Sidekiq-style queue (the database queue stays the default)
+Rusp.rate_limit_store :redis                             # rate_limit / Rusp.throttled? across servers
 ```
 
 ```
@@ -559,51 +559,51 @@ REDIS_URL=redis://:password@10.0.0.5:6379/0       # or redis://user:password@hos
 REDIS_PROTOCOL=3                                  # RESP3 (HELLO 3); default RESP2
 REDIS_TIMEOUT=5                                   # seconds, connect and each reply
 REDIS_CA_FILE=/etc/ssl/redis-ca.pem               # rediss://: trust this CA (default: the system store)
-FACET_CACHE_REDIS_URL / FACET_CABLE_REDIS_URL / FACET_JOBS_REDIS_URL / FACET_RATE_LIMIT_REDIS_URL   # a server per use (optional)
+RUSP_CACHE_REDIS_URL / RUSP_CABLE_REDIS_URL / RUSP_JOBS_REDIS_URL / RUSP_RATE_LIMIT_REDIS_URL   # a server per use (optional)
 ```
 
-Facet's own Redis client (the `redis` integration: `lib/facet/integrations/redis/redis.rb`) is in Ruby over
-Facet's sockets and TLS client, like the PostgreSQL and MySQL clients: no
+Rusp's own Redis client (the `redis` integration: `lib/rusp/integrations/redis/redis.rb`) is in Ruby over
+Rusp's sockets and TLS client, like the PostgreSQL and MySQL clients: no
 hiredis, no gem. It speaks RESP2 and RESP3, logs in with a password or an
 ACL user, selects the database, pipelines, and reconnects when the server
 closed an idle connection (a restart, an idle timeout). Apps can use it
 directly:
 
 ```ruby
-r = Facet.redis                                 # one connection per process (re-made after fork)
+r = Rusp.redis                                 # one connection per process (re-made after fork)
 r.call("SET", "k", "v", "PX", 60_000)           # => "OK"; replies as String/Integer/nil/Array/Hash
 r.pipeline([["INCR", "a"], ["GET", "a"]])       # one round trip; an error reply stays in its slot
 r.get("k"); r.set("k", "v", px: 1000, nx: true); r.del("k"); r.publish("ch", "m")
-Facet::Redis.new("rediss://cache.internal:6380/1", timeout: 2.0, protocol: 3)
+Rusp::Redis.new("rediss://cache.internal:6380/1", timeout: 2.0, protocol: 3)
 ```
 
-An error reply raises `Facet::Redis::CommandError`; a lost connection
-`Facet::Redis::ConnectionError` (a command that was sent when it broke is
+An error reply raises `Rusp::Redis::CommandError`; a lost connection
+`Rusp::Redis::ConnectionError` (a command that was sent when it broke is
 sent again only if it is idempotent: reads such as GET, MGET, EXISTS, SCAN;
 `call_retry` marks your own); a hostile or broken server
-`Facet::Redis::ProtocolError` (the reply parser bounds bulk strings to
-`FACET_REDIS_MAX_BULK`, default 64 MiB, aggregates to 1,048,576 elements,
+`Rusp::Redis::ProtocolError` (the reply parser bounds bulk strings to
+`RUSP_REDIS_MAX_BULK`, default 64 MiB, aggregates to 1,048,576 elements,
 nesting to 32 and lines to 64 KiB; it is fuzzed in process under
 ASan+UBSan, `ruby test/fuzz/parsers.rb --asan resp`).
 
 **Every call blocks the calling worker** until Redis answers: a fraction
 of a millisecond on a local network, at most `REDIS_TIMEOUT`. Call Redis
 from jobs for anything slow; the four uses below are designed around it.
-An app that uses none of them (and does not name `Facet::Redis` or
-`Facet.redis`) compiles none of this code and pays nothing.
+An app that uses none of them (and does not name `Rusp::Redis` or
+`Rusp.redis`) compiles none of this code and pays nothing.
 
-* **Cache** (`Facet.cache_store = :redis`): the `Facet.cache` API of the
+* **Cache** (`Rusp.cache_store = :redis`): the `Rusp.cache` API of the
   SQLite store (`fetch`, `read`, `write`, `delete`, `exist?`, `clear`,
   atomic `increment`/`decrement`), shared by every server. Keys live under
-  `FACET_CACHE_NAMESPACE` (default `facet:cache:`); `clear` deletes only
+  `RUSP_CACHE_NAMESPACE` (default `rusp:cache:`); `clear` deletes only
   those (SCAN + UNLINK), never FLUSHDB, so the cache can share a database.
   Values go through JSON; `expires_in:` is a PX expiry (Redis expires
   entries itself). Counters are one EVAL each and get their expiry when
   created. Reads and writes fail soft when Redis is down or slow (a miss;
   logged at most every 10 s), as Rails' Redis store does; counters raise.
-* **Broadcasts across servers** (`Facet.cable_adapter :redis`): every
-  broadcast (`Facet.broadcast`, Turbo Streams, live components, channels)
-  is also PUBLISHed on `<channel_prefix>:facet_cable` with the server's
+* **Broadcasts across servers** (`Rusp.cable_adapter :redis`): every
+  broadcast (`Rusp.broadcast`, Turbo Streams, live components, channels)
+  is also PUBLISHed on `<channel_prefix>:rusp_cable` with the server's
   origin; the first event loop of every worker holds a SUBSCRIBE
   connection and reads it on the loop's tick without blocking, so a
   broadcast reaches WebSockets, live components and server-sent event
@@ -611,32 +611,32 @@ An app that uses none of them (and does not name `Facet::Redis` or
   through the shared-memory hub; its own messages are skipped). Delivery
   is at most once, like Rails' adapter. A lost subscription is re-made on a
   later tick (backoff 1-10 s; a connect attempt waits at most 250 ms,
-  `FACET_CABLE_REDIS_CONNECT_TIMEOUT`).
-* **Job queue** (`Facet.job_queue :redis`; `FACET_JOBS_ADAPTER=database`
-  switches back at run time): the Facet::Job API unchanged (`perform_later`,
+  `RUSP_CABLE_REDIS_CONNECT_TIMEOUT`).
+* **Job queue** (`Rusp.job_queue :redis`; `RUSP_JOBS_ADAPTER=database`
+  switches back at run time): the Rusp::Job API unchanged (`perform_later`,
   `set(wait:, wait_until:, queue:, priority:)`, `unique_for`, `retry_on`,
-  `discard_on`, callbacks, `FACET_QUEUES`, batches and chains). Jobs are
-  hashes under `FACET_JOBS_NAMESPACE` (default `facet:jobs:`), waiting in a
+  `discard_on`, callbacks, `RUSP_QUEUES`, batches and chains). Jobs are
+  hashes under `RUSP_JOBS_NAMESPACE` (default `rusp:jobs:`), waiting in a
   sorted set by due time; a runner claims one with a Lua script that moves
   the best due job (queue order, priority, due time, among the 100
   earliest due) into a `running` set atomically, so runners on any number
   of servers never take the same job. Runners refresh a heartbeat key; the
   jobs of a runner that stopped beating go back to the queue (on start and
-  every 30 s): at-least-once delivery. `Facet::RedisJobs.counts`, `dead`,
+  every 30 s): at-least-once delivery. `Rusp::RedisJobs.counts`, `dead`,
   `retry_dead(id)`, `discard(id)` replace the dashboard's jobs page, which
   shows the database queue only.
-* **Rate limits** (`Facet.rate_limit_store :redis`): `rate_limit to:,
-  within:` and `Facet.throttled?` count in Redis (one EVAL: INCR, PEXPIRE
+* **Rate limits** (`Rusp.rate_limit_store :redis`): `rate_limit to:,
+  within:` and `Rusp.throttled?` count in Redis (one EVAL: INCR, PEXPIRE
   on a new window), so a limit holds across every server instead of one
   server's workers. That is a round trip on the request path of limited
-  routes only, bounded by `FACET_RATE_LIMIT_REDIS_TIMEOUT` (default
+  routes only, bounded by `RUSP_RATE_LIMIT_REDIS_TIMEOUT` (default
   0.25 s). If Redis is unreachable the hit is counted in the server's
   shared-memory table and Redis is left alone for a second: the limit
   degrades to per server, failing neither open (Rails lets every request
   through when its cache store is down) nor closed (a Redis outage would
   become a site outage).
 
-`lib/facet/integrations/redis/test/redis` (an app) uses all four; `lib/facet/integrations/redis/test/redis_feature_test.rb` runs two of
+`lib/rusp/integrations/redis/test/redis` (an app) uses all four; `lib/rusp/integrations/redis/test/redis_feature_test.rb` runs two of
 its servers against one real `redis-server` (started on private ports,
 with a password, an ACL user and TLS), plus a fake server that answers
 garbage.
@@ -644,13 +644,13 @@ garbage.
 ## Authentication generator
 
 ```
-$ facet generate authentication
+$ rusp generate authentication
 ```
 
 Creates (Rails 8 / phx.gen.auth style, server-rendered, all of it code
 the app owns):
 
-* `User` (`email`, `password_digest` (bcrypt via `Facet::SecurePassword`),
+* `User` (`email`, `password_digest` (bcrypt via `Rusp::SecurePassword`),
   `email_confirmed_at`, the two-factor columns `otp_secret` (encrypted with
   `encrypts`), `otp_required`, `otp_last_step`, `otp_recovery_codes`,
   `magic_link_nonce`; email
@@ -688,7 +688,7 @@ the app owns):
   user with two-factor sign-in still goes through the challenge. Unknown
   addresses get the same answer and no mail.
 * **Two-factor sign-in (TOTP)**: `/two_factor` shows a QR code
-  (`Facet::QRCode`, an inline SVG) and the key for an authenticator app;
+  (`Rusp::QRCode`, an inline SVG) and the key for an authenticator app;
   the first valid code turns it on and shows ten single-use recovery codes
   (stored as SHA-256 digests). From then on the password alone leads to
   `/two_factor/challenge`, which takes a code (each one is accepted once:
@@ -698,9 +698,9 @@ the app owns):
 * Views with CSRF-protected forms, the routes, and
   `test/integration/authentication_test.rb`.
 
-Mailed links use `FACET_HOST` (e.g. `https://shop.example.com`) when set,
+Mailed links use `RUSP_HOST` (e.g. `https://shop.example.com`) when set,
 so a forged `Host` header cannot point them elsewhere; set it in production
-(or restrict hosts with `FACET_HOSTS`).
+(or restrict hosts with `RUSP_HOSTS`).
 
 `require_authentication` is opt-in per controller
 (`before_action :require_authentication, except: [:index, :show]`), so
@@ -712,7 +712,7 @@ flow over HTTP.
 ### Sign in with GitHub, Google, ... (OAuth)
 
 ```
-$ facet generate oauth github google      # after `facet generate authentication`
+$ rusp generate oauth github google      # after `rusp generate authentication`
 ```
 
 Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
@@ -722,8 +722,8 @@ provider + uid) and `Identity` model, `has_many :identities` on `User`,
 page, and one line per provider in `config/app.rb`:
 
 ```ruby
-Facet::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s
-Facet::OAuth.provider :acme, client_id: "...", client_secret: "...",      # any OAuth 2 / OpenID Connect provider
+Rusp::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s
+Rusp::OAuth.provider :acme, client_id: "...", client_secret: "...",      # any OAuth 2 / OpenID Connect provider
                       authorize_url: "https://id.acme.test/oauth/authorize", token_url: "https://id.acme.test/oauth/token",
                       userinfo_url: "https://id.acme.test/oauth/userinfo", scope: "openid email profile"
 ```
@@ -733,7 +733,7 @@ Presets: `github` (the primary address and its verified flag from
 every URL, the scope and the field names (`uid_field:`, `email_field:`,
 `name_field:`, `avatar_field:`) can be overridden. Register the app at the
 provider with the callback URL `https://YOUR-HOST/auth/<provider>/callback`
-(the host comes from `FACET_HOST`, else the request).
+(the host comes from `RUSP_HOST`, else the request).
 
 The flow is the authorization-code grant with PKCE (S256) and a random
 `state`, both kept in the encrypted session between the two requests; a
@@ -754,29 +754,29 @@ Users with two-factor sign-in still go through `/two_factor/challenge`.
 In your own controllers: `redirect_to oauth_authorize_url(provider,
 callback_url), allow_other_host: true`, then `profile =
 oauth_profile(provider, callback_url)` (`uid`, `email`, `email_verified`,
-`name`, `avatar_url`, `access_token`, `raw`; raises `Facet::OAuth::Error`).
-The token and user requests go through `Facet::HTTP` (Facet's own TLS
+`name`, `avatar_url`, `access_token`, `raw`; raises `Rusp::OAuth::Error`).
+The token and user requests go through `Rusp::HTTP` (Rusp's own TLS
 client) and block the worker for their duration. `test/auth_feature_test.rb`
 runs the whole flow against a fake GitHub that checks the PKCE verifier.
 
 ### TOTP and QR codes in your own code
 
 ```ruby
-secret = Facet::TOTP.random_secret                         # Base32, 160 bits
-Facet::TOTP.provisioning_uri(secret, user.email, issuer: "Shop")
-step = Facet::TOTP.verify(secret, params[:code], after: user.otp_last_step)  # nil, or the step to store
-codes = Facet::TOTP.recovery_codes                         # 10 x "xxxxx-xxxxx"
-stored = Facet::TOTP.digest_codes(codes)
-rest = Facet::TOTP.use_recovery_code(stored, params[:code]) # nil, or the remaining digests
+secret = Rusp::TOTP.random_secret                         # Base32, 160 bits
+Rusp::TOTP.provisioning_uri(secret, user.email, issuer: "Shop")
+step = Rusp::TOTP.verify(secret, params[:code], after: user.otp_last_step)  # nil, or the step to store
+codes = Rusp::TOTP.recovery_codes                         # 10 x "xxxxx-xxxxx"
+stored = Rusp::TOTP.digest_codes(codes)
+rest = Rusp::TOTP.use_recovery_code(stored, params[:code]) # nil, or the remaining digests
 ```
 
 ```erb
 <%= qr_code_svg(@uri, size: 200) %>
 ```
 
-`Facet::TOTP` is RFC 6238 (HMAC-SHA1, 6 digits, 30 s, one step of clock
+`Rusp::TOTP` is RFC 6238 (HMAC-SHA1, 6 digits, 30 s, one step of clock
 drift either side), checked against the RFC's vectors in
-`test/unit/auth_test.rb`. `Facet::QRCode` encodes byte mode at error
+`test/unit/auth_test.rb`. `Rusp::QRCode` encodes byte mode at error
 correction level M, versions 1-40, choosing the mask by the standard's
 penalty rules. Both load only when the app mentions them.
 
@@ -795,9 +795,9 @@ penalty rules. Both load only when the app mentions them.
   job runner can track entries (they reach every worker) but keeps no
   replica, so it cannot answer a restarted worker's request for state.
 * Job classes, listeners and policies must be defined in `app/` (or in
-  `lib/facet`) for `facet build` to put them in the dispatch tables.
+  `lib/rusp`) for `rusp build` to put them in the dispatch tables.
 * Request and SQL instrumentation wrap `App#call` and `DB.execute` (only in
   apps that use events), at the cost of one global read per call when
   nobody listens.
 * A denied authorization renders the framework's plain 403 page for HTML
-  (use `rescue_from Facet::NotAuthorized` for a template).
+  (use `rescue_from Rusp::NotAuthorized` for a template).

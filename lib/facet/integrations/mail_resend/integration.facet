@@ -1,7 +1,0 @@
-# Resend as a mail delivery method.
-name mail_resend
-summary Resend mail delivery
-use /Facet\.mail_delivery[\s(]+:resend\b/
-database yes
-depends mail_api
-file delivery.rb
