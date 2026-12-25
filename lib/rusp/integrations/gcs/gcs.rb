@@ -178,19 +178,22 @@ module Rusp
       GCS.sign_url("GET", key, expires_in.to_i, Params.table, q, now.nil? ? Time.now.to_i : now.to_i)
     end
 
-    # A direct upload's PUT: the signature covers the content type and
+    # A direct upload's PUT: the signature covers the content type,
     # x-goog-if-generation-match: 0 (create only: the URL cannot replace
-    # an existing object).
-    #: (String, Integer, String) -> String
-    def self.signed_put_url(key, expires_in, content_type)
-      GCS.sign_url("PUT", key, expires_in, GCS.put_headers(content_type), Params.table, Time.now.to_i)
+    # an existing object) and, given a size, x-goog-content-length-range
+    # "n,n" (Cloud Storage refuses a body of any other length; without it a
+    # client could declare 1 byte, within max_size, and store gigabytes).
+    #: (String, Integer, String, ?Integer) -> String
+    def self.signed_put_url(key, expires_in, content_type, byte_size = 0)
+      GCS.sign_url("PUT", key, expires_in, GCS.put_headers(content_type, byte_size), Params.table, Time.now.to_i)
     end
 
-    #: (String) -> Hash[String, String]
-    def self.put_headers(content_type)
+    #: (String, ?Integer) -> Hash[String, String]
+    def self.put_headers(content_type, byte_size = 0)
       h = Params.table
       h["Content-Type"] = content_type
       h["x-goog-if-generation-match"] = "0"
+      h["x-goog-content-length-range"] = "#{byte_size},#{byte_size}" if byte_size > 0
       h
     end
   end

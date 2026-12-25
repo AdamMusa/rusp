@@ -148,6 +148,10 @@ write("app/controllers/boom_controller.rb", <<~'RUBY')
     def show
       raise ArgumentError, "kaboom in the boom action"
     end
+
+    def reset
+      raise ArgumentError, "kaboom in the reset action"
+    end
   end
 RUBY
 write("config/routes.rb", <<~'RUBY')
@@ -160,6 +164,7 @@ write("config/routes.rb", <<~'RUBY')
     post "/hooks/generic", to: "hooks#generic"
     post "/hooks/shopify", to: "hooks#shopify"
     get "/boom", to: "boom#show"
+    get "/reset/:token/edit", to: "boom#reset"
   end
 RUBY
 sh!(RUSP, "build", chdir: APP, log: File.join(WORK, "build.log"))
@@ -517,6 +522,21 @@ class IntegrationsFeatureTest < Minitest::Test
     assert_equal "v9", event["release"]
     refute_includes body, "hunter2", "secret query values never leave"
     assert_operator event["extra"]["occurrences"], :>=, 1
+  end
+
+  # A credential in the path (a reset token, a signed id) never reaches
+  # the error service: the path's token-like segments are filtered.
+  def test_sentry_error_report_filters_tokens_in_the_path
+    token = "Xk9" + SecureRandom.urlsafe_base64(24).tr("-_", "Ab")
+    assert_equal "500", http("GET", "/reset/#{token}/edit?token=#{token}&x=1").code
+    _, _, _, body = wait_for("the reset envelope at the fake Sentry", 20) do
+      found = nil
+      found = SENTRY.pop until SENTRY.empty? || (found && found[3].include?("kaboom in the reset"))
+      found && found[3].include?("kaboom in the reset") ? found : nil
+    end
+    refute_includes body, token, "a token in the path left for the error service"
+    event = JSON.parse(body.split("\n", 3)[2].chomp)
+    assert_equal "https://shop.example.com/reset/[FILTERED]/edit", event["request"]["url"]
   end
 
   def test_binary_size

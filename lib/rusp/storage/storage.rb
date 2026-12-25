@@ -97,25 +97,24 @@ module Rusp
       ""
     end
 
-    # A direct upload's target: a signed URL the browser PUTs the bytes to.
-    #: (String, Integer, String, String) -> String
-    def put_url(key, expires_in, content_type, checksum_b64)
+    # A direct upload's target: a signed URL the browser PUTs the bytes to
+    # (byte_size: the declared length, which a service that can signs).
+    #: (String, Integer, String, String, Integer) -> String
+    def put_url(key, expires_in, content_type, checksum_b64, byte_size)
       raise Error, "#{name}: direct uploads are not supported"
     end
 
     # The headers that PUT must carry (they are part of the signature).
-    #: (String, String) -> Hash[String, String]
-    def put_headers(content_type, checksum_b64)
+    #: (String, String, Integer) -> Hash[String, String]
+    def put_headers(content_type, checksum_b64, byte_size)
       h = Params.table
       h["Content-Type"] = content_type
       h
     end
 
     # Does the service refuse a direct upload whose bytes do not hash to
-    # the SHA-256 given (S3's x-amz-checksum-sha256)? Blobs are
-    # content-addressed; a service that cannot check gets a random key
-    # per direct upload instead, so one upload can never replace another
-    # blob's bytes.
+    # the SHA-256 given (S3's x-amz-checksum-sha256)? (Direct uploads get a
+    # random key on every service: see DirectUploads.create.)
     #: () -> bool
     def verifies_sha256?
       false
@@ -294,9 +293,9 @@ module Rusp
       Storage.service.delete(key)
     end
 
-    #: (String, Integer, String, String) -> String
-    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
-      Storage.service.put_url(key, expires_in, content_type, checksum_b64)
+    #: (String, Integer, String, String, Integer) -> String
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64, byte_size)
+      Storage.service.put_url(key, expires_in, content_type, checksum_b64, byte_size)
     end
 
     def self.remote_url(key, expires_in, disposition, content_type)
