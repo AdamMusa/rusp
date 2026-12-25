@@ -4014,8 +4014,8 @@ module RuspCLI
       # the PostgreSQL / MySQL clients only when the Gemfile names their gem
       # (rusp_pg, rusp_mysql; config/database.yml must agree: cli/gems.rb)
       db_adapters = compile_database_config
-      m << "require_relative #{File.join(lib, "rusp/record/adapters/postgresql").dump}\n" if gems_adapter_compiled?("postgresql", db_adapters)
-      m << "require_relative #{File.join(lib, "rusp/record/adapters/mysql").dump}\n" if gems_adapter_compiled?("mysql2", db_adapters)
+      adapter_requires(m, lib, "postgresql") if gems_adapter_compiled?("postgresql", db_adapters) # gems/rusp_pg
+      adapter_requires(m, lib, "mysql2") if gems_adapter_compiled?("mysql2", db_adapters) # gems/rusp_mysql
       gems_adapter_compiled?("sqlite3", gems_adapter_families(root)) # (in the core for now: a note when rusp_sqlite is missing)
       m << "require_relative #{File.join(root, "build/database").dump}\n"
       m << "require_relative #{File.join(lib, "rusp/record/multi_db").dump}\n" unless $rusp_cli_named_dbs.empty?

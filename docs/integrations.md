@@ -107,6 +107,11 @@ file acme.rb                                     # this directory's files, in or
 file extra.rb when /Rusp\.acme_extra\b/         # ... only when the app's code matches
 ```
 
+A database adapter's manifest adds `adapter postgresql` (the
+`config/database.yml` family it serves, as in `gems/rusp_pg`): its
+`needs` and `file` lines are loaded with the database setup, before the
+app's database config, when the Gemfile names its gem.
+
 ```ruby
 # acme.rb
 module Rusp

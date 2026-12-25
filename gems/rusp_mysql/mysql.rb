@@ -11,17 +11,14 @@
 #   connection, then COM_STMT_EXECUTE with the binary protocol (typed
 #   parameters, binary rows decoded by column type); statements without
 #   binds: COM_QUERY and the text protocol;
-# * column definitions -> SQLite type codes per cell (as lib/rusp/record/adapters/postgresql.rb);
+# * column definitions -> SQLite type codes per cell (as gems/rusp_pg/postgresql.rb);
 # * ERR packets -> Rusp's error classes (Rusp::RecordNotUnique, ...) by error number.
 #
 # The session runs with sql_mode ANSI_QUOTES (double-quoted identifiers,
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and
 # strict mode, time_zone +00:00 and utf8mb4, so the ORM's SQL is the same
 # on all three databases. Not done: TLS, compression, LOCAL INFILE.
-require_relative "../../crypto/digest"
-require_relative "remote"
-require_relative "../../crypto/secure_random"
-require_relative "../../crypto/base64"
+# (its core libraries come first: the `needs` lines of integration.rusp)
 
 module Rusp
   # The hot part of reading a prepared statement's result: the column
@@ -1759,4 +1756,3 @@ module Rusp
   end
 end
 
-require_relative "mysql_rsa"
