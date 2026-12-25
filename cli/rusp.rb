@@ -4304,6 +4304,7 @@ module RuspCLI
     when "cable_adapters" then "cable/adapters"
     when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
+    when "markdown" then "view/markdown"
     else "support/" + s # events, notifications, cache_store
     end
   end
@@ -4347,11 +4348,12 @@ module RuspCLI
     used << "chain" if src.include?("Rusp::Chain")
     used << "resource" if src.include?("Rusp::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
+    used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters]
+  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters markdown]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
