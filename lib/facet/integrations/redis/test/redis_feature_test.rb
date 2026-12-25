@@ -8,7 +8,7 @@
 #   SELECT, TLS (rediss://, a throwaway CA) when redis-server supports it,
 #   reconnecting after the server restarts, pub/sub, and a server that
 #   answers garbage (ProtocolError, never a crash);
-# - app/ here, two app servers sharing one Redis: the cache store
+# - redis/ here (an app), two app servers sharing one Redis: the cache store
 #   across servers (expiry, counters, clear only within its namespace), the
 #   Redis cable adapter (a server-sent event stream on server B gets a
 #   broadcast made on server A, once), the Redis job queue (run, retried,
@@ -32,7 +32,7 @@ ROOT = File.expand_path("../../../../..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
 BASE = (ENV["FACET_TEST_PORT"] || 9620).to_i
 DIR = Dir.mktmpdir("facet-redis")
-APP_DIR = File.join(__dir__, "app")
+APP_DIR = File.join(__dir__, "redis") # (the binary is named after the directory: bin/redis)
 APP_BIN = File.join(APP_DIR, "bin/redis")
 CLIENT = File.join(ROOT, "build/redis_client")
 REDIS = `command -v redis-server 2>/dev/null`.strip

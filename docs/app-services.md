@@ -636,7 +636,7 @@ An app that uses none of them (and does not name `Facet::Redis` or
   through when its cache store is down) nor closed (a Redis outage would
   become a site outage).
 
-`lib/facet/integrations/redis/test/app` uses all four; `lib/facet/integrations/redis/test/redis_feature_test.rb` runs two of
+`lib/facet/integrations/redis/test/redis` (an app) uses all four; `lib/facet/integrations/redis/test/redis_feature_test.rb` runs two of
 its servers against one real `redis-server` (started on private ports,
 with a password, an ACL user and TLS), plus a fake server that answers
 garbage.

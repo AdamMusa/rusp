@@ -26,7 +26,7 @@ Tests:
 
 * `test/redis_feature_test.rb` runs real `redis-server` processes (plain,
   with a password and an ACL user, and TLS), a fake server that sends
-  hostile replies, and `test/app/` as two app servers sharing one Redis.
+  hostile replies, and `test/redis/` (an app) as two app servers sharing one Redis.
 * The `resp` target of `test/fuzz/parsers.rb` fuzzes the reply parser.
 
 Files: `redis.rb` (the client), `cache.rb`, `cable.rb`, `jobs.rb`,
