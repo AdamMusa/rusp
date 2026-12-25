@@ -787,6 +787,18 @@ module RuspCLI
     src.each_line do |line|
       n += 1
       code = gen_strip_comment(line.chomp).strip
+      pa = code.match(/\Apin_all_from\s+["']([^"']+)["']/)
+      if pa
+        dir = File.join($cv_src, pa[1].to_s.delete_suffix("/"))
+        if Dir.exist?(dir) && convert_has_files?(dir)
+          out << line
+        else
+          # a folder with no modules pins nothing; Rusp's build wants the folder
+          out << "# rusp: #{pa[1]} has no files, so this pins nothing\n# " << line
+          $cv_notes << "the pin_all_from of #{pa[1]} (no files) commented out"
+        end
+        next
+      end
       m = code.match(/\Apin\s+["']([^"']+)["'](.*)\z/)
       if m.nil?
         out << line
