@@ -185,6 +185,9 @@ module Facet
         ssize_t w = write((int)fd, s + off, (size_t)len);
       #endif
         if (w >= 0) return (long)w;
+        /* -3: the kernel is out of network buffers (mbufs) -- with 100,000+
+           sockets busy on one machine it is; transient, so not an error. */
+        if (errno == ENOBUFS || errno == ENOMEM) return -3;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
 

@@ -280,6 +280,7 @@ module Facet
       log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
       exit(1)
     end
+    extra_listeners(cfg, !inherited.empty?) # FACET_PORTS (server.rb)
     cfg.workers = Native.facet_ncpu if cfg.workers < 0
     cfg.threads = Native.facet_ncpu if cfg.threads <= 0
     threads = cfg.threads
