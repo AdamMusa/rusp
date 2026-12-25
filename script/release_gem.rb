@@ -43,8 +43,8 @@ unless changelog.match?(/^## #{Regexp.escape(version)}\b/)
 end
 
 pinned = File.read("SPINEL_VERSION").strip[0, 12]
-unless File.read("README.md").include?("git checkout #{pinned}")
-  abort "release_gem: README.md's Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
+unless File.read("docs/tooling.md").include?("git checkout #{pinned}")
+  abort "release_gem: docs/tooling.md's manual Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
 end
 
 if wanted

@@ -1,20 +1,33 @@
-# `rusp check [--json]`: does the app build? Everything `rusp build` would
-# stop on, without producing a binary, every problem collected:
+# `rusp check [--fix] [--json]`: is everything here to build, and does the
+# app build? Without a binary, every problem collected, each with its fix:
 #
-#   1. spinel  Spinel runs and is the revision of rusp.lock (cli/spinel_lock.rb)
-#   2. gems    every Gemfile gem resolved, pure Ruby, compiled by Spinel: the
+#   spinel     Spinel at the revision rusp.lock pins (SPINEL_VERSION outside
+#              an app, or before the app has a lock)
+#   fluxpinel  Spinel's interpreter, for rusp server's reloads and rusp console
+#   cc         a C compiler
+#   sqlite     the vendored SQLite compiled (static archive, shared library)
+#   lock       rusp.lock present and consistent with the Gemfile (cli/spinel_lock.rb)
+#   gems       every Gemfile gem resolved, pure Ruby, compiled by Spinel: the
 #              source scan and the cached probe of `rusp gems:check`
 #              (cli/gems.rb), refusals by gem, file, line and construct
-#   3. config  database.yml, storage.yml, cable.yml, cache.yml, queue.yml
+#   config     database.yml, storage.yml, cable.yml, cache.yml, queue.yml
 #              (unknown keys, adapters and services Rusp has not) and the
 #              credentials (key present, decrypts, YAML)
-#   4. code    the build's own steps (routes, the controller and action
+#   code       the build's own steps (routes, the controller and action
 #              table, migrations, config/environments, views...) and then
 #              Spinel's front end over the whole program: `spinel -c` writes
 #              the C and stops before the C compiler, and each refusal is
 #              reported as `file:line: construct (why)`. Run in a child
 #              process (`rusp build --check`) so a step that stops the build
 #              stops only that part of the check.
+#
+# Outside an app only the toolchain is checked. --fix first sets up what it
+# can, idempotently, and says what it did: Spinel cloned and built at the
+# pinned revision into ~/.cache/rusp/spinel/<rev>/ with Fluxpinel (make
+# fluxpinel), the vendored SQLite, rusp.lock written or brought in line
+# with the Gemfile. It never runs sudo, installs no system package (a
+# missing C compiler is reported with the command, and --fix stops), edits
+# no app code and removes no gem.
 #
 # Warnings do not fail the check: methods of app classes named like the
 # query-result methods (the dispatch clash the framework rules forbid in
@@ -446,74 +459,278 @@ module RuspCLI
     "{" + keys.each_with_index.map { |k, i| "#{json_str(k)}: #{k == "line" && !p[i].to_s.empty? ? p[i].to_s : json_str(p[i].to_s)}" }.join(", ") + "}"
   end
 
+  # The command that installs a C compiler here (--fix never runs it).
+  #: () -> String
+  def self.cc_install_command
+    return "xcode-select --install" if darwin?
+    return "sudo dnf install gcc make" if File.exist?("/etc/redhat-release") || File.exist?("/etc/fedora-release")
+    "sudo apt install build-essential   (Debian, Ubuntu; on Fedora: sudo dnf install gcc make)"
+  end
+
+  #: () -> String
+  def self.sqlite_shared_path
+    File.join(sqlite_dir, darwin? ? "librusp_sqlite3.dylib" : "librusp_sqlite3.so")
+  end
+
+  # The Spinel revision this directory needs: the app's lock, else (outside
+  # an app, or an app with no lock yet) SPINEL_VERSION.
+  #: () -> String
+  def self.check_wanted_spinel
+    rev = lock_spinel(".")
+    rev.empty? ? pinned_spinel : rev
+  end
+
+  # Is the Spinel in use one --fix installed (so it may build in it)?
+  #: () -> bool
+  def self.spinel_in_cache?
+    spinel_bin.start_with?(spinel_cache_root + "/")
+  end
+
+  # `rusp check --fix`: sets up everything it can, then the checks run.
+  # Idempotent; says what it did. Never runs sudo, installs no system
+  # package, edits no app code: a missing C compiler is reported with the
+  # command to run, and the fix stops there.
+  #: (Array[String]) -> void
+  def self.check_fix(done)
+    if capture(["cc", "--version"]).strip.empty?
+      say "rusp check --fix: no C compiler. Install one, then run `rusp check --fix` again:"
+      say ""
+      say "  #{cc_install_command}"
+      exit(1)
+    end
+    want = check_wanted_spinel
+    env = ENV["SPINEL"].to_s
+    have = spinel_revision
+    flux = dev_interpreter
+    if !env.empty?
+      if !have.empty? && spinel_matches?(have, want)
+        done << "Spinel: SPINEL=#{env} is #{have}, the pinned revision"
+      else
+        done << "Spinel: SPINEL=#{env} is #{have.empty? ? "not a working Spinel" : have}, not #{want[0, 12]}; SPINEL wins, so unset it to use the one --fix installs"
+      end
+    end
+    if env.empty? || have.empty? || !spinel_matches?(have, want)
+      if !have.empty? && spinel_matches?(have, want) && !flux.empty?
+        done << "Spinel #{want[0, 12]}: ready (#{spinel_bin})"
+      else
+        before = spinel_cached(want)
+        before_flux = before.empty? ? false : File.exist?(File.join(File.dirname(before), "bin/fluxpinel"))
+        script = File.join(RUSP_HOME, "cli/spinel_install.sh")
+        unless system("sh", script, want, spinel_cache_root, spinel_repo, "fluxpinel")
+          die("could not install Spinel #{want[0, 12]} (see above); `rusp check --fix` again resumes")
+        end
+        bin = spinel_cached(want)
+        if before.empty?
+          done << "Spinel #{want[0, 12]}: cloned and built into #{File.dirname(bin)} (found there from now on, no SPINEL needed)"
+        else
+          done << "Spinel #{want[0, 12]}: installed already (#{bin})"
+        end
+        done << "Fluxpinel: built (make fluxpinel), for rusp server's instant reloads" unless before_flux
+        $rusp_spinel = "" if env.empty? # chosen again: the one just installed
+      end
+    elsif flux.empty?
+      if spinel_in_cache?
+        system("sh", File.join(RUSP_HOME, "cli/spinel_install.sh"), want, spinel_cache_root, spinel_repo, "fluxpinel")
+        done << "Fluxpinel: built in #{File.dirname(spinel_bin)}"
+      else
+        done << "Fluxpinel: not built in #{File.dirname(spinel_bin)}, which --fix does not change: (cd #{File.dirname(spinel_bin)} && make fluxpinel)"
+      end
+    end
+    if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path)
+      done << "SQLite: built (#{sqlite_dir})"
+    else
+      die("could not compile the vendored SQLite (see above)") if sqlite_archive(true).empty? || !build_sqlite("shared")
+      done << "SQLite: compiled into #{sqlite_dir}"
+    end
+    return unless File.exist?("config/routes.rb")
+    cur = spinel_revision
+    if lock_spinel(".").empty?
+      if cur.empty?
+        done << "rusp.lock: not written (no working Spinel)"
+      else
+        full = spinel_full_rev(spinel_bin, cur)
+        lock_write(".", full)
+        done << "rusp.lock: written (Spinel #{full[0, 12]}); commit it"
+      end
+    end
+    text = File.exist?(LOCK_FILE) ? File.read(LOCK_FILE) : ""
+    check_fix_gems if File.exist?("Gemfile") && !text.empty?
+    if File.exist?(LOCK_FILE) && File.read(LOCK_FILE) != text
+      done << "rusp.lock: updated to match the Gemfile; commit it"
+    elsif !text.empty?
+      done << "rusp.lock: matches#{File.exist?("Gemfile") ? " the Gemfile" : ""}"
+    end
+  end
+
+  # rusp.lock's gem lines from a resolution of every group (Gemfile.lock
+  # pins them instead when there is one: the lines go).
+  #: () -> void
+  def self.check_fix_gems
+    root = Dir.pwd
+    if File.exist?("Gemfile.lock")
+      lock_write(root, lock_spinel(root))
+      return
+    end
+    decls = gems_parse_gemfile(File.read("Gemfile"), root)
+    errors = [""].first(0)
+    notes = [""].first(0)
+    found = gems_resolve(root, decls, ["*"], errors, notes)
+    wanted = decls.map { |d| d.name } + found.map { |g| g.name }
+    lock_record_gems(root, wanted, found.reject { |g| g.bundled || g.dir.empty? }.map { |g| [g.name, g.version] })
+  end
+
+  # Is rusp.lock consistent with the Gemfile? Problems for gems the Gemfile
+  # names that the lock does not pin (no Gemfile.lock), and for lines of
+  # gems nothing needs any more.
+  #: (Array[Array[String]]) -> void
+  def self.check_lock_gems(probs)
+    return unless File.exist?(LOCK_FILE)
+    pins = lock_gems(".")
+    if File.exist?("Gemfile.lock")
+      check_add(probs, "lock", LOCK_FILE, "", "", "lists gems, which Gemfile.lock pins", "rusp check --fix (drops the lines)") unless pins.empty?
+      return
+    end
+    unless File.exist?("Gemfile")
+      check_add(probs, "lock", LOCK_FILE, "", "", "lists gems, but there is no Gemfile", "rusp check --fix (drops the lines)") unless pins.empty?
+      return
+    end
+    root = Dir.pwd
+    decls = gems_parse_gemfile(File.read("Gemfile"), root)
+    errors = [""].first(0)
+    notes = [""].first(0)
+    found = gems_resolve(root, decls, ["*"], errors, notes)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      pin = pins.find { |p| p[0] == g.name }
+      if pin.nil?
+        check_add(probs, "lock", LOCK_FILE, "", g.name, "does not pin #{g.name} (#{g.wanted_by == "Gemfile" ? "Gemfile" : "needed by #{g.wanted_by}"})",
+                  "rusp check --fix (records #{g.name} #{g.version})")
+      end
+    end
+    names = decls.map { |d| d.name } + found.map { |g| g.name }
+    pins.each do |p|
+      next if names.include?(p[0].to_s)
+      check_add(probs, "lock", LOCK_FILE, "", p[0].to_s, "pins #{p[0]} #{p[1]}, which the Gemfile no longer needs", "rusp check --fix (drops the line)")
+    end
+  end
+
+  # The toolchain: Spinel at the pinned revision, Fluxpinel, a C compiler,
+  # the vendored SQLite. Answers whether Spinel is usable for the app.
+  #: (Array[Array[String]], Array[Array[String]]) -> bool
+  def self.check_toolchain(probs, steps)
+    in_app = File.exist?("config/routes.rb")
+    want = check_wanted_spinel
+    bin = spinel_bin
+    have = spinel_revision
+    pin_src = in_app && !lock_spinel(".").empty? ? "rusp.lock" : "SPINEL_VERSION"
+    usable = !have.empty?
+    if have.empty?
+      check_add(probs, "spinel", "", "", "", "no working Spinel (#{bin})", "rusp check --fix (clones and builds Spinel #{want[0, 12]} into #{spinel_cache_root})")
+      steps << ["spinel", "FAIL", "not found"]
+    elsif !spinel_matches?(have, want) && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
+      usable = false
+      fix = ENV["SPINEL"].to_s.empty? ? "rusp check --fix (builds #{want[0, 12]} into #{spinel_cache_root}; Rusp then uses it)" :
+                                         "unset SPINEL (it overrides the pinned one), then rusp check --fix"
+      fix += "; or move the app to this Spinel: rusp spinel:update #{have}" if pin_src == "rusp.lock"
+      msg = pin_src == "rusp.lock" ? "Spinel mismatch: this app is locked to Spinel #{want[0, 12]} (rusp.lock), but the Spinel in use is #{have} (#{bin})" :
+                                     "Spinel #{have} (#{bin}) is not #{want[0, 12]}, the revision this Rusp is verified with (SPINEL_VERSION)"
+      check_add(probs, "spinel", pin_src == "rusp.lock" ? LOCK_FILE : "", "", "", msg, fix)
+      steps << ["spinel", "FAIL", msg]
+    else
+      steps << ["spinel", "ok", "#{have} (#{bin}), the revision of #{pin_src}"]
+    end
+    flux = dev_interpreter
+    if flux.empty?
+      fix = have.empty? || spinel_in_cache? || !spinel_matches?(have, want) ? "rusp check --fix (make fluxpinel)" : "(cd #{File.dirname(bin)} && make fluxpinel)"
+      check_add(probs, "fluxpinel", "", "", "", "Fluxpinel, Spinel's interpreter, is not built: rusp server recompiles on every change, rusp console cannot run", fix)
+      steps << ["fluxpinel", "FAIL", "not built"]
+    else
+      steps << ["fluxpinel", "ok", flux]
+    end
+    cc = capture(["cc", "--version"]).lines.first.to_s.strip
+    if cc.empty?
+      check_add(probs, "cc", "", "", "", "no C compiler (`cc`)", cc_install_command)
+      steps << ["cc", "FAIL", "not found"]
+    else
+      steps << ["cc", "ok", cc]
+    end
+    arch = File.join(sqlite_dir, "librusp_sqlite3.a")
+    if File.exist?(arch) && File.exist?(sqlite_shared_path)
+      steps << ["sqlite", "ok", sqlite_dir]
+    else
+      check_add(probs, "sqlite", "", "", "", "the vendored SQLite is not compiled yet (#{sqlite_dir})", "rusp check --fix")
+      steps << ["sqlite", "FAIL", "not built"]
+    end
+    usable
+  end
+
   #: (Array[String]) -> void
   def self.check_command(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     json = args.include?("--json")
+    in_app = File.exist?("config/routes.rb")
+    done = [""].first(0)
+    check_fix(done) if args.include?("--fix")
     probs = [[""]].first(0)
     warns = [[""]].first(0)
-    steps = [["", "", ""]].first(0) # [name, ok/FAIL, detail]
+    steps = [["", "", ""]].first(0) # [name, ok/FAIL/skip, detail]
 
-    # 1. Spinel and the lock
-    problem = spinel_lock_problem(false)
-    usable = problem.empty?
+    usable = check_toolchain(probs, steps)
     locked = lock_spinel(".")
     have = spinel_revision
-    if usable
-      steps << ["spinel", "ok", "#{have} (#{spinel_bin})#{locked.empty? ? ", no rusp.lock yet: the first build writes it" : ", matches rusp.lock"}"]
-    else
-      first = problem.lines.first.to_s.strip
-      fix = problem.include?("mismatch") ? "rusp spinel:install (the locked Spinel), or rusp spinel:update #{have} (move the lock)" : "rusp spinel:install, or SPINEL=/path/to/spinel"
-      check_add(probs, "spinel", locked.empty? ? "" : LOCK_FILE, "", "", first, fix)
-      steps << ["spinel", "FAIL", first]
-    end
-
-    # 2. gems
-    n = probs.length
-    detail = check_gems(probs, warns, usable)
-    steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
-    gem_trouble = probs.length > n
-
-    # 3. config files
-    n = probs.length
-    detail = check_config(probs)
-    steps << ["config", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
-
-    # 4. the build's steps and Spinel's front end (a child: `rusp build --check`)
-    check_query_names(warns)
-    n = probs.length
-    if !usable
-      steps << ["code", "skip", "needs the locked Spinel (above)"]
-    else
-      File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
-      ENV["SPINEL"] = spinel_bin
-      out = IO.popen([RUSP_CLI, "build", "--check"], err: [:child, :out]) { |io| io.read }.to_s
-      rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
-      rows.each do |r|
-        next if gem_trouble && r[4].to_s.start_with?("gems refused")
-        probs << [r[0].to_s, r[1].to_s, r[2].to_s, r[3].to_s, r[4].to_s, r[5].to_s]
+    if in_app
+      n = probs.length
+      if locked.empty?
+        check_add(probs, "lock", "", "", "", "no rusp.lock: the app's Spinel is not pinned", "rusp check --fix (writes it from the Spinel in use; commit it)")
       end
-      if rows.empty? && !out.include?("rusp check: front end ok")
-        tail = out.lines.reject { |l| l.include?(": warning: ") }.last(6).join.strip
-        check_add(probs, "code", "", "", "", "the build stopped: #{tail}", "run `rusp build` to see it whole")
-      end
-      if gem_trouble && probs.length == n
-        steps << ["code", "ok", "the build's steps and Spinel's front end (past the gems above)"]
+      check_lock_gems(probs)
+      steps << ["lock", probs.length == n ? "ok" : "FAIL", probs.length == n ? "rusp.lock pins Spinel #{locked[0, 12]}#{File.exist?("Gemfile") ? " and matches the Gemfile" : ""}" : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
+
+      n = probs.length
+      detail = check_gems(probs, warns, usable)
+      steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
+      gem_trouble = probs.length > n
+
+      n = probs.length
+      detail = check_config(probs)
+      steps << ["config", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
+
+      check_query_names(warns)
+      n = probs.length
+      if !usable
+        steps << ["code", "skip", "needs the pinned Spinel (above)"]
       else
+        File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
+        ENV["SPINEL"] = spinel_bin
+        out = IO.popen([RUSP_CLI, "build", "--check"], err: [:child, :out]) { |io| io.read }.to_s
+        rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
+        rows.each do |r|
+          next if gem_trouble && r[4].to_s.start_with?("gems refused")
+          probs << [r[0].to_s, r[1].to_s, r[2].to_s, r[3].to_s, r[4].to_s, r[5].to_s]
+        end
+        if rows.empty? && !out.include?("rusp check: front end ok")
+          tail = out.lines.reject { |l| l.include?(": warning: ") }.last(6).join.strip
+          check_add(probs, "code", "", "", "", "the build stopped: #{tail}", "run `rusp build` to see it whole")
+        end
         steps << ["code", probs.length == n ? "ok" : "FAIL", probs.length == n ? "routes, controllers, migrations, environments, views; Spinel's front end" : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       end
     end
 
     if json
-      say "{\"app\": #{json_str(app_name)}, \"ok\": #{probs.empty?}, " \
+      say "{\"app\": #{json_str(in_app ? app_name : "")}, \"ok\": #{probs.empty?}, " \
+          "\"fixed\": [#{done.map { |d| json_str(d) }.join(", ")}], " \
           "\"spinel\": {\"locked\": #{json_str(locked)}, \"active\": #{json_str(have)}, \"path\": #{json_str(spinel_bin)}}, " \
           "\"steps\": [#{steps.map { |s| "{\"name\": #{json_str(s[0])}, \"status\": #{json_str(s[1])}, \"detail\": #{json_str(s[2])}}" }.join(", ")}], " \
           "\"problems\": [#{probs.map { |p| json_problem(p) }.join(", ")}], " \
           "\"warnings\": [#{warns.map { |p| json_problem(p) }.join(", ")}]}"
       exit(probs.empty? ? 0 : 1)
     end
-    say "rusp check  #{app_name}"
-    steps.each { |s| say "  #{s[1].ljust(4)}  #{s[0].ljust(7)} #{s[2]}" }
+    unless done.empty?
+      say "rusp check --fix"
+      done.each { |d| say "  done  #{d}" }
+      say ""
+    end
+    say "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
+    steps.each { |s| say "  #{s[1].ljust(4)}  #{s[0].ljust(9)} #{s[2]}" }
     unless probs.empty?
       say ""
       say "Problems:"
@@ -526,10 +743,12 @@ module RuspCLI
     end
     say ""
     if probs.empty?
-      say "The app builds."
+      say(in_app ? "The app builds." : "Everything Rusp needs is here: rusp new NAME.")
       exit(0)
     end
-    say "#{probs.length} problem#{probs.length == 1 ? "" : "s"}: `rusp build` stops on #{probs.length == 1 ? "it" : "them"}. (--json for tools)"
+    fixable = probs.any? { |p| p[5].to_s.start_with?("rusp check --fix") }
+    say "#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}." +
+        (fixable && done.empty? ? " `rusp check --fix` sets up what it can." : "") + " (--json for tools)"
     exit(1)
   end
 

@@ -140,6 +140,25 @@ module RuspLauncher
     exec("sh", File.join(HOME, "cli/spinel_install.sh"), rev, root, repo)
   end
 
+  # `rusp check --fix` with no Spinel yet: clone and build the pinned (or
+  # locked) revision and Fluxpinel here, so the rusp command can be
+  # compiled; the compiled `rusp check --fix` does the rest.
+  def self.bootstrap
+    rev = locked_revision
+    rev = PINNED if rev.empty?
+    root = spinel_root
+    FileUtils.mkdir_p(root, mode: 0o700) unless File.directory?(root)
+    private!(root, true)
+    repo = ENV["RUSP_SPINEL_REPO"].to_s
+    repo = "https://github.com/matz/spinel" if repo.empty?
+    puts "rusp check --fix: no Spinel yet; cloning and building #{rev[0, 12]} into #{root}"
+    unless system("sh", File.join(HOME, "cli/spinel_install.sh"), rev, root, repo, "fluxpinel")
+      warn "rusp: could not install Spinel #{rev[0, 12]} (see above); `rusp check --fix` again resumes"
+      exit(1)
+    end
+    installed(rev) || abort("rusp: Spinel #{rev[0, 12]} was built but is not in #{root}")
+  end
+
   def self.cc
     name = ENV["CC"].to_s.split(" ").first
     on_path(name.nil? || name.empty? ? "cc" : name)
@@ -159,23 +178,24 @@ module RuspLauncher
 
         export SPINEL=~/spinel/spinel
 
-      Or let Rusp fetch and build that revision into ~/.cache/rusp/spinel, where it
-      finds it without SPINEL:
-
-        rusp spinel:install
     TXT
   end
 
+  def self.cc_command
+    return "xcode-select --install" if RUBY_PLATFORM.include?("darwin")
+    return "sudo dnf install gcc make" if File.exist?("/etc/redhat-release") || File.exist?("/etc/fedora-release")
+    "sudo apt install build-essential"
+  end
+
   def self.cc_steps
-    "Install a C compiler: on macOS `xcode-select --install`; on Debian or Ubuntu " \
-      "`sudo apt install build-essential`; elsewhere your system's gcc or clang (or set CC)."
+    "Install a C compiler: #{cc_command} (then `rusp check --fix` again; Rusp never runs sudo)."
   end
 
   def self.indent(text)
     text.lines.map { |l| l.strip.empty? ? "\n" : "    #{l}" }.join
   end
 
-  # `rusp doctor` when the native command cannot be built yet.
+  # `rusp check` (and `rusp doctor`) when the native command cannot be built yet.
   def self.doctor(spinel, problem, compiler)
     puts "Rusp #{VERSION} at #{HOME}"
     puts "  ok    ruby: #{RUBY_VERSION} (runs this launcher; apps do not need it)"
@@ -183,7 +203,8 @@ module RuspLauncher
       puts "  ok    spinel: #{spinel}"
     else
       puts "  FAIL  spinel: #{problem}"
-      puts indent(spinel_steps)
+      puts "        fix: rusp check --fix (clones and builds Spinel #{(locked_revision.empty? ? PINNED : locked_revision)[0, 12]} " \
+           "with Fluxpinel into #{spinel_root}; found there afterwards, no SPINEL needed)"
     end
     if compiler
       version = IO.popen([compiler, "--version"], err: [:child, :out], &:read).to_s.lines.first.to_s.strip
@@ -193,7 +214,7 @@ module RuspLauncher
       puts "    #{cc_steps}"
     end
     puts "  ok    cache: #{cache_dir}"
-    puts "\nSome checks failed."
+    puts "\nSome checks failed.#{compiler ? " `rusp check --fix` sets up the rest." : ""}"
     exit(1)
   end
 
@@ -244,9 +265,16 @@ module RuspLauncher
     spinel_install(argv) if cmd == "spinel:install"
     spinel, problem = self.spinel
     compiler = cc
-    doctor(spinel, problem, compiler) if cmd == "doctor" && (spinel.nil? || compiler.nil?)
+    if cmd == "check" && argv.include?("--fix")
+      if compiler.nil?
+        puts "rusp check --fix: no C compiler. Install one, then run `rusp check --fix` again:\n\n  #{cc_command}"
+        exit(1)
+      end
+      spinel ||= bootstrap
+    end
+    doctor(spinel, problem, compiler) if %w[doctor check].include?(cmd) && (spinel.nil? || compiler.nil?)
     if spinel.nil?
-      warn "rusp: Spinel #{problem}.\n\n#{spinel_steps}\nThen run `rusp doctor` to check the toolchain."
+      warn "rusp: Spinel #{problem}.\n\nSet everything up with:\n\n  rusp check --fix\n\nor by hand:\n\n#{spinel_steps}"
       exit(1)
     end
     if compiler.nil?

@@ -307,17 +307,28 @@ from `git ls-files`, so nothing untracked or ignored is ever packaged.
 The `rusp` command is itself a Spinel program (`cli/rusp.rb`). The gem's
 executable, `exe/rusp`, is a small Ruby launcher:
 
-1. It finds Spinel: `SPINEL`, else `spinel` on `PATH`. Without one it
-   prints the install steps (clone https://github.com/matz/spinel, check
-   out the revision in `SPINEL_VERSION`, `make deps && make`, then `export
-   SPINEL=...`) and stops; `rusp doctor` prints the same report, with the C
-   compiler check.
+1. It finds Spinel: `SPINEL`; else the revision the app's `rusp.lock`
+   pins (outside an app, `SPINEL_VERSION`'s) installed in
+   `~/.cache/rusp/spinel/<rev>/`; else `spinel` on `PATH`. Without one,
+   `rusp check --fix` clones and builds that revision there (with
+   Fluxpinel) before anything else; `rusp check` and `rusp doctor` report
+   what is missing, and every other command says to run `rusp check --fix`
+   (or shows the manual route below).
 2. The first time, it compiles `cli/rusp.rb` with that Spinel (about a
    minute) into the per-user cache: `$RUSP_CACHE_DIR`, else
    `$XDG_CACHE_HOME/rusp/<version>`, else `~/.cache/rusp/<version>`. Each
    Spinel build gets its own compiled command (`cli-<key>/rusp`), so a
    rebuilt or different Spinel compiles it again.
 3. It runs the compiled command with your arguments.
+
+**Installing Spinel by hand** (the manual route; `rusp check --fix` does
+the same into `~/.cache/rusp/spinel`):
+
+```sh
+git clone https://github.com/matz/spinel ~/spinel
+(cd ~/spinel && git checkout 76523c459a8b && make deps && make && make fluxpinel)
+export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
+```
 
 `rusp --version` is answered by the launcher, without Spinel. Nothing is
 ever written inside the installed gem: apps and their builds stay in the
