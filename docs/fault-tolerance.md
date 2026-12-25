@@ -352,7 +352,16 @@ events, with handlers running in the master:
 ## Cost
 
 Nothing on the request path: the workers' event loops do not know the tree
-exists. A worker reads the shared state only when `/up` or the dashboard's
+exists. Checked on `examples/hello` (one worker, 16 pipelined requests per
+write): the C that Spinel generates for every function a request goes
+through is the same as before the tree (only class ids are renumbered), and
+the worker's instructions per request stay within run-to-run noise (`/`:
+11.1k before, 11.5k after; `/users/42`: 18.0k and 18.1k; the machine's own
+noise is about 5%). One lesson from that check: the first version named a
+child spec's accessors `kind`, `pid`, `app` and `label`, which other
+framework classes define too, and Spinel's inference widened those names:
++3.4k instructions per hello request, from classes the request never
+touches. The tree's classes use names of their own. A worker reads the shared state only when `/up` or the dashboard's
 page is asked for (one C call for `/up` when nothing is failed). The master
 rebuilds the published state only when something changes (and once a
 second while children send heartbeats). The checkpointer stays a task inside
