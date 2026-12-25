@@ -169,7 +169,7 @@ module Facet
   end
 
   SQLITE_CACHE = SqliteCache.new
-  $facet_cache_sqlite = false
+  $facet_cache_sqlite = ENV["FACET_CACHE_STORE"] == "sqlite" # config.cache_store = :sqlite
   $facet_cache_next_ms = 0
 
   # :sqlite (shared by all processes) or :memory (per process).

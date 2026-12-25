@@ -1,5 +1,6 @@
 # Facet: a Rails-flavoured web framework that Spinel compiles to one
 # native executable. See README.md.
+require_relative "facet/support/environment" # FACET_ENV, .env, Facet.configure (first: they set ENV)
 require_relative "facet/crypto/base64"
 require_relative "facet/crypto/digest"
 require_relative "facet/crypto/secure_random"
@@ -244,17 +245,22 @@ module Facet
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
     dev = ENV["FACET_ENV"] == "development"
-    APP.log_requests = dev || ENV["FACET_LOG"] == "1"
-    APP.show_exceptions = dev
+    # FACET_LOG / FACET_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
+    APP.log_requests = ENV["FACET_LOG"] == "1" || (dev && ENV["FACET_LOG"] != "0")
+    APP.show_exceptions = ENV["FACET_SHOW_EXCEPTIONS"] == "1" || (dev && ENV["FACET_SHOW_EXCEPTIONS"] != "0")
     APP.boot!
     if !FACET_WEBSOCKETS && APP.cable_enabled
       # (facet build found no `cable` route in the program's sources)
       log("this binary was built without WebSocket support, but the routes register a `cable` endpoint; rebuild with FACET_WEBSOCKETS=1 facet build")
       exit(1)
     end
-    Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+    Facet.check_secret unless ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config"
     if ARGV.include?("routes")
       puts APP.routes_table
+      return
+    end
+    if ARGV[0] == "config" # the settings and where each came from (facet/support/environment)
+      Facet.print_configuration
       return
     end
     return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up

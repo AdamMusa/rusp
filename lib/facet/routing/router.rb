@@ -214,6 +214,10 @@ module Facet
       @static = Router.index_table
       @cable_paths = Router.index_table
       @spa = ""
+      @spa_prefixes = [""]
+      @spa_prefixes.pop
+      @spa_files = [""]
+      @spa_files.pop
       @static_get = Router.index_table
       @root = RouteNode.new
       @path_scope = []
@@ -275,8 +279,31 @@ module Facet
       @spa = "/" + file.to_s.delete_prefix("/")
     end
 
-    def spa
+    def spa_file
       @spa
+    end
+
+    # `spa "/app"`: a GET under /app that no route or embedded file
+    # answers, from a client that accepts HTML, gets the single-page app's
+    # index.html (the frontend's build, else public/index.html), so the
+    # client's own router handles /app/settings/42. Routes (an API) and
+    # assets still win. `spa "/"` covers every path. `index:` names
+    # another embedded file ("/admin.html").
+    def spa(prefix = "/", index: "")
+      pre = "/" + prefix.to_s.delete_prefix("/").delete_suffix("/")
+      @spa_prefixes << pre
+      @spa_files << index.to_s
+      nil
+    end
+
+    #: () -> Array[String]
+    def spa_prefixes
+      @spa_prefixes
+    end
+
+    #: () -> Array[String]
+    def spa_files
+      @spa_files
     end
 
     # `root "pages#home"` or `root to: "pages#home"`

@@ -672,6 +672,11 @@ module Facet
     # unless allow_other_host: true says it is meant.
     def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false)
       target = url.is_a?(Record) ? Facet.path_for(url) : url.to_s
+      # Inertia's protocol: a redirect after PUT/PATCH/DELETE is a 303, so
+      # the client follows it with a GET.
+      if status == :found && !request["x-inertia"].nil? && (request.put? || request.patch? || request.delete?)
+        status = :see_other
+      end
       if !allow_other_host && !Facet.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
       end
@@ -910,7 +915,8 @@ module Facet
         end
       end
       expected = session["_csrf_token"].to_s
-      given = (params["authenticity_token"] || request["x-csrf-token"]).to_s
+      # X-XSRF-TOKEN: what Inertia's and axios' clients send from the XSRF-TOKEN cookie
+      given = (params["authenticity_token"] || request["x-csrf-token"] || request["x-xsrf-token"]).to_s
       ok = !expected.empty? && Facet.secure_compare(given, expected)
       raise InvalidAuthenticityToken, "Can't verify CSRF token authenticity." unless ok
     end

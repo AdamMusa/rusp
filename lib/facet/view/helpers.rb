@@ -29,13 +29,35 @@ module Facet
     IMMUTABLE_ASSETS[fp] = "1"
   end
 
+  # (PUBLIC_FILE_HEADERS: config.public_file_server.headers, facet/support/environment)
+  # Prefix of asset URLs in tags, e.g. "https://cdn.example.com"
+  # (config.asset_host; FACET_ASSET_HOST).
+  $facet_asset_host = ENV["FACET_ASSET_HOST"].to_s
+
   # "app", ".css" -> "/app-<sha>.css" (or "/app.css" if not embedded).
   def self.asset_path(name, ext = "")
     n = name.to_s
     return n if n.start_with?("http://") || n.start_with?("https://") || n.start_with?("//") || n.start_with?("data:")
     path = "/" + n.delete_prefix("/")
     path += ext if !ext.empty? && File.extname(path).empty?
-    ASSET_PATHS[path] || path
+    Facet.with_asset_host(ASSET_PATHS[path] || path)
+  end
+
+  #: (String) -> String
+  def self.with_asset_host(path)
+    h = $facet_asset_host
+    h.empty? ? path : h.delete_suffix("/") + path
+  end
+
+  # Does the request's Accept-Encoding allow gzip (and not refuse it with q=0)?
+  #: (Facet::Request) -> bool
+  def self.accepts_gzip?(request)
+    ae = request["accept-encoding"]
+    return false if ae.nil?
+    i = ae.index("gzip")
+    return false if i.nil?
+    rest = ae[i + 4, 8].to_s.delete(" ")
+    !(rest.start_with?(";q=0") && !rest.start_with?(";q=0."))
   end
 
   # Import maps (config/importmap.rb: Rails 8's default for JavaScript):
@@ -76,15 +98,29 @@ module Facet
 
     def asset_response(request, asset)
       r = Response.new
-      r.headers["ETag"] = asset.etag
-      r.headers["Cache-Control"] = IMMUTABLE_ASSETS.key?(request.path) ? "public, max-age=31536000, immutable" : "public, max-age=3600"
-      if request["if-none-match"] == asset.etag
+      gz = asset.gzip? && Facet.accepts_gzip?(request)
+      etag = gz ? asset.gzip_etag : asset.etag
+      r.headers["ETag"] = etag
+      cc = asset.cache_control
+      if cc.empty?
+        cc = IMMUTABLE_ASSETS.key?(request.path) ? "public, max-age=31536000, immutable" : "public, max-age=3600"
+      end
+      r.headers["Cache-Control"] = cc
+      r.headers["Vary"] = "Accept-Encoding" if asset.gzip?
+      # config.public_file_server.headers (Facet.configure)
+      PUBLIC_FILE_HEADERS.each { |k, v| r.headers[k] = v } unless PUBLIC_FILE_HEADERS.empty?
+      if request["if-none-match"] == etag
         r.status = 304
         r.content_type = ""
         return r
       end
       r.content_type = asset.content_type
-      r.body = asset.body
+      if gz
+        r.headers["Content-Encoding"] = "gzip"
+        r.body = asset.gzip_body
+      else
+        r.body = asset.body
+      end
       r
     end
   end

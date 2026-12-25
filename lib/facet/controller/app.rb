@@ -329,6 +329,10 @@ module Facet
         hr = hook.call(request)
         return hr if hr
       end
+      if $facet_inertia && verb == "GET" # facet/controller/inertia: stale asset version -> 409
+        ir = Facet.inertia_conflict(request)
+        return ir if ir
+      end
       unless ASSETS.empty?
         asset = ASSETS[path]
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
@@ -352,10 +356,16 @@ module Facet
         end
         route = @router.dynamic_route(verb, path, rp) if route.nil?
         if route.nil?
-          spa = @router.spa
-          if !spa.empty? && (verb == "GET" || verb == "HEAD") && !request.wants_json?
-            idx = ASSETS[spa]
-            return asset_response(request, idx) if idx
+          if verb == "GET" || verb == "HEAD"
+            spa = @router.spa_file
+            if !spa.empty? && !request.wants_json?
+              idx = ASSETS[spa]
+              return asset_response(request, idx) if idx
+            end
+            unless @router.spa_prefixes.empty?
+              sr = spa_response(request, path)
+              return sr if sr
+            end
           end
           return error_response(404, "Not Found", request)
         end
@@ -390,6 +400,31 @@ module Facet
       error_response(500, msg, request)
     end
 
+    # `spa "/app"` (Router#spa): index.html for an unmatched GET under the
+    # prefix from a client that accepts HTML. A path whose last segment
+    # has an extension (/app/missing.js) stays a 404.
+    #: (Facet::Request, String) -> Facet::Response?
+    def spa_response(request, path)
+      return nil if request.wants_json?
+      accept = request["accept"].to_s
+      last = path[(path.rindex("/") || 0)..].to_s
+      html = accept.include?("text/html") || ((accept.empty? || accept.include?("*/*")) && !last.include?("."))
+      return nil unless html
+      prefixes = @router.spa_prefixes
+      files = @router.spa_files
+      i = 0
+      while i < prefixes.size
+        pre = prefixes[i]
+        if pre == "/" || path == pre || path.start_with?(pre + "/")
+          f = files[i]
+          idx = f.empty? ? Facet.spa_index : ASSETS["/" + f.delete_prefix("/")]
+          return asset_response(request, idx) if idx
+        end
+        i += 1
+      end
+      nil
+    end
+
     # JSON for API clients ({"error":..., "status":...}), text otherwise.
     def error_response(code, message, request)
       r = Response.new
@@ -402,6 +437,37 @@ module Facet
       end
       r
     end
+  end
+
+  # Redefined by facet/controller/inertia (loaded by apps that render
+  # Inertia pages).
+  $facet_inertia = false
+
+  #: (Facet::Request) -> Facet::Response?
+  def self.inertia_conflict(request)
+    nil
+  end
+
+  #: (String) -> void
+  def self.inertia_build_version(v)
+    nil
+  end
+
+  # The single-page app's entry: the frontend build's index.html
+  # (embedded under the Vite base, see facet/view/vite), else
+  # public/index.html.
+  $facet_spa_index = "/vite/index.html"
+
+  #: () -> Facet::Asset?
+  def self.spa_index
+    a = ASSETS[$facet_spa_index]
+    a = ASSETS["/index.html"] if a.nil?
+    a
+  end
+
+  # config/app.rb: Facet.spa "/app" (the same as `spa "/app"` in the routes).
+  def self.spa(prefix = "/", index: "")
+    APP.router.spa(prefix, index: index)
   end
 
   # Facet.allow_hosts "example.com", ".example.com"  (see App#allow_hosts)
