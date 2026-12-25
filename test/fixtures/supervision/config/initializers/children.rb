@@ -83,6 +83,24 @@ if SV_SET.include?("shutdown")
   end
 end
 
+if SV_SET.include?("nested")
+  # outer (one_for_all): outer_a, inner (a nested one_for_one group), outer_z
+  Rusp.supervision_group :outer, strategy: :one_for_all, max_restarts: 10, within: 30
+  Rusp.supervise :outer_a, group: :outer do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervision_group :inner, parent: :outer, max_restarts: 1, within: 30, cooldown: 2
+  Rusp.supervise :inner_a, group: :inner do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervise :inner_b, group: :inner do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+  Rusp.supervise :outer_z, group: :outer do |child|
+    child.sleep_for(0.2) until child.stopping?
+  end
+end
+
 # A real segmentation fault (a NULL read), for the tests that crash a
 # process the way a native bug does. (A SIGSEGV sent with kill(2) is not
 # one: Spinel's fault handler treats a signal that is no fault as nothing.)

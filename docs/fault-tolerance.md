@@ -10,6 +10,7 @@ handled by rules you can read, instead of being retried blindly forever.
 - [The tree](#the-tree)
 - [Child specifications](#child-specifications)
 - [Strategies](#strategies)
+- [Nested groups](#nested-groups)
 - [Restart intensity and failed groups](#restart-intensity-and-failed-groups)
 - [App children: `Rusp.supervise`](#app-children-ruspsupervise)
 - [Shutdown and reloads](#shutdown-and-reloads)
@@ -81,6 +82,30 @@ Rusp.supervision_group :feeds, strategy: :rest_for_one
 Rusp.supervise :feed_connection, group: :feeds do |child| ... end
 Rusp.supervise :feed_bridge, group: :feeds do |child| ... end   # restarts with the connection
 ```
+
+### Nested groups
+
+A group can sit inside another, with its own strategy and intensity:
+
+```ruby
+Rusp.supervision_group :feeds, strategy: :one_for_all
+Rusp.supervise :feed_registry, group: :feeds do |child| ... end
+Rusp.supervision_group :feed_runners, parent: :feeds, max_restarts: 10, within: 60
+Rusp.supervise :runner_a, group: :feed_runners do |child| ... end
+Rusp.supervise :runner_b, group: :feed_runners do |child| ... end
+```
+
+The nested group takes the place of its `Rusp.supervision_group` line
+among its parent's children: here `feed_registry`, then the runners.
+Inside it, its own strategy applies (a crashed runner restarts alone). To
+its parent it is one member: when the parent's strategy restarts members,
+a nested group's children are stopped and restarted with them, in order.
+When the nested group fails its own intensity, that counts as one restart
+of the parent (which can fail in turn), and the parent's strategy takes
+its siblings along: with `one_for_all` above, the registry is restarted
+together with the runners when their cool-down ends. While a group is
+failed, the groups nested in it wait for its retry. The built-in groups
+(system, jobs, web) are not nested.
 
 ## Restart intensity and failed groups
 
@@ -211,7 +236,7 @@ events, with handlers running in the master:
 | `RUSP_GROUP_COOLDOWN_S` | 10 | how long a failed group's crashed children stay down |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file for `bin/<app> supervisor` (`""`: none) |
 | `RUSP_CHECKPOINTER=process` | (in the master) | run the WAL checkpointer in a child of its own |
-| `Rusp.supervision_group name, strategy:, max_restarts:, within:, cooldown:` | | per group |
+| `Rusp.supervision_group name, strategy:, max_restarts:, within:, cooldown:, parent:` | | per group; `parent:` nests it |
 
 ## Cost
 

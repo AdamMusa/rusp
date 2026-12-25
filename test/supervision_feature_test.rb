@@ -311,6 +311,43 @@ class SupervisionTest < Minitest::Test
     assert_match(/no supervision state/, out2)
   end
 
+  def test_nested_groups
+    _pid, dir, = start("nested", BASE + 8, "SV_SET" => "nested")
+    rec = File.read(File.join(dir, "tmp/supervisor.txt")).lines.map { |l| l.chomp.split("\t", -1) }
+    inner = rec.find { |f| f[0] == "G" && f[1] == "inner" }
+    assert_equal "outer", inner[10]
+    assert_equal "1", inner[11]
+    # declaration order inside outer: outer_a, the inner group, outer_z
+    order = rec.select { |f| f[0] == "C" && %w[outer inner].include?(f[1]) }.map { |f| f[2] }
+    assert_equal %w[outer_a inner_a inner_b outer_z], order
+    out, = Open3.capture2e(BIN, "supervisor", chdir: dir)
+    assert_match(/^outer \(one_for_all;/, out)
+    assert_match(/^  inner \(one_for_one; 1 in 30s, cool-down 2s\)/, out)
+    assert_match(/^    inner_a +service +running/, out)
+    before = %w[outer_a inner_a inner_b outer_z].to_h { |c| [c, running(dir, c)] }
+    # inside inner (one_for_one): inner_a alone
+    Process.kill("KILL", before["inner_a"])
+    wait_for(dir, "inner_a back") { (p = running(dir, "inner_a")) && p != before["inner_a"] }
+    assert_equal before["outer_a"], running(dir, "outer_a")
+    assert_equal before["inner_b"], running(dir, "inner_b")
+    # a member of outer (one_for_all): the whole of outer, the nested group with it
+    now = %w[outer_a inner_a inner_b outer_z].to_h { |c| [c, running(dir, c)] }
+    Process.kill("KILL", now["outer_z"])
+    wait_for(dir, "outer restarted") { now.all? { |c, p| (q = running(dir, c)) && q != p } }
+    # inner past its intensity: failed, one restart of outer, whose
+    # one_for_all strategy restarts outer_a and outer_z when inner is retried
+    again = %w[outer_a inner_a inner_b outer_z].to_h { |c| [c, running(dir, c)] }
+    Process.kill("KILL", again["inner_b"])
+    wait_for(dir, "inner_b back") { (p = running(dir, "inner_b")) && p != again["inner_b"] }
+    Process.kill("KILL", running(dir, "inner_b"))
+    wait_for(dir, "inner failed") { group(dir, "inner")[:status] == "failed" }
+    assert_equal "running", group(dir, "outer")[:status]
+    assert_match(/group inner FAILED/, log(dir))
+    wait_for(dir, "inner retried, outer's other members with it") do
+      group(dir, "inner")[:status] == "running" && %w[outer_a outer_z inner_b].all? { |c| (q = running(dir, c)) && q != again[c] }
+    end
+  end
+
   def test_checkpointer_in_its_own_process
     _pid, dir, port = start("checkpointer", BASE + 7, "RUSP_CHECKPOINTER" => "process")
     c = tree(dir)["checkpointer"]

@@ -2362,12 +2362,10 @@ module Rusp
       build_tree(n)
       # Children start in tree order: system, the app's groups, jobs, web.
       now = Native.rusp_now_ms
-      @groups.each do |g|
-        g.members.each do |s|
-          next if s.kind == Supervision::WORKER && s.idx >= first
-          next if s.kind == Supervision::JOBS && !@jobs_started
-          start_child(s, now)
-        end
+      all_leaves.each do |s|
+        next if s.kind == Supervision::WORKER && s.idx >= first
+        next if s.kind == Supervision::JOBS && !@jobs_started
+        start_child(s, now)
       end
       @grown_at = Native.rusp_now_ms
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
@@ -2450,52 +2448,103 @@ module Rusp
 
     # ---- The tree -------------------------------------------------------------
 
-    # system, then the app's groups (in the order first named), then jobs,
-    # then web; each group's built-in children first, then the app's.
+    # system, then the app's root groups (in the order first named), then
+    # jobs, then web. In each group its built-in children come first, then
+    # the app's children and nested groups in the order they were declared.
     def build_tree(n)
-      names = ["system"]
-      Rusp::SUPERVISED.each { |sp| names << sp.group unless names.include?(sp.group) || sp.group == "jobs" }
-      names << "jobs"
-      names.each { |nm| @groups << configured_group(nm, n) }
-      @web = configured_group("web", n)
-      @web.strategy = Supervision::ONE_FOR_ONE
-      @groups << @web
       if Rusp.checkpointer?
         # (in the master: no process, no memory of its own; RUSP_CHECKPOINTER=process
         # moves it into a child of its own, so not even SQLite runs in the master)
         @ckpt_process = ENV["RUSP_CHECKPOINTER"] == "process"
-        c = ChildSpec.new("checkpointer", @ckpt_process ? Supervision::CHECKPOINTER : Supervision::TASK, CHECKPOINT_IDX)
-        c.shutdown_ms = 5000
-        add_child(group_named("system"), c)
       end
+      parents = {} # group -> its parent ("" for a root)
+      first = {} # group -> the first declaration naming it (its place)
+      Rusp::SUPERVISED.each { |sp| first[sp.group] = sp.seq unless first.key?(sp.group) }
+      Rusp::GROUP_SETTINGS.each do |st|
+        first[st.name] = st.seq unless first.key?(st.name)
+        parents[st.name] = st.parent unless st.parent.empty?
+      end
+      parents.each do |child, parent|
+        raise Error, "Rusp.supervision_group #{child}: no group named #{parent} (parent:)" unless first.key?(parent) || Supervision::BUILT_IN.include?(parent)
+        hops = 0
+        up = parent
+        while parents.key?(up)
+          up = parents[up].to_s
+          hops += 1
+          raise Error, "Rusp.supervision_group #{child}: its parents form a cycle" if hops > 32
+        end
+      end
+      roots = ["system"]
+      first.keys.sort_by { |k| first[k].to_i }.each do |k|
+        roots << k unless parents.key?(k) || Supervision::BUILT_IN.include?(k) || roots.include?(k)
+      end
+      roots << "jobs"
+      roots << "web"
       beats = SupervisionNative.rusp_sv_beats_max
-      Rusp::SUPERVISED.each_with_index do |sp, i|
-        next if sp.group == "jobs"
-        add_app_child(sp, i, n, beats)
-      end
-      if Rusp.jobs_enabled?
-        j = ChildSpec.new("jobs", Supervision::JOBS, JOBS_IDX)
-        j.shutdown_ms = @cfg.shutdown_grace_ms + 5000
-        add_child(group_named("jobs"), j)
-      end
-      Rusp::SUPERVISED.each_with_index do |sp, i|
-        add_app_child(sp, i, n, beats) if sp.group == "jobs"
-      end
-      w = 0
-      while w < n
-        c = ChildSpec.new("worker.#{w}", Supervision::WORKER, w)
-        # (a worker enforces RUSP_SHUTDOWN_GRACE_MS itself; the kill is the backstop)
-        c.shutdown_ms = @cfg.shutdown_grace_ms + 2000
-        add_child(@web, c)
-        w += 1
-      end
-      all = [ChildSpec.new("", 0, 0)]
-      all.pop
-      @groups.each { |g| g.members.each { |s| all << s } }
-      all.reverse_each { |s| @stop_order << s }
+      roots.each { |nm| make_group(nm, -1, 0, n, parents, first, beats) }
+      @web = group_named("web")
+      @web.strategy = Supervision::ONE_FOR_ONE
     end
 
-    def add_app_child(sp, i, n, beats)
+    # One group (and, inside it, its nested groups): answers its index.
+    def make_group(name, parent, depth, n, parents, first, beats)
+      g = configured_group(name, n)
+      g.index = @groups.size
+      g.parent = parent
+      g.depth = depth
+      @groups << g
+      case name
+      when "system"
+        if Rusp.checkpointer?
+          c = ChildSpec.new("checkpointer", @ckpt_process ? Supervision::CHECKPOINTER : Supervision::TASK, CHECKPOINT_IDX)
+          c.shutdown_ms = 5000
+          add_child(g, c)
+        end
+      when "jobs"
+        if Rusp.jobs_enabled?
+          j = ChildSpec.new("jobs", Supervision::JOBS, JOBS_IDX)
+          j.shutdown_ms = @cfg.shutdown_grace_ms + 5000
+          add_child(g, j)
+        end
+      when "web"
+        w = 0
+        while w < n
+          c = ChildSpec.new("worker.#{w}", Supervision::WORKER, w)
+          # (a worker enforces RUSP_SHUTDOWN_GRACE_MS itself; the kill is the backstop)
+          c.shutdown_ms = @cfg.shutdown_grace_ms + 2000
+          add_child(g, c)
+          w += 1
+        end
+      end
+      # the app's entries, in declaration order: children, nested groups
+      subs = [""]
+      subs.pop
+      parents.each { |k, v| subs << k.to_s if v == name }
+      subs = subs.sort_by { |k| first[k].to_i }
+      si = 0
+      Rusp::SUPERVISED.each_with_index do |sp, i|
+        next unless sp.group == name
+        while si < subs.size && first[subs[si]].to_i < sp.seq
+          add_subgroup(g, subs[si], n, parents, first, beats)
+          si += 1
+        end
+        add_app_child(g, sp, i, n, beats)
+      end
+      while si < subs.size
+        add_subgroup(g, subs[si], n, parents, first, beats)
+        si += 1
+      end
+      g.index
+    end
+
+    def add_subgroup(g, name, n, parents, first, beats)
+      m = ChildSpec.new(name, Supervision::GROUP, -1)
+      m.gi = g.index
+      g.members << m
+      m.sub = make_group(name, g.index, g.depth + 1, n, parents, first, beats)
+    end
+
+    def add_app_child(g, sp, i, n, beats)
       c = ChildSpec.new(sp.name, Supervision::SERVICE, APP_IDX + i)
       c.restart = sp.restart
       c.shutdown_ms = sp.shutdown_ms
@@ -2504,11 +2553,11 @@ module Rusp
       c.beat = i < beats ? i : -1
       c.hub_slot = $rusp_hub_base != 0 ? n + 2 + i : -1
       @heartbeats = true if sp.heartbeat_ms > 0
-      add_child(group_named(sp.group), c)
+      add_child(g, c)
     end
 
     def add_child(g, c)
-      c.gi = @groups.index(g).to_i
+      c.gi = g.index
       g.members << c
       @specs[c.idx] = c
     end
@@ -2517,6 +2566,42 @@ module Rusp
     def group_named(name)
       @groups.each { |g| return g if g.name == name }
       @web
+    end
+
+    # The children of a group and of the groups nested in it, in start order.
+    #: (Rusp::SupervisionGroup) -> Array[Rusp::ChildSpec]
+    def leaves(g)
+      out = [ChildSpec.new("", 0, 0)]
+      out.pop
+      collect_leaves(g, out)
+      out
+    end
+
+    def collect_leaves(g, out)
+      g.members.each do |m|
+        if m.kind == Supervision::GROUP
+          collect_leaves(@groups[m.sub], out)
+        else
+          out << m
+        end
+      end
+    end
+
+    # Every child of the tree, in start order.
+    def all_leaves
+      out = [ChildSpec.new("", 0, 0)]
+      out.pop
+      @groups.each { |g| collect_leaves(g, out) if g.parent < 0 }
+      out
+    end
+
+    def ancestor_failed?(g)
+      p = g.parent
+      while p >= 0
+        return true if @groups[p].failed
+        p = @groups[p].parent
+      end
+      false
     end
 
     # A group with the defaults (RUSP_MAX_RESTARTS, RUSP_MAX_RESTARTS_WITHIN_S,
@@ -2612,19 +2697,31 @@ module Rusp
       # rest_for_one / one_for_all: the siblings it takes along are stopped
       # (last first, one at a time: tree_tick) and everyone restarts in order.
       s.in_batch = true
-      g.batch_at = now + delay if !g.pending || now + delay > g.batch_at
+      mark_siblings(g, g.members.index(s).to_i, now + delay)
+    end
+
+    # rest_for_one / one_for_all: the members a restart at `pos` takes along
+    # (a nested group with all its children) join the group's batch.
+    def mark_siblings(g, pos, at)
+      g.batch_at = at if !g.pending || at > g.batch_at
       g.pending = true
-      pos = g.members.index(s).to_i
       i = 0
       while i < g.members.size
         m = g.members[i]
-        if m.idx != s.idx && (g.strategy == Supervision::ONE_FOR_ALL || i > pos) && m.kind != Supervision::TASK
-          if m.pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
-            m.in_batch = true
+        if i != pos && (g.strategy == Supervision::ONE_FOR_ALL || i > pos)
+          if m.kind == Supervision::GROUP
+            leaves(@groups[m.sub]).each { |l| batch_join(l) }
+          else
+            batch_join(m)
           end
         end
         i += 1
       end
+    end
+
+    def batch_join(m)
+      return if m.kind == Supervision::TASK
+      m.in_batch = true if m.pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
     end
 
     # Past its restart intensity: the group's stopped children stay down
@@ -2635,7 +2732,7 @@ module Rusp
       g.retry_at = now + g.cooldown_ms
       g.reason = "#{g.restart_log.size} restarts within #{g.within_ms / 1000}s (limit #{g.max_restarts}); last: #{last}"
       g.pending = false
-      g.members.each do |m|
+      leaves(g).each do |m|
         if m.pid == 0 && (m.state == Supervision::S_BACKOFF || m.state == Supervision::S_WAITING)
           m.state = Supervision::S_HELD
         end
@@ -2649,6 +2746,19 @@ module Rusp
                        { "group" => g.name, "reason" => g.reason })
       end
       @dirty = true
+      # To its parent a nested group is one member: its failure is one
+      # restart there, and the parent's strategy takes its siblings along.
+      return if g.parent < 0
+      p = @groups[g.parent]
+      return if p.failed
+      p.restart_log << now
+      if p.recent(now) > p.max_restarts
+        fail_group(p, "group #{g.name} failed", now)
+      elsif p.strategy != Supervision::ONE_FOR_ONE
+        pos = 0
+        p.members.each_with_index { |m, i| pos = i if m.kind == Supervision::GROUP && m.sub == g.index }
+        mark_siblings(p, pos, g.retry_at)
+      end
     end
 
     # The cool-down is over: a fresh count, and the held children start
@@ -2656,14 +2766,27 @@ module Rusp
     def retry_group(g, now)
       g.failed = false
       g.restart_log.clear
+      sub = [g]
+      i = 0
+      while i < sub.size
+        sub[i].members.each { |m| sub << @groups[m.sub] if m.kind == Supervision::GROUP }
+        i += 1
+      end
+      sub.each do |x|
+        next if x.index == g.index
+        x.failed = false
+        x.restart_log.clear
+        x.reason = ""
+      end
+      mine = leaves(g)
       held = 0
-      g.members.each { |m| held += 1 if m.state == Supervision::S_HELD }
+      mine.each { |m| held += 1 if m.state == Supervision::S_HELD }
       Logging.write(Logging::WARN, "supervision: group #{g.name}: cool-down over; restarting #{held} held child(ren)")
       if $rusp_telemetry
         Telemetry.emit("rusp.supervisor.group_retry", { "held" => held.to_f }, { "group" => g.name, "reason" => g.reason })
       end
       g.reason = ""
-      g.members.each { |m| start_child(m, now) if m.state == Supervision::S_HELD }
+      mine.each { |m| start_child(m, now) if m.state == Supervision::S_HELD }
       @dirty = true
     end
 
@@ -2696,15 +2819,17 @@ module Rusp
     end
 
     def group_tick(g, now)
+      return if ancestor_failed?(g) # (its retry restarts this subtree too)
       if g.failed
         retry_group(g, now) if now >= g.retry_at
         return
       end
       if g.pending
         # the batch's running members stop one at a time, last first
-        i = g.members.size - 1
+        batch = leaves(g)
+        i = batch.size - 1
         while i >= 0
-          m = g.members[i]
+          m = batch[i]
           if m.in_batch && m.pid != 0
             stop_child(m, Supervision::STOP_STRATEGY, now) if m.state != Supervision::S_STOPPING
             return
@@ -2713,7 +2838,7 @@ module Rusp
         end
         return if now < g.batch_at
         g.pending = false
-        g.members.each do |m|
+        batch.each do |m|
           next unless m.in_batch
           m.in_batch = false
           if m.restart == Supervision::TEMPORARY && m.state == Supervision::S_WAITING
@@ -2725,6 +2850,7 @@ module Rusp
         return
       end
       g.members.each do |m|
+        next if m.kind == Supervision::GROUP
         start_child(m, now) if m.state == Supervision::S_BACKOFF && m.pid == 0 && now >= m.restart_at
       end
     end
@@ -2734,6 +2860,8 @@ module Rusp
     # that outlive their shutdown timeout are killed.
     def begin_shutdown
       @shutdown = true
+      @stop_order.clear
+      all_leaves.reverse_each { |s| @stop_order << s }
       @stop_i = 0
       @step_sent = false
       @specs.each_value do |s|
@@ -2794,24 +2922,33 @@ module Rusp
       failed = 0
       reason = +""
       @groups.each do |g|
-        retry_wall = g.failed ? wall + g.retry_at - now : 0
-        t << "G\t#{g.name}\t#{Supervision::STRATEGIES[g.strategy]}\t#{g.max_restarts}\t#{g.within_ms / 1000}\t#{g.cooldown_ms / 1000}\t" \
-             "#{g.failed ? "failed" : "running"}\t#{g.recent(now)}\t#{retry_wall}\t#{tsv(g.reason)}\n"
-        if g.failed
-          failed += 1
-          reason << "; " unless reason.empty?
-          reason << "group #{g.name} failed: #{g.reason}"
-        end
-        g.members.each do |s|
-          age = s.heartbeat_ms > 0 && s.pid != 0 ? SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) : -1
-          pid = s.kind == Supervision::TASK && s.state == Supervision::S_RUNNING ? me : s.pid
-          t << "C\t#{g.name}\t#{s.id}\t#{Supervision::KINDS[s.kind]}\t#{Supervision::POLICIES[s.restart]}\t#{s.shutdown_ms}\t" \
-               "#{Supervision::STATES[s.state]}\t#{pid}\t#{s.started_wall}\t#{s.restarts}\t#{tsv(s.exit_reason)}\t#{s.exited_wall}\t" \
-               "#{s.heartbeat_ms}\t#{age >= 0 ? wall - age : 0}\n"
-        end
+        next unless g.failed
+        failed += 1
+        reason << "; " unless reason.empty?
+        reason << "group #{g.name} failed: #{g.reason}"
       end
+      @groups.each { |g| publish_group(t, g, now, wall, me) if g.parent < 0 }
       SupervisionNative.rusp_sv_publish($rusp_sv_base, t, t.bytesize, reason, reason.bytesize, failed)
       write_status(t)
+    end
+
+    # A group's record, then its members' in order (nested groups depth first).
+    def publish_group(t, g, now, wall, me)
+      retry_wall = g.failed ? wall + g.retry_at - now : 0
+      parent = g.parent >= 0 ? @groups[g.parent].name : ""
+      t << "G\t#{g.name}\t#{Supervision::STRATEGIES[g.strategy]}\t#{g.max_restarts}\t#{g.within_ms / 1000}\t#{g.cooldown_ms / 1000}\t" \
+           "#{g.failed ? "failed" : "running"}\t#{g.recent(now)}\t#{retry_wall}\t#{tsv(g.reason)}\t#{parent}\t#{g.depth}\n"
+      g.members.each do |s|
+        if s.kind == Supervision::GROUP
+          publish_group(t, @groups[s.sub], now, wall, me)
+          next
+        end
+        age = s.heartbeat_ms > 0 && s.pid != 0 ? SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) : -1
+        pid = s.kind == Supervision::TASK && s.state == Supervision::S_RUNNING ? me : s.pid
+        t << "C\t#{g.name}\t#{s.id}\t#{Supervision::KINDS[s.kind]}\t#{Supervision::POLICIES[s.restart]}\t#{s.shutdown_ms}\t" \
+             "#{Supervision::STATES[s.state]}\t#{pid}\t#{s.started_wall}\t#{s.restarts}\t#{tsv(s.exit_reason)}\t#{s.exited_wall}\t" \
+             "#{s.heartbeat_ms}\t#{age >= 0 ? wall - age : 0}\t#{g.depth}\n"
+      end
     end
 
     def tsv(s)

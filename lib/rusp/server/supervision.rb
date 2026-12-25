@@ -15,6 +15,10 @@
 #               restarted), :rest_for_one (its later siblings are stopped,
 #               last first, and restarted with it, in order: dependents
 #               such as a bridge on top of a connection), :one_for_all
+#   nesting     a group can sit inside another (Rusp.supervision_group
+#               parent:), with its own strategy and intensity; to its
+#               parent it is one member, started and stopped as a unit,
+#               and its failure counts as one restart of the parent
 #   intensity   per group, at most max_restarts restarts within `within`
 #               seconds (default 5 in 10). One more and the group is
 #               marked failed: its stopped children stay down, the master
@@ -60,6 +64,7 @@
 # worker reads the mapping only when /up or the dashboard is asked for.
 $rusp_sv_base = 0 # the shared mapping (0: no supervisor)
 $rusp_sv_beat = -1 # this process's heartbeat slot (app children)
+$rusp_sv_seq = 0 # declaration order of children, steps and nested groups
 
 module Rusp
   module SupervisionNative
@@ -192,6 +197,7 @@ module Rusp
     attr_reader :group #: String
     attr_reader :heartbeat_ms #: Integer
     attr_reader :block
+    attr_reader :seq #: Integer
 
     def initialize(name, restart, shutdown_ms, group, heartbeat_ms, block)
       @name = name
@@ -200,6 +206,8 @@ module Rusp
       @group = group
       @heartbeat_ms = heartbeat_ms
       @block = block
+      $rusp_sv_seq += 1
+      @seq = $rusp_sv_seq
     end
   end
 
@@ -210,14 +218,19 @@ module Rusp
     attr_reader :max_restarts #: Integer
     attr_reader :within_ms #: Integer
     attr_reader :cooldown_ms #: Integer
+    attr_reader :parent #: String
+    attr_reader :seq #: Integer
 
-    #: (String, Integer, Integer, Integer, Integer) -> void
-    def initialize(name, strategy, max_restarts, within_ms, cooldown_ms)
+    #: (String, Integer, Integer, Integer, Integer, String) -> void
+    def initialize(name, strategy, max_restarts, within_ms, cooldown_ms, parent)
       @name = name
       @strategy = strategy
       @max_restarts = max_restarts
       @within_ms = within_ms
       @cooldown_ms = cooldown_ms
+      @parent = parent
+      $rusp_sv_seq += 1
+      @seq = $rusp_sv_seq
     end
   end
 
@@ -243,14 +256,19 @@ module Rusp
   end
 
   # A group's restart strategy and intensity (for the app's groups and the
-  # built-in system and jobs groups; web is always one_for_one).
-  def self.supervision_group(name, strategy: :one_for_one, max_restarts: -1, within: -1, cooldown: -1)
+  # built-in system and jobs groups; web is always one_for_one). parent:
+  # nests it inside another group, at this declaration's place among that
+  # group's children.
+  def self.supervision_group(name, strategy: :one_for_one, max_restarts: -1, within: -1, cooldown: -1, parent: "")
     n = name.to_s
+    pa = parent.to_s
     st = Supervision.strategy(strategy.to_s, n)
     raise Error, "Rusp.supervision_group web: the workers' group is always one_for_one" if n == "web" && st != Supervision::ONE_FOR_ONE
+    raise Error, "Rusp.supervision_group #{n}: the built-in groups (system, jobs, web) are not nested" if !pa.empty? && Supervision::BUILT_IN.include?(n)
+    raise Error, "Rusp.supervision_group #{n}: a group cannot be its own parent" if pa == n
     w = within.to_f < 0 ? -1 : (within.to_f * 1000).to_i
     c = cooldown.to_f < 0 ? -1 : (cooldown.to_f * 1000).to_i
-    GROUP_SETTINGS << GroupSettings.new(n, st, max_restarts.to_i, w, c)
+    GROUP_SETTINGS << GroupSettings.new(n, st, max_restarts.to_i, w, c, pa)
     nil
   end
 
@@ -321,6 +339,7 @@ module Rusp
     attr_accessor :exit_reason #: String
     attr_accessor :exited_wall #: Integer
     attr_accessor :in_batch #: bool
+    attr_accessor :sub #: Integer
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -346,6 +365,7 @@ module Rusp
       @exit_reason = ""
       @exited_wall = 0
       @in_batch = false
+      @sub = -1
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
@@ -371,10 +391,16 @@ module Rusp
     attr_accessor :failures #: Integer
     attr_accessor :pending #: bool
     attr_accessor :batch_at #: Integer
+    attr_accessor :index #: Integer
+    attr_accessor :parent #: Integer
+    attr_accessor :depth #: Integer
 
     #: (String) -> void
     def initialize(name)
       @name = name
+      @index = 0
+      @parent = -1
+      @depth = 0
       @strategy = Supervision::ONE_FOR_ONE
       @max_restarts = Supervision.env_i("RUSP_MAX_RESTARTS", 5)
       @within_ms = Supervision.env_i("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000
@@ -418,7 +444,9 @@ module Rusp
     SERVICE = 2 # an app child (Rusp.supervise)
     TASK = 3 # periodic work inside the master itself (no process)
     CHECKPOINTER = 4 # the WAL checkpointer in its own process
-    KINDS = ["worker", "jobs", "service", "task", "process"]
+    GROUP = 5 # a nested group, one member of its parent
+    KINDS = ["worker", "jobs", "service", "task", "process", "group"]
+    BUILT_IN = ["system", "jobs", "web"]
 
     # states
     S_RUNNING = 0
@@ -521,8 +549,8 @@ module Rusp
 
     # The rows of the tree for display (the dashboard and `bin/<app>
     # supervisor` show the same): one per group, then its children.
-    #   group row: ["group", name, strategy, status, limit, recent, retry in, reason]
-    #   child row: ["child", id, kind, state, pid, uptime, restarts, policy, shutdown, heartbeat, last exit]
+    #   group row: ["group", name, strategy, status, limit, recent, retry in, reason, depth]
+    #   child row: ["child", id, kind, state, pid, uptime, restarts, policy, shutdown, heartbeat, last exit, depth]
     #: (Array[Array[String]], Integer) -> Array[Array[String]]
     def self.rows(recs, now_wall)
       out = [[""]]
@@ -534,7 +562,7 @@ module Rusp
           retry_at = int(r, 8)
           out << ["group", field(r, 1), field(r, 2), failed ? "FAILED" : "running",
                   "#{field(r, 3)} in #{field(r, 4)}s, cool-down #{field(r, 5)}s", field(r, 7),
-                  failed && retry_at > 0 ? span(retry_at - now_wall) : "", field(r, 9)]
+                  failed && retry_at > 0 ? span(retry_at - now_wall) : "", field(r, 9), field(r, 11)]
         when "C"
           pid = int(r, 7)
           started = int(r, 8)
@@ -551,7 +579,7 @@ module Rusp
                end
           out << ["child", field(r, 2), field(r, 3), st, pid > 0 ? pid.to_s : "-",
                   running && started > 0 ? span(now_wall - started) : "-", field(r, 9), field(r, 4),
-                  "#{int(r, 5) / 1000}s", hb, last.empty? ? "-" : last]
+                  "#{int(r, 5) / 1000}s", hb, last.empty? ? "-" : last, field(r, 14)]
         end
       end
       out
@@ -570,9 +598,10 @@ module Rusp
       groups.pop
       rows(recs, now_wall).each do |r|
         if r[0] == "group"
-          table << ["#{r[1]} (#{r[2]}; #{r[4]}): #{r[3]}#{r[3] == "FAILED" ? " (retry in #{r[6]})" : ""}; restarts in window: #{r[5]}#{r[7].empty? ? "" : "; " + r[7]}"]
+          pad = "  " * r[8].to_i
+          table << ["#{pad}#{r[1]} (#{r[2]}; #{r[4]}): #{r[3]}#{r[3] == "FAILED" ? " (retry in #{r[6]})" : ""}; restarts in window: #{r[5]}#{r[7].empty? ? "" : "; " + r[7]}"]
         else
-          table << ["  " + r[1].to_s] + r[2..].to_a
+          table << ["  " * (r[11].to_i + 1) + r[1].to_s] + r[2..10].to_a
         end
       end
       widths = [0] * 10
