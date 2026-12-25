@@ -1517,6 +1517,25 @@ module Facet
     DB.checkpointer_forking
   end
 
+  # A worker is one event loop, and a PostgreSQL/MySQL query blocks it
+  # until the server answers: while it waits, its core would sit idle and
+  # its other connections wait with it. So a server-database app runs
+  # FACET_DB_WORKERS_PER_CORE (default 3) workers per core -- each with
+  # its own connection, as each thread of a Puma worker has -- and the
+  # cores stay busy with the requests of the workers that are not waiting.
+  # (Elastic workers still use only as many as the load needs; the
+  # database's max_connections must allow one connection per worker.)
+  def self.default_workers
+    n = Native.facet_ncpu
+    return n if DB.kind == 0
+    k = (ENV["FACET_DB_WORKERS_PER_CORE"] || "3").to_i
+    k = 1 if k < 1
+    # (at most 60, or one per core beyond that: the workers' shared board
+    # keeps per-worker bits in 64-bit masks)
+    cap = n > 60 ? n : 60
+    n * k > cap ? cap : n * k
+  end
+
   def self.master_tick(now_ms)
     DB.master_checkpoint(now_ms)
   end
