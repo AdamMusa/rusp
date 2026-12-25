@@ -189,12 +189,23 @@ module FrameworkComparisons
     end
   end
 
+  # Files git ignores (generated output such as an app's built public/assets,
+  # copied in from elsewhere) are not the project's text.
+  def self.ignored
+    @ignored ||= begin
+      out = IO.popen(["git", "-C", ROOT, "ls-files", "--others", "--ignored", "--exclude-standard"], err: File::NULL, &:read).to_s
+      out.split("\n").to_h { |l| [l, true] }
+    rescue SystemCallError
+      {}
+    end
+  end
+
   def self.files
     rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
     rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
     rels.sort.uniq.select do |r|
       p = File.join(ROOT, r)
-      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) &&
+      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) && !ignored[r] &&
         r != "test/framework_comparison_allowlist.txt" && r != "script/strip_framework_comparisons.rb" &&
         !File.binread(p, 8192).to_s.include?("\0")
     end
