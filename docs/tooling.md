@@ -243,6 +243,7 @@ its `_id`. Keys a factory does not declare go through
 | `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
 | `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
+| `facet gems:check [--verbose]` | resolves the Gemfile (vendor/gems, then the local RubyGems install) and reports what Spinel cannot compile in each gem; exit 1 when one is refused or missing ([Gems](#gems)) |
 | `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `facet console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
@@ -332,6 +333,144 @@ than the binary, which does not matter at a prompt.
 * On a server: run it from the app's source checkout with the
   production environment's variables (`FACET_ENV=production`,
   `DATABASE_URL`). The release binary itself has no console.
+
+## Gems
+
+An app can have a Gemfile. `facet build` resolves it from gems already on
+the machine and compiles the pure-Ruby ones into the binary with the app.
+Many gems' jobs are built into Facet (the table below), so most apps need
+few or none, and many gems cannot be compiled at all: Spinel compiles
+Ruby ahead of time into C, with no interpreter in the binary.
+
+```ruby
+# Gemfile
+source "https://rubygems.org"
+
+gem "rainbow", "~> 3.1"
+gem "word_wrap"
+gem "my_lib", path: "../my_lib"
+
+group :development, :test do
+  gem "some_test_helper", require: false
+end
+```
+
+```ruby
+# app code: the Gemfile's gems are already required (as Bundler.require
+# does); a gem's other files, or a dependency, by name:
+require "mustermann/sinatra"
+puts Rainbow("ready").green
+```
+
+**Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
+version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
+`>=`, `<`, `<=`, `~>`), `path:`, `require:` (`false`, or the file to
+require), `group:` / `groups:`, `group :a, :b do ... end` and
+`path "dir" do ... end` blocks. `git:`, `github:` and `gemspec` are not
+supported (Facet never fetches; vendor the gem instead). A Gemfile.lock
+next to the Gemfile pins the versions it lists. For `facet build APP.rb`
+the Gemfile is the one beside APP.rb.
+
+**Groups.** A release build (`facet build`) compiles the default and
+`:production` groups; `facet server` (and `facet build --dev`) adds
+`:development`, `facet test` adds `:test`. Gems of other groups are not
+resolved, checked or compiled into the binary.
+
+**Resolution.** Each gem is looked up, newest matching version first, in
+`vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its version read from
+its gemspec), then in the local RubyGems install (`gem env gempath`, or
+`FACET_GEM_PATH=dir1:dir2`; `FACET_GEM_PATH=` with nothing uses
+vendor/gems only): `DIR/specifications/NAME-VERSION.gemspec` and
+`DIR/gems/NAME-VERSION/`. A vendored copy wins over an installed one. The
+gemspec is read with regular expressions, never evaluated: its
+`require_paths`, `extensions` and runtime dependencies, which are
+resolved the same way. Nothing is downloaded: a gem that is not there is
+reported with the command that would install it
+(`gem install NAME -v 'REQ'`), or vendor it under `vendor/gems/`. Gems
+that are Spinel's own libraries (json, set, csv, date, logger, openssl,
+uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
+`packages/`) are not taken from RubyGems: `require` already resolves to
+Spinel's version.
+
+**How a gem reaches the binary.** Each resolved gem's require paths
+(`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
+in Spinel), so a
+`require "rainbow"` in the app resolves at compile time and the gem's
+Ruby is compiled with the app, type-inferred like the app's own code.
+The generated manifest (`build/main.rb`) requires the Gemfile's gems
+(not their dependencies, not `require: false` ones, not Spinel's own
+libraries) right after Facet. The interpreter `facet server` runs gets
+`$LOAD_PATH` lines instead. Facet's own `lib/` still requires no package;
+only app code does.
+
+**The compatibility check.** Before compiling, `facet build` (and `facet
+gems:check`, for every group) reads each gem's Ruby: the gem's entry
+file and the files it reaches by literal `require` / `require_relative` /
+`autoload`, plus the gem files the app requires by name. A gem is
+**refused** (the build stops, with the report) for:
+
+| Refused | Why |
+|---|---|
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API; Facet does not build extensions (Spinel's own packages carry a few, like sqlite3, through its C-extension layer) |
+| `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
+| `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
+| `ObjectSpace` (`each_object`, `count_objects`; `define_finalizer` is fine) | no allocation registry |
+| `TracePoint`, `set_trace_func`, `callcc` | need an interpreter loop |
+| refinements (`using`) | scope-keyed dispatch |
+| `include`/`prepend`/`extend` of an expression (`prepend(Module.new { })`), include on a class held in a variable, `Class.new(variable)` | the class graph is fixed at compile time |
+| `require "objspace"` / `"ripper"` / `"coverage"` | CRuby C libraries Spinel does not have |
+
+and warned about (**check**: it compiles, or not, depending on how it is
+used):
+
+| Check | What happens |
+|---|---|
+| `def method_missing` | dispatched where Spinel knows the receiver's class; a DSL whose calls reach it on receivers it cannot follow raises NoMethodError / NameError |
+| `send` / `public_send` with a computed name | compiles; a name the program never spells raises NoMethodError |
+| `define_method` with a computed name | compiled for a loop over a literal list or a constant table, or a class macro called with literals; refused otherwise |
+| `class_eval` of an interpolated String or heredoc | compiled only when the interpolations are the loop variable of an enclosing `each` over a literal list |
+| `require` of a computed path (`require "x/#{name}"`), `Kernel#load` | only files compiled in can load; others raise LoadError (require the file literally in the app) |
+| `File.read(... __dir__ ...)` | reads a data file beside the gem at run time: works only where the gem is installed |
+| `obj.extend(Mod)` | compiled when Spinel traces the object to one `.new`, or in an `included` hook |
+
+Block forms (`instance_eval { }`, `class_eval do ... end`),
+`instance_variable_get`/`set` and `const_get` with computed names,
+`method_missing` with a known receiver class and `autoload` (an eager
+require) are not reported: Spinel compiles them. The check is a
+heuristic over source lines; Spinel itself has the last word, and its
+refusals name `file:line` in the gem. When the check is wrong, or to see
+what Spinel says, `FACET_GEMS_FORCE=1 facet build` compiles anyway.
+`facet gems:check --verbose` lists every finding (otherwise six of each
+kind per gem).
+
+**Built in instead.** A gem whose job Facet does gets a note (pure Ruby)
+or the alternative with its refusal (C extension):
+
+| Gem | In Facet |
+|---|---|
+| pg, mysql2, trilogy, sqlite3 | database adapters, built in (`config/database.yml`) |
+| bcrypt | `has_secure_password` (Facet's own bcrypt) |
+| puma, falcon, unicorn, rack, rackup, nio4r | the server is bin/<app> (event loop, workers, TLS); middleware is `Facet.use` |
+| json, oj, multi_json | JSON is built in (`render json:`, `to_json`, `JSON.parse`) |
+| redis, redis-client, hiredis | not needed: cache, rate limits, jobs and cable broadcasts use shared memory or the database |
+| sidekiq, resque, good_job, delayed_job, solid_queue | Facet jobs (queues, retries, cron, unique jobs, batches) |
+| devise, warden, rodauth-rails, omniauth* | `facet generate authentication`, `facet generate oauth` |
+| rotp, devise-two-factor, rqrcode, jwt | Facet::TOTP, the QR code service, API tokens |
+| pundit, cancancan, action_policy | `facet generate policy` |
+| image_processing, mini_magick, ruby-vips | image variants (vips/ImageMagick/sips) |
+| aws-sdk-s3 | the S3 service |
+| kaminari, pagy, will_paginate, pg_search, ransack, discard, paranoia | pagination, search, soft deletes |
+| jbuilder, active_model_serializers, blueprinter | Facet::Resource |
+| rack-cors, rack-attack, lograge, dotenv | `Facet.cors`, `rate_limit`, JSON logs, `.env` |
+| factory_bot, capybara, rspec-rails, minitest | test/factories.rb, Facet::SystemTest, `facet test` |
+| flipper, turbo-rails, importmap-rails, propshaft, view_component, i18n | feature flags, Turbo, import maps, assets, components, i18n |
+| nokogiri | no DOM: Facet::RichText.sanitize for HTML, Spinel's REXML for XML |
+| rails, activerecord, actionpack, activesupport, ... | Facet is the framework |
+
+**Tried on this machine** (Spinel 76523c459, each gem required by a
+single-file app, `facet build app.rb`, then `bin/app routes`):
+
+GEMS_RESULTS_TABLE
 
 ## Testing Facet itself
 
