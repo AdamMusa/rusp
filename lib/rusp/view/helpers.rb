@@ -13,9 +13,6 @@
 require_relative "escape"
 
 module Rusp
-  # Set by rusp/view/highlight when the app uses it: highlight(code, :lang).
-  $rusp_code_highlighter = nil
-
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
   ASSET_PATHS = Params.table
   IMMUTABLE_ASSETS = Params.table
@@ -764,8 +761,11 @@ module Rusp
     # highlight("Ruby is fun", "fun") -> "Ruby is <mark>fun</mark>" (case-insensitive, escaped)
     def highlight(text, phrases, highlighter: nil)
       if phrases.is_a?(Symbol) # highlight(code, :ruby): syntax highlighting (rusp/view/highlight)
-        hl = $rusp_code_highlighter
-        return Rusp.raw(hl.nil? ? Rusp.escape_html(text.to_s) : hl.call(text.to_s, phrases.to_s).to_s)
+        if defined?(Rusp::Highlight)
+          return Rusp.raw(Rusp::Highlight.html(text.to_s, phrases.to_s))
+        else
+          return Rusp.raw(Rusp.escape_html(text.to_s))
+        end
       end
       s = Rusp.out(text)
       list = phrases.is_a?(Array) ? phrases.map(&:to_s) : [phrases.to_s]

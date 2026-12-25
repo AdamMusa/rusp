@@ -1441,7 +1441,4 @@ module Rusp
     end
   end
 
-  # <%= highlight(code, :ruby) %> (Controller#highlight in
-  # rusp/view/helpers) calls this when the second argument is a Symbol.
-  $rusp_code_highlighter = ->(code, lang) { Highlight.html(code, lang) }
 end
