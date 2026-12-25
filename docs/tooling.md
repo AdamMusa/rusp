@@ -223,9 +223,9 @@ its `_id`. Keys a factory does not declare go through
 | Command | |
 |---|---|
 | `rusp new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
-| `rusp generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
+| `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
-| `rusp generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `rusp generate mailer Orders confirmation` / `job Restock` | with a test each; the mailer inherits `ApplicationMailer` and renders `app/views/orders_mailer/confirmation.{html,text}.erb`, the job inherits `ApplicationJob` (both base classes written when missing) |
 | `rusp generate resource Product name:string` | model, migration, empty controller, `resources` route |
 | `rusp generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
 | `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/app.rb |
@@ -240,6 +240,7 @@ its `_id`. Keys a factory does not declare go through
 | `rusp test` | above |
 | `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
 | `rusp runner 'puts Note.count'` / `rusp runner script.rb args` | compiles the app's code with the script and runs it once |
+| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit`, `credentials:show` | encrypted secrets, below |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |

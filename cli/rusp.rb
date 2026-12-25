@@ -3443,8 +3443,7 @@ module RuspCLI
       all.each { |n| code << "  when #{n.dump} then #{n}.new\n" }
       code << "  end\nend\n"
     end
-    conn = files.any? { |f| File.read(f).match?(/^\s*class\s+ApplicationConnection\b/) }
-    code << "Rusp.cable_connection { ApplicationConnection.new }\n" if conn
+    code << compat_cable_code(files) # ApplicationConnection / ApplicationCable::Connection (cli/compat.rb)
     code
   end
 
@@ -3928,8 +3927,8 @@ module RuspCLI
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
-    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
-     ruby_files("app/channels", "application_connection.rb") +
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb") + ruby_files("app/mailers", "application_mailer.rb") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
+     compat_channel_files + # application_cable/* first (cli/compat.rb)
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
       if f.start_with?("app/controllers/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
@@ -4088,6 +4087,8 @@ module RuspCLI
       write("app/views/#{plural}/#{a}.html.erb", "<h1>#{camelize(plural)}##{a}</h1>\n<p>Find me in app/views/#{plural}/#{a}.html.erb</p>\n")
       add_route("  get \"/#{plural}/#{a}\", to: \"#{plural}##{a}\"\n")
     end
+    tests = actions.map { |a| "  def test_#{a}\n    get \"/#{plural}/#{a}\"\n    assert_response :success\n  end\n" }.join("\n")
+    write("test/controllers/#{plural}_controller_test.rb", "class #{cls}Test < Rusp::IntegrationTest\n#{tests}end\n")
   end
 
   def self.gen_scaffold(name, fields)
@@ -4197,7 +4198,7 @@ module RuspCLI
     refs = fields.any? { |f| f[1] == "references" || f[1] == "belongs_to" }
     v = fields.reject { |f| f[1] == "references" || f[1] == "boolean" }.first
     form = fields.reject { |f| f[1] == "references" }.map { |f| "#{f[0]}: #{(f[1] == "boolean" ? "1" : sample_value(f, 2)).dump}" }.join(", ")
-    t = +"class #{camelize(plural)}Test < Rusp::IntegrationTest\n"
+    t = +"class #{camelize(plural)}ControllerTest < Rusp::IntegrationTest\n"
     t << "  def test_index\n    get \"/#{plural}\"\n    assert_response :success\n    assert_select_text \"#{camelize(plural)}\"\n  end\n\n"
     t << "  def test_new\n    get \"/#{plural}/new\"\n    assert_response :success\n  end\n"
     unless refs || v.nil?
@@ -4213,15 +4214,40 @@ module RuspCLI
       t << "    assert_redirected_to \"/#{plural}\"\n  end\n"
     end
     t << "end\n"
-    write("test/integration/#{plural}_test.rb", t)
+    write("test/controllers/#{plural}_controller_test.rb", t)
+    write("test/system/#{plural}_test.rb", <<~RUBY)
+      class #{camelize(plural)}Test < Rusp::SystemTest
+        def test_visiting_the_index
+          visit "/#{plural}"
+          assert_selector "h1", text: "#{camelize(plural)}"
+        end
+      end
+    RUBY
   end
 
   def self.gen_channel(name, actions)
     base = underscore(name).delete_suffix("_channel")
     cls = camelize(base) + "Channel"
     acts = actions.map { |a| "\n  def #{a}(data)\n    Rusp.broadcast(stream_name, data)\n  end\n" }.join
+    write_missing("app/channels/application_cable/connection.rb", <<~RUBY)
+      module ApplicationCable
+        class Connection < ActionCable::Connection::Base
+          # identified_by :current_user
+          #
+          # def connect
+          #   self.current_user = User.find_by(id: cookies.signed[:user_id]) || reject_unauthorized_connection
+          # end
+        end
+      end
+    RUBY
+    write_missing("app/channels/application_cable/channel.rb", <<~RUBY)
+      module ApplicationCable
+        class Channel < ActionCable::Channel::Base
+        end
+      end
+    RUBY
     write("app/channels/#{base}_channel.rb", <<~RUBY)
-      class #{cls} < Rusp::Channel
+      class #{cls} < ApplicationCable::Channel
         def subscribed
           stream_from stream_name
         end
@@ -4234,6 +4260,18 @@ module RuspCLI
       end
     RUBY
     add_route("  cable \"/cable\"\n")
+    write("test/channels/#{base}_channel_test.rb", <<~RUBY)
+      class #{cls}Test < Rusp::TestCase
+        def test_is_a_channel
+          assert #{cls}.new.is_a?(ApplicationCable::Channel)
+        end
+      end
+    RUBY
+  end
+
+  # Writes a file the generators share (application_job.rb, ...) once.
+  def self.write_missing(path, content)
+    write(path, content) unless File.exist?(path)
   end
 
   # JSON API resource: model + migration + Api:: controller + routes.
@@ -4407,7 +4445,7 @@ module RuspCLI
       File.read(f).each_line do |line|
         mm = line.match(/^\s*class\s+([A-Z][\w:]*)\s*<\s*([A-Z][\w:]*)/)
         next unless mm
-        sup = mm[2].to_s
+        sup = compat_canonical(mm[2].to_s) # ActiveJob::Base -> Rusp::Job, ... (cli/compat.rb)
         sup = prefix + sup if !prefix.empty? && !sup.include?("::")
         out << [prefix + mm[1].to_s, sup, f]
       end
@@ -5207,12 +5245,20 @@ module RuspCLI
     base = underscore(name).delete_suffix("_mailer")
     cls = camelize(base) + "Mailer"
     acts = actions.empty? ? ["notify"] : actions
+    write_missing("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"noreply@example.com\"\n  layout \"mailer\"\nend\n")
+    write_missing("app/views/layouts/mailer.html.erb", "<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n  </head>\n  <body>\n    <%= yield %>\n  </body>\n</html>\n")
+    write_missing("app/views/layouts/mailer.text.erb", "<%= yield %>\n")
     methods = acts.map do |a|
-      "  def #{a}(to)\n    mail to: to, subject: #{(camelize(base) + " " + a.tr("_", " ")).dump}, body: \"Hello from #{cls}##{a}\"\n  end\n"
+      "  def #{a}(to)\n    @greeting = \"Hi\"\n    mail to: to, subject: #{(camelize(base) + " " + a.tr("_", " ")).dump}\n  end\n"
     end.join("\n")
-    write("app/mailers/#{base}_mailer.rb", "class #{cls} < Rusp::Mailer\n  default from: \"noreply@example.com\"\n\n#{methods}end\n")
+    write("app/mailers/#{base}_mailer.rb", "class #{cls} < ApplicationMailer\n#{methods}end\n")
+    acts.each do |a|
+      write("app/views/#{base}_mailer/#{a}.html.erb", "<h1>#{cls}##{a}</h1>\n\n<p>\n  <%= @greeting %>, find me in app/views/#{base}_mailer/#{a}.html.erb\n</p>\n")
+      write("app/views/#{base}_mailer/#{a}.text.erb", "#{cls}##{a}\n\n<%= @greeting %>, find me in app/views/#{base}_mailer/#{a}.text.erb\n")
+    end
     tests = acts.map do |a|
-      "  def test_#{a}\n    msg = #{cls}.new.#{a}(\"someone@example.com\")\n    assert_equal \"someone@example.com\", msg.to\n" \
+      "  def test_#{a}\n    msg = #{cls}.#{a}(\"someone@example.com\")\n    assert_equal \"someone@example.com\", msg.to\n" \
+        "    assert_includes msg.text_body, \"find me in app/views/#{base}_mailer/#{a}.text.erb\"\n" \
         "    assert_emails(1) { msg.deliver_now }\n  end\n"
     end.join("\n")
     write("test/mailers/#{base}_mailer_test.rb", "class #{cls}Test < Rusp::TestCase\n#{tests}end\n")
@@ -5221,9 +5267,10 @@ module RuspCLI
   def self.gen_job(name)
     base = underscore(name).delete_suffix("_job")
     cls = camelize(base) + "Job"
+    write_missing("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n")
     write("app/jobs/#{base}_job.rb", <<~RUBY)
       # Runs in the job-runner process: #{cls}.perform_later("id" => 1)
-      class #{cls} < Rusp::Job
+      class #{cls} < ApplicationJob
         retry_on attempts: 5
 
         def perform(args)
@@ -5289,7 +5336,9 @@ module RuspCLI
       plural = pluralize(underscore(name))
       remove("app/controllers/#{plural}_controller.rb")
       %w[index show new edit _form].each { |v| remove("app/views/#{plural}/#{v}.html.erb") }
-      remove("test/integration/#{plural}_test.rb")
+      remove("test/controllers/#{plural}_controller_test.rb")
+      remove("test/system/#{plural}_test.rb")
+      remove("test/integration/#{plural}_test.rb") # an app generated before tests moved to test/controllers
       remove_route("  resources :#{plural}\n")
     when "api"
       destroy("model", name, rest)
@@ -5300,14 +5349,17 @@ module RuspCLI
       plural = underscore(name)
       remove("app/controllers/#{plural}_controller.rb")
       Dir.glob("app/views/#{plural}/*.html.erb").each { |f| remove(f) }
+      remove("test/controllers/#{plural}_controller_test.rb")
       src = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
       src.scan(/^  get "\/#{plural}\/\w+", to: "#{plural}#\w+"\n/).each { |l| remove_route(l) }
     when "channel"
       remove("app/channels/#{underscore(name).delete_suffix("_channel")}_channel.rb")
+      remove("test/channels/#{underscore(name).delete_suffix("_channel")}_channel_test.rb")
     when "mailer"
       base = underscore(name).delete_suffix("_mailer")
       remove("app/mailers/#{base}_mailer.rb")
       remove("test/mailers/#{base}_mailer_test.rb")
+      Dir.glob("app/views/#{base}_mailer/*.erb").each { |f| remove(f) }
     when "job"
       base = underscore(name).delete_suffix("_job")
       remove("app/jobs/#{base}_job.rb")
@@ -5486,13 +5538,16 @@ module RuspCLI
     "new" => "rusp new NAME [--api]\n\nCreates an app: app/, config/, db/, public/, test/ (with a sample test),\na Dockerfile and .gitignore. --api makes a JSON backend (token auth, CORS,\nWebSockets, SPA fallback) for a separate JavaScript frontend.",
     "generate" => "rusp generate KIND NAME [args]   (alias: g)\n\n" \
                   "  scaffold NAME field:type...   model, migration, controller, views, route, tests\n" \
+                  "                                (test/models, test/controllers, test/system, test/fixtures)\n" \
                   "  model NAME field:type...      model, migration, model test\n" \
-                  "  controller NAME action...     controller, views, routes\n" \
+                  "  controller NAME action...     controller, views, routes, test/controllers test\n" \
                   "  api NAME field:type...        model, migration, Api:: JSON controller, routes\n" \
-                  "  channel NAME action...        WebSocket channel (actioncable-v1-json)\n" \
+                  "  channel NAME action...        WebSocket channel < ApplicationCable::Channel, test/channels test\n" \
+                  "                                (app/channels/application_cable/* when missing)\n" \
                   "  migration NAME field:type...  AddXToTable / RemoveXFromTable / CreateTable / empty\n" \
-                  "  mailer NAME action...         mailer + test\n" \
-                  "  job NAME                      background job + test\n" \
+                  "  mailer NAME action...         mailer < ApplicationMailer, views, test (application_mailer.rb\n" \
+                  "                                and the mailer layouts when missing)\n" \
+                  "  job NAME                      background job < ApplicationJob + test (application_job.rb when missing)\n" \
                   "  admin [MODEL]                 admin panel resources (app/admin) for every model, or one\n" \
                   "  authentication                users, sessions, sign in/up/out (remember me), email\n" \
                   "                                confirmation, password reset, two-factor (TOTP)\n" \
@@ -5519,6 +5574,8 @@ module RuspCLI
     "db:seed" => "rusp db:seed\n\nRuns db/seeds.rb (after pending migrations).",
     "db:reset" => "rusp db:reset\n\nDeletes the database, applies every migration, runs db/seeds.rb.",
     "db:status" => "rusp db:status\n\nLists migrations, up or down.",
+    "task" => "rusp task NAME [args...]   (also: rusp NAME)\n\nRuns a task of lib/tasks/*.rake (`desc`, `namespace :x do`, `task :name do`,\n`task name: :environment do`, `task name: [:a, :b]`) compiled with the app, as\nrusp runner compiles a script; prerequisites run first, each once. Task\narguments (`task :x, [:arg]`) are not supported: read ENV. rusp tasks (or -T)\nlists them. See docs/migrating.md.",
+    "tasks" => "rusp tasks   (also: rusp -T)\n\nLists the tasks of lib/tasks/*.rake with their descriptions (rusp task NAME runs one).",
     "runner" => "rusp runner 'CODE' | rusp runner SCRIPT.rb [args...]\n\nCompiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. rusp runner 'puts Note.count'.",
     "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database. It runs\n" \
                  "the app's Ruby on Spinel's interpreter, Fluxpinel, as `rusp server` does: build it\n" \
@@ -5809,6 +5866,7 @@ module RuspCLI
         rusp db:migrate | db:rollback [STEP=n]     apply / undo migrations
         rusp db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         rusp runner 'CODE' | SCRIPT.rb             run code against the app
+        rusp tasks | rusp task NAME                 lib/tasks/*.rake: list them, run one (also rusp NAME)
         rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
         rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
@@ -5901,6 +5959,10 @@ module RuspCLI
       credentials_show
     when "gems:check"
       gems_check_command(argv[1..].to_a)
+    when "task"
+      compat_run_task(argv[1..].to_a) # lib/tasks/*.rake (cli/compat.rb)
+    when "tasks", "-T"
+      compat_list_tasks
     when "doctor"
       doctor
     when "integrations"
@@ -5910,6 +5972,7 @@ module RuspCLI
     when "version", "-v", "--version"
       say "Rusp #{RUSP_VERSION} (verified with Spinel #{pinned_spinel[0, 12]})"
     else
+      return compat_run_task(argv) if compat_task?(cmd) # `rusp shop:count` runs lib/tasks' shop:count
       usage
       exit(1) unless cmd.empty?
     end
@@ -5923,6 +5986,7 @@ require_relative "generators"
 require_relative "frontend"
 require_relative "environments"
 require_relative "gems"
+require_relative "compat"
 require_relative "integrations"
 
 RuspCLI.main(ARGV)

@@ -19,6 +19,18 @@ lib/rusp/controller/{api,streaming}.rb  code  /\bmodule ActionController\b/  -- 
 cli/generators.rb  code  /\bActiveModel::EachValidator\b/  -- generated validator subclasses the alias base class
 cli/rusp.rb  code  /ActiveRecord::(\(|"|Base\b|Migration\b)/  -- rusp build recognises and rewrites the alias names in app source
 
+# ---- application-layout alias API (docs/migrating.md; lib/rusp/support/compat.rb, cli/compat.rb)
+**/*  any   /\bRails(::Application|\.(application|env|root|logger))\b(\.\w+[?!]?)*/  -- Rails.application, Rails::Application, Rails.env, Rails.root, Rails.logger: Rusp's alias API for its application object
+**/*  any   /\bActiveJob::Base\b/  -- alias of Rusp::Job (lib/rusp/jobs/jobs.rb)
+**/*  any   /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
+**/*  any   /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
+**/*  any   /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+lib/rusp/support/compat.rb  code  /\bmodule (Rails|ActionCable)\b/  -- the alias modules themselves
+lib/rusp/jobs/jobs.rb  code  /\bmodule ActiveJob\b/  -- the alias module itself
+lib/rusp/mailer/mailer.rb  code  /\bmodule ActionMailer\b/  -- the alias module itself
+lib/rusp/testing/test_case.rb  code  /\bmodule (ActiveSupport|ActionDispatch)\b/  -- the alias modules themselves
+docs/migrating.md  comment  /\bbin\/rails\b/  -- the file name an existing app has, which the page says what to do with
+
 # ---- protocol and data names Rusp speaks
 **/*  any   /\bactioncable-(v1-json|unsupported)\b/  -- the WebSocket subprotocol names Rusp's cable server negotiates
 **/*  any   /\bactiverecord\.(errors|attributes|models)(\.[\w<>]+)*/  -- I18n keys apps' locale files define for model errors and names
