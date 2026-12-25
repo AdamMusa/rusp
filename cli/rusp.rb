@@ -11,7 +11,10 @@
 #   rusp test             # compile and run test/**/*_test.rb
 #   rusp routes | rusp db:migrate | rusp db:rollback | rusp doctor
 #   rusp help COMMAND     # every command
-require_relative "config"
+# RUSP_HOME, SPINEL, RUSP_VERSION, RUSP_CACHE_DIR and RUSP_CLI: cli/config.rb
+# from cli/build.sh in a clone, or `-D` definitions when the rusp gem's
+# launcher (exe/rusp) compiles this command into the per-user cache.
+require_relative "config" unless defined?(RUSP_HOME)
 require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
 require_relative "../lib/rusp/crypto/digest"
 require_relative "../lib/rusp/server/native"
@@ -4841,15 +4844,38 @@ module RuspCLI
     false
   end
 
-  # build/sqlite/librusp_sqlite3.a under RUSP_HOME, compiled from the
-  # vendored amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
-  def self.sqlite_archive
+  # Where Rusp's compiled SQLite lives: build/sqlite of a clone, or
+  # ~/.cache/rusp/<version>/sqlite for the gem (never inside the gem).
+  def self.sqlite_dir
+    File.join(RUSP_CACHE_DIR, "sqlite")
+  end
+
+  # vendor/sqlite/build.sh into sqlite_dir: "" for the static archive,
+  # "shared" for the shared library.
+  def self.build_sqlite(arg)
+    ENV["RUSP_SQLITE_DIR"] = sqlite_dir
     script = File.join(RUSP_HOME, "vendor/sqlite/build.sh")
-    unless system("sh", script)
+    return system("sh", script) ? true : false if arg.empty?
+    system("sh", script, arg) ? true : false
+  end
+
+  # librusp_sqlite3.a in sqlite_dir, compiled from the vendored
+  # amalgamation the first time (vendor/sqlite/build.sh; ~15 s).
+  def self.sqlite_archive
+    unless build_sqlite("")
       $stderr.puts "rusp: could not compile vendor/sqlite (see the error above)"
       return ""
     end
-    File.join(RUSP_HOME, "build/sqlite/librusp_sqlite3.a")
+    File.join(sqlite_dir, "librusp_sqlite3.a")
+  end
+
+  # How to get Spinel at the revision Rusp is verified with.
+  def self.spinel_install_steps
+    rev = pinned_spinel[0, 12]
+    "  Install Spinel (needs git, make and a C compiler):\n" \
+      "    git clone https://github.com/matz/spinel ~/spinel\n" \
+      "    cd ~/spinel && git checkout #{rev.empty? ? "master" : rev} && make deps && make\n" \
+      "  then point Rusp to it: export SPINEL=~/spinel/spinel"
   end
 
   # config/credentials.yml.enc -> build/credentials.rb (the ciphertext is
@@ -5342,7 +5368,8 @@ module RuspCLI
     say "Rusp #{RUSP_VERSION} at #{RUSP_HOME}"
     good = true
     have = File.exist?(SPINEL) ? spinel_revision : ""
-    good &= check(!have.empty?, "spinel", have.empty? ? "#{SPINEL} does not run (set SPINEL when building the CLI)" : "#{SPINEL} (#{have})")
+    good &= check(!have.empty?, "spinel", have.empty? ? "#{SPINEL} does not run" : "#{SPINEL} (#{have})")
+    say spinel_install_steps if have.empty?
     want = pinned_spinel
     if !have.empty? && !spinel_matches?(have, want)
       warn_line("spinel revision", "#{have} is not the verified #{want[0, 12]} (SPINEL_VERSION); builds may fail or differ")
@@ -5350,11 +5377,12 @@ module RuspCLI
       check(true, "spinel revision", "matches SPINEL_VERSION")
     end
     cc = capture(["cc", "--version"]).lines.first.to_s.strip
-    good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found" : cc)
+    good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found (macOS: xcode-select --install; Debian/Ubuntu: sudo apt install build-essential)" : cc)
     sq = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
-    built = File.exist?(File.join(RUSP_HOME, "build/sqlite/librusp_sqlite3.a"))
+    arch = File.join(sqlite_dir, "librusp_sqlite3.a")
+    built = File.exist?(arch)
     good &= check(File.exist?(sq), "SQLite (vendored)",
-                  File.exist?(sq) ? (built ? "build/sqlite/librusp_sqlite3.a" : "compiled on the first database build") : "#{sq} is missing")
+                  File.exist?(sq) ? (built ? arch : "compiled on the first database build, into #{sqlite_dir}") : "#{sq} is missing")
     flux = dev_interpreter
     if flux.empty?
       warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(SPINEL)} && make fluxpinel)")
@@ -5528,7 +5556,7 @@ module RuspCLI
   # leaves the previous version serving.
   def self.dev_server
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
-    cli = File.join(RUSP_HOME, "bin/rusp")
+    cli = RUSP_CLI
     interp = dev_interpreter
     return dev_server_interpreted(cli, interp) unless interp.empty?
     say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
@@ -5577,10 +5605,8 @@ module RuspCLI
   # sees the change. Code that does not boot leaves the previous version
   # serving. `rusp build` still compiles the release binary.
   def self.dev_server_interpreted(cli, interp)
-    unless system("sh", File.join(RUSP_HOME, "vendor/sqlite/build.sh"), "shared")
-      die("could not compile SQLite as a shared library (see above)")
-    end
-    sq = File.join(RUSP_HOME, "build/sqlite")
+    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
+    sq = sqlite_dir
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["RUSP_INTERPRETER"] = interp
@@ -5642,10 +5668,8 @@ module RuspCLI
       i += 1
     end
     ENV["RUSP_ENV"] = env.empty? ? (ENV["RUSP_ENV"] || "development") : env
-    unless system("sh", File.join(RUSP_HOME, "vendor/sqlite/build.sh"), "shared")
-      die("could not compile SQLite as a shared library (see above)")
-    end
-    sq = File.join(RUSP_HOME, "build/sqlite")
+    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
+    sq = sqlite_dir
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["RUSP_INTERPRETER"] = interp
@@ -5660,7 +5684,7 @@ module RuspCLI
     m << "Rusp::Console.start(#{sandbox})\n"
     path = File.join(Dir.pwd, "build/console.rb")
     File.write(path, m)
-    ENV["RUSP_CONSOLE_ARGV"] = ([File.join(RUSP_HOME, "bin/rusp"), "console"] + args).join("\u0001")
+    ENV["RUSP_CONSOLE_ARGV"] = ([RUSP_CLI, "console"] + args).join("\u0001")
     exec(interp, "-r", path, "--irb")
   end
 

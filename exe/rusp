@@ -1,0 +1,164 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# The `rusp` executable of the rusp gem.
+#
+# The rusp command is itself a Spinel program (cli/rusp.rb). This launcher
+# finds Spinel (SPINEL, else `spinel` on PATH), compiles the command with
+# it the first time, and then runs the compiled command for every call.
+# Nothing is written inside the gem: the compiled command and Rusp's
+# compiled SQLite live in the per-user cache,
+#
+#   $RUSP_CACHE_DIR, else $XDG_CACHE_HOME/rusp/<version>, else ~/.cache/rusp/<version>
+#
+# with one compiled command per Spinel build (a rebuilt or different Spinel
+# compiles it again). Delete the directory to start over.
+#
+# `rusp --version` and, when Spinel or the C compiler is missing,
+# `rusp doctor` are answered here without compiling anything.
+
+require "digest"
+require "fileutils"
+
+module RuspLauncher
+  HOME = File.realpath(File.expand_path("..", __dir__))
+  VERSION = File.read(File.join(HOME, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1].to_s
+  PINNED = File.exist?(File.join(HOME, "SPINEL_VERSION")) ? File.read(File.join(HOME, "SPINEL_VERSION")).strip : ""
+
+  def self.cache_dir
+    dir = ENV["RUSP_CACHE_DIR"].to_s
+    return File.expand_path(dir) unless dir.empty?
+    base = ENV["XDG_CACHE_HOME"].to_s
+    base = File.join(Dir.home, ".cache") if base.empty?
+    File.join(base, "rusp", VERSION)
+  end
+
+  def self.executable?(path)
+    File.file?(path) && File.executable?(path)
+  end
+
+  def self.on_path(name)
+    ENV["PATH"].to_s.split(File::PATH_SEPARATOR).each do |dir|
+      f = File.join(dir, name)
+      return f if executable?(f)
+    end
+    nil
+  end
+
+  # [path, problem]: the Spinel to use, or nil and why there is none.
+  def self.spinel
+    s = ENV["SPINEL"].to_s
+    unless s.empty?
+      f = File.expand_path(s)
+      return [f, nil] if executable?(f)
+      return [nil, "SPINEL=#{s} is not an executable file"]
+    end
+    f = on_path("spinel")
+    f ? [f, nil] : [nil, "not found (SPINEL is not set and there is no spinel on PATH)"]
+  end
+
+  def self.cc
+    name = ENV["CC"].to_s.split(" ").first
+    on_path(name.nil? || name.empty? ? "cc" : name)
+  end
+
+  def self.spinel_steps
+    rev = PINNED.empty? ? "master" : PINNED[0, 12]
+    <<~TXT
+      Rusp compiles apps (and this command) with Spinel, the ahead-of-time Ruby
+      compiler. Install it at the revision Rusp #{VERSION} is verified with (needs git,
+      make and a C compiler):
+
+        git clone https://github.com/matz/spinel ~/spinel
+        cd ~/spinel && git checkout #{rev} && make deps && make
+
+      then point Rusp to it (add this line to your shell profile):
+
+        export SPINEL=~/spinel/spinel
+    TXT
+  end
+
+  def self.cc_steps
+    "Install a C compiler: on macOS `xcode-select --install`; on Debian or Ubuntu " \
+      "`sudo apt install build-essential`; elsewhere your system's gcc or clang (or set CC)."
+  end
+
+  def self.indent(text)
+    text.lines.map { |l| l.strip.empty? ? "\n" : "    #{l}" }.join
+  end
+
+  # `rusp doctor` when the native command cannot be built yet.
+  def self.doctor(spinel, problem, compiler)
+    puts "Rusp #{VERSION} at #{HOME}"
+    puts "  ok    ruby: #{RUBY_VERSION} (runs this launcher; apps do not need it)"
+    if spinel
+      puts "  ok    spinel: #{spinel}"
+    else
+      puts "  FAIL  spinel: #{problem}"
+      puts indent(spinel_steps)
+    end
+    if compiler
+      version = IO.popen([compiler, "--version"], err: [:child, :out], &:read).to_s.lines.first.to_s.strip
+      puts "  ok    C compiler: #{version.empty? ? compiler : version}"
+    else
+      puts "  FAIL  C compiler: #{(ENV["CC"].to_s.empty? ? "cc" : ENV["CC"])} not found"
+      puts "    #{cc_steps}"
+    end
+    puts "  ok    cache: #{cache_dir}"
+    puts "\nSome checks failed."
+    exit(1)
+  end
+
+  # The compiled rusp command for this Spinel, compiled now if needed.
+  def self.native(spinel)
+    real = File.realpath(spinel)
+    st = File.stat(real)
+    # The sources too, for a checkout running exe/rusp (an installed gem never changes).
+    sources = Dir.glob(File.join(HOME, "{cli,lib}/**/*.rb")).sort.map { |f| "#{f} #{File.size(f)} #{File.mtime(f).to_i}" }
+    key = Digest::SHA256.hexdigest(([HOME, real, st.size, st.mtime.to_i, VERSION] + sources).join("\0"))[0, 12]
+    dir = File.join(cache_dir, "cli-#{key}")
+    bin = File.join(dir, "rusp")
+    return bin if executable?(bin)
+    FileUtils.mkdir_p(dir)
+    File.open(File.join(dir, "lock"), File::RDWR | File::CREAT, 0o644) do |lock|
+      lock.flock(File::LOCK_EX) # two first runs at once: one compiles, the other waits
+      return bin if executable?(bin)
+      warn "rusp: compiling the rusp command with Spinel (once per Spinel build, about a minute)"
+      warn "      #{spinel} -> #{bin}"
+      tmp = "#{bin}.tmp.#{Process.pid}"
+      argv = [spinel, File.join(HOME, "cli/rusp.rb"), "-o", tmp,
+              "-D", "RUSP_HOME=#{HOME}", "-D", "SPINEL=#{spinel}", "-D", "RUSP_VERSION=#{VERSION}",
+              "-D", "RUSP_CACHE_DIR=#{cache_dir}", "-D", "RUSP_CLI=#{bin}"]
+      unless system(*argv, out: :err) && executable?(tmp)
+        File.delete(tmp) if File.exist?(tmp)
+        warn "rusp: Spinel could not compile the rusp command (see above)."
+        warn "      Rusp #{VERSION} is verified with Spinel #{PINNED[0, 12]}; `#{spinel} -v` shows yours."
+        exit(1)
+      end
+      File.rename(tmp, bin) # a new file: macOS can kill a binary rewritten in place
+    end
+    bin
+  end
+
+  def self.main(argv)
+    cmd = argv[0].to_s
+    if ["--version", "-v", "version"].include?(cmd)
+      puts "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})"
+      return
+    end
+    spinel, problem = self.spinel
+    compiler = cc
+    doctor(spinel, problem, compiler) if cmd == "doctor" && (spinel.nil? || compiler.nil?)
+    if spinel.nil?
+      warn "rusp: Spinel #{problem}.\n\n#{spinel_steps}\nThen run `rusp doctor` to check the toolchain."
+      exit(1)
+    end
+    if compiler.nil?
+      warn "rusp: no C compiler (#{ENV["CC"].to_s.empty? ? "cc" : ENV["CC"]} is not on PATH).\n#{cc_steps}"
+      exit(1)
+    end
+    exec(native(spinel), *argv)
+  end
+end
+
+RuspLauncher.main(ARGV)

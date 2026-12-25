@@ -67,25 +67,30 @@ installation, gems or system libraries are needed there.
 
 ## Getting Started
 
-Rusp needs macOS or Linux, a C compiler, and Spinel:
+Rusp needs macOS or Linux, Ruby (to install the `rusp` command), a C
+compiler, and Spinel. Install Spinel at the revision Rusp is verified with
+(`rusp --version` prints it), and point Rusp to it:
 
 ```sh
-git clone https://github.com/matz/spinel
-(cd spinel && make deps && make)
-
-git clone https://github.com/AdamMusa/rusp
-cd rusp
-SPINEL=$PWD/../spinel/spinel cli/build.sh    # builds the rusp command into bin/rusp
+git clone https://github.com/matz/spinel ~/spinel
+(cd ~/spinel && git checkout 76523c459a8b && make deps && make)
+export SPINEL=~/spinel/spinel    # add this line to your shell profile
 ```
 
-Create and run an application:
+Install Rusp, then create and run an application:
 
 ```sh
+gem install rusp
 rusp new blog
 cd blog
 rusp generate scaffold Post title:string body:text published:boolean
 rusp server       # builds the app and serves it at http://localhost:3000
 ```
+
+The first `rusp` command compiles the `rusp` command itself with Spinel
+(about a minute, once) and caches it in `~/.cache/rusp/<version>`. Your
+applications and their builds stay in their own folders. `rusp doctor`
+checks Spinel, the C compiler and the app.
 
 Build the release executable to deploy:
 
@@ -123,12 +128,21 @@ change between versions.
 ## Contributing
 
 Bug reports and pull requests are welcome on GitHub at
-https://github.com/AdamMusa/rusp. Please run the test suite before sending a
-change:
+https://github.com/AdamMusa/rusp. To work on Rusp itself, build the `rusp`
+command from a clone (with Spinel installed as above) and run the test
+suite before sending a change:
 
 ```sh
-SPINEL=/path/to/spinel test/run_all.sh
+git clone https://github.com/AdamMusa/rusp
+cd rusp
+SPINEL=~/spinel/spinel cli/build.sh      # builds this checkout's rusp command into bin/rusp
+SPINEL=~/spinel/spinel test/run_all.sh
 ```
+
+`bin/rusp` uses the framework in the clone, so put the clone's `bin/` first
+on your `PATH` (or call it by path) to try a change in an app.
+[docs/tooling.md](docs/tooling.md) describes the tests and how the gem is
+built and released.
 
 ## Security Vulnerabilities
 
