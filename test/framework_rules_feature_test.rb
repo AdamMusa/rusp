@@ -14,6 +14,10 @@
 #   FFI); the only C library is the vendored SQLite (ffi_lib in
 #   lib/rusp/record/adapters/sqlite.rb, the one allowed).
 # - cli/: a module method defined twice silently replaces the first.
+# - No framework method outside lib/rusp/record/ named like a query or
+#   collection method (group, sort, values, page, ...): Spinel dispatches an
+#   untyped call over every method of that name, so one Integer `group`
+#   broke `Model.where(...).group(...).count.values.sort` in apps.
 #
 #   ruby test/framework_rules_feature_test.rb
 require "minitest/autorun"
@@ -146,6 +150,139 @@ class FrameworkRulesTest < Minitest::Test
       end
     end
     assert_none dups, "module methods defined twice (the second silently replaces the first)"
+  end
+
+  # ---- method names that collide with query-result methods ----------------
+  # Spinel compiles a call whose receiver it cannot type (a model query
+  # returns a boxed value: Book.where(...)) as a dispatch over every class
+  # that defines a method of that name, and gives the dispatch one C return
+  # type. A framework class whose method shares a name with what app code
+  # calls on query results joins those dispatches: TLS::ServerHello#group (an
+  # Integer) turned Book.where(...).group(:author_id).count into an untyped
+  # value, and the `.values.sort` after it then reached Admin::Query#sort (a
+  # String) and stopped examples/adapters compiling. Outside lib/rusp/record/
+  # (whose relations and records are those methods), a public method or
+  # accessor must not take such a name, unless QUERY_NAME_ALLOWED says why
+  # that one cannot clash.
+  #
+  # The names: Relation's public methods that Array, Hash or Enumerable also
+  # define, the query builders and finders (QUERY_CHAIN, each defined in
+  # lib/rusp/record/), and what app code calls on the Arrays and Hashes
+  # results come back as (QUERY_RESULT, each an Array/Hash/Enumerable method).
+  QUERY_CHAIN = %w[where order group select limit offset joins includes left_joins distinct having
+                   reorder rewhere reselect unscope not or none page per from lock readonly references
+                   only extending merge in_order_of pluck pick ids find_by find_each average
+                   minimum maximum exists? many? sole].freeze
+  QUERY_RESULT = %w[map flat_map sort sort_by values keys group_by uniq compact reverse reject filter
+                    min max min_by max_by sum each_with_object inject reduce partition zip tally
+                    include? dig to_h first last count size].freeze
+
+  # "path:name" (path under lib/rusp/; self.name for a class method) => why a call meant for the query method can never reach it
+  # (or reaching it cannot change the dispatch's type). Grouped by reason.
+  SAME_KIND = "returns what the collection method returns (an Integer size/length/count, a boolean " \
+              "predicate), so a dispatch over both keeps its type"
+  WRAPPER = "a collection wrapper that delegates to an Array or a Relation and returns what they return"
+  HASH_LIKE = "a Hash-like reader (Rails' API) whose results have Hash's kinds; Params#values takes a key, " \
+              "so a call without arguments never reaches it"
+  RAILS_API = "a Rails API name on a receiver apps always hold typed (form builder, tag helper, " \
+              "turbo_stream, a channel's self)"
+  ARITY = "takes arguments the query method does not, or none where the query method needs one, so a " \
+          "call shaped for one never dispatches to the other"
+  CLASS_LEVEL = "a class method (a finder or a DSL declaration read by `rusp build`) called on its own " \
+                "constant, which Spinel types"
+  QUERY_NAME_ALLOWED = {
+    SAME_KIND => %w[cable/cable.rb:size controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
+                    crypto/rsa.rb:size integrations/azure/service.rb:exists? integrations/gcs/service.rb:exists?
+                    integrations/s3/service.rb:exists? integrations/redis/redis.rb:exists? mailer/mailer.rb:empty?
+                    mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?
+                    server/params.rb:empty? server/params.rb:size server/server.rb:size server/server.rb:empty?
+                    server/stream.rb:length storage/image.rb:self.size storage/mirror.rb:exists? storage/storage.rb:exists? storage/storage.rb:self.exists?
+                    view/i18n.rb:self.exists? view/qr_code.rb:size],
+    WRAPPER => %w[storage/storage.rb:count storage/storage.rb:size storage/storage.rb:empty? storage/storage.rb:first
+                  storage/storage.rb:to_a storage/storage.rb:each storage/storage.rb:map
+                  support/notifications.rb:limit support/notifications.rb:find support/notifications.rb:to_a
+                  support/notifications.rb:each support/notifications.rb:first support/notifications.rb:count
+                  support/notifications.rb:size support/notifications.rb:empty? support/notifications.rb:any?],
+    HASH_LIKE => %w[controller/web.rb:to_h controller/web.rb:each crypto/credentials.rb:dig crypto/credentials.rb:keys
+                    crypto/credentials.rb:to_h server/params.rb:each server/params.rb:keys server/params.rb:to_h
+                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each],
+    RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
+                    cable/cable.rb:reject],
+    ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
+                jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
+                cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],
+    CLASS_LEVEL => %w[admin/admin.rb:self.sort admin/admin.rb:self.readonly auth/oauth.rb:self.find
+                      jobs/batch.rb:self.find jobs/chain.rb:self.find jobs/jobs.rb:self.find mailer/mailbox.rb:self.find
+                      storage/storage.rb:self.find]
+  }.freeze
+
+  def self.query_method_names
+    rel = []
+    cls = nil
+    priv = false
+    File.read(File.join(ROOT, "lib/rusp/record/relation.rb"), encoding: "UTF-8").each_line do |l|
+      if (m = l.match(/^  class (\w+)/))
+        cls = m[1]
+        priv = false
+      end
+      priv = true if l.match?(/^    (private|protected)\s*$/)
+      m = l.match(/^    def ([a-z_]\w*[?!]?)/)
+      rel << m[1] if m && cls == "Relation" && !priv
+    end
+    coll = (Array.public_instance_methods(false) | Hash.public_instance_methods(false) |
+            Enumerable.public_instance_methods).map(&:to_s)
+    [rel, coll, ((rel & coll) | QUERY_CHAIN | QUERY_RESULT) - Object.public_instance_methods.map(&:to_s) - ["initialize"]]
+  end
+
+  def test_query_name_lists_are_what_they_claim
+    _rel, coll, = FrameworkRulesTest.query_method_names
+    record = Dir.glob(File.join(ROOT, "lib/rusp/record/**/*.rb")).map { |f| File.read(f, encoding: "UTF-8") }.join
+    assert_none QUERY_CHAIN.reject { |n| record.match?(/def (self\.)?#{Regexp.escape(n)}[\s(;]/) },
+                "QUERY_CHAIN names no query method of lib/rusp/record/ defines"
+    assert_none QUERY_RESULT - coll, "QUERY_RESULT names that are not Array, Hash or Enumerable methods"
+  end
+
+  def test_no_query_method_names_outside_the_record_layer
+    *, names = FrameworkRulesTest.query_method_names
+    set = names.to_h { |n| [n, true] }
+    allowed = {}
+    QUERY_NAME_ALLOWED.each_value { |list| list.each { |e| allowed[e] = true } }
+    hits = []
+    used = {}
+    FrameworkSource.lines.group_by(&:first).each do |path, lines|
+      next if path.start_with?("lib/rusp/record/")
+      short = path.delete_prefix("lib/rusp/")
+      priv = nil # indentation of a bare `private` in force
+      attr_cont = false
+      lines.each do |_p, n, code|
+        ind = code[/\A */].size
+        priv = nil if priv && ind < priv && code.match?(/^\s*(class|module|end)\b/)
+        priv = ind if code.match?(/^\s*(private|protected)\s*$/)
+        priv = nil if priv == ind && code.match?(/^\s*public\s*$/)
+        found = [] # [name, key name] (a class method's key is self.name)
+        if (m = code.match(/^\s*def (self\.)?([a-z_]\w*[?!]?)/))
+          found << [m[2], "#{m[1]}#{m[2]}"] unless priv && ind == priv && !m[1]
+          attr_cont = false
+        elsif (m = code.match(/^\s*attr_(reader|accessor)\s+(.*)/)) || (attr_cont && (m = code.match(/^()\s*(:.*)/)))
+          m[2].scan(/:([a-z_]\w*\??)/).flatten.each { |a| found << [a, a] } unless priv && ind == priv
+          attr_cont = code.rstrip.end_with?(",")
+        else
+          attr_cont = false
+        end
+        found.each do |name, key_name|
+          next unless set[name]
+          key = "#{short}:#{key_name}"
+          if allowed[key]
+            used[key] = true
+          else
+            hits << "#{path}:#{n}: #{name} (#{code.strip[0, 90]})"
+          end
+        end
+      end
+    end
+    assert_none hits, "a public method outside lib/rusp/record/ named like a query or collection method " \
+                      "(rename it, as TLS::ServerHello#named_group; or add it to QUERY_NAME_ALLOWED with the reason)"
+    assert_none allowed.keys.reject { |k| used[k] }, "QUERY_NAME_ALLOWED entries that no longer match a definition"
   end
 end
 

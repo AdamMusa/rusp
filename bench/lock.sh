@@ -14,6 +14,13 @@
 # harnesses (bench/run.rb, bench/ws_run.rb, bench/page_run.rb) refuse to
 # start unless it names the current holder.
 #
+# Waiters are served in arrival order: each takes a ticket in $LOCK.queue
+# (a file named by its arrival time and PID, holding "<pid> <start time>"),
+# and only the oldest live ticket may take the lock. A script that runs
+# several locked steps in a row therefore queues behind everyone who was
+# already waiting, instead of taking the lock again the moment it frees it.
+# Tickets of waiters that died are removed.
+#
 # Environment:
 #   RUSP_BENCH_LOCK_DIR   lock directory (default /tmp/facet-bench.lock)
 #   LOCK_WAIT              seconds to wait for the lock (default 7200; 0 = fail at once)
@@ -23,6 +30,8 @@
 set -u
 LOCK=${RUSP_BENCH_LOCK_DIR:-/tmp/facet-bench.lock}
 WAIT=${LOCK_WAIT:-7200}
+QUEUE="$LOCK.queue"
+TICKET=""
 
 started() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
 
@@ -44,23 +53,52 @@ holder() {
   echo "$pid"
 }
 
+live() { o=$(cat "$1" 2>/dev/null) || return 1; p=${o%% *}; w=${o#* }
+  kill -0 "$p" 2>/dev/null && [ "$(started "$p")" = "$w" ]; }
+
+# The oldest live ticket in the queue (dead ones are removed on the way).
+head_ticket() {
+  for t in $(ls "$QUEUE" 2>/dev/null | sort); do
+    if live "$QUEUE/$t"; then echo "$QUEUE/$t"; return 0; fi
+    rm -f "$QUEUE/$t"
+  done
+  return 1
+}
+
+drop_ticket() { [ -n "$TICKET" ] && rm -f "$TICKET"; TICKET=""; }
+
 acquire() {
   waited=0
-  while ! mkdir "$LOCK" 2>/dev/null; do
-    if h=$(holder); then
-      if [ "$waited" -ge "$WAIT" ]; then
-        echo "lock.sh: benchmark lock held by pid $h ($(cat "$LOCK/cmd" 2>/dev/null)); gave up after ${WAIT}s" >&2
-        exit 75
+  mkdir -p "$QUEUE"
+  TICKET="$QUEUE/$(perl -MTime::HiRes=time -e 'printf "%017.6f", time' 2>/dev/null || date +%s)-$(printf %08d $$)"
+  echo "$$ $(started $$)" > "$TICKET"
+  trap 'drop_ticket; exit 130' INT
+  trap 'drop_ticket; exit 143' TERM
+  trap 'drop_ticket' EXIT
+  while :; do
+    first=$(head_ticket) || first=""
+    if [ "$first" = "$TICKET" ]; then
+      mkdir "$LOCK" 2>/dev/null && break
+      if ! holder >/dev/null; then
+        echo "lock.sh: removing stale lock ($(cat "$LOCK/owner" 2>/dev/null))" >&2
+        # Rename first so two waiters cannot both delete a lock the other just took.
+        mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+        continue
       fi
-      [ $((waited % 60)) -eq 0 ] && echo "lock.sh: waiting for benchmark lock (pid $h: $(cat "$LOCK/cmd" 2>/dev/null))" >&2
-      sleep 2
-      waited=$((waited + 2))
-    else
-      echo "lock.sh: removing stale lock ($(cat "$LOCK/owner" 2>/dev/null))" >&2
-      # Rename first so two waiters cannot both delete a lock the other just took.
-      mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
     fi
+    if [ "$waited" -ge "$((WAIT * 2))" ]; then
+      echo "lock.sh: benchmark lock held by pid $(holder || echo '?') ($(cat "$LOCK/cmd" 2>/dev/null)); gave up after ${WAIT}s" >&2
+      drop_ticket
+      exit 75
+    fi
+    if [ $((waited % 120)) -eq 0 ]; then
+      ahead=$(ls "$QUEUE" 2>/dev/null | sort | awk -v me="$(basename "$TICKET")" '$0 < me' | wc -l | tr -d ' ')
+      echo "lock.sh: waiting for benchmark lock (pid $(holder || echo '?'): $(cat "$LOCK/cmd" 2>/dev/null)); $ahead ahead in the queue" >&2
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
   done
+  drop_ticket
   echo "$$ $(started $$)" > "$LOCK/owner"
   printf '%s\n' "$*" > "$LOCK/cmd"
 }
@@ -83,8 +121,9 @@ case "${1:-}" in
     exit $status
     ;;
   status)
+    n=0; for t in $(ls "$QUEUE" 2>/dev/null | sort); do live "$QUEUE/$t" && n=$((n + 1)); done
     if h=$(holder); then
-      echo "held by pid $h since $(cat "$LOCK/owner" | cut -d' ' -f2-): $(cat "$LOCK/cmd" 2>/dev/null)"
+      echo "held by pid $h since $(cat "$LOCK/owner" | cut -d' ' -f2-): $(cat "$LOCK/cmd" 2>/dev/null); $n waiting in the queue"
     elif [ -d "$LOCK" ]; then
       echo "stale lock: $(cat "$LOCK/owner" 2>/dev/null) (will be taken over)"
     else
