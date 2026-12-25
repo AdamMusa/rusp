@@ -975,7 +975,7 @@ module Rusp
     # TLS 1.2's, `v13` false, a plain list.)
     #: (String, ?bool) -> Array[Rusp::X509::Certificate]
     def self.parse_certificates(m, v13 = true)
-      out = X509::TrustStore.none
+      out = X509::TrustStore.no_certificates
       raise Error, "malformed Certificate message" unless m.bytesize >= 7 && TLS.get24(m, 1) == m.bytesize - 4
       i = 4
       if v13

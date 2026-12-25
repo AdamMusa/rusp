@@ -828,11 +828,10 @@ module Rusp
   # (RemoteBase#run_pipelined). On by default with PostgreSQL
   # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
   # the default 24 workers each has few connections to serve, and the
-  # parked path cost MySQL about 20 us of CPU more per request than the
-  # blocking one (98 against 75 on the room page, load 130-150), which
-  # outweighed what overlapping the waits gained (master 10.4k req/s at
-  # 64 connections, parked 5.9k; PostgreSQL gains: 16.6k -> 18.0k). With one
-  # worker and many connections parking doubles MySQL's rate.
+  # parked path cost MySQL about a quarter more CPU per request than the
+  # blocking one, which outweighed what overlapping the waits gained;
+  # PostgreSQL gains. With one worker and many connections parking doubles
+  # MySQL's rate too (docs/performance-data.md).
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by

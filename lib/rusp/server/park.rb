@@ -34,14 +34,14 @@
 # again on the same timer list.
 #
 # Everything here lives outside EventLoop#process: process makes one
-# test of $rusp_park_on, and a loop that never parks (hello, a SQLite
-# app's GETs) runs exactly as before (see docs/performance-data.md).
+# test of $rusp_park_on, and a loop that never parks (an app without a
+# database, a SQLite app's GETs) runs exactly as before (see docs/performance-data.md).
 #
 # The request's stack is a fiber-backed Enumerator (a generator: `next`
 # runs it until its yielder takes a value), not a Fiber.new. Spinel treats
 # any `Fiber.new` in a program as a place where Ruby may run while a
 # method holds a String's buffer, and then copies every String argument
-# of every FFI call, program-wide (an_ruby_runs_unseen): hello's /json
+# of every FFI call, program-wide (an_ruby_runs_unseen): a minimal JSON response
 # went from 4.1 to 10.3 allocations and 13.1k to 17.0k instructions per
 # request though no request ran on a Fiber. A generator switches only
 # where it is told to (Rusp.park_yield, from Ruby, never inside a C
