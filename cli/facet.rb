@@ -684,7 +684,9 @@ module FacetCLI
         f << "  facet_out_done(h, w);\n  return 0;\n#else\n  (void)dst; (void)st;#{used.map { |u| " (void)inv#{u};" }.join}\n  return -1;\n#endif\n}\n"
         STREAM_ROWS << f
         STREAM_ROW_ARGS << used.size.to_s
-        code << "    if __st.remote? || FacetRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
+        # (a PostgreSQL/MySQL statement's handle names its C result store:
+        # the row's cells are read there as SQLite's are)
+        code << "    if FacetRows.#{fname}(__o, __st.handle#{used.map { |u| ", __inv#{k}_#{u}" }.join}) < 0\n"
         (i...j).each { |x| code << gen[x].to_s }
         code << "    end\n"
       end

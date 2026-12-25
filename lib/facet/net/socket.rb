@@ -151,19 +151,48 @@ module Facet
         sp_ffi_bin_len = facet_dbn_res > 0 ? (int)facet_dbn_res : 0;
         return facet_dbn_buf;
       }
+      /* The same, waiting for input first: right after a query was sent
+         its answer cannot be there yet, and the read that would find
+         nothing is a wasted system call. */
+      const char *facet_dbn_read_bin_wait(long fd, long cap, long timeout_ms) {
+        int w = facet_dbn_wait((int)fd, POLLIN, timeout_ms);
+        if (w <= 0) {
+          facet_dbn_res = w == 0 ? -1 : -2;
+          sp_ffi_bin_len = 0;
+          return facet_dbn_buf;
+        }
+        return facet_dbn_read_bin(fd, cap, timeout_ms);
+      }
       /* What the last facet_dbn_read_bin returned (bytes, 0, -1, -2). */
       long facet_dbn_read_res(void) { return facet_dbn_res; }
 
       long facet_dbn_close(long fd) { return close((int)fd); }
+
+      /* Integers as wire bytes (one String each, :binstr): big-endian
+         (PostgreSQL) when big, else little-endian (MySQL); n bytes. */
+      static char facet_dbn_int_buf[8];
+      const char *facet_dbn_int_bytes(long v, long n, long big) {
+        unsigned long u = (unsigned long)v;
+        if (n < 1) n = 1;
+        if (n > 8) n = 8;
+        for (long i = 0; i < n; i++) {
+          unsigned char c = (unsigned char)((u >> (8 * i)) & 255);
+          facet_dbn_int_buf[big ? n - 1 - i : i] = (char)c;
+        }
+        sp_ffi_bin_len = (int)n;
+        return facet_dbn_int_buf;
+      }
     C
 
     ffi_func :facet_dbn_tcp, [:str, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_unix, [:str, :long], :long, blocking: true
     ffi_func :facet_dbn_read_bin, [:long, :long, :long], :binstr, blocking: true
+    ffi_func :facet_dbn_read_bin_wait, [:long, :long, :long], :binstr, blocking: true
     ffi_func :facet_dbn_read_res, [], :long
     ffi_func :facet_dbn_write, [:long, :str, :long, :long, :long], :long, blocking: true
     ffi_func :facet_dbn_alive, [:long], :long
     ffi_func :facet_dbn_close, [:long], :long
+    ffi_func :facet_dbn_int_bytes, [:long, :long, :long], :binstr
   end
 
   # A blocking, buffered client socket: the transport both adapters share.
@@ -182,6 +211,7 @@ module Facet
       @timeout = timeout_ms
       @in = "".b
       @pos = 0
+      @sent = false # a request went out and nothing has come back since
     end
 
     # host "/path/to/dir-or-socket" (or a path ending in .sock / starting
@@ -237,6 +267,7 @@ module Facet
       raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
       n = s.bytesize
       w = DBNet.facet_dbn_write(@fd, s, 0, n, @timeout)
+      @sent = true
       if w != n
         shut
         raise ConnectionNotEstablished, (w == -1 ? "timed out writing to the database" : "lost the connection to the database (write failed)")
@@ -255,15 +286,16 @@ module Facet
     def fill_to(n)
       while @in.bytesize - @pos < n
         raise ConnectionNotEstablished, "the database connection is closed" if @fd < 0
-        chunk = DBNet.facet_dbn_read_bin(@fd, READ_SIZE, @timeout)
+        chunk = @sent ? DBNet.facet_dbn_read_bin_wait(@fd, READ_SIZE, @timeout) : DBNet.facet_dbn_read_bin(@fd, READ_SIZE, @timeout)
+        @sent = false
         r = DBNet.facet_dbn_read_res
         if r <= 0
           shut
           msg = r == -1 ? "timed out waiting for the database" : "lost the connection to the database"
           raise ConnectionNotEstablished, msg
         end
-        if @pos > 0 && @pos >= @in.bytesize
-          @in = chunk.b
+        if @pos >= @in.bytesize
+          @in = chunk.force_encoding(Encoding::BINARY) # (a fresh String: no copy)
           @pos = 0
         else
           if @pos > 65536
@@ -386,8 +418,10 @@ module Facet
       out
     end
 
+    # (in C: one String, where the byte loop below made one per byte)
     #: (Integer, Integer) -> String
     def self.le(v, n)
+      return DBNet.facet_dbn_int_bytes(v, n, 0) if n <= 8 && v >= -0x8000000000000000 && v <= 0x7fffffffffffffff
       out = "".b
       x = v
       i = 0

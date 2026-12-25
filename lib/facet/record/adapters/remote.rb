@@ -92,6 +92,7 @@ module Facet
       st.reset
       unless @stmts[st.sql].equal?(st)
         forget_statement(st)
+        st.remote_free
       end
       nil
     end
@@ -105,6 +106,7 @@ module Facet
           keep[sql] = s
         else
           forget_statement(s)
+          s.remote_free
         end
       end
       @stmts = keep
@@ -118,7 +120,11 @@ module Facet
     # Forgets every server-side statement (after DDL, or a reconnect).
     #: () -> void
     def clear_statements
-      @stmts.each_value { |s| s.rready = false }
+      # (a busy one is still being read: its store goes when it is released)
+      @stmts.each_value do |s|
+        s.rready = false
+        s.remote_free unless s.busy
+      end
       @stmts = RemoteBase.stmt_table
       nil
     end
