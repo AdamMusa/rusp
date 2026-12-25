@@ -1,9 +1,10 @@
 <header class="site-header">
   <div class="header-inner">
+    <% if @guide %><button class="nav-toggle" type="button" aria-controls="sidebar" aria-expanded="false"><span class="visually-hidden">Show the guides menu</span><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><% end %>
     <a class="wordmark" href="<%= root_path %>" aria-label="Rusp home"><%= render "shared/wordmark" %></a>
     <nav class="header-nav" aria-label="Site">
-      <a href="<%= Guides::REPO %>/tree/master/docs">Docs</a>
-      <a href="<%= Guides::REPO %>#getting-started">Install</a>
+      <a href="<%= guides_path %>"<%= raw(@section == "guides" ? " aria-current=\"page\"" : "") %>>Guides</a>
+      <a href="<%= guide_path("getting-started") %>">Install</a>
       <a href="<%= Guides::REPO %>">GitHub</a>
     </nav>
   </div>

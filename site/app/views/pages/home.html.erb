@@ -5,8 +5,8 @@
       <h1 id="hero-title">Rusp is a Ruby full-stack web framework built on top of Spinel.</h1>
       <p class="lead">You write your application in Ruby: models, controllers, views, background jobs and real-time channels. Your code and the framework become a single native executable.</p>
       <div class="actions">
-        <a class="button button-primary" href="<%= Guides::REPO %>#getting-started">Get started</a>
-        <a class="button" href="<%= Guides::REPO %>/tree/master/docs">Read the docs</a>
+        <a class="button button-primary" href="<%= guide_path("getting-started") %>">Get started</a>
+        <a class="button" href="<%= guides_path %>">Read the guides</a>
         <a class="button button-ghost" href="<%= Guides::REPO %>">View on GitHub</a>
       </div>
     </div>
@@ -69,7 +69,14 @@
         <%= install_step(2) %>
       </li>
     </ol>
-    <p class="more"><a href="<%= Guides::SOURCE_BASE %>README.md#getting-started">The full installation steps</a> · <a href="<%= Guides::SOURCE_BASE %>docs/deploy.md">Deploying a Rusp app</a></p>
+    <p class="more"><a href="<%= guide_path("getting-started") %>">The full installation guide</a> · <a href="<%= guide_path("deploy") %>">Deploying a Rusp app</a></p>
   </section>
 
+  <section class="guide-index" aria-labelledby="guides-title">
+    <div class="section-head">
+      <h2 id="guides-title">Guides</h2>
+      <p>Rendered from the repository's documentation.</p>
+    </div>
+    <%= render "shared/guide_groups" %>
+  </section>
 </main>

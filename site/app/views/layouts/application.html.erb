@@ -8,6 +8,7 @@
   <meta name="description" content="<%= @description || "Rusp is a Ruby full-stack web framework built on top of Spinel." %>">
   <link rel="icon" href="<%= asset_path("favicon.svg") %>" type="image/svg+xml">
   <%= stylesheet_link_tag "site" %>
+  <%= javascript_include_tag "site" %>
 </head>
 <body class="<%= @body_class || "page" %>">
   <a class="skip-link" href="#main">Skip to content</a>
