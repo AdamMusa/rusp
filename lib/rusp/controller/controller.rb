@@ -1,5 +1,10 @@
 module Rusp
   class Error < StandardError; end
+
+  # Rusp.crash!: the process's state is broken. Not a StandardError, so no
+  # request's rescue turns it into a 500: it ends the worker (or the job
+  # runner, or a child), and the supervisor starts a fresh one.
+  class Crash < Exception; end
   class NotFound < Error; end
   class RecordNotFound < NotFound; end
   class BadRequest < Error; end
@@ -608,9 +613,10 @@ module Rusp
           # Served by the event loop: the page is written into its scratch
           # buffer (copied into the output right after, then reused), not a
           # String of its own per request -- a page-sized block of garbage
-          # less for every render, which the allocator would keep.
+          # less for every render, which the allocator would keep; a layout's
+          # inner template goes into its second scratch buffer.
           sc.clear
-          render_template_into(name, layout, sc)
+          render_template_into(name, layout, sc, @request.rusp_view_scratch)
           r.rusp_scratch_body(sc)
         else
           r.body = render_template(name, layout)
@@ -625,19 +631,21 @@ module Rusp
 
     def render_template(name, layout)
       out = +""
-      render_template_into(name, layout, out)
+      render_template_into(name, layout, out, nil)
       out
     end
 
-    # The template (and its layout) appended to `out`.
-    #: (String, untyped, String) -> void
-    def render_template_into(name, layout, out)
+    # The template (and its layout) appended to `out`. With a layout the
+    # template's own output goes into `inner` first (the event loop's view
+    # scratch buffer; nil: a new String).
+    #: (String, untyped, String, String?) -> void
+    def render_template_into(name, layout, out, inner)
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless rusp_view?(name)
       tm = $rusp_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
       @rendering_view = true
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
       if !lname.empty? && rusp_layout?(lname)
-        content = +""
+        content = inner.nil? ? +"" : inner.clear
         rusp_view(name, content)
         rusp_layout(lname, out, content)
       else

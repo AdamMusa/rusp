@@ -21,6 +21,7 @@ of the work most web applications share, such as:
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
 - [Zero-downtime deploys of one file](docs/deploy.md).
+- [Fault tolerance](docs/fault-tolerance.md): a supervision tree that replaces whatever crashes with a fresh process.
 
 Every worker runs a non-blocking event loop, a supervisor replaces any worker
 that crashes, and the server keeps answering while you deploy.

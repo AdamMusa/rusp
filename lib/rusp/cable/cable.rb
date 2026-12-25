@@ -805,11 +805,12 @@ module Rusp
     MAX_BACKLOG = 64 * 1024 * 1024 # queued for one stalled receiver, then dropped
 
     # In the master, before any fork: slots 0..workers-1 are the workers,
-    # `workers` the job runner, `workers + 1` the master itself.
-    #: (Integer) -> void
-    def self.setup(workers)
+    # `workers` the job runner, `workers + 1` the master itself, and one
+    # producer slot per app child (Rusp.supervise) after those.
+    #: (Integer, Integer) -> void
+    def self.setup(workers, children)
       return if workers <= 0
-      base = CableNative.rusp_hub_create(workers + 2, workers, RING)
+      base = CableNative.rusp_hub_create(workers + 2 + children, workers, RING)
       return if base == 0
       rfds = [-1]
       rfds.pop
