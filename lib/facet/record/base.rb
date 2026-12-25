@@ -366,7 +366,7 @@ module Facet
         c = DB.kind > 0 ? nil : conn
         DB.remote if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
-        return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $facet_in_pass && DB.write_queue?
+        return DB.batch_transaction(c, block, slot) if @@depth == 0 && !c.nil? && $facet_in_pass && DB.write_queue?
         if @@depth == 0 && !c.nil? && DB.write_queue?
           # SQLite has one writer at a time. Writers of every worker queue
           # on an advisory lock beside the database (flock: the kernel wakes
@@ -379,7 +379,7 @@ module Facet
           committed = false
           result = nil
           begin
-            result = DB.transaction_body(c, 0, block, false)
+            result = DB.transaction_body(c, 0, block, false, slot)
             committed = true
           ensure
             SQLite.facet_sq_wlock(lock, 0) if locked
@@ -387,7 +387,7 @@ module Facet
           run_commit_callbacks if committed
           return result
         end
-        DB.transaction_body(c, @@depth, block, true)
+        DB.transaction_body(c, @@depth, block, true, slot)
       end
     end
 
@@ -420,7 +420,7 @@ module Facet
       @@batch_open
     end
 
-    def self.batch_transaction(c, block)
+    def self.batch_transaction(c, block, slot)
       unless @@batch_open
         if @@batch_max == 0
           m = ENV["FACET_WRITE_BATCH_MAX"].to_s.to_i
@@ -445,14 +445,17 @@ module Facet
       begin
         result = block.call
       rescue Rollback
+        DB.swap_to(slot) if $facet_multi_db
         @@depth = 0
         DB.batch_undo(c, mark)
         return nil
       rescue StandardError => e
+        DB.swap_to(slot) if $facet_multi_db
         @@depth = 0
         DB.batch_undo(c, mark)
         raise e
       end
+      DB.swap_to(slot) if $facet_multi_db
       @@depth = 0
       DB.exec_on(c, "RELEASE SAVEPOINT facet_batch")
       @@batch_count += 1
@@ -525,7 +528,7 @@ module Facet
       f
     end
 
-    def self.transaction_body(c, depth, block, callbacks)
+    def self.transaction_body(c, depth, block, callbacks, slot)
         if depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
         else
