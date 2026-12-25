@@ -100,15 +100,30 @@ module Rusp
           m.cols = cols
           m.head_cols = head_cols
           m.sql = base
+          m.limit_sqls.clear # (they extend the SQL replaced)
         end
       end
       return base if @limit < 0 && @offset < 0
+      return Relation.with_limits(base, @limit, @offset) unless base.equal?(m.sql)
       # LIMIT and OFFSET stay literals: SQLite runs `LIMIT ? OFFSET ?`
-      # measurably slower (the CRUD index: +60k instructions a request)
+      # measurably slower (the CRUD index: +60k instructions a request);
+      # the texts are kept per limit and offset (a few pages' worth)
+      key = (@limit + 1) * 1_000_003 + @offset + 1
+      have = m.limit_sqls[key]
+      return have if have
+      sql = Relation.with_limits(base, @limit, @offset)
+      ls = m.limit_sqls
+      ls.clear if ls.size >= 64
+      ls[key] = sql
+      sql
+    end
+
+    #: (String, Integer, Integer) -> String
+    def self.with_limits(base, limit, offset)
       sql = base.dup
-      sql << " LIMIT " << @limit.to_s if @limit >= 0
-      sql << DB.no_limit_sql if @limit < 0 && @offset >= 0
-      sql << " OFFSET " << @offset.to_s if @offset >= 0
+      sql << " LIMIT " << limit.to_s if limit >= 0
+      sql << DB.no_limit_sql if limit < 0 && offset >= 0
+      sql << " OFFSET " << offset.to_s if offset >= 0
       sql
     end
 
@@ -194,26 +209,32 @@ module Rusp
       head_cols = sj.head_cols
       out = +"["
       n = 0
+      rd = sj.row_desc
       rusp_stream_each(heads, plan.slots, head_cols) do |st|
         out << "," if n > 0
         n += 1
-        out << "{"
-        first = Record.json_cells_into(out, st, 0, plan)
-        i = 0
-        while i < keys.size
-          out << "," unless first
-          first = false
-          out << keys[i]
-          if st.type(at[i]) == SQLite::NULL
-            out << "null"
-          else
-            out << "{"
-            Record.json_cells_into(out, st, at[i] + 1, plans[i])
-            out << "}"
+        # the row in one call when it can be (else nothing was written)
+        r = rd.empty? ? -1 : st.json_cells_into(out, 0, rd)
+        raise Error, "streamed JSON: the output buffer could not grow" if r == -2
+        if r != 0
+          out << "{"
+          first = Record.json_cells_into(out, st, 0, plan)
+          i = 0
+          while i < keys.size
+            out << "," unless first
+            first = false
+            out << keys[i]
+            if st.type(at[i]) == SQLite::NULL
+              out << "null"
+            else
+              out << "{"
+              Record.json_cells_into(out, st, at[i] + 1, plans[i])
+              out << "}"
+            end
+            i += 1
           end
-          i += 1
+          out << "}"
         end
-        out << "}"
       end
       out << "]"
     end
@@ -224,7 +245,7 @@ module Rusp
   # first call and kept (a few per process, found by comparing the options
   # with copies of those they were made for).
   class StreamJson
-    attr_reader :info, :uses, :heads, :plan, :keys, :plans, :at, :head_cols
+    attr_reader :info, :uses, :heads, :plan, :keys, :plans, :at, :head_cols, :row_desc
 
     # @rbs @heads: Array[Rusp::Association]
     # @rbs @uses: Array[String]
@@ -272,6 +293,44 @@ module Rusp
         pos += l.size
         h += 1
       end
+      @row_desc = StreamJson.row_desc(@plan, @keys, @plans, @at)
+    end
+
+    # The whole row as one C call writes it (rusp_sq_json_cells), or ""
+    # when a cell cannot be (an enum, a key or column past 999).
+    #: (Rusp::JsonPlan, Array[String], Array[Rusp::JsonPlan], Array[Integer]) -> String
+    def self.row_desc(plan, keys, plans, at)
+      d = +""
+      StreamJson.entry(d, "{", 0, "r")
+      return +"" unless StreamJson.cells(d, plan, 0)
+      h = 0
+      while h < keys.size
+        k = keys[h]
+        k = "," + k unless plan.slots.empty? && h == 0
+        StreamJson.entry(d, k, at[h], "o")
+        return +"" unless StreamJson.cells(d, plans[h], at[h] + 1)
+        StreamJson.entry(d, "", 0, "e")
+        h += 1
+      end
+      StreamJson.entry(d, "}", 0, "r")
+      d
+    end
+
+    #: (String, Rusp::JsonPlan, Integer) -> bool
+    def self.cells(d, plan, base)
+      i = 0
+      while i < plan.slots.size
+        return false if plan.enum_at[i]
+        return false unless StreamJson.entry(d, plan.cell_keys[i], base + i, plan.plain_at[i] ? "p" : "b")
+        i += 1
+      end
+      true
+    end
+
+    def self.entry(d, key, col, t)
+      return false if key.bytesize > 999 || col > 999
+      d << JsonPlan.d3(key.bytesize) << key << JsonPlan.d3(col) << t
+      true
     end
 
     def same?(info, only, except, include)
@@ -376,6 +435,12 @@ module Rusp
     # them. Answers whether it wrote nothing.
     #: (String, Rusp::SQLite::Statement, Integer, Rusp::JsonPlan) -> bool
     def self.json_cells_into(out, st, o, plan)
+      desc = plan.cells_desc
+      unless desc.empty?
+        r = st.json_cells_into(out, o, desc)
+        return plan.slots.empty? if r == 0
+        raise Error, "streamed JSON: the output buffer could not grow" if r == -2
+      end
       slots = plan.slots
       ckeys = plan.cell_keys
       plain = plan.plain_at
@@ -407,6 +472,7 @@ module Rusp
   # it out again.
   class StreamMemo
     attr_accessor :uses, :heads, :cols, :head_cols, :sql
+    attr_reader :limit_sqls
 
     # @rbs @uses: Array[String]?
     # @rbs @heads: Array[Rusp::Association]?
@@ -417,6 +483,8 @@ module Rusp
       @cols = nil
       @head_cols = nil
       @sql = ""
+      @limit_sqls = { 0 => "" }
+      @limit_sqls.clear
     end
   end
 
