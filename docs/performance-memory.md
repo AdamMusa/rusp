@@ -406,6 +406,38 @@ The interleaved spawn-to-response probe against Rust, C and Go (`sp2.sh`)
 and the first request after an idle spell with `RUSP_MIN_WORKERS=0`
 (`firstreq.rb`) were queued behind other jobs and did not run in this round.
 
+### 9. Round 3: SQLite without unused APIs; no search-index setup without a searchable model
+
+* `vendor/sqlite/build.sh` adds `SQLITE_OMIT_AUTHORIZATION`, `_COMPLETE`,
+  `_GET_TABLE`, `_TRACE`, `_UTF16`, `_DESERIALIZE`, `_TCL_VARIABLE`,
+  `SQLITE_UNTESTABLE` and `SQLITE_MAX_MMAP_SIZE=0`, plus `_INCRBLOB` in
+  the archive without FTS5 (FTS5 itself uses the blob API). None of them
+  changes the SQL grammar (the grammar-changing `OMIT_*` options need
+  SQLite's canonical sources, not the amalgamation), and Rusp calls none of
+  those APIs. UTF-16 databases can no longer be opened; Rusp creates UTF-8
+  ones. Page app 7,126,056 -> 7,109,480 bytes (-16.6 KB).
+* `RUSP_SEARCH`: when no app file declares a searchable model (the same
+  test that picks SQLite without FTS5), `rusp build` passes
+  `-D RUSP_SEARCH=false`. `Record.ensure_search_indexes!` and
+  `ensure_search_ready` then return at once, and the per-model index
+  setup is not compiled. Page 7,109,480 -> **7,026,904** (-82.6 KB); CRUD
+  7,142,584 -> **7,043,336**.
+
+What is left in the page app's text (5.8 MB, from a link map):
+* SQLite: 0.9 MB.
+* Spinel's runtime cold paths: ~0.6 MB.
+* The app and Rusp: 3.8 MB. Of that:
+  * the record layer: ~1.4 MB, of which ~60 KB per model class are
+    per-subclass copies of class methods (`load_rows_with` and the like);
+  * migrations, the table builder and the `db:` commands: ~250 KB.
+    Every app binary carries them because `bin/<app> db:migrate` (and
+    rollback, seed, schema dump) is a command of the app itself;
+  * polymorphic dispatchers: 223 KB.
+
+Moving the `db:` commands into a separate tasks binary would take
+~250 KB out of every server binary; that is a feature decision, proposed
+rather than done.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
