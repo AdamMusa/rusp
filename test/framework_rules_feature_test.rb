@@ -189,24 +189,21 @@ module FrameworkComparisons
     end
   end
 
-  # Files git ignores (generated output such as an app's built public/assets,
-  # copied in from elsewhere) are not the project's text.
-  def self.ignored
-    @ignored ||= begin
-      out = IO.popen(["git", "-C", ROOT, "ls-files", "--others", "--ignored", "--exclude-standard"], err: File::NULL, &:read).to_s
-      out.split("\n").to_h { |l| [l, true] }
-    rescue SystemCallError
-      {}
-    end
-  end
-
+  # The repository's files (tracked, or new and not ignored): what .gitignore
+  # keeps out -- local tools, build output, benchmark directories that are not
+  # published -- is not checked. Outside a git checkout, every file is.
   def self.files
-    rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
-    rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
+    listed = IO.popen(["git", "-C", ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], err: File::NULL, &:read).to_s.split("\0")
+    if $?.success? && !listed.empty?
+      rels = listed.select { |r| SCAN.any? { |d| r.start_with?("#{d}/") } || (r.match?(%r{\Adocs/[^/]+\.md\z}) && !r.match?(DOCS_EXEMPT)) || r == "README.md" }
+    else
+      rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
+      rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
+    end
     rels.sort.uniq.select do |r|
       p = File.join(ROOT, r)
-      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) && !ignored[r] &&
-        r != "test/framework_comparison_allowlist.txt" && r != "script/strip_framework_comparisons.rb" &&
+      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) &&
+        r != "test/framework_comparison_allowlist.txt" &&
         !File.binread(p, 8192).to_s.include?("\0")
     end
   end

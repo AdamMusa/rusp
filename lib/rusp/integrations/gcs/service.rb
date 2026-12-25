@@ -32,14 +32,15 @@ module Rusp
         GCS.signed_url(key, expires_in, disposition: disposition, content_type: content_type)
       end
 
-      #: (String, Integer, String, String) -> String
-      def put_url(key, expires_in, content_type, checksum_b64)
-        GCS.signed_put_url(key, expires_in, content_type)
+      # (the declared byte_size is signed as x-goog-content-length-range)
+      #: (String, Integer, String, String, Integer) -> String
+      def put_url(key, expires_in, content_type, checksum_b64, byte_size)
+        GCS.signed_put_url(key, expires_in, content_type, byte_size)
       end
 
-      #: (String, String) -> Hash[String, String]
-      def put_headers(content_type, checksum_b64)
-        GCS.put_headers(content_type)
+      #: (String, String, Integer) -> Hash[String, String]
+      def put_headers(content_type, checksum_b64, byte_size)
+        GCS.put_headers(content_type, byte_size)
       end
 
       #: () -> String

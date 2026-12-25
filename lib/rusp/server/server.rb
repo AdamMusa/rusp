@@ -48,7 +48,7 @@ module Rusp
     ENV["RUSP_EXTRA_LISTEN_FDS"] = names
   end
 
-  # Group commit's hooks for the event loop (RUSP_WRITE_BATCH=1); the
+  # Group commit's hooks for the event loop (on unless RUSP_WRITE_BATCH=0); the
   # database layer (rusp/record/base.rb) replaces them. An app without it
   # never opens a batch.
   def self.write_batch_open?
@@ -346,9 +346,10 @@ module Rusp
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
-      # Group commit (RUSP_WRITE_BATCH=1, one loop per process): responses
-      # written while this pass's transaction is open wait here for its COMMIT.
-      @batch = ENV["RUSP_WRITE_BATCH"] == "1" && config.threads <= 1
+      # Group commit (one loop per process; RUSP_WRITE_BATCH=0 turns it
+      # off): responses written while this pass's transaction is open wait
+      # here for its COMMIT.
+      @batch = ENV["RUSP_WRITE_BATCH"] != "0" && config.threads <= 1
       @batch_held = ConnList.new
       @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
       @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
@@ -2285,8 +2286,14 @@ module Rusp
       @on_demand = n > 1 && @cfg.threads == 1 && @cfg.min_workers >= 0 && @cfg.min_workers < n && Elastic.enabled? && !$rusp_el_pinned
       $rusp_on_demand = @on_demand # (workers past min_workers stop when idle)
       first = @on_demand ? [@cfg.min_workers, 1].max : n
+      if $rusp_db_setup != 0 && (!@on_demand || first > 1)
+        # Several workers start at once: the setup runs in a child first.
+        Rusp.boot_database_in_child($rusp_db_setup == 1)
+        $rusp_db_setup = 0
+      end
       first.times { |i| spawn(i) }
       @grown_at = Native.rusp_now_ms
+      Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       spawn(JOBS_IDX) if @jobs_started
       retire_previous_generation
       backoff = {}
@@ -2322,6 +2329,11 @@ module Rusp
           @slot_pid[idx] = 0 if idx != JOBS_IDX && @slot_pid[idx] == pid
           hub_gone(idx, pid)
           next if Rusp.stopping?
+          if idx == 0 && $rusp_db_setup != 0 && !status.signaled? && status.exitstatus == Memory::DB_SETUP_STATUS
+            $rusp_db_setup_failed = true
+            $rusp_stopping = true
+            next
+          end
           # Stopped for being idle (EventLoop#retire_check): the load forks it again.
           next if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RETIRE_STATUS
           if idx != JOBS_IDX && !status.signaled? && status.exitstatus == Memory::RECYCLE_STATUS
@@ -2431,6 +2443,15 @@ module Rusp
           Native.rusp_close(lfd) # the job runner serves no HTTP
           Rusp.run_job_runner
         else
+          if idx == 0 && $rusp_db_setup != 0
+            # (Rusp.run: the database setup, here instead of in a child)
+            begin
+              Rusp.boot_database($rusp_db_setup == 1)
+            rescue => e
+              Rusp.log_error(e, "database setup")
+              exit!(Memory::DB_SETUP_STATUS)
+            end
+          end
           Server.new(app, lfd, cfg).run
         end
         Rusp.child_exiting

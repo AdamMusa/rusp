@@ -152,6 +152,11 @@ module FakeGoogle
         if h["x-goog-if-generation-match"] == "0" && OBJECTS.key?(name)
           return reply(s, 412, "<Error><Code>PreconditionFailed</Code></Error>")
         end
+        range = h["x-goog-content-length-range"].to_s
+        unless range.empty?
+          lo, hi = range.split(",").map(&:to_i)
+          return reply(s, 400, "<Error><Code>EntityTooLarge</Code></Error>") unless body.bytesize.between?(lo, hi)
+        end
         OBJECTS[name] = body
         TYPES[name] = h["content-type"].to_s
         return reply(s, 200)

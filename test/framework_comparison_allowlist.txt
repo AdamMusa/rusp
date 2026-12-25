@@ -41,7 +41,6 @@ test/views_feature_test.rb  code  /Rails Atlas|Ruby on <mark>Rails<\/mark>/  -- 
 test/http_feature_test.rb  code  /\brails\b|from-rails/  -- local variable and password of a bcrypt-format test
 test/api_cable_test.rb  code  /Action Cable heartbeat every 3s/  -- assertion message
 test/database_adapters_test.rb  code  /as in Rails/  -- assertion message
-script/rename_to_rusp.rb  code  /-?phoenix-?|competitor: Phoenix/  -- path patterns of competitor benchmark directories the rename script never touches
 
 # ---- kept outside the test's scope (not scanned; listed here for the record)
 # docs/feature-matrix.md, docs/benchmarks.md, docs/performance-*.md -- comparison and measurement pages, by design
