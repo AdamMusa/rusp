@@ -219,6 +219,17 @@ class SupervisionTest < Minitest::Test
     assert_equal "running", group(dir, "web")[:status]
   end
 
+  def test_a_worker_past_its_memory_cap_is_replaced
+    _pid, dir, port = start("memcap", BASE + 16, "RUSP_WORKER_MAX_MB" => "60")
+    before = [running(dir, "worker.0"), running(dir, "worker.1")]
+    assert_equal "200", get(port, "/hog?mb=120").code, "the request that grew it is answered"
+    wait_for(dir, "the cap noticed") { log(dir).match?(/worker (\d) retiring: \d+ MB, past RUSP_WORKER_MAX_MB=60; a fresh worker replaces it/) }
+    n = log(dir)[/worker (\d) retiring: \d+ MB/, 1]
+    wait_for(dir, "its replacement") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
+    assert_match(/worker #{n} \(pid \d+\) retired \(memory cap\); replacing it/, log(dir))
+    assert_equal "200", get(port, "/pid").code
+  end
+
   def test_restart_policies
     _pid, dir, = start("policy", BASE + 1, "SV_SET" => "policy")
     keeper = running(dir, "keeper")

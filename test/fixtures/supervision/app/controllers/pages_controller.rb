@@ -46,6 +46,12 @@ class PagesController < ApplicationController
     raise ArgumentError, "boom"
   end
 
+  # Holds `mb` megabytes in this worker.
+  def hog
+    $sv_hog = "x" * (params[:mb].to_s.to_i * 1024 * 1024)
+    render plain: $sv_hog.bytesize.to_s
+  end
+
   def items
     render plain: Item.count.to_s
   end

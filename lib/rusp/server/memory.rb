@@ -143,6 +143,8 @@ module Rusp
     # ...and one retired for its error budget (RUSP_WORKER_ERROR_BUDGET:
     # assumed poisoned); replaced at once, not counted as a crash.
     POISONED_STATUS = 71
+    # ...and one past its hard memory cap (RUSP_WORKER_MAX_MB), busy or not.
+    MEMCAP_STATUS = 72
 
     # Load (permille of a core, elastic.rb) of an accepting worker past
     # which the supervisor keeps a spare worker started (on-demand workers).

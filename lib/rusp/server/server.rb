@@ -345,6 +345,10 @@ module Rusp
       @err_window = config.env_i("RUSP_WORKER_ERROR_WINDOW_S", 10) * 1000
       @err_base = 0
       @err_until = 0
+      # The hard memory cap (RUSP_WORKER_MAX_MB, 0: none): a worker whose
+      # footprint passes it, busy or not, finishes its in-flight requests and
+      # is replaced (recycling, above, covers idle workers that grew).
+      @max_kb = @sv_slot >= 0 ? config.env_i("RUSP_WORKER_MAX_MB", 0) * 1024 : 0
       @next_tick = 0
       @next_sweep = 0
       # Housekeeping walks a slice of the connection table per tick, so
@@ -1115,6 +1119,7 @@ module Rusp
           Native.rusp_malloc_release
         end
         budget_check(now) if @err_budget > 0 && @accepting
+        memory_cap_check(now) if @max_kb > 0 && @accepting
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
@@ -1252,6 +1257,12 @@ module Rusp
       return if n <= @err_budget
       replace_self(now, Memory::POISONED_STATUS,
                    "#{n} errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
+    end
+
+    def memory_cap_check(now)
+      kb = Memory.footprint_kb
+      return if kb <= @max_kb
+      replace_self(now, Memory::MEMCAP_STATUS, "#{kb / 1024} MB, past RUSP_WORKER_MAX_MB=#{@max_kb / 1024}")
     end
 
     # Retires this worker to be replaced by a fresh fork: it stops accepting,
@@ -2550,10 +2561,11 @@ module Rusp
               spawn(idx) # it gave its memory back (Config#recycle_mb); nothing failed
               next
             end
-            if status.exitstatus == Memory::POISONED_STATUS
-              # past its error budget: replaced at once, not a crash
-              s.exit_reason = "retired: error budget"
-              Rusp.log("#{s.log_name} (pid #{pid}) retired (error budget); replacing it")
+            if status.exitstatus == Memory::POISONED_STATUS || status.exitstatus == Memory::MEMCAP_STATUS
+              # past its error budget or its memory cap: replaced at once, not a crash
+              what = status.exitstatus == Memory::POISONED_STATUS ? "error budget" : "memory cap"
+              s.exit_reason = "retired: #{what}"
+              Rusp.log("#{s.log_name} (pid #{pid}) retired (#{what}); replacing it")
               spawn(idx)
               next
             end

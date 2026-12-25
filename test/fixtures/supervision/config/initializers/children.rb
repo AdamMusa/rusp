@@ -1,6 +1,7 @@
 # App children for the supervision test, by SV_SET (a comma-separated list).
 # Each logs what it does; flag files in SV_DIR steer them.
 SV_SET = ENV["SV_SET"].to_s.split(",")
+$sv_hog = "" # (PagesController#hog)
 SV_DIR = ENV["SV_DIR"].to_s
 
 def sv_flag?(name)
