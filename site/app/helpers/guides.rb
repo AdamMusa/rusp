@@ -80,7 +80,7 @@ module Guides
               ["coming-from-rails.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
               "Install Spinel and the rusp command, create an app, build it.",
-              ["README.md#Getting Started"]),
+              ["installation.md"]),
     Guide.new("tooling", "Tests and the CLI", "Getting started",
               "rusp test, generators, builds, the console, credentials and logging.",
               ["tooling.md"]),
