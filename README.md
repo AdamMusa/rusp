@@ -2,11 +2,12 @@
 
 ## About Rusp
 
-Rusp is a full-stack web framework for Ruby. You write your application in
-Ruby (models, controllers, views, background jobs and real-time channels) and
-Rusp compiles it, together with the framework, into a single native
-executable using [Spinel](https://github.com/matz/spinel), the ahead-of-time
-Ruby compiler.
+Rusp is a full-stack web framework for Ruby, built on top of
+[Spinel](https://github.com/matz/spinel), the ahead-of-time Ruby compiler.
+Rusp is designed from the ground up for Spinel's compilation model: you
+write your application in Ruby (models, controllers, views, background jobs
+and real-time channels), and your code and the framework become a single
+native executable.
 
 Rusp includes everything needed to build a database-backed web application:
 
