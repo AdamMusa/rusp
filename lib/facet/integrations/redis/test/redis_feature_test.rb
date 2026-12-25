@@ -76,6 +76,9 @@ def stop(pid)
   PIDS.delete(pid)
 end
 
+# When the setup below raises, Minitest never runs its hooks: stop what was
+# started. (This runs before Minitest's own at_exit, so only on an error.)
+at_exit { PIDS.dup.each { |p| stop(p) } if $! }
 Minitest.after_run do
   PIDS.dup.each { |p| stop(p) }
   FileUtils.rm_rf(DIR)
@@ -205,6 +208,7 @@ end
 
 def client(mode, url, env = {})
   out = IO.popen(env, [CLIENT, mode, url], err: [:child, :out], &:read)
+  warn "client #{mode} #{url}: #{out[0, 600]}" if ENV["FACET_TEST_DEBUG"]
   out.lines.each_with_object({}) do |l, h|
     k, v = l.chomp.split("=", 2)
     next if v.nil?
