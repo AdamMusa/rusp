@@ -239,8 +239,12 @@ module FacetCLI
       if File.file?(idx)
         mkdir_p("build/frontend")
         html = frontend_dev_index(File.read(idx), devserver + base.delete_suffix("/"), File.read(File.join(dir, "package.json")).include?("@vitejs/plugin-react"))
-        File.write("build/frontend/dev-index.html", html)
-        out << [base + "index.html", "build/frontend/dev-index.html", "", "no-cache"]
+        # (named by its content: an embedded blob's compiled C is cached by
+        # its path, so a changed file needs a new name to be seen)
+        Dir.glob("build/frontend/dev-index*.html").each { |f| File.delete(f) }
+        dev_index = "build/frontend/dev-index-#{Facet::Digest::SHA256.hexdigest(html)[0, 12]}.html"
+        File.write(dev_index, html)
+        out << [base + "index.html", dev_index, "", "no-cache"]
       end
       File.write("build/vite.rb", code)
       say "    frontend  #{dir}/ served by Vite's dev server at #{devserver}"

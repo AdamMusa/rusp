@@ -49,6 +49,7 @@ WORK = Dir.mktmpdir("facet-frontend")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 if SKIP_REASON.nil?
+  FileUtils.rm_f(File.join(SPA, "build/frontend/stamp")) # run Vite even if an earlier build did
   out, st = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }, FACET, "build", chdir: SPA)
   raise "facet build of examples/spa failed:\n#{out}" unless st.success?
   BUILD_OUTPUT = out
@@ -270,24 +271,25 @@ class FrontendTest < Minitest::Test
         end
         sleep 0.5
       end
-      refute_nil html, File.read(log)
+      refute_nil html, File.read(log, encoding: "UTF-8")
       assert_match %(<script src="http://localhost:#{vite_port}/vite/@vite/client" type="module"></script>), html
       assert_match %(src="http://localhost:#{vite_port}/vite/src/inertia.jsx"), html
       assert_match "@react-refresh", html
       assert_match "&quot;version&quot;:&quot;dev&quot;", html
-      client = Net::HTTP.get_response(URI("http://127.0.0.1:#{vite_port}/vite/@vite/client"))
+      # (Vite listens on "localhost", which Node may bind to ::1 only)
+      client = Net::HTTP.get_response(URI("http://localhost:#{vite_port}/vite/@vite/client"))
       assert_equal "200", client.code
       spa = Net::HTTP.get_response(URI("http://127.0.0.1:#{app_port}/app/todos"), { "Accept" => "text/html" }) rescue nil
       spa ||= Net::HTTP.start("127.0.0.1", app_port) { |h| h.get("/app/todos", { "Accept" => "text/html" }) }
       assert_match %(src="http://localhost:#{vite_port}/vite/src/spa/main.jsx"), spa.body
-      vite_pid = File.read(log)[/Vite dev server at \S+ \(pid (\d+)\)/, 1].to_i
+      vite_pid = File.read(log, encoding: "UTF-8")[/Vite dev server at \S+ \(pid (\d+)\)/, 1].to_i
       assert_operator vite_pid, :>, 0
       Process.kill("INT", pid) # what Ctrl-C sends (to the terminal's group; here, to facet itself)
       Process.wait(pid)
       sleep 0.5
       assert_raises(Errno::ESRCH) { Process.kill(0, -vite_pid) } # Vite and its children: gone
       refute((Net::HTTP.get_response(URI("http://127.0.0.1:#{app_port}/up")) rescue nil), "the app stopped")
-      assert_match "stopping  the app and the frontend's dev server", File.read(log)
+      assert_match "stopping  the app and the frontend's dev server", File.read(log, encoding: "UTF-8")
     ensure
       begin
         Process.kill("TERM", -pid)

@@ -56,6 +56,11 @@ $ facet generate scaffold Post title:string body:text published:boolean
 $ facet server          # builds bin/blog (one ~6 MB executable) and runs it
 ```
 
+React, Vue or Svelte pages through Vite and Inertia (`render inertia:
+"Dashboard", props: {...}`), built once by `facet build` and embedded in the
+same binary, with Vite's dev server and HMR under `facet server`
+(`examples/spa`, docs/views-and-frontend.md#javascript-frameworks).
+
 Or as the backend of any JavaScript frontend (React, Vue, Svelte, mobile),
 Laravel-style:
 
@@ -422,7 +427,8 @@ yet:
   WebSocket compression (permessage-deflate); the outbound TLS client is
   TLS 1.3 only (X25519, AES-GCM; no resumption, no revocation checks)
 * Streaming large request bodies to disk (only multipart file parts go to
-  temp files); JS bundling (import maps instead, as Rails 8)
+  temp files); JS bundling itself (Facet runs your Vite build once at
+  `facet build` and embeds the output; Inertia SSR is not supported)
 * Memory: idle and under-load RSS (see the benchmarks), and p99 latency
   from connections spreading unevenly over workers on macOS
 
@@ -469,7 +475,7 @@ lib/facet/
   support/                JSON, core extensions, logging, events, notifications, cache store
   assets/                 the dashboard's and admin's CSS/JS, Turbo
 cli/                      the facet command
-examples/                 hello (benchmark), blog, notes, chat, ops, shop, page, parity, adapters, ...
+examples/                 hello (benchmark), blog, notes, chat, ops, shop, page, parity, adapters, spa (React + Vite + Inertia), ...
 bench/                    load generators, C/Go/Rust/Bun/Phoenix baselines, runners, results
 test/                     the framework's own test suites (black-box)
 vendor/sqlite/            the SQLite amalgamation

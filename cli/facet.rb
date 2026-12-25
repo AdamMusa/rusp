@@ -4755,7 +4755,7 @@ module FacetCLI
       <head><meta charset="utf-8"><title>#{camelize(name)}</title></head>
       <body>
         <h1>#{camelize(name)}</h1>
-        <p>Replace public/ with your frontend's build output (Vite: <code>vite build --outDir ../#{name}/public</code>).
+        <p>Put your frontend in <code>frontend/</code> (a package.json with a Vite config): <code>facet build</code> builds it once and embeds it, <code>facet server</code> runs its dev server.
         Unknown paths fall back to this file, so client-side routing works.</p>
       </body>
       </html>
