@@ -1,4 +1,4 @@
-# The cache store registry (Rails' config.cache_store). The per-process
+# The cache store registry (Rusp.cache_store). The per-process
 # memory store is built in (Rusp::CACHE, controller/web.rb); shared stores
 # subclass Rusp::CacheStore and register an instance by name at load time:
 #

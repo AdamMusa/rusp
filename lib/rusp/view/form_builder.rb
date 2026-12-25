@@ -72,7 +72,7 @@ module Rusp
     def time_field(attr, **o);           input("time", attr, o); end
     # <%= f.file_field :avatar %> / <%= f.file_field :photos, multiple: true, accept: "image/*" %>
     # (the form needs `multipart: true`). A file input carries no value.
-    # The rich-text editor (Action Text's rich_text_area): a toolbar and a
+    # The rich-text editor (rich_text_area): a toolbar and a
     # contenteditable area (rusp-rich-text.js) that keep a hidden field
     # with the HTML; without JavaScript, a plain textarea of the HTML.
     def rich_text_area(attr, placeholder: nil)

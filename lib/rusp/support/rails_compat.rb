@@ -1,22 +1,23 @@
-# Rusp::RailsCompat -- the token formats of a Rails app, so Rusp can take over
-# a Rails app's database and keep its users signed in:
+# Rusp::RailsCompat -- token formats compatible with applications that use
+# these formats, so Rusp can take over such an application's database and
+# keep its users signed in:
 #
 #   # config/app.rb
-#   Rusp::RailsCompat.enable!("campfire")   # GlobalID app name (Rails: the app module, underscored)
+#   Rusp::RailsCompat.enable!("campfire")   # GlobalID app name (the app's module name, underscored)
 #
-# With it on, under the same SECRET_KEY_BASE as the Rails app:
+# With it on, under the same SECRET_KEY_BASE as the other application:
 #
-#   * cookies.signed[...] reads and writes Rails' signed cookies
-#     (ActiveSupport::MessageVerifier, HMAC-SHA1, the "cookie.<name>" purpose
-#     and expiry in the `_rails` envelope);
-#   * record.signed_id / Model.find_signed are Active Record's signed ids
+#   * cookies.signed[...] reads and writes signed cookies in that format
+#     (a signed message, base64(JSON)--hex HMAC-SHA1, the "cookie.<name>"
+#     purpose and expiry in the `_rails` envelope);
+#   * record.signed_id / Model.find_signed are signed ids in that format
 #     (HMAC-SHA256, purpose "<model>/<purpose>");
 #   * record.to_gid_param / to_sgid / Rusp::RailsCompat.locate_sgid are GlobalID's
-#     (Action Text attachments and mentions carry them);
-#   * turbo_stream_from names records by GlobalID and signs stream names as
-#     turbo-rails does (Turbo::StreamsChannel accepts Rails-signed names).
+#     (rich-text attachments and mentions carry them);
+#   * turbo_stream_from names records by GlobalID and signs stream names in
+#     the format Turbo::StreamsChannel verifies (JSON, base64, HMAC-SHA256).
 #
-# Keys are derived as Rails' key generator does: PBKDF2-HMAC-SHA256 of
+# Keys are derived per salt: PBKDF2-HMAC-SHA256 of
 # SECRET_KEY_BASE, 1000 iterations, 64 bytes, per salt (cached per process).
 # Expiry times are compared as their ISO 8601 UTC text, which sorts as time does.
 require_relative "../crypto/base64"
@@ -45,7 +46,7 @@ module Rusp
 
     # ---- keys ------------------------------------------------------------------------------
 
-    # Rails' key generator: PBKDF2-HMAC-SHA256(secret, salt, 1000, 64 bytes).
+    # The key for a salt: PBKDF2-HMAC-SHA256(secret, salt, 1000, 64 bytes).
     #: (String) -> String
     def self.key(salt)
       secret = Rusp.secret
@@ -103,7 +104,7 @@ module Rusp
       nil
     end
 
-    # The `_rails` envelope around a JSON value (Rails 7.1+ metadata).
+    # The `_rails` envelope around a JSON value (message, purpose, expiry).
     #: (String, String, String) -> String
     def self.envelope(data_json, purpose, exp)
       return data_json if purpose.empty? && exp.empty?
@@ -161,7 +162,7 @@ module Rusp
 
     # ---- times -----------------------------------------------------------------------------
 
-    # "2046-12-24T09:17:37.000Z": Rails' expiry text.
+    # "2046-12-24T09:17:37.000Z": the envelope's expiry text.
     #: (Integer) -> String
     def self.iso(epoch)
       Time.at(epoch).utc.strftime("%Y-%m-%dT%H:%M:%S") + ".000Z"
@@ -174,7 +175,7 @@ module Rusp
 
     # ---- signed cookies (cookies.signed) -----------------------------------------------------
 
-    # A signed cookie as Rails writes it: the value as JSON, base64'd into the
+    # A signed cookie: the value as JSON, base64'd into the
     # envelope's message, purpose "cookie.<name>", HMAC-SHA1.
     #: (String, String, Integer) -> String
     def self.sign_cookie(name, value, expires_in)
@@ -201,7 +202,7 @@ module Rusp
       v.to_s
     end
 
-    # ---- Active Record signed ids ------------------------------------------------------------
+    # ---- record signed ids -------------------------------------------------------------------
 
     # "User", "avatar" -> "user/avatar"
     #: (String, String) -> String
@@ -281,7 +282,7 @@ module Rusp
 
     # ---- Turbo stream names -----------------------------------------------------------------
 
-    # turbo-rails' signed stream name: the name as JSON, base64, HMAC-SHA256.
+    # A signed Turbo stream name: the name as JSON, base64, HMAC-SHA256.
     #: (String) -> String
     def self.sign_stream(name)
       payload = Base64.strict_encode64(JSON.generate(name))

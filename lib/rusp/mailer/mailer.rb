@@ -30,7 +30,7 @@
 # "file" (tmp/mails/*.eml), "test" (Rusp::DELIVERIES) or "smtp"
 # (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD; AUTH PLAIN), over
 # Rusp's own sockets (rusp/net). SMTP_TLS: "auto" (default: STARTTLS
-# when the server offers it, as Rails' enable_starttls_auto), "starttls"
+# when the server offers it), "starttls"
 # (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
 # Rusp's TLS client (rusp/tls: TLS 1.3, or 1.2 with ECDHE and AES-GCM for
 # older mail servers), the server's certificate verified
@@ -48,7 +48,7 @@ module Rusp
   $rusp_mail_host = ""
   $rusp_mail_delivery = "log" # RUSP_MAIL_DELIVERY wins; Rusp.mail_delivery sets it
 
-  # A way to deliver mail (Action Mailer's delivery_method). log, file,
+  # A way to deliver mail (the app's mail delivery method). log, file,
   # test and smtp are built in; integrations subclass this and register an
   # instance by name at load time: Rusp.register_delivery_method("postmark", ...).
   class DeliveryMethod

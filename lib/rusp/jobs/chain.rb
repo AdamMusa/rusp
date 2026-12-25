@@ -1,11 +1,11 @@
-# Job chains (Laravel's Bus::chain): jobs that run one after another, each
+# Job chains: jobs that run one after another, each
 # only once the previous one succeeded.
 #
 #   chain = Rusp::Chain.new(args: { "podcast_id" => 7 })
 #             .add(ProcessPodcastJob, "step" => "process")
 #             .add(OptimizePodcastJob)
 #             .add(ReleasePodcastJob)
-#             .on_failure(PodcastFailedJob)   # a job failed for good: the rest never runs (Laravel's catch)
+#             .on_failure(PodcastFailedJob)   # a job failed for good: the rest never runs (catch)
 #             .dispatch
 #   chain.id
 #   Rusp::Chain.find(id).position / .total / .finished? / .failed?

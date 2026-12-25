@@ -1,4 +1,4 @@
-# Rusp::Record -- an ActiveRecord-style ORM on SQLite.
+# Rusp::Record -- the ORM, on SQLite (and PostgreSQL and MySQL).
 #
 #   class Post < ApplicationRecord
 #     belongs_to :author, counter_cache: true
@@ -12,7 +12,7 @@
 #
 #   Post.published.includes(:author, :tags).where(created_at: 1.week_ago..).page(2).per(20)
 #
-# Columns come from the table itself (as in Rails). `rusp build` reads the
+# Columns come from the table itself. `rusp build` reads the
 # migrations and the models and generates real methods for attributes,
 # associations, scopes and enums (Spinel cannot define methods at run
 # time), in build/attributes.rb.
@@ -23,7 +23,7 @@
 #   record_associations.rb associations, eager loading, joins, counter caches, touch
 #   record_migration.rb    migrations (reversible), rollback, seeds, schema dump, db:* commands
 #   record_search.rb       full-text search (SQLite FTS5)
-#   validator.rb           Rusp::Validator (Laravel-style param validation)
+#   validator.rb           Rusp::Validator (param validation without a model)
 require_relative "../crypto/secure_random"
 require_relative "adapters/sqlite"
 require_relative "adapters/adapter"
@@ -422,7 +422,7 @@ module Rusp
     # Rusp::Rollback, which only rolls back). Nested calls use
     # savepoints, so an inner failure undoes only the inner block. (This
     # is the framework's own form; Record.transaction / Rusp.transaction
-    # follow Active Record: a nested call joins the outer transaction
+    # differ: a nested call joins the outer transaction
     # unless requires_new: true.)
     def self.transaction(&block)
       synchronize do
@@ -739,7 +739,7 @@ module Rusp
     end
   end
 
-  # Active Record's transaction: a nested call joins the enclosing
+  # The model-level transaction: a nested call joins the enclosing
   # transaction (raising Rusp::Rollback in it is swallowed there and
   # rolls nothing back), unless requires_new: true makes it a savepoint.
   def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
@@ -1181,7 +1181,7 @@ module Rusp
       base_class.name.to_s == name.to_s
     end
 
-    # Rails' `primary_abstract_class` / `self.abstract_class = true` (the
+    # `primary_abstract_class` / `self.abstract_class = true` (the
     # build reads them; nothing to do at run time).
     def self.primary_abstract_class
       ABSTRACT_CLASSES << name.to_s
@@ -2151,7 +2151,7 @@ module Rusp
     # A model's own writer (`password=`, a virtual attribute, an association
     # writer, nested attributes) wins (rusp build generates
     # rusp_assign_virtual with a `case` over them); a key that is neither
-    # raises Rusp::UnknownAttributeError, as in Active Record.
+    # raises Rusp::UnknownAttributeError.
     def assign_attributes(attrs)
       return self if attrs.nil?
       if attrs.is_a?(Params) && !attrs.permitted?
@@ -2441,7 +2441,7 @@ module Rusp
     def previously_new_record?; rusp_flag?(F_PREVIOUSLY_NEW); end
     def previously_persisted?;  !@persisted && @destroyed; end
 
-    # Destroyed (or deleted) records are frozen, as in Active Record.
+    # Destroyed (or deleted) records are frozen.
     def frozen?
       rusp_flag?(F_FROZEN)
     end
@@ -3468,7 +3468,8 @@ module Rusp
     def primary?; @primary; end
   end
 
-  # Post.model_name: the names Rails derives from a class.
+  # Post.model_name: the names derived from a class (singular, plural,
+  # param_key, route_key, i18n_key, ...).
   class ModelName
     attr_reader :name, :singular, :plural, :element, :collection, :param_key, :route_key, :singular_route_key, :i18n_key
 
@@ -3525,8 +3526,8 @@ module Rusp
 
   # ActiveRecord::Base.connection: the SQL-level calls app code uses.
   class DatabaseConnection
-    # Raw SQL the app wrote: several statements are allowed here (as in
-    # Rails), unlike in the queries a Relation builds.
+    # Raw SQL the app wrote: several statements are allowed here, unlike
+    # in the queries a Relation builds.
     def execute(sql, binds = [])
       prev = $rusp_sql_multi
       $rusp_sql_multi = true

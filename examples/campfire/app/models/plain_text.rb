@@ -1,4 +1,4 @@
-# Action Text's to_plain_text, closely enough for search: block elements end
+# A rich-text body as plain text, closely enough for search: block elements end
 # lines, list items get bullets, mentions read "@Name", link previews nothing.
 module PlainText
   BLOCKS = %w[p div h1 h2 h3 h4 h5 h6 blockquote pre ul ol li figure table tr]

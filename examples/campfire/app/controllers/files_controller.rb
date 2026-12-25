@@ -1,4 +1,4 @@
-# Active Storage blobs (Rails serves them under /rails/active_storage): the
+# Uploaded blobs (the original app serves them under /rails/active_storage): the
 # original, or its representation (a thumbnail variant, a video's poster).
 # Readable by members of a room the file was posted in, and by its uploader.
 class FilesController < ApplicationController

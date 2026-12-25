@@ -11,7 +11,7 @@
 # caching_sha2_password over TCP with the RSA exchange, over a Unix
 # socket and from the server's cache, and mysql_native_password on MySQL)
 # and reconnecting after the database server restarts. Then the whole
-# Active Record parity suite (test/active_record_parity_test.rb) runs
+# data-layer parity suite (test/active_record_parity_test.rb) runs
 # against both servers.
 #
 #   ruby test/database_adapters_test.rb
@@ -600,7 +600,7 @@ class DatabaseAdaptersTest < Minitest::Test
     run_reconnect(:mysql, BASE + 5)
   end
 
-  # The whole Active Record parity suite against each server.
+  # The whole data-layer parity suite against each server.
   def run_parity(url, port)
     skip "RUSP_ADAPTERS_PARITY=0" if ENV["RUSP_ADAPTERS_PARITY"] == "0"
     copy = File.join(WORK, "parity")

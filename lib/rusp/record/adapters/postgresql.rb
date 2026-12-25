@@ -10,7 +10,7 @@
 # * results in text format, decoded by column type OID into the cells of a
 #   Rusp::SQLite::Statement in remote mode (integers, floats, numerics,
 #   booleans as 1/0, bytea as binary, everything else as UTF-8 text);
-# * ErrorResponse fields mapped to Active Record's error classes by
+# * ErrorResponse fields mapped to Rusp's error classes by
 #   SQLSTATE; NOTICE/WARNING kept (Rusp::DB.notices) and, with
 #   RUSP_DB_NOTICES=1, printed.
 #

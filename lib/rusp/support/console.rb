@@ -39,7 +39,7 @@ module Rusp
   end
 
   # `app` in the console: requests through the app in process, as an
-  # integration test makes them (Rails' `app.get "/"`).
+  # integration test makes them (`app.get "/"`).
   class ConsoleSession
     attr_reader :response
 
@@ -99,7 +99,7 @@ module Rusp
   end
 end
 
-# Console helpers (top level, as in Rails).
+# Console helpers (top level).
 def app
   $rusp_console_app ||= Rusp::ConsoleSession.new
 end

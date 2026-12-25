@@ -1,8 +1,8 @@
 # How a message's rich text reaches the page (MessagesHelper#message_presentation):
-# Action Text attachments become their partials (a mention's avatar and name,
+# Rich-text attachments become their partials (a mention's avatar and name,
 # a link preview's card), every tag and attribute outside the safe lists is
 # dropped (ContentFilters::SanitizeTags, SanitizeAttributes), bare URLs in text
-# become links (auto_link, target _blank), all inside Action Text's
+# become links (auto_link, target _blank), all inside the rich-text
 # <div class="lexxy-content">.
 module RichTextRenderer
   MENTION = "application/vnd.campfire.mention"
@@ -124,7 +124,7 @@ module RichTextRenderer
 
   URL = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/
 
-  # Rails' auto_link on a text run: http(s) URLs become links (target _blank).
+  # auto_link on a text run: http(s) URLs become links (target _blank).
   def self.auto_link(t)
     s = HtmlScan.decode(t)
     return Rusp.escape_html(s) unless s.include?("http")

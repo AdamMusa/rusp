@@ -1,5 +1,5 @@
 # SendGrid: mail delivery through its API, and its inbound webhook for
-# Action Mailbox-style mailboxes (Rusp.mailbox_ingress :sendgrid).
+# Rusp's mailboxes (Rusp.mailbox_ingress :sendgrid).
 name mail_sendgrid
 summary SendGrid mail delivery and inbound email webhook
 use /Rusp\.mail_delivery[\s(]+:sendgrid\b/

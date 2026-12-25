@@ -1,6 +1,6 @@
 # Rusp::Redis -- a Redis client (RESP2 and RESP3) over Rusp's own sockets
 # (rusp/net) and TLS client (rusp/tls), for the Redis cache store, the
-# Redis Action Cable adapter, the Redis job queue and the shared rate
+# Redis cable adapter, the Redis job queue and the shared rate
 # limiter, and for apps that talk to Redis themselves:
 #
 #   r = Rusp.redis                                  # REDIS_URL, one connection per process
