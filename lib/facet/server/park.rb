@@ -4,8 +4,8 @@
 # A worker is one event loop. When the app may block on a database
 # (Facet.park_requests?: a PostgreSQL/MySQL connection, a SQLite write
 # lock), EventLoop#process runs each such request (Facet.park_request?)
-# on a Fiber (EventLoop#park_call). Where the database client would wait,
-# it parks instead:
+# on its own stack (EventLoop#park_call). Where the database client would
+# wait, it parks instead:
 #
 # * Facet.park_wait          -- until something calls Facet.park_wake(pr)
 #                               (the PostgreSQL/MySQL pipeline wakes a
@@ -27,6 +27,16 @@
 # Everything here lives outside EventLoop#process: process makes one
 # test of $facet_park_on, and a loop that never parks (hello, a SQLite
 # app's GETs) runs exactly as before (see docs/performance-data.md).
+#
+# The request's stack is a fiber-backed Enumerator (a generator: `next`
+# runs it until its yielder takes a value), not a Fiber.new. Spinel treats
+# any `Fiber.new` in a program as a place where Ruby may run while a
+# method holds a String's buffer, and then copies every String argument
+# of every FFI call, program-wide (an_ruby_runs_unseen): hello's /json
+# went from 4.1 to 10.3 allocations and 13.1k to 17.0k instructions per
+# request though no request ran on a Fiber. A generator switches only
+# where it is told to (Facet.park_yield, from Ruby, never inside a C
+# call), so no FFI call is ever interrupted, and the copies are not made.
 module Facet
   # One request set aside.
   class ParkedRequest
@@ -38,7 +48,9 @@ module Facet
     attr_reader :conn #: Facet::Connection
     attr_reader :req #: Facet::Request
     attr_reader :keep #: bool
-    attr_accessor :fiber #: Fiber?
+    attr_accessor :gen # the request's stack (an Enumerator; nil once done)
+    attr_accessor :yielder # its yielder: a value given to it parks the request
+    attr_accessor :done #: bool
     attr_accessor :response #: Facet::Response?
     attr_accessor :state #: Integer
     attr_accessor :wake_ms #: Integer
@@ -52,7 +64,9 @@ module Facet
       @conn = conn
       @req = req
       @keep = keep
-      @fiber = nil
+      @gen = nil
+      @yielder = nil
+      @done = false
       @response = nil
       @state = RUNNING
       @wake_ms = 0
@@ -155,7 +169,7 @@ module Facet
     tm = $facet_telemetry ? Facet.park_telemetry_save : nil
     $facet_park_cur = nil
     $facet_defer_broadcasts = false
-    Fiber.yield
+    pr.yielder << 0 # (back to EventLoop#park_resume's `next`)
     Facet.park_telemetry_restore(tm) unless tm.nil?
     $facet_park_cur = pr
     $facet_defer_broadcasts = db
@@ -236,7 +250,7 @@ module Facet
     private
 
     # Called from process when $facet_park_on: runs the request on a
-    # Fiber. Answers its response, or nil when it parked (park_finish
+    # stack of its own. Answers its response, or nil when it parked (park_finish
     # answers it later).
     #: (Facet::Connection, Facet::Request, bool) -> Facet::Response?
     def park_call(c, req, keep)
@@ -259,14 +273,17 @@ module Facet
       pr.scratch = sc
       req.facet_scratch = sc
       app = @app
-      pr.fiber = Fiber.new do
+      pr.gen = Enumerator.new do |y|
+        pr.yielder = y
         $facet_defer_broadcasts = FACET_WEBSOCKETS
         begin
           pr.response = app.call(req)
-        ensure
-          $facet_defer_broadcasts = false
+        rescue => e
+          Facet.log_error(e, "parked request")
+          pr.failed = true
         end
-        nil
+        $facet_defer_broadcasts = false
+        pr.done = true
       end
       park_resume(pr)
       if pr.state == ParkedRequest::RUNNING
@@ -282,21 +299,24 @@ module Facet
     # parks again.
     #: (Facet::ParkedRequest) -> void
     def park_resume(pr)
-      f = pr.fiber
-      return if f.nil?
+      g = pr.gen
+      return if g.nil?
       pr.state = ParkedRequest::RUNNING
       $facet_park_cur = pr
       begin
-        f.resume
+        g.next
+      rescue StopIteration
+        pr.done = true
       rescue => e
         Facet.log_error(e, "parked request")
         pr.failed = true
-        pr.state = ParkedRequest::RUNNING
+        pr.done = true
       end
       $facet_park_cur = nil
-      if !f.alive?
+      if pr.done
         pr.state = ParkedRequest::RUNNING
-        pr.fiber = nil
+        pr.gen = nil
+        pr.yielder = nil
       end
     end
 

@@ -702,7 +702,7 @@ module Facet
         end
         keep = req.keep_alive && !draining
         if $facet_park_on
-          # (the Fiber and everything else of parking live in park.rb)
+          # (the request's own stack and everything else of parking live in park.rb)
           response = park_call(c, req, keep)
           if response.nil?
             # Parked: what came before it is answered now, what follows
