@@ -232,6 +232,18 @@ module Rusp
       CSRF_PROTECTED[self.name.to_s] = false
     end
 
+    # allow_browser versions: :modern -- accepted; every browser is served
+    # (there is no browser-version gate).
+    def self.allow_browser(versions: nil, block: nil, only: nil, except: nil)
+      nil
+    end
+
+    # stale_when_importmap_changes -- accepted; the import map is part of
+    # the binary, so a new one comes with a new build.
+    def self.stale_when_importmap_changes
+      nil
+    end
+
     # http_basic_authenticate_with name: "admin", password: ENV["ADMIN_PASSWORD"], except: [:index]
     def self.http_basic_authenticate_with(name:, password:, realm: "Application", only: nil, except: nil)
       BASIC_AUTH_RULES << BasicAuthRule.new(self.name.to_s, name.to_s, password.to_s, realm.to_s,
@@ -973,6 +985,22 @@ module Rusp
 
     def csrf_meta_tags
       Rusp.raw("<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"#{form_authenticity_token}\">")
+    end
+
+    # <%= notice %> / <%= alert %>: the flash's two messages.
+    def notice
+      flash.notice
+    end
+
+    def alert
+      flash.alert
+    end
+
+    # The response's CSP nonce for scripts that read it (Turbo, import
+    # maps); nothing under a policy without nonces.
+    def csp_meta_tag
+      return Rusp.raw("") if $rusp_csp_nonce_policy.empty?
+      Rusp.raw("<meta name=\"csp-nonce\" content=\"#{Rusp.escape_html(content_security_policy_nonce)}\">")
     end
 
     def content_tag(tag, content, class: nil)

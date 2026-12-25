@@ -706,9 +706,19 @@ module Rusp
       Rusp.raw(out)
     end
 
+    # stylesheet_link_tag "application", "admin"; :app is every stylesheet
+    # under app/assets.
     def stylesheet_link_tag(*names, media: nil, **attrs)
       m = media.nil? ? "" : " media=\"#{Rusp.escape_html(media.to_s)}\""
-      Rusp.raw(names.map { |n| "<link rel=\"stylesheet\" href=\"#{Rusp.escape_html(Rusp.asset_path(n, ".css"))}\"#{m}#{(attrs.empty? ? "" : Rusp.tag_attributes(attrs))}>" }.join("\n"))
+      list = [""].first(0)
+      names.each do |n|
+        if n.to_s == "app" && !n.is_a?(String)
+          ASSET_PATHS.keys.sort.each { |k| list << k if k.start_with?("/assets/") && k.end_with?(".css") }
+        else
+          list << n.to_s
+        end
+      end
+      Rusp.raw(list.map { |n| "<link rel=\"stylesheet\" href=\"#{Rusp.escape_html(Rusp.asset_path(n, ".css"))}\"#{m}#{(attrs.empty? ? "" : Rusp.tag_attributes(attrs))}>" }.join("\n"))
     end
 
     def javascript_include_tag(*names, defer: true, type: nil, **attrs)
