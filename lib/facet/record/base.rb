@@ -216,7 +216,9 @@ module Facet
     # another connection still holds it, nothing has been written, and
     # Facet::WriteBusy unwinds the request (App#dispatch answers
     # App::PARKED): the loop retries the whole request a moment later and
-    # serves its other connections meanwhile (EventLoop#park_wait). A
+    # serves its other connections meanwhile. (The event loop's side --
+    # setting a request aside and resuming it -- is the shared request
+    # parking mechanism; until it sets $facet_park_wait_ms nothing parks.) A
     # second write of the same request or a write inside a transaction
     # waits in the busy handler as before; the loop's last attempt, once
     # the busy timeout has passed, fails with the BusyError.

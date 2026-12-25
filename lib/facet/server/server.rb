@@ -133,10 +133,6 @@ module Facet
     attr_accessor :corked #: bool
     attr_accessor :held #: bool
     attr_accessor :head_ms #: Integer
-    # Times this connection's first pending request was parked (a write
-    # that met SQLite's lock, App::PARKED): see EventLoop#process.
-    attr_accessor :park_tries #: Integer
-    attr_accessor :park_since #: Integer
     # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
     # never written to; ws_out copies it into a buffer of the socket's own first.
     attr_accessor :out_shared #: bool
@@ -169,8 +165,6 @@ module Facet
       @corked = false
       @held = false
       @head_ms = now
-      @park_tries = 0
-      @park_since = 0
       @out_shared = false
       @stream = nil
     end
@@ -400,15 +394,6 @@ module Facet
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
       @http_out = +""
-      # connections whose request is parked (retried each pass), and the
-      # list of the pass being retried
-      @parked = [Connection.new(-1, 0)]
-      @parked.clear
-      @parked_run = [Connection.new(-1, 0)]
-      @parked_run.clear
-      # FACET_PARK_WRITES=0: writes wait for SQLite's lock in the busy
-      # handler, as before parking
-      @park = ENV["FACET_PARK_WRITES"].to_s != "0"
       # Where `render json:` and `transmit` serialize (Request#facet_scratch):
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
@@ -491,8 +476,7 @@ module Facet
             next
           end
         else
-          # (a parked request is retried after a 1 ms wait at most)
-          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, @parked.empty? ? 100 : 1)
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
         end
         gc_asked = false
         now = Native.facet_now_ms
@@ -538,43 +522,8 @@ module Facet
         $facet_in_pass = false
         batch_release if @batch && (Facet.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
-        retry_parked unless @parked.empty?
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
-    end
-
-    # The request at `start` of `data` met SQLite's write lock with nothing
-    # written: keep it (and what is pipelined behind it) for retry_parked;
-    # what the requests before it answered goes out now.
-    #: (Facet::Connection, String, Integer, Integer) -> void
-    def park(c, data, start, len)
-      c.park_since = Native.facet_now_ms if c.park_tries == 0
-      c.park_tries += 1
-      c.inbuf = start == 0 ? data : data.byteslice(start, len - start).to_s
-      @parked << c unless @parked.include?(c)
-      flush(c)
-      nil
-    end
-
-    # Runs the parked requests again (each connection once a pass).
-    def retry_parked
-      run = @parked
-      @parked = @parked_run
-      @parked_run = run
-      i = 0
-      while i < run.size
-        c = run[i]
-        i += 1
-        next if c.closing || !live?(c) || c.inbuf.empty?
-        begin
-          process(c, c.inbuf)
-        rescue => e
-          Facet.log_error(e, "connection #{c.fd}")
-          close(c)
-        end
-      end
-      run.clear
-      nil
     end
 
     # Takes the listener into (or out of) this loop's poller.
@@ -684,24 +633,6 @@ module Facet
     # Parses and answers every complete request in `data` (pipelining),
     # writing all responses with a single write.
     #: (Facet::Connection, String) -> void
-    # A parked request is retried on every pass (at most 1 ms apart): for
-    # its first PARK_MS without waiting; then each retry waits up to
-    # PARK_SLICE_MS for the lock (so a write that keeps losing it to other
-    # workers gets it as it frees, at the cost of a short stall); at
-    # PARK_GIVE_UP_MS (the busy timeout) its last attempt fails with the
-    # BusyError, as a write that waited in the busy handler did.
-    PARK_MS = 2
-    PARK_SLICE_MS = 2
-    PARK_GIVE_UP_MS = 5000
-
-    #: (Facet::Connection) -> Integer
-    def park_wait(c)
-      waited = Native.facet_now_ms - c.park_since
-      return 0 if waited < PARK_MS
-      return PARK_SLICE_MS if waited < PARK_GIVE_UP_MS
-      -2
-    end
-
     def process(c, data)
       @worked = true
       off = 0
@@ -724,7 +655,6 @@ module Facet
           off = len
           break
         end
-        start = off
         off = @parser.next_off
         req.fd = c.fd
         req.facet_scratch = @scratch
@@ -749,20 +679,12 @@ module Facet
           off = len
           break
         end
-        # a write that meets SQLite's lock may park this request (Facet::DB.parkable?)
-        $facet_park_wait_ms = draining || !@park ? -1 : (c.park_tries == 0 ? 0 : park_wait(c))
         $facet_defer_broadcasts = FACET_WEBSOCKETS
         begin
           response = @app.call(req)
         ensure
           $facet_defer_broadcasts = false
-          $facet_park_wait_ms = -1
         end
-        if response.equal?(App::PARKED)
-          park(c, data, start, len)
-          return
-        end
-        c.park_tries = 0
         keep = req.keep_alive && !draining
         st = response.stream
         unless st.nil?

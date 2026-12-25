@@ -251,17 +251,21 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   conditions as a streamed read. CRUD show 98.7k -> 93.9k (with the row
   writer; Rust 96.7k, C 71.3k).
 * **LIMIT/OFFSET texts kept** per page on a site relation's memo.
-* **Write parking.** A request's first write (outside a transaction)
-  tries SQLite's lock without waiting when the event loop allows it
-  (`$facet_park_wait_ms`); if another worker holds it, nothing has been
-  written, `Facet::WriteBusy` unwinds the request (`App::PARKED`) and the
-  loop keeps the request bytes and retries every pass (1 ms waits while
-  any is parked), serving its other connections meanwhile. After 2 ms a
-  retry may wait up to 2 ms in the busy handler (so a write that keeps
-  losing the lock to other workers takes it as it frees: the starvation
-  the first, fiber-based attempt showed at 1,024 connections), and at the
-  busy timeout (5 s) the last attempt fails as before.
-  `FACET_PARK_WRITES=0` turns it off. test/park_feature_test.rb.
+* **Write parking (record side).** A request's first write (outside a
+  transaction) can try SQLite's lock without waiting, or wait only as long
+  as the event loop allows (`$facet_park_wait_ms`), and unwind with
+  `Facet::WriteBusy` (`App::PARKED`) when another worker holds it, nothing
+  written. A loop-side prototype that kept the request bytes and re-ran
+  the request every pass (2 ms of non-waiting retries, then 2 ms slices in
+  the busy handler, failing at the 5 s busy timeout) measured, CRUD mix:
+  64 connections 55.3k req/s, p99 7.6 ms, writes p99 12.2 ms, against
+  53.5k / 9.9 / 12.4 without it (Rust 37.7k / 5.2 / 20.0); 1,024
+  connections p99 58 ms against 104 without (Rust 134); +11% instructions
+  and +16% cycles for the retries. It was taken out again: setting
+  requests aside and resuming them is the shared parking mechanism of the
+  event loop (also for the PostgreSQL/MySQL clients' socket waits); the
+  record layer's side stays, inert until that mechanism sets
+  `$facet_park_wait_ms`.
 * **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Facet
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read
