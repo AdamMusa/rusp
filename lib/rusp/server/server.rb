@@ -395,6 +395,7 @@ module Rusp
       @el_acc_n = 0
       @el_mine = true # this worker is one of them
       @el_gated = false # off the listener for holding more than its share
+      @el_rescue = false # taking from the queue while off the listener (serve_forever)
       @el_count_log = 0 # RUSP_ELASTIC_LOG: open connections per worker, once a second
       @el_mask = 0
       @control = ElasticControl.new($rusp_el_workers)
@@ -537,9 +538,19 @@ module Rusp
         $rusp_in_pass = false
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
-        if @el_gated && el_gate_ok
-          @el_gated = false
-          listen(@el_mine)
+        if @el_gated
+          if el_gate_ok
+            @el_gated = false
+            listen(@el_mine)
+          elsif Memory.rusp_fd_wait(@lfd, 0) == 1
+            # Connections waiting in the listen queue while this worker is
+            # off it: the workers on it are not keeping up (starved of a
+            # core on a loaded machine: at 50,000 connects 8,754 failed).
+            # Take a few anyway.
+            @el_rescue = true
+            accept_all(@lfd, now)
+            @el_rescue = false
+          end
         end
         return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
@@ -570,7 +581,9 @@ module Rusp
       # one is never left waiting on a stale count. (Handing the connection
       # on instead slowed accepts enough to overflow the listen queue.)
       left = @accept_batch
-      if @el && @el_acc_n > 1
+      if @el_rescue
+        left = 8
+      elsif @el && @el_acc_n > 1
         # (up to 64 at a time while within the share: one per wake-up
         # emptied the listen queue too slowly for a burst of thousands)
         conns = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
