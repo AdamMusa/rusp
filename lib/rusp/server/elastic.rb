@@ -230,6 +230,17 @@ module Rusp
     SATURATED = 850 # permille of a core: a loop with no headroom left
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
+    # HTTP connections per worker before the next one accepts
+    # (RUSP_WORKER_HTTP). Idle keep-alive connections cost every worker the
+    # same, but piled onto the few active ones (50,000 opened while the
+    # server was idle all landed on worker 0) they had to be passed to the
+    # others by the tens of thousands once the load came, SCM_RIGHTS
+    # datagrams and kevent registrations by the thousand per tick; past
+    # this many, connections spread as they arrive instead.
+    HTTP_FULL = (ENV["RUSP_WORKER_HTTP"] || "2048").to_i
+    # Connections one worker passes per tick when evening out (a large
+    # imbalance is worked off over a few ticks, not in one burst).
+    MOVE_MAX = 256
 
     #: (Integer) -> void
     def self.setup(workers)
@@ -298,7 +309,8 @@ module Rusp
       list.pop
       j = 0
       while j < n && list.size < k
-        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL
+        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL &&
+           ElasticNative.rusp_el_http(base, j) < HTTP_FULL
           list << j
         end
         j += 1

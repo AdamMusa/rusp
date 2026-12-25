@@ -109,6 +109,31 @@ class RoutingAndControllersTest < Minitest::Test
     assert r.headers["date"], "Date header"
   end
 
+  # `rusp build` rewrites a one-line `render json: x`; an argument that
+  # goes on past its line (a leading `.` or `&.` on the next line, a
+  # trailing operator, backslash or comma, a heredoc) must reach render whole.
+  def test_render_json_that_continues_on_the_next_line
+    {
+      "chain" => [200, [1, 2, 3]], "safe" => [200, { "n" => 7 }], "operator" => [200, [1, 2]],
+      "backslash" => [200, { "n" => 1, "m" => 2 }], "comma" => [201, { "made" => true }],
+      "heredoc" => [200, { "from" => "heredoc" }], "plain" => [200, { "plain" => true }]
+    }.each do |action, (status, body)|
+      r = http("GET", "/json_forms/#{action}")
+      assert_equal status, r.status, action
+      assert_match "application/json", r.headers["content-type"], action
+      assert_equal body, JSON.parse(r.body), action
+    end
+    main = BIN + ".main.rb" # what `rusp build` compiled: only the one-line form is rewritten
+    if File.exist?(main)
+      src = File.read(main)
+      assert_includes src, "rusp_render_json({ plain: true })"
+      %w[[3,\ 1,\ 2] @rows [1]\ + {\ n:\ 1\ }\ \\ {\ made:\ true\ }, <<~JSON].each do |e|
+        refute_includes src, "rusp_render_json(#{e}", "rewrote a continued line: #{e}"
+        assert_includes src, "render json: #{e}"
+      end
+    end
+  end
+
   def test_index_json
     r = http("GET", "/posts")
     assert_equal 200, r.status
@@ -403,6 +428,66 @@ class FaultToleranceTest < Minitest::Test
     end
     10.times { assert_equal 200, http("GET", "/posts/1").status }
     assert_match(/worker \d \(pid #{before.first}\) exited \(signal 9\); restarting/, Server.log)
+  end
+end
+
+class SlowReaderTest < Minitest::Test
+  # A client that pipelines, never reads its answers, and sends a byte now
+  # and then: its queued output is cut off at the write timeout, however
+  # often it writes.
+  def test_a_trickling_non_reader_is_cut_off_at_the_write_timeout
+    alt_port = PORT + 1001
+    log = File.join(Dir.tmpdir, "rusp-slowreader-#{alt_port}.log")
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_WRITE_TIMEOUT_MS" => "2000" }, [BIN, BIN], out: log, err: log)
+    begin
+      Timeout.timeout(5) do
+        begin
+          TCPSocket.new("127.0.0.1", alt_port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      s = Socket.new(:INET, :STREAM)
+      s.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, 4096)
+      s.connect(Socket.sockaddr_in(alt_port, "127.0.0.1"))
+      # Far more answers than the socket buffers and MAX_PENDING_OUT hold.
+      req = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+      begin
+        Timeout.timeout(10) { 8.times { s.write(req * 2000) } }
+      rescue Timeout::Error, Errno::EPIPE, Errno::ECONNRESET
+        nil # the server stopped reading (backpressure): enough is queued
+      end
+      # Trickle a byte a second, as a client keeping the connection alive.
+      cut = false
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 < 12
+        begin
+          s.write_nonblock("X")
+        rescue IO::WaitWritable
+          nil
+        rescue Errno::EPIPE, Errno::ECONNRESET
+          cut = true
+          break
+        end
+        sleep 1
+      end
+      unless cut
+        # Closed by the server: reading drains what was sent, then EOF.
+        cut = begin
+          Timeout.timeout(10) { nil while s.readpartial(1 << 20) }
+        rescue EOFError, Errno::ECONNRESET
+          true
+        rescue Timeout::Error
+          false
+        end
+      end
+      assert cut, "a non-reader that trickles bytes must be cut off at the write timeout"
+    ensure
+      s&.close rescue nil
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 end
 
