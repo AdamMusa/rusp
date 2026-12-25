@@ -92,6 +92,8 @@ module Facet
     attr_reader :raw     #: String
     attr_reader :prefix  #: String
     attr_accessor :refs  #: Integer
+    attr_accessor :channel #: String
+    # @rbs @confirm: String
 
     #: (String) -> void
     def initialize(name)
@@ -103,6 +105,20 @@ module Facet
       @raw = q.byteslice(1, q.bytesize - 2).to_s.b
       @prefix = ("{\"identifier\":" + q + ",\"message\":").b
       @refs = 0
+      @channel = "" # the identifier's "channel", once a subscription parsed it
+      @confirm = "".b.freeze
+    end
+
+    # The confirm_subscription frame, built once and shared by every socket
+    # that subscribes with this identifier (sent with EventLoop#ws_share).
+    #: () -> String
+    def confirm_frame
+      f = @confirm
+      if f.empty?
+        f = WS.frame(1, "{\"identifier\":" + @quoted + ",\"type\":\"confirm_subscription\"}").freeze
+        @confirm = f
+      end
+      f
     end
 
     #: () -> Hash[String, Facet::CableIdent]

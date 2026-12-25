@@ -390,6 +390,7 @@ module Facet
       @control = ElasticControl.new($facet_el_workers)
       @el_verbose = ENV["FACET_ELASTIC_LOG"] == "1"
       @fdbuf = IO::Buffer.new(64 * 4)
+      @acc_buf = IO::Buffer.new(64 * 4) # fds from facet_accept_batch
       # Where HTTP responses are built: one buffer per loop, lent to the
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
@@ -543,6 +544,29 @@ module Facet
     #: (Integer, Integer) -> void
     def accept_all(lfd, now)
       left = @accept_batch
+      unless Native::INTERPRETED
+        # Accepted and registered in C, a batch at a time.
+        buf = @acc_buf
+        while left > 0
+          n = Native.facet_accept_batch(lfd, @pfd, buf, left)
+          return if n <= 0
+          left -= n
+          i = 0
+          while i < n
+            fd = buf.get_value(:s32, i * 4)
+            i += 1
+            if fd < 0
+              Native.facet_close(-fd - 1) # (registration refused: never reported)
+            elsif @conns.size >= @cfg.max_connections
+              Native.facet_close(fd)
+            else
+              track(Connection.new(fd, now))
+            end
+          end
+          return if n < 64 # drained
+        end
+        return
+      end
       while left > 0
         fd = Native.facet_accept(lfd)
         return if fd < 0
@@ -1133,7 +1157,7 @@ module Facet
           next if c.nil?
           # Queued (corked) with anything else due this pass; a socket with
           # nothing else queued just points at the shared frame.
-          ws_share(c, frame) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing
+          ws_share(c, frame) if FACET_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && ping_due?(c)
         end
       end
       return if doomed.nil?
@@ -1142,6 +1166,20 @@ module Facet
         close(doomed.at(i))
         i += 1
       end
+    end
+
+    # A socket gets the heartbeat only when nothing is on its way to it:
+    # no output of ours queued or waiting for room, and the kernel's send
+    # queue empty -- which also means its handshake response (the first
+    # bytes it is sent) has left. A socket with data in flight has no need
+    # of a ping this round. (100,000 clients connecting while pings went to
+    # every socket left some of them waiting for their 101 for good.)
+    #: (Facet::Connection) -> bool
+    def ping_due?(c)
+      return false if c.closing || c.write_wait
+      o = c.out
+      return false unless o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)
+      Native.facet_unsent(c.fd) <= 0 # (-1: the platform cannot tell)
     end
 
     # Should the sweep close `c`?
@@ -2140,18 +2178,25 @@ module Facet
         ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident[0, 256].to_s) + ",\"type\":\"reject_subscription\"}")
         return
       end
-      idh = begin
-        JSON.parse_untrusted(ident)
-      rescue JSON::ParserError
-        nil
+      # An identifier other sockets on this loop subscribed with is parsed
+      # already (100,000 clients of one channel: one parse, not 100,000).
+      known = @idents[ident]
+      name = known ? known.channel : ""
+      if name.empty?
+        idh = begin
+          JSON.parse_untrusted(ident)
+        rescue JSON::ParserError
+          nil
+        end
+        name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
       end
-      name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
       ch = name.empty? ? nil : Facet.channel_build(name)
       if ch.nil?
         ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
         return
       end
       id = cable_ident(ident)
+      id.channel = name if id.channel.empty?
       ch.facet_setup(conn, id)
       begin
         ch.subscribed
@@ -2166,7 +2211,7 @@ module Facet
       else
         conn.facet_add_sub(ch)
         Telemetry.cable(3, ch.class.name.to_s) if $facet_telemetry # telemetry hook
-        ws_out(c) << WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"confirm_subscription\"}")
+        ws_share(c, id.confirm_frame)
       end
     end
 
