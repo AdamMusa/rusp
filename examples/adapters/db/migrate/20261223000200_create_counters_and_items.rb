@@ -1,4 +1,4 @@
-class CreateCountersAndItems < ActiveRecord::Migration[8.0]
+class CreateCountersAndItems < ActiveRecord::Migration
   def change
     create_table :counters do |t|
       t.string :name

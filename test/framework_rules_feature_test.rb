@@ -148,3 +148,216 @@ class FrameworkRulesTest < Minitest::Test
     assert_none dups, "module methods defined twice (the second silently replaces the first)"
   end
 end
+
+# Rusp describes itself on its own terms: no comment in lib/, cli/,
+# examples/, script/ or test/ (and no line of docs/*.md or README.md, except
+# the comparison and measurement pages) names another framework or one of
+# its components. Comments are found per language: Ruby `#` and =begin,
+# the C of ffi_source heredocs (`/* */`, `//`) and other heredoc bodies
+# (`#` lines, `<%# %>`, `<!-- -->`), ERB `<%# %>`, JS and CSS `//` and
+# `/* */`, `#` in shell and YAML; Markdown is prose, every line of it. A
+# name on a code line (an alias constant, a protocol string, a fixture) is
+# allowed only by an entry of test/framework_comparison_allowlist.txt, each
+# with its reason.
+module FrameworkComparisons
+  ALLOWLIST = File.join(ROOT, "test/framework_comparison_allowlist.txt")
+  WORDS = %w[
+    Rails Laravel Phoenix Django Express Sinatra Hanami Spring ASP.NET Next.js Symfony Flask FastAPI Fastify NestJS Actix Axum
+    ActiveRecord ActiveModel ActiveStorage ActiveSupport ActiveJob ActiveAdmin ActionCable ActionMailbox ActionText ActionMailer
+    ActionView ActionController ActionDispatch Sidekiq Devise Pundit Kaminari Resque Livewire Inertia Ecto LiveView LiveDashboard
+    Eloquent Blade Artisan Nova Filament Horizon Telescope Pulse Reverb Sanctum Socialite Fortify Breeze Jetstream Pennant Oban
+    Puma Rack OmniAuth ViewComponent Propshaft Hotwire Flipper FunWithFlags rswag Scramble OpenApiSpex
+    rails laravel phoenix django sinatra hanami sidekiq devise livewire liveview actioncable activerecord activestorage activesupport artisan phx
+  ].freeze
+  PHRASES = ["Active Record", "Active Model", "Active Storage", "Active Support", "Active Job", "Action Cable", "Action Mailbox",
+             "Action Text", "Action Mailer", "Action View", "Action Controller", "Solid Queue", "Solid Cache", "Solid Cable"].freeze
+  NAMES = Regexp.new("(?<!\\w)(?:" + (PHRASES.map { |p| p.split.map { |w| Regexp.escape(w) }.join("\\s+") } +
+                                            WORDS.map { |w| Regexp.escape(w) }).join("|") + ")(?!\\w)")
+  SCAN = %w[lib cli examples script test].freeze
+  SKIP_DIR = %r{(\A|/)(build|tmp|node_modules|log|\.git|\.claude)(/|\z)}
+  SKIP_FILE = %r{\.(sqlite3(-\w+)?|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|gz|zip|o|a)\z}
+  DOCS_EXEMPT = %r{\Adocs/(feature-matrix|benchmarks|performance-[\w-]+)\.md\z}
+  PREPROCESSOR = /\A\s*#\s*(include|define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\b/
+
+  Entry = Struct.new(:glob, :scope, :pattern, :reason, :line)
+
+  def self.allowlist
+    @allowlist ||= File.readlines(ALLOWLIST, chomp: true).each_with_index.filter_map do |l, i|
+      next if l.strip.empty? || l.start_with?("#")
+      m = l.match(%r{\A(\S+)\s+(code|comment|any)\s+/(.*)/\s+--\s+(\S.*)\z})
+      m ? Entry.new(m[1], m[2], Regexp.new(m[3]), m[4], i + 1) : Entry.new(nil, nil, nil, nil, i + 1)
+    end
+  end
+
+  def self.files
+    rels = SCAN.flat_map { |d| Dir.glob("#{d}/**/*", File::FNM_DOTMATCH, base: ROOT) }
+    rels += Dir.glob("docs/*.md", base: ROOT).reject { |r| r.match?(DOCS_EXEMPT) } + ["README.md"]
+    rels.sort.uniq.select do |r|
+      p = File.join(ROOT, r)
+      File.file?(p) && !r.match?(SKIP_DIR) && !r.match?(SKIP_FILE) &&
+        r != "test/framework_comparison_allowlist.txt" && r != "script/strip_framework_comparisons.rb" &&
+        !File.binread(p, 8192).to_s.include?("\0")
+    end
+  end
+
+  # [[line number, :code | :comment, text]] for one file.
+  def self.segments(rel, text)
+    lines = text.scrub.lines
+    base = File.basename(rel)
+    if rel.end_with?(".rb", ".rake", ".ru", ".gemspec") || %w[Gemfile Rakefile].include?(base) then ruby(lines)
+    elsif rel.end_with?(".md") then lines.each_with_index.map { |l, i| [i + 1, :comment, l] }
+    elsif rel.end_with?(".erb", ".html", ".htm", ".js", ".mjs", ".css", ".c", ".h", ".go")
+      st = {}
+      lines.each_with_index.flat_map { |l, i| embedded(l, st, rel.end_with?(".erb", ".html", ".htm")).map { |k, s| [i + 1, k, s] } }
+    elsif rel.end_with?(".sh", ".yml", ".yaml", ".toml", ".gitignore", ".env", ".rusp") || %w[Procfile Dockerfile].include?(base)
+      lines.each_with_index.flat_map { |l, i| hash_comment(l).map { |k, s| [i + 1, k, s] } }
+    else
+      lines.each_with_index.map { |l, i| [i + 1, :code, l] }
+    end
+  end
+
+  def self.ruby(lines)
+    out = []
+    pending = []
+    tag = nil
+    st = {}
+    in_begin = false
+    lines.each_with_index do |line, i|
+      n = i + 1
+      if tag
+        if line.strip == tag
+          tag = pending.shift
+          st = {}
+        else
+          embedded(line, st, true).each { |k, s| out << [n, k, s] }
+        end
+        next
+      end
+      if in_begin || line.start_with?("=begin")
+        in_begin = !line.start_with?("=end")
+        out << [n, :comment, line]
+        next
+      end
+      code, comment = split_hash(line)
+      out << [n, :code, code]
+      out << [n, :comment, comment] if comment
+      code.scan(/<<[~-]?(["'`]?)([A-Za-z_]\w*)\1/) { pending << $2 }
+      tag = pending.shift if tag.nil?
+    end
+    out
+  end
+
+  # Splits a line at its first `#` outside quotes (not `#{`).
+  def self.split_hash(line)
+    quote = nil
+    prev = ""
+    line.each_char.with_index do |ch, i|
+      if quote
+        quote = nil if ch == quote && prev != "\\"
+      elsif ch == '"' || ch == "'"
+        quote = ch
+      elsif ch == "#" && line[i + 1] != "{" && prev != "?"
+        return [line[0, i], line[i..]]
+      end
+      prev = ch
+    end
+    [line, nil]
+  end
+
+  def self.hash_comment(line)
+    return [[:comment, line]] if line.lstrip.start_with?("#")
+    m = line.match(/\A((?:[^"'#]|"[^"]*"|'[^']*')*?)\s#(.*)\z/m)
+    m ? [[:code, m[1]], [:comment, "#" + m[2]]] : [[:code, line]]
+  end
+
+  BLOCKS = { "/*" => "*/", "<!--" => "-->", "<%#" => "%>" }.freeze
+
+  # Comments of a line of C, JS, CSS, HTML, ERB or a heredoc body; st
+  # carries an open block comment to the next line.
+  def self.embedded(line, st, hash_lines)
+    out = []
+    return [[:comment, line]] if hash_lines && line.lstrip.start_with?("#") && !line.lstrip.start_with?(%q(#{)) && !line.match?(PREPROCESSOR)
+    rest = line
+    until rest.empty?
+      if st[:close]
+        j = rest.index(st[:close])
+        if j.nil?
+          out << [:comment, rest]
+          break
+        end
+        out << [:comment, rest[0, j + st[:close].length]]
+        rest = rest[(j + st[:close].length)..]
+        st[:close] = nil
+        next
+      end
+      quote = nil
+      prev = ""
+      cut = nil
+      rest.each_char.with_index do |ch, i|
+        if quote
+          quote = nil if ch == quote && prev != "\\"
+        elsif ch == '"' || ch == "'" || ch == "`"
+          quote = ch
+        elsif (open = BLOCKS.keys.find { |o| rest[i, o.length] == o })
+          cut = [i, open]
+          break
+        elsif ch == "/" && rest[i + 1] == "/" && prev != ":" && prev != "\\"
+          cut = [i, "//"]
+          break
+        end
+        prev = ch
+      end
+      if cut.nil?
+        out << [:code, rest]
+        break
+      end
+      out << [:code, rest[0, cut[0]]]
+      if cut[1] == "//"
+        out << [:comment, rest[cut[0]..]]
+        break
+      end
+      st[:close] = BLOCKS[cut[1]]
+      rest = rest[cut[0]..]
+      j = rest.index(st[:close], cut[1].length)
+      if j.nil?
+        out << [:comment, rest]
+        break
+      end
+      out << [:comment, rest[0, j + st[:close].length]]
+      rest = rest[(j + st[:close].length)..]
+      st[:close] = nil
+    end
+    out
+  end
+
+  def self.allowed(rel, kind)
+    allowlist.select do |e|
+      e.glob && (e.scope == "any" || e.scope == kind.to_s) &&
+        File.fnmatch?(e.glob, rel, File::FNM_PATHNAME | File::FNM_EXTGLOB | File::FNM_DOTMATCH)
+    end
+  end
+
+  def self.offenders
+    files.flat_map do |rel|
+      segments(rel, File.read(File.join(ROOT, rel), encoding: "UTF-8")).filter_map do |n, kind, s|
+        next unless s.match?(NAMES)
+        rest = allowed(rel, kind).reduce(s) { |t, e| t.gsub(e.pattern, " ") }
+        next unless rest.match?(NAMES)
+        "#{rel}:#{n}: [#{kind}] #{s.strip[0, 160]}"
+      end
+    end
+  end
+end
+
+class FrameworkComparisonTest < Minitest::Test
+  def test_allowlist_entries_are_well_formed
+    bad = FrameworkComparisons.allowlist.reject(&:glob).map { |e| "line #{e.line}" }
+    assert bad.empty?, "test/framework_comparison_allowlist.txt: expected `glob code|comment|any /regex/ -- reason` at #{bad.join(", ")}"
+  end
+
+  def test_no_comment_compares_rusp_to_another_framework
+    list = FrameworkComparisons.offenders
+    assert list.empty?, "#{list.size} line(s) name another framework (rewrite the comment to say what Rusp does, " \
+                        "or, for code, add a reasoned entry to test/framework_comparison_allowlist.txt):\n  " + list.join("\n  ")
+  end
+end
