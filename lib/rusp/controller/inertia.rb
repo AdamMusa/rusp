@@ -114,6 +114,20 @@ module Rusp
   end
 
   class Controller
+    # The protocol's redirects: a 302 answering a PUT, PATCH or DELETE
+    # client visit becomes a 303, so the client follows it with a GET.
+    # (Rusp::Controller#rusp_finalize, with this added.)
+    def rusp_finalize
+      r = @response
+      if r.status == 302 && !@request["x-inertia"].nil? && (@request.put? || @request.patch? || @request.delete?)
+        r.status = 303
+      end
+      fl = @flash
+      fl.commit if fl
+      se = @session
+      se.commit if se
+    end
+
     def self.inertia_share(**props)
       n = name.to_s
       props.each do |k, v|

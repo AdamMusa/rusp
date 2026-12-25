@@ -671,11 +671,6 @@ module Rusp
     # unless allow_other_host: true says it is meant.
     def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false)
       target = url.is_a?(Record) ? Rusp.path_for(url) : url.to_s
-      # Inertia's protocol: a redirect after PUT/PATCH/DELETE is a 303, so
-      # the client follows it with a GET.
-      if status == :found && !request["x-inertia"].nil? && (request.put? || request.patch? || request.delete?)
-        status = :see_other
-      end
       if !allow_other_host && !Rusp.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
       end
