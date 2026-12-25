@@ -37,7 +37,51 @@ module Facet
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
-  $facet_jobs_redis = false # Facet.job_queue :redis (facet/jobs/redis_queue)
+
+  # A queue other than the database's (an integration's, e.g. Redis):
+  # subclass this and register an instance by name at load time; config/app.rb
+  # picks it with Facet.job_queue :name (FACET_JOBS_ADAPTER overrides, and
+  # "database" goes back to the built-in queue). The Facet::Job API, retries,
+  # batches and the runner stay the same.
+  class JobQueue
+    # Enqueues; answers the job id (0 for a dropped unique duplicate).
+    def push(class_name, args, run_at, queue, priority, unique)
+      0
+    end
+
+    # Claims and runs one due job; false when there was none.
+    #: () -> bool
+    def work_one
+      false
+    end
+
+    # At runner start: jobs a dead runner held go back to the queue.
+    def recover
+      nil
+    end
+  end
+
+  JOB_QUEUES = {} # name -> Facet::JobQueue
+  $facet_job_queue = "" # "" = the database queue
+
+  #: (String, Facet::JobQueue) -> void
+  def self.register_job_queue(name, queue)
+    JOB_QUEUES[name.to_s] = queue
+    nil
+  end
+
+  # config/app.rb: Facet.job_queue :redis (or :database, the default).
+  def self.job_queue(name)
+    n = ENV["FACET_JOBS_ADAPTER"].to_s
+    n = name.to_s if n.empty?
+    if n == "database" || n.empty?
+      $facet_job_queue = ""
+      return nil
+    end
+    raise ArgumentError, "job_queue: :#{n} is not compiled in (database, #{JOB_QUEUES.keys.join(", ")})" unless JOB_QUEUES.key?(n)
+    $facet_job_queue = n
+    nil
+  end
   # Which queues the runner works, in order; "*" = every other queue.
   # FACET_QUEUES="critical,default,*" overrides.
   JOB_QUEUE_ORDER = []
@@ -283,7 +327,10 @@ module Facet
     end
 
     def self.push(class_name, args, run_at, queue, priority, unique)
-      return Jobs.redis_push(class_name, args, run_at, queue, priority, unique) if $facet_jobs_redis # facet/jobs/redis_queue
+      unless $facet_job_queue.empty? # an integration's queue (Facet.job_queue)
+        q = JOB_QUEUES[$facet_job_queue]
+        return q.push(class_name, args, run_at, queue, priority, unique) unless q.nil?
+      end
       ensure_setup
       now = Time.now.to_i
       json = JSON.generate(args)
@@ -373,7 +420,10 @@ module Facet
     # (The runner's own bookkeeping SQL is kept out of the telemetry:
     # $facet_tm_quiet; the job's queries are in its trace.)
     def self.work_one
-      return Jobs.redis_work_one if $facet_jobs_redis # facet/jobs/redis_queue
+      unless $facet_job_queue.empty? # an integration's queue (Facet.job_queue)
+        q = JOB_QUEUES[$facet_job_queue]
+        return q.work_one unless q.nil?
+      end
       now = Time.now.to_i
       $facet_tm_quiet = true
       rows = DB.execute(claim_sql, [now])
@@ -442,21 +492,6 @@ module Facet
       $facet_tm_quiet = false
     end
 
-    # The Redis queue (Facet.job_queue :redis, facet/jobs/redis_queue)
-    # replaces these and sets $facet_jobs_redis; the database queue never
-    # calls them.
-    def self.redis_push(class_name, args, run_at, queue, priority, unique)
-      0
-    end
-
-    def self.redis_work_one
-      false
-    end
-
-    def self.redis_recover
-      nil
-    end
-
     # A batch's job finished (ok) or failed for good: facet/jobs/batch
     # redefines this; without batches it does nothing.
     def self.batch_progress(args_json, ok)
@@ -490,7 +525,10 @@ module Facet
     # died are put back first: at-least-once delivery.
     def self.run_forever
       DB.execute("UPDATE facet_jobs SET status = 'ready' WHERE status = 'running'")
-      Jobs.redis_recover if $facet_jobs_redis # facet/jobs/redis_queue: jobs of runners that died
+      unless $facet_job_queue.empty? # an integration's queue: jobs of runners that died
+        q = JOB_QUEUES[$facet_job_queue]
+        q.recover unless q.nil?
+      end
       Facet.log("job runner started")
       until Facet.stopping?
         did = false

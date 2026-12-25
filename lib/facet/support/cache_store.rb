@@ -13,8 +13,11 @@
 #
 # Values go through JSON, so Hash keys come back as Strings. Expired rows
 # are invisible at once and deleted by the job runner (once a minute).
+# Registered as "sqlite" in the cache store registry (facet/support/cache_stores).
+require_relative "cache_stores"
+
 module Facet
-  class SqliteCache
+  class SqliteCache < CacheStore
     def initialize
       @ready = false
     end
@@ -172,18 +175,7 @@ module Facet
   $facet_cache_sqlite = false
   $facet_cache_next_ms = 0
 
-  # :sqlite (shared by all processes) or :memory (per process).
-  def self.cache_store=(kind)
-    $facet_cache_sqlite = kind.to_s == "sqlite"
-  end
-
-  def self.cache_store
-    $facet_cache_sqlite ? :sqlite : :memory
-  end
-
-  def self.cache
-    $facet_cache_sqlite ? SQLITE_CACHE : CACHE
-  end
+  Facet.register_cache_store("sqlite", SQLITE_CACHE)
 
   RUNNER_HOOKS << proc {
     now = Native.facet_now_ms

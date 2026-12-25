@@ -57,11 +57,22 @@ module Facet
     APP.router.draw(&block)
   end
 
-  # config/app.rb: Facet.storage_service :s3 (or :disk) compiles the S3
-  # service in (facet/storage/s3) and makes it the default;
-  # FACET_STORAGE_SERVICE overrides it at run time.
-  def self.storage_service(name)
+  # config/app.rb: Facet.storage_service :gcs (or :disk, :s3, :azure...)
+  # makes that service the default; `facet build` compiles in the
+  # integration that provides it. FACET_STORAGE_SERVICE overrides it at
+  # run time (among the services compiled in).
+  #   Facet.storage_service :mirror, primary: :disk, mirrors: [:s3, :gcs]
+  # writes to every service and reads from the primary (facet/storage/mirror).
+  #   Facet.storage_service :disk, also: [:s3]
+  # compiles S3 in as well, for FACET_STORAGE_SERVICE=s3 to pick at run time.
+  $facet_storage_primary = ""
+  STORAGE_MIRRORS = [""]
+  STORAGE_MIRRORS.pop
+  def self.storage_service(name, primary: nil, mirrors: nil, also: nil)
     $facet_storage_service = name.to_s
+    $facet_storage_primary = primary.to_s unless primary.nil?
+    mirrors.each { |m| STORAGE_MIRRORS << m.to_s unless STORAGE_MIRRORS.include?(m.to_s) } unless mirrors.nil?
+    nil
   end
 
   def self.app

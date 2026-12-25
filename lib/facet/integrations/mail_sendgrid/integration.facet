@@ -1,0 +1,12 @@
+# SendGrid: mail delivery through its API, and its inbound webhook for
+# Action Mailbox-style mailboxes (Facet.mailbox_ingress :sendgrid).
+name mail_sendgrid
+summary SendGrid mail delivery and inbound email webhook
+use /Facet\.mail_delivery[\s(]+:sendgrid\b/
+use /Facet\.mailbox_ingress[\s(]+:sendgrid\b/
+database yes
+depends mail_api when /Facet\.mail_delivery[\s(]+:sendgrid\b/
+needs mailer/mailbox
+needs net/x509
+file delivery.rb when /Facet\.mail_delivery[\s(]+:sendgrid\b/
+file ingress.rb when /Facet\.mailbox_ingress[\s(]+:sendgrid\b/

@@ -19,7 +19,11 @@
 # went through the hub already. Other processes (a `facet runner`, another
 # server) have their own.
 #
-# Only apps that call Facet.cable_adapter compile this file.
+# Only apps that call Facet.cable_adapter :database compile this file; it is
+# registered in the adapter registry (facet/cable/adapters) as "database"
+# (and "solid_cable").
+require_relative "adapters"
+
 module Facet
   module CableDB
     @@last_id = -1
@@ -89,24 +93,26 @@ module Facet
     end
   end
 
-  # Facet.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400
-  def self.cable_adapter(name, polling_interval: 0.1, message_retention: 86_400)
-    n = name.to_s
-    unless n == "database" || n == "solid_cable"
-      raise ArgumentError, "cable_adapter: :database (broadcasts through the app's database) is the one adapter besides the built-in hub"
+  class DatabaseCableAdapter < CableAdapter
+    #: (Hash[String, String]) -> void
+    def configure(options)
+      pi = options["polling_interval"]
+      mr = options["message_retention"]
+      CableDB.configure(pi.nil? ? 100 : (pi.to_f * 1000).to_i, mr.nil? ? 86_400 : mr.to_i)
+      CableDB.origin
+      nil
     end
-    CableDB.configure((polling_interval.to_f * 1000).to_i, message_retention.to_i)
-    CableDB.origin
-    $facet_cable_db = true
-    nil
+
+    #: (String, String) -> void
+    def publish(stream, payload)
+      CableDB.publish(stream, payload)
+    end
+
+    def poll(loop_, now)
+      CableDB.poll(loop_, now)
+    end
   end
 
-  #: (String, String) -> void
-  def self.cable_db_publish(stream, payload)
-    CableDB.publish(stream, payload)
-  end
-
-  def self.cable_db_poll(loop_, now)
-    CableDB.poll(loop_, now)
-  end
+  Facet.register_cable_adapter("database", DatabaseCableAdapter.new)
+  Facet.register_cable_adapter("solid_cable", DatabaseCableAdapter.new)
 end

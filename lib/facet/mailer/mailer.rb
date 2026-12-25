@@ -35,9 +35,10 @@
 # Facet's TLS client (facet/tls: TLS 1.3, or 1.2 with ECDHE and AES-GCM for
 # older mail servers), the server's certificate verified
 # against the system trust store (SSL_CERT_FILE to use another).
-# HTTP APIs: "ses", "postmark", "resend", "sendgrid", "mailgun"
-# (facet/mailer/delivery_api; `Facet.mail_delivery :postmark, ...` in
-# config/app.rb compiles the provider in and makes it the default).
+# Other delivery methods (the HTTP APIs of SES, Postmark, Resend,
+# SendGrid, Mailgun...) are integrations (lib/facet/integrations/mail_*)
+# that register a Facet::DeliveryMethod; `Facet.mail_delivery :postmark,
+# api_token: ...` in config/app.rb compiles one in and makes it the default.
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
 
@@ -45,7 +46,50 @@ module Facet
   MAILER_DEFAULTS = {}
   DELIVERIES = []
   $facet_mail_host = ""
-  $facet_mail_delivery = "log" # FACET_MAIL_DELIVERY wins; Facet.mail_delivery (facet/mailer/delivery_api) sets it
+  $facet_mail_delivery = "log" # FACET_MAIL_DELIVERY wins; Facet.mail_delivery sets it
+
+  # A way to deliver mail (Action Mailer's delivery_method). log, file,
+  # test and smtp are built in; integrations subclass this and register an
+  # instance by name at load time: Facet.register_delivery_method("postmark", ...).
+  class DeliveryMethod
+    #: (Facet::Message) -> void
+    def deliver(msg)
+      raise Error, "deliver is not implemented"
+    end
+  end
+
+  DELIVERY_METHODS = {} # name -> Facet::DeliveryMethod
+  # Options given to Facet.mail_delivery, as "name.option" -> value
+  # (MAIL_SETTINGS["postmark.api_token"]).
+  MAIL_SETTINGS = {}
+  MAIL_SETTINGS["provider"] = ""
+
+  #: (String, Facet::DeliveryMethod) -> void
+  def self.register_delivery_method(name, method)
+    DELIVERY_METHODS[name.to_s] = method
+    nil
+  end
+
+  # config/app.rb: the default delivery method and its options.
+  #   Facet.mail_delivery :smtp
+  #   Facet.mail_delivery :postmark, api_token: ENV["POSTMARK_API_TOKEN"].to_s
+  #   Facet.mail_delivery :postmark, env: "production"     # only when FACET_ENV is production
+  # FACET_MAIL_DELIVERY overrides the choice at run time.
+  def self.mail_delivery(name, env: nil, **options)
+    n = name.to_s
+    unless %w[log file test smtp].include?(n) || DELIVERY_METHODS.key?(n)
+      raise ArgumentError, "Facet.mail_delivery: unknown delivery #{n.inspect} (log, file, test, smtp, or an integration's: #{DELIVERY_METHODS.keys.join(", ")})"
+    end
+    unless env.nil?
+      cur = ENV["FACET_ENV"].to_s
+      cur = "development" if cur.empty?
+      return nil unless env.to_s.split(",").map(&:strip).include?(cur)
+    end
+    MAIL_SETTINGS["provider"] = n
+    options.each { |k, v| MAIL_SETTINGS[n + "." + k.to_s] = v.to_s }
+    $facet_mail_delivery = n
+    nil
+  end
 
   class Message
     attr_reader :from, :to, :subject, :body, :content_type, :html_body, :text_body, :cc, :bcc, :reply_to,
@@ -313,19 +357,14 @@ module Facet
         File.write("tmp/mails/#{Time.now.to_i}-#{SecureRandom.hex(4)}.eml", msg.to_rfc822)
       when "smtp"
         smtp(msg)
-      when "ses", "postmark", "resend", "sendgrid", "mailgun"
-        Mailer.deliver_api(mode, msg) # HTTP APIs (facet/mailer/delivery_api)
-      else
+      when "log", ""
         Facet.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
+      else
+        m = DELIVERY_METHODS[mode]
+        raise Error, "mail delivery #{mode} is not compiled in (name it with Facet.mail_delivery :#{mode} in config/app.rb)" if m.nil?
+        m.deliver(msg) # an integration's (lib/facet/integrations/mail_*)
       end
       Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
-    end
-
-    # Redefined by facet/mailer/delivery_api, which `facet build` compiles in
-    # when config/app.rb names Facet.mail_delivery.
-    #: (String, Facet::Message) -> void
-    def self.deliver_api(mode, msg)
-      raise Error, "mail delivery #{mode} is not compiled in: add `Facet.mail_delivery :#{mode}` to config/app.rb"
     end
 
     def self.smtp(msg)

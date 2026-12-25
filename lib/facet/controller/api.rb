@@ -87,18 +87,49 @@ module Facet
     $facet_rl_base = RateLimitTable.facet_rls_create if $facet_rl_base == 0
     w = within.to_i > 0 ? within.to_i : 60
     k = "throttle|" + key.to_s
-    n = $facet_rl_redis ? Facet.redis_rate_hit(k, w, Time.now.to_i / w) : -1 # facet/security/redis_rate_limit
+    n = $facet_rl_store.empty? ? -1 : Facet.rate_limit_hit(k, w, Time.now.to_i / w)
     n = RateLimitTable.facet_rls_hit($facet_rl_base, k.hash, Time.now.to_i / w) if n < 0
     n > limit.to_i
   end
 
-  # Facet.rate_limit_store :redis (facet/security/redis_rate_limit) replaces
-  # this and sets $facet_rl_redis: the count in Redis, or -1 to count here.
-  $facet_rl_redis = false
+  # A rate-limit counter other than the shared-memory table (one server):
+  # an integration's (Redis: every server) subclasses this and registers an
+  # instance by name; config/app.rb picks it with Facet.rate_limit_store.
+  class RateLimitStore
+    # Counts one hit for key in window `win` (of `window` seconds); answers
+    # the hits so far, or -1 to count in the shared-memory table instead
+    # (the store is unavailable).
+    #: (String, Integer, Integer) -> Integer
+    def hit(key, window, win)
+      -1
+    end
+  end
+
+  RATE_LIMIT_STORES = {} # name -> Facet::RateLimitStore
+  $facet_rl_store = "" # "" = the shared-memory table
+
+  #: (String, Facet::RateLimitStore) -> void
+  def self.register_rate_limit_store(name, store)
+    RATE_LIMIT_STORES[name.to_s] = store
+    nil
+  end
+
+  # config/app.rb: Facet.rate_limit_store :redis (or :memory, the default).
+  def self.rate_limit_store(name)
+    n = name.to_s
+    if n == "memory" || n.empty?
+      $facet_rl_store = ""
+      return nil
+    end
+    raise ArgumentError, "rate_limit_store: :#{n} is not compiled in (memory, #{RATE_LIMIT_STORES.keys.join(", ")})" unless RATE_LIMIT_STORES.key?(n)
+    $facet_rl_store = n
+    nil
+  end
 
   #: (String, Integer, Integer) -> Integer
-  def self.redis_rate_hit(key, window, win)
-    -1
+  def self.rate_limit_hit(key, window, win)
+    st = RATE_LIMIT_STORES[$facet_rl_store]
+    st.nil? ? -1 : st.hit(key, window, win)
   end
 
   class Controller
@@ -118,7 +149,7 @@ module Facet
       rules.each do |rl|
         win = now / rl.window
         skey = ip + "|" + route.verb + " " + route.pattern + "|" + rl.limit.to_s
-        n = $facet_rl_redis ? Facet.redis_rate_hit(skey, rl.window, win) : -1 # facet/security/redis_rate_limit
+        n = $facet_rl_store.empty? ? -1 : Facet.rate_limit_hit(skey, rl.window, win) # Facet.rate_limit_store
         n = RateLimitTable.facet_rls_hit($facet_rl_base, skey.hash, win) if n < 0
         next if n <= rl.limit
         retry_after = rl.window - (now % rl.window)

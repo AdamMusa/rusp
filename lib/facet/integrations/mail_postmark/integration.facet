@@ -1,0 +1,11 @@
+# Postmark: mail delivery through its API, and its inbound webhook for
+# Action Mailbox-style mailboxes (Facet.mailbox_ingress :postmark).
+name mail_postmark
+summary Postmark mail delivery and inbound email webhook
+use /Facet\.mail_delivery[\s(]+:postmark\b/
+use /Facet\.mailbox_ingress[\s(]+:postmark\b/
+database yes
+depends mail_api when /Facet\.mail_delivery[\s(]+:postmark\b/
+needs mailer/mailbox
+file delivery.rb when /Facet\.mail_delivery[\s(]+:postmark\b/
+file ingress.rb when /Facet\.mailbox_ingress[\s(]+:postmark\b/

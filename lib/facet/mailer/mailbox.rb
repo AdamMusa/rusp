@@ -448,19 +448,25 @@ module Facet
     end
   end
 
-  # config/app.rb: Facet.mailbox_ingress :mailgun (also :postmark, :sendgrid;
-  # :relay is always mounted). `facet build` compiles each named provider's
-  # webhook (facet/mailer/ingress/<name>) and the router mounts it.
+  # Ingresses other than the relay (Mailgun, Postmark, SendGrid webhooks)
+  # are integrations: each registers its route and controller at load time
+  # with Facet.register_mailbox_ingress, and config/app.rb turns it on:
+  #   Facet.mailbox_ingress :mailgun
+  MAILBOX_INGRESSES = {} # name -> [path, "controller#action"]
+
+  #: (String, String, String) -> void
+  def self.register_mailbox_ingress(name, path, target)
+    MAILBOX_INGRESSES[name.to_s] = [path, target]
+    nil
+  end
+
   def self.mailbox_ingress(name)
     n = name.to_s
-    unless %w[relay mailgun postmark sendgrid].include?(n)
-      raise ArgumentError, "Facet.mailbox_ingress: :relay, :mailgun, :postmark or :sendgrid"
-    end
     $facet_mailbox = true
     return nil if n == "relay"
-    cur = $facet_mailbox_ingress
-    cur = "," if cur.empty?
-    $facet_mailbox_ingress = cur + n + "," unless cur.include?("," + n + ",")
+    ing = MAILBOX_INGRESSES[n]
+    raise ArgumentError, "Facet.mailbox_ingress: #{n.inspect} is not compiled in (relay, or an integration's: #{MAILBOX_INGRESSES.keys.join(", ")})" if ing.nil?
+    Facet.mount_route("POST", ing[0].to_s, ing[1].to_s)
     nil
   end
 

@@ -1,0 +1,8 @@
+# Amazon SES (API v2) as a mail delivery method, signed with SigV4.
+name mail_ses
+summary Amazon SES v2 mail delivery (SigV4)
+use /Facet\.mail_delivery[\s(]+:ses\b/
+database yes
+depends mail_api
+file sigv4.rb
+file delivery.rb

@@ -127,10 +127,10 @@ module Facet
     HANDLER_EVENTS.pop
     HANDLER_PROCS = []
     METRICS = []
-    # [sample_rate, slow_ms, console every (s), otlp every (s), sentry every (s)]
-    SETTINGS = [0.1, 500.0, 0.0, 10.0, 5.0]
-    # [otlp endpoint, service name, sentry ("true": SENTRY_DSN, or a DSN)]
-    STRINGS = ["", "", ""]
+    # [sample_rate, slow_ms, console every (s), otlp every (s)]
+    SETTINGS = [0.1, 500.0, 0.0, 10.0]
+    # [otlp endpoint, service name]
+    STRINGS = ["", ""]
     # [compiled-in default: 1 on, 0 off, -1 development only; prometheus; dashboard]
     FLAGS = [-1, 0, 0]
     # Run once telemetry is on (now, if it already is): the job runner's
@@ -680,6 +680,51 @@ module Facet
     def self.spinel_revision
       ""
     end
+  end
+
+  # Telemetry exporters and error reporters (OpenTelemetry, Sentry...) are
+  # integrations: each subclasses this and registers an instance by name at
+  # load time; config/app.rb turns one on:
+  #   Facet.telemetry_exporter :otlp, endpoint: "http://collector:4318", every: 10
+  #   Facet.error_reporter :sentry, dsn: ENV["SENTRY_DSN"].to_s
+  # Turning one on turns telemetry on (unless config/telemetry.rb says
+  # `enabled false`); exporters run in the job runner (Facet::RUNNER_HOOKS).
+  class TelemetryExporter
+    # The options given in config/app.rb, as strings.
+    #: (Hash[String, String]) -> void
+    def configure(options)
+      nil
+    end
+  end
+
+  TELEMETRY_EXPORTERS = {} # name -> Facet::TelemetryExporter
+
+  #: (String, Facet::TelemetryExporter) -> void
+  def self.register_telemetry_exporter(name, exporter)
+    TELEMETRY_EXPORTERS[name.to_s] = exporter
+    nil
+  end
+
+  def self.telemetry_exporter(name, **options)
+    opts = {}
+    options.each { |k, v| opts[k.to_s] = v.to_s }
+    Facet.start_telemetry_exporter(name.to_s, opts)
+  end
+
+  def self.error_reporter(name, **options)
+    opts = {}
+    options.each { |k, v| opts[k.to_s] = v.to_s }
+    Facet.start_telemetry_exporter(name.to_s, opts)
+  end
+
+  #: (String, Hash[String, String]) -> void
+  def self.start_telemetry_exporter(n, opts)
+    e = TELEMETRY_EXPORTERS[n]
+    raise ArgumentError, "telemetry exporter :#{n} is not compiled in (#{TELEMETRY_EXPORTERS.keys.join(", ")})" if e.nil?
+    e.configure(opts)
+    Telemetry::FLAGS[0] = 1 if Telemetry::FLAGS[0] < 0
+    Telemetry.enable! if Telemetry.wanted?(false)
+    nil
   end
 end
 

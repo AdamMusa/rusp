@@ -1,0 +1,7 @@
+# Incoming webhook signatures: a generic HMAC verifier and the Stripe and
+# GitHub presets, all constant-time. Docs: README.md here.
+name webhooks
+summary incoming webhook signature verification (Stripe, GitHub, generic HMAC)
+use /Facet::Webhook\.verify_(stripe|github|hmac)\b/
+database no
+file webhook_verify.rb
