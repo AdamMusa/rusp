@@ -596,7 +596,7 @@ module Rusp
       if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
-        # Its own replies leave now, as uWebSockets uncorks at the end of a
+        # Its own replies leave now, uncorked at the end of the
         # message handler: the client can send its next message while this
         # pass reads the other sockets (the same one write either way).
         # What went to other sockets (broadcasts) stays corked for the pass.
@@ -1321,7 +1321,7 @@ module Rusp
 
     # The socket's output buffer, registered for the end-of-pass write.
     #
-    # Corking, as uWebSockets does: frames for a socket accumulate during
+    # Corking: frames for a socket accumulate during
     # one pass of the event loop and leave in one write at its end, so a
     # burst of broadcasts costs one syscall per socket, not one per message.
     #: (Rusp::Connection) -> String
@@ -1499,8 +1499,7 @@ module Rusp
     #
     # A socket that already shares this pass's earlier broadcasts gets
     # their concatenation with this frame, built once for all the sockets
-    # that shared the same batch (uWebSockets merges a subscriber's
-    # pending messages the same way): k broadcasts in one pass cost one
+    # that shared the same batch: k broadcasts in one pass cost one
     # copy of each batch, not k frame copies per socket, and every
     # subscriber still leaves in one write_all at the end of the pass.
     #: (Rusp::Connection, String) -> void
