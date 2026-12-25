@@ -391,6 +391,9 @@ module Rusp
       @wall_last = 0
       @el_epoch = -1
       @el_quiet_until = 0
+      @el_acc_mask = 0 # the accepting workers (bit j), for the accept gate
+      @el_acc_n = 0
+      @el_count_log = 0 # RUSP_ELASTIC_LOG: open connections per worker, once a second
       @el_mask = 0
       @control = ElasticControl.new($rusp_el_workers)
       @el_verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
@@ -561,6 +564,12 @@ module Rusp
           Native.rusp_close(fd)
           next
         end
+        # Accept balance: macOS wakes every loop waiting on the shared
+        # listener and the first to call accept wins (at 10k connections
+        # workers held 452 to 1,464 each). A worker past the accepting
+        # workers' mean plus a little hands the new connection straight to
+        # the least loaded of them (Elastic gate).
+        next if @el && @el_acc_n > 1 && !el_gate_ok && el_forward(fd)
         c = Connection.new(fd, now)
         track(c)
         # The kernel can refuse the registration (out of memory with
@@ -1761,6 +1770,8 @@ module Rusp
       ElasticNative.rusp_el_set_cpu($rusp_el_base, $rusp_hub_slot, cpu > 1000 ? 1000 : cpu)
       http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
+      el_gate_ok # (publishes this worker's count: the accept gate, Elastic.acceptors)
+      el_log_counts(now) if @el_verbose && now >= @el_count_log && Elastic.leader == $rusp_hub_slot
       # The first live worker decides how many are active.
       @control.tick(now) if Elastic.leader == $rusp_hub_slot
       el_check(now)
@@ -1770,6 +1781,41 @@ module Rusp
     # HTTP connections to the workers that do, or even them out between
     # those.
     #: (Integer) -> void
+    # May this worker take the next connection? (Elastic gate: at most the
+    # accepting workers' mean plus a little.) Also publishes its count.
+    #: () -> bool
+    def el_gate_ok
+      conns = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
+      ElasticNative.rusp_el_gate($rusp_el_base, $rusp_hub_slot, conns, @el_acc_mask) == 1
+    end
+
+    #: (Integer) -> void
+    def el_log_counts(now)
+      @el_count_log = now + 1000
+      base = $rusp_el_base
+      parts = []
+      j = 0
+      while j < $rusp_el_workers
+        parts << ElasticNative.rusp_el_conns(base, j).to_s
+        j += 1
+      end
+      Rusp.log("elastic: connections per worker #{parts.join(" ")}")
+    end
+
+    # Hands a just-accepted descriptor to the least loaded accepting worker;
+    # false (keep it) when there is none or the send fails.
+    #: (Integer) -> bool
+    def el_forward(fd)
+      base = $rusp_el_base
+      t = ElasticNative.rusp_el_least(base, @el_acc_mask, $rusp_hub_slot)
+      return false if t < 0
+      @fdbuf.set_value(:s32, 0, fd)
+      return false if ElasticNative.rusp_el_send_fds(base, t, @fdbuf, 1) != 1
+      Native.rusp_close(fd)
+      ElasticNative.rusp_el_add_conns(base, t, 1) # (until it publishes its own count)
+      true
+    end
+
     def el_check(now)
       return unless @accepting # draining: nothing moves
       base = $rusp_el_base
@@ -1778,6 +1824,10 @@ module Rusp
       @el_mask = Elastic.alive_mask
       acc = Elastic.acceptors(base)
       mine = acc.empty? || acc.include?(me)
+      m = 0
+      acc.each { |a| m |= (1 << a) if a < 62 }
+      @el_acc_mask = m
+      @el_acc_n = acc.size
       listen(mine)
       # Alone on the listener, take the whole burst; shared, one per
       # wake-up so connections spread as they arrive.
@@ -1794,19 +1844,20 @@ module Rusp
         # Leaving: everything goes, filling the active workers up to an
         # even share each.
         n = 1 if n < 1
-        el_move(acc, http, (total + n - 1) / n, now)
+        el_move(acc, http, (total + n - 1) / n, now) unless $rusp_el_static
         return
       end
       # Evening out between active workers: not while counts are settling
       # after a move (the board lags by up to a tick).
-      return if n < 2 || now < @el_quiet_until
+      return if n < 2 || now < @el_quiet_until || $rusp_el_static
       share = (total + n - 1) / n
       # Not for a few connections: with many workers and few connections
       # (24 workers, 64 connections: a share of 3) counts that wobble by
       # one or two moved busy connections back and forth, and each move
-      # costs its next request a hand-off. Even out from 4 over the share
-      # and 25% over it.
-      slack = share / 4
+      # costs its next request a hand-off. Even out from 4 over the share,
+      # and from 1/8 over it once shares are large (workers within about
+      # 12% of each other).
+      slack = share / 8
       slack = 4 if slack < 4
       return if http <= share + slack
       el_move(acc, http - share, share, now)

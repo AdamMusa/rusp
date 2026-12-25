@@ -74,7 +74,7 @@ module Rusp
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; uint32_t pad[5]; } rusp_el_w;
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns; uint32_t pad[4]; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -128,6 +128,38 @@ module Rusp
       long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
       long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
       long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
+      /* Accept balance: publishes worker me's open connections (HTTP and
+         WebSocket) and answers 1 while they are at most the mean over the
+         workers in mask (bit j: worker j accepts) plus a slack of
+         max(4, mean/16); 0 when this worker should let the others take
+         the next connections. A worker alone in mask always may. */
+      long rusp_el_conns(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
+      /* The worker in mask (other than me) with the fewest connections; -1 if none. */
+      long rusp_el_least(long b, long mask, long me) {
+        long best = -1, low = 0;
+        for (long j = 0; j < 62; j++) {
+          if (j == me || !((mask >> j) & 1)) continue;
+          long c = __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
+          if (best < 0 || c < low) { best = j; low = c; }
+        }
+        return best;
+      }
+      long rusp_el_add_conns(long b, long i, long n) {
+        __atomic_add_fetch(&rusp_el_wk(b, i)->conns, (int32_t)n, __ATOMIC_RELAXED); return 0;
+      }
+      long rusp_el_gate(long b, long me, long mine, long mask) {
+        __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
+        long n = 0, sum = 0;
+        for (long j = 0; j < 62; j++) {
+          if (!((mask >> j) & 1)) continue;
+          n++;
+          sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
+        }
+        if (n < 2) return 1;
+        long mean = sum / n, slack = mean / 16;
+        if (slack < 4) slack = 4;
+        return mine <= mean + slack ? 1 : 0;
+      }
       long rusp_el_work(long b, long i) { return (long)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
       long rusp_el_set_accepting(long b, long i, long v) {
         __atomic_store_n(&rusp_el_wk(b, i)->accepting, (int32_t)v, __ATOMIC_RELEASE); return 0;
@@ -209,6 +241,10 @@ module Rusp
     ffi_func :rusp_el_add_http, [:long, :long, :long], :long
     ffi_func :rusp_el_load, [:long, :long], :long
     ffi_func :rusp_el_set_cpu, [:long, :long, :long], :long
+    ffi_func :rusp_el_gate, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_conns, [:long, :long], :long
+    ffi_func :rusp_el_least, [:long, :long, :long], :long
+    ffi_func :rusp_el_add_conns, [:long, :long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
     ffi_func :rusp_el_http, [:long, :long], :long
@@ -225,6 +261,7 @@ module Rusp
   $rusp_el_base = 0 # the board (0: elastic workers off)
   $rusp_el_workers = 0
   $rusp_el_pinned = false # RUSP_ELASTIC_ACTIVE: the controller leaves K alone
+  $rusp_el_static = false # RUSP_ELASTIC=0: every worker accepts, nothing moves; the board balances accepts
 
   module Elastic
     SATURATED = 850 # permille of a core: a loop with no headroom left
@@ -241,12 +278,24 @@ module Rusp
     # Connections one worker passes per tick when evening out (a large
     # imbalance is worked off over a few ticks, not in one burst).
     MOVE_MAX = 256
+    # Open connections per active worker past which more workers accept:
+    # a few busy loops are cheaper than many idle ones, but thousands of
+    # connections keep every loop busy, and they stay where they were
+    # accepted (10,000 opened while one worker was active filled workers
+    # 0-4 up to HTTP_FULL and left the rest empty).
+    SPREAD_AT = (ENV["RUSP_WORKER_SPREAD"] || "512").to_i
 
     #: (Integer) -> void
     def self.setup(workers)
-      return if workers <= 1 || ENV["RUSP_ELASTIC"] == "0"
+      return if workers <= 1
       # RUSP_ELASTIC_ACTIVE=n pins the number of active workers.
       pinned = (ENV["RUSP_ELASTIC_ACTIVE"] || "0").to_i
+      # RUSP_ELASTIC=0: every worker active (no controller) and no
+      # connection hand-off; the board is still there so that accepts
+      # stay even (Elastic gate).
+      static = ENV["RUSP_ELASTIC"] == "0"
+      pinned = workers if static
+      $rusp_el_static = static
       base = ElasticNative.rusp_el_create(workers, pinned > 0 ? pinned : 1)
       return if base == 0
       $rusp_el_base = base
@@ -304,6 +353,16 @@ module Rusp
     def self.acceptors(base)
       k = ElasticNative.rusp_el_active(base)
       n = $rusp_el_workers
+      if k < n
+        total = 0
+        j = 0
+        while j < n
+          total += ElasticNative.rusp_el_conns(base, j)
+          j += 1
+        end
+        want = (total + SPREAD_AT - 1) / SPREAD_AT
+        k = want > n ? n : want if want > k
+      end
       hub = $rusp_hub_base
       list = [0]
       list.pop
