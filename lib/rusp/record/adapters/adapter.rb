@@ -846,6 +846,17 @@ module Rusp
     DB.kind == 0
   end
 
+  #: (Integer) -> bool
+  def self.park_ticket_ready?(t)
+    SQLite.rusp_sq_wready(DB.path + "-wlock", t) != 0 # (1: its turn; -1: lost, a new ticket when it runs)
+  end
+
+  #: (Integer) -> void
+  def self.park_ticket_drop(t)
+    SQLite.rusp_sq_wdrop(DB.path + "-wlock", t)
+    nil
+  end
+
   #: (Integer) -> void
   def self.park_fd_ready(fd)
     DB.remote_fd_ready(fd)

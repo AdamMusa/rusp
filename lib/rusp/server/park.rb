@@ -68,6 +68,9 @@ module Rusp
     # unwound and runs again on a timer), and when it was first tried.
     attr_accessor :retry #: bool
     attr_accessor :start_ms #: Integer
+    # Its ticket on the SQLite writers' queue while it waits for its turn
+    # (Rusp::DB.park_turn), else -1.
+    attr_accessor :ticket #: Integer
     # Its database routing (connected_to's role, shard, prevent_writes:
     # per process) while it is set aside.
     attr_accessor :db_state #: Array[String]
@@ -89,6 +92,7 @@ module Rusp
       @failed = false
       @retry = false
       @start_ms = 0
+      @ticket = -1
       @db_state = ParkedRequest::NO_STATE
       @scratch = ParkedRequest::NO_SCRATCH
     end
@@ -219,6 +223,20 @@ module Rusp
   #: () -> bool
   def self.park_by_retry?
     false
+  end
+
+  # Has the turn of this writers' queue ticket come? (Asked by the loop
+  # before it runs a request waiting for its turn again.)
+  #: (Integer) -> bool
+  def self.park_ticket_ready?(t)
+    true
+  end
+
+  # A request gives its ticket up unserved (it failed, or its connection
+  # went away): its turn is skipped.
+  #: (Integer) -> void
+  def self.park_ticket_drop(t)
+    nil
   end
 
   # Does this app have requests that may block on a database?
@@ -353,6 +371,7 @@ module Rusp
       w = -2 if waited >= 5000
       w = -1 unless @accepting
       $rusp_park_wait_ms = w
+      $rusp_park_ticket = pr.nil? ? -1 : pr.ticket
       $rusp_defer_broadcasts = RUSP_WEBSOCKETS
       resp = nil
       begin
@@ -361,7 +380,13 @@ module Rusp
         $rusp_park_wait_ms = -1
         $rusp_defer_broadcasts = false
       end
-      return resp unless resp.equal?(App::PARKED)
+      t = $rusp_park_ticket # (taken, and its turn not come yet: kept for the next attempt)
+      $rusp_park_ticket = -1
+      unless resp.equal?(App::PARKED)
+        Rusp.park_ticket_drop(t) if t >= 0
+        pr.ticket = -1 unless pr.nil?
+        return resp
+      end
       if pr.nil?
         pr = ParkedRequest.new(c, req, keep)
         pr.retry = true
@@ -369,6 +394,7 @@ module Rusp
         c.parked = true
         @park_n += 1
       end
+      pr.ticket = t
       pr.state = ParkedRequest::SLEEPING
       pr.wake_ms = Native.rusp_now_ms + 1
       park_timer(pr)
@@ -433,6 +459,13 @@ module Rusp
           pr = list[i]
           i += 1
           if pr.state == ParkedRequest::SLEEPING && pr.wake_ms <= now
+            if pr.ticket >= 0 && now - pr.start_ms < 5000 && !Rusp.park_ticket_ready?(pr.ticket)
+              # waiting for its turn on the writers' queue: not run again
+              # before it comes (asked every millisecond)
+              pr.wake_ms = now + 1
+              @park_timers << pr
+              next
+            end
             pr.state = ParkedRequest::READY
             @park_runq << pr
           elsif pr.state == ParkedRequest::SLEEPING
@@ -482,6 +515,10 @@ module Rusp
     #: (Rusp::ParkedRequest) -> void
     def park_finish(pr)
       @park_n -= 1
+      if pr.ticket >= 0
+        Rusp.park_ticket_drop(pr.ticket) # (it failed waiting for its turn)
+        pr.ticket = -1
+      end
       c = pr.conn
       c.parked = false
       return unless live?(c)

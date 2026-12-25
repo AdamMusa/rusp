@@ -148,7 +148,12 @@ module Rusp
          polls its own turn -- no herd wakes when the lock frees -- spinning
          briefly, then sleeping 20 us doubling to 500 us. A turn whose
          process is gone (killed while waiting or holding) is skipped.
-         on=1 takes a ticket and waits for it, 0 hands the lock to the next. */
+         on=1 takes a ticket and waits for it, 0 hands the lock to the next.
+         A request the event loop can park does not wait here: it takes a
+         ticket (rusp_sq_wticket), the loop asks whether its turn has come
+         (rusp_sq_wturn) between its other work, and a ticket given up
+         unserved is marked (rusp_sq_wdrop: pid -1) so its turn is skipped
+         at once. */
       #include <fcntl.h>
       #include <errno.h>
       #include <signal.h>
@@ -177,7 +182,77 @@ module Rusp
         return rusp_wq;
       }
       static int rusp_wq_gone(long owner) {
+        if (owner == -1) return 1; /* given up unserved (rusp_sq_wdrop) */
         return owner > 0 && kill((pid_t)owner, 0) != 0 && errno == ESRCH;
+      }
+      /* This process's tickets held by parked requests (their turn not
+         come yet), and those of them whose turn a blocking writer of this
+         process took over (below). */
+      #define RUSP_WQ_OUT 1024
+      static long rusp_wq_out[RUSP_WQ_OUT];
+      static long rusp_wq_nout = 0;
+      static long rusp_wq_lost[RUSP_WQ_OUT];
+      static long rusp_wq_nlost = 0;
+      static int rusp_wq_del(long *a, long *n, long t) {
+        for (long i = 0; i < *n; i++) if (a[i] == t) { a[i] = a[--*n]; return 1; }
+        return 0;
+      }
+      long rusp_sq_wticket(const char *path) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q || rusp_wq_nout >= RUSP_WQ_OUT) return -1;
+        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        rusp_wq_out[rusp_wq_nout++] = t;
+        return t;
+      }
+      /* 1 when ticket t's turn has come (the lock is this process's now:
+         rusp_sq_wlock(path, 0) hands it on), 0 not yet (dead turns ahead
+         are skipped), -1 when the turn was lost to a blocking writer of
+         this process (give it up with rusp_sq_wdrop, take a new one). */
+      long rusp_sq_wturn(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return 1;
+        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1; /* (until rusp_sq_wdrop) */
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv >= t) { rusp_wq_mine = t; rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t); return 1; }
+          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (!rusp_wq_gone(owner)) return 0;
+          __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+      }
+      /* rusp_sq_wturn without taking the turn: 1 it has come, 0 not
+         yet, -1 lost (the loop's look before it runs the request again;
+         the ticket stays this process's parked one until then). */
+      long rusp_sq_wready(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return 1;
+        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1;
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv >= t) return 1;
+          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (!rusp_wq_gone(owner)) return 0;
+          __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+      }
+      /* Ticket t is given up before its turn: skipped when it comes. */
+      long rusp_sq_wdrop(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q || t < 0) return -1;
+        rusp_wq_del(rusp_wq_lost, &rusp_wq_nlost, t);
+        if (!rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t)) return 0; /* (served or lost already) */
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
+        long sv = t;
+        __atomic_compare_exchange_n(&q->serving, &sv, t + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        return 0;
+      }
+      static long rusp_sq_wwait_q(rusp_wq_t *q, long t);
+      /* Waits for ticket t's turn (the loop's last attempt). */
+      long rusp_sq_wwait(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return -1;
+        return rusp_sq_wwait_q(q, t);
       }
       long rusp_sq_wlock(const char *path, long on) {
         rusp_wq_t *q = rusp_wq_map(path);
@@ -191,12 +266,25 @@ module Rusp
         }
         long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
         __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        return rusp_sq_wwait_q(q, t);
+      }
+      static long rusp_sq_wwait_q(rusp_wq_t *q, long t) {
         long spins = 0, nap = 20, waited = 0;
         for (;;) {
           long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
           if (sv == t) { rusp_wq_mine = t; return 0; }
           if (sv > t) { rusp_wq_mine = t; return 0; } /* (skipped past: ours, as a dead turn's successor) */
           long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          /* The turn of a ticket this process's parked request holds: it
+             cannot come back while this process waits here (one loop), so
+             this writer takes the turn over and the parked request takes
+             a new ticket when it runs again (rusp_sq_wturn: -1). */
+          if (rusp_wq_nout > 0 && rusp_wq_del(rusp_wq_out, &rusp_wq_nout, sv)) {
+            if (rusp_wq_nlost < RUSP_WQ_OUT) rusp_wq_lost[rusp_wq_nlost++] = sv;
+            __atomic_store_n(&q->pids[sv % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
+            __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            continue;
+          }
           if (rusp_wq_gone(owner) || (owner == 0 && waited > 5000000)) {
             /* that turn's process is gone (or never wrote its pid): next */
             __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -767,6 +855,11 @@ module Rusp
     ffi_func :rusp_sq_errmsg, [:long], :str
     ffi_func :rusp_sq_changes, [:long], :long
     ffi_func :rusp_sq_wlock, [:str, :long], :long
+    ffi_func :rusp_sq_wticket, [:str], :long
+    ffi_func :rusp_sq_wturn, [:str, :long], :long
+    ffi_func :rusp_sq_wready, [:str, :long], :long
+    ffi_func :rusp_sq_wdrop, [:str, :long], :long
+    ffi_func :rusp_sq_wwait, [:str, :long], :long
     ffi_func :rusp_sq_version, [:long], :long
     ffi_func :rusp_sq_last_insert_rowid, [:long], :long
     ffi_func :rusp_sq_autocommit, [:long], :long
