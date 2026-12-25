@@ -227,7 +227,9 @@ module Facet
         if DB.kind > 0
           # PostgreSQL / MySQL: the adapter runs the statement and buffers
           # its rows in the same Statement class the loop below reads
-          r = DB.remote
+          # (a parked request's read may go to another of the worker's
+          # connections: DB.remote_read)
+          r = @@depth == 0 && DB::POOL_SIZE > 1 && Facet.parking? && sql.start_with?("SELECT") ? DB.remote_read : DB.remote
           st = r.prepare(sql)
           st.busy = true
           begin
@@ -237,7 +239,11 @@ module Facet
               # the server went away: a read outside a transaction is
               # simply sent again on a new connection
               raise unless DB.retryable?(sql)
-              DB.disconnect_remote
+              if r.equal?(DB.remote)
+                DB.disconnect_remote
+              else
+                DB.drop_pooled(r)
+              end
               r = DB.remote
               st = r.prepare(sql)
               st.busy = true

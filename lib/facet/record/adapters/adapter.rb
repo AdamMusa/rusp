@@ -285,6 +285,18 @@ module Facet
       nil
     end
 
+    # Queries in flight (pipelined) on it.
+    #: () -> Integer
+    def inflight
+      0
+    end
+
+    # Its socket's descriptor (-1: none).
+    #: () -> Integer
+    def socket_fd
+      -1
+    end
+
     # Before a transaction: the queries in flight answered (in a parked
     # request, waiting parked).
     #: () -> void
@@ -513,20 +525,88 @@ module Facet
       r
     end
 
-    # The event loop's call when the remote connection's socket is readable
+    # More connections for the reads of parked requests (FACET_DB_POOL,
+    # connections per worker in all, default 1): a parked request's SELECT
+    # outside a transaction goes to the connection of this worker with the
+    # fewest queries in flight, so the server runs several of the worker's
+    # queries at once (one connection runs its pipelined queries one after
+    # another). Writes, transactions and everything else use DB.remote, so
+    # changes, insert ids and transactions stay on one connection.
+    @@pool = [RemoteDB.new]
+    @@pool.clear
+    @@pool_pid = 0
+    POOL_SIZE = (ENV["FACET_DB_POOL"] || "1").to_i
+
+    # The connection a parked request's read goes to (DB.remote when there
+    # is no pool or this is not such a read).
+    #: () -> Facet::RemoteDB
+    def self.remote_read
+      r = DB.remote
+      return r if POOL_SIZE <= 1
+      pid = Native.facet_getpid
+      if @@pool_pid != pid
+        @@pool.each { |x| x.abandon }
+        @@pool.clear
+        @@pool_pid = pid
+      end
+      best = r
+      n = r.inflight
+      return r if n == 0
+      @@pool.each do |x|
+        next unless x.usable?
+        k = x.inflight
+        if k < n
+          best = x
+          n = k
+        end
+      end
+      if n > 0 && @@pool.size < POOL_SIZE - 1
+        c = DB.config
+        x = c.kind == 1 ? DB.open_postgresql(c) : DB.open_mysql(c)
+        @@pool << x
+        return x
+      end
+      best
+    end
+
+    # A pooled connection failed: forgotten (the next read opens another).
+    #: (Facet::RemoteDB) -> void
+    def self.drop_pooled(r)
+      return nil if r.equal?(@@remote)
+      list = [RemoteDB.new]
+      list.clear
+      @@pool.each { |x| list << x unless x.equal?(r) }
+      @@pool = list
+      r.shut
+      nil
+    end
+
+    # The event loop's call when a remote connection's socket is readable
     # while parked requests wait on it (Facet.park_fd_ready).
     #: (Integer) -> void
     def self.remote_fd_ready(fd)
+      pid = Native.facet_getpid
       r = @@remote
-      r.pump_ready(fd) if r && @@remote_pid == Native.facet_getpid
+      if r && @@remote_pid == pid && r.socket_fd == fd
+        r.pump_ready(fd)
+        return nil
+      end
+      return nil unless @@pool_pid == pid
+      @@pool.each do |x|
+        if x.socket_fd == fd
+          x.pump_ready(fd)
+          return nil
+        end
+      end
       nil
     end
 
     # Forgets the remote connection (closing it when it is this process's).
     def self.disconnect_remote
       r = @@remote
+      mine = @@remote_pid == Native.facet_getpid
       if r
-        if @@remote_pid == Native.facet_getpid
+        if mine
           r.shut
         else
           r.abandon
@@ -534,6 +614,10 @@ module Facet
       end
       @@remote = nil
       @@remote_pid = 0
+      mine_pool = @@pool_pid == Native.facet_getpid
+      @@pool.each { |x| mine_pool ? x.shut : x.abandon }
+      @@pool.clear
+      @@pool_pid = 0
       nil
     end
 

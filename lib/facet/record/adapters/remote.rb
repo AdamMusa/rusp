@@ -310,6 +310,11 @@ module Facet
       -1
     end
 
+    #: () -> Integer
+    def inflight
+      @pending.size + @granted
+    end
+
     #: (Facet::SQLite::Statement, Array[untyped]) -> void
     def run_pipelined(st, binds)
       me = Facet.park_current
