@@ -233,6 +233,208 @@ module Facet
         sp_ffi_bin_len = p ? n : 0;
         return p ? (const char *)p : "";
       }
+      /* ---- remote results (the PostgreSQL and MySQL adapters) ----------
+         A statement in remote mode keeps its buffered result here, in C:
+         the cells' bytes in one buffer and a table of cells (type, an
+         integer or a double decoded in place, or an offset and length into
+         the bytes). The adapters' row parsers (PGNative, MyNative) append
+         to it straight from the socket buffer, so a row costs no Ruby
+         String per cell; the statement's readers and the output writers
+         below read it as they read a SQLite statement. Its handle is the
+         struct's address with the low bit set (a sqlite3_stmt pointer's is
+         clear), so the writers tell the two apart. */
+      typedef struct { int64_t v; int64_t off; int32_t len; uint8_t type; uint8_t num; } facet_rr_cell;
+      /* num: 0 the cell is its bytes, 1 v is its integer, 2 v holds a double's bits */
+      typedef struct {
+        facet_rr_cell *cells; long n, cap;
+        char *data; long dlen, dcap;
+        long nrows, row, base, ncols;
+        int64_t *kind; int64_t *aux; long nkind;
+        char *names; long nlen, ncap; /* MySQL: the column names last seen, each NUL-terminated */
+        char *tmp; long tlen, tcap;
+      } facet_rr;
+      #define FACET_RR(h) ((facet_rr *)(intptr_t)((h) & ~1L))
+      long facet_rr_new(void) {
+        facet_rr *r = (facet_rr *)calloc(1, sizeof *r);
+        if (!r) return 0;
+        r->row = -1;
+        return (long)(intptr_t)r | 1L;
+      }
+      long facet_rr_free(long h) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) return 0;
+        free(r->cells); free(r->data); free(r->kind); free(r->aux); free(r->names); free(r->tmp); free(r);
+        return 0;
+      }
+      long facet_rr_begin(long h) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) return 0;
+        r->n = 0; r->dlen = 0; r->nrows = 0; r->row = -1; r->base = 0;
+        return 0;
+      }
+      long facet_rr_set_ncols(long h, long n) { facet_rr *r = FACET_RR(h); if (r) r->ncols = n; return 0; }
+      long facet_rr_ncols(long h) { facet_rr *r = FACET_RR(h); return r ? r->ncols : 0; }
+      /* The adapter's per-column decoding (PostgreSQL: a kind from the
+         type OID; MySQL: type | flags << 8, and the charset in aux). */
+      long facet_rr_set_kind(long h, long i, long k, long aux) {
+        facet_rr *r = FACET_RR(h);
+        if (!r || i < 0 || i > 65535) return -1;
+        if (i >= r->nkind) {
+          long m = i + 8;
+          int64_t *nk = (int64_t *)realloc(r->kind, sizeof(int64_t) * (size_t)m);
+          if (!nk) return -1;
+          r->kind = nk;
+          int64_t *na = (int64_t *)realloc(r->aux, sizeof(int64_t) * (size_t)m);
+          if (!na) return -1;
+          r->aux = na;
+          for (long j = r->nkind; j < m; j++) { r->kind[j] = 0; r->aux[j] = 0; }
+          r->nkind = m;
+        }
+        r->kind[i] = k; r->aux[i] = aux;
+        return 0;
+      }
+      /* A new cell (NULL when memory runs out). */
+      facet_rr_cell *facet_rr_push(long h) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) return NULL;
+        if (r->n == r->cap) {
+          long m = r->cap ? r->cap * 2 : 64;
+          facet_rr_cell *nc = (facet_rr_cell *)realloc(r->cells, sizeof(facet_rr_cell) * (size_t)m);
+          if (!nc) return NULL;
+          r->cells = nc; r->cap = m;
+        }
+        facet_rr_cell *c = &r->cells[r->n++];
+        c->v = 0; c->off = 0; c->len = 0; c->type = 5; c->num = 1;
+        return c;
+      }
+      /* A cell of `len` bytes of type t: answers where to write them. */
+      char *facet_rr_bytes(long h, long len, int t) {
+        facet_rr *r = FACET_RR(h);
+        if (!r || len < 0 || len > 0x7fffffffL) return NULL;
+        if (r->dlen + len + 1 > r->dcap) {
+          long m = r->dcap ? r->dcap : 4096;
+          while (m < r->dlen + len + 1) m *= 2;
+          char *nd = (char *)realloc(r->data, (size_t)m);
+          if (!nd) return NULL;
+          r->data = nd; r->dcap = m;
+        }
+        facet_rr_cell *c = facet_rr_push(h);
+        if (!c) return NULL;
+        c->type = (uint8_t)t; c->num = 0; c->off = r->dlen; c->len = (int32_t)len;
+        char *w = r->data + r->dlen;
+        r->dlen += len;
+        return w;
+      }
+      long facet_rr_add_text(long h, const char *s, long len, long t) {
+        char *w = facet_rr_bytes(h, len, (int)t);
+        if (!w) return -1;
+        if (len > 0) memcpy(w, s, (size_t)len);
+        return 0;
+      }
+      long facet_rr_add_int(long h, long v) {
+        facet_rr_cell *c = facet_rr_push(h);
+        if (!c) return -1;
+        c->type = 1; c->num = 1; c->v = v;
+        return 0;
+      }
+      long facet_rr_add_dbl(long h, double d) {
+        facet_rr_cell *c = facet_rr_push(h);
+        if (!c) return -1;
+        c->type = 2; c->num = 2; memcpy(&c->v, &d, sizeof d);
+        return 0;
+      }
+      long facet_rr_add_null(long h) {
+        facet_rr_cell *c = facet_rr_push(h);
+        if (!c) return -1;
+        c->type = 5; c->num = 1;
+        return 0;
+      }
+      long facet_rr_row_done(long h) { facet_rr *r = FACET_RR(h); if (r) r->nrows++; return 0; }
+      long facet_rr_rows(long h) { facet_rr *r = FACET_RR(h); return r ? r->nrows : 0; }
+      long facet_rr_step(long h) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) return 0;
+        long nr = r->row + 1;
+        if (nr >= r->nrows) { r->row = r->nrows; return 0; }
+        r->row = nr; r->base = nr * r->ncols;
+        return 1;
+      }
+      static facet_rr_cell *facet_rr_at(long h, long i) {
+        facet_rr *r = FACET_RR(h);
+        if (!r || i < 0) return NULL;
+        long k = r->base + i;
+        return k < r->n ? &r->cells[k] : NULL;
+      }
+      long facet_rr_type(long h, long i) { facet_rr_cell *c = facet_rr_at(h, i); return c ? c->type : 5; }
+      long facet_rr_num(long h, long i) { facet_rr_cell *c = facet_rr_at(h, i); return c ? c->num : 1; }
+      long facet_rr_int(long h, long i) { facet_rr_cell *c = facet_rr_at(h, i); return c && c->num == 1 ? (long)c->v : 0; }
+      double facet_rr_dbl(long h, long i) {
+        facet_rr_cell *c = facet_rr_at(h, i);
+        double d = 0.0;
+        if (c && c->num == 2) memcpy(&d, &c->v, sizeof d);
+        return d;
+      }
+      /* A cell's bytes (binary-safe, :binstr). */
+      const char *facet_rr_text(long h, long i) {
+        facet_rr_cell *c = facet_rr_at(h, i);
+        if (!c || c->num != 0) { sp_ffi_bin_len = 0; return ""; }
+        sp_ffi_bin_len = (int)c->len;
+        return FACET_RR(h)->data + c->off;
+      }
+      /* The per-column kinds (and aux values) for the adapters' parsers. */
+      const int64_t *facet_rr_kinds(long h, long *n) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) { *n = 0; return NULL; }
+        *n = r->nkind;
+        return r->kind;
+      }
+      const int64_t *facet_rr_auxs(long h) { facet_rr *r = FACET_RR(h); return r ? r->aux : NULL; }
+      long facet_rr_kind(long h, long i) { facet_rr *r = FACET_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->kind[i] : 0; }
+      long facet_rr_aux(long h, long i) { facet_rr *r = FACET_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->aux[i] : 0; }
+      /* MySQL sends the column definitions with every execution: their
+         names are kept here (each NUL-terminated), and an execution whose
+         names are the same needs no Strings made for them. The parser
+         pushes the names it reads into tmp; names_end answers 1 when they
+         are the ones kept, else keeps them and answers 0. */
+      static int facet_rr_grow(char **p, long *cap, long need) {
+        if (need <= *cap) return 1;
+        long m = *cap ? *cap : 256;
+        while (m < need) m *= 2;
+        char *n = (char *)realloc(*p, (size_t)m);
+        if (!n) return 0;
+        *p = n; *cap = m;
+        return 1;
+      }
+      long facet_rr_names_begin(long h) { facet_rr *r = FACET_RR(h); if (r) r->tlen = 0; return 0; }
+      long facet_rr_names_push(long h, const char *s, long len) {
+        facet_rr *r = FACET_RR(h);
+        if (!r || len < 0 || memchr(s, 0, (size_t)len)) return -1;
+        if (!facet_rr_grow(&r->tmp, &r->tcap, r->tlen + len + 1)) return -1;
+        if (len > 0) memcpy(r->tmp + r->tlen, s, (size_t)len);
+        r->tmp[r->tlen + len] = 0;
+        r->tlen += len + 1;
+        return 0;
+      }
+      long facet_rr_names_end(long h) {
+        facet_rr *r = FACET_RR(h);
+        if (!r) return 0;
+        if (r->tlen == r->nlen && (r->nlen == 0 || memcmp(r->tmp, r->names, (size_t)r->nlen) == 0)) return 1;
+        char *x = r->names; long xc = r->ncap;
+        r->names = r->tmp; r->ncap = r->tcap; r->nlen = r->tlen;
+        r->tmp = x; r->tcap = xc; r->tlen = 0;
+        return 0;
+      }
+      /* Name i of the names kept (binary-safe). */
+      const char *facet_rr_name(long h, long i) {
+        facet_rr *r = FACET_RR(h);
+        long p = 0;
+        sp_ffi_bin_len = 0;
+        if (!r) return "";
+        while (i > 0 && p < r->nlen) { p += (long)strlen(r->names + p) + 1; i--; }
+        if (p >= r->nlen) return "";
+        sp_ffi_bin_len = (int)strlen(r->names + p);
+        return r->names + p;
+      }
       /* Cells appended straight to an output buffer (Facet::Escape's
          writers, in the same program): the column's text is read in place,
          no String is made. -1 when the cell needs the generic path (a FLOAT
@@ -247,8 +449,29 @@ module Facet
         const void *z = n > 0 ? memchr(p, 0, (size_t)n) : NULL;
         return z ? (long)((const unsigned char *)z - p) : (long)n;
       }
+      /* A remote cell as the writers take it: 3 TEXT (*p, *n), 1 an
+         integer (*iv), 5 NULL, 0 anything else (a FLOAT, a BLOB, an
+         integer kept as its text: the generic path). */
+      static int facet_rr_cellp(long st, long col, const char **p, long *n, long *iv) {
+        facet_rr_cell *c = facet_rr_at(st, col);
+        if (!c) return 0;
+        if (c->type == 5) return 5;
+        if (c->type == 1 && c->num == 1) { *iv = (long)c->v; return 1; }
+        if (c->type == 3 && c->num == 0) { *p = FACET_RR(st)->data + c->off; *n = c->len; return 3; }
+        return 0;
+      }
+      #define FACET_SQ_REMOTE(st) (((st) & 1L) != 0 || (st) == 0)
       /* As Facet.json_value_into(out, value(i)). */
       long facet_sq_json_col(const char *dst, long st, long i) {
+        if (FACET_SQ_REMOTE(st)) {
+          const char *p = NULL; long n = 0, iv = 0;
+          switch (facet_rr_cellp(st, i, &p, &n, &iv)) {
+            case 1: return facet_int_append(dst, iv);
+            case 3: return facet_json_str_append(dst, p, n);
+            case 5: return facet_raw_append(dst, "null", 4);
+            default: return -1;
+          }
+        }
         sqlite3_stmt *s = FACET_SQ_ST(st);
         switch (sqlite3_column_type(s, (int)i)) {
           case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
@@ -366,6 +589,15 @@ module Facet
       /* As Facet.out_into(out, value(i)): HTML-escaped text, an integer in
          decimal, nothing for NULL. */
       long facet_sq_html_col(const char *dst, long st, long i) {
+        if (FACET_SQ_REMOTE(st)) {
+          const char *p = NULL; long n = 0, iv = 0;
+          switch (facet_rr_cellp(st, i, &p, &n, &iv)) {
+            case 1: return facet_int_append(dst, iv);
+            case 3: return facet_html_append(dst, p, n);
+            case 5: return 0;
+            default: return -1;
+          }
+        }
         sqlite3_stmt *s = FACET_SQ_ST(st);
         switch (sqlite3_column_type(s, (int)i)) {
           case 1: return facet_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
@@ -383,6 +615,14 @@ module Facet
          bytes are ASCII (characters are bytes there); -1 for anything else
          (the caller takes the generic path). */
       long facet_sq_html_slice(const char *dst, long st, long i, long a, long b) {
+        if (FACET_SQ_REMOTE(st)) {
+          const char *rp = NULL; long rn = 0, iv = 0;
+          if (a < 0 || b < 0 || facet_rr_cellp(st, i, &rp, &rn, &iv) != 3) return -1;
+          long rend = a + b < rn ? a + b : rn;
+          for (long k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return -1;
+          if (a >= rn) return 0;
+          return facet_html_append(dst, rp + a, rend - a);
+        }
         sqlite3_stmt *s = FACET_SQ_ST(st);
         if (a < 0 || b < 0 || sqlite3_column_type(s, (int)i) != 3) return -1;
         const unsigned char *p = sqlite3_column_text(s, (int)i);
@@ -404,8 +644,16 @@ module Facet
          generic path (a FLOAT or BLOB, a slice it cannot take in place)
          or the buffer cannot grow; the row is then abandoned unwritten. */
       char *facet_row_cell(void *h, char *w, long st, int col) {
+        long iv = 0;
+        if (FACET_SQ_REMOTE(st)) {
+          const char *rp = NULL; long rn = 0;
+          int rt = facet_rr_cellp(st, col, &rp, &rn, &iv);
+          if (rt == 3) return facet_out_html(h, w, rp, rn);
+          if (rt == 5) return w;
+          if (rt != 1) return NULL;
+        }
         sqlite3_stmt *s = FACET_SQ_ST(st);
-        int t = sqlite3_column_type(s, col);
+        int t = FACET_SQ_REMOTE(st) ? 1 : sqlite3_column_type(s, col);
         if (t == 3) {
           const unsigned char *p = sqlite3_column_text(s, col);
           if (!p) return w;
@@ -413,7 +661,7 @@ module Facet
         }
         if (t == 1) {
           if (!(w = facet_out_need(h, w, 24))) return NULL;
-          long v = (long)sqlite3_column_int64(s, col);
+          long v = FACET_SQ_REMOTE(st) ? iv : (long)sqlite3_column_int64(s, col);
           char tmp[24]; int k = 0;
           unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
           do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
@@ -425,6 +673,14 @@ module Facet
         return NULL;
       }
       char *facet_row_slice(void *h, char *w, long st, int col, long a, long b) {
+        if (FACET_SQ_REMOTE(st)) {
+          const char *rp = NULL; long rn = 0, iv = 0;
+          if (facet_rr_cellp(st, col, &rp, &rn, &iv) != 3) return NULL;
+          long rend = a + b < rn ? a + b : rn;
+          for (long k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return NULL;
+          if (a >= rn) return w;
+          return facet_out_html(h, w, rp + a, rend - a);
+        }
         sqlite3_stmt *s = FACET_SQ_ST(st);
         if (sqlite3_column_type(s, col) != 3) return NULL;
         const unsigned char *p = sqlite3_column_text(s, col);
@@ -437,6 +693,7 @@ module Facet
       }
       /* A joined association's row is there (its id column is not NULL). */
       int facet_row_has(long st, int idcol) {
+        if (FACET_SQ_REMOTE(st)) return facet_rr_type(st, idcol) != 5;
         return sqlite3_column_type(FACET_SQ_ST(st), idcol) != 5;
       }
       #else
@@ -486,6 +743,27 @@ module Facet
     ffi_func :facet_sq_json_kv, [:ptr, :long, :long, :ptr, :long], :long
     ffi_func :facet_sq_json_cells, [:ptr, :long, :long, :ptr], :long
     ffi_func :facet_sq_html_slice, [:ptr, :long, :long, :long, :long], :long
+    ffi_func :facet_rr_new, [], :long
+    ffi_func :facet_rr_free, [:long], :long
+    ffi_func :facet_rr_begin, [:long], :long
+    ffi_func :facet_rr_set_ncols, [:long, :long], :long
+    ffi_func :facet_rr_ncols, [:long], :long
+    ffi_func :facet_rr_set_kind, [:long, :long, :long, :long], :long
+    ffi_func :facet_rr_add_text, [:long, :str, :long, :long], :long
+    ffi_func :facet_rr_add_int, [:long, :long], :long
+    ffi_func :facet_rr_add_dbl, [:long, :double], :long
+    ffi_func :facet_rr_add_null, [:long], :long
+    ffi_func :facet_rr_row_done, [:long], :long
+    ffi_func :facet_rr_rows, [:long], :long
+    ffi_func :facet_rr_step, [:long], :long
+    ffi_func :facet_rr_type, [:long, :long], :long
+    ffi_func :facet_rr_num, [:long, :long], :long
+    ffi_func :facet_rr_int, [:long, :long], :long
+    ffi_func :facet_rr_dbl, [:long, :long], :double
+    ffi_func :facet_rr_text, [:long, :long], :binstr
+    ffi_func :facet_rr_name, [:long, :long], :binstr
+    ffi_func :facet_rr_kind, [:long, :long], :long
+    ffi_func :facet_rr_aux, [:long, :long], :long
     ffi_func :facet_sq_libversion, [], :str
     ffi_func :facet_sq_threadsafe, [], :long
     ffi_func :facet_sq_option, [:str], :long
@@ -535,10 +813,6 @@ module Facet
     # before it runs again; Database#prepare hands out a fresh one while the
     # cached one is busy (a query run from inside another's row loop).
     class Statement
-      # The cell text of a remote INTEGER kept as an Integer, and of NULL
-      # (remote_int_cell, remote_null_cell): never read as text.
-      INT_CELL = "(facet: an Integer cell)".freeze
-
       attr_reader :handle, :sql, :db
       attr_accessor :busy
       # What the ORM worked out about this statement's columns, for the
@@ -665,7 +939,7 @@ module Facet
 
       #: (Integer) -> Integer
       def type(i)
-        return @rtypes[@rbase + i] if @remote
+        return SQLite.facet_rr_type(@handle, i) if @remote
         SQLite.facet_sq_column_type(@handle, i)
       end
 
@@ -707,10 +981,11 @@ module Facet
       end
 
       # Appends the column as Facet.json_value_into(out, value(i)) would,
-      # without making a String of it (Relation#facet_stream_json).
+      # without making a String of it (Relation#facet_stream_json). (The C
+      # writers read a remote statement's store too: its handle is tagged.)
       #: (String, Integer) -> void
       def json_into(out, i)
-        if @remote || SQLite.facet_sq_json_col(out, @handle, i) < 0
+        if SQLite.facet_sq_json_col(out, @handle, i) < 0
           Facet.json_value_into(out, value(i))
         end
         nil
@@ -728,7 +1003,7 @@ module Facet
       # out << key, then the column as json_into writes it (one call).
       #: (String, String, Integer) -> void
       def json_kv_into(out, key, i)
-        r = @remote ? -1 : SQLite.facet_sq_json_kv(out, @handle, i, key, key.bytesize)
+        r = SQLite.facet_sq_json_kv(out, @handle, i, key, key.bytesize)
         if r == -1
           out << key
           Facet.json_value_into(out, value(i))
@@ -742,7 +1017,7 @@ module Facet
       # without making a String of it (a streamed template loop).
       #: (String, Integer) -> void
       def html_into(out, i)
-        if @remote || SQLite.facet_sq_html_col(out, @handle, i) < 0
+        if SQLite.facet_sq_html_col(out, @handle, i) < 0
           Facet.out_into(out, value(i))
         end
         nil
@@ -752,7 +1027,7 @@ module Facet
       # ASCII TEXT cell in place.
       #: (String, Integer, Integer, Integer) -> void
       def html_slice_into(out, i, a, b)
-        if @remote || SQLite.facet_sq_html_slice(out, @handle, i, a, b) < 0
+        if SQLite.facet_sq_html_slice(out, @handle, i, a, b) < 0
           Facet.out_into(out, str_at(i)[a, b])
         end
         nil
@@ -793,15 +1068,15 @@ module Facet
       # ---- remote mode: a statement of the PostgreSQL or MySQL adapter ----
       #
       # The same object the ORM reads rows from, so record loading stays one
-      # monomorphic loop for every adapter: the adapter runs the statement,
-      # buffers the whole result here (one String per cell, flattened row
-      # by row, with a SQLite type code per cell: INTEGER, FLOAT, TEXT, BLOB
-      # or NULL), and step/type/value read it back. On SQLite every reader
+      # monomorphic loop for every adapter: the adapter runs the statement
+      # and buffers the whole result in the C store this statement's handle
+      # names (facet_rr_* above: the cells' bytes, and per cell a SQLite
+      # type code -- INTEGER, FLOAT, TEXT, BLOB or NULL -- with integers and
+      # doubles decoded), and step/type/value read it back. The output
+      # writers (html_into, json_kv_into, a compiled streamed row) read a
+      # cell's bytes in place, as they read SQLite's. On SQLite every reader
       # costs one extra test of a boolean ivar.
 
-      # @rbs @rcells: Array[String]
-      # @rbs @rints: Array[Integer]
-      # @rbs @rtypes: Array[Integer]
       # @rbs @rparams: Array[Integer]
       # @rbs @rctypes: Array[Integer]
       # @rbs @rcflags: Array[Integer]
@@ -810,7 +1085,9 @@ module Facet
       # server-side statement (PostgreSQL name / MySQL id), parameter types,
       # column types and flags (OIDs, or MySQL type codes and flags).
       attr_accessor :rname, :rid, :rnparams, :rready, :rtranslated, :rcount
-      attr_reader :rparams, :rctypes, :rcflags, :rcells, :rtypes
+      # PostgreSQL: the start of the statement's Bind message (made once).
+      attr_accessor :rhead
+      attr_reader :rparams, :rctypes, :rcflags
 
       #: (String, String) -> Facet::SQLite::Statement
       def self.remote(sql, translated)
@@ -824,6 +1101,7 @@ module Facet
         @remote = true
         @rtranslated = translated
         @rname = ""
+        @rhead = "".b
         @rid = 0
         @rnparams = -1
         @rready = false
@@ -834,15 +1112,8 @@ module Facet
         @rctypes.clear
         @rcflags = [0]
         @rcflags.clear
-        @rcells = [""]
-        @rcells.clear
-        @rtypes = [0]
-        @rtypes.clear
-        @rints = [0]
-        @rints.clear
-        @rrows = 0
-        @rrow = -1
-        @rbase = 0
+        @handle = SQLite.facet_rr_new
+        raise Error, "out of memory for a database result" if @handle == 0
         @ncols = 0
         @names = [""].first(0)
         nil
@@ -851,6 +1122,28 @@ module Facet
       #: () -> bool
       def remote?
         @remote
+      end
+
+      # The result store is no longer needed (a statement dropped from its
+      # connection's cache).
+      #: () -> void
+      def remote_free
+        return nil unless @remote
+        SQLite.facet_rr_free(@handle)
+        @handle = 0 # (a new store is made if the statement runs again)
+        nil
+      end
+
+      # The C store, made again after remote_free.
+      #: () -> Integer
+      def remote_store
+        h = @handle
+        return h if h != 0
+        h = SQLite.facet_rr_new
+        raise Error, "out of memory for a database result" if h == 0
+        SQLite.facet_rr_set_ncols(h, @ncols)
+        @handle = h
+        h
       end
 
       # The result's columns (names), as the adapter describes them; types
@@ -865,27 +1158,29 @@ module Facet
         @ncols = names.size
         @load_key = -1
         @load_map = nil
+        SQLite.facet_rr_set_ncols(remote_store, names.size)
+        nil
+      end
+
+      # Column i is decoded by the adapter's `kind` (and `aux`): kept in the
+      # C store for the adapters' row parsers.
+      #: (Integer, Integer, Integer) -> void
+      def remote_kind(i, kind, aux)
+        SQLite.facet_rr_set_kind(remote_store, i, kind, aux)
         nil
       end
 
       # A fresh result: no rows yet.
       #: () -> void
       def remote_begin
-        @rcells.clear
-        @rtypes.clear
-        @rints.clear
-        @rrows = 0
-        @rrow = -1
-        @rbase = 0
+        SQLite.facet_rr_begin(remote_store)
         nil
       end
 
       # One cell of the row being added (type: INTEGER, FLOAT, TEXT, BLOB, NULL).
       #: (String, Integer) -> void
       def remote_cell(v, t)
-        @rcells << v
-        @rtypes << t
-        @rints << 0
+        raise Error, "out of memory for a database result" if SQLite.facet_rr_add_text(@handle, v, v.bytesize, t) < 0
         nil
       end
 
@@ -893,89 +1188,97 @@ module Facet
       # String made, none parsed when it is read).
       #: (Integer) -> void
       def remote_int_cell(n)
-        @rcells << INT_CELL
-        @rtypes << INTEGER
-        @rints << n
+        raise Error, "out of memory for a database result" if SQLite.facet_rr_add_int(@handle, n) < 0
+        nil
+      end
+
+      # A FLOAT cell the adapter has decoded.
+      #: (Float) -> void
+      def remote_float_cell(f)
+        raise Error, "out of memory for a database result" if SQLite.facet_rr_add_dbl(@handle, f) < 0
         nil
       end
 
       # A NULL cell.
       #: () -> void
       def remote_null_cell
-        @rcells << INT_CELL
-        @rtypes << NULL
-        @rints << 0
+        raise Error, "out of memory for a database result" if SQLite.facet_rr_add_null(@handle) < 0
         nil
       end
 
       #: () -> void
       def remote_row_done
-        @rrows += 1
+        SQLite.facet_rr_row_done(@handle)
         nil
       end
 
       #: () -> Integer
       def remote_rows
-        @rrows
+        SQLite.facet_rr_rows(@handle)
       end
 
       #: () -> bool
       def remote_step
-        r = @rrow + 1
-        if r >= @rrows
-          @rrow = @rrows
-          return false
-        end
-        @rrow = r
-        @rbase = r * @ncols
-        true
+        SQLite.facet_rr_step(@handle) == 1
       end
 
       #: () -> void
       def remote_done
-        @rcells.clear
-        @rtypes.clear
-        @rints.clear
-        @rrows = 0
-        @rrow = -1
-        @rbase = 0
+        SQLite.facet_rr_begin(@handle)
         nil
+      end
+
+      # The bytes of a cell kept as its text, as a String of its type's
+      # encoding (TEXT UTF-8, anything else binary).
+      #: (Integer, Integer) -> String
+      def remote_bytes(i, t)
+        s = SQLite.facet_rr_text(@handle, i)
+        t == BLOB ? s : s.force_encoding(Encoding::UTF_8)
       end
 
       #: (Integer) -> Integer
       def remote_int(i)
-        k = @rbase + i
-        return 0 if @rtypes[k] == NULL
-        c = @rcells[k]
-        return @rints[k] if c.equal?(INT_CELL)
-        @rtypes[k] == FLOAT ? c.to_f.to_i : c.to_i
+        h = @handle
+        t = SQLite.facet_rr_type(h, i)
+        return 0 if t == NULL
+        num = SQLite.facet_rr_num(h, i)
+        return SQLite.facet_rr_int(h, i) if num == 1
+        return SQLite.facet_rr_dbl(h, i).to_i if num == 2
+        t == FLOAT ? remote_bytes(i, t).to_f.to_i : remote_bytes(i, t).to_i
       end
 
       #: (Integer) -> Float
       def remote_float(i)
-        k = @rbase + i
-        c = @rcells[k]
-        return @rints[k].to_f if c.equal?(INT_CELL)
-        c.to_f
+        h = @handle
+        t = SQLite.facet_rr_type(h, i)
+        return 0.0 if t == NULL
+        num = SQLite.facet_rr_num(h, i)
+        return SQLite.facet_rr_int(h, i).to_f if num == 1
+        return SQLite.facet_rr_dbl(h, i) if num == 2
+        remote_bytes(i, t).to_f
       end
 
       # A cell's text (an INTEGER kept as an Integer, in decimal; NULL "").
       #: (Integer) -> String
       def remote_text(i)
-        k = @rbase + i
-        c = @rcells[k]
-        return c unless c.equal?(INT_CELL)
-        @rtypes[k] == NULL ? "" : @rints[k].to_s
+        h = @handle
+        t = SQLite.facet_rr_type(h, i)
+        return "" if t == NULL
+        num = SQLite.facet_rr_num(h, i)
+        return SQLite.facet_rr_int(h, i).to_s if num == 1
+        return SQLite.facet_rr_dbl(h, i).to_s if num == 2
+        remote_bytes(i, t)
       end
 
       def remote_value(i)
-        k = @rbase + i
-        case @rtypes[k]
+        h = @handle
+        t = SQLite.facet_rr_type(h, i)
+        case t
         when INTEGER
-          c = @rcells[k]
-          c.equal?(INT_CELL) ? @rints[k] : c.to_i
-        when FLOAT then @rcells[k].to_f
-        when TEXT, BLOB then @rcells[k]
+          SQLite.facet_rr_num(h, i) == 1 ? SQLite.facet_rr_int(h, i) : remote_bytes(i, t).to_i
+        when FLOAT
+          SQLite.facet_rr_num(h, i) == 2 ? SQLite.facet_rr_dbl(h, i) : remote_bytes(i, t).to_f
+        when TEXT, BLOB then remote_bytes(i, t)
         else nil
         end
       end

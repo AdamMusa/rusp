@@ -541,4 +541,154 @@ in flight: Facet 176 µs, Go/pgx 145, Rust/sqlx 167, Bun.sql 144; plus the
 server's own ~95-145 µs), but its throughput is lower (13.3k req/s against
 Go's 17.4k): a Facet worker blocks on its database socket while the query
 runs, so at most one query per worker is in flight, where Go and Rust keep
-many going. Non-blocking database I/O in the event loop is the next step.
+many going. Non-blocking database I/O in the event loop is the next step
+(see "PostgreSQL and MySQL round" below for what was done meanwhile).
+
+### PostgreSQL and MySQL round (2026-12-24)
+
+The setup: a private PostgreSQL 18.4 and a private MySQL 9.7.1 on the
+same machine (TCP on 127.0.0.1, SCRAM / caching_sha2_password), loaded by
+`bench/page/load_server.rb`. Every server got the same number of database
+connections (24: Facet's 24 workers with one connection each, and
+`PAGE_POOL=24` for Go, Rust and Bun, which read it). No rival's code was
+changed. Runs were interleaved (each round starts every server in turn)
+on the shared 8-core M2, with other agents' builds and suites running
+(load average 15-25); CPU per request is the steadier figure.
+
+**Where it went.** Both queries already used named prepared statements
+cached per connection, and the page is two round trips, as in Go and
+Rust (`includes(:user)` on a belongs_to is a JOIN in the streamed read).
+What cost was the client:
+
+* every cell of a result was a Ruby String (one per TEXT cell, one per
+  row's packet on MySQL, one per column name on every MySQL execution),
+  read in a per-cell Ruby loop, and the streamed page escaped each cell
+  through the generic `Facet.out_into` (a compiled streamed row was
+  skipped for remote statements);
+* small Strings on the send path (a String per byte of every wire
+  integer);
+* and, the larger part, the worker waiting: a one-worker profile of the
+  PostgreSQL page (16 connections, 4.4k req/s) has the worker in `poll()`
+  on its database socket for 80% of its samples, ~45 µs of CPU per
+  request against ~180 µs of waiting.
+
+**What changed.**
+
+1. *Rows parsed in C into a C result store* (`facet_rr_*` in the SQLite
+   binding; `PGNative` in postgresql.rb, `MyNative` in mysql.rb). A
+   remote statement's result is one buffer of cell bytes plus a cell table
+   (type, decoded integer or double, or offset and length). PGNative parses
+   BindComplete / DataRow / CommandComplete / ReadyForQuery straight out
+   of the socket's input buffer; MyNative parses the column definitions
+   MySQL resends with every execution (names compared in C, Strings made
+   only when they change), the binary rows and the EOF/OK after them. A
+   remote statement's handle is the store's address with the low bit set,
+   so `html_into`, `json_kv_into` and the compiled streamed row write
+   cells from the store exactly as they do from a SQLite statement (the
+   `__st.remote? ||` guard is gone from `facet build`'s output). Errors,
+   notices, 16 MB packets and FLOAT columns still take the Ruby path.
+2. *Send path*: PostgreSQL's Bind header is made once per statement and
+   the Execute/Sync tail is a constant; a MySQL command is one packet
+   String; little-endian integers come from one C call.
+3. *One system call less per query*: the socket polls before its first
+   read after a request (the answer cannot be there yet).
+4. *Three workers per core for a server database*
+   (`FACET_DB_WORKERS_PER_CORE`, default 3, at most 60 in all), each with
+   its own connection, so the cores have requests to run while workers
+   wait; elastic workers still decide how many accept.
+
+Allocations per page request (`SPINEL_ALLOC_REPORT`, one process, 50
+requests, the difference against 0 requests):
+
+| | before | after |
+|---|--:|--:|
+| PostgreSQL, page HTML | 413.8 | 72.7 |
+| PostgreSQL, page JSON | 335.1 | 69.9 |
+| MySQL, page HTML | 559.8 | 83.5 |
+| MySQL, page JSON | 480.1 | 80.7 |
+
+**Results.** Two interleaved sessions per database (3 rounds of 5 s
+cells, median per cell; req/s, p99, µs of server CPU per request). The
+first was taken at load average 22-25, the second (with the pre-round
+binary, "before") at 22-35, so the absolute numbers move by up to 40%
+between sessions and even between rounds; compare within a session.
+
+PostgreSQL, session 1 (Facet 24 workers; Go, Rust 24 connections):
+
+| | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
+|---|--:|--:|--:|--:|
+| Facet | 18,544 / 10.5 ms / 72 µs | 21,023 / 10.0 ms / 75 µs | 20,741 / 40.7 ms / 83 µs | 22,753 / 52.4 ms / 89 µs |
+| Go (pgx) | 16,572 / 14.6 ms / 144 µs | 20,130 / 8.5 ms / 137 µs | 19,625 / 39.7 ms / 144 µs | 20,539 / 38.2 ms / 135 µs |
+| Rust (sqlx) | 12,854 / 9.5 ms / 203 µs | 13,362 / 7.7 ms / 199 µs | 12,353 / 33.6 ms / 203 µs | 12,764 / 33.0 ms / 202 µs |
+
+PostgreSQL, session 2:
+
+| | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
+|---|--:|--:|--:|--:|
+| Facet before (8 workers, Ruby rows) | 16,806 / 19.2 ms / 83 µs | 19,737 / 31.0 ms / 81 µs | 19,129 / 96.9 ms / 100 µs | 20,031 / 78.9 ms / 92 µs |
+| Facet after | 16,897 / 12.1 ms / 62 µs | 18,354 / 17.3 ms / 68 µs | 19,831 / 97.2 ms / 75 µs | 17,036 / 88.3 ms / 78 µs |
+| Go (pgx) | 14,612 / 15.3 ms / 130 µs | 12,834 / 21.2 ms / 118 µs | 12,483 / 68.7 ms / 130 µs | 15,059 / 58.1 ms / 128 µs |
+| Rust (sqlx) | 9,534 / 20.8 ms / 146 µs | 10,132 / 18.2 ms / 148 µs | 9,985 / 44.8 ms / 153 µs | 10,197 / 50.0 ms / 148 µs |
+| Bun (Bun.sql) | 4,270 / 93.3 ms / 204 µs | 5,121 / 64.9 ms / 104 µs | 4,370 / 140.3 ms / 207 µs | 7,576 / 74.5 ms / 99 µs |
+
+MySQL, session 1:
+
+| | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
+|---|--:|--:|--:|--:|
+| Facet | 13,905 / 10.5 ms / 81 µs | 15,717 / 9.7 ms / 93 µs | 15,579 / 83.7 ms / 100 µs | 15,302 / 63.4 ms / 101 µs |
+| Go (go-sql-driver) | 13,042 / 21.4 ms / 132 µs | 13,887 / 17.8 ms / 120 µs | 14,887 / 54.6 ms / 126 µs | 15,249 / 55.9 ms / 116 µs |
+| Rust (sqlx) | 11,262 / 11.4 ms / 197 µs | 11,755 / 9.2 ms / 210 µs | 10,353 / 43.5 ms / 216 µs | 11,140 / 36.4 ms / 208 µs |
+
+MySQL, session 2:
+
+| | HTML 64 | JSON 64 | HTML 256 | JSON 256 |
+|---|--:|--:|--:|--:|
+| Facet before | 11,292 / 33.2 ms / 86 µs | 12,651 / 38.4 ms / 96 µs | 10,047 / 179.1 ms / 108 µs | 11,023 / 154.6 ms / 97 µs |
+| Facet after | 10,878 / 75.8 ms / 67 µs | 13,377 / 47.3 ms / 79 µs | 13,295 / 108.5 ms / 86 µs | 14,086 / 137.4 ms / 85 µs |
+| Go | 10,755 / 32.7 ms / 126 µs | 10,692 / 35.9 ms / 117 µs | 11,593 / 94.1 ms / 117 µs | 11,626 / 96.0 ms / 104 µs |
+| Rust | 8,494 / 23.5 ms / 163 µs | 9,055 / 18.4 ms / 153 µs | 9,754 / 42.0 ms / 168 µs | 9,908 / 57.6 ms / 167 µs |
+| Bun | 4,657 / 33.4 ms / 189 µs | 9,161 / 18.5 ms / 90 µs | 5,106 / 103.4 ms / 182 µs | 9,084 / 72.9 ms / 82 µs |
+
+What is solid: Facet's CPU per request fell by 20-25% (PostgreSQL 81-100
+→ 62-78 µs, MySQL 86-108 → 67-86 µs in the same session) and is now about
+half of Go's and a third to a half of Rust's; Facet led every throughput
+cell in both sessions on both databases (by 0-59% over Go, 23-99% over
+Rust). What is not: p99. In the quieter session Facet's p99 at 64
+connections (10-11 ms) was below Go's on HTML and at Rust's level, but at
+256 connections it was 40-84 ms against Rust's 33-44 ms and Go's 38-56 ms,
+and in the loaded session Facet's tail moved by 2-5x from round to round
+(MySQL HTML at 64: 54-98 ms). The bench/page_results_postgresql.md and
+bench/page_results_mysql.md tables are one bench/page_run.rb pass each
+(not interleaved), taken in the same loaded hours: PostgreSQL, one in
+flight, HTML / JSON: Facet 18,943 / 21,478 req/s (p99 14.0 / 15.8 ms,
+63 / 72 µs CPU), Go 11,361 / 12,379 (39.0 / 28.3 ms, 137 / 130 µs), Rust
+12,656 / 11,088 (8.8 / 14.1 ms, 182 / 174 µs), Bun 4,116 / 6,255; 16
+pipelined, Facet 23,811 / 24,172 against 11-12k for Go and Rust. MySQL,
+one in flight: Facet 10,950 / 14,264 (p99 84.8 / 66.2 ms, 63 / 78 µs),
+Go 13,544 / 12,792 (16.6 / 21.1 ms, 121 / 112 µs), Rust 8,012 / 7,583
+(26.9 / 35.4 ms), Bun 4,791 / 8,173; 16 pipelined, Facet 14,550 / 15,097,
+Go 13,562 / 13,036, Rust 10,006 / 10,298. (Before this round, on
+2026-12-23: PostgreSQL HTML Facet 13,283 at p99 47.9 ms and 176 µs, Go
+17,393; MySQL HTML Facet 8,546 at 85.7 ms and 204 µs, Go 15,113.)
+
+Also measured: all 24 workers accepting (`FACET_ELASTIC=0` or
+`FACET_ELASTIC_ACTIVE=24`) gives p50 0.8-1.4 ms but p99 45-90 ms at 64
+connections and 150-310 ms at 256: connections pile onto some workers and
+starve, so the elastic default (which evens them out) stays. Against 8
+workers, 16, 24 and 32 were within the noise on this saturated machine.
+
+**What still loses, and why.** The tail. A Facet worker still runs its
+connections' requests one at a time, and each request holds the worker
+for its two database round trips (~80% of its wall time): a request that
+arrives behind three others on the same worker waits for six round trips
+it has nothing to do with. Go's goroutines and Rust's tasks give every
+request its own wait. More workers spread the connections thinner but add
+runnable processes on a machine whose cores are already the bottleneck
+(24 Facet workers + 24 database backends + the load generator + other
+agents' jobs). The fix is in the server, not in the adapters: run a
+request on a Fiber (Spinel has them), let the database client yield on
+EAGAIN with its socket registered in the worker's kqueue/epoll, and
+resume it when the answer arrives; with that, one connection per worker
+can also carry several requests' queries pipelined (PostgreSQL's extended
+protocol allows any number of Bind/Execute/Sync in flight). That needs
+changes to lib/facet/server/server.rb's event loop (owned elsewhere).
