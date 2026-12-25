@@ -17,6 +17,11 @@ module Rusp
     end
   end
 
+  # A write met SQLite's lock with nothing written yet and the event loop
+  # can retry the request (Rusp::DB.parkable?): not a StandardError, so
+  # no rescue in the app's own code catches it on the way out.
+  class WriteBusy < Exception; end
+
   # The application: routes in, Responses out. `call` never raises -- any
   # error becomes an HTTP error response, so one bad request can never take
   # down the connection loop it runs on.
@@ -29,6 +34,10 @@ module Rusp
     attr_accessor :allowed_hosts #: Array[String]?
     attr_accessor :maintenance #: Rusp::MaintenanceState?
     attr_reader :middleware #: Array[Rusp::Middleware]
+
+    # What dispatch answers for a request whose write was parked: no
+    # response is written; the loop keeps the request and runs it again.
+    PARKED = Response.new
 
     def initialize
       @router = Router.new
@@ -228,6 +237,7 @@ module Rusp
                    dispatch_middleware(request, mws, cors)
                  end
       request.cleanup_uploads
+      return response if response.equal?(PARKED) # (run again later: not logged yet)
       if @log_requests
         rid = Logging.request_id(request)
         response.headers["X-Request-Id"] = rid
@@ -372,6 +382,8 @@ module Rusp
       Telemetry.route_matched(route) if $rusp_telemetry # telemetry hook: route stats, action span
       controller = route.controller_class.rusp_build
       controller.rusp_process(request, route_params, route)
+    rescue WriteBusy
+      PARKED # (the event loop retries the request: see Rusp::DB.parkable?)
     rescue InvalidAuthenticityToken => e
       error_response(422, e.message, request)
     rescue NotFound => e
