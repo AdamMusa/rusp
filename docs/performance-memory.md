@@ -369,6 +369,29 @@ macOS's allocator keeps). Eight such workers are above a one-process
 server's 6 MB whatever each one keeps: 8 x the 2.2 MB floor alone is
 17.6 MB.
 
+### 8. After the Rusp rename: one table rebuild, and no setup child (footprint round 2)
+
+Master grew between d1bef61 and the rename (integrations, TLS 1.2, more
+record features): the page app built from the merged tree was 7,373,800
+bytes before the two changes below.
+
+* `Migration.rebuild_table` is now two plain methods (`rebuild_specs`,
+  `rebuild_with`) around a three-line method that yields between them.
+  Spinel compiles a yielding method into each caller, so the seven
+  migration helpers that rebuild a table each carried the whole rebuild.
+  Page app 7,373,800 -> **7,142,520** bytes (-231 KB); CRUD 7,142,552.
+  Behaviour unchanged (record layer: flagged for its owner).
+* With on-demand workers (the default) and no job queue, the database setup
+  (migrations, indexes) runs in worker 0 before its event loop starts,
+  instead of in a child the master forks and waits for before it opens the
+  socket. No other worker starts until worker 0 serves, since on-demand
+  growth reads the elastic board that worker 0 joins. With a fixed pool
+  (`RUSP_WORKERS`, `RUSP_MIN_WORKERS` > 1), a job queue (the runner decision
+  needs the child's answer) or a `db:` command, the child still runs. If the
+  setup fails, worker 0 exits with status 78, and the supervisor stops and
+  exits with 1, as before.
+* Release builds only get `-Wl,-exported_symbol,_main`.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
