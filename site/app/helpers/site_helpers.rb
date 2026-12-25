@@ -87,3 +87,106 @@ module Samples
     <% end %>
   ERB
 end
+
+module Samples
+  CHANNEL = <<~'RUBY'
+    class ChatChannel < Rusp::Channel
+      def subscribed
+        reject if room.empty?
+        stream_from "chat:#{room}"
+      end
+
+      # perform("speak", { body: "..." }) from the client
+      def speak(data)
+        Rusp.broadcast("chat:#{room}", { "body" => data["body"].to_s })
+      end
+
+      private
+
+      def room
+        params[:room].to_s
+      end
+    end
+  RUBY
+
+  LIVE = <<~'RUBY'
+    class CounterLive < Rusp::Live
+      def mount(params)
+        @count = params[:start].to_i
+      end
+
+      def inc(params)               # rusp-click="inc"
+        @count += (params[:by] || 1).to_i
+      end
+    end
+  RUBY
+
+  LIVE_VIEW = <<~'ERB'
+    <button rusp-click="inc" rusp-value-by="10">+10</button>
+    <output><%= @count %></output>
+  ERB
+
+  DEPLOY = <<~'SH'
+    rusp build                       # writes bin/shop
+    scp bin/shop server:/srv/shop/shop.new
+    ssh server 'mv /srv/shop/shop.new /srv/shop/shop && systemctl reload shop'
+  SH
+end
+
+# One section of the landing page: a short text beside its code.
+class Feature
+  attr_reader :kicker #: String
+  attr_reader :heading #: String
+  attr_reader :blurb #: String
+  attr_reader :more_slug #: String
+  attr_reader :more_label #: String
+  attr_reader :samples #: Array[Array[String]]
+
+  #: (String, String, String, String, String, Array[Array[String]]) -> void
+  def initialize(kicker, heading, blurb, more_slug, more_label, samples)
+    @kicker = kicker
+    @heading = heading
+    @blurb = blurb
+    @more_slug = more_slug
+    @more_label = more_label
+    @samples = samples
+  end
+
+  FEATURES = [
+    Feature.new("Familiar", "Rails you already know",
+                "The same models, controllers, views, routes, migrations, jobs, mailers and channels, written the way " \
+                "you write them today. The ActiveRecord::Migration and ActiveRecord::Base names work as aliases, and " \
+                "rusp generate writes scaffolds, models, controllers and channels.",
+                "coming-from-rails", "Coming from Rails",
+                [["db/migrate/20261225090000_create_posts.rb", "ruby", Samples::MIGRATION],
+                 ["app/models/post.rb", "ruby", Samples::MODEL],
+                 ["config/routes.rb", "ruby", Samples::ROUTES]]),
+    Feature.new("Controllers and views", "Filters, strong parameters, ERB",
+                "Controllers with filters, strong parameters, sessions, cookies and flash; ERB views with layouts, " \
+                "partials, components and form helpers. rusp build compiles every template into a Ruby method, so " \
+                "nothing is parsed at run time.",
+                "views-and-frontend", "Views and frontend",
+                [["app/controllers/posts_controller.rb", "ruby", Samples::CONTROLLER],
+                 ["app/views/posts/index.html.erb", "erb", Samples::VIEW]]),
+    Feature.new("Real time", "Channels on the Action Cable protocol",
+                "Channels speak the Action Cable wire protocol, so Action Cable clients connect unchanged, with the " \
+                "Rails channel API: subscribed, stream_from, transmit and broadcasts that reach every worker and, " \
+                "through the database or Redis, every server. The event-loop WebSocket server shares each " \
+                "broadcast frame and corks writes. Presence tracks who is connected.",
+                "channels-and-presence", "Channels and presence",
+                [["app/channels/chat_channel.rb", "ruby", Samples::CHANNEL]]),
+    Feature.new("Live components", "Server-rendered, updated in place",
+                "A live component keeps its state on the server, re-renders when an event arrives over the " \
+                "WebSocket and updates the page in place. Public methods are events; Turbo Streams and Frames " \
+                "work too.",
+                "live-components", "Live components and Turbo Streams",
+                [["app/live/counter_live.rb", "ruby", Samples::LIVE],
+                 ["app/live/counter_live.html.erb", "erb", Samples::LIVE_VIEW]]),
+    Feature.new("Deploy", "One binary, zero-downtime reloads",
+                "Your app and the framework compile to one executable: deploying is copying one file. On SIGHUP the " \
+                "new build is checked before it takes over, the listening socket is never closed, and in-flight " \
+                "requests finish on the old workers. A supervisor restarts any worker that crashes.",
+                "deploy", "Deployment",
+                [["deploy", "sh", Samples::DEPLOY]])
+  ]
+end
