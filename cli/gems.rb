@@ -1312,7 +1312,7 @@ module RuspCLI
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
     ENV["RUSP_WEBSOCKETS"] = "1"
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
-    out = capture([File.join(RUSP_HOME, "bin/rusp"), "build", app, "-o", out_c])
+    out = capture([RUSP_CLI, "build", app, "-o", out_c])
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
     ok = File.exist?(out_c)
@@ -1352,7 +1352,6 @@ module RuspCLI
   # against that gem (with Rusp's alternative when there is one).
   #: (Array[String]) -> bool
   def self.gems_spinel_system(argv)
-    return system(*argv) if $rusp_cli_gem_found.empty?
     o = argv.index("-o")
     out_path = o ? argv[o + 1].to_s : ""
     buf = +""
@@ -1364,8 +1363,9 @@ module RuspCLI
       end
     end
     return true if !out_path.empty? && File.exist?(out_path)
+    print_refusals(buf) # file:line: construct (why), and the fix (cli/check.rb)
     refusals = gems_spinel_refusals(buf)
-    unless refusals.empty?
+    unless refusals.empty? || $rusp_cli_gem_found.empty?
       found = $rusp_cli_gem_found
       found.each { |g| g.spinel.clear }
       say ""
@@ -1479,6 +1479,12 @@ module RuspCLI
     found.each do |g|
       next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
       gems_probe_cached(g, found, gems_probe_key(g, found))
+    end
+    if $rusp_cli_check && (!errors.empty? || found.any? { |g| gems_blocked?(g) })
+      # `rusp check` reported these gems already: the app's own code is
+      # checked without them (and without what depends on them)
+      found = found.reject { |g| gems_blocked?(g) || found.any? { |d| d.name != g.name && gems_blocked?(d) && gems_depends_on?(found, g, d) } }
+      errors.clear
     end
     if !errors.empty? || found.any? { |g| gems_blocked?(g) }
       say "        gems  the Gemfile's gems (#{groups.join(", ")}) cannot all be compiled:"

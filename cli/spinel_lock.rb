@@ -178,7 +178,7 @@ module RuspCLI
 
   #: () -> void
   def self.check_spinel_lock
-    problem = spinel_lock_problem(true)
+    problem = spinel_lock_problem(!$rusp_cli_check) # `rusp check` writes nothing
     die(problem) unless problem.empty?
     want = lock_spinel(".")
     have = spinel_revision

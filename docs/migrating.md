@@ -5,7 +5,8 @@ A Rusp app has the conventional layout: `app/models`, `app/controllers`,
 `config/environments`, `db/migrate`, `lib/tasks`, `test/`. An app with
 that layout moves over by copying its directory and going through the
 three lists below: the files Rusp does not use, the shapes that work as
-they are written, and the few things to edit. Then `rusp build`.
+they are written, and the few things to edit. Then `rusp check`, which lists everything that stops the build at once
+(gems, config files, code Spinel refuses), and `rusp build`.
 
 What does not move is what an ahead-of-time compiled program cannot do:
 code evaluated or loaded at run time, and gems Spinel cannot compile
@@ -221,7 +222,7 @@ an app moving over can delete them:
 | `app/views/pwa/service-worker.js` | part of the progressive web app files above; a script goes in public/ |
 | `bin/brakeman` | a scanner of the gem bundle |
 | `bin/bundler-audit` | a scanner of the gem bundle (rusp gems:check checks the Gemfile) |
-| `bin/ci` | a CI runner script; bin/rusp test runs the tests |
+| `bin/ci` | a CI runner script; bin/rusp check and bin/rusp test run in CI ([rusp check](tooling.md#rusp-check)) |
 | `bin/rails` | bin/rusp is the app's command |
 | `bin/rake` | tasks run through bin/rusp |
 | `bin/rubocop` | a linter of the interpreter's toolchain |

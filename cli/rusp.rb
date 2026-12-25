@@ -40,6 +40,7 @@ module RuspCLI
 
   def self.die(msg)
     $stderr.puts "rusp: #{msg}"
+    check_record_die(msg) # `rusp build --check` (cli/check.rb)
     exit(1)
   end
 
@@ -4090,6 +4091,10 @@ module RuspCLI
     say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
     t0 = Time.now
     ok = spinel_compile("build/main.rb", out, dev)
+    if $rusp_cli_check
+      say "rusp check: front end ok" if ok
+      exit(ok ? 0 : 1)
+    end
     die("compilation failed") unless ok
     say "       built  #{out} (#{(File.size(out) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t0).round(1)}s"
     out
@@ -4979,9 +4984,9 @@ module RuspCLI
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
     if File.read(src).include?("rusp/record/base\"")
       fts = fts_used?(src)
-      lib = sqlite_archive(fts)
-      return false if lib.empty?
-      argv << "--link" << lib
+      lib = $rusp_cli_check ? "" : sqlite_archive(fts) # `rusp check` links nothing
+      return false if lib.empty? && !$rusp_cli_check
+      argv << "--link" << lib unless $rusp_cli_check
       # No model is searchable: the search-index setup (one copy per
       # model class, ~95 KB in the page app) is folded away too.
       argv << "-D" << "RUSP_SEARCH=false" unless fts
@@ -5006,6 +5011,7 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    return check_spinel(argv) if $rusp_cli_check # `rusp build --check`: C only (cli/check.rb)
     gems_spinel_system(argv) # system(*argv); maps a refusal in a gem's file to the gem (cli/gems.rb)
   end
 
@@ -5809,6 +5815,7 @@ module RuspCLI
     "doctor" => "rusp doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
+    "check" => "rusp check [--json]\n\nChecks that the app builds, without writing a binary, and lists every problem\nwith its fix: Spinel and rusp.lock; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the probe of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views) and Spinel's\nfront end over the whole program (`spinel -c`: no C compiler), each refusal as\nfile:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with."
   }
@@ -6090,6 +6097,7 @@ module RuspCLI
         rusp features [ :enable NAME [SCOPE] ]     feature flags
         rusp openapi                               the API's OpenAPI document (Rusp.openapi)
         rusp gems:check [--verbose] [--fast]       which of the Gemfile's gems Spinel compiles (and why not)
+        rusp check [--json]                        does the app build? every problem with its fix, no binary (CI)
         rusp spinel:install [REV]                  build the app's locked Spinel (rusp.lock) into ~/.cache/rusp/spinel
         rusp spinel:update [REV]                   move rusp.lock to another Spinel, rebuild and test
         rusp doctor                                check the toolchain and the app
@@ -6148,6 +6156,9 @@ module RuspCLI
         build("app", true) # a compiled development build
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
+      elsif argv[1].to_s == "--check"
+        $rusp_cli_check = true # what `rusp check` runs: the build's steps, then spinel -c (cli/check.rb)
+        build
       else
         build
       end
@@ -6186,6 +6197,8 @@ module RuspCLI
       credentials_show
     when "gems:check"
       gems_check_command(argv[1..].to_a)
+    when "check"
+      check_command(argv[1..].to_a) # cli/check.rb
     when "spinel:install"
       spinel_install_command(argv[1..].to_a)
     when "spinel:update"
@@ -6218,6 +6231,7 @@ require_relative "frontend"
 require_relative "environments"
 require_relative "gems"
 require_relative "spinel_lock"
+require_relative "check"
 require_relative "compat"
 require_relative "integrations"
 

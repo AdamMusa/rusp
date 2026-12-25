@@ -476,7 +476,9 @@ module RuspCLI
     write("bin/rusp", "#!/bin/sh\n# The rusp command for this app: RUSP if set, else the one that created\n# the app, else rusp on PATH.\n" \
                       "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{RUSP_CLI.dump} ] && exec #{RUSP_CLI.dump} \"$@\"\nexec rusp \"$@\"\n")
     write("bin/dev", "#!/bin/sh\n# The app in development: rebuilds and reloads on every change.\nexec \"$(dirname \"$0\")/rusp\" server \"$@\"\n")
-    write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\nset -e\ncd \"$(dirname \"$0\")/..\"\nbin/rusp doctor\nbin/rusp db:migrate\necho \"Ready: bin/dev\"\n")
+    write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\n" \
+                       "# Then: bin/rusp check (does the app build? every problem at once; also in CI),\n" \
+                       "#       bin/dev (the server), bin/rusp test.\nset -e\ncd \"$(dirname \"$0\")/..\"\nbin/rusp doctor\nbin/rusp db:migrate\necho \"Ready: bin/dev\"\n")
     BIN_SCRIPTS.each { |s| File.chmod(0o755, "bin/#{s}") }
   end
 

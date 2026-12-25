@@ -249,7 +249,8 @@ Gemfile  rusp.lock  README.md  Dockerfile  .dockerignore  .gitignore
 
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
   (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
-  `bin/setup` checks the toolchain and migrates the database. `rusp build`
+  `bin/setup` checks the toolchain and migrates the database (its comments
+  list `bin/rusp check`, which checks that the app builds). `rusp build`
   writes the compiled app to `bin/<app>` (git-ignored); an app named
   `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
   replaces a script.
@@ -391,6 +392,7 @@ when Spinel is not installed).
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
+| `rusp check [--json]` | does the app build? Every problem with its fix, no binary ([rusp check](#rusp-check)) |
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
 | `rusp doctor` | Spinel and its revision, the app's `rusp.lock` (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
@@ -481,6 +483,79 @@ than the binary, which does not matter at a prompt.
 * On a server: run it from the app's source checkout with the
   production environment's variables (`RUSP_ENV=production`,
   `DATABASE_URL`). The release binary itself has no console.
+
+## `rusp check`
+
+`rusp check` answers "does this app build?" without writing a binary, and
+lists every problem with its fix instead of stopping at the first. Run it
+before a long build, in an editor, and in CI.
+
+```
+$ rusp check
+rusp check  shop
+  ok    spinel  76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), matches rusp.lock
+  FAIL  gems    2 problems
+  ok    config  database.yml, storage.yml, cable.yml, cache.yml, queue.yml
+  FAIL  code    1 problem
+
+Problems:
+  gems    vendor/gems/fastjson-1.0.0: fastjson 1.0.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
+          fix: remove it from the Gemfile; built in instead: JSON is built in (Rusp::JSON, to_json, render json:)
+  gems    vendor/gems/plugger-0.2.0/lib/plugger.rb:4: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
+          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  code    app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
+          fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
+
+3 problems: `rusp build` stops on them. (--json for tools)
+```
+
+The checks, in this order; each runs even when an earlier one failed:
+
+1. **spinel**: Spinel runs and is the revision `rusp.lock` pins
+   ([Pinning Spinel](#pinning-spinel)). Without a usable Spinel, the gems
+   are only scanned and the code step is skipped.
+2. **gems**: every Gemfile gem (all groups) is resolved, pure Ruby, and
+   compiled by Spinel: the source scan and the cached probe of `rusp
+   gems:check` ([Gems](#gems)). A C extension is an error naming the gem
+   and the reason; a refusal names the gem, its file and line and the
+   construct, with Rusp's built-in alternative when there is one.
+3. **config**: `config/database.yml`, `storage.yml`, `cable.yml`,
+   `cache.yml` and `queue.yml`: YAML syntax, unknown keys (with the
+   closest known one: `adaptor` -> did you mean `adapter`?), adapters and
+   storage services Rusp does not have; the credentials: a key to decrypt
+   them, that it decrypts them, that the result is YAML.
+4. **code**: the build's own steps as `rusp build` runs them (views,
+   assets, locales, models and migrations, `config/environments`, routes
+   and the controller and action table, credentials), then Spinel's front
+   end over the whole program: `spinel -c` writes the C and stops before
+   the C compiler and the linker (Spinel has no analysis-only mode; its
+   `--emit-types` also generates the code). Each refusal is
+   `file:line: construct (why)`, in the app's own file (a model's line
+   refers to its `build/` copy when the build rewrote it). A refused gem
+   is left out of this step, so the app's own code is still checked.
+
+Warnings do not fail the check: a public method of an app class (not a
+model) named like a query-result method (`sort`, `values`, `group`,
+`count`...), which Spinel's dispatch for those calls on query results
+would reach, as the framework rules forbid in `lib/`; and gem constructs
+Spinel may not follow.
+
+`rusp check` exits 0 when there is no problem and 1 otherwise. `rusp check
+--json` prints one JSON document instead: `ok`, `spinel` (`locked`,
+`active`, `path`), `steps`, and `problems` and `warnings`, each with
+`category`, `file`, `line`, `gem`, `message` and `fix`. When `rusp build`
+fails in Spinel, it prints the same `file:line: construct (why)` lines and
+fixes after Spinel's output.
+
+**In CI.** The lock makes the build reproducible; check first, then test:
+
+```sh
+gem install rusp
+rusp spinel:install      # the revision of rusp.lock, built once (cache ~/.cache/rusp/spinel)
+rusp check               # every problem at once, exit 1 on any
+rusp test
+rusp build               # bin/<app>
+```
 
 ## Gems
 
