@@ -39,21 +39,25 @@ module Rusp
       fname = UploadedFile.sanitize_filename(filename.empty? ? "file" : filename)
       ct = content_type.empty? ? Rusp.mime_type(fname) : content_type
       raise BadRequest, "content_type: one line" unless Response.value_ok?(ct)
-      key = checksum.downcase
+      svc = Storage.service
+      # Content-addressed (the key is the digest) when the service checks the
+      # bytes against it (disk, S3); otherwise a key of its own per upload,
+      # so a client cannot make another blob's key point at other bytes.
+      key = svc.local? || svc.verifies_sha256? ? checksum.downcase : "du" + SecureRandom.hex(31)
       now = Storage.now_s
       id = DB.synchronize do
         DB.execute("INSERT INTO storage_blobs (key, filename, content_type, byte_size, checksum, created_at) " \
-                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, key, now])
+                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, checksum.downcase, now])
         DB.last_insert_row_id
       end
       blob = Blob.new(id.to_i, key, fname, ct, byte_size, now)
       url = ""
       headers = Params.table
       headers["Content-Type"] = ct
-      if Storage.remote?
-        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(key))
-        headers["x-amz-checksum-sha256"] = b64
-        url = Storage.remote_put_url(key, TTL, ct, b64)
+      unless svc.local?
+        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(checksum.downcase))
+        headers = svc.put_headers(ct, b64)
+        url = svc.put_url(key, TTL, ct, b64)
       else
         exp = Time.now.to_i + TTL
         payload = "#{blob.id}|#{exp}"
@@ -97,8 +101,7 @@ module Rusp
       body = request.body
       return DirectUploads.fail(r, 422, "The body is not #{blob.byte_size} bytes") if body.bytesize != blob.byte_size
       return DirectUploads.fail(r, 422, "The body does not match the checksum") if Digest::SHA256.hexdigest(body) != blob.key
-      path = Storage.path_for(blob.key)
-      Storage.write_file(path, body.b) unless File.exist?(path)
+      Storage.direct_upload_put(blob.key, body.b, blob.content_type)
       r.status = 204
       r.content_type = ""
       r

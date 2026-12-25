@@ -1,4 +1,4 @@
-# Rusp's TLS 1.3 client (lib/rusp/net/tls.rb, x509.rb, x25519.rb), the HTTP
+# Rusp's TLS 1.3 and 1.2 client (lib/rusp/net/tls.rb, x509.rb, x25519.rb, p256.rb), the HTTP
 # client over it, and the mailer's STARTTLS, against local servers that
 # use a throwaway CA made here (CRuby's OpenSSL is only the other side of
 # the wire and the certificate factory):
@@ -6,10 +6,17 @@
 # - handshakes with AES-128-GCM and AES-256-GCM, RSA and ECDSA (P-256,
 #   P-384) server keys, an intermediate CA, RSA-PSS and ECDSA certificate
 #   signatures, an IP-address certificate;
+# - TLS 1.2 servers: ECDHE-RSA and ECDHE-ECDSA with AES-128/256-GCM, X25519
+#   and P-256, PKCS #1 v1.5 and PSS ServerKeyExchange signatures, with and
+#   without the extended master secret; TLS 1.3 with P-256 after a
+#   HelloRetryRequest; P-256 ECDH against OpenSSL;
 # - refusals: an expired certificate, a wrong host, an untrusted
 #   (self-signed) server, a missing intermediate, a CA certificate without
-#   the CA flag, a server that only speaks TLS 1.2;
-# - Rusp::HTTP.get over https, and SMTP STARTTLS delivery (plus a server
+#   the CA flag, TLS 1.2 servers with only CBC, RSA key exchange or DHE,
+#   TLS 1.1, a downgrade (a man in the middle stripping TLS 1.3) and a
+#   tampered ServerKeyExchange;
+# - Rusp::HTTP.get over https (1.3 and 1.2), and SMTP STARTTLS delivery
+#   (TLS 1.3 and a 1.2-only server; plus a server
 #   whose certificate does not verify, which must not get the message);
 # - with RUSP_TLS_NETWORK=1, a few public HTTPS sites (skipped otherwise).
 #
@@ -89,28 +96,42 @@ module PKI
   File.write(BUNDLE, ROOT.to_pem + ROOT_EC.to_pem)
 end
 
-# A TLS server on `port` answering every request with a small HTTP response.
-def tls_server(port, cert, key, chain: [], suites: nil, max: OpenSSL::SSL::TLS1_3_VERSION, min: OpenSSL::SSL::TLS1_2_VERSION)
+# A server context (OpenSSL is only the other side of the wire).
+def make_ctx(cert, key, chain: [], suites: nil, max: OpenSSL::SSL::TLS1_3_VERSION, min: OpenSSL::SSL::TLS1_2_VERSION,
+             ciphers: nil, groups: nil, sigalgs: nil, seclevel: nil, no_ems: false)
   ctx = OpenSSL::SSL::SSLContext.new
+  ctx.security_level = seclevel if seclevel
   ctx.cert = cert
   ctx.key = key
   ctx.extra_chain_cert = chain unless chain.empty?
   ctx.min_version = min
   ctx.max_version = max
   ctx.ciphersuites = suites if suites
+  ctx.ciphers = ciphers if ciphers
+  ctx.groups = groups if groups
+  ctx.sigalgs = sigalgs if sigalgs
+  ctx.options |= 1 if no_ems # SSL_OP_NO_EXTENDED_MASTER_SECRET
+  ctx
+end
+
+# A TLS server on `port` answering every request with a small HTTP
+# response; the context comes from `pick` for each connection, and each
+# handshake runs on a thread of its own (a client that gives up halfway
+# must not hold up the next one).
+def tls_server(port, pick)
   tcp = TCPServer.new("127.0.0.1", port)
-  ssl = OpenSSL::SSL::SSLServer.new(tcp, ctx)
-  ssl.start_immediately = true
   Thread.new do
     loop do
-      s = begin
-        ssl.accept
-      rescue OpenSSL::SSL::SSLError, SystemCallError, IOError
-        next unless tcp.closed?
+      raw = begin
+        tcp.accept
+      rescue SystemCallError, IOError
         break
       end
-      Thread.new(s) do |c|
+      Thread.new(raw, pick.call) do |r, ctx|
+        c = OpenSSL::SSL::SSLSocket.new(r, ctx)
+        c.sync_close = true
         begin
+          c.accept
           c.gets
           nil while (h = c.gets) && h != "\r\n"
           body = "hello over #{c.cipher[0]}"
@@ -129,7 +150,8 @@ end
 PORTS = {}
 def server(name, *args, **kw)
   PORTS[name] = BASE + PORTS.size
-  tls_server(PORTS[name], *args, **kw)
+  ctx = make_ctx(*args, **kw)
+  tls_server(PORTS[name], -> { ctx })
 end
 
 server(:chain, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER])
@@ -142,18 +164,139 @@ server(:wrong, PKI::WRONG, PKI::LEAF_KEY)
 server(:self, PKI::SELF, PKI::SELF_KEY)
 server(:nochain, PKI::LEAF, PKI::LEAF_KEY)
 server(:notca, PKI::UNDER_NOTCA, PKI::LEAF_KEY, chain: [PKI::NOTCA])
-server(:tls12, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: OpenSSL::SSL::TLS1_2_VERSION)
-# a pool of certificates for the path search to churn through
+
+# One port for the many TLS 1.2 / HelloRetryRequest variants (the suite's
+# ports are few): a test picks the server's configuration (DYN[:ctx])
+# before it connects; the tests run one at a time.
+TLS12 = OpenSSL::SSL::TLS1_2_VERSION
+TLS13 = OpenSSL::SSL::TLS1_3_VERSION
+DYN_CTX = {}
+def dyn(name, *args, **kw) = DYN_CTX[name] = make_ctx(*args, **kw)
+dyn(:tls12, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12)
+dyn(:tls12_aes256, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, ciphers: "ECDHE-RSA-AES256-GCM-SHA384")
+dyn(:tls12_ec_aes256, PKI::LEAF_EC, PKI::LEAF_EC_KEY, max: TLS12, ciphers: "ECDHE-ECDSA-AES256-GCM-SHA384")
+dyn(:tls12_p256, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, groups: "P-256")
+dyn(:tls12_ec, PKI::LEAF_EC, PKI::LEAF_EC_KEY, max: TLS12)
+dyn(:tls12_ec384, PKI::LEAF_384, PKI::LEAF_384_KEY, max: TLS12, groups: "P-256")
+dyn(:tls12_pkcs1, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, sigalgs: "RSA+SHA384")
+dyn(:tls12_pss, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, sigalgs: "RSA-PSS+SHA256")
+dyn(:tls12_noems, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, no_ems: true)
+dyn(:tls12_expired, PKI::EXPIRED, PKI::LEAF_KEY, max: TLS12)
+dyn(:tls12_cbc, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, ciphers: "ECDHE-RSA-AES128-SHA256:ECDHE-RSA-AES128-SHA")
+dyn(:tls12_rsakx, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, ciphers: "AES128-GCM-SHA256:AES256-GCM-SHA384")
+dyn(:tls12_ffdhe, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, ciphers: "DHE-RSA-AES128-GCM-SHA256")
+dyn(:tls11, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: OpenSSL::SSL::TLS1_1_VERSION, max: OpenSSL::SSL::TLS1_1_VERSION,
+    ciphers: "ECDHE-RSA-AES128-SHA:@SECLEVEL=0", seclevel: 0)
+dyn(:tls12_p384kx, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], max: TLS12, groups: "P-384")
+# TLS 1.3 without X25519: a HelloRetryRequest for P-256 (or P-384, refused)
+dyn(:tls13_p256, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: TLS13, groups: "P-256")
+dyn(:tls13_p256_ec, PKI::LEAF_EC, PKI::LEAF_EC_KEY, min: TLS13, groups: "P-256:X448")
+dyn(:tls13_p384kx, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER], min: TLS13, groups: "P-384")
+dyn(:tls13, PKI::LEAF, PKI::LEAF_KEY, chain: [PKI::INTER])
+DYN = { ctx: DYN_CTX[:tls12] }
+PORTS[:dyn] = BASE + PORTS.size
+tls_server(PORTS[:dyn], -> { DYN[:ctx] })
+
+# A man in the middle in front of the DYN server, editing records:
+#   :downgrade  removes supported_versions from the ClientHello, so a
+#               TLS 1.3 server answers with TLS 1.2 (and the RFC 8446
+#               downgrade marker in its random);
+#   :bad_ske    flips a bit of the ServerKeyExchange signature.
+module MITM
+  MODE = { mode: :downgrade }
+
+  def self.record(io)
+    h = io.read(5)
+    return nil if h.nil? || h.bytesize < 5
+    body = io.read(h.unpack1("@3n")) || "".b
+    h + body
+  end
+
+  def self.strip_versions(rec)
+    b = rec.byteslice(5..)
+    hs = b.byteslice(4..)
+    i = 2 + 32
+    i += 1 + hs.getbyte(i)
+    i += 2 + hs.unpack1("@#{i}n")
+    i += 1 + hs.getbyte(i)
+    head = hs.byteslice(0, i)
+    exts = hs.byteslice(i + 2..)
+    out = "".b
+    j = 0
+    while j < exts.bytesize
+      t, l = exts.unpack("@#{j}nn")
+      out << exts.byteslice(j, 4 + l) unless t == 43
+      j += 4 + l
+    end
+    nhs = head + [out.bytesize].pack("n") + out
+    msg = "\x01".b + [nhs.bytesize].pack("N").byteslice(1, 3) + nhs
+    rec.byteslice(0, 3) + [msg.bytesize].pack("n") + msg
+  end
+
+  def self.flip_ske(rec)
+    return rec unless rec.getbyte(0) == 22
+    b = rec.byteslice(5..).dup
+    i = 0
+    while i + 4 <= b.bytesize
+      t = b.getbyte(i)
+      n = (b.getbyte(i + 1) << 16) | (b.getbyte(i + 2) << 8) | b.getbyte(i + 3)
+      if t == 12 && i + 4 + n <= b.bytesize
+        k = i + 4 + n - 10
+        b.setbyte(k, b.getbyte(k) ^ 0x01)
+      end
+      i += 4 + n
+    end
+    rec.byteslice(0, 5) + b
+  end
+
+  def self.serve(port, upstream)
+    tcp = TCPServer.new("127.0.0.1", port)
+    Thread.new do
+      loop do
+        c = tcp.accept rescue break
+        Thread.new(c, MODE[:mode]) do |cl, mode|
+          up = TCPSocket.new("127.0.0.1", upstream)
+          begin
+            first = record(cl)
+            next if first.nil?
+            up.write(mode == :downgrade ? strip_versions(first) : first)
+            Thread.new do
+              while (r = record(cl))
+                up.write(r)
+              end
+            rescue StandardError
+              nil
+            ensure
+              up.close rescue nil # the client gave up: so does the server
+            end
+            while (r = record(up))
+              cl.write(mode == :bad_ske ? flip_ske(r) : r)
+            end
+          rescue StandardError
+            nil
+          ensure
+            cl.close rescue nil
+            up.close rescue nil
+          end
+        end
+      end
+    end
+    tcp
+  end
+end
+PORTS[:mitm] = BASE + PORTS.size
+MITM.serve(PORTS[:mitm], PORTS[:dyn])
 server(:loop, PKI::UNDER_LOOP, PKI::LEAF_KEY, chain: PKI::LOOP)
 
 # A small SMTP server with STARTTLS; what it received, per connection.
 SMTP_LOG = Queue.new
-def smtp_server(port, cert, key, chain, offer_tls = true)
+def smtp_server(port, cert, key, chain, offer_tls = true, tls12: false)
   ctx = OpenSSL::SSL::SSLContext.new
   ctx.cert = cert
   ctx.key = key
   ctx.extra_chain_cert = chain unless chain.empty?
-  ctx.min_version = OpenSSL::SSL::TLS1_3_VERSION
+  ctx.min_version = tls12 ? OpenSSL::SSL::TLS1_2_VERSION : OpenSSL::SSL::TLS1_3_VERSION
+  ctx.max_version = OpenSSL::SSL::TLS1_2_VERSION if tls12
   tcp = TCPServer.new("127.0.0.1", port)
   Thread.new do
     loop do
@@ -209,6 +352,9 @@ smtp_server(PORTS[:smtp_bad], PKI::SELF, PKI::SELF_KEY, [])
 # STARTTLS stripped (as a man in the middle would): no STARTTLS in EHLO.
 PORTS[:smtp_plain] = BASE + PORTS.size
 smtp_server(PORTS[:smtp_plain], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER], false)
+# An SMTP server whose STARTTLS only speaks TLS 1.2
+PORTS[:smtp12] = BASE + PORTS.size
+smtp_server(PORTS[:smtp12], PKI::LEAF, PKI::LEAF_KEY, [PKI::INTER], tls12: true)
 
 # The Spinel-compiled client: raw TLS, Rusp::HTTP, and the mailer.
 src = File.join(ROOT, "build/tls_client.rb")
@@ -231,10 +377,14 @@ File.write(src, <<~RUBY)
           out << c
         end
         tls.close
-        puts "OK " + out.lines.first.to_s.strip + " | " + out.split("\\r\\n\\r\\n", 2)[1].to_s
+        puts "OK " + out.lines.first.to_s.strip + " | " + out.split("\\r\\n\\r\\n", 2)[1].to_s + " | TLS " + (tls.version == 0x0304 ? "1.3" : "1.2")
       ensure
         sock.close
       end
+    elsif cmd == "p256"
+      priv = [ARGV[1].to_s].pack("H*")
+      peer = [ARGV[2].to_s].pack("H*")
+      puts "OK " + Rusp::P256.public_key(priv).to_s.unpack1("H*") + " " + Rusp::P256.shared(priv, peer).to_s.unpack1("H*")
     elsif cmd == "get"
       r = Rusp::HTTP.get(ARGV[1].to_s, timeout: 10)
       puts "OK " + r.status.to_s + " " + r.body
@@ -268,8 +418,22 @@ class TLSFeatureTest < Minitest::Test
     out.force_encoding(Encoding::UTF_8).scrub.strip
   end
 
-  def tls(name, host = "localhost")
-    client("tls", "127.0.0.1", PORTS[name], host)
+  # The port of a named server (a DYN configuration is selected first).
+  def port(name)
+    return PORTS[name] unless DYN_CTX.key?(name)
+    DYN[:ctx] = DYN_CTX[name]
+    PORTS[:dyn]
+  end
+
+  def tls(name, host = "localhost", env: {})
+    client("tls", "127.0.0.1", port(name), host, env: env)
+  end
+
+  # Through the man in the middle, in front of DYN configuration `name`.
+  def mitm(mode, name)
+    DYN[:ctx] = DYN_CTX[name]
+    MITM::MODE[:mode] = mode
+    client("tls", "127.0.0.1", PORTS[:mitm], "localhost")
   end
 
   def test_handshake_through_an_intermediate_rsa_leaf
@@ -278,8 +442,8 @@ class TLSFeatureTest < Minitest::Test
   end
 
   def test_both_aes_gcm_suites
-    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_256_GCM_SHA384", tls(:aes256)
-    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_128_GCM_SHA256", tls(:aes128)
+    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_256_GCM_SHA384 | TLS 1.3", tls(:aes256)
+    assert_equal "OK HTTP/1.1 200 OK | hello over TLS_AES_128_GCM_SHA256 | TLS 1.3", tls(:aes128)
   end
 
   def test_ecdsa_leaves
@@ -320,12 +484,68 @@ class TLSFeatureTest < Minitest::Test
     assert_match(/\AERROR certificate verify failed/, client("tls", "127.0.0.1", PORTS[:chain], "localhost", env: { "SSL_CERT_FILE" => other }))
   end
 
-  def test_tls_1_2_only_server_is_refused
-    assert_match(/\AERROR .*protocol_version/, tls(:tls12))
+  # TLS 1.2: ECDHE (X25519 or P-256) with AES-GCM, RSA and ECDSA
+  # certificates, every signature scheme of the ServerKeyExchange.
+  def test_tls_1_2_servers
+    assert_equal "OK HTTP/1.1 200 OK | hello over ECDHE-RSA-AES128-GCM-SHA256 | TLS 1.2", tls(:tls12)
+    assert_equal "OK HTTP/1.1 200 OK | hello over ECDHE-RSA-AES256-GCM-SHA384 | TLS 1.2", tls(:tls12_aes256)
+    assert_equal "OK HTTP/1.1 200 OK | hello over ECDHE-ECDSA-AES256-GCM-SHA384 | TLS 1.2", tls(:tls12_ec_aes256)
+    assert_match(/\AOK HTTP\/1.1 200 OK \| hello over ECDHE-RSA-AES(128|256)-GCM-SHA(256|384) \| TLS 1.2\z/, tls(:tls12_p256))
+    assert_match(/\AOK .*hello over ECDHE-ECDSA-AES(128|256)-GCM-SHA(256|384) \| TLS 1.2\z/, tls(:tls12_ec))
+    assert_match(/\AOK .*hello over ECDHE-ECDSA-AES(128|256)-GCM-SHA(256|384) \| TLS 1.2\z/, tls(:tls12_ec384))
+    assert_match(/\AOK .*hello over ECDHE-RSA-.* \| TLS 1.2\z/, tls(:tls12_pkcs1))
+    assert_match(/\AOK .*hello over ECDHE-RSA-.* \| TLS 1.2\z/, tls(:tls12_pss))
+    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, "api.rusp.test"))
+    # many connections: every key exchange and record path, both curves
+    10.times { assert_match(/\| TLS 1.2\z/, tls(:tls12_p256)) }
+  end
+
+  # Without the extended master secret (RFC 7627): accepted, since the
+  # client never resumes or renegotiates; refused when required.
+  def test_tls_1_2_without_extended_master_secret
+    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12_noems))
+    assert_match(/\AERROR .*extended master secret/, tls(:tls12_noems, env: { "RUSP_TLS12_REQUIRE_EMS" => "1" }))
+    assert_match(/\AOK .*\| TLS 1.2\z/, tls(:tls12, env: { "RUSP_TLS12_REQUIRE_EMS" => "1" }))
+  end
+
+  # TLS 1.3 servers without X25519 ask again (HelloRetryRequest) for P-256.
+  def test_tls_1_3_with_p256_after_a_hello_retry_request
+    assert_match(/\AOK HTTP\/1.1 200 OK \| hello over TLS_AES_.* \| TLS 1.3\z/, tls(:tls13_p256))
+    assert_match(/\AOK .* \| TLS 1.3\z/, tls(:tls13_p256_ec))
+  end
+
+  def test_tls_1_2_checks_stay_strict
+    assert_match(/\AERROR certificate verify failed: certificate expired/, tls(:tls12_expired))
+    assert_match(/\AERROR certificate verify failed: certificate is for/, tls(:tls12, "a.b.rusp.test"))
+    # what Rusp does not offer: CBC, RSA key exchange, finite-field DHE, TLS 1.1
+    assert_match(/\AERROR .*handshake_failure.*TLS 1.2 with ECDHE and AES-GCM/, tls(:tls12_cbc))
+    assert_match(/\AERROR .*handshake_failure/, tls(:tls12_rsakx))
+    assert_match(/\AERROR .*handshake_failure/, tls(:tls12_ffdhe))
+    assert_match(/\AERROR /, tls(:tls11))
+    # a key exchange on a curve Rusp does not compute (P-384)
+    assert_match(/\AERROR the server chose a key exchange curve Rusp did not offer/, tls(:tls12_p384kx))
+    assert_match(/\AERROR the server asked for a key exchange Rusp does not offer/, tls(:tls13_p384kx))
+    # a man in the middle stripping TLS 1.3 from the ClientHello
+    assert_match(/\AERROR .*downgrade/, mitm(:downgrade, :tls13))
+    # a tampered ServerKeyExchange
+    assert_match(/\AERROR the server's ServerKeyExchange signature does not verify/, mitm(:bad_ske, :tls12))
+    # (the same proxy, passing records through untouched, lets a handshake complete)
+    assert_match(/\AOK .*\| TLS 1.2\z/, mitm(:none, :tls12))
+  end
+
+  # P-256 against OpenSSL, on random keys both ways.
+  def test_p256_matches_openssl
+    5.times do
+      a = OpenSSL::PKey::EC.generate("prime256v1")
+      b = OpenSSL::PKey::EC.generate("prime256v1")
+      out = client("p256", a.private_key.to_s(16).rjust(64, "0"), b.public_key.to_bn.to_s(16).rjust(130, "0"))
+      assert_equal "OK #{a.public_key.to_bn.to_s(16).downcase.rjust(130, "0")} #{a.derive(b).unpack1("H*")}", out
+    end
   end
 
   def test_http_client_over_https
     assert_match(/\AOK 200 hello over TLS_AES/, client("get", "https://localhost:#{PORTS[:chain]}/x"))
+    assert_match(/\AOK 200 hello over ECDHE-RSA-AES256-GCM-SHA384/, client("get", "https://localhost:#{port(:tls12_aes256)}/x"))
     assert_match(/\AERROR TLS handshake with 127.0.0.1 failed: certificate verify failed: certificate expired/,
                  client("get", "https://127.0.0.1:#{PORTS[:expired]}/"))
   end
@@ -345,6 +565,16 @@ class TLSFeatureTest < Minitest::Test
     bad = Timeout.timeout(5) { SMTP_LOG.pop }
     assert_nil bad[:auth]
     assert_equal "", bad[:data]
+  end
+
+  def test_smtp_starttls_with_a_tls_1_2_server
+    SMTP_LOG.clear
+    env = { "SMTP_HOST" => "localhost", "SMTP_PORT" => PORTS[:smtp12].to_s, "SMTP_USER" => "u", "SMTP_PASSWORD" => "pw" }
+    assert_equal "OK sent", client("smtp", env: env)
+    got = Timeout.timeout(5) { SMTP_LOG.pop }
+    assert got[:tls]
+    assert_equal ["", "u", "pw"], got[:auth]
+    assert_includes got[:data], "Hello over TLS"
   end
 
   # A man in the middle that strips STARTTLS from the EHLO reply used to

@@ -319,6 +319,55 @@ the receiver answers 2xx. With a secret, each request carries
 stays the same across retries, so receivers can drop duplicates. Loaded
 only by apps that use `Rusp::Webhook`, `to_webhook` or `to_slack`.
 
+## Incoming webhooks: verifying signatures
+
+```ruby
+class StripeWebhooksController < ApplicationController
+  skip_forgery_protection
+
+  def create
+    return head(:bad_request) unless Rusp::Webhook.verify_stripe(request, ENV["STRIPE_WEBHOOK_SECRET"].to_s)
+    event = JSON.parse(request.body)
+    # ...
+    head :ok
+  end
+end
+
+Rusp::Webhook.verify_github(request, ENV["GITHUB_WEBHOOK_SECRET"].to_s)
+Rusp::Webhook.verify_hmac(request, secret, header: "X-Shopify-Hmac-Sha256", encoding: "base64")
+Rusp::Webhook.verify_hmac(request, secret, header: "X-Signature", prefix: "sha256=", algorithm: "sha256",
+                           timestamp_header: "X-Timestamp", template: "{timestamp}.{body}", tolerance: 300)
+
+# on strings (a job, a test):
+Rusp::Webhook.stripe_valid?(payload, signature_header, secret, tolerance: 300)
+Rusp::Webhook.github_valid?(payload, "sha256=...", secret)
+Rusp::Webhook.hmac_valid?(secret, payload, signature, algorithm: "sha512", encoding: "hex", prefix: "")
+```
+
+* **Stripe** (`Stripe-Signature: t=<unix>,v1=<hex>,v1=...`): each `v1` is
+  the HMAC-SHA256 of `"<t>.<raw body>"`; valid when one of them matches
+  (all are compared, so a secret roll with two `v1` values works) and `t`
+  is within `tolerance` seconds (default 300, Stripe's) of now, either
+  way. `v0` and other schemes are ignored; a header with two `t` values is
+  refused.
+* **GitHub** (`X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the body>`);
+  the SHA-1 `X-Hub-Signature` is not accepted.
+* **Generic**: HMAC with `sha1`, `sha256`, `sha384` or `sha512`, encoded
+  `hex` (case-insensitive), `base64` or `base64url`, after an optional
+  `prefix:`; over the body, or over `template:` with `{timestamp}` and
+  `{body}` when the sender signs a timestamp (then `timestamp_header:`
+  names it, and a timestamp more than `tolerance` seconds away is
+  refused). That covers Shopify, Slack (`template: "v0:{timestamp}:{body}"`,
+  `prefix: "v0="`), Twilio-style and most in-house schemes.
+
+Every MAC is compared in constant time; nothing about the secret or the
+signature is logged. Verify `request.body` (the raw bytes) before parsing
+it. These helpers need no HTTP client: an app that only verifies does not
+link it. The header parsing is fuzzed under ASan+UBSan
+(`test/fuzz/parsers.rb webhook`); `lib/rusp/integrations/webhooks/test/unit/webhook_verify_test.rb` checks
+GitHub's documented example and OpenSSL-made Stripe and HMAC signatures,
+and `test/integrations_feature_test.rb` drives them through an app.
+
 ## Authorization
 
 ```ruby
@@ -383,7 +432,8 @@ skipped: the hub delivered them. Rows older than `message_retention`
 seconds are trimmed once a minute. SQLite (one machine, several server
 processes), PostgreSQL and MySQL all work. Only apps that call
 `Rusp.cable_adapter` compile it; others pay one global test per
-broadcast.
+broadcast. `Rusp.cable_adapter :redis` does the same through Redis
+pub/sub (see "Redis" below).
 
 ## Presence
 
@@ -491,6 +541,105 @@ One table (`rusp_cache`) in the app's database. Values
 go through JSON (Hash keys come back as Strings); expired entries are
 invisible at once and swept by the job runner every minute. The in-memory
 store gained `increment`/`decrement`/`exist?` too, so code runs on either.
+For a cache shared by several servers, `Rusp.cache_store = :redis` (see
+"Redis" below).
+
+## Redis: cache, broadcasts, jobs and rate limits across servers
+
+```ruby
+# config/app.rb: each line compiles in what it names, and nothing else
+Rusp.cache_store = :redis                               # the cache, shared by every server
+Rusp.cable_adapter :redis, channel_prefix: "shop"       # broadcasts across servers
+Rusp.job_queue :redis                                    # the job queue (the database queue stays the default)
+Rusp.rate_limit_store :redis                             # rate_limit / Rusp.throttled? across servers
+```
+
+```
+REDIS_URL=redis://:password@10.0.0.5:6379/0       # or redis://user:password@host/db (ACL), rediss://... (TLS)
+REDIS_PROTOCOL=3                                  # RESP3 (HELLO 3); default RESP2
+REDIS_TIMEOUT=5                                   # seconds, connect and each reply
+REDIS_CA_FILE=/etc/ssl/redis-ca.pem               # rediss://: trust this CA (default: the system store)
+RUSP_CACHE_REDIS_URL / RUSP_CABLE_REDIS_URL / RUSP_JOBS_REDIS_URL / RUSP_RATE_LIMIT_REDIS_URL   # a server per use (optional)
+```
+
+Rusp's own Redis client (the `redis` integration: `lib/rusp/integrations/redis/redis.rb`) is in Ruby over
+Rusp's sockets and TLS client, like the PostgreSQL and MySQL clients: no
+hiredis, no gem. It speaks RESP2 and RESP3, logs in with a password or an
+ACL user, selects the database, pipelines, and reconnects when the server
+closed an idle connection (a restart, an idle timeout). Apps can use it
+directly:
+
+```ruby
+r = Rusp.redis                                 # one connection per process (re-made after fork)
+r.call("SET", "k", "v", "PX", 60_000)           # => "OK"; replies as String/Integer/nil/Array/Hash
+r.pipeline([["INCR", "a"], ["GET", "a"]])       # one round trip; an error reply stays in its slot
+r.get("k"); r.set("k", "v", px: 1000, nx: true); r.del("k"); r.publish("ch", "m")
+Rusp::Redis.new("rediss://cache.internal:6380/1", timeout: 2.0, protocol: 3)
+```
+
+An error reply raises `Rusp::Redis::CommandError`; a lost connection
+`Rusp::Redis::ConnectionError` (a command that was sent when it broke is
+sent again only if it is idempotent: reads such as GET, MGET, EXISTS, SCAN;
+`call_retry` marks your own); a hostile or broken server
+`Rusp::Redis::ProtocolError` (the reply parser bounds bulk strings to
+`RUSP_REDIS_MAX_BULK`, default 64 MiB, aggregates to 1,048,576 elements,
+nesting to 32 and lines to 64 KiB; it is fuzzed in process under
+ASan+UBSan, `ruby test/fuzz/parsers.rb --asan resp`).
+
+**Every call blocks the calling worker** until Redis answers: a fraction
+of a millisecond on a local network, at most `REDIS_TIMEOUT`. Call Redis
+from jobs for anything slow; the four uses below are designed around it.
+An app that uses none of them (and does not name `Rusp::Redis` or
+`Rusp.redis`) compiles none of this code and pays nothing.
+
+* **Cache** (`Rusp.cache_store = :redis`): the `Rusp.cache` API of the
+  SQLite store (`fetch`, `read`, `write`, `delete`, `exist?`, `clear`,
+  atomic `increment`/`decrement`), shared by every server. Keys live under
+  `RUSP_CACHE_NAMESPACE` (default `rusp:cache:`); `clear` deletes only
+  those (SCAN + UNLINK), never FLUSHDB, so the cache can share a database.
+  Values go through JSON; `expires_in:` is a PX expiry (Redis expires
+  entries itself). Counters are one EVAL each and get their expiry when
+  created. Reads and writes fail soft when Redis is down or slow (a miss;
+  logged at most every 10 s); counters raise.
+* **Broadcasts across servers** (`Rusp.cable_adapter :redis`): every
+  broadcast (`Rusp.broadcast`, Turbo Streams, live components, channels)
+  is also PUBLISHed on `<channel_prefix>:rusp_cable` with the server's
+  origin; the first event loop of every worker holds a SUBSCRIBE
+  connection and reads it on the loop's tick without blocking, so a
+  broadcast reaches WebSockets, live components and server-sent event
+  streams on the other servers within ~100 ms (on its own server, at once,
+  through the shared-memory hub; its own messages are skipped). Delivery
+  is at most once. A lost subscription is re-made on a
+  later tick (backoff 1-10 s; a connect attempt waits at most 250 ms,
+  `RUSP_CABLE_REDIS_CONNECT_TIMEOUT`).
+* **Job queue** (`Rusp.job_queue :redis`; `RUSP_JOBS_ADAPTER=database`
+  switches back at run time): the Rusp::Job API unchanged (`perform_later`,
+  `set(wait:, wait_until:, queue:, priority:)`, `unique_for`, `retry_on`,
+  `discard_on`, callbacks, `RUSP_QUEUES`, batches and chains). Jobs are
+  hashes under `RUSP_JOBS_NAMESPACE` (default `rusp:jobs:`), waiting in a
+  sorted set by due time; a runner claims one with a Lua script that moves
+  the best due job (queue order, priority, due time, among the 100
+  earliest due) into a `running` set atomically, so runners on any number
+  of servers never take the same job. Runners refresh a heartbeat key; the
+  jobs of a runner that stopped beating go back to the queue (on start and
+  every 30 s): at-least-once delivery. `Rusp::RedisJobs.counts`, `dead`,
+  `retry_dead(id)`, `discard(id)` replace the dashboard's jobs page, which
+  shows the database queue only.
+* **Rate limits** (`Rusp.rate_limit_store :redis`): `rate_limit to:,
+  within:` and `Rusp.throttled?` count in Redis (one EVAL: INCR, PEXPIRE
+  on a new window), so a limit holds across every server instead of one
+  server's workers. That is a round trip on the request path of limited
+  routes only, bounded by `RUSP_RATE_LIMIT_REDIS_TIMEOUT` (default
+  0.25 s). If Redis is unreachable the hit is counted in the server's
+  shared-memory table and Redis is left alone for a second: the limit
+  degrades to per server, failing neither open (every request let
+  through while the shared store is down) nor closed (a Redis outage would
+  become a site outage).
+
+`lib/rusp/integrations/redis/test/redis` (an app) uses all four; `lib/rusp/integrations/redis/test/redis_feature_test.rb` runs two of
+its servers against one real `redis-server` (started on private ports,
+with a password, an ACL user and TLS), plus a fake server that answers
+garbage.
 
 ## Authentication generator
 

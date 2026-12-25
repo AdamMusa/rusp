@@ -1,4 +1,4 @@
-class CreateEvents < ActiveRecord::Migration[8.0]
+class CreateEvents < ActiveRecord::Migration
   def change
     create_table :events do |t|
       t.string :name

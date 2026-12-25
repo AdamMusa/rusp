@@ -1,4 +1,4 @@
-class AddLegacyCode < ActiveRecord::Migration[8.0]
+class AddLegacyCode < ActiveRecord::Migration
   def up
     add_column :tags, :legacy_code, :string, default: "none"
   end

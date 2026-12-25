@@ -30,9 +30,17 @@ main << "require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}\n" # X2551
 main << "require_relative #{File.join(ROOT, "lib/rusp/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/rusp/auth/totp").dump}\n" # test/unit/auth_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}\n" # (Rusp::S3 uses it)
-main << "require_relative #{File.join(ROOT, "lib/rusp/storage/s3").dump}\n" # test/unit/storage_test.rb
+main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/web_push").dump}\n" # test/unit/web_push_test.rb
-Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
+# Integrations' unit tests (lib/rusp/integrations/<name>/test/unit/*_test.rb)
+# with the files they test: what UNIT_FILES lists for each (clients only:
+# the unit program has no record layer).
+UNIT_FILES = { "s3" => %w[s3.rb], "mail_ses" => %w[sigv4.rb], "webhooks" => %w[webhook_verify.rb] }
+UNIT_FILES.each do |name, files|
+  files.each { |f| main << "require_relative #{File.join(ROOT, "lib/rusp/integrations", name, f.delete_suffix(".rb")).dump}\n" }
+end
+(Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort +
+ UNIT_FILES.keys.flat_map { |n| Dir.glob(File.join(ROOT, "lib/rusp/integrations", n, "test/unit/*_test.rb")).sort }).each do |path|
   rel = path.delete_prefix(ROOT + "/")
   cls = ""
   out = +""
@@ -42,7 +50,7 @@ Dir.glob(File.join(ROOT, "test/unit/*_test.rb")).sort.each do |path|
     line = line.sub(/\A(\s*)/) { "#{Regexp.last_match(1)}$rusp_at = #{"#{rel}:#{i + 1}".dump}; " } if line.match?(ASSERT_CALL)
     out << line << "\n"
   end
-  copy = File.join(BUILD, File.basename(path))
+  copy = File.join(BUILD, rel.tr("/", "_"))
   File.write(copy, out)
   main << "require_relative #{copy.dump}\n"
 end
