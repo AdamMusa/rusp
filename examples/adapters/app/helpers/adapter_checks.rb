@@ -20,6 +20,8 @@ module AdapterChecks
     when "columns" then columns
     when "injection" then injection
     when "search" then search
+    when "slow" then slow(ms.to_i)
+    when "ping" then { "pong" => true }
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -246,6 +248,16 @@ module AdapterChecks
       c.update!(value: c.value + 1)
     end
     { "held_ms" => ((Time.now.to_f - t0) * 1000).to_i }
+  end
+
+  # A query that takes ms milliseconds on the server, outside any
+  # transaction: with one worker, other requests are answered meanwhile
+  # (the request waits parked, lib/facet/server/park.rb).
+  def self.slow(ms)
+    t0 = Time.now.to_f
+    sql = Facet::DB.kind == 1 ? "SELECT pg_sleep(?) AS s" : "SELECT SLEEP(?) AS s"
+    Facet::DB.execute(sql, [ms / 1000.0])
+    { "slept_ms" => ((Time.now.to_f - t0) * 1000).to_i, "authors" => Author.count }
   end
 
   def self.bump_lock(id)

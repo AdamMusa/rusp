@@ -32,6 +32,26 @@ $facet_tm_next_sample = 0
 $facet_tm_slot = -2
 
 module Facet
+  # A request parks (lib/facet/server/park.rb): its trace in progress and
+  # its telemetry globals are set aside for the requests that run while it
+  # waits, and put back when it resumes.
+  #: () -> Facet::TelemetryParked?
+  def self.park_telemetry_save
+    return nil unless $facet_telemetry
+    TelemetryParked.new($facet_tm_req, $facet_tm_route, $facet_tm_dispatching, $facet_tm_quiet, TelemetryNative.facet_tm_park_save)
+  end
+
+  #: (Facet::TelemetryParked?) -> void
+  def self.park_telemetry_restore(t)
+    return nil if t.nil?
+    $facet_tm_req = t.req
+    $facet_tm_route = t.route
+    $facet_tm_dispatching = t.dispatching
+    $facet_tm_quiet = t.quiet
+    TelemetryNative.facet_tm_park_restore(t.ctx)
+    nil
+  end
+
   # The router's routes carry their index in this process's telemetry
   # route table (assigned on first use, per process).
   class Route
@@ -149,8 +169,10 @@ module Facet
     def self.enable!
       return true if $facet_telemetry
       w = ENV["FACET_WORKERS"].to_s
-      n = w.empty? ? Native.facet_ncpu : w.to_i
-      n = Native.facet_ncpu if n < 0
+      # (as many slots as the supervisor will start workers: a server
+      # database's app runs several per core, Facet.default_workers)
+      n = w.empty? ? Facet.default_workers : w.to_i
+      n = Facet.default_workers if n < 0
       return false if TelemetryNative.facet_tm_create(n) != 1
       apply_settings
       $facet_telemetry = true

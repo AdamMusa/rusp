@@ -277,6 +277,21 @@ module Facet
       true
     end
 
+    # Its socket, watched by the event loop for parked requests, is
+    # readable (lib/facet/server/park.rb): read what arrived and wake the
+    # requests whose results are complete.
+    #: (Integer) -> void
+    def pump_ready(fd)
+      nil
+    end
+
+    # Before a transaction: the queries in flight answered (in a parked
+    # request, waiting parked).
+    #: () -> void
+    def park_drain
+      nil
+    end
+
     #: () -> bool
     def alive?
       false
@@ -498,6 +513,15 @@ module Facet
       r
     end
 
+    # The event loop's call when the remote connection's socket is readable
+    # while parked requests wait on it (Facet.park_fd_ready).
+    #: (Integer) -> void
+    def self.remote_fd_ready(fd)
+      r = @@remote
+      r.pump_ready(fd) if r && @@remote_pid == Native.facet_getpid
+      nil
+    end
+
     # Forgets the remote connection (closing it when it is this process's).
     def self.disconnect_remote
       r = @@remote
@@ -709,5 +733,27 @@ module Facet
   #: (String) -> String
   def self.schema_dump_remote(header)
     header
+  end
+end
+
+module Facet
+  # Parked requests (lib/facet/server/park.rb): with a PostgreSQL or MySQL
+  # database every request runs parkable -- a query waits for its answer
+  # parked, so the worker serves its other connections meanwhile, and
+  # several requests' queries share the worker's one connection
+  # (RemoteBase#run_pipelined). FACET_DB_PARK=0 turns it off.
+  #: () -> bool
+  def self.park_requests?
+    DB.kind > 0 && ENV["FACET_DB_PARK"] != "0"
+  end
+
+  #: (bool) -> bool
+  def self.park_request?(get)
+    DB.kind > 0
+  end
+
+  #: (Integer) -> void
+  def self.park_fd_ready(fd)
+    DB.remote_fd_ready(fd)
   end
 end

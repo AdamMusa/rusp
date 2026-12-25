@@ -982,6 +982,9 @@ module Facet
       attr_accessor :rname, :rid, :rnparams, :rready, :rtranslated, :rcount
       # PostgreSQL: the start of the statement's Bind message (made once).
       attr_accessor :rhead
+      # A copy sharing another statement's server-side statement
+      # (RemoteBase#clone_of); may it be pipelined (-1 not known yet, 0, 1).
+      attr_accessor :rclone, :rpipe
       attr_reader :rparams, :rctypes, :rcflags
 
       #: (String, String) -> Facet::SQLite::Statement
@@ -997,6 +1000,8 @@ module Facet
         @rtranslated = translated
         @rname = ""
         @rhead = "".b
+        @rclone = false
+        @rpipe = -1
         @rid = 0
         @rnparams = -1
         @rready = false
@@ -1017,6 +1022,35 @@ module Facet
       #: () -> bool
       def remote?
         @remote
+      end
+
+      # Becomes a copy of `s`, a prepared statement of the same SQL: the same
+      # server-side statement, its own result store.
+      #: (Facet::SQLite::Statement) -> void
+      def remote_clone_from(s)
+        @rclone = true
+        @rname = s.rname
+        @rhead = s.rhead
+        @rid = s.rid
+        @rnparams = s.rnparams
+        @rpipe = s.rpipe
+        p = @rparams
+        p.clear
+        s.rparams.each { |x| p << x }
+        t = @rctypes
+        t.clear
+        s.rctypes.each { |x| t << x }
+        k = @rcflags
+        k.clear
+        s.rcflags.each { |x| k << x }
+        remote_columns(s.columns)
+        i = 0
+        while i < k.size
+          remote_kind(i, k[i], 0)
+          i += 1
+        end
+        @rready = s.rready
+        nil
       end
 
       # The result store is no longer needed (a statement dropped from its

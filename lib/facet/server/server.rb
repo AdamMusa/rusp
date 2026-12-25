@@ -139,11 +139,15 @@ module Facet
     # A response body still being produced (lib/facet/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Facet::BodyStream?
+    # A request of this connection is parked (lib/facet/server/park.rb):
+    # what arrives waits behind it.
+    attr_accessor :parked #: bool
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
     KIND_HUB = 2
     KIND_INBOX = 3 # descriptors passed from other workers (Facet::Elastic)
+    KIND_PARK = 4 # a database socket parked requests wait on (park.rb)
     NO_INPUT = "".freeze # inbuf with nothing pending: shared, never written to
     # out with nothing pending: shared, never written to. Responses are
     # built in the loop's one output buffer (EventLoop#process); only what a
@@ -167,6 +171,7 @@ module Facet
       @head_ms = now
       @out_shared = false
       @stream = nil
+      @parked = false
     end
   end
 
@@ -407,6 +412,17 @@ module Facet
       # A forked worker under a niced parent: back to the parent's priority
       # (see Native.facet_restore_priority).
       Native.facet_restore_priority if @master > 1 && !Native::INTERPRETED
+      # Parked requests (park.rb): one loop per process only.
+      @park_runq = ParkedRequest.list # woken, resumed in this order
+      @park_runq_spare = ParkedRequest.list
+      @park_timers = ParkedRequest.list # sleeping, in the order they were set
+      @park_timers_spare = ParkedRequest.list
+      @park_n = 0 # parked requests not yet answered
+      @wait_ms = 100 # how long the poller may sleep
+      @park_sc_pool = [+""] # scratch buffers of parked requests, reused
+      @park_sc_pool.pop
+      @park_sc_last = nil
+      $facet_park_on = id == 0 && config.threads <= 1 && Facet.park_requests?
       $facet_loop = self if id == 0
     end
 
@@ -476,7 +492,7 @@ module Facet
             next
           end
         else
-          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, 100)
+          n = Native.facet_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
         end
         gc_asked = false
         now = Native.facet_now_ms
@@ -520,9 +536,10 @@ module Facet
           end
         end
         $facet_in_pass = false
+        park_pass(now) if @park_n > 0
         batch_release if @batch && (Facet.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
-        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
+        return if !@accepting && @park_n == 0 && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
       end
     end
 
@@ -570,8 +587,12 @@ module Facet
 
     #: (Facet::Connection, Integer) -> void
     def readable(c, now)
-      if c.kind == Connection::KIND_INBOX
-        el_receive(now) # datagrams carrying descriptors: not a plain read
+      if c.kind >= Connection::KIND_INBOX
+        if c.kind == Connection::KIND_INBOX
+          el_receive(now) # datagrams carrying descriptors: not a plain read
+        else
+          park_fd_event(c) # a database socket parked requests wait on
+        end
         return
       end
       if Native::INTERPRETED
@@ -618,7 +639,7 @@ module Facet
       # over 1,024 pipelining connections -- and every request waited
       # behind it.
       c.paused = true if c.write_wait && c.kind == Connection::KIND_HTTP
-      if c.paused || c.closing
+      if c.paused || c.closing || c.parked
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes
           close(c)
@@ -679,13 +700,25 @@ module Facet
           off = len
           break
         end
-        $facet_defer_broadcasts = FACET_WEBSOCKETS
-        begin
-          response = @app.call(req)
-        ensure
-          $facet_defer_broadcasts = false
-        end
         keep = req.keep_alive && !draining
+        if $facet_park_on
+          # (the Fiber and everything else of parking live in park.rb)
+          response = park_call(c, req, keep)
+          if response.nil?
+            # Parked: what came before it is answered now, what follows
+            # waits behind it (park_finish).
+            c.inbuf = off >= len ? Connection::NO_INPUT : data.byteslice(off, len - off).to_s
+            flush(c)
+            return
+          end
+        else
+          $facet_defer_broadcasts = FACET_WEBSOCKETS
+          begin
+            response = @app.call(req)
+          ensure
+            $facet_defer_broadcasts = false
+          end
+        end
         st = response.stream
         unless st.nil?
           # A streamed body: the head now, the body as the stream makes it;
@@ -803,7 +836,7 @@ module Facet
       end
       if c.closing
         close(c)
-      elsif c.paused
+      elsif c.paused && !c.parked
         st = c.stream
         if st.nil?
           c.paused = false
@@ -1772,7 +1805,7 @@ module Facet
       idle = ConnList.new
       @conns.each_value do |c|
         if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
-           !c.closing && !c.paused && !c.write_wait && idle.size < count
+           !c.closing && !c.paused && !c.parked && !c.write_wait && idle.size < count
           idle.push(c)
         end
       end
@@ -2579,3 +2612,5 @@ module Facet
     end
   end
 end
+
+require_relative "park"

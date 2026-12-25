@@ -523,6 +523,34 @@ module Facet
         tm_ids = 0;
         tm_sampled = tm_rate >= 1.0 || (tm_rate > 0 && (double)(tm_rand() >> 11) / 9007199254740992.0 < tm_rate);
       }
+      /* A request parked mid-way (lib/facet/server/park.rb): its trace in
+         progress is set aside while other requests run, and put back when
+         it resumes. */
+      typedef struct {
+        tm_trace cur; int64_t t0; int stack[TM_STACK];
+        int depth, route_idx, active, sampled, hdr_done, ids;
+      } tm_parked;
+      long facet_tm_park_save(void) {
+        if (!tm_active) return 0;
+        tm_parked *p = (tm_parked *)malloc(sizeof *p);
+        if (!p) return 0;
+        memcpy(&p->cur, &tm_cur, sizeof tm_cur);
+        memcpy(p->stack, tm_stack, sizeof tm_stack);
+        p->t0 = tm_t0; p->depth = tm_depth; p->route_idx = tm_route_idx; p->active = tm_active;
+        p->sampled = tm_sampled; p->hdr_done = tm_hdr_done; p->ids = tm_ids;
+        tm_active = 0;
+        return (long)(intptr_t)p;
+      }
+      long facet_tm_park_restore(long h) {
+        tm_parked *p = (tm_parked *)(intptr_t)h;
+        if (!p) { tm_active = 0; return 0; }
+        memcpy(&tm_cur, &p->cur, sizeof tm_cur);
+        memcpy(tm_stack, p->stack, sizeof tm_stack);
+        tm_t0 = p->t0; tm_depth = p->depth; tm_route_idx = p->route_idx; tm_active = p->active;
+        tm_sampled = p->sampled; tm_hdr_done = p->hdr_done; tm_ids = p->ids;
+        free(p);
+        return 1;
+      }
       /* The trace and span ids, drawn on first need. */
       static void tm_need_ids(void) {
         if (tm_ids) return;
@@ -1532,6 +1560,8 @@ module Facet
     ffi_func :facet_tm_config, [:double, :long], :long
     ffi_func :facet_tm_sample, [], :long
     ffi_func :facet_tm_req_begin, [], :long
+    ffi_func :facet_tm_park_save, [], :long
+    ffi_func :facet_tm_park_restore, [:long], :long
     ffi_func :facet_tm_req_headers, [:str, :long, :long], :long
     ffi_func :facet_tm_req_detail, [:str, :long, :long, :str, :str, :str], :long
     ffi_func :facet_tm_route_register, [:str, :str, :str, :str], :long

@@ -228,11 +228,11 @@ end
 class AppServer
   attr_reader :port
 
-  def initialize(kind, port, env: {})
+  def initialize(kind, port, env: {}, workers: 2)
     @kind = kind
     @port = port
     @log = File.join(WORK, "app-#{kind}-#{port}.log")
-    @pid = Process.spawn(app_env(kind).merge(env).merge("PORT" => port.to_s, "FACET_WORKERS" => "2"), [BIN, BIN],
+    @pid = Process.spawn(app_env(kind).merge(env).merge("PORT" => port.to_s, "FACET_WORKERS" => workers.to_s), [BIN, BIN],
                          out: @log, err: @log, chdir: WORK, pgroup: true)
     wait_port(port)
   end
@@ -546,6 +546,48 @@ class DatabaseAdaptersTest < Minitest::Test
     ensure
       s.stop
     end
+  end
+
+  # One worker: a request whose query takes 1.5 s on the server waits
+  # parked, and the worker answers other requests meanwhile (before
+  # parking, every request waited the full 1.5 s behind it). Requests
+  # whose queries queue behind it on the worker's one connection get
+  # their own answers, in order, once it is done.
+  def run_parking(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    s = AppServer.new(kind, port, workers: 1)
+    begin
+      s.check("crud")
+      t0 = Time.now
+      slow = Thread.new { s.check("slow", "ms=1500") }
+      sleep 0.3
+      fast = []
+      5.times do
+        t = Time.now
+        assert s.check("ping")["pong"]
+        fast << (Time.now - t)
+      end
+      assert fast.max < 0.5, "requests answered while the slow query waits parked (slowest #{fast.max.round(3)} s)"
+      behind = Array.new(4) { |i| Thread.new { i.even? ? s.check("assoc")["sizes"] : s.check("crud")["created"] } }
+      r = slow.value
+      assert r["slept_ms"] >= 1400, r.inspect
+      assert_kind_of Integer, r["authors"]
+      assert_equal [[3, 1], true, [3, 1], true], behind.map(&:value)
+      assert Time.now - t0 < 4, "#{(Time.now - t0).round(2)} s in all"
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_parking
+    need(:pg)
+    run_parking(:pg, BASE + 4)
+  end
+
+  def test_mysql_parking
+    need(:mysql)
+    run_parking(:mysql, BASE + 5)
   end
 
   def test_postgresql_reconnect

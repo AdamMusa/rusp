@@ -300,6 +300,8 @@ module Facet
         @tag = ""
         @sock = DBSocket.new(-1, 1000)
         @wbuf = "".b
+        # parked requests' queries in flight at once (RemoteBase#run_pipelined)
+        @pipe_max = (ENV["FACET_PG_PIPELINE"] || "32").to_i
         connect_now
       end
 
@@ -485,6 +487,7 @@ module Facet
 
       #: () -> bool
       def alive?
+        return true unless @pending.empty? # (answers in flight are not a hang-up)
         @sock.alive?
       end
 
@@ -495,12 +498,14 @@ module Facet
 
       #: () -> void
       def abandon
+        pipe_close
         @sock.shut
         nil
       end
 
       #: () -> void
       def shut
+        pipe_close
         if @sock.open?
           begin
             @sock.send_bytes("X".b + Wire.be32(4))
@@ -609,6 +614,7 @@ module Facet
       #: (Facet::SQLite::Statement) -> void
       def forget_statement(st)
         return nil unless st.rready && !st.rname.empty? && @sock.open?
+        drain_pipeline unless @pending.empty?
         body = "S".b + st.rname.b + 0.chr
         msg = "C".b + Wire.be32(body.bytesize + 4) + body + "S".b + Wire.be32(4)
         st.rready = false
@@ -694,19 +700,36 @@ module Facet
       end
 
       #: (Facet::SQLite::Statement, Array[untyped]) -> void
-      def run(st, binds)
+      def run_direct(st, binds)
         run_once(st, binds, true)
       end
 
       #: (Facet::SQLite::Statement, Array[untyped], bool) -> void
       def run_once(st, binds, retry_stale)
         describe(st) unless st.rready
+        send_bind(st, binds)
+        st.remote_begin
+        err = read_rows(st)
+        if err
+          # A statement prepared before the schema changed: parse it again
+          # (outside a transaction, where nothing is lost by retrying).
+          if retry_stale && (err.sql_state == "0A000" || err.sql_state == "26000") && !@in_txn
+            st.rready = false
+            return run_once(st, binds, false)
+          end
+          raise err
+        end
+        after_rows(st)
+      end
+
+      # Bind (unnamed portal, the statement, text parameters, text
+      # results), Execute, Sync: one write.
+      #: (Facet::SQLite::Statement, Array[untyped]) -> void
+      def send_bind(st, binds)
         n = st.rnparams
         if binds.size != n
           raise SQLError.new("PostgreSQL: the statement takes #{n} bind values, #{binds.size} given: #{st.sql[0, 200]}", 25)
         end
-        # Bind (unnamed portal, the statement, text parameters, text
-        # results), Execute, Sync: one write
         head = st.rhead
         if head.empty?
           head = "".b
@@ -730,21 +753,18 @@ module Facet
         msg = "B".b
         msg << Wire.be32(body.bytesize + 6) << body << EXEC_SYNC
         @sock.send_bytes(msg)
-        st.remote_begin
-        err = read_rows(st)
-        if err
-          # A statement prepared before the schema changed: parse it again
-          # (outside a transaction, where nothing is lost by retrying).
-          if retry_stale && (err.sql_state == "0A000" || err.sql_state == "26000") && !@in_txn
-            st.rready = false
-            return run_once(st, binds, false)
-          end
-          raise err
-        end
+        nil
+      end
+
+      # After a statement's rows: RETURNING id read, and the statement
+      # cache forgotten after DDL.
+      #: (Facet::SQLite::Statement) -> void
+      def after_rows(st)
         if st.rid == 1
           @last_id = st.int(0) if st.remote_step
           st.remote_done
         end
+        return nil if PG.plain_dml?(st) # (no DDL: nothing to forget)
         q = st.rtranslated
         h = q[0, 6].to_s.upcase
         if h.start_with?("CREATE") || h.start_with?("ALTER") || h.start_with?("DROP") || h.start_with?("TRUNCA")
@@ -752,6 +772,88 @@ module Facet
           forget_tables
         end
         nil
+      end
+
+      # ---- the pipeline (RemoteBase#run_pipelined) --------------------------
+      #
+      # PostgreSQL's extended protocol allows any number of
+      # Bind/Execute/Sync in flight: the server answers each Sync with its
+      # own ReadyForQuery, in order, and an error skips only to its own
+      # Sync. So the queries of several parked requests share the socket.
+
+      #: (Facet::SQLite::Statement, Array[untyped]) -> bool
+      def pipe_ok?(st, binds)
+        PG.plain_dml?(st)
+      end
+
+      #: (Facet::SQLite::Statement) -> void
+      def prepare_remote(st)
+        describe(st) if PG.plain_dml?(st)
+      end
+
+      #: (Facet::SQLite::Statement, Array[untyped]) -> void
+      def send_pipelined(st, binds)
+        send_bind(st, binds)
+      end
+
+      #: () -> Integer
+      def socket_fd
+        @sock.fd
+      end
+
+      #: (Facet::PipeEntry, bool) -> Integer
+      def pump_entry(e, block)
+        sock = @sock
+        h = e.st.remote_store
+        while true
+          b = sock.inbuf
+          p = sock.rpos
+          np = PGNative.facet_pg_rows(h, b, p, b.bytesize)
+          sock.skip_bytes(np - p) if np > p
+          stop = PGNative.facet_pg_stop
+          if stop == 2 # ReadyForQuery: this query's answer is complete
+            e.status = PGNative.facet_pg_z
+            e.changes = PGNative.facet_pg_changes_take
+            return 1
+          elsif stop == 1
+            if block
+              sock.fill_to(PGNative.facet_pg_need)
+            else
+              return 0 unless sock.fill_nb
+            end
+          elsif stop == 3
+            sock.shut
+            raise ConnectionNotEstablished, "PostgreSQL: malformed message in a result"
+          elsif stop == 6
+            raise ConnectionNotEstablished, "PostgreSQL: out of memory for a result"
+          else
+            t = take_message # (complete: the parser checked its length)
+            if t == 69
+              e.err = error_from_msg if e.err.nil?
+            else
+              async_message(t)
+            end
+          end
+        end
+      end
+
+      #: (Facet::PipeEntry, Array[untyped]) -> void
+      def finish_pipelined(e, binds)
+        @status = e.status
+        @in_txn = @status != 73
+        @changes = e.changes if e.changes >= 0
+        st = e.st
+        err = e.err
+        if err
+          if (err.sql_state == "0A000" || err.sql_state == "26000") && !@in_txn
+            st.rready = false
+            drain_pipeline unless @pending.empty?
+            run_once(st, binds, false)
+            return nil
+          end
+          raise err
+        end
+        after_rows(st)
       end
 
       # BindComplete, DataRows, CommandComplete ... ReadyForQuery, the rows
@@ -800,6 +902,7 @@ module Facet
       # Simple query protocol: any number of statements, rows ignored.
       #: (String) -> void
       def exec(sql)
+        drain_pipeline unless @pending.empty?
         q = SQLText.dialect(sql, 1)
         body = q.b + 0.chr
         @sock.send_bytes("Q".b + Wire.be32(body.bytesize + 4) + body)
@@ -917,6 +1020,20 @@ module Facet
         end
         out
       end
+    end
+
+    # A SELECT/WITH/INSERT/UPDATE/DELETE (no DDL, no transaction control):
+    # may be pipelined, and forgets no statements. Worked out once per
+    # statement (rpipe).
+    #: (Facet::SQLite::Statement) -> bool
+    def self.plain_dml?(st)
+      k = st.rpipe
+      if k < 0
+        h = st.rtranslated.lstrip[0, 6].to_s.upcase
+        k = h.start_with?("SELECT") || h.start_with?("WITH") || h == "INSERT" || h == "UPDATE" || h == "DELETE" ? 1 : 0
+        st.rpipe = k
+      end
+      k == 1
     end
 
     #: (String, String, String) -> void

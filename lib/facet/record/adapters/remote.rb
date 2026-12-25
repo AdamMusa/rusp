@@ -6,6 +6,43 @@
 require_relative "../../net/socket"
 
 module Facet
+  # One query in flight on a pipelined connection (RemoteBase#run_pipelined):
+  # its statement (where its rows go), the parked request waiting for it,
+  # and what the server answered about it.
+  class PipeEntry
+    attr_reader :st #: Facet::SQLite::Statement
+    attr_reader :owner #: Facet::ParkedRequest?
+    attr_accessor :done #: bool
+    attr_accessor :err #: Facet::SQLiteError?
+    attr_accessor :failed #: Facet::Error?
+    attr_accessor :status #: Integer
+    attr_accessor :changes #: Integer
+    attr_accessor :last_id #: Integer
+    attr_accessor :phase #: Integer
+    attr_accessor :ncols #: Integer
+
+    #: (Facet::SQLite::Statement, Facet::ParkedRequest?) -> void
+    def initialize(st, owner)
+      @st = st
+      @owner = owner
+      @done = false
+      @err = nil
+      @failed = nil
+      @status = 0
+      @changes = -1
+      @last_id = 0
+      @phase = 0
+      @ncols = 0
+    end
+
+    #: () -> Array[Facet::PipeEntry]
+    def self.list
+      a = [PipeEntry.new(SQLite::Statement.remote("", ""), nil)]
+      a.pop
+      a
+    end
+  end
+
   # What the network adapters share: the statement cache, rows as Hashes,
   # the catalog defaults. Every result goes into a Facet::SQLite::Statement
   # in remote mode, so the ORM reads rows the same way whatever the
@@ -28,6 +65,23 @@ module Facet
       @notices = [""]
       @notices.clear
       @server_version = ""
+      # The pipeline (run_pipelined): queries in flight, oldest first; the
+      # parked requests waiting for a place in it (FIFO); places promised
+      # to woken ones; whether the event loop watches the socket.
+      @pending = PipeEntry.list
+      @slot_waiters = ParkedRequest.list
+      @drain_waiters = ParkedRequest.list # parked until nothing is in flight
+      @granted = 0
+      @watch_fd = -1 # the descriptor the event loop watches for us
+      @pipe_max = 0 # queries in flight at once (0: no pipeline)
+      @clones = RemoteBase.clone_table
+    end
+
+    #: () -> Hash[String, Array[Facet::SQLite::Statement]]
+    def self.clone_table
+      h = { "" => [SQLite::Statement.remote("", "")] }
+      h.delete("")
+      h
     end
 
     #: () -> Hash[String, Facet::SQLite::Statement]
@@ -79,6 +133,10 @@ module Facet
       s = @stmts[sql]
       if s
         return s unless s.busy
+        # Busy (another parked request's query is in flight with it, or
+        # this is a query from inside its row loop): a copy that shares
+        # the server-side statement and has a result store of its own.
+        return clone_of(s) if s.rready
         return SQLite::Statement.remote(sql, translate(sql))
       end
       s = SQLite::Statement.remote(sql, translate(sql))
@@ -90,6 +148,7 @@ module Facet
     #: (Facet::SQLite::Statement) -> void
     def release(st)
       st.reset
+      return nil if st.rclone # (back in its pool, store kept)
       unless @stmts[st.sql].equal?(st)
         forget_statement(st)
         st.remote_free
@@ -126,6 +185,41 @@ module Facet
         s.remote_free unless s.busy
       end
       @stmts = RemoteBase.stmt_table
+      drop_clones
+      nil
+    end
+
+    # A free copy of the prepared statement `s` (made the first time, then
+    # kept in a pool per SQL text).
+    #: (Facet::SQLite::Statement) -> Facet::SQLite::Statement
+    def clone_of(s)
+      pool = @clones[s.sql]
+      if pool.nil?
+        pool = [s]
+        pool.clear
+        @clones[s.sql] = pool
+      end
+      pool.each do |c|
+        if !c.busy && c.rready
+          c.remote_clone_from(s) if c.rname != s.rname || c.rid != s.rid
+          return c
+        end
+      end
+      c = SQLite::Statement.remote(s.sql, s.rtranslated)
+      c.remote_clone_from(s)
+      pool << c if pool.size < 32
+      c
+    end
+
+    #: () -> void
+    def drop_clones
+      @clones.each_value do |pool|
+        pool.each do |c|
+          c.rready = false
+          c.remote_free unless c.busy
+        end
+      end
+      @clones = RemoteBase.clone_table
       nil
     end
 
@@ -135,10 +229,234 @@ module Facet
       nil
     end
 
-    # Runs the statement with the binds and buffers its rows in `st`.
+    # Runs the statement with the binds and buffers its rows in `st`. In
+    # a parked request (lib/facet/server/park.rb), outside a transaction,
+    # a statement already prepared goes into the pipeline and the request
+    # waits parked for its answer; anything else runs directly once the
+    # queries in flight are answered.
     #: (Facet::SQLite::Statement, Array[untyped]) -> void
     def run(st, binds)
+      if @pipe_max > 0 && Facet.parking? && DB.transaction_depth == 0 && !@in_txn
+        # (a statement's first run prepares it on the server first: a short
+        # round trip of its own, with nothing else in flight)
+        ok = pipe_ok?(st, binds)
+        if ok && !st.rready
+          drain_pipeline unless @pending.empty?
+          prepare_remote(st)
+        end
+        if ok && st.rready
+          run_pipelined(st, binds)
+          return nil
+        end
+      end
+      drain_pipeline unless @pending.empty?
+      run_direct(st, binds)
+      nil
+    end
+
+    # Prepares the statement on the server (it may stay unprepared: then
+    # it runs directly).
+    #: (Facet::SQLite::Statement) -> void
+    def prepare_remote(st)
+      nil
+    end
+
+    #: (Facet::SQLite::Statement, Array[untyped]) -> void
+    def run_direct(st, binds)
       raise Error, "#{adapter_name}: run not implemented"
+    end
+
+    # ---- the pipeline ----------------------------------------------------------
+    #
+    # Several parked requests' queries in flight on the one connection: each
+    # is sent at once, behind the others; the server answers them in order,
+    # so the answers are matched to the queries by position. The event loop
+    # watches the socket while any is in flight and calls pump_ready; a
+    # request whose answer is complete is woken (in the order the queries
+    # were sent). Only statements the adapter allows (pipe_ok?) and only
+    # outside transactions: a transaction, a statement being prepared, any
+    # other use of the socket first takes every answer in flight
+    # (drain_pipeline), so it never meets someone else's.
+
+    # May this statement (already prepared) be pipelined?
+    #: (Facet::SQLite::Statement, Array[untyped]) -> bool
+    def pipe_ok?(st, binds)
+      false
+    end
+
+    # Writes the statement's execution to the socket (nothing read).
+    #: (Facet::SQLite::Statement, Array[untyped]) -> void
+    def send_pipelined(st, binds)
+      nil
+    end
+
+    # Reads the answer of the oldest query in flight into its statement:
+    # 1 when it is complete, 0 when more input is needed and `block` is
+    # false (with `block`, waits for it).
+    #: (Facet::PipeEntry, bool) -> Integer
+    def pump_entry(e, block)
+      1
+    end
+
+    # After the answer: the connection's state from it, its error raised.
+    #: (Facet::PipeEntry, Array[untyped]) -> void
+    def finish_pipelined(e, binds)
+      nil
+    end
+
+    # The socket's descriptor (-1 when closed).
+    #: () -> Integer
+    def socket_fd
+      -1
+    end
+
+    #: (Facet::SQLite::Statement, Array[untyped]) -> void
+    def run_pipelined(st, binds)
+      me = Facet.park_current
+      # A place in the pipeline, behind the requests already waiting for one.
+      if !@slot_waiters.empty? || @pending.size + @granted >= @pipe_max
+        if me
+          @slot_waiters << me
+          Facet.park_wait while @slot_waiters.include?(me)
+          @granted -= 1 if @granted > 0
+        else
+          drain_pipeline
+        end
+      end
+      raise ConnectionNotEstablished, "the database connection is closed" if socket_fd < 0
+      e = PipeEntry.new(st, me)
+      st.remote_begin
+      send_pipelined(st, binds)
+      @pending << e
+      watch(true)
+      # (woken by pump_ready once the answer is in; a drain by another
+      # request may also have read it meanwhile)
+      Facet.park_wait until e.done
+      f = e.failed
+      raise f if f
+      finish_pipelined(e, binds)
+      nil
+    end
+
+    # The event loop: the socket is readable.
+    #: (Integer) -> void
+    def pump_ready(fd)
+      pump(false)
+      nil
+    end
+
+    # Takes every answer that has arrived (with `block`, every answer in
+    # flight) and wakes their requests in order.
+    #: (bool) -> void
+    def pump(block)
+      while !@pending.empty?
+        e = @pending[0]
+        r = 0
+        begin
+          r = pump_entry(e, block)
+        rescue Error => ex
+          pipe_fail(ex)
+          return nil
+        end
+        break if r == 0
+        @pending.shift
+        e.done = true
+        o = e.owner
+        Facet.park_wake(o) unless o.nil?
+        grant_slots
+      end
+      if @pending.empty?
+        watch(false)
+        wake_drained
+      end
+      nil
+    end
+
+    # Waits for every query in flight to be answered: parked in a parked
+    # request (behind the others waiting so), else reading them now.
+    #: () -> void
+    def park_drain
+      return nil if @pending.empty?
+      me = Facet.park_current
+      if me.nil?
+        drain_pipeline
+        return nil
+      end
+      @drain_waiters << me
+      Facet.park_wait while @drain_waiters.include?(me)
+      nil
+    end
+
+    #: () -> void
+    def wake_drained
+      return nil if @drain_waiters.empty?
+      w = @drain_waiters
+      @drain_waiters = ParkedRequest.list
+      w.each { |x| Facet.park_wake(x) }
+      nil
+    end
+
+    # Every answer in flight read (their requests woken): the socket is
+    # free for a direct use.
+    #: () -> void
+    def drain_pipeline
+      pump(true) until @pending.empty?
+      nil
+    end
+
+    # Places freed: wake the requests waiting for one, oldest first.
+    #: () -> void
+    def grant_slots
+      while !@slot_waiters.empty? && @pending.size + @granted < @pipe_max
+        w = @slot_waiters.shift
+        @granted += 1
+        Facet.park_wake(w)
+      end
+      nil
+    end
+
+    # The connection failed with queries in flight: each of them fails.
+    #: (Facet::Error) -> void
+    def pipe_fail(ex)
+      list = @pending
+      @pending = PipeEntry.list
+      watch(false)
+      list.each do |e|
+        e.failed = ex
+        e.done = true
+        o = e.owner
+        Facet.park_wake(o) unless o.nil?
+      end
+      @granted = 0
+      w = @slot_waiters
+      @slot_waiters = ParkedRequest.list
+      w.each { |x| Facet.park_wake(x) }
+      wake_drained
+      nil
+    end
+
+    #: (bool) -> void
+    def watch(on)
+      if on
+        return nil if @watch_fd >= 0
+        fd = socket_fd
+        return nil if fd < 0
+        @watch_fd = fd
+        Facet.park_watch_fd(fd, true)
+      elsif @watch_fd >= 0
+        Facet.park_watch_fd(@watch_fd, false)
+        @watch_fd = -1
+      end
+      nil
+    end
+
+    # Before the socket closes: out of the loop's poller, and whatever was
+    # in flight fails.
+    #: () -> void
+    def pipe_close
+      pipe_fail(ConnectionNotEstablished.new("the database connection was closed")) unless @pending.empty?
+      watch(false)
+      nil
     end
 
     # One or more statements without binds or rows.

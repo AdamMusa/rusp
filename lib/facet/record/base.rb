@@ -364,7 +364,9 @@ module Facet
       synchronize do
         slot = DB.slot_index # (several databases: statements in the block may route elsewhere)
         c = DB.kind > 0 ? nil : conn
-        DB.remote if DB.kind > 0 && @@depth == 0
+        # (a transaction on a server database first waits, parked, for the
+        # other requests' queries in flight on the connection: RemoteBase#park_drain)
+        DB.remote.park_drain if DB.kind > 0 && @@depth == 0
         DB.end_read if @@read_txn && @@depth == 0
         return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $facet_in_pass && DB.write_queue?
         if @@depth == 0 && !c.nil? && DB.write_queue?
