@@ -35,7 +35,10 @@ Environment (all optional except the secret):
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state `bin/<app> supervisor` reads (`""`: none) |
 | `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |
 
-Pending migrations run once in the master before workers fork.
+Pending migrations run once before the workers fork, as the supervision
+tree's first boot step (in a short-lived child of the master), and the
+listening socket opens only after every boot step: a failing migration
+stops the startup before anything is served (docs/fault-tolerance.md).
 `bin/app db:rollback`, `db:seed`, `db:status` work on the server too.
 
 ## Building for Linux

@@ -261,6 +261,19 @@ module Rusp
   #   PORT, HOST        where to listen (default 127.0.0.1:3000)
   JOBS_WAITING_STATUS = 3
 
+  # The listening socket (and RUSP_PORTS' others); < 0, logged, when it
+  # cannot be opened.
+  #: (Rusp::Config) -> Integer
+  def self.open_listener(cfg)
+    lfd = Native.rusp_listen(cfg.host, cfg.port, cfg.backlog)
+    if lfd < 0
+      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
+      return lfd
+    end
+    extra_listeners(cfg, false) # RUSP_PORTS (server.rb)
+    lfd
+  end
+
   def self.boot_database_in_child(migrate)
     pid = Process.fork do
       code = 0
@@ -360,6 +373,9 @@ module Rusp
           # until it does -- one fork and one database open fewer on the way
           # to the first response than a setup child of its own.
           $rusp_db_setup = migrate ? 1 : 2
+        elsif no_db_command
+          # the supervision tree's first boot step (system/database)
+          $rusp_db_step = migrate ? 1 : 2
         else
           boot_database_in_child(migrate)
         end
@@ -368,20 +384,24 @@ module Rusp
       boot_database(migrate)
     end
     # After a SIGHUP reload the listening socket is inherited, not opened.
+    # Under the master it is opened last (Supervisor: just before the
+    # first worker forks), so nothing connects to a half-started app.
     inherited = ENV["RUSP_LISTEN_FD"].to_s
     ENV.delete("RUSP_LISTEN_FD")
-    lfd = inherited.empty? ? Native.rusp_listen(cfg.host, cfg.port, cfg.backlog) : inherited.to_i
-    if lfd < 0
-      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
-      exit(1)
-    end
-    extra_listeners(cfg, !inherited.empty?) # RUSP_PORTS (server.rb)
     cfg.workers = Rusp.default_workers if cfg.workers < 0
     cfg.threads = Native.rusp_ncpu if cfg.threads <= 0
+    lfd = inherited.empty? ? -1 : inherited.to_i
+    extra_listeners(cfg, true) unless inherited.empty? # RUSP_PORTS (server.rb)
     install_signal_handlers
     if cfg.workers <= 0
+      Supervision.run_steps_here
+      if lfd < 0
+        lfd = open_listener(cfg)
+        exit(1) if lfd < 0
+      end
       boot_log(cfg)
-      log("#{SUPERVISED.size} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") unless SUPERVISED.empty?
+      children = SUPERVISED.count { |sp| !sp.step }
+      log("#{children} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") if children > 0
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run

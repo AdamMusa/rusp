@@ -13,6 +13,7 @@ handled by rules you can read, instead of being retried blindly forever.
 - [Nested groups](#nested-groups)
 - [Restart intensity and failed groups](#restart-intensity-and-failed-groups)
 - [App children: `Rusp.supervise`](#app-children-ruspsupervise)
+- [Boot steps and the listener](#boot-steps-and-the-listener)
 - [Shutdown and reloads](#shutdown-and-reloads)
 - [What a crash affects](#what-a-crash-affects)
 - [Seeing it: `bin/<app> supervisor`, the dashboard, `/up`, telemetry](#seeing-it)
@@ -24,7 +25,8 @@ handled by rules you can read, instead of being retried blindly forever.
 
 ```
 master (pid 4242: the listening socket, no request is served here)
-├─ system    checkpointer   SQLite WAL checkpoints (task in the master; a process with RUSP_CHECKPOINTER=process)
+├─ system    database       boot step: pending migrations, the job tables
+│            checkpointer   SQLite WAL checkpoints (task in the master; a process with RUSP_CHECKPOINTER=process)
 ├─ services  inbox_poller   your Rusp.supervise children, by group, in the order declared
 ├─ jobs      job runner     the job queue and the scheduler (config/schedule.rb)
 └─ web       worker.0 .. worker.N-1   one event loop each
@@ -168,6 +170,43 @@ own slot in the broadcast hub). Children need the master: with
 `RUSP_WORKERS=0` (one process, no master) they are not started and the
 boot log says so.
 
+## Boot steps and the listener
+
+```ruby
+Rusp.boot_step :warm_cache, group: :services, timeout: 120 do |step|
+  Product.featured.each { |p| Rusp.cache.write("product/#{p.id}", p.to_json) }
+  step.log("warmed")
+end
+Rusp.supervise :feed_bridge, group: :services, ready: 30 do |child|
+  conn = Feed.connect
+  child.ready!                 # the workers start after this
+  conn.each_message { |m| Rusp.broadcast("feed", m) ; break if child.stopping? }
+end
+```
+
+A boot step runs once while the server starts, at its place in the tree
+(the default group is `system`, after the database step): what follows it
+starts only once it has finished. It runs in a short-lived process forked
+from the master, so it prepares what outlives that process -- the
+database, files, a cache store, a remote service -- and leaves no state
+in the master. The database setup (pending migrations, the job tables) is
+the first step of the system group.
+
+A step that raises, exits non-zero or outlives its `timeout:` stops the
+startup: what had started is stopped in reverse order, the log says
+`boot step warm_cache failed (status 1 after 210 ms); not starting`, and
+the program exits with status 1. No worker has accepted a connection.
+
+`ready: N` on a child makes the startup wait (up to N seconds) for its
+`child.ready!` before going on; a child that exits or is not ready in time
+stops the startup the same way.
+
+**The listener starts last.** The listening socket is opened just before
+the first worker forks, after every boot step and every child before the
+workers: until then connections are refused, not queued for an app that is
+half started. After a SIGHUP reload the socket is inherited and never
+closed: the previous workers keep serving while the new tree boots.
+
 ## Shutdown and reloads
 
 SIGTERM or SIGINT to the master stops the tree in reverse order, one step at
@@ -252,6 +291,13 @@ heartbeats, the shutdown order and timeouts.
 
 ## Limits
 
+* Boot steps run again on every SIGHUP reload, in the new program; one
+  that fails there makes the new program exit, and the previous workers
+  drain once they notice their master is gone (as a failing migration did
+  before): the service manager restarts the binary. Check a release with
+  `bin/<app> --check` and its steps in staging first.
+* A boot step cannot leave state in memory for the workers (it runs in its
+  own process); put what it prepares in the database, a file or a cache store.
 * The tree lives in the master: if the master itself is killed, nothing
   restarts the children (they drain and exit); restarting the binary is the
   service manager's job.

@@ -63,8 +63,8 @@ class SupervisionTest < Minitest::Test
     end
   end
 
-  # Starts the fixture in a directory of its own; answers [pid, dir, port].
-  def start(name, port, env = {})
+  # Spawns the fixture in a directory of its own; answers [pid, dir].
+  def spawn_server(name, port, env = {})
     dir = File.join(TOP, name)
     FileUtils.mkdir_p(dir)
     log = File.join(dir, "server.log")
@@ -72,6 +72,12 @@ class SupervisionTest < Minitest::Test
                           "SECRET_KEY_BASE" => "v" * 64, "RUSP_WORKERS" => "2", "SV_DIR" => dir }.merge(env),
                         [BIN, BIN], out: log, err: log, chdir: dir)
     @servers << pid
+    [pid, dir]
+  end
+
+  # ...and waits for it to listen; answers [pid, dir, port].
+  def start(name, port, env = {})
+    pid, dir = spawn_server(name, port, env)
     Timeout.timeout(20) do
       begin
         TCPSocket.new("127.0.0.1", port).close
@@ -346,6 +352,48 @@ class SupervisionTest < Minitest::Test
     wait_for(dir, "inner retried, outer's other members with it") do
       group(dir, "inner")[:status] == "running" && %w[outer_a outer_z inner_b].all? { |c| (q = running(dir, c)) && q != again[c] }
     end
+  end
+
+  def test_boot_steps_run_in_place_and_the_listener_opens_last
+    port = BASE + 9
+    _pid, dir = spawn_server("steps", port, "SV_SET" => "steps", "SV_STEP_SLEEP" => "1.5")
+    wait_for(dir, "the step running") do
+      File.exist?(File.join(dir, "tmp/supervisor.txt")) && tree(dir)["prepare"] && tree(dir)["prepare"][:state] == "running"
+    end
+    assert_raises(Errno::ECONNREFUSED, "no listener while a boot step runs") { TCPSocket.new("127.0.0.1", port).close }
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    l = log(dir)
+    order = ["prepare: prepared", "boot step prepare: done in", "after_prepare: saw prepared", "after_prepare: ready now",
+             "after_prepare ready after", "worker 0 booted"].map { |m| l.index(m) }
+    refute_includes order, nil, l
+    assert_equal order.sort, order, "in tree order: the step, the child (ready), the workers"
+    t = tree(dir)
+    assert_equal "done", t["database"][:state]
+    assert_equal "step", t["prepare"][:kind]
+    assert_equal "done", t["prepare"][:state]
+    assert_match(/done in \d+ ms/, t["prepare"][:last])
+    assert_equal "200", get(port, "/items").code
+  end
+
+  def test_a_failing_boot_step_stops_the_startup
+    port = BASE + 10
+    pid, dir = spawn_server("stepfail", port, "SV_SET" => "steps", "SV_STEP_FAIL" => "1")
+    Timeout.timeout(20) { Process.wait(pid) }
+    @servers.delete(pid)
+    assert_equal 1, $?.exitstatus
+    l = log(dir)
+    assert_match(/boot step prepare failed \(status 1 after \d+ ms\); not starting/, l)
+    assert_match(/prepare: told to fail/, l)
+    refute_match(/worker 0 booted/, l)
+    refute_match(/after_prepare booted/, l)
+    assert_raises(Errno::ECONNREFUSED) { TCPSocket.new("127.0.0.1", port).close }
   end
 
   def test_checkpointer_in_its_own_process

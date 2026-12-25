@@ -101,6 +101,23 @@ if SV_SET.include?("nested")
   end
 end
 
+if SV_SET.include?("steps")
+  # A boot step, then a child that waits for it and reports ready late.
+  Rusp.boot_step :prepare, group: :services do |step|
+    sleep((ENV["SV_STEP_SLEEP"] || "0").to_f)
+    raise "prepare: told to fail" if ENV["SV_STEP_FAIL"] == "1"
+    File.write(File.join(SV_DIR, "prepared"), "yes")
+    step.log("prepared")
+  end
+  Rusp.supervise :after_prepare, group: :services, ready: 5 do |child|
+    child.log(sv_flag?("prepared") ? "saw prepared" : "did not see prepared")
+    child.sleep_for(0.5)
+    child.log("ready now")
+    child.ready!
+    child.sleep_for(0.2) until child.stopping?
+  end
+end
+
 # A real segmentation fault (a NULL read), for the tests that crash a
 # process the way a native bug does. (A SIGSEGV sent with kill(2) is not
 # one: Spinel's fault handler treats a signal that is no fault as nothing.)

@@ -8,6 +8,11 @@
 #                           signal, a non-zero status, a stale heartbeat)
 #               :temporary  never restarted
 #   shutdown    a stop is SIGTERM, then SIGKILL once the timeout passes
+#   boot step   Rusp.boot_step: work that must finish before what follows
+#               it starts (migrations, warming a cache store, checking a
+#               remote service), run once at its place in the tree, in a
+#               short-lived process; one that fails stops the startup
+#               (logged, exit status 1) before any worker accepts traffic
 #   group       children start in order and stop in reverse order; groups
 #               too (system, the app's groups, jobs, web), so on shutdown
 #               the workers drain first and the services they use stop last
@@ -32,7 +37,8 @@
 #
 # The tree (Supervisor in server.rb builds it at boot):
 #
-#   system    checkpointer  SQLite WAL checkpoints (in the master, or its
+#   system    database      boot step: pending migrations, the job tables
+#             checkpointer  SQLite WAL checkpoints (in the master, or its
 #                           own process with RUSP_CHECKPOINTER=process)
 #   <app>     the app's children (Rusp.supervise), by group, in the order
 #             declared (default group: services)
@@ -40,6 +46,13 @@
 #   web       worker.0..N   one event loop each; how many run, and which
 #                           accept, is the elastic controller's decision
 #                           (elastic.rb); the group is always one_for_one
+#
+# The listening socket is opened last, just before the first worker forks:
+# until every boot step has finished and every child before the workers
+# has started (and, with `ready:`, said it is ready), connections are
+# refused rather than queued for a half-started app. (After a SIGHUP reload
+# the socket is inherited and never closed: the previous workers serve
+# until the new ones run.)
 #
 # App children:
 #
@@ -198,14 +211,20 @@ module Rusp
     attr_reader :heartbeat_ms #: Integer
     attr_reader :block
     attr_reader :seq #: Integer
+    attr_reader :step #: bool
+    attr_reader :timeout_ms #: Integer
+    attr_reader :ready_ms #: Integer
 
-    def initialize(name, restart, shutdown_ms, group, heartbeat_ms, block)
+    def initialize(name, restart, shutdown_ms, group, heartbeat_ms, block, step, timeout_ms, ready_ms)
       @name = name
       @restart = restart
       @shutdown_ms = shutdown_ms
       @group = group
       @heartbeat_ms = heartbeat_ms
       @block = block
+      @step = step
+      @timeout_ms = timeout_ms
+      @ready_ms = ready_ms
       $rusp_sv_seq += 1
       @seq = $rusp_sv_seq
     end
@@ -243,15 +262,33 @@ module Rusp
   #   shutdown:  seconds between SIGTERM and SIGKILL (default 10)
   #   group:     its group (default :services)
   #   heartbeat: seconds without child.alive! before it is restarted (0: off)
-  def self.supervise(name, restart: :permanent, shutdown: 10, group: :services, heartbeat: 0, &block)
-    n = name.to_s
-    raise Error, "Rusp.supervise needs a block" if block.nil?
-    raise Error, "Rusp.supervise #{n}: a name of letters, digits, _ . -" unless n.match?(/\A[A-Za-z0-9_.\-]+\z/)
-    SUPERVISED.each { |s| raise Error, "Rusp.supervise #{n}: declared twice" if s.name == n }
+  #   ready:     at boot, wait up to this many seconds for child.ready!
+  #              before starting what follows it (the workers among them);
+  #              not ready in time, the startup stops (0: do not wait)
+  def self.supervise(name, restart: :permanent, shutdown: 10, group: :services, heartbeat: 0, ready: 0, &block)
+    n = Supervision.entry_name(name.to_s, "Rusp.supervise", block.nil?)
     g = group.to_s
     raise Error, "Rusp.supervise #{n}: group web holds the workers" if g == "web"
     SUPERVISED << SupervisedSpec.new(n, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i, g,
-                                     (heartbeat.to_f * 1000).to_i, block)
+                                     (heartbeat.to_f * 1000).to_i, block, false, 0, (ready.to_f * 1000).to_i)
+    nil
+  end
+
+  # A boot step: runs once, at its place in the tree, while the server
+  # starts (default: in the system group, after the database step), in a
+  # process of its own forked from the master. What follows it in the tree
+  # starts only once it has finished; an exception (or `timeout:` seconds
+  # passing, 0: none) stops the startup with exit status 1, before any
+  # worker accepts a connection. It prepares what outlives its process: the
+  # database, files, a cache store, a remote service.
+  #   Rusp.boot_step :warm_cache, group: :services do |step|
+  #     Product.featured.each { |p| Rusp.cache.write("product/#{p.id}", p.to_json) }
+  #   end
+  def self.boot_step(name, group: :system, timeout: 0, &block)
+    n = Supervision.entry_name(name.to_s, "Rusp.boot_step", block.nil?)
+    g = group.to_s
+    raise Error, "Rusp.boot_step #{n}: the web group holds only the workers" if g == "web"
+    SUPERVISED << SupervisedSpec.new(n, Supervision::TEMPORARY, 0, g, 0, block, true, (timeout.to_f * 1000).to_i, 0)
     nil
   end
 
@@ -288,6 +325,12 @@ module Rusp
     # shutdown): finish the current unit of work and return.
     def stopping?
       Rusp.stopping?
+    end
+
+    # Ready (Rusp.supervise ready:): what follows this child in the tree
+    # starts once it has called this (it is a heartbeat too).
+    def ready!
+      alive!
     end
 
     # Heartbeat: with `heartbeat:` set, a child that has not called this
@@ -340,6 +383,8 @@ module Rusp
     attr_accessor :exited_wall #: Integer
     attr_accessor :in_batch #: bool
     attr_accessor :sub #: Integer
+    attr_accessor :timeout_ms #: Integer
+    attr_accessor :ready_ms #: Integer
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -366,6 +411,8 @@ module Rusp
       @exited_wall = 0
       @in_batch = false
       @sub = -1
+      @timeout_ms = 0
+      @ready_ms = 0
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
@@ -445,7 +492,8 @@ module Rusp
     TASK = 3 # periodic work inside the master itself (no process)
     CHECKPOINTER = 4 # the WAL checkpointer in its own process
     GROUP = 5 # a nested group, one member of its parent
-    KINDS = ["worker", "jobs", "service", "task", "process", "group"]
+    STEP = 6 # a boot step (Rusp.boot_step, the database setup)
+    KINDS = ["worker", "jobs", "service", "task", "process", "group", "step"]
     BUILT_IN = ["system", "jobs", "web"]
 
     # states
@@ -457,7 +505,9 @@ module Rusp
     S_IDLE = 5 # not running by design (a worker the load does not need, a lazy job runner)
     S_WAITING = 6 # stopped for a sibling's restart (rest_for_one, one_for_all)
     S_STOPPED = 7 # stopped by the shutdown
-    STATES = ["running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped"]
+    S_DONE = 8 # a boot step that finished
+    S_FAILED = 9 # a boot step that failed
+    STATES = ["running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped", "done", "failed"]
 
     # why the master stopped a child
     STOP_NONE = 0
@@ -469,6 +519,69 @@ module Rusp
     def self.env_i(name, default)
       v = ENV[name]
       v.nil? || v.empty? ? default : v.to_i
+    end
+
+    #: (String, String, bool) -> String
+    def self.entry_name(n, what, no_block)
+      raise Error, "#{what} needs a block" if no_block
+      raise Error, "#{what} #{n}: a name of letters, digits, _ . -" unless n.match?(/\A[A-Za-z0-9_.\-]+\z/)
+      SUPERVISED.each { |s| raise Error, "#{what} #{n}: the name is taken" if s.name == n }
+      n
+    end
+
+    # Runs a boot step in a process of its own and waits for it: "" when
+    # it finished, else why not.
+    #: (Rusp::SupervisedSpec, Integer, Integer) -> String
+    def self.run_step(sp, lfd, timeout_ms)
+      name = sp.name
+      Rusp.before_fork
+      pid = Process.fork do
+        $rusp_telemetry = false
+        Rusp.install_signal_handlers
+        Native.rusp_close(lfd) if lfd >= 0
+        code = 0
+        begin
+          sp.block.call(SupervisedChild.new(name, -1, 0))
+        rescue => e
+          Rusp.log_error(e, "boot step #{name}")
+          code = 1
+        end
+        Rusp.child_exiting
+        exit!(code)
+      end
+      t0 = Native.rusp_now_ms
+      while true
+        got, status = Process.wait2(pid, Process::WNOHANG)
+        unless got.nil?
+          return "" if !status.signaled? && status.exitstatus == 0
+          return status.signaled? ? "signal #{status.termsig}" : "status #{status.exitstatus}"
+        end
+        if (timeout_ms > 0 && Native.rusp_now_ms - t0 > timeout_ms) || Rusp.stopping?
+          begin
+            Process.kill("KILL", pid)
+          rescue StandardError
+            nil
+          end
+          Process.wait2(pid)
+          return Rusp.stopping? ? "interrupted (the server is stopping)" : "timed out after #{timeout_ms / 1000}s"
+        end
+        Memory.rusp_fd_wait(-1, 5)
+      end
+      ""
+    end
+
+    # RUSP_WORKERS=0 (no master): the app's boot steps, in order, before serving.
+    def self.run_steps_here
+      SUPERVISED.each do |sp|
+        next unless sp.step
+        t0 = Native.rusp_now_ms
+        why = run_step(sp, -1, sp.timeout_ms)
+        unless why.empty?
+          Logging.write(Logging::ERROR, "boot step #{sp.name} failed (#{why}); not starting")
+          exit(1)
+        end
+        Rusp.log("boot step #{sp.name}: done in #{Native.rusp_now_ms - t0} ms")
+      end
     end
 
     #: (String, String) -> Integer

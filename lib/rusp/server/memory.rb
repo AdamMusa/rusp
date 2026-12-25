@@ -21,6 +21,7 @@
 $rusp_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
 $rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrations, 2 without (Rusp.run)
 $rusp_db_setup_failed = false
+$rusp_db_step = 0 # the supervision tree's database boot step: 1 with migrations, 2 without (Rusp.run)
 $rusp_retired = false # this worker is exiting for being idle (Config#min_workers)
 $rusp_on_demand = false # workers past Config#min_workers start under load and stop when idle
 

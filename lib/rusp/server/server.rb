@@ -2304,6 +2304,7 @@ module Rusp
   class Supervisor
     JOBS_IDX = 1_000
     CHECKPOINT_IDX = 1_001
+    DB_STEP_IDX = 1_002
     APP_IDX = 2_000 # an app child: APP_IDX + its index in Rusp::SUPERVISED
 
     def initialize(app, lfd, config)
@@ -2345,8 +2346,6 @@ module Rusp
     def run
       Hub.setup(@cfg.workers, Rusp::SUPERVISED.size)
       $rusp_sv_base = SupervisionNative.rusp_sv_create
-      # (decided before the workers fork: they inherit whether to wake us)
-      @jobs_started = Rusp.jobs_runner_at_boot?
       n = @cfg.workers
       n.times { @slot_pid << 0 }
       # Elastic workers send new connections to as few workers as the load
@@ -2355,18 +2354,34 @@ module Rusp
       $rusp_on_demand = @on_demand # (workers past min_workers stop when idle)
       first = @on_demand ? [@cfg.min_workers, 1].max : n
       if $rusp_db_setup != 0 && (!@on_demand || first > 1)
-        # Several workers start at once: the setup runs in a child first.
-        Rusp.boot_database_in_child($rusp_db_setup == 1)
+        # Several workers start at once: the setup runs first, as the
+        # database boot step.
+        $rusp_db_step = $rusp_db_setup
         $rusp_db_setup = 0
       end
       build_tree(n)
       # Children start in tree order: system, the app's groups, jobs, web.
-      now = Native.rusp_now_ms
+      # Boot steps run where they stand, each before what follows it; the
+      # listening socket opens just before the first worker.
+      jobs_decided = false
       all_leaves.each do |s|
+        if !jobs_decided && (s.kind == Supervision::JOBS || s.kind == Supervision::WORKER)
+          # (after the database step, which tells whether jobs wait, and
+          # before the workers fork: they inherit whether to wake us)
+          @jobs_started = Rusp.jobs_runner_at_boot?
+          jobs_decided = true
+        end
+        open_listener if s.kind == Supervision::WORKER && @lfd < 0
         next if s.kind == Supervision::WORKER && s.idx >= first
         next if s.kind == Supervision::JOBS && !@jobs_started
-        start_child(s, now)
+        if s.kind == Supervision::STEP
+          run_boot_step(s)
+        else
+          start_child(s, Native.rusp_now_ms)
+          wait_ready(s) if s.ready_ms > 0
+        end
       end
+      open_listener if @lfd < 0
       @grown_at = Native.rusp_now_ms
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       retire_previous_generation
@@ -2495,6 +2510,11 @@ module Rusp
       @groups << g
       case name
       when "system"
+        if $rusp_db_step != 0
+          d = ChildSpec.new("database", Supervision::STEP, DB_STEP_IDX)
+          d.restart = Supervision::TEMPORARY
+          add_child(g, d)
+        end
         if Rusp.checkpointer?
           c = ChildSpec.new("checkpointer", @ckpt_process ? Supervision::CHECKPOINTER : Supervision::TASK, CHECKPOINT_IDX)
           c.shutdown_ms = 5000
@@ -2528,7 +2548,11 @@ module Rusp
           add_subgroup(g, subs[si], n, parents, first, beats)
           si += 1
         end
-        add_app_child(g, sp, i, n, beats)
+        if sp.step
+          add_app_step(g, sp, i)
+        else
+          add_app_child(g, sp, i, n, beats)
+        end
       end
       while si < subs.size
         add_subgroup(g, subs[si], n, parents, first, beats)
@@ -2544,11 +2568,20 @@ module Rusp
       m.sub = make_group(name, g.index, g.depth + 1, n, parents, first, beats)
     end
 
+    def add_app_step(g, sp, i)
+      c = ChildSpec.new(sp.name, Supervision::STEP, APP_IDX + i)
+      c.restart = Supervision::TEMPORARY
+      c.timeout_ms = sp.timeout_ms
+      c.app = i
+      add_child(g, c)
+    end
+
     def add_app_child(g, sp, i, n, beats)
       c = ChildSpec.new(sp.name, Supervision::SERVICE, APP_IDX + i)
       c.restart = sp.restart
       c.shutdown_ms = sp.shutdown_ms
       c.heartbeat_ms = sp.heartbeat_ms
+      c.ready_ms = sp.ready_ms
       c.app = i
       c.beat = i < beats ? i : -1
       c.hub_slot = $rusp_hub_base != 0 ? n + 2 + i : -1
@@ -2621,8 +2654,90 @@ module Rusp
       g
     end
 
+    # A boot step, synchronously: what follows it starts once it is done.
+    def run_boot_step(s)
+      t0 = Native.rusp_now_ms
+      s.state = Supervision::S_RUNNING
+      s.started_wall = Supervision.wall_ms
+      @dirty = true
+      publish(t0)
+      why = ""
+      if s.idx == DB_STEP_IDX
+        # (it logs and exits with 1 when the setup fails: nothing has started before it)
+        Rusp.boot_database_in_child($rusp_db_step == 1)
+        $rusp_db_step = 0
+      else
+        why = Supervision.run_step(Rusp::SUPERVISED[s.app], @lfd, s.timeout_ms)
+      end
+      took = Native.rusp_now_ms - t0
+      s.state = why.empty? ? Supervision::S_DONE : Supervision::S_FAILED
+      s.exit_reason = why.empty? ? "done in #{took} ms" : "#{why} after #{took} ms"
+      s.exited_wall = Supervision.wall_ms
+      @dirty = true
+      abort_startup("boot step #{s.id} failed (#{why})") unless why.empty?
+      Rusp.log("boot step #{s.id}: done in #{took} ms")
+    end
+
+    # Rusp.supervise ready: -- at boot, what follows the child waits for its
+    # child.ready!.
+    def wait_ready(s)
+      return if s.beat < 0 || s.pid == 0
+      t0 = Native.rusp_now_ms
+      while SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) < 0
+        return if Rusp.stopping? # (the loop stops the tree)
+        got, _st = Process.wait2(s.pid, Process::WNOHANG)
+        unless got.nil?
+          @children.delete(s.pid)
+          s.pid = 0
+          abort_startup("#{s.label} exited before it was ready")
+        end
+        abort_startup("#{s.label} was not ready within #{s.ready_ms / 1000}s") if Native.rusp_now_ms - t0 > s.ready_ms
+        Memory.rusp_fd_wait(-1, 5)
+      end
+      Rusp.log("#{s.label} ready after #{Native.rusp_now_ms - t0} ms")
+    end
+
+    # Just before the first worker: until now connections were refused.
+    def open_listener
+      return if @lfd >= 0
+      lfd = Rusp.open_listener(@cfg)
+      abort_startup("cannot listen on #{@cfg.host}:#{@cfg.port}") if lfd < 0
+      @lfd = lfd
+    end
+
+    # A boot step failed (or a ready child did not come up, or the socket
+    # would not open): what started is stopped, in reverse order, and the
+    # program exits with 1. No worker has accepted anything.
+    def abort_startup(msg)
+      Logging.write(Logging::ERROR, "#{msg}; not starting")
+      $rusp_stopping = true
+      begin_shutdown
+      until @children.empty?
+        now = Native.rusp_now_ms
+        shutdown_tick(now)
+        tree_tick(now)
+        sleep 0.02
+        while true
+          pid, _st = begin
+            Process.wait2(-1, Process::WNOHANG)
+          rescue Errno::ECHILD
+            @children.clear
+            [nil, nil]
+          end
+          break if pid.nil?
+          idx = @children.delete(pid)
+          next if idx.nil?
+          sp = @specs[idx]
+          sp.pid = 0 unless sp.nil?
+        end
+      end
+      File.delete(@status_path) if !@status_path.empty? && File.exist?(@status_path)
+      exit(1)
+    end
+
     # Starts (or restarts) one child. A restart counts in its restarts.
     def start_child(s, now)
+      return if s.kind == Supervision::STEP || s.kind == Supervision::GROUP
       s.restarts += 1 if s.started_wall > 0
       s.in_batch = false
       s.stop_reason = Supervision::STOP_NONE
@@ -2720,7 +2835,7 @@ module Rusp
     end
 
     def batch_join(m)
-      return if m.kind == Supervision::TASK
+      return if m.kind == Supervision::TASK || m.kind == Supervision::STEP
       m.in_batch = true if m.pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
     end
 
@@ -2866,7 +2981,7 @@ module Rusp
       @step_sent = false
       @specs.each_value do |s|
         s.in_batch = false
-        s.state = Supervision::S_STOPPED if s.pid == 0
+        s.state = Supervision::S_STOPPED if s.pid == 0 && s.kind != Supervision::STEP
       end
       @groups.each { |g| g.pending = false }
       @dirty = true
@@ -2887,7 +3002,7 @@ module Rusp
           while k < j
             s = @stop_order[k]
             stop_child(s, Supervision::STOP_SHUTDOWN, now) if s.pid != 0
-            s.state = Supervision::S_STOPPED if s.pid == 0
+            s.state = Supervision::S_STOPPED if s.pid == 0 && s.kind != Supervision::STEP
             k += 1
           end
           @step_sent = true
