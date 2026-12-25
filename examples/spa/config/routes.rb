@@ -1,5 +1,5 @@
-Facet.routes do
-  # Inertia pages: Facet controllers render React components.
+Rusp.routes do
+  # Inertia pages: Rusp controllers render React components.
   root "pages#home"
   get "/dashboard", to: "dashboard#show"
   get "/login", to: "sessions#new"

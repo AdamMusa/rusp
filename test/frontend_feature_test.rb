@@ -1,7 +1,7 @@
 # JavaScript frontends, end to end, on examples/spa (React + Vite, Inertia
 # pages, a JSON API, a single-page app under /app):
 #
-# - `facet build` runs Vite once and embeds the output; the binary is then
+# - `rusp build` runs Vite once and embeds the output; the binary is then
 #   copied to an empty directory (no node_modules, no dist/) and served;
 # - the Inertia protocol as the official adapters speak it: the HTML shell,
 #   X-Inertia JSON, the asset version's 409, partial reloads, lazy and
@@ -10,14 +10,14 @@
 #   redirects;
 # - SPA routes (`spa "/app"`), hashed assets (immutable, gzip), the API;
 # - config/environments/production.rb in the binary (`bin/spa config`);
-# - the dev loop: `facet server` starts Vite's dev server, the helpers
+# - the dev loop: `rusp server` starts Vite's dev server, the helpers
 #   point at it, and an interrupt stops both (needs Fluxpinel).
 #
 # Skips (with the command to run) when no JavaScript runtime is installed
-# or examples/spa/frontend/node_modules is missing: Facet never fetches
+# or examples/spa/frontend/node_modules is missing: Rusp never fetches
 # packages itself.
 #
-#   FACET_TEST_PORT=9500 ruby test/frontend_feature_test.rb
+#   RUSP_TEST_PORT=9500 ruby test/frontend_feature_test.rb
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -26,10 +26,10 @@ require "fileutils"
 require "open3"
 
 ROOT = File.expand_path("..", __dir__)
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 SPA = File.join(ROOT, "examples/spa")
 FRONTEND = File.join(SPA, "frontend")
-PORT = (ENV["FACET_TEST_PORT"] || "9500").to_i
+PORT = (ENV["RUSP_TEST_PORT"] || "9500").to_i
 SECRET = "f" * 64
 
 def js_runtime?
@@ -37,25 +37,25 @@ def js_runtime?
 end
 
 SKIP_REASON =
-  if !File.executable?(FACET)
-    "bin/facet is not built (cli/build.sh)"
+  if !File.executable?(RUSP)
+    "bin/rusp is not built (cli/build.sh)"
   elsif !js_runtime?
     "no JavaScript runtime (node or bun) on this machine"
   elsif !Dir.exist?(File.join(FRONTEND, "node_modules"))
     "examples/spa/frontend/node_modules is missing; install once with: (cd examples/spa/frontend && npm ci)"
   end
 
-WORK = Dir.mktmpdir("facet-frontend")
+WORK = Dir.mktmpdir("rusp-frontend")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 if SKIP_REASON.nil?
   FileUtils.rm_f(File.join(SPA, "build/frontend/stamp")) # run Vite even if an earlier build did
-  out, st = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }, FACET, "build", chdir: SPA)
-  raise "facet build of examples/spa failed:\n#{out}" unless st.success?
+  out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: SPA)
+  raise "rusp build of examples/spa failed:\n#{out}" unless st.success?
   BUILD_OUTPUT = out
   # The production machine: the binary alone, in a directory with nothing else.
   FileUtils.cp(File.join(SPA, "bin/spa"), File.join(WORK, "spa"))
-  SERVER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "1", "SECRET_KEY_BASE" => SECRET, "FACET_ENV" => nil },
+  SERVER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "SECRET_KEY_BASE" => SECRET, "RUSP_ENV" => nil },
                          File.join(WORK, "spa"), chdir: WORK, out: File.join(WORK, "server.log"), err: [:child, :out])
   Minitest.after_run do
     Process.kill("TERM", SERVER)
@@ -122,8 +122,8 @@ class FrontendTest < Minitest::Test
     assert_match %r{<link rel="stylesheet" href="/vite/assets/app-[\w-]+\.css">}, body
     page = JSON.parse(body[%r{<script data-page="app" type="application/json">(.*?)</script>}m, 1])
     assert_equal "Home", page["component"]
-    assert_equal "Hello from Facet", page["props"]["message"]
-    assert_equal "Facet + React", page["props"]["appName"], "static shared prop"
+    assert_equal "Hello from Rusp", page["props"]["message"]
+    assert_equal "Rusp + React", page["props"]["appName"], "static shared prop"
     assert_equal({ "user" => nil }, page["props"]["auth"], "per-request shared prop")
     assert_equal({}, page["props"]["errors"])
     assert_match(/\A\h{16}\z/, page["version"])
@@ -226,7 +226,7 @@ class FrontendTest < Minitest::Test
     assert_equal "public, max-age=31536000, immutable", plain["cache-control"]
     assert_nil plain["content-encoding"]
     assert_equal "Accept-Encoding", plain["vary"]
-    assert_equal "facet-spa", plain["x-served-by"], "config.public_file_server.headers (production.rb)"
+    assert_equal "rusp-spa", plain["x-served-by"], "config.public_file_server.headers (production.rb)"
     gz = request("GET", js, headers: { "Accept-Encoding" => "gzip, deflate" })
     assert_equal "gzip", gz["content-encoding"]
     assert_operator gz.body.bytesize, :<, plain.body.bytesize / 2
@@ -237,30 +237,30 @@ class FrontendTest < Minitest::Test
   end
 
   def test_i_environment_config_in_the_binary
-    out, = Open3.capture2e({ "FACET_ENV" => nil, "SECRET_KEY_BASE" => SECRET }, File.join(WORK, "spa"), "config", chdir: WORK)
+    out, = Open3.capture2e({ "RUSP_ENV" => nil, "SECRET_KEY_BASE" => SECRET }, File.join(WORK, "spa"), "config", chdir: WORK)
     assert_match "environment: production", out
-    assert_match %r{log_level \(FACET_LOG_LEVEL\) = info  -- config/environments/production\.rb}, out
-    assert_match %r{action_mailer\.default_url_options\.host \(FACET_MAIL_HOST\) = spa\.example\.com}, out
-    out, = Open3.capture2e({ "FACET_ENV" => nil, "FACET_LOG_LEVEL" => "debug", "SECRET_KEY_BASE" => SECRET }, File.join(WORK, "spa"), "config", chdir: WORK)
-    assert_match "log_level (FACET_LOG_LEVEL) = debug  -- environment variable", out
-    out, = Open3.capture2e({ "FACET_ENV" => "development" }, File.join(WORK, "spa"), "config", chdir: WORK)
+    assert_match %r{log_level \(RUSP_LOG_LEVEL\) = info  -- config/environments/production\.rb}, out
+    assert_match %r{action_mailer\.default_url_options\.host \(RUSP_MAIL_HOST\) = spa\.example\.com}, out
+    out, = Open3.capture2e({ "RUSP_ENV" => nil, "RUSP_LOG_LEVEL" => "debug", "SECRET_KEY_BASE" => SECRET }, File.join(WORK, "spa"), "config", chdir: WORK)
+    assert_match "log_level (RUSP_LOG_LEVEL) = debug  -- environment variable", out
+    out, = Open3.capture2e({ "RUSP_ENV" => "development" }, File.join(WORK, "spa"), "config", chdir: WORK)
     assert_match "environment: development", out
-    assert_match "show_exceptions (FACET_SHOW_EXCEPTIONS) = 1  -- config/environments/development.rb", out
+    assert_match "show_exceptions (RUSP_SHOW_EXCEPTIONS) = 1  -- config/environments/development.rb", out
   end
 
-  # `facet server`: Vite's dev server beside the app, the helpers pointing
+  # `rusp server`: Vite's dev server beside the app, the helpers pointing
   # at it, and an interrupt stopping both (its own process group).
   def test_j_dev_loop
-    interp = ENV["FACET_INTERPRETER"].to_s
+    interp = ENV["RUSP_INTERPRETER"].to_s
     spinel_dir = File.dirname(ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel"))
     interp = [File.join(spinel_dir, "bin/fluxpinel"), File.join(spinel_dir, "fluxpinel/build/fluxpinel")].find { |f| File.exist?(f) }.to_s if interp.empty?
-    skip "facet server's interpreted mode needs Fluxpinel (cd $SPINEL_DIR && make fluxpinel)" if interp.empty?
+    skip "rusp server's interpreted mode needs Fluxpinel (cd $SPINEL_DIR && make fluxpinel)" if interp.empty?
     app_port = PORT + 1
     vite_port = PORT + 2
     log = File.join(WORK, "dev.log")
-    pid = Process.spawn({ "PORT" => app_port.to_s, "FACET_VITE_PORT" => vite_port.to_s, "FACET_WORKERS" => "1",
-                          "FACET_SKIP_SPINEL_CHECK" => "1", "FACET_ENV" => nil },
-                        FACET, "server", chdir: SPA, out: log, err: [:child, :out], pgroup: true)
+    pid = Process.spawn({ "PORT" => app_port.to_s, "RUSP_VITE_PORT" => vite_port.to_s, "RUSP_WORKERS" => "1",
+                          "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_ENV" => nil },
+                        RUSP, "server", chdir: SPA, out: log, err: [:child, :out], pgroup: true)
     begin
       html = nil
       240.times do
@@ -284,7 +284,7 @@ class FrontendTest < Minitest::Test
       assert_match %(src="http://localhost:#{vite_port}/vite/src/spa/main.jsx"), spa.body
       vite_pid = File.read(log, encoding: "UTF-8")[/Vite dev server at \S+ \(pid (\d+)\)/, 1].to_i
       assert_operator vite_pid, :>, 0
-      Process.kill("INT", pid) # what Ctrl-C sends (to the terminal's group; here, to facet itself)
+      Process.kill("INT", pid) # what Ctrl-C sends (to the terminal's group; here, to rusp itself)
       Process.wait(pid)
       sleep 0.5
       assert_raises(Errno::ESRCH) { Process.kill(0, -vite_pid) } # Vite and its children: gone

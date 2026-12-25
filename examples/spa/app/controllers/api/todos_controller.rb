@@ -1,5 +1,5 @@
 module Api
-  class TodosController < Facet::Controller
+  class TodosController < Rusp::Controller
     def index
       render json: Todo.order(:id).map { |t| { id: t.id, title: t.title } }
     end

@@ -1,10 +1,10 @@
-# Facet tooling: tests, the CLI, and how Facet itself is tested
+# Rusp tooling: tests, the CLI, and how Rusp itself is tested
 
-## Testing your app: `facet test`
+## Testing your app: `rusp test`
 
 ```ruby
 # test/integration/notes_test.rb
-class NotesTest < Facet::IntegrationTest
+class NotesTest < Rusp::IntegrationTest
   def test_create
     assert_difference(-> { Note.count }) do
       post "/notes", params: { note: { title: "Hello" } }
@@ -17,7 +17,7 @@ class NotesTest < Facet::IntegrationTest
 end
 
 # test/models/note_test.rb
-class NoteTest < Facet::TestCase
+class NoteTest < Rusp::TestCase
   def test_title_is_required
     refute Note.new.valid?
   end
@@ -29,15 +29,15 @@ end
 ```
 
 ```
-$ facet test                                   # every test/**/*_test.rb
-$ facet test test/models/note_test.rb          # one file
-$ facet test test/models/note_test.rb:12       # the test defined on line 12
-$ facet test -n test_create                    # names containing test_create
-$ facet test -n "/Notes.*create/" -v           # a regexp; one line per test
+$ rusp test                                   # every test/**/*_test.rb
+$ rusp test test/models/note_test.rb          # one file
+$ rusp test test/models/note_test.rb:12       # the test defined on line 12
+$ rusp test -n test_create                    # names containing test_create
+$ rusp test -n "/Notes.*create/" -v           # a regexp; one line per test
 ```
 
-`facet test` writes `build/test_main.rb` (the app as `facet build` loads it,
-minus `Facet.run`, plus `lib/facet/testing/test_case.rb`, `test/test_helper.rb`, the
+`rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
+minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the
 test files and a generated list of tests), compiles it to
 `build/test_<app>` with Spinel (incrementally) and runs it. The exit status
 is non-zero if any test fails or errors. Output is Minitest's:
@@ -58,8 +58,8 @@ Expected response to be :redirect, but was 422.
 ### How it works (and why)
 
 * **In process.** Integration tests make no sockets: each request is
-  written out as HTTP bytes, parsed by the real `Facet::Parser`, dispatched
-  with `Facet::APP.call`, and the `Response` is serialized exactly as the
+  written out as HTTP bytes, parsed by the real `Rusp::Parser`, dispatched
+  with `Rusp::APP.call`, and the `Response` is serialized exactly as the
   server would put it on the wire and parsed back (`TestResponse`). So a
   test exercises the parser, routing, CSRF, sessions and serialization.
 * **Cookies carry across requests** of one test (a jar of
@@ -70,7 +70,7 @@ Expected response to be :redirect, but was 422.
   so `protect_from_forgery` runs as in production. Pass `csrf: false` to
   test that forged requests are refused.
 * **No reflection.** Spinel resolves `send` only for literal names and has
-  no `instance_methods`, so `facet test` reads the `def test_...` lines
+  no `instance_methods`, so `rusp test` reads the `def test_...` lines
   (and `test "..." do` lines, rewritten to `def test_...`) of each class
   and generates plain code that instantiates the class and calls each test
   method by name. A test method must be defined (by `def test_x` with no
@@ -79,20 +79,20 @@ Expected response to be :redirect, but was 422.
 * **file:line.** A compiled program's backtrace names only the frame that
   raised (methods are inlined), so the copies of your test files that get
   compiled (`build/test/...`, same line numbers) have
-  `$facet_at = "file:line";` prefixed to each assertion and request line.
+  `$rusp_at = "file:line";` prefixed to each assertion and request line.
   Failures report that line; errors also show the raising frame.
-* **A fresh database per run**, in memory (`FACET_TEST_DATABASE=path` to use
+* **A fresh database per run**, in memory (`RUSP_TEST_DATABASE=path` to use
   a file), with every migration applied and the job table created.
 * **Isolation per test:** before each test every table is emptied (ids
   restart at 1) and the fixtures are inserted again. A transaction per test
   (Rails' default) is not used because SQLite cannot nest `BEGIN`, and the
   app's own `transaction` blocks must keep working inside tests.
-* Tests run in file order, one process, `FACET_ENV=test` (log level
-  `warn`), `FACET_MAIL_DELIVERY=test`.
+* Tests run in file order, one process, `RUSP_ENV=test` (log level
+  `warn`), `RUSP_MAIL_DELIVERY=test`.
 
 ### The DSL
 
-`Facet::TestCase` (models, plain Ruby):
+`Rusp::TestCase` (models, plain Ruby):
 
 | | |
 |---|---|
@@ -104,12 +104,12 @@ Expected response to be :redirect, but was 422.
 | `e = assert_raises(Klass) { ... }`, `assert_nothing_raised { }` | |
 | `assert_difference(-> { Note.count }, 1) { ... }`, `assert_no_difference(-> { ... }) { }` | a lambda, not a string: there is no eval |
 | `notes(:label)` | fixture reader per `test/fixtures/notes.yml` |
-| `assert_enqueued Job`, `assert_enqueued Job, count: 2, args: {"id" => 1}`, `assert_no_enqueued`, `enqueued_jobs` | the durable queue (`facet_jobs`) |
+| `assert_enqueued Job`, `assert_enqueued Job, count: 2, args: {"id" => 1}`, `assert_no_enqueued`, `enqueued_jobs` | the durable queue (`rusp_jobs`) |
 | `perform_enqueued_jobs` | runs every waiting job (and the jobs they enqueue) now |
-| `deliveries`, `assert_emails(n) { }`, `assert_no_emails { }` | `Facet::DELIVERIES` (mail is captured, not sent) |
+| `deliveries`, `assert_emails(n) { }`, `assert_no_emails { }` | `Rusp::DELIVERIES` (mail is captured, not sent) |
 | `sequence("user")` | `"user-1"`, `"user-2"`, ... for unique data |
 
-`Facet::IntegrationTest < Facet::TestCase` adds:
+`Rusp::IntegrationTest < Rusp::TestCase` adds:
 
 | | |
 |---|---|
@@ -125,13 +125,13 @@ Expected response to be :redirect, but was 422.
 | `cookies`, `session`, `flash_notice`, `reset!` | the decoded signed session |
 
 Helpers shared by all tests go in `test/test_helper.rb`, reopening
-`Facet::TestCase` (or `Facet::IntegrationTest`).
+`Rusp::TestCase` (or `Rusp::IntegrationTest`).
 
 ### System tests (pages driven like a user, no browser)
 
 ```ruby
 # test/system/notes_test.rb
-class NotesSystemTest < Facet::SystemTest
+class NotesSystemTest < Rusp::SystemTest
   def test_create_a_note
     visit "/notes"
     click_link "New note"
@@ -148,7 +148,7 @@ class NotesSystemTest < Facet::SystemTest
 end
 ```
 
-Capybara's `rack_test` driver, in Facet: `Facet::SystemTest` (an
+Capybara's `rack_test` driver, in Rusp: `Rusp::SystemTest` (an
 `IntegrationTest`, so every request helper and assertion above works too)
 reads the HTML of the current page, finds links, fields and buttons the way
 a user would (by label, text, name, id, placeholder), and submits forms
@@ -181,17 +181,17 @@ in when the table has them. `notes(:groceries)` reads one back.
 
 ```ruby
 # test/factories.rb (or test/factories/*.rb)
-Facet.factory :user do
+Rusp.factory :user do
   email { |n| "user#{n}@example.com" }      # n counts builds of this factory: 1, 2, ...
   password "password123"
   admin false
 end
 
-Facet.factory :admin, class: "User", parent: :user do
+Rusp.factory :admin, class: "User", parent: :user do
   admin true
 end
 
-Facet.factory :post do
+Rusp.factory :post do
   title { "Hello" }
   user                                        # an association: create(:user) unless given
   association :editor, factory: :admin
@@ -205,7 +205,7 @@ posts = create_list(:post, 3, title: "Same")
 attrs = attributes_for(:user)                      # {"email" => "user3@example.com", ...}
 ```
 
-FactoryBot's everyday DSL. Spinel has no `send`, so `facet test` reads
+FactoryBot's everyday DSL. Spinel has no `send`, so `rusp test` reads
 the factories and generates a typed method per factory (`build_user`,
 `create_user`, `create_user_list`, `attributes_for_user`), and rewrites
 `build(:user, ...)`-style calls in the test files to them; each returns
@@ -217,41 +217,41 @@ its `_id`. Keys a factory does not declare go through
 
 ## The CLI
 
-`facet help` lists everything; `facet help COMMAND` or `facet COMMAND
+`rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
 --help` explains one.
 
 | Command | |
 |---|---|
-| `facet new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
-| `facet generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
-| `facet generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
-| `facet generate mailer Orders confirmation` / `job Restock` | with a test each |
-| `facet generate resource Product name:string` | Rails' resource: model, migration, empty controller, `resources` route |
-| `facet generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
-| `facet generate middleware RequestStamp` | app/middleware, and `Facet.use RequestStamp.new` appended to config/app.rb |
-| `facet generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
-| `facet generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
-| `facet generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
-| `facet generate admin [Model]` / `facet destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
-| `facet destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `facet build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
-| `facet build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Facet.run` |
-| `facet server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-facet-server)) |
-| `facet test` | above |
-| `facet db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
-| `facet runner 'puts Note.count'` / `facet runner script.rb args` | compiles the app's code with the script and runs it once |
-| `facet credentials:edit`, `credentials:show` | encrypted secrets, below |
-| `facet down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `facet up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
-| `facet features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
-| `facet config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
-| `facet gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Facet's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
-| `facet build --report` | the release build, then the code size Facet, the app and each gem add ([Gems](#gems)) |
-| `facet doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
-| `facet console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+| `rusp new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
+| `rusp generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
+| `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
+| `rusp generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `rusp generate resource Product name:string` | Rails' resource: model, migration, empty controller, `resources` route |
+| `rusp generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
+| `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/app.rb |
+| `rusp generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
+| `rusp generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
+| `rusp generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
+| `rusp generate admin [Model]` / `rusp destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
+| `rusp destroy KIND NAME` | removes what the generator wrote, and its route line |
+| `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
+| `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
+| `rusp server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
+| `rusp test` | above |
+| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
+| `rusp runner 'puts Note.count'` / `rusp runner script.rb args` | compiles the app's code with the script and runs it once |
+| `rusp credentials:edit`, `credentials:show` | encrypted secrets, below |
+| `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
+| `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
+| `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
+| `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
+| `rusp doctor` | Spinel and its revision, `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
+| `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
 ### Rollbacks
 
-Migrations are blocks with no `down`, and Spinel has no eval, so `facet
+Migrations are blocks with no `down`, and Spinel has no eval, so `rusp
 build` derives the reverse of each migration from its source and compiles
 it into the binary: `create_table` -> `DROP TABLE`, `add_column` -> `DROP
 COLUMN`, `add_index` -> `DROP INDEX`, in reverse order. For anything else
@@ -259,7 +259,7 @@ COLUMN`, `add_index` -> `DROP INDEX`, in reverse order. For anything else
 without them a rollback stops with an error:
 
 ```ruby
-Facet.migration 20261222160000, "remove body from notes" do
+Rusp.migration 20261222160000, "remove body from notes" do
   remove_column :notes, :body
   # down: ALTER TABLE "notes" ADD COLUMN "body" TEXT
 end
@@ -272,23 +272,23 @@ cannot define classes) and runs with `db:seed` and after `db:reset`.
 
 ### Incremental builds
 
-`facet server`, `facet test` and `facet runner` pass `--incremental` to
+`rusp server`, `rusp test` and `rusp runner` pass `--incremental` to
 Spinel: the generated C is cut into units and unchanged units come from
 `~/.cache/spinel`. Measured on examples/notes' test binary (85 units): a
 rebuild after editing one test hit the cache for all 85 units, and the C
 step took 2.6 s instead of ~20 s. Spinel's front end (type inference and C
 generation over the whole program) still runs in full, 25–60 s depending on
-machine load, so a rebuild is not instant. `FACET_INCREMENTAL=0` turns it
-off; `facet build` (release) never uses it, since units do not inline
+machine load, so a rebuild is not instant. `RUSP_INCREMENTAL=0` turns it
+off; `rusp build` (release) never uses it, since units do not inline
 across each other.
 
-### `facet console`
+### `rusp console`
 
 ```
-$ facet console                  # development
-$ facet console production       # or -e production; DATABASE_URL / DATABASE_PATH as for the app
-$ facet console --sandbox        # every change rolled back on exit
-Loading development environment (Facet 0.1.0)
+$ rusp console                  # development
+$ rusp console production       # or -e production; DATABASE_URL / DATABASE_PATH as for the app
+$ rusp console --sandbox        # every change rolled back on exit
+Loading development environment (Rusp 0.1.0)
 irb(main):001> Note.where(pinned: true).count
 => 3
 irb(main):002> n = Note.create!(title: "From the console")
@@ -308,15 +308,15 @@ binary Spinel compiles cannot do. Three designs were weighed:
   (every model method in a generated dispatch table): typed and fast, but
   a new language, not Ruby, and every block (`find_each { }`, `map { }`)
   would need special support;
-* recompiling a `facet runner` per line: real Ruby, a minute per line;
+* recompiling a `rusp runner` per line: real Ruby, a minute per line;
 * the app's Ruby on Spinel's interpreter, Fluxpinel: real Ruby with
-  eval, blocks and IRB, over the same Facet code.
+  eval, blocks and IRB, over the same Rusp code.
 
-Facet takes the third. `facet console` writes the app's sources as
-`facet server` does (`facet build --sources`: preprocessed models, views,
+Rusp takes the third. `rusp console` writes the app's sources as
+`rusp server` does (`rusp build --sources`: preprocessed models, views,
 routes, the generated dispatch, well under a second), and starts
 Fluxpinel on them with IRB (`fluxpinel -r build/console.rb --irb`).
-Facet's native calls (the vendored SQLite, compiled once as a shared
+Rusp's native calls (the vendored SQLite, compiled once as a shared
 library, the crypto, the JSON escaper) run in the interpreter as their C,
 so the console reads and writes the app's database through the same code
 the binary uses, PostgreSQL and MySQL included. The interpreter is slower
@@ -329,24 +329,24 @@ than the binary, which does not matter at a prompt.
   test makes them.
 * `reload!`: writes the sources again and restarts the console.
 * Needs Fluxpinel, built once beside Spinel
-  (`cd $SPINEL_DIR && make fluxpinel`), or `FACET_INTERPRETER`; `facet
-  doctor` reports it. Without it, `facet console` says so and points at
-  `facet runner`.
+  (`cd $SPINEL_DIR && make fluxpinel`), or `RUSP_INTERPRETER`; `rusp
+  doctor` reports it. Without it, `rusp console` says so and points at
+  `rusp runner`.
 * On a server: run it from the app's source checkout with the
-  production environment's variables (`FACET_ENV=production`,
+  production environment's variables (`RUSP_ENV=production`,
   `DATABASE_URL`). The release binary itself has no console.
 
 ## Gems
 
-**Facet supports a gem only if Spinel can compile it into the binary.
+**Rusp supports a gem only if Spinel can compile it into the binary.
 Every other gem is refused. No fallback interpreter, no embedded CRuby,
-no loading at run time, and no C-extension shims.** `facet build` and
-`facet gems:check` refuse a gem that does not compile, naming the file,
-line and construct, and Facet's built-in alternative when there is one.
+no loading at run time, and no C-extension shims.** `rusp build` and
+`rusp gems:check` refuse a gem that does not compile, naming the file,
+line and construct, and Rusp's built-in alternative when there is one.
 
-An app can have a Gemfile. `facet build` resolves it from gems already on
-the machine (or in the Facet checkout) and compiles them into the binary
-with the app. Many gems' jobs are built into Facet (the table below), so
+An app can have a Gemfile. `rusp build` resolves it from gems already on
+the machine (or in the Rusp checkout) and compiles them into the binary
+with the app. Many gems' jobs are built into Rusp (the table below), so
 most apps need few or none.
 
 ```ruby
@@ -355,7 +355,7 @@ source "https://rubygems.org"
 
 gem "rainbow", "~> 3.1"
 gem "word_wrap"
-gem "facet-hello"                 # a first-party gem, from Facet's gems/
+gem "rusp-hello"                 # a first-party gem, from Rusp's gems/
 gem "my_lib", path: "../my_lib"
 
 group :development, :test do
@@ -375,13 +375,13 @@ version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
 `>=`, `<`, `<=`, `~>`), `path:`, `require:` (`false`, or the file to
 require), `group:` / `groups:`, `group :a, :b do ... end` and
 `path "dir" do ... end` blocks. `git:`, `github:` and `gemspec` are not
-supported (Facet never fetches; vendor the gem instead). A Gemfile.lock
-next to the Gemfile pins the versions it lists. For `facet build APP.rb`
+supported (Rusp never fetches; vendor the gem instead). A Gemfile.lock
+next to the Gemfile pins the versions it lists. For `rusp build APP.rb`
 the Gemfile is the one beside APP.rb.
 
-**Groups.** A release build (`facet build`) compiles the default and
-`:production` groups; `facet server` (and `facet build --dev`) adds
-`:development`, `facet test` adds `:test`. Gems of other groups are not
+**Groups.** A release build (`rusp build`) compiles the default and
+`:production` groups; `rusp server` (and `rusp build --dev`) adds
+`:development`, `rusp test` adds `:test`. Gems of other groups are not
 resolved, checked or compiled into the binary.
 
 **Resolution.** Each gem is looked up, newest matching version first, in
@@ -391,10 +391,10 @@ this order:
 2. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
    version read from its gemspec): an app can pin or patch any gem,
    first-party ones included;
-3. Facet's first-party gems, `FACET_HOME/gems/NAME/` in the Facet checkout
-   (versioned with Facet itself, so they always match the framework);
+3. Rusp's first-party gems, `RUSP_HOME/gems/NAME/` in the Rusp checkout
+   (versioned with Rusp itself, so they always match the framework);
 4. the local RubyGems install (`gem env gempath`, or
-   `FACET_GEM_PATH=dir1:dir2`; `FACET_GEM_PATH=` with nothing skips it):
+   `RUSP_GEM_PATH=dir1:dir2`; `RUSP_GEM_PATH=` with nothing skips it):
    `DIR/specifications/NAME-VERSION.gemspec` and `DIR/gems/NAME-VERSION/`.
 
 The gemspec is read with regular expressions, never evaluated: its
@@ -408,12 +408,12 @@ uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
 Spinel's version.
 
 **First-party gems.** What Laravel ships as separate packages becomes a
-Facet gem under `gems/facet-NAME/` in the Facet repository (facet-admin,
-facet-s3, facet-redis, facet-oauth, ... as features move there; today
-`gems/facet-hello` is the example). An app adds `gem "facet-hello"`;
-`facet build` finds it in `FACET_HOME/gems/`, checks and compiles it like
-any other gem. A first-party gem may use Facet's lib: when the Gemfile
-names one, Facet's `lib/` is also a `-I` root, so `require "facet/..."`
+Rusp gem under `gems/rusp-NAME/` in the Rusp repository (rusp-admin,
+rusp-s3, rusp-redis, rusp-oauth, ... as features move there; today
+`gems/rusp-hello` is the example). An app adds `gem "rusp-hello"`;
+`rusp build` finds it in `RUSP_HOME/gems/`, checks and compiles it like
+any other gem. A first-party gem may use Rusp's lib: when the Gemfile
+names one, Rusp's `lib/` is also a `-I` root, so `require "rusp/..."`
 in the gem resolves to the very files the app loads (Spinel loads a file
 once, whichever way it is named).
 
@@ -423,8 +423,8 @@ in Spinel), so a `require "rainbow"` in the app resolves at compile time
 and the gem's Ruby is compiled with the app, type-inferred like the app's
 own code. The generated manifest (`build/main.rb`) requires the
 Gemfile's gems (not their dependencies, not `require: false` ones, not
-Spinel's own libraries) right after Facet. The interpreter `facet server`
-runs gets `$LOAD_PATH` lines instead. Facet's own `lib/` still requires
+Spinel's own libraries) right after Rusp. The interpreter `rusp server`
+runs gets `$LOAD_PATH` lines instead. Rusp's own `lib/` still requires
 no package; only app code (and gems) do.
 
 **The check.** Two passes, and Spinel's is the one that counts:
@@ -433,23 +433,23 @@ no package; only app code (and gems) do.
    files it reaches by literal `require` / `require_relative` / `autoload`
    (a literal list's `%w[a b].each { |f| require "x/#{f}" }` included),
    plus the gem files the app requires by name, read line by line.
-2. *Spinel's verdict*: `facet gems:check` compiles a probe for each
+2. *Spinel's verdict*: `rusp gems:check` compiles a probe for each
    Gemfile gem: a one-route app that requires it, with the whole of
-   Facet's lib, as a real app is (a gem can make Spinel refuse a line
-   elsewhere: in Facet's lib or a Spinel package). It is `facet build` in
+   Rusp's lib, as a real app is (a gem can make Spinel refuse a line
+   elsewhere: in Rusp's lib or a Spinel package). It is `rusp build` in
    a child process with Spinel's `-c` (Spinel's analysis and C
    generation, which is where every refusal is; the C compiler's step is
    left to the real build), about ten seconds per gem. Spinel's refusal
    lines (`spinel: FILE:LINE: ...`) are put on the gem whose directory
-   holds FILE; one in Facet's lib or a Spinel package is put on the probed
+   holds FILE; one in Rusp's lib or a Spinel package is put on the probed
    gem, saying where it is. Verdicts are cached in
-   `~/.cache/facet/gems/` (or `$XDG_CACHE_HOME/facet/gems`,
-   `FACET_CACHE_DIR`), keyed by the gem, its dependencies' files, the
-   Spinel revision and Facet's lib, so a second check is instant.
+   `~/.cache/rusp/gems/` (or `$XDG_CACHE_HOME/rusp/gems`,
+   `RUSP_CACHE_DIR`), keyed by the gem, its dependencies' files, the
+   Spinel revision and Rusp's lib, so a second check is instant.
    `--fast` skips this pass. A probe proves what requiring the gem
    reaches; a method only the app calls is compiled by the build.
 
-`facet build` runs the scan and reads the cached verdicts (it does not
+`rusp build` runs the scan and reads the cached verdicts (it does not
 probe: its own compile is Spinel's verdict on everything), and stops on a
 refusal before compiling. When Spinel refuses the build itself, the
 refusal lines in a gem's files are mapped back to the gem and printed as
@@ -460,7 +460,7 @@ A gem is **refused** for:
 | Refused | Why |
 |---|---|
 | a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
-| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Facet loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Rusp loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
 | `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
 | `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
 | `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
@@ -487,49 +487,49 @@ Block forms (`instance_eval { }`, `class_eval do ... end`),
 `instance_variable_get`/`set` and `const_get` with computed names,
 `method_missing` with a known receiver class and literal `autoload` (an
 eager require) are not reported: Spinel compiles them.
-`FACET_GEMS_FORCE=1` lets a build go past the *scan's* refusals (it is a
+`RUSP_GEMS_FORCE=1` lets a build go past the *scan's* refusals (it is a
 heuristic over source lines and can be wrong); C extensions and Spinel's
-refusals always stop it. `facet gems:check --verbose` lists every finding
+refusals always stop it. `rusp gems:check --verbose` lists every finding
 (otherwise six of each kind per gem).
 
-**Built in instead.** A gem whose job Facet does gets a note (pure Ruby)
+**Built in instead.** A gem whose job Rusp does gets a note (pure Ruby)
 or the alternative with its refusal (C extension):
 
-| Gem | In Facet |
+| Gem | In Rusp |
 |---|---|
 | pg, mysql2, trilogy, sqlite3 | database adapters, built in (`config/database.yml`) |
-| bcrypt | `has_secure_password` (Facet's own bcrypt) |
-| puma, falcon, unicorn, rack, rackup, nio4r | the server is bin/<app> (event loop, workers, TLS); middleware is `Facet.use` |
+| bcrypt | `has_secure_password` (Rusp's own bcrypt) |
+| puma, falcon, unicorn, rack, rackup, nio4r | the server is bin/<app> (event loop, workers, TLS); middleware is `Rusp.use` |
 | json, oj, multi_json | JSON is built in (`render json:`, `to_json`, `JSON.parse`) |
 | redis, redis-client, hiredis | not needed: cache, rate limits, jobs and cable broadcasts use shared memory or the database |
-| sidekiq, resque, good_job, delayed_job, solid_queue | Facet jobs (queues, retries, cron, unique jobs, batches) |
-| devise, warden, rodauth-rails, omniauth* | `facet generate authentication`, `facet generate oauth` |
-| rotp, devise-two-factor, rqrcode, jwt | Facet::TOTP, the QR code service, API tokens |
-| pundit, cancancan, action_policy | `facet generate policy` |
+| sidekiq, resque, good_job, delayed_job, solid_queue | Rusp jobs (queues, retries, cron, unique jobs, batches) |
+| devise, warden, rodauth-rails, omniauth* | `rusp generate authentication`, `rusp generate oauth` |
+| rotp, devise-two-factor, rqrcode, jwt | Rusp::TOTP, the QR code service, API tokens |
+| pundit, cancancan, action_policy | `rusp generate policy` |
 | image_processing, mini_magick, ruby-vips | image variants (vips/ImageMagick/sips) |
 | aws-sdk-s3 | the S3 service |
 | kaminari, pagy, will_paginate, pg_search, ransack, discard, paranoia | pagination, search, soft deletes |
-| jbuilder, active_model_serializers, blueprinter | Facet::Resource |
-| rack-cors, rack-attack, lograge, dotenv | `Facet.cors`, `rate_limit`, JSON logs, `.env` |
-| factory_bot, capybara, rspec-rails, minitest | test/factories.rb, Facet::SystemTest, `facet test` |
+| jbuilder, active_model_serializers, blueprinter | Rusp::Resource |
+| rack-cors, rack-attack, lograge, dotenv | `Rusp.cors`, `rate_limit`, JSON logs, `.env` |
+| factory_bot, capybara, rspec-rails, minitest | test/factories.rb, Rusp::SystemTest, `rusp test` |
 | flipper, turbo-rails, importmap-rails, propshaft, view_component, i18n | feature flags, Turbo, import maps, assets, components, i18n |
-| nokogiri | no DOM: Facet::RichText.sanitize for HTML, Spinel's REXML for XML |
-| rails, activerecord, actionpack, activesupport, ... | Facet is the framework |
+| nokogiri | no DOM: Rusp::RichText.sanitize for HTML, Spinel's REXML for XML |
+| rails, activerecord, actionpack, activesupport, ... | Rusp is the framework |
 
-**What each gem adds: `facet build --report`.** The release build, then
-the code size Facet, the app, Spinel's packages, the runtime and each gem
+**What each gem adds: `rusp build --report`.** The release build, then
+the code size Rusp, the app, Spinel's packages, the runtime and each gem
 add:
 
 ```
-$ facet build app.rb -o build/app --report     # shouty, facet-hello, rainbow
+$ rusp build app.rb -o build/app --report     # shouty, rusp-hello, rainbow
 size report for build/app: 2.87 MB (release binary)
   code by origin, from build/report/app-profile (Spinel --profile: the same program, not stripped) and its symbol map:
-    C with no Ruby file: Spinel's runtime, glue, Facet's C, SQLite    1.41 MB  60.2%
-    Facet (lib/)                                           871.4 KB  36.4%
+    C with no Ruby file: Spinel's runtime, glue, Rusp's C, SQLite    1.41 MB  60.2%
+    Rusp (lib/)                                           871.4 KB  36.4%
     gem rainbow 3.1.1                                       41.9 KB  1.7%
     app                                                     31.9 KB  1.3%
     Spinel packages (io)                                     3.8 KB  0.1%
-    gem facet-hello 0.1.0                                     896 B  0.0%
+    gem rusp-hello 0.1.0                                     896 B  0.0%
     gem tinydep 0.3.0                                         576 B  0.0%
     gem shouty 1.2.0                                            0 B  0.0%
     code total                                              2.34 MB
@@ -543,7 +543,7 @@ same C at the same -O2, not stripped; it goes to `build/report/`) and
 reads Spinel's symbol map (`<out>.symbols.json`: each C function and the
 Ruby file and line it was compiled from). Each function's size is the
 distance to the next symbol in `nm -n`, and it is counted for the gem
-whose directory holds its Ruby file (Facet's lib, the app, Spinel's
+whose directory holds its Ruby file (Rusp's lib, the app, Spinel's
 packages likewise; C with no Ruby file is the runtime). This is code
 only: data, strings and tables are not attributed, and a method Spinel
 inlined into its caller counts for the caller (a gem's small methods can
@@ -554,19 +554,19 @@ counts and costs one extra build.
 **Time per gem in telemetry.** With telemetry compiled in (a development
 build, or `enabled`, `dashboard` or `prometheus true` in
 config/telemetry.rb; `gems true|false` there, or
-`FACET_GEM_TELEMETRY=1|0`, decides explicitly), `facet build` writes
+`RUSP_GEM_TELEMETRY=1|0`, decides explicitly), `rusp build` writes
 `build/gem_telemetry.rb`: for each gem class the manifest loads, a module
 of wrappers prepended on it, timing the gem's public methods (bare
 `super`, the same parameters: plain Ruby, no run-time metaprogramming).
 The outermost call into a gem becomes a `gem NAME` span in the request's
-trace and an observation of the summary metric `facet.gem.duration`
+trace and an observation of the summary metric `rusp.gem.duration`
 (ms, tags `gem` and `route`), shown on the dashboard's Metrics page and
-in `GET /facet/metrics` (`facet_gem_duration{gem="rainbow",route="GET /"}`).
+in `GET /rusp/metrics` (`rusp_gem_duration{gem="rainbow",route="GET /"}`).
 A release build without telemetry, or an app without gems, has no
 wrappers at all. See docs/telemetry-and-dashboard.md.
 
-**Tried on this machine** (Spinel 76523c459; `facet gems:check` with
-its probe, then a single-file app using the gem, `facet build app.rb -o
+**Tried on this machine** (Spinel 76523c459; `rusp gems:check` with
+its probe, then a single-file app using the gem, `rusp build app.rb -o
 build/app`, `build/app routes`):
 
 | Gem | Verdict | Why (file:line as reported) | Binary |
@@ -576,12 +576,12 @@ build/app`, `build/app routes`):
 | naturally 2.3.0 | supported | probe compiles | right |
 | tty-cursor 0.7.1 | supported | probe compiles | right |
 | terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | supported | probe compiles; its `%w[...].each { require_relative "./terminal-table/#{f}" }` resolves at compile time | right |
-| facet-hello 0.1.0 (first-party) | supported | probe compiles | right |
+| rusp-hello 0.1.0 (first-party) | supported | probe compiles | right |
 | unicode-display_width 3.2.0 | refused | its dependency unicode-emoji 4.2.0: `autoload` of a computed path (emoji.rb:61, a generated file picked by `RbConfig`): run-time loading | (built with the earlier, warning-only check: LoadError at run time) |
-| rotp 6.4.0 | refused by the build | the probe (requiring it) compiles; a build that calls `ROTP::TOTP#at` is refused in Spinel's own packages/digest/digest.rb:158 ("unsupported equality"), reported as outside the gem's files | (Facet::TOTP is built in) |
-| tomlrb 2.0.4 | refused | Spinel: internal error ("a call names the replaced version UploadedFile#size, which no call kept reachable") once it is compiled with Facet | |
-| dotenv 3.2.0 | refused | Spinel: dotenv/rails.rb:58 uses Pathname without `require "pathname"` (the file loads because `defined?(Rails)` cannot be folded) | (Facet loads .env itself) |
-| babosa 1.0.4 | refused | Spinel: Facet's lib/facet/controller/app.rb:261 (a `respond_to?`-kind reader after babosa's conditional defs), reported against babosa | |
+| rotp 6.4.0 | refused by the build | the probe (requiring it) compiles; a build that calls `ROTP::TOTP#at` is refused in Spinel's own packages/digest/digest.rb:158 ("unsupported equality"), reported as outside the gem's files | (Rusp::TOTP is built in) |
+| tomlrb 2.0.4 | refused | Spinel: internal error ("a call names the replaced version UploadedFile#size, which no call kept reachable") once it is compiled with Rusp | |
+| dotenv 3.2.0 | refused | Spinel: dotenv/rails.rb:58 uses Pathname without `require "pathname"` (the file loads because `defined?(Rails)` cannot be folded) | (Rusp loads .env itself) |
+| babosa 1.0.4 | refused | Spinel: Rusp's lib/rusp/controller/app.rb:261 (a `respond_to?`-kind reader after babosa's conditional defs), reported against babosa | |
 | colored2 3.1.2 | refused | Spinel and the scan: include on a class held in a variable (colored2.rb:6) | |
 | tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
 | hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
@@ -593,13 +593,13 @@ or Rails' metaprogramming do not. A gem can also be refused because of
 what it does to the whole program (babosa, tomlrb), which only Spinel can
 tell: hence the probe.
 
-## Testing Facet itself
+## Testing Rusp itself
 
-`test/run_all.sh` (with `FACET_TEST_PORT`, ports BASE..BASE+49) runs:
+`test/run_all.sh` (with `RUSP_TEST_PORT`, ports BASE..BASE+49) runs:
 
 1. the black-box HTTP suites: `integration_test.rb` (examples/blog),
    `fullstack_test.rb` (notes), `api_cable_test.rb` (chat);
-2. `facet test` in examples/notes (its `test/` folder);
+2. `rusp test` in examples/notes (its `test/` folder);
 3. `test/unit_framework_test.rb`: Spinel-compiled unit tests of the
    framework in `test/unit/` -- the HTTP parser (pipelining, every split
    point, chunked bodies, trailers, limits, smuggling vectors), the router
@@ -607,11 +607,11 @@ tell: hence the probe.
    serialization, WebSocket framing and the RFC 6455 accept key, hub
    records, inflections, escaping and HMAC vectors, credentials, logging,
    `.env`, and the test DSL. The driver generates the list of tests (as
-   `facet test` does), compiles, runs;
+   `rusp test` does), compiles, runs;
 4. the feature suites `test/*_feature_test.rb`: `ops_feature_test.rb`
    (`/up`, JSON logs and request ids, log levels, `.env`, `--check`, SIGHUP
    reload with no failed request) and `cli_feature_test.rb` (a scratch app
-   through new, generators, `facet test` passing and failing, db tasks,
+   through new, generators, `rusp test` passing and failing, db tasks,
    runner, credentials, destroy, doctor);
 5. `test/fuzz/fuzz.rb`: random and mutated HTTP requests (bit flips,
    inserted tokens such as `Transfer-Encoding: chunked` or huge
@@ -653,88 +653,88 @@ the script's header.
 
 ## Pinned Spinel
 
-`SPINEL_VERSION` holds the Spinel commit Facet is verified against.
-`cli/build.sh` and every `facet build` warn when the compiler in use is
-another revision (`FACET_SKIP_SPINEL_CHECK=1` silences it); `facet doctor`
+`SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
+`cli/build.sh` and every `rusp build` warn when the compiler in use is
+another revision (`RUSP_SKIP_SPINEL_CHECK=1` silences it); `rusp doctor`
 reports it.
 
 ## Encrypted credentials
 
-`facet credentials:edit` creates `config/master.key` (32 random bytes, hex;
+`rusp credentials:edit` creates `config/master.key` (32 random bytes, hex;
 git-ignored) on first use and opens the decrypted
 `config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
-(Facet::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
-the layout Rails uses and the one earlier OpenSSL-based Facet versions
+(Rusp::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
+the layout Rails uses and the one earlier OpenSSL-based Rusp versions
 wrote, so existing files open unchanged (`test/unit/crypto_test.rb` opens
-one OpenSSL wrote); a wrong key or a modified file is refused. `facet
+one OpenSSL wrote); a wrong key or a modified file is refused. `rusp
 build` embeds the encrypted file in the binary; at run time the key comes
-from `FACET_MASTER_KEY` (or `config/master.key`, or the file named by
-`FACET_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
+from `RUSP_MASTER_KEY` (or `config/master.key`, or the file named by
+`RUSP_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
 of nesting:
 
 ```ruby
-Facet.credentials[:api_key]
-Facet.credentials.dig(:smtp, :password)
-Facet.credentials.fetch(:stripe_key)   # raises if missing
+Rusp.credentials[:api_key]
+Rusp.credentials.dig(:smtp, :password)
+Rusp.credentials.fetch(:stripe_key)   # raises if missing
 ```
 
-Only apps with credentials load `facet/credentials`.
+Only apps with credentials load `rusp/credentials`.
 
 ## Logging, health check, .env
 
-* `FACET_LOG_LEVEL=debug|info|warn|error` (default `info`, `warn` under
-  test). `Facet.logger.info("...")` from app code.
-* `FACET_LOG_FORMAT=json`: one JSON object per line
+* `RUSP_LOG_LEVEL=debug|info|warn|error` (default `info`, `warn` under
+  test). `Rusp.logger.info("...")` from app code.
+* `RUSP_LOG_FORMAT=json`: one JSON object per line
   (`time`, `level`, `pid`, `msg`; request lines add `request_id`, `method`,
   `path`, `query`, `status`, `duration_ms`, `user_agent`).
-* Request logging is on in development and with `FACET_LOG=1`. A logged
+* Request logging is on in development and with `RUSP_LOG=1`. A logged
   request gets an id: the client's `X-Request-Id` if it is a short safe
   token (so a proxy's id carries through), else a new one; the response
   echoes it in `X-Request-Id`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
-  and container health checks. `Facet.health_check "/healthz", body: "ok"`
-  in `config/app.rb` (or `health_check ...` inside `Facet.routes`) changes
-  it; `Facet.health_check false` removes it; an app route for the same path
+  and container health checks. `Rusp.health_check "/healthz", body: "ok"`
+  in `config/app.rb` (or `health_check ...` inside `Rusp.routes`) changes
+  it; `Rusp.health_check false` removes it; an app route for the same path
   wins.
-* **Health probes** (readiness): `Facet.health_check "/up", database: true`
-  runs `SELECT 1` on every check, and `Facet.health_probe(:name) { ... }`
+* **Health probes** (readiness): `Rusp.health_check "/up", database: true`
+  runs `SELECT 1` on every check, and `Rusp.health_probe(:name) { ... }`
   adds checks of your own (a block answering true or false; an exception
   counts as false and is logged):
 
   ```ruby
-  Facet.health_check "/up", database: true
-  Facet.health_probe(:cache) { Facet.cache.write("health", 1); true }
-  Facet.health_probe(:disk) { File.writable?("storage") }
+  Rusp.health_check "/up", database: true
+  Rusp.health_probe(:cache) { Rusp.cache.write("health", 1); true }
+  Rusp.health_probe(:disk) { File.writable?("storage") }
   ```
 
   All passing: 200 and the body. Any failing: 503 `FAILED`. A client that
   asks for JSON gets each probe's result and duration:
   `{"status":"ok","checks":{"database":{"status":"ok","ms":0},"cache":{...}}}`
   (never the error text). Apps that declare no probe compile none of this.
-* `.env` in the working directory is loaded at boot when `FACET_ENV` is
-  `development` (never in production; a release binary with `FACET_ENV`
+* `.env` in the working directory is loaded at boot when `RUSP_ENV` is
+  `development` (never in production; a release binary with `RUSP_ENV`
   unset runs as production), without overriding variables already set,
-  and before the environment's config file. `FACET_DOTENV=0` disables it.
+  and before the environment's config file. `RUSP_DOTENV=0` disables it.
 
 ## Environments and configuration
 
-`facet new` writes `config/environments/development.rb`, `test.rb` and
-`production.rb` (add any other: `staging.rb`). `facet build` compiles all
-of them into the binary; at boot the one named by `FACET_ENV` runs,
-before Facet itself loads:
+`rusp new` writes `config/environments/development.rb`, `test.rb` and
+`production.rb` (add any other: `staging.rb`). `rusp build` compiles all
+of them into the binary; at boot the one named by `RUSP_ENV` runs,
+before Rusp itself loads:
 
-| Build | `FACET_ENV` unset means |
+| Build | `RUSP_ENV` unset means |
 |---|---|
-| `facet build` (release, `bin/<app>`), `facet build APP.rb` | `production` |
-| `facet server`, `facet runner`, `facet routes`, the `db:` tasks | `development` |
-| `facet test` | `test` |
+| `rusp build` (release, `bin/<app>`), `rusp build APP.rb` | `production` |
+| `rusp server`, `rusp runner`, `rusp routes`, the `db:` tasks | `development` |
+| `rusp test` | `test` |
 
-The default is written into `FACET_ENV` at boot, so everything that reads
+The default is written into `RUSP_ENV` at boot, so everything that reads
 it (the database file, `.env`, error pages, request logs) agrees.
 
 ```ruby
 # config/environments/production.rb
-Facet.configure do |config|
+Rusp.configure do |config|
   config.log_level = :info
   config.hosts = ["shop.example.com", ".shop.example.com"]
   config.force_ssl = true
@@ -745,59 +745,59 @@ end
 ```
 
 ```ruby
-Facet.env                 # "production"
-Facet.env.production?     # also development?, test?; is?(:staging) for others
-Facet.env == "production"
+Rusp.env                 # "production"
+Rusp.env.production?     # also development?, test?; is?(:staging) for others
+Rusp.env == "production"
 ```
 
 **Precedence:** environment variables override config files, which
-override Facet's defaults. In development `.env` counts as environment
-variables (it is read first). Each setting is one of Facet's existing
+override Rusp's defaults. In development `.env` counts as environment
+variables (it is read first). Each setting is one of Rusp's existing
 knobs, nearly all of them environment variables, and fills its variable
-only when the environment has not set it: a server's `FACET_LOG_LEVEL=debug`
+only when the environment has not set it: a server's `RUSP_LOG_LEVEL=debug`
 beats `config.log_level = :info` without a rebuild. `bin/<app> config`
-(`facet config [ENV]` in development) prints every setting, its
+(`rusp config [ENV]` in development) prints every setting, its
 variable, its value (secrets filtered) and where the value came from:
 
 ```
-$ FACET_LOG_LEVEL=debug bin/shop config
+$ RUSP_LOG_LEVEL=debug bin/shop config
 environment: production
-log_level (FACET_LOG_LEVEL) = debug  -- environment variable
-hosts (FACET_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/production.rb
+log_level (RUSP_LOG_LEVEL) = debug  -- environment variable
+hosts (RUSP_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/production.rb
 ...
 ```
 
 | Setting | Knob | |
 |---|---|---|
-| `log_level` | `FACET_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
-| `log_format` | `FACET_LOG_FORMAT` | `:json` or `:text` |
-| `log_requests` | `FACET_LOG` | a line per request (on in development; `false` turns it off there) |
-| `log_sql` | `FACET_LOG_SQL` | |
-| `show_exceptions` (`consider_all_requests_local`) | `FACET_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
-| `hosts = [...]`, `hosts << "x"` | `FACET_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
-| `force_ssl` | `FACET_FORCE_SSL` | HSTS, Secure cookies |
-| `trust_proxy`, `proxy_hops` | `FACET_TRUST_PROXY`, `FACET_PROXY_HOPS` | |
-| `cache_store` | `FACET_CACHE_STORE` | `:memory` (per process) or `:sqlite` (shared) |
-| `asset_host` | `FACET_ASSET_HOST` | prefix of asset URLs in tags (CDN) |
+| `log_level` | `RUSP_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
+| `log_format` | `RUSP_LOG_FORMAT` | `:json` or `:text` |
+| `log_requests` | `RUSP_LOG` | a line per request (on in development; `false` turns it off there) |
+| `log_sql` | `RUSP_LOG_SQL` | |
+| `show_exceptions` (`consider_all_requests_local`) | `RUSP_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
+| `hosts = [...]`, `hosts << "x"` | `RUSP_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
+| `force_ssl` | `RUSP_FORCE_SSL` | HSTS, Secure cookies |
+| `trust_proxy`, `proxy_hops` | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | |
+| `cache_store` | `RUSP_CACHE_STORE` | `:memory` (per process) or `:sqlite` (shared) |
+| `asset_host` | `RUSP_ASSET_HOST` | prefix of asset URLs in tags (CDN) |
 | `public_file_server.headers = {...}` | (no variable) | headers added to every embedded file |
-| `action_mailer.delivery_method` | `FACET_MAIL_DELIVERY` | `:log`, `:smtp`, `:file`, `:test` |
+| `action_mailer.delivery_method` | `RUSP_MAIL_DELIVERY` | `:log`, `:smtp`, `:file`, `:test` |
 | `action_mailer.smtp_settings = { address:, port:, user_name:, password:, tls: }` | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | keep the password in the environment or credentials |
-| `action_mailer.default_url_options = { host: }` | `FACET_MAIL_HOST`, `FACET_HOST` | |
-| `action_mailer.show_previews` | `FACET_MAIL_PREVIEWS` | |
-| `active_storage.service`, `active_storage.root` | `FACET_STORAGE_SERVICE`, `FACET_STORAGE_PATH` | `:disk` or `:s3` (a config file naming `:s3` compiles the S3 service in) |
-| `port`, `bind`, `workers`, `threads` | `PORT`, `HOST`, `FACET_WORKERS`, `FACET_THREADS` | |
+| `action_mailer.default_url_options = { host: }` | `RUSP_MAIL_HOST`, `RUSP_HOST` | |
+| `action_mailer.show_previews` | `RUSP_MAIL_PREVIEWS` | |
+| `active_storage.service`, `active_storage.root` | `RUSP_STORAGE_SERVICE`, `RUSP_STORAGE_PATH` | `:disk` or `:s3` (a config file naming `:s3` compiles the S3 service in) |
+| `port`, `bind`, `workers`, `threads` | `PORT`, `HOST`, `RUSP_WORKERS`, `RUSP_THREADS` | |
 | `time_zone` | `TZ` | |
 | `database_path`, `database_url` | `DATABASE_PATH`, `DATABASE_URL` | (config/database.yml is also per environment) |
-| `migrate_on_boot` | `FACET_MIGRATE` | |
-| `session_secure`, `session_expire_after` | `FACET_SESSION_SECURE`, `FACET_SESSION_EXPIRE_AFTER` | |
-| `security_headers` | `FACET_SECURITY_HEADERS` | |
-| `jobs_inline` | `FACET_JOBS_EAGER` | |
-| `cable_origins = [...]` | `FACET_CABLE_ORIGINS` | |
-| `set("FACET_ANY_KNOB", value)` | that variable | any other knob of docs/deploy.md |
+| `migrate_on_boot` | `RUSP_MIGRATE` | |
+| `session_secure`, `session_expire_after` | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | |
+| `security_headers` | `RUSP_SECURITY_HEADERS` | |
+| `jobs_inline` | `RUSP_JOBS_EAGER` | |
+| `cable_origins = [...]` | `RUSP_CABLE_ORIGINS` | |
+| `set("RUSP_ANY_KNOB", value)` | that variable | any other knob of docs/deploy.md |
 
 Environment files hold settings; the rest of the app's setup (middleware,
-health probes, `Facet.inertia`, feature flags) stays in `config/app.rb`,
-which runs after Facet has loaded. Since the files run before Facet
-loads, they can call `Facet.configure` and `Facet.env` and nothing
-else of Facet's. A secret never goes in a config file: the binary
+health probes, `Rusp.inertia`, feature flags) stays in `config/app.rb`,
+which runs after Rusp has loaded. Since the files run before Rusp
+loads, they can call `Rusp.configure` and `Rusp.env` and nothing
+else of Rusp's. A secret never goes in a config file: the binary
 carries it (use the environment or encrypted credentials).

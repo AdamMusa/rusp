@@ -1,5 +1,5 @@
-class ReportJob < Facet::Job
+class ReportJob < Rusp::Job
   def perform(args)
-    Facet.log("report: #{args["kind"]} -- #{Post.count} posts, #{Comment.count} comments")
+    Rusp.log("report: #{args["kind"]} -- #{Post.count} posts, #{Comment.count} comments")
   end
 end

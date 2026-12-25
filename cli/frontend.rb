@@ -1,20 +1,20 @@
 # JavaScript frontends (React, Vue, Svelte, Solid, ... through Vite, or any
-# package.json with a build script), built once by `facet build` with the
+# package.json with a build script), built once by `rusp build` with the
 # JavaScript runtime of the build machine and embedded in the binary. The
 # production server gets one file: no Node, no node_modules, no dist/.
 #
 #   frontend/package.json + vite.config.js     (or app/frontend/, or the app root)
-#   facet build    -> runs `vite build` once (node or bun, whichever the lockfile
+#   rusp build    -> runs `vite build` once (node or bun, whichever the lockfile
 #                     says), embeds build/frontend/dist under /vite/ (hashed files
 #                     immutable, a gzip copy of each text file), turns the manifest
 #                     into build/vite.rb for vite_javascript_tag & co.
-#   facet server   -> starts Vite's dev server beside the app (its own process
+#   rusp server   -> starts Vite's dev server beside the app (its own process
 #                     group, restarted if it dies, stopped with the app); the
 #                     helpers point at it (HMR).
 #
-# Facet never installs packages: without node_modules it stops and prints
+# Rusp never installs packages: without node_modules it stops and prints
 # the install command.
-module FacetCLI
+module RuspCLI
   FRONTEND_DIRS = ["frontend", "app/frontend", "."]
   VITE_CONFIGS = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "vite.config.cjs", "vite.config.cts"]
   FRONTEND_SOURCE_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".css", ".scss", ".sass", ".less", ".vue", ".svelte"]
@@ -49,10 +49,10 @@ module FacetCLI
   end
 
   # The package manager the frontend uses, by its lockfile
-  # (FACET_JS_RUNTIME=bun|node overrides): "bun", "pnpm", "yarn" or "npm".
+  # (RUSP_JS_RUNTIME=bun|node overrides): "bun", "pnpm", "yarn" or "npm".
   #: (String) -> String
   def self.frontend_package_manager(dir)
-    rt = ENV["FACET_JS_RUNTIME"].to_s
+    rt = ENV["RUSP_JS_RUNTIME"].to_s
     return "bun" if rt == "bun"
     if rt != "node"
       return "bun" if (File.exist?(File.join(dir, "bun.lockb")) || File.exist?(File.join(dir, "bun.lock"))) && command_exists?("bun")
@@ -80,7 +80,7 @@ module FacetCLI
     end
   end
 
-  # Stops the build when the frontend's packages are not installed: Facet
+  # Stops the build when the frontend's packages are not installed: Rusp
   # never fetches them itself.
   #: (String, String) -> void
   def self.frontend_require_packages(dir, pm)
@@ -88,16 +88,16 @@ module FacetCLI
     return if Dir.exist?(File.join(dir, "node_modules"))
     die("frontend in #{dir}/: node_modules is missing. Install the packages once on this build machine:\n" \
         "  (cd #{dir} && #{frontend_install_command(pm)})\n" \
-        "Facet does not fetch packages itself; the binary it builds needs none of them.")
+        "Rusp does not fetch packages itself; the binary it builds needs none of them.")
   end
 
-  # The config Facet runs Vite with: the app's own vite.config plus
+  # The config Rusp runs Vite with: the app's own vite.config plus
   # base, manifest and output directory (build), or port, origin and CORS
-  # (dev server). It lives in node_modules/.facet/ so that `import "vite"`
+  # (dev server). It lives in node_modules/.rusp/ so that `import "vite"`
   # resolves to the app's Vite; after a build it writes the manifest as
-  # tab-separated lines Facet reads (facet-manifest.tsv).
+  # tab-separated lines Rusp reads (rusp-manifest.tsv).
   VITE_WRAPPER = <<~'JS'
-    // Written by `facet build` / `facet server`. Do not edit.
+    // Written by `rusp build` / `rusp server`. Do not edit.
     import { loadConfigFromFile, mergeConfig } from "vite"
     import { existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
@@ -105,24 +105,24 @@ module FacetCLI
     const e = process.env
 
     export default async (env) => {
-      const loaded = e.FACET_VITE_USER_CONFIG ? await loadConfigFromFile(env, e.FACET_VITE_USER_CONFIG, e.FACET_VITE_ROOT) : null
+      const loaded = e.RUSP_VITE_USER_CONFIG ? await loadConfigFromFile(env, e.RUSP_VITE_USER_CONFIG, e.RUSP_VITE_ROOT) : null
       const user = loaded ? loaded.config : {}
       const base = user.base && user.base !== "/" && user.base !== "./" ? user.base : "/vite/"
-      const facet = { root: user.root || e.FACET_VITE_ROOT, base, plugins: [facetManifest(base)] }
+      const rusp = { root: user.root || e.RUSP_VITE_ROOT, base, plugins: [ruspManifest(base)] }
       if (env.command === "build") {
-        facet.build = { manifest: true, outDir: e.FACET_VITE_OUT_DIR, emptyOutDir: true }
+        rusp.build = { manifest: true, outDir: e.RUSP_VITE_OUT_DIR, emptyOutDir: true }
       } else {
-        facet.server = { port: Number(e.FACET_VITE_PORT || 5173), strictPort: true, origin: e.FACET_VITE_ORIGIN, cors: true }
+        rusp.server = { port: Number(e.RUSP_VITE_PORT || 5173), strictPort: true, origin: e.RUSP_VITE_ORIGIN, cors: true }
       }
-      return mergeConfig(user, facet)
+      return mergeConfig(user, rusp)
     }
 
-    function facetManifest(base) {
+    function ruspManifest(base) {
       return {
-        name: "facet-manifest",
+        name: "rusp-manifest",
         apply: "build",
         closeBundle() {
-          const out = e.FACET_VITE_OUT_DIR
+          const out = e.RUSP_VITE_OUT_DIR
           let file = join(out, ".vite", "manifest.json")
           if (!existsSync(file)) file = join(out, "manifest.json")
           if (!existsSync(file)) return
@@ -132,7 +132,7 @@ module FacetCLI
           for (const [key, c] of Object.entries(m)) {
             tsv += [clean(key), clean(c.file), (c.css || []).map(clean).join(","), (c.imports || []).map(clean).join(","), c.isEntry ? "1" : "0"].join("\t") + "\n"
           }
-          writeFileSync(e.FACET_VITE_MANIFEST, tsv)
+          writeFileSync(e.RUSP_VITE_MANIFEST, tsv)
         },
       }
     }
@@ -140,7 +140,7 @@ module FacetCLI
 
   #: (String) -> String
   def self.frontend_wrapper(dir)
-    wdir = File.join(dir, "node_modules/.facet")
+    wdir = File.join(dir, "node_modules/.rusp")
     mkdir_p(wdir)
     path = File.join(wdir, "vite.config.mjs")
     File.write(path, VITE_WRAPPER) unless File.exist?(path) && File.read(path) == VITE_WRAPPER
@@ -217,23 +217,23 @@ module FacetCLI
   def self.compile_frontend(dev)
     out = [["", "", "", ""]].first(0)
     dir = frontend_dir
-    code = +"# Generated by `facet build` from the frontend. Do not edit.\n"
+    code = +"# Generated by `rusp build` from the frontend. Do not edit.\n"
     if dir.empty?
       File.write("build/vite.rb", code)
       return out
     end
     vite = !frontend_vite_config(dir).empty?
-    devserver = ENV["FACET_VITE_DEV_SERVER"].to_s.delete_suffix("/")
+    devserver = ENV["RUSP_VITE_DEV_SERVER"].to_s.delete_suffix("/")
     pm = frontend_package_manager(dir)
     if dev && vite && !devserver.empty?
-      # `facet server`: Vite's dev server serves the sources; the helpers
+      # `rusp server`: Vite's dev server serves the sources; the helpers
       # point at it. Only the single-page app's index.html is embedded,
       # its script tags pointing at the dev server too.
       base = "/vite/"
-      code << "Facet.vite_base(#{base.dump})\n"
-      code << "Facet.inertia_build_version(\"dev\") if $facet_inertia\n"
+      code << "Rusp.vite_base(#{base.dump})\n"
+      code << "Rusp.inertia_build_version(\"dev\") if $rusp_inertia\n"
       frontend_sources(dir).each do |k|
-        frontend_aliases(k).each { |a| code << "Facet.vite_alias(#{a.dump}, #{k.dump})\n" }
+        frontend_aliases(k).each { |a| code << "Rusp.vite_alias(#{a.dump}, #{k.dump})\n" }
       end
       idx = File.join(dir, "index.html")
       if File.file?(idx)
@@ -242,7 +242,7 @@ module FacetCLI
         # (named by its content: an embedded blob's compiled C is cached by
         # its path, so a changed file needs a new name to be seen)
         Dir.glob("build/frontend/dev-index*.html").each { |f| File.delete(f) }
-        dev_index = "build/frontend/dev-index-#{Facet::Digest::SHA256.hexdigest(html)[0, 12]}.html"
+        dev_index = "build/frontend/dev-index-#{Rusp::Digest::SHA256.hexdigest(html)[0, 12]}.html"
         File.write(dev_index, html)
         out << [base + "index.html", dev_index, "", "no-cache"]
       end
@@ -253,7 +253,7 @@ module FacetCLI
     frontend_require_packages(dir, pm)
     root = File.expand_path(dir)
     dist = File.expand_path("build/frontend/dist")
-    tsv = File.expand_path("build/frontend/facet-manifest.tsv")
+    tsv = File.expand_path("build/frontend/rusp-manifest.tsv")
     stampf = "build/frontend/stamp"
     stamp = frontend_stamp(dir) + pm + "\n" + (vite ? "vite" : "script") + "\n"
     mkdir_p("build/frontend")
@@ -264,8 +264,8 @@ module FacetCLI
       js = frontend_js(pm)
       bin = File.join(root, "node_modules/vite/bin/vite.js")
       die("frontend in #{dir}/: node_modules/vite is missing; (cd #{dir} && #{frontend_install_command(pm)})") unless File.exist?(bin)
-      env = { "FACET_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "FACET_VITE_ROOT" => root,
-              "FACET_VITE_OUT_DIR" => dist, "FACET_VITE_MANIFEST" => tsv, "NODE_ENV" => "production" }
+      env = { "RUSP_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "RUSP_VITE_ROOT" => root,
+              "RUSP_VITE_OUT_DIR" => dist, "RUSP_VITE_MANIFEST" => tsv, "NODE_ENV" => "production" }
       File.delete(tsv) if File.exist?(tsv)
       say "    frontend  vite build (#{js}) in #{dir}/"
       t0 = Time.now
@@ -275,13 +275,13 @@ module FacetCLI
       File.write(stampf, stamp)
     else
       # Any other frontend: its own build script, output in dist/ (or
-      # build/, or package.json's "facet": { "outDir": "..." }).
+      # build/, or package.json's "rusp": { "outDir": "..." }).
       say "    frontend  #{pm} run build in #{dir}/"
       ok = frontend_run({ "NODE_ENV" => "production" }, [pm, "run", "build"], root)
       die("frontend build failed (see above)") unless ok
       od = File.read(File.join(dir, "package.json")).match(/"outDir"\s*:\s*"([^"]+)"/)
       src = od ? File.join(dir, od[1].to_s) : (Dir.exist?(File.join(dir, "dist")) ? File.join(dir, "dist") : File.join(dir, "build"))
-      die("frontend build wrote no #{src}/ (set \"facet\": { \"outDir\": \"...\" } in package.json)") unless Dir.exist?(src)
+      die("frontend build wrote no #{src}/ (set \"rusp\": { \"outDir\": \"...\" } in package.json)") unless Dir.exist?(src)
       system("rm", "-rf", dist)
       mkdir_p(File.dirname(dist))
       system("cp", "-R", src, dist)
@@ -297,19 +297,19 @@ module FacetCLI
           next
         end
         next if f.size < 5
-        body << "Facet.vite_chunk(#{f[0].to_s.dump}, #{f[1].to_s.dump}, #{f[2].to_s.dump}, #{f[3].to_s.dump})\n"
+        body << "Rusp.vite_chunk(#{f[0].to_s.dump}, #{f[1].to_s.dump}, #{f[2].to_s.dump}, #{f[3].to_s.dump})\n"
       end
       # aliases: entries' first, so "app" names an entry before a chunk
       [true, false].each do |entries|
         File.read(tsv).each_line do |line|
           f = line.chomp.split("\t", -1)
           next if f.size < 5 || (f[4] == "1") != entries || f[0].to_s.start_with?("_") # (shared chunks: no names)
-          frontend_aliases(f[0].to_s).each { |a| body << "Facet.vite_alias(#{a.dump}, #{f[0].to_s.dump})\n" }
+          frontend_aliases(f[0].to_s).each { |a| body << "Rusp.vite_alias(#{a.dump}, #{f[0].to_s.dump})\n" }
         end
       end
-      version = Facet::Digest::SHA256.hexdigest(File.read(tsv))[0, 16]
-      code << "Facet.vite_base(#{base.dump})\n" << body
-      code << "Facet.inertia_build_version(#{version.dump}) if $facet_inertia\n"
+      version = Rusp::Digest::SHA256.hexdigest(File.read(tsv))[0, 16]
+      code << "Rusp.vite_base(#{base.dump})\n" << body
+      code << "Rusp.inertia_build_version(#{version.dump}) if $rusp_inertia\n"
     end
     File.write("build/vite.rb", code)
     gzdir = "build/frontend/gz"
@@ -364,7 +364,7 @@ module FacetCLI
     false
   end
 
-  # Does the app need facet/view/vite (a Vite frontend, or a vite_ helper)?
+  # Does the app need rusp/view/vite (a Vite frontend, or a vite_ helper)?
   #: () -> bool
   def self.vite_used?
     return true if !frontend_dir.empty? && !frontend_vite_config(frontend_dir).empty?
@@ -374,7 +374,7 @@ module FacetCLI
 
   # `render inertia: "X", props: {...}` -> `render_inertia inertia: "X", props: {...}`
   # (render's keywords stay as they are); `inertia_share do` (a block of
-  # shared props in a controller class) -> `def facet_inertia_shared`, its
+  # shared props in a controller class) -> `def rusp_inertia_shared`, its
   # `end` closing the method. Line for line, so file:line stays right.
   #: (String) -> String
   def self.gen_inertia(src)
@@ -382,13 +382,13 @@ module FacetCLI
     out = +""
     src.each_line do |line|
       l = line.gsub(/\brender(\s*\(\s*|\s+)inertia:/) { |m| "render_inertia" + m[6..].to_s }
-      l = l.sub(/\A(\s*)inertia_share\s+do\s*(#.*)?\n?\z/) { |m| m[/\A\s*/].to_s + "def facet_inertia_shared\n" }
+      l = l.sub(/\A(\s*)inertia_share\s+do\s*(#.*)?\n?\z/) { |m| m[/\A\s*/].to_s + "def rusp_inertia_shared\n" }
       out << l
     end
     out
   end
 
-  # ---- facet server: the frontend's dev server -------------------------------------
+  # ---- rusp server: the frontend's dev server -------------------------------------
 
   # Starts Vite's dev server (or the package's "dev" script) in its own
   # process group, so stopping it stops everything it started. 0 when the
@@ -396,7 +396,7 @@ module FacetCLI
   #: () -> Integer
   def self.frontend_dev_start
     dir = frontend_dir
-    return 0 if dir.empty? || ENV["FACET_VITE"] == "0"
+    return 0 if dir.empty? || ENV["RUSP_VITE"] == "0"
     pm = frontend_package_manager(dir)
     unless Dir.exist?(File.join(dir, "node_modules"))
       say "        note  #{dir}/node_modules is missing, so the frontend's dev server is not started:"
@@ -408,25 +408,25 @@ module FacetCLI
       return 0 unless File.read(File.join(dir, "package.json")).match?(/"dev"\s*:/)
       return Process.spawn(pm, "run", "dev", chdir: root, pgroup: true)
     end
-    port = ENV["FACET_VITE_PORT"].to_s
+    port = ENV["RUSP_VITE_PORT"].to_s
     port = "5173" if port.empty?
-    origin = ENV["FACET_VITE_DEV_SERVER"].to_s
-    env = { "FACET_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "FACET_VITE_ROOT" => root,
-            "FACET_VITE_PORT" => port, "FACET_VITE_ORIGIN" => origin }
+    origin = ENV["RUSP_VITE_DEV_SERVER"].to_s
+    env = { "RUSP_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "RUSP_VITE_ROOT" => root,
+            "RUSP_VITE_PORT" => port, "RUSP_VITE_ORIGIN" => origin }
     bin = File.join(root, "node_modules/vite/bin/vite.js")
     Process.spawn(env, frontend_js(pm), bin, "--config", frontend_wrapper(dir), chdir: root, pgroup: true)
   end
 
-  # Under `facet server`: sets FACET_VITE_DEV_SERVER (inherited by the
+  # Under `rusp server`: sets RUSP_VITE_DEV_SERVER (inherited by the
   # builds and the app) when the app has a Vite frontend.
   #: () -> void
   def self.frontend_dev_env
     dir = frontend_dir
-    return if dir.empty? || frontend_vite_config(dir).empty? || ENV["FACET_VITE"] == "0"
+    return if dir.empty? || frontend_vite_config(dir).empty? || ENV["RUSP_VITE"] == "0"
     return unless Dir.exist?(File.join(dir, "node_modules"))
-    port = ENV["FACET_VITE_PORT"].to_s
+    port = ENV["RUSP_VITE_PORT"].to_s
     port = "5173" if port.empty?
-    ENV["FACET_VITE_DEV_SERVER"] = "http://localhost:#{port}" if ENV["FACET_VITE_DEV_SERVER"].to_s.empty?
+    ENV["RUSP_VITE_DEV_SERVER"] = "http://localhost:#{port}" if ENV["RUSP_VITE_DEV_SERVER"].to_s.empty?
   end
 
   # TERM to the process group, then KILL after two seconds.

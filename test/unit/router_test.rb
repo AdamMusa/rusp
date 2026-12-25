@@ -1,7 +1,7 @@
-# Facet::Router: the DSL, static table, segment trie, params, helpers.
-class RouterTest < Facet::TestCase
+# Rusp::Router: the DSL, static table, segment trie, params, helpers.
+class RouterTest < Rusp::TestCase
   def router
-    r = Facet::Router.new
+    r = Rusp::Router.new
     r.draw do
       root "pages#home"
       get "/about", to: "pages#about", as: :about
@@ -26,7 +26,7 @@ class RouterTest < Facet::TestCase
   end
 
   def find(r, verb, path)
-    params = Facet::Params.table
+    params = Rusp::Params.table
     route = r.recognize(verb, path, params)
     route.nil? ? nil : [route.controller_path + "#" + route.action, params]
   end
@@ -100,8 +100,8 @@ class RouterTest < Facet::TestCase
 
   def test_health_route_is_built_in
     r = router
-    assert_equal "facet/health#show", find(r, "GET", "/up")[0]
-    r2 = Facet::Router.new
+    assert_equal "rusp/health#show", find(r, "GET", "/up")[0]
+    r2 = Rusp::Router.new
     r2.draw { get "/up", to: "mine#up" }
     assert_equal "mine#up", find(r2, "GET", "/up")[0], "an app's own /up wins"
   end
@@ -113,32 +113,32 @@ class RouterTest < Facet::TestCase
   end
 
   def test_bad_target_fails_fast
-    assert_raises(ArgumentError) { Facet::Router.new.draw { get "/x", to: "nohash" } }
+    assert_raises(ArgumentError) { Rusp::Router.new.draw { get "/x", to: "nohash" } }
   end
 
   def test_named_route_helpers
     router
-    assert_equal "/posts/5/edit", Facet.fill_route(Facet::NAMED_ROUTES["edit_post"].to_s, [5])
-    assert_equal "/about", Facet::NAMED_ROUTES["about"]
-    assert_equal "/files/a%20b", Facet.fill_route("/files/:name", ["a b"])
+    assert_equal "/posts/5/edit", Rusp.fill_route(Rusp::NAMED_ROUTES["edit_post"].to_s, [5])
+    assert_equal "/about", Rusp::NAMED_ROUTES["about"]
+    assert_equal "/files/a%20b", Rusp.fill_route("/files/:name", ["a b"])
   end
 
   def test_inflections
-    assert_equal "post", Facet::Inflect.singularize("posts")
-    assert_equal "category", Facet::Inflect.singularize("categories")
-    assert_equal "box", Facet::Inflect.singularize("boxes")
-    assert_equal "address", Facet::Inflect.singularize("address")
-    assert_equal "posts", Facet::Inflect.pluralize("post")
-    assert_equal "categories", Facet::Inflect.pluralize("category")
-    assert_equal "days", Facet::Inflect.pluralize("day")
-    assert_equal "boxes", Facet::Inflect.pluralize("box")
-    assert_equal "Admin::UserProfiles", Facet::Inflect.camelize("admin/user_profiles")
+    assert_equal "post", Rusp::Inflect.singularize("posts")
+    assert_equal "category", Rusp::Inflect.singularize("categories")
+    assert_equal "box", Rusp::Inflect.singularize("boxes")
+    assert_equal "address", Rusp::Inflect.singularize("address")
+    assert_equal "posts", Rusp::Inflect.pluralize("post")
+    assert_equal "categories", Rusp::Inflect.pluralize("category")
+    assert_equal "days", Rusp::Inflect.pluralize("day")
+    assert_equal "boxes", Rusp::Inflect.pluralize("box")
+    assert_equal "Admin::UserProfiles", Rusp::Inflect.camelize("admin/user_profiles")
   end
 
   # ---- constraints, concerns, redirects, shallow nesting, options ----------
 
   def router2
-    r = Facet::Router.new
+    r = Rusp::Router.new
     r.draw do
       root to: "home#index"
       get "/items/:id", to: "items#show", constraints: { id: /\d+/ }
@@ -200,7 +200,7 @@ class RouterTest < Facet::TestCase
     assert_equal "remarks#create", find(r, "POST", "/photos/3/remarks")[0]
     assert_equal "photos#index", find(r, "GET", "/photos")[0]
     assert_nil find(r, "GET", "/photos/3"), "only: :index (a Symbol)"
-    assert_equal "/articles/:article_id/remarks", Facet::NAMED_ROUTES["article_remarks"]
+    assert_equal "/articles/:article_id/remarks", Rusp::NAMED_ROUTES["article_remarks"]
   end
 
   def test_shallow_nesting
@@ -213,8 +213,8 @@ class RouterTest < Facet::TestCase
     assert_equal "cards#destroy", find(r, "DELETE", "/cards/9")[0]
     assert_nil find(r, "GET", "/boards/1/cards/9"), "members leave the parent out"
     assert_equal "cards#archive", find(r, "POST", "/cards/9/archive")[0]
-    assert_equal "/cards/:id", Facet::NAMED_ROUTES["card"]
-    assert_equal "/boards/:board_id/cards", Facet::NAMED_ROUTES["board_cards"]
+    assert_equal "/cards/:id", Rusp::NAMED_ROUTES["card"]
+    assert_equal "/boards/:board_id/cards", Rusp::NAMED_ROUTES["board_cards"]
     # shallow: true on the parent applies to every level below it
     assert_equal "players#index", find(r, "GET", "/teams/1/players")[0]
     assert_equal "players#show", find(r, "GET", "/players/2")[0]
@@ -227,19 +227,19 @@ class RouterTest < Facet::TestCase
     r = router2
     assert_equal "v2/things#index", find(r, "GET", "/v2/gadgets")[0]
     assert_equal "v2/things#show", find(r, "GET", "/v2/gadgets/4")[0]
-    assert_equal "/v2/gadgets", Facet::NAMED_ROUTES["v2_widgets"]
-    assert_equal "/v2/gadgets/:id", Facet::NAMED_ROUTES["v2_widget"]
+    assert_equal "/v2/gadgets", Rusp::NAMED_ROUTES["v2_widgets"]
+    assert_equal "/v2/gadgets/:id", Rusp::NAMED_ROUTES["v2_widget"]
     assert_equal "home#index", find(r, "GET", "/")[0], "root to:"
     assert_equal "pages#any", find(r, "DELETE", "/anything")[0], "via: :all"
   end
 
   def test_redirect_routes
     r = router2
-    hit = r.recognize("GET", "/old", Facet::Params.table)
-    assert_equal "facet/redirect#show", hit.controller_path + "#" + hit.action
+    hit = r.recognize("GET", "/old", Rusp::Params.table)
+    assert_equal "rusp/redirect#show", hit.controller_path + "#" + hit.action
     assert_equal "/new", hit.redirect_to
     assert_equal 301, hit.redirect_status
-    st = r.recognize("GET", "/stories/x", Facet::Params.table)
+    st = r.recognize("GET", "/stories/x", Rusp::Params.table)
     assert_equal 302, st.redirect_status
     assert_match "redirect(302) /articles/%{name}", st.to_s
   end

@@ -1,4 +1,4 @@
-// The Inertia app: Facet controllers pick the page (`render inertia:
+// The Inertia app: Rusp controllers pick the page (`render inertia:
 // "Dashboard", props: {...}`), React renders it. Routing, sessions,
 // validation and auth stay on the server.
 import { createInertiaApp } from "@inertiajs/react"

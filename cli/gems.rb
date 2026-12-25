@@ -1,8 +1,8 @@
 # Gems: a Gemfile in the app, resolved from vendor/gems or the local
 # RubyGems install, pure-Ruby gems compiled into the binary with the app.
 #
-#   facet gems:check      resolve the Gemfile and report what Spinel cannot compile
-#   facet build           runs the same check first (FACET_GEMS_FORCE=1 to go on anyway)
+#   rusp gems:check      resolve the Gemfile and report what Spinel cannot compile
+#   rusp build           runs the same check first (RUSP_GEMS_FORCE=1 to go on anyway)
 #
 # How a gem reaches the program: each resolved gem's require_paths (lib/)
 # become Spinel `-I` roots (spinel_compile), so `require "rainbow"` in app
@@ -18,7 +18,7 @@
 # (eval of a String, ObjectSpace, binding, ...) or may not follow
 # (method_missing, computed send/define_method/require). It is a heuristic:
 # Spinel itself is the final word, and its refusal lines name file:line.
-module FacetCLI
+module RuspCLI
   # One `gem` line of the Gemfile.
   class GemDecl
     attr_accessor :name, :reqs, :path, :groups, :autoreq, :note, :line
@@ -29,7 +29,7 @@ module FacetCLI
       @path = ""         # path: option (absolute once parsed)
       @groups = [""].first(0)
       @autoreq = ""      # "" = the gem's own name, "-" = require: false
-      @note = ""         # an option Facet does not support (git:, github:, ...)
+      @note = ""         # an option Rusp does not support (git:, github:, ...)
       @line = 0
     end
   end
@@ -61,36 +61,36 @@ module FacetCLI
     end
   end
 
-  # The gems whose job Facet already does (docs/feature-matrix.md). Shown
+  # The gems whose job Rusp already does (docs/feature-matrix.md). Shown
   # for a refused gem (C extensions) and as a note for a pure-Ruby one.
   GEM_ALTERNATIVES = {
-    "pg" => "PostgreSQL is built in: `adapter: postgresql` in config/database.yml (Facet's own wire-protocol client)",
-    "mysql2" => "MySQL is built in: `adapter: mysql2` in config/database.yml (Facet's own client)",
+    "pg" => "PostgreSQL is built in: `adapter: postgresql` in config/database.yml (Rusp's own wire-protocol client)",
+    "mysql2" => "MySQL is built in: `adapter: mysql2` in config/database.yml (Rusp's own client)",
     "trilogy" => "MySQL is built in: `adapter: trilogy` / `mysql2` in config/database.yml",
     "sqlite3" => "SQLite is built in (vendored, linked into every database app)",
-    "activerecord" => "Facet::Record is Active Record's API, compiled (docs/feature-matrix.md)",
-    "rails" => "Facet is the framework: Rails' API compiled ahead of time",
-    "railties" => "Facet is the framework (the facet command is rails' CLI)",
-    "actionpack" => "controllers, routing and views are Facet's own",
-    "actionview" => "views, helpers and forms are Facet's own",
-    "activesupport" => "Facet's core extensions (blank?, present?, 5.minutes) are compiled in when used",
+    "activerecord" => "Rusp::Record is Active Record's API, compiled (docs/feature-matrix.md)",
+    "rails" => "Rusp is the framework: Rails' API compiled ahead of time",
+    "railties" => "Rusp is the framework (the rusp command is rails' CLI)",
+    "actionpack" => "controllers, routing and views are Rusp's own",
+    "actionview" => "views, helpers and forms are Rusp's own",
+    "activesupport" => "Rusp's core extensions (blank?, present?, 5.minutes) are compiled in when used",
     "actioncable" => "WebSockets are built in (Action Cable protocol, cross-worker broadcasts)",
-    "anycable" => "WebSockets are built in (`cable` routes, Facet.cable_adapter :database across servers)",
-    "actionmailer" => "mailers are built in (Facet::Mailer, previews, deliver_later)",
-    "mail" => "mail is built in (Facet::Mailer; inbound with Facet::Mailbox)",
+    "anycable" => "WebSockets are built in (`cable` routes, Rusp.cable_adapter :database across servers)",
+    "actionmailer" => "mailers are built in (Rusp::Mailer, previews, deliver_later)",
+    "mail" => "mail is built in (Rusp::Mailer; inbound with Rusp::Mailbox)",
     "activejob" => "jobs are built in (durable queue in the app's database)",
     "activestorage" => "uploads and attachments are built in (Active Storage's API, S3)",
-    "nokogiri" => "no HTML/XML DOM in Facet: Facet::RichText.sanitize sanitizes HTML, and Spinel bundles REXML (require \"rexml/document\") for XML",
-    "bcrypt" => "has_secure_password is built in (Facet's own bcrypt, lib/facet/crypto/bcrypt.rb)",
+    "nokogiri" => "no HTML/XML DOM in Rusp: Rusp::RichText.sanitize sanitizes HTML, and Spinel bundles REXML (require \"rexml/document\") for XML",
+    "bcrypt" => "has_secure_password is built in (Rusp's own bcrypt, lib/rusp/crypto/bcrypt.rb)",
     "bcrypt_pbkdf" => "has_secure_password is built in (bcrypt); there is no ssh key support",
-    "puma" => "the HTTP server is Facet's own (event loop, workers, TLS): bin/<app> is the server",
-    "falcon" => "the HTTP server is Facet's own: bin/<app> is the server",
-    "unicorn" => "the HTTP server is Facet's own: bin/<app> is the server",
-    "thin" => "the HTTP server is Facet's own: bin/<app> is the server",
-    "webrick" => "the HTTP server is Facet's own: bin/<app> is the server",
-    "rack" => "no Rack: requests go through Facet's own server and middleware (Facet.use)",
+    "puma" => "the HTTP server is Rusp's own (event loop, workers, TLS): bin/<app> is the server",
+    "falcon" => "the HTTP server is Rusp's own: bin/<app> is the server",
+    "unicorn" => "the HTTP server is Rusp's own: bin/<app> is the server",
+    "thin" => "the HTTP server is Rusp's own: bin/<app> is the server",
+    "webrick" => "the HTTP server is Rusp's own: bin/<app> is the server",
+    "rack" => "no Rack: requests go through Rusp's own server and middleware (Rusp.use)",
     "rackup" => "no Rack: bin/<app> is the server",
-    "nio4r" => "the event loop is Facet's own (kqueue/epoll)",
+    "nio4r" => "the event loop is Rusp's own (kqueue/epoll)",
     "websocket-driver" => "WebSockets are built in",
     "json" => "JSON is built in (render json:, to_json, JSON.parse); Spinel provides `require \"json\"`",
     "oj" => "JSON is built in (render json:, to_json, JSON.parse)",
@@ -98,31 +98,31 @@ module FacetCLI
     "redis" => "no Redis needed: cache, jobs, rate limits and cable broadcasts use shared memory or the app's database",
     "redis-client" => "no Redis needed: cache, jobs and cable broadcasts are built in",
     "hiredis" => "no Redis needed: cache, jobs and cable broadcasts are built in",
-    "sidekiq" => "jobs are built in (Facet jobs: queues, retries, cron, unique jobs, batches)",
-    "resque" => "jobs are built in (Facet jobs)",
-    "good_job" => "jobs are built in (Facet jobs)",
-    "delayed_job" => "jobs are built in (Facet jobs)",
-    "solid_queue" => "jobs are built in (Facet jobs, in the app's database)",
+    "sidekiq" => "jobs are built in (Rusp jobs: queues, retries, cron, unique jobs, batches)",
+    "resque" => "jobs are built in (Rusp jobs)",
+    "good_job" => "jobs are built in (Rusp jobs)",
+    "delayed_job" => "jobs are built in (Rusp jobs)",
+    "solid_queue" => "jobs are built in (Rusp jobs, in the app's database)",
     "solid_cache" => "the cache is built in (memory or SQLite)",
-    "solid_cable" => "cable broadcasts across servers are built in (Facet.cable_adapter :database)",
-    "mission_control-jobs" => "the jobs dashboard is built in (/facet/dashboard)",
-    "devise" => "authentication is built in: facet generate authentication",
-    "warden" => "authentication is built in: facet generate authentication",
-    "rodauth-rails" => "authentication is built in: facet generate authentication",
-    "omniauth" => "OAuth sign-in is built in: facet generate oauth github google",
-    "omniauth-oauth2" => "OAuth sign-in is built in: facet generate oauth",
-    "omniauth-google-oauth2" => "OAuth sign-in is built in: facet generate oauth google",
-    "rotp" => "TOTP two-factor is built in (Facet::TOTP; facet generate authentication)",
-    "devise-two-factor" => "TOTP two-factor is built in (facet generate authentication)",
-    "rqrcode" => "QR codes are built in (Facet's qr_code service)",
+    "solid_cable" => "cable broadcasts across servers are built in (Rusp.cable_adapter :database)",
+    "mission_control-jobs" => "the jobs dashboard is built in (/rusp/dashboard)",
+    "devise" => "authentication is built in: rusp generate authentication",
+    "warden" => "authentication is built in: rusp generate authentication",
+    "rodauth-rails" => "authentication is built in: rusp generate authentication",
+    "omniauth" => "OAuth sign-in is built in: rusp generate oauth github google",
+    "omniauth-oauth2" => "OAuth sign-in is built in: rusp generate oauth",
+    "omniauth-google-oauth2" => "OAuth sign-in is built in: rusp generate oauth google",
+    "rotp" => "TOTP two-factor is built in (Rusp::TOTP; rusp generate authentication)",
+    "devise-two-factor" => "TOTP two-factor is built in (rusp generate authentication)",
+    "rqrcode" => "QR codes are built in (Rusp's qr_code service)",
     "jwt" => "API tokens are built in (has_api_tokens, abilities, expiry)",
-    "pundit" => "authorization policies are built in: facet generate policy",
-    "cancancan" => "authorization policies are built in: facet generate policy",
-    "action_policy" => "authorization policies are built in: facet generate policy",
+    "pundit" => "authorization policies are built in: rusp generate policy",
+    "cancancan" => "authorization policies are built in: rusp generate policy",
+    "action_policy" => "authorization policies are built in: rusp generate policy",
     "image_processing" => "image variants are built in (vips/ImageMagick/sips through the command line)",
     "mini_magick" => "image variants are built in",
     "ruby-vips" => "image variants are built in",
-    "aws-sdk-s3" => "the S3 service is built in (SigV4 over Facet's HTTP/TLS; R2 and MinIO by endpoint)",
+    "aws-sdk-s3" => "the S3 service is built in (SigV4 over Rusp's HTTP/TLS; R2 and MinIO by endpoint)",
     "kaminari" => "pagination is built in (page/per, paginate, the view helper)",
     "pagy" => "pagination is built in (page/per, paginate, the view helper)",
     "will_paginate" => "pagination is built in",
@@ -130,33 +130,33 @@ module FacetCLI
     "ransack" => "filters and search are built in (scopes, searchable)",
     "discard" => "soft deletes are built in (soft_deletes)",
     "paranoia" => "soft deletes are built in (soft_deletes)",
-    "jbuilder" => "JSON serializers are built in (Facet::Resource, facet generate serializer)",
-    "active_model_serializers" => "JSON serializers are built in (Facet::Resource)",
-    "blueprinter" => "JSON serializers are built in (Facet::Resource)",
-    "rack-cors" => "CORS is built in (Facet.cors)",
+    "jbuilder" => "JSON serializers are built in (Rusp::Resource, rusp generate serializer)",
+    "active_model_serializers" => "JSON serializers are built in (Rusp::Resource)",
+    "blueprinter" => "JSON serializers are built in (Rusp::Resource)",
+    "rack-cors" => "CORS is built in (Rusp.cors)",
     "rack-attack" => "rate limiting is built in (rate_limit)",
     "dotenv" => ".env is loaded at boot in development (docs/tooling.md)",
     "dotenv-rails" => ".env is loaded at boot in development (docs/tooling.md)",
-    "factory_bot" => "factories are built in (test/factories.rb, Facet.factory)",
+    "factory_bot" => "factories are built in (test/factories.rb, Rusp.factory)",
     "factory_bot_rails" => "factories are built in (test/factories.rb)",
-    "capybara" => "system tests are built in (Facet::SystemTest, no browser)",
-    "minitest" => "tests are built in: facet test",
-    "rspec-rails" => "tests are built in: facet test (Minitest-style)",
-    "flipper" => "feature flags are built in (Facet.feature, facet features)",
+    "capybara" => "system tests are built in (Rusp::SystemTest, no browser)",
+    "minitest" => "tests are built in: rusp test",
+    "rspec-rails" => "tests are built in: rusp test (Minitest-style)",
+    "flipper" => "feature flags are built in (Rusp.feature, rusp features)",
     "turbo-rails" => "Turbo is vendored and built in",
     "stimulus-rails" => "import maps and JavaScript assets are built in",
     "importmap-rails" => "import maps are built in (config/importmap.rb)",
     "propshaft" => "the asset pipeline is built in (fingerprinted, embedded in the binary)",
     "sprockets" => "the asset pipeline is built in",
-    "view_component" => "components with slots are built in (facet generate component)",
-    "lograge" => "request logs are built in (FACET_LOG_FORMAT=json)",
+    "view_component" => "components with slots are built in (rusp generate component)",
+    "lograge" => "request logs are built in (RUSP_LOG_FORMAT=json)",
     "rack-mini-profiler" => "telemetry and the live dashboard are built in",
     "bootsnap" => "not needed: the app is compiled",
     "spring" => "not needed: the app is compiled",
-    "listen" => "facet server watches and reloads by itself",
+    "listen" => "rusp server watches and reloads by itself",
     "tzinfo" => "time zones for the scheduler are built in",
-    "ffi" => "Spinel bundles the ffi gem's API (packages/ffi); Facet's own C glue uses Spinel's FFI",
-    "msgpack" => "no MessagePack in Facet; JSON and Marshal-free sessions are built in",
+    "ffi" => "Spinel bundles the ffi gem's API (packages/ffi); Rusp's own C glue uses Spinel's FFI",
+    "msgpack" => "no MessagePack in Rusp; JSON and Marshal-free sessions are built in",
     "i18n" => "i18n is built in (config/locales/*.yml, t, l)",
     "rails-i18n" => "i18n is built in (config/locales/*.yml)",
     "kamal" => "a deploy tool, not app code: keep it in the :development group (docs/deploy.md)"
@@ -167,19 +167,19 @@ module FacetCLI
   # installed gem is not put on the -I path (it would shadow Spinel's).
   GEMS_SPINEL_PROVIDED = %w[english io-console io-nonblock io-wait net-http net-smtp net-protocol monitor socket stringio strscan json time]
 
-  $facet_cli_gem_dirs = [""].first(0)
-  $facet_cli_gem_rubygems = [""].first(0)
-  $facet_cli_gem_rubygems_read = false
-  $facet_cli_gem_found = [GemFound.new("")].first(0) # the build's gems (refusals are mapped back to them)
-  $facet_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for facet build --report)
-  $facet_cli_spinel_rev = ""
-  $facet_cli_facet_print = ""
+  $rusp_cli_gem_dirs = [""].first(0)
+  $rusp_cli_gem_rubygems = [""].first(0)
+  $rusp_cli_gem_rubygems_read = false
+  $rusp_cli_gem_found = [GemFound.new("")].first(0) # the build's gems (refusals are mapped back to them)
+  $rusp_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for rusp build --report)
+  $rusp_cli_spinel_rev = ""
+  $rusp_cli_rusp_print = ""
 
   # The -I roots of the resolved gems (websockets_used?'s load graph).
   #: () -> Array[String]
   def self.gems_include_roots
     out = [""].first(0)
-    $facet_cli_gem_dirs.each do |d|
+    $rusp_cli_gem_dirs.each do |d|
       out << "-I"
       out << d
     end
@@ -192,8 +192,8 @@ module FacetCLI
   #: () -> Array[String]
   def self.gems_include_args
     out = gems_include_roots
-    out << "-c" if ENV["FACET_GEMS_PROBE"] == "1"
-    $facet_cli_spinel_extra.each { |a| out << a }
+    out << "-c" if ENV["RUSP_GEMS_PROBE"] == "1"
+    $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
 
@@ -255,8 +255,8 @@ module FacetCLI
   # The Gemfile's gem lines: `source`, `ruby`, `gem "name"`, versions,
   # `path:`, `require:`, `group:`/`groups:`, `group ... do ... end` and
   # `path "dir" do ... end` blocks. Anything else that names a gem
-  # (git:, github:, gemspec) is kept with a note: Facet does not fetch.
-  #: (String, String) -> Array[FacetCLI::GemDecl]
+  # (git:, github:, gemspec) is kept with a note: Rusp does not fetch.
+  #: (String, String) -> Array[RuspCLI::GemDecl]
   def self.gems_parse_gemfile(src, base)
     decls = [GemDecl.new("")].first(0)
     frames = [["", ""]].first(0) # [kind, value]
@@ -322,7 +322,7 @@ module FacetCLI
             d.autoreq = r
           end
         when "git", "github", "gitlab", "bitbucket", "branch", "ref", "tag", "submodules"
-          d.note = "`#{key}:` is not supported (Facet never fetches): vendor the gem under vendor/gems/#{name}-VERSION or use `path:`" if d.note.empty?
+          d.note = "`#{key}:` is not supported (Rusp never fetches): vendor the gem under vendor/gems/#{name}-VERSION or use `path:`" if d.note.empty?
         end
       end
       d.reqs = reqs.join(", ")
@@ -333,7 +333,7 @@ module FacetCLI
         when "path"
           d.path = File.join(f[1], name) if d.path.empty?
         when "git"
-          d.note = "a `git` block is not supported (Facet never fetches): vendor the gem under vendor/gems/#{name}-VERSION" if d.note.empty?
+          d.note = "a `git` block is not supported (Rusp never fetches): vendor the gem under vendor/gems/#{name}-VERSION" if d.note.empty?
         end
       end
       d.groups << "default" if d.groups.empty?
@@ -440,22 +440,22 @@ module FacetCLI
 
   # ---- where gems are --------------------------------------------------------------
 
-  # The RubyGems directories: FACET_GEM_PATH (colon-separated; set it empty
+  # The RubyGems directories: RUSP_GEM_PATH (colon-separated; set it empty
   # to use vendor/gems only), else `gem env gempath`, read once.
   #: () -> Array[String]
   def self.gems_rubygems_dirs
-    return $facet_cli_gem_rubygems if $facet_cli_gem_rubygems_read
-    $facet_cli_gem_rubygems_read = true
-    env = ENV["FACET_GEM_PATH"]
+    return $rusp_cli_gem_rubygems if $rusp_cli_gem_rubygems_read
+    $rusp_cli_gem_rubygems_read = true
+    env = ENV["RUSP_GEM_PATH"]
     raw = env.nil? ? "" : env.to_s
     if env.nil?
       lines = capture(["sh", "-c", "gem env gempath 2>/dev/null"]).split("\n").map { |l| l.strip }.reject { |l| l.empty? }
       raw = lines.last.to_s
     end
     raw.split(":").each do |d|
-      $facet_cli_gem_rubygems << d if !d.empty? && Dir.exist?(d) && !$facet_cli_gem_rubygems.include?(d)
+      $rusp_cli_gem_rubygems << d if !d.empty? && Dir.exist?(d) && !$rusp_cli_gem_rubygems.include?(d)
     end
-    $facet_cli_gem_rubygems
+    $rusp_cli_gem_rubygems
   end
 
   # A version from a gem directory without a version in its name: its
@@ -474,7 +474,7 @@ module FacetCLI
   end
 
   # Installed copies of a gem: [version, dir, origin, gemspec file]: the
-  # app's vendor/gems, then Facet's first-party gems, then RubyGems.
+  # app's vendor/gems, then Rusp's first-party gems, then RubyGems.
   #: (String, String) -> Array[Array[String]]
   def self.gems_candidates(name, root)
     out = [["", "", "", ""]].first(0)
@@ -489,10 +489,10 @@ module FacetCLI
         out << [gems_strip_platform(base[(name.length + 1)..].to_s), dir, "vendor/gems", spec]
       end
     end
-    # first-party gems: FACET_HOME/gems/<name>/, versioned with Facet itself
-    fp = File.join(FACET_HOME, "gems", name)
+    # first-party gems: RUSP_HOME/gems/<name>/, versioned with Rusp itself
+    fp = File.join(RUSP_HOME, "gems", name)
     if File.directory?(fp)
-      out << [gems_dir_version(fp), fp, "Facet", Dir.glob(File.join(fp, "*.gemspec")).first.to_s]
+      out << [gems_dir_version(fp), fp, "Rusp", Dir.glob(File.join(fp, "*.gemspec")).first.to_s]
     end
     gems_rubygems_dirs.each do |gd|
       Dir.glob(File.join(gd, "specifications", name + "-*.gemspec")).sort.each do |spec|
@@ -510,7 +510,7 @@ module FacetCLI
   # Fills require paths, runtime dependencies and C-extension facts from
   # the gemspec (RubyGems' normalized specifications/*.gemspec, or a
   # vendored gem's own .gemspec, read with regexps: nothing is evaluated).
-  #: (FacetCLI::GemFound) -> void
+  #: (RuspCLI::GemFound) -> void
   def self.gems_read_spec(g)
     src = g.spec.empty? || !File.exist?(g.spec) ? "" : File.read(g.spec)
     rp = src.match(/require_paths\s*=\s*\[([^\]]*)\]/)
@@ -552,7 +552,7 @@ module FacetCLI
   def self.gems_origin_rank(origin)
     case origin
     when "vendor/gems" then 0
-    when "Facet" then 1
+    when "Rusp" then 1
     else 2
     end
   end
@@ -569,7 +569,7 @@ module FacetCLI
   # Resolves the Gemfile's gems of the given groups ("*" = all) and their
   # runtime dependencies. Answers the gems found; problems (missing gems,
   # conflicts, unsupported options) go to `errors`, remarks to `notes`.
-  #: (String, Array[FacetCLI::GemDecl], Array[String], Array[String], Array[String]) -> Array[FacetCLI::GemFound]
+  #: (String, Array[RuspCLI::GemDecl], Array[String], Array[String], Array[String]) -> Array[RuspCLI::GemFound]
   def self.gems_resolve(root, decls, groups, errors, notes)
     found = [GemFound.new("")].first(0)
     pins = gems_lockfile(File.join(root, "Gemfile.lock"))
@@ -832,7 +832,7 @@ module FacetCLI
         arg = "" # some other `load` (a DSL's own method), not Kernel#load of a file
       end
       if !arg.empty? && next_ch != "=" && next_ch != "?" && next_ch != ")" && next_ch != "," && !gems_static_path?(arg, loop_var)
-        out << ["refused", "#{kind} of a path computed at run time: Facet refuses run-time loading (the binary holds only the files it was compiled with); require the file literally"]
+        out << ["refused", "#{kind} of a path computed at run time: Rusp refuses run-time loading (the binary holds only the files it was compiled with); require the file literally"]
       end
       if arg.match?(/\A["'](objspace|ripper|coverage|continuation|tracer)["']/)
         out << ["refused", "require of a CRuby C library Spinel does not provide"]
@@ -840,7 +840,7 @@ module FacetCLI
     end
     if (al = raw.match(/(\A|[^\w.:@$])autoload\s*\(?\s*[^,]+,\s*(.*)\z/))
       unless gems_static_path?(al[2].to_s.strip, loop_var)
-        out << ["refused", "autoload of a path computed at run time: Facet refuses run-time loading"]
+        out << ["refused", "autoload of a path computed at run time: Rusp refuses run-time loading"]
       end
     end
     if code.match?(/File\.(read|binread|readlines|foreach|open)\b.*(__dir__|__FILE__)/) || code.match?(/(__dir__|__FILE__).*File\.(read|binread|readlines|foreach|open)\b/)
@@ -850,7 +850,7 @@ module FacetCLI
   end
 
   # Scans the gems' reachable Ruby; findings go to the owning gem.
-  #: (Array[FacetCLI::GemFound], Array[String]) -> void
+  #: (Array[RuspCLI::GemFound], Array[String]) -> void
   def self.gems_scan(found, app_files)
     roots = [""].first(0)
     owners = [GemFound.new("")].first(0)
@@ -946,7 +946,7 @@ module FacetCLI
 
   # The gem's main file: require: "x" if given, else lib/<name>.rb or
   # lib/<name with - as />.rb ("" when there is none).
-  #: (FacetCLI::GemFound) -> String
+  #: (RuspCLI::GemFound) -> String
   def self.gems_entry_file(g)
     roots = g.require_paths.map { |p| File.join(g.dir, p) }
     names = [""].first(0)
@@ -963,7 +963,7 @@ module FacetCLI
 
   # The feature `require "x"` lines of the manifest load for the Gemfile's
   # own default-group gems (Bundler.require), "" when it has no entry file.
-  #: (FacetCLI::GemFound) -> String
+  #: (RuspCLI::GemFound) -> String
   def self.gems_autorequire(g)
     return "" if g.autoreq == "-" || g.wanted_by != "Gemfile"
     return g.autoreq unless g.autoreq.empty?
@@ -980,23 +980,23 @@ module FacetCLI
   # ---- reports ---------------------------------------------------------------------
 
   # Refused: a C extension or a Spinel refusal always; the source scan's
-  # refusals unless FACET_GEMS_FORCE=1 (the scan is a heuristic, Spinel's
+  # refusals unless RUSP_GEMS_FORCE=1 (the scan is a heuristic, Spinel's
   # verdict is not).
-  #: (FacetCLI::GemFound) -> bool
+  #: (RuspCLI::GemFound) -> bool
   def self.gems_blocked?(g)
     return true if !g.cext.empty? || !g.spinel.empty?
-    !g.refused.empty? && ENV["FACET_GEMS_FORCE"] != "1"
+    !g.refused.empty? && ENV["RUSP_GEMS_FORCE"] != "1"
   end
 
   # Where a copy was found, for the report.
-  #: (FacetCLI::GemFound) -> String
+  #: (RuspCLI::GemFound) -> String
   def self.gems_where(g)
-    return "facet:" + g.dir.delete_prefix(FACET_HOME + "/") if g.origin == "Facet"
+    return "rusp:" + g.dir.delete_prefix(RUSP_HOME + "/") if g.origin == "Rusp"
     g.origin == "RubyGems" ? g.dir : g.dir.delete_prefix(Dir.pwd + "/")
   end
 
   # Prints the report of a check; answers whether nothing is refused or missing.
-  #: (Array[FacetCLI::GemFound], Array[String], Array[String], bool) -> bool
+  #: (Array[RuspCLI::GemFound], Array[String], Array[String], bool) -> bool
   def self.gems_report(found, errors, notes, verbose)
     ok = errors.empty?
     found.each do |g|
@@ -1011,8 +1011,8 @@ module FacetCLI
       end
       if !g.cext.empty?
         ok = false
-        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions, and Facet loads nothing at run time."
-        say "           #{alt.empty? ? "No built-in Facet alternative." : "Built in instead: " + alt}"
+        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions, and Rusp loads nothing at run time."
+        say "           #{alt.empty? ? "No built-in Rusp alternative." : "Built in instead: " + alt}"
         next
       end
       blocked = gems_blocked?(g)
@@ -1030,21 +1030,21 @@ module FacetCLI
       if blocked && !alt.empty?
         say "           built in instead: #{alt}"
       elsif !alt.empty?
-        say "           note: Facet already does this job -- #{alt}"
+        say "           note: Rusp already does this job -- #{alt}"
       end
       limit = verbose ? 100000 : 6
       g.spinel.each_with_index do |r, k|
         say "           spinel   #{r}" if k < limit
       end
-      say "           ... #{g.spinel.length - limit} more (facet gems:check --verbose)" if g.spinel.length > limit
+      say "           ... #{g.spinel.length - limit} more (rusp gems:check --verbose)" if g.spinel.length > limit
       g.refused.each_with_index do |r, k|
         say "           refused  #{r}" if k < limit
       end
-      say "           ... #{g.refused.length - limit} more refused (facet gems:check --verbose)" if g.refused.length > limit
+      say "           ... #{g.refused.length - limit} more refused (rusp gems:check --verbose)" if g.refused.length > limit
       g.checks.each_with_index do |c, k|
         say "           check    #{c}" if k < limit
       end
-      say "           ... #{g.checks.length - limit} more to check (facet gems:check --verbose)" if g.checks.length > limit
+      say "           ... #{g.checks.length - limit} more to check (rusp gems:check --verbose)" if g.checks.length > limit
     end
     errors.each { |e| say "  #{e}" }
     notes.each { |n| say "  note     #{n}" }
@@ -1059,10 +1059,10 @@ module FacetCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
-  # The -I roots of the found gems (Facet's own lib/ too when a first-party
-  # gem is among them: `require "facet/..."` in such a gem resolves to the
+  # The -I roots of the found gems (Rusp's own lib/ too when a first-party
+  # gem is among them: `require "rusp/..."` in such a gem resolves to the
   # files the app already loads).
-  #: (Array[FacetCLI::GemFound]) -> Array[String]
+  #: (Array[RuspCLI::GemFound]) -> Array[String]
   def self.gems_roots(found)
     out = [""].first(0)
     found.each do |g|
@@ -1072,7 +1072,7 @@ module FacetCLI
         out << d if Dir.exist?(d) && !out.include?(d)
       end
     end
-    out << File.join(FACET_HOME, "lib") if found.any? { |g| g.origin == "Facet" }
+    out << File.join(RUSP_HOME, "lib") if found.any? { |g| g.origin == "Rusp" }
     out
   end
 
@@ -1080,11 +1080,11 @@ module FacetCLI
 
   #: () -> String
   def self.gems_cache_dir
-    d = ENV["FACET_CACHE_DIR"].to_s
+    d = ENV["RUSP_CACHE_DIR"].to_s
     if d.empty?
       x = ENV["XDG_CACHE_HOME"].to_s
       x = File.join(ENV["HOME"].to_s, ".cache") if x.empty?
-      d = File.join(x, "facet")
+      d = File.join(x, "rusp")
     end
     File.join(d, "gems")
   end
@@ -1100,18 +1100,18 @@ module FacetCLI
   end
 
   # What a probe's verdict depends on besides the gem: the Spinel revision
-  # and Facet's lib/ (whole-program interactions), read once.
+  # and Rusp's lib/ (whole-program interactions), read once.
   #: () -> String
   def self.gems_toolchain_print
-    if $facet_cli_facet_print.empty?
-      $facet_cli_spinel_rev = spinel_revision
-      $facet_cli_facet_print = $facet_cli_spinel_rev + "\n" + gems_fingerprint(Dir.glob(File.join(FACET_HOME, "lib/**/*.rb")).sort)
+    if $rusp_cli_rusp_print.empty?
+      $rusp_cli_spinel_rev = spinel_revision
+      $rusp_cli_rusp_print = $rusp_cli_spinel_rev + "\n" + gems_fingerprint(Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")).sort)
     end
-    $facet_cli_facet_print
+    $rusp_cli_rusp_print
   end
 
   # The probe's cache key: the gem and its dependencies (their files), the toolchain.
-  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound]) -> String
+  #: (RuspCLI::GemFound, Array[RuspCLI::GemFound]) -> String
   def self.gems_probe_key(g, found)
     s = +"probe 2\n#{g.name} #{g.version} #{g.dir}\n"
     found.each do |o|
@@ -1120,7 +1120,7 @@ module FacetCLI
       s << gems_fingerprint(o.paths)
     end
     s << gems_toolchain_print
-    g.name.gsub(/[^\w.-]/, "_") + "-" + g.version + "-" + Facet::Digest::SHA256.hexdigest(s)[0, 16]
+    g.name.gsub(/[^\w.-]/, "_") + "-" + g.version + "-" + Rusp::Digest::SHA256.hexdigest(s)[0, 16]
   end
 
   # Spinel's refusal lines in a compile's output: [file, line, message]
@@ -1143,14 +1143,14 @@ module FacetCLI
   end
 
   # Puts each refusal on the gem whose files hold it; one outside every
-  # gem (Facet's lib, Spinel's packages) goes to `blame` (the gem whose
+  # gem (Rusp's lib, Spinel's packages) goes to `blame` (the gem whose
   # probe or build it appeared in), saying where it is. Answers how many
   # refusals no gem took (blame nil).
-  #: (Array[Array[String]], Array[FacetCLI::GemFound], FacetCLI::GemFound?) -> Integer
+  #: (Array[Array[String]], Array[RuspCLI::GemFound], RuspCLI::GemFound?) -> Integer
   def self.gems_attribute(refusals, found, blame)
     loose = 0
     pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
-    lib = File.join(FACET_HOME, "lib") + "/"
+    lib = File.join(RUSP_HOME, "lib") + "/"
     refusals.each do |r|
       file = r[0].to_s
       owner = nil
@@ -1170,7 +1170,7 @@ module FacetCLI
       where = if file.empty?
                 "the compiler"
               elsif file.start_with?(lib)
-                "Facet's lib/#{file.delete_prefix(lib)}:#{r[1]}"
+                "Rusp's lib/#{file.delete_prefix(lib)}:#{r[1]}"
               elsif file.start_with?(pkgs)
                 "Spinel's packages/#{file.delete_prefix(pkgs)}:#{r[1]}"
               else
@@ -1188,7 +1188,7 @@ module FacetCLI
   end
 
   # Reads a cached probe verdict into the gem; answers whether there was one.
-  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound], String) -> bool
+  #: (RuspCLI::GemFound, Array[RuspCLI::GemFound], String) -> bool
   def self.gems_probe_cached(g, found, key)
     path = File.join(gems_cache_dir, key + ".txt")
     return false unless File.exist?(path)
@@ -1209,11 +1209,11 @@ module FacetCLI
   end
 
   # Spinel's verdict on one gem: a one-route app that requires it (the
-  # whole of Facet's lib with it, as in a real app, since a gem can make
-  # Spinel refuse a line elsewhere), compiled to C by `facet build` in a
+  # whole of Rusp's lib with it, as in a real app, since a gem can make
+  # Spinel refuse a line elsewhere), compiled to C by `rusp build` in a
   # child process (`-c`: Spinel's analysis, where every refusal is; the C
   # compiler's step is the real build's). Cached by gems_probe_key.
-  #: (FacetCLI::GemFound, Array[FacetCLI::GemFound]) -> void
+  #: (RuspCLI::GemFound, Array[RuspCLI::GemFound]) -> void
   def self.gems_probe(g, found)
     key = gems_probe_key(g, found)
     return if gems_probe_cached(g, found, key)
@@ -1225,20 +1225,20 @@ module FacetCLI
     dir = File.join(gems_cache_dir, "probe-" + key)
     mkdir_p(dir)
     app = File.join(dir, "app.rb")
-    File.write(app, "# Generated by `facet gems:check`: does Spinel compile #{g.name} #{g.version} with Facet?\n" \
-                    "require_relative #{File.join(FACET_HOME, "lib/facet").dump}\nrequire #{feature.dump}\n\n" \
-                    "class FacetGemProbeController < Facet::Controller\n  def index\n    render plain: \"ok\"\n  end\nend\n\n" \
-                    "Facet.routes do\n  root \"facet_gem_probe#index\"\nend\n\nFacet.run\n")
+    File.write(app, "# Generated by `rusp gems:check`: does Spinel compile #{g.name} #{g.version} with Rusp?\n" \
+                    "require_relative #{File.join(RUSP_HOME, "lib/rusp").dump}\nrequire #{feature.dump}\n\n" \
+                    "class RuspGemProbeController < Rusp::Controller\n  def index\n    render plain: \"ok\"\n  end\nend\n\n" \
+                    "Rusp.routes do\n  root \"rusp_gem_probe#index\"\nend\n\nRusp.run\n")
     out_c = File.join(dir, "probe.c")
     File.delete(out_c) if File.exist?(out_c)
     say "     probing  #{g.name} #{g.version} with Spinel (cached after the first time)"
-    ENV["FACET_GEMS_PROBE"] = "1"
-    ENV["FACET_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
-    ENV["FACET_WEBSOCKETS"] = "1"
-    ENV["FACET_SKIP_SPINEL_CHECK"] = "1"
-    out = capture([File.join(FACET_HOME, "bin/facet"), "build", app, "-o", out_c])
-    ENV.delete("FACET_GEMS_PROBE")
-    ENV.delete("FACET_GEMS_PROBE_DIRS")
+    ENV["RUSP_GEMS_PROBE"] = "1"
+    ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
+    ENV["RUSP_WEBSOCKETS"] = "1"
+    ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
+    out = capture([File.join(RUSP_HOME, "bin/rusp"), "build", app, "-o", out_c])
+    ENV.delete("RUSP_GEMS_PROBE")
+    ENV.delete("RUSP_GEMS_PROBE_DIRS")
     ok = File.exist?(out_c)
     File.write(File.join(dir, "probe.log"), out)
     refusals = gems_spinel_refusals(out)
@@ -1259,7 +1259,7 @@ module FacetCLI
   end
 
   # The feature that loads a gem (`require "x"`), "" when it has no entry file.
-  #: (FacetCLI::GemFound) -> String
+  #: (RuspCLI::GemFound) -> String
   def self.gems_autorequire_feature(g)
     return g.autoreq unless g.autoreq.empty? || g.autoreq == "-"
     e = gems_entry_file(g)
@@ -1273,10 +1273,10 @@ module FacetCLI
 
   # spinel_compile's run of Spinel: as system(), but when the build has
   # gems its output is read too, and a refusal in a gem's file is reported
-  # against that gem (with Facet's alternative when there is one).
+  # against that gem (with Rusp's alternative when there is one).
   #: (Array[String]) -> bool
   def self.gems_spinel_system(argv)
-    return system(*argv) if $facet_cli_gem_found.empty?
+    return system(*argv) if $rusp_cli_gem_found.empty?
     o = argv.index("-o")
     out_path = o ? argv[o + 1].to_s : ""
     buf = +""
@@ -1290,7 +1290,7 @@ module FacetCLI
     return true if !out_path.empty? && File.exist?(out_path)
     refusals = gems_spinel_refusals(buf)
     unless refusals.empty?
-      found = $facet_cli_gem_found
+      found = $rusp_cli_gem_found
       found.each { |g| g.spinel.clear }
       say ""
       say "        gems  Spinel refused the build:"
@@ -1303,13 +1303,13 @@ module FacetCLI
         say "           built in instead: #{alt}" unless alt.empty?
       end
       if loose > 0
-        say "           (#{loose} refusal#{loose == 1 ? "" : "s"} outside the gems' files: a gem can cause one in Facet's lib or a Spinel package; `facet gems:check` probes each gem alone)"
+        say "           (#{loose} refusal#{loose == 1 ? "" : "s"} outside the gems' files: a gem can cause one in Rusp's lib or a Spinel package; `rusp gems:check` probes each gem alone)"
       end
     end
     false
   end
 
-  # `facet gems:check [--verbose] [--fast]`: every group of the Gemfile;
+  # `rusp gems:check [--verbose] [--fast]`: every group of the Gemfile;
   # each Gemfile gem is probed with Spinel (cached) unless --fast. Exits 1
   # when a gem is refused or missing.
   #: (Array[String]) -> void
@@ -1340,13 +1340,13 @@ module FacetCLI
     if ok
       say fast ? "No refusals found by the source scan (--fast: Spinel was not asked; a gem passes only when Spinel compiles it)." : "All gems compile with Spinel."
     else
-      say "Facet supports a gem only if Spinel can compile it into the binary: the gems above are refused."
+      say "Rusp supports a gem only if Spinel can compile it into the binary: the gems above are refused."
       exit(1)
     end
   end
 
   # Does gem g (transitively) depend on gem d?
-  #: (Array[FacetCLI::GemFound], FacetCLI::GemFound, FacetCLI::GemFound) -> bool
+  #: (Array[RuspCLI::GemFound], RuspCLI::GemFound, RuspCLI::GemFound) -> bool
   def self.gems_depends_on?(found, g, d)
     seen = [g.name]
     i = 0
@@ -1370,14 +1370,14 @@ module FacetCLI
   # Gemfile gems' requires ($LOAD_PATH lines for the interpreter) and, when
   # telemetry wants it, build/gem_telemetry.rb.
   # mode: "app", "test", "runner". A release build takes the default and
-  # :production groups, a development build :development, `facet test` :test too.
+  # :production groups, a development build :development, `rusp test` :test too.
   #: (String, String, bool, bool) -> String
   def self.gems_prepare(root, mode, dev, compile)
-    $facet_cli_gem_dirs = [""].first(0)
-    $facet_cli_gem_found = [GemFound.new("")].first(0)
-    probe_dirs = ENV["FACET_GEMS_PROBE_DIRS"].to_s
-    if ENV["FACET_GEMS_PROBE"] == "1"
-      probe_dirs.split("\n").each { |d| $facet_cli_gem_dirs << d unless d.empty? }
+    $rusp_cli_gem_dirs = [""].first(0)
+    $rusp_cli_gem_found = [GemFound.new("")].first(0)
+    probe_dirs = ENV["RUSP_GEMS_PROBE_DIRS"].to_s
+    if ENV["RUSP_GEMS_PROBE"] == "1"
+      probe_dirs.split("\n").each { |d| $rusp_cli_gem_dirs << d unless d.empty? }
       return ""
     end
     gemfile = File.join(root, "Gemfile")
@@ -1398,10 +1398,10 @@ module FacetCLI
     if !errors.empty? || found.any? { |g| gems_blocked?(g) }
       say "        gems  the Gemfile's gems (#{groups.join(", ")}) cannot all be compiled:"
       gems_report(found, errors, notes, false)
-      die("gems refused (above): Facet supports a gem only if Spinel can compile it into the binary (`facet gems:check --verbose` for every finding)")
+      die("gems refused (above): Rusp supports a gem only if Spinel can compile it into the binary (`rusp gems:check --verbose` for every finding)")
     end
-    if ENV["FACET_GEMS_FORCE"] == "1" && found.any? { |g| !g.refused.empty? }
-      say "        gems  FACET_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands"
+    if ENV["RUSP_GEMS_FORCE"] == "1" && found.any? { |g| !g.refused.empty? }
+      say "        gems  RUSP_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands"
     end
     lines = +"# gems (Gemfile, groups: #{groups.join(", ")})\n"
     names = [""].first(0)
@@ -1409,13 +1409,13 @@ module FacetCLI
       next if g.dir.empty? && !g.bundled
       names << (g.bundled ? g.name : "#{g.name} #{g.version}")
       next if g.bundled
-      $facet_cli_gem_found << g
+      $rusp_cli_gem_found << g
       unless g.checks.empty?
-        say "     warning  #{g.name}: #{g.checks.length} construct#{g.checks.length == 1 ? "" : "s"} Spinel may not follow (facet gems:check)"
+        say "     warning  #{g.name}: #{g.checks.length} construct#{g.checks.length == 1 ? "" : "s"} Spinel may not follow (rusp gems:check)"
       end
     end
     gems_roots(found).each do |d|
-      $facet_cli_gem_dirs << d
+      $rusp_cli_gem_dirs << d
       lines << "$LOAD_PATH.unshift(#{d.dump})\n" unless compile
     end
     found.each do |g|
@@ -1427,9 +1427,9 @@ module FacetCLI
     lines
   end
 
-  # ---- facet build --report ------------------------------------------------------
+  # ---- rusp build --report ------------------------------------------------------
 
-  # `facet build [APP.rb [-o OUT]] --report`: the release build, then the
+  # `rusp build [APP.rb [-o OUT]] --report`: the release build, then the
   # size each part of the program adds. Method: Spinel's --profile build of
   # the same program (same C, -O2, not stripped: the release binary keeps
   # no local symbols) and its symbol map (C function -> Ruby file); each
@@ -1453,17 +1453,17 @@ module FacetCLI
     mkdir_p(dir)
     prof = File.join(dir, File.basename(out) + "-profile")
     say "      report  profile build (unstripped, for symbol sizes) -> #{prof}"
-    $facet_cli_spinel_extra = ["--profile"]
+    $rusp_cli_spinel_extra = ["--profile"]
     ok = spinel_compile(src, prof, false)
-    $facet_cli_spinel_extra = [""].first(0)
+    $rusp_cli_spinel_extra = [""].first(0)
     die("the profile build failed (above)") unless ok
     map = prof + ".symbols.json"
     die("Spinel wrote no symbol map (#{map})") unless File.exist?(map)
-    say gems_size_table(out, prof, map, $facet_cli_gem_found)
+    say gems_size_table(out, prof, map, $rusp_cli_gem_found)
   end
 
   # The report's table (see gems_build_report).
-  #: (String, String, String, Array[FacetCLI::GemFound]) -> String
+  #: (String, String, String, Array[RuspCLI::GemFound]) -> String
   def self.gems_size_table(out, prof, map, found)
     files = {} # C symbol -> Ruby file
     prefixes = {} # "sp_Presenter_" -> a Ruby file of that class
@@ -1482,7 +1482,7 @@ module FacetCLI
     groups = [""].first(0)
     sizes = [0].first(0)
     pkgs = File.join(File.dirname(SPINEL), "packages") + "/"
-    lib = File.join(FACET_HOME, "lib") + "/"
+    lib = File.join(RUSP_HOME, "lib") + "/"
     total = 0
     syms.each_with_index do |sy, k|
       nxt = syms[k + 1]
@@ -1494,10 +1494,10 @@ module FacetCLI
       if file.empty? && name.start_with?("sp_")
         prefixes.each { |pre, f| file = f if file.empty? && name.start_with?(pre) }
       end
-      group = "C with no Ruby file: Spinel's runtime, glue, Facet's C, SQLite"
+      group = "C with no Ruby file: Spinel's runtime, glue, Rusp's C, SQLite"
       unless file.empty?
         group = "app"
-        group = "Facet (lib/)" if file.start_with?(lib)
+        group = "Rusp (lib/)" if file.start_with?(lib)
         group = "Spinel packages (" + file.delete_prefix(pkgs).split("/").first.to_s + ")" if file.start_with?(pkgs)
         best = 0
         found.each do |g|
@@ -1545,11 +1545,11 @@ module FacetCLI
   # ---- telemetry: time per gem -----------------------------------------------------
 
   # Is per-gem time compiled in? `gems true|false` in config/telemetry.rb,
-  # else FACET_GEM_TELEMETRY=1/0, else when the build has telemetry on
+  # else RUSP_GEM_TELEMETRY=1/0, else when the build has telemetry on
   # (a development build, or `enabled`, `dashboard` or `prometheus true`).
   #: (String, bool) -> bool
   def self.gems_telemetry_wanted?(mode, dev)
-    e = ENV["FACET_GEM_TELEMETRY"].to_s
+    e = ENV["RUSP_GEM_TELEMETRY"].to_s
     cfg = File.exist?("config/telemetry.rb") ? telemetry_config[0] : { "gems" => "" }
     return cfg["gems"] == "true" if cfg["gems"].to_s != ""
     return e == "1" unless e.empty?
@@ -1567,7 +1567,7 @@ module FacetCLI
   # (to_s, ==, each, ...), operators, setters, and signatures this reader
   # cannot copy safely (a default naming a constant, `...`, several lines).
   # Answers the manifest line ("" when nothing is instrumented).
-  #: (String, Array[FacetCLI::GemFound], String, bool) -> String
+  #: (String, Array[RuspCLI::GemFound], String, bool) -> String
   def self.gems_telemetry(root, found, mode, dev)
     return "" unless gems_telemetry_wanted?(mode, dev)
     roots = gems_roots(found)
@@ -1594,11 +1594,11 @@ module FacetCLI
         sigs = cls[3].to_s.split("\n").reject { |x| x.empty? }
         next if sigs.empty?
         k += 1
-        mod = "FacetGemTm#{k}"
+        mod = "RuspGemTm#{k}"
         code << "module #{mod}\n"
         sigs.each do |sig|
-          code << "  def #{sig}\n    facet_gem_t__ = Facet::GemTelemetry.enter(#{gi})\n    begin\n      super\n" \
-                  "    ensure\n      Facet::GemTelemetry.leave(#{gi}, facet_gem_t__)\n    end\n  end\n\n"
+          code << "  def #{sig}\n    rusp_gem_t__ = Rusp::GemTelemetry.enter(#{gi})\n    begin\n      super\n" \
+                  "    ensure\n      Rusp::GemTelemetry.leave(#{gi}, rusp_gem_t__)\n    end\n  end\n\n"
         end
         code << "end\n"
         if cls[2] == "i"
@@ -1609,10 +1609,10 @@ module FacetCLI
       end
     end
     return "" if k == 0
-    head = +"# Generated by `facet build` (cli/gems.rb): time per gem for telemetry. Do not edit.\n"
-    head << "require_relative #{File.join(FACET_HOME, "lib/facet").dump}\n" # (a single-file app loads it after its gems)
-    head << "require_relative #{File.join(FACET_HOME, "lib/facet/telemetry/gems").dump}\n"
-    head << "Facet::GemTelemetry.setup([#{names.map { |n| n.dump }.join(", ")}])\n\n"
+    head = +"# Generated by `rusp build` (cli/gems.rb): time per gem for telemetry. Do not edit.\n"
+    head << "require_relative #{File.join(RUSP_HOME, "lib/rusp").dump}\n" # (a single-file app loads it after its gems)
+    head << "require_relative #{File.join(RUSP_HOME, "lib/rusp/telemetry/gems").dump}\n"
+    head << "Rusp::GemTelemetry.setup([#{names.map { |n| n.dump }.join(", ")}])\n\n"
     mkdir_p(File.join(root, "build"))
     path = File.join(root, "build", "gem_telemetry.rb")
     File.write(path, head + code)

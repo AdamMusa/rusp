@@ -1,5 +1,5 @@
-# `facet server`, `facet runner`, the db tasks (FACET_ENV=development).
-Facet.configure do |config|
+# `rusp server`, `rusp runner`, the db tasks (RUSP_ENV=development).
+Rusp.configure do |config|
   config.log_requests = true
   config.show_exceptions = true
 end

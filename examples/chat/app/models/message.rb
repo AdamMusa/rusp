@@ -14,6 +14,6 @@ class Message < ApplicationRecord
   # Every new message, however it was created, reaches the room's
   # WebSocket subscribers on every worker.
   def broadcast_created
-    Facet.broadcast("chat:#{room}", { "type" => "message", "message" => as_json })
+    Rusp.broadcast("chat:#{room}", { "type" => "message", "message" => as_json })
   end
 end

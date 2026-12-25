@@ -1,6 +1,6 @@
 require "test_helper"
 
-class FactoryTest < Facet::TestCase
+class FactoryTest < Rusp::TestCase
   def test_build_create_and_lists
     n = build(:note)
     assert n.new_record?

@@ -1,11 +1,11 @@
-# Black-box tests of `facet generate authentication`: a fresh app made by
-# `facet new` + the generator (plus one page behind require_confirmed_email),
+# Black-box tests of `rusp generate authentication`: a fresh app made by
+# `rusp new` + the generator (plus one page behind require_confirmed_email),
 # built and driven over HTTP: sign up, email confirmation, remember me,
 # password reset, two-factor sign-in (TOTP codes computed here with
 # OpenSSL, recovery codes, replay refused), "Sign in with GitHub"
-# (`facet generate oauth github`, against a fake provider in this process
+# (`rusp generate oauth github`, against a fake provider in this process
 # that checks the PKCE verifier), and the generated app's own tests
-# (`facet test`).
+# (`rusp test`).
 #
 #   ruby test/auth_feature_test.rb
 require "minitest/autorun"
@@ -22,23 +22,23 @@ require "base64"
 require "digest"
 
 ROOT = File.expand_path("..", __dir__)
-FACET = File.join(ROOT, "bin/facet")
+RUSP = File.join(ROOT, "bin/rusp")
 WORK = File.join(ROOT, "build/auth_feature")
 APP = File.join(WORK, "authapp")
 
-unless File.exist?(FACET)
+unless File.exist?(RUSP)
   ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-  abort "could not build bin/facet" unless ok
+  abort "could not build bin/rusp" unless ok
 end
 FileUtils.rm_rf(APP)
 FileUtils.mkdir_p(WORK)
-abort "facet new failed" unless system(FACET, "new", "authapp", chdir: WORK, out: File::NULL)
-abort "generate authentication failed" unless system(FACET, "generate", "authentication", chdir: APP, out: File::NULL)
-abort "generate oauth failed" unless system(FACET, "generate", "oauth", "github", chdir: APP, out: File::NULL)
+abort "rusp new failed" unless system(RUSP, "new", "authapp", chdir: WORK, out: File::NULL)
+abort "generate authentication failed" unless system(RUSP, "generate", "authentication", chdir: APP, out: File::NULL)
+abort "generate oauth failed" unless system(RUSP, "generate", "oauth", "github", chdir: APP, out: File::NULL)
 # The GitHub preset, pointed at the fake provider below.
 File.write(File.join(APP, "config/app.rb"), File.read(File.join(APP, "config/app.rb")) + <<~'RUBY')
   fake = ENV["FAKE_OAUTH"].to_s
-  Facet::OAuth.provider :github, client_id: "cid", client_secret: "csecret",
+  Rusp::OAuth.provider :github, client_id: "cid", client_secret: "csecret",
                                  authorize_url: fake + "/login/oauth/authorize", token_url: fake + "/login/oauth/access_token",
                                  userinfo_url: fake + "/user", emails_url: fake + "/user/emails"
 RUBY
@@ -53,14 +53,14 @@ FileUtils.mkdir_p(File.join(APP, "app/views/dashboard"))
 File.write(File.join(APP, "app/views/dashboard/show.html.erb"), "<h1>Dashboard of <%= current_user.email %></h1>\n")
 File.write(File.join(APP, "app/views/pages/home.html.erb"),
            "<h1>Welcome to Authapp</h1>\n<% if authenticated? %><p>Signed in as <%= current_user.email %></p><% else %><p>Guest</p><% end %>\n")
-routes = File.read(File.join(APP, "config/routes.rb")).sub("Facet.routes do\n", "Facet.routes do\n  get \"/dashboard\", to: \"dashboard#show\"\n")
+routes = File.read(File.join(APP, "config/routes.rb")).sub("Rusp.routes do\n", "Rusp.routes do\n  get \"/dashboard\", to: \"dashboard#show\"\n")
 File.write(File.join(APP, "config/routes.rb"), routes)
-abort "facet build failed" unless system(FACET, "build", chdir: APP, out: File.join(WORK, "build.log"), err: File.join(WORK, "build.log"))
+abort "rusp build failed" unless system(RUSP, "build", chdir: APP, out: File.join(WORK, "build.log"), err: File.join(WORK, "build.log"))
 BIN = File.join(APP, "bin/authapp")
 
-PORT = (ENV["FACET_TEST_PORT"] || (8560 + rand(30))).to_i
+PORT = (ENV["RUSP_TEST_PORT"] || (8560 + rand(30))).to_i
 FAKE_PORT = PORT + 1
-DIR = Dir.mktmpdir("facet-auth")
+DIR = Dir.mktmpdir("rusp-auth")
 LOG = File.join(DIR, "server.log")
 
 # A fake OAuth provider (GitHub's endpoints): codes are registered by the
@@ -123,9 +123,9 @@ module FakeOAuth
   end
 end
 
-MASTER = Process.spawn({ "PORT" => PORT.to_s, "FACET_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "auth.sqlite3"),
-                         "FACET_MAIL_DELIVERY" => "file", "FACET_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
-                         "FAKE_OAUTH" => "http://127.0.0.1:#{FAKE_PORT}", "FACET_TRUST_PROXY" => "1" },
+MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "auth.sqlite3"),
+                         "RUSP_MAIL_DELIVERY" => "file", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
+                         "FAKE_OAUTH" => "http://127.0.0.1:#{FAKE_PORT}", "RUSP_TRUST_PROXY" => "1" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(15) do
   begin
@@ -348,7 +348,7 @@ class AuthFeatureTest < Minitest::Test
     assert_match "<svg", page, "a QR code"
     secret = page[%r{<code id="otp-secret">([A-Z2-7]+)</code>}, 1]
     refute_nil secret
-    assert_match "otpauth://totp/Facet:#{email.sub("@", "%40")}?secret=#{secret}", page.gsub("&amp;", "&")
+    assert_match "otpauth://totp/Rusp:#{email.sub("@", "%40")}?secret=#{secret}", page.gsub("&amp;", "&")
     r = b.form("/two_factor", "/two_factor", "code" => "000000")
     assert_equal "302", r.code, "a wrong first code does not turn it on"
     code = totp(secret)
@@ -557,7 +557,7 @@ class AuthFeatureTest < Minitest::Test
   end
 
   def test_generated_app_tests_pass
-    out = IO.popen([FACET, "test"], chdir: APP, err: [:child, :out], &:read)
+    out = IO.popen([RUSP, "test"], chdir: APP, err: [:child, :out], &:read)
     assert $?.success?, out
     assert_match(/0 failures, 0 errors/, out)
   end

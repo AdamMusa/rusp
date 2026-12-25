@@ -3,7 +3,7 @@ import { Link, usePage } from "@inertiajs/react"
 export default function Layout({ children }) {
   const page = usePage()
   const { appName, auth } = page.props
-  const flash = page.flash // Facet sends notice/alert as the page's flash (Inertia 3)
+  const flash = page.flash // Rusp sends notice/alert as the page's flash (Inertia 3)
   return (
     <div className="shell">
       <nav>

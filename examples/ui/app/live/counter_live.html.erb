@@ -1,8 +1,8 @@
 <div class="counter">
-  <button facet-click="dec">−</button>
+  <button rusp-click="dec">−</button>
   <output id="count"><%= @count %></output>
-  <button facet-click="inc">+</button>
-  <button facet-click="inc" facet-value-by="10">+10</button>
-  <button facet-click="reset">reset</button>
+  <button rusp-click="inc">+</button>
+  <button rusp-click="inc" rusp-value-by="10">+10</button>
+  <button rusp-click="reset">reset</button>
   <small><%= t("live.connected_for", count: @ticks) %></small>
 </div>

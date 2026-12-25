@@ -1,9 +1,9 @@
 # Views, frontend and mail
 
-Facet's view layer follows Action View (templates, partials, helpers,
+Rusp's view layer follows Action View (templates, partials, helpers,
 forms), Blade (components with slots), Hotwire (Turbo Streams and Frames)
 and Phoenix LiveView (server-rendered reactive components over a
-WebSocket). Everything is compiled ahead of time: `facet build` turns
+WebSocket). Everything is compiled ahead of time: `rusp build` turns
 templates into Ruby methods and writes every name-based lookup (templates,
 partials, live classes, event handlers, mail previews, translations) as
 plain generated code, so the app never looks a method up by a computed name
@@ -95,7 +95,7 @@ variables and see every helper:
 
 ```ruby
 # app/components/card_component.rb
-class CardComponent < Facet::Component
+class CardComponent < Rusp::Component
   def initialize(title:, tone: "info")
     @title = title
     @tone = tone
@@ -126,7 +126,7 @@ partial in another.
 ```
 
 The key also includes the template and line of the block and the locale.
-Fragments live in `Facet.cache`, one per worker process.
+Fragments live in `Rusp.cache`, one per worker process.
 
 ## Helpers
 
@@ -137,9 +137,9 @@ Fragments live in `Facet.cache`, one per worker process.
 | Records & URLs | `dom_id(record, prefix)`, `dom_class`, `url_for(record / [parent, child] / string)`, `current_page?(path)`, `link_to` (also with a block), `button_to`, `mail_to(email, name, subject:, body:, cc:)`, named route helpers |
 | Text | `truncate`, `excerpt(text, phrase, radius:)`, `highlight(text, phrases, highlighter:)`, `simple_format`, `pluralize`, `cycle(...)`/`reset_cycle`, `strip_tags`, `sanitize(html, tags:, attributes:)` (allowlist; drops scripts, event handlers, `javascript:` URLs), `auto_link` |
 | Tags | `tag.div("x", class: ["a", {"b" => cond}], data: {turbo_frame: "_top"}, hidden: false)`, `<%= tag.section(id: "x") do %>...<% end %>`, `tag(:br)`, `content_tag` (also with a block), `class_names` / `token_list`, `button_tag` |
-| Assets | `stylesheet_link_tag "app"`, `javascript_include_tag "app", type: "module"`, `image_tag "logo.svg", alt:, size: "32x32"`, `asset_path`, `facet_javascript_tag`, `turbo_include_tag` |
+| Assets | `stylesheet_link_tag "app"`, `javascript_include_tag "app", type: "module"`, `image_tag "logo.svg", alt:, size: "32x32"`, `asset_path`, `rusp_javascript_tag`, `turbo_include_tag` |
 | Forms | `form_with model:, url:, scope:, method:, multipart: true, class:, id:, data:`; `model: [@post, @comment]` posts to the nested path |
-| Pagination | `paginate(collection, param: "page", window: 2)` for anything with `current_page` and `total_pages` (`Facet::PageInfo.new(current_page:, total_pages:)` is one); other query parameters are kept; labels from `views.pagination.*` |
+| Pagination | `paginate(collection, param: "page", window: 2)` for anything with `current_page` and `total_pages` (`Rusp::PageInfo.new(current_page:, total_pages:)` is one); other query parameters are kept; labels from `views.pagination.*` |
 
 ### Form builder
 
@@ -174,7 +174,7 @@ end
 ```
 
 ```erb
-<%= stylesheet_link_tag "facet-rich-text" %><%= javascript_include_tag "facet-rich-text" %>
+<%= stylesheet_link_tag "rusp-rich-text" %><%= javascript_include_tag "rusp-rich-text" %>
 <%= f.rich_text_area :content, placeholder: "Write something" %>
 <%= rich_text @article.content %>
 ```
@@ -186,7 +186,7 @@ assignment (Rails' `sanitize` defaults: no scripts, event handlers or
 `rich_text(html)` sanitizes again on the way out and marks it safe.
 `rich_text_area` is a toolbar (bold, italic, heading, lists, quote, code,
 link, undo) over a contenteditable area that keeps the form's field in
-step (`facet-rich-text.js`, a few dozen lines, embedded only when a view
+step (`rusp-rich-text.js`, a few dozen lines, embedded only when a view
 uses it); without JavaScript it is a textarea of the HTML. Not built in:
 Trix's attachments inside the text (attach files to the record instead)
 and its editing features beyond those buttons.
@@ -215,7 +215,7 @@ t("welcome_html", name: user_input)   # *_html keys are safe; their values are e
 l(post.created_at, format: :long)     # time.formats / date.formats, localized %B %b %A %a %p
 number_to_currency(9.5)               # number.currency.format.* of the locale
 
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   before_action :set_locale
   private
   def set_locale
@@ -223,28 +223,28 @@ class ApplicationController < Facet::Controller
   end
 end
 
-Facet.with_locale(:fr) { UserMailer.welcome(u).deliver_now }   # a block (jobs, mail)
+Rusp.with_locale(:fr) { UserMailer.welcome(u).deliver_now }   # a block (jobs, mail)
 I18n.t / I18n.l / I18n.locale / I18n.default_locale = "fr"      # Rails-style entry points
 ```
 
 Lookup falls back from `pt-BR` to `pt`, then to the default locale, then
-to Facet's built-in English (formats, `distance_in_words`, number units).
+to Rusp's built-in English (formats, `distance_in_words`, number units).
 A plural key resolves in the first locale that has it, so a French count
 never picks English's `zero` form. A missing key renders as
 `<span class="translation_missing" title="translation missing: fr.x">X</span>`
 in views and `"translation missing: fr.x"` elsewhere.
 
-`facet build` flattens the YAML into one `"fr.inbox.one" => "..."` table
+`rusp build` flattens the YAML into one `"fr.inbox.one" => "..."` table
 compiled into the binary (`build/locales.rb`); YAML is never parsed at run
-time (Spinel's bundled YAML runs inside the `facet` CLI).
+time (Spinel's bundled YAML runs inside the `rusp` CLI).
 
 ## Hotwire: Turbo Streams and Frames
 
-The vendored Turbo 8 (MIT, 37signals; `lib/facet/assets/turbo.min.js`,
+The vendored Turbo 8 (MIT, 37signals; `lib/rusp/assets/turbo.min.js`,
 license alongside) is embedded when a view calls `turbo_include_tag`.
-Without Turbo, `facet_javascript_tag` (Facet's own client) applies
+Without Turbo, `rusp_javascript_tag` (Rusp's own client) applies
 `<turbo-stream>` elements, subscribes `<turbo-cable-stream-source>`, and
-submits forms marked `data-facet-stream` with `fetch`.
+submits forms marked `data-rusp-stream` with `fetch`.
 
 ```ruby
 class MessagesController < ApplicationController
@@ -271,7 +271,7 @@ end
 means its `dom_id`, a record as content renders its partial. Responses are
 `text/vnd.turbo-stream.html; charset=utf-8`.
 
-Broadcasting over Facet's Action Cable (needs `cable "/cable"` in the routes):
+Broadcasting over Rusp's Action Cable (needs `cable "/cable"` in the routes):
 
 ```erb
 <%= turbo_stream_from "messages" %>     <%# <turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name=...> %>
@@ -279,7 +279,7 @@ Broadcasting over Facet's Action Cable (needs `cable "/cable"` in the routes):
 
 ```ruby
 class Message < ApplicationRecord
-  include Facet::Broadcasts
+  include Rusp::Broadcasts
   after_create :announce
   after_destroy :retract
 
@@ -294,7 +294,7 @@ class Message < ApplicationRecord
   end
 end
 
-Facet::Turbo.broadcast_update_to("room", @room, target: "count", html: "3")   # from anywhere
+Rusp::Turbo.broadcast_update_to("room", @room, target: "count", html: "3")   # from anywhere
 ```
 
 Stream names are signed with `SECRET_KEY_BASE`; `Turbo::StreamsChannel`
@@ -303,7 +303,7 @@ rejects anything else. Broadcasts reach every worker process.
 renders `<turbo-frame>`.
 
 **`render turbo_stream:`** — the Rails spelling needs one branch in
-`Facet::Controller#render` (lib/facet/controller/controller.rb, outside this work):
+`Rusp::Controller#render` (lib/rusp/controller/controller.rb, outside this work):
 
 ```ruby
 # in render's signature: turbo_stream: nil
@@ -319,15 +319,15 @@ Until then use `render_turbo_stream`, which does the same.
 
 ```ruby
 # app/live/counter_live.rb
-class CounterLive < Facet::Live
+class CounterLive < Rusp::Live
   every 1000, :tick                  # the client sends `tick` every second
 
-  def mount(params)                  # Facet::Params (String values)
+  def mount(params)                  # Rusp::Params (String values)
     @count = params[:start].to_i
-    subscribe("counter")             # receive Facet::Live.broadcast("counter", ...)
+    subscribe("counter")             # receive Rusp::Live.broadcast("counter", ...)
   end
 
-  def inc(params)                    # public methods are events: facet-click="inc"
+  def inc(params)                    # public methods are events: rusp-click="inc"
     @count += (params[:by] || 1).to_i
   end
 
@@ -335,10 +335,10 @@ class CounterLive < Facet::Live
 
   def handle_event(name, params)     # any other event name
     @count = 0 if name == "reset"
-    push_event("reset", { "count" => 0 })   # CustomEvent "facet:reset" on the root
+    push_event("reset", { "count" => 0 })   # CustomEvent "rusp:reset" on the root
   end
 
-  def handle_info(message)           # from Facet::Live.broadcast
+  def handle_info(message)           # from Rusp::Live.broadcast
     @count += message[:by].to_i
   end
 end
@@ -346,23 +346,23 @@ end
 
 ```erb
 <%# app/live/counter_live.html.erb (or app/views/live/counter_live.html.erb) %>
-<button facet-click="inc" facet-value-by="10">+10</button> <output><%= @count %></output>
+<button rusp-click="inc" rusp-value-by="10">+10</button> <output><%= @count %></output>
 
-<%# any page; the layout needs facet_javascript_tag, the routes `cable "/cable"` %>
+<%# any page; the layout needs rusp_javascript_tag, the routes `cable "/cable"` %>
 <%= live_render CounterLive, id: "counter", params: { start: 10 } %>
 ```
 
-Client attributes: `facet-click="event"`, `facet-submit="event"` (on a form:
-its fields are the params), `facet-change="event"` (on an input or a form;
-text inputs debounce 150 ms, `facet-debounce="ms"` to change),
-`facet-value-<name>="..."` (extra params), `facet-ignore` (the client never
+Client attributes: `rusp-click="event"`, `rusp-submit="event"` (on a form:
+its fields are the params), `rusp-change="event"` (on an input or a form;
+text inputs debounce 150 ms, `rusp-debounce="ms"` to change),
+`rusp-value-<name>="..."` (extra params), `rusp-ignore` (the client never
 patches this element).
 
 How it runs:
 
 1. `live_render` mounts the component, renders it into the page, and
    signs the class name, mount params and DOM id into a token.
-2. `facet.js` subscribes to `Facet::LiveChannel` with the token over the
+2. `rusp.js` subscribes to `Rusp::LiveChannel` with the token over the
    Action Cable WebSocket. The worker holding the socket mounts the
    component again (`connected?` is now true) and keeps it in memory for
    the life of the socket.
@@ -371,15 +371,15 @@ How it runs:
    (`history.pushState`), `push_navigate(to:)` and `push_event`.
 4. The client morphs the HTML into the DOM: unchanged nodes stay, a
    focused input keeps its value and caret.
-5. `Facet::Live.broadcast(topic, hash)` reaches every subscribed component
+5. `Rusp::Live.broadcast(topic, hash)` reaches every subscribed component
    in every worker: the client receives it and hands it back to its own
    component's `handle_info`, so the state change happens in the worker
    that owns the component.
 
-`facet build` lists each class's public methods (`events :inc, :tick`)
-and writes `facet_dispatch` as a `case` over the event names (methods
+`rusp build` lists each class's public methods (`events :inc, :tick`)
+and writes `rusp_dispatch` as a `case` over the event names (methods
 without parameters are called without them), plus the registry of live
-classes (`Facet.live_build`). Event names the class does not list go to
+classes (`Rusp.live_build`). Event names the class does not list go to
 `handle_event`; nothing is ever sent by a computed name.
 
 Limits: state lives in one worker's memory per socket and is rebuilt from
@@ -391,7 +391,7 @@ split; `every` timers run in the browser; `push_patch` does not call a
 ## Mail
 
 ```ruby
-class UserMailer < Facet::Mailer
+class UserMailer < Rusp::Mailer
   default from: "hello@example.com", reply_to: "support@example.com"
 
   def welcome(user)
@@ -408,20 +408,20 @@ UserMailer.welcome(user).deliver_now      # or deliver_later
 rendered (multipart/alternative); `layouts/mailer.html.erb` and
 `layouts/mailer.text.erb` wrap them when present (`layout "other"` in the
 mailer to change). Mail views see every helper; `*_url` helpers use
-`Facet::Mailer.default_url_host = "example.com"` (or `FACET_MAIL_HOST` /
-`FACET_HOST`). Attachments make the message multipart/mixed; non-ASCII
+`Rusp::Mailer.default_url_host = "example.com"` (or `RUSP_MAIL_HOST` /
+`RUSP_HOST`). Attachments make the message multipart/mixed; non-ASCII
 subjects are RFC 2047-encoded. `mail(body:)` / `mail(html:)` still work
 without templates; `UserMailer.new.welcome(u)` needs `template: "welcome"`
 for templates (the class-level `UserMailer.welcome` the build generates
 tells `mail` its action name).
 
-Previews: in development (`FACET_ENV=development`) or with
-`FACET_MAIL_PREVIEWS=1`, `/facet/mailers` lists every method of
+Previews: in development (`RUSP_ENV=development`) or with
+`RUSP_MAIL_PREVIEWS=1`, `/rusp/mailers` lists every method of
 `app/mailers/previews/*_preview.rb` and shows each message's headers, HTML
 (`?part=html`), text (`?part=text`) and source (`?part=raw`).
 
 ```ruby
-class UserMailerPreview < Facet::MailerPreview
+class UserMailerPreview < Rusp::MailerPreview
   def welcome
     UserMailer.welcome(User.new(name: "Ada", email: "ada@example.com"))
   end
@@ -432,12 +432,12 @@ end
 
 ```ruby
 # config/app.rb
-Facet.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
-Facet.mailbox_routing("billing@example.com", to: :billing)
-Facet.mailbox_routing(:all, to: :catch_all)
+Rusp.mailbox_routing(/\Asupport@/i, to: :support)      # SupportMailbox
+Rusp.mailbox_routing("billing@example.com", to: :billing)
+Rusp.mailbox_routing(:all, to: :catch_all)
 
 # app/mailboxes/support_mailbox.rb
-class SupportMailbox < Facet::Mailbox
+class SupportMailbox < Rusp::Mailbox
   def process
     bounce_with "empty" if mail.text_body.strip.empty?
     Ticket.create!(subject: mail.subject, from: mail.from.first, body: mail.text_body)
@@ -448,18 +448,18 @@ end
 
 Mail arrives through the relay ingress, as Rails' `relay` does: your MTA
 (Postfix's pipe, Exim, a provider's forwarding) POSTs the raw message
-(`Content-Type: message/rfc822`) to `/facet/mailbox/relay` with HTTP
-Basic `actionmailbox` / `FACET_MAILBOX_PASSWORD`. The message is stored
-in `facet_inbound_emails` (with its Message-ID and a status) and routed
+(`Content-Type: message/rfc822`) to `/rusp/mailbox/relay` with HTTP
+Basic `actionmailbox` / `RUSP_MAILBOX_PASSWORD`. The message is stored
+in `rusp_inbound_emails` (with its Message-ID and a status) and routed
 in the job runner (queue `mailboxes`): the first route matching a To, Cc,
 Delivered-To or X-Original-To address wins. Statuses: `pending`,
 `processing`, `delivered`, `bounced` (no route, or `bounce_with`),
 `failed` (the mailbox raised; the job is retried). `mail` is a
-`Facet::InboundMail`: `subject`, `from`/`to`/`cc`/`recipients`,
+`Rusp::InboundMail`: `subject`, `from`/`to`/`cc`/`recipients`,
 `message_id`, `text_body`, `html_body`, `attachments`, `mail["header"]`.
 The parser handles folded headers, nested multipart, base64 and
 quoted-printable, RFC 2047 encoded words and RFC 2231 filenames, UTF-8 and
-ISO-8859-1. `Facet::InboundEmail.receive(raw)` feeds one from code. The
+ISO-8859-1. `Rusp::InboundEmail.receive(raw)` feeds one from code. The
 provider-specific ingresses (Mailgun, Postmark, SendGrid JSON) are not
 built in: point their raw-MIME forwarding at the relay.
 
@@ -470,7 +470,7 @@ a fingerprinted name (`/app.css` and `/app-1f2e3d4c5b6a7980.css`, 16 hex
 digits of SHA-256). The tag helpers emit the fingerprinted URL, served
 with `Cache-Control: public, max-age=31536000, immutable`; the plain name
 keeps working with a one-hour cache. HTML files, `robots.txt` and
-`favicon.ico` are not fingerprinted. `facet.js` (and the vendored Turbo)
+`favicon.ico` are not fingerprinted. `rusp.js` (and the vendored Turbo)
 are embedded only when the app uses them.
 
 ### JavaScript: import maps
@@ -482,7 +482,7 @@ lives.
 ```ruby
 # config/importmap.rb
 pin "application"                                    # app/javascript/application.js
-pin "@hotwired/turbo", to: "turbo.min.js"            # vendor/javascript/, or Facet's own Turbo 8
+pin "@hotwired/turbo", to: "turbo.min.js"            # vendor/javascript/, or Rusp's own Turbo 8
 pin "chart", to: "https://cdn.jsdelivr.net/npm/chart.js@4/+esm", preload: false
 pin_all_from "app/javascript/controllers", under: "controllers"
 ```
@@ -498,7 +498,7 @@ import "@hotwired/turbo"
 import { greet } from "controllers/hello"   // app/javascript/controllers/hello.js
 ```
 
-`facet build` reads config/importmap.rb, embeds every file under
+`rusp build` reads config/importmap.rb, embeds every file under
 `app/javascript/` and `vendor/javascript/` at `/assets/<path>` (and its
 fingerprinted name), and writes the map with the fingerprinted URLs, so a
 deploy invalidates exactly the modules that changed. The helper writes
@@ -507,7 +507,7 @@ deploy invalidates exactly the modules that changed. The helper writes
 "application"</script>`; with a nonce-based Content-Security-Policy all
 three carry the response's nonce. `pin_all_from` names modules by their
 path under the directory (`controllers/hello`; an `index.js` takes the
-directory's name). A pin that names a file Facet cannot find stops the
+directory's name). A pin that names a file Rusp cannot find stops the
 build. Pins to URLs go into the map as they are; vendoring a package is
 copying its ES module build into `vendor/javascript/`.
 
@@ -516,18 +516,18 @@ components. For those, use a Vite frontend (next section).
 
 ## JavaScript frameworks
 
-React, Vue, Svelte, Solid and the rest work with Facet in three ways. In
+React, Vue, Svelte, Solid and the rest work with Rusp in three ways. In
 none of them does production carry Node, `node_modules` or a `dist/`
 folder: the server gets one binary.
 
 | | Import maps | Vite build | Inertia (on a Vite build) |
 |---|---|---|---|
-| What it is | ES modules served as they are, Rails 8's default | a frontend built once by `facet build` and embedded | React/Vue/Svelte pages rendered by Facet controllers |
+| What it is | ES modules served as they are, Rails 8's default | a frontend built once by `rusp build` and embedded | React/Vue/Svelte pages rendered by Rusp controllers |
 | JSX, TypeScript, `.vue`, `.svelte` | no | yes | yes |
 | Node or Bun needed | never | on the build machine only | on the build machine only |
 | Routing | the server | the client (`spa "/app"`) or the server | the server (`config/routes.rb`) |
 | Data | HTML (and Turbo) | a JSON API (`render json:`) | props from the controller, no API to write |
-| Sessions, auth, CSRF, validation | Facet | Facet, through the API | Facet, as for HTML pages |
+| Sessions, auth, CSRF, validation | Rusp | Rusp, through the API | Rusp, as for HTML pages |
 | Good for | sprinkles of JavaScript, Hotwire | an existing SPA, a separate frontend team | a Rails or Laravel team that wants React or Vue pages |
 
 ### A Vite frontend
@@ -541,13 +541,13 @@ frontend/                       (or app/frontend/, or the app root)
   src/inertia.jsx               an entry a layout loads with vite_javascript_tag
 ```
 
-`facet build` finds the first of `frontend/`, `app/frontend/` and the
+`rusp build` finds the first of `frontend/`, `app/frontend/` and the
 app root that has a `package.json` with a Vite config (or a `"build"`
 script), and then:
 
 1. runs `vite build` once with the JavaScript runtime of the build
    machine: the one the lockfile names (`bun.lock` -> Bun; otherwise Node,
-   for npm, pnpm and yarn projects; `FACET_JS_RUNTIME=bun|node` decides).
+   for npm, pnpm and yarn projects; `RUSP_JS_RUNTIME=bun|node` decides).
    It runs your own `vite.config` with three settings added: `base:
    "/vite/"` (unless your config sets another base), `build.manifest`, and
    an output directory under `build/frontend/`. The sources' timestamps are
@@ -561,7 +561,7 @@ script), and then:
 3. turns Vite's manifest into tables (`build/vite.rb`) for the helpers
    below, and its digest into Inertia's asset version.
 
-Facet never installs packages. Without `node_modules` the build stops
+Rusp never installs packages. Without `node_modules` the build stops
 with the command to run (`(cd frontend && npm ci)`); the binary it then
 builds needs none of them.
 
@@ -576,7 +576,7 @@ In a layout (the names are vite_rails's):
 </head>
 ```
 
-| Helper | Production | Development (`facet server`) |
+| Helper | Production | Development (`rusp server`) |
 |---|---|---|
 | `vite_javascript_tag "name", ...` (also `vite_typescript_tag`) | `<script type="module">` for the hashed file, `<link rel="modulepreload">` for every chunk it imports, `<link rel="stylesheet">` for every CSS file of the entry and those chunks (`skip_preload_tags:`, `skip_style_tags:`) | `<script type="module">` for the source on the dev server |
 | `vite_stylesheet_tag "name"` | the hashed CSS file | the source on the dev server |
@@ -591,7 +591,7 @@ URLs. An entry the build does not have renders as an HTML comment saying
 so.
 
 Frontends without Vite: a `package.json` whose `"build"` script writes
-`dist/` (or `build/`, or the directory in `"facet": { "outDir": "..." }`)
+`dist/` (or `build/`, or the directory in `"rusp": { "outDir": "..." }`)
 is built with its package manager (`npm run build`, `bun run build`, ...)
 and embedded at `/` the same way (gzip copies, `index.html` not cached);
 there is no manifest, so the helpers do not apply.
@@ -599,11 +599,11 @@ there is no manifest, so the helpers do not apply.
 ### Single-page apps: `spa "/app"`
 
 ```ruby
-Facet.routes do
+Rusp.routes do
   namespace :api do
     resources :todos
   end
-  spa "/app"          # or Facet.spa "/app" in config/app.rb; spa "/" for every path
+  spa "/app"          # or Rusp.spa "/app" in config/app.rb; spa "/" for every path
 end
 ```
 
@@ -620,11 +620,11 @@ works and the client's router takes over. Routes and assets always win;
 [Inertia](https://inertiajs.com) lets a controller pick a page component
 and its props; the official client adapters (`@inertiajs/react`,
 `@inertiajs/vue3`, `@inertiajs/svelte`) render it. Routing, sessions,
-authentication, authorization, validation and redirects stay in Facet;
+authentication, authorization, validation and redirects stay in Rusp;
 there is no API to write. This is inertia-rails's server API:
 
 ```ruby
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   protect_from_forgery
   inertia_share appName: "Shop"                 # props every page gets
   inertia_share do                              # computed per request, in the controller
@@ -665,20 +665,20 @@ createInertiaApp({
 })
 ```
 
-What Facet implements of [the protocol](https://inertiajs.com/the-protocol):
+What Rusp implements of [the protocol](https://inertiajs.com/the-protocol):
 
-* **First visit:** the layout (`application`, or `Facet.inertia layout:
+* **First visit:** the layout (`application`, or `Rusp.inertia layout:
   "inertia"`, or `render inertia: ..., layout: "x"`) around `<script
   data-page="app" type="application/json">` (what the 3.x adapters read)
-  and `<div id="app" data-page="...">` (what 1.x and 2.x read). `Facet.inertia
+  and `<div id="app" data-page="...">` (what 1.x and 2.x read). `Rusp.inertia
   initial_page: :script` (or `:attribute`) writes only one; `root: "app"`
   renames the element.
 * **Client visits** (`X-Inertia: true`): the page object as JSON
   (`component`, `props`, `url`, `version`, `flash`, `encryptHistory`,
   `clearHistory`), with `X-Inertia: true` and `Vary: X-Inertia`.
-* **Asset version:** the digest of the build's manifest (`Facet.inertia
-  version: "..."` or `FACET_INERTIA_VERSION` to choose one; `"dev"` under
-  `facet server`). A `GET` client visit with another `X-Inertia-Version`
+* **Asset version:** the digest of the build's manifest (`Rusp.inertia
+  version: "..."` or `RUSP_INERTIA_VERSION` to choose one; `"dev"` under
+  `rusp server`). A `GET` client visit with another `X-Inertia-Version`
   gets **409** with `X-Inertia-Location`, before routing, and the client
   reloads the page with the new assets.
 * **Partial reloads:** `X-Inertia-Partial-Component` (the same component)
@@ -706,53 +706,53 @@ What Facet implements of [the protocol](https://inertiajs.com/the-protocol):
   `protect_from_forgery` accepts that header beside `X-CSRF-Token`.
 
 `render inertia:` is compiled to `render_inertia` (which you may call
-directly) and an `inertia_share do` block to a method, by `facet build`;
-props go out through Facet's JSON encoder (records through their
+directly) and an `inertia_share do` block to a method, by `rusp build`;
+props go out through Rusp's JSON encoder (records through their
 `to_json`). Not implemented: server-side rendering (it would need Node
 beside the binary), deferred and merge props, history encryption (sent as
 `false`).
 
-### Development: `facet server`
+### Development: `rusp server`
 
-`facet server` starts the frontend's dev server beside the app: Vite with
-your config plus Facet's (port 5173, or `FACET_VITE_PORT`; `base`;
+`rusp server` starts the frontend's dev server beside the app: Vite with
+your config plus Rusp's (port 5173, or `RUSP_VITE_PORT`; `base`;
 `server.origin`, so CSS `url()`s and imports resolve to it; CORS for the
 app's origin), in a process group of its own, restarted if it exits, and
-sets `FACET_VITE_DEV_SERVER=http://localhost:5173` for the app. The
+sets `RUSP_VITE_DEV_SERVER=http://localhost:5173` for the app. The
 helpers then point at the dev server: `vite_client_tag` loads Vite's HMR
 client, edits to components hot-reload in place (with
 `@vitejs/plugin-react` and `vite_react_refresh_tag`, keeping React state),
 and a single-page app's `index.html` is served with its script tags
 pointing at the dev server. Ruby edits reload the app as before. Ctrl-C
-(or `kill -INT`/`-TERM` of `facet server`) stops the app and the dev
+(or `kill -INT`/`-TERM` of `rusp server`) stops the app and the dev
 server's whole process group (Vite and its esbuild workers), then exits.
 A frontend without a Vite config gets its `"dev"` script run the same
-way. `FACET_VITE=0` starts no dev server: development builds then run `vite
+way. `RUSP_VITE=0` starts no dev server: development builds then run `vite
 build` and embed its output, as a release build does.
 
 The example app `examples/spa` has all of it: Inertia pages (login with
 validation errors, a dashboard with lazy and optional props, deletes),
 a JSON API, a single-page app under `/app` with client-side routes, and
 `test/frontend_feature_test.rb` drives its binary from an empty directory,
-and `facet server`'s dev loop.
+and `rusp server`'s dev loop.
 
 ```sh
 (cd examples/spa/frontend && npm ci)   # once, on the build machine
 cd examples/spa
-facet server                           # http://localhost:3000, Vite on :5173
-facet build                            # bin/spa: the whole app, frontend included
+rusp server                           # http://localhost:3000, Vite on :5173
+rusp build                            # bin/spa: the whole app, frontend included
 scp bin/spa server:                    # nothing else to copy
 ```
 
 ## Under Spinel
 
 * Templates are methods (`__v_posts_index`, `__p_posts_post(__o, post, locals)`,
-  `__l_application`); `build/views.rb` also defines `facet_view`,
-  `facet_partial` and `facet_layout` as `case` statements over template
+  `__l_application`); `build/views.rb` also defines `rusp_view`,
+  `rusp_partial` and `rusp_layout` as `case` statements over template
   names, which the renderer, mailers and Turbo use.
 * Inside templates the compiler rewrites `render` to `view_render`,
-  `yield :x` to `facet_yield(:x)`, `t(".x")` to the full key, `tag(:br)`
-  to `facet_tag_legacy(:br)`, and block helpers (`render ... do`,
+  `yield :x` to `rusp_yield(:x)`, `t(".x")` to the full key, `tag(:br)`
+  to `rusp_tag_legacy(:br)`, and block helpers (`render ... do`,
   `content_for`, `cache`, `slot`, `turbo_frame_tag`, `link_to`,
   `content_tag`, `tag.x`, `f.fields_for`) receive the output buffer and
   capture their block from it.
@@ -760,5 +760,5 @@ scp bin/spa server:                    # nothing else to copy
   points and the preview registry are generated code (`build/locales.rb`,
   `build/live.rb`, `build/mailers.rb`). The channel registry
   (`build/channels.rb`, a `case` over class names) lists
-  `Facet::LiveChannel` and `Turbo::StreamsChannel` only for apps that have
+  `Rusp::LiveChannel` and `Turbo::StreamsChannel` only for apps that have
   live classes / use `turbo_stream_from` or `broadcast_*_to`.

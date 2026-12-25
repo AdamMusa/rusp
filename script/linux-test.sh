@@ -1,27 +1,27 @@
 #!/bin/sh
-# Builds Facet with Spinel and runs test/run_all.sh on Linux (epoll), inside
+# Builds Rusp with Spinel and runs test/run_all.sh on Linux (epoll), inside
 # a Colima VM, from macOS. Nothing is built in this checkout: the source is
 # synced to the VM's own disk and built there.
 #
 #   script/linux-test.sh
 #
 # Environment:
-#   FACET_COLIMA_PROFILE  Colima profile to use            (default facet-linux)
+#   RUSP_COLIMA_PROFILE  Colima profile to use            (default rusp-linux)
 #   SPINEL_SRC            host Spinel git checkout to clone (default $HOME/spinel-src-dl/spinel)
-#   FACET_TEST_PORT       base port for the suites          (default 8550)
-#   FACET_VM_SPINEL_DIR   Spinel build dir inside the VM    (default ~/spinel, VM home)
-#   FACET_VM_DIR          Facet copy inside the VM          (default ~/facet, VM home)
+#   RUSP_TEST_PORT       base port for the suites          (default 8550)
+#   RUSP_VM_SPINEL_DIR   Spinel build dir inside the VM    (default ~/spinel, VM home)
+#   RUSP_VM_DIR          Rusp copy inside the VM          (default ~/rusp, VM home)
 #
 # The Spinel revision is the SHA in SPINEL_VERSION at the repository root.
 # Exits with run_all.sh's status.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PROFILE="${FACET_COLIMA_PROFILE:-facet-linux}"
+PROFILE="${RUSP_COLIMA_PROFILE:-rusp-linux}"
 SPINEL_SRC="${SPINEL_SRC:-$HOME/spinel-src-dl/spinel}"
-PORT="${FACET_TEST_PORT:-8550}"
-VM_SPINEL="${FACET_VM_SPINEL_DIR:-}"
-VM_FACET="${FACET_VM_DIR:-}"
+PORT="${RUSP_TEST_PORT:-8550}"
+VM_SPINEL="${RUSP_VM_SPINEL_DIR:-}"
+VM_RUSP="${RUSP_VM_DIR:-}"
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'linux-test: %s\n' "$*" >&2; exit 1; }
@@ -50,10 +50,10 @@ STATUS_FILE="$ROOT/tmp/linux-test.status"
 rm -f "$STATUS_FILE"
 START=$(date +%s)
 
-"$COLIMA" ssh -p "$PROFILE" -- bash -s -- "$ROOT" "$SPINEL_SRC" "$REV" "$PORT" "$STATUS_FILE" "$VM_SPINEL" "$VM_FACET" <<'VM' || true
+"$COLIMA" ssh -p "$PROFILE" -- bash -s -- "$ROOT" "$SPINEL_SRC" "$REV" "$PORT" "$STATUS_FILE" "$VM_SPINEL" "$VM_RUSP" <<'VM' || true
 set -eu
 ROOT="$1"; SPINEL_SRC="$2"; REV="$3"; PORT="$4"; STATUS_FILE="$5"
-SP="${6:-$HOME/spinel}"; FD="${7:-$HOME/facet}"
+SP="${6:-$HOME/spinel}"; FD="${7:-$HOME/rusp}"
 say() { printf '==> [vm] %s\n' "$*"; }
 secs() { echo $(( $(date +%s) - $1 ))s; }
 
@@ -73,7 +73,7 @@ if [ ! -d "$SP/.git" ]; then
   git -c safe.directory='*' clone -q "$SPINEL_SRC" "$SP"
 fi
 cd "$SP"
-if [ "$(cat .facet-built-rev 2>/dev/null)" = "$REV" ] && [ -x bin/spinel ]; then
+if [ "$(cat .rusp-built-rev 2>/dev/null)" = "$REV" ] && [ -x bin/spinel ]; then
   say "Spinel $REV already built"
 else
   git -c safe.directory='*' cat-file -e "$REV^{commit}" 2>/dev/null ||
@@ -91,12 +91,12 @@ else
   fi
   say "building Spinel $REV"
   t=$(date +%s)
-  make -j"$(nproc)" > build-facet.log 2>&1 || { tail -40 build-facet.log; echo 1 > "$STATUS_FILE"; exit 1; }
-  echo "$REV" > .facet-built-rev
+  make -j"$(nproc)" > build-rusp.log 2>&1 || { tail -40 build-rusp.log; echo 1 > "$STATUS_FILE"; exit 1; }
+  echo "$REV" > .rusp-built-rev
   say "Spinel built in $(secs $t)"
 fi
 
-# (d) Facet, synced without build outputs; the VM keeps its own.
+# (d) Rusp, synced without build outputs; the VM keeps its own.
 say "syncing $ROOT -> $FD"
 mkdir -p "$FD"
 rsync -a --delete \
@@ -107,9 +107,9 @@ rsync -a --delete \
 cd "$FD"
 t=$(date +%s)
 SPINEL="$SP/spinel" cli/build.sh || { echo 1 > "$STATUS_FILE"; exit 1; }
-say "running test/run_all.sh (FACET_TEST_PORT=$PORT)"
+say "running test/run_all.sh (RUSP_TEST_PORT=$PORT)"
 set +e
-FACET_TEST_PORT="$PORT" SPINEL="$SP/spinel" test/run_all.sh
+RUSP_TEST_PORT="$PORT" SPINEL="$SP/spinel" test/run_all.sh
 st=$?
 set -e
 say "run_all.sh exited $st after $(secs $t)"

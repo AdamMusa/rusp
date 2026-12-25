@@ -1,5 +1,5 @@
 // A plain single-page app with client-side routes (/app, /app/todos,
-// /app/about): Facet serves index.html for any of them (`spa "/app"` in
+// /app/about): Rusp serves index.html for any of them (`spa "/app"` in
 // config/routes.rb) and the JSON API under /api.
 import { StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"

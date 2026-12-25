@@ -1,4 +1,4 @@
-# A C-extension gem (named like the real one): refused, with Facet's alternative.
+# A C-extension gem (named like the real one): refused, with Rusp's alternative.
 Gem::Specification.new do |spec|
   spec.name = "bcrypt"
   spec.version = "3.9.9"
