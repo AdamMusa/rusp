@@ -5,12 +5,14 @@
 #     which serves new connections meanwhile;
 #   * a forked worker stops once idle (RUSP_WORKER_IDLE_S) and the server
 #     keeps answering;
-#   * an explicit RUSP_WORKERS keeps that many running.
+#   * an explicit RUSP_WORKERS keeps that many running, and so does the
+#     default (one per core): on-demand workers are opt-in.
 #   RUSP_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
 require "timeout"
 require "tmpdir"
+require "etc"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/ops")
@@ -96,6 +98,19 @@ class OnDemandTest < Minitest::Test
       assert_match(/on-demand: worker 1 idle for \d+s; stopping/, File.read(log))
       10.times { assert_equal "200", get(port, "/ops/pid")[0] }
       refute_match(/exited \(/, File.read(log), "nothing crashed")
+    ensure
+      stop(pid)
+    end
+  end
+
+  # The default is a fixed pool: one worker per core from boot, none
+  # retiring when idle (on-demand workers are opt-in, RUSP_MIN_WORKERS).
+  def test_default_forks_every_worker_at_boot
+    port = BASE + 2
+    pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1")
+    begin
+      sleep 2
+      assert_equal Etc.nprocessors, workers(pid, log).size
     ensure
       stop(pid)
     end

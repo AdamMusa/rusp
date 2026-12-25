@@ -22,7 +22,10 @@ module Rusp
       "rusp.mailer.deliver",     # 14 duration (ms); subject
       "rusp.cache.hit",          # 15 meta: key
       "rusp.cache.miss",         # 16 meta: key
-      "rusp.render"              # 17 duration (ms); template
+      "rusp.render",             # 17 duration (ms); template
+      "rusp.supervisor.exit",    # 18 uptime (ms), restarts; child, group, reason, action (restart, held, exited)
+      "rusp.supervisor.group_failed", # 19 restarts, within (s), cooldown (s); group, reason
+      "rusp.supervisor.group_retry"   # 20 held; group, reason
     ]
     FIRST_APP_EVENT = 32
     MAX_EVENTS = 128

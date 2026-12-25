@@ -578,6 +578,165 @@ other changes). The likely cause is the block's captured locals; a hook
 there should keep its block in a method the common path never enters,
 and be checked with the allocation counter.
 
+## Part 6: the tail, the default pool, templates into scratch (2026-12-24, round 4 follow-up)
+
+All numbers here are interleaved A/B runs under the bench lock, three
+rounds, every run a freshly started server (load average 14-24 from other
+agents' work: single req/s samples move 20-30% between rounds, CPU and
+instructions per request much less). C is not in these cells.
+
+### Where page p1's tail comes from
+
+Page p1 at 64 connections: Rusp's p50 is 0.35-0.42 ms against Rust's
+0.95-1.0 ms at a higher rate, but its p99 is 12-21 ms against 2.7-4.8 ms.
+Eliminated one at a time (`RUSP_WORKERS=8` throughout):
+
+| p99, page p1 64 | round 1 | round 2 | round 3 |
+|---|--:|--:|--:|
+| elastic controller on (default) | 13.9 ms | 14.0 ms | 12.3 ms |
+| `RUSP_ELASTIC=0` (no probes, no moves, kernel accept) | 16.6 ms | 18.6 ms | 13.7 ms |
+| `RUSP_ELASTIC_ACTIVE=8` (all active, no probes) | 14.3 ms | 15.3 ms | 11.5 ms |
+| Rust | 3.3 ms | 3.4 ms | 2.9 ms |
+
+So not the probes, not connection moves, not accept balance; not the
+fork-all moment either (every worker is forked at boot with
+`RUSP_WORKERS=8`), and backpressure does not act at one request in
+flight. Not GC: `SPINEL_GC_STATS=1` gave 0.03-0.06 ms per collection.
+
+A build that timed every pass of the event loop (from kevent's return to
+the next wait; wall clock and the thread's CPU clock) showed it: each
+worker had 10-23 passes a second longer than 5 ms, and those passes used
+0.3-0.8 ms of CPU each; the longest were 63-155 ms of wall clock with
+under 1 ms of CPU. Over a second a worker spent ~950 ms in passes and
+~310 ms of it on a core: it was runnable and waiting for one. The
+machine was running other agents' work (load average 15-22 on 8 cores);
+a descheduled worker holds its 8 connections until it runs again. Rust
+holds no connection to a thread: tokio's other workers take the ready
+tasks of one that lost its core. Fewer workers, fewer runnable
+processes: p99 9.3 / 5.6 / 6.3 ms with `RUSP_WORKERS=4` (at 53-57k req/s
+against 57-67k with eight; Rust 52-61k at 3.0 / 4.8 / 2.8 ms).
+
+The fix this needs is work stealing between processes (a stalled
+worker's idle connections served by another), which per-process
+ownership of descriptors does not allow today: every worker would have
+to hold a duplicate of every connection, with ownership in shared memory
+and `shutdown()` on close. Not done in this round.
+
+### The default worker pool
+
+The rule: on-demand workers stay the default only if each cell's first
+run is within 5% of `RUSP_WORKERS=8`. On-demand (the 20 µs first step)
+against `RUSP_WORKERS=8`, per round:
+
+| cell | round 1 | round 2 | round 3 |
+|---|--:|--:|--:|
+| page p1, 64 | -1% | +5% | +1% |
+| page p1, 1,024 | 0% | +4% | +5% |
+| page JSON p16, 1,024 | **-30%** (p99 1.28 s vs 0.25 s) | **-14%** (1.44 s vs 0.26 s) | -3% |
+| CRUD show, 64 | +15% | +4% | +45% |
+| CRUD show, 1,024 | +4% | **-24%** | -2% |
+| CRUD index, 64 | **-6%** | -1% | +3% |
+| CRUD index, 1,024 | +8% | +4% | **-18%** |
+
+It fails, so with `RUSP_MIN_WORKERS` unset every worker is forked at
+boot; the elastic controller still decides how many accept, and
+`RUSP_MIN_WORKERS=1` brings on-demand workers back (an idle server then
+costs one worker instead of one per core, ~3 MB of RSS each). The page
+JSON cell's tail at 1,024 pipelined connections came from the same
+place: forked under the first burst, the new workers start with none of
+the 1,024 connections, which arrived on worker 0. With the pool forked at
+boot that cell's p99 was 0.19-0.26 s in 11 of 12 runs (1.06 s in one)
+against Rust's 0.47-0.75 s, p50 87-99 ms against 180-280 ms. (Batches
+that hit the load generator's 5 s deadline count as errors, not in the
+percentiles: in the single runs of Part 5, 2,184 for Rust and 306 for
+Rusp.)
+
+The 20 µs first step (straight from one active worker to all of them
+when a unit of work costs 20 µs of loop time or more) against 40 µs,
+on-demand: CRUD show at 64 connections 106.4k / 112.6k / 105.2k against
+114.7k / 86.3k / 105.5k req/s, at 99.4k against 101.2k instructions per
+request: no measurable difference at this noise; kept.
+
+### Templates into the loop's scratch buffers
+
+`SPINEL_GC_STATS=1` on the page app: ~1,000 collections a second per
+worker, 4% of the wall clock, with 0.4 MB live. A rendered template and
+its layout went into two new Strings grown by doubling, ~130 KB of
+garbage per page. The view now writes into a second scratch buffer of the
+event loop and the layout into the one `render json:` uses
+(`Request#rusp_view_scratch`, `Response#rusp_scratch_body`); the body
+is copied into the output buffer before the next request, and
+`Response#body` still gives anything that reads it first a String of its
+own. `RUSP_WORKERS=8`, medians of three rounds:
+
+| | page p1, 64 | page p1, 1,024 | page JSON p16, 1,024 | GC |
+|---|--:|--:|--:|--:|
+| before, instructions/req | 374,639 | 375,512 | 351,157 | ~1,000/s, 4.0% |
+| after | **360,479** (-3.8%) | **359,880** (-4.2%) | **346,399** (-1.4%) | ~200/s, 1.4% |
+| Rust | 461,136 | 488,056 | 426,785 | |
+
+### CRUD show
+
+Per request (m31 medians) Rusp uses about what Rust does: 20.7 µs of
+CPU and 99,400 instructions against Rust's 20.2 µs and 90,600, and
+served 106k req/s against Rust's 97k in that run. A one-loop profile
+(16 connections, `sample`) puts most of the busy time in the kernel:
+`sendto` 42%, `read` 22%, and `fcntl` 8.5% -- SQLite's WAL read locks
+(`unixShmSystemLock` from `walTryBeginRead` and `pager_unlock`), two per
+statement, and the show runs two statements (`Article.find`, then the
+author for `include:`) where Rust's single JOIN runs one. Rusp's own
+code is the remaining ~28%. Per request it allocates 25 objects: 6 on
+the HTTP side (the read chunk, `Request`, the controller, `Response`,
+`Params`, the route-parameter table) and 2-3 in routing, the rest in the
+record layer (two record lists, the two records and their seven column
+Strings, the `include:` option Hashes and Array).
+
+### WebSocket echo: the +3% was noise
+
+aced79f (`ws0`), the parking-era build (`ws3`) and this tree (`ws6`),
+interleaved with Bun as first written, three rounds, instructions per
+message (medians):
+
+| | echo | fan-out 100 | fan-out 1,000 |
+|---|--:|--:|--:|
+| aced79f | 53,575 | 7,377 | 6,836 |
+| parking era | 53,714 | 7,601 | 6,936 |
+| this tree | 53,847 (+0.5%) | 7,366 | 6,922 |
+| Bun | 52,642 | 7,402 | 6,718 |
+
+Nothing on the WebSocket path changed between aced79f and this tree
+(`readable` returns before the new backpressure line for WebSockets, and
+streams only touch HTTP connections); the earlier +3% came from one
+noisy round.
+
+### Broadcasts after the response, without a setjmp per request
+
+The Campfire merge made `EventLoop#process` hold broadcasts until the
+response is sent: `$rusp_defer_broadcasts = RUSP_WEBSOCKETS; begin
+@app.call; ensure ... false end`. In the generated C that `ensure` is a
+`setjmp`, an exception-stack push and `sp_unwind_pause`/`restore` on every
+request, in apps without WebSockets too (the flag was set to the
+constant). The flag is now set and cleared around the call only when
+`RUSP_WEBSOCKETS`, with no `ensure`: `App#call` never raises (errors
+become responses), and anything that escapes reaches `serve_forever`'s
+per-pass `rescue`, which clears it. Counter build of hello with WebSockets
+compiled in, `/json` x16 on one connection, 8 alternating runs: 4.07
+objects and 1.00 buffers per request before and after (the `ensure`
+allocated nothing); instructions per request 14,260 -> 13,460 (medians;
+the spread of a run is +-1,500, so this is within the counter's noise).
+
+### `render json:` that continues on the next line
+
+`rusp build` rewrites a one-line `render json: x` into
+`rusp_render_json(x)`. It now leaves the line alone when the argument
+goes on: the next line that is not blank or a comment starts with `.` or
+`&.`, the expression ends in an operator, a backslash or a comma, or it
+opens a heredoc. Before, `render json: [3, 1, 2]` followed by `.sort`
+compiled and applied `.sort` to render's return value, and a trailing
+`+` or `\` became a syntax error at build time. `examples/blog`'s
+`JsonFormsController` has each form; `test/integration_test.rb` checks
+the responses and that only the plain form is rewritten.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine

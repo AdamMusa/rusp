@@ -21,7 +21,9 @@
 $rusp_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
 $rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrations, 2 without (Rusp.run)
 $rusp_db_setup_failed = false
+$rusp_db_step = 0 # the supervision tree's database boot step: 1 with migrations, 2 without (Rusp.run)
 $rusp_retired = false # this worker is exiting for being idle (Config#min_workers)
+$rusp_exit_status = 0 # why this worker exits, when it is to be replaced (Memory::CRASH_STATUS ...)
 $rusp_on_demand = false # workers past Config#min_workers start under load and stop when idle
 
 module Rusp
@@ -42,7 +44,7 @@ module Rusp
       /* macOS: once a process has read its time zone, a forked child cannot
          keep it -- every localtime/strftime there (Spinel calls tzset first)
          re-reads and parses the zone file: 100-220 us a call instead of ~1 us
-         (a Campfire worker spent 40% of its CPU posting messages there). A
+         (a worker posting chat messages spent 40% of its CPU there). A
          zone given as a POSIX rule ("EST5EDT,M3.2.0,M11.1.0", "UTC0") needs no
          file, so the zone the process would use is set as the rule its TZif
          file ends with -- the same offsets for today's rules; only times
@@ -134,6 +136,15 @@ module Rusp
     # ...and worker 0, when the database setup it does before serving
     # failed: the supervisor stops the server (Rusp.run exits with 1).
     DB_SETUP_STATUS = 78
+    # ...and a worker whose event loop crashed (an exception escaped it,
+    # Rusp.crash!): the supervisor forks a fresh one (a crash: it counts in
+    # the web group's restart intensity).
+    CRASH_STATUS = 70
+    # ...and one retired for its error budget (RUSP_WORKER_ERROR_BUDGET:
+    # assumed poisoned); replaced at once, not counted as a crash.
+    POISONED_STATUS = 71
+    # ...and one past its hard memory cap (RUSP_WORKER_MAX_MB), busy or not.
+    MEMCAP_STATUS = 72
 
     # Load (permille of a core, elastic.rb) of an accepting worker past
     # which the supervisor keeps a spare worker started (on-demand workers).

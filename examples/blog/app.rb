@@ -282,6 +282,48 @@ class CrashController < ApplicationController
   end
 end
 
+# `render json:` whose argument goes on past its line. `rusp build`
+# rewrites a one-line `render json: x` into a call without render's keyword
+# handling; each form below must reach render whole (test/integration_test.rb).
+class JsonFormsController < ApplicationController
+  def chain
+    render json: [3, 1, 2]
+      .sort
+  end
+
+  def safe
+    @rows = [{ n: 7 }, { n: 8 }]
+    render json: @rows
+      # (a comment between the lines still continues the call)
+      &.first
+  end
+
+  def operator
+    render json: [1] +
+      [2]
+  end
+
+  def backslash
+    render json: { n: 1 } \
+      .merge(m: 2)
+  end
+
+  def comma
+    render json: { made: true },
+      status: :created
+  end
+
+  def heredoc
+    render json: <<~JSON
+      {"from": "heredoc"}
+    JSON
+  end
+
+  def plain
+    render json: { plain: true }
+  end
+end
+
 # ---- routes ------------------------------------------------------------------
 
 Rusp.routes do
@@ -302,6 +344,13 @@ Rusp.routes do
   end
 
   get "/boom", to: "crash#boom"
+  get "/json_forms/chain", to: "json_forms#chain"
+  get "/json_forms/safe", to: "json_forms#safe"
+  get "/json_forms/operator", to: "json_forms#operator"
+  get "/json_forms/backslash", to: "json_forms#backslash"
+  get "/json_forms/comma", to: "json_forms#comma"
+  get "/json_forms/heredoc", to: "json_forms#heredoc"
+  get "/json_forms/plain", to: "json_forms#plain"
   get "/around", to: "around#show"
   get "/signed/link/:id", to: "signed#link"
   get "/signed/:id", to: "signed#show"
