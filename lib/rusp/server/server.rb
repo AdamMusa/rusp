@@ -959,9 +959,15 @@ module Rusp
     def write_blocked(c, nobufs)
       return if c.write_wait
       c.write_wait = true
-      if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.held
-        c.held = true # (on a WebSocket: listed in @ws_waiting)
-        @ws_waiting.push(c)
+      if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
+        # Waiting from now: the write timeout and the stalled test count
+        # from here (or from its last progress, ws_flush), not from the last
+        # time the client sent anything.
+        c.last_ms = @pass_ms
+        unless c.held
+          c.held = true # (on a WebSocket: listed in @ws_waiting)
+          @ws_waiting.push(c)
+        end
       end
       # (A refused registration is retried from the tick, like ENOBUFS.)
       @nobufs.push(c) if nobufs || Native.rusp_watch(@pfd, c.fd, 1) < 0
@@ -1724,12 +1730,16 @@ module Rusp
     # (more than WS_BACKLOG bytes waiting to be written, until they are
     # back under a quarter of it), or another worker's (its flag in the
     # hub, Rusp::Hub). Reads, and requests that broadcast nothing, are not
-    # held; nothing is dropped. A socket that has written nothing for a
-    # second does not count (a stalled client is the sweep's to cut off,
-    # not a reason to hold everyone).
+    # held; nothing is dropped. At most WS_BACKLOG_PER_SOCKET of one
+    # socket's queue counts, and a socket that has taken nothing for
+    # WS_STALLED_MS counts no more: a dead client is the sweep's to cut
+    # off (WS_MAX_QUEUE, the write timeout), not a reason to hold everyone
+    # for long. (A slow client can go seconds without taking a byte: the
+    # kernel holds ~150 KB in its send buffer and the client's receive
+    # queue several hundred more, all of which it reads first.)
     WS_BACKLOG = (ENV["RUSP_WS_BACKLOG_KB"] || "4096").to_i * 1024
-    WS_BACKLOG_PER_SOCKET = 256 * 1024 # at most this much of one socket's queue counts
-    WS_STALLED_MS = 1000
+    WS_BACKLOG_PER_SOCKET = 256 * 1024
+    WS_STALLED_MS = 10_000
 
     # Holds `c`'s answer and this request's broadcasts if subscribers are
     # behind (or answers are held already: they keep their order).
