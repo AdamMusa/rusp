@@ -121,6 +121,12 @@ module Rusp
   PUBLIC_FILE_HEADERS = { "" => "" }
   PUBLIC_FILE_HEADERS.clear
 
+  # The class config/application.rb's Application inherits (its settings
+  # object, config and configure, is rusp/support/configuration, compiled
+  # in only for apps whose config files set something).
+  class Application
+  end
+
   # `bin/<app> config` (rusp/support/configuration, loaded by apps with
   # config files, redefines it with every setting and its source).
   def self.print_configuration
