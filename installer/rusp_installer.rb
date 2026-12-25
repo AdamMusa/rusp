@@ -216,3 +216,96 @@ module RuspInstaller
     nil
   end
 end
+
+module RuspInstaller
+  # ---- other versions (rusp upgrade) ---------------------------------------------
+  #
+  # A version's toolchain.json is trusted when it came inside that version's
+  # gem (RubyGems installed it), when this machine verified and cached it
+  # before (~/.cache/rusp/<version>/toolchain.json), or when it is fetched
+  # from the release as toolchain-<version>.json with a detached Ed25519
+  # signature (toolchain-<version>.json.sig) made by a key the trusted
+  # toolchain in use lists under "signing_keys". A verified toolchain's own
+  # keys are trusted for the next step, so keys can be rotated: the release
+  # signed by the old key introduces the new one.
+
+  # Where a version's files are published (RUSP_TOOLCHAIN_URL may hold
+  # {version}; without it, every version is in the same directory).
+  def self.release_base(version)
+    base = ENV["RUSP_TOOLCHAIN_URL"].to_s
+    return base.gsub("{version}", version).chomp("/") unless base.empty?
+    version == "latest" ? "https://github.com/AdamMusa/rusp/releases/latest/download" : "https://github.com/AdamMusa/rusp/releases/download/v#{version}"
+  end
+
+  # A small file over https:// or file:// (at most 1 MB).
+  def self.read_url(url)
+    case url
+    when %r{\Afile://}
+      path = URI(url).path
+      raise Error, "#{url}: not found" unless File.file?(path)
+      File.binread(path, 1 << 20)
+    when %r{\Ahttps://}
+      Dir.mktmpdir("rusp-fetch") do |dir|
+        out = File.join(dir, "f")
+        download(URI(url), out, 0)
+        raise Error, "#{url}: larger than 1 MB" if File.size(out) > (1 << 20)
+        File.binread(out)
+      end
+    else
+      raise Error, "refusing #{url}: only https:// (or file://) is used"
+    end
+  rescue SystemCallError, IOError, SocketError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout => e
+    raise Error, "#{url}: #{e.message}"
+  end
+
+  def self.signed?(data, sig_b64, keys)
+    return false unless defined?(OpenSSL)
+    require "base64"
+    sig = Base64.decode64(sig_b64.to_s)
+    keys.any? do |pem|
+      OpenSSL::PKey.read(pem).verify(nil, sig, data)
+    rescue OpenSSL::PKey::PKeyError
+      false
+    end
+  end
+
+  # The newest published version ("" if it cannot be told): latest.json of
+  # the latest release, {"version": "x.y.z"}. Only a pointer: what it names
+  # is verified like any other version.
+  def self.latest_version
+    JSON.parse(read_url("#{release_base("latest")}/latest.json"))["version"].to_s
+  rescue Error, JSON::ParserError
+    ""
+  end
+
+  # [text, how] of a version's toolchain.json, from the release, verified
+  # against keys; raises Error when it cannot be trusted.
+  def self.fetch_toolchain(version, keys)
+    base = release_base(version)
+    text = read_url("#{base}/toolchain-#{version}.json")
+    sig = read_url("#{base}/toolchain-#{version}.json.sig")
+    raise Error, "toolchain-#{version}.json: no signing key is trusted here" if keys.empty?
+    unless signed?(text, sig, keys)
+      raise Error, "toolchain-#{version}.json: its signature does not verify with the keys this Rusp trusts; refusing it"
+    end
+    data = JSON.parse(text)
+    raise Error, "toolchain-#{version}.json is for #{data["version"].inspect}" unless data["version"] == version
+    [text, "signed release file, verified"]
+  rescue JSON::ParserError => e
+    raise Error, "toolchain-#{version}.json: #{e.message}"
+  end
+
+  # CHANGELOG.md sections strictly after `from` up to and including `to`
+  # (versions ascending), as [version, text].
+  def self.changelog(path, from, to)
+    return [] unless File.exist?(path)
+    lo, hi = [Gem::Version.new(from), Gem::Version.new(to)].sort
+    sections = File.read(path).split(/^(?=## )/).filter_map do |sec|
+      v = sec[/\A## v?(\d[\w.]*)/, 1]
+      next unless v
+      gv = Gem::Version.new(v)
+      [v, sec.strip] if gv > lo && gv <= hi
+    end
+    sections.sort_by { |v, _| Gem::Version.new(v) }
+  end
+end

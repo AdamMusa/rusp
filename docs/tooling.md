@@ -366,6 +366,43 @@ Nothing is ever written inside the installed gem: apps and their builds
 stay in the app's folder, and Rusp's compiled SQLite goes to
 `<cache>/sqlite`. Delete the cache directory to start over.
 
+### `rusp upgrade`
+
+`rusp upgrade [VERSION] [--dry-run]` (also `rusp update`) moves an app to
+another Rusp version, the newest by default, with the Spinel and command
+that version is released with:
+
+1. It finds that version's `toolchain.json` and checks it can be trusted
+   (below), then downloads and verifies its framework, its command and its
+   Spinel with Fluxpinel, as `rusp check --fix` does, into
+   `~/.cache/rusp/<version>/` and `~/.cache/rusp/spinel/<rev>/`.
+2. In the app it moves `rusp.lock` (`spinel` and `rusp`) and the Gemfile's
+   `gem "rusp"` and `gem "rusp_*"` lines to that version. It never touches
+   the app's code.
+3. It shows the CHANGELOG entries between the two versions, breaking
+   changes first, and runs `rusp check`, listing what it finds.
+
+The version in use in an app is the one its `rusp.lock` names, when that
+version is installed; elsewhere, the gem's. Older versions stay in
+`~/.cache/rusp`, so `rusp upgrade 0.1.0` back is immediate and downloads
+nothing. `--dry-run` shows the downloads (with sizes), the edits as a
+diff and the CHANGELOG entry, and changes nothing. A gem `rusp "X"` line
+is Rusp itself to `rusp gems:check`: it must name the version in use.
+
+**How trust is carried forward.** A version's `toolchain.json` (and with it
+every checksum of its assets) is trusted when it arrived inside that
+version's gem (`gem install rusp -v X`: RubyGems is the anchor, as for the
+first install); when this machine verified and kept it before
+(`~/.cache/rusp/<version>/toolchain.json`, written at install); or when it
+is fetched from the release as `toolchain-<version>.json` with a detached
+Ed25519 signature (`.sig`) made by a key listed under `signing_keys` in the
+toolchain.json in use. Each verified toolchain lists the keys trusted for
+the next step, so a key can be rotated by a release signed with the old
+one that lists the new. Anything else is refused, with the `gem install`
+command to use instead. `latest.json` of the latest release only names the
+newest version; what it names is verified like any other.
+`script/release_toolchain.rb --sign KEY.pem` signs a release.
+
 ### From a clone (contributors)
 
 ```sh
@@ -447,6 +484,7 @@ assets falls back to building, and the gem must stay under 100 KB.
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
+| `rusp upgrade [VERSION] [--dry-run]` (`rusp update`) | move the app to another Rusp version with its Spinel and command; back again is a rollback ([rusp upgrade](#rusp-upgrade)) |
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
 | `rusp doctor` | Spinel and its revision, the app's `rusp.lock` (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |

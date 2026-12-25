@@ -15,6 +15,10 @@
 #   --toolchain F   the toolchain.json to merge into and rewrite (default
 #                   installer/toolchain.json, the one the gem ships)
 #   --no-spinel, --no-cli   leave that asset out (another machine builds it)
+#   --sign KEY      an Ed25519 private key (PEM; keep it out of the repository):
+#                   its public key joins toolchain.json's "signing_keys", and
+#                   toolchain-<version>.json with its .sig are written for
+#                   `rusp upgrade` from older versions (installer/rusp_installer.rb)
 #
 # Assets (each a .tar.gz, its sha256 and size in toolchain.json):
 #   rusp-framework-<version>.tar.gz         lib/, cli/, vendor/sqlite/, gems/, SPINEL_VERSION, LICENSE
@@ -44,7 +48,7 @@ until args.empty?
   a = args.shift
   case a
   when "--no-spinel", "--no-cli" then opts[a.delete_prefix("--")] = true
-  when "--spinel", "--out", "--base-url", "--toolchain" then opts[a.delete_prefix("--")] = args.shift.to_s
+  when "--spinel", "--out", "--base-url", "--toolchain", "--sign" then opts[a.delete_prefix("--")] = args.shift.to_s
   else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-cli]"
   end
 end
@@ -91,7 +95,7 @@ end
 built = []
 
 # the framework (platform-independent): committed files only
-files = IO.popen(["git", "-C", ROOT, "ls-files", "-z", "--", "lib", "cli", "vendor/sqlite", "gems", "SPINEL_VERSION", "LICENSE"], &:read).split("\0")
+files = IO.popen(["git", "-C", ROOT, "ls-files", "-z", "--", "lib", "cli", "vendor/sqlite", "gems", "SPINEL_VERSION", "LICENSE", "CHANGELOG.md"], &:read).split("\0")
 files = files.select { |f| File.file?(File.join(ROOT, f)) || File.symlink?(File.join(ROOT, f)) }
 fw = tarball(File.join(OUT, "rusp-framework-#{VERSION}.tar.gz"), files.map { |f| [f, File.join(ROOT, f)] })
 built << ["framework", nil, record(fw)]
@@ -143,6 +147,9 @@ tc = File.exist?(path) ? JSON.parse(File.read(path)) : {}
 tc = {} unless tc["version"] == VERSION
 tc["version"] = VERSION
 tc["spinel"] = REV
+# this version's CHANGELOG entry, for `rusp upgrade --dry-run` before anything is downloaded
+log = File.exist?(File.join(ROOT, "CHANGELOG.md")) ? File.read(File.join(ROOT, "CHANGELOG.md")) : ""
+tc["changelog"] = log.split(/^(?=## )/).find { |sec| sec.start_with?("## #{VERSION}") || sec.start_with?("## v#{VERSION}") }.to_s.strip
 tc["assets"] ||= {}
 built.each do |kind, plat, rec|
   rec["url"] = "#{opts["base-url"].chomp("/")}/#{rec["name"]}"
@@ -152,15 +159,31 @@ built.each do |kind, plat, rec|
   when "spinel" then ((tc["assets"]["spinel"] ||= {})[REV] ||= {})[plat] = rec
   end
 end
+signed = []
+unless opts["sign"].to_s.empty?
+  require "openssl"
+  require "base64"
+  key = OpenSSL::PKey.read(File.read(File.expand_path(opts["sign"])))
+  tc["signing_keys"] = ((tc["signing_keys"] || []) + [key.public_to_pem]).uniq
+end
 json = JSON.pretty_generate(tc) + "\n"
 File.write(path, json)
 File.write(File.join(OUT, "toolchain.json"), json)
+File.write(File.join(OUT, "latest.json"), JSON.generate({ "version" => VERSION }) + "\n")
 puts "wrote      #{path}"
+unless opts["sign"].to_s.empty?
+  # what an older rusp fetches for `rusp upgrade #{VERSION}`: the same bytes, signed
+  named = File.join(OUT, "toolchain-#{VERSION}.json")
+  File.write(named, json)
+  File.write("#{named}.sig", Base64.strict_encode64(key.sign(nil, json)) + "\n")
+  signed = [named, "#{named}.sig"]
+  puts "signed     #{named}"
+end
 puts <<~TXT
 
   Nothing was published. To publish these assets (the gem's toolchain.json
   must match them: commit it, then build the gem with script/release_gem.rb):
 
     gh release create v#{VERSION} --draft --title "Rusp #{VERSION}" --notes-file CHANGELOG.md
-    gh release upload v#{VERSION} #{built.map { |b| File.join(OUT, b[2]["name"]) }.join(" ")} --clobber
+    gh release upload v#{VERSION} #{(built.map { |b| File.join(OUT, b[2]["name"]) } + signed + [File.join(OUT, "latest.json")]).join(" ")} --clobber
 TXT

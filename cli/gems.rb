@@ -662,6 +662,18 @@ module RuspCLI
       g.wanted_by = wanted_by
       g.autoreq = autoreq
       g.groups = grp
+      if name == "rusp" && path.empty?
+        # `gem "rusp", "X"`: Rusp itself, the version this command is (rusp upgrade moves both)
+        g.bundled = true
+        g.origin = "Rusp"
+        g.version = RUSP_VERSION
+        unless gems_satisfies?(RUSP_VERSION, reqs)
+          errors << "MISSING  rusp (#{reqs}), named by the Gemfile: this is Rusp #{RUSP_VERSION}. Move the app with `rusp upgrade VERSION`"
+          next
+        end
+        found << g
+        next
+      end
       if path.empty? && name.start_with?("rusp_")
         it = gems_integration_named(name.delete_prefix("rusp_"), root)
         unless it.nil?
@@ -1080,6 +1092,10 @@ module RuspCLI
       alt = GEM_ALTERNATIVES[g.name].to_s
       if g.origin == "integration"
         say "  ok       #{g.name} #{g.version}#{grp}: the integration `#{g.integration}` (#{gems_where(g)}), loaded by its integration.rusp, as `rusp integrations` lists it"
+        next
+      end
+      if g.origin == "Rusp"
+        say "  ok       rusp #{g.version}: Rusp itself"
         next
       end
       if g.bundled
