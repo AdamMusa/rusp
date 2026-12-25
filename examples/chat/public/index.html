@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Facet chat</title>
+<title>Rusp chat</title>
 <style>
   body { font: 15px/1.5 system-ui, sans-serif; margin: 0; background: #f6f6f7; color: #1d1d1f; }
   main { max-width: 680px; margin: 0 auto; padding: 24px 16px; }
@@ -16,8 +16,8 @@
 </head>
 <body>
 <main>
-  <h1>Facet chat</h1>
-  <p class="muted">A plain-JS single-page app on Facet's JSON API and WebSockets. Any framework (React, Vue, Svelte) talks to the same endpoints.</p>
+  <h1>Rusp chat</h1>
+  <p class="muted">A plain-JS single-page app on Rusp's JSON API and WebSockets. Any framework (React, Vue, Svelte) talks to the same endpoints.</p>
   <section id="auth">
     <form id="signup"><input name="name" placeholder="Name" required><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password (8+)" required><button>Sign up</button></form>
     <form id="login"><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button>Log in</button></form>
@@ -31,7 +31,7 @@
 </main>
 <script>
 const room = new URLSearchParams(location.search).get("room") || "lobby";
-let token = localStorage.getItem("facet-token");
+let token = localStorage.getItem("rusp-token");
 const $ = (id) => document.getElementById(id);
 
 async function api(path, opts = {}) {
@@ -60,7 +60,7 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.type === "welcome") ws.send(JSON.stringify({ command: "subscribe", identifier }));
     else if (m.type === "confirm_subscription") $("status").textContent = "live";
-    else if (m.type === "disconnect" && m.reason === "unauthorized") { localStorage.removeItem("facet-token"); location.reload(); }
+    else if (m.type === "disconnect" && m.reason === "unauthorized") { localStorage.removeItem("rusp-token"); location.reload(); }
     else if (m.message && m.message.type === "message") show(m.message.message);
     else if (m.message && m.message.type === "typing") { $("typing").textContent = "· someone is typing"; setTimeout(() => $("typing").textContent = "", 1500); }
   };
@@ -76,11 +76,11 @@ async function start() {
 }
 
 const form = (f) => Object.fromEntries(new FormData(f));
-$("signup").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/users", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("facet-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
-$("login").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/login", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("facet-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
+$("signup").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/users", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("rusp-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
+$("login").onsubmit = async (e) => { e.preventDefault(); try { token = (await api("/api/login", { method: "POST", body: JSON.stringify(form(e.target)) })).token; localStorage.setItem("rusp-token", token); start(); } catch (x) { $("err").textContent = x.message; } };
 $("say").onsubmit = (e) => { e.preventDefault(); window.cable.speak(e.target.body.value); e.target.reset(); };
 $("say").body.oninput = () => window.cable && window.cable.typing();
-if (token) start().catch(() => { localStorage.removeItem("facet-token"); location.reload(); });
+if (token) start().catch(() => { localStorage.removeItem("rusp-token"); location.reload(); });
 </script>
 </body>
 </html>

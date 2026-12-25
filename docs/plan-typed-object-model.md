@@ -34,14 +34,14 @@ with the generic body as the `else`. Every `m.*` call then becomes a direct
 correct.
 
 **3. Where the time goes.** This is a profile of the page with typed slots
-(1 worker, 65 µs/req; C on the same machine today: **28.3 µs**, Facet
+(1 worker, 65 µs/req; C on the same machine today: **28.3 µs**, Rusp
 baseline 67.4 µs):
 
 | Cost | Share | ≈ µs | Does C pay it? |
 |---|--:|--:|---|
 | SQLite (`sqlite3_step`) | 22% | 14 | yes, the same |
 | Record fill: one String per TEXT cell, record allocation, JoinSeg | ~25% | 16 | no: C streams `column_text` into the page |
-| HTML escaping (`facet_html_append`, already NEON) | 10% | 6 | yes, similar |
+| HTML escaping (`rusp_html_append`, already NEON) | 10% | 6 | yes, similar |
 | Socket send | 7% | 5 | yes |
 | GC collections (triggered by the allocations above) | 5% | 3.4 | no |
 | Building the relation (`order`, `where`, `includes`, `join_includes`) | ~5% | 3.4 | no |
@@ -75,7 +75,7 @@ Record semantics.
 
 **Getting near C needs one more decision.** The remaining ~16 µs is building
 records and Strings that a display-only loop never needs. C writes each cell
-straight from SQLite into the page. Facet could do the same, keeping the Rails
+straight from SQLite into the page. Rusp could do the same, keeping the Rails
 DSL, by having the generator compile `@messages.each` in a view into a
 streamed loop when it can prove all of the following:
 
@@ -109,12 +109,12 @@ gap is records existing at all, which Active Record semantics require (see
 | Route (experiment app) | µs/req | Increment | What the increment is |
 |---|--:|--:|---|
 | `/x/room` (HTTP + `Room.find`) | 8.7 | — | base |
-| `/x/sql` (C's query through Facet's statement) | 26.6 | +17.9 | reading 40 rows × 6 cells (SQLite itself: ~9) |
+| `/x/sql` (C's query through Rusp's statement) | 26.6 | +17.9 | reading 40 rows × 6 cells (SQLite itself: ~9) |
 | `/x/noinc` (40 `Message` records) | 34.7 | +8.1 | records |
 | `/x/msgs` (+ `includes(:user)`) | 55.4 | +20.7 | users query, preload, association cache (SQLite itself: ~5) |
 | full page (render) | 81.4 | +26.0 | the view (C: ~7) |
 
-SQLite is not the gap. The C micro-benchmarks show that Facet's vendored
+SQLite is not the gap. The C micro-benchmarks show that Rusp's vendored
 SQLite runs the same queries in the same time.
 
 ## Why: what the compiled C shows
@@ -122,30 +122,30 @@ SQLite runs the same queries in the same time.
 These are read from `spinel -S` output of the page app.
 
 1. **Every column slot is boxed.** `struct sp_Message` holds `sp_RbVal
-   iv_facet_v0 … v5`. This is because `slot_set(s, v)` and `facet_fill_cols`
+   iv_rusp_v0 … v5`. This is because `slot_set(s, v)` and `rusp_fill_cols`
    assign untyped values. Every cell goes through `Statement#value`'s type
    switch, is boxed, and is unboxed again by every reader.
 2. **Every view ivar is shared and boxed.** All templates compile to methods
-   on the single `Facet::Controller` class (`sp_Controller___v_rooms_show`).
+   on the single `Rusp::Controller` class (`sp_Controller___v_rooms_show`).
    So `@messages` is one `sp_RbVal` slot used by every controller in the app.
 3. **The view loop is fully dynamic.** `@messages.each do |m|` allocates a
    Proc and a capture cell, then walks a polymorphic iterator.
 4. **Every attribute read is a dispatch.** `m.id` is a switch over class ids
-   (`sp_pd_…`). It returns a boxed value, and `Facet.out_into` then type-tests
+   (`sp_pd_…`). It returns a boxed value, and `Rusp.out_into` then type-tests
    that value again.
 5. **`m.user` looks the association up by name.** It calls
-   `facet_singular_at(1, "user")`, which compares strings in a generic cache.
+   `rusp_singular_at(1, "user")`, which compares strings in a generic cache.
 
 What Spinel can already do: a 30-line spike gave it typed fields
 (`Integer?` → `sp_oint`, `String?` → `sp_String *`) and an `Array[Rec]`. It
 compiled `list.each { |m| … }` to a plain C `for` loop with direct calls: no
-Proc, no boxing, no dispatch. **The compiler is fine. Facet's generated code
+Proc, no boxing, no dispatch. **The compiler is fine. Rusp's generated code
 hides the types from it.** The plan is to stop hiding them.
 
 ## Principles
 
 - **The DSL does not change.** `has_many`, `belongs_to`, `includes`,
-  `m.user.name` and ERB all stay as they are. The generator (`facet build`)
+  `m.user.name` and ERB all stay as they are. The generator (`rusp build`)
   emits the typed code from facts it already has: migrations give column
   types and nullability, and model files give associations.
 - **The generic path stays as the fallback.** Anything the generator cannot
@@ -177,12 +177,12 @@ These answer the questions the design depends on before any framework change:
 
 ### Phase 1: typed column slots (medium) — expected −6 to −9 µs
 
-- The generator types each `@facet_vN` from the migration schema:
+- The generator types each `@rusp_vN` from the migration schema:
   - `integer`/`bigint`/`references` → `Integer` (`Integer?` if nullable);
   - `string`/`text`/`datetime`/`date` → `String?`;
   - `float`/`decimal` → `Float?`;
   - `boolean` → `bool` slot.
-- `facet_fill_cols` reads with typed readers that already exist
+- `rusp_fill_cols` reads with typed readers that already exist
   (`st.int_or_nil(i)`, `st.text_or_nil(i)`), so there is no type switch and
   no boxing.
 - Getters return the typed slot. `id` returns `Integer`.
@@ -208,17 +208,17 @@ These answer the questions the design depends on before any framework change:
 - **Typed output.** When the type of `<%= … %>` is known, the generator emits
   the direct writer: `Escape.int_into` for `Integer`, and `Escape.html_into`
   plus a nil test for `String?`. It falls back to `out_into` otherwise.
-- **Visibility.** `facet build --types` lists every `<%= %>` and ivar that
+- **Visibility.** `rusp build --types` lists every `<%= %>` and ivar that
   stayed untyped, with the reason. A developer can fix one either with a plain
   RBS line in the controller (`# @rbs @messages: Array[Message]`) or by
   rewriting the expression. That is standard Ruby, not a new DSL.
 
 ### Phase 3: associations as typed fields (medium) — expected −8 to −12 µs
 
-- Each `belongs_to` / `has_one` gets a generated `@facet_a_user: User?` field
+- Each `belongs_to` / `has_one` gets a generated `@rusp_a_user: User?` field
   and a loaded bit. `m.user` becomes a field read with no name comparison.
 - The JOIN path (`JoinSeg`) and `Record.preload` fill those fields through a
-  generated `facet_set_assoc(i, rec)` with a `case` on the association index,
+  generated `rusp_set_assoc(i, rec)` with a `case` on the association index,
   instead of the generic `set_assoc_cache` by name.
 - The generic name-keyed cache stays for polymorphic and scoped associations.
 
@@ -267,7 +267,7 @@ version does not pay for. Each phase's A/B result replaces its estimate in
 - **Generated code size and build time.** This adds per-model relation
   classes, typed setters and per-controller views. Budget: build time grows
   by at most 10%, and dev-mode reload stays under its current time.
-- **Behaviour changes from type casting on assignment.** This brings Facet
+- **Behaviour changes from type casting on assignment.** This brings Rusp
   closer to Rails, but it is still a change. It needs parity tests for every
   column type, with strings, nil, blanks and out-of-range values.
 - **STI and subclasses.** `Array[Message]` can hold subclasses. Spinel

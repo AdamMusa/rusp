@@ -1,4 +1,4 @@
-class CommentPosted < Facet::Notification
+class CommentPosted < Rusp::Notification
   def initialize(comment, post)
     @comment = comment
     @post = post

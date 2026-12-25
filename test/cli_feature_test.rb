@@ -1,5 +1,5 @@
-# The facet command end to end, in a scratch app: new, generators (and
-# the tests they write), `facet test` (passing and failing), build, the
+# The rusp command end to end, in a scratch app: new, generators (and
+# the tests they write), `rusp test` (passing and failing), build, the
 # db: tasks, runner, credentials, destroy, doctor, help.
 #
 #   ruby test/cli_feature_test.rb
@@ -9,32 +9,32 @@ require "fileutils"
 require "open3"
 
 ROOT = File.expand_path("..", __dir__)
-FACET = File.join(ROOT, "bin/facet")
-WORK = Dir.mktmpdir("facet-cli")
+RUSP = File.join(ROOT, "bin/rusp")
+WORK = Dir.mktmpdir("rusp-cli")
 APP = File.join(WORK, "shop")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
-def facet(*args, env: {}, dir: APP)
-  out, st = Open3.capture2e({ "FACET_SKIP_SPINEL_CHECK" => "1" }.merge(env), FACET, *args, chdir: dir)
+def rusp(*args, env: {}, dir: APP)
+  out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }.merge(env), RUSP, *args, chdir: dir)
   [out.lines.reject { |l| l.include?("define_method") }.join, st]
 end
 
-out, st = facet("new", "shop", dir: WORK)
-raise "facet new failed:\n#{out}" unless st.success?
-facet("generate", "scaffold", "Product", "name:string", "price:integer", "available:boolean")
-facet("generate", "migration", "AddSkuToProducts", "sku:string")
-facet("generate", "mailer", "Orders", "confirmation")
-facet("generate", "job", "Restock")
+out, st = rusp("new", "shop", dir: WORK)
+raise "rusp new failed:\n#{out}" unless st.success?
+rusp("generate", "scaffold", "Product", "name:string", "price:integer", "available:boolean")
+rusp("generate", "migration", "AddSkuToProducts", "sku:string")
+rusp("generate", "mailer", "Orders", "confirmation")
+rusp("generate", "job", "Restock")
 # the other generators; what they write is compiled and tested with the app
 # below (resource, notification and listener, which add tables and SQL
 # instrumentation the db: task checks would see, come later, in test_f2)
-facet("generate", "middleware", "RequestStamp")
-facet("generate", "component", "Badge", "label", "tone")
-facet("generate", "live", "Clock")
-facet("generate", "serializer", "Product", "id", "name", "price")
-facet("generate", "validator", "Sku")
-facet("generate", "integration_test", "Storefront")
-facet("generate", "system_test", "Browsing")
+rusp("generate", "middleware", "RequestStamp")
+rusp("generate", "component", "Badge", "label", "tone")
+rusp("generate", "live", "Clock")
+rusp("generate", "serializer", "Product", "id", "name", "price")
+rusp("generate", "validator", "Sku")
+rusp("generate", "integration_test", "Storefront")
+rusp("generate", "system_test", "Browsing")
 File.write(File.join(APP, "db/seeds.rb"), "Product.create!(name: \"Seeded\", price: 3)\nputs \"seeded \#{Product.count}\"\n")
 
 class CliTest < Minitest::Test
@@ -57,13 +57,13 @@ class CliTest < Minitest::Test
        test/integration/storefront_test.rb test/system/browsing_test.rb].each do |f|
       assert File.exist?(File.join(APP, f)), f
     end
-    assert_match "Facet.use RequestStamp.new", File.read(File.join(APP, "config/app.rb"))
+    assert_match "Rusp.use RequestStamp.new", File.read(File.join(APP, "config/app.rb"))
     assert_match "attributes :id, :name, :price", File.read(File.join(APP, "app/resources/product_resource.rb"))
     assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
 
   def test_b_generated_tests_pass
-    out, st = facet("test")
+    out, st = rusp("test")
     assert st.success?, out
     assert_match(/(\d+) runs, \d+ assertions, 0 failures, 0 errors/, out)
     assert_operator out[/(\d+) runs/, 1].to_i, :>=, 10
@@ -71,16 +71,16 @@ class CliTest < Minitest::Test
 
   def test_c_failures_are_reported_with_file_and_line
     path = File.join(APP, "test/models/broken_test.rb")
-    File.write(path, "class BrokenTest < Facet::TestCase\n  def test_fails\n    x = 1\n    assert_equal 2, x\n  end\n\n" \
+    File.write(path, "class BrokenTest < Rusp::TestCase\n  def test_fails\n    x = 1\n    assert_equal 2, x\n  end\n\n" \
                      "  test \"raises\" do\n    raise ArgumentError, \"boom\"\n  end\nend\n")
-    out, st = facet("test", "test/models/broken_test.rb")
+    out, st = rusp("test", "test/models/broken_test.rb")
     refute st.success?
     assert_match "BrokenTest#test_fails [test/models/broken_test.rb:4]", out
     assert_match "Expected: 2", out
     assert_match "BrokenTest#test_raises", out
     assert_match "ArgumentError: boom", out
     assert_match "2 runs, 1 assertions, 1 failures, 1 errors", out
-    out, st = facet("test", "-n", "test_fails")
+    out, st = rusp("test", "-n", "test_fails")
     assert_match "1 runs", out
     refute st.success?
   ensure
@@ -88,7 +88,7 @@ class CliTest < Minitest::Test
   end
 
   def test_d_db_tasks
-    out, st = facet("build")
+    out, st = rusp("build")
     assert st.success?, out
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
     bin = File.join(APP, "bin/shop")
@@ -116,34 +116,34 @@ class CliTest < Minitest::Test
     editor = File.join(WORK, "editor.sh")
     File.write(editor, "#!/bin/sh\nprintf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
     File.chmod(0o755, editor)
-    out, st = facet("credentials:edit", env: { "EDITOR" => editor })
+    out, st = rusp("credentials:edit", env: { "EDITOR" => editor })
     assert st.success?, out
     assert File.exist?(File.join(APP, "config/master.key"))
     refute_match "sk_123", File.read(File.join(APP, "config/credentials.yml.enc"))
-    out, = facet("credentials:show")
+    out, = rusp("credentials:show")
     assert_match "api_key: sk_123", out
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
-    out, st = facet("runner", "Facet.migrate!; puts \"n=\#{Product.count} key=\#{Facet.credentials[:api_key]} " \
-                              "pw=\#{Facet.credentials.dig(:smtp, :password)} argv=\#{ARGV.join('-')}\"", "x", "y", env: env)
+    out, st = rusp("runner", "Rusp.migrate!; puts \"n=\#{Product.count} key=\#{Rusp.credentials[:api_key]} " \
+                              "pw=\#{Rusp.credentials.dig(:smtp, :password)} argv=\#{ARGV.join('-')}\"", "x", "y", env: env)
     assert st.success?, out
     assert_match "n=0 key=sk_123 pw=pw argv=x-y", out
-    out, = facet("credentials:show", env: { "FACET_MASTER_KEY" => "0" * 64 })
+    out, = rusp("credentials:show", env: { "RUSP_MASTER_KEY" => "0" * 64 })
     assert_match "wrong master key", out
   end
 
-  # facet console: IRB on Fluxpinel with the app's models (skipped where
+  # rusp console: IRB on Fluxpinel with the app's models (skipped where
   # Fluxpinel is not built).
   def test_e3_console
     spinel = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
-    interp = ENV["FACET_INTERPRETER"] || File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel")
+    interp = ENV["RUSP_INTERPRETER"] || File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel")
     skip "Fluxpinel is not built" unless File.exist?(interp)
-    env = { "FACET_SKIP_SPINEL_CHECK" => "1", "DATABASE_PATH" => File.join(WORK, "console.sqlite3") }
+    env = { "RUSP_SKIP_SPINEL_CHECK" => "1", "DATABASE_PATH" => File.join(WORK, "console.sqlite3") }
     console = lambda do |input, *args|
-      out, st = Open3.capture2e(env, FACET, "console", *args, stdin_data: input, chdir: APP)
+      out, st = Open3.capture2e(env, RUSP, "console", *args, stdin_data: input, chdir: APP)
       assert st.success?, out
       out
     end
-    out = console.call("Facet.migrate!\nProduct.create!(name: \"Kept\", price: 2).name\nProduct.count\n")
+    out = console.call("Rusp.migrate!\nProduct.create!(name: \"Kept\", price: 2).name\nProduct.count\n")
     assert_match "Loading development environment", out
     assert_match(/"Kept"\nProduct.count\n1\n/, out)
     out = console.call("Product.create!(name: \"Gone\", price: 1)\nProduct.where(name: \"Gone\").count\n" \
@@ -157,8 +157,8 @@ class CliTest < Minitest::Test
   end
 
   def test_f_destroy
-    facet("destroy", "job", "Restock")
-    facet("destroy", "scaffold", "Product")
+    rusp("destroy", "job", "Restock")
+    rusp("destroy", "scaffold", "Product")
     refute File.exist?(File.join(APP, "app/models/product.rb"))
     refute File.exist?(File.join(APP, "app/views/products"))
     refute File.exist?(File.join(APP, "test/integration/products_test.rb"))
@@ -168,22 +168,22 @@ class CliTest < Minitest::Test
   end
 
   def test_f2_policy_generator_and_destroying_the_rest
-    facet("generate", "resource", "Supplier", "name:string")
+    rusp("generate", "resource", "Supplier", "name:string")
     assert File.exist?(File.join(APP, "app/controllers/suppliers_controller.rb"))
     assert File.exist?(File.join(APP, "app/models/supplier.rb"))
     assert_match "resources :suppliers", File.read(File.join(APP, "config/routes.rb"))
-    facet("generate", "notification", "RestockNeeded")
-    facet("generate", "listener", "StockCounter", "stock.changed")
-    assert_match "class RestockNeeded < Facet::Notification", File.read(File.join(APP, "app/notifications/restock_needed.rb"))
+    rusp("generate", "notification", "RestockNeeded")
+    rusp("generate", "listener", "StockCounter", "stock.changed")
+    assert_match "class RestockNeeded < Rusp::Notification", File.read(File.join(APP, "app/notifications/restock_needed.rb"))
     assert_match 'listen "stock.changed"', File.read(File.join(APP, "app/listeners/stock_counter.rb"))
-    out, = facet("generate", "policy", "Product")
+    out, = rusp("generate", "policy", "Product")
     assert_match "create  app/policies/application_policy.rb", out
     assert_match "class ProductPolicy < ApplicationPolicy", File.read(File.join(APP, "app/policies/product_policy.rb"))
     assert File.exist?(File.join(APP, "test/policies/product_policy_test.rb"))
     %w[policy:Product notification:RestockNeeded listener:StockCounter middleware:RequestStamp component:Badge live:Clock
        serializer:Product validator:Sku integration_test:Storefront system_test:Browsing resource:Supplier].each do |kn|
       k, n = kn.split(":")
-      facet("destroy", k, n)
+      rusp("destroy", k, n)
     end
     %w[app/policies/product_policy.rb app/notifications/restock_needed.rb app/listeners/stock_counter.rb app/middleware/request_stamp.rb
        app/components/badge_component.rb app/live/clock_live.rb app/resources/product_resource.rb
@@ -195,15 +195,15 @@ class CliTest < Minitest::Test
   end
 
   def test_g_doctor_and_help
-    out, st = facet("doctor", env: { "PORT" => ((ENV["FACET_TEST_PORT"] || "8590").to_i + 9).to_s })
+    out, st = rusp("doctor", env: { "PORT" => ((ENV["RUSP_TEST_PORT"] || "8590").to_i + 9).to_s })
     assert st.success?, out
     assert_match "ok    spinel", out
     assert_match "SQLite", out
-    out, = facet("help", "test")
-    assert_match "facet test [FILE[:LINE]", out
-    out, = facet("db:rollback", "--help")
+    out, = rusp("help", "test")
+    assert_match "rusp test [FILE[:LINE]", out
+    out, = rusp("db:rollback", "--help")
     assert_match "STEP=n", out
-    _out, st = facet("no-such-command")
+    _out, st = rusp("no-such-command")
     refute st.success?
   end
 end

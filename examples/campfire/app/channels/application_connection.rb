@@ -1,6 +1,6 @@
 # ApplicationCable::Connection: the session_token cookie (Rails-signed)
 # names a session; its user is the connection's.
-class ApplicationConnection < Facet::CableConnection
+class ApplicationConnection < Rusp::CableConnection
   def connect
     token = cookies.signed["session_token"]
     reject_unauthorized_connection if token.nil? || token.empty?

@@ -18,7 +18,7 @@ class UsersController < ApplicationController
     AvatarUploads.attach(user, f) unless f.nil?
     start_new_session_for(user)
     redirect_to "/"
-  rescue Facet::RecordNotUnique
+  rescue Rusp::RecordNotUnique
     redirect_to "/session/new?email_address=" + Campfire.url_encode(params.require(:user)[:email_address].to_s)
   end
 

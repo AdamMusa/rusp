@@ -1,5 +1,5 @@
 class Message < ApplicationRecord
-  include Facet::Broadcasts
+  include Rusp::Broadcasts
   validates :body, presence: true
   after_create :announce
   after_destroy :retract

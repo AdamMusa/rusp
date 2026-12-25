@@ -1,2 +1,2 @@
-class ApplicationPolicy < Facet::Policy
+class ApplicationPolicy < Rusp::Policy
 end

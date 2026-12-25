@@ -1,6 +1,6 @@
-# Native audit: "Facet is all C via Spinel"
+# Native audit: "Rusp is all C via Spinel"
 
-What each part of Facet compiles to, how it reaches the OS, what it needs
+What each part of Rusp compiles to, how it reaches the OS, what it needs
 at run time besides the one binary, how much of it Spinel had to box
 (`spinel -S --warn-widen`), and whether it is on a request path. Measured
 on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
@@ -9,13 +9,13 @@ on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
 
 * **The shipped app is one Spinel-compiled executable.** `otool -L` on
   `examples/notes/bin/notes`, `examples/chat/bin/chat`,
-  `examples/page/bin/page` and `bench/crud-facet/bin/crud-facet` lists only
+  `examples/page/bin/page` and `bench/crud-rusp/bin/crud-rusp` lists only
   `/usr/lib/libSystem.B.dylib`. SQLite is compiled in (static
-  `build/sqlite/libfacet_sqlite3.a`); TLS, X.509, X25519, AES-GCM,
+  `build/sqlite/librusp_sqlite3.a`); TLS, X.509, X25519, AES-GCM,
   SHA-*, HMAC, bcrypt, JSON, Base64, PostgreSQL/MySQL wire protocols and
-  now the image codec are Facet's own Ruby or C fragments.
+  now the image codec are Rusp's own Ruby or C fragments.
 * **Templates, routes' controllers, i18n YAML, assets, credentials and
-  attachments are compiled at build time** (`facet build` writes
+  attachments are compiled at build time** (`rusp build` writes
   `build/views.rb`, `dispatch.rb`, `locales.rb`, `assets.rb`,
   `credentials.rb`, `attachments.rb`, which Spinel compiles with the app).
   YAML is parsed only by the CLI. Routes are a DSL that the compiled
@@ -23,13 +23,13 @@ on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
   trie); request matching never parses a pattern.
 * **What was not native before this audit, and is now:**
   * image variants ran `vipsthumbnail` / `magick` / `convert` / `sips`
-    found on `PATH` (`system`, `ENV["PATH"]`): now `Facet::Image`, C in
+    found on `PATH` (`system`, `ENV["PATH"]`): now `Rusp::Image`, C in
     `ffi_source` (PNG/JPEG/GIF/lossless-WebP decode and encode, resize);
   * Base64 and HMAC were Ruby byte loops (HMAC built 128 one-byte Strings
     per call): now C;
   * GHASH (every encrypted session read/write) was a 128-step bit loop:
     now carry-less multiplication (PMULL on arm64);
-  * `Facet.escape_html`, `Record.underscore`, I18n `%{}` interpolation,
+  * `Rusp.escape_html`, `Record.underscore`, I18n `%{}` interpolation,
     the form builder's ids and cookie escaping ran the regexp VM (Spinel's
     regexps are a backtracking bytecode interpreter, and a method that
     uses one pushes a match-state frame on every call): now byte scans or
@@ -37,12 +37,12 @@ on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
 * **Still outside "one native binary"** (all development/tooling, none in
   the shipped app's request path): the CLI drives external `spinel`/`cc`
   (it is a compiler driver) and `sh vendor/sqlite/build.sh`;
-  `facet server` runs the app on Fluxpinel (Spinel's interpreter) when it
+  `rusp server` runs the app on Fluxpinel (Spinel's interpreter) when it
   is installed, for sub-second reloads; `credentials:edit` runs `$EDITOR`.
   In the app binary: `exec` of itself (`$0`) to resize the runtime and for
   SIGHUP reload, `system(bin, "--check")` of itself before a reload
-  (`lib/facet/server/server.rb:1347`, network agent), and the
-  system CA bundle read for outbound TLS (`lib/facet/net/x509.rb:841`).
+  (`lib/rusp/server/server.rb:1347`, network agent), and the
+  system CA bundle read for outbound TLS (`lib/rusp/net/x509.rb:841`).
 
 ## Run-time dependencies of the app binary
 
@@ -50,25 +50,25 @@ on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
 |---|---|---|
 | Shared libraries (`otool -L`) | libSystem only | libSystem only |
 | External commands | `vipsthumbnail`/`magick`/`convert`/`sips` via `system` + `ENV["PATH"]` scan (`storage.rb:206-294`) | none |
-| Self re-exec | `exec([$0,$0])` (`facet.rb:164`, `server.rb:1357,1377`), `system(bin,"--check")` (`server.rb:1347`) | unchanged (own binary; `server.rb:1367,1377` run the interpreter only when `FACET_INTERPRETER` is set by `facet server`) |
+| Self re-exec | `exec([$0,$0])` (`rusp.rb:164`, `server.rb:1357,1377`), `system(bin,"--check")` (`server.rb:1347`) | unchanged (own binary; `server.rb:1367,1377` run the interpreter only when `RUSP_INTERPRETER` is set by `rusp server`) |
 | Imported process symbols (`nm -u`) | `_execvp _fork _popen _getenv` | same (from the self re-exec/`system` above, Spinel's `Kernel#system`) |
-| Data files read at run time | `config/master.key` (or `FACET_MASTER_KEY`), `.env` (dev), the OS CA bundle or `SSL_CERT_FILE` (outbound TLS only), the SQLite database, `storage/` | unchanged (all are data or secrets, not code) |
+| Data files read at run time | `config/master.key` (or `RUSP_MASTER_KEY`), `.env` (dev), the OS CA bundle or `SSL_CERT_FILE` (outbound TLS only), the SQLite database, `storage/` | unchanged (all are data or secrets, not code) |
 
 ## The CLI
 
-`cli/build.sh` compiles `cli/facet.rb` with Spinel into `bin/facet`
+`cli/build.sh` compiles `cli/rusp.rb` with Spinel into `bin/rusp`
 (`otool -L`: libSystem only; its one package, `yaml`, is compiled in).
-CRuby is not needed to build or run apps (CRuby runs only Facet's own test
+CRuby is not needed to build or run apps (CRuby runs only Rusp's own test
 drivers under `test/`). What it executes, and why it stays:
 
 | Call | Where | Why it stays |
 |---|---|---|
-| `spinel APP -o OUT [--link lib] [--incremental]` | `cli/facet.rb:4061-4078` | Spinel is the compiler; Facet is "Ruby compiled by Spinel" |
-| `sh vendor/sqlite/build.sh` (runs `cc` once) | `cli/facet.rb:4084`, `4783` | builds the vendored SQLite archive once per checkout |
-| `IO.popen([spinel, "-v"])` | `cli/facet.rb:4054` | version check |
-| `$EDITOR` | `cli/facet.rb:4654` | `credentials:edit` |
-| the app binary (`exec`, `Process.spawn`) | `cli/facet.rb:4313, 4361, 4859, 4865` | `facet routes/db:*/runner/server` run the compiled app |
-| Fluxpinel (`Process.spawn(interp, main)`) | `cli/facet.rb:4775-4826` | development only: `facet server` interprets the app for instant reloads when Fluxpinel exists, else recompiles (`--incremental`). `facet build` always compiles. The framework's C fragments keep a `Native::INTERPRETED` fallback for this mode. |
+| `spinel APP -o OUT [--link lib] [--incremental]` | `cli/rusp.rb:4061-4078` | Spinel is the compiler; Rusp is "Ruby compiled by Spinel" |
+| `sh vendor/sqlite/build.sh` (runs `cc` once) | `cli/rusp.rb:4084`, `4783` | builds the vendored SQLite archive once per checkout |
+| `IO.popen([spinel, "-v"])` | `cli/rusp.rb:4054` | version check |
+| `$EDITOR` | `cli/rusp.rb:4654` | `credentials:edit` |
+| the app binary (`exec`, `Process.spawn`) | `cli/rusp.rb:4313, 4361, 4859, 4865` | `rusp routes/db:*/runner/server` run the compiled app |
+| Fluxpinel (`Process.spawn(interp, main)`) | `cli/rusp.rb:4775-4826` | development only: `rusp server` interprets the app for instant reloads when Fluxpinel exists, else recompiles (`--incremental`). `rusp build` always compiles. The framework's C fragments keep a `Native::INTERPRETED` fallback for this mode. |
 
 ## Ruby stdlib and Spinel builtins used by the app
 
@@ -78,21 +78,21 @@ drivers under `test/`). What it executes, and why it stays:
 | `Regexp` | mruby-regexp: patterns compiled at startup, **matched by a bytecode VM**, plus a match-state frame per call in any method that uses one | the slow path; removed from the hot paths in my areas (list below); record hot paths still have some (findings) |
 | `IO::Buffer` (`require "io/buffer"`) | Spinel package compiled in | FFI byte buffers (sockets, AES-GCM, bcrypt, cable) |
 | `File`, `Dir`, `ENV`, `Process.fork/wait2/kill`, `exec`, `system` | Spinel runtime C over libc | |
-| `Thread`, `Mutex` | Spinel threaded runtime | only with `facet/threads` (`FACET_THREADS>1`) |
-| `JSON`, `Base64`, `Digest`, `SecureRandom` | Facet's own (`lib/facet/support/json.rb`, `crypto/*`) | JSON parse/generate is typed Ruby with C escapers; Base64, digests, HMAC, random are C |
+| `Thread`, `Mutex` | Spinel threaded runtime | only with `rusp/threads` (`RUSP_THREADS>1`) |
+| `JSON`, `Base64`, `Digest`, `SecureRandom` | Rusp's own (`lib/rusp/support/json.rb`, `crypto/*`) | JSON parse/generate is typed Ruby with C escapers; Base64, digests, HMAC, random are C |
 | OpenSSL, zlib, ImageMagick, libvips | not used | |
 
 ## Per component
 
 Columns: **Compiled** (by Spinel? how) · **OS access** · **Run-time deps**
 · **Widened** (warnings from `spinel -S --warn-widen` on
-`examples/notes` / `examples/chat` / `bench/crud-facet` /
+`examples/notes` / `examples/chat` / `bench/crud-rusp` /
 `examples/page`, before -> after this branch) · **Hot path**.
 
 | Component / file | Compiled | OS access | Run-time deps | Widened (notes/chat/crud/page) | Hot path |
 |---|---|---|---|---|---|
-| `lib/facet.rb` | Spinel | `exec` self, `Process.fork` (DB setup child) | none | 6/6/6/6 | boot only |
-| **routing** `routing/router.rb` | Spinel; DSL evaluated once at boot into typed tables | none | none | 38/37/37/28 (all DSL/boot: `get`/`resources`/`map`/`add` args, `Inflect`) | match: typed `Hash[String,Integer]` + trie, `Native.facet_bytes_eq` FFI, no regexp; 1.1% of page CPU |
+| `lib/rusp.rb` | Spinel | `exec` self, `Process.fork` (DB setup child) | none | 6/6/6/6 | boot only |
+| **routing** `routing/router.rb` | Spinel; DSL evaluated once at boot into typed tables | none | none | 38/37/37/28 (all DSL/boot: `get`/`resources`/`map`/`add` args, `Inflect`) | match: typed `Hash[String,Integer]` + trie, `Native.rusp_bytes_eq` FFI, no regexp; 1.1% of page CPU |
 | **controller** `controller/controller.rb` | Spinel; actions dispatched by generated `case` (`build/dispatch.rb`) | `File` (send_file) | none | 155/151/139/137 (render/redirect_to/head kwargs, callbacks DSL, link_to) | per request; `escape_html` now regexp-free |
 | `controller/web.rb` (cookies, session, flash, CSRF, cache) | Spinel | none | none | ~70 of the above (jar `[]`/`[]=`/`set` names: String or Symbol) | per request; HMAC/Base64/GCM now C; cookie escape regexp-free |
 | `controller/app.rb`, `api.rb`, `policy.rb`, `tokens.rb` | Spinel | none | none | small (boot) | per request (app.rb dispatch) |
@@ -144,7 +144,7 @@ I18n interpolation 9%, regexp VM 5%. After: see the A/B table.
 
 | Commit | Change | A/B (CPU us/req, median of 6 interleaved 3 s cells, `bench/lock.sh`) |
 |---|---|---|
-| Image variants in the binary | `Facet::Image` replaces `system()` of vips/magick/convert/sips | variant made in 27-96 ms CPU vs 51-497 ms for the tools; cached hits unchanged |
+| Image variants in the binary | `Rusp::Image` replaces `system()` of vips/magick/convert/sips | variant made in 27-96 ms CPU vs 51-497 ms for the tools; cached hits unchanged |
 | Base64 and HMAC in C | session/CSRF/signed values | notes /notes/new: new session 34.0 -> 31.5 (-7.4%); replayed cookie 30.1 -> 28.6 (-5.0%) |
 | GHASH carry-less | encrypted session read/write | 28.2 -> 26.9 (-4.6%) |
 | Form rendering without the regexp VM | underscore, interpolate, form ids, empty attrs, humanize cache | 27.7 -> 25.5 (-7.9%) |
@@ -209,7 +209,7 @@ Sample counts are from `sample` on `--profile` builds (one worker):
    give String callers a typed variant.
 3. `server/server.rb:1347,1357,1367,1377`: the SIGHUP reload runs
    `system(bin, "--check")` and `exec` of the binary itself, and with
-   `FACET_INTERPRETER` the interpreter. Not external code, but it is the
+   `RUSP_INTERPRETER` the interpreter. Not external code, but it is the
    only `system` left in an app binary (imports `_popen`/`_execvp`). A
    `posix_spawn` through FFI would drop the shell-free `Kernel#system`
    path; low priority.
@@ -221,12 +221,12 @@ offset into the source would save one allocation per escaped value.
 
 **Cable, net**: not on the measured request paths. `net/x509.rb:841`
 reads the OS CA bundle (`SSL_CERT_FILE`) at run time for outbound TLS;
-TLS/X25519/X.509 are Facet's own Ruby compiled by Spinel.
+TLS/X25519/X.509 are Rusp's own Ruby compiled by Spinel.
 
 **Spinel runtime** (for upstream; Spinel was not modified): every
 collection marks the whole interned-literal table (`sp_fstr_mark`, called
 from `sp_re_mark_globals`): 124 samples, 8% of the notes request, and 3%
-of the page. Facet adds nothing to that table at run time; the cost is
+of the page. Rusp adds nothing to that table at run time; the cost is
 the program's frozen literals, seeded on the first `Symbol#to_s`/`-@`.
 
 **Latent bug kept as is** (security/features agents): the cookie-value
@@ -247,10 +247,10 @@ decode back); behaviour preserved by the fast path.
   were removed (boxed `match?` in `escape_html`, the option-Hash
   conversions of `tag_attributes`, `secure_compare`/`hmac_sha256_hex`).
 * **Controller construction** (`controller/app.rb:296`,
-  `route.controller_class.facet_build`): allocating the controller object
+  `route.controller_class.rusp_build`): allocating the controller object
   is 5.6% of the notes request. Pooling controllers would risk state
   leaking between requests; left.
-* **`Facet.secret`** reads `ENV` on every encrypt/decrypt (`getenv`, 1.3%
+* **`Rusp.secret`** reads `ENV` on every encrypt/decrypt (`getenv`, 1.3%
   of notes); caching it would change behaviour for apps that set
   `SECRET_KEY_BASE` after boot; left.
 * **JSON parser** (`support/json.rb`) is typed Ruby over `getbyte` (strings
@@ -258,5 +258,5 @@ decode back); behaviour preserved by the fast path.
   under 1% of a JSON request. Left.
 * **CLI**: Spinel-compiled; it must run `spinel`/`cc` (it is the compiler
   driver) and `sh vendor/sqlite/build.sh` (also used by the bootstrap
-  `cli/build.sh`). `facet server` prefers Fluxpinel for instant reloads;
+  `cli/build.sh`). `rusp server` prefers Fluxpinel for instant reloads;
   the release binary never runs on it.

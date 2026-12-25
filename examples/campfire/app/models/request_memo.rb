@@ -1,6 +1,6 @@
 # What a request learns about its viewer (session and user from the cookie;
 # a membership and its room), kept per worker process with the database
-# version it was read at. While Facet::DB.version has not moved, nothing in
+# version it was read at. While Rusp::DB.version has not moved, nothing in
 # the database has changed, so the next request with the same cookie (or
 # the same user and room) is answered from here: the same answer the
 # queries would give, without them.
@@ -41,7 +41,7 @@ module RequestMemo
 
   # The viewer's membership in room_id and the room (nil, nil when none).
   def self.membership(user_id, room_id)
-    v = Facet::DB.version
+    v = Rusp::DB.version
     key = user_id.to_s + ":" + room_id.to_s
     m = MEMBERSHIPS[key]
     return m if m && m.version == v
