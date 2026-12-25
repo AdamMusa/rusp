@@ -207,6 +207,27 @@ class GemsTest < Minitest::Test
     assert_match "json (Spinel): Spinel's own library", out
   end
 
+  def test_database_driver_gems_are_refused_with_the_built_in_adapter
+    # not installed here: refused by name, no install hint for a gem that would be refused
+    dir = app("dbgems", "gem \"sqlite3\", \"~> 2.0\"\ngem \"pg\"\ngem \"mysql2\"\ngem \"trilogy\"\n", [])
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "REFUSED  sqlite3: a C extension -- a C extension written against CRuby's C API", out
+    assert_match "Built in instead: SQLite is built in", out
+    assert_match "REFUSED  pg: a C extension", out
+    assert_match "Built in instead: PostgreSQL is built in", out
+    assert_match "REFUSED  mysql2: a C extension", out
+    assert_match "REFUSED  trilogy: a C extension", out
+    refute_match "gem install", out
+    # the copies installed here (precompiled or with ext/): refused for what they ship
+    skip "sqlite3 and pg are not installed here" if Gem::Specification.find_all_by_name("sqlite3").empty? || Gem::Specification.find_all_by_name("pg").empty?
+    File.write(File.join(dir, "Gemfile"), "gem \"sqlite3\"\ngem \"pg\"\n")
+    out, st = rusp(dir, "gems:check", "--fast", rubygems: true)
+    refute st.success?
+    assert_match(/REFUSED  sqlite3 [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension)/, out)
+    assert_match(/REFUSED  pg [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension)/, out)
+  end
+
   def test_build_stops_on_a_refused_gem_before_compiling
     dir = app("stop", "gem \"bcrypt\"\n", %w[bcrypt-3.9.9])
     File.write(File.join(dir, "app.rb"), "require_relative #{File.join(ROOT, "lib/rusp").dump}\nRusp.routes do\nend\nRusp.run\n")

@@ -177,6 +177,11 @@ module RuspCLI
   # installed gem is not put on the -I path (it would shadow Spinel's).
   GEMS_SPINEL_PROVIDED = %w[english io-console io-nonblock io-wait net-http net-smtp net-protocol monitor socket stringio strscan json time]
 
+  # Gems that are C extensions (C written against CRuby's C API): refused
+  # by name even when no copy is installed here, with the built-in
+  # alternative, instead of an install hint for a gem that would be refused.
+  GEMS_KNOWN_CEXT = %w[sqlite3 pg mysql2 trilogy nokogiri bcrypt puma nio4r msgpack oj hiredis ffi-yajl unf_ext]
+
   $rusp_cli_gem_dirs = [""].first(0)
   $rusp_cli_gem_rubygems = [""].first(0)
   $rusp_cli_gem_rubygems_read = false
@@ -612,6 +617,7 @@ module RuspCLI
   # Is this gem one of Spinel's own libraries?
   #: (String) -> bool
   def self.gems_spinel_provided?(name)
+    return false if GEMS_KNOWN_CEXT.include?(name)
     return true if GEMS_SPINEL_PROVIDED.include?(name)
     Dir.exist?(File.join(File.dirname(SPINEL), "packages", name))
   end
@@ -707,6 +713,12 @@ module RuspCLI
                    gems_origin_rank(c[2].to_s) < gems_origin_rank(best[2].to_s) ||
                    (c[2] == best[2] && gems_vcmp(c[0].to_s, best[0].to_s) > 0)
           best = c if better
+        end
+        if best[1].empty? && GEMS_KNOWN_CEXT.include?(name)
+          g.cext = "a C extension written against CRuby's C API (no copy installed here)"
+          g.origin = "RubyGems"
+          found << g
+          next
         end
         if best[1].empty?
           vs = cands.map { |c| c[0].to_s }.uniq
@@ -1073,7 +1085,7 @@ module RuspCLI
   def self.gems_report(found, errors, notes, verbose)
     ok = errors.empty?
     found.each do |g|
-      label = g.bundled ? "#{g.name} (Spinel)" : "#{g.name} #{g.version}"
+      label = g.bundled ? "#{g.name} (Spinel)" : "#{g.name} #{g.version}".strip
       grp = g.groups == "default" ? "" : " [#{g.groups}]"
       via = g.wanted_by == "Gemfile" ? "" : " (for #{g.wanted_by})"
       alt = GEM_ALTERNATIVES[g.name].to_s
