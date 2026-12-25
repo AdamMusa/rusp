@@ -203,6 +203,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Console | `rails console` | tinker | iex | present | `facet console [ENV] [--sandbox]`: IRB with the app's models on Spinel's interpreter (Fluxpinel) over the app's database; `app.get`, `reload!` |
 | Database tasks | yes | yes | yes | present | migrate, rollback, seed, reset, status, schema |
 | Routes listing | yes | yes | yes | present | |
+| Third-party libraries (Gemfile) | Bundler | Composer | Hex (`mix deps`) | partial | Facet supports a gem only if Spinel compiles it into the binary: a Gemfile resolved from vendor/gems, Facet's first-party `gems/` or the local RubyGems install (no fetching); `facet gems:check` scans each gem and probes it with Spinel (refusals by gem, file and line, with the built-in alternative); C extensions and run-time loading refused; `facet build --report` (size per gem); time per gem in telemetry ([tooling.md](tooling.md#gems)) |
 
 ## Deployment
 
@@ -225,8 +226,9 @@ then are marked *new*); rows changed since carry the feature in the note.
 
 ## Counts
 
-Rows of the tables above: 115 (107 from the first audit, 8 added on
-2026-12-24). A recount of the tables before this round found 107 rows
+Rows of the tables above: 118 (107 from the first audit, 8 added on
+2026-12-24, then the Gemfile, JavaScript frameworks and per-environment
+configuration rows). A recount of the tables before this round found 107 rows
 (99 present), one fewer than the earlier tally of 108 (100 present).
 
 | | present | partial | missing |
@@ -234,9 +236,13 @@ Rows of the tables above: 115 (107 from the first audit, 8 added on
 | Audit (2026-12-23, before this work) | 81 | 7 | 20 |
 | After the first round (recounted, 107 rows) | 99 | 4 | 4 |
 | After this round (115 rows) | 115 | 0 | 0 |
+| With the Gemfile row (116 rows) | 115 | 1 | 0 |
+| With the JavaScript frameworks and environments rows (118 rows) | 117 | 1 | 0 |
 
-Nothing is missing or partial against the three frameworks' built-in
-feature sets as listed. What remains different is in each area's
-document (for example: no bundler, as in Rails 8; rich text without
+Nothing is missing against the three frameworks' built-in feature sets
+as listed; the one partial row is third-party gems (pure Ruby only, by
+the nature of an ahead-of-time compiler). What remains different is in each area's
+document (for example: no Inertia server-side rendering; a Gemfile compiles pure-Ruby gems only, see
+tooling.md#gems; rich text without
 embedded attachments; the provider-specific inbound-mail webhooks are not
 built in, the relay is).
