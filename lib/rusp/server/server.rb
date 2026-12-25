@@ -1618,6 +1618,18 @@ module Rusp
       end
     end
 
+    # Whether a broadcast to `stream` reaches anyone: a subscriber on this
+    # loop, or another worker whose subscription filter has the stream's
+    # bit (a filter may answer yes for a stream it does not hold, never no
+    # for one it does).
+    #: (String) -> bool
+    def listened?(stream)
+      st = @streams[stream]
+      return true if !st.nil? && st.size > 0
+      return false if @hub.nil?
+      CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
+    end
+
     # Queues a broadcast for every other live worker; it goes into their
     # rings at the end of this pass (hub_flush_out), with whatever else
     # this pass broadcast.

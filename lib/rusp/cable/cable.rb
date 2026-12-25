@@ -711,10 +711,13 @@ module Rusp
   # From anywhere: delivers to local subscribers and, through the hub, to
   # every other worker's.
   def self.broadcast(stream, message)
-    payload = JSON.generate(message)
     s = stream.to_s
     Telemetry.cable(7, s) if $rusp_telemetry # telemetry hook
     l = $rusp_loop
+    # No subscriber on any worker (and no streaming action or other server
+    # to tell): nothing to encode or deliver.
+    return nil if l && !$rusp_live && !$rusp_cable_db && !l.listened?(s)
+    payload = JSON.generate(message)
     if l
       # Broadcast while an HTTP request is being handled: held until its
       # response is on the wire (Rusp.deliver_deferred_broadcasts), so the
