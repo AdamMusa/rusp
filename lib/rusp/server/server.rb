@@ -1800,7 +1800,14 @@ module Rusp
       # after a move (the board lags by up to a tick).
       return if n < 2 || now < @el_quiet_until
       share = (total + n - 1) / n
-      return if http <= share + share / 8 + 1
+      # Not for a few connections: with many workers and few connections
+      # (24 workers, 64 connections: a share of 3) counts that wobble by
+      # one or two moved busy connections back and forth, and each move
+      # costs its next request a hand-off. Even out from 4 over the share
+      # and 25% over it.
+      slack = share / 4
+      slack = 4 if slack < 4
+      return if http <= share + slack
       el_move(acc, http - share, share, now)
     end
 
