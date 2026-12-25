@@ -140,7 +140,7 @@ class LayoutTest < Minitest::Test
 
   def test_d_the_binary_applies_the_settings
     out, = Open3.capture2e({ "RUSP_ENV" => nil, "TZ" => nil, "SECRET_KEY_BASE" => "l" * 64 }, File.join(APP, "bin/shop"), "config", chdir: APP)
-    assert_match "time_zone (TZ) = UTC  -- config/application.rb", out
+    assert_match "time_zone (TZ) = UTC0  -- config/application.rb", out
     assert_match "hosts (RUSP_HOSTS) = shop.example.com,127.0.0.1  -- config/environments/production.rb", out
     assert_match "action_mailer.default_url_options.host (RUSP_MAIL_HOST) = shop.example.com  -- config/application.rb", out
     assert_match "log_level (RUSP_LOG_LEVEL) = warn  -- config/environments/production.rb", out
@@ -151,7 +151,7 @@ class LayoutTest < Minitest::Test
     serve do
       res = get("/settings")
       assert_equal "200", res.code
-      assert_equal "booted=production init=yes cache=sqlite queues=critical,default,mailers storage=disk:uploads tz=UTC", res.body
+      assert_equal "booted=production init=yes cache=sqlite queues=critical,default,mailers storage=disk:uploads tz=UTC0", res.body
       refute_equal "200", get("/settings", "evil.example.com").code, "config.hosts"
       home = get("/").body
       assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"

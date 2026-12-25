@@ -381,8 +381,16 @@ module Rusp
       knob("threads", "RUSP_THREADS", v.to_s)
     end
 
+    # "UTC" (as the rule UTC0, which needs no zone file) or a zone name.
+    # TZ the runtime filled in from the machine's zone does not count as set.
     def time_zone=(v)
-      knob("time_zone", "TZ", v.to_s)
+      z = v.to_s
+      z = "UTC0" if z == "UTC" || z == "Etc/UTC"
+      if ENV["RUSP_TZ_FROM_SYSTEM"] == "1"
+        ENV.delete("TZ")
+        ENV.delete("RUSP_TZ_FROM_SYSTEM")
+      end
+      knob("time_zone", "TZ", z)
     end
 
     def database_path=(v)
