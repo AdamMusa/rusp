@@ -31,8 +31,8 @@ all="loadgen wsload crudload c-kqueue c-ws page-c crud-c go-nethttp go-fasthttp 
 #   bench/build.sh page-go-sql page-rust-sqlx
 [ $# -gt 0 ] && all="$*"
 
-# Our load generators are in this checkout; every other target is a competitor (RIV).
-src() { case $1 in loadgen|wsload|crudload|scaleload) echo "$BENCH/$1" ;; *) echo "$RIV/$1" ;; esac; }
+# The Go load generators (loadgen, wsload, crudload) are kept with the competitors (RIV).
+src() { case $1 in scaleload) echo "$BENCH/$1" ;; *) echo "$RIV/$1" ;; esac; }
 gobuild() { (cd "$(src "$1")" && go build -o "$BENCH/bin/$1" .); }
 cargobuild() {
   (cd "$RIV/$1" && cargo build --release --quiet)

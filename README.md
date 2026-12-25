@@ -2,11 +2,44 @@
 
 ## About Rusp
 
-Rusp is a full-stack web framework for Ruby. You write your application in
-Ruby (models, controllers, views, background jobs and real-time channels) and
-Rusp compiles it, together with the framework, into a single native
-executable using [Spinel](https://github.com/matz/spinel), the ahead-of-time
-Ruby compiler.
+Rusp is a Ruby full-stack web framework built on top of
+[Spinel](https://github.com/matz/spinel), the ahead-of-time Ruby compiler.
+It is designed from the ground up for Spinel's compilation model: you write
+your application in Ruby (models, controllers, views, background jobs and
+real-time channels), and your code and the framework become a single native
+executable.
+
+### Concurrent from the ground up
+
+- Every worker runs a non-blocking event loop (kqueue on macOS, epoll on
+  Linux), one worker per CPU core, each serving thousands of connections at
+  once.
+- Long-lived connections (WebSockets, server-sent events, streamed
+  responses and file downloads) never hold up other requests.
+- Workers are started as load grows and stopped again when the server is
+  idle.
+
+### Fault tolerant
+
+- A supervisor process watches every worker and job runner, and restarts
+  any that crashes, with backoff. A crash only affects the requests that
+  worker was serving.
+- Deploys are zero-downtime: on `SIGHUP` the new build is checked before it
+  takes over, the listening socket is never closed, and in-flight requests
+  finish on the old workers.
+- Shutdown is graceful, and WebSocket clients are told to reconnect to the
+  new workers.
+
+### Real time
+
+- Rusp's own WebSocket channels: clients subscribe to a channel, the
+  channel streams from named streams, receives messages and transmits
+  replies, and a broadcast reaches every subscriber, across workers and
+  across servers through the database or Redis.
+- Presence: track who is connected to a channel, with join and leave
+  updates pushed to every subscriber.
+- Live components that re-render on the server and update the page in
+  place, plus Turbo Streams and server-sent events.
 
 Rusp includes everything needed to build a database-backed web application:
 
@@ -19,8 +52,8 @@ Rusp includes everything needed to build a database-backed web application:
   streaming responses and file downloads.
 - **Views**: ERB templates, layouts, partials, components, form helpers,
   i18n, Turbo Streams and Frames, and live components.
-- **Real time**: WebSocket channels over the actioncable-v1-json subprotocol, with
-  broadcasting across workers.
+- **Real time**: WebSocket channels, presence, live components and
+  server-sent events.
 - **Jobs and mail**: background jobs, batches, chains and scheduling;
   sending mail over SMTP and receiving inbound mail.
 - **Security and accounts**: an authentication generator (passwords,

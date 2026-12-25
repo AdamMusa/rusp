@@ -2,7 +2,7 @@
 #
 # A migration is a class (db/migrate/20261222120000_create_books.rb):
 #
-#   class CreateBooks < ActiveRecord::Migration[8.0]       # rusp build drops the [8.0]
+#   class CreateBooks < ActiveRecord::Migration   # a version tag like [8.0] is accepted and ignored
 #     def change                                            # reversible
 #       create_table :books do |t|
 #         t.string :title, null: false, limit: 120
@@ -19,7 +19,7 @@
 #     end
 #   end
 #
-#   class Backfill < ActiveRecord::Migration[8.0]
+#   class Backfill < ActiveRecord::Migration
 #     def up; execute "UPDATE books SET status = 1"; end
 #     def down; execute "UPDATE books SET status = 0"; end
 #   end
@@ -372,7 +372,8 @@ module Rusp
       @verbose = true
     end
 
-    # ActiveRecord::Migration[8.0] (in code rusp build did not rewrite)
+    # ActiveRecord::Migration[x.y]: the version tag is accepted and ignored
+    # (in code rusp build did not rewrite)
     def self.[](_v)
       self
     end

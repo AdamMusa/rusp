@@ -1,4 +1,4 @@
-class CreateProfiles < ActiveRecord::Migration[8.0]
+class CreateProfiles < ActiveRecord::Migration
   def change
     create_table :profiles do |t|
       t.references :author, foreign_key: true
