@@ -12,7 +12,7 @@ class PagesController < ApplicationController
   # Dynamic children: /rooms/start?id=a&arg=x, /rooms/stop?id=a, /rooms/list, /rooms/has?id=a
   def room_start
     ref = Rusp.supervisor.start_child(:rooms, params[:id].to_s, arg: params[:arg].to_s)
-    render plain: "#{ref.pid} #{ref.created ? "created" : "existing"}"
+    render plain: "#{ref.os_pid} #{ref.created ? "created" : "existing"}"
   rescue Rusp::SupervisionError => e
     render plain: e.message, status: 409
   end

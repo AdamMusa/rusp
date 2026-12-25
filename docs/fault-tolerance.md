@@ -225,7 +225,7 @@ end
 
 # anywhere in the app: a controller, a job, a channel, another child
 ref = Rusp.supervisor.start_child(:tenant_consumers, tenant.slug, arg: tenant.queue_url)
-ref.pid        # its process (ref.name: the id, ref.group_name: the group)
+ref.os_pid     # its process (ref.name: the id, ref.group_name: the group)
 ref.created    # false: one with that id was running already, and this is it
 Rusp.supervisor.stop_child(:tenant_consumers, tenant.slug)   # => false when there was none
 Rusp.supervisor.child?(:tenant_consumers, tenant.slug)

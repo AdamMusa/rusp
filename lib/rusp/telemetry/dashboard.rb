@@ -720,7 +720,7 @@ module Rusp
       tasks = Supervision.tasks_in_flight
       out << "<div class=\"cards\">"
       out << card("Master PID", Supervision.field(m, 1))
-      out << card("Up", Supervision.span(now - Supervision.int(m, 3)))
+      out << card("Up", Supervision.span_text(now - Supervision.int(m, 3)))
       out << card("Children running", "#{running} of #{children}")
       out << card("Dynamic children", dynamic.to_s)
       out << card("Restarts", num(restarts))

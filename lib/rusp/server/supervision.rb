@@ -165,6 +165,13 @@ module Rusp
         return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
 
+      static void sv_copy_str(char *dst, size_t cap, const char *src) {
+        size_t n = strlen(src);
+        if (n >= cap) n = cap - 1;
+        memcpy(dst, src, n);
+        dst[n] = 0;
+      }
+
       long rusp_sv_create(void) {
         void *p = mmap(NULL, sizeof(sv_board), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
@@ -347,7 +354,7 @@ module Rusp
         return n;
       }
 
-      /* Keys running now: "key\tpid\tms running\twaiters\n" each. */
+      /* Keys running now: key, pid, ms running, waiters; one line each. */
       const char *rusp_sv_tasks_text(long base) {
         sv_out[0] = 0;
         if (!base) return sv_out;
@@ -358,19 +365,12 @@ module Rusp
         for (int i = 0; i < SV_TASKS && off < SV_TEXT - 256; i++) {
           sv_task *t = &b->tasks[i];
           if (t->state != 1) continue;
-          int n = snprintf(sv_out + off, SV_TEXT - off, "%s\t%lld\t%lld\t%lld\n", t->key, (long long)t->pid,
+          int n = snprintf(sv_out + off, SV_TEXT - off, "%s\\t%lld\\t%lld\\t%lld\\n", t->key, (long long)t->pid,
                            (long long)(now - t->started_ms), (long long)t->waiters);
           if (n > 0) off += (size_t)n;
         }
         sv_unlock(b);
         return sv_out;
-      }
-
-      static void sv_copy_str(char *dst, size_t cap, const char *src) {
-        size_t n = strlen(src);
-        if (n >= cap) n = cap - 1;
-        memcpy(dst, src, n);
-        dst[n] = 0;
       }
 
       /* A process asks the master: the slot, or -1 when every slot is busy. */
@@ -397,7 +397,7 @@ module Rusp
         return (long)__atomic_load_n(&((sv_board *)(intptr_t)base)->reqs[i].state, __ATOMIC_ACQUIRE);
       }
       long rusp_sv_req_result(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].result : 0; }
-      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].pid : 0; }
+      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].os_pid : 0; }
       long rusp_sv_req_op(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].op : 0; }
       long rusp_sv_req_restart(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].restart : -1; }
       static const char *sv_req_field(long base, long i, int which) {
@@ -520,10 +520,10 @@ module Rusp
     attr_reader :shutdown_ms #: Integer
     attr_reader :group_name #: String
     attr_reader :heartbeat_ms #: Integer
-    attr_reader :block
+    attr_reader :body
     attr_reader :seq #: Integer
-    attr_reader :step #: bool
-    attr_reader :timeout_ms #: Integer
+    attr_reader :is_step #: bool
+    attr_reader :step_timeout_ms #: Integer
     attr_reader :ready_ms #: Integer
 
     def initialize(name, restart, shutdown_ms, group, heartbeat_ms, block, step, timeout_ms, ready_ms)
@@ -532,9 +532,9 @@ module Rusp
       @shutdown_ms = shutdown_ms
       @group_name = group
       @heartbeat_ms = heartbeat_ms
-      @block = block
-      @step = step
-      @timeout_ms = timeout_ms
+      @body = block
+      @is_step = step
+      @step_timeout_ms = timeout_ms
       @ready_ms = ready_ms
       $rusp_sv_seq += 1
       @seq = $rusp_sv_seq
@@ -571,7 +571,7 @@ module Rusp
     attr_reader :restart #: Integer
     attr_reader :shutdown_ms #: Integer
     attr_reader :heartbeat_ms #: Integer
-    attr_reader :block
+    attr_reader :body
 
     def initialize(name, max_children, restart, shutdown_ms, heartbeat_ms, block)
       @name = name
@@ -579,7 +579,7 @@ module Rusp
       @restart = restart
       @shutdown_ms = shutdown_ms
       @heartbeat_ms = heartbeat_ms
-      @block = block
+      @body = block
     end
   end
 
@@ -589,14 +589,14 @@ module Rusp
   class ChildRef
     attr_reader :group_name #: String
     attr_reader :name #: String
-    attr_reader :pid #: Integer
+    attr_reader :os_pid #: Integer
     attr_reader :created #: bool
 
     #: (String, String, Integer, bool) -> void
     def initialize(group, id, pid, created)
       @group_name = group
       @name = id
-      @pid = pid
+      @os_pid = pid
       @created = created
     end
   end
@@ -730,16 +730,16 @@ module Rusp
   # One child of the tree: its specification and its current state.
   class ChildSpec
     attr_reader :child_id #: String
-    attr_reader :kind #: Integer
+    attr_reader :ctype #: Integer
     attr_reader :idx #: Integer
     attr_accessor :restart #: Integer
     attr_accessor :shutdown_ms #: Integer
     attr_accessor :heartbeat_ms #: Integer
     attr_accessor :gi #: Integer
-    attr_accessor :app #: Integer
+    attr_accessor :app_index #: Integer
     attr_accessor :beat #: Integer
     attr_accessor :hub_slot #: Integer
-    attr_accessor :pid #: Integer
+    attr_accessor :os_pid #: Integer
     attr_accessor :state #: Integer
     attr_accessor :started_ms #: Integer
     attr_accessor :started_wall #: Integer
@@ -751,25 +751,25 @@ module Rusp
     attr_accessor :exit_reason #: String
     attr_accessor :exited_wall #: Integer
     attr_accessor :in_batch #: bool
-    attr_accessor :sub #: Integer
-    attr_accessor :timeout_ms #: Integer
+    attr_accessor :subgroup #: Integer
+    attr_accessor :step_timeout_ms #: Integer
     attr_accessor :ready_ms #: Integer
     attr_accessor :arg #: String
-    attr_accessor :owner #: String
+    attr_accessor :owner_group #: String
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
       @child_id = id
-      @kind = kind
+      @ctype = kind
       @idx = idx
       @restart = Supervision::PERMANENT
       @shutdown_ms = 10_000
       @heartbeat_ms = 0
       @gi = 0
-      @app = -1
+      @app_index = -1
       @beat = -1
       @hub_slot = -1
-      @pid = 0
+      @os_pid = 0
       @state = Supervision::S_IDLE
       @started_ms = 0
       @started_wall = 0
@@ -781,18 +781,18 @@ module Rusp
       @exit_reason = ""
       @exited_wall = 0
       @in_batch = false
-      @sub = -1
-      @timeout_ms = 0
+      @subgroup = -1
+      @step_timeout_ms = 0
       @ready_ms = 0
       @arg = ""
-      @owner = ""
+      @owner_group = ""
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
-    def label
-      return "worker #{@idx}" if @kind == Supervision::WORKER
-      return "job runner" if @kind == Supervision::JOBS
-      return "#{@owner}/#{@child_id}" if @kind == Supervision::DYNAMIC
+    def log_name
+      return "worker #{@idx}" if @ctype == Supervision::WORKER
+      return "job runner" if @ctype == Supervision::JOBS
+      return "#{@owner_group}/#{@child_id}" if @ctype == Supervision::DYNAMIC
       @child_id
     end
   end
@@ -806,22 +806,22 @@ module Rusp
     attr_accessor :cooldown_ms #: Integer
     attr_reader :members #: Array[Rusp::ChildSpec]
     attr_reader :restart_log #: Array[Integer]
-    attr_accessor :failed #: bool
+    attr_accessor :in_failure #: bool
     attr_accessor :retry_at #: Integer
     attr_accessor :reason #: String
-    attr_accessor :failures #: Integer
+    attr_accessor :failure_count #: Integer
     attr_accessor :pending #: bool
     attr_accessor :batch_at #: Integer
-    attr_accessor :index #: Integer
+    attr_accessor :position #: Integer
     attr_accessor :parent #: Integer
-    attr_accessor :depth #: Integer
+    attr_accessor :level #: Integer
 
     #: (String) -> void
     def initialize(name)
       @name = name
-      @index = 0
+      @position = 0
       @parent = -1
-      @depth = 0
+      @level = 0
       @strategy = Supervision::ONE_FOR_ONE
       @max_restarts = Supervision.env_i("RUSP_MAX_RESTARTS", 5)
       @within_ms = Supervision.env_i("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000
@@ -830,17 +830,17 @@ module Rusp
       @members.pop
       @restart_log = [0]
       @restart_log.pop
-      @failed = false
+      @in_failure = false
       @retry_at = 0
       @reason = ""
-      @failures = 0
+      @failure_count = 0
       @pending = false
       @batch_at = 0
     end
 
     # Restarts within the window, after dropping older ones.
     #: (Integer) -> Integer
-    def recent(now)
+    def recent_restarts(now)
       while !@restart_log.empty? && @restart_log[0] <= now - @within_ms
         @restart_log.shift
       end
@@ -922,7 +922,7 @@ module Rusp
         Native.rusp_close(lfd) if lfd >= 0
         code = 0
         begin
-          sp.block.call(SupervisedChild.new(name, -1, 0, sp.group_name, ""))
+          sp.body.call(SupervisedChild.new(name, -1, 0, sp.group_name, ""))
         rescue => e
           Rusp.log_error(e, "boot step #{name}")
           code = 1
@@ -954,9 +954,9 @@ module Rusp
     # RUSP_WORKERS=0 (no master): the app's boot steps, in order, before serving.
     def self.run_steps_here
       SUPERVISED.each do |sp|
-        next unless sp.step
+        next unless sp.is_step
         t0 = Native.rusp_now_ms
-        why = run_step(sp, -1, sp.timeout_ms)
+        why = run_step(sp, -1, sp.step_timeout_ms)
         unless why.empty?
           Logging.write(Logging::ERROR, "boot step #{sp.name} failed (#{why}); not starting")
           exit(1)
@@ -1032,7 +1032,7 @@ module Rusp
 
     # "3d 4h", "2h 05m", "4m 12s", "9s".
     #: (Integer) -> String
-    def self.span(ms)
+    def self.span_text(ms)
       s = ms / 1000
       s = 0 if s < 0
       return "#{s / 86_400}d #{(s % 86_400) / 3600}h" if s >= 86_400
@@ -1056,7 +1056,7 @@ module Rusp
           retry_at = int(r, 8)
           out << ["group", field(r, 1), field(r, 2), failed ? "FAILED" : "running",
                   "#{field(r, 3)} in #{field(r, 4)}s, cool-down #{field(r, 5)}s", field(r, 7),
-                  failed && retry_at > 0 ? span(retry_at - now_wall) : "", field(r, 9), field(r, 11)]
+                  failed && retry_at > 0 ? span_text(retry_at - now_wall) : "", field(r, 9), field(r, 11)]
         when "C"
           pid = int(r, 7)
           started = int(r, 8)
@@ -1064,15 +1064,15 @@ module Rusp
           running = st == "running" || st == "stopping"
           exited = int(r, 11)
           last = field(r, 10)
-          last = "#{last}, #{span(now_wall - exited)} ago" if !last.empty? && exited > 0
+          last = "#{last}, #{span_text(now_wall - exited)} ago" if !last.empty? && exited > 0
           hb_ms = int(r, 12)
           beat = int(r, 13)
           hb = if hb_ms <= 0 then "-"
-               elsif beat > 0 then "#{span(now_wall - beat)} ago (timeout #{span(hb_ms)})"
-               else "none yet (timeout #{span(hb_ms)})"
+               elsif beat > 0 then "#{span_text(now_wall - beat)} ago (timeout #{span_text(hb_ms)})"
+               else "none yet (timeout #{span_text(hb_ms)})"
                end
           out << ["child", field(r, 2), field(r, 3), st, pid > 0 ? pid.to_s : "-",
-                  running && started > 0 ? span(now_wall - started) : "-", field(r, 9), field(r, 4),
+                  running && started > 0 ? span_text(now_wall - started) : "-", field(r, 9), field(r, 4),
                   "#{int(r, 5) / 1000}s", hb, last.empty? ? "-" : last, field(r, 14)]
         end
       end
@@ -1085,7 +1085,7 @@ module Rusp
       m = recs.find { |r| field(r, 0) == "M" }
       out = +""
       unless m.nil?
-        out << "Supervision tree: master pid #{field(m, 1)}, port #{field(m, 2)}, up #{span(now_wall - int(m, 3))}\n"
+        out << "Supervision tree: master pid #{field(m, 1)}, port #{field(m, 2)}, up #{span_text(now_wall - int(m, 3))}\n"
       end
       table = [["CHILD", "KIND", "STATE", "PID", "UPTIME", "RESTARTS", "POLICY", "SHUTDOWN", "HEARTBEAT", "LAST EXIT"]]
       groups = [""]
