@@ -67,6 +67,8 @@ installation, gems or system libraries are needed there.
 
 ## Getting Started
 
+Coming from Rails? [Coming from Rails](docs/coming-from-rails.md) lists the few things that are new.
+
 Rusp needs macOS or Linux, Ruby (to install the `rusp` command), a C
 compiler, and Spinel. Install Spinel at the revision Rusp is verified with
 (`rusp --version` prints it), and point Rusp to it:
