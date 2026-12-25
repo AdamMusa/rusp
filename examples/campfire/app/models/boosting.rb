@@ -7,12 +7,12 @@ module Boosting
     Boost.transaction do
       b = Boost.create!(message_id: message.id, booster_id: user.id, content: content, created_at: now, updated_at: now)
       message.update_columns(updated_at: now)
-      Facet::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, message.room_id])
+      Rusp::DB.write("UPDATE rooms SET updated_at = ? WHERE id = ?", [now, message.room_id])
     end
     room = Room.find_by(id: message.room_id)
     unless room.nil?
-      html = Facet::Controller.new.boost_html(b, message)
-      Facet.broadcast(room.stream_name("messages"),
+      html = Rusp::Controller.new.boost_html(b, message)
+      Rusp.broadcast(room.stream_name("messages"),
                       "<turbo-stream action=\"append\" target=\"boosts_" + message.dom_key + "\" maintain_scroll=\"true\"><template>" + html + "</template></turbo-stream>")
     end
     b
@@ -24,6 +24,6 @@ module Boosting
       boost.destroy
       message.update_columns(updated_at: Clock.now_db)
     end
-    Facet.broadcast(room.stream_name("messages"), "<turbo-stream action=\"remove\" target=\"boost_" + boost.id.to_s + "\"></turbo-stream>") unless room.nil?
+    Rusp.broadcast(room.stream_name("messages"), "<turbo-stream action=\"remove\" target=\"boost_" + boost.id.to_s + "\"></turbo-stream>") unless room.nil?
   end
 end

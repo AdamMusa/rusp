@@ -1,9 +1,9 @@
-# A small JSON + HTML blog API showing the Rails-style surface of Facet.
+# A small JSON + HTML blog API showing the Rails-style surface of Rusp.
 #
-#   bin/facet build examples/blog/app.rb -o build/blog && FACET_ENV=development build/blog
-#   (`facet build` generates the controllers' dispatch: no send, no const_get)
-require_relative "../../lib/facet"
-require_relative "../../lib/facet/server/threads" # in-memory store shared by several loops
+#   bin/rusp build examples/blog/app.rb -o build/blog && RUSP_ENV=development build/blog
+#   (`rusp build` generates the controllers' dispatch: no send, no const_get)
+require_relative "../../lib/rusp"
+require_relative "../../lib/rusp/server/threads" # in-memory store shared by several loops
 
 # ---- models ----------------------------------------------------------------
 
@@ -37,7 +37,7 @@ class PostStore
 
   def find(id)
     post = @lock.synchronize { @posts[id.to_i] }
-    raise Facet::RecordNotFound, "Couldn't find Post with 'id'=#{id}" if post.nil?
+    raise Rusp::RecordNotFound, "Couldn't find Post with 'id'=#{id}" if post.nil?
     post
   end
 
@@ -64,15 +64,15 @@ class PostStore
 end
 
 POSTS = PostStore.new
-POSTS.create("Hello Facet", "Rails ergonomics, compiled to a native binary.")
+POSTS.create("Hello Rusp", "Rails ergonomics, compiled to a native binary.")
 POSTS.create("Second post", "Every event loop runs on its own core.")
 
 # ---- controllers -----------------------------------------------------------
 
-class ApplicationController < Facet::Controller
+class ApplicationController < Rusp::Controller
   skip_forgery_protection # a JSON API (clients would authenticate with tokens)
-  rescue_from Facet::RecordNotFound, with: :not_found
-  rescue_from Facet::ParameterMissing, with: :bad_request
+  rescue_from Rusp::RecordNotFound, with: :not_found
+  rescue_from Rusp::ParameterMissing, with: :bad_request
 
   private
 
@@ -90,8 +90,8 @@ class PagesController < ApplicationController
     items = POSTS.all.map { |p| "<li><a href=\"/posts/#{p[:id]}\">#{h(p[:title])}</a></li>" }.join
     render html: <<~HTML
       <!doctype html>
-      <title>Facet blog</title>
-      <h1>Facet blog</h1>
+      <title>Rusp blog</title>
+      <h1>Rusp blog</h1>
       <ul>#{items}</ul>
     HTML
   end
@@ -143,7 +143,7 @@ class PostsController < ApplicationController
   end
 
   def tag_response
-    headers["X-Facet-Action"] = action_name
+    headers["X-Rusp-Action"] = action_name
   end
 end
 
@@ -282,7 +282,7 @@ class CrashController < ApplicationController
   end
 end
 
-# `render json:` whose argument goes on past its line. `facet build`
+# `render json:` whose argument goes on past its line. `rusp build`
 # rewrites a one-line `render json: x` into a call without render's keyword
 # handling; each form below must reach render whole (test/integration_test.rb).
 class JsonFormsController < ApplicationController
@@ -326,7 +326,7 @@ end
 
 # ---- routes ------------------------------------------------------------------
 
-Facet.routes do
+Rusp.routes do
   root "pages#home"
 
   resources :posts do
@@ -374,4 +374,4 @@ Facet.routes do
   end
 end
 
-Facet.run
+Rusp.run

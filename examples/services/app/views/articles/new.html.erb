@@ -1,5 +1,5 @@
-<%= stylesheet_link_tag "facet-rich-text" %>
-<%= javascript_include_tag "facet-rich-text" %>
+<%= stylesheet_link_tag "rusp-rich-text" %>
+<%= javascript_include_tag "rusp-rich-text" %>
 <%= form_with model: @article, url: "/articles" do |f| %>
   <%= f.text_field :title %>
   <%= f.rich_text_area :content, placeholder: "Write something" %>

@@ -23,7 +23,7 @@ class FirstRunsController < ApplicationController
     attach_avatar(user, p) unless user.nil?
     start_new_session_for(user)
     redirect_to "/"
-  rescue Facet::RecordNotUnique
+  rescue Rusp::RecordNotUnique
     redirect_to "/"
   end
 

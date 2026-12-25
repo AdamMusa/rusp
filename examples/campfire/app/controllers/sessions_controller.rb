@@ -16,7 +16,7 @@ class SessionsController < ApplicationController
       start_new_session_for(user)
       redirect_to post_authenticating_url
     else
-      Facet::BCrypt.dummy_verify(params[:password].to_s) if user.nil?
+      Rusp::BCrypt.dummy_verify(params[:password].to_s) if user.nil?
       flash.now[:alert] = "Too many requests or unauthorized."
       @page_title = "Sign in"
       render :new, status: :unauthorized

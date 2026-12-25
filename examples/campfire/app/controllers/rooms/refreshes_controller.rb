@@ -13,6 +13,6 @@ class Rooms::RefreshesController < ApplicationController
     s = +""
     s << "<turbo-stream action=\"append\" target=\"" << @room.dom("messages") << "\"><template>" << messages_html(created).to_s << "</template></turbo-stream>" unless created.empty?
     updated.each { |u| s << "<turbo-stream action=\"replace\" target=\"" << u.dom_key << "\"><template>" << message_html(u).to_s << "</template></turbo-stream>" }
-    render html: s, content_type: Facet::TURBO_STREAM_CONTENT_TYPE
+    render html: s, content_type: Rusp::TURBO_STREAM_CONTENT_TYPE
   end
 end

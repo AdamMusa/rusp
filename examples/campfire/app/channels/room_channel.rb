@@ -6,6 +6,6 @@ module RoomChannelSupport
 
   # stream_for @room: the room's GlobalID param
   def self.stream(room)
-    Facet::RailsCompat.gid_param(room.type.to_s, room.id.to_i)
+    Rusp::RailsCompat.gid_param(room.type.to_s, room.id.to_i)
   end
 end

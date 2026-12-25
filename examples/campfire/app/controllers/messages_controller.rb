@@ -36,7 +36,7 @@ class MessagesController < ApplicationController
     MessageBroadcasts.created(@room, html)
     MessageBroadcasts.deliver_webhooks(@room, @message)
     MessageBroadcasts.push_later(@room, @message)
-    render html: MessageBroadcasts.stream_html("append", @room.dom("messages"), html), content_type: Facet::TURBO_STREAM_CONTENT_TYPE
+    render html: MessageBroadcasts.stream_html("append", @room.dom("messages"), html), content_type: Rusp::TURBO_STREAM_CONTENT_TYPE
   end
 
   def show
@@ -55,7 +55,7 @@ class MessagesController < ApplicationController
   def destroy
     @message.destroy_fully!
     MessageBroadcasts.removed(@room, @message)
-    render html: "<turbo-stream action=\"remove\" target=\"" + @message.dom_key + "\"></turbo-stream>", content_type: Facet::TURBO_STREAM_CONTENT_TYPE
+    render html: "<turbo-stream action=\"remove\" target=\"" + @message.dom_key + "\"></turbo-stream>", content_type: Rusp::TURBO_STREAM_CONTENT_TYPE
   end
 
   private

@@ -1,6 +1,6 @@
 # Memory
 
-Where a Facet server's memory goes, what was changed, and what is left.
+Where a Rusp server's memory goes, what was changed, and what is left.
 Measured on an Apple M2 (8 cores, 24 GB, macOS 27) through
 `bench/lock.sh`, on a machine other agents were compiling and benchmarking
 on at the same time (load average 25–90, memory pressure high enough that
@@ -28,11 +28,11 @@ core (8), and for the CRUD app a job runner (10 processes).
 
 ### Idle
 
-| App | RSS | Footprint | Master RSS / fp | Each worker RSS / fp | One process alone (`FACET_WORKERS=0`) |
+| App | RSS | Footprint | Master RSS / fp | Each worker RSS / fp | One process alone (`RUSP_WORKERS=0`) |
 |---|--:|--:|--:|--:|--:|
 | Hello (`examples/hello`) | 28.4 MB | 17.9 MB | 4.7 / 2.7 | 3.0 / 1.9 | 4.6 / 2.7 |
 | Page (`examples/page`) | 32.8 MB | 18.6 MB | 6.5 / 3.0 | 3.3 / 1.9 | 6.5 / 3.0 |
-| CRUD (`bench/crud-facet`) | 38.9 MB | 21.1 MB | 6.8 / 3.0 | 3.6 / 2.0 | 8.7 / 3.7 |
+| CRUD (`bench/crud-rusp`) | 38.9 MB | 21.1 MB | 6.8 / 3.0 | 3.6 / 2.0 | 8.7 / 3.7 |
 | WebSockets (`examples/wsbench`) | 25.7 MB | 17.3 MB | 4.4 / 2.7 | 2.7 / 1.8 | 4.4 / 2.7 |
 
 For scale, as single processes: the C page server 4.1 MB RSS / 3.3 MB
@@ -79,11 +79,11 @@ grows is around it:
   connection's output buffer growing 32→64→128→256→512 KB while 16
   pipelined 22.5 KB responses are appended before one write), 5.7 + 2.9 MB
   in the 64–256 KB steps of the same chain, 4.6 MB in 32–64 KB blocks (the
-  view's output buffer: `facet_reserve` asks for the page's size and
+  view's output buffer: `rusp_reserve` asks for the page's size and
   Spinel's growth doubles it, so every request mallocs ~48 KB). macOS 27's
   allocator keeps what was freed: a worker's malloc zone showed 2.9 MB
   allocated in 142 MB of regions, 98% "empty" but still charged
-  (`malloc_zone_pressure_relief` returns 0; `facet_malloc_release` is a
+  (`malloc_zone_pressure_relief` returns 0; `rusp_malloc_release` is a
   no-op there).
 * **Slab reserve and fragmentation.** At the end of a full cycle the slab
   hands fully free 16 KB chunks back (`MADV_FREE_REUSABLE`), keeping per
@@ -104,8 +104,8 @@ grows is around it:
 
 ### 1. A full collection every second cycle (`SPINEL_GC_FULL_INTERVAL=2`)
 
-Facet's binaries set it from a C constructor that runs before Spinel reads
-its settings (`lib/facet/server/memory.rb`), only when the environment
+Rusp's binaries set it from a C constructor that runs before Spinel reads
+its settings (`lib/rusp/server/memory.rb`), only when the environment
 does not name a value.
 
 The pin costs a full mark every other cycle instead of every 8th; a
@@ -133,8 +133,8 @@ cadence back: a full mark is proportional to the live heap.
 
 ### 2. Idle workers hand their memory back by being replaced
 
-`Config#recycle_mb` (`FACET_RECYCLE_MB`, default 4; `0` = off) and
-`FACET_RECYCLE_IDLE_S` (default 10). A supervised single-loop worker that
+`Config#recycle_mb` (`RUSP_RECYCLE_MB`, default 4; `0` = off) and
+`RUSP_RECYCLE_IDLE_S` (default 10). A supervised single-loop worker that
 has answered nothing for the idle period, holds no connection at all, and
 whose footprint is that many MB above what it had when its loop started
 stops accepting and exits with status 75; the supervisor forks its
@@ -142,7 +142,7 @@ replacement from the booted master at once, without the crash backoff.
 Workers are staggered by slot (worker *i* waits 10 + *i* s), so an idle
 server never has more than one being replaced. A worker with a WebSocket
 or a keep-alive connection open is never replaced (keep-alive connections
-close after `FACET_KEEPALIVE_TIMEOUT_MS` first).
+close after `RUSP_KEEPALIVE_TIMEOUT_MS` first).
 
 This is the only release that works on macOS 27: the allocator hands
 nothing back (`malloc_zone_pressure_relief` answers 0 even in plain C), and
@@ -163,14 +163,14 @@ the idle pages under the machine's memory pressure: the footprint, which
 counts compressed pages, never moved.) The request path is unchanged:
 hello x16 2.0 → 2.0 µs/req, page x16 90.1 → 90.6.
 
-### 3. On-demand workers: an idle server is the master and one worker (opt-in: `FACET_MIN_WORKERS`)
+### 3. On-demand workers: an idle server is the master and one worker (opt-in: `RUSP_MIN_WORKERS`)
 
-The elastic controller (`lib/facet/server/elastic.rb`) already sends new
+The elastic controller (`lib/rusp/server/elastic.rb`) already sends new
 connections to as few workers as the load needs; the others sat idle at
 ~3 MB of RSS each. Now they do not exist until the load needs them
 (`Supervisor#on_demand_tick`, `EventLoop#retire_check`):
 
-* With `FACET_MIN_WORKERS` set (since round 4 of the HTTP work this is
+* With `RUSP_MIN_WORKERS` set (since round 4 of the HTTP work this is
   opt-in: unset, every worker is forked at boot, see
   docs/performance-http.md Part 6) the supervisor forks that many at boot. Every 50 ms it reads the
   elastic board and forks more: twice as many as run when every
@@ -181,21 +181,21 @@ connections to as few workers as the load needs; the others sat idle at
   worker that has finished starting rather than one forking during the
   probe. Slots fill lowest first, which is the order the controller
   activates them in.
-* A worker past the first `FACET_MIN_WORKERS` that has held no connection
-  and answered nothing for `FACET_WORKER_IDLE_S` (default 5) seconds, while
+* A worker past the first `RUSP_MIN_WORKERS` that has held no connection
+  and answered nothing for `RUSP_WORKER_IDLE_S` (default 5) seconds, while
   no accepting worker is busy, stops itself: the check runs in its event
   loop between events, so no connection can be accepted meanwhile. It
   leaves the board at once (the others take over) and exits with status
   76, which the supervisor does not restart.
-* `FACET_MIN_WORKERS=0` lets the last worker stop too: the master then
+* `RUSP_MIN_WORKERS=0` lets the last worker stop too: the master then
   waits on the listener and forks worker 0 when a connection arrives (it
   waits in the listen queue for the ~1-3 ms that takes).
 * Connections another worker passed to one that stopped before reading
   them wait in its inbox (the master holds both ends); the supervisor forks
   that slot again when it sees one there.
-* Without `FACET_MIN_WORKERS`, `FACET_WORKERS=N` (default: one per core)
-  keeps N workers running; so does `FACET_ELASTIC=0` or
-  `FACET_ELASTIC_ACTIVE` (every worker, or a pinned number, accepts).
+* Without `RUSP_MIN_WORKERS`, `RUSP_WORKERS=N` (default: one per core)
+  keeps N workers running; so does `RUSP_ELASTIC=0` or
+  `RUSP_ELASTIC_ACTIVE` (every worker, or a pinned number, accepts).
 
 Hello, `/users/42` x16 for 3 s: 1 -> 2 -> 4 -> 8 workers within ~1 s of
 the load starting; 5-6 s after it stopped, the master and one worker.
@@ -210,27 +210,27 @@ below 10,000 is now written from two tables of 100 strings ("0".."99" and
 4.9 to 3.0 MB RSS (2.7 -> 2.2 MB footprint), a worker from 4.2 to 3.2 MB
 (2.6 -> 2.2).
 
-`Facet.run` forked a child to set up the database, and waited for it,
+`Rusp.run` forked a child to set up the database, and waited for it,
 before opening the socket even when the app has no database
-(`Facet.database?`): hello's spawn-to-listen fell by ~1 ms.
+(`Rusp.database?`): hello's spawn-to-listen fell by ~1 ms.
 
 ### 5. Apps without WebSockets are built without the WebSocket paths
 
-`facet build` asks Spinel for the files the program loads
+`rusp build` asks Spinel for the files the program loads
 (`spinel main.rb --dump-load-graph`, ~65 ms) and looks in them for a
 routes-DSL `cable "/path"`: the app's own, or a framework part's (the
 dashboard registers one). With none, it compiles with
-`-D FACET_WEBSOCKETS=false`, and the event loop's seven WebSocket branches
-(`FACET_WEBSOCKETS && ...` in `lib/facet/server/server.rb`) fold away with
+`-D RUSP_WEBSOCKETS=false`, and the event loop's seven WebSocket branches
+(`RUSP_WEBSOCKETS && ...` in `lib/rusp/server/server.rb`) fold away with
 everything only they reach: hello 2,724,744 -> 2,343,416 bytes (-14%;
 Rust actix-web's is 2,709,744). Such a binary refuses to boot if its
-routes register `cable` after all (`Facet.run`); `FACET_WEBSOCKETS=1 facet
+routes register `cable` after all (`Rusp.run`); `RUSP_WEBSOCKETS=1 rusp
 build` keeps the paths regardless.
 
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
-build before these changes (Facet only) and on the current build (every
+build before these changes (Rusp only) and on the current build (every
 server); RSS / footprint, MB. The published column is the earlier
 `bench/*results*.md` (RSS only, a quieter machine).
 
@@ -256,7 +256,7 @@ after 39.8–46.2 / 21.2–23.8.
 up, peak over six rounds) gave 138 → 102 MB RSS and 98 → 65 MB footprint.
 ³ Before recycling (page: with the GC change, the series above). Only RSS falls, by compression; the footprint stays.
 
-Against the rivals in the after run: with 5,000 WebSockets Facet beats
+Against the rivals in the after run: with 5,000 WebSockets Rusp beats
 every rival but Bun (Go 292 MB and Rust 650 MB there: a task and buffers
 per socket); it beats Phoenix on every row by footprint (the
 BEAM's RSS swung with compression under the machine's memory pressure),
@@ -267,7 +267,7 @@ after-load rows; see the next section for why.
 ## Results, round 2 (on-demand workers)
 
 `bench/run.rb`, `bench/page_run.rb` and `bench/crud_run.rb`, every server,
-then the build before this round (Facet only), through `bench/lock.sh` on
+then the build before this round (Rusp only), through `bench/lock.sh` on
 2026-12-24 04:00 UTC. The machine was far from quiet (load average 67-92,
 another agent's benchmark overlapping part of the run), so the
 throughput columns of those files are noise; the memory and startup
@@ -278,8 +278,8 @@ footprint, MB.
 
 | Hello (`/`, `/json`, `/users/42`) | Binary | Startup | Idle | Under load | +15 s |
 |---|--:|--:|--:|--:|--:|
-| Facet, before | 2.6 | 16.6 ms | 26.0 / 23.3 | 42.9 / 35.1 | 28.4 / 35.2 |
-| **Facet, after** | 2.6 ² | **9.5 ms** | **5.7 / 4.2** | **25.4 / 18.3** | **5.4 / 5.2** |
+| Rusp, before | 2.6 | 16.6 ms | 26.0 / 23.3 | 42.9 / 35.1 | 28.4 / 35.2 |
+| **Rusp, after** | 2.6 ² | **9.5 ms** | **5.7 / 4.2** | **25.4 / 18.3** | **5.4 / 5.2** |
 | C (kqueue) | 0.05 | 10.4 ms | 1.0 / 1.5 | 2.2 / 2.6 | 0.8 / 1.6 |
 | Rust actix-web | 2.6 | 10.4 ms | 4.4 / 2.7 | 7.5 / 7.7 | 2.0 / 7.7 |
 | Go fasthttp | 7.9 | 31.8 ms | 8.7 / 4.5 | 32.5 / 14.9 | 9.0 / 14.9 |
@@ -287,8 +287,8 @@ footprint, MB.
 
 | Page (`/rooms/1`, `.json`) | Binary | Startup | Idle | After load | +15 s |
 |---|--:|--:|--:|--:|--:|
-| Facet, before | 8.2 | 23.2 ms | 49.4 / 27.6 | 97.5 / 71.6 | 39.5 / 24.1 |
-| **Facet, after** | 8.2 | **12.5 ms** | **14.4 / 5.8** | **76.9 / 50.2** | **8.6 / 5.3** |
+| Rusp, before | 8.2 | 23.2 ms | 49.4 / 27.6 | 97.5 / 71.6 | 39.5 / 24.1 |
+| **Rusp, after** | 8.2 | **12.5 ms** | **14.4 / 5.8** | **76.9 / 50.2** | **8.6 / 5.3** |
 | C (kqueue + sqlite3) | 0.04 | 14.3 ms | 4.3 / 3.7 | 5.4 / 7.2 | 1.0 / 7.2 |
 | Rust (axum + rusqlite) | 0.86 | 10.1 ms | 3.7 / 2.6 | 4.6 / 6.2 | 1.5 / 6.2 |
 | Go (net/http + go-sqlite3) | 11.1 | 16.2 ms | 12.1 / 4.1 | 22.7 / 19.8 | 10.1 / 19.8 |
@@ -296,8 +296,8 @@ footprint, MB.
 
 | CRUD (`crudload` mix) | Binary | Startup | Idle | After load | +15 s |
 |---|--:|--:|--:|--:|--:|
-| Facet, before | 8.2 | 15.8 ms | 46.1 / 26.9 | 104.1 / 60.5 | 39.2 / 30.6 |
-| **Facet, after** | 8.2 | 22.1 ms ¹ | **10.7 / 4.9** | **67.2 / 34.5** | **7.3 / 5.3** |
+| Rusp, before | 8.2 | 15.8 ms | 46.1 / 26.9 | 104.1 / 60.5 | 39.2 / 30.6 |
+| **Rusp, after** | 8.2 | 22.1 ms ¹ | **10.7 / 4.9** | **67.2 / 34.5** | **7.3 / 5.3** |
 | C (kqueue + sqlite3) | 0.05 | 12.9 ms | 4.4 / 3.8 | 9.0 / 4.6 | 1.1 / 4.6 |
 | Rust (axum + rusqlite) | 0.94 | 6.7 ms | 2.5 / 1.5 | 9.1 / 6.8 | 1.6 / 6.8 |
 | Go (net/http + go-sqlite3) | 11.5 | 25.4 ms | 11.8 / 3.8 | 28.5 / 17.5 | 26.1 / 17.4 |
@@ -328,16 +328,16 @@ servers keep their allocator's high-water mark, and their RSS fell only
 because the kernel compressed their idle pages under the machine's memory
 pressure (the footprint, which counts compressed pages, did not move).
 
-Facet beats Go, Bun and Phoenix on idle memory in every app, and every
+Rusp beats Go, Bun and Phoenix on idle memory in every app, and every
 server on footprint 15 s after load except C on hello and CRUD (1.6 /
 4.6 MB). It does not beat Rust or C on idle: two Spinel processes cost
 ~2.1 MB of footprint and ~3 MB of RSS each (see "What is left"). Under
 load it does not beat Rust or C either: eight workers each carry their
 own heap, allocator and SQLite cache.
 
-Startup: Facet's spawn-to-first-response is 9.5-12.5 ms in this run and
+Startup: Rusp's spawn-to-first-response is 9.5-12.5 ms in this run and
 6-9 ms on a quieter moment with a C probe (posix_spawn, 0.2 ms poll; C
-3.9-4.9 ms, Rust 4.2-5.1 ms, Go 9.5-12.7 ms). Of Facet's: ~3.3 ms is
+3.9-4.9 ms, Rust 4.2-5.1 ms, Go 9.5-12.7 ms). Of Rusp's: ~3.3 ms is
 exec + dyld (an empty C program takes the same), ~1 ms the program's
 top-level code and boot, ~0.6 ms from boot to listen, 0.5-2 ms the fork of
 the first worker (depending on the machine's load) and ~0.5 ms that
@@ -345,13 +345,13 @@ worker's setup before it accepts.
 
 ## Tried and not kept
 
-* **Fewer workers.** `FACET_WORKERS=4` halves the idle and the after-load
+* **Fewer workers.** `RUSP_WORKERS=4` halves the idle and the after-load
   memory but answered 36% fewer page requests a second (10,960 against
   17,125, same CPU per request); 6 workers, 29% fewer. The load generator
-  shares the machine and still Facet needs all 8 cores. Default kept at one
+  shares the machine and still Rusp needs all 8 cores. Default kept at one
   worker per core.
-* **One worker with threads** (`require "facet/server/threads"`,
-  `FACET_WORKERS=1 FACET_THREADS=8`): hello x16 cost 6.8 µs/req against
+* **One worker with threads** (`require "rusp/server/threads"`,
+  `RUSP_WORKERS=1 RUSP_THREADS=8`): hello x16 cost 6.8 µs/req against
   2.1 (Spinel's threaded runtime plus one shared event-loop lock) at 275k
   req/s against 957k, and the idle footprint was *higher* (27.9 MB against
   17.3: per-thread stacks and allocator caches); 2 workers x 4 threads,
@@ -411,10 +411,10 @@ worker's setup before it accepts.
 
 ## What is left, and why
 
-**Round 2 (on-demand workers).** An idle Facet server is now two processes,
+**Round 2 (on-demand workers).** An idle Rusp server is now two processes,
 and the per-process cost is what is left: ~2.1 MB of footprint and ~3 MB of
 RSS each for hello (master 3.0 / 2.2, worker 3.2 / 2.2 after this round's
-heap change), of which Facet's own share is small:
+heap change), of which Rusp's own share is small:
 
 * ~0.5 MB of Spinel heap (`Untagged`): 0.2 MB of live objects after boot
   spread over 30-odd 16 KB slab pages, at least one page per size class;
@@ -441,15 +441,15 @@ objects (two pages copied per forked worker).
 **Earlier (round 1, before on-demand workers):**
 
 
-Facet runs a master and one worker per core, and each process costs
+Rusp runs a master and one worker per core, and each process costs
 ~2 MB of footprint / ~3 MB of RSS idle that is the operating system's
-(allocator metadata, page tables, library data) more than Facet's. The C,
-Rust and Bun servers are one process. Every idle row (Facet 26–39 MB, C
+(allocator metadata, page tables, library data) more than Rusp's. The C,
+Rust and Bun servers are one process. Every idle row (Rusp 26–39 MB, C
 1.7–4.6 MB, Rust 3.8 MB, Bun 12–20 MB) is that difference, and it cannot
 close without giving up one of: the process-per-core speed (36% fewer
 requests with half the workers, 3x the CPU with threads in Spinel's
 runtime today) or crash isolation (a single process has no supervisor to
-restart it). One Facet process alone idles at 4.4–8.7 MB RSS / 2.7–3.7 MB
+restart it). One Rusp process alone idles at 4.4–8.7 MB RSS / 2.7–3.7 MB
 footprint, within ~1–4 MB of the C servers.
 
 Under load the remaining gap is per-worker high-water marks of malloc'd
@@ -461,7 +461,7 @@ those areas with numbers:
   pipelined pages and every step is a separate malloc (13.6 + 5.7 + 2.9 MB
   of the 28.6 MB malloc peak of a page worker before this work);
   appending into a buffer sized once for the batch would make it one;
-* `facet_reserve` in compiled views asks for the page size and Spinel's
+* `rusp_reserve` in compiled views asks for the page size and Spinel's
   `sp_fd_grow_inline` doubles it (`need * 2 + 16`), so a 22.5 KB page
   mallocs ~48 KB; reserving exactly would halve the per-request block;
 * WebSockets: ~3.9 KB of footprint per idle socket (5,000 sockets: +19 MB

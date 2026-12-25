@@ -1,5 +1,5 @@
-# Shown at /facet/mailers in development (or with FACET_MAIL_PREVIEWS=1).
-class UserMailerPreview < Facet::MailerPreview
+# Shown at /rusp/mailers in development (or with RUSP_MAIL_PREVIEWS=1).
+class UserMailerPreview < Rusp::MailerPreview
   def welcome
     UserMailer.welcome("Ada", "ada@example.com")
   end

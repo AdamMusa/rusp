@@ -13,4 +13,4 @@
 <p id="day"><%= l("2026-12-22", format: "%A %-d %B") %></p>
 <p id="price"><%= number_to_currency(1234.5) %></p>
 <p id="distance"><%= distance_of_time_in_words(@t0, @t0 + 7200) %></p>
-<p id="block"><% Facet.with_locale("fr") do %><%= t("greeting", name: "Zoé") %><% end %></p>
+<p id="block"><% Rusp.with_locale("fr") do %><%= t("greeting", name: "Zoé") %><% end %></p>

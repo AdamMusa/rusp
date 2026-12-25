@@ -1,13 +1,13 @@
-# On-demand workers (Config#min_workers, lib/facet/server/server.rb),
+# On-demand workers (Config#min_workers, lib/rusp/server/server.rb),
 # black-box against examples/ops:
-#   * an idle server runs FACET_MIN_WORKERS workers, not one per core;
+#   * an idle server runs RUSP_MIN_WORKERS workers, not one per core;
 #   * a worker stuck in a long request makes the supervisor fork another,
 #     which serves new connections meanwhile;
-#   * a forked worker stops once idle (FACET_WORKER_IDLE_S) and the server
+#   * a forked worker stops once idle (RUSP_WORKER_IDLE_S) and the server
 #     keeps answering;
-#   * an explicit FACET_WORKERS keeps that many running, and so does the
+#   * an explicit RUSP_WORKERS keeps that many running, and so does the
 #     default (one per core): on-demand workers are opt-in.
-#   FACET_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
+#   RUSP_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
 require "timeout"
@@ -22,28 +22,28 @@ def ops_stale?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP_DIR, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,js,css}")) +
-         [File.join(ROOT, "bin/facet")]
+         [File.join(ROOT, "bin/rusp")]
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
 if ops_stale?
-  facet = File.join(ROOT, "bin/facet")
-  unless File.exist?(facet)
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
-    abort "could not build bin/facet" unless ok
+    abort "could not build bin/rusp" unless ok
   end
-  abort "facet build failed" unless system(facet, "build", chdir: APP_DIR, out: File::NULL)
+  abort "rusp build failed" unless system(rusp, "build", chdir: APP_DIR, out: File::NULL)
 end
 
-BASE = (ENV["FACET_TEST_PORT"] || (8600 + rand(40))).to_i
-DIR = Dir.mktmpdir("facet-on-demand")
+BASE = (ENV["RUSP_TEST_PORT"] || (8600 + rand(40))).to_i
+DIR = Dir.mktmpdir("rusp-on-demand")
 
 class OnDemandTest < Minitest::Test
   def start(port, env)
     log = File.join(DIR, "server-#{port}.log")
     pid = Process.spawn({ "PORT" => port.to_s, "DATABASE_PATH" => File.join(DIR, "ops-#{port}.sqlite3"),
-                          "FACET_ENV" => "production", "SECRET_KEY_BASE" => "e" * 64, "FACET_OTLP_ENDPOINT" => "",
-                          "FACET_ELASTIC_LOG" => "1" }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR)
+                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "e" * 64, "RUSP_OTLP_ENDPOINT" => "",
+                          "RUSP_ELASTIC_LOG" => "1" }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR)
     Timeout.timeout(20) do
       begin
         TCPSocket.new("127.0.0.1", port).close
@@ -79,7 +79,7 @@ class OnDemandTest < Minitest::Test
 
   def test_idle_runs_min_workers_and_a_stuck_one_gets_help
     port = BASE
-    pid, log = start(port, "FACET_WORKERS" => "4", "FACET_MIN_WORKERS" => "1", "FACET_WORKER_IDLE_S" => "1")
+    pid, log = start(port, "RUSP_WORKERS" => "4", "RUSP_MIN_WORKERS" => "1", "RUSP_WORKER_IDLE_S" => "1")
     begin
       assert_equal 1, workers(pid, log).size, "one worker while idle"
       st, first = get(port, "/ops/pid")
@@ -104,10 +104,10 @@ class OnDemandTest < Minitest::Test
   end
 
   # The default is a fixed pool: one worker per core from boot, none
-  # retiring when idle (on-demand workers are opt-in, FACET_MIN_WORKERS).
+  # retiring when idle (on-demand workers are opt-in, RUSP_MIN_WORKERS).
   def test_default_forks_every_worker_at_boot
     port = BASE + 2
-    pid, log = start(port, "FACET_WORKER_IDLE_S" => "1")
+    pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1")
     begin
       sleep 2
       assert_equal Etc.nprocessors, workers(pid, log).size
@@ -118,7 +118,7 @@ class OnDemandTest < Minitest::Test
 
   def test_explicit_workers_keep_a_fixed_pool
     port = BASE + 1
-    pid, log = start(port, "FACET_WORKERS" => "3", "FACET_WORKER_IDLE_S" => "1")
+    pid, log = start(port, "RUSP_WORKERS" => "3", "RUSP_WORKER_IDLE_S" => "1")
     begin
       sleep 2
       assert_equal 3, workers(pid, log).size

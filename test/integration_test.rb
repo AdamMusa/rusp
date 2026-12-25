@@ -1,4 +1,4 @@
-# Black-box tests for a compiled Facet binary (the blog example).
+# Black-box tests for a compiled Rusp binary (the blog example).
 # Runs under CRuby: it starts the native server, talks raw HTTP to it, and
 # checks routing, controllers, HTTP edge cases and fault tolerance.
 #
@@ -9,15 +9,15 @@ require "json"
 require "timeout"
 
 BIN = File.expand_path(ARGV.shift || "build/blog")
-PORT = (ENV["FACET_TEST_PORT"] || (7400 + rand(400))).to_i
+PORT = (ENV["RUSP_TEST_PORT"] || (7400 + rand(400))).to_i
 
 module Server
   def self.start(env = {})
-    log = File.open(File.join(Dir.tmpdir, "facet-test-#{PORT}.log"), "w")
+    log = File.open(File.join(Dir.tmpdir, "rusp-test-#{PORT}.log"), "w")
     defaults = {
-      "PORT" => PORT.to_s, "FACET_WORKERS" => "1", "FACET_THREADS" => "2",
-      "FACET_HEADER_TIMEOUT_MS" => "1500", "FACET_KEEPALIVE_TIMEOUT_MS" => "3000",
-      "FACET_MAX_BODY_BYTES" => "65536", "FACET_SHUTDOWN_GRACE_MS" => "3000"
+      "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2",
+      "RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_KEEPALIVE_TIMEOUT_MS" => "3000",
+      "RUSP_MAX_BODY_BYTES" => "65536", "RUSP_SHUTDOWN_GRACE_MS" => "3000"
     }
     pid = Process.spawn(defaults.merge(env), [BIN, BIN], out: log, err: log)
     Timeout.timeout(5) do
@@ -105,11 +105,11 @@ class RoutingAndControllersTest < Minitest::Test
     r = http("GET", "/")
     assert_equal 200, r.status
     assert_match "text/html", r.headers["content-type"]
-    assert_match "<h1>Facet blog</h1>", r.body
+    assert_match "<h1>Rusp blog</h1>", r.body
     assert r.headers["date"], "Date header"
   end
 
-  # `facet build` rewrites a one-line `render json: x`; an argument that
+  # `rusp build` rewrites a one-line `render json: x`; an argument that
   # goes on past its line (a leading `.` or `&.` on the next line, a
   # trailing operator, backslash or comma, a heredoc) must reach render whole.
   def test_render_json_that_continues_on_the_next_line
@@ -123,12 +123,12 @@ class RoutingAndControllersTest < Minitest::Test
       assert_match "application/json", r.headers["content-type"], action
       assert_equal body, JSON.parse(r.body), action
     end
-    main = BIN + ".main.rb" # what `facet build` compiled: only the one-line form is rewritten
+    main = BIN + ".main.rb" # what `rusp build` compiled: only the one-line form is rewritten
     if File.exist?(main)
       src = File.read(main)
-      assert_includes src, "facet_render_json({ plain: true })"
+      assert_includes src, "rusp_render_json({ plain: true })"
       %w[[3,\ 1,\ 2] @rows [1]\ + {\ n:\ 1\ }\ \\ {\ made:\ true\ }, <<~JSON].each do |e|
-        refute_includes src, "facet_render_json(#{e}", "rewrote a continued line: #{e}"
+        refute_includes src, "rusp_render_json(#{e}", "rewrote a continued line: #{e}"
         assert_includes src, "render json: #{e}"
       end
     end
@@ -145,7 +145,7 @@ class RoutingAndControllersTest < Minitest::Test
     r = http("GET", "/posts/1")
     assert_equal 200, r.status
     assert_equal 1, JSON.parse(r.body)["id"]
-    assert_equal "show", r.headers["x-facet-action"]
+    assert_equal "show", r.headers["x-rusp-action"]
   end
 
   def test_rescue_from_record_not_found
@@ -431,8 +431,8 @@ end
 class GracefulShutdownTest < Minitest::Test
   def test_sigterm_drains_and_exits_zero
     alt_port = PORT + 1000
-    log = File.join(Dir.tmpdir, "facet-shutdown-#{alt_port}.log")
-    pid = Process.spawn({ "PORT" => alt_port.to_s, "FACET_WORKERS" => "1", "FACET_THREADS" => "2" }, [BIN, BIN], out: log, err: log)
+    log = File.join(Dir.tmpdir, "rusp-shutdown-#{alt_port}.log")
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2" }, [BIN, BIN], out: log, err: log)
     Timeout.timeout(5) do
       begin
         TCPSocket.new("127.0.0.1", alt_port).close
