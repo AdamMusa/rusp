@@ -266,6 +266,22 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   event loop (also for the PostgreSQL/MySQL clients' socket waits); the
   record layer's side stays, inert until that mechanism sets
   `$facet_park_wait_ms`.
+* **The writers' queue is FIFO.** The flock beside the database (Campfire
+  merge) woke whichever waiter the kernel picked; it is now a ticket lock
+  in a small shared file (`facet_sq_wlock`, same interface): waiters are
+  served in arrival order, each polls its own turn (a short spin, then
+  sleeps of 20 us doubling to 500 us: no herd when the lock frees), and a
+  turn whose process is gone is skipped. Campfire posting at 1,024
+  clients had p99 7.7 s with the flock; the measurement with the ticket
+  lock is pending (the benchmark lock was held by other runs for hours).
+* **Group commit and broadcasts.** With `FACET_WRITE_BATCH=1` the
+  after-commit callbacks of a batch ran at its COMMIT, before the answers
+  it held were flushed, so the writer could hear the broadcast of its own
+  write before its answer (the ordering whose absence made the browser
+  gate fail "duplicate or missing message" without group commit); they
+  are now deferred until the held answers are out, and none go out
+  mid-pass while answers are held. The gate has not been re-run with it,
+  so group commit stays off by default.
 * **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Facet
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read
