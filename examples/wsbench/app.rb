@@ -1,9 +1,9 @@
 # WebSocket benchmark app: the same behaviour as bench/ws-{go,rust,bun,node}.
-# Compiled directly with spinel (no `facet build`), so it spells out what
+# Compiled directly with spinel (no `rusp build`), so it spells out what
 # the build would generate: the channel registry and the action dispatch.
-require_relative "../../lib/facet"
+require_relative "../../lib/rusp"
 
-class BenchChannel < Facet::Channel
+class BenchChannel < Rusp::Channel
   # One stream per identifier, as every rival server keys its topics:
   # bench/ws_run.rb subscribes everyone with {"channel":"BenchChannel"}
   # (one stream); bench/scale_run.rb adds "room":"r<N>" for many channels.
@@ -18,10 +18,10 @@ class BenchChannel < Facet::Channel
 
   # Every subscriber, on every worker.
   def broadcast(data)
-    Facet.broadcast(identifier, data)
+    Rusp.broadcast(identifier, data)
   end
 
-  def facet_perform_action(action, data)
+  def rusp_perform_action(action, data)
     case action
     when "echo" then echo(data)
     when "broadcast" then broadcast(data)
@@ -30,14 +30,14 @@ class BenchChannel < Facet::Channel
   end
 end
 
-Facet.channels do |name|
+Rusp.channels do |name|
   case name
   when "BenchChannel" then BenchChannel.new
   end
 end
 
-Facet.routes do
+Rusp.routes do
   cable "/cable"
 end
 
-Facet.run
+Rusp.run

@@ -4,7 +4,7 @@ end
 # JSON API next to the HTML scaffold: GET /api/notes, GET /api/notes/:id
 class Api::NotesController < ApplicationController
   skip_forgery_protection
-  rescue_from Facet::RecordNotFound, with: :not_found
+  rescue_from Rusp::RecordNotFound, with: :not_found
 
   def index
     render json: Note.order(created_at: :desc).as_json

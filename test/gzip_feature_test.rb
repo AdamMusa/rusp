@@ -1,7 +1,7 @@
-# Facet::Gzip (lib/facet/support/gzip.rb: Facet's own DEFLATE, gzip framing
+# Rusp::Gzip (lib/rusp/support/gzip.rb: Rusp's own DEFLATE, gzip framing
 # and CRC-32) against Ruby's Zlib, which only reads here: a small Spinel
 # program compresses every input of a manifest, and Zlib::GzipReader must
-# give each input back, byte for byte, with Facet's CRC-32 equal to
+# give each input back, byte for byte, with Rusp's CRC-32 equal to
 # Zlib.crc32. Inputs: empty, one byte, random bytes, highly repetitive,
 # 1 MB of HTML, every level 0-9, and a fuzz loop of generated inputs
 # (FUZZ_GZIP=n of them, seed FUZZ_SEED). The room-page-like HTML must come
@@ -16,7 +16,7 @@ require "fileutils"
 
 ROOT = File.expand_path("..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
-DIR = Dir.mktmpdir("facet-gzip")
+DIR = Dir.mktmpdir("rusp-gzip")
 BIN = File.join(ROOT, "build/gzip_tool")
 SEED = (ENV["FUZZ_SEED"] || Random.new_seed % 1_000_000).to_i
 FUZZ = (ENV["FUZZ_GZIP"] || "300").to_i
@@ -24,18 +24,18 @@ Minitest.after_run { FileUtils.rm_rf(DIR) }
 
 src = File.join(DIR, "gzip_tool.rb")
 File.write(src, <<~RUBY)
-  require_relative #{File.join(ROOT, "lib/facet").dump}
-  require_relative #{File.join(ROOT, "lib/facet/support/gzip").dump}
+  require_relative #{File.join(ROOT, "lib/rusp").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/support/gzip").dump}
   # manifest lines: level <TAB> input <TAB> output; prints each input's CRC-32
   File.read(ARGV[0].to_s).each_line do |line|
     f = line.chomp.split("\\t")
     next if f.size < 3
     data = File.binread(f[1].to_s)
-    File.binwrite(f[2].to_s, Facet::Gzip.compress(data, f[0].to_s.to_i))
-    puts Facet::Gzip.crc32(data).to_s
+    File.binwrite(f[2].to_s, Rusp::Gzip.compress(data, f[0].to_s.to_i))
+    puts Rusp::Gzip.crc32(data).to_s
   end
 RUBY
-sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+sqlite = File.join(ROOT, "build/sqlite/librusp_sqlite3.a")
 system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
 FileUtils.rm_f(BIN)
 log = File.join(DIR, "compile.log")
@@ -92,7 +92,7 @@ class GzipFeatureTest < Minitest::Test
     page = html(414_000)
     sizes = run_tool([["page", page, 6]])
     zlib = Zlib.gzip(page, level: 6).bytesize
-    assert sizes["page"] <= zlib * 1.03, "Facet #{sizes["page"]} bytes against zlib -6 #{zlib}"
+    assert sizes["page"] <= zlib * 1.03, "Rusp #{sizes["page"]} bytes against zlib -6 #{zlib}"
   end
 
   def test_fuzz

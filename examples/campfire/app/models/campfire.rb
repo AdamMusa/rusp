@@ -18,7 +18,7 @@ module Campfire
 
   # config/initializers/vapid.rb: the keys from VAPID_PUBLIC_KEY and
   # VAPID_PRIVATE_KEY, and the contact WebPush::Notification sends.
-  #: () -> Facet::WebPush::Vapid?
+  #: () -> Rusp::WebPush::Vapid?
   def self.vapid
     return $campfire_vapid if $campfire_vapid_read
     $campfire_vapid_read = true
@@ -26,9 +26,9 @@ module Campfire
     priv = ENV["VAPID_PRIVATE_KEY"].to_s
     unless pub.empty? || priv.empty?
       begin
-        $campfire_vapid = Facet::WebPush::Vapid.new(subject: "mailto:support@37signals.com", public_key: pub, private_key: priv)
+        $campfire_vapid = Rusp::WebPush::Vapid.new(subject: "mailto:support@37signals.com", public_key: pub, private_key: priv)
       rescue ArgumentError => e
-        Facet.log("VAPID keys unusable, Web Push is off: #{e.message}")
+        Rusp.log("VAPID keys unusable, Web Push is off: #{e.message}")
       end
     end
     $campfire_vapid

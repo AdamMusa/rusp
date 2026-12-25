@@ -1,4 +1,4 @@
-Facet.migration 20261222165949, "create authors" do
+Rusp.migration 20261222165949, "create authors" do
   create_table :authors do |t|
     t.string :name, null: false
     t.text :bio

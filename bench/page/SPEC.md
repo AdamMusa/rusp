@@ -29,7 +29,7 @@ CREATE INDEX index_messages_on_user_id ON messages(user_id);
 
 Contents: 60 users, 1 room (`Campfire & Friends <HQ>`), 5,000 messages
 (ids 1..5000, all in room 1) with 137–251-character bodies. Timestamps are
-`YYYY-MM-DD HH:MM:SS` UTC strings (Facet's/Rails' SQLite format), strictly
+`YYYY-MM-DD HH:MM:SS` UTC strings (Rusp's/Rails' SQLite format), strictly
 increasing with the id. Room name, some user names (`Bobby <Tables>`,
 `Zoë "Zed" D'Amato`, `R&D Bot`, …) and many bodies contain `& < > " '`, plus
 UTF-8 (é, 日本語, —, 🔥) and text that is already an entity (`&amp;`, which
@@ -75,7 +75,7 @@ HTTP/1.1 keep-alive, and must support pipelining.
 
 **HTML** (`h()`), applied to the room name, user names and bodies, exactly
 these five replacements and nothing else (this is Rails' `ERB::Util.h` and
-`Facet.escape_html`):
+`Rusp.escape_html`):
 
 | char | becomes |
 |---|---|
@@ -162,11 +162,11 @@ curl -s localhost:8600/rooms/1 | cmp - bench/page/expected/rooms_1.html
 curl -s localhost:8600/rooms/1/messages.json | cmp - bench/page/expected/rooms_1_messages.json
 ```
 
-The harness does the same and more. The Facet entry runs `build/page`
-(override with `FACET_PAGE_BIN=...`) with `PORT=8600` and `PAGE_DB` set:
+The harness does the same and more. The Rusp entry runs `build/page`
+(override with `RUSP_PAGE_BIN=...`) with `PORT=8600` and `PAGE_DB` set:
 
 ```sh
-ruby bench/page_run.rb -validate-only -only Facet
+ruby bench/page_run.rb -validate-only -only Rusp
 ```
 
 `bench/page_run.rb` renders the expected bodies from the database with a

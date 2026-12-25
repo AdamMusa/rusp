@@ -1,10 +1,10 @@
 class ProductsController < ApplicationController
   def index
     @products = Product.order(:name).to_a
-    @page = Facet::PageInfo.new(current_page: (params[:page] || 1).to_i, total_pages: 2)
+    @page = Rusp::PageInfo.new(current_page: (params[:page] || 1).to_i, total_pages: 2)
   end
 
-  # A display-only page: `facet build` streams its loops straight off the
+  # A display-only page: `rusp build` streams its loops straight off the
   # queries (?plain=1 renders the same template from loaded records).
   def catalog
     @rows = Product.order(:id)

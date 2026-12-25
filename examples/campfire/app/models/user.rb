@@ -57,7 +57,7 @@ class User < ApplicationRecord
   # ---- mentions (Action Text attachables) ------------------------------------------
 
   def attachable_sgid
-    Facet::RailsCompat.sgid("User", id.to_i, "attachable")
+    Rusp::RailsCompat.sgid("User", id.to_i, "attachable")
   end
 
   # ---- bots --------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-class NotesMailer < Facet::Mailer
+class NotesMailer < Rusp::Mailer
   default from: "notes@example.com"
 
   def created(note)

@@ -11,7 +11,7 @@
 #   ruby bench/crud_run.rb -only C,Go                   # subset (substring match on the name)
 #
 # Requires CRuby with the sqlite3 gem, the seed (ruby bench/crud/seed.rb, or
-# bench/build.sh crud-db) and the servers built (bench/build.sh; the Facet
+# bench/build.sh crud-db) and the servers built (bench/build.sh; the Rusp
 # app: see docs/benchmarks.md). A server whose binary is missing is skipped;
 # one whose responses differ is reported INVALID and not timed.
 require "socket"
@@ -40,12 +40,12 @@ LOCAL_BUN = File.join(ROOT, "bench/bun-runtime/node_modules/.bin/bun")
 BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 NCPU = `sysctl -n hw.ncpu 2>/dev/null`.strip.then { |s| s.empty? ? `nproc`.strip : s }.to_i
 
-FACET_BIN = ENV["FACET_CRUD_BIN"] || File.join(ROOT, "build/crud")
+RUSP_BIN = ENV["RUSP_CRUD_BIN"] || File.join(ROOT, "build/crud")
 PHOENIX_REL = File.join(ROOT, "bench/crud-phoenix/_build/prod/rel/crud/bin/crud")
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
-  { name: "Facet (Spinel)", port: 8700, cmd: [FACET_BIN] },
+  { name: "Rusp (Spinel)", port: 8700, cmd: [RUSP_BIN] },
   { name: "C (kqueue/epoll + sqlite3, hand-written)", port: 8701, cmd: [File.join(BIN, "crud-c")] },
   { name: "Go (net/http + go-sqlite3)", port: 8702, cmd: [File.join(BIN, "crud-go")] },
   { name: "Rust (axum + rusqlite)", port: 8703, cmd: [File.join(BIN, "crud-rust")] },
@@ -354,7 +354,7 @@ def stop(pid)
     Process.wait(pid) rescue nil
   rescue Errno::ECHILD
   end
-  # Whatever else is left in the group (an Erlang VM's helpers, a Facet worker).
+  # Whatever else is left in the group (an Erlang VM's helpers, a Rusp worker).
   Process.kill("-KILL", pid) rescue nil
   STARTED.delete(pid)
 end

@@ -64,12 +64,12 @@ class MessagePusher
                                                                  "data" => { "path" => path, "badge" => badge } } })
       next unless PushSubscription.permitted_endpoint?(sub.endpoint)
       begin
-        Facet::WebPush.deliver(endpoint: sub.endpoint.to_s, p256dh: sub.p256dh_key.to_s, auth: sub.auth_key.to_s,
+        Rusp::WebPush.deliver(endpoint: sub.endpoint.to_s, p256dh: sub.p256dh_key.to_s, auth: sub.auth_key.to_s,
                                message: message, vapid: vapid, urgency: "high")
-      rescue Facet::WebPush::ExpiredSubscription
+      rescue Rusp::WebPush::ExpiredSubscription
         PushSubscription.where(id: sub.id).delete_all
       rescue StandardError => e
-        Facet.log("Error in WebPush delivery: #{e.class} #{e.message}")
+        Rusp.log("Error in WebPush delivery: #{e.class} #{e.message}")
       end
     end
   end

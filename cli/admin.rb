@@ -1,8 +1,8 @@
-# The admin panel's build-time half (see lib/facet/admin/admin.rb, docs/admin.md):
+# The admin panel's build-time half (see lib/rusp/admin/admin.rb, docs/admin.md):
 #
-#   facet generate admin [Model]   app/admin/<model>_admin.rb (+ config/admin.rb)
-#   facet destroy admin Model
-#   facet build                    app/admin/*.rb -> build/admin.rb
+#   rusp generate admin [Model]   app/admin/<model>_admin.rb (+ config/admin.rb)
+#   rusp destroy admin Model
+#   rusp build                    app/admin/*.rb -> build/admin.rb
 #
 # A resource's class body is a small declarative DSL. Nothing in it runs
 # at build time: this file reads it as text (one call per line; a call may
@@ -13,7 +13,7 @@
 # read and write fields by name, per-resource scope/action dispatch, the
 # admin controller and its routes. The app never looks anything up by a
 # computed name.
-module FacetCLI
+module RuspCLI
   # What the models tell the admin about one model.
   class AdminModel
     attr_accessor :cls, :table, :cols, :belongs, :has_many, :enums, :searchable, :ones, :manys,
@@ -22,20 +22,20 @@ module FacetCLI
     def initialize(cls)
       @cls = cls
       @table = ""
-      @cols = FacetCLI.gen_strings            # "name:type"
-      @belongs = FacetCLI.gen_rows            # [assoc, fk, target class, "optional"/"", "poly"/""]
-      @has_many = FacetCLI.gen_rows           # [name, target class, fk ("" when not a plain fk)]
-      @enums = FacetCLI.gen_rows              # [attr, "label:value,..."]
-      @searchable = FacetCLI.gen_strings
-      @ones = FacetCLI.gen_strings
-      @manys = FacetCLI.gen_strings
+      @cols = RuspCLI.gen_strings            # "name:type"
+      @belongs = RuspCLI.gen_rows            # [assoc, fk, target class, "optional"/"", "poly"/""]
+      @has_many = RuspCLI.gen_rows           # [name, target class, fk ("" when not a plain fk)]
+      @enums = RuspCLI.gen_rows              # [attr, "label:value,..."]
+      @searchable = RuspCLI.gen_strings
+      @ones = RuspCLI.gen_strings
+      @manys = RuspCLI.gen_strings
       @secure_password = false
-      @required = FacetCLI.gen_strings
-      @scopes = FacetCLI.gen_strings          # zero-argument scopes that filter (not just order)
-      @enum_scopes = FacetCLI.gen_strings
+      @required = RuspCLI.gen_strings
+      @scopes = RuspCLI.gen_strings          # zero-argument scopes that filter (not just order)
+      @enum_scopes = RuspCLI.gen_strings
       @file = ""
       @policy = ""
-      @policy_queries = FacetCLI.gen_strings
+      @policy_queries = RuspCLI.gen_strings
     end
 
     def col_type(name)
@@ -62,7 +62,7 @@ module FacetCLI
 
     def initialize(name, type, widget, column)
       @name = name
-      @label = FacetCLI.admin_label(name)
+      @label = RuspCLI.admin_label(name)
       @type = type
       @widget = widget
       @column = column
@@ -71,8 +71,8 @@ module FacetCLI
       @help = ""
       @target = ""
       @target_cls = ""
-      @choices = FacetCLI.gen_strings
-      @values = FacetCLI.gen_strings
+      @choices = RuspCLI.gen_strings
+      @values = RuspCLI.gen_strings
       @placeholder = ""
       @rows = 0
       @sensitive = false
@@ -89,8 +89,8 @@ module FacetCLI
       @cls = cls
       @file = file
       @model = ""
-      @calls = FacetCLI.gen_rows            # [line, name, args...]
-      @methods = FacetCLI.gen_strings
+      @calls = RuspCLI.gen_rows            # [line, name, args...]
+      @methods = RuspCLI.gen_strings
       @slug = ""
       @label = ""
       @singular = ""
@@ -105,17 +105,17 @@ module FacetCLI
       @recent_field = "id"
       @fields = [AdminField.new("id", "integer", "readonly", "id")]
       @fields.clear
-      @columns = FacetCLI.gen_strings
-      @form = FacetCLI.gen_strings
-      @show = FacetCLI.gen_strings
-      @search = FacetCLI.gen_strings
-      @filters = FacetCLI.gen_strings
-      @scopes = FacetCLI.gen_strings
-      @export = FacetCLI.gen_strings
-      @allowed = FacetCLI.gen_strings
-      @actions = FacetCLI.gen_rows          # [name, label, confirm, "bulk"/""]
-      @children = FacetCLI.gen_rows         # [name, label, target slug, fk]
-      @computed = FacetCLI.gen_strings
+      @columns = RuspCLI.gen_strings
+      @form = RuspCLI.gen_strings
+      @show = RuspCLI.gen_strings
+      @search = RuspCLI.gen_strings
+      @filters = RuspCLI.gen_strings
+      @scopes = RuspCLI.gen_strings
+      @export = RuspCLI.gen_strings
+      @allowed = RuspCLI.gen_strings
+      @actions = RuspCLI.gen_rows          # [name, label, confirm, "bulk"/""]
+      @children = RuspCLI.gen_rows         # [name, label, target slug, fk]
+      @computed = RuspCLI.gen_strings
       @info = nil
     end
 
@@ -185,7 +185,7 @@ module FacetCLI
       names.each_with_index do |n, i|
         next if models.include?(n)
         s = supers[i]
-        if s == "ApplicationRecord" || s == "Facet::Record" || models.include?(s)
+        if s == "ApplicationRecord" || s == "Rusp::Record" || models.include?(s)
           models << n
           changed = true
         end
@@ -245,7 +245,7 @@ module FacetCLI
           end
         end
       end
-      info.secure_password = body.include?("Facet::SecurePassword") || body.include?("has_secure_password")
+      info.secure_password = body.include?("Rusp::SecurePassword") || body.include?("has_secure_password")
       lines = body.lines
       lines.each_with_index do |line, li|
         sm = line.match(/\A\s*scope\s+:(\w+)/)
@@ -375,7 +375,7 @@ module FacetCLI
         next if stripped.empty? || stripped.start_with?("#")
         if (m = stripped.match(/\Aclass\s+([A-Z][\w:]*)\s*<\s*([\w:]+)/))
           sup = m[2].to_s
-          if sup == "Facet::Admin::Resource" || sup == "Admin::Resource"
+          if sup == "Rusp::Admin::Resource" || sup == "Admin::Resource"
             res = AdminResource.new(m[1].to_s, f)
             out << res
             body_indent = -1
@@ -667,7 +667,7 @@ module FacetCLI
   # ---- code generation --------------------------------------------------------------------
 
   def self.admin_list_lit(list)
-    return "Facet::Admin.strs" if list.empty?
+    return "Rusp::Admin.strs" if list.empty?
     "[" + list.map(&:dump).join(", ") + "]"
   end
 
@@ -697,12 +697,12 @@ module FacetCLI
       end
       r.children = r.children.select { |ch| resources.any? { |x| x.slug == ch[2].to_s } }
     end
-    code = +"# Generated by `facet build` from app/admin. Do not edit.\n"
+    code = +"# Generated by `rusp build` from app/admin. Do not edit.\n"
     # per model: fields by name
     resources.each do |r|
       info = r.info
       code << "class #{r.model}\n"
-      code << "  def facet_admin_text(__name)\n    case __name\n"
+      code << "  def rusp_admin_text(__name)\n    case __name\n"
       code << "    when \"id\" then self.id.to_s\n"
       info.cols.each do |c|
         n = c.split(":")[0].to_s
@@ -723,17 +723,17 @@ module FacetCLI
           writable << f
         end
       end
-      code << "  def facet_admin_assign(__name, __value)\n    case __name\n"
+      code << "  def rusp_admin_assign(__name, __value)\n    case __name\n"
       writable.each { |f| code << "    when #{f.column.dump} then self.#{f.column} = __value\n" }
       code << "    when \"lock_version\" then self.lock_version = __value\n" if r.lock_version
       code << "    else return false\n    end\n    true\n  end\n\n"
       unless files.empty?
-        code << "  def facet_admin_attach(__name, __file)\n    case __name\n"
+        code << "  def rusp_admin_attach(__name, __file)\n    case __name\n"
         files.each { |f| code << "    when #{f.name.dump} then self.#{f.name}.attach(__file)\n" }
         code << "    else return false\n    end\n    true\n  end\n\n"
       end
       unless info.ones.empty? && info.manys.empty?
-        code << "  def facet_admin_files(__name)\n    __out = Facet::Admin.rows\n    case __name\n"
+        code << "  def rusp_admin_files(__name)\n    __out = Rusp::Admin.rows\n    case __name\n"
         info.ones.each do |n|
           code << "    when #{n.dump}\n      __a = self.#{n}\n      __out << [__a.filename.to_s, __a.url, __a.content_type.to_s, __a.byte_size.to_s] if __a.attached?\n"
         end
@@ -743,47 +743,47 @@ module FacetCLI
         code << "    end\n    __out\n  end\n\n"
       end
       unless r.children.empty?
-        code << "  def facet_admin_children(__name)\n    case __name\n"
+        code << "  def rusp_admin_children(__name)\n    case __name\n"
         r.children.each { |ch| code << "    when #{ch[0].to_s.dump} then self.#{ch[0]}\n" }
         code << "    end\n  end\n\n"
       end
       unless info.policy.empty?
-        code << "  FACET_ADMIN_QUERIES = #{admin_list_lit((%w[index? show? create? new? update? edit? destroy?] + info.policy_queries).uniq)}\n\n"
-        code << "  def facet_admin_policy(__user, __query)\n    #{info.policy}.new(__user, self).facet_query(FACET_ADMIN_QUERIES.include?(__query) ? __query : \"update?\") ? true : false\n  end\n"
+        code << "  RUSP_ADMIN_QUERIES = #{admin_list_lit((%w[index? show? create? new? update? edit? destroy?] + info.policy_queries).uniq)}\n\n"
+        code << "  def rusp_admin_policy(__user, __query)\n    #{info.policy}.new(__user, self).rusp_query(RUSP_ADMIN_QUERIES.include?(__query) ? __query : \"update?\") ? true : false\n  end\n"
       end
       code << "end\n\n"
     end
     # per resource: data and dispatch
     resources.each do |r|
       code << "class #{r.cls}\n"
-      code << "  def facet_relation\n    #{r.model}.all\n  end\n\n"
-      code << "  def facet_find(id)\n    #{r.model}.find_by(id: id)\n  end\n\n"
-      code << "  def facet_new_record\n    #{r.model}.new\n  end\n\n"
+      code << "  def rusp_relation\n    #{r.model}.all\n  end\n\n"
+      code << "  def rusp_find(id)\n    #{r.model}.find_by(id: id)\n  end\n\n"
+      code << "  def rusp_new_record\n    #{r.model}.new\n  end\n\n"
       unless r.scopes.empty?
-        code << "  def facet_scope(__rel, __name)\n    case __name\n"
+        code << "  def rusp_scope(__rel, __name)\n    case __name\n"
         r.scopes.each { |s| code << "    when #{s.dump} then __rel.#{s}\n" }
         code << "    else __rel\n    end\n  end\n\n"
       end
       members = r.actions.reject { |a| a[3].to_s == "bulk" }
       bulks = r.actions.select { |a| a[3].to_s == "bulk" }
       unless members.empty?
-        code << "  def facet_member_action(__name, __rec)\n    case __name\n"
+        code << "  def rusp_member_action(__name, __rec)\n    case __name\n"
         members.each { |a| code << "    when #{a[0].to_s.dump} then self.#{a[0]}(__rec)\n" }
         code << "    end\n  end\n\n"
       end
       unless bulks.empty?
-        code << "  def facet_bulk_action(__name, __recs)\n    case __name\n"
+        code << "  def rusp_bulk_action(__name, __recs)\n    case __name\n"
         bulks.each { |a| code << "    when #{a[0].to_s.dump} then self.#{a[0]}(__recs)\n" }
         code << "    end\n  end\n\n"
       end
       unless r.computed.empty?
-        code << "  def facet_computed(__name, __rec)\n    case __name\n"
+        code << "  def rusp_computed(__name, __rec)\n    case __name\n"
         r.computed.each { |n| code << "    when #{n.dump} then self.#{n}(__rec).to_s\n" }
         code << "    else \"\"\n    end\n  end\n"
       end
       code << "end\n\n"
     end
-    code << "module Facet\n  module Admin\n    def self.facet_register_resources\n"
+    code << "module Rusp\n  module Admin\n    def self.rusp_register_resources\n"
     resources.each do |r|
       code << "      r = #{r.cls}.new\n"
       code << "      r.setup(#{r.slug.dump}, #{r.model.dump}, #{r.info.table.dump}, #{r.label.dump}, #{r.singular.dump}, #{r.param_key.dump})\n"
@@ -815,10 +815,10 @@ module FacetCLI
       code << "      r.allowed = #{admin_list_lit(r.allowed)}\n"
       r.actions.each { |a| code << "      r.add_action(#{a[0].to_s.dump}, #{a[1].to_s.dump}, #{a[2].to_s.dump}, #{a[3].to_s == "bulk"})\n" }
       r.children.each { |ch| code << "      r.add_child(#{ch[0].to_s.dump}, #{ch[1].to_s.dump}, #{ch[2].to_s.dump}, #{ch[3].to_s.dump})\n" }
-      code << "      Facet::Admin.register(r)\n"
+      code << "      Rusp::Admin.register(r)\n"
     end
     code << "      nil\n    end\n  end\nend\n\n"
-    code << "Facet::Admin.facet_register_resources\n\n"
+    code << "Rusp::Admin.rusp_register_resources\n\n"
     # the controller
     ctrl_src = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
     has_user = ctrl_src.include?("def current_user") || ctrl_src.include?("include Authentication")
@@ -829,18 +829,18 @@ module FacetCLI
       elsif users.column?("name") then label_expr = "u.name.to_s"
       end
     end
-    parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Facet::Controller"
-    code << "class FacetAdminController < #{parent}\n"
-    code << "  include Facet::Admin::Views\n  include Facet::Admin::Actions\n  protect_from_forgery\n"
-    code << "  before_action :facet_admin_guard\n\n"
+    parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Rusp::Controller"
+    code << "class RuspAdminController < #{parent}\n"
+    code << "  include Rusp::Admin::Views\n  include Rusp::Admin::Actions\n  protect_from_forgery\n"
+    code << "  before_action :rusp_admin_guard\n\n"
     if has_user
-      code << "  def facet_admin_user\n    current_user\n  end\n\n"
-      code << "  def facet_admin_user_id\n    u = facet_admin_user\n    u.nil? ? @facet_admin_basic.to_s : u.id.to_s\n  end\n\n"
-      code << "  def facet_admin_user_label\n    u = facet_admin_user\n    u.nil? ? @facet_admin_basic.to_s : #{label_expr}\n  end\n\n"
+      code << "  def rusp_admin_user\n    current_user\n  end\n\n"
+      code << "  def rusp_admin_user_id\n    u = rusp_admin_user\n    u.nil? ? @rusp_admin_basic.to_s : u.id.to_s\n  end\n\n"
+      code << "  def rusp_admin_user_label\n    u = rusp_admin_user\n    u.nil? ? @rusp_admin_basic.to_s : #{label_expr}\n  end\n\n"
     else
-      code << "  def facet_admin_user\n    nil\n  end\n\n"
-      code << "  def facet_admin_user_id\n    @facet_admin_basic.to_s\n  end\n\n"
-      code << "  def facet_admin_user_label\n    @facet_admin_basic.to_s\n  end\n\n"
+      code << "  def rusp_admin_user\n    nil\n  end\n\n"
+      code << "  def rusp_admin_user_id\n    @rusp_admin_basic.to_s\n  end\n\n"
+      code << "  def rusp_admin_user_label\n    @rusp_admin_basic.to_s\n  end\n\n"
     end
     [%w[home home], %w[search search], %w[audit audit], %w[audit_entry audit_show], %w[index index], %w[export export],
      %w[lookup lookup], %w[new new], %w[create create], %w[bulk bulk], %w[show show], %w[edit edit], %w[update update],
@@ -850,19 +850,19 @@ module FacetCLI
     code << "end\n\n"
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
     if routes.include?("\"/sign_in\"")
-      code << "Facet::Admin.sign_in_path \"/sign_in\" if Facet::Admin.config.sign_in.empty?\n"
+      code << "Rusp::Admin.sign_in_path \"/sign_in\" if Rusp::Admin.config.sign_in.empty?\n"
     end
     if routes.match?(/delete\s+"\/sign_out"/)
-      code << "Facet::Admin.sign_out_path \"/sign_out\" if Facet::Admin.config.sign_out.empty?\n"
+      code << "Rusp::Admin.sign_out_path \"/sign_out\" if Rusp::Admin.config.sign_out.empty?\n"
     end
-    code << "\nFacet.routes do\n"
+    code << "\nRusp.routes do\n"
     [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
      ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
      ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],
      ["get", "/:resource/:id", "show"], ["get", "/:resource/:id/edit", "edit"], ["get", "/:resource/:id/delete", "confirm_destroy"],
      ["patch", "/:resource/:id", "update"], ["put", "/:resource/:id", "update"], ["delete", "/:resource/:id", "destroy"],
      ["post", "/:resource/:id/actions/:name", "run_action"], ["patch", "/:resource/:id/toggle/:field", "toggle"]].each do |rt|
-      code << "  #{rt[0]} Facet::Admin.path + #{rt[1].to_s.dump}, to: \"facet_admin##{rt[2]}\"\n"
+      code << "  #{rt[0]} Rusp::Admin.path + #{rt[1].to_s.dump}, to: \"rusp_admin##{rt[2]}\"\n"
     end
     code << "end\n"
     File.write("build/admin.rb", code)
@@ -872,7 +872,7 @@ module FacetCLI
   # Manifest lines: the library before config/app.rb ...
   def self.admin_requires(m, lib)
     return unless admin_used?
-    m << "require_relative #{File.join(lib, "facet/admin/admin").dump}\n"
+    m << "require_relative #{File.join(lib, "rusp/admin/admin").dump}\n"
   end
 
   # ... and, after the models and controllers, app/admin, config/admin.rb
@@ -885,16 +885,16 @@ module FacetCLI
     m << "require_relative #{File.join(root, "build/admin").dump}\n"
   end
 
-  # ---- facet generate admin / facet destroy admin ------------------------------------------
+  # ---- rusp generate admin / rusp destroy admin ------------------------------------------
 
   def self.admin_sym_list(list)
     list.map { |n| ":" + n }.join(", ")
   end
 
   def self.gen_admin(name)
-    die("not a Facet app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     models = admin_models
-    die("no models in app/models (facet generate model Post title:string first)") if models.empty?
+    die("no models in app/models (rusp generate model Post title:string first)") if models.empty?
     picked = models
     if !name.empty?
       cls = camelize(name)
@@ -910,8 +910,8 @@ module FacetCLI
       admin_resolve(res, models, [res])
       targets = models.map { |x| x.cls }
       body = +"# The admin resource for #{info.cls} (#{admin_label(info.table)} at /admin/#{info.table}).\n"
-      body << "# `facet build` reads these declarations; see docs/admin.md in Facet.\n"
-      body << "class #{info.cls}Admin < Facet::Admin::Resource\n"
+      body << "# `rusp build` reads these declarations; see docs/admin.md in Rusp.\n"
+      body << "class #{info.cls}Admin < Rusp::Admin::Resource\n"
       body << "  title_field :#{res.title_field}\n"
       body << "  columns #{admin_sym_list(res.columns)}\n"
       body << "  search #{admin_sym_list(res.search)}\n" unless res.search.empty?
@@ -944,24 +944,24 @@ module FacetCLI
              Dir.glob("app/controllers/**/*.rb").any? { |f| File.read(f).include?("def current_user") }
       rule = if auth && users && (users.column?("admin") || users.column?("is_admin"))
                col = users.column?("admin") ? "admin" : "is_admin"
-               "Facet::Admin.authorize { |request, user| !user.nil? && user.#{col}? }\n"
+               "Rusp::Admin.authorize { |request, user| !user.nil? && user.#{col}? }\n"
              elsif auth && users && users.column?("email")
-               "# Admins by email address (FACET_ADMIN_EMAILS=ann@example.com,bob@example.com).\n" \
-               "Facet::Admin.authorize do |request, user|\n" \
-               "  !user.nil? && ENV[\"FACET_ADMIN_EMAILS\"].to_s.split(\",\").map(&:strip).include?(user.email.to_s)\nend\n"
+               "# Admins by email address (RUSP_ADMIN_EMAILS=ann@example.com,bob@example.com).\n" \
+               "Rusp::Admin.authorize do |request, user|\n" \
+               "  !user.nil? && ENV[\"RUSP_ADMIN_EMAILS\"].to_s.split(\",\").map(&:strip).include?(user.email.to_s)\nend\n"
              else
-               "# HTTP Basic until the app has users (facet generate authentication).\n" \
-               "# Without FACET_ADMIN_PASSWORD the panel stays locked.\n" \
-               "Facet::Admin.http_basic ENV[\"FACET_ADMIN_USER\"] || \"admin\", ENV[\"FACET_ADMIN_PASSWORD\"].to_s\n"
+               "# HTTP Basic until the app has users (rusp generate authentication).\n" \
+               "# Without RUSP_ADMIN_PASSWORD the panel stays locked.\n" \
+               "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n"
              end
-      write("config/admin.rb", "# The admin panel (docs/admin.md in Facet). Without an authorize rule or\n" \
+      write("config/admin.rb", "# The admin panel (docs/admin.md in Rusp). Without an authorize rule or\n" \
                                "# http_basic credentials it refuses everyone.\n" \
-                               "Facet::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n" \
-                               "# Facet::Admin.mount \"/admin\"\n#{rule}\n" \
-                               "# Dashboard widgets:\n# Facet::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
-                               "# Facet::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
+                               "Rusp::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n" \
+                               "# Rusp::Admin.mount \"/admin\"\n#{rule}\n" \
+                               "# Dashboard widgets:\n# Rusp::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
+                               "# Rusp::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
     end
-    say "\nAdmin resources are in app/admin. `facet build`, then open /admin." unless picked.empty?
+    say "\nAdmin resources are in app/admin. `rusp build`, then open /admin." unless picked.empty?
   end
 
   def self.destroy_admin(name)
@@ -970,7 +970,7 @@ module FacetCLI
     remove(file)
   end
 
-  # `facet doctor`: the admin's state.
+  # `rusp doctor`: the admin's state.
   def self.doctor_admin
     return unless admin_used?
     files = Dir.glob("app/admin/**/*.rb")
@@ -979,15 +979,15 @@ module FacetCLI
     conf = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
     conf += File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
     active = conf.lines.reject { |l| l.strip.start_with?("#") }.join
-    if active.match?(/Facet::Admin\.(authorize|http_basic)\b/)
-      check(true, "admin access", "Facet::Admin.authorize/http_basic configured")
+    if active.match?(/Rusp::Admin\.(authorize|http_basic)\b/)
+      check(true, "admin access", "Rusp::Admin.authorize/http_basic configured")
     else
-      warn_line("admin access", "no Facet::Admin.authorize or http_basic in config/admin.rb: the panel refuses everyone")
+      warn_line("admin access", "no Rusp::Admin.authorize or http_basic in config/admin.rb: the panel refuses everyone")
     end
     models = admin_models.map { |x| x.cls }
     files.each do |f|
       src = File.read(f)
-      cm = src.match(/class\s+([A-Z]\w*)Admin\s*<\s*Facet::Admin::Resource/)
+      cm = src.match(/class\s+([A-Z]\w*)Admin\s*<\s*Rusp::Admin::Resource/)
       next if cm.nil?
       mm = src.match(/^\s*model\s+([A-Z][\w:]*)/)
       mdl = mm ? mm[1].to_s : cm[1].to_s

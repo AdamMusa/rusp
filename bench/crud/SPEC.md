@@ -28,15 +28,15 @@ CREATE TABLE "articles" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" varchar
                          "published" BOOLEAN NOT NULL DEFAULT 0,
                          "created_at" datetime NOT NULL, "updated_at" datetime NOT NULL);
 CREATE INDEX "index_articles_on_author_id" ON "articles" ("author_id");
-CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);  -- Facet's; marks bench/crud-facet's migrations as applied
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);  -- Rusp's; marks bench/crud-rusp's migrations as applied
 ```
 
-This is the DDL `bench/crud-facet/db/migrate` produces. Contents: 50
+This is the DDL `bench/crud-rusp/db/migrate` produces. Contents: 50
 authors (ids 1–50; some names contain `" ' < > & \` and UTF-8, e.g. id 3
 `Zoë "Zed" D'Amato`, id 17 `back\slash "Quote" Smith`), 10,000 articles
 (ids 1–10,000; 20–90-byte titles, 100–400-byte bodies, every 50th body
 NULL, ~75% published). `published` is stored as 0/1. Timestamps are
-`YYYY-MM-DD HH:MM:SS` UTC strings (Facet's and Rails' SQLite text form);
+`YYYY-MM-DD HH:MM:SS` UTC strings (Rusp's and Rails' SQLite text form);
 seeded ones are in 2024.
 
 Connection settings every server uses: WAL (already set in the file),
@@ -56,7 +56,7 @@ One article, exactly (keys in this order, no whitespace):
 {"id":7,"title":"...","body":"..."|null,"author_id":11,"published":true|false,"created_at":"2024-01-01 00:07:07","updated_at":"2024-01-01 01:07:07","author":{"id":11,"name":"R&D Bot"}}
 ```
 
-This is Rails' / Facet's `as_json` with `include: { author: { only: [:id, :name] } }`:
+This is Rails' / Rusp's `as_json` with `include: { author: { only: [:id, :name] } }`:
 the columns in table order, then the author. Every endpoint that returns an
 article returns this shape.
 
@@ -108,7 +108,7 @@ expects:
 `published` a boolean. Strings may use any JSON escape, including
 `\uXXXX` surrogate pairs. A `body` of `""` is stored as `""` (not NULL).
 (`"body": null` is not sent by the script; it stores NULL in Rails and,
-since 2026-12-23, in Facet too.) Keys other than these four are ignored. The
+since 2026-12-23, in Rusp too.) Keys other than these four are ignored. The
 harness always sends valid JSON with the `article` wrapper (anything else
 is unspecified; Rails answers 400).
 
@@ -136,7 +136,7 @@ A record that fails is not written, and the response is 422 with exactly
 ```
 
 (both keys only when both fail; one message per key). This is Rails' and
-Facet's message text and `{ errors: record.errors.to_h }`.
+Rusp's message text and `{ errors: record.errors.to_h }`.
 
 ### Timestamps
 
