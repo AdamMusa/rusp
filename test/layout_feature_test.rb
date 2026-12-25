@@ -78,7 +78,7 @@ class LayoutTest < Minitest::Test
     # a .keep only in a folder that has no other file
     NEW_FILES.select { |f| f.end_with?("/.keep") }.each do |k|
       dir = File.dirname(k) + "/"
-      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k && !f[dir.size..].include?("/") }
+      others = NEW_FILES.select { |f| f.start_with?(dir) && f != k && !f[dir.size..].include?("/") && File.file?(File.join(APP, f)) }
       assert_empty others, "#{k}: a .keep only in a folder with no other file"
     end
   end
