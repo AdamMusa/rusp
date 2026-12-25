@@ -124,6 +124,25 @@ module Rusp
   # (config.public_file_server.headers).
   PUBLIC_FILE_HEADERS = {}
 
+  # config/storage.yml's services (rusp build writes a Rusp.storage_yml
+  # line per service): name, kind, and the knobs of its settings.
+  STORAGE_YML_NAMES = [""]
+  STORAGE_YML_NAMES.pop
+  STORAGE_YML_KINDS = [""]
+  STORAGE_YML_KINDS.pop
+  STORAGE_YML_VARS = [[""]]
+  STORAGE_YML_VARS.pop
+  STORAGE_YML_VALUES = [[""]]
+  STORAGE_YML_VALUES.pop
+
+  #: (String, String, Array[String], Array[String]) -> void
+  def self.storage_yml(name, kind, vars, values)
+    STORAGE_YML_NAMES << name
+    STORAGE_YML_KINDS << kind
+    STORAGE_YML_VARS << vars
+    STORAGE_YML_VALUES << values
+  end
+
   # What `bin/<app> config` prints: each setting, its variable, value and source.
   CONFIG_SETTINGS = [""]
   CONFIG_SETTINGS.pop
@@ -185,9 +204,24 @@ module Rusp
         @c = c
       end
 
-      # :disk or :s3 (rusp build compiles the S3 service in when a config file names it)
+      # :disk, :s3, :gcs, :azure, or a service config/storage.yml names
+      # (its kind and settings: root, bucket, region, ... become their knobs)
       def service=(v)
-        @c.knob("active_storage.service", "RUSP_STORAGE_SERVICE", v.to_s)
+        name = v.to_s
+        i = STORAGE_YML_NAMES.index(name)
+        if i
+          @c.knob("active_storage.service", "RUSP_STORAGE_SERVICE", STORAGE_YML_KINDS[i])
+          vars = STORAGE_YML_VARS[i]
+          vals = STORAGE_YML_VALUES[i]
+          j = 0
+          while j < vars.size
+            @c.knob("storage.yml #{name}.#{vars[j]}", vars[j], vals[j])
+            j += 1
+          end
+          return
+        end
+        name = "disk" if name == "local" || name == "test"
+        @c.knob("active_storage.service", "RUSP_STORAGE_SERVICE", name)
       end
 
       def root=(v)
@@ -204,7 +238,8 @@ module Rusp
       # { "Cache-Control" => "public, max-age=3600" }: added to every embedded file
       def headers=(h)
         h.each do |k, v|
-          PUBLIC_FILE_HEADERS[k.to_s] = v.to_s
+          name = k.to_s.split("-").map(&:capitalize).join("-") # cache-control -> Cache-Control
+          PUBLIC_FILE_HEADERS[name] = v.to_s
           @c.note("public_file_server.headers[#{k}]", "", v.to_s, "config file")
         end
       end
@@ -307,6 +342,11 @@ module Rusp
       knob("trust_proxy", "RUSP_TRUST_PROXY", v ? "1" : "0")
     end
 
+    # TLS ends at a proxy that sets X-Forwarded-Proto
+    def assume_ssl=(v)
+      self.trust_proxy = v
+    end
+
     def proxy_hops=(n)
       knob("proxy_hops", "RUSP_PROXY_HOPS", n.to_s)
     end
@@ -314,7 +354,9 @@ module Rusp
     # :memory (per process, the default) or :sqlite (shared by all processes)
     def cache_store=(v)
       s = v.to_s
-      s = "memory" if s == "memory_store"
+      s = "memory" if s == "memory_store" || s == "null_store" || s == "file_store"
+      s = "sqlite" if s == "solid_cache_store"
+      s = "redis" if s == "redis_cache_store"
       knob("cache_store", "RUSP_CACHE_STORE", s)
     end
 

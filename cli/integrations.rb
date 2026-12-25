@@ -104,7 +104,7 @@ module RuspCLI
   # The app's code as services_used reads it.
   def self.app_source
     files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb") + Dir.glob("config/environments/*.rb")).sort
-    files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
+    files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
   end
 
   # The integrations this app uses, dependencies first.

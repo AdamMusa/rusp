@@ -845,7 +845,7 @@ module RuspCLI
         say "      update  #{view} (sign-in buttons)"
       end
     end
-    cfg = File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
+    cfg = File.exist?(app_config_file) ? File.read(app_config_file) : ""
     providers.each do |pr|
       name = underscore(pr)
       next if cfg.include?("Rusp::OAuth.provider :#{name},")
@@ -856,9 +856,9 @@ module RuspCLI
       cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
               ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
               "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
-      say "      update  config/app.rb (Rusp::OAuth.provider :#{name})"
+      say "      update  #{app_config_file} (Rusp::OAuth.provider :#{name})"
     end
-    File.write("config/app.rb", cfg)
+    File.write(app_config_file, cfg)
     say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `rusp build`."
   end
 

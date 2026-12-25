@@ -40,7 +40,8 @@ module Rusp
     return n if n.start_with?("http://") || n.start_with?("https://") || n.start_with?("//") || n.start_with?("data:")
     path = "/" + n.delete_prefix("/")
     path += ext if !ext.empty? && File.extname(path).empty?
-    Rusp.with_asset_host(ASSET_PATHS[path] || path)
+    # app/assets/stylesheets/application.css is served at /assets/application.css
+    Rusp.with_asset_host(ASSET_PATHS[path] || ASSET_PATHS["/assets" + path] || path)
   end
 
   #: (String) -> String

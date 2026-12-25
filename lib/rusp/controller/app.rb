@@ -441,9 +441,14 @@ module Rusp
     def error_response(code, message, request)
       r = Response.new
       r.status = code
+      page = @show_exceptions || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
       if @json_errors || request.wants_json?
         r.body = JSON.generate({ "error" => message, "status" => code })
         r.content_type = CT_JSON
+      elsif page
+        # public/404.html, 422.html, 500.html (not in development, which shows the error)
+        r.body = page.body
+        r.content_type = "text/html; charset=utf-8"
       else
         r.body = message + "\n"
       end

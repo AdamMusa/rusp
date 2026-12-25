@@ -59,3 +59,9 @@ examples/spa/frontend/package-lock.json  code  /laravel-precognition/  -- a depe
 cli/gems.rb  code  /^\s*"[\w.-]+" =>/  -- gem names, the keys of the table of built-in alternatives
 docs/tooling.md  comment  /^\| [\w.*, -]+ \|/  -- gem names, the first column of the built-in alternatives and results tables
 docs/tooling.md  comment  /dotenv\/rails\.rb(:\d+)?|defined\?\(Rails\)|mustermann\/sinatra/  -- a gem's file paths and code, quoted in the compatibility results
+
+# ---- an existing app's config files, read unchanged by rusp build (cli/environments.rb)
+**/*  any   /\bRails\.(application(\.(configure|config|routes|credentials))?|root(\.join)?|env|groups|logger)\b/  -- API names of an existing app's config files (config/application.rb, environments, initializers, *.yml ERB) that the build reads or rewrites
+**/*  any   /["']rails\/all["']|\brails\/all\b|\(boot\|rails\|rails\\\/\[[^)]*\)|\bbin\/rails\b/  -- require lines and file names of an existing app that the build strips or the layout test checks are not generated
+test/fixtures/existing_app/**/*  code  /.*/  -- an existing app's config files as such apps have them; test/layout_feature_test.rb builds them unchanged
+cli/environments.rb  code  /Rails\\\.(application|root)(\\\.\w+)*/  -- the same API names, as the regexes that find them in an existing app's config files

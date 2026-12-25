@@ -1239,6 +1239,12 @@ module RuspCLI
       end
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    # app/assets/<kind>/** (stylesheets, images, fonts...) at /assets/<path under the kind>
+    Dir.glob("app/assets/*/**/*").sort.each do |f|
+      next if File.directory?(f) || File.basename(f) == ".keep"
+      url = "/assets/" + f.delete_prefix("app/assets/").split("/", 2)[1].to_s
+      entries << [url, f] unless entries.any? { |e| e[0] == url }
+    end
     entries.concat(compile_importmap) # config/importmap.rb: app/javascript, vendor/javascript under /assets
     # A JavaScript frontend (cli/frontend.rb): built once, embedded with a
     # gzip copy of each text file; public/ wins a name both have.
@@ -3925,7 +3931,17 @@ module RuspCLI
     integrations_requires(m, lib, uses_db) # lib/rusp/integrations/* the app uses (cli/integrations.rb)
     admin_requires(m, lib) if uses_db
     ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
+    # config/cable.yml, cache.yml, queue.yml as Rusp calls; config/application.rb
+    # (its settings moved to the prelude: compile_environments) or config/app.rb;
+    # then config/initializers/*.rb (cli/environments.rb)
+    yc = yaml_settings_code
+    unless yc.empty?
+      File.write("build/yaml_settings.rb", yc)
+      m << "require_relative #{File.join(root, "build/yaml_settings").dump}\n"
+    end
+    m << "require_relative #{File.join(root, "build/application").dump}\n" if File.exist?("config/application.rb")
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
+    m << compile_initializers(root)
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
     (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
@@ -3995,7 +4011,7 @@ module RuspCLI
     File.write("build/main.rb", m)
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
-    out = dev ? "build/#{app_name}-dev" : "bin/#{app_name}"
+    out = dev ? "build/#{app_name}-dev" : release_binary_path # bin/<app> (cli/environments.rb)
     say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
     t0 = Time.now
     ok = spinel_compile("build/main.rb", out, dev)
@@ -4334,6 +4350,7 @@ module RuspCLI
     files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb") + Dir.glob("config/environments/*.rb")).sort
     # (comment lines left out: a commented-out example loads nothing)
     src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
+    src += "\n" + config_detection_text # config/*.yml (cli/environments.rb)
     used = []
     used << "scheduler" if File.exist?("config/schedule.rb") || src.include?("Rusp.schedule")
     used << "events" if !Dir.glob("app/listeners/**/*.rb").empty? ||
@@ -4559,11 +4576,13 @@ module RuspCLI
     die("#{name} already exists") if Dir.exist?(name)
     mkdir_p(name)
     Dir.chdir(name)
+    write_skeleton(name, false) # cli/environments.rb: the folders, config files and scripts
     write("config/routes.rb", "Rusp.routes do\n  root \"pages#home\"\nend\n")
-    write("config/app.rb", "# Runs before your models and controllers load.\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE)
-    write("config/telemetry.rb", TM_TEMPLATE)
-    write_environment_files # cli/environments.rb
-    write("app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n")
+    write("config/application.rb", application_rb(name, "\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE))
+    write("config/importmap.rb", "# JavaScript modules for the browser, no bundler (javascript_importmap_tags).\npin \"application\"\npin_all_from \"app/javascript/controllers\", under: \"controllers\"\n")
+    write("app/javascript/application.js", "// Loaded by every page (config/importmap.rb, javascript_importmap_tags).\nimport \"controllers\"\n")
+    write("app/javascript/controllers/index.js", "// Modules under app/javascript/controllers, one per file, are pinned as\n// controllers/<name>; import them here or from a page.\n")
+    write_keeps(%w[app/assets/images])
     write("app/controllers/application_controller.rb",
           "class ApplicationController < Rusp::Controller\n  protect_from_forgery\nend\n")
     write("app/controllers/pages_controller.rb", "class PagesController < ApplicationController\n  def home\n  end\nend\n")
@@ -4574,8 +4593,10 @@ module RuspCLI
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title><%= @title || "#{camelize(name)}" %></title>
+        <link rel="icon" href="/icon.svg" type="image/svg+xml">
         <%= csrf_meta_tags %>
-        <%= stylesheet_link_tag "app" %>
+        <%= stylesheet_link_tag "application" %>
+        <%= javascript_importmap_tags %>
       </head>
       <body>
         <main>
@@ -4586,8 +4607,8 @@ module RuspCLI
       </body>
       </html>
     ERB
-    write("app/views/pages/home.html.erb", "<h1>Welcome to #{camelize(name)}</h1>\n<p>Edit app/views/pages/home.html.erb, or try <code>rusp generate scaffold Post title:string body:text</code>.</p>\n")
-    write("public/app.css", <<~CSS)
+    write("app/views/pages/home.html.erb", "<h1>Welcome to #{camelize(name)}</h1>\n<p>Edit app/views/pages/home.html.erb, or try <code>bin/rusp generate scaffold Post title:string body:text</code>.</p>\n")
+    write("app/assets/stylesheets/application.css", <<~CSS)
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
       main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
       a { color: #0b5cad; }
@@ -4600,12 +4621,9 @@ module RuspCLI
       button, .button { padding: 8px 14px; border-radius: 6px; border: 0; background: #0b5cad; color: #fff; text-decoration: none; cursor: pointer; }
       .button_to { display: inline; }
     CSS
-    write(".gitignore", GITIGNORE)
-    write("db/seeds.rb", "# Runs with `rusp db:seed` / `rusp db:reset` (and bin/<app> db:seed).\n# Note.create!(title: \"Welcome\")\n")
-    write("test/test_helper.rb", TEST_HELPER)
-    write("test/integration/pages_test.rb", <<~RUBY)
-      # Run with `rusp test`. See docs/tooling.md in Rusp for the full DSL.
-      class PagesTest < Rusp::IntegrationTest
+    write("test/controllers/pages_controller_test.rb", <<~RUBY)
+      # Run with `bin/rusp test`. See docs/tooling.md in Rusp for the full DSL.
+      class PagesControllerTest < Rusp::IntegrationTest
         def test_home
           get "/"
           assert_response :success
@@ -4618,15 +4636,11 @@ module RuspCLI
         end
       end
     RUBY
-    write_deploy_files(name)
-    mkdir_p("db/migrate")
-    mkdir_p("app/jobs")
-    mkdir_p("app/mailers")
-    say "\nCreated #{name}. Next:\n  cd #{name}\n  rusp generate scaffold Post title:string body:text\n" \
-        "  rusp generate admin          # an admin panel for every model, at /admin\n  rusp server"
+    File.delete("test/controllers/.keep") if File.exist?("test/controllers/.keep")
+    say "\nCreated #{name}. Next:\n  cd #{name}\n  bin/setup\n  bin/rusp generate scaffold Post title:string body:text\n" \
+        "  bin/rusp generate admin       # an admin panel for every model, at /admin\n  bin/dev"
   end
 
-  GITIGNORE = "build/\nbin/\ndb/*.sqlite3*\ntmp/\n.env\nconfig/master.key\n"
   DASHBOARD_CONFIG_TEMPLATE = "\n# The operations dashboard (/rusp/dashboard) is on in development. In\n" \
                               "# production it is off until you say who may see it (and set\n" \
                               "# `dashboard true` in config/telemetry.rb so release builds include it):\n" \
@@ -4661,7 +4675,7 @@ module RuspCLI
       RUN rm -rf /rusp/bin /rusp/build && SPINEL=/spinel/spinel /rusp/cli/build.sh
       WORKDIR /app
       COPY . .
-      RUN rm -rf bin build && /rusp/bin/rusp build && cp bin/#{name} /#{name}
+      RUN rm -rf build bin/#{name} && /rusp/bin/rusp build && cp #{BIN_SCRIPTS.include?(name) ? "build" : "bin"}/#{name} /#{name}
 
       FROM debian:bookworm-slim
       RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
@@ -4684,14 +4698,12 @@ module RuspCLI
     die("#{name} already exists") if Dir.exist?(name)
     mkdir_p(name)
     Dir.chdir(name)
-    write("config/app.rb", <<~RUBY)
-      # Runs before your models and controllers load.
+    write_skeleton(name, true) # cli/environments.rb
+    write("config/application.rb", application_rb(name, "\n") + <<~RUBY)
       Rusp.api_only!
       # The dev server of your frontend (Vite, Next, ...). "*" allows any origin.
       Rusp.cors origins: ["http://localhost:5173", "http://localhost:3000"], credentials: true
     RUBY
-    write("config/telemetry.rb", TM_TEMPLATE)
-    write_environment_files # cli/environments.rb
     write("config/routes.rb", <<~RUBY)
       Rusp.routes do
         namespace :api do
@@ -4703,7 +4715,6 @@ module RuspCLI
         spa_fallback "index.html"
       end
     RUBY
-    write("app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n")
     write("app/models/user.rb", <<~RUBY)
       class User < ApplicationRecord
         include Rusp::SecurePassword
@@ -4763,8 +4774,6 @@ module RuspCLI
       </body>
       </html>
     HTML
-    write(".gitignore", GITIGNORE)
-    write("test/test_helper.rb", TEST_HELPER)
     write("test/integration/sessions_test.rb", <<~RUBY)
       # Run with `rusp test`.
       class SessionsTest < Rusp::IntegrationTest
@@ -4784,9 +4793,7 @@ module RuspCLI
         end
       end
     RUBY
-    write_deploy_files(name)
-    mkdir_p("app/channels")
-    mkdir_p("app/jobs")
+    write_keeps(%w[app/channels])
     say "\nCreated #{name} (API mode). Next:\n  cd #{name}\n  rusp generate api Post title:string body:text\n  rusp generate channel Chat speak\n  rusp server"
   end
 
@@ -4920,6 +4927,7 @@ module RuspCLI
     tests = []
     helper = "test/test_helper.rb"
     sources = files.dup
+    sources.unshift("test/application_system_test_case.rb") if File.exist?("test/application_system_test_case.rb")
     sources.unshift(helper) if File.exist?(helper)
     sources.each do |f|
       copy = "build/" + f
@@ -4992,7 +5000,7 @@ module RuspCLI
       if (h = line.match(/<<[~-]?(['"]?)([A-Z_]\w*)\1/))
         heredoc = h[2].to_s
       end
-      if line.match?(/\A\s*require(_relative)?\s+["'](\.\/)?(test_helper|rusp\/test|minitest\/autorun)["']\s*\z/)
+      if line.match?(/\A\s*require(_relative)?\s+["'](\.\/)?(test_helper|application_system_test_case|rusp\/test|minitest\/autorun)["']\s*\z/)
         out << "\n"
         prev = ""
         next
