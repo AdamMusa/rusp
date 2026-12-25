@@ -61,6 +61,139 @@ module Rusp
   end
   MIGRATIONS << CreateRuspStorage.new(7_000_100, "create storage blobs and attachments")
 
+  # A storage service: where blob
+  # bytes live. The disk service below is built in; S3, Google Cloud
+  # Storage, Azure Blob Storage and the like are integrations
+  # (lib/rusp/integrations/<name>/) that subclass this and register an
+  # instance by name (Rusp.register_storage_service). Every method may
+  # block the calling worker on the network for a remote service.
+  class StorageService
+    # Stores bytes under key (overwriting).
+    #: (String, String, String) -> void
+    def put(key, bytes, content_type)
+      raise Error, "#{name}: put is not supported"
+    end
+
+    # The bytes, or nil when there is no such object.
+    #: (String) -> String?
+    def get(key)
+      nil
+    end
+
+    #: (String) -> bool
+    def exists?(key)
+      false
+    end
+
+    #: (String) -> void
+    def delete(key)
+      nil
+    end
+
+    # A short-lived URL a browser can GET the bytes from (signed), or ""
+    # to serve them through the app.
+    #: (String, Integer, String, String) -> String
+    def url(key, expires_in, disposition, content_type)
+      ""
+    end
+
+    # A direct upload's target: a signed URL the browser PUTs the bytes to
+    # (byte_size: the declared length, which a service that can signs).
+    #: (String, Integer, String, String, Integer) -> String
+    def put_url(key, expires_in, content_type, checksum_b64, byte_size)
+      raise Error, "#{name}: direct uploads are not supported"
+    end
+
+    # The headers that PUT must carry (they are part of the signature).
+    #: (String, String) -> Hash[String, String]
+    def put_headers(content_type, checksum_b64)
+      h = Params.table
+      h["Content-Type"] = content_type
+      h
+    end
+
+    # Does the service refuse a direct upload whose bytes do not hash to
+    # the SHA-256 given (S3's x-amz-checksum-sha256)? (Direct uploads get a
+    # random key on every service: see DirectUploads.create.)
+    #: () -> bool
+    def verifies_sha256?
+      false
+    end
+
+    # Bytes on this machine's disk (local_path is then where).
+    #: () -> bool
+    def local?
+      false
+    end
+
+    #: (String) -> String
+    def local_path(key)
+      ""
+    end
+
+    #: () -> String
+    def name
+      "service"
+    end
+  end
+
+  # The built-in disk service: RUSP_STORAGE_PATH (default storage/),
+  # blobs sharded by the first bytes of their key, keyed files under files/.
+  class DiskService < StorageService
+    #: (String) -> String
+    def local_path(key)
+      return Storage.root + "/" + key if key.start_with?("files/")
+      Storage.path_for(key)
+    end
+
+    #: (String, String, String) -> void
+    def put(key, bytes, content_type)
+      path = local_path(key)
+      # content-addressed blobs never change; keyed files are overwritten
+      Storage.write_file(path, bytes) unless !key.start_with?("files/") && File.exist?(path)
+      nil
+    end
+
+    #: (String) -> String?
+    def get(key)
+      path = local_path(key)
+      File.exist?(path) ? File.binread(path) : nil
+    end
+
+    #: (String) -> bool
+    def exists?(key)
+      File.exist?(local_path(key))
+    end
+
+    #: (String) -> void
+    def delete(key)
+      path = local_path(key)
+      File.delete(path) if File.exist?(path)
+      nil
+    end
+
+    #: () -> bool
+    def local?
+      true
+    end
+
+    #: () -> String
+    def name
+      "disk"
+    end
+  end
+
+  STORAGE_SERVICES = {} # name -> Rusp::StorageService
+
+  # Integrations call this at load time: Rusp.register_storage_service("gcs", GCS::Service.new)
+  #: (String, Rusp::StorageService) -> void
+  def self.register_storage_service(name, service)
+    STORAGE_SERVICES[name.to_s] = service
+    nil
+  end
+
+  Rusp.register_storage_service("disk", DiskService.new)
+
   module Storage
     PREFIX = "/rusp/storage/"
 
@@ -104,57 +237,96 @@ module Rusp
     #: (String) -> String
     def self.upload(bytes)
       key = Digest::SHA256.hexdigest(bytes)
-      if Storage.remote?
-        Storage.remote_put(key, bytes)
-        return key
-      end
-      path = Storage.path_for(key)
-      Storage.write_file(path, bytes) unless File.exist?(path)
+      Storage.service.put(key, bytes, "application/octet-stream")
       key
     end
 
-    # ---- remote services (rusp/storage/s3 redefines these) ---------------------
+    # ---- storage services --------------------------------------------------------------
+    #
+    # The disk service is built in. Others are integrations that subclass
+    # StorageService and register an instance under a name at load time:
+    #
+    #   Rusp.register_storage_service("gcs", Rusp::GCS::Service.new)
+    #
+    # The service in use is RUSP_STORAGE_SERVICE, else the one config/app.rb
+    # names (Rusp.storage_service :gcs), else "disk". Keys are blob keys
+    # (the SHA-256 of the bytes) or "files/<path>" for keyed files.
 
-    # Is a remote service (S3) in use? Only when rusp/storage/s3 is compiled
-    # in (Rusp.storage_service in config/app.rb) and selected.
-    def self.remote?
-      false
+    #: () -> String
+    def self.service_name
+      n = ENV["RUSP_STORAGE_SERVICE"].to_s
+      n = $rusp_storage_service.to_s if n.empty?
+      n.empty? ? "disk" : n
     end
 
+    #: (String) -> Rusp::StorageService
+    def self.service_named(name)
+      svc = STORAGE_SERVICES[name]
+      raise Error, "storage service #{name.inspect} is not compiled in (name it with Rusp.storage_service in config/app.rb)" if svc.nil?
+      svc
+    end
+
+    #: () -> Rusp::StorageService
+    def self.service
+      Storage.service_named(Storage.service_name)
+    end
+
+    # Are blob bytes somewhere other than this machine's disk?
+    def self.remote?
+      !Storage.service.local?
+    end
+
+    # (the hooks remote services used to redefine; kept for callers)
     def self.remote_put(key, bytes)
-      raise Error, "no remote storage service"
+      Storage.service.put(key, bytes, "application/octet-stream")
     end
 
     def self.remote_get(key)
-      nil
+      Storage.service.get(key)
     end
 
     def self.remote_exists?(key)
-      false
+      Storage.service.exists?(key)
     end
 
     def self.remote_delete(key)
+      Storage.service.delete(key)
+    end
+
+    #: (String, Integer, String, String, Integer) -> String
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64, byte_size)
+      Storage.service.put_url(key, expires_in, content_type, checksum_b64, byte_size)
+    end
+
+    def self.remote_url(key, expires_in, disposition, content_type)
+      Storage.service.url(key, expires_in, disposition, content_type)
+    end
+
+    # The bytes of a direct upload to the app (the disk service, or a mirror
+    # whose primary is the disk): the primary write; a mirror copies them
+    # to its other services from the job runner (rusp/storage/mirror
+    # redefines this).
+    #: (String, String, String) -> void
+    def self.direct_upload_put(key, bytes, content_type)
+      Storage.service.put(key, bytes, content_type)
+    end
+
+    # A direct upload's blob was attached (rusp/storage/mirror copies it to
+    # the mirrors from the job runner).
+    #: (String) -> void
+    def self.after_direct_attach(key)
       nil
     end
 
-    # A presigned PUT for a direct upload (rusp/storage/s3 redefines it).
-    #: (String, Integer, String, String, Integer) -> String
-    def self.remote_put_url(key, expires_in, content_type, checksum_b64, byte_size)
-      raise Error, "no remote storage service"
-    end
-
-    # A short-lived direct URL of the stored bytes (presigned).
-    def self.remote_url(key, expires_in, disposition, content_type)
-      ""
-    end
-
-    # A local copy of a remote blob (variants are made from it): under
-    # storage/cache, fetched once.
+    # A local file with a blob's bytes: the disk service's own file, or a
+    # copy of a remote blob under storage/cache, fetched once.
     #: (String) -> String
     def self.local_copy(key)
+      svc = Storage.service
+      return svc.local_path(key) if svc.local?
       path = "#{Storage.root}/cache/#{key[0, 2]}/#{key[2, 2]}/#{key}"
       unless File.exist?(path)
-        bytes = Storage.remote_get(key)
+        bytes = svc.get(key)
         Storage.write_file(path, bytes.to_s) unless bytes.nil?
       end
       path
@@ -176,32 +348,20 @@ module Rusp
     end
 
     def self.put(name, bytes)
-      if Storage.remote?
-        Storage.remote_put(Storage.remote_name(name), bytes.to_s)
-        return true
-      end
-      Storage.write_file(Storage.named_path(name), bytes.to_s)
+      Storage.service.put(Storage.remote_name(name), bytes.to_s, Rusp.mime_type(name.to_s))
       true
     end
 
     def self.get(name)
-      return Storage.remote_get(Storage.remote_name(name)) if Storage.remote?
-      p = Storage.named_path(name)
-      File.exist?(p) ? File.binread(p) : nil
+      Storage.service.get(Storage.remote_name(name))
     end
 
     def self.exists?(name)
-      return Storage.remote_exists?(Storage.remote_name(name)) if Storage.remote?
-      File.exist?(Storage.named_path(name))
+      Storage.service.exists?(Storage.remote_name(name))
     end
 
     def self.delete(name)
-      if Storage.remote?
-        Storage.remote_delete(Storage.remote_name(name))
-        return true
-      end
-      p = Storage.named_path(name)
-      File.delete(p) if File.exist?(p)
+      Storage.service.delete(Storage.remote_name(name))
       true
     end
 
@@ -356,12 +516,11 @@ module Rusp
     # A local file with the bytes (for a remote service: a cached copy).
     #: () -> String
     def path
-      Storage.remote? ? Storage.local_copy(@key) : Storage.path_for(@key)
+      Storage.local_copy(@key)
     end
 
     def download
-      return Storage.remote_get(@key).to_s if Storage.remote?
-      File.binread(path)
+      Storage.service.get(@key).to_s
     end
 
     def checksum
@@ -396,14 +555,9 @@ module Rusp
       DB.execute("DELETE FROM storage_blobs WHERE id = ?", [@id])
       others = DB.execute("SELECT COUNT(*) AS n FROM storage_blobs WHERE key = ?", [@key])
       return nil unless others.empty? || others[0]["n"].to_i == 0
-      if Storage.remote?
-        Storage.remote_delete(@key)
-        cached = "#{Storage.root}/cache/#{@key[0, 2]}/#{@key[2, 2]}/#{@key}"
-        File.delete(cached) if File.exist?(cached)
-      else
-        p = path
-        File.delete(p) if File.exist?(p)
-      end
+      Storage.service.delete(@key)
+      cached = "#{Storage.root}/cache/#{@key[0, 2]}/#{@key[2, 2]}/#{@key}"
+      File.delete(cached) if File.exist?(cached)
       vdir = "#{Storage.root}/variants/#{@key[0, 2]}/#{@key}"
       if Dir.exist?(vdir)
         Dir.glob(vdir + "/*").each { |f| File.delete(f) if File.file?(f) }
@@ -461,7 +615,9 @@ module Rusp
     # attach(signed_id: params[:user][:avatar]) (a direct upload's blob)
     def attach(file = nil, data: nil, filename: nil, content_type: nil, signed_id: nil)
       b = if !signed_id.nil?
-            Blob.find_signed!(signed_id.to_s)
+            sb = Blob.find_signed!(signed_id.to_s)
+            Storage.after_direct_attach(sb.key)
+            sb
           elsif file
             Blob.create_from_upload(file)
           else
@@ -571,7 +727,9 @@ module Rusp
     # attach(signed_id: params[:user][:avatar]) (a direct upload's blob)
     def attach(file = nil, data: nil, filename: nil, content_type: nil, signed_id: nil)
       b = if !signed_id.nil?
-            Blob.find_signed!(signed_id.to_s)
+            sb = Blob.find_signed!(signed_id.to_s)
+            Storage.after_direct_attach(sb.key)
+            sb
           elsif file
             Blob.create_from_upload(file)
           else
@@ -688,11 +846,15 @@ module Rusp
       return StorageHook.not_found(r) if blob.nil?
       spec = parts[1].to_s
       disposition = parts[3].to_s == "attachment" ? "attachment" : "inline"
-      if spec.empty? && Storage.remote?
+      svc = Storage.service
+      url = ""
+      if spec.empty? && !svc.local?
         # the bytes come straight from the bucket: a presigned URL for the
         # rest of this URL's lifetime (at least a minute)
         disp = Rusp.inline_safe_type?(blob.content_type) ? disposition : "attachment"
-        url = Storage.remote_url(blob.key, [exp - now, 60].max, Storage.content_disposition(disp, blob.filename), blob.content_type)
+        url = svc.url(blob.key, [exp - now, 60].max, Storage.content_disposition(disp, blob.filename), blob.content_type)
+      end
+      unless url.empty?
         r.status = 302
         r.headers["Location"] = url
         r.headers["Cache-Control"] = "private, max-age=#{[exp - now - 5, 0].max}"

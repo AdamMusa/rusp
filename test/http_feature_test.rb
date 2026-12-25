@@ -487,7 +487,7 @@ class HttpFeatureTest < Minitest::Test
     r = direct_upload(c, bytes, "direct.png", "image/png")
     assert_equal "201", r.code, r.body
     blob = JSON.parse(r.body)
-    assert_match(/\A\h{64}\z/, blob["key"])
+    assert_match(/\Adu\h{62}\z/, blob["key"])
     refute_equal Digest::SHA256.hexdigest(bytes), blob["key"], "a random key: not the digest"
     assert_match(/\A\d+--\h{32}\z/, blob["signed_id"])
     up = blob["direct_upload"]
@@ -562,7 +562,7 @@ class HttpFeatureTest < Minitest::Test
     r = direct_upload(c, bytes, "notes.txt", "text/plain")
     assert_equal "201", r.code, r.body
     up = JSON.parse(r.body)["direct_upload"]
-    assert_match %r{\Ahttp://127\.0\.0\.1:#{S3_PORT}/rusp-test/app/\h{64}\?.*X-Amz-Signature=}, up["url"]
+    assert_match %r{\Ahttp://127\.0\.0\.1:#{S3_PORT}/rusp-test/app/du\h{62}\?.*X-Amz-Signature=}, up["url"]
     u = URI(up["url"])
     send = lambda do |body, headers|
       q = Net::HTTP::Put.new(u.request_uri)

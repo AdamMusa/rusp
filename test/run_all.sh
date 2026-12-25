@@ -29,6 +29,12 @@ for t in test/unit_*.rb test/*_feature_test.rb; do
   echo "== $t"
   RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"
 done
+# each integration's own suites (lib/rusp/integrations/<name>/test)
+for t in lib/rusp/integrations/*/test/*_feature_test.rb; do
+  [ -f "$t" ] || continue
+  echo "== $t"
+  RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"
+done
 echo "== test/active_record_parity_test.rb"
 RUSP_TEST_PORT=$((BASE + 35)) ruby test/active_record_parity_test.rb
 echo "== test/database_adapters_test.rb (PostgreSQL and MySQL when installed)"

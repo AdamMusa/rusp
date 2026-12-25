@@ -1,0 +1,155 @@
+# Integrations
+
+Code that talks to one outside service lives outside the core: cloud
+storage, mail APIs, Redis, error trackers, collectors, webhook signers.
+Rusp ships it as *integrations*, separate packages:
+
+* Each integration is one self-contained directory,
+  `lib/rusp/integrations/<name>/`. It holds its code, an
+  `integration.rusp` manifest, a `README.md` and its own `test/`.
+  Once Rusp has gems, each directory becomes `gems/rusp-<name>/` with no
+  code change.
+* The core never requires or names an integration. Each integration
+  registers itself with one of the core's registries when it loads. That
+  registration is the only coupling.
+* `rusp build` reads the manifests and compiles an integration in only
+  when the app's code names it, usually one line in `config/app.rb`.
+  Other apps get none of its code and pay nothing at run time.
+
+```
+$ rusp integrations
+azure            Azure Blob Storage (Shared Key, SAS URLs, direct uploads)
+gcs              Google Cloud Storage (service accounts, metadata server, V4 signed URLs, direct uploads)
+mail_api         helpers shared by the mail API delivery methods (loaded by mail_*)
+...
+```
+
+## What is there
+
+| Integration | Turned on by | Registers | Core libraries it needs |
+|---|---|---|---|
+| `s3` | `Rusp.storage_service :s3` | storage service `s3` | net/http_client, storage |
+| `gcs` | `Rusp.storage_service :gcs` | storage service `gcs` | net/http_client, crypto/rsa, storage |
+| `azure` | `Rusp.storage_service :azure` | storage service `azure` | net/http_client, storage |
+| `redis` | `Rusp.cache_store = :redis`, `Rusp.cable_adapter :redis`, `Rusp.job_queue :redis`, `Rusp.rate_limit_store :redis`, `Rusp.redis` | cache store, cable adapter, job queue and rate-limit store `redis` | net/tcp_client, net/tls, support/cache_stores, cable/adapters |
+| `mail_ses` | `Rusp.mail_delivery :ses` | delivery method `ses` | (`mail_api`) |
+| `mail_postmark` | `Rusp.mail_delivery :postmark`, `Rusp.mailbox_ingress :postmark` | delivery method and mailbox ingress `postmark` | (`mail_api`), mailer/mailbox |
+| `mail_resend` | `Rusp.mail_delivery :resend` | delivery method `resend` | (`mail_api`) |
+| `mail_sendgrid` | `Rusp.mail_delivery :sendgrid`, `Rusp.mailbox_ingress :sendgrid` | delivery method and mailbox ingress `sendgrid` | (`mail_api`), mailer/mailbox, net/x509 |
+| `mail_mailgun` | `Rusp.mail_delivery :mailgun`, `Rusp.mailbox_ingress :mailgun` | delivery method and mailbox ingress `mailgun` | (`mail_api`), mailer/mailbox |
+| `mail_api` | a dependency of the `mail_*` integrations | nothing (shared helpers) | net/http_client |
+| `webhooks` | `Rusp::Webhook.verify_stripe` / `verify_github` / `verify_hmac` | nothing (a library) | |
+| `sentry` | `Rusp.error_reporter :sentry` | telemetry exporter `sentry` | net/http_client, telemetry/report |
+| `otel` | `otlp "..."` in config/telemetry.rb, or `Rusp.telemetry_exporter :otlp` | telemetry exporter `otlp` | net/http_client, telemetry/report |
+
+Each integration's `README.md` covers its configuration, and so do the
+guides: storage in [http-and-files.md](http-and-files.md), Redis and
+webhooks in [app-services.md](app-services.md), mail in
+[views-and-frontend.md](views-and-frontend.md), Sentry and OpenTelemetry
+in [telemetry-and-dashboard.md](telemetry-and-dashboard.md).
+
+What stays core: authentication, SMTP, the local
+disk, the database job queue, the memory and SQLite caches, broadcasting
+(the shared-memory hub and the database cable adapter), the storage
+mirror, outgoing webhooks, the TLS client and the crypto (RSA signing
+included).
+
+## The registries
+
+| Registry | Base class | Register | Chosen by |
+|---|---|---|---|
+| Storage services | `Rusp::StorageService` (`put`, `get`, `exists?`, `delete`, `url`, `put_url`, `put_headers`, `verifies_sha256?`, `local?`) | `Rusp.register_storage_service(name, svc)` | `Rusp.storage_service :name` / `RUSP_STORAGE_SERVICE` |
+| Mail delivery methods | `Rusp::DeliveryMethod` (`deliver(msg)`) | `Rusp.register_delivery_method(name, m)` | `Rusp.mail_delivery :name, **options` / `RUSP_MAIL_DELIVERY`; options in `Rusp::MAIL_SETTINGS["name.option"]` |
+| Cache stores | `Rusp::CacheStore` (the `Rusp.cache` API) | `Rusp.register_cache_store(name, store)` | `Rusp.cache_store = :name` |
+| Cable adapters | `Rusp::CableAdapter` (`configure(options)`, `publish`, `poll`) | `Rusp.register_cable_adapter(name, a)` | `Rusp.cable_adapter :name, **options` |
+| Job queues | `Rusp::JobQueue` (`push`, `work_one`, `recover`) | `Rusp.register_job_queue(name, q)` | `Rusp.job_queue :name` / `RUSP_JOBS_ADAPTER` |
+| Rate-limit stores | `Rusp::RateLimitStore` (`hit(key, window, win)`; -1 means count locally) | `Rusp.register_rate_limit_store(name, s)` | `Rusp.rate_limit_store :name` |
+| Mailbox ingresses | a controller | `Rusp.register_mailbox_ingress(name, path, "controller#action")` | `Rusp.mailbox_ingress :name` (mounts the route) |
+| Telemetry exporters / error reporters | `Rusp::TelemetryExporter` (`configure(options)`) | `Rusp.register_telemetry_exporter(name, e)` | `Rusp.telemetry_exporter :name, **options` / `Rusp.error_reporter :name, **options` |
+
+Routes an integration mounts go through `Rusp.mount_route(verb, path,
+target)`. They are drawn after the app's own routes.
+
+Zero cost when unused:
+
+* The cache store registry (`support/cache_stores.rb`) is compiled only
+  into apps whose code says `cache_store`. Otherwise `Rusp.cache` stays
+  the memory store, with no dispatch at all.
+* The cable adapter registry is compiled only into apps that call
+  `Rusp.cable_adapter`.
+* The job-queue and rate-limit checks cost one empty-string test per job
+  and per rule.
+* The storage and mail registries replace the `case` arms they had before.
+
+## Writing one
+
+```
+lib/rusp/integrations/acme_storage/
+  integration.rusp
+  README.md
+  acme.rb
+  test/acme_feature_test.rb
+```
+
+```
+# integration.rusp: one directive per line
+name acme_storage
+summary ACME object storage
+use /Rusp\.storage_service\b[^\n]*:acme\b/      # compiled in when the app's code matches (any `use`)
+database yes                                     # only in apps with a database (default yes)
+needs net/http_client                            # core libraries (lib/rusp/<path>.rb), loaded first
+needs storage/storage
+depends other_integration when /Rusp\.foo/      # another integration, loaded first (optionally when ...)
+file acme.rb                                     # this directory's files, in order
+file extra.rb when /Rusp\.acme_extra\b/         # ... only when the app's code matches
+```
+
+```ruby
+# acme.rb
+module Rusp
+  class AcmeService < StorageService
+    def put(key, bytes, content_type)
+      # ... HTTP.put(...) through Rusp::HTTP
+    end
+
+    def get(key)
+      # ... the bytes, or nil
+    end
+
+    def exists?(key)
+      # ...
+    end
+
+    def delete(key)
+      # ...
+    end
+
+    def name
+      "acme"
+    end
+  end
+
+  Rusp.register_storage_service("acme", AcmeService.new)
+end
+```
+
+* The app's code is matched without its comment lines:
+  `app/**/*.rb` and `config/*.rb`, `config/telemetry.rb` included.
+* Integration files are loaded after the core's services and telemetry,
+  and before `config/app.rb`, so the configuration call finds the
+  registration.
+* Integrations are searched in `RUSP_INTEGRATIONS_PATH` (colon-separated)
+  first, then `lib/rusp/integrations`, then `gems/rusp-*`. The first one
+  found under a name wins, so an app can override a shipped integration.
+* An integration's `test/` directory is its own: CRuby fakes and fixture
+  apps. `test/framework_rules_feature_test.rb` does not apply the library
+  rules there. `test/run_all.sh` runs every
+  `lib/rusp/integrations/*/test/*_feature_test.rb`. Unit tests in
+  `test/unit/` there run in the framework's unit program
+  (`test/unit_framework_test.rb`'s `UNIT_FILES` lists the files they
+  test).
+
+Calls to outside services block the calling worker, in every integration.
+Each one says so, and the ones on a request's path (the storage
+services, the Redis cache, the Redis rate limiter) are there only because
+the app asked for them. Call slow services from jobs.

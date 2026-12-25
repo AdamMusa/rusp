@@ -505,6 +505,28 @@ module Rusp
     end
   end
 
+  # Ingresses other than the relay (Mailgun, Postmark, SendGrid webhooks)
+  # are integrations: each registers its route and controller at load time
+  # with Rusp.register_mailbox_ingress, and config/app.rb turns it on:
+  #   Rusp.mailbox_ingress :mailgun
+  MAILBOX_INGRESSES = {} # name -> [path, "controller#action"]
+
+  #: (String, String, String) -> void
+  def self.register_mailbox_ingress(name, path, target)
+    MAILBOX_INGRESSES[name.to_s] = [path, target]
+    nil
+  end
+
+  def self.mailbox_ingress(name)
+    n = name.to_s
+    $rusp_mailbox = true
+    return nil if n == "relay"
+    ing = MAILBOX_INGRESSES[n]
+    raise ArgumentError, "Rusp.mailbox_ingress: #{n.inspect} is not compiled in (relay, or an integration's: #{MAILBOX_INGRESSES.keys.join(", ")})" if ing.nil?
+    Rusp.mount_route("POST", ing[0].to_s, ing[1].to_s)
+    nil
+  end
+
   # [kind ("re", "address", "all"), Regexp source / address, mailbox class name]
   MAILBOX_ROUTES = [["", "", ""]]
   MAILBOX_ROUTES.pop
@@ -548,15 +570,20 @@ module Rusp
   class MailboxRelayController < Controller
     skip_forgery_protection
 
-    def create
+    # HTTP Basic `actionmailbox` / RUSP_MAILBOX_PASSWORD (the ingress
+    # password), compared as digests in constant time; asks for credentials
+    # and answers false when they do not match.
+    def rusp_ingress_password_ok?
       pw = ENV["RUSP_MAILBOX_PASSWORD"].to_s
       cred = http_basic_credentials
       ok = !pw.empty? && !cred.nil? && Rusp.secure_compare(Digest::SHA256.hexdigest(cred[0]), Digest::SHA256.hexdigest("actionmailbox")) &&
            Rusp.secure_compare(Digest::SHA256.hexdigest(cred[1]), Digest::SHA256.hexdigest(pw))
-      unless ok
-        request_http_basic_authentication("Rusp Mailbox")
-        return
-      end
+      request_http_basic_authentication("Rusp Mailbox") unless ok
+      ok
+    end
+
+    def create
+      return unless rusp_ingress_password_ok?
       raw = request.body
       if raw.empty?
         render plain: "empty message\n", status: :unprocessable_entity

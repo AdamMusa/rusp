@@ -1,0 +1,15 @@
+# Google Cloud Storage as a Rusp::Storage service: service-account keys
+# (RS256 JWT -> OAuth 2.0 token), GOOGLE_APPLICATION_CREDENTIALS, the
+# GCE / Cloud Run metadata server, the XML API, V4 signed URLs and direct
+# uploads. Docs: README.md here; tests: test/ here.
+name gcs
+summary Google Cloud Storage (service accounts, metadata server, V4 signed URLs, direct uploads)
+use /Rusp\.storage_service\b[^\n]*:gcs\b/
+use /\bRusp::(GCS|GoogleAuth)\b/
+database yes
+needs net/http_client
+needs crypto/rsa
+needs storage/storage
+file google_auth.rb
+file gcs.rb
+file service.rb
