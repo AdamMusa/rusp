@@ -66,7 +66,7 @@ module Rusp
       headers["Content-Type"] = ct
       unless svc.local?
         b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(checksum.downcase))
-        headers = svc.put_headers(ct, b64)
+        headers = svc.put_headers(ct, b64, byte_size)
         url = svc.put_url(key, TTL, ct, b64, byte_size)
       else
         exp = Time.now.to_i + TTL

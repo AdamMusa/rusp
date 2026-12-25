@@ -10,6 +10,8 @@
 #           (a hostile PostgreSQL server or proxy)
 #   mysql   MyNative.rusp_my_cols / rusp_my_rows + rusp_rr_* (MySQL)
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
+#   rsa     RSA's private operation (rusp_rsa_private: CRT, blinding, the
+#           check) on mutated keys, messages and blinding pairs
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -22,8 +24,10 @@ require "fileutils"
 ROOT = File.expand_path("../..", __dir__)
 DIR = File.join(ROOT, "build/fuzz/native")
 ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
+# (each RSA input is a few private-key operations under ASan)
+RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -48,6 +52,7 @@ write_frag("frag_cable.c", fragment("lib/rusp/cable/cable.rb", "module CableNati
 write_frag("frag_pg.c", fragment("lib/rusp/record/adapters/postgresql.rb", "module PGNative"))
 write_frag("frag_my.c", fragment("lib/rusp/record/adapters/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
+write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -167,6 +172,20 @@ SEEDS["escape"] = [
   "caf\u00e9 \u2603 \xff\xfe invalid utf-8 \xc3", ("a" * 15) + "<" + ("b" * 17) + "'"
 ]
 
+# rsa seeds: real keys packed as RSA::PrivateKey packs them, a message < n
+# and random bytes; and the same with every field's bytes disturbed below.
+require "openssl"
+def rsa_seed(bits, rng)
+  k = OpenSSL::PKey::RSA.new(bits)
+  strip = ->(bn) { s = bn.to_s(2); s = s.byteslice(1, s.bytesize - 1) while s.bytesize > 1 && s.getbyte(0).zero?; s }
+  fields = [k.n, k.e, k.p, k.q, k.dmp1, k.dmq1, k.iqmp].map { |x| strip.(x) }
+  packed = fields.map { |f| [f.bytesize].pack("N") + f }.join
+  nb = fields[0].bytesize
+  [packed.bytesize].pack("N") + packed + "\x00".b + rng.bytes(nb - 1) + rng.bytes(nb)
+end
+rng = Random.new(SEED)
+SEEDS["rsa"] = [rsa_seed(1024, rng), rsa_seed(1024, rng), rsa_seed(1536, rng), rsa_seed(2048, rng)]
+
 FileUtils.rm_rf(File.join(DIR, "seeds"))
 TARGETS.each do |t|
   d = File.join(DIR, "seeds", t)
@@ -189,7 +208,7 @@ FileUtils.rm_f(Dir.glob(File.join(DIR, "fail-*.bin")))
 TARGETS.each_with_index do |t, i|
   tlog = File.join(DIR, "#{t}.log")
   t0 = Time.now
-  ok = system(env, "./native_harness", t, ITERS.to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
+  ok = system(env, "./native_harness", t, (t == "rsa" ? RSA_ITERS : ITERS).to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
   lines = File.read(tlog).lines
   puts "  #{lines.last.to_s.strip} (#{(Time.now - t0).round(1)}s)"
   bad = lines.grep(/ERROR|runtime error|FAILED CHECK|SUMMARY/)

@@ -911,6 +911,8 @@ module Rusp
         @hs << body
         while @hs.bytesize >= 4
           n = TLS.get24(@hs, 1)
+          # (as during the handshake: a message's length bounds what is buffered)
+          raise Error, "handshake message too large (#{n} bytes)" if n > 131_072
           break if @hs.bytesize < 4 + n
           m = @hs.byteslice(0, 4 + n).to_s
           @hs = @hs.byteslice(4 + n, @hs.bytesize - 4 - n).to_s
@@ -935,6 +937,7 @@ module Rusp
         @hs << body
         while @hs.bytesize >= 4
           n = TLS.get24(@hs, 1)
+          raise Error, "unexpected handshake message after the handshake (Rusp never renegotiates)" if n > 0
           break if @hs.bytesize < 4 + n
           t = @hs.getbyte(0).to_i
           @hs = @hs.byteslice(4 + n, @hs.bytesize - 4 - n).to_s

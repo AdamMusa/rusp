@@ -37,6 +37,36 @@ module RuspLauncher
     File.file?(path) && File.executable?(path)
   end
 
+  # The cache holds a program this launcher runs: a directory (or file)
+  # another user owns or can write to would let them plant one, for
+  # instance with RUSP_CACHE_DIR or XDG_CACHE_HOME under /tmp. Directories
+  # are made 0700; anything not ours, or writable by group or others, is
+  # refused (ours is tightened).
+  def self.private!(path, dir)
+    st = File.lstat(path)
+    if st.symlink? || !st.owned?
+      warn "rusp: #{path} is #{st.symlink? ? "a symbolic link" : "owned by another user"}; refusing to use it " \
+           "(set RUSP_CACHE_DIR to a directory of your own)"
+      exit(1)
+    end
+    return unless (st.mode & 0o022) != 0
+    File.chmod(dir ? 0o700 : (st.mode & 0o755), path)
+  end
+
+  def self.private_dir(dir)
+    unless File.directory?(dir)
+      parent = File.dirname(dir)
+      private_dir(parent) if parent != dir && !File.directory?(parent) && parent.start_with?(cache_root)
+      FileUtils.mkdir_p(dir, mode: 0o700)
+    end
+    private!(dir, true)
+  end
+
+  # The directory the per-version caches live in (made private too).
+  def self.cache_root
+    File.dirname(cache_dir)
+  end
+
   def self.on_path(name)
     ENV["PATH"].to_s.split(File::PATH_SEPARATOR).each do |dir|
       f = File.join(dir, name)
@@ -118,11 +148,18 @@ module RuspLauncher
     key = Digest::SHA256.hexdigest(([HOME, real, st.size, st.mtime.to_i, VERSION] + sources).join("\0"))[0, 12]
     dir = File.join(cache_dir, "cli-#{key}")
     bin = File.join(dir, "rusp")
-    return bin if executable?(bin)
-    FileUtils.mkdir_p(dir)
-    File.open(File.join(dir, "lock"), File::RDWR | File::CREAT, 0o644) do |lock|
+    private_dir(cache_dir)
+    private_dir(dir)
+    if executable?(bin)
+      private!(bin, false)
+      return bin
+    end
+    File.open(File.join(dir, "lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
       lock.flock(File::LOCK_EX) # two first runs at once: one compiles, the other waits
-      return bin if executable?(bin)
+      if executable?(bin)
+        private!(bin, false)
+        return bin
+      end
       warn "rusp: compiling the rusp command with Spinel (once per Spinel build, about a minute)"
       warn "      #{spinel} -> #{bin}"
       tmp = "#{bin}.tmp.#{Process.pid}"

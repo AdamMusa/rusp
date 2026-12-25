@@ -39,8 +39,8 @@ module Rusp
       end
 
       # The signature covers the content type and S3's SHA-256 checksum header.
-      #: (String, String) -> Hash[String, String]
-      def put_headers(content_type, checksum_b64)
+      #: (String, String, Integer) -> Hash[String, String]
+      def put_headers(content_type, checksum_b64, byte_size)
         h = Params.table
         h["Content-Type"] = content_type
         h["x-amz-checksum-sha256"] = checksum_b64

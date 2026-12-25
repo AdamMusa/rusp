@@ -84,9 +84,9 @@ module Rusp
       primary.put_url(key, expires_in, content_type, checksum_b64, byte_size)
     end
 
-    #: (String, String) -> Hash[String, String]
-    def put_headers(content_type, checksum_b64)
-      primary.put_headers(content_type, checksum_b64)
+    #: (String, String, Integer) -> Hash[String, String]
+    def put_headers(content_type, checksum_b64, byte_size)
+      primary.put_headers(content_type, checksum_b64, byte_size)
     end
 
     #: () -> bool

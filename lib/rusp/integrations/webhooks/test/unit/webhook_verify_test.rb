@@ -57,4 +57,16 @@ class IntegrationsWebhookVerifyTest < Rusp::TestCase
     assert Rusp::Webhook.signed_payload_valid?("k", body, "ee5ebaed2c80da99bb723cc6e6a3d9c9c34bfe41a2ba1025be1c4d5b6174d276",
                                                 "1700000000", "sha256", "hex", "", "{timestamp}.{body}", 300, 1_700_000_000, true)
   end
+
+  # A timestamp header the signature does not cover would let a captured
+  # request be replayed with a fresh timestamp: refused as a mistake.
+  def test_a_timestamp_must_be_signed
+    raised = false
+    begin
+      Rusp::Webhook.signed_payload_valid?("k", "body", "00", "1700000000", "sha256", "hex", "", "{body}", 300, 1_700_000_000, true)
+    rescue ArgumentError
+      raised = true
+    end
+    assert raised, "timestamp_header with a template that does not sign {timestamp}"
+  end
 end
