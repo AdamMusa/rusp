@@ -1,6 +1,6 @@
-# In-process fuzzers for Facet's parsers, compiled by Spinel (fast: no
+# In-process fuzzers for Rusp's parsers, compiled by Spinel (fast: no
 # sockets, millions of inputs): the HTTP/1.1 request parser (with the C
-# head scanners and Facet::HttpGuard), JSON (parse, parse_untrusted,
+# head scanners and Rusp::HttpGuard), JSON (parse, parse_untrusted,
 # generate), multipart bodies, query strings and percent-decoding, cookie
 # jars and the signed/encrypted cookie readers, the Action Cable message
 # scanner and WebSocket unmasking -- plus the PostgreSQL and MySQL client
@@ -8,7 +8,7 @@
 # mutated protocol transcripts.
 #
 # A target must never crash or hang, and may only raise the errors its
-# callers handle (e.g. JSON::ParserError, Facet::BadRequest); any other
+# callers handle (e.g. JSON::ParserError, Rusp::BadRequest); any other
 # exception is reported with the input that caused it.
 #
 #   ruby test/fuzz/parsers.rb              # every target
@@ -61,7 +61,7 @@ CORPUS = {
     "a=1&b=2&c=%20%2F%zz&d&&e=+x+", "post[title]=x&post[tags][]=1&post[tags][]=2", "%00null=%00null&x=%E2%9C%93", "=&==&a=%"
   ],
   "cookies" => [
-    "a=1; b=2; _facet_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_facet_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
+    "a=1; b=2; _rusp_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_rusp_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
   ],
   "cable" => [
     "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"ChatChannel\\\",\\\"room\\\":\\\"a\\\"}\",\"data\":\"{\\\"action\\\":\\\"speak\\\",\\\"body\\\":\\\"hi\\\",\\\"n\\\":5,\\\"t\\\":true,\\\"z\\\":null}\"}",
@@ -77,10 +77,10 @@ def lit(list)
 end
 
 driver = <<~RUBY
-  require_relative #{File.join(ROOT, "lib/facet").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/base").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/adapters/postgresql").dump}
-  require_relative #{File.join(ROOT, "lib/facet/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/base").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/postgresql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/mysql").dump}
 
   # A 31-bit LCG: no 64-bit overflow (Spinel raises on Integer overflow).
   $fz = 1
@@ -168,7 +168,7 @@ driver = <<~RUBY
   end
 
   def fz_http(data)
-    pr = Facet::Parser.new(8192, 65_536)
+    pr = Rusp::Parser.new(8192, 65_536)
     off = 0
     n = 0
     while n < 64
@@ -190,7 +190,7 @@ driver = <<~RUBY
       r.accept_formats_safe if false
       begin
         r.query_params
-      rescue Facet::BadRequest
+      rescue Rusp::BadRequest
         nil
       end
       break if off >= data.bytesize
@@ -219,8 +219,8 @@ driver = <<~RUBY
   def fz_multipart(data)
     m = nil
     begin
-      m = Facet::Multipart.parse(data, "XB")
-    rescue Facet::BadRequest, Facet::PayloadTooLarge
+      m = Rusp::Multipart.parse(data, "XB")
+    rescue Rusp::BadRequest, Rusp::PayloadTooLarge
       return
     end
     m.fields.each { |k, v| k.bytesize + v.bytesize }
@@ -229,34 +229,34 @@ driver = <<~RUBY
   end
 
   def fz_query(data)
-    t = Facet::Params.table
+    t = Rusp::Params.table
     begin
-      Facet::Params.parse_query(data.dup.force_encoding(Encoding::UTF_8), t)
-    rescue Facet::BadRequest
+      Rusp::Params.parse_query(data.dup.force_encoding(Encoding::UTF_8), t)
+    rescue Rusp::BadRequest
       nil
     end
-    Facet::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
+    Rusp::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
   end
 
   def fz_cookies(data)
     head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
-    r = Facet::Parser.new(70_000, 1024).parse(head, 0)
+    r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
     return if r.nil?
-    c = Facet::Cookies.new(r, Facet::Response.new)
+    c = Rusp::Cookies.new(r, Rusp::Response.new)
     c.jar.each { |k, v| k.bytesize + v.to_s.bytesize }
     c.signed_get("theme")
-    c.encrypted_get("_facet_session")
-    Facet::Session.new(c).data
-    Facet.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
+    c.encrypted_get("_rusp_session")
+    Rusp::Session.new(c).data
+    Rusp.decrypt_message(data.dup.force_encoding(Encoding::UTF_8), "cookie:x")
   end
 
-  $fz_cable_c = Facet::CableScanner.new
-  $fz_cable_rb = Facet::CableScanner.new
+  $fz_cable_c = Rusp::CableScanner.new
+  $fz_cable_rb = Rusp::CableScanner.new
 
   def fz_cable(data)
     b = IO::Buffer.new(data.bytesize + 8)
     b.set_string(data, 0)
-    sc = Facet::CableScanner.new
+    sc = Rusp::CableScanner.new
     sc.message(b, 0, data.bytesize)
     # The C scanner against the Ruby one, with key tables that persist
     # across messages (their indices must stay in step).
@@ -268,10 +268,10 @@ driver = <<~RUBY
       raise "cable scanners disagree: C " + r1.to_s + " " + ca.data.inspect + " / Ruby " + r2.to_s + " " + cr.data.inspect
     end
     if data.bytesize >= 4
-      Facet::WS.unmask(b, 0, 4, data.bytesize - 4)
+      Rusp::WS.unmask(b, 0, 4, data.bytesize - 4)
     end
     begin
-      Facet::JSON.parse_untrusted(data)
+      Rusp::JSON.parse_untrusted(data)
     rescue JSON::ParserError
       nil
     end
@@ -305,18 +305,18 @@ driver = <<~RUBY
     odd = 0
     ok = 0
     while i < iters
-      cfg = Facet::DBConfig.new
+      cfg = Rusp::DBConfig.new
       url = (kind == "pg" ? "postgres://u:pw@127.0.0.1:" : "mysql2://u:pw@127.0.0.1:") + port.to_s + "/db"
       url += "?get_server_public_key=true&allow_cleartext_password=true&connect_timeout=2&read_timeout=2"
-      Facet::DBConfig.merge_url(cfg, url)
+      Rusp::DBConfig.merge_url(cfg, url)
       c = nil
       begin
-        c = kind == "pg" ? Facet::PG::Connection.new(cfg) : Facet::MySQL::Connection.new(cfg)
+        c = kind == "pg" ? Rusp::PG::Connection.new(cfg) : Rusp::MySQL::Connection.new(cfg)
         c.execute("SELECT a, b FROM t", [])
         c.execute("SELECT a FROM t WHERE id = ?", [i])
         c.execute("SELECT 1", [])
         ok += 1
-      rescue Facet::ConnectionNotEstablished, Facet::SQLiteError
+      rescue Rusp::ConnectionNotEstablished, Rusp::SQLiteError
         nil
       rescue StandardError => e
         odd += 1
@@ -352,7 +352,7 @@ driver = driver.sub("      r.accept_formats_safe if false\n", "")
 src = File.join(BUILD, "driver.rb")
 File.write(src, driver)
 bin = File.join(BUILD, ASAN ? "driver_asan" : "driver")
-sqlite = File.join(ROOT, "build/sqlite/libfacet_sqlite3.a")
+sqlite = File.join(ROOT, "build/sqlite/librusp_sqlite3.a")
 system("sh", File.join(ROOT, "vendor/sqlite/build.sh"), out: File::NULL) unless File.exist?(sqlite)
 log = File.join(BUILD, "compile.log")
 t0 = Time.now
@@ -366,8 +366,8 @@ if ASAN
   incs = ing.grep(/\Ainclude /).map { |l| "-I" + l.split(" ", 2)[1] }
   defs = ing.grep(/\Adefine /).map { |l| l.split(" ", 2)[1] }
   rt = ing.grep(/\Aruntime /).map { |l| l.split(" ", 2)[1] }
-  # (the static SQLite archive is linked by path: -lfacet_sqlite3 would pick the dylib)
-  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }.reject { |l| l.include?("facet_sqlite3") }
+  # (the static SQLite archive is linked by path: -lrusp_sqlite3 would pick the dylib)
+  libs = ing.grep(/\Alib /).map { |l| l.split(" ", 2)[1] }.reject { |l| l.include?("rusp_sqlite3") }
   # Stack redzones off: Spinel raises with longjmp from its runtime (not
   # instrumented), which leaves stale stack poison behind and makes ASan
   # report overflows in later, innocent frames. Heap checks (every buffer
@@ -550,7 +550,7 @@ TARGETS.each_with_index do |t, i|
   status = nil
   begin
     Timeout.timeout(limit) do
-      IO.popen({ "FACET_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
+      IO.popen({ "RUSP_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
         out << io.read.to_s
       end
       status = $?

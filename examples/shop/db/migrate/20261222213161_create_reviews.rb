@@ -1,4 +1,4 @@
-Facet.migration 20261222213161, "create reviews" do
+Rusp.migration 20261222213161, "create reviews" do
   create_table :reviews do |t|
     t.references :product
     t.string :author_name

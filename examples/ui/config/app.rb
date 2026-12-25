@@ -1,2 +1,2 @@
 # Runs before your models and controllers load.
-# Facet::DB.path = "db/production.sqlite3"
+# Rusp::DB.path = "db/production.sqlite3"

@@ -1,4 +1,4 @@
-class UnreadRoomsChannel < Facet::Channel
+class UnreadRoomsChannel < Rusp::Channel
   def subscribed
     stream_from("user_" + connection[:user_id].to_s + "_unreads")
   end

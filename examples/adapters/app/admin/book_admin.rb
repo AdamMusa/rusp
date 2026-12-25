@@ -1,4 +1,4 @@
-class BookAdmin < Facet::Admin::Resource
+class BookAdmin < Rusp::Admin::Resource
   title_field :title
   columns :id, :title, :author, :pages, :price, :in_print, :published_on
   search :title, :notes

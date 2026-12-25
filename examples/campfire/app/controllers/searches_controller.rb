@@ -25,11 +25,11 @@ class SearchesController < ApplicationController
 
   # The last 100 matches in the viewer's rooms, oldest first.
   def self.search(user, q)
-    ids = Facet::DB.execute("SELECT m.id FROM messages m JOIN message_search_index idx ON idx.rowid = m.id JOIN memberships mm ON mm.room_id = m.room_id " \
+    ids = Rusp::DB.execute("SELECT m.id FROM messages m JOIN message_search_index idx ON idx.rowid = m.id JOIN memberships mm ON mm.room_id = m.room_id " \
                             "WHERE mm.user_id = ? AND idx.body MATCH ? ORDER BY m.id DESC LIMIT 100", [user.id, q]).map { |r| r["id"].to_i }
     return [] if ids.empty?
     Message.where(id: ids).order(:id).to_a
-  rescue Facet::SQLiteError
+  rescue Rusp::SQLiteError
     []
   end
 

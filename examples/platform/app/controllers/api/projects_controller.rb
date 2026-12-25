@@ -46,7 +46,7 @@ class Api::ProjectsController < ApplicationController
     params.require(:project).permit(:name, :budget, :active)
   end
 
-  # This example's own token check (apps usually use Facet's API tokens).
+  # This example's own token check (apps usually use Rusp's API tokens).
   def authenticate_token!
     head :unauthorized unless request["authorization"].to_s == "Bearer platform-token"
   end

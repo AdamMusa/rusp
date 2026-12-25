@@ -1,4 +1,4 @@
-class CounterLive < Facet::Live
+class CounterLive < Rusp::Live
   every 1000, :tick
 
   def mount(params)
@@ -26,7 +26,7 @@ class CounterLive < Facet::Live
     end
   end
 
-  # Facet::Live.broadcast("counter", { "by" => "100" }) from PagesController#bump
+  # Rusp::Live.broadcast("counter", { "by" => "100" }) from PagesController#bump
   def handle_info(message)
     @count += message[:by].to_i
   end
