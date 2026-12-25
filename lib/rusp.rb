@@ -40,6 +40,12 @@ Digest = Rusp::Digest
 SecureRandom = Rusp::SecureRandom
 
 $rusp_stopping = false
+# Set by the event loop for the request it dispatches when it can retry
+# it: a write that meets SQLite's lock waits for it at most this many ms
+# (0: not at all), then unwinds the request (Rusp::WriteBusy,
+# App::PARKED) instead of waiting longer; -1: no parking, the write waits
+# up to the busy timeout as before (Rusp::DB.parkable?).
+$rusp_park_wait_ms = -1
 $rusp_jobs_waiting = false
 $rusp_reload = false
 $rusp_hub_fd = -1
