@@ -199,10 +199,9 @@ module RuspCLI
     "dartsass-rails" => "Rusp serves app/assets as they are: compile Sass to app/assets/stylesheets",
     "image_processing" => "",
     "web-push" => "Web Push is built in (Rusp::WebPush, VAPID keys in credentials)",
-    "net-http-persistent" => "Rusp's HTTP client keeps connections open (Rusp::HTTP)",
+    "net-http-persistent" => "Rusp's HTTP client (Rusp::HTTP)",
     "faraday" => "Rusp's HTTP client (Rusp::HTTP)", "httparty" => "Rusp's HTTP client (Rusp::HTTP)",
-    "rest-client" => "Rusp's HTTP client (Rusp::HTTP)",
-    "mocha" => "", "webmock" => "", "rails_autolink" => "", "friendly_id" => "", "paper_trail" => "", "audited" => ""
+    "rest-client" => "Rusp's HTTP client (Rusp::HTTP)"
   }
 
   # Constants a gem's API is reached through, where the gem's name does not say.
@@ -1058,7 +1057,9 @@ module RuspCLI
     bad = found.find { |g| gems_blocked?(g) }
     unless bad.nil?
       first = (bad.spinel + bad.refused).first.to_s
-      return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}refused by Spinel#{first.empty? ? "" : " (#{first.strip[0, 120]})"}"
+      first = first.strip
+      first = first[0, 200].to_s.sub(/\s+\S*\z/, "") + "..." if first.length > 200
+      return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}refused by Spinel#{first.empty? ? "" : " (#{first})"}"
     end
     ""
   end
