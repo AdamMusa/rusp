@@ -1,5 +1,4 @@
-# Events, listeners and instrumentation (Laravel events, Rails'
-# ActiveSupport::Notifications).
+# Events, listeners and instrumentation.
 #
 #   Rusp.events.subscribe("order.placed") { |e| Rusp.log("order #{e[:order_id]}") }
 #   Rusp.events.subscribe("order.*") { |e| ... }          # trailing * matches a prefix
@@ -21,7 +20,7 @@
 # default (RUSP_LOG_SQL=0 turns it off, RUSP_LOG_SQL=1 on anywhere).
 #
 # Sync listeners and subscribers run inside `emit` (their errors
-# propagate, as in Laravel). Queued listeners get the payload through JSON,
+# propagate). Queued listeners get the payload through JSON,
 # so its keys come back as Strings; Event#[] accepts either.
 module Rusp
   # One published event: its name, payload and (for instrumented blocks)
@@ -210,7 +209,7 @@ module Rusp
     end
   end
 
-  # Logs requests and SQL queries (Rails' log subscribers).
+  # Logs requests and SQL queries (a subscriber to their events).
   module LogSubscriber
     INTERNAL = /\b(rusp_jobs|rusp_job_locks|rusp_schedule|rusp_presence|rusp_cache|schema_migrations)\b|\APRAGMA/
 

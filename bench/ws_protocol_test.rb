@@ -1,4 +1,4 @@
-# RFC 6455 / Action Cable conformance checks for a WebSocket benchmark
+# RFC 6455 / actioncable-v1-json conformance checks for a WebSocket benchmark
 # server, over raw sockets (CRuby, no gems).
 #
 #   ruby bench/c-ws/protocol_test.rb [port]      # default 7315 (bench/bin/c-ws)

@@ -1,6 +1,6 @@
 # Migrations, rollback, seeds, schema dump/load and the db:* app commands.
 #
-# Rails 8's form (db/migrate/20261222120000_create_books.rb):
+# A migration is a class (db/migrate/20261222120000_create_books.rb):
 #
 #   class CreateBooks < ActiveRecord::Migration[8.0]       # rusp build drops the [8.0]
 #     def change                                            # reversible
@@ -399,7 +399,7 @@ module Rusp
       @recording
     end
 
-    # Rails' change (subclasses define it).
+    # The reversible change (subclasses define it).
     def change
       nil
     end
@@ -1385,7 +1385,7 @@ module Rusp
     "-> { " + s.dump + " }"
   end
 
-  # Rails' db/schema.rb, from the migrated database.
+  # db/schema.rb, from the migrated database.
   def self.schema_rb
     versions = applied_versions
     v = versions.empty? ? 0 : versions.last
@@ -1536,7 +1536,7 @@ module Rusp
   # until the server answers: while it waits, its core would sit idle and
   # its other connections wait with it. So a server-database app runs
   # RUSP_DB_WORKERS_PER_CORE (default 3) workers per core -- each with
-  # its own connection, as each thread of a Puma worker has -- and the
+  # its own connection -- and the
   # cores stay busy with the requests of the workers that are not waiting.
   # (Elastic workers still use only as many as the load needs; the
   # database's max_connections must allow one connection per worker.)

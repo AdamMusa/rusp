@@ -12,14 +12,14 @@ Rusp includes everything needed to build a database-backed web application:
 
 - **Routing**: resources, nested routes, namespaces, constraints and named
   route helpers.
-- **Models**: an Active Record ORM with migrations, validations, callbacks,
+- **Models**: an ORM with migrations, validations, callbacks,
   associations, scopes, transactions and full-text search, on SQLite,
   PostgreSQL or MySQL, including multiple databases.
 - **Controllers**: filters, strong parameters, sessions, cookies, flash,
   streaming responses and file downloads.
 - **Views**: ERB templates, layouts, partials, components, form helpers,
   i18n, Turbo Streams and Frames, and live components.
-- **Real time**: WebSocket channels compatible with Action Cable, with
+- **Real time**: WebSocket channels over the actioncable-v1-json subprotocol, with
   broadcasting across workers.
 - **Jobs and mail**: background jobs, batches, chains and scheduling;
   sending mail over SMTP and receiving inbound mail.

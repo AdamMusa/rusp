@@ -1,4 +1,4 @@
-# Background jobs, durable in SQLite (like Rails' Solid Queue).
+# Background jobs, durable in SQLite.
 #
 #   class WelcomeEmailJob < Rusp::Job
 #     queue_as :mailers                 # named queue (default "default")
@@ -87,7 +87,7 @@ module Rusp
   JOB_QUEUE_ORDER = []
 
   WAIT_DEFAULT = -2     # 2**attempts seconds (the historical default)
-  WAIT_POLYNOMIAL = -1  # attempts**4 + 2 seconds (Rails' :polynomially_longer)
+  WAIT_POLYNOMIAL = -1  # attempts**4 + 2 seconds (wait: :polynomially_longer)
 
   class JobRule
     attr_reader :owner, :kind, :error, :attempts, :wait
@@ -143,8 +143,8 @@ module Rusp
     end
 
     # A job with the same class and arguments is not enqueued again while
-    # one is waiting or running, for at most `seconds` (Laravel's
-    # ShouldBeUnique). perform_later answers 0 for a dropped duplicate.
+    # one is waiting or running, for at most `seconds`.
+    # perform_later answers 0 for a dropped duplicate.
     def self.unique_for(seconds)
       JOB_UNIQUE[name.to_s] = seconds.to_i
     end

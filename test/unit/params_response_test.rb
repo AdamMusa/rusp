@@ -45,7 +45,7 @@ class ParamsTest < Rusp::TestCase
     assert_equal "3", post[:n]
     assert_equal "true", post[:ok]
     assert_equal "[\"a\"]", post[:tags]
-    assert_nil post[:none] # JSON null reads as nil, as in Rails
+    assert_nil post[:none] # JSON null reads as nil
     assert post.key?(:none)
   end
 

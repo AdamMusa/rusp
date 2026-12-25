@@ -15,7 +15,7 @@
 #   * more than MAX_FIELDS field lines (each is a Hash entry later, and
 #     Spinel's String hash is not seeded: see docs/security.md, hash
 #     flooding).
-# Any of these answers 400, as Puma, nginx and Node's llhttp do.
+# Any of these answers 400.
 module Rusp
   module HttpGuard
     ffi_source <<~C

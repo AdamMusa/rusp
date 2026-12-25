@@ -6,7 +6,7 @@ class Message < ApplicationRecord
 
   private
 
-  # Turbo Streams over Action Cable to every page showing turbo_stream_from "messages"
+  # Turbo Streams over the cable WebSocket to every page showing turbo_stream_from "messages"
   def announce
     broadcast_append_to "messages"            # renders messages/_message into #messages
   end

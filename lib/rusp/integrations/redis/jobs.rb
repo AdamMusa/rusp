@@ -1,4 +1,4 @@
-# The job queue in Redis (Sidekiq-style), instead of the app's database.
+# The job queue in Redis, instead of the app's database.
 #
 #   # config/app.rb
 #   Rusp.job_queue :redis          # REDIS_URL (RUSP_JOBS_REDIS_URL for another server)
