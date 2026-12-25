@@ -438,6 +438,37 @@ Moving the `db:` commands into a separate tasks binary would take
 ~250 KB out of every server binary; that is a feature decision, proposed
 rather than done.
 
+**Measured in round 3 under bench/lock.sh, on a heavily loaded machine.**
+The load average was 165-245 while the lock was held, because builds and
+suites run outside the lock. Absolute times are inflated; the
+comparisons were interleaved in one run.
+
+Spawn to first response (ms, median of 7 starts, two passes, master 8d470b0):
+
+| | Rusp | Rust | C | Go |
+|---|--:|--:|--:|--:|
+| hello | 9.0 / 9.7 | 5.4 / 6.0 | 6.2 / 8.0 | 10.4 / 10.2 |
+| page | 11.1 / 10.7 | 6.5 / 5.7 | 10.8 / 11.1 | 14.4 / 13.0 |
+| CRUD | 11.7 / 12.1 | 5.9 / 7.6 | 9.6 / 10.3 | 15.7 / 16.7 |
+
+First request after an idle spell (`firstreq2.rb`: `RUSP_WORKER_IDLE_S=1`,
+4 s of quiet before each of 30 requests, footprint of the group just
+before). With `RUSP_MIN_WORKERS=0`, the request finds only the master and
+waits for a worker to fork. The default keeps worker 0.
+
+| | idle footprint, min 0 / default | first request p50, min 0 / default | p99, min 0 / default |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.1 MB | 3.36 / 0.53 ms | 28.7 / 3.1 ms |
+| page | 2.5 / 5.1 MB | 5.80 / 0.77 ms | 324 / 3.6 ms |
+| CRUD | 3.1 / 5.2 MB | 5.37 / 0.63 ms | 233 / 1.4 ms |
+
+The fork costs 2.8 ms (hello) to 5 ms (page, CRUD) at the median on this
+machine. An earlier run on a less loaded machine, outside the lock, gave
+CRUD +2.9 ms. Under contention the p99 runs to hundreds of milliseconds:
+the new worker faults its pages in and opens SQLite while competing for
+the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
+to checkpoint the WAL.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
