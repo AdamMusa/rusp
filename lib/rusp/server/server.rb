@@ -336,6 +336,7 @@ module Rusp
       # covers the table once a second, the cable ping once every
       # PING_MS (see tick).
       @sweep_at = 0
+      @ws_waiting = ConnList.new # WebSockets that blocked on a write (sweep_ws_waiting)
       @idle_waits = 0 # wake-ups in a row that found nothing (see idle_wait_ms)
       @last_tick = 0
       @ping_cursor = 0 # next slot the ping round visits
@@ -955,6 +956,7 @@ module Rusp
       # message: a WebSocket that has listened quietly for a minute and
       # meets one full buffer (or ENOBUFS) is not yet a slow consumer.
       c.last_ms = Native.rusp_now_ms
+      @ws_waiting.push(c) if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
       # (A refused registration is retried from the tick, like ENOBUFS.)
       @nobufs.push(c) if nobufs || Native.rusp_watch(@pfd, c.fd, 1) < 0
     end
@@ -1185,15 +1187,23 @@ module Rusp
         end
       end
       doomed = nil
-      i = from
-      while i < to
-        c = t.slot(i)
-        i += 1
-        next if c.nil?
-        reason = sweep_check(c, now)
-        if reason
-          doomed = ConnList.new if doomed.nil?
-          doomed.push(c)
+      if RUSP_WEBSOCKETS && @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0) == 0
+        # Only WebSockets here: the sweep's one question for them is a
+        # write stuck too long, and only a socket that blocked can be one,
+        # so the list of those is walked (once a round) instead of the
+        # table -- 100,000 quiet subscribers cost the sweep nothing.
+        doomed = sweep_ws_waiting(now) if k == 0
+      else
+        i = from
+        while i < to
+          c = t.slot(i)
+          i += 1
+          next if c.nil?
+          reason = sweep_check(c, now)
+          if reason
+            doomed = ConnList.new if doomed.nil?
+            doomed.push(c)
+          end
         end
       end
       ping_round(t, slots, now) if pinging
@@ -1203,6 +1213,29 @@ module Rusp
         close(doomed.at(i))
         i += 1
       end
+    end
+
+    # WebSockets that blocked on a write since the last round and still
+    # wait: those the write timeout or the queue cap now cut loose.
+    #: (Integer) -> Rusp::ConnList?
+    def sweep_ws_waiting(now)
+      list = @ws_waiting
+      return nil if list.empty?
+      @ws_waiting = ConnList.new
+      doomed = nil
+      i = 0
+      while i < list.size
+        c = list.at(i)
+        i += 1
+        next unless live?(c) && c.write_wait
+        if sweep_check(c, now)
+          doomed = ConnList.new if doomed.nil?
+          doomed.push(c)
+        else
+          @ws_waiting.push(c)
+        end
+      end
+      doomed
     end
 
     # The heartbeat for the slots this tick owes, sent in batches of 16 and
