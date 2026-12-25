@@ -1,5 +1,5 @@
-# An uploaded avatar or logo: stored as an Active Storage blob (Disk service)
-# and attached as Rails would; served as uploaded (Rails serves a processed
+# An uploaded avatar or logo: stored as an active_storage_blobs row (Disk layout)
+# and attached as the original app does; served as uploaded (the original app serves a processed
 # 512px WebP variant when one exists, and so does users/avatars#show).
 module AvatarUploads
   def self.store(f)

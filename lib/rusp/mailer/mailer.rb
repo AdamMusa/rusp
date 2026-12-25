@@ -30,7 +30,7 @@
 # "file" (tmp/mails/*.eml), "test" (Rusp::DELIVERIES) or "smtp"
 # (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD; AUTH PLAIN), over
 # Rusp's own sockets (rusp/net). SMTP_TLS: "auto" (default: STARTTLS
-# when the server offers it, as Rails' enable_starttls_auto), "starttls"
+# when the server offers it), "starttls"
 # (required), "tls" (TLS from the first byte, port 465) or "off". TLS is
 # Rusp's TLS 1.3 client (rusp/tls), the server's certificate verified
 # against the system trust store (SSL_CERT_FILE to use another).

@@ -1363,8 +1363,8 @@ module Rusp
       out
     end
 
-    # belongs_to a record that is not saved yet: it is saved first (as
-    # Active Record's autosave does).
+    # belongs_to a record that is not saved yet: it is saved first
+    # (autosave).
     def rusp_autosave_parents
       return if @assoc1_name.nil?
       Record.associations_of(self.class).each do |a|

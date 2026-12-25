@@ -1,5 +1,4 @@
-# App-wide middleware (Rack middleware, Laravel's global middleware,
-# Phoenix's endpoint plugs): code that sees every request before routing
+# App-wide middleware: code that sees every request before routing
 # and every response after it.
 #
 #   # app/middleware/request_stamp.rb

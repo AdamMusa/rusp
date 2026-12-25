@@ -3,7 +3,7 @@
 # not subject to CORS. A connection whose `connect` authenticates from the
 # session cookie would then be the victim's, driven by the hostile page.
 # Browsers always send Origin on a WebSocket handshake, so the server must
-# check it (Rails: allowed_request_origins / allow_same_origin_as_host).
+# check it.
 #
 # Allowed: no Origin header (not a browser: an API client, a test), an
 # Origin whose host[:port] is the request's Host, or one listed in

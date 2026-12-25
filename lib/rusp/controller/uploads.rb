@@ -240,7 +240,7 @@ module Rusp
           filename = params["filename*"] || params["filename"]
         elsif hname == "content-type"
           # The client's claim is kept only if it is a plain media type:
-          # it is served back as Content-Type (Active Storage), so CR/LF
+          # it is served back as Content-Type (attachments), so CR/LF
           # or other bytes in it would inject response headers.
           ctype = Multipart.media_type?(value) ? value : ""
         end

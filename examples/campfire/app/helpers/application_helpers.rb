@@ -171,7 +171,7 @@ class Rusp::Controller
 end
 
 class Rusp::Controller
-  # <turbo-cable-stream-source> for a stream name (turbo_stream_from), signed as turbo-rails signs it.
+  # <turbo-cable-stream-source> for a stream name (turbo_stream_from), signed in the original app's stream-name format.
   def stream_source(name, channel = "Turbo::StreamsChannel")
     Rusp.raw("<turbo-cable-stream-source channel=\"" + channel + "\" signed-stream-name=\"" +
               Rusp.escape_html(Rusp::RailsCompat.sign_stream(name)) + "\"></turbo-cable-stream-source>")
