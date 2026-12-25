@@ -475,8 +475,8 @@ module Rusp
     # its busy handler: a FIFO hand-off waits for the next writer in line to
     # be scheduled, and with the machine busy the lock sat idle between
     # writers -- the CRUD mix ran 4.0k req/s with the queue against 21.2k
-    # without it, Campfire posting 0.5k against 1.5k at 256 clients
-    # (load 120-200).
+    # without it, a chat app posting messages 0.5k against 1.5k at 256
+    # clients (load 120-200).
     def self.write_queue?
       batchable? && ENV["RUSP_WRITE_QUEUE"] == "1"
     end
@@ -488,7 +488,7 @@ module Rusp
     # its own), and the loop COMMITs at the end of the pass, before it sends
     # any response written meanwhile (EventLoop#batch_release). One commit
     # writes a page the pass's transactions share (the table's last leaf,
-    # the room, the full-text segment) once instead of once each, and the
+    # a shared parent row, the full-text segment) once instead of once each, and the
     # lock changes hands once per pass. After-commit callbacks wait for the
     # real commit; if it fails, the pass's held connections are closed
     # unanswered. At most RUSP_WRITE_BATCH_MAX (64) transactions per commit.
@@ -502,7 +502,7 @@ module Rusp
     # it while the pass also answers its reads. Over each window of
     # BATCH_WINDOW requests this worker counts its transactions; a pass
     # batches only when, in the last window, at least half the requests
-    # ran one (Campfire posting: every request; the CRUD mix's 15% writes:
+    # ran one (a chat app posting: every request; the CRUD mix's 15% writes:
     # never, so its writers hold the lock only for their own transaction).
     BATCH_WINDOW = 32
     @@batch_reqs = 0

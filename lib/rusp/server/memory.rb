@@ -42,7 +42,7 @@ module Rusp
       /* macOS: once a process has read its time zone, a forked child cannot
          keep it -- every localtime/strftime there (Spinel calls tzset first)
          re-reads and parses the zone file: 100-220 us a call instead of ~1 us
-         (a Campfire worker spent 40% of its CPU posting messages there). A
+         (a worker posting chat messages spent 40% of its CPU there). A
          zone given as a POSIX rule ("EST5EDT,M3.2.0,M11.1.0", "UTC0") needs no
          file, so the zone the process would use is set as the rule its TZif
          file ends with -- the same offsets for today's rules; only times
