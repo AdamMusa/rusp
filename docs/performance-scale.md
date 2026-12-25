@@ -86,87 +86,40 @@ for i in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$i up; done
 
 (All reset on reboot.)
 
-## Results measured with edited rivals (withdrawn)
+## Results, rivals as written (2026-12-25)
 
-**Every cell in this section is withdrawn.** It was measured while the
-rival servers carried bench-side edits (a `PORTS` range of listeners,
-subscribers keyed by identifier) and Rusp listened on 8 ports
-(`RUSP_PORTS`). The rivals have since been reverted to their code as
-written; the rerun (single port each, clients over the lo0 aliases,
-many-channel "not supported as written" for the rivals) is in
-bench/scale_results.md as it completes. The rows stay in
-bench/scale_results.jsonl marked `withdrawn`. Changed by the revert:
-every rival cell below; the many-channel rows of all six rivals become
-"not supported as written".
+Every server runs its own code as committed, on one port; the clients
+spread over the lo0 aliases; 8 client processes (more made every server
+slower on this machine: with 32, Rusp-noping took 88 s for 100,000).
+**The machine was overloaded the whole day** -- load average 60-330
+from other agents' suites and builds, 7.7 GB of swap, memory pressure
+level 2, the kernel refusing mbufs (`netstat -m` "requests for memory
+denied" 12.35M to 12.40M during the day). Latency at this scale moves
+with that load by up to 10x between back-to-back runs, so read the
+latency cells as one sample each; every row with its load average and
+build is in bench/scale_results.jsonl. One lock run measures every
+server back to back in the order listed. "Rusp" is the default (the
+Action Cable ping every 3 s); "Rusp-noping" the same build with
+`RUSP_CABLE_PING_MS=0`; the rivals send no heartbeat. "Rusp-static" is
+the hello app with elastic workers off (`RUSP_ELASTIC=0`).
 
-Full tables, every row with its load average and build: bench/scale_results.md
-and bench/scale_results.jsonl. The machine was shared with other agents'
-benchmarks and builds the whole day (load average 6-95); latency at this
-scale moves with it. "Rusp" is the default (Action Cable's ping every
-3 s); "Rusp-noping" the same build with `RUSP_CABLE_PING_MS=0` -- the
-rivals send no heartbeat.
+<<TABLES>>
 
-**Idle: 100,000 subscribed sockets held 60 s** (eight workers for Rusp)
-
-| | connect/s (99%) | footprint / socket | RSS peak | idle CPU (% of a core) | pings/s |
-|---|--:|--:|--:|--:|--:|
-| Rusp | 14,500 | 0.85 KB | 115 MB | 25.2 | 29,984 |
-| Rusp-noping | **19,269** | 0.86 KB | 117 MB | 0.95 | 0 |
-| C | 9,477 | **0.20 KB** | **21 MB** | **0.0** | 0 |
-| Bun | 12,657 | 0.85 KB | 97 MB | 0.08 | 0 |
-| Node | 6,718 | 3.99 KB | 404 MB | 1.42 | 0 |
-| Phoenix | 3,086 | 20.9 KB | 1,595 MB | 3.2 | 0 |
-| Go | 8,518 | 56.2 KB | 2,263 MB | 0.0 | 0 |
-| Rust | 7,515 | 132 KB (12 GB) | 3,172 MB | -- | 0 (93,712 connected) |
-
-**Fan-out: 10,000 subscribers, one channel** (delivered, p50 / p99 delivery
-latency, median time until the last subscriber has a broadcast, server CPU)
-
-| msg/s | Rusp | Rusp-noping | C | Bun | Node | Go | Rust | Phoenix |
-|--:|---|---|---|---|---|---|---|---|
-| 1 | 100%, 47/168 ms, all 153 ms | 100%, 43/184, 172 | 100%, 46/184, 183 | 100%, 48/164, **87** | 100%, 44/**76**, 73 | 100%, 48/209, 180 | 100%, 53/201, 188 | 100%, 52/197, 186 |
-| 10 (100k deliveries/s) | **100%, 26/57 ms, all 46 ms**, CPU 33% | 100%, 27/58, 47 | 100%, 40/287, 203, CPU 64% | 100%, 46/311, 76, CPU 46% | 100%, 25/56, 46, CPU 41% | 100%, 0.8/8.1 s | 99.99%, 0.9/9.7 s | 100%, 37/164, 58, CPU 145% |
-| 100 (1M deliveries/s) | 99.99%, 0.28/3.3 s, 26 dropped | 99.77%, 0.34/2.9 s | 73.8%, 1.0/12.1 s, 4,948 dropped | **100%**, 0.39/4.7 s | 69.2%, 37/62 s | 25.8%, 9,974 dropped | 99.6%, 32/62 s | 31.9%, 24/69 s |
-
-**Many channels: 50,000 subscribers in 500 rooms, 100 broadcasts/s**
-(10,000 deliveries/s)
-
-| | p50 | p99 | to all (median) | CPU | footprint |
-|---|--:|--:|--:|--:|--:|
-| Rusp | **0.9 ms** | **21.5 ms** | **1.4 ms** | 21.5% | 74 MB |
-| Rusp-noping | 1.3 ms | 31.2 ms | 2.1 ms | 12.2% | 69 MB |
-| C | 1.3 ms | 33.8 ms | 2.2 ms | 11.1% | **14 MB** |
-| Bun | 1.5 ms | 35.8 ms | 2.4 ms | **8.8%** | 45 MB |
-| Go | 1.3 ms | 31.2 ms | 2.1 ms | 19.5% | 2,753 MB |
-| Node | 1.5 ms | 33.8 ms | 2.5 ms | 13.6% | 277 MB |
-| Phoenix | 1.4 ms | 31.2 ms | 2.1 ms | 46.6% | 2,276 MB |
-| Rust | 1.6 ms | 33.8 ms | 2.4 ms | 21.9% | 6,798 MB |
-
-**HTTP keep-alive** (closed loop: each connection sends `GET /` when the
-previous response arrives; all connections open before the loop starts)
-
-| | 10,000: req/s, p50, CPU | 50,000 | 100,000 |
-|---|---|---|---|
-| Rusp | 46,051, 80 ms, 42% | 13,736, 1.1 s, 8,780 connections dropped | **1,391**, fails |
-| C | **47,157**, 76 ms, 45% | 14,941, 1.0 s | 14,228, 1.5 s |
-| Go fasthttp | 42,691, 84 ms, 87% | 13,014, 1.2 s | 14,064, 1.7 s |
-| Rust actix | 42,632, 84 ms, 66% | 19,948 connected | 22,566 connected |
-| Bun | | | 13,883, 2.0 s |
-| Node | | | 13,628, 1.7 s |
-| Phoenix | | | **15,396**, 1.7 s (CPU 183%) |
-| Go net/http | | | 11,788, 1.9 s |
-
-From 50,000 connections every server is capped at 13-15k req/s with
-second-long latencies by the same machine limit (one client, loopback).
-Rusp loses here: at 50,000 it dropped 8,780 connections and at 100,000
-it served a tenth of the others -- the elastic controller keeps idle
-HTTP connections on as few workers as the load needs and passes them
-between workers (SCM_RIGHTS) as it grows; a Rusp-static row (RUSP_ELASTIC=0)
-is in bench/scale_results.md when its run completes.
+**Which cells changed after the revert.** All rival cells: the earlier
+tables (rivals with bench-side edits: a `PORTS` range of listeners and
+subscribers keyed by identifier) are withdrawn and stay in the JSONL
+marked `withdrawn`. As written, Rust, Bun, Node and Phoenix refuse
+connections once ~2,000 handshakes are in flight (default backlogs), so
+the client now retries a refused or reset connection 50 ms later, up to
+20 times, as a real client reconnects; the many-channel scenario is
+"not supported as written" for all six rivals (one fixed stream: a
+room's broadcast would reach every subscriber).
 
 ## What this machine allows (2026-12-24)
 
-With the settings above (maxfiles 1.5M, maxfilesperproc 1.2M, somaxconn
+**About 112,000 connections is this machine's ceiling** for every
+server; nothing below was changed to raise it (no `nvram` boot-args, no
+Reduced Security). With the settings above (maxfiles 1.5M, maxfilesperproc 1.2M, somaxconn
 8192, ephemeral ports 10240-65535, lo0 aliases 127.0.0.2-9), every server
 stops at the same place, and it is the kernel, not the descriptors:
 
@@ -241,27 +194,52 @@ idle table (Rusp 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    without lo0 aliases. (Not used in the comparison: every server there
    has one port.)
 
+6. **A quiet subscriber was cut as a slow consumer.** The write timeout
+   counted from the client's last message: a WebSocket that only
+   listens and met one full buffer (or ENOBUFS) more than 30 s after it
+   subscribed was closed at the next sweep. It now counts from the moment
+   the write blocked. 100,000 subscribers held 40 s under mbuf pressure:
+   3,348 connections lost before, 0 after.
+7. **The heartbeat starved a connect storm.** Sampled during a 100,000
+   connect run, every worker sat in `sendto` under the batched writes of
+   the pings: on loopback a send runs the receiver's TCP input too, and
+   under this load one took up to a millisecond. The ping round now has a
+   time budget per tick (`RUSP_CABLE_PING_BUDGET_MS`, 10 ms; batches of
+   16, the clock read every 16 pings or 64 slots), carries what it could
+   not send to the next ticks (at most one round), and owes each tick
+   exactly slots/pticks sockets (one socket is still pinged every 3 s --
+   1.22, 4.28, 7.33 s on an idle socket). A socket is pinged only with
+   nothing in flight to it, the kernel's send queue included (SO_NWRITE,
+   TIOCOUTQ on Linux), so never before its handshake response has left.
+   100,000 with pings on: 60,500 subscribed after 40 s before, 86,500
+   after; five harness runs 99,948 / 99,954 / 99,994 / 100,000 / 99,983
+   (load 200-250).
+8. **Connect path.** A batch of up to 64 connections is accepted and
+   registered with one `kevent` (EV_RECEIPT: a refused registration
+   closes that fd) in one native call; a subscription with an identifier
+   the loop already knows skips the JSON parse; `confirm_subscription`
+   is one frozen frame per identifier, shared like a broadcast. Rusp-noping
+   connects 100,000 in 8.9-12.4 s (the fastest of all servers at 100k in
+   the same lock run: C 10.4 s, Bun 24.5 s).
+9. **Idle wake-ups.** A loop idle for a second, with nothing needing the
+   tick sooner, sleeps a second instead of 100 ms (the late tick runs the
+   sweep slices it skipped); a loop holding only WebSockets sweeps the
+   list of sockets that blocked on a write instead of its table.
+
 ## Still open
 
-* **Action Cable's heartbeat during a connect storm.** With pings on,
-  100,000 clients connecting at once (8 client processes, 2,048
-  handshakes in flight) do not all get through: before the last fixes
-  the run stalled at 22,000-87,000; with them (sliced ping, shared
-  frames, checked poller registrations) 3 recent runs connected
-  100,000 (7.7 s), 96,278 and 88,734 (the rest timed out after 20 s).
-  With `RUSP_CABLE_PING_MS=0` every run since the fixes connected all
-  100,000 (5.5 s, 18,153/s, the fastest of all servers). Pacing the pings
-  in 10 ms slices or sparing sockets younger than 3 s did not cure it. At
-  a stalled connection the server's kernel send queue held only ping
-  frames (38 bytes each, `lsof -T qs`), the client's receive queue was
-  empty and the client still waited for the 101. The rivals send no
-  heartbeat at all; the results list Rusp both ways. The next step is a
-  C server that pings like Rusp in the same harness (written, not run:
-  the benchmark lock was not available long enough).
-* **Connect rate.** Bun connects 11-13k sockets/s; Rusp 10k/s in the
-  good runs but 2-3k/s in others, where a few connections that lost a
-  segment wait out TCP's retransmission timer (the 99% column).
-* **Memory per socket.** Rusp 0.75-0.9 KB of footprint per idle socket
-  (with eight workers) against C's 0.2 KB and Bun's 0.85 KB: about 350 B
-  of objects (Connection 88 B, CableConnection 104 B, Channel 72 B, stream
-  slots and fd tables 40 B, plus headers) and the collector's headroom.
+Where Rusp still loses (rivals as written, same harness, same day):
+
+| | best | Rusp | why |
+|---|---|---|---|
+| Memory per idle socket | C 0.24 KB | 0.79-0.92 KB (Bun 0.87) | ~350 B of objects per subscriber (Connection 88 B, CableConnection 104 B, Channel 72 B, stream slots and fd tables) plus the collector's headroom; C keeps a 0.2 KB struct |
+| Idle CPU, 100k / 50k sockets | C 0.00% | 1.42% / 0.69% (pings off; Bun 0.39% / 0.23%) | 8 workers and the supervisor wake on timers (fixes 9 landed after these rows); C and Bun block in the poller |
+| Connect, 50k | C 6.4 s | 9.6-10.4 s (Bun 7.7, Go 8.7) | one run each; at 100k Rusp-noping was fastest |
+| 100k connect with pings on | (rivals send no heartbeat) | 99.95-100% in 47-84 s; pings off 100% in 9 s | stuck connections sit in TCP retransmission: the server holds unacked bytes (Send-Q 79) while the client's Recv-Q is empty -- loopback segments dropped under mbuf pressure; the pings add ~20,000 segments/s at the end of the storm. Under the same load Node held 96,599, Phoenix 88,163, Rust 99,857 |
+| Fan-out 50k, p99 | Bun 2.0 s @1/s, 2.9 s @10/s | 11.8 s / 27.8 s (pings), 17.3 s / 23.6 s (noping) | server CPU only 8-28%: the time goes to sends from 8 workers into one loopback under contention (Bun and C send from one thread); not yet profiled |
+| HTTP keep-alive 50k, p99 | Go fasthttp 7.2 s | 23.6 s (Rusp-static 19.4 s) | not elastic (static is as slow): connections land unevenly on the workers (452-1,464 per worker at 10k, static), so the busiest worker's connections wait. Balancing needs per-worker counts shared between processes |
+| Fan-out 10k @100/s with pings on | Rusp-noping, Bun | p50 28 s in one run (noping 1.4 s) | one sample at load ~300; repeat before reading anything into it |
+
+* **The client is not the limit at 100k** in this harness with 8
+  processes: 4, 16 and 32 client processes were tried (results in the
+  JSONL); 32 made every server slower on 8 cores.
