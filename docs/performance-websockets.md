@@ -507,6 +507,15 @@ As of round 4 (2026-12-25):
   nothing else at 1,000 subscribers); at 100 a broadcast's fixed cost
   (the action's Hash, `JSON.generate`, the frame) is spread over fewer
   deliveries.
+* **Memory: floor and slope.** Idle sockets held by `bench/scale_run.rb
+  idle` (fixed pool of 8 workers, spread placement, 2026-12-25, load
+  average 300-330: the larger steps did not connect every socket, so
+  the slope uses the counts that did): footprint 17.5 MB idle, 24 MB
+  with 5,000 sockets, 32 MB with 18,185, 47 MB with 47,009; RSS 28, 43
+  and 66 MB. Between 5,000 and 47,009 sockets that is 0.56 KB per socket
+  of footprint and 0.93 KB of RSS; the rest is the per-process floor
+  (about 2.2 MB per worker, 8 forked at boot by default), which
+  placement does not add to with the pool already forked.
 * **Memory per held socket** went from 1.8 KB (RSS) and an 11.4 MB
   footprint with 5,000 sockets to 5.5-5.8 KB and 23-24 MB between round
   3's results and master 645c71a; this round's code changes nothing there
