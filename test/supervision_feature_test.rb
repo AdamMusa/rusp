@@ -310,6 +310,9 @@ class SupervisionTest < Minitest::Test
     assert_includes r.body, "<h1>Supervision</h1>"
     assert_includes r.body, "keeper"
     assert_includes r.body, "worker.0"
+    assert_includes r.body, "<h2>Boot steps</h2>"
+    assert_match(%r{<td>database</td><td class="ok">done</td><td>done in \d+ ms</td>}, r.body)
+    assert_includes r.body, "<h2>Unique tasks running</h2>"
     assert_equal "401", get(port, "/rusp/dashboard/supervision").code
     # no server: the command says so
     out2, st2 = Open3.capture2e({ "RUSP_SUPERVISOR_FILE" => File.join(dir, "nope.txt") }, BIN, "supervisor", chdir: dir)
@@ -411,6 +414,8 @@ class SupervisionTest < Minitest::Test
     assert_match(/group rooms: max_children \(2\) reached/, r.body)
     assert_equal "lobby,den", get(port, "/rooms/list").body
     assert_equal "dynamic", tree(dir)["lobby"][:kind]
+    b = get(port, "/rusp/dashboard/supervision", "admin", "sv-dashboard-pw").body
+    assert_match(%r{>lobby</td><td>dynamic</td><td class="ok">running</td>}, b)
     # transient (the group's default): restarted after a crash ...
     Process.kill("KILL", pid.to_i)
     wait_for(dir, "lobby back") { (p = running(dir, "lobby")) && p != pid.to_i }
@@ -428,7 +433,17 @@ class SupervisionTest < Minitest::Test
   end
 
   def test_unique_tasks
-    _pid, dir, = start("unique", BASE + 12, "SV_SET" => "unique")
+    _pid, dir, port = start("unique", BASE + 12, "SV_SET" => "unique")
+    # while "once" runs, the dashboard lists it
+    seen = false
+    Timeout.timeout(10) do
+      until seen || log(dir).include?("once: ok")
+        b = get(port, "/rusp/dashboard/supervision", "admin", "sv-dashboard-pw").body
+        seen = b.include?("<td>once</td>")
+        sleep 0.1
+      end
+    end
+    assert seen, "the dashboard showed the key in flight"
     wait_for(dir, "all done", 30) { log(dir).scan(/die again: /).size == 2 }
     l = log(dir)
     assert_equal 1, File.readlines(File.join(dir, "once-runs")).size, "one run for three callers"

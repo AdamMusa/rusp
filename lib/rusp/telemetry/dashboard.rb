@@ -697,9 +697,11 @@ module Rusp
     end
 
     # The supervision tree (lib/rusp/server/supervision.rb), as the master
-    # last published it: groups with their strategy, restart intensity and
-    # status, and each child's state, pid, uptime, restarts and last exit.
-    # `bin/<app> supervisor` prints the same rows.
+    # last published it: groups nested as declared, with their strategy,
+    # restart intensity and status; each child's kind, state, pid, uptime,
+    # restarts and last exit; the boot steps with their timing; dynamic
+    # children by id; and the unique-task keys running now (live).
+    # `bin/<app> supervisor` prints the same tree.
     def self.page_supervision(o)
       recs = Supervision.live_records
       now = Supervision.wall_ms
@@ -710,34 +712,61 @@ module Rusp
       end
       rows = Supervision.rows(recs, now)
       failed = rows.count { |r| r[0] == "group" && r[3] == "FAILED" }
-      children = rows.count { |r| r[0] == "child" }
-      running = rows.count { |r| r[0] == "child" && r[3] == "running" }
+      children = rows.count { |r| r[0] == "child" && r[2] != "step" }
+      running = rows.count { |r| r[0] == "child" && r[3] == "running" && r[2] != "step" }
+      dynamic = rows.count { |r| r[0] == "child" && r[2] == "dynamic" }
       restarts = 0
       rows.each { |r| restarts += r[6].to_i if r[0] == "child" }
+      tasks = Supervision.tasks_in_flight
       out << "<div class=\"cards\">"
       out << card("Master PID", Supervision.field(m, 1))
       out << card("Up", Supervision.span(now - Supervision.int(m, 3)))
       out << card("Children running", "#{running} of #{children}")
+      out << card("Dynamic children", dynamic.to_s)
       out << card("Restarts", num(restarts))
       out << card("Groups failed", failed.to_s)
-      out << "</div>"
+      out << card("Unique tasks running", tasks.size.to_s)
+      out << "</div><h2>Tree</h2>"
       out << "<table><tr><th>Child</th><th>Kind</th><th>State</th><th class=\"n\">PID</th><th class=\"n\">Up</th>" \
              "<th class=\"n\">Restarts</th><th>Policy</th><th class=\"n\">Shutdown</th><th>Heartbeat</th><th>Last exit</th></tr>"
       rows.each do |r|
         if r[0] == "group"
           bad = r[3] == "FAILED"
-          out << "<tr><th colspan=\"10\">#{h(r[1])} <span class=\"muted\">#{h(r[2])}; at most #{h(r[4])}; " \
+          pad = r[8].to_i * 1.5
+          out << "<tr><th colspan=\"10\" style=\"padding-left:#{pad}em\">#{h(r[1])} <span class=\"muted\">#{h(r[2])}; at most #{h(r[4])}; " \
                  "#{h(r[5])} restart(s) in the window</span> <span class=\"pill #{bad ? "bad" : "ok"}\">#{h(r[3])}</span>" \
                  "#{bad ? " <span class=\"bad\">retry in #{h(r[6])}: #{h(r[7])}</span>" : ""}</th></tr>"
         else
           st = r[3]
-          cls = st == "running" ? "ok" : st == "held" || st == "restarting" ? "bad" : st == "stopping" ? "warn" : "muted"
-          out << "<tr><td>#{h(r[1])}</td><td>#{h(r[2])}</td><td class=\"#{cls}\">#{h(st)}</td><td class=\"n\">#{h(r[4])}</td>" \
-                 "<td class=\"n\">#{h(r[5])}</td><td class=\"n\">#{h(r[6])}</td><td>#{h(r[7])}</td><td class=\"n\">#{h(r[8])}</td>" \
-                 "<td>#{h(r[9])}</td><td>#{h(r[10])}</td></tr>"
+          cls = st == "running" || st == "done" ? "ok" : st == "held" || st == "restarting" || st == "failed" ? "bad" : st == "stopping" ? "warn" : "muted"
+          pad = (r[11].to_i + 1) * 1.5
+          out << "<tr><td style=\"padding-left:#{pad}em\">#{h(r[1])}</td><td>#{h(r[2])}</td><td class=\"#{cls}\">#{h(st)}</td>" \
+                 "<td class=\"n\">#{h(r[4])}</td><td class=\"n\">#{h(r[5])}</td><td class=\"n\">#{h(r[6])}</td><td>#{h(r[7])}</td>" \
+                 "<td class=\"n\">#{h(r[8])}</td><td>#{h(r[9])}</td><td>#{h(r[10])}</td></tr>"
         end
       end
-      out << "</table><p class=\"muted\">Groups start in this order and stop in reverse; workers are placed by the elastic " \
+      out << "</table>"
+      steps = rows.select { |r| r[0] == "child" && r[2] == "step" }
+      unless steps.empty?
+        out << "<h2>Boot steps</h2><table><tr><th>Step</th><th>State</th><th>Result</th></tr>"
+        steps.each do |r|
+          out << "<tr><td>#{h(r[1])}</td><td class=\"#{r[3] == "done" ? "ok" : r[3] == "failed" ? "bad" : "muted"}\">#{h(r[3])}</td>" \
+                 "<td>#{h(r[10].sub(/, [^,]* ago\z/, ""))}</td></tr>"
+        end
+        out << "</table>"
+      end
+      out << "<h2>Unique tasks running</h2>"
+      if tasks.empty?
+        out << "<p class=\"muted\">None (Rusp.unique_task).</p>"
+      else
+        out << "<table><tr><th>Key</th><th class=\"n\">Runner PID</th><th class=\"n\">Running for</th><th class=\"n\">Waiting</th></tr>"
+        tasks.each do |t|
+          out << "<tr><td>#{h(t[0].to_s)}</td><td class=\"n\">#{h(t[1].to_s)}</td>" \
+                 "<td class=\"n\">#{dur(t[2].to_s.to_f * 1000.0)}</td><td class=\"n\">#{h(t[3].to_s)}</td></tr>"
+        end
+        out << "</table>"
+      end
+      out << "<p class=\"muted\">Groups start in this order and stop in reverse; workers are placed by the elastic " \
              "controller (idle: not needed by the load). Published by the master on every change.</p>"
       out
     end

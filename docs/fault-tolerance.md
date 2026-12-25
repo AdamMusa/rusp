@@ -327,7 +327,9 @@ It exits with 1 when no server is running from that directory and 2 when a
 group is failed, so it works as a check in scripts.
 
 The dashboard's **Supervision** page (`/rusp/dashboard/supervision`) shows
-the same tree, live. `/up` answers 503 while a group is failed. Telemetry
+the same tree, live, with nested groups indented, dynamic children by id,
+the boot steps with their timing, and the unique-task keys running now
+(their runner, how long, how many callers wait). `/up` answers 503 while a group is failed. Telemetry
 events, with handlers running in the master:
 
 | Event | Measurements | Metadata |
