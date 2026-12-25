@@ -48,7 +48,7 @@ module Rusp
     ENV["RUSP_EXTRA_LISTEN_FDS"] = names
   end
 
-  # Group commit's hooks for the event loop (RUSP_WRITE_BATCH=1); the
+  # Group commit's hooks for the event loop (on unless RUSP_WRITE_BATCH=0); the
   # database layer (rusp/record/base.rb) replaces them. An app without it
   # never opens a batch.
   def self.write_batch_open?
@@ -346,9 +346,10 @@ module Rusp
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
-      # Group commit (RUSP_WRITE_BATCH=1, one loop per process): responses
-      # written while this pass's transaction is open wait here for its COMMIT.
-      @batch = ENV["RUSP_WRITE_BATCH"] == "1" && config.threads <= 1
+      # Group commit (one loop per process; RUSP_WRITE_BATCH=0 turns it
+      # off): responses written while this pass's transaction is open wait
+      # here for its COMMIT.
+      @batch = ENV["RUSP_WRITE_BATCH"] != "0" && config.threads <= 1
       @batch_held = ConnList.new
       @fdbuf_out = IO::Buffer.new(256 * 4) # descriptors for ws_send_shared
       @sent_out = IO::Buffer.new(256 * 8) # and what each write answered
