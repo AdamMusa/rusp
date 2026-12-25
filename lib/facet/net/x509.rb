@@ -626,8 +626,10 @@ module Facet
         outer_alg = root[1]
         @signature = root[2].bits
         f = tbs.children
+        raise Error, "malformed certificate (empty TBSCertificate)" if f.empty?
         i = 0
         i += 1 if f[0].tag == 0xa0 # version
+        raise Error, "malformed certificate (too few TBSCertificate fields)" if f.size < i + 6
         inner_alg = f[i + 1]
         raise Error, "certificate signature algorithms disagree" unless inner_alg.raw == outer_alg.raw
         # (an algorithm Facet does not verify, such as a root's own SHA-1
@@ -673,6 +675,7 @@ module Facet
       def parse_extensions(seq)
         seq.children.each do |ext|
           parts = ext.children
+          raise Error, "malformed extension" if parts.size < 2
           oid = X509.hex(parts[0].value)
           critical = parts.size > 2 && parts[1].tag == 1 && parts[1].value.getbyte(0).to_i != 0
           val = parts[parts.size - 1]

@@ -540,7 +540,9 @@ Facet::HTTP.patch(...); Facet::HTTP.delete(url); Facet::HTTP.head(url)
   that worker's event loop, so call slow services from a job. It is opt-in
   to keep apps that do not call out small (the TLS stack and the trust
   store parser are about 0.3 MB of code; TLS 1.2 and P-256 added about
-  SIZE_TBD of it).
+  65 KB of it: 6,162,944 -> 6,229,256 bytes for the test client of
+  `test/tls_feature_test.rb`; apps without `Facet::HTTP` or SMTP link
+  none of it).
 
 ## Not done (yet)
 
