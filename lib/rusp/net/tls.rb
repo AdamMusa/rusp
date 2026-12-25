@@ -198,7 +198,11 @@ module Rusp
       attr_accessor :random #: String
       attr_accessor :session_id #: String
       attr_accessor :suite #: Integer
-      attr_accessor :group #: Integer
+      # (named_group, not group: a framework method named like a Relation
+      # method joins every polymorphic call of that name in an app, and an
+      # Integer group there turned Model.where(...).group(...).count into an
+      # untyped value)
+      attr_accessor :named_group #: Integer
       attr_accessor :key #: String
       attr_accessor :cookie #: String
       attr_accessor :ems #: bool
@@ -212,7 +216,7 @@ module Rusp
         @random = ""
         @session_id = ""
         @suite = 0
-        @group = 0
+        @named_group = 0
         @key = ""
         @cookie = ""
         @ems = false
@@ -263,7 +267,7 @@ module Rusp
           h.version = TLS.get16(data, 0)
         elsif type == 51
           raise Error, "malformed key_share" if len < 2
-          h.group = TLS.get16(data, 0)
+          h.named_group = TLS.get16(data, 0)
           unless h.hrr
             raise Error, "malformed key_share" if len < 4
             kl = TLS.get16(data, 2)
@@ -286,7 +290,7 @@ module Rusp
 
     # What a TLS 1.2 ServerKeyExchange (ECDHE) carries.
     class KeyExchange
-      attr_accessor :group #: Integer
+      attr_accessor :named_group #: Integer
       attr_accessor :point #: String
       attr_accessor :params #: String
       attr_accessor :scheme #: Integer
@@ -294,7 +298,7 @@ module Rusp
 
       #: () -> void
       def initialize
-        @group = 0
+        @named_group = 0
         @point = ""
         @params = ""
         @scheme = 0
@@ -312,7 +316,7 @@ module Rusp
       raise Error, "malformed ServerKeyExchange" if m.bytesize < 4 + 4
       raise Error, "the server's key exchange does not use a named curve" unless m.getbyte(4) == 3
       k = KeyExchange.new
-      k.group = TLS.get16(m, 5)
+      k.named_group = TLS.get16(m, 5)
       pl = m.getbyte(7).to_i
       raise Error, "malformed ServerKeyExchange" if pl == 0 || 8 + pl + 4 > m.bytesize
       k.point = m.byteslice(8, pl).to_s
@@ -652,7 +656,7 @@ module Rusp
         transcript = ch + sh
         if h.hrr
           # A server without X25519 asks for another key share: P-256.
-          raise Error, "the server asked for a key exchange Rusp does not offer (it needs X25519 or P-256)" unless h.group == SECP256R1_GROUP
+          raise Error, "the server asked for a key exchange Rusp does not offer (it needs X25519 or P-256)" unless h.named_group == SECP256R1_GROUP
           kp = P256.keypair
           ch2 = client_hello(host, crand, sid, SECP256R1_GROUP, kp[1], h.cookie)
           transcript = TLS.u8(254) + TLS.u24(TLS.hash_len(alg)) + TLS.hash(alg, ch) + sh + ch2
@@ -663,13 +667,13 @@ module Rusp
           raise Error, "the server changed its version after a HelloRetryRequest" unless h2.version == 0x0304
           raise Error, "ServerHello session id mismatch" unless h2.session_id == sid
           raise Error, "the server changed its cipher suite after a HelloRetryRequest" unless h2.suite == suite
-          raise Error, "the server chose a key exchange group Rusp did not offer" unless h2.group == SECP256R1_GROUP
+          raise Error, "the server chose a key exchange group Rusp did not offer" unless h2.named_group == SECP256R1_GROUP
           s = P256.shared(kp[0], h2.key)
           raise Error, "bad P-256 key share from the server" if s.nil?
           shared = s
           transcript << sh
         else
-          raise Error, "the server chose a key exchange group Rusp did not offer" unless h.group == X25519_GROUP
+          raise Error, "the server chose a key exchange group Rusp did not offer" unless h.named_group == X25519_GROUP
           raise Error, "bad X25519 key share from the server" unless h.key.bytesize == 32
           s = X25519.shared(priv, h.key)
           raise Error, "the server's X25519 key is of low order" if s.nil?
@@ -815,13 +819,13 @@ module Rusp
         # the key exchange
         pms = ""
         cpub = ""
-        if kx.group == X25519_GROUP
+        if kx.named_group == X25519_GROUP
           raise Error, "bad X25519 key share from the server" unless kx.point.bytesize == 32
           s = X25519.shared(xpriv, kx.point)
           raise Error, "the server's X25519 key is of low order" if s.nil?
           pms = s
           cpub = xpub
-        elsif kx.group == SECP256R1_GROUP
+        elsif kx.named_group == SECP256R1_GROUP
           kp = P256.keypair
           s = P256.shared(kp[0], kx.point)
           raise Error, "bad P-256 key share from the server" if s.nil?
@@ -911,6 +915,8 @@ module Rusp
         @hs << body
         while @hs.bytesize >= 4
           n = TLS.get24(@hs, 1)
+          # (as during the handshake: a message's length bounds what is buffered)
+          raise Error, "handshake message too large (#{n} bytes)" if n > 131_072
           break if @hs.bytesize < 4 + n
           m = @hs.byteslice(0, 4 + n).to_s
           @hs = @hs.byteslice(4 + n, @hs.bytesize - 4 - n).to_s
@@ -935,6 +941,7 @@ module Rusp
         @hs << body
         while @hs.bytesize >= 4
           n = TLS.get24(@hs, 1)
+          raise Error, "unexpected handshake message after the handshake (Rusp never renegotiates)" if n > 0
           break if @hs.bytesize < 4 + n
           t = @hs.getbyte(0).to_i
           @hs = @hs.byteslice(4 + n, @hs.bytesize - 4 - n).to_s
@@ -968,7 +975,7 @@ module Rusp
     # TLS 1.2's, `v13` false, a plain list.)
     #: (String, ?bool) -> Array[Rusp::X509::Certificate]
     def self.parse_certificates(m, v13 = true)
-      out = X509::TrustStore.none
+      out = X509::TrustStore.no_certificates
       raise Error, "malformed Certificate message" unless m.bytesize >= 7 && TLS.get24(m, 1) == m.bytesize - 4
       i = 4
       if v13

@@ -320,7 +320,8 @@ loaded machine where CPU time is not):
   JPEG, GIF, WebP out), not by an external tool, so SVG/MVG/PostScript/PDF
   never reach a decoder; at most 16384 pixels per side and 50 megapixels.
   See "Image codec" below for its review.
-* Storage: blob paths are SHA-256 based, named paths drop `..`; signed
+* Storage: blob paths are SHA-256 based (a direct upload's, random),
+  named paths drop `..`; signed
   blob URLs (HMAC from `derive_key`, expiry and disposition bound,
   constant-time check); HTML, SVG and anything not inline-safe is served
   as an attachment with `nosniff`.
@@ -344,6 +345,17 @@ record/adapters/sqlite.rb). Fixed:
   `(?)` at the boundary; the loop now keeps room for its largest step.
   Confirmed with AddressSanitizer before and after.
 * the escapers' aliasing case (see Views).
+* `MyNative` (MySQL rows and column definitions, read in C straight from
+  the socket buffer): an 8-byte length-encoded integer of up to 2^63 - 1
+  passed the bounds check `p + l > len` by overflowing it, so a hostile
+  server, or anything between Rusp and an unencrypted MySQL connection,
+  made `memchr` (a DECIMAL cell) or the column-name copy read across the
+  address space: a worker crash (SIGBUS/SIGSEGV) per query, with
+  potential reads of adjacent heap. Lengths above 2^62 are now refused
+  (such a value is never a length; an OK packet's counts that large go to
+  the Ruby reader). Found by `test/fuzz/native.rb` in its first second.
+* `PGNative`'s CommandComplete row count multiplied past 64 bits on a
+  long digit string (signed overflow; UBSan): capped at 18 digits.
 
 Rules the fragments follow: every pointer+length pair comes from a Ruby
 String's own `bytesize` (callers pass plain locals, never expressions --
@@ -480,6 +492,23 @@ pads before freeing them.
   reports).
 * `test/fuzz/image.rb`: the image codec's C alone, with full ASan+UBSan,
   a mutation loop over every format and the crafted bombs.
+* `test/fuzz/native.rb`: the other C fragments that read untrusted bytes,
+  each extracted from its Ruby file and compiled alone with full
+  ASan+UBSan (stack checks included), every input in a buffer of exactly
+  its size (in the server the bytes sit in a larger buffer, where an
+  over-read goes unseen). Each target also checks its answers:
+  `head` (`HttpGuard.rusp_head_parse` against `rusp_head_valid`, and
+  against itself on every prefix), `cable` (`rusp_cable_scan`'s offsets
+  and interned keys in bounds; unmasking twice restores the bytes),
+  `pg` and `mysql` (the row parsers driven as the adapters drive them,
+  into the `rusp_rr_*` result store, every cell and name read back),
+  `escape` (the in-place HTML/JSON/integer writers and the streamed-row
+  writer against reference escapers, over a stand-in String runtime whose
+  every growth moves the buffer), `rsa` (the RSA private operation on
+  mutated keys, messages and blinding pairs: a signature made with a
+  reused pair equals the fresh one, a corrupted pair is refused, never a
+  wrong signature). `test/run_all.sh` runs 300,000 inputs per target
+  (`FUZZ_NATIVE_ITERS`), 1,500 for `rsa` (`FUZZ_NATIVE_RSA_ITERS`).
 
 ### Security headers and Content-Security-Policy
 
@@ -651,14 +680,33 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
 * **Direct uploads**: creating a blob is a CSRF-protected POST with a
   size limit; the disk PUT needs a signed, 10-minute token and is checked
   against the declared size and SHA-256 before anything is written; the
-  S3 PUT is presigned over the content type and `x-amz-checksum-sha256`,
-  so the bucket refuses other bytes or another type. Blob references in
-  forms are signed ids (a forged one is a 404). Downloads keep the inline
-  rules (HTML/SVG as attachments).
+  S3 PUT is presigned over the content type, the length and
+  `x-amz-checksum-sha256`, so the bucket refuses other bytes, another
+  type or another size. Blob references in forms are signed ids (a forged
+  one is a 404). Downloads keep the inline rules (HTML/SVG as attachments).
+  *Fixed in the audit after the round:* a direct-upload blob's key was the
+  SHA-256 the client declared (content addressing), and nothing required
+  its bytes: anyone who knew a stored file's digest -- the S3 key of
+  every presigned download -- could create a blob for it, attach it and
+  read the file for good, and keep the bytes alive past the owner's purge.
+  Direct uploads now get a random key (the digest goes in `checksum`, and
+  the PUT is checked against it). *Also fixed:* the S3 PUT did not sign
+  the length, so a client could declare 1 byte (within `max_size`) and
+  store 5 GB whose checksum it sent.
 * **Inbound mail**: the relay refuses everything unless
   `RUSP_MAILBOX_PASSWORD` is set and matches (digest compare); the MIME
   parser works on bytes and never evaluates content; mailbox code gets
-  decoded text.
+  decoded text. *Fixed in the audit after the round:* anyone who can email
+  the domain feeds the parser, and one message pinned or crashed the
+  worker that parsed it (in the HTTP request, then in each job retry,
+  with the relay retrying for days): multiparts nested without a limit (a
+  native stack overflow: Spinel has no stack guard), repeated header
+  fields and RFC 2047 encoded words were joined by copying everything
+  before them (400,000 `X-A: a` lines: hours of CPU). Nesting stops at 16
+  levels (deeper is one opaque part), a message keeps 512 parts, a header
+  block 1,000 fields, a value 1,000 encoded words, and joins are linear.
+  Attachment filenames (RFC 2231 can spell `../` and NUL) are sanitized as
+  uploads' are.
 * **Rich text**: stored HTML passes the sanitizer's allowlist on every
   assignment and again when rendered with `rich_text`.
 * **Magic links**: 15 minutes, bound to a nonce that one conditional
@@ -667,9 +715,107 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   answer.
 * **Several databases**: a write in the reading role raises before it is
   sent; routing depends on table names in the SQL Rusp builds, never on
-  request input.
+  request input. *Fixed in the audit:* the read/write test took
+  `WITH ... DELETE`, `PRAGMA x = 1`, `EXPLAIN ANALYZE DELETE ...` (which
+  PostgreSQL runs) and `SELECT 1; DELETE ...` for reads: those now count
+  as writes. And a streaming action's fiber shared the
+  process's `connected_to` state with every request the loop served while
+  it was parked: tenant A's stream left `shard: A` set for tenant B's
+  request, and resumed on B's shard (cross-tenant reads and writes), or a
+  `role: :reading` stream made every write on the worker raise. Each fiber
+  now carries its own role, database, shard and prevent_writes across its
+  parks (`LiveStream#resume_fiber`). A transaction held open across a park
+  is still shared (SQLite: one connection per process): do not stream
+  from inside one.
+* **PageCache** (whole responses per worker, keyed by the app, invalidated
+  by SQLite's data version): only a 200's body and type are kept, never
+  headers or cookies. *Fixed in the audit:* a key that forgot the viewer
+  also cached the viewer's CSRF token (served to the next visitor, who
+  could then forge that viewer's requests) and flash; a response that sets
+  a cookie, shows a flash or holds the session's CSRF token is now sent but
+  never kept. And PostgreSQL/MySQL have no data version (`DB.version` is
+  0), so an entry was never invalidated (deleted messages and revoked
+  access served on): `cache_page` now always misses there and in
+  multi-database apps.
+* **Signed GlobalIDs**: the hash form (`{"gid","purpose","expires_at"}`)
+  inside a purpose-bound message ignored its `expires_at`; honoured now.
+  (Defence in depth: the compatible tokens never carry that form inside
+  a purpose envelope, and the bare form is refused whenever a purpose is
+  asked for, so no issued token was affected.)
+* **Range**: a number past 64 bits raised (Integer overflow: a 500 and an
+  error log line per request); it now clamps (past any size).
+* **Examples**: Campfire served uploads inline with the uploader's
+  Content-Type: an attachment `x.html` of type `text/html` ran script on
+  the Campfire origin for whoever opened it, and an "avatar" did the same
+  from a public, unauthenticated URL. Files outside the inline-safe types
+  (`Rusp.inline_safe_type?`: raster images, video, audio, PDF, plain
+  text) now download as attachments, and avatars are served only as
+  raster images. `send_file` itself serves the type the app gives.
 * **Console**: a development tool on the interpreter; the release binary
   has no eval and no console.
+
+### Integrations (audit of 2026-12-25)
+
+* **Mail ingress.** Mailgun: HMAC-SHA256 over timestamp and token,
+  compared in constant time, a 2-minute window, each token claimed once
+  in a table shared by every worker (a replay inside the window stores
+  nothing). Mailgun signs the token and timestamp only, not the message:
+  a signature captured in transit authorizes one message, whichever
+  arrives first. Postmark and SendGrid: HTTP Basic against
+  `RUSP_MAILBOX_PASSWORD` (constant time; refused when unset); SendGrid's
+  optional ECDSA P-256 signature covers timestamp and body. *Fixed:*
+  Postmark's JSON is parsed with the untrusted-input limits; a Mailgun
+  token longer than the replay table's column made the claim fail and the
+  message dropped silently (tokens over 200 bytes are refused). The MIME
+  parser behind all three is the bounded one (Inbound mail above).
+* **Webhook verifiers** (`Rusp::Webhook`): constant-time comparisons,
+  raw-body MACs, Stripe's multi-signature header with one timestamp.
+  *Fixed:* `verify_hmac(timestamp_header:)` with a template that does not
+  sign `{timestamp}` checked a timestamp the signature does not cover (a
+  captured request replays with a fresh one); that call is now an
+  ArgumentError.
+* **Error reports (Sentry)**: the event carries the exception, the
+  backtrace, the method and path; no cookies, headers, bodies or
+  parameters; secret-looking query values and key=value pairs in
+  messages are filtered. *Fixed:* paths carry credentials
+  (`/passwords/<token>/edit`, signed ids, storage URLs) and were sent
+  whole, and a middleware error's context (`middleware: GET /x?token=...`)
+  carried its raw query: token-like path segments become `[FILTERED]` and
+  every request context's query is filtered.
+* **Redis**: replies are bounded (bulk size, element count, line length,
+  nesting). *Fixed:* RESP3 attributes recursed at the same depth, so a run
+  of them (4 bytes each) from a hostile server or a man in the middle on a
+  plain `redis://` connection recursed without a limit (CRuby:
+  SystemStackError; native code: a stack overflow unless the compiler
+  makes it a tail call). Attributes now count against the nesting limit.
+  AUTH over `redis://` sends the password in the clear: use `rediss://`.
+* **RSA** (`lib/rusp/crypto/rsa.rb`, Google service accounts): Montgomery
+  arithmetic with masked selects, fixed windows with masked table reads,
+  CRT, base blinding (refreshed every 32 signatures, squared between),
+  the signature checked with the public exponent before it is returned,
+  secrets wiped. Reviewed and fuzzed (native target `rsa`, and the
+  `gcp_key` parser target): no finding.
+* **TLS client (1.3 and 1.2)**: TLS 1.2 only with ECDHE and AES-GCM, the
+  downgrade sentinel checked, no resumption, no renegotiation (a
+  HelloRequest gets a warning), the ServerKeyExchange signature verified
+  with the certificate's key of the matching type, the extended master
+  secret used when offered (`RUSP_TLS12_REQUIRE_EMS=1` requires it).
+  *Fixed:* after the handshake a server could announce a huge handshake
+  message and have it buffered (now bounded as during the handshake in
+  1.3, and refused at once in 1.2).
+* **Direct uploads to Cloud Storage** now sign
+  `x-goog-content-length-range: n,n` (the declared size): a larger body
+  is refused. Azure's SAS cannot bind a length: on Azure, `byte_size` is
+  the client's word (the blob row records it; the stored object may be
+  larger, up to Azure's limit per PUT).
+* **The gem launcher** (`exe/rusp`) runs the command it compiled into the
+  per-user cache. *Fixed:* the cache was made with the umask's mode and
+  used whoever owned it: with `RUSP_CACHE_DIR` or `XDG_CACHE_HOME` under
+  a shared directory, another user could plant the binary it runs. Cache
+  directories are now 0700, a directory or binary owned by another user
+  or reached through a symbolic link is refused, and group- or
+  world-writable ones of the user's own are tightened. It runs only
+  `SPINEL` (or `spinel` on PATH) and the C compiler.
 
 ## What remains (ranked)
 
@@ -682,9 +828,31 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
    per address (the per-account two-factor limit does not depend on it).
 4. Off macOS, AES uses a portable table-based implementation (cache-timing
    side channels on shared hardware).
-5. CSRF tokens are not masked per response (BREACH needs response
-   compression, which Rusp does not do).
+5. CSRF tokens are not masked per response. Rusp compresses only what
+   PageCache keeps, and PageCache keeps no page holding the session's CSRF
+   token; a cached page that reflects request input next to another
+   secret is the app's to avoid (BREACH).
 6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
    rather than `derive_key`, valid for 12 hours, not bound to a session.
 7. The master key file is chmod'ed after it is written (a short window at
    the umask's mode).
+8. HTTP and WebSocket event loop (lib/rusp/server/server.rb, owned by the
+   HTTP work; described for its owners): a WebSocket's partial frame is
+   copied whole into a new buffer and out again on every read, so a client
+   trickling a 1 MiB frame in small segments costs time quadratic in the
+   frame (about 2 x len per read; seconds of CPU per MiB at 100-byte
+   segments), and an idle WebSocket that is not waiting to write never
+   times out. Fix: append reads to the connection's inbuf as the HTTP path
+   does, and parse once it holds the frame's length. Also, every read sets
+   `last_ms`, from which the write timeout is measured, so a client that
+   pipelines requests, never reads, and sends a byte every 20 s holds its
+   queued output (up to the 1 MB pending cap) indefinitely. Fix: do not
+   refresh `last_ms` while `write_wait`, and refresh it when a write makes
+   progress instead.
+9. Azure direct uploads cannot bind the declared size (see Integrations).
+10. The telemetry dashboard shows error contexts with their raw request
+    target (query and path), unlike the events sent out; it is behind the
+    dashboard's authentication.
+11. A large Redis reply that arrives in many reads is parsed again from
+    its start on each read (bounded by the reply limits; seconds for a
+    reply of a million elements).

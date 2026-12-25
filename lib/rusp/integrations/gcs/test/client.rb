@@ -43,8 +43,8 @@ begin
     say "same=" + (u1 == u2).to_s
     say "short=" + Rusp::GCS.signed_url(ARGV[1].to_s, 1)
   when "puturl"
-    say "url=" + Rusp::GCS.signed_put_url(ARGV[1].to_s, 600, ARGV[2].to_s)
-    Rusp::GCS.put_headers(ARGV[2].to_s).each { |k, v| say "header=" + k + ": " + v }
+    say "url=" + Rusp::GCS.signed_put_url(ARGV[1].to_s, 600, ARGV[2].to_s, ARGV[3].to_s.to_i)
+    Rusp::GCS.put_headers(ARGV[2].to_s, ARGV[3].to_s.to_i).each { |k, v| say "header=" + k + ": " + v }
   when "sign"
     say "email=" + Rusp::GoogleAuth.client_email
     say "sig=" + Rusp::GoogleAuth.sign("rusp").unpack1("H*").to_s

@@ -171,6 +171,25 @@ module MyServer
   end
 end
 
+# Stops the servers and removes their files, once. After the tests
+# (Minitest.after_run), or at exit when the script dies before they run --
+# the app's build failing, a setup error, ^C -- where Minitest runs neither
+# the tests nor after_run, and the servers were left running (their ports
+# then made the next run's setup fail).
+$servers_stopped = false
+def stop_servers
+  return if $servers_stopped
+  $servers_stopped = true
+  PGServer.stop if PG_BIN
+  MyServer.stop if MY_BIN
+  FileUtils.rm_rf(SOCK)
+  FileUtils.rm_rf(WORK) unless ENV["RUSP_KEEP_DB"] == "1"
+end
+Minitest.after_run { stop_servers }
+# (registered after minitest/autorun's own at_exit, so it runs first: it acts
+# only when the script is dying with an error, when autorun will run nothing)
+at_exit { stop_servers if $! && !($!.is_a?(SystemExit) && $!.success?) }
+
 PG_READY = begin
   PG_BIN ? (PGServer.setup; true) : false
 rescue StandardError => e
@@ -184,12 +203,6 @@ rescue StandardError => e
   false
 end
 
-Minitest.after_run do
-  PGServer.stop if PG_BIN
-  MyServer.stop if MY_BIN
-  FileUtils.rm_rf(SOCK)
-  FileUtils.rm_rf(WORK) unless ENV["RUSP_KEEP_DB"] == "1"
-end
 
 # ---- the app -------------------------------------------------------------------
 

@@ -139,20 +139,18 @@ module Rusp
       long rusp_sq_errcode(long db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
       const char *rusp_sq_errmsg(long db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
       long rusp_sq_changes(long db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
-      /* The writers' queue (DB.transaction): a FIFO ticket lock in a small
-         shared file beside the database (PATH, mapped once per process: a
-         forked worker maps its own). Waiters are served in the order they
-         came: an flock woke whichever waiter the kernel chose, and under
-         load a worker could lose the lock for seconds while the others took
-         it in turn (Campfire posting p99 7.7 s at 1,024 clients). A waiter
-         polls its own turn -- no herd wakes when the lock frees -- spinning
-         briefly, then sleeping 20 us doubling to 500 us. A turn whose
-         process is gone (killed while waiting or holding) is skipped.
-         on=1 takes a ticket and waits for it, 0 hands the lock to the next. */
+      /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
+         ticket lock in a small shared file beside the database (PATH,
+         mapped once per process: a forked worker maps its own). Waiters are
+         served in the order they came; each polls its own turn (no herd
+         wakes when the lock frees). A turn whose process is gone (killed
+         while waiting or holding) is skipped. on=1 takes a ticket and waits
+         for it, 0 hands the lock to the next. */
       #include <fcntl.h>
       #include <errno.h>
       #include <signal.h>
       #include <sched.h>
+      #include <time.h>
       #include <sys/mman.h>
       #include <sys/stat.h>
       #define RUSP_WQ_SLOTS 1024
@@ -191,22 +189,35 @@ module Rusp
         }
         long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
         __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
-        long spins = 0, nap = 20, waited = 0;
+        /* The next in line stays awake (sched_yield), so the lock does not
+           sit idle while a sleeping successor wakes; the others sleep in
+           proportion to their place (20 us per turn ahead, at most 200 us).
+           Whether the turn being served belongs to a dead process is checked
+           only once the queue has not moved for 10 ms. (Opt-in,
+           RUSP_WRITE_QUEUE=1: on a busy machine any FIFO hand-off still
+           waits for the successor to be scheduled -- DB.write_queue?.) */
+        long last_sv = -1, iter = 0;
+        struct timespec moved;
+        clock_gettime(CLOCK_MONOTONIC, &moved);
         for (;;) {
           long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
-          if (sv == t) { rusp_wq_mine = t; return 0; }
-          if (sv > t) { rusp_wq_mine = t; return 0; } /* (skipped past: ours, as a dead turn's successor) */
-          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
-          if (rusp_wq_gone(owner) || (owner == 0 && waited > 5000000)) {
-            /* that turn's process is gone (or never wrote its pid): next */
-            __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-            waited = 0;
-            continue;
+          if (sv >= t) { rusp_wq_mine = t; return 0; } /* (sv > t: skipped past, as a dead turn's successor) */
+          if (sv != last_sv) { last_sv = sv; clock_gettime(CLOCK_MONOTONIC, &moved); iter = 0; }
+          else if ((++iter & 255) == 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long stalled_us = (long)(now.tv_sec - moved.tv_sec) * 1000000 + (long)(now.tv_nsec - moved.tv_nsec) / 1000;
+            long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+            if (stalled_us > 10000 && (rusp_wq_gone(owner) || (owner == 0 && stalled_us > 5000000))) {
+              /* that turn's process is gone (or never wrote its pid): next */
+              __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+              continue;
+            }
           }
-          if (spins < 64) { spins++; sched_yield(); continue; }
-          usleep((useconds_t)nap);
-          waited += nap;
-          if (nap < 500) nap *= 2;
+          long ahead = t - sv;
+          if (ahead <= 1) { sched_yield(); continue; }
+          long nap = 20 * (ahead - 1);
+          usleep((useconds_t)(nap > 200 ? 200 : nap));
         }
       }
       /* The database's version now: PRAGMA data_version (it changes when
@@ -1366,11 +1377,11 @@ module Rusp
         # automatic checkpoint is the safety net for a log it cannot keep
         # short (~40 MB at 4 KB pages).
         exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $rusp_db_ckpt_master
-        # Group commit (RUSP_WRITE_BATCH=1) runs each transaction of a batch
+        # Group commit (on unless RUSP_WRITE_BATCH=0) runs each transaction of a batch
         # in a savepoint; SQLite keeps what a savepoint may need to undo in a
         # sub-journal, which spills to a temporary file past 64 KB unless temp
         # files live in memory (a 64-post batch: 91 -> 32 us per post).
-        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] == "1"
+        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] != "0"
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 

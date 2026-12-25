@@ -277,6 +277,9 @@ class RoutingAndControllersTest < Minitest::Test
     assert_equal 403, http("GET", url.sub("x=1", "x=2")).status, "another parameter"
     assert_equal 403, http("GET", url.sub(/expires=\d+/) { |m| "expires=#{m[8..].to_i + 1000}" }).status, "a longer expiry"
     assert_equal 403, http("GET", "/signed/5?x=1").status, "no signature"
+    # an expiry past 64 bits with a forged signature: refused, not a 500
+    # (the expiry was read, and overflowed, before the signature was checked)
+    assert_equal 403, http("GET", "/signed/5?x=1&expires=99999999999999999999&signature=#{"0" * 64}").status, "a huge expiry"
     expired = http("GET", "/signed/link/5?ttl=-5").body
     assert_equal 403, http("GET", expired).status, "expired"
   end

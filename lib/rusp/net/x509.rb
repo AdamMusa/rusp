@@ -827,11 +827,11 @@ module Rusp
 
       #: (String) -> Array[Rusp::X509::Certificate]
       def issuers_named(name)
-        @by_subject[name] || TrustStore.none
+        @by_subject[name] || TrustStore.no_certificates
       end
 
       #: () -> Array[Rusp::X509::Certificate]
-      def self.none
+      def self.no_certificates
         []
       end
 

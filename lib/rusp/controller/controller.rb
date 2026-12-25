@@ -68,7 +68,7 @@ module Rusp
 
     # The first format the client accepts, in the client's order of
     # preference; */* takes the first one declared.
-    def pick(wanted)
+    def pick_format(wanted)
       wanted.each do |w|
         if w == :any
           return @formats.first unless @formats.empty?
@@ -712,7 +712,7 @@ module Rusp
     def respond_to
       c = FormatCollector.new
       yield c
-      fmt = c.pick(request.path_format_or_accept)
+      fmt = c.pick_format(request.path_format_or_accept)
       if fmt.nil?
         head(:not_acceptable)
         return nil
