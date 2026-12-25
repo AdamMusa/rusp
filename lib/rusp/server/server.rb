@@ -396,6 +396,7 @@ module Rusp
       @el_mine = true # this worker is one of them
       @el_gated = false # off the listener for holding more than its share
       @el_rescue = false # taking from the queue while off the listener (serve_forever)
+      @el_gate_next = 0 # the next look while off the listener
       @el_count_log = 0 # RUSP_ELASTIC_LOG: open connections per worker, once a second
       @el_mask = 0
       @control = ElasticControl.new($rusp_el_workers)
@@ -538,7 +539,10 @@ module Rusp
         $rusp_in_pass = false
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         uncork unless @corked.empty?
-        if @el_gated
+        if @el_gated && now >= @el_gate_next
+          # (every 2 ms at most: under load a pass takes microseconds, and
+          # a poll and a board read on each one cost the busy loop)
+          @el_gate_next = now + 2
           if el_gate_ok
             @el_gated = false
             listen(@el_mine)
