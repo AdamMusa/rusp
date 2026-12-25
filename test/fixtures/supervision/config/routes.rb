@@ -2,4 +2,8 @@ Rusp.routes do
   get "/pid", to: "pages#pid"
   get "/items", to: "pages#items"
   get "/crash", to: "pages#crash"
+  get "/rooms/start", to: "pages#room_start"
+  get "/rooms/stop", to: "pages#room_stop"
+  get "/rooms/list", to: "pages#room_list"
+  get "/rooms/has", to: "pages#room_has"
 end

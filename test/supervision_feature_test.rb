@@ -396,6 +396,37 @@ class SupervisionTest < Minitest::Test
     assert_raises(Errno::ECONNREFUSED) { TCPSocket.new("127.0.0.1", port).close }
   end
 
+  def test_dynamic_children
+    _pid, dir, port = start("dynamic", BASE + 11, "SV_SET" => "dynamic")
+    assert_equal "", get(port, "/rooms/list").body
+    r = get(port, "/rooms/start?id=lobby&arg=hello")
+    assert_equal "200", r.code, r.body
+    pid, how = r.body.split
+    assert_equal "created", how
+    wait_for(dir, "the room up") { log(dir).include?("lobby: room lobby up (hello)") }
+    assert_equal "#{pid} existing", get(port, "/rooms/start?id=lobby").body, "one child per id"
+    assert_equal "200", get(port, "/rooms/start?id=den").code
+    r = get(port, "/rooms/start?id=attic")
+    assert_equal "409", r.code
+    assert_match(/group rooms: max_children \(2\) reached/, r.body)
+    assert_equal "lobby,den", get(port, "/rooms/list").body
+    assert_equal "dynamic", tree(dir)["lobby"][:kind]
+    # transient (the group's default): restarted after a crash ...
+    Process.kill("KILL", pid.to_i)
+    wait_for(dir, "lobby back") { (p = running(dir, "lobby")) && p != pid.to_i }
+    assert_match(%r{rooms/lobby \(pid #{pid}\) exited \(signal 9\); restarting}, log(dir))
+    assert_equal "yes", get(port, "/rooms/has?id=lobby").body
+    # ... and gone after a normal exit, its id free again
+    FileUtils.touch(File.join(dir, "done-den"))
+    wait_for(dir, "den gone") { get(port, "/rooms/list").body == "lobby" }
+    assert_equal "no", get(port, "/rooms/has?id=den").body
+    assert_equal "stopped", get(port, "/rooms/stop?id=lobby").body
+    wait_for(dir, "lobby stopped") { get(port, "/rooms/list").body.empty? }
+    assert_match(%r{rooms/lobby removed}, log(dir))
+    assert_equal "none", get(port, "/rooms/stop?id=lobby").body
+    assert_equal "200", get(port, "/rooms/start?id=attic").code, "room for another"
+  end
+
   def test_checkpointer_in_its_own_process
     _pid, dir, port = start("checkpointer", BASE + 7, "RUSP_CHECKPOINTER" => "process")
     c = tree(dir)["checkpointer"]

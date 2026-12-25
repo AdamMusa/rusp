@@ -70,6 +70,26 @@
 # Each runs in its own process forked from the master, with the whole app
 # loaded (models, jobs, mailers, Rusp.broadcast); it serves no HTTP.
 #
+# Dynamic children: a group declared dynamic holds a template, and app code
+# anywhere (a controller, a job, a channel, another child) starts and
+# stops children of it by id -- one supervised process per long-lived
+# entity (a tenant's consumer, a room's bot, a connection to a hub):
+#
+#   Rusp.supervision_group :tenant_consumers, dynamic: true, max_children: 200, restart: :transient do |child|
+#     Consumer.new(child.id, child.arg).run_until { child.stopping? }
+#   end
+#
+#   Rusp.supervisor.start_child(:tenant_consumers, tenant.slug, arg: tenant.queue_url)  # => Rusp::ChildRef
+#   Rusp.supervisor.stop_child(:tenant_consumers, tenant.slug)
+#   Rusp.supervisor.child?(:tenant_consumers, tenant.slug)
+#   Rusp.supervisor.children(:tenant_consumers)                       # => ["acme", ...]
+#
+# The master forks them (a worker asks it through the shared mapping and
+# a wake pipe, and waits a few milliseconds for the answer); ids are unique
+# per group: starting one that runs answers the running child. A child's
+# code is the group's template, given at boot: a process forked by the
+# master cannot carry a closure from a worker's memory.
+#
 # State is published in a small shared mapping the master creates before
 # it forks (workers read it for /up and the dashboard; app children write
 # their heartbeats into it) and in tmp/supervisor.txt (RUSP_SUPERVISOR_FILE;
@@ -89,10 +109,20 @@ module Rusp
       #include <time.h>
       #include <sys/mman.h>
       #include <sys/types.h>
+      #include <unistd.h>
+      #include <poll.h>
 
       #define SV_BEATS 512
       #define SV_REASON 2048
       #define SV_TEXT (128 * 1024)
+
+      #define SV_REQS 32
+      /* a request to the master (dynamic children) */
+      typedef struct {
+        volatile int64_t state; /* 0 free, 1 being written, 2 submitted, 3 taken, 4 answered, 5 abandoned */
+        int64_t op, restart, result, pid, done_ms;
+        char group[64], id[128], arg[1024], err[256];
+      } sv_req;
 
       typedef struct {
         uint64_t magic;
@@ -102,9 +132,11 @@ module Rusp
         volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
         char reason[SV_REASON];
         char text[SV_TEXT];
+        sv_req reqs[SV_REQS];
       } sv_board;
 
       static char sv_out[SV_TEXT + 1];
+      static char sv_small[4][1100];
 
       static int64_t sv_now_ms(void) {
         struct timespec ts;
@@ -189,6 +221,118 @@ module Rusp
       }
 
       long rusp_sv_beats_max(void) { return SV_BEATS; }
+
+      static void sv_copy_str(char *dst, size_t cap, const char *src) {
+        size_t n = strlen(src);
+        if (n >= cap) n = cap - 1;
+        memcpy(dst, src, n);
+        dst[n] = 0;
+      }
+
+      /* A process asks the master: the slot, or -1 when every slot is busy. */
+      long rusp_sv_req_submit(long base, long op, const char *group, const char *id, const char *arg, long restart) {
+        if (!base) return -1;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        for (int i = 0; i < SV_REQS; i++) {
+          int64_t want = 0;
+          if (!__atomic_compare_exchange_n(&b->reqs[i].state, &want, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+          sv_req *r = &b->reqs[i];
+          r->op = op; r->restart = restart; r->result = 0; r->pid = 0; r->done_ms = 0;
+          sv_copy_str(r->group, sizeof r->group, group);
+          sv_copy_str(r->id, sizeof r->id, id);
+          sv_copy_str(r->arg, sizeof r->arg, arg);
+          r->err[0] = 0;
+          __atomic_store_n(&r->state, 2, __ATOMIC_RELEASE);
+          return i;
+        }
+        return -1;
+      }
+
+      long rusp_sv_req_state(long base, long i) {
+        if (!base || i < 0 || i >= SV_REQS) return -1;
+        return (long)__atomic_load_n(&((sv_board *)(intptr_t)base)->reqs[i].state, __ATOMIC_ACQUIRE);
+      }
+      long rusp_sv_req_result(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].result : 0; }
+      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].pid : 0; }
+      long rusp_sv_req_op(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].op : 0; }
+      long rusp_sv_req_restart(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].restart : -1; }
+      static const char *sv_req_field(long base, long i, int which) {
+        char *o = sv_small[which];
+        o[0] = 0;
+        if (!base || i < 0 || i >= SV_REQS) return o;
+        sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
+        sv_copy_str(o, sizeof sv_small[0], which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
+        return o;
+      }
+      const char *rusp_sv_req_group(long base, long i) { return sv_req_field(base, i, 0); }
+      const char *rusp_sv_req_id(long base, long i) { return sv_req_field(base, i, 1); }
+      const char *rusp_sv_req_arg(long base, long i) { return sv_req_field(base, i, 2); }
+      const char *rusp_sv_req_err(long base, long i) { return sv_req_field(base, i, 3); }
+
+      /* The asker is done with its slot (answered, or given up on). */
+      long rusp_sv_req_free(long base, long i) {
+        if (!base || i < 0 || i >= SV_REQS) return 0;
+        sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
+        int64_t s = 2;
+        if (__atomic_compare_exchange_n(&r->state, &s, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1; /* never taken */
+        s = 4;
+        if (__atomic_compare_exchange_n(&r->state, &s, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+        s = 3;
+        __atomic_compare_exchange_n(&r->state, &s, 5, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); /* the master frees it */
+        return 1;
+      }
+
+      /* The master: the next submitted request (now taken), or -1. */
+      long rusp_sv_req_next(long base) {
+        if (!base) return -1;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        for (int i = 0; i < SV_REQS; i++) {
+          int64_t s = 2;
+          if (__atomic_compare_exchange_n(&b->reqs[i].state, &s, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return i;
+        }
+        return -1;
+      }
+
+      long rusp_sv_req_done(long base, long i, long result, long pid, const char *err) {
+        if (!base || i < 0 || i >= SV_REQS) return 0;
+        sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
+        r->result = result; r->pid = pid; r->done_ms = sv_now_ms();
+        sv_copy_str(r->err, sizeof r->err, err);
+        int64_t s = 3;
+        if (!__atomic_compare_exchange_n(&r->state, &s, 4, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+          __atomic_store_n(&r->state, 0, __ATOMIC_RELEASE); /* abandoned meanwhile */
+        return 1;
+      }
+
+      /* The master: answers nobody collected (the asker died) are freed after 10 s. */
+      long rusp_sv_req_sweep(long base) {
+        if (!base) return 0;
+        sv_board *b = (sv_board *)(intptr_t)base;
+        int64_t now = sv_now_ms();
+        for (int i = 0; i < SV_REQS; i++) {
+          sv_req *r = &b->reqs[i];
+          int64_t s = 4;
+          if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == 4 && now - r->done_ms > 10000)
+            __atomic_compare_exchange_n(&r->state, &s, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+        return 1;
+      }
+
+      /* The wake pipe: an asker writes a byte; the master's wait between
+         turns of its loop is a poll on the read end (and drains it). */
+      long rusp_sv_wake(long fd) {
+        if (fd < 0) return 0;
+        char c = 1;
+        return (long)write((int)fd, &c, 1);
+      }
+
+      long rusp_sv_sleep(long fd, long ms) {
+        if (fd < 0) { struct pollfd n = { -1, 0, 0 }; poll(&n, 0, (int)ms); return 0; }
+        struct pollfd p = { (int)fd, POLLIN, 0 };
+        int got = poll(&p, 1, (int)ms);
+        if (got > 0) { char buf[64]; while (read((int)fd, buf, sizeof buf) > 0) {} }
+        return got > 0 ? 1 : 0;
+      }
     C
     ffi_func :rusp_sv_create, [], :long
     ffi_func :rusp_sv_beat, [:long, :long], :long
@@ -200,7 +344,25 @@ module Rusp
     ffi_func :rusp_sv_failed, [:long], :long
     ffi_func :rusp_sv_pid_alive, [:long], :long
     ffi_func :rusp_sv_beats_max, [], :long
+    ffi_func :rusp_sv_req_submit, [:long, :long, :str, :str, :str, :long], :long
+    ffi_func :rusp_sv_req_state, [:long, :long], :long
+    ffi_func :rusp_sv_req_result, [:long, :long], :long
+    ffi_func :rusp_sv_req_pid, [:long, :long], :long
+    ffi_func :rusp_sv_req_op, [:long, :long], :long
+    ffi_func :rusp_sv_req_restart, [:long, :long], :long
+    ffi_func :rusp_sv_req_group, [:long, :long], :str
+    ffi_func :rusp_sv_req_id, [:long, :long], :str
+    ffi_func :rusp_sv_req_arg, [:long, :long], :str
+    ffi_func :rusp_sv_req_err, [:long, :long], :str
+    ffi_func :rusp_sv_req_free, [:long, :long], :long
+    ffi_func :rusp_sv_req_next, [:long], :long
+    ffi_func :rusp_sv_req_done, [:long, :long, :long, :long, :str], :long
+    ffi_func :rusp_sv_req_sweep, [:long], :long
+    ffi_func :rusp_sv_wake, [:long], :long
+    ffi_func :rusp_sv_sleep, [:long, :long], :long, blocking: true
   end
+
+  $rusp_sv_wake = -1 # the write end of the master's wake pipe
 
   # A child declared with Rusp.supervise.
   class SupervisedSpec
@@ -253,8 +415,46 @@ module Rusp
     end
   end
 
+  # A dynamic group's template (Rusp.supervision_group dynamic: true).
+  class DynamicTemplate
+    attr_reader :name #: String
+    attr_reader :max_children #: Integer
+    attr_reader :restart #: Integer
+    attr_reader :shutdown_ms #: Integer
+    attr_reader :heartbeat_ms #: Integer
+    attr_reader :block
+
+    def initialize(name, max_children, restart, shutdown_ms, heartbeat_ms, block)
+      @name = name
+      @max_children = max_children
+      @restart = restart
+      @shutdown_ms = shutdown_ms
+      @heartbeat_ms = heartbeat_ms
+      @block = block
+    end
+  end
+
+  class SupervisionError < Error; end
+
+  # What Rusp.supervisor.start_child answers.
+  class ChildRef
+    attr_reader :group #: String
+    attr_reader :id #: String
+    attr_reader :pid #: Integer
+    attr_reader :created #: bool
+
+    #: (String, String, Integer, bool) -> void
+    def initialize(group, id, pid, created)
+      @group = group
+      @id = id
+      @pid = pid
+      @created = created
+    end
+  end
+
   SUPERVISED = []
   GROUP_SETTINGS = []
+  DYNAMIC_GROUPS = []
 
   # An app child: a long-running block in its own process under the
   # master (see the top of this file).
@@ -269,6 +469,7 @@ module Rusp
     n = Supervision.entry_name(name.to_s, "Rusp.supervise", block.nil?)
     g = group.to_s
     raise Error, "Rusp.supervise #{n}: group web holds the workers" if g == "web"
+    DYNAMIC_GROUPS.each { |d| raise Error, "Rusp.supervise #{n}: #{g} is a dynamic group (Rusp.supervisor.start_child)" if d.name == g }
     SUPERVISED << SupervisedSpec.new(n, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i, g,
                                      (heartbeat.to_f * 1000).to_i, block, false, 0, (ready.to_f * 1000).to_i)
     nil
@@ -296,8 +497,23 @@ module Rusp
   # built-in system and jobs groups; web is always one_for_one). parent:
   # nests it inside another group, at this declaration's place among that
   # group's children.
-  def self.supervision_group(name, strategy: :one_for_one, max_restarts: -1, within: -1, cooldown: -1, parent: "")
+  #
+  # dynamic: true makes it a dynamic group, whose block is the template of
+  # the children app code starts by id (Rusp.supervisor.start_child), at
+  # most max_children at once; restart:, shutdown: and heartbeat: are
+  # their defaults. A dynamic group is one_for_one.
+  def self.supervision_group(name, strategy: :one_for_one, max_restarts: -1, within: -1, cooldown: -1, parent: "",
+                             dynamic: false, max_children: 100, restart: :transient, shutdown: 10, heartbeat: 0, &block)
     n = name.to_s
+    if dynamic
+      raise Error, "Rusp.supervision_group #{n}: a dynamic group needs a block (its children's code)" if block.nil?
+      raise Error, "Rusp.supervision_group #{n}: a dynamic group is one_for_one" if strategy.to_s != "one_for_one"
+      raise Error, "Rusp.supervision_group #{n}: the built-in groups are not dynamic" if Supervision::BUILT_IN.include?(n)
+      DYNAMIC_GROUPS.each { |d| raise Error, "Rusp.supervision_group #{n}: declared dynamic twice" if d.name == n }
+      SUPERVISED.each { |sp| raise Error, "Rusp.supervision_group #{n}: a dynamic group holds only its dynamic children (#{sp.name})" if sp.group == n }
+      DYNAMIC_GROUPS << DynamicTemplate.new(n, max_children.to_i, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i,
+                                            (heartbeat.to_f * 1000).to_i, block)
+    end
     pa = parent.to_s
     st = Supervision.strategy(strategy.to_s, n)
     raise Error, "Rusp.supervision_group web: the workers' group is always one_for_one" if n == "web" && st != Supervision::ONE_FOR_ONE
@@ -313,12 +529,21 @@ module Rusp
   class SupervisedChild
     attr_reader :name #: String
     attr_reader :restarts #: Integer
+    attr_reader :group #: String
+    attr_reader :arg #: String
 
-    #: (String, Integer, Integer) -> void
-    def initialize(name, beat, restarts)
+    #: (String, Integer, Integer, String, String) -> void
+    def initialize(name, beat, restarts, group, arg)
       @name = name
       @beat = beat
       @restarts = restarts
+      @group = group
+      @arg = arg
+    end
+
+    # A dynamic child's id (its name).
+    def id
+      @name
     end
 
     # The server is stopping (SIGTERM from the master, a reload, a
@@ -385,6 +610,8 @@ module Rusp
     attr_accessor :sub #: Integer
     attr_accessor :timeout_ms #: Integer
     attr_accessor :ready_ms #: Integer
+    attr_accessor :arg #: String
+    attr_accessor :owner #: String
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -413,12 +640,15 @@ module Rusp
       @sub = -1
       @timeout_ms = 0
       @ready_ms = 0
+      @arg = ""
+      @owner = ""
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
     def label
       return "worker #{@idx}" if @kind == Supervision::WORKER
       return "job runner" if @kind == Supervision::JOBS
+      return "#{@owner}/#{@id}" if @kind == Supervision::DYNAMIC
       @id
     end
   end
@@ -493,7 +723,8 @@ module Rusp
     CHECKPOINTER = 4 # the WAL checkpointer in its own process
     GROUP = 5 # a nested group, one member of its parent
     STEP = 6 # a boot step (Rusp.boot_step, the database setup)
-    KINDS = ["worker", "jobs", "service", "task", "process", "group", "step"]
+    DYNAMIC = 7 # a child of a dynamic group (Rusp.supervisor.start_child)
+    KINDS = ["worker", "jobs", "service", "task", "process", "group", "step", "dynamic"]
     BUILT_IN = ["system", "jobs", "web"]
 
     # states
@@ -514,6 +745,12 @@ module Rusp
     STOP_STRATEGY = 1
     STOP_SHUTDOWN = 2
     STOP_HEARTBEAT = 3
+    STOP_REMOVE = 4 # Rusp.supervisor.stop_child
+
+    # requests to the master
+    OP_START = 1
+    OP_STOP = 2
+    DYN_HUB = 16 # broadcast hub slots for dynamic children (the ones past them broadcast nothing)
 
     #: (String, Integer) -> Integer
     def self.env_i(name, default)
@@ -541,7 +778,7 @@ module Rusp
         Native.rusp_close(lfd) if lfd >= 0
         code = 0
         begin
-          sp.block.call(SupervisedChild.new(name, -1, 0))
+          sp.block.call(SupervisedChild.new(name, -1, 0, sp.group, ""))
         rescue => e
           Rusp.log_error(e, "boot step #{name}")
           code = 1
@@ -731,6 +968,37 @@ module Rusp
       out
     end
 
+    # Rusp.supervisor's requests: the answer's slot after the master took it.
+    #: (Integer, String, String, String, Integer) -> Integer
+    def self.ask(op, group, id, arg, restart)
+      base = $rusp_sv_base
+      raise SupervisionError, "Rusp.supervisor needs the master (RUSP_WORKERS > 0)" if base == 0
+      raise SupervisionError, "Rusp.supervisor: group and id must not be empty" if group.empty? || id.empty?
+      raise SupervisionError, "Rusp.supervisor: an id of at most 100 bytes, no tab or newline" if id.bytesize > 100 || id.match?(/[\t\n\r]/)
+      raise SupervisionError, "Rusp.supervisor: arg: at most 1000 bytes" if arg.bytesize > 1000
+      slot = SupervisionNative.rusp_sv_req_submit(base, op, group, id, arg, restart)
+      raise SupervisionError, "Rusp.supervisor: too many requests in flight" if slot < 0
+      SupervisionNative.rusp_sv_wake($rusp_sv_wake)
+      t0 = Native.rusp_now_ms
+      while SupervisionNative.rusp_sv_req_state(base, slot) != 4
+        if Native.rusp_now_ms - t0 > 10_000
+          SupervisionNative.rusp_sv_req_free(base, slot)
+          raise SupervisionError, "Rusp.supervisor: the master did not answer within 10s"
+        end
+        Memory.rusp_fd_wait(-1, 1)
+      end
+      slot
+    end
+
+    # The published children of a group: [id, state, pid] each.
+    #: (String) -> Array[Array[String]]
+    def self.published_children(group)
+      out = [[""]]
+      out.pop
+      live_records.each { |r| out << [field(r, 2), field(r, 6), field(r, 7)] if field(r, 0) == "C" && field(r, 1) == group }
+      out
+    end
+
     def self.command?(argv)
       argv[0].to_s == "supervisor"
     end
@@ -757,5 +1025,61 @@ module Rusp
       failed = recs.count { |r| field(r, 0) == "G" && field(r, 6) == "failed" }
       exit(2) if failed > 0
     end
+  end
+
+  # Rusp.supervisor: dynamic children, from any process of the server.
+  class SupervisorClient
+    # Starts a child of a dynamic group, or answers the one running with
+    # that id. Raises Rusp::SupervisionError when the group is not dynamic,
+    # is full (max_children), is failed, or the server is stopping.
+    #   restart: :transient (the group's default), :permanent, :temporary
+    def start_child(group, id, arg: "", restart: nil)
+      g = group.to_s
+      r = restart.nil? ? -1 : Supervision.policy(restart.to_s, id.to_s)
+      base = $rusp_sv_base
+      slot = Supervision.ask(Supervision::OP_START, g, id.to_s, arg.to_s, r)
+      result = SupervisionNative.rusp_sv_req_result(base, slot)
+      pid = SupervisionNative.rusp_sv_req_pid(base, slot)
+      err = SupervisionNative.rusp_sv_req_err(base, slot)
+      SupervisionNative.rusp_sv_req_free(base, slot)
+      raise SupervisionError, err if result < 0
+      ChildRef.new(g, id.to_s, pid, result == 1)
+    end
+
+    # Stops a dynamic child (SIGTERM, SIGKILL after its shutdown timeout)
+    # and forgets it; false when there was none with that id.
+    def stop_child(group, id)
+      base = $rusp_sv_base
+      slot = Supervision.ask(Supervision::OP_STOP, group.to_s, id.to_s, "", -1)
+      result = SupervisionNative.rusp_sv_req_result(base, slot)
+      err = SupervisionNative.rusp_sv_req_err(base, slot)
+      SupervisionNative.rusp_sv_req_free(base, slot)
+      raise SupervisionError, err if result < 0
+      result == 1
+    end
+
+    # Whether the group has a child with this id (running, or restarting).
+    def child?(group, id)
+      g = group.to_s
+      i = id.to_s
+      Supervision.published_children(g).each do |c|
+        return true if c[0] == i && (c[1] == "running" || c[1] == "restarting" || c[1] == "held")
+      end
+      false
+    end
+
+    # The ids of the group's children (a dynamic group's, or any group's).
+    def children(group)
+      out = [""]
+      out.pop
+      Supervision.published_children(group.to_s).each { |c| out << c[0] }
+      out
+    end
+  end
+
+  SUPERVISOR_CLIENT = SupervisorClient.new
+
+  def self.supervisor
+    SUPERVISOR_CLIENT
   end
 end

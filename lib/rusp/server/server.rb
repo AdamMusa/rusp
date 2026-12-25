@@ -2306,6 +2306,7 @@ module Rusp
     CHECKPOINT_IDX = 1_001
     DB_STEP_IDX = 1_002
     APP_IDX = 2_000 # an app child: APP_IDX + its index in Rusp::SUPERVISED
+    DYN_IDX = 100_000 # dynamic children: DYN_IDX and up
 
     def initialize(app, lfd, config)
       @app = app
@@ -2341,12 +2342,46 @@ module Rusp
       @started_wall = Supervision.wall_ms
       @status_path = Supervision.status_path
       @status_failed = false
+      @wake_r = -1
+      # dynamic children: free heartbeat and hub slots, the next index
+      @dyn_beats = [0]
+      @dyn_beats.pop
+      @dyn_hubs = [0]
+      @dyn_hubs.pop
+      @dyn_next = 0
+      # answers to requests, sent once the state they describe is published
+      @ans_slot = [0]
+      @ans_slot.pop
+      @ans_res = [0]
+      @ans_res.pop
+      @ans_pid = [0]
+      @ans_pid.pop
+      @ans_err = [""]
+      @ans_err.pop
     end
 
     def run
-      Hub.setup(@cfg.workers, Rusp::SUPERVISED.size)
+      dyn_hub = Rusp::DYNAMIC_GROUPS.empty? ? 0 : Supervision::DYN_HUB
+      Hub.setup(@cfg.workers, Rusp::SUPERVISED.size + dyn_hub)
       $rusp_sv_base = SupervisionNative.rusp_sv_create
+      fds = CableNative.rusp_pipe2 # (Rusp.supervisor's requests wake the master)
+      if fds >= 0
+        @wake_r = fds & 0xffffffff
+        $rusp_sv_wake = fds >> 32
+      end
       n = @cfg.workers
+      k = Rusp::SUPERVISED.size
+      while k < SupervisionNative.rusp_sv_beats_max
+        @dyn_beats << k
+        k += 1
+      end
+      if $rusp_hub_base != 0
+        k = 0
+        while k < dyn_hub
+          @dyn_hubs << n + 2 + Rusp::SUPERVISED.size + k
+          k += 1
+        end
+      end
       n.times { @slot_pid << 0 }
       # Elastic workers send new connections to as few workers as the load
       # needs, so the others need not exist until it needs them.
@@ -2402,7 +2437,7 @@ module Rusp
           on_demand_wait
           on_demand_tick
         else
-          sleep 0.05
+          SupervisionNative.rusp_sv_sleep(@wake_r, 50) # (a request to the master ends it early)
         end
         Rusp.master_tick(Native.rusp_now_ms) unless Rusp.stopping? || @ckpt_process
         while true
@@ -2451,7 +2486,9 @@ module Rusp
           child_exited(s, status, pid, now)
         end
         tree_tick(Native.rusp_now_ms)
+        requests(Native.rusp_now_ms)
         publish(Native.rusp_now_ms)
+        answer_requests
       end
       shutdown_tick(Native.rusp_now_ms) if @shutdown # (the steps left hold no process: the system group's tasks)
       publish(Native.rusp_now_ms)
@@ -2773,6 +2810,11 @@ module Rusp
       g = @groups[s.gi]
       why = s.stop_reason
       s.stop_reason = Supervision::STOP_NONE
+      if why == Supervision::STOP_REMOVE
+        Rusp.log("#{s.label} (pid #{pid}) stopped (#{s.exit_reason})")
+        dyn_remove(s)
+        return
+      end
       if why == Supervision::STOP_STRATEGY
         s.state = g.failed ? Supervision::S_HELD : Supervision::S_WAITING # restarts with its group's batch
         return
@@ -2784,6 +2826,7 @@ module Rusp
         s.in_batch = false
         Rusp.log("#{s.label} (pid #{pid}) exited (#{s.exit_reason}); not restarted (#{Supervision::POLICIES[s.restart]})")
         emit_exit(s, g, "exited", now)
+        dyn_remove(s) if s.kind == Supervision::DYNAMIC
         return
       end
       lived = now - s.started_ms
@@ -2837,6 +2880,115 @@ module Rusp
     def batch_join(m)
       return if m.kind == Supervision::TASK || m.kind == Supervision::STEP
       m.in_batch = true if m.pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
+    end
+
+    # ---- Dynamic children (Rusp.supervisor) ---------------------------------
+
+    # Requests from any process (Supervision.ask): taken now, answered
+    # after the next publish, so an asker that then reads the tree finds
+    # what it was told.
+    def requests(now)
+      base = $rusp_sv_base
+      SupervisionNative.rusp_sv_req_sweep(base)
+      while true
+        slot = SupervisionNative.rusp_sv_req_next(base)
+        break if slot < 0
+        op = SupervisionNative.rusp_sv_req_op(base, slot)
+        g = SupervisionNative.rusp_sv_req_group(base, slot)
+        id = SupervisionNative.rusp_sv_req_id(base, slot)
+        @ans_slot << slot
+        if op == Supervision::OP_START
+          dyn_start(g, id, SupervisionNative.rusp_sv_req_arg(base, slot), SupervisionNative.rusp_sv_req_restart(base, slot), now)
+        elsif op == Supervision::OP_STOP
+          dyn_stop(g, id, now)
+        else
+          reply(-1, 0, "unknown request")
+        end
+      end
+    end
+
+    def reply(res, pid, err)
+      @ans_res << res
+      @ans_pid << pid
+      @ans_err << err
+    end
+
+    def answer_requests
+      i = 0
+      while i < @ans_slot.size
+        SupervisionNative.rusp_sv_req_done($rusp_sv_base, @ans_slot[i], @ans_res[i], @ans_pid[i], @ans_err[i])
+        i += 1
+      end
+      @ans_slot.clear
+      @ans_res.clear
+      @ans_pid.clear
+      @ans_err.clear
+    end
+
+    def dyn_start(gname, id, arg, restart, now)
+      t = -1
+      Rusp::DYNAMIC_GROUPS.each_with_index { |d, i| t = i if d.name == gname }
+      return reply(-1, 0, "no dynamic group named #{gname}") if t < 0
+      g = group_named(gname)
+      g.members.each { |m| return reply(2, m.pid, "") if m.id == id }
+      return reply(-1, 0, "the server is stopping") if @shutdown || Rusp.stopping?
+      if g.failed || ancestor_failed?(g)
+        return reply(-1, 0, "group #{gname} is failed; retried in #{(g.retry_at - now) / 1000}s")
+      end
+      tp = Rusp::DYNAMIC_GROUPS[t]
+      return reply(-1, 0, "group #{gname}: max_children (#{tp.max_children}) reached") if g.members.size >= tp.max_children
+      c = ChildSpec.new(id, Supervision::DYNAMIC, DYN_IDX + @dyn_next)
+      @dyn_next += 1
+      c.owner = gname
+      c.arg = arg
+      c.app = t
+      c.restart = restart >= 0 ? restart : tp.restart
+      c.shutdown_ms = tp.shutdown_ms
+      c.heartbeat_ms = tp.heartbeat_ms
+      @heartbeats = true if c.heartbeat_ms > 0
+      c.beat = @dyn_beats.empty? ? -1 : @dyn_beats.shift
+      c.hub_slot = @dyn_hubs.empty? ? -1 : @dyn_hubs.shift
+      add_child(g, c)
+      start_child(c, now)
+      reply(1, c.pid, "")
+    end
+
+    def dyn_stop(gname, id, now)
+      g = group_named(gname)
+      return reply(0, 0, "") if g.name != gname
+      found = nil
+      g.members.each { |m| found = m if m.id == id && m.kind == Supervision::DYNAMIC }
+      return reply(0, 0, "") if found.nil?
+      if found.pid != 0
+        if found.state == Supervision::S_STOPPING
+          found.stop_reason = Supervision::STOP_REMOVE
+        else
+          stop_child(found, Supervision::STOP_REMOVE, now)
+        end
+      else
+        dyn_remove(found)
+      end
+      reply(1, found.pid, "")
+    end
+
+    # A dynamic child leaves the tree; its id is free again.
+    def dyn_remove(s)
+      g = @groups[s.gi]
+      i = 0
+      while i < g.members.size
+        if g.members[i].idx == s.idx
+          g.members.delete_at(i)
+          break
+        end
+        i += 1
+      end
+      @specs.delete(s.idx)
+      @dyn_beats << s.beat if s.beat >= 0
+      @dyn_hubs << s.hub_slot if s.hub_slot >= 0
+      s.beat = -1
+      s.hub_slot = -1
+      Rusp.log("#{s.label} removed")
+      @dirty = true
     end
 
     # Past its restart intensity: the group's stopped children stay down
@@ -3205,6 +3357,9 @@ module Rusp
       lfd = @lfd
       kind = s.kind
       app = s.app
+      id = s.id
+      owner = s.owner
+      arg = s.arg
       beat = s.beat
       hub = s.hub_slot
       restarts = s.restarts
@@ -3212,6 +3367,7 @@ module Rusp
       SupervisionNative.rusp_sv_beat_reset($rusp_sv_base, beat) if beat >= 0
       pid = Process.fork do
         $rusp_hub_slot = hub # its own producer slot: Rusp.broadcast reaches the workers
+        $rusp_hub_base = 0 if hub < 0 # (none left: its broadcasts reach no one)
         $rusp_hub_fd = -1
         $rusp_telemetry = false # (telemetry has a slot per worker and the job runner only)
         $rusp_sv_beat = beat
@@ -3221,10 +3377,18 @@ module Rusp
         code = 0
         if kind == Supervision::CHECKPOINTER
           Rusp.run_checkpointer
+        elsif kind == Supervision::DYNAMIC
+          tp = Rusp::DYNAMIC_GROUPS[app]
+          begin
+            tp.block.call(SupervisedChild.new(id, beat, restarts, owner, arg))
+          rescue => e
+            Rusp.log_error(e, "supervised child #{owner}/#{id}")
+            code = 1
+          end
         else
           sp = Rusp::SUPERVISED[app]
           begin
-            sp.block.call(SupervisedChild.new(sp.name, beat, restarts))
+            sp.block.call(SupervisedChild.new(sp.name, beat, restarts, sp.group, ""))
           rescue => e
             Rusp.log_error(e, "supervised child #{sp.name}")
             code = 1
@@ -3334,7 +3498,7 @@ module Rusp
       live = 0
       @slot_pid.each { |p| live += 1 if p != 0 }
       if live > 0 || @web.failed || !slot_free?(0)
-        sleep 0.05
+        SupervisionNative.rusp_sv_sleep(@wake_r, 50)
       elsif Memory.rusp_fd_wait(@lfd, 50) == 1
         spawn(0)
         @grown_at = Native.rusp_now_ms

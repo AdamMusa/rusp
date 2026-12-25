@@ -9,6 +9,26 @@ class PagesController < ApplicationController
     render plain: "unreachable"
   end
 
+  # Dynamic children: /rooms/start?id=a&arg=x, /rooms/stop?id=a, /rooms/list, /rooms/has?id=a
+  def room_start
+    ref = Rusp.supervisor.start_child(:rooms, params[:id].to_s, arg: params[:arg].to_s)
+    render plain: "#{ref.pid} #{ref.created ? "created" : "existing"}"
+  rescue Rusp::SupervisionError => e
+    render plain: e.message, status: 409
+  end
+
+  def room_stop
+    render plain: Rusp.supervisor.stop_child(:rooms, params[:id].to_s) ? "stopped" : "none"
+  end
+
+  def room_list
+    render plain: Rusp.supervisor.children(:rooms).join(",")
+  end
+
+  def room_has
+    render plain: Rusp.supervisor.child?(:rooms, params[:id].to_s) ? "yes" : "no"
+  end
+
   def items
     render plain: Item.count.to_s
   end

@@ -14,6 +14,7 @@ handled by rules you can read, instead of being retried blindly forever.
 - [Restart intensity and failed groups](#restart-intensity-and-failed-groups)
 - [App children: `Rusp.supervise`](#app-children-ruspsupervise)
 - [Boot steps and the listener](#boot-steps-and-the-listener)
+- [Dynamic children: `Rusp.supervisor`](#dynamic-children-ruspsupervisor)
 - [Shutdown and reloads](#shutdown-and-reloads)
 - [What a crash affects](#what-a-crash-affects)
 - [Seeing it: `bin/<app> supervisor`, the dashboard, `/up`, telemetry](#seeing-it)
@@ -207,6 +208,50 @@ workers: until then connections are refused, not queued for an app that is
 half started. After a SIGHUP reload the socket is inherited and never
 closed: the previous workers keep serving while the new tree boots.
 
+## Dynamic children: `Rusp.supervisor`
+
+One supervised process per long-lived entity -- a tenant's queue
+consumer, a room's bot, a connection to a remote hub -- started and stopped
+by app code while the server runs:
+
+```ruby
+# config/initializers/consumers.rb: the group and its children's code
+Rusp.supervision_group :tenant_consumers, dynamic: true, max_children: 200,
+                       restart: :transient, shutdown: 15, heartbeat: 0 do |child|
+  consumer = Consumer.new(child.id, child.arg)     # child.id: the id it was started with
+  consumer.poll until child.stopping?
+end
+
+# anywhere in the app: a controller, a job, a channel, another child
+ref = Rusp.supervisor.start_child(:tenant_consumers, tenant.slug, arg: tenant.queue_url)
+ref.pid        # its process
+ref.created    # false: one with that id was running already, and this is it
+Rusp.supervisor.stop_child(:tenant_consumers, tenant.slug)   # => false when there was none
+Rusp.supervisor.child?(:tenant_consumers, tenant.slug)
+Rusp.supervisor.children(:tenant_consumers)                  # => ["acme", "globex"]
+```
+
+* Ids are unique per group: starting an id that is running answers the
+  running child.
+* The master does the fork: the asking process writes its request into
+  the shared mapping, wakes the master through a pipe and waits for the
+  answer (a few milliseconds; at most 10 s before
+  `Rusp::SupervisionError`).
+* The child's code is the group's block, declared at boot (a process
+  forked by the master cannot carry a closure from a worker's memory); it
+  gets the id and the `arg:` string.
+* `restart:` per start (default the group's: `:transient`, so a child that
+  returns is gone and its id free, and one that crashes is restarted); the
+  group's restart intensity and cool-down apply as to any group, and a
+  dynamic group is one-for-one.
+* `max_children:` (default 100) caps the group: one more start raises
+  `Rusp::SupervisionError` ("group tenant_consumers: max_children (200)
+  reached"); so does starting one in a failed group or while the server
+  stops.
+* On shutdown they stop with their group, in reverse order of starting.
+* Nothing exists until the first `start_child`: no process, no request
+  slot in use.
+
 ## Shutdown and reloads
 
 SIGTERM or SIGINT to the master stops the tree in reverse order, one step at
@@ -298,6 +343,12 @@ heartbeats, the shutdown order and timeouts.
   `bin/<app> --check` and its steps in staging first.
 * A boot step cannot leave state in memory for the workers (it runs in its
   own process); put what it prepares in the database, a file or a cache store.
+* Dynamic children are not carried across a SIGHUP reload: the new
+  program starts with its dynamic groups empty (the previous children
+  drain with the previous generation); start them again from app code
+  (a boot step or a child that reads which entities need one).
+* At most 16 dynamic children at a time have a slot in the broadcast hub;
+  `Rusp.broadcast` from the others reaches no WebSocket.
 * The tree lives in the master: if the master itself is killed, nothing
   restarts the children (they drain and exit); restarting the binary is the
   service manager's job.

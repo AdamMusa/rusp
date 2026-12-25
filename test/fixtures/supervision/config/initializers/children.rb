@@ -118,6 +118,15 @@ if SV_SET.include?("steps")
   end
 end
 
+if SV_SET.include?("dynamic")
+  # One process per room, started by id from requests (PagesController).
+  Rusp.supervision_group :rooms, dynamic: true, max_children: 2 do |child|
+    child.log("room #{child.id} up (#{child.arg})")
+    child.sleep_for(0.1) until child.stopping? || sv_flag?("done-#{child.id}")
+    child.log("room #{child.id} done")
+  end
+end
+
 # A real segmentation fault (a NULL read), for the tests that crash a
 # process the way a native bug does. (A SIGSEGV sent with kill(2) is not
 # one: Spinel's fault handler treats a signal that is no fault as nothing.)
