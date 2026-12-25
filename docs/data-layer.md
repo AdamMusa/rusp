@@ -167,8 +167,9 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   `time_zone '+00:00'` and utf8mb4, so identifiers are double-quoted and
   strings single-quoted on all three databases.
 * **Record loading is the SQLite loop.** An adapter runs the statement,
-  buffers the rows (one String per value, with a type per value) in the
-  same `Rusp::SQLite::Statement` class the ORM reads SQLite rows from, and
+  parses the rows in C into the statement's result store (the values'
+  bytes in one buffer, integers and doubles decoded, a type per value) in
+  the same `Rusp::SQLite::Statement` class the ORM reads SQLite rows from, and
   the generated row fill reads them through the same `step`/`value` calls.
   The adapter is chosen with a plain `case` on `Rusp::DB.kind` once per
   statement, never per row; on SQLite each column read costs one test of a
@@ -186,12 +187,30 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   (reads come back from a C-side buffer as binary Strings), so they run
   under Spinel's interpreter as well as compiled; SCRAM's PBKDF2 then runs
   in Ruby (once per connection).
-* **Blocking I/O.** A query blocks its worker until the server answers,
-  as a SQLite call does today (each worker is one single-threaded event
-  loop, one per core). Slow queries hold up the other requests of that
-  worker; run long reports in jobs. TLS to the database is not
-  implemented (use a Unix socket, a private network or a tunnel);
-  `sslmode=require` is refused rather than silently ignored.
+* **Parked requests, pipelined queries.** Each request runs on a stack of its own (a fiber-backed generator)
+  (`lib/rusp/server/park.rb`); where a query would wait for the server,
+  the request is set aside and its worker serves its other connections.
+  Outside a transaction, a prepared SELECT/INSERT/UPDATE/DELETE goes into
+  the connection's pipeline at once, behind the queries other parked
+  requests have in flight (PostgreSQL: Bind/Execute/Sync, which the
+  protocol allows any number of, each answered by its own
+  ReadyForQuery; MySQL: `COM_STMT_EXECUTE`, which the server reads only
+  after it has answered the previous command, so the answers come back in
+  order). The event loop watches the socket, the C row parsers take what
+  has arrived, and each request is woken as its answer completes, in the
+  order sent. A transaction first waits (parked) for the pipeline to
+  empty and then runs alone; preparing a statement, `exec`, DDL and the
+  catalog queries drain it first. Parking is on by default with
+  PostgreSQL (`RUSP_DB_PARK=0` turns it off) and opt-in with MySQL
+  (`RUSP_DB_PARK=1`: with many workers its parked path cost more CPU than
+  it saved, docs/performance-data.md; `RUSP_DB_POOL=n` gives a worker n
+  connections for parked reads),
+  `RUSP_PG_PIPELINE` / `RUSP_MYSQL_PIPELINE` cap the queries in flight
+  (32 / 8). A query that is slow on the server still holds up the queries
+  queued behind it on the same connection (the server runs them in
+  order), but no longer the worker's requests that do not wait on it. TLS
+  to the database is not implemented (use a Unix socket, a private network
+  or a tunnel); `sslmode=require` is refused rather than silently ignored.
 
 ### What differs per database
 

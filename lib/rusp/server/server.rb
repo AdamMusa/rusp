@@ -146,11 +146,15 @@ module Rusp
     # A response body still being produced (lib/rusp/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Rusp::BodyStream?
+    # A request of this connection is parked (lib/rusp/server/park.rb):
+    # what arrives waits behind it.
+    attr_accessor :parked #: bool
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
     KIND_HUB = 2
     KIND_INBOX = 3 # descriptors passed from other workers (Rusp::Elastic)
+    KIND_PARK = 4 # a database socket parked requests wait on (park.rb)
     NO_INPUT = "".freeze # inbuf with nothing pending: shared, never written to
     # out with nothing pending: shared, never written to. Responses are
     # built in the loop's one output buffer (EventLoop#process); only what a
@@ -176,6 +180,7 @@ module Rusp
       @q = nil
       @qbytes = 0
       @stream = nil
+      @parked = false
     end
   end
 
@@ -450,6 +455,18 @@ module Rusp
       # A forked worker under a niced parent: back to the parent's priority
       # (see Native.rusp_restore_priority).
       Native.rusp_restore_priority if @master > 1 && !Native::INTERPRETED
+      # Parked requests (park.rb): one loop per process only.
+      @park_runq = ParkedRequest.list # woken, resumed in this order
+      @park_runq_spare = ParkedRequest.list
+      @park_timers = ParkedRequest.list # sleeping, in the order they were set
+      @park_timers_spare = ParkedRequest.list
+      @park_n = 0 # parked requests not yet answered
+      @park_waited = 0 # us waited for events with requests parked (busy for el_tick)
+      @wait_ms = 100 # how long the poller may sleep
+      @park_sc_pool = [+""] # scratch buffers of parked requests, reused
+      @park_sc_pool.pop
+      @park_sc_last = nil
+      $rusp_park_on = id == 0 && config.threads <= 1 && Rusp.park_requests?
       $rusp_loop = self if id == 0
     end
 
@@ -518,8 +535,17 @@ module Rusp
             gc_asked = true
             next
           end
+        elsif @park_n > 0
+          # Waiting with requests parked on the database is this loop's
+          # work, as a blocking read would be: it does not count as idle
+          # for the elastic controller (el_tick), or a loop serving parked
+          # requests would look unloaded and the active workers -- with them
+          # the database connections in use -- would stay few.
+          w0 = Native.rusp_waited_us
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
+          @park_waited += Native.rusp_waited_us - w0
         else
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, 100)
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
         end
         gc_asked = false
         now = Native.rusp_now_ms
@@ -565,9 +591,14 @@ module Rusp
         end
         $rusp_in_pass = false
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
+        # (after the pass's COMMIT: a parked write that runs again opens its
+        # own transaction, outside the batch)
+        park_pass(now) if @park_n > 0
         uncork unless @corked.empty?
         bp_update(now) if RUSP_WEBSOCKETS && (@bp_local || !@ws_waiting.empty? || !@bp_conns.empty?)
-        return if !@accepting && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
+        # (a draining loop waits for its parked requests too, but not past
+        # the drain deadline)
+        return if !@accepting && ((@park_n == 0 && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)) || now >= @drain_deadline)
       end
     end
 
@@ -615,8 +646,12 @@ module Rusp
 
     #: (Rusp::Connection, Integer) -> void
     def readable(c, now)
-      if c.kind == Connection::KIND_INBOX
-        el_receive(now) # datagrams carrying descriptors: not a plain read
+      if c.kind >= Connection::KIND_INBOX
+        if c.kind == Connection::KIND_INBOX
+          el_receive(now) # datagrams carrying descriptors: not a plain read
+        else
+          park_fd_event(c) # a database socket parked requests wait on
+        end
         return
       end
       if Native::INTERPRETED
@@ -663,7 +698,7 @@ module Rusp
       # over 1,024 pipelining connections -- and every request waited
       # behind it.
       c.paused = true if c.write_wait && c.kind == Connection::KIND_HTTP
-      if c.paused || c.closing
+      if c.paused || c.closing || c.parked
         # Output is backed up: hold the bytes (bounded) until it drains.
         if data.bytesize > @cfg.max_body_bytes + @cfg.max_header_bytes
           close(c)
@@ -724,13 +759,25 @@ module Rusp
           off = len
           break
         end
-        $rusp_defer_broadcasts = RUSP_WEBSOCKETS
-        begin
-          response = @app.call(req)
-        ensure
-          $rusp_defer_broadcasts = false
-        end
         keep = req.keep_alive && !draining
+        if $rusp_park_on
+          # (the request's own stack and everything else of parking live in park.rb)
+          response = park_call(c, req, keep)
+          if response.nil?
+            # Parked: what came before it is answered now, what follows
+            # waits behind it (park_finish).
+            c.inbuf = off >= len ? Connection::NO_INPUT : data.byteslice(off, len - off).to_s
+            flush(c)
+            return
+          end
+        else
+          $rusp_defer_broadcasts = RUSP_WEBSOCKETS
+          begin
+            response = @app.call(req)
+          ensure
+            $rusp_defer_broadcasts = false
+          end
+        end
         st = response.stream
         unless st.nil?
           # A streamed body: the head now, the body as the stream makes it;
@@ -880,7 +927,7 @@ module Rusp
       end
       if c.closing
         close(c)
-      elsif c.paused
+      elsif c.paused && !c.parked
         st = c.stream
         if st.nil?
           c.paused = false
@@ -1255,6 +1302,7 @@ module Rusp
         return c.write_wait && (idle > @cfg.write_timeout_ms || ws_queued(c) > WS_MAX_QUEUE)
       end
       return idle > @cfg.write_timeout_ms if c.write_wait
+      return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
       return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
       # idle too long, or a head still incomplete long after it began
@@ -2029,7 +2077,7 @@ module Rusp
       # Load: the share of the wall clock not spent waiting for events
       # (permille). Unlike CPU time it counts time this loop was ready to
       # run but had no core -- on a busy machine that is still a full loop.
-      waited = Native.rusp_waited_us
+      waited = Native.rusp_waited_us - @park_waited # (parked waits are work: serve_forever)
       dt = now - @wall_last
       load = dt > 0 && @wall_last > 0 ? 1000 - (waited - @cpu_last) / dt : 0
       load = 0 if load < 0
@@ -2092,7 +2140,7 @@ module Rusp
       idle = ConnList.new
       @conns.each_value do |c|
         if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
-           !c.closing && !c.paused && !c.write_wait && idle.size < count
+           !c.closing && !c.paused && !c.parked && !c.write_wait && idle.size < count
           idle.push(c)
         end
       end
@@ -3018,3 +3066,5 @@ module Rusp
     end
   end
 end
+
+require_relative "park"

@@ -94,6 +94,16 @@ class FrameworkRulesTest < Minitest::Test
                 "instance_eval with a string or computed receiver"
   end
 
+  # Any Fiber.new in a program makes Spinel copy every String argument of
+  # every FFI call, program-wide (it cannot tell when Ruby may run while a
+  # method holds a buffer): hello's /json went from 4.1 to 10.3
+  # allocations per request. A stack of its own is a fiber-backed
+  # Enumerator run by `next` (lib/rusp/server/park.rb, streaming.rb).
+  def test_no_fiber_new_in_lib
+    assert_none FrameworkSource.offenders(/\bFiber\.new\b/),
+                "Fiber.new (use an Enumerator generator: lib/rusp/server/park.rb)"
+  end
+
   def test_no_to_sym_in_lib
     assert_none FrameworkSource.offenders(/\.to_sym\b|\.intern\b/),
                 "String#to_sym/intern at run time (generate a name -> Symbol table in `rusp build`)"
