@@ -623,7 +623,7 @@ module Rusp
 
     def self.decrypt_value(klass, n, v)
       return v unless v.is_a?(String) && v.start_with?("rusp1:")
-      parts = v[7..].to_s.split(".")
+      parts = v[6..].to_s.split(".")
       return v unless parts.size == 2
       iv = Base64.urlsafe_decode64(parts[0].to_s).b
       sealed = Base64.urlsafe_decode64(parts[1].to_s).b
