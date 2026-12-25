@@ -170,9 +170,11 @@ module Facet
     end
 
     # A presigned PUT for a direct upload: the signature covers the content
-    # type and the SHA-256 checksum header, so S3 takes only those bytes.
-    #: (String, Integer, String, String) -> String
-    def self.presigned_put_url(key, expires_in, content_type, checksum_b64, now: nil)
+    # type, the length and the SHA-256 checksum header, so S3 takes only
+    # those bytes (without the length, a client could declare 1 byte, within
+    # max_size, and PUT 5 GB whose checksum it sent).
+    #: (String, Integer, String, String, Integer) -> String
+    def self.presigned_put_url(key, expires_in, content_type, checksum_b64, byte_size, now: nil)
       loc = S3.locate(key)
       t = now.nil? ? Time.now : now
       amzdate = S3.amz_date(t)
@@ -183,9 +185,10 @@ module Facet
       q["X-Amz-Credential"] = S3.access_key + "/" + scope
       q["X-Amz-Date"] = amzdate
       q["X-Amz-Expires"] = [[expires_in.to_i, 1].max, 604_800].min.to_s
-      q["X-Amz-SignedHeaders"] = "content-type;host;x-amz-checksum-sha256"
+      q["X-Amz-SignedHeaders"] = "content-length;content-type;host;x-amz-checksum-sha256"
       query = q.keys.sort.map { |k| S3.uri_encode(k, true) + "=" + S3.uri_encode(q[k].to_s, true) }.join("&")
       h = Params.table
+      h["content-length"] = byte_size.to_s
       h["content-type"] = content_type
       h["host"] = loc[1]
       h["x-amz-checksum-sha256"] = checksum_b64
@@ -265,8 +268,8 @@ module Facet
       S3.delete(key)
     end
 
-    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
-      S3.presigned_put_url(key, expires_in, content_type, checksum_b64)
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64, byte_size)
+      S3.presigned_put_url(key, expires_in, content_type, checksum_b64, byte_size)
     end
 
     def self.remote_url(key, expires_in, disposition, content_type)

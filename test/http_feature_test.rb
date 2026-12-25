@@ -145,10 +145,11 @@ module FakeS3
   def self.presigned_put_ok?(path, query, headers)
     q = URI.decode_www_form(query).to_h
     sig = q.delete("X-Amz-Signature")
-    return false if sig.nil? || q["X-Amz-SignedHeaders"] != "content-type;host;x-amz-checksum-sha256"
+    # (the length is signed too: S3 then refuses a body of any other size)
+    return false if sig.nil? || q["X-Amz-SignedHeaders"] != "content-length;content-type;host;x-amz-checksum-sha256"
     canon_q = q.keys.sort.map { |k| "#{enc(k)}=#{enc(q[k])}" }.join("&")
-    ch = %w[content-type host x-amz-checksum-sha256].map { |n| "#{n}:#{headers[n]}\n" }.join
-    creq = "PUT\n#{path}\n#{canon_q}\n#{ch}\ncontent-type;host;x-amz-checksum-sha256\nUNSIGNED-PAYLOAD"
+    ch = %w[content-length content-type host x-amz-checksum-sha256].map { |n| "#{n}:#{headers[n]}\n" }.join
+    creq = "PUT\n#{path}\n#{canon_q}\n#{ch}\ncontent-length;content-type;host;x-amz-checksum-sha256\nUNSIGNED-PAYLOAD"
     date = q["X-Amz-Date"][0, 8]
     sts = "AWS4-HMAC-SHA256\n#{q["X-Amz-Date"]}\n#{date}/us-east-1/s3/aws4_request\n#{Digest::SHA256.hexdigest(creq)}"
     signature(date, sts) == sig
@@ -469,13 +470,13 @@ class HttpFeatureTest < Minitest::Test
 
   # Direct uploads: blob first (CSRF-protected), bytes straight to storage,
   # then the form with the signed blob id.
-  def direct_upload(c, bytes, filename, ctype, port = PORT)
+  def direct_upload(c, bytes, filename, ctype, port = PORT, byte_size: bytes.bytesize)
     tok = c.get("/users/new").body[/<meta name="csrf-token" content="([^"]+)"/, 1]
     r = Net::HTTP::Post.new("/facet/storage/direct_uploads")
     r["Content-Type"] = "application/json"
     r["Accept"] = "application/json"
     r["X-CSRF-Token"] = tok.to_s
-    r.body = JSON.generate(blob: { filename: filename, content_type: ctype, byte_size: bytes.bytesize,
+    r.body = JSON.generate(blob: { filename: filename, content_type: ctype, byte_size: byte_size,
                                    checksum: Digest::SHA256.hexdigest(bytes) })
     c.req(r)
   end
@@ -486,7 +487,8 @@ class HttpFeatureTest < Minitest::Test
     r = direct_upload(c, bytes, "direct.png", "image/png")
     assert_equal "201", r.code, r.body
     blob = JSON.parse(r.body)
-    assert_equal Digest::SHA256.hexdigest(bytes), blob["key"]
+    assert_match(/\A\h{64}\z/, blob["key"])
+    refute_equal Digest::SHA256.hexdigest(bytes), blob["key"], "a random key: not the digest"
     assert_match(/\A\d+--\h{32}\z/, blob["signed_id"])
     up = blob["direct_upload"]
     assert_equal "PUT", up["method"]
@@ -514,6 +516,32 @@ class HttpFeatureTest < Minitest::Test
     c.post("/users", { "authenticity_token" => c.token, "user[name]" => "forged", "user[email]" => "forged#{rand(99_999)}@example.com",
                        "user[password]" => "pw", "user[avatar]" => "#{blob["id"]}--#{"0" * 32}" }, "Accept" => "application/json")
     assert_equal "404", c.last.code
+  end
+
+  # Knowing a stored file's SHA-256 (the S3 key of every presigned
+  # download used to be it) must not give its bytes: a direct-upload blob
+  # created with that checksum serves only what its creator PUT.
+  def test_direct_upload_checksum_of_another_file_does_not_claim_it
+    secret = "a private file of someone else #{rand(1 << 30)}"
+    owner = Client.new
+    r = direct_upload(owner, secret, "private.txt", "text/plain")
+    assert_equal "201", r.code, r.body
+    up = JSON.parse(r.body)
+    q = Net::HTTP::Put.new(up["direct_upload"]["url"])
+    q["Content-Type"] = "text/plain"
+    q.body = secret
+    assert_equal "204", Net::HTTP.start("127.0.0.1", PORT) { |h| h.request(q) }.code
+    # the attacker sends the same checksum and never uploads the bytes
+    c = Client.new
+    r = direct_upload(c, secret, "mine.txt", "text/plain")
+    assert_equal "201", r.code, r.body
+    blob = JSON.parse(r.body)
+    refute_equal up["key"], blob["key"]
+    c.post("/users", { "authenticity_token" => c.token, "user[name]" => "claim", "user[email]" => "claim#{rand(99_999)}@example.com",
+                       "user[password]" => "pw-claim", "user[avatar]" => blob["signed_id"] }, "Accept" => "application/json")
+    assert_equal "201", c.last.code, c.last.body
+    got = Client.new.get(JSON.parse(c.last.body)["avatar"])
+    refute_equal secret, got.body.to_s.b, "the attacker's blob served the owner's bytes"
   end
 
   def test_direct_upload_needs_csrf_and_sane_fields
@@ -546,6 +574,14 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "400", send.call(bytes.reverse, up["headers"]).code, "the checksum is checked"
     assert_equal "200", send.call(bytes, up["headers"]).code
     assert_equal bytes, FakeS3::OBJECTS["facet-test/app/#{Digest::SHA256.hexdigest(bytes)}"] || FakeS3::OBJECTS.values.find { |v| v == bytes }
+    # the length is signed: a client that declares 5 bytes (within
+    # max_size) cannot PUT more, even with the checksum of what it sends
+    big = "y" * 50_000
+    r = direct_upload(c, big, "big.txt", "text/plain", byte_size: 5)
+    assert_equal "201", r.code, r.body
+    up = JSON.parse(r.body)["direct_upload"]
+    u = URI(up["url"])
+    assert_equal "403", send.call(big, up["headers"]).code, "a body larger than the declared byte_size"
   end
 
   def test_multipart_upload_attaches_files

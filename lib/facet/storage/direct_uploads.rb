@@ -14,12 +14,19 @@
 # 1. The script asks POST /facet/storage/direct_uploads (CSRF-protected,
 #    as any form post) for a blob: filename, content type, byte size and
 #    the SHA-256 of the bytes (computed in the browser). Facet records the
-#    blob (its key is that digest: blobs are content-addressed) and answers
-#    with its signed id and where to PUT the bytes.
+#    blob under a random key of its own (the digest goes in its checksum
+#    column) and answers with its signed id and where to PUT the bytes.
 # 2. The browser PUTs the file there: a presigned S3 URL whose signature
-#    covers the content type and the SHA-256 checksum (S3 refuses other
-#    bytes), or, on the disk service, /facet/storage/direct/<signed token>,
-#    which checks the size and the digest before it keeps anything.
+#    covers the content type, the length and the SHA-256 checksum (S3
+#    refuses other bytes), or, on the disk service,
+#    /facet/storage/direct/<signed token>, which checks the size and the
+#    digest before it keeps anything.
+#
+# (Not content-addressed, unlike uploads through the app: with the digest
+# as the key, anyone who knew a stored file's SHA-256 -- it is in the S3
+# key of every presigned download -- could create a blob for it without
+# the bytes, attach it and read the file for good, and keep it alive past
+# the owner's purge. A blob's bytes are only ever ones its creator sent.)
 # 3. The form is submitted with the signed id in place of the file.
 #
 # Upload tokens expire after 10 minutes. A blob nobody attaches stays
@@ -39,11 +46,12 @@ module Facet
       fname = UploadedFile.sanitize_filename(filename.empty? ? "file" : filename)
       ct = content_type.empty? ? Facet.mime_type(fname) : content_type
       raise BadRequest, "content_type: one line" unless Response.value_ok?(ct)
-      key = checksum.downcase
+      digest = checksum.downcase
+      key = SecureRandom.hex(32)
       now = Storage.now_s
       id = DB.synchronize do
         DB.execute("INSERT INTO storage_blobs (key, filename, content_type, byte_size, checksum, created_at) " \
-                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, key, now])
+                   "VALUES (?, ?, ?, ?, ?, ?)", [key, fname, ct, byte_size, digest, now])
         DB.last_insert_row_id
       end
       blob = Blob.new(id.to_i, key, fname, ct, byte_size, now)
@@ -51,9 +59,9 @@ module Facet
       headers = Params.table
       headers["Content-Type"] = ct
       if Storage.remote?
-        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(key))
+        b64 = Base64.strict_encode64(DirectUploads.hex_to_bytes(digest))
         headers["x-amz-checksum-sha256"] = b64
-        url = Storage.remote_put_url(key, TTL, ct, b64)
+        url = Storage.remote_put_url(key, TTL, ct, b64, byte_size)
       else
         exp = Time.now.to_i + TTL
         payload = "#{blob.id}|#{exp}"
@@ -96,7 +104,9 @@ module Facet
       return DirectUploads.fail(r, 404, "Not Found") if blob.nil?
       body = request.body
       return DirectUploads.fail(r, 422, "The body is not #{blob.byte_size} bytes") if body.bytesize != blob.byte_size
-      return DirectUploads.fail(r, 422, "The body does not match the checksum") if Digest::SHA256.hexdigest(body) != blob.key
+      rows = DB.execute("SELECT checksum FROM storage_blobs WHERE id = ?", [blob.id])
+      want = rows.empty? ? "" : rows[0]["checksum"].to_s
+      return DirectUploads.fail(r, 422, "The body does not match the checksum") if want.empty? || Digest::SHA256.hexdigest(body) != want
       path = Storage.path_for(blob.key)
       Storage.write_file(path, body.b) unless File.exist?(path)
       r.status = 204

@@ -139,8 +139,8 @@ module Facet
     end
 
     # A presigned PUT for a direct upload (facet/storage/s3 redefines it).
-    #: (String, Integer, String, String) -> String
-    def self.remote_put_url(key, expires_in, content_type, checksum_b64)
+    #: (String, Integer, String, String, Integer) -> String
+    def self.remote_put_url(key, expires_in, content_type, checksum_b64, byte_size)
       raise Error, "no remote storage service"
     end
 
