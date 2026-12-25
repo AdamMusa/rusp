@@ -2554,13 +2554,13 @@ module Rusp
       persisted? && !i.nil? ? t + "/" + i.to_s : t + "/new"
     end
 
-    # updated_at as "%Y%m%d%H%M%S%6N" (nil without updated_at).
+    # updated_at as "%Y%m%d%H%M%S%6N" (nil without updated_at): the stored
+    # fraction is kept (a value stored to the second reads as .000000).
     def cache_version
       u = read_attribute("updated_at")
       return nil if u.nil?
       digits = u.to_s.gsub(/[^0-9]/, "")
-      digits = digits[0, 14].to_s if digits.length > 14
-      digits + "000000"
+      digits.length >= 20 ? digits[0, 20].to_s : digits + "0" * (20 - digits.length)
     end
 
     def cache_key_with_version
@@ -3367,8 +3367,11 @@ module Rusp
       k
     end
 
+    # The automatic timestamps (created_at, updated_at, touch), UTC, to the
+    # microsecond: two saves within one second still give the record two
+    # cache versions (fragment keys, ETags).
     def self.now
-      Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
+      Time.now.utc.strftime("%Y-%m-%d %H:%M:%S.%6N")
     end
 
     def self.to_db(v)

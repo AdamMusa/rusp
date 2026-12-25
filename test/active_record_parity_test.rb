@@ -246,6 +246,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal ["12abc", "12abc"], r["before_type_cast"]
     assert r["cache_key"]
     assert r["cache_version"], "cache_version is updated_at with microseconds"
+    assert_equal [true, true, true], r["versions_within_a_second"], "saves within one second give distinct cache versions (stored, not only in memory)"
     assert r["cache_key_with_version"]
     assert_nil r["to_param"][1]
     assert_nil r["to_key"][1]

@@ -224,6 +224,13 @@ module ParityChecks
     p = post(a, "api #{u}", views: 3)
     other = Post.find(p.id)
     p.title = "changed #{u}"
+    # two saves in the same second: each moves cache_version, as stored
+    again = Post.find(p.id)
+    v1 = again.cache_version.to_s
+    again.update!(views: 4)
+    v2 = again.cache_version.to_s
+    again.update!(views: 5)
+    versions = [v1 != v2, v2 != again.cache_version.to_s, Post.find(p.id).cache_version.to_s == again.cache_version.to_s]
     {
       "attributes" => p.attributes.key?("title"), "slice" => p.slice(:id, :views), "values_at" => p.values_at(:views, :status),
       "has_attribute" => [p.has_attribute?(:title), p.has_attribute?(:nope)],
@@ -231,6 +238,7 @@ module ParityChecks
       "before_type_cast" => (p.views = "12abc"; [p.views_before_type_cast, p.read_attribute_before_type_cast(:views)]),
       "cache_key" => other.cache_key == "posts/#{p.id}",
       "cache_version" => other.cache_version.to_s.length == 20,
+      "versions_within_a_second" => versions,
       "cache_key_with_version" => other.cache_key_with_version.start_with?("posts/#{p.id}-"),
       "to_param" => [other.to_param, Post.new.to_param], "to_key" => [other.to_key, Post.new.to_key],
       "equal" => other == Post.find(p.id), "eql_hash" => [other].include?(Post.find(p.id)) && other.hash == Post.find(p.id).hash,
