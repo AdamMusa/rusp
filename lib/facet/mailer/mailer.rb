@@ -357,12 +357,13 @@ module Facet
         File.write("tmp/mails/#{Time.now.to_i}-#{SecureRandom.hex(4)}.eml", msg.to_rfc822)
       when "smtp"
         smtp(msg)
-      when "log", ""
-        Facet.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
       else
         m = DELIVERY_METHODS[mode]
-        raise Error, "mail delivery #{mode} is not compiled in (name it with Facet.mail_delivery :#{mode} in config/app.rb)" if m.nil?
-        m.deliver(msg) # an integration's (lib/facet/integrations/mail_*)
+        if m.nil? # "log", and (as always) any name nothing provides
+          Facet.log("mail to=#{msg.to} subject=#{msg.subject.inspect}\n#{msg.body}")
+        else
+          m.deliver(msg) # an integration's (lib/facet/integrations/mail_*)
+        end
       end
       Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
     end
