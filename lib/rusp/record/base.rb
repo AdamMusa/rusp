@@ -521,7 +521,7 @@ module Rusp
     end
 
     # A database file on disk (not :memory: or a URI), opened for writing:
-    # group commit applies to it (RUSP_WRITE_BATCH=0 turns it off in the loop).
+    # group commit can apply to it (RUSP_WRITE_BATCH=1, in the loop).
     def self.batchable?
       p = DB.path
       !(p.empty? || p.start_with?(":") || p.start_with?("file:") || readonly?)
@@ -538,7 +538,12 @@ module Rusp
       batchable? && ENV["RUSP_WRITE_QUEUE"] == "1"
     end
 
-    # ---- group commit (on by default; RUSP_WRITE_BATCH=0 turns it off) --
+    # ---- group commit (opt-in: RUSP_WRITE_BATCH=1) ----------------------
+    # Off by default: on a busy machine a batch, which holds SQLite's write
+    # lock to the end of the pass, left the lock idle between batches while
+    # the other workers slept in the busy handler -- a write-heavy posting
+    # benchmark at load 160-200 ran 685-831 req/s with it against
+    # 1,074-1,235 without (docs/performance-data.md).
     # The transactions an event loop runs in one pass over its ready
     # connections share one SQLite transaction: the first takes the writers'
     # lock and BEGINs, each runs in a savepoint of it (a failure undoes only
