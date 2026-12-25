@@ -21,8 +21,17 @@
 # timers wake in the order they were set, so no request is overtaken
 # forever. The connection of a parked request holds what arrives
 # (pipelined requests are answered after it, in order) and is never
-# handed to another worker. Request-scoped globals (the locale, deferred
-# broadcasts) are kept across the wait.
+# handed to another worker, nor closed as idle by the sweep; a draining
+# loop waits for its parked requests up to the drain deadline. Time spent
+# waiting for events with requests parked counts as the loop's work for
+# the elastic controller, as a blocking read did. Request-scoped state
+# (the locale, deferred broadcasts, telemetry's trace, connected_to's
+# routing) is kept across the wait.
+#
+# A SQLite write is parked the other way (EventLoop#park_try): the request
+# runs to the end, and if its first write met another worker's lock it
+# unwinds with nothing written (Rusp::WriteBusy, App::PARKED) and is run
+# again on the same timer list.
 #
 # Everything here lives outside EventLoop#process: process makes one
 # test of $rusp_park_on, and a loop that never parks (hello, a SQLite

@@ -419,6 +419,7 @@ module Rusp
       @park_timers = ParkedRequest.list # sleeping, in the order they were set
       @park_timers_spare = ParkedRequest.list
       @park_n = 0 # parked requests not yet answered
+      @park_waited = 0 # us waited for events with requests parked (busy for el_tick)
       @wait_ms = 100 # how long the poller may sleep
       @park_sc_pool = [+""] # scratch buffers of parked requests, reused
       @park_sc_pool.pop
@@ -492,6 +493,15 @@ module Rusp
             gc_asked = true
             next
           end
+        elsif @park_n > 0
+          # Waiting with requests parked on the database is this loop's
+          # work, as a blocking read would be: it does not count as idle
+          # for the elastic controller (el_tick), or a loop serving parked
+          # requests would look unloaded and the active workers -- with them
+          # the database connections in use -- would stay few.
+          w0 = Native.rusp_waited_us
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
+          @park_waited += Native.rusp_waited_us - w0
         else
           n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
         end
@@ -542,7 +552,9 @@ module Rusp
         # own transaction, outside the batch)
         park_pass(now) if @park_n > 0
         uncork unless @corked.empty?
-        return if !@accepting && @park_n == 0 && (@conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) || now >= @drain_deadline)
+        # (a draining loop waits for its parked requests too, but not past
+        # the drain deadline)
+        return if !@accepting && ((@park_n == 0 && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)) || now >= @drain_deadline)
       end
     end
 
@@ -1200,6 +1212,7 @@ module Rusp
         return c.write_wait && (idle > @cfg.write_timeout_ms || c.out.bytesize > WS_MAX_QUEUE)
       end
       return idle > @cfg.write_timeout_ms if c.write_wait
+      return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
       return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
       # idle too long, or a head still incomplete long after it began
@@ -1752,7 +1765,7 @@ module Rusp
       # Load: the share of the wall clock not spent waiting for events
       # (permille). Unlike CPU time it counts time this loop was ready to
       # run but had no core -- on a busy machine that is still a full loop.
-      waited = Native.rusp_waited_us
+      waited = Native.rusp_waited_us - @park_waited # (parked waits are work: serve_forever)
       dt = now - @wall_last
       load = dt > 0 && @wall_last > 0 ? 1000 - (waited - @cpu_last) / dt : 0
       load = 0 if load < 0
