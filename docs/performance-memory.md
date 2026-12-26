@@ -693,6 +693,83 @@ compiled-in version is applied saves no more than that, so it was not
 committed. The cost is the open itself: journal mode, synchronous, foreign
 keys, and the first read of the schema.
 
+### 14. Round 6: on-demand by default, an idle server that does not wake, a smaller binary
+
+**The default pool is on demand** (`RUSP_WORKERS` and `RUSP_MIN_WORKERS`
+unset; `RUSP_MIN_WORKERS=-1` keeps the eager pool):
+
+* Boot forks worker 0 alone.
+* A burst (the running workers hold 16 open connections or more:
+  `Supervisor#on_demand_burst`) forks every other worker at once. The
+  worker that leaves its idle wait to accept writes to the master's wake
+  pipe, so there is no sleep on that path.
+* The extras stop after `RUSP_WORKER_IDLE_S` (5 s) of quiet, and worker 0
+  after `RUSP_WORKER0_IDLE_S` (5 s). The next connection forks worker 0,
+  which serves it.
+* The supervisor follows the elastic controller's target only while an
+  acceptor is loaded (200 permille or more). Following it while quiet
+  forked the extras again as soon as they had stopped.
+
+**An idle server does not wake:**
+
+* A loop with no connection, on the listener, and with nothing done since
+  its last wake-up blocks until a connection comes or its next decision is
+  due: the quiet spell's retire, or the release steps after a burst. It
+  blocks 5 s at most, so a loop whose master was killed still drains.
+* The elastic board marks such a loop idle, so its silent heartbeat does
+  not count as stuck. A busy loop beats every 100 ms as before, and the
+  stall kill (CPU used without a loop pass) is unchanged.
+* While every worker is idle, the master sleeps until a child exits, a
+  worker wakes or a request comes. With no worker, a connection on the
+  listener wakes it. It wakes on the clock only for scheduled work: 50 ms
+  for a restart backoff or the web group's cool-down, 1 s while other
+  children run, and 5 s when it checkpoints a WAL.
+* With telemetry, or broadcasts polled from the database, an idle loop
+  still ticks once a second.
+
+**Measured with the scoreboard's method** (`bench/run.rb`: start, one
+request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64
+connections, footprint 15 s after), hello, under bench/lock.sh:
+
+| | startup | idle | idle CPU | 15 s after the load |
+|---|--:|--:|--:|--:|
+| Rusp, eager pool (6c98562) | 11.7-29 ms | 9 processes, 18.1-18.9 MB | 0-0.4% | 9 processes, 18.9-22.3 MB |
+| Rusp, round 6 | 5.9-22.3 ms | 2 processes, 4.36-4.45 MB | 0.000% | the master alone, 2.59-2.66 MB |
+| Rust | 4.8-13 ms | 2.70-2.84 MB | 0.000% | 4.1-4.5 MB |
+| Go | 7.0-27.5 ms | 3.9-4.2 MB | 0.000% | 6.5-6.8 MB |
+| C | 4.2-13.6 ms | 1.45-1.53 MB | 0.000% | 2.5-2.6 MB |
+
+Startup times are wall-clock at load averages from 7 to 540 (Rust once took
+159 ms at 470, left out). At a load average of 7: Rusp 5.9 ms, Rust 4.8-6.9,
+Go 7.0-7.8, C 4.2-4.4.
+
+Instructions retired (start, one request, stop; median of 5; independent of
+load): Rusp 23.4-25.9 M, Rust 24.6-26.0 M, C 15.8-17.3 M, Go 36.6-37.4 M.
+The eager pool used 48.9 M, because it forks 8 workers at boot.
+
+**Binary size** (bytes; "before" is the split compile, one binary, every
+framework part in):
+
+| app | before | one C unit (`rusp build`) | read-only: migrations in `-tasks` | unused layers left out | total |
+|---|--:|--:|--:|--:|--:|
+| hello | 2,575,784 | 2,525,584 | | 2,393,240 | -7.1% |
+| page | 7,225,688 | 6,992,952 | 6,596,344 | 6,530,136 | -9.6% |
+| CRUD | 7,242,216 | 7,009,432 | | 6,926,712 | -4.4% |
+
+* **One C unit.** `rusp build` passes `--jobs=1`. Development, test and
+  `rusp server` builds stay parallel. `RUSP_BUILD_JOBS=N` splits a release
+  build.
+* **Read-only apps.** An app with `Rusp::DB.readonly = true` is two
+  binaries. `bin/<app> db:...` execs `bin/<app>-tasks`, and the tasks binary
+  is compiled in parallel parts.
+* **Unused layers.** Templates, cookies/session/flash/CSRF, and multipart
+  uploads are left out of an app with no use of them (`RUSP_TEMPLATES`,
+  `RUSP_SESSIONS`, `RUSP_UPLOADS`; `=1` forces one in). `rusp build
+  --report` lists what detection left out.
+* **The reload in C.** The SIGHUP reload's check and exec are C
+  (`rusp_sv_reexec_check`, `rusp_sv_reexec`): hello goes from 2,393,240 to
+  2,376,520 bytes.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
