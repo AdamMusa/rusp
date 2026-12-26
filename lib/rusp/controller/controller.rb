@@ -963,7 +963,8 @@ module Rusp
         end
       end
       expected = session["_csrf_token"].to_s
-      given = (params["authenticity_token"] || request["x-csrf-token"]).to_s
+      # X-XSRF-TOKEN: what Inertia's and axios' clients send from the XSRF-TOKEN cookie
+      given = (params["authenticity_token"] || request["x-csrf-token"] || request["x-xsrf-token"]).to_s
       ok = !expected.empty? && Rusp.secure_compare(given, expected)
       raise InvalidAuthenticityToken, "Can't verify CSRF token authenticity." unless ok
     end

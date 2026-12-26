@@ -30,3 +30,12 @@ examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the o
 # bench/*results*.md, bench/*.jsonl, bench/campfire/ports.md, bench/campfire/README.md, bench/campfire/results/ -- measurements of named competitors
 # bench/ws_run.rb's results header string "Action Cable JSON protocol" -- code (text written into bench/ws_results.md)
 # .gitignore -- lists the untracked competitor directories
+
+# ---- carried over from the layout, frontend and gems branches
+**/*  /\bRails(::Application|\.(application|env|root|logger))\b(\.\w+[?!]?)*/  -- Rails.application, Rails::Application, Rails.env, Rails.root, Rails.logger: Rusp's alias API for its application object
+**/*  /\bActiveJob::Base\b/  -- alias of Rusp::Job (lib/rusp/jobs/jobs.rb)
+**/*  /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
+**/*  /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
+**/*  /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+**/*  /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
+**/*  /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it

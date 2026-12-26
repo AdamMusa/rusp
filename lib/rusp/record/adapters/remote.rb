@@ -1,5 +1,5 @@
 # What the PostgreSQL and MySQL adapters share (compiled in only with one
-# of them, lib/rusp/record/adapters/postgresql.rb or lib/rusp/record/adapters/mysql.rb): the statement cache and
+# of them, gems/rusp_pg/postgresql.rb or gems/rusp_mysql/mysql.rb): the statement cache and
 # rows as Hashes (Rusp::RemoteBase), the rewriting of the framework's
 # SQLite-dialect SQL (Rusp::SQLText), db:schema:dump from the server's
 # catalog.

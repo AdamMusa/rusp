@@ -2,11 +2,35 @@
 
 A Rusp app is one executable (`bin/<app>`) plus a SQLite database file.
 Deploying is copying the binary to a Linux server and running it under a
-supervisor; TLS is a reverse proxy's job.
+supervisor; TLS is a reverse proxy's job. A JavaScript frontend (React,
+Vue, Svelte through Vite) is inside the binary too: the server needs no
+Node, no `node_modules` and no `dist/` (docs/views-and-frontend.md#javascript-frameworks).
 
 ## Production settings
 
-Set `RUSP_ENV=production`. What changes:
+A release binary runs as `production` when `RUSP_ENV` is unset (set it
+anyway, or to another environment such as `staging`). The environment's
+file, `config/environments/production.rb`, is compiled into the binary
+and runs at boot:
+
+```ruby
+Rusp.configure do |config|
+  config.hosts = ["shop.example.com"]
+  config.force_ssl = true
+  config.action_mailer.delivery_method = :smtp
+end
+```
+
+Every setting there is one of the environment variables below, filled
+only when the server's environment does not set it: **environment
+variables override the config file, which overrides the defaults**. So
+the file holds the app's production defaults, the server's environment
+(systemd's `Environment=`, `docker run -e`) changes one without a
+rebuild, and `bin/<app> config` shows what is in effect and where each
+value came from (docs/tooling.md#environments-and-configuration).
+Secrets stay out of config files (the binary carries them).
+
+What changes in production:
 
 | | development | production |
 |---|---|---|
@@ -25,7 +49,12 @@ Environment (all optional except the secret):
 | `SECRET_KEY_BASE` | | 64+ random hex chars (`openssl rand -hex 64`), or `Rusp.credentials[:secret_key_base]` copied into the environment |
 | `RUSP_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
 | `DATABASE_PATH` | `db/<env>.sqlite3` | |
-| `RUSP_LOG`, `RUSP_LOG_FORMAT=json`, `RUSP_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch |
+| `RUSP_LOG`, `RUSP_LOG_FORMAT=json`, `RUSP_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch; `RUSP_LOG=0` turns request logs off in development too |
+| `RUSP_SHOW_EXCEPTIONS=1` | | exception details in error pages outside development (`0` hides them in development) |
+| `RUSP_HOSTS`, `RUSP_FORCE_SSL=1` | | allowed Host headers (comma-separated, `.example.com` for subdomains); HSTS and Secure cookies |
+| `RUSP_CACHE_STORE=sqlite` | `memory` | the cache shared by every worker |
+| `RUSP_ASSET_HOST` | | prefix of asset URLs in tags (a CDN) |
+| `RUSP_INERTIA_VERSION` | the frontend build's digest | Inertia's asset version |
 | `RUSP_TRUST_PROXY=1`, `RUSP_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
 | `RUSP_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
 | `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |

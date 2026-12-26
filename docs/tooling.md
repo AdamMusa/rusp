@@ -209,6 +209,95 @@ associated record with its factory unless the test passes the record or
 its `_id`. Keys a factory does not declare go through
 `assign_attributes`. Fixtures and factories mix freely.
 
+## The app's layout
+
+`rusp new NAME` uses the conventional layout's names and places, so an
+existing app's files have a place to go (docs/migrating.md), and writes
+only what a fresh app uses: the build reads it, the app runs it, or a
+developer needs it on day one. Folders are created when something is
+first written into them (by a generator, or by Rusp itself: `log/`,
+`tmp/`, `storage/`, `db/`), and files that would only restate a default
+are left out; each one is read when the app writes it.
+
+```
+app/
+  assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
+  controllers/application_controller.rb  pages_controller.rb
+  javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
+  models/application_record.rb                        the base class of the app's models
+  views/layouts/application.html.erb  views/pages/home.html.erb
+bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
+config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
+config/credentials.yml.enc  master.key               (master.key is git-ignored)
+public/400.html  404.html  422.html  500.html  icon.svg
+test/controllers/pages_controller_test.rb
+Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql)
+README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
+```
+
+Written when first needed: `app/jobs/application_job.rb` (`rusp generate
+job`), `app/mailers/application_mailer.rb` and the mailer layouts (`rusp
+generate mailer`), `app/channels/application_cable/*` (`rusp generate
+channel`), `lib/tasks/NAME.rake` (`rusp generate task NAME`), `db/migrate`
+and `db/schema.rb` (`rusp generate model`, `rusp db:migrate`). Read when
+the app writes them: `config/environments/<env>.rb`,
+`config/initializers/*.rb`, `config/locales/*.yml`, `config/telemetry.rb`,
+`config/schedule.rb`, `config/database.yml`, `storage.yml`, `cable.yml`,
+`cache.yml`, `queue.yml`, `db/seeds.rb`, `test/test_helper.rb`,
+`test/application_system_test_case.rb`, `.env`.
+test/fixtures/conventional_app_paths.txt records every path of the
+conventional layout and what `rusp new` does with it.
+
+* **bin/**: `bin/rusp` runs the rusp command the app was created with
+  (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
+  `bin/setup` checks the toolchain and migrates the database;
+  `.github/workflows/ci.yml` runs `rusp gems:check` and `rusp test` on
+  every push. `rusp build`
+  writes the compiled app to `bin/<app>` (git-ignored); an app named
+  `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
+  replaces a script.
+* **config/application.rb** replaces `config/app.rb` (an app that has
+  `config/app.rb` keeps it; both are read). Its `Application` class body
+  holds settings shared by every environment; `rusp build` moves those
+  `config.*` lines into the boot prelude, ahead of the environment's file,
+  so the precedence is environment variables > `config/environments/<env>.rb`
+  > `config/application.rb` > defaults. The code after the class runs once
+  Rusp has loaded, before the models and controllers (`Rusp.use`,
+  `Rusp.health_check`, ...). `require` lines of an existing app's file
+  (boot, the framework, `Bundler.require`) are commented out by the build,
+  as are settings Rusp has no knob for: `rusp build` names each of them in
+  one warning per file and leaves the rest of the line numbering intact.
+* **config/environments/*.rb** are read in `Rusp.configure do |config|`
+  form or in the `Rails.application.configure do` form an existing app has,
+  with the same filtering; `30.days`-style durations in settings are folded
+  to seconds at build time.
+* **config/initializers/*.rb** are compiled in and run after
+  `config/application.rb`, in file order; their
+  `Rails.application.config.x` lines become `Rusp::Application.config.x`
+  when Rusp has the knob, and are commented out (with the warning)
+  otherwise. Settings read when Rusp loads (log level, hosts) belong in
+  `config/application.rb` or an environment file.
+* **The yml files**, read at build time:
+
+  | File | Read as |
+  |---|---|
+  | `database.yml` | the database per environment (docs/data-layer.md) |
+  | `storage.yml` | named services (`service: Disk` with `root:`, `S3` with `bucket:`, `region:`, keys, `endpoint:`, `GCS`, `AzureStorage`); `config.active_storage.service = :local` selects one and its settings become `RUSP_STORAGE_PATH`, `S3_BUCKET`, ... (an environment variable still wins); an S3/GCS/Azure service compiles that integration in |
+  | `cable.yml` | per environment, `adapter: async` (in-process, the default), `redis` (`Rusp.cable_adapter :redis`, `url:`, `channel_prefix:`), `solid_cable` (`Rusp.cable_adapter :database`) |
+  | `cache.yml` | per environment, `store: memory`, `sqlite` or `redis`; a `database:` entry means `sqlite`; `namespace:` |
+  | `queue.yml` | per environment, the `queues:` of `workers:` (in order) as `RUSP_QUEUES`; `adapter: redis` or `database` |
+
+  ERB in them: `<%= ENV["X"] %>` and `ENV.fetch("X", "default")` are read
+  at run time, `Rails.root.join("x")` is the path `x`; other ERB is dropped.
+* **app/assets/**: every file under `app/assets/<kind>/` is embedded at
+  `/assets/<path under the kind>` with a fingerprinted name;
+  `stylesheet_link_tag "application"` and `image_tag "logo.svg"` find them.
+* **public/404.html, 422.html, 500.html** are the error pages outside
+  development (a JSON client still gets JSON).
+* **test/application_system_test_case.rb** is loaded after
+  `test/test_helper.rb`; system tests subclass `ApplicationSystemTestCase`.
+  `require "test_helper"` lines are dropped as before.
+
 ## Installing the CLI
 
 `gem install rusp` installs the `rusp` command. The gem holds the
@@ -279,30 +368,50 @@ when Spinel is not installed).
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api]` | app skeleton, now with `test/` (helper + a sample test), `db/seeds.rb`, `Dockerfile`, `.dockerignore`; `.env` and `config/master.key` are git-ignored |
-| `rusp generate scaffold/model/controller/api/channel NAME ...` | scaffold and model also write tests and fixtures |
+| `rusp new NAME [--api]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored |
+| `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
-| `rusp generate mailer Orders confirmation` / `job Restock` | with a test each |
+| `rusp generate mailer Orders confirmation` / `job Restock` | with a test each; the mailer inherits `ApplicationMailer` and renders `app/views/orders_mailer/confirmation.{html,text}.erb`, the job inherits `ApplicationJob` (both base classes written when missing) |
 | `rusp generate resource Product name:string` | model, migration, empty controller, `resources` route |
 | `rusp generate policy Product` / `notification OrderShipped` / `listener SendReceipt order.placed` | app/policies (+ ApplicationPolicy, a test), app/notifications, app/listeners |
-| `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/app.rb |
+| `rusp generate middleware RequestStamp` | app/middleware, and `Rusp.use RequestStamp.new` appended to config/application.rb |
 | `rusp generate component Card title tone` / `live Counter` | view component (class + template), live component (class + template) |
 | `rusp generate serializer Product id name` / `validator Email` | app/resources (API resource), app/validators (EachValidator) |
 | `rusp generate integration_test Checkout` / `system_test Signup` | test/integration, test/system |
 | `rusp generate admin [Model]` / `rusp destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `rusp destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`) |
+| `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
-| `rusp server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it |
+| `rusp server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
-| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
+| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status` | also `bin/<app> db:...` in production |
+| `rusp dbconsole` (`db`) | the database's own shell: sqlite3, psql or mysql, for `RUSP_ENV` |
+| `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
 | `rusp runner 'puts Note.count'` / `rusp runner script.rb args` | compiles the app's code with the script and runs it once |
+| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit`, `credentials:show` | encrypted secrets, below |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
+| `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
+| `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
 | `rusp doctor` | Spinel and its revision (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+
+### An existing app's commands
+
+Every command of a Rusp app is a `rusp` command; the app has no other
+entry point.
+
+| An app's | Rusp |
+|---|---|
+| `bin/rails new`, `server` (`s`), `console` (`c`), `generate` (`g`), `destroy` (`d`) | `rusp new`, `rusp server` (`s`), `rusp console` (`c`), `rusp generate` (`g`), `rusp destroy` (`d`) |
+| `bin/rails db:migrate`, `db:rollback`, `db:seed`, `db:prepare`, `db:reset`, `db:schema:load` | the same names after `rusp` |
+| `bin/rails dbconsole`, `routes`, `test`, `runner`, `credentials:edit` | `rusp dbconsole`, `rusp routes`, `rusp test`, `rusp runner`, `rusp credentials:edit` |
+| `bin/rails assets:precompile` | nothing to run: `rusp build` embeds the assets |
+| `bin/rake NAME` | `rusp NAME` or `rusp task NAME` (`rusp tasks` lists them) |
+| | `rusp build`, `rusp gems:check`, `rusp doctor`: no counterpart |
 
 ### Rollbacks
 
@@ -390,6 +499,298 @@ than the binary, which does not matter at a prompt.
 * On a server: run it from the app's source checkout with the
   production environment's variables (`RUSP_ENV=production`,
   `DATABASE_URL`). The release binary itself has no console.
+
+## Gems
+
+**Rusp supports a gem only if Spinel can compile it into the binary.
+Every other gem is refused. No fallback interpreter, no embedded CRuby,
+no loading at run time, and no C-extension shims.** `rusp build` and
+`rusp gems:check` refuse a gem that does not compile, naming the file,
+line and construct, and Rusp's built-in alternative when there is one.
+
+An app can have a Gemfile. `rusp build` resolves it from gems already on
+the machine (or in the Rusp checkout) and compiles them into the binary
+with the app. Many gems' jobs are built into Rusp (the table below), so
+most apps need few or none.
+
+```ruby
+# Gemfile
+source "https://rubygems.org"
+
+gem "rainbow", "~> 3.1"
+gem "word_wrap"
+gem "rusp_hello"                 # a first-party gem: an integration (gems/rusp_hello)
+gem "my_lib", path: "../my_lib"
+
+group :development, :test do
+  gem "some_test_helper", require: false
+end
+```
+
+```ruby
+# app code: the Gemfile's gems are already required (as Bundler.require
+# does); a gem's other files, or a dependency, by name:
+require "terminal-table"
+puts Rainbow("ready").green
+```
+
+**Database adapters are gems.** `rusp_sqlite`, `rusp_pg` and
+`rusp_mysql` are first-party gems (integrations with a gemspec, versioned
+with Rusp): the Gemfile names the app's adapter and only the named ones
+are compiled in ([data-layer.md](data-layer.md#postgresql-and-mysql)).
+The database driver gems an existing app names (`sqlite3`, `pg`, `mysql2`,
+`trilogy`) are C extensions written against CRuby's C API and are refused;
+`rusp gems:check` also lists an adapter config/database.yml uses without
+its gem, and `rusp gems:check --fix` adds the gem line or puts it in place
+of the driver gem's.
+
+**Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
+version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
+`>=`, `<`, `<=`, `~>`), `path:`, `require:` (`false`, or the file to
+require), `group:` / `groups:`, `group :a, :b do ... end` and
+`path "dir" do ... end` blocks. `git:`, `github:` and `gemspec` are not
+supported (Rusp never fetches; vendor the gem instead). A Gemfile.lock
+next to the Gemfile pins the versions it lists. For `rusp build APP.rb`
+the Gemfile is the one beside APP.rb.
+
+**Groups.** A release build (`rusp build`) compiles the default and
+`:production` groups; `rusp server` (and `rusp build --dev`) adds
+`:development`, `rusp test` adds `:test`. Gems of other groups are not
+resolved, checked or compiled into the binary.
+
+**Resolution.** Each gem is looked up, newest matching version first, in
+this order:
+
+1. `path:` (the directory given);
+2. a first-party gem, `rusp_NAME`, is an integration and resolves as one
+   (below);
+3. the app's `vendor/gems/NAME-VERSION/` (or `vendor/gems/NAME/`, its
+   version read from its gemspec): an app can pin or patch any gem;
+4. the local RubyGems install (`gem env gempath`, or
+   `RUSP_GEM_PATH=dir1:dir2`; `RUSP_GEM_PATH=` with nothing skips it):
+   `DIR/specifications/NAME-VERSION.gemspec` and `DIR/gems/NAME-VERSION/`.
+
+The gemspec is read with regular expressions, never evaluated: its
+`require_paths`, `extensions` and runtime dependencies, which are
+resolved the same way. Nothing is downloaded: a gem that is not there is
+reported with the command that would install it
+(`gem install NAME -v 'REQ'`), or vendor it under `vendor/gems/`. Gems
+that are Spinel's own libraries (json, set, csv, date, logger, openssl,
+uri, net-http, yaml, ffi, sqlite3, ... every directory of Spinel's
+`packages/`) are not taken from RubyGems: `require` already resolves to
+Spinel's version.
+
+**First-party gems are integrations.** A feature packaged on its own
+becomes a Rusp gem, `gems/rusp_NAME/` in the Rusp repository
+(rusp_admin, rusp_s3, rusp_redis, ... as features move there; today
+`gems/rusp_hello` is the example), and such a gem *is* an integration
+directory ([integrations.md](integrations.md)): an `integration.rusp`
+manifest and its files, plus a gemspec. There is one mechanism, not two:
+
+* `gem "rusp_NAME"` resolves to the integration named NAME, looked up
+  where integrations are: `RUSP_INTEGRATIONS_PATH`, the app's
+  `vendor/gems/rusp_NAME/` (an integration directory: an app can pin or
+  patch one), `lib/rusp/integrations/NAME/`, `gems/rusp_NAME/`. Its
+  version is its gemspec's (an in-tree integration's is Rusp's own), and
+  the Gemfile's requirement is checked against it. Nothing else is
+  resolved: no `-I` root, no source scan, no probe (it is Rusp's own code,
+  tested with Rusp; its own `test/` runs in the suite).
+* It is loaded by `cli/integrations.rb`, exactly as any integration: its
+  `needs` (core libraries), `depends` (other integrations) and `file`
+  lines, with `require_relative`, after the core's services and before
+  `config/application.rb`. A first-party gem's files may use Rusp's lib freely;
+  they `require` nothing.
+* **When it is compiled in:** an integration is used when the app's code
+  matches one of its `use` lines (as before, for in-tree integrations and
+  `gems/rusp_*` alike) **or** when the Gemfile names it, in a group the
+  build compiles: naming it forces it on. So `gem "rusp_s3"` and
+  `Rusp.storage_service :s3` both turn the S3 integration on, and moving
+  S3 from `lib/rusp/integrations/s3` to `gems/rusp_s3` changes neither.
+  A single-file app (`rusp build APP.rb`) has no `use` detection: its
+  Gemfile's `rusp_*` lines are the only way in.
+* `rusp gems:check` lists it as "the integration `hello` (gems/rusp_hello),
+  loaded by its integration.rusp" and ends with the integrations the
+  build compiles in; `rusp integrations` marks it
+  `(Gemfile: gem "rusp_hello")`.
+
+**How a gem reaches the binary.** Each resolved gem's require paths
+(`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
+in Spinel), so a `require "rainbow"` in the app resolves at compile time
+and the gem's Ruby is compiled with the app, type-inferred like the app's
+own code. The generated manifest (`build/main.rb`) requires the
+Gemfile's gems (not their dependencies, not `require: false` ones, not
+Spinel's own libraries) right after Rusp. The interpreter `rusp server`
+runs gets `$LOAD_PATH` lines instead. Rusp's own `lib/` still requires
+no package; only app code (and gems) do.
+
+**The check.** Two passes, and Spinel's is the one that counts:
+
+1. *The source scan* (fast, every build): each gem's entry file and the
+   files it reaches by literal `require` / `require_relative` / `autoload`
+   (a literal list's `%w[a b].each { |f| require "x/#{f}" }` included),
+   plus the gem files the app requires by name, read line by line.
+2. *Spinel's verdict*: `rusp gems:check` compiles a probe for each
+   Gemfile gem: a one-route app that requires it, with the whole of
+   Rusp's lib, as a real app is (a gem can make Spinel refuse a line
+   elsewhere: in Rusp's lib or a Spinel package). It is `rusp build` in
+   a child process with Spinel's `-c` (Spinel's analysis and C
+   generation, which is where every refusal is; the C compiler's step is
+   left to the real build), about ten seconds per gem. Spinel's refusal
+   lines (`spinel: FILE:LINE: ...`) are put on the gem whose directory
+   holds FILE; one in Rusp's lib or a Spinel package is put on the probed
+   gem, saying where it is. Verdicts are cached in
+   `~/.cache/rusp/gems/` (or `$XDG_CACHE_HOME/rusp/gems`,
+   `RUSP_CACHE_DIR`), keyed by the gem, its dependencies' files, the
+   Spinel revision and Rusp's lib, so a second check is instant.
+   `--fast` skips this pass. A probe proves what requiring the gem
+   reaches; a method only the app calls is compiled by the build.
+
+`rusp build` runs the scan and reads the cached verdicts (it does not
+probe: its own compile is Spinel's verdict on everything), and stops on a
+refusal before compiling. When Spinel refuses the build itself, the
+refusal lines in a gem's files are mapped back to the gem and printed as
+the same report.
+
+A gem is **refused** for:
+
+| Refused | Why |
+|---|---|
+| a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Rusp loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
+| `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
+| `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
+| `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
+| `ObjectSpace.each_object` and the like (`define_finalizer` and `ObjectSpace::WeakMap` are fine) | no allocation registry |
+| `TracePoint`, `set_trace_func`, `callcc` | need an interpreter loop |
+| refinements (`using`) | scope-keyed dispatch |
+| `include`/`prepend`/`extend` of an expression (`prepend(Module.new { })`), include on a class held in a variable, `Class.new(variable)` | the class graph is fixed at compile time |
+| `require "objspace"` / `"ripper"` / `"coverage"` | CRuby C libraries Spinel does not have |
+| a dependency that is refused | |
+
+The scan also lists constructs **to check** (they compile, or not,
+depending on how they are used; Spinel's verdict settles it):
+
+| Check | What happens |
+|---|---|
+| `def method_missing` | dispatched where Spinel knows the receiver's class; a DSL whose calls reach it on receivers it cannot follow raises NoMethodError / NameError |
+| `send` / `public_send` with a computed name | compiles; a name the program never spells raises NoMethodError |
+| `define_method` with a computed name, or in a method body | compiled for a loop over a literal list or a constant table, or a class macro called with literals; refused otherwise |
+| `class_eval` of an interpolated String or heredoc | compiled only when the interpolations are the loop variable of an enclosing `each` over a literal list |
+| `File.read(... __dir__ ...)` | reads a data file beside the gem at run time: works only where the gem is installed |
+| `obj.extend(Mod)` | compiled when Spinel traces the object to one `.new`, or in an `included` hook |
+
+Block forms (`instance_eval { }`, `class_eval do ... end`),
+`instance_variable_get`/`set` and `const_get` with computed names,
+`method_missing` with a known receiver class and literal `autoload` (an
+eager require) are not reported: Spinel compiles them.
+`RUSP_GEMS_FORCE=1` lets a build go past the *scan's* refusals (it is a
+heuristic over source lines and can be wrong); C extensions and Spinel's
+refusals always stop it. `rusp gems:check --verbose` lists every finding
+(otherwise six of each kind per gem).
+
+**Built in instead.** A gem whose job Rusp does gets a note (pure Ruby)
+or the alternative with its refusal (C extension):
+
+| Gem | In Rusp |
+|---|---|
+| pg, mysql2, trilogy, sqlite3 | database adapters, built in (`config/database.yml`) |
+| bcrypt | `has_secure_password` (Rusp's own bcrypt) |
+| puma, falcon, unicorn, rack, rackup, nio4r | the server is bin/<app> (event loop, workers, TLS); middleware is `Rusp.use` |
+| json, oj, multi_json | JSON is built in (`render json:`, `to_json`, `JSON.parse`) |
+| redis, redis-client, hiredis | not needed: cache, rate limits, jobs and cable broadcasts use shared memory or the database |
+| sidekiq, resque, good_job, delayed_job, solid_queue | Rusp jobs (queues, retries, cron, unique jobs, batches) |
+| devise, warden, rodauth-rails, omniauth* | `rusp generate authentication`, `rusp generate oauth` |
+| rotp, devise-two-factor, rqrcode, jwt | Rusp::TOTP, the QR code service, API tokens |
+| pundit, cancancan, action_policy | `rusp generate policy` |
+| image_processing, mini_magick, ruby-vips | image variants (vips/ImageMagick/sips) |
+| aws-sdk-s3 | the S3 service |
+| kaminari, pagy, will_paginate, pg_search, ransack, discard, paranoia | pagination, search, soft deletes |
+| jbuilder, active_model_serializers, blueprinter | Rusp::Resource |
+| rack-cors, rack-attack, lograge, dotenv | `Rusp.cors`, `rate_limit`, JSON logs, `.env` |
+| factory_bot, capybara, rspec-rails, minitest | test/factories.rb, Rusp::SystemTest, `rusp test` |
+| flipper, turbo-rails, importmap-rails, propshaft, view_component, i18n | feature flags, Turbo, import maps, assets, components, i18n |
+| nokogiri | no DOM: Rusp::RichText.sanitize for HTML, Spinel's REXML for XML |
+| rails, activerecord, actionpack, activesupport, ... | Rusp is the framework |
+
+**What each gem adds: `rusp build --report`.** The release build, then
+the code size Rusp, the app, Spinel's packages, the runtime, each
+integration (`lib/rusp/integrations/NAME/` and `gems/rusp_NAME/`) and each
+third-party gem add:
+
+```
+$ rusp build app.rb -o build/app --report     # shouty, rusp_hello, rainbow
+size report for build/app: 2.87 MB (release binary)
+  code by origin, from build/report/app-profile (Spinel --profile: the same program, not stripped) and its symbol map:
+    C with no Ruby file: Spinel's runtime, glue, Rusp's C, SQLite    1.41 MB  60.2%
+    Rusp (lib/)                                           871.4 KB  36.4%
+    gem rainbow 3.1.1                                       41.9 KB  1.7%
+    app                                                     31.9 KB  1.3%
+    Spinel packages (io)                                     3.8 KB  0.1%
+    integration hello (gem rusp_hello)                       896 B  0.0%
+    gem tinydep 0.3.0                                         576 B  0.0%
+    gem shouty 1.2.0                                            0 B  0.0%
+    code total                                              2.34 MB
+```
+
+(shouty's two one-line methods were inlined into their callers.)
+
+How: the release binary keeps no local symbols (Spinel strips them), so
+`--report` makes a second, `--profile` build of the same program (the
+same C at the same -O2, not stripped; it goes to `build/report/`) and
+reads Spinel's symbol map (`<out>.symbols.json`: each C function and the
+Ruby file and line it was compiled from). Each function's size is the
+distance to the next symbol in `nm -n`, and it is counted for the gem or
+integration whose directory holds its Ruby file (Rusp's lib, the app, Spinel's
+packages likewise; C with no Ruby file is the runtime). This is code
+only: data, strings and tables are not attributed, and a method Spinel
+inlined into its caller counts for the caller (a gem's small methods can
+show up as the app's). A build-with/without comparison would catch those
+too but takes one full build per gem; the symbol map is exact for what it
+counts and costs one extra build.
+
+**Time per gem in telemetry.** With telemetry compiled in (a development
+build, or `enabled`, `dashboard` or `prometheus true` in
+config/telemetry.rb; `gems true|false` there, or
+`RUSP_GEM_TELEMETRY=1|0`, decides explicitly), `rusp build` writes
+`build/gem_telemetry.rb`: for each class of a gem or of an integration
+the manifest loads, a module of wrappers prepended on it, timing its
+public methods (bare `super`, the same parameters: plain Ruby, no
+run-time metaprogramming); an integration counts as `rusp_NAME` (its
+reopenings of core classes, and of `Rusp` itself, are left out).
+The outermost call into a gem becomes a `gem NAME` span in the request's
+trace and an observation of the summary metric `rusp.gem.duration`
+(ms, tags `gem` and `route`), shown on the dashboard's Metrics page and
+in `GET /rusp/metrics` (`rusp_gem_duration{gem="rainbow",route="GET /"}`).
+A release build without telemetry, or an app without gems or
+integrations, has no wrappers at all. See docs/telemetry-and-dashboard.md.
+
+**Tried on this machine** (Spinel 76523c459; `rusp gems:check` with
+its probe, then a single-file app using the gem, `rusp build app.rb -o
+build/app`, `build/app routes`):
+
+| Gem | Verdict | Why (file:line as reported) | Binary |
+|---|---|---|---|
+| rainbow 3.1.1 | supported | probe compiles; 2 `method_missing` to check | right: the same ANSI codes as CRuby |
+| word_wrap 1.0.0 | supported | probe compiles | right |
+| naturally 2.3.0 | supported | probe compiles | right |
+| tty-cursor 0.7.1 | supported | probe compiles | right |
+| terminal-table 3.0.2 (+ unicode-display_width 2.6.0) | supported | probe compiles; its `%w[...].each { require_relative "./terminal-table/#{f}" }` resolves at compile time | right |
+| rusp_hello 0.1.0 (first-party) | supported | probe compiles | right |
+| unicode-display_width 3.2.0 | refused | its dependency unicode-emoji 4.2.0: `autoload` of a computed path (emoji.rb:61, a generated file picked by `RbConfig`): run-time loading | (built with the earlier, warning-only check: LoadError at run time) |
+| rotp 6.4.0 | refused by the build | the probe (requiring it) compiles; a build that calls `ROTP::TOTP#at` is refused in Spinel's own packages/digest/digest.rb:158 ("unsupported equality"), reported as outside the gem's files | (Rusp::TOTP is built in) |
+| tomlrb 2.0.4 | refused | Spinel: internal error ("a call names the replaced version UploadedFile#size, which no call kept reachable") once it is compiled with Rusp | |
+| dotenv 3.2.0 | refused | Spinel: dotenv/rails.rb:58 uses Pathname without `require "pathname"` (the file loads because `defined?(Rails)` cannot be folded) | (Rusp loads .env itself) |
+| babosa 1.0.4 | refused | Spinel: Rusp's lib/rusp/controller/app.rb:261 (a `respond_to?`-kind reader after babosa's conditional defs), reported against babosa | |
+| colored2 3.1.2 | refused | Spinel and the scan: include on a class held in a variable (colored2.rb:6) | |
+| tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
+| hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
+| mustermann 3.1.1 | refused | the scan: computed require (mustermann.rb:102: pattern types load at run time), `Class.new(superclass.parser)`; Spinel, once `mustermann/sinatra` is required: define_method in a method body (translator.rb:69) | |
+
+So: small, plain gems (string formatting, terminal output, sorting)
+compile and run; gems built on run-time loading, run-time class building
+or heavy run-time metaprogramming do not. A gem can also be refused because of
+what it does to the whole program (babosa, tomlrb), which only Spinel can
+tell: hence the probe.
 
 ## Testing Rusp itself
 
@@ -492,7 +893,7 @@ Only apps with credentials load `rusp/credentials`.
   echoes it in `X-Request-Id`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
   and container health checks. `Rusp.health_check "/healthz", body: "ok"`
-  in `config/app.rb` (or `health_check ...` inside `Rusp.routes`) changes
+  in `config/application.rb` (or `health_check ...` inside `Rusp.routes`) changes
   it; `Rusp.health_check false` removes it; an app route for the same path
   wins.
 * **Health probes** (readiness): `Rusp.health_check "/up", database: true`
@@ -511,5 +912,93 @@ Only apps with credentials load `rusp/credentials`.
   `{"status":"ok","checks":{"database":{"status":"ok","ms":0},"cache":{...}}}`
   (never the error text). Apps that declare no probe compile none of this.
 * `.env` in the working directory is loaded at boot when `RUSP_ENV` is
-  unset or `development` (never in production), without overriding
-  variables already set. `RUSP_DOTENV=0` disables it.
+  `development` (never in production; a release binary with `RUSP_ENV`
+  unset runs as production), without overriding variables already set,
+  and before the environment's config file. `RUSP_DOTENV=0` disables it.
+
+## Environments and configuration
+
+An app writes `config/environments/development.rb`, `test.rb`,
+`production.rb` or any other (`staging.rb`) when it has settings for that
+environment (`rusp new` writes none: they would restate the defaults).
+`rusp build` compiles all of them into the binary; at boot the one named by `RUSP_ENV` runs,
+before Rusp itself loads:
+
+| Build | `RUSP_ENV` unset means |
+|---|---|
+| `rusp build` (release, `bin/<app>`), `rusp build APP.rb` | `production` |
+| `rusp server`, `rusp runner`, `rusp routes`, the `db:` tasks | `development` |
+| `rusp test` | `test` |
+
+The default is written into `RUSP_ENV` at boot, so everything that reads
+it (the database file, `.env`, error pages, request logs) agrees.
+
+```ruby
+# config/environments/production.rb
+Rusp.configure do |config|
+  config.log_level = :info
+  config.hosts = ["shop.example.com", ".shop.example.com"]
+  config.force_ssl = true
+  config.cache_store = :sqlite
+  config.action_mailer.delivery_method = :smtp
+  config.action_mailer.default_url_options = { host: "shop.example.com" }
+end
+```
+
+```ruby
+Rusp.env                 # "production"
+Rusp.env.production?     # also development?, test?; is?(:staging) for others
+Rusp.env.name == "production"
+```
+
+**Precedence:** environment variables override config files, which
+override Rusp's defaults. In development `.env` counts as environment
+variables (it is read first). Each setting is one of Rusp's existing
+knobs, nearly all of them environment variables, and fills its variable
+only when the environment has not set it: a server's `RUSP_LOG_LEVEL=debug`
+beats `config.log_level = :info` without a rebuild. `bin/<app> config`
+(`rusp config [ENV]` in development) prints every setting, its
+variable, its value (secrets filtered) and where the value came from:
+
+```
+$ RUSP_LOG_LEVEL=debug bin/shop config
+environment: production
+log_level (RUSP_LOG_LEVEL) = debug  -- environment variable
+hosts (RUSP_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/production.rb
+...
+```
+
+| Setting | Knob | |
+|---|---|---|
+| `log_level` | `RUSP_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
+| `log_format` | `RUSP_LOG_FORMAT` | `:json` or `:text` |
+| `log_requests` | `RUSP_LOG` | a line per request (on in development; `false` turns it off there) |
+| `log_sql` | `RUSP_LOG_SQL` | |
+| `show_exceptions` (`consider_all_requests_local`) | `RUSP_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
+| `hosts = [...]`, `hosts << "x"` | `RUSP_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
+| `force_ssl` | `RUSP_FORCE_SSL` | HSTS, Secure cookies |
+| `trust_proxy`, `proxy_hops` | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | |
+| `cache_store` | `RUSP_CACHE_STORE` | `:memory` (per process) or `:sqlite` (shared) |
+| `asset_host` | `RUSP_ASSET_HOST` | prefix of asset URLs in tags (CDN) |
+| `public_file_server.headers = {...}` | (no variable) | headers added to every embedded file |
+| `action_mailer.delivery_method` | `RUSP_MAIL_DELIVERY` | `:log`, `:smtp`, `:file`, `:test` |
+| `action_mailer.smtp_settings = { address:, port:, user_name:, password:, tls: }` | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | keep the password in the environment or credentials |
+| `action_mailer.default_url_options = { host: }` | `RUSP_MAIL_HOST`, `RUSP_HOST` | |
+| `action_mailer.show_previews` | `RUSP_MAIL_PREVIEWS` | |
+| `active_storage.service`, `active_storage.root` | `RUSP_STORAGE_SERVICE`, `RUSP_STORAGE_PATH` | `:disk` or `:s3` (a config file naming `:s3` compiles the S3 service in) |
+| `port`, `bind`, `workers`, `threads` | `PORT`, `HOST`, `RUSP_WORKERS`, `RUSP_THREADS` | |
+| `time_zone` | `TZ` | |
+| `database_path`, `database_url` | `DATABASE_PATH`, `DATABASE_URL` | (config/database.yml is also per environment) |
+| `migrate_on_boot` | `RUSP_MIGRATE` | |
+| `session_secure`, `session_expire_after` | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | |
+| `security_headers` | `RUSP_SECURITY_HEADERS` | |
+| `jobs_inline` | `RUSP_JOBS_EAGER` | |
+| `cable_origins = [...]` | `RUSP_CABLE_ORIGINS` | |
+| `set("RUSP_ANY_KNOB", value)` | that variable | any other knob of docs/deploy.md |
+
+Environment files hold settings; the rest of the app's setup (middleware,
+health probes, `Rusp.inertia`, feature flags) stays in `config/application.rb`,
+which runs after Rusp has loaded. Since the files run before Rusp
+loads, they can call `Rusp.configure` and `Rusp.env` and nothing
+else of Rusp's. A secret never goes in a config file: the binary
+carries it (use the environment or encrypted credentials).

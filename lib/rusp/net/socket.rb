@@ -2,7 +2,7 @@
 #
 # Like lib/rusp/server/native.rb this is syscall glue only (getaddrinfo, socket,
 # connect, poll, read, write): every byte of the wire protocols is built and
-# parsed in Ruby (lib/rusp/record/adapters/postgresql.rb, lib/rusp/record/adapters/mysql.rb). Calls block the
+# parsed in Ruby (gems/rusp_pg/postgresql.rb, gems/rusp_mysql/mysql.rb). Calls block the
 # calling process for at most the timeout they are given, the way a SQLite
 # call blocks today: a worker waits for its database.
 module Rusp

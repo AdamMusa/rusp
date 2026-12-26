@@ -977,7 +977,7 @@ module RuspCLI
     names = files.map { |f| File.basename(f, ".rb") }
     check(true, "admin", "#{files.size} resource file(s): #{names.join(", ")[0, 120]}")
     conf = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
-    conf += File.exist?("config/app.rb") ? File.read("config/app.rb") : ""
+    conf += File.exist?(app_config_file) ? File.read(app_config_file) : ""
     active = conf.lines.reject { |l| l.strip.start_with?("#") }.join
     if active.match?(/Rusp::Admin\.(authorize|http_basic)\b/)
       check(true, "admin access", "Rusp::Admin.authorize/http_basic configured")

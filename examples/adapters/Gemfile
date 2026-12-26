@@ -1,0 +1,5 @@
+# The database adapters: config/database.yml has SQLite, PostgreSQL and MySQL
+# entries, and only the adapters named here are compiled into the binary.
+gem "rusp_sqlite"
+gem "rusp_pg"
+gem "rusp_mysql"

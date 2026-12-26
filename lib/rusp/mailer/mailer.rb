@@ -618,3 +618,24 @@ module Rusp
   end
   CONTROLLERS["Rusp::MailerPreviewsController"] = MailerPreviewsController
 end
+
+# `class ApplicationMailer < ActionMailer::Base` (docs/migrating.md): the
+# same class as Rusp::Mailer, under the name an app's mailers inherit.
+module ActionMailer
+  Base = Rusp::Mailer
+end
+
+module Rusp
+  # A mailer inherits `default from:`/`reply_to:` and `layout` from its
+  # superclass (an ApplicationMailer's): `rusp build` calls this, parents
+  # first, for each mailer class whose superclass is the app's (build/mailers.rb),
+  # so delivering a mail looks its class's name up once, as before.
+  #: (String, String) -> void
+  def self.mailer_inherit(child, parent)
+    MAILER_DEFAULTS[child] = MAILER_DEFAULTS[parent] if !MAILER_DEFAULTS.key?(child) && MAILER_DEFAULTS.key?(parent)
+    rt = parent + "/reply_to"
+    MAILER_DEFAULTS[child + "/reply_to"] = MAILER_DEFAULTS[rt] if !MAILER_DEFAULTS.key?(child + "/reply_to") && MAILER_DEFAULTS.key?(rt)
+    LAYOUT_DECLS[child] = LAYOUT_DECLS[parent] if !LAYOUT_DECLS.key?(child) && LAYOUT_DECLS.key?(parent)
+    nil
+  end
+end
