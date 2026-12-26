@@ -244,6 +244,19 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["resaved"], "an old row saved again gets a microsecond timestamp, newest of all"
   end
 
+  # Rails' string forms: microseconds stored, the second on display,
+  # ISO 8601 with milliseconds in JSON.
+  def test_time_strings
+    r = check("time_strings")
+    assert r["stored"], "an automatic timestamp keeps its microseconds in a datetime(6) column"
+    assert_equal [19, true, true], r["reader"], "readers and read_attribute show the second"
+    assert_equal [true, true], r["to_fs"]
+    assert_equal [true, true, true], r["json"], "to_json_with, as_json and a streamed relation: ISO 8601 with milliseconds"
+    assert_equal ["2026-01-01 10:00:00", '{"created_at":"2026-01-01T10:00:00.000Z"}', "20260101100000000000"], r["seconds_row"],
+                 "a value stored to the second reads, serializes and versions as before"
+    assert_equal [true, false, false], r["precision"], "datetime(6) keeps microseconds; datetime and datetime(0) store seconds"
+  end
+
   def test_record_api
     r = check("record_api")
     assert r["attributes"]

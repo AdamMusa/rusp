@@ -1146,7 +1146,7 @@ module Rusp
 
   # A Record's cache key: "Post/5-2026-12-22 10:00:00.123456".
   def self.record_cache_key(record)
-    "#{record.class.name}/#{record.to_param}-#{record.read_attribute("updated_at")}"
+    "#{record.class.name}/#{record.to_param}-#{record.cache_version}"
   end
 
   # What an ETag is made of: records by record_cache_key, lists (and

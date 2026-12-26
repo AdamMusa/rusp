@@ -324,6 +324,16 @@ String: keys rendered once per call, Strings, Integers, nil and booleans
 appended in place (no Hash per record). `*_digest` columns are never
 included; enums give their label; `include:` nests with its own options.
 
+`datetime` columns go out as ISO 8601 in UTC with milliseconds
+(`"2026-12-26T03:56:25.887Z"`), as Rails writes them, on every path
+(`to_json`, `to_json_with`, `as_json`, streamed relations, resources).
+An app that wants the stored text instead (`"2026-12-26 03:56:25"`) says
+so in `config/app.rb`:
+
+```ruby
+Rusp.json_time_format = :db       # default :iso8601
+```
+
 ### Streamed reads (no records)
 
 A relation whose records would only be turned into text is not turned

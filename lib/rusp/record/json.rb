@@ -97,7 +97,7 @@ module Rusp
   # The columns a JsonPlan writes (slot, "key": text, enum), per model and
   # only:/except:.
   class JsonColumns
-    attr_reader :slots, :keys, :enums, :enum_at, :cell_keys, :plain_at
+    attr_reader :slots, :keys, :enums, :enum_at, :cell_keys, :plain_at, :time_at
     attr_accessor :cells_desc
 
     # @rbs @slots: Array[Integer]
@@ -122,6 +122,9 @@ module Rusp
       @cell_keys.clear
       @plain_at = [false]
       @plain_at.clear
+      # datetime columns: ISO 8601 in JSON (Rusp.json_time_format)
+      @time_at = [false]
+      @time_at.clear
       # the cells as one C call writes them (SQLite::Statement#json_cells_into),
       # "" when one of them cannot be (an enum)
       @cells_desc = +""
@@ -159,7 +162,7 @@ module Rusp
 
   # What to write for the records of one model under one set of options.
   class JsonPlan
-    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at, :cells_desc
+    attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at, :cells_desc, :time_at
 
     # @rbs @cell_keys: Array[String]
     # @rbs @plain_at: Array[bool]
@@ -195,6 +198,7 @@ module Rusp
       @enum_at = c.enum_at
       @cell_keys = c.cell_keys
       @plain_at = c.plain_at
+      @time_at = c.time_at
       @cells_desc = c.cells_desc
       @includes = JsonPlan.includes_of(include)
     end
@@ -219,7 +223,9 @@ module Rusp
           c.enum_at << !en.nil?
           c.enums << (en.nil? ? NO_ENUM : en)
           c.cell_keys << (c.cell_keys.empty? ? "" : ",") + c.keys.last.to_s
-          c.plain_at << (en.nil? && !info.bool_at?(s))
+          iso = en.nil? && info.time_at?(s) && !$rusp_json_time_db
+          c.time_at << iso
+          c.plain_at << (en.nil? && !info.bool_at?(s) && !iso)
         end
         s += 1
       end
@@ -298,10 +304,15 @@ module Rusp
         return +"" if c.enum_at[i] || i > 999
         k = c.cell_keys[i]
         return +"" if k.bytesize > 999
-        d << JsonPlan.d3(k.bytesize) << k << JsonPlan.d3(i) << (c.plain_at[i] ? "p" : "b")
+        d << JsonPlan.d3(k.bytesize) << k << JsonPlan.d3(i) << JsonPlan.cell_kind(c.plain_at[i], c.time_at[i])
         i += 1
       end
       d
+    end
+
+    # The C writer's kind of a cell: p as it is, t a datetime (ISO 8601), b a boolean.
+    def self.cell_kind(plain, time)
+      plain ? "p" : (time ? "t" : "b")
     end
 
     def self.d3(n)
@@ -354,7 +365,67 @@ module Rusp
     end
   end
 
+  # Datetimes in JSON: ISO 8601 in UTC with milliseconds
+  # ("2026-12-26T03:56:25.887Z"), or the stored text with
+  # Rusp.json_time_format = :db ("2026-12-26 03:56:25").
+  $rusp_json_time_db = false
+
+  #: (untyped) -> void
+  def self.json_time_format=(f)
+    k = f.to_s
+    raise ArgumentError, "json_time_format: :iso8601 or :db, not #{k.inspect}" unless k == "db" || k == "iso8601"
+    $rusp_json_time_db = k == "db"
+  end
+
+  def self.json_time_format
+    $rusp_json_time_db ? :db : :iso8601
+  end
+
   class Record
+    # A stored datetime ("YYYY-MM-DD HH:MM:SS[.ffffff]") as JSON: ISO 8601
+    # with milliseconds, or as stored (json_time_format :db, or a value in
+    # another form).
+    #: (String, untyped) -> void
+    def self.json_time_into(out, v)
+      if !$rusp_json_time_db && v.is_a?(String) && Record.db_time?(v)
+        out << "\"" << v.byteslice(0, 10).to_s << "T" << v.byteslice(11, 8).to_s << "."
+        k = 20
+        while k < 23
+          out << (k < v.bytesize ? v.byteslice(k, 1).to_s : "0")
+          k += 1
+        end
+        out << "Z\""
+      else
+        Rusp.json_value_into(out, v)
+      end
+    end
+
+    # The same as a String (as_json's Hash).
+    def self.json_time(v)
+      return v if $rusp_json_time_db || !v.is_a?(String) || !Record.db_time?(v)
+      out = +""
+      Record.json_time_into(out, v)
+      out.byteslice(1, out.bytesize - 2).to_s
+    end
+
+    # "YYYY-MM-DD HH:MM:SS" with an optional ".digits" and nothing else.
+    #: (String) -> bool
+    def self.db_time?(v)
+      n = v.bytesize
+      return false if n < 19 || v.getbyte(4) != 45 || v.getbyte(7) != 45 || v.getbyte(13) != 58 || v.getbyte(16) != 58
+      sep = v.getbyte(10)
+      return false unless sep == 32 || sep == 84
+      return true if n == 19
+      return false unless v.getbyte(19) == 46 && n > 20
+      i = 20
+      while i < n
+        c = v.getbyte(i).to_i
+        return false if c < 48 || c > 57
+        i += 1
+      end
+      true
+    end
+
     # post.to_json: as_json, generated.
     def to_json(*_a)
       JSON.generate(as_json)
@@ -404,6 +475,8 @@ module Rusp
             out << JSON.generate([typed.typed_get(@info.names[s])])[1..-2].to_s
           elsif enum_at[i]
             Rusp.json_value_into(out, plan.enums[i].label_for(read_slot(s)))
+          elsif plan.time_at[i]
+            Record.json_time_into(out, read_slot(s))
           else
             Rusp.json_value_into(out, read_slot(s))
           end

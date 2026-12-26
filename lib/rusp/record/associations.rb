@@ -1963,7 +1963,7 @@ module Rusp
       cols << "updated_at" if t.table_info.updated_at
       cols << a.touch_column unless a.touch_column.empty?
       return if cols.empty?
-      now = Record.now
+      now = Record.now(t.table_info.usec_stamps?)
       DB.execute("UPDATE " + t.quoted_table + " SET " + cols.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE id = ?",
                  cols.map { now } + [fk])
       if Record.callbacks?(t, "after_touch") || Record.associations_of(t).any? { |x| x.kind == "belongs_to" && x.touch }
