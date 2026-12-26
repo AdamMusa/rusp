@@ -1433,8 +1433,12 @@ module Rusp
       # it idle, so its silent heartbeat does not look stuck (Elastic).
       @last_work_ms = now if @worked || @last_work_ms == 0
       # (Only a loop on the listener blocks: one the elastic controller set
-      # aside must keep looking at the board to take its place again.)
-      idle = !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
+      # aside must keep looking at the board to take its place again. And
+      # only after a wake-up that found nothing: on one with events this
+      # tick runs before they are served -- a connection about to be
+      # accepted -- and a loop marked idle is never taken for stuck, even
+      # in a long request.)
+      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
              @passed_head >= @passed_fd.size && (!RUSP_WEBSOCKETS || @ping_riders_head >= @ping_riders.size)
       if idle
         @wait_ms = idle_block_ms(now)
