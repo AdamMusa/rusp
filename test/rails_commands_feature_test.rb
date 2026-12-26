@@ -322,7 +322,10 @@ class RailsCommandsTest < Minitest::Test
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3"), "RUSP_SKIP_SPINEL_CHECK" => "1" }
     bin = ->(*a) { Open3.capture2e(env, File.join(APP, "build/shop-dev"), *a, chdir: APP)[0] }
     File.write(File.join(APP, "db/seeds.rb"), "Post.create!(title: \"Seeded\", body: \"b\")\nputs \"seeded \#{Post.count}\"\n")
-    assert_match "1 migration(s) applied", rusp!("db:migrate", env: env)
+    out = rusp!("db:migrate:reset", env: env)
+    assert_match "dropped", out
+    assert_match "1 migration(s) applied", out
+    refute_match(/^seeded/, out) # (a Spinel warning of the build may say "seeded signature")
     assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
     assert_match "rolled back", bin.call("db:rollback")
     assert_match "Current version: 0", bin.call("db:version")
@@ -336,29 +339,27 @@ class RailsCommandsTest < Minitest::Test
     out = rusp!("db:seed:replant", env: env)
     assert_match "dropped", out
     assert_match "seeded 1", out
-    out = rusp!("db:migrate:reset", env: env)
-    assert_match "dropped", out
-    assert_match "1 migration(s) applied", out
-    refute_match "seeded", out
     assert_match "dropped", bin.call("db:drop")
     refute File.exist?(env["DATABASE_PATH"])
   end
 
   # PostgreSQL and MySQL: a throwaway server on 9638 / 9639, an app made with
-  # rusp new -d, then db:create and db:migrate:reset through rusp, and
-  # db:migrate, db:migrate:status and db:drop on its build.
+  # rusp new -d, then db:migrate:reset through rusp (drop, create, migrate),
+  # and db:migrate:status, db:drop, db:create, db:migrate on its build.
   def server_db_tasks(name, adapter, url)
     rusp!("new", name, "-d", adapter, dir: WORK)
     dir = File.join(WORK, name)
     rusp!("generate", "model", "Note", "title:string:index", dir: dir)
     env = { "DATABASE_URL" => url }
     bin = ->(*a) { Open3.capture2e(env, File.join(dir, "build/#{name}-dev"), *a, chdir: dir)[0] }
-    assert_match "created database", rusp!("db:create", env: env, dir: dir)
-    assert_match "1 migration(s) applied", bin.call("db:migrate")
-    assert_match(/up\s+\d+\s+create notes/, bin.call("db:migrate:status"))
     out = rusp!("db:migrate:reset", env: env, dir: dir)
     assert_match "dropped database", out
+    assert_match "created database", out
     assert_match "1 migration(s) applied", out
+    assert_match(/up\s+\d+\s+create notes/, bin.call("db:migrate:status"))
+    assert_match "dropped database", bin.call("db:drop")
+    assert_match "created database", bin.call("db:create")
+    assert_match "1 migration(s) applied", bin.call("db:migrate")
     assert_match "dropped database", bin.call("db:drop")
   end
 
