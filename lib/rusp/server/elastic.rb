@@ -77,7 +77,7 @@ module Rusp
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; uint32_t pad[3]; } rusp_el_w;
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; uint32_t pad[2]; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -184,10 +184,16 @@ module Rusp
       long rusp_el_inbox(long b, long i) { return rusp_el_wk(b, i)->in_r; }
       /* Is worker i's loop turning? (It published within the last `ms`.) A
          worker stuck in a long request or a blocking call is not. */
+      long rusp_el_set_idle(long b, long i, long v) {
+        __atomic_store_n(&rusp_el_wk(b, i)->idle, (int32_t)v, __ATOMIC_RELEASE); return 0;
+      }
       long rusp_el_fresh(long b, long i, long ms) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         int64_t beat = __atomic_load_n(&rusp_el_wk(b, i)->beat, __ATOMIC_ACQUIRE);
+        /* An idle worker (no connection, nothing to do) blocks until one
+           comes and stops beating: it is waiting, not stuck. */
+        if (beat != 0 && __atomic_load_n(&rusp_el_wk(b, i)->idle, __ATOMIC_ACQUIRE)) return 1;
         return beat != 0 && now - beat <= ms;
       }
 
@@ -316,6 +322,7 @@ module Rusp
     ffi_func :rusp_el_accepting, [:long, :long], :long
     ffi_func :rusp_el_inbox, [:long, :long], :long
     ffi_func :rusp_el_fresh, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_idle, [:long, :long, :long], :long
     ffi_func :rusp_el_send_fds, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_recv_fds, [:long, :ptr, :long], :long
     ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long

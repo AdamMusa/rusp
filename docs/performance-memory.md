@@ -784,6 +784,54 @@ them.
    site, or tables limited to the classes that can reach it, would have
    caught it.
 
+### Spinel proposals: a smaller idle process
+
+Measured on hello (master `6c98562` + `d4ca41f`), per process at idle, with
+`footprint` (KB):
+
+| category | master | worker 0 | an empty C process (`pause()`) |
+|---|--:|--:|--:|
+| Untagged (Spinel's GC slabs, 136 regions) | 736 | 480 at start, 512-544 after requests | 32 |
+| __DATA (the program's data pages, dirtied) | 449 | 387 (already at start, before any request) | 80 |
+| Malloc Metadata + Small + Tiny | 672 | 656 | 432 |
+| page table, system libraries' data, dyld, stack | about 600 | about 540 | about 560 |
+| **total** | **about 2,500** | **about 2,100** | **about 1,100 (1,480 phys_footprint)** |
+
+Calling `GC.start`, then `malloc_zone_pressure_relief`, then re-mapping the
+text in the master after it forks saves 30 KB (2,528 to 2,496 KB).
+Rusp cannot release the rest: the master is the fork template for
+every later worker, so it keeps its booted heap, and Spinel keeps its slab
+regions. Three Spinel changes would cut both processes:
+
+1. **Hand empty slab pages back to the OS.** About 0.5-0.7 MB of slabs
+   per process hold about 0.2 MB of live objects (`SPINEL_GC_STATS` in
+   section 7: 0.4 MB live in a busy worker against about 1.5 MB of slab).
+   After a full collection, a page with no live object would be
+   `madvise(MADV_FREE_REUSABLE)` (macOS) or `MADV_DONTNEED` (Linux),
+   keeping one page per size class. This is about 0.3-0.5 MB per process.
+2. **Keep mark bits for static objects outside them.** A forked worker
+   already has 387 KB of __DATA dirty before its first request, against
+   80 KB for an empty program; the master has 449 KB. Frozen literals and
+   the program's static objects live in __DATA, and their mark bits are
+   written in place, so every collection copies those pages into each
+   process. A side bitmap for objects in the static range (one bit per
+   16 bytes: about 3 KB for 400 KB of __DATA) leaves the pages clean and
+   shared. This is about 0.3 MB per process. The Spinel memory session's
+   static-literal-mark branch may already do this; I could not find it in a
+   local checkout.
+3. **Write fewer tables at boot.** Before `main`, hello runs 19.4 M
+   instructions against 14.2 M for an empty Spinel program and 10.1 M for
+   an empty C one (the minimum of 9 runs, with `/usr/bin/time -l`). Page
+   faults (284 against 276 page reclaims) and pointer fixups (about 8
+   instructions each: cutting 38,000 of them saved 0.3 M) do not explain
+   the extra 5 M. Spinel's static initializers do run before `main`:
+   `sp_gc_install_tu_hooks`, `sp_json_install_hooks`,
+   `sp_exc_install_at_exit`, `sp_exc_depths_agree`, `sp_gc_debug_env`,
+   `sp_alloc_install_hooks`, `sp_alloc_report_boot` and
+   `sp_char_cache_fill`, plus Rusp's `rusp_runtime_defaults`. Timing each
+   one, and moving table fills to first use, should show where the 5 M
+   goes.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the
