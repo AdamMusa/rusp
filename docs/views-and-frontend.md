@@ -86,9 +86,14 @@ partial in another.
 
 ### Fragment caching
 
-`cache` works as in Rails. The key also includes the template, the line of
-the block and the locale (not a digest of the template). Fragments live in
-`Rusp.cache`.
+`cache` and `render partial:, collection:, cached: true` work as in Rails
+([Caching guide](https://guides.rubyonrails.org/caching_with_rails.html#fragment-caching)):
+recyclable keys (`cache_key` plus `cache_version`), nesting and `touch:`
+cascades. Differences: the key also holds a digest of all of `app/` (not
+of each template and its partials), the template and line of the block,
+and the locale; the session's CSRF token is cut out of a kept fragment and
+each hit puts its own viewer's token back. Fragments live in `Rusp.cache`
+([caching.md](caching.md)).
 
 ## Helpers
 

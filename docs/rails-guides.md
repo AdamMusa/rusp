@@ -236,12 +236,24 @@ Three differences apply to every guide:
 
 [Rails guide: Caching](https://guides.rubyonrails.org/caching_with_rails.html). **Same, with differences.**
 
-* `Rusp.cache` instead of `Rails.cache`: memory (per worker), SQLite
-  (shared by the workers) or Redis (shared by servers).
-* A fragment's cache key includes the template, the line of the `cache`
-  block and the locale, not a digest of the template.
-* `fresh_when`, `stale?` and `expires_in` work as in Rails.
-* [app-services.md](app-services.md#cache-shared-by-all-workers).
+* Fragment caching (`cache`, nesting, `render ..., cached: true`),
+  recyclable keys (`cache_key`, `cache_version` from `updated_at` to the
+  microsecond), `touch:` cascades, `fresh_when` (records, lists, `etag:`),
+  `stale?` and `expires_in` (`stale_while_revalidate:`, `stale_if_error:`)
+  work as in Rails. `Rusp.cache` replaces `Rails.cache`, with `fetch`
+  (`expires_in:`, `version:`, `race_condition_ttl:`, `force:`, `skip_nil:`),
+  `read`/`write`/`delete`/`exist?`, `read_multi`/`write_multi`/`fetch_multi`,
+  `increment`/`decrement` and `clear`.
+* Stores: memory (the default, per worker; an explicit write, delete or
+  clear in one worker makes the others miss), SQLite (in its own file,
+  shared by the workers), Redis (shared by servers). No memcached, no
+  `delete_matched`.
+* A fragment key holds a digest of all of `app/` instead of each template's
+  dependency digest, and a cached block's CSRF token is each viewer's own.
+* The ETag of `fresh_when`/`stale?` also covers the build and the session.
+* `cache_page` is Rusp's own: whole responses kept per worker, gzipped
+  once, invalidated by any commit to the database.
+* [caching.md](caching.md).
 
 ## Securing Rails Applications
 

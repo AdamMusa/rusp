@@ -745,19 +745,31 @@ module Rusp
 
     # ---- HTTP caching ----------------------------------------------------------------
 
-    # fresh_when @post  /  fresh_when etag: [@post, current_user.id], last_modified: @post.updated_at
+    # fresh_when @post  /  fresh_when @posts  /  fresh_when etag: [@post, "v2"], last_modified: @post.updated_at
     # Sets ETag / Last-Modified and answers 304 Not Modified (with no body)
-    # when the client's cached copy is still current.
+    # when the client's cached copy is still current. The ETag covers what
+    # is given (records by cache key and updated_at), the build (a digest of
+    # app/: a deploy that changes a template is never answered 304) and,
+    # when the request has a session, everything in it (the signed-in user,
+    # the CSRF token a form embeds, a flash): a browser shared by two people
+    # never shows one the other's copy. Without last_modified:, a record's
+    # (or the newest of several) updated_at is the Last-Modified.
     def fresh_when(record = nil, etag: nil, last_modified: nil, public: false)
+      src = +""
+      src << Rusp.etag_source(record) unless record.nil?
+      src << "|" << Rusp.etag_source(etag) unless etag.nil?
       tag = ""
-      unless record.nil?
-        tag = Rusp.weak_etag(Rusp.record_cache_key(record))
+      unless src.empty?
+        src << "|" << $rusp_views_digest
+        v = rusp_etag_viewer
+        src << "|" << v unless v.empty?
+        tag = Rusp.weak_etag(src)
       end
-      tag = Rusp.weak_etag(etag.to_s) unless etag.nil?
       # (Strings only into the typed headers table: see Response#deliver.)
       h = @response.headers
       h["ETag"] = "#{tag}" unless tag.empty?
-      lm = last_modified.nil? ? nil : Rusp.to_utc_time(last_modified)
+      lmv = last_modified.nil? && !record.nil? ? Rusp.newest_updated_at(record) : last_modified
+      lm = lmv.nil? ? nil : Rusp.to_utc_time(lmv)
       h["Last-Modified"] = "#{lm.httpdate}" if lm
       h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
       head(:not_modified) if rusp_fresh?(tag, lm)
@@ -768,6 +780,17 @@ module Rusp
     def stale?(record = nil, etag: nil, last_modified: nil, public: false)
       fresh_when(record, etag: etag, last_modified: last_modified, public: public)
       !@performed
+    end
+
+    # The session's entries, in order ("" without a session cookie).
+    #: () -> String
+    def rusp_etag_viewer
+      return "" if @session.nil? && cookies["_rusp_session"].to_s.empty?
+      d = session.to_h
+      return "" if d.empty?
+      out = +""
+      d.keys.sort.each { |k| out << k << "=" << d[k].to_s << "\n" }
+      out
     end
 
     def rusp_fresh?(tag, lm)
@@ -782,9 +805,13 @@ module Rusp
     end
 
     # expires_in 3600, public: true  -> Cache-Control: max-age=3600, public
-    def expires_in(seconds, public: false, must_revalidate: false, immutable: false)
+    # expires_in 30.minutes, public: true, stale_while_revalidate: 1.week
+    #   -> max-age=1800, public, stale-while-revalidate=604800
+    def expires_in(seconds, public: false, must_revalidate: false, immutable: false, stale_while_revalidate: nil, stale_if_error: nil)
       v = "max-age=#{seconds.to_i}, #{public ? "public" : "private"}"
       v += ", must-revalidate" if must_revalidate
+      v += ", stale-while-revalidate=#{stale_while_revalidate.to_i}" unless stale_while_revalidate.nil?
+      v += ", stale-if-error=#{stale_if_error.to_i}" unless stale_if_error.nil?
       v += ", immutable" if immutable
       @response.headers["Cache-Control"] = v
     end
@@ -1117,9 +1144,43 @@ module Rusp
     !u.match?(/\A[a-zA-Z][a-zA-Z0-9+.\-]*:/)
   end
 
-  # A Record's cache key: "Post/5-2026-12-22 10:00:00".
+  # A Record's cache key: "Post/5-2026-12-22 10:00:00.123456".
   def self.record_cache_key(record)
     "#{record.class.name}/#{record.to_param}-#{record.read_attribute("updated_at")}"
+  end
+
+  # What an ETag is made of: records by record_cache_key, lists (and
+  # relations) item by item, anything else as text.
+  #: (untyped) -> String
+  def self.etag_source(x)
+    if x.is_a?(Record)
+      Rusp.record_cache_key(x)
+    elsif x.is_a?(String)
+      x
+    elsif Rusp.collection?(x)
+      out = +"["
+      x.each { |i| out << Rusp.etag_source(i) << "," }
+      out << "]"
+      out
+    else
+      x.to_s
+    end
+  end
+
+  # The newest updated_at of a record or a list of them (nil without one).
+  def self.newest_updated_at(x)
+    if x.is_a?(Record)
+      u = x.read_attribute("updated_at")
+      return u.nil? ? nil : u.to_s
+    end
+    return nil unless Rusp.collection?(x)
+    best = ""
+    x.each do |i|
+      next unless i.is_a?(Record)
+      u = i.read_attribute("updated_at").to_s
+      best = u if u > best
+    end
+    best.empty? ? nil : best
   end
 
   #: (String) -> String

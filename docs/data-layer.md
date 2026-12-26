@@ -591,7 +591,6 @@ The Rails Guides apply, with these differences (and the limits below).
 `test/active_record_parity_test.rb` checks the API against `examples/parity`.
 
 * `insert_all`/`upsert_all` return an `ActiveRecord::Result`; `on_duplicate:` with raw SQL is not supported.
-* `cache_version` has second precision (timestamps are stored to the second).
 * Enum `changes` report the stored values, not the labels.
 * `serialize` coders: JSON only (no YAML in the binary).
 * `has_secure_password` writes bcrypt digests. `signed_id`,

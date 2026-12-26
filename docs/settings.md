@@ -34,6 +34,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
+| `RUSP_WORKER_SPREAD` | `512` | open connections per active worker past which more workers accept |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
 | `RUSP_MAX_CONNECTIONS` | `100000` | open connections per event loop |
@@ -124,6 +125,8 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_STORAGE_SERVICE` | `disk` | the default storage service (among those compiled in) |
 | `RUSP_STORAGE_PATH`, `RUSP_STORAGE_URL_TTL` | `storage`, `300` | disk storage directory; signed URL lifetime in seconds |
 | `RUSP_STORAGE_PRIMARY`, `RUSP_STORAGE_MIRRORS` | | the mirror service's primary and mirrors |
+| `RUSP_CACHE_MB` | `32` | the memory store's budget per worker (least recently used entries go first) ([caching.md](caching.md)) |
+| `RUSP_CACHE_PATH` | the database's path with `_cache` before the extension | the SQLite store's own file (`Rusp.cache_store = :sqlite`) |
 | `RUSP_CACHE_REDIS_URL`, `RUSP_CACHE_NAMESPACE` | | Redis for `Rusp.cache` |
 | `RUSP_RATE_LIMIT_REDIS_URL`, `RUSP_RATE_LIMIT_REDIS_TIMEOUT`, `RUSP_RATE_LIMIT_NAMESPACE` | , `0.25` | Redis for rate limits |
 | `RUSP_REDIS_MAX_BULK` | 64 MiB | largest Redis reply accepted |
