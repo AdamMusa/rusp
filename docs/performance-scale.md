@@ -328,6 +328,31 @@ idle table (Rusp 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    looked at once a second). The idle-CPU rows above were measured before
    that merge, with the shortcut active.
 
+10. **Fan-out lost in the kernel, not the server.** Fan-out to 50,000
+   subscribers had p99 6-35 s at 1 broadcast/s with the server at 26-29%
+   CPU. `RUSP_IO_STATS=1` (once a second per loop: shared writes,
+   EAGAIN, ENOBUFS, retries) showed every write succeeding at once; the
+   harness's new loopback counter (lo0 Opkts - Ipkts per publishing
+   window) showed 922-1,660 packets dropped per run against Bun's 16: the
+   active workers wrote 50,000 one-packet frames at the same moment and
+   overran loopback's input queue (`net.link.generic.system.rcvq_maxlen`
+   256); each dropped socket waited out TCP's retransmission timer. Each
+   loop now sends a shared frame to `RUSP_FANOUT_BURST` (512) sockets per
+   pass and keeps the rest corked for a pass 1 ms later (frames that
+   queue meanwhile leave together). Same lock run, as written, 22:26 UTC+1:
+
+   | 50k subscribers | @1/s delivered, p50 / p99 | @10/s delivered, p50 / p99 | lo0 drops |
+   |---|---|---|--:|
+   | Rusp | 100%, 0.80 s / 2.69 s | 100%, 1.00 s / 3.15 s | 26 |
+   | Rusp-noping | 100%, 0.87 s / 2.88 s | 100%, 1.11 s / 3.21 s | 5 |
+   | Bun | 91.2%, 2.49 s / 12.58 s | 92.9%, 1.25 s / 2.75 s | 189 |
+   | C | 100%, 1.84 s / 5.90 s | 45.8%, 12.6 s / 24.1 s | 222 |
+   | Go | 100%, 11.3 s / 15.5 s | 8.2%, 6.7 s / 19.9 s | 425 |
+
+   Burst sweep (Rusp-noping): 512 -> p99 1.25 s @1/s, 6.16 s @10/s;
+   128 -> 4.98 s / 14.9 s; 32 -> 7.60 s / 16.0 s (no drops, but too slow);
+   unpaced -> 6.0-35.7 s / 47-73 s.
+
 ## Still open
 
 Where Rusp still loses (rivals as written, same harness, same day):
@@ -339,7 +364,7 @@ Where Rusp still loses (rivals as written, same harness, same day):
 | Connect, 100k | fastest in 2 of 3 all-server runs (9.1 s, 19.8 s) | C took the other (9.8 s against 23.1 s) | both top servers sit at the client's ceiling, ~10,000/s with 8 processes |
 | Connect, 50k | C 6.4 s | 9.6-10.4 s (Bun 7.7, Go 8.7) | one run |
 | 100k connect with pings on | (rivals send no heartbeat) | 99.95-100% in 47-84 s; pings off 100% in 9 s | stuck connections sit in TCP retransmission: the server holds unacked bytes (Send-Q 79) while the client's Recv-Q is empty -- loopback segments dropped under mbuf pressure; the pings add ~20,000 segments/s at the end of the storm. Under the same load Node held 96,599, Phoenix 88,163, Rust 99,857 |
-| Fan-out 50k, p99 | Bun 2.0 s @1/s, 2.9 s @10/s | 11.8 s / 27.8 s (pings), 17.3 s / 23.6 s (noping) | server CPU only 8-28%: the time goes to sends from 8 workers into one loopback under contention (Bun and C send from one thread); not yet profiled |
+| Fan-out 50k, p99 | fixed (item 10): Rusp 2.69 s / 3.15 s, all delivered | Bun 12.6 s / 2.75 s with 91-93% delivered in the same run | loopback input-queue drops from simultaneous bursts; paced now |
 | HTTP keep-alive 50k, p99 | Go fasthttp 7.2 s | 23.6 s (Rusp-static 19.4 s) | not elastic (static is as slow): connections land unevenly on the workers (452-1,464 per worker at 10k, static), so the busiest worker's connections wait. Balancing needs per-worker counts shared between processes |
 | Fan-out 10k @100/s with pings on | Rusp-noping, Bun | p50 28 s in one run (noping 1.4 s) | one sample at load ~300; repeat before reading anything into it |
 
