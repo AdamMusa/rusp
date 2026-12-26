@@ -172,6 +172,16 @@ Read by `rusp build`, not by the app:
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 
+## Editor support
+
+Read by `rusp lsp`, the language server ([tooling.md](tooling.md#editor-support)):
+
+| Variable | Default | |
+|---|---|---|
+| `RUSP_LSP_SPINEL` | on | `0`: no background Spinel analysis on save (Rusp's own checks still run on every keystroke) |
+| `RUSP_LSP_DEBOUNCE_MS` | `400` | how long after the last save the background analysis starts |
+| `RUSP_LSP_LOG` | | a file the server appends its log to (it always logs to stderr) |
+
 ## Set by Rusp itself
 
 Variables Rusp passes between its own processes; do not set them:
@@ -180,4 +190,4 @@ across a reload), `RUSP_OLD_PIDS` (the workers a reload replaces),
 `RUSP_JOBS_RUNNER` (marks the job runner), `RUSP_CONSOLE_ARGV`
 (`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
-`RUSP_TEST_PORT` and `RUSP_TEST_DEBUG` are read by Rusp's own test suites.
+`RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.

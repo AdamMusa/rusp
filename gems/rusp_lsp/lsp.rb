@@ -41,9 +41,11 @@ module RuspLsp
       return 2
     end
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    c0 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
     index = AppIndex.new(root, home)
     index.load_all
     t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    c1 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
     files = index.ruby_files + index.view_files
     files << index.routes_file unless files.include?(index.routes_file)
     errors = 0
@@ -72,9 +74,9 @@ module RuspLsp
     end
     t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     if time
-      puts "index: #{((t1 - t0) * 1000).round(1)}ms (#{index.models.size} models, #{index.controllers.size} controllers, " \
+      puts "index: #{((c1 - c0) * 1000).round(1)}ms cpu, #{((t1 - t0) * 1000).round(1)}ms wall (#{index.models.size} models, #{index.controllers.size} controllers, " \
            "#{index.routes.size} routes, #{index.views.size + index.partials.size + index.layouts.size} templates); " \
-           "checks: #{files.size} files in #{((t2 - t1) * 1000).round(1)}ms, slowest #{slowest.round(1)}ms cpu (#{slow_file}; " \
+           "checks: #{files.size} files in #{((t2 - t1) * 1000).round(1)}ms wall, slowest #{slowest.round(1)}ms cpu (#{slow_file}; " \
            "slowest wall #{slowest_wall.round(1)}ms)"
     end
     puts "#{count} diagnostic#{count == 1 ? "" : "s"} (#{errors} error#{errors == 1 ? "" : "s"})"

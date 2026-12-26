@@ -303,6 +303,7 @@ when Spinel is not installed).
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp doctor` | Spinel and its revision (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+| `rusp lsp [--build \| --check DIR [--time]]` | the language server editors start (development gem `rusp_lsp`), see [Editor support](#editor-support) |
 
 ### Rollbacks
 
@@ -390,6 +391,276 @@ than the binary, which does not matter at a prompt.
 * On a server: run it from the app's source checkout with the
   production environment's variables (`RUSP_ENV=production`,
   `DATABASE_URL`). The release binary itself has no console.
+
+## Editor support
+
+`rusp lsp` is Rusp's language server: editors start it and talk the
+Language Server Protocol to it over stdin/stdout. It underlines mistakes
+while you type (errors in red, warnings in yellow), completes the names
+your app defines, jumps to definitions and shows Spinel's inferred types
+on hover, in VS Code, Neovim, Zed, Helix or any editor with an LSP client.
+
+```ruby
+# Gemfile
+group :development do
+  gem "rusp_lsp"
+end
+```
+
+What you see, described:
+
+* **A misspelled column.** In `app/controllers/posts_controller.rb` you type
+  `Post.where(titel: params[:q])`. Before you finish the line, `titel` is
+  underlined in red; hovering it reads *Post has no column titel (posts:
+  id, title, body, published, author_id, created_at, updated_at)*, and the
+  light bulb offers *Change to title*.
+* **A partial that isn't there.** In `app/views/posts/index.html.erb`,
+  `<%= render "sidebar" %>` underlines `sidebar`: *missing partial
+  posts/sidebar: app/views/posts/_sidebar.html.erb doesn't exist*, with
+  the quick fix *Create app/views/posts/_sidebar.html.erb*.
+* **An instance variable the action never sets.** `<% @postz.each do |post| %>`
+  gets a yellow underline: *@postz is never set by PostsController#index
+  (nor its callbacks or the methods they call): it is nil here*, and *Change
+  to @posts*.
+* **Spinel's verdict on save.** `"about".lenght` in a controller is
+  underlined a few seconds after you save (the whole-program analysis runs
+  in the background): *undefined method 'lenght' for an instance of String
+  (NoMethodError)*, source `spinel`, at the method name.
+* **Completion.** After `@post.` the list shows the posts table's columns
+  with their types (`title  string (posts.title)`), the model's
+  associations (`author  belongs_to Author`) and its methods; inside
+  `render "` it lists the partials of the view's folder and every
+  `dir/name`; in `config/routes.rb`, `to: "posts#` lists PostsController's
+  actions.
+* **Hover** on `posts_path` shows `GET /posts -> posts#index`; on `Post`,
+  the table and its columns; on a local variable or a method after a save,
+  Spinel's inferred type (`count: Integer`, `PostsController#summary: () -> String`).
+* **Outline** (document symbols): classes, their methods, associations,
+  validations, callbacks and scopes; in the routes file, every route
+  (`GET /posts/:id  posts#show (post_path)`).
+
+### Diagnostics
+
+Rusp's own checks run on every keystroke, on the editor's unsaved text,
+from an index of the app (below). They know what Spinel can't: which
+templates, routes, columns and locale keys exist.
+
+| Code | Severity | What |
+|---|---|---|
+| `rusp/missing-template` | error | `render :edit` / `render "posts/show"` in a controller naming a template app/views doesn't have (fix: create it) |
+| `rusp/missing-partial` | error | `render "form"`, `render partial: "shared/nav"`, `render layout: "boxed"` in a template, helper or controller naming a partial that doesn't exist (fix: create it) |
+| `rusp/missing-layout` | error | `layout "admin"` or `render layout: "admin"` in a controller with no app/views/layouts/admin.html.erb (fix: the closest layout, or create it) |
+| `rusp/unknown-route-helper` | error | a `*_path` / `*_url` call that config/routes.rb doesn't define and no method of the app or Rusp is named (fix: the closest route helper) |
+| `rusp/unrouted-action` | warning | a public controller method no route reaches (make it private if it isn't an action) |
+| `rusp/missing-action`, `rusp/missing-controller` | warning | a route (on its line in config/routes.rb) going to an action the controller doesn't define (and has no template for), or to a controller that doesn't exist; a `resources` line lists every missing action and suggests `only:` / `except:` |
+| `rusp/unknown-action` | warning | `only:` / `except:` of a `before_action` naming an action the controller doesn't have |
+| `rusp/unknown-column` | error | `where(col:)`, `find_by`, `create`, `new`, `order(:col)`, `pluck`, `group`, ... on a model (from the model constant, or bare in the model's own file) and `validates :col` naming a column the schema (db/schema.rb, else the migrations) doesn't have, nor an attribute, association or method of the model (fix: the closest column) |
+| `rusp/missing-model` | error | `has_many` / `has_one` / `belongs_to` / `has_and_belongs_to_many` whose model (inferred, or `class_name:`) doesn't exist (polymorphic ones aren't checked) |
+| `rusp/missing-method` | error | `before_action` / `after_action` / `around_action` / `skip_*`, `rescue_from ... with:`, and model callbacks (`before_save :x`, `validate :x`, ...) naming a method that isn't defined |
+| `rusp/missing-translation` | warning | `t("key")` / `t(".key")` (lazy keys resolved like the build: `posts.index.key`) with a key no config/locales file has (only when the app has locale files; a call with `default:` isn't checked) (fix: the closest key) |
+| `rusp/unset-ivar` | warning | in a view, an instance variable that no action rendering it sets: the action named like the view, and actions that `render` it, with their `before_action`s and the methods they call (partials and layouts aren't checked) |
+| `rusp/unknown-helper` | error | in a template, a call (`name(...)` or `name arg`) that no helper, controller method, route, Rusp helper or local variable is named |
+| `spinel` | error / warning | Spinel's whole-program analysis, on save: undefined methods and constants, type errors, constructs it refuses, syntax errors, at the name in the file and line they come from (templates too) |
+| `rusp/build` | error | what `rusp build` itself stops on (an unclosed `<%`, a bad route) |
+| `rusp check/...` | error / warning | from `rusp check --json`, when this rusp has it: gems Spinel can't compile (on their Gemfile line), config files |
+| lint rules | as the rule | from `rusp lint --json` on the saved file, when the app's Gemfile has the `rusp_linter` gem: every rule of `rusp lint` (listed with the gem), not repeated here |
+
+`rusp lsp --check DIR` prints every file's diagnostics (the same checks, no
+editor needed) and exits 1 when there is an error; the example apps give
+none.
+
+### Completion, definition, hover, symbols
+
+* **Completion**: model columns and associations (after `record.`, from
+  the schema and the model files; `Model.` lists scopes and the query API),
+  columns inside `where(` / `order(:` / `pluck(` / `validates :`, route
+  helpers (with their verb, path and action), Rusp's view helpers and the
+  app's helpers, the model and controller DSL (`validates`, `has_many`,
+  `scope`, `before_action`, `layout`, `render`, `redirect_to`, ...),
+  controller methods after `before_action :` and actions after `only: [:`,
+  partial and template names inside `render "`, layout names, locale keys
+  inside `t("`, `controller#action` after `to: "` in the routes file, and
+  in a view the instance variables its action sets after `@`.
+* **Go to definition**: models and other constants; controller methods
+  (`before_action :set_post` goes to `def set_post`); helpers (the app's,
+  then Rusp's own source); route helpers to their line in config/routes.rb;
+  `to: "posts#show"` and `resources :posts` to the controller and action;
+  `render :edit` / `render "form"` to the template or partial; a layout
+  name to its file; `has_many :comments` to the Comment model; a column
+  (`:title`, `post.title`) to the migration line that adds it; `t("key")`
+  to its line in config/locales.
+* **Hover**: a route helper's verb, path and action; a model's table and
+  columns; a column's type; Spinel's inferred type (or method signature)
+  at the cursor after a save; a Rusp method's signature.
+* **Document symbols**: classes and modules, methods, associations,
+  validations, scopes and callbacks; every route of config/routes.rb.
+
+### How it works
+
+* **Written in Ruby, compiled by Spinel.** The server is a Spinel program
+  (gems/rusp_lsp/lsp.rb). `rusp lsp` compiles it into the per-user cache
+  the first time (about 25 s of CPU; `rusp lsp --build` does it ahead of
+  time) and runs that binary from then on: it starts in milliseconds and
+  checks a file in a few milliseconds. Spinel suits it: the index is
+  ordinary classes holding Strings, Arrays and Hashes of one type each,
+  which Spinel types and compiles well; the only untyped data is the JSON
+  of the protocol, read at the edge with Rusp's own JSON (`Rusp::JSON`,
+  no gems) and turned into typed values at once. Fluxpinel was the other
+  choice (an interpreter for long-lived dynamic structures), but it is an
+  optional build and the server doesn't need eval or dynamic structures.
+* **The index.** At startup the server reads the app: config/routes.rb
+  (the routing DSL interpreted as Rusp's router draws it, with the helper
+  names it gives each route), db/schema.rb or the migrations (as `rusp
+  build` reads them), the classes of app/ and lib/ (methods, their
+  visibility, the instance variables each sets and the names each calls,
+  and class-body calls such as `has_many` and `before_action`), the
+  templates, partials and layouts, config/locales, and the methods of Rusp
+  itself. An open file is read from the editor's text, so completion and
+  checks follow unsaved edits; a saved, created or deleted file updates
+  its part of the index (VS Code sends the file events; other editors send
+  saves).
+* **Every keystroke**: the changed file's checks run against the index
+  (`textDocument/didChange` with the whole text). On examples/campfire (15
+  models, 34 controllers, 98 routes, 41 templates, 123 files) the slowest
+  file takes under 10 ms of CPU (`rusp lsp --check examples/campfire
+  --time`; test/lsp_feature_test.rb asserts under 50 ms), and indexing the
+  whole app at startup about 100 ms. Half a second after an edit to a
+  model, controller or the routes, every file is checked again (a column
+  removed in a migration shows up in the controllers that use it).
+* **On save, in the background**: Spinel's analysis of the whole program,
+  as `rusp build` would compile it. The server copies the app into
+  build/lsp/<app>/ (rsync; build/, tmp/, log/, storage/ and node_modules
+  left out), runs `rusp build --sources` there and then
+  `spinel build/main.rb --emit-types` (the analysis and its diagnostics,
+  no C compiler, no binary), and maps what Spinel reports back to the app's
+  files (the build's copies of models and controllers keep their lines;
+  an error in a compiled template is placed at the name it quotes in the
+  template). It never touches the build/ a running `rusp server` uses. The
+  analysis starts 400 ms after the last save (`RUSP_LSP_DEBOUNCE_MS`); a
+  save while it runs cancels it and starts over. A whole-program analysis
+  takes as long as Spinel's front end does on the app (tens of seconds on
+  a large app); the editor stays responsive meanwhile, since the server
+  waits on the editor and the analysis together. `RUSP_LSP_SPINEL=0` turns
+  it off. Saved files also go through `rusp lint --json` when the app has
+  rusp_linter, and a saved Gemfile through `rusp check --json` when this
+  rusp has it.
+* **One app per server**: the folder with config/routes.rb (or a one-file
+  `app.rb`) at or above the workspace; opening a file of another app
+  switches to it.
+* **Development only**: the gem is a development tool. Nothing of it is
+  compiled into an app; `rusp build` never reads gems/rusp_lsp.
+
+### VS Code
+
+editors/vscode is a minimal client (not published): it starts `rusp lsp`
+for the workspace, sends file events, and highlights ERB with VS Code's own
+HTML and Ruby grammars inside the tags. Build and install it locally (Node
+needed; nothing is installed globally):
+
+```sh
+cd editors/vscode
+npm install                      # vscode-languageclient, into ./node_modules
+npx @vscode/vsce package         # -> rusp-0.1.0.vsix
+code --install-extension rusp-0.1.0.vsix
+```
+
+Settings: `rusp.path` (the rusp command; default `rusp`, e.g.
+`/path/to/rusp/bin/rusp` for a clone), `rusp.spinelAnalysis` (default on),
+`rusp.debounceMs` (400), `rusp.trace.server` (`messages` logs the
+protocol in the Output panel, "Rusp").
+
+### Neovim (nvim-lspconfig)
+
+```lua
+local lspconfig = require("lspconfig")
+local configs = require("lspconfig.configs")
+if not configs.rusp then
+  configs.rusp = {
+    default_config = {
+      cmd = { "rusp", "lsp" },
+      filetypes = { "ruby", "eruby" },
+      root_dir = lspconfig.util.root_pattern("config/routes.rb", "app.rb"),
+      single_file_support = false,
+    },
+  }
+end
+lspconfig.rusp.setup({})
+```
+
+On Neovim 0.11 and later, without nvim-lspconfig:
+
+```lua
+vim.lsp.config("rusp", {
+  cmd = { "rusp", "lsp" },
+  filetypes = { "ruby", "eruby" },
+  root_markers = { "config/routes.rb", "app.rb" },
+})
+vim.lsp.enable("rusp")
+```
+
+### Zed
+
+Zed starts language servers that an extension declares, and lets the
+settings replace the command of one it knows. Rusp apps are Ruby, so point
+Zed's Ruby language server entry at `rusp lsp` (in `.zed/settings.json`
+of the app, or the user settings):
+
+```json
+{
+  "lsp": {
+    "rusp": {
+      "binary": { "path": "rusp", "arguments": ["lsp"] }
+    }
+  },
+  "languages": {
+    "Ruby": { "language_servers": ["rusp", "..."] },
+    "ERB": { "language_servers": ["rusp", "..."] }
+  }
+}
+```
+
+The `rusp` entry needs a Zed extension that registers a language server
+named `rusp` for Ruby and ERB (a few lines of extension.toml and Rust,
+not shipped yet); until then, reuse the name of a Ruby server Zed already
+knows, e.g. `"solargraph": { "binary": { "path": "rusp", "arguments":
+["lsp"] } }` with `"language_servers": ["solargraph"]`.
+
+### Helix
+
+```toml
+# .helix/languages.toml in the app (or ~/.config/helix/languages.toml)
+[language-server.rusp]
+command = "rusp"
+args = ["lsp"]
+
+[[language]]
+name = "ruby"
+language-servers = ["rusp"]
+roots = ["config/routes.rb", "app.rb"]
+
+[[language]]
+name = "embedded-ruby"
+language-servers = ["rusp"]
+roots = ["config/routes.rb"]
+```
+
+### Settings
+
+`RUSP_LSP_SPINEL=0` (no background Spinel analysis), `RUSP_LSP_DEBOUNCE_MS`
+(default 400) and `RUSP_LSP_LOG` (a file the server appends its log to; it
+always logs to stderr, which editors show as the server's output). See
+[settings.md](settings.md#editor-support).
+
+### Limits
+
+* Classes and methods are found by indentation, as `rusp build` reads
+  them: a `class` or `def` ends at the `end` in its column.
+* Receivers aren't typed by the pure checks: `@post.titel` is Spinel's to
+  report (on save); `Post.where(titel:)` and `validates :titel` are
+  checked while you type.
+* Positions are counted in characters; a line with characters outside the
+  Basic Multilingual Plane (emoji) before the mistake is off by one per
+  such character in editors that count UTF-16 units.
 
 ## Testing Rusp itself
 
