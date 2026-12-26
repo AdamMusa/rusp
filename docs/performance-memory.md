@@ -568,6 +568,79 @@ Delaying the worker's first collection does not help.
 against 2.74 MB; that is the frozen-literal pages copied by the first
 mark), but after 100 requests the heap had grown to 6.4 MB against 3.0.
 
+### 12. Round 4, after master's eager pool: worker 0 first, then retire to one warm worker
+
+Master (25d5d1b) made the default pool fork every worker at boot: an idle
+hello server was 9 processes and 18.2 MB of footprint, and the database
+setup ran in a boot-step process before any worker. Now, with
+`RUSP_WORKERS` and `RUSP_MIN_WORKERS` unset:
+
+* **Boot:** worker 0 is forked alone. It sets the database up itself (no
+  boot-step process) and serves. The other workers fork in one go as soon
+  as it is on the elastic board (`Supervisor#eager_tick`).
+* **Quiet:** after `RUSP_WORKER0_IDLE_S` of quiet (default 300 s), workers
+  1..n-1 stop, leaving the master and one warm worker.
+* **Traffic again:** the first request after the spell is served by
+  worker 0 at once. Worker 0's work count moving makes the master fork the
+  others again.
+
+An explicit `RUSP_WORKERS` or `RUSP_MIN_WORKERS` keeps the previous
+behaviour.
+
+**Measured under bench/lock.sh at a load average of 470-520** (the
+machine was oversubscribed: an empty C program took 15-33 ms to reach its
+first line). Read the numbers as comparisons inside one run.
+
+**Startup trace** (first occurrence of each mark, ms from spawn, median of 6):
+
+| | main | +top | +Rusp.run | +booted | +tree/listen | +fork worker 0 | +worker setup | +first response |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| hello | 19.46 | 0.23 | 0.39 | 0.11 | 0.12 | 2.79 | 0.38 | 0.19 |
+| page | 37.92 | 0.13 | 0.53 | 0.05 | 0.14 | 22.11 | 0.64 | 4.66 |
+| CRUD | 15.58 | 0.11 | 0.49 | 0.08 | 1.68 (+3.0 before spawn) | 7.23 | 11.63 (database setup) | 0.35 |
+
+* Rusp's own work after `main` is about 1 ms.
+* The rest is the operating system's: exec and dyld before `main`
+  (the hello binary carries 8K pointer fixups and the page binary 49K,
+  against 551 for an empty program), and the fork of worker 0.
+* On CRUD, worker 0's database setup adds 11.6 ms on this machine: the
+  open, the PRAGMAs and the migration check.
+
+**Spawn to first response** (ms, median of 7, two passes):
+
+| | Rusp | Rust | C | Go | Bun |
+|---|--:|--:|--:|--:|--:|
+| hello | 13.9 / 12.5 | 8.8 / 5.8 | 8.5 / 9.0 | 13.8 / 25.4 | 60.8 / 50.0 |
+| page | 13.6 / 42.1 | 8.4 / 12.0 | 12.2 / 16.5 | 14.8 / 13.8 | |
+| CRUD | 16.4 / 16.1 | 13.2 / 7.9 | 9.7 / 9.4 | 11.9 / 11.8 | |
+
+**Bursts after quiet** (64 connections for 2 s, no warm-up, 3 bursts
+each; medians):
+* "kept" is `RUSP_WORKER0_IDLE_S=0`, every worker kept, master's eager
+  pool.
+* "retire" is `RUSP_WORKER0_IDLE_S=20`, so the 25 s spell is past the
+  threshold, as 300 s and more is with the default.
+
+| | quiet | kept: processes, footprint, req/s, p99 | retire: processes, footprint, req/s, p99 |
+|---|--:|--:|--:|
+| hello | 1 s | 9, 21.2 MB, 54.2k, 22 ms | 9, 20.1 MB, 46.5k, 37 ms |
+| hello | 25 s | 9, 21.7 MB, 12.5k, 102 ms | **2, 5.3 MB**, 15.7k, 88 ms |
+| page | 1 s | 9, 28.2 MB, 20.4k, 101 ms | 9, 28.0 MB, 18.5k, 102 ms |
+| page | 25 s | 9, 28.8 MB, 11.6k, 161 ms | **2, 6.2 MB**, 9.6k, 153 ms |
+| CRUD | 1 s | 9, 29.5 MB, 33.0k, 53 ms | 9, 28.1 MB, 44.5k, 32 ms |
+| CRUD | 25 s | 9, 29.9 MB, 26.5k, 78 ms | **2, 6.5 MB**, 36.2k, 51 ms |
+
+A burst that finds only the warm worker is within the noise of one that
+finds all nine processes, and the quiet server is 4-5 times smaller.
+
+The floor for master plus one worker is about 3.5 MB: two processes
+at 1.76 MB each, the size of an empty Spinel process. The measured 5.3 MB
+(hello) is above round 4's 4.0 MB because master's binary is 430 KB larger
+(the supervision tree; being cut). Rust's 2.7 MB is only reachable with
+one process: `RUSP_MIN_WORKERS=1` with `RUSP_WORKER0_IDLE_S` lets worker 0
+stop too (2.3-3.0 MB, section 11), at 3-6 ms on the first request after
+the spell.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
