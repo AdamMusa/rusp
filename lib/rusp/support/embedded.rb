@@ -10,6 +10,8 @@
 # pattern, and embeds every file it finds as "<group>/<file name>": small
 # files as String literals, larger ones as blobs the assembler includes
 # (copied into memory the first time they are read), as public/ files are.
+# Each file is read once, when the build starts, and the binary holds those
+# bytes: a file edited while the compile runs changes the next build.
 # The call itself does nothing at run time. `rusp server` rebuilds when an
 # embedded file changes.
 module Rusp

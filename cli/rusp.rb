@@ -1247,22 +1247,45 @@ module RuspCLI
     # assembler (.incbin), instead of as Ruby string literals: a page of
     # stylesheets, images and sounds compiles in seconds rather than minutes,
     # and a worker copies a file into memory only when it first serves it.
+    # Every file is read once, here, and a blob is assembled from a copy of
+    # those bytes in build/blobs/ (its length and its ETag come from the same
+    # read): the assembler runs minutes later, and a file edited meanwhile
+    # must not end up in the binary half old, half new.
+    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
+    sources = [""]
+    sources.clear
+    bodies = [""]
+    bodies.clear
+    (entries.map { |e| e[1].to_s } + embeds.map { |e| e[1].to_s }).each do |f|
+      x = File.expand_path(f)
+      next if sources.include?(x)
+      sources << x
+      bodies << File.binread(f)
+    end
     blobs = [""]
     blobs.clear
-    entries.each do |e|
-      f = e[1].to_s
-      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    blob_of = [0]
+    blob_of.clear
+    unless bodies.none? { |b| b.bytesize > BLOB_MIN }
+      mkdir_p("build/blobs")
+      Dir.glob("build/blobs/*").each { |old| File.delete(old) }
     end
-    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
-    embeds.each do |e|
-      f = e[1].to_s
-      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN && !blobs.include?(File.expand_path(f))
+    bodies.each do |b|
+      if b.bytesize > BLOB_MIN
+        snap = File.expand_path("build/blobs/#{blobs.size}")
+        File.binwrite(snap, b)
+        blob_of << blobs.size
+        blobs << snap
+      else
+        blob_of << -1
+      end
     end
     code << asset_blobs_code(blobs) unless blobs.empty?
     embeds.each do |e|
-      body = File.binread(e[1].to_s)
-      bi = blobs.index(File.expand_path(e[1].to_s))
-      if bi
+      k = sources.index(File.expand_path(e[1].to_s)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
         etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
         code << "Rusp.embed_blob(#{e[0].to_s.dump}, #{bi}, #{etag.dump})\n"
       else
@@ -1274,9 +1297,10 @@ module RuspCLI
       f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
-      body = File.binread(f)
-      bi = blobs.index(File.expand_path(f))
-      if bi
+      k = sources.index(File.expand_path(f)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
         etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
         code << "Rusp.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
         code << "Rusp.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
@@ -2257,10 +2281,11 @@ module RuspCLI
     return src unless src.include?("render json:")
     changed = false
     out = +""
-    src.lines.each do |line|
+    lines = src.lines
+    lines.each_with_index do |line, li|
       m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
       expr = m ? m[2].to_s : ""
-      if m && gen_plain_expr?(expr)
+      if m && gen_plain_expr?(expr) && !gen_continued?(expr, lines, li)
         out << m[1].to_s << "rusp_render_json(" << expr << ")\n"
         changed = true
       else
@@ -2268,6 +2293,26 @@ module RuspCLI
       end
     end
     changed ? out : src
+  end
+
+  # Does the expression go on past its line? It ends in an operator, a
+  # backslash or a comma, opens a heredoc, or the next line that is not
+  # blank or a comment starts a method chain (`.map`, `&.x`): then rewriting this line alone
+  # would change what the call receives.
+  def self.gen_continued?(expr, lines, li)
+    e = expr.rstrip
+    return true if e.match?(/(\\|,|[-+*\/%|&^<>=~.]|\s[?:]|\b(and|or|not))\z/) # (`x.valid?` is not an operator)
+    return true if e.include?("<<~") || e.include?("<<-") || e.match?(/<<[A-Z_"'`]/)
+    j = li + 1
+    while j < lines.size
+      t = lines[j].to_s.strip
+      if t.empty? || t.start_with?("#")
+        j += 1
+        next
+      end
+      return t.start_with?(".") || t.start_with?("&.")
+    end
+    false
   end
 
   # One complete expression: brackets balanced, strings closed, nothing at
@@ -3945,7 +3990,10 @@ module RuspCLI
     integrations_requires(m, lib, uses_db) # lib/rusp/integrations/* the app uses (cli/integrations.rb)
     admin_requires(m, lib) if uses_db
     ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
+    m << "require_relative #{File.join(root, "config/application").dump}\n" if File.exist?("config/application.rb")
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
+    # config/initializers/*.rb, in name order (Rusp.supervise children, settings)
+    ruby_files("config/initializers").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
     (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
@@ -4347,13 +4395,14 @@ module RuspCLI
     when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
     when "markdown" then "view/markdown"
+    when "highlight" then "view/highlight"
     when "web_push" then "net/web_push"
     else "support/" + s # events, notifications, cache_store
     end
   end
 
   def self.services_used
-    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
+    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
     # (comment lines left out: a commented-out example loads nothing)
     src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
     used = []
@@ -4397,12 +4446,13 @@ module RuspCLI
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
     used << "embedded" if src.include?("Rusp.embed_files")
     used << "static_export" if src.include?("Rusp.export_paths") || $rusp_cli_export == true # (rusp export)
+    used << "highlight" if src.include?("Rusp::Highlight") || views.include?("Rusp::Highlight") || views.match?(/\bhighlight\([^)\n]*,\s*:\w/) || src.match?(/\bhighlight\([^)\n]*,\s*:\w/)
     used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown embedded static_export]
+  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown highlight embedded static_export]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -5650,6 +5700,7 @@ module RuspCLI
     "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
     "openapi" => "rusp openapi > openapi.json\n\nPrints the app's OpenAPI 3.1 document (needs Rusp.openapi in config/app.rb;\nthe running app serves it at GET /openapi.json). See docs/api.md.",
     "up" => "rusp up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
+    "supervisor" => "rusp supervisor\n\nPrints the supervision tree of the server running from this directory: groups\n(strategy, restart intensity, failed or running) and children (state, pid,\nuptime, restarts, last exit), from tmp/supervisor.txt (RUSP_SUPERVISOR_FILE).\n`bin/<app> supervisor` does the same on a server. Exits 2 when a group is\nfailed. See docs/fault-tolerance.md.",
     "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
@@ -5880,6 +5931,7 @@ module RuspCLI
         rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
         rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
+        rusp supervisor                            the running server's supervision tree (bin/<app> supervisor)
         rusp features [ :enable NAME [SCOPE] ]     feature flags
         rusp openapi                               the API's OpenAPI document (Rusp.openapi)
         rusp doctor                                check the toolchain and the app
@@ -5960,6 +6012,8 @@ module RuspCLI
       run_runner(argv[1..].to_a)
     when "down", "up"
       maintenance(argv)
+    when "supervisor"
+      run_app(["supervisor"], {}, true)
     when "openapi"
       run_app(["openapi"], {}, true)
     when "features", "features:enable", "features:disable", "features:percentage", "features:forget"

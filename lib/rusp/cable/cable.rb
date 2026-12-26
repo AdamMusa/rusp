@@ -805,11 +805,12 @@ module Rusp
     MAX_BACKLOG = 64 * 1024 * 1024 # queued for one stalled receiver, then dropped
 
     # In the master, before any fork: slots 0..workers-1 are the workers,
-    # `workers` the job runner, `workers + 1` the master itself.
-    #: (Integer) -> void
-    def self.setup(workers)
+    # `workers` the job runner, `workers + 1` the master itself, and one
+    # producer slot per app child (Rusp.supervise) after those.
+    #: (Integer, Integer) -> void
+    def self.setup(workers, children)
       return if workers <= 0
-      base = CableNative.rusp_hub_create(workers + 2, workers, RING)
+      base = CableNative.rusp_hub_create(workers + 2 + children, workers, RING)
       return if base == 0
       rfds = [-1]
       rfds.pop
@@ -877,25 +878,35 @@ module Rusp
     end
 
     # Splits complete records off the front of `buf`; answers the offset
-    # consumed and yields (stream, payload, raw_record).
+    # consumed and yields (stream, payload). The head is read in C
+    # (CableNative.rusp_hub_head): two Strings per record, not six.
     def self.each_record(buf)
       off = 0
       len = buf.bytesize
       while off < len
-        nl = buf.index("\n", off)
-        break unless nl
-        head = buf.byteslice(off, nl - off)
-        colon = head.index(":")
-        break unless colon
-        sl = head[0, colon].to_i
-        pl = head[(colon + 1)..].to_i
-        total = nl + 1 + sl + pl
+        h = Native::INTERPRETED ? Hub.head_rb(buf, off, len) : CableNative.rusp_hub_head(buf, off, len)
+        break if h < 0 # (incomplete; malformed records come only from a broken sender: stop there)
+        start = off + (h >> 56)
+        sl = (h >> 32) & 0xffffff
+        pl = h & 0xffffffff
+        total = start + sl + pl
         break if total > len
-        yield buf.byteslice(nl + 1, sl).force_encoding(Encoding::UTF_8),
-              buf.byteslice(nl + 1 + sl, pl).force_encoding(Encoding::UTF_8), buf.byteslice(off, total - off)
+        yield buf.byteslice(start, sl).force_encoding(Encoding::UTF_8),
+              buf.byteslice(start + sl, pl).force_encoding(Encoding::UTF_8)
         off = total
       end
       off
+    end
+
+    # rusp_hub_head for an interpreter.
+    #: (String, Integer, Integer) -> Integer
+    def self.head_rb(buf, off, len)
+      nl = buf.byteindex("\n", off)
+      return -1 if nl.nil?
+      head = buf.byteslice(off, nl - off).to_s
+      colon = head.index(":")
+      return -2 if colon.nil?
+      ((nl + 1 - off) << 56) | (head[0, colon].to_s.to_i << 32) | head[(colon + 1)..].to_s.to_i
     end
   end
 
@@ -1002,6 +1013,24 @@ module Rusp
         return m;
       }
 
+      /* Backpressure (EventLoop#bp_update): pad[0] of a consumer is 1 while
+         its WebSockets have more queued than they are draining; producers
+         hold the answers of requests that broadcast to it until it clears. */
+      long rusp_hub_set_backlog(long base, long cons, long v) {
+        __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], (uint32_t)v, __ATOMIC_SEQ_CST);
+        return 0;
+      }
+
+      /* 1 if a live consumer (other than `me`) that wants records of the
+         stream with bit `bit` is backlogged. */
+      long rusp_hub_backlogged(long base, long me, long bit) {
+        long m = rusp_hub_targets(base, me, bit);
+        if (m == 0) return 0;
+        for (long j = 0; j < 62; j++)
+          if (((m >> j) & 1) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
+        return 0;
+      }
+
       /* Makes sure consumer `cons` looks at its rings soon. */
       long rusp_hub_wake(long base, long cons) {
         rusp_hub_cons *c = rusp_hub_c(base, cons);
@@ -1073,6 +1102,7 @@ module Rusp
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&rusp_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], 0, __ATOMIC_SEQ_CST);
         for (int i = 0; i < 4; i++) __atomic_store_n(&rusp_hub_c(base, cons)->bloom[i], 0, __ATOMIC_SEQ_CST);
         return 0;
       }
@@ -1282,6 +1312,22 @@ module Rusp
       }
 
       /* Do bytes [off, off + n) of buf equal s? */
+      /* A hub record's head "<stream bytes>:<payload bytes>" and a newline at s[off, len):
+         -1 when it is not all there yet, -2 when it is malformed, else
+         (head length << 56) | (stream bytes << 32) | payload bytes. */
+      long rusp_hub_head(const char *s, long off, long len) {
+        long i = off, a = 0, b = 0, na = 0, nb = 0;
+        while (i < len && s[i] >= '0' && s[i] <= '9' && na < 9) { a = a * 10 + (s[i] - '0'); i++; na++; }
+        if (i >= len) return -1;
+        if (s[i] != ':' || na == 0) return -2;
+        i++;
+        while (i < len && s[i] >= '0' && s[i] <= '9' && nb < 10) { b = b * 10 + (s[i] - '0'); i++; nb++; }
+        if (i >= len) return -1;
+        if (s[i] != 10 || nb == 0 || a >= (1L << 24) || b >= (1L << 32)) return -2;
+        i++;
+        return ((i - off) << 56) | (a << 32) | b;
+      }
+
       long rusp_buf_eq(const void *buf, long off, const char *s, long n) {
         return memcmp((const char *)buf + off, s, (size_t)n) == 0;
       }
@@ -1331,11 +1377,14 @@ module Rusp
     ffi_func :rusp_hub_sub_stage, [:long], :long
     ffi_func :rusp_hub_sub_commit, [:long, :long], :long
     ffi_func :rusp_hub_targets, [:long, :long, :long], :long
+    ffi_func :rusp_hub_set_backlog, [:long, :long, :long], :long
+    ffi_func :rusp_hub_backlogged, [:long, :long, :long], :long
     ffi_func :rusp_pipe, [:ptr], :long
     ffi_func :rusp_pipe2, [], :long
     ffi_func :rusp_hub_get_bin, [:long, :long, :long, :long], :binstr
     ffi_func :rusp_cable_scan, [:ptr, :long, :long, :ptr, :ptr], :long
     ffi_func :rusp_buf_eq, [:ptr, :long, :str, :long], :long
+    ffi_func :rusp_hub_head, [:str, :long, :long], :long
     ffi_func :rusp_ws_unmask, [:ptr, :long, :long, :long], :long
   end
 

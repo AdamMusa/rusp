@@ -13,7 +13,8 @@
 # duplicates numbered -1, -2...), paragraphs, hard line breaks (two trailing
 # spaces or a backslash), bullet and ordered lists (nested, tight or loose),
 # GitHub tables with column alignment, fenced code blocks (``` or ~~~) with
-# a language label, indented code blocks, block quotes, horizontal rules,
+# a language label (highlighted by Rusp::Highlight when it knows the
+# language), indented code blocks, block quotes, horizontal rules,
 # inline code, links and images (inline form), autolinks (<https://...> and
 # bare http(s) URLs), *emphasis*, **strong**, ~~strikethrough~~ and
 # backslash escapes.
@@ -32,6 +33,8 @@
 # Plain Ruby with no reflection or regexps on the hot path, so Spinel
 # compiles it to C like the rest of Rusp; `rusp build` loads it when the
 # app mentions Rusp::Markdown or calls markdown(...).
+require_relative "highlight"
+
 module Rusp
   module Markdown
     # One heading of a document: its level (1-6), plain text, anchor (the
@@ -459,7 +462,7 @@ module Rusp
         else
           l = Markdown.escape(lang)
           out << "<div class=\"code-block\" data-lang=\"" << l << "\"><div class=\"code-lang\">" << l <<
-            "</div><pre><code class=\"language-" << l << "\">" << Markdown.escape(code) << "</code></pre></div>\n"
+            "</div><pre><code class=\"language-" << l << "\">" << Highlight.html(code, lang) << "</code></pre></div>\n"
         end
       end
 

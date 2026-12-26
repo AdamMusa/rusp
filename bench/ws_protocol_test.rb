@@ -57,14 +57,33 @@ class Client
   def text(s) = frame(1, s)
   def json(h) = text(JSON.generate(h))
 
+  # The next frame, skipping the server's heartbeat (a text frame
+  # {"type":"ping",...}, which Action Cable servers send every few seconds
+  # and a real client only notes), as [opcode, payload, fin].
   def read_frame(timeout = 3)
     Timeout.timeout(timeout) do
-      b0, b1 = @sock.read(2).bytes
-      n = b1 & 0x7f
-      n = @sock.read(2).unpack1("n") if n == 126
-      n = @sock.read(8).unpack1("Q>") if n == 127
-      [b0 & 0x0f, n.zero? ? "".b : @sock.read(n), b0 & 0x80 != 0]
+      loop do
+        f = read_raw_frame
+        return f unless f[0] == 1 && heartbeat?(f[1])
+      end
     end
+  end
+
+  def read_raw_frame
+    b0, b1 = @sock.read(2).bytes
+    n = b1 & 0x7f
+    if n == 126
+      n = @sock.read(2).unpack1("n")
+    elsif n == 127 # (elsif: a 16-bit length of exactly 127 is not a 64-bit marker)
+      n = @sock.read(8).unpack1("Q>")
+    end
+    [b0 & 0x0f, n.zero? ? "".b : @sock.read(n), b0 & 0x80 != 0]
+  end
+
+  def heartbeat?(payload)
+    payload.start_with?('{"type":"ping"') && JSON.parse(payload)["type"] == "ping"
+  rescue JSON::ParserError
+    false
   end
 
   def read_json = JSON.parse(read_frame[1])

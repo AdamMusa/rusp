@@ -116,8 +116,14 @@ class SiteTest < Minitest::Test
     ["Concurrent from the ground up", "Fault tolerant", "Real time", "Everything built in", "One native binary"].each do |point|
       assert_includes body, point
     end
-    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb"].each { |f| assert_includes body, f }
-    assert_includes body, "gem install rusp"                    # the install steps, from README.md
+    assert_includes body, "Rails you already know"
+    assert_includes body, "Know Rails? Read the differences"
+    assert_includes body, "Learn Rusp from the Rails Guides"
+    assert_includes body, "href=\"https://guides.rubyonrails.org/\""
+    ["app/models/post.rb", "app/controllers/posts_controller.rb", "app/views/posts/index.html.erb", "config/routes.rb",
+     "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
+    assert_includes body, "<span class=\"tok-fn\">gem</span> install rusp" # the install steps, from docs/installation.md, highlighted
+    assert_includes body, "<span class=\"tok-kw\">class</span> <span class=\"tok-const\">Post</span>" # the sample, highlighted
     assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
     assert_includes body, "href=\"/guides\""
     assert_includes body, "href=\"https://github.com/AdamMusa/rusp\""
@@ -127,19 +133,23 @@ class SiteTest < Minitest::Test
   end
 
   def test_guide_page
-    r = get("/guides/routing")
+    r = get("/guides/rails-guides")
     assert_equal "200", r.code
     body = r.body.force_encoding("UTF-8")
-    assert_match(%r{<h1 id="routing">Routing <a class="heading-anchor" href="#routing"}, body)
+    assert_match(%r{<h1 id="rusp-and-the-rails-guides">Rusp and the Rails Guides <a class="heading-anchor" href="#rusp-and-the-rails-guides"}, body)
     GROUPS.each { |g| assert_includes body, "<h2>#{g}</h2>" }   # the sidebar
-    assert_includes body, "aria-current=\"page\">Routing</a>"
+    assert_includes body, "aria-current=\"page\">Rusp and the Rails Guides</a>"
     assert_includes body, "On this page"
-    assert_includes body, "<a href=\"#named-route-helpers\">Named route helpers</a>"
-    assert_includes body, "rel=\"prev\""
+    assert_includes body, "<a href=\"#active-record-basics\">Active Record Basics</a>"
+    assert_includes body, "<a href=\"https://guides.rubyonrails.org/active_record_basics.html\">" # links the upstream guide
+    refute_includes body, "rel=\"prev\""                              # the first guide
     assert_includes body, "rel=\"next\""
-    assert_includes body, "<div class=\"code-block\" data-lang=\"ruby\">"
-    assert_includes body, "<a href=\"/guides/http-and-files\">http-and-files.md</a>" # a link between docs, rewritten
-    assert_equal "200", get("/guides/routing/").code
+    assert_includes body, "<a href=\"/guides/getting-started\">installation.md</a>" # a link between docs, rewritten
+    assert_includes body, "<a href=\"/guides/data-layer#differences-from-the-rails-guides\">"
+    assert_equal "200", get("/guides/rails-guides/").code
+    code = get("/guides/data-layer").body.force_encoding("UTF-8")
+    assert_includes code, "<div class=\"code-block\" data-lang=\"ruby\">"
+    assert_match(/<code class="language-ruby"><span class="tok-/, code) # the guide's code, highlighted
   end
 
   def test_every_guide_renders
@@ -148,7 +158,10 @@ class SiteTest < Minitest::Test
       assert_equal "200", r.code, slug
       assert_match(/<article class="prose">\s*<h1 id=/, r.body, slug)
     end
-    assert_equal 20, SLUGS.size
+    assert_equal 19, SLUGS.size
+    assert_equal %w[rails-guides getting-started tooling], SLUGS.first(3)
+    refute_includes SLUGS, "routing"
+    refute_includes SLUGS, "introduction"
   end
 
   def test_excerpt_pages_link_fragments_to_the_whole_file
@@ -167,15 +180,24 @@ class SiteTest < Minitest::Test
     pages = data["pages"]
     assert_equal SLUGS.size, pages.size
     assert_equal SLUGS.map { |s| "/guides/#{s}" }, pages.map { |p| p["url"] }
-    routing = pages.find { |p| p["url"] == "/guides/routing" }
-    assert_equal "Routing", routing["title"]
-    assert_equal "Basics", routing["group"]
-    assert_includes routing["headings"], ["Named route helpers", "named-route-helpers"]
+    http = pages.find { |p| p["url"] == "/guides/http-and-files" }
+    assert_equal "Routing, HTTP and files", http["title"]
+    assert_equal "Basics", http["group"]
+    assert_includes http["headings"], ["Routing", "routing"]
     pages.each do |p|
       body = CRAWL[p["url"]]
       refute_nil body, p["url"]
       p["headings"].each { |_t, id| assert_includes Links.ids(body), id, "#{p["url"]}##{id}" }
     end
+  end
+
+  # The Benchmarks page is not on the site (docs/benchmarks.md stays in
+  # the repository): no page, no link to one, nothing in the search index.
+  def test_no_benchmarks_page
+    assert_equal "404", get("/guides/benchmarks").code
+    refute_includes SLUGS, "benchmarks"
+    CRAWL.each { |path, body| refute_includes body.to_s, "/guides/benchmarks", path }
+    refute_includes get("/search.json").body, "Benchmarks"
   end
 
   def test_not_found
@@ -216,7 +238,7 @@ class SiteTest < Minitest::Test
     assert_equal 1, Dir.glob(File.join(EXPORT, "site-*.css")).size
     assert_equal get("/search.json").body.b, File.binread(File.join(EXPORT, "search.json"))
     assert_includes File.read(File.join(EXPORT, "404.html")), "Page not found"
-    assert_equal get("/guides/routing").body.b, File.binread(File.join(EXPORT, "guides/routing/index.html"))
+    assert_equal get("/guides/rails-guides").body.b, File.binread(File.join(EXPORT, "guides/rails-guides/index.html"))
     files = Dir.glob("**/*", File::FNM_DOTMATCH, base: EXPORT).select { |f| File.file?(File.join(EXPORT, f)) }
     assert files.none? { |f| f.include?("rusp-static-export") || f.start_with?("up/") }, files.inspect
   end

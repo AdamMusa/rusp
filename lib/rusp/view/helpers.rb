@@ -760,6 +760,13 @@ module Rusp
 
     # highlight("Ruby is fun", "fun") -> "Ruby is <mark>fun</mark>" (case-insensitive, escaped)
     def highlight(text, phrases, highlighter: nil)
+      if phrases.is_a?(Symbol) # highlight(code, :ruby): syntax highlighting (rusp/view/highlight)
+        if defined?(Rusp::Highlight)
+          return Rusp.raw(Rusp::Highlight.html(text.to_s, phrases.to_s))
+        else
+          return Rusp.raw(Rusp.escape_html(text.to_s))
+        end
+      end
       s = Rusp.out(text)
       list = phrases.is_a?(Array) ? phrases.map(&:to_s) : [phrases.to_s]
       list.each do |ph|

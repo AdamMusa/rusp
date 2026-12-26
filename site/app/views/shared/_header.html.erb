@@ -4,6 +4,7 @@
     <a class="wordmark" href="<%= root_path %>" aria-label="Rusp home"><%= render "shared/wordmark" %></a>
     <nav class="header-nav" aria-label="Site">
       <a href="<%= guides_path %>"<%= raw(@section == "guides" ? " aria-current=\"page\"" : "") %>>Guides</a>
+      <a href="<%= guide_path("rails-guides") %>">Differences</a>
       <a href="<%= guide_path("getting-started") %>">Install</a>
       <a href="<%= Guides::REPO %>">GitHub</a>
     </nav>

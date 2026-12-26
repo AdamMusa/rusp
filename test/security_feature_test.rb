@@ -436,7 +436,8 @@ class CableLimitsTest < Minitest::Test
   def ws_frame(text)
     mask = Random.bytes(4)
     data = text.b.bytes.each_with_index.map { |b, i| b ^ mask.getbyte(i % 4) }.pack("C*")
-    head = [0x81].pack("C") + (data.bytesize < 126 ? [0x80 | data.bytesize].pack("C") : [0x80 | 126, data.bytesize].pack("Cn"))
+    n = data.bytesize
+    head = [0x81].pack("C") + (n < 126 ? [0x80 | n].pack("C") : n < 65_536 ? [0x80 | 126, n].pack("Cn") : [0x80 | 127, n].pack("CQ>"))
     head + mask + data
   end
 
@@ -463,5 +464,127 @@ class CableLimitsTest < Minitest::Test
     s.close
     assert_equal 3, got.scan("confirm_subscription").size
     assert_equal 2, got.scan("reject_subscription").size
+  end
+
+  # A cable socket, subscribed to EchoChannel (answers whatever it read
+  # before the confirmation).
+  def cable(env)
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1)
+    s.write("GET /cable HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    s.write(ws_frame(JSON.generate({ "command" => "subscribe", "identifier" => ECHO })))
+    got = +""
+    deadline = Time.now + 10
+    while Time.now < deadline && !got.include?("confirm_subscription")
+      got << s.readpartial(65_536) if IO.select([s], nil, nil, 0.5)
+    end
+    [s, got]
+  end
+
+  ECHO = JSON.generate({ "channel" => "EchoChannel" })
+
+  # The next server frame: [opcode, payload], nil on close or timeout.
+  def next_frame(s, buf, timeout)
+    deadline = Time.now + timeout
+    loop do
+      if buf.bytesize >= 2
+        n = buf.getbyte(1) & 0x7f
+        h = 2
+        if n == 126
+          n = buf.byteslice(2, 2).unpack1("n") if buf.bytesize >= 4
+          h = 4
+        elsif n == 127
+          n = buf.byteslice(2, 8).unpack1("Q>") if buf.bytesize >= 10
+          h = 10
+        end
+        if buf.bytesize >= h + n && (h == 2 || buf.bytesize >= h)
+          f = [buf.getbyte(0) & 0x0f, buf.byteslice(h, n)]
+          buf.replace(buf.byteslice(h + n, buf.bytesize - h - n).to_s)
+          return f
+        end
+      end
+      left = deadline - Time.now
+      return nil if left <= 0 || !IO.select([s], nil, nil, left)
+      chunk = (s.readpartial(1 << 20) rescue nil)
+      return nil if chunk.nil?
+      buf << chunk
+    end
+  end
+
+  def server_cpu_seconds(env)
+    pids = `lsof -nP -iTCP:#{port(env)} -sTCP:LISTEN -t 2>/dev/null`.split.map(&:to_i).uniq
+    return 0.0 if pids.empty?
+    `ps -o time= -p #{pids.join(",")}`.split.sum { |t| t.split(":").map(&:to_f).reverse.each_with_index.sum { |v, i| v * (60**i) } }
+  end
+
+  # A frame trickled in small segments was copied whole into a new buffer
+  # and back out on every read: quadratic in its size. Now the segments are
+  # appended until the frame is complete.
+  def test_a_large_frame_trickled_in_small_pieces_costs_linear_time
+    env = default_env
+    s, = cable(env)
+    text = "z" * 1_000_000
+    frame = ws_frame(JSON.generate({ "command" => "message", "identifier" => ECHO,
+                                     "data" => JSON.generate({ "action" => "say", "text" => text }) }))
+    cpu0 = server_cpu_seconds(env)
+    # (A short pause after each segment, so the server reads them one by
+    # one instead of finding them merged in its socket buffer.)
+    frame.bytes.each_slice(256) do |p|
+      s.write(p.pack("C*"))
+      sleep 0.0005
+    end
+    buf = +""
+    reply = nil
+    while (f = next_frame(s, buf, 20))
+      next unless f[0] == 1 && f[1].include?("said")
+      reply = JSON.parse(f[1])
+      break
+    end
+    cpu = server_cpu_seconds(env) - cpu0
+    s.close
+    assert reply, "no reply to the trickled message"
+    assert_equal text.size, reply.dig("message", "said").to_s.size
+    # ~4,000 reads: about 0.2 s of CPU now, 0.8 s when every read copied
+    # the frame so far.
+    assert_operator cpu, :<, 0.45, "the server spent #{cpu.round(2)}s of CPU on one 1 MB message"
+  end
+
+  # An idle WebSocket that was not waiting to write was never closed. Now a
+  # socket silent for half of RUSP_WS_IDLE_TIMEOUT_MS gets a protocol ping
+  # and is closed once the whole period passes without a frame from it; a
+  # client that answers the ping stays.
+  def test_an_idle_websocket_is_pinged_then_closed
+    env = default_env.merge("RUSP_WS_IDLE_TIMEOUT_MS" => "2000", "RUSP_CABLE_PING_MS" => "0")
+    silent, = cable(env)
+    live, = cable(env)
+    t0 = Time.now
+    sbuf = +""
+    lbuf = +""
+    pinged = false
+    closed = false
+    while Time.now - t0 < 8 && !closed
+      if (f = next_frame(live, lbuf, 0.05)) && f[0] == 9
+        live.write([0x8a, 0x80].pack("CC") + Random.bytes(4)) # a masked, empty pong
+      end
+      f = next_frame(silent, sbuf, 0.05)
+      pinged ||= f && f[0] == 9
+      closed = f.nil? && (silent.read_nonblock(1, exception: false).nil? rescue true)
+    end
+    elapsed = Time.now - t0
+    assert pinged, "the silent socket was not pinged"
+    assert closed, "the silent socket was still open after #{elapsed.round(1)}s"
+    assert_operator elapsed, :>=, 1.5
+    live.write(ws_frame(JSON.generate({ "command" => "message", "identifier" => ECHO,
+                                        "data" => JSON.generate({ "action" => "say", "text" => "still here" }) })))
+    got = nil
+    while (f = next_frame(live, lbuf, 5))
+      next if f[0] == 9
+      got = f[1]
+      break
+    end
+    silent.close
+    live.close
+    assert_includes got.to_s, "still here", "the socket that answered pings was closed"
   end
 end
