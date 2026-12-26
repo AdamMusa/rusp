@@ -4174,9 +4174,29 @@ module RuspCLI
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
     out = dev ? "build/#{app_name}-dev" : release_binary_path # bin/<app> (cli/environments.rb)
+    # RUSP_TASKS_BINARY=1 (size-critical deployments): a release build of a
+    # database app becomes two binaries, bin/<app>-tasks (everything, with
+    # the migrations and the db: commands) and bin/<app>, the server without
+    # them (~410 KB less), which runs pending migrations at boot through the
+    # tasks binary and execs it for any db: command. The default is the one
+    # binary: deploying is copying one file.
+    # (The dashboard lists the migrations and their status: an app that
+    # mounts it keeps them in the one binary.)
+    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? && ENV["RUSP_TASKS_BINARY"] == "1"
+    tasks = "bin/#{app_name}-tasks"
+    File.delete(tasks) if !dev && !split && File.exist?(tasks)
+    if split
+      say "     compile  db: commands and migrations -> #{tasks}"
+      t1 = Time.now
+      die("compilation failed") unless spinel_compile("build/main.rb", tasks, dev)
+      say "       built  #{tasks} (#{(File.size(tasks) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t1).round(1)}s"
+      File.write("build/main_server.rb", gen_server_main(m, root, migrations))
+    end
     say "     compile  #{nviews} templates, #{nassets} assets -> #{out}"
     t0 = Time.now
-    ok = spinel_compile("build/main.rb", out, dev)
+    $rusp_cli_defines = split ? ["RUSP_DB_TASKS=false"] : [""].first(0)
+    ok = spinel_compile(split ? "build/main_server.rb" : "build/main.rb", out, dev)
+    $rusp_cli_defines = [""].first(0)
     die("compilation failed") unless ok
     say "       built  #{out} (#{(File.size(out) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t0).round(1)}s"
     out
@@ -4896,7 +4916,8 @@ module RuspCLI
       FROM debian:bookworm-slim
       RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
        && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
-      COPY --from=build /#{name} /usr/local/bin/#{name}
+      # (bin/#{name}; with RUSP_TASKS_BINARY=1, bin/#{name}-tasks too)
+      COPY --from=build /out/ /usr/local/bin/
       USER app
       WORKDIR /data
       ENV RUSP_ENV=production HOST=0.0.0.0 PORT=3000 DATABASE_PATH=/data/production.sqlite3
@@ -5049,6 +5070,33 @@ module RuspCLI
     ""
   end
 
+  # build/main.rb without the migrations and the db: commands (bin/<app>,
+  # beside bin/<app>-tasks): the versions of the migrations are kept, to
+  # tell at boot whether the tasks binary has something to apply.
+  def self.gen_server_main(m, root, migrations)
+    drop = migrations.map { |f| "require_relative #{File.join(root, f).dump}" }
+    drop << "require_relative #{File.join(root, "build/schema").dump}"
+    drop << "require_relative #{File.join(root, "build/db_tasks").dump}"
+    drop << "Rusp::DbTasks.dispatch(ARGV)"
+    versions = [0].first(0)
+    migrations.each do |f|
+      File.read(f).scan(/Rusp::MIGRATIONS << \w+\.new\((\d+)/).flatten.each { |v| versions << v.to_s.to_i }
+    end
+    s = +""
+    m.each_line do |l|
+      line = l.chomp
+      next if drop.include?(line)
+      if line == "Rusp.run"
+        versions.each { |v| s << "Rusp::TASK_VERSIONS << #{v}\n" }
+        s << "Rusp.exec_db_tasks(ARGV)\n"
+      end
+      s << l
+    end
+    s
+  end
+
+  $rusp_cli_defines = [""].first(0)
+
   # Development builds (`rusp server`, `rusp test`) use Spinel's
   # --incremental: unchanged C units come from a cache, so a rebuild after
   # a small edit skips most of the C compile. Release builds (`rusp
@@ -5063,6 +5111,7 @@ module RuspCLI
     argv = [SPINEL, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    $rusp_cli_defines.each { |d| argv << "-D" << d }
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
     if File.read(src).include?("rusp/record/base\"")
