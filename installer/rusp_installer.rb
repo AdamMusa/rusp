@@ -261,8 +261,7 @@ module RuspInstaller
 
   def self.signed?(data, sig_b64, keys)
     return false unless defined?(OpenSSL)
-    require "base64"
-    sig = Base64.decode64(sig_b64.to_s)
+    sig = sig_b64.to_s.unpack1("m") # base64 (the base64 library is not a default gem any more)
     keys.any? do |pem|
       OpenSSL::PKey.read(pem).verify(nil, sig, data)
     rescue OpenSSL::PKey::PKeyError

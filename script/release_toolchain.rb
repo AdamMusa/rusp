@@ -169,7 +169,6 @@ end
 signed = []
 unless opts["sign"].to_s.empty?
   require "openssl"
-  require "base64"
   key = OpenSSL::PKey.read(File.read(File.expand_path(opts["sign"])))
   tc["signing_keys"] = ((tc["signing_keys"] || []) + [key.public_to_pem]).uniq
 end
@@ -182,7 +181,7 @@ unless opts["sign"].to_s.empty?
   # what an older rusp fetches for `rusp upgrade #{VERSION}`: the same bytes, signed
   named = File.join(OUT, "toolchain-#{VERSION}.json")
   File.write(named, json)
-  File.write("#{named}.sig", Base64.strict_encode64(key.sign(nil, json)) + "\n")
+  File.write("#{named}.sig", [key.sign(nil, json)].pack("m0") + "\n")
   signed = [named, "#{named}.sig"]
   puts "signed     #{named}"
 end
