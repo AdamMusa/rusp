@@ -82,6 +82,8 @@ module RuspCLI
     dir = File.dirname(bin)
     f = File.join(dir, ".rusp-repository")
     return File.read(f).strip if File.exist?(f)
+    # an install from before the file existed: its clone's origin may be a mirror
+    return "" if bin.start_with?(spinel_cache_root + "/")
     u = capture(["git", "-C", dir, "remote", "get-url", "origin"]).strip
     u.include?(" ") || u.include?("fatal") ? "" : u
   end

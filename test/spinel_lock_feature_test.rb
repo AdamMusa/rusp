@@ -128,8 +128,9 @@ class SpinelLockTest < Minitest::Test
     assert_match "(#{lock_rev[0, 9]})", IO.popen([bin, "-v"], &:read)
     # without SPINEL the app uses it
     out, = rusp("doctor", env: { "SPINEL" => nil, "PORT" => "10210" })
-    assert_match "ok    spinel: #{bin}", out
-    assert_match "ok    rusp.lock: Spinel #{lock_rev[0, 12]}, the one in use", out
+    # (rusp doctor is rusp check)
+    assert_match(/ok\s+spinel\s+\h+ \(#{Regexp.escape(bin)}\), the revision of rusp\.lock/, out)
+    assert_match(/ok\s+lock\s+rusp\.lock pins Spinel #{lock_rev[0, 12]}/, out)
     # installed already: nothing to do
     out, st = rusp("spinel:install", env: { "SPINEL" => nil })
     assert st.success?, out
