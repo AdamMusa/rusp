@@ -22,11 +22,15 @@ require_relative "../security/rate_limit" # the shared counters (set-associative
 
 module Rusp
   class CorsConfig
-    attr_reader :origins, :methods, :headers, :credentials, :max_age, :expose
+    # (allow_methods, not `methods`: a call named `methods` on a value of
+    # more than one class makes Spinel compile Object#methods reflection
+    # for every class -- 347 KB and 38,000 load-time pointer fixups in the
+    # page app.)
+    attr_reader :origins, :allow_methods, :headers, :credentials, :max_age, :expose
 
     def initialize(origins, methods, headers, credentials, max_age, expose)
       @origins = origins
-      @methods = methods
+      @allow_methods = methods
       @headers = headers
       @credentials = credentials
       @max_age = max_age
