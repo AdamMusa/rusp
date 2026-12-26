@@ -122,6 +122,15 @@ module Rusp
                 "<input type=\"checkbox\" id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\" value=\"1\"#{checked}>")
     end
 
+    # form.textarea / form.checkbox: the same fields under their shorter names.
+    def textarea(attr, rows: 6, **opts)
+      text_area(attr, rows: rows, **opts)
+    end
+
+    def checkbox(attr)
+      check_box(attr)
+    end
+
     def radio_button(attr, value, **opts)
       v = value.to_s
       checked = value_of(attr) == v ? " checked" : ""

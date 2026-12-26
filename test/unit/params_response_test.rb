@@ -60,6 +60,17 @@ class ParamsTest < Rusp::TestCase
     assert_raises(Rusp::ParameterMissing) { p.fetch(:x) }
     assert_equal "d", p.fetch(:x, "d")
   end
+
+  def test_expect
+    p = Rusp::Params.wrap(Rusp::Params.parse_query("id=7&post%5Btitle%5D=Hi&post%5Bbody%5D=Text&post%5Badmin%5D=1", Rusp::Params.table))
+    assert_equal "7", p.expect(:id)
+    post = p.expect(post: [:title, :body])
+    assert_equal "Hi", post[:title]
+    assert_equal "Text", post[:body]
+    assert_nil post[:admin]
+    assert_raises(Rusp::ParameterMissing) { p.expect(:missing) }
+    assert_raises(Rusp::ParameterMissing) { p.expect(other: [:x]) }
+  end
 end
 
 class ResponseTest < Rusp::TestCase

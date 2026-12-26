@@ -1,0 +1,1418 @@
+# rusp convert SRC DEST [--force] [--no-check]   (alias: rusp migrate-from-rails)
+#
+# Turns an app in the conventional layout (app/, config/, db/, lib/,
+# public/, test/) into a Rusp app in a new directory. SRC is only read.
+#
+#   1. DEST starts as the app `rusp new` writes (convert_fresh_app);
+#   2. each file of SRC is copied, rewritten, or left out with a reason
+#      (convert_skip_reason, convert_transform): the app's own code and
+#      data are kept, files only an interpreter-based stack reads are not;
+#   3. mechanical rewrites only, never application logic: the settings
+#      files keep the settings Rusp has (CONFIG_SETTINGS), migration
+#      version tags and framework require lines go, script commands name
+#      `rusp`;
+#   4. the Gemfile keeps gems Spinel compiles (the gems:check resolver and
+#      probe), drops the ones Rusp has built in and comments out the rest
+#      with a `# rusp:` note (convert_gemfile);
+#   5. `rusp build` runs on the result (convert_check) and its problems,
+#      with what the scans found, go to CONVERSION.md and the terminal.
+module RuspCLI
+  # What the conversion did, for CONVERSION.md and the summary.
+  $cv_copied = [""].first(0)                  # paths copied as they are
+  $cv_rewritten = [["", ""]].first(0)         # [path, what changed]
+  $cv_left = [["", ""]].first(0)              # [path, why it was left out]
+  $cv_rusp = [["", ""]].first(0)              # [path, why Rusp's own version is kept]
+  $cv_gem_kept = [["", ""]].first(0)          # [gem, note]
+  $cv_gem_removed = [["", ""]].first(0)       # [gem, what Rusp has instead]
+  $cv_gem_commented = [["", ""]].first(0)     # [gem, why]
+  $cv_gem_replaced = [["", ""]].first(0)      # [gem, what took its place] (database drivers -> Rusp's adapter gems)
+  $cv_settings = [["", ""]].first(0)          # [file:line, setting] removed
+  $cv_human = [["", "", ""]].first(0)         # [file:line, construct, suggested fix]
+  $cv_check = [["", "", ""]].first(0)         # [kind, file:line, message] from the build
+  $cv_built = ""                              # "yes", "no", "skipped"
+  $cv_notes = [""].first(0)                   # what the transform of the current file changed
+  $cv_skip = ""                               # set by a transform that leaves its file out
+  $cv_src = ""
+  $cv_dest = ""
+  $cv_gone_gems = [""].first(0)               # gems the Gemfile no longer compiles in (removed or commented)
+
+  # Directories not walked, with the reason (matched against the path relative to SRC).
+  CONVERT_SKIP_DIRS = {
+    ".git" => "the repository's history; DEST is a new directory (run `git init` there)",
+    ".github" => "CI and repository settings for the Ruby toolchain (bin/rusp test runs the tests)",
+    ".bundle" => "Bundler's settings: Rusp installs no gems",
+    ".kamal" => "Kamal's hooks and secrets: a Rusp app deploys as one binary (docs/deploy.md)",
+    ".devcontainer" => "a development container for the Ruby toolchain",
+    "node_modules" => "npm packages: Rusp serves app/javascript and vendor/javascript through import maps",
+    "tmp" => "run-time scratch files (caches, pids)",
+    "log" => "log files",
+    "storage" => "run-time data (SQLite databases, uploads): copy it yourself to keep the data",
+    "coverage" => "a coverage report",
+    "public/assets" => "files precompiled by the asset pipeline: Rusp fingerprints and embeds app/assets itself",
+    "public/packs" => "files built by a JavaScript bundler",
+    "app/assets/builds" => "output of a CSS/JS bundler build",
+    "app/views/pwa" => "progressive web app templates: Rusp compiles HTML, text and Turbo Stream templates; a manifest or service worker goes in public/",
+    "db/cache_migrate" => "Solid Cache's tables: Rusp creates its cache table itself",
+    "db/queue_migrate" => "Solid Queue's tables: Rusp creates its job tables itself",
+    "db/cable_migrate" => "Solid Cable's tables: Rusp creates its broadcast table itself",
+    "lib/templates" => "templates for the interpreter's generators (rusp generate has its own)",
+    "lib/generators" => "generators for the interpreter's command line",
+    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)",
+    "config/credentials" => "per-environment credentials in the interpreter's format (AES-128): re-create them with `rusp credentials:edit`"
+  }
+
+  # Files left out, with the reason.
+  CONVERT_SKIP_FILES = {
+    "config.ru" => "the binary is the server",
+    "Rakefile" => "tasks run through rusp: `rusp tasks`, `rusp task NAME` (lib/tasks)",
+    "Gemfile.lock" => "pins the old bundle; Rusp resolves the kept gems from the local install (a lock file is optional)",
+    ".ruby-version" => "no interpreter version: Spinel compiles the app",
+    ".tool-versions" => "no interpreter version: Spinel compiles the app",
+    ".node-version" => "no Node.js needed for import maps",
+    ".rubocop.yml" => "a linter of the interpreter's toolchain",
+    ".rubocop_todo.yml" => "a linter of the interpreter's toolchain",
+    ".gitattributes" => "git attributes of the old repository",
+    ".env.erb" => "an ERB template for .env: Rusp reads a plain .env in development",
+    ".pumaenv" => "Puma's environment: the binary is the server",
+    "Procfile" => "process list for Puma and job workers: the binary runs the web server and the job workers",
+    "Procfile.dev" => "process list for a development server: bin/dev runs `rusp server`",
+    "package.json" => "a JavaScript bundler setup: Rusp serves import maps, or builds a Vite frontend (docs/views-and-frontend.md)",
+    "yarn.lock" => "npm lock file (see package.json)",
+    "package-lock.json" => "npm lock file (see package.json)",
+    "bun.lockb" => "npm lock file (see package.json)",
+    "bun.lock" => "npm lock file (see package.json)",
+    "app/assets/config/manifest.js" => "the asset pipeline's manifest: Rusp serves every file under app/assets",
+    "bin/rails" => "bin/rusp is the app's command",
+    "bin/rake" => "tasks run through bin/rusp",
+    "bin/bundle" => "Rusp installs no gems",
+    "bin/brakeman" => "a scanner of the gem bundle",
+    "bin/bundler-audit" => "a scanner of the gem bundle (rusp gems:check checks the Gemfile)",
+    "bin/rubocop" => "a linter of the interpreter's toolchain",
+    "bin/thrust" => "an HTTP proxy for an app server; the binary serves directly",
+    "bin/importmap" => "import maps are config/importmap.rb, read by rusp build",
+    "bin/jobs" => "the job runner is part of the binary",
+    "bin/kamal" => "Kamal's command: a Rusp app deploys as one binary (docs/deploy.md)",
+    "bin/docker-entrypoint" => "the entrypoint of a Ruby image; Rusp's Dockerfile runs the binary",
+    "bin/ci" => "a CI runner script; bin/rusp test runs the tests",
+    "bin/spring" => "a preloader: nothing is loaded at run time",
+    "config/boot.rb" => "rusp build loads the app in its own order",
+    "config/environment.rb" => "rusp build loads the app in its own order",
+    "config/puma.rb" => "the binary is the server (RUSP_WORKERS, PORT: docs/deploy.md)",
+    "config/spring.rb" => "a preloader: nothing is loaded at run time",
+    "config/bootsnap.rb" => "a load-time cache: nothing is loaded at run time",
+    "config/bundler-audit.yml" => "a scanner of the gem bundle",
+    "config/brakeman.ignore" => "a scanner of the gem bundle",
+    "config/ci.rb" => "a CI runner's configuration",
+    "config/deploy.yml" => "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)",
+    "config/master.key" => "the key of the old credentials file, which Rusp does not read (see config/credentials.yml.enc)",
+    "config/recurring.yml" => "Solid Queue's recurring jobs: Rusp's are config/schedule.rb (docs/jobs.md)",
+    "db/cache_schema.rb" => "Solid Cache's schema: Rusp creates its cache table itself",
+    "db/queue_schema.rb" => "Solid Queue's schema: Rusp creates its job tables itself",
+    "db/cable_schema.rb" => "Solid Cable's schema: Rusp creates its broadcast table itself",
+    "db/structure.sql" => "an SQL dump: Rusp builds the schema from db/migrate (and db/schema.rb)",
+    "public/406-unsupported-browser.html" => "served for a browser-version gate Rusp does not have",
+    "test/test_helper.rb.orig" => "a backup file"
+  }
+
+  # Initializers that configure parts Rusp does not have, by name.
+  CONVERT_SKIP_INITIALIZERS = {
+    "assets.rb" => "asset versions and paths: Rusp fingerprints each file by its content",
+    "filter_parameter_logging.rb" => "no parameter filter setting",
+    "inflections.rb" => "no inflection rules setting",
+    "permissions_policy.rb" => "no Permissions-Policy setting",
+    "cors.rb" => "CORS is Rusp.cors (docs/app-services.md)",
+    "content_security_policy.rb" => "the policy DSL: Rusp's is `Rusp.content_security_policy \"...\"`",
+    "session_store.rb" => "the cookie session is built in (config.session_expire_after, config.session_secure)",
+    "wrap_parameters.rb" => "parameters are not wrapped",
+    "mime_types.rb" => "no MIME type registry",
+    "backtrace_silencers.rb" => "no backtrace cleaner",
+    "application_controller_renderer.rb" => "no renderer defaults",
+    "cookies_serializer.rb" => "cookies are signed JSON"
+  }
+
+  # Framework hooks an initializer may use that have no counterpart:
+  # Rusp loads everything when it is built.
+  CONVERT_HOOKS = [
+    ["ActiveSupport.on_load", "a load hook: Rusp loads every class when it is built; put the code in the class it configures"],
+    ["config.to_prepare", "a reload hook: Rusp loads every class when it is built; put the code in the class it configures"],
+    ["config.after_initialize", "an initialization hook: put the code after the class in config/application.rb"],
+    ["config.before_initialize", "an initialization hook: put the code in config/application.rb"],
+    ["ActiveSupport::Inflector", "no inflection rules setting"],
+    ["ActiveStorage::", "configures Active Storage's classes: Rusp::Storage has its own settings (config/storage.yml)"],
+    ["ActionText::", "configures Action Text's classes: rich text is built in (docs/views-and-frontend.md)"],
+    ["Rails.application.reloader", "no code reloader: rusp server rebuilds"],
+    ["Rails.application.executor", "no executor: each request runs to completion"],
+    ["config.middleware", "middleware is `Rusp.use` (rusp generate middleware)"],
+    ["Dir[", "files loaded by a computed path: require each file literally"],
+    ["Dir.glob", "files loaded by a computed path: require each file literally"]
+  ]
+
+  # Gems Rusp does the job of with nothing to change in the app's code: removed.
+  CONVERT_GEMS_REMOVED = {
+    "rails" => "", "railties" => "", "activerecord" => "", "actionpack" => "", "actionview" => "",
+    "activesupport" => "", "activemodel" => "Rusp::Record's validations and attributes",
+    "actioncable" => "", "actionmailer" => "", "actionmailbox" => "inbound mail is built in (Rusp::Mailbox)",
+    "actiontext" => "rich text is built in", "activejob" => "", "activestorage" => "",
+    "puma" => "", "falcon" => "", "unicorn" => "", "thin" => "", "webrick" => "", "rack" => "", "rackup" => "", "nio4r" => "",
+    "thruster" => "the binary serves HTTP itself (compression, caching headers)",
+    "bcrypt" => "",
+    "propshaft" => "", "sprockets" => "", "sprockets-rails" => "the asset pipeline is built in",
+    "importmap-rails" => "", "turbo-rails" => "", "stimulus-rails" => "",
+    "solid_cache" => "", "solid_queue" => "", "solid_cable" => "", "mission_control-jobs" => "",
+    "bootsnap" => "", "spring" => "", "spring-watcher-listen" => "not needed: the app is compiled", "listen" => "",
+    "tzinfo-data" => "time zone data for platforms without a zoneinfo database: not needed", "tzinfo" => "",
+    "json" => "", "multi_json" => "", "oj" => "",
+    "debug" => "a debugger for the interpreter: the binary has none (`rusp console` is a REPL on the app's models)",
+    "byebug" => "a debugger for the interpreter: `rusp console` is a REPL on the app's models",
+    "pry" => "a REPL for the interpreter: `rusp console`", "pry-rails" => "a REPL for the interpreter: `rusp console`",
+    "web-console" => "an in-page console: `rusp console`, and the dashboard at /rusp/dashboard",
+    "rubocop" => "a linter of the interpreter's toolchain", "rubocop-rails" => "a linter of the interpreter's toolchain",
+    "rubocop-rails-omakase" => "a linter of the interpreter's toolchain", "rubocop-performance" => "a linter of the interpreter's toolchain",
+    "rubocop-minitest" => "a linter of the interpreter's toolchain", "standard" => "a linter of the interpreter's toolchain",
+    "brakeman" => "a scanner of the interpreter's toolchain", "bundler-audit" => "a scanner of the gem bundle (rusp gems:check checks the Gemfile)",
+    "kamal" => "a deploy tool, not app code: a Rusp app deploys as one binary (docs/deploy.md); install Kamal on its own if you use it",
+    "capybara" => "", "selenium-webdriver" => "system tests run in process (Rusp::SystemTest), no browser",
+    "cuprite" => "system tests run in process (Rusp::SystemTest), no browser", "minitest" => "",
+    "rails-controller-testing" => "assigns and assert_template are not needed: rusp test's integration tests",
+    "lograge" => "", "dotenv" => "", "dotenv-rails" => "", "rack-mini-profiler" => "", "i18n" => "", "rails-i18n" => "",
+    "jsbundling-rails" => "Rusp serves import maps, or builds a Vite frontend (docs/views-and-frontend.md)",
+    "cssbundling-rails" => "Rusp serves app/assets as they are, or builds a Vite frontend"
+  }
+
+  # Gems whose job Rusp does under its own API (the app's code that calls
+  # them needs porting), beyond GEM_ALTERNATIVES: commented out with a note.
+  CONVERT_GEMS_PORTED = {
+    "kredis" => "no Redis needed: Rusp.cache, or columns on the model",
+    "resque-pool" => "jobs are built in (Rusp jobs; workers run inside the binary)",
+    "resque-scheduler" => "recurring jobs are built in (config/schedule.rb)",
+    "sidekiq-cron" => "recurring jobs are built in (config/schedule.rb)",
+    "whenever" => "recurring jobs are built in (config/schedule.rb)",
+    "sentry-ruby" => "errors and traces go to Rusp's telemetry (config/telemetry.rb, OTLP export)",
+    "sentry-rails" => "errors and traces go to Rusp's telemetry (config/telemetry.rb, OTLP export)",
+    "honeybadger" => "errors go to Rusp's telemetry (config/telemetry.rb)",
+    "bugsnag" => "errors go to Rusp's telemetry (config/telemetry.rb)",
+    "newrelic_rpm" => "traces and metrics are Rusp's telemetry (config/telemetry.rb, Prometheus, OTLP)",
+    "geared_pagination" => "pagination is built in (page/per, paginate, the view helper)",
+    "tailwindcss-rails" => "Rusp serves app/assets as they are: build the stylesheet with the Tailwind CLI into app/assets/stylesheets",
+    "dartsass-rails" => "Rusp serves app/assets as they are: compile Sass to app/assets/stylesheets",
+    "image_processing" => "",
+    "web-push" => "Web Push is built in (Rusp::WebPush, VAPID keys in credentials)",
+    "net-http-persistent" => "Rusp's HTTP client (Rusp::HTTP)",
+    "faraday" => "Rusp's HTTP client (Rusp::HTTP)", "httparty" => "Rusp's HTTP client (Rusp::HTTP)",
+    "rest-client" => "Rusp's HTTP client (Rusp::HTTP)"
+  }
+
+  # Constants a gem's API is reached through, where the gem's name does not say.
+  CONVERT_GEM_CONSTANTS = {
+    "sentry-ruby" => "Sentry", "sentry-rails" => "Sentry", "image_processing" => "ImageProcessing|Vips",
+    "ruby-vips" => "Vips", "rqrcode" => "RQRCode", "net-http-persistent" => "Net::HTTP::Persistent",
+    "web-push" => "WebPush", "rails_autolink" => "auto_link", "geared_pagination" => "GearedPagination|set_page_and_extract_portion_from",
+    "kredis" => "Kredis|kredis_", "mocha" => "Mocha|.stubs(|.expects(", "webmock" => "WebMock|stub_request",
+    "resque" => "Resque", "resque-pool" => "Resque", "aws-sdk-s3" => "Aws::S3", "jbuilder" => "Jbuilder",
+    "devise" => "Devise|devise|authenticate_user!", "pundit" => "Pundit|authorize|policy_scope",
+    "kaminari" => "Kaminari", "pagy" => "Pagy", "sidekiq" => "Sidekiq", "redis" => "Redis", "jwt" => "JWT",
+    "nokogiri" => "Nokogiri", "platform_agent" => "PlatformAgent", "faraday" => "Faraday", "httparty" => "HTTParty"
+  }
+
+  # A command of the old stack's command line, or a rake task, as a rusp command ("" = none).
+  CONVERT_COMMANDS = {
+    "server" => "server", "s" => "server", "console" => "console", "c" => "console",
+    "test" => "test", "t" => "test", "test:all" => "test", "test:system" => "test",
+    "db:migrate" => "db:migrate", "db:rollback" => "db:rollback", "db:seed" => "db:seed", "db:reset" => "db:reset",
+    "db:version" => "db:version", "db:migrate:status" => "db:status", "db:prepare" => "db:migrate",
+    "db:setup" => "db:reset", "db:create" => "db:migrate", "db:schema:load" => "db:migrate",
+    "routes" => "routes", "runner" => "runner", "r" => "runner", "generate" => "generate", "g" => "generate",
+    "destroy" => "destroy", "d" => "destroy", "credentials:edit" => "credentials:edit", "credentials:show" => "credentials:show",
+    "assets:precompile" => "build", "about" => "doctor"
+  }
+
+  # ---- the command -------------------------------------------------------------
+
+  #: (Array[String]) -> void
+  def self.convert_command(args)
+    force = args.include?("--force")
+    check = !args.include?("--no-check")
+    pos = args.reject { |a| a.start_with?("-") }
+    die("usage: rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] (rusp convert --help)") if pos.size != 2
+    src = File.expand_path(pos[0].to_s)
+    dest = File.expand_path(pos[1].to_s)
+    die("#{pos[0]}: no such directory") unless Dir.exist?(src)
+    unless File.exist?(File.join(src, "config/routes.rb")) && (File.exist?(File.join(src, "config/application.rb")) || File.exist?(File.join(src, "Gemfile")))
+      die("#{pos[0]}: not an app in the conventional layout (no config/routes.rb and config/application.rb)")
+    end
+    die("the new app's directory must not be the app itself or inside it") if dest == src || dest.start_with?(src + "/")
+    die("the new app's directory must not contain the app") if src.start_with?(dest + "/")
+    if Dir.exist?(dest) && !Dir.children(dest).empty? && !force
+      die("#{pos[1]} exists and is not empty (rusp convert --force writes over its files)")
+    end
+    die("#{pos[1]} exists and is a file") if File.exist?(dest) && !File.directory?(dest)
+    $cv_src = src
+    $cv_dest = dest
+    here = Dir.pwd
+    say "     convert  #{src} -> #{dest}"
+    convert_fresh_app(dest)
+    Dir.chdir(here)
+    gem_constants = convert_gemfile(src, dest)
+    walked = [""].first(0)
+    convert_walk(src, "", walked)
+    walked.each { |rel| convert_file(rel) }
+    convert_adapter_gems(dest)
+    convert_prune_keeps(dest, "")
+    convert_scan(dest, gem_constants)
+    if check
+      convert_check(dest)
+    else
+      $cv_built = "skipped"
+    end
+    Dir.chdir(here)
+    File.write(File.join(dest, "CONVERSION.md"), convert_report_md(pos[0].to_s, pos[1].to_s))
+    convert_summary(pos[1].to_s)
+  end
+
+  # DEST as `rusp new` writes it. A DEST that already has files (--force)
+  # gets the new app's files written over its own.
+  #: (String) -> void
+  def self.convert_fresh_app(dest)
+    name = File.basename(dest)
+    if Dir.exist?(dest) && !Dir.children(dest).empty?
+      tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
+      mkdir_p(tmp)
+      Dir.chdir(tmp)
+      new_app(name)
+      convert_copy_tree(File.join(tmp, name), dest, "")
+      Dir.chdir(File.dirname(dest))
+      convert_rm_rf(tmp)
+    else
+      Dir.rmdir(dest) if Dir.exist?(dest)
+      mkdir_p(File.dirname(dest))
+      Dir.chdir(File.dirname(dest))
+      new_app(name)
+    end
+  end
+
+  #: (String, String, String) -> void
+  def self.convert_copy_tree(from, to, rel)
+    dir = rel.empty? ? from : File.join(from, rel)
+    Dir.children(dir).sort.each do |c|
+      r = rel.empty? ? c : File.join(rel, c)
+      if File.directory?(File.join(from, r))
+        mkdir_p(File.join(to, r))
+        convert_copy_tree(from, to, r)
+      else
+        convert_copy_bytes(File.join(from, r), File.join(to, r))
+      end
+    end
+  end
+
+  #: (String) -> void
+  def self.convert_rm_rf(path)
+    if File.directory?(path)
+      Dir.children(path).each { |c| convert_rm_rf(File.join(path, c)) }
+      Dir.rmdir(path)
+    elsif File.exist?(path)
+      File.delete(path)
+    end
+  end
+
+  #: (String, String) -> void
+  def self.convert_copy_bytes(from, to)
+    mkdir_p(File.dirname(to))
+    File.delete(to) if File.exist?(to)
+    File.binwrite(to, File.binread(from))
+    File.chmod(0o755, to) if convert_script_file?(from)
+  end
+
+  # A script (bin/, script/, or a file starting with #!): executable in DEST too.
+  #: (String) -> bool
+  def self.convert_script_file?(path)
+    return true if path.include?("/bin/") || path.include?("/script/")
+    head = File.binread(path)[0, 2].to_s
+    head == "#!"
+  end
+
+  # The files of SRC, relative, in order; directories of CONVERT_SKIP_DIRS
+  # (and vendor/, but its javascript) are noted, not walked.
+  #: (String, String, Array[String]) -> void
+  def self.convert_walk(src, rel, out)
+    dir = rel.empty? ? src : File.join(src, rel)
+    Dir.children(dir).sort.each do |c|
+      r = rel.empty? ? c : File.join(rel, c)
+      path = File.join(src, r)
+      if File.directory?(path)
+        reason = CONVERT_SKIP_DIRS[r].to_s
+        if reason.empty? && r.start_with?("vendor/") && r != "vendor/javascript" && !r.start_with?("vendor/javascript/")
+          reason = r == "vendor/bundle" || r == "vendor/cache" ? "installed gems (Bundler): Rusp compiles the gems the Gemfile keeps" : "vendored files Rusp does not read"
+        end
+        if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c)
+          reason = "not part of the app's code: Rusp does not read it"
+        end
+        if !reason.empty?
+          $cv_left << [r + "/", reason] if convert_has_files?(path)
+          next
+        end
+        convert_walk(src, r, out)
+      else
+        out << r
+      end
+    end
+  end
+
+  CONVERT_TOP_DIRS = %w[app bin config db lib public test vendor script docs]
+
+  #: (String) -> bool
+  def self.convert_has_files?(dir)
+    Dir.children(dir).each do |c|
+      next if c == ".keep" || c == ".gitkeep" || c == ".DS_Store"
+      p = File.join(dir, c)
+      return true unless File.directory?(p)
+      return true if convert_has_files?(p)
+    end
+    false
+  end
+
+  # Why a file of SRC is left out ("" = it is taken). A reason starting
+  # with "rusp:" means DEST keeps the file `rusp new` wrote.
+  #: (String) -> String
+  def self.convert_skip_reason(rel)
+    base = File.basename(rel)
+    return "-" if base == ".keep" || base == ".gitkeep" || base == ".DS_Store" || rel == "Gemfile" # the Gemfile: convert_gemfile
+    r = CONVERT_SKIP_FILES[rel].to_s
+    return r unless r.empty?
+    dest = File.join($cv_dest, rel)
+    case rel
+    when "Dockerfile"
+      return File.exist?(dest) ? "rusp:builds an image for the interpreter and Puma; Rusp's Dockerfile builds the binary" : "builds an image for the interpreter and Puma: a Rusp app deploys as one binary (docs/deploy.md)"
+    when ".dockerignore"
+      return File.exist?(dest) ? "rusp:goes with the old Dockerfile" : "goes with the old Dockerfile"
+    when ".gitignore"
+      return File.exist?(dest) ? "rusp:Rusp's lists build/, the binary and the run-time files (add the app's own entries back)" : "the old repository's ignore list"
+    when "bin/setup", "bin/dev"
+      return "rusp:a stock script of the old stack; Rusp's runs bin/rusp" if File.exist?(dest) && convert_stock_script?(rel)
+    when "config/credentials.yml.enc"
+      convert_human(rel, "credentials in the interpreter's format (AES-128, Marshal)", "Rusp cannot read them: copy the values (`bin/rails credentials:show` in the old app) into `rusp credentials:edit`")
+      return File.exist?(dest) ? "rusp:not readable by Rusp (another key length and format); Rusp's new credentials file is kept" : "not readable by Rusp (another key length and format)"
+    end
+    if rel.start_with?("config/") && !rel.start_with?("config/locales/") && !rel.start_with?("config/environments/") &&
+       !rel.start_with?("config/initializers/") && !CONVERT_CONFIG_FILES.include?(rel)
+      return rel.match?(/\Aconfig\/deploy\.[\w-]+\.yml\z/) ? "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)" :
+               rel.match?(/\Aconfig\/puma[\w-]*\.rb\z/) ? "the binary is the server" : "Rusp does not read it"
+    end
+    if rel.start_with?("config/environments/") && !rel.end_with?(".rb")
+      return "Rusp does not read it"
+    end
+    if rel.start_with?("app/views/") && rel.end_with?(".jbuilder")
+      return "a Jbuilder template: Rusp renders JSON with `render json:` and Rusp::Resource (rusp generate serializer)"
+    end
+    if rel.start_with?("db/") && (rel.end_with?(".sqlite3") || rel.include?(".sqlite3-"))
+      return "a database file: run-time data"
+    end
+    unless rel.include?("/")
+      return "" if convert_doc_file?(rel) || rel == "Gemfile"
+      return "not part of the app's code: Rusp does not read it"
+    end
+    ""
+  end
+
+  CONVERT_CONFIG_FILES = %w[config/application.rb config/routes.rb config/database.yml config/storage.yml config/cable.yml
+                            config/cache.yml config/queue.yml config/importmap.rb config/schedule.rb config/telemetry.rb
+                            config/admin.rb]
+
+  #: (String) -> bool
+  def self.convert_doc_file?(rel)
+    rel.match?(/\A(README|CHANGELOG|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AUTHORS|LICENSE|COPYING|MIT-LICENSE)(\.\w+)?\z/i) ||
+      rel.end_with?(".md")
+  end
+
+  # A bin/setup or bin/dev as the old stack's generator writes it (Rusp's own
+  # does the same job), rather than one the app wrote itself.
+  #: (String) -> bool
+  def self.convert_stock_script?(rel)
+    src = File.read(File.join($cv_src, rel))
+    code = src.lines.map { |l| l.strip }.reject { |l| l.empty? || l.start_with?("#") }
+    if rel == "bin/dev"
+      return code.all? { |l| l.match?(/\A(exec\s+["'](\.\/)?bin\/rails["'],\s*["']server["'].*|exec\s+(\.\/)?bin\/rails\s+server.*|exec foreman start.*|if !? ?(command|gem) .*|gem install foreman.*|fi|end|export PORT=.*|PORT=.*|\$?\s*)\z/) }
+    end
+    src.include?("APP_ROOT = File.expand_path(\"..\", __dir__)") && src.include?("bin/rails db:prepare") && !src.include?("gum ")
+  end
+
+  # ---- one file -----------------------------------------------------------------
+
+  #: (String) -> void
+  def self.convert_file(rel)
+    reason = convert_skip_reason(rel)
+    return if reason == "-"
+    if reason.start_with?("rusp:")
+      $cv_rusp << [rel, reason.delete_prefix("rusp:")]
+      return
+    end
+    unless reason.empty?
+      $cv_left << [rel, reason]
+      return
+    end
+    from = File.join($cv_src, rel)
+    to = File.join($cv_dest, rel)
+    unless convert_text_path?(rel)
+      convert_copy_bytes(from, to)
+      $cv_copied << rel
+      return
+    end
+    src = File.read(from)
+    $cv_notes = [""].first(0)
+    $cv_skip = ""
+    out = convert_transform(rel, src)
+    unless $cv_skip.empty?
+      $cv_left << [rel, $cv_skip]
+      return
+    end
+    mkdir_p(File.dirname(to))
+    File.delete(to) if File.exist?(to)
+    File.write(to, out)
+    File.chmod(0o755, to) if convert_script_file?(from)
+    if out == src || $cv_notes.empty?
+      $cv_copied << rel
+    else
+      $cv_rewritten << [rel, $cv_notes.uniq.join("; ")]
+    end
+  end
+
+  # Files a transform may change (the rest are copied byte for byte).
+  #: (String) -> bool
+  def self.convert_text_path?(rel)
+    return true if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.end_with?(".md") || rel == "config/database.yml"
+    return true if rel.start_with?("bin/") || (rel.start_with?("script/") && File.extname(rel).empty?)
+    false
+  end
+
+  #: (String, String) -> String
+  def self.convert_transform(rel, src)
+    return convert_application_rb(src, rel) if rel == "config/application.rb"
+    return convert_environment_rb(src, rel) if rel.start_with?("config/environments/")
+    return convert_initializer(src, rel) if rel.start_with?("config/initializers/")
+    return convert_database_yml(src, rel) if rel == "config/database.yml"
+    return convert_importmap(src, rel) if rel == "config/importmap.rb"
+    return convert_test_helper(src, rel) if rel == "test/test_helper.rb"
+    return convert_commands(src, rel) if rel.end_with?(".md")
+    out = src
+    if rel == "config/routes.rb"
+      out = convert_routes(out, rel)
+    end
+    if rel.start_with?("db/migrate/") || rel == "db/schema.rb"
+      o2 = out.gsub(/ActiveRecord::(Migration|Schema)\[[\d.]+\]/) { "ActiveRecord::" + $1.to_s }
+      if o2 != out
+        $cv_notes << (rel == "db/schema.rb" ? "ActiveRecord::Schema[x.y] -> ActiveRecord::Schema" : "ActiveRecord::Migration[x.y] -> ActiveRecord::Migration")
+      end
+      out = o2
+    end
+    out = convert_requires(out, rel) if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.start_with?("bin/") || rel.start_with?("script/")
+    if rel.start_with?("bin/") || rel.start_with?("script/")
+      out = convert_commands(out, rel)
+      convert_script_notes(out, rel)
+    end
+    out
+  end
+
+  # ---- rewrites -----------------------------------------------------------------
+
+  # Require lines of the framework, the bundle and the boot files: Rusp's
+  # build loads all of that itself.
+  #: (String, String) -> String
+  def self.convert_requires(src, rel)
+    out = +""
+    n = 0
+    src.each_line do |line|
+      if convert_framework_require?(line)
+        n += 1
+        next
+      end
+      out << line
+    end
+    $cv_notes << "#{n} framework require line#{n == 1 ? "" : "s"} removed" if n > 0
+    out
+  end
+
+  #: (String) -> bool
+  def self.convert_framework_require?(line)
+    return true if line.match?(/\A\s*require\s*\(?\s*["'](rails|rails\/[\w\/]+|active_\w+(\/[\w\/]+)?|action_\w+(\/[\w\/]+)?|bundler\/setup|bootsnap\/setup|sprockets\/railtie|propshaft|importmap-rails|turbo-rails|stimulus-rails|bcrypt|sqlite3|pg|mysql2|puma)["']\s*\)?\s*\z/)
+    return true if line.match?(/\A\s*require_relative\s*\(?\s*["'](\.\.\/)*(config\/)?(boot|environment)["']\s*\)?\s*\z/)
+    return true if line.match?(/\A\s*Bundler\.require\b/)
+    false
+  end
+
+  # config/application.rb: the Application class inherits Rusp::Application;
+  # settings Rusp has stay, the others are removed (and listed).
+  #: (String, String) -> String
+  def self.convert_application_rb(src, rel)
+    out = convert_settings(src, rel)
+    o2 = out.sub(/<\s*Rails::Application\b/, "< Rusp::Application")
+    $cv_notes << "Rails::Application -> Rusp::Application" if o2 != out
+    o2
+  end
+
+  # An environment file in Rusp's form, with Rusp's defaults for the
+  # settings the app's file does not make (from the file `rusp new` wrote).
+  #: (String, String) -> String
+  def self.convert_environment_rb(src, rel)
+    out = convert_settings(src, rel)
+    fresh = File.join($cv_dest, rel)
+    return out unless File.exist?(fresh)
+    have = [""].first(0)
+    out.each_line do |l|
+      k = config_setting(l)
+      have << k unless k.empty? || l.lstrip.start_with?("#")
+    end
+    add = +""
+    File.read(fresh).each_line do |l|
+      next if l.lstrip.start_with?("#")
+      k = config_setting(l)
+      next if k.empty? || have.include?(k)
+      add << l
+      have << k
+    end
+    return out if add.empty?
+    lines = out.lines
+    i = lines.size - 1
+    i -= 1 while i >= 0 && lines[i].to_s.strip != "end"
+    return out if i < 0
+    $cv_notes << "Rusp's defaults added for #{add.lines.map { |l| config_setting(l) }.join(", ")}"
+    (lines[0, i].to_a.join + "\n  # Rusp's defaults for this environment (rusp new):\n" + add + lines[i..].to_a.join).gsub(/\n\n\n+/, "\n\n")
+  end
+
+  # The settings rewrite shared by config/application.rb, the environments
+  # and the initializers: framework require lines go, `Rails.application.configure do`
+  # becomes `Rusp.configure do |config|`, a setting Rusp has no knob for is
+  # removed with the comment lines right above it (and listed).
+  #: (String, String) -> String
+  def self.convert_settings(src, rel)
+    out = [""].first(0)
+    lines = src.lines
+    removed_req = 0
+    dropped = 0
+    i = 0
+    while i < lines.size
+      line = lines[i].to_s
+      if convert_framework_require?(line)
+        removed_req += 1
+        convert_pop_comments(out)
+        i += 1
+        next
+      end
+      if line.match?(/\A\s*if\s+Rails\.root\.join\(["']tmp\/caching-dev\.txt["']\)\.exist\?/)
+        # the toggle of a development-cache command Rusp does not have
+        ind = line[/\A\s*/].to_s
+        j = i + 1
+        j += 1 while j < lines.size && lines[j].to_s.rstrip != ind + "end"
+        $cv_settings << ["#{rel}:#{i + 1}", "the dev:cache toggle (tmp/caching-dev.txt)"]
+        dropped += 1
+        convert_pop_comments(out)
+        i = j + 1
+        next
+      end
+      if line.match?(/\A\s*Rails\.application\.configure\s+do\s*\z/)
+        out << line.sub("Rails.application.configure do", "Rusp.configure do |config|")
+        $cv_notes << "Rails.application.configure -> Rusp.configure"
+        i += 1
+        next
+      end
+      key = config_setting(line)
+      if key.empty? || line.lstrip.start_with?("#")
+        out << line
+        i += 1
+        next
+      end
+      j = config_statement_end(lines, i)
+      stmt = +""
+      (i..j).each { |k| stmt << lines[k].to_s }
+      if CONFIG_SETTINGS.include?(key)
+        out << config_durations(stmt)
+      else
+        full = line[/config\.([\w.]+)/, 1].to_s
+        $cv_settings << ["#{rel}:#{i + 1}", "config.#{full.empty? ? key : full}"]
+        dropped += 1
+        convert_pop_comments(out)
+      end
+      i = j + 1
+    end
+    $cv_notes << "#{removed_req} framework require line#{removed_req == 1 ? "" : "s"} removed" if removed_req > 0
+    $cv_notes << "#{dropped} setting#{dropped == 1 ? "" : "s"} Rusp does not use removed" if dropped > 0
+    convert_tidy(out.join)
+  end
+
+  # The comment lines right above a line that was removed (they described it).
+  #: (Array[String]) -> void
+  def self.convert_pop_comments(out)
+    out.pop while !out.empty? && out.last.to_s.lstrip.start_with?("#") && !out.last.to_s.include?("frozen_string_literal")
+  end
+
+  # Blank lines squeezed, none just inside a block.
+  #: (String) -> String
+  def self.convert_tidy(s)
+    lines = s.gsub(/\n[ \t]*\n([ \t]*\n)+/, "\n\n").lines
+    out = [""].first(0)
+    lines.each_with_index do |l, k|
+      if l.strip.empty?
+        prev = out.last.to_s
+        nxt = lines[k + 1].to_s
+        next if prev.match?(/\b(do|do \|\w+\|)\s*\z/) || prev.match?(/\A\s*(class|module)\s/) || nxt.strip == "end" || out.empty?
+      end
+      out << l
+    end
+    out.join.sub(/\n+\z/, "\n")
+  end
+
+  # An initializer: kept with its settings rewritten, or left out when it
+  # configures what Rusp does not have (named in the report).
+  #: (String, String) -> String
+  def self.convert_initializer(src, rel)
+    base = File.basename(rel)
+    code = convert_code_lines(src)
+    known = CONVERT_SKIP_INITIALIZERS[base].to_s
+    if !known.empty?
+      unless code.empty?
+        first = code[0]
+        convert_human("#{rel}:#{first[0]}", first[1].strip[0, 90].to_s, known) if base == "content_security_policy.rb" || base == "cors.rb" || base == "session_store.rb"
+      end
+      $cv_skip = code.empty? ? "only comments" : known
+      return src
+    end
+    if code.empty?
+      $cv_skip = "only comments"
+      return src
+    end
+    # a hook or a class Rusp does not have
+    CONVERT_HOOKS.each do |h|
+      hit = code.find { |c| c[1].include?(h[0].to_s) }
+      next if hit.nil?
+      convert_human("#{rel}:#{hit[0]}", hit[1].strip[0, 90].to_s, "left out: #{h[1]}")
+      $cv_skip = "uses #{h[0].to_s.delete_suffix("::").delete_suffix("[")}: #{h[1]}"
+      return src
+    end
+    # configures a gem the Gemfile no longer compiles in
+    $cv_gone_gems.each do |g|
+      toks = convert_gem_constants(g)
+      hit = code.find { |c| convert_token_hit?(gen_strip_comment(c[1].to_s), toks) }
+      next if hit.nil?
+      convert_human("#{rel}:#{hit[0]}", hit[1].strip[0, 90].to_s, "left out: it configures the #{g} gem, which the Gemfile no longer has")
+      $cv_skip = "configures the #{g} gem (see the Gemfile section)"
+      return src
+    end
+    out = convert_settings(src, rel)
+    rest = convert_code_lines(out).reject { |c| c[1].match?(/\A\s*(Rusp\.configure do \|config\||end)\s*\z/) }
+    if rest.empty?
+      $cv_skip = "only settings Rusp does not use"
+      return src
+    end
+    out
+  end
+
+  # [line number, line] of each line that is code (not blank, not a comment).
+  #: (String) -> Array[Array[String]]
+  def self.convert_code_lines(src)
+    res = [["", ""]].first(0)
+    n = 0
+    src.each_line do |l|
+      n += 1
+      s = l.strip
+      next if s.empty? || s.start_with?("#")
+      res << [n.to_s, l.chomp]
+    end
+    res
+  end
+
+  # config/routes.rb: the routes of the old stack's built-in controllers.
+  #: (String, String) -> String
+  def self.convert_routes(src, rel)
+    out = +""
+    n = 0
+    src.each_line do |line|
+      n += 1
+      code = gen_strip_comment(line.chomp)
+      if code.match?(/["']rails\/health#show["']/)
+        out << line.sub(/\A(\s*)/) { $1.to_s + "# rusp: GET /up is built in (Rusp.health_check)  " }
+        $cv_notes << "the rails/health route commented out (GET /up is built in)"
+        next
+      end
+      if code.match?(/["']rails\/(pwa|info|welcome|mailers|conductor)[#\/]/) || code.match?(/\bmount\s+[A-Z]/)
+        convert_human("#{rel}:#{n}", code.strip, "a route to an engine or a controller of the old framework: remove it or point it at a controller of the app")
+      end
+      out << line
+    end
+    out
+  end
+
+  # config/database.yml: the separate cache, queue and cable databases go
+  # (Rusp keeps those tables itself); the rest is read as written.
+  #: (String, String) -> String
+  def self.convert_database_yml(src, rel)
+    out = [""].first(0)
+    lines = src.lines
+    i = 0
+    gone = [""].first(0)
+    while i < lines.size
+      line = lines[i].to_s
+      m = line.match(/\A(\s+)([a-z_]+):\s*\z/)
+      if m
+        ind = m[1].to_s.length
+        j = i + 1
+        block = [""].first(0)
+        while j < lines.size && (lines[j].to_s.strip.empty? || lines[j].to_s.match(/\A\s*/).to_s.length > ind)
+          block << lines[j].to_s
+          j += 1
+        end
+        if block.any? { |b| b.match?(/\A\s*migrations_paths:\s*["']?db\/(cache|queue|cable)_migrate/) }
+          gone << m[2].to_s
+          i = j
+          next
+        end
+      end
+      out << line
+      i += 1
+    end
+    $cv_notes << "the #{gone.uniq.join(", ")} database#{gone.uniq.size == 1 ? "" : "s"} of Solid Cache/Queue/Cable removed" unless gone.empty?
+    out.join
+  end
+
+  # config/importmap.rb: a pin to a file that is neither in app/javascript
+  # nor vendor/javascript is vendored from the gem that ships it (found in
+  # the local install), else commented out.
+  #: (String, String) -> String
+  def self.convert_importmap(src, rel)
+    out = +""
+    n = 0
+    src.each_line do |line|
+      n += 1
+      code = gen_strip_comment(line.chomp).strip
+      pa = code.match(/\Apin_all_from\s+["']([^"']+)["']/)
+      if pa
+        dir = File.join($cv_src, pa[1].to_s.delete_suffix("/"))
+        if Dir.exist?(dir) && convert_has_files?(dir)
+          out << line
+        else
+          # a folder with no modules pins nothing; Rusp's build wants the folder
+          out << "# rusp: #{pa[1]} has no files, so this pins nothing\n# " << line
+          $cv_notes << "the pin_all_from of #{pa[1]} (no files) commented out"
+        end
+        next
+      end
+      m = code.match(/\Apin\s+["']([^"']+)["'](.*)\z/)
+      if m.nil?
+        out << line
+        next
+      end
+      name = m[1].to_s
+      to = importmap_option(m[2].to_s, "to")
+      to = name + ".js" if to.empty?
+      if to.start_with?("http://") || to.start_with?("https://") || to.start_with?("/") || File.basename(to) == "turbo.min.js" ||
+         File.exist?(File.join($cv_src, "app/javascript", to)) || File.exist?(File.join($cv_src, "vendor/javascript", to))
+        out << line
+        next
+      end
+      found = convert_gem_asset(to)
+      if !found.empty?
+        dest = File.join($cv_dest, "vendor/javascript", to)
+        convert_copy_bytes(found, dest)
+        $cv_rewritten << ["vendor/javascript/#{to}", "vendored from the #{found.split("/gems/").last.to_s.split("/").first} gem of the local install (pinned by config/importmap.rb)"]
+        out << line
+      elsif to == "turbo.js" || name == "@hotwired/turbo-rails"
+        out << line.sub(/to:\s*["'][^"']+["']/, "to: \"turbo.min.js\"")
+        $cv_notes << "#{name} pinned to Rusp's Turbo (turbo.min.js)"
+      else
+        out << "# rusp: #{to} is in no local gem; put it in vendor/javascript and restore the pin\n# " << line
+        $cv_notes << "the pin of #{name} commented out"
+        convert_human("#{rel}:#{n}", code, "#{to} is not in app/javascript or vendor/javascript: download it into vendor/javascript/#{to} and restore the line")
+      end
+    end
+    out
+  end
+
+  # A JavaScript file a gem of the local install ships (app/assets/javascripts,
+  # vendor/assets/javascripts), "" if none.
+  #: (String) -> String
+  def self.convert_gem_asset(file)
+    gems_rubygems_dirs.each do |d|
+      %w[app/assets/javascripts vendor/assets/javascripts app/assets/builds].each do |sub|
+        hits = Dir.glob(File.join(d, "gems", "*", sub, file)).sort
+        return hits.last.to_s unless hits.empty?
+      end
+    end
+    ""
+  end
+
+  # test/test_helper.rb: what loads the environment and the test framework
+  # goes (rusp test compiles the tests with the app); the rest stays.
+  #: (String, String) -> String
+  def self.convert_test_helper(src, rel)
+    out = +""
+    n = 0
+    src.each_line do |line|
+      if line.match?(/\A\s*ENV\[["']RAILS_ENV["']\]\s*\|\|=/) || convert_framework_require?(line) ||
+         line.match?(/\A\s*require\s+["'](rails\/test_help|minitest\/autorun|minitest\/unit)["']/)
+        n += 1
+        next
+      end
+      out << line
+    end
+    $cv_notes << "#{n} line#{n == 1 ? "" : "s"} loading the environment or the test framework removed" if n > 0
+    out.sub(/\A\n+/, "")
+  end
+
+  # The old stack's commands (its bin/ script, rake, through bundle exec)
+  # as rusp commands; one with no rusp counterpart is left and listed.
+  #: (String, String) -> String
+  def self.convert_commands(src, rel)
+    out = +""
+    n = 0
+    changed = 0
+    src.each_line do |line|
+      n += 1
+      l = line.gsub(/(["'])((?:\.\/)?bin\/)rails\1(\s*,\s*)(["'])([\w:]+)\4/) do
+        q = $1.to_s
+        pre = $2.to_s
+        sep = $3.to_s
+        q2 = $4.to_s
+        sub = $5.to_s
+        to = CONVERT_COMMANDS[sub].to_s
+        if to.empty?
+          q + pre + "rails" + q + sep + q2 + sub + q2
+        else
+          changed += 1
+          q + pre + "rusp" + q + sep + q2 + to + q2
+        end
+      end
+      l = l.gsub(/(\A|[\s`"'(;&|])((?:bundle exec )?)((?:\.\/)?bin\/|)(rails|rake) ([\w:]+)/) do
+        lead = $1.to_s
+        pre = $3.to_s
+        tool = $4.to_s
+        sub = $5.to_s
+        to = CONVERT_COMMANDS[sub].to_s
+        to = sub if to.empty? && tool == "rake" && convert_app_task?(sub)
+        if to.empty?
+          lead + $2.to_s + pre + tool + " " + sub
+        else
+          changed += 1
+          lead + pre + "rusp " + to
+        end
+      end
+      if l.match?(/(\A|[\s`"'(;&|])(\.\/)?(bin\/)?(rails|rake) [\w:]+/) && !rel.end_with?(".md")
+        cmd = l[/((\.\/)?(bin\/)?(rails|rake) [\w:]+(\s+[\w:]+)*)/].to_s
+        convert_human("#{rel}:#{n}", cmd, "no rusp command does this: remove it, or see `rusp help`")
+      end
+      out << l
+    end
+    $cv_notes << "#{changed} command#{changed == 1 ? "" : "s"} now run rusp" if changed > 0
+    out
+  end
+
+  # Is NAME a task of the app's lib/tasks/*.rake?
+  #: (String) -> bool
+  def self.convert_app_task?(name)
+    leaf = name.split(":").last.to_s
+    Dir.glob(File.join($cv_src, "lib/tasks/**/*.rake")).any? { |f| File.read(f).match?(/\btask\s+:?["']?#{leaf}\b/) }
+  end
+
+  # A script that loads the app's environment runs as `rusp runner FILE`.
+  #: (String, String) -> void
+  def self.convert_script_notes(src, rel)
+    n = 0
+    src.each_line do |l|
+      n += 1
+      if l.match?(/require(_relative)?\b.*config\/environment/)
+        convert_human("#{rel}:#{n}", l.strip, "loads the app's environment: run the script with `rusp runner #{rel}` and remove this line")
+      elsif l.match?(/\A\s*(bundle (install|check|config)|require ["']bundler\/inline["'])/)
+        convert_human("#{rel}:#{n}", l.strip, "Rusp installs no gems: `rusp gems:check` checks the Gemfile")
+      end
+    end
+  end
+
+  #: (String, String, String) -> void
+  def self.convert_human(where, what, fix)
+    $cv_human << [where, what, fix] unless $cv_human.any? { |h| h[0] == where && h[1] == what }
+  end
+
+  # .keep files of `rusp new` in folders that now hold the app's files.
+  #: (String, String) -> void
+  def self.convert_prune_keeps(root, rel)
+    dir = rel.empty? ? root : File.join(root, rel)
+    kids = Dir.children(dir)
+    if kids.include?(".keep") && kids.size > 1
+      File.delete(File.join(dir, ".keep"))
+    end
+    kids.each do |c|
+      next if c == "build" && rel.empty?
+      p = rel.empty? ? c : File.join(rel, c)
+      convert_prune_keeps(root, p) if File.directory?(File.join(root, p))
+    end
+  end
+
+  # ---- the Gemfile -----------------------------------------------------------------
+
+  # Writes DEST's Gemfile from SRC's: gems Rusp has built in removed, gems
+  # Spinel compiles kept, the rest commented out with the reason. Answers
+  # [gem, constant pattern] of the gems that are gone, for the code scan.
+  #: (String, String) -> Array[Array[String]]
+  def self.convert_gemfile(src, dest)
+    path = File.join(src, "Gemfile")
+    res = [["", ""]].first(0)
+    return res unless File.exist?(path)
+    text = File.read(path)
+    decls = gems_parse_gemfile(text, src)
+    verdict = [["", "", ""]].first(0) # [line number, "keep"/"remove"/"comment", note]
+    say "        gems  checking the Gemfile's gems with Spinel (cached after the first time)"
+    decls.each do |d|
+      next if d.name.empty?
+      name = d.name
+      if DRIVER_GEMS.any? { |g| g[0] == name }
+        verdict << [d.line.to_s, "keep", ""] # gems_adapter_fix puts Rusp's adapter gem in its place (convert_adapter_gems)
+        next
+      end
+      if CONVERT_GEMS_REMOVED.key?(name)
+        note = CONVERT_GEMS_REMOVED[name].to_s
+        note = GEM_ALTERNATIVES[name].to_s if note.empty?
+        note = "Rusp is the framework itself" if note.empty?
+        verdict << [d.line.to_s, "remove", note]
+        $cv_gem_removed << [name, note]
+        next
+      end
+      if GEM_ALTERNATIVES.key?(name) || CONVERT_GEMS_PORTED.key?(name)
+        alt = CONVERT_GEMS_PORTED[name].to_s
+        alt = GEM_ALTERNATIVES[name].to_s if alt.empty?
+        why = d.note.empty? ? "Rusp does this job under its own API" : d.note
+        note = alt.empty? ? why : "#{why}: #{alt}"
+        verdict << [d.line.to_s, "comment", note]
+        $cv_gem_commented << [name, note]
+        $cv_gone_gems << name
+        res << [name, convert_gem_constants(name)]
+        next
+      end
+      why = convert_gem_refusal(d, dest)
+      if why.empty?
+        verdict << [d.line.to_s, "keep", ""]
+        how = gems_spinel_provided?(name) ? "Spinel's own library" : "Spinel compiles it"
+        $cv_gem_kept << [name, d.groups.include?("default") ? how : "#{how} (#{d.groups.join(", ")})"]
+      else
+        verdict << [d.line.to_s, "comment", why]
+        $cv_gem_commented << [name, why]
+        $cv_gone_gems << name
+        res << [name, convert_gem_constants(name)]
+      end
+    end
+    out = [""].first(0)
+    out << "# Gems compiled into the binary with the app (only gems Spinel can\n"
+    out << "# compile; see `rusp gems:check` and docs/tooling.md, \"Gems\"). Converted by\n"
+    out << "# rusp convert: CONVERSION.md lists the gems removed and commented out.\n"
+    n = 0
+    text.each_line do |line|
+      n += 1
+      code = gen_strip_comment(line.chomp).strip
+      v = verdict.find { |x| x[0] == n.to_s }
+      if v
+        case v[1]
+        when "remove"
+          out.pop while !out.empty? && out.last.to_s.lstrip.start_with?("#") && !out.last.to_s.start_with?("# rusp:")  && out.size > 3
+          next
+        when "comment"
+          ind = line[/\A\s*/].to_s
+          out << "#{ind}# rusp: #{v[2]}\n#{ind}# #{line.lstrip}"
+          out[-1] = out[-1].to_s + "\n" unless out[-1].to_s.end_with?("\n")
+          next
+        end
+        out << line
+        next
+      end
+      if code.match?(/\A(git_source|ruby)\b/)
+        next
+      end
+      cm = line.match(/\A\s*#\s*gem\s+["']([\w.-]+)["']/)
+      if cm && CONVERT_GEMS_REMOVED.key?(cm[1].to_s)
+        # a commented-out suggestion of a gem Rusp has built in
+        out.pop while out.size > 3 && out.last.to_s.lstrip.start_with?("#") && !out.last.to_s.lstrip.start_with?("# rusp:")
+        next
+      end
+      out << line
+    end
+    gem_out = convert_drop_empty_groups(out.join)
+    File.write(File.join(dest, "Gemfile"), gem_out)
+    $cv_rewritten << ["Gemfile", "#{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"]
+    res
+  end
+
+  # Why a gem cannot be kept ("" = Spinel compiles it): not installed, a C
+  # extension, a part of the old framework among its dependencies, or a
+  # refusal of the scan or of Spinel's probe.
+  #: (RuspCLI::GemDecl, String) -> String
+  def self.convert_gem_refusal(d, dest)
+    return d.note unless d.note.empty?
+    errors = [""].first(0)
+    notes = [""].first(0)
+    found = gems_resolve(dest, [d], ["*"], errors, notes)
+    unless errors.empty?
+      e = errors[0].to_s
+      m = e.match(/\AMISSING\s+([\w.-]+).*?needed by ([^:]+):\s*(.*)\z/)
+      if m && m[1].to_s != d.name
+        return "its dependency #{m[1]} is not installed here (#{m[3].to_s.split(".").first})"
+      end
+      return "not installed here: `gem install #{d.name}`, or vendor it under vendor/gems/#{d.name}-VERSION/" if m
+      return e.sub(/\A[A-Z]+\s+/, "")
+    end
+    top = found.find { |g| g.name == d.name }
+    return "not found" if top.nil?
+    rails = found.find { |g| g.name != d.name && CONVERT_GEMS_REMOVED.key?(g.name) && GEM_ALTERNATIVES.key?(g.name) && %w[railties actionpack actionview activerecord activesupport activemodel activejob actioncable].include?(g.name) }
+    return "a plugin of the old framework (it depends on #{rails.name})" unless rails.nil?
+    return "" if top.bundled # Spinel's own library
+    cext = found.find { |g| !g.cext.empty? }
+    unless cext.nil?
+      return cext.name == d.name ? "a C extension: #{cext.cext}; Spinel compiles Ruby only" : "its dependency #{cext.name} is a C extension"
+    end
+    gems_scan(found, gems_app_sources(dest))
+    gems_probe(top, found) unless top.dir.empty?
+    bad = found.find { |g| gems_blocked?(g) }
+    unless bad.nil?
+      first = (bad.spinel + bad.refused).first.to_s
+      first = first.strip
+      first = first[0, 200].to_s.sub(/\s+\S*\z/, "") + "..." if first.length > 200
+      return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}refused by Spinel#{first.empty? ? "" : " (#{first})"}"
+    end
+    ""
+  end
+
+  # The database driver gems as Rusp's adapter gems (gem "sqlite3" ->
+  # gem "rusp_sqlite"), and the adapter gem config/database.yml needs when
+  # the Gemfile names none: cli/gems.rb's gems_adapter_fix, once the app's
+  # database.yml is in place.
+  #: (String) -> void
+  def self.convert_adapter_gems(dest)
+    done = gems_adapter_fix(dest)
+    return if done.empty?
+    done.each do |l|
+      if (m = l.match(/gem "([\w-]+)" -> gem "([\w-]+)"/))
+        $cv_gem_replaced << [m[1].to_s, "gem \"#{m[2]}\": Rusp's adapter, selected by config/database.yml"]
+      elsif (m = l.match(/added gem "([\w-]+)" \(the ([\w]+) adapter\)/))
+        $cv_gem_replaced << ["(none)", "gem \"#{m[1]}\" added: config/database.yml uses #{m[2]}"]
+      end
+    end
+    r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
+    r[1] = r[1].to_s + ", #{done.size} adapter gem line#{done.size == 1 ? "" : "s"} (#{$cv_gem_replaced.map { |x| x[1].to_s.split(":").first }.join(", ")})" unless r.nil?
+  end
+
+  # Group blocks left with no gem line.
+  #: (String) -> String
+  def self.convert_drop_empty_groups(s)
+    out = s
+    while true
+      o2 = out.gsub(/^[ \t]*group\b[^\n]*\bdo[ \t]*\n(?:[ \t]*\n)*[ \t]*end[ \t]*\n/, "")
+      break if o2 == out
+      out = o2
+    end
+    out.gsub(/\n\n\n+/, "\n\n")
+  end
+
+  #: (String) -> String
+  def self.convert_gem_constants(name)
+    c = CONVERT_GEM_CONSTANTS[name].to_s
+    return c unless c.empty?
+    camelize(name.gsub("-", "_"))
+  end
+
+  # Does code name one of TOKENS ("A|B|c_")? A token stands as a word: no
+  # word character, `:` or `.` before it, and no word character after it
+  # unless it ends in "_", "(" or "!".
+  #: (String, String) -> bool
+  def self.convert_token_hit?(code, tokens)
+    tokens.split("|").each do |t|
+      next if t.empty?
+      from = 0
+      while (i = code.index(t, from))
+        before = i == 0 ? "" : code[i - 1].to_s
+        after = code[i + t.length].to_s
+        ok_before = before.empty? || !t[0].to_s.match?(/\w/) || !before.match?(/[\w:.]/)
+        ok_after = t.end_with?("_") || t.end_with?("(") || t.end_with?("!") || after.empty? || !after.match?(/\w/)
+        return true if ok_before && ok_after
+        from = i + 1
+      end
+    end
+    false
+  end
+
+  # ---- scans of the result ---------------------------------------------------------
+
+  # What still needs a human, found in DEST's code: calls into gems that
+  # are gone, templates Rusp does not compile, lib/ not being autoloaded.
+  #: (String, Array[Array[String]]) -> void
+  def self.convert_scan(dest, gems)
+    files = (Dir.glob(File.join(dest, "app/**/*.{rb,erb}")) + Dir.glob(File.join(dest, "lib/**/*.{rb,rake}")) +
+             Dir.glob(File.join(dest, "config/**/*.rb")) + Dir.glob(File.join(dest, "test/**/*.rb")) +
+             Dir.glob(File.join(dest, "db/seeds.rb"))).sort
+    gems.each do |g|
+      files.each do |f|
+        rel = f.delete_prefix(dest + "/")
+        n = 0
+        File.read(f).each_line do |l|
+          n += 1
+          code = gen_strip_comment(l.chomp)
+          next unless convert_token_hit?(code, g[1].to_s)
+          convert_human("#{rel}:#{n}", code.strip[0, 100].to_s, "uses the #{g[0]} gem (commented out in the Gemfile): #{convert_gem_fix(g[0])}")
+        end
+      end
+    end
+    Dir.glob(File.join(dest, "app/views/**/*.{haml,slim,builder}")).sort.each do |f|
+      convert_human(f.delete_prefix(dest + "/") + ":1", File.extname(f) + " template", "Rusp compiles .erb templates: rewrite it as ERB")
+    end
+    # lib/ is on the require path, but only app/ is loaded: a lib file
+    # nothing requires is never compiled in
+    all = files.map { |f| File.read(f) }.join("\n")
+    Dir.glob(File.join(dest, "lib/**/*.rb")).sort.each do |f|
+      feature = f.delete_prefix(File.join(dest, "lib") + "/").delete_suffix(".rb")
+      next if all.include?("\"#{feature}\"") || all.include?("'#{feature}'") || all.include?(File.basename(feature) + "\"")
+      convert_human(f.delete_prefix(dest + "/") + ":1", "a lib/ file nothing requires",
+                    "Rusp compiles app/ and what it requires: add `require \"#{feature}\"` where it is used (lib/ is on the require path)")
+    end
+  end
+
+  #: (String) -> String
+  def self.convert_gem_fix(name)
+    alt = CONVERT_GEMS_PORTED[name].to_s
+    alt = GEM_ALTERNATIVES[name].to_s if alt.empty?
+    alt.empty? ? "replace the call (or vendor a version Spinel compiles)" : alt
+  end
+
+  # ---- the build check ---------------------------------------------------------------
+
+  # `rusp build` on DEST, in its own process; its problems become
+  # [kind, file:line, message] entries.
+  #: (String) -> void
+  def self.convert_check(dest)
+    say "       check  rusp build (the compile step reports what Rusp cannot compile yet)"
+    Dir.chdir(dest)
+    out = capture([RUSP_CLI, "build"])
+    File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
+    $cv_built = out.include?("       built  ") ? "yes" : "no"
+    if $cv_built == "yes"
+      convert_boot_check(dest)
+      return
+    end
+    out.each_line do |raw|
+      l = raw.chomp
+      if (m = l.match(/\Aspinel: ([^:]+\.rb):(\d+)(?::\d+)?: (.*)\z/))
+        next if m[3].to_s.start_with?("warning:")
+        $cv_check << ["Spinel refusal", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
+      elsif (m = l.match(/\Aspinel: (internal error|error)[: ]+(.*)\z/))
+        $cv_check << ["Spinel error", "", m[2].to_s]
+      elsif (m = l.match(/\Arusp: ([\w\/.-]+\.(?:rb|erb|yml)):(\d+): (.*)\z/))
+        $cv_check << ["build step", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
+      elsif (m = l.match(/\Arusp: ([\w\/.-]+\.(?:rb|erb|yml)): (.*)\z/))
+        $cv_check << ["build step", convert_build_path(m[1].to_s, dest), m[2].to_s] unless m[2].to_s.include?("settings Rusp does not use")
+      elsif (m = l.match(/\A(\/[^:]+):(\d+)(?::\d+)?: error: (.*)\z/))
+        $cv_check << ["C compiler", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
+      elsif l.match?(/\A\s+REFUSED\s+/)
+        $cv_check << ["gem refused", "Gemfile", l.strip.delete_prefix("REFUSED").strip]
+      elsif (m = l.match(/\Arusp: (.*)\z/))
+        msg = m[1].to_s
+        next if msg == "compilation failed" || msg.include?("settings Rusp does not use")
+        $cv_check << ["build step", "", msg]
+      end
+    end
+    if $cv_check.empty?
+      $cv_check << ["build step", "", out.split("\n").last(3).join(" / ")]
+    end
+  end
+
+  # The built binary started once (`bin/<app> routes` loads every class,
+  # as the server does): a class-body call Rusp does not define fails here,
+  # not at compile time. Its error is put on the line that makes the call.
+  #: (String) -> void
+  def self.convert_boot_check(dest)
+    name = File.basename(dest).gsub(/[^a-zA-Z0-9_-]/, "_")
+    bin = BIN_SCRIPTS.include?(name) ? File.join(dest, "build", name) : File.join(dest, "bin", name)
+    return unless File.exist?(bin)
+    had = ENV["SECRET_KEY_BASE"].to_s
+    ENV["SECRET_KEY_BASE"] = "0" * 64 if had.empty?
+    out = capture([bin, "routes"])
+    ENV.delete("SECRET_KEY_BASE") if had.empty?
+    err = out.lines.find { |l| l.match?(/\((NoMethodError|NameError|ArgumentError|TypeError|RuntimeError|[A-Z]\w*Error)\)\s*\z/) }
+    return if err.nil?
+    $cv_built = "no"
+    msg = err.to_s.strip
+    where = ""
+    m = msg.match(/undefined (?:method|local variable or method) '([\w?!]+)'/)
+    m = msg.match(/uninitialized constant ([\w:]+)/) if m.nil?
+    unless m.nil?
+      word = m[1].to_s
+      (Dir.glob(File.join(dest, "app/**/*.rb")).sort + Dir.glob(File.join(dest, "config/**/*.rb")).sort).each do |f|
+        next unless where.empty?
+        n = 0
+        File.read(f).each_line do |l|
+          n += 1
+          next unless where.empty?
+          where = "#{f.delete_prefix(dest + "/")}:#{n}" if convert_token_hit?(gen_strip_comment(l.chomp), word)
+        end
+      end
+    end
+    $cv_check << ["at boot (bin/#{name} routes)", where, msg]
+  end
+
+  # A path of the build as the app's file: build/models/x.rb is
+  # app/models/x.rb (the build keeps line numbers), and so on.
+  #: (String, String) -> String
+  def self.convert_build_path(path, dest)
+    p = path.delete_prefix(dest + "/")
+    [["build/models/", "app/models/"], ["build/controllers/", "app/controllers/"], ["build/migrate/", "db/migrate/"],
+     ["build/environments/", "config/environments/"], ["build/initializers/", "config/initializers/"]].each do |pair|
+      return pair[1].to_s + p.delete_prefix(pair[0].to_s) if p.start_with?(pair[0].to_s)
+    end
+    return "config/application.rb" if p == "build/application.rb"
+    p
+  end
+
+  # A suggested fix for a problem of the build.
+  #: (String) -> String
+  def self.convert_fix_for(msg)
+    return "keep the String (compare Strings, key the Hash by Strings): a Symbol made at run time switches the whole program to dynamic dispatch" if msg.include?("to_sym on a runtime String")
+    return "define the methods in the object's class (or a module it includes)" if msg.include?("class << on an object")
+    return "a method name chosen at run time: call the methods by name (a `case` over the names)" if msg.match?(/\b(send|define_method|method_missing|instance_variable_get|const_get|constantize)\b.*runtime metaprogramming/)
+    add = msg[/add `[^`]+`/].to_s
+    return add + " at the top of the file" unless add.empty?
+    hint = msg[/\((write [^()]*|use [^()]*)\)\s*\z/, 1].to_s
+    return hint unless hint.empty?
+    return "the constant comes from a gem or a part of the old framework Rusp does not have: replace the call, or remove it" if msg.match?(/uninitialized constant|undefined constant|unknown constant/i)
+    return "a method Rusp does not define: replace the call with Rusp's (see the guides in docs/), or define it in the app" if msg.match?(/undefined method|no method|unknown method/i)
+    return "code evaluated at run time: write the literal form (a `case` over names, a block)" if msg.match?(/\beval\b|instance_eval|class_eval/)
+    return "a file loaded by a computed path: require it literally" if msg.match?(/require|load/)
+    return "the class graph must be fixed at compile time: include a named module" if msg.match?(/include|extend|prepend/)
+    "see docs/migrating.md (What to edit) and Spinel's limitations"
+  end
+
+  # ---- the report ----------------------------------------------------------------------
+
+  #: (String, String) -> String
+  def self.convert_report_md(src_arg, dest_arg)
+    md = +"# Conversion to Rusp\n\n"
+    md << "`rusp convert #{src_arg} #{dest_arg}` wrote this app from the one in `#{$cv_src}` (left unchanged).\n\n"
+    md << "| | |\n|---|---|\n"
+    md << "| Files copied as they were | #{$cv_copied.size} |\n"
+    md << "| Files rewritten | #{$cv_rewritten.size} |\n"
+    md << "| Left out | #{$cv_left.size} |\n"
+    md << "| Rusp's own file kept instead | #{$cv_rusp.size} |\n"
+    md << "| Gems kept / removed (built in) / commented out | #{$cv_gem_kept.size} / #{$cv_gem_removed.size} / #{$cv_gem_commented.size} |\n"
+    md << "| Database driver gems as Rusp's adapter gems | #{$cv_gem_replaced.size} |\n" unless $cv_gem_replaced.empty?
+    md << "| Settings Rusp does not use, removed | #{$cv_settings.size} |\n"
+    md << "| Needs a human | #{$cv_human.size + $cv_check.size} |\n"
+    md << "| `rusp build` | #{$cv_built == "yes" ? "builds" : $cv_built == "no" ? "does not build yet (#{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"})" : "not run (--no-check)"} |\n\n"
+    md << "## Needs a human\n\n"
+    if $cv_human.empty? && $cv_check.empty?
+      md << "Nothing.\n\n"
+    else
+      unless $cv_check.empty?
+        md << "### What `rusp build` refused\n\nThe build stops at the first step that fails, so fixing these can show more. Run `rusp build` again after each round.\n\n"
+        convert_kinds.each do |k|
+          items = $cv_check.select { |c| c[0] == k }
+          next if items.empty?
+          md << "**#{k}** (#{items.size})\n\n| Where | Problem | Suggested fix |\n|---|---|---|\n"
+          items.each { |c| md << "| #{convert_md(c[1].empty? ? "-" : c[1])} | #{convert_md(c[2])} | #{convert_md(convert_fix_for(c[2]))} |\n" }
+          md << "\n"
+        end
+      end
+      unless $cv_human.empty?
+        md << "### Found by the conversion\n\n| Where | What | Suggested fix |\n|---|---|---|\n"
+        $cv_human.each { |h| md << "| #{convert_md(h[0])} | `#{convert_md(h[1]).gsub("`", "'")}` | #{convert_md(h[2])} |\n" }
+        md << "\n"
+      end
+    end
+    md << "## Rewritten\n\n"
+    if $cv_rewritten.empty?
+      md << "Nothing.\n\n"
+    else
+      md << "| File | What changed |\n|---|---|\n"
+      $cv_rewritten.each { |r| md << "| #{convert_md(r[0])} | #{convert_md(r[1])} |\n" }
+      md << "\n"
+    end
+    md << "## Gemfile\n\n"
+    unless $cv_gem_kept.empty?
+      md << "Kept:\n\n"
+      $cv_gem_kept.each { |g| md << "* `#{g[0]}`: #{g[1]}\n" }
+      md << "\n"
+    end
+    unless $cv_gem_replaced.empty?
+      md << "Database adapter:\n\n| Gem | Now |\n|---|---|\n"
+      $cv_gem_replaced.each { |g| md << "| `#{g[0]}` | #{convert_md(g[1])} |\n" }
+      md << "\n"
+    end
+    unless $cv_gem_removed.empty?
+      md << "Removed (Rusp has it built in):\n\n| Gem | In Rusp |\n|---|---|\n"
+      $cv_gem_removed.each { |g| md << "| `#{g[0]}` | #{convert_md(g[1])} |\n" }
+      md << "\n"
+    end
+    unless $cv_gem_commented.empty?
+      md << "Commented out (a `# rusp:` line above each says why):\n\n| Gem | Why |\n|---|---|\n"
+      $cv_gem_commented.each { |g| md << "| `#{g[0]}` | #{convert_md(g[1])} |\n" }
+      md << "\n"
+    end
+    unless $cv_settings.empty?
+      md << "## Settings Rusp does not use (removed)\n\n| Where (in the old app) | Setting |\n|---|---|\n"
+      $cv_settings.each { |s| md << "| #{s[0]} | `#{s[1]}` |\n" }
+      md << "\nThe settings Rusp has are in docs/tooling.md (Environments and configuration).\n\n"
+    end
+    md << "## Left out\n\n| Path | Why |\n|---|---|\n"
+    $cv_left.each { |l| md << "| #{convert_md(l[0])} | #{convert_md(l[1])} |\n" }
+    md << "\n"
+    unless $cv_rusp.empty?
+      md << "## Rusp's own file kept\n\n| Path | Why |\n|---|---|\n"
+      $cv_rusp.each { |l| md << "| #{convert_md(l[0])} | #{convert_md(l[1])} |\n" }
+      md << "\n"
+    end
+    md << "## Copied as they were\n\n"
+    convert_copied_groups.each { |g| md << "* #{g}\n" }
+    md << "\n## Next steps\n\n```sh\ncd #{dest_arg}\nbin/rusp build        # until it builds; the table above lists what to fix\nbin/rusp db:migrate\nbin/rusp server       # http://localhost:3000\nbin/rusp test\n```\n"
+    md
+  end
+
+  #: () -> Array[String]
+  def self.convert_kinds
+    ks = [""].first(0)
+    $cv_check.each { |c| ks << c[0].to_s unless ks.include?(c[0].to_s) }
+    ks
+  end
+
+  # The copied files by folder ("app/models (41 files)").
+  #: () -> Array[String]
+  def self.convert_copied_groups
+    groups = [["", ""]].first(0) # [folder, count]
+    $cv_copied.each do |f|
+      parts = f.split("/")
+      key = parts.size <= 2 ? (parts.size == 1 ? "." : parts[0].to_s) : parts[0, 2].to_a.join("/")
+      g = groups.find { |x| x[0] == key }
+      if g
+        g[1] = (g[1].to_i + 1).to_s
+      else
+        groups << [key, "1"]
+      end
+    end
+    groups.map { |g| "#{g[0] == "." ? "top level" : g[0]} (#{g[1]} file#{g[1] == "1" ? "" : "s"})" }
+  end
+
+  #: (String) -> String
+  def self.convert_md(s)
+    s.gsub("|", "\\|").gsub("\n", " ")
+  end
+
+  #: (String) -> void
+  def self.convert_summary(dest_arg)
+    say ""
+    say "Converted to #{dest_arg} (the old app is unchanged):"
+    say "  #{$cv_copied.size + $cv_rewritten.size} files converted automatically (#{$cv_copied.size} copied, #{$cv_rewritten.size} rewritten)"
+    say "  #{$cv_left.size} left out, #{$cv_rusp.size} replaced by Rusp's own"
+    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out#{$cv_gem_replaced.empty? ? "" : ", #{$cv_gem_replaced.size} adapter gem line#{$cv_gem_replaced.size == 1 ? "" : "s"}"}"
+    say "  #{$cv_settings.size} settings Rusp does not use, removed"
+    case $cv_built
+    when "yes" then say "  rusp build: builds"
+    when "no" then say "  rusp build: #{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"} (#{convert_kinds.map { |k| "#{$cv_check.count { |c| c[0] == k }} #{k}" }.join(", ")})"
+    else say "  rusp build: not run (--no-check)"
+    end
+    total = $cv_human.size + $cv_check.size
+    if total > 0
+      say "  #{total} item#{total == 1 ? "" : "s"} need a human:"
+      ($cv_check.map { |c| "#{c[1].empty? ? c[0] : c[1]}: #{c[2]}" } + $cv_human.map { |h| "#{h[0]}: #{h[2]}" }).first(12).each { |l| say "    #{l[0, 150]}" }
+      say "    ... #{total - 12} more" if total > 12
+    end
+    say "Report: #{File.join(dest_arg, "CONVERSION.md")}"
+    say "Next:\n  cd #{dest_arg}\n  bin/rusp db:migrate\n  bin/rusp server"
+  end
+end
