@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.0 (2026-12-25)
+## 0.1.0.alpha1 (2026-12-26)
+
+The first release, an alpha for testers (`gem install rusp --pre`). Report
+issues at https://github.com/AdamMusa/rusp/issues.
+
 
 First release of the framework as a gem (pre-release: APIs may change).
 

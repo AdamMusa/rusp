@@ -57,7 +57,7 @@ $rusp_hub_fd = -1
 $rusp_loop = nil
 
 module Rusp
-  VERSION = "0.1.0"
+  VERSION = "0.1.0.alpha1"
   APP = App.new
   CONFIG = Config.new
 

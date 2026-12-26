@@ -109,7 +109,7 @@ module Up
     FileUtils.mkdir_p([v1, v2, HOME])
     built = ENV["RUSP_TEST_ASSETS"].to_s.empty? ? File.join(WORK, "built") : File.expand_path(ENV["RUSP_TEST_ASSETS"])
     unless File.exist?(File.join(built, "toolchain.json"))
-      out, st = Open3.capture2e("ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", built,
+      out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", built,
                                 "--toolchain", File.join(built, "toolchain.json"), chdir: ROOT)
       raise "release_toolchain failed:\n#{out}" unless st.success?
     end

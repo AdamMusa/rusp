@@ -2,8 +2,8 @@
 #
 #   # rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.
 #   spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
-#   spinel_repo https://github.com/matz/spinel
-#   rusp 0.1.0
+#   spinel_repo https://github.com/AdamMusa/spinel
+#   rusp 0.1.0.alpha1
 #   gem rainbow 3.1.1        (only when there is no Gemfile.lock)
 #
 # `rusp new` writes it from the Spinel in use; an app without one gets it
@@ -22,10 +22,9 @@
 # and pinned on later builds, the same way.
 module RuspCLI
   LOCK_FILE = "rusp.lock"
-  # The repository of a pin that names none: every rusp.lock written before
-  # the pin named its repository was made from upstream Spinel. (Which
-  # repository this Rusp itself uses is SPINEL_VERSION's second line.)
-  SPINEL_REPO = "https://github.com/matz/spinel"
+  # The repository of a pin that names none: every Rusp is built on its fork
+  # of Spinel (SPINEL_VERSION's second line names it for this Rusp).
+  SPINEL_REPO = "https://github.com/AdamMusa/spinel"
 
   # ---- the lock file ---------------------------------------------------------------
 
@@ -46,7 +45,7 @@ module RuspCLI
     ""
   end
 
-  # The locked Spinel repository: its spinel_repo line, or upstream for a
+  # The locked Spinel repository: its spinel_repo line, or Rusp's fork for a
   # lock written before the line existed ("" without a lock).
   #: (String) -> String
   def self.lock_spinel_repo(root)

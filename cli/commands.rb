@@ -814,7 +814,7 @@ module RuspCLI
     rows = [["", ""]].first(0)
     rows << ["Rusp version", RUSP_VERSION]
     have = spinel_revision
-    rows << ["Spinel revision", "#{have.empty? ? "(not found: #{SPINEL})" : have[0, 12]} (verified with #{pinned_spinel[0, 12]})"]
+    rows << ["Spinel revision", "#{have.empty? ? "(not found: #{spinel_bin})" : have[0, 12]} (verified with #{pinned_spinel[0, 12]})"]
     cc = capture(["cc", "--version"]).lines.first.to_s.strip
     rows << ["C compiler", cc.empty? ? "(not found)" : cc]
     env = ENV["RUSP_ENV"].to_s

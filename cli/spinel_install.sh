@@ -24,7 +24,7 @@ RUBYOPT="-Eutf-8 ${RUBYOPT:-}"
 export RUBYOPT
 REV="$1"
 ROOT="$2"
-REPO="${3:-https://github.com/matz/spinel}"
+REPO="${3:-https://github.com/AdamMusa/spinel}"
 FLUX="$4"
 IDENTITY="${5:-$REPO}"
 if [ -z "$REV" ] || [ -z "$ROOT" ]; then

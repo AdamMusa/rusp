@@ -102,14 +102,14 @@ class SpinelForkTest < Minitest::Test
     assert_match "RUSP_SPINEL_UNLOCKED=1: building with Spinel #{rev[0, 9]}", out
   end
 
-  def test_d_a_lock_without_a_repository_means_upstream
+  def test_d_a_lock_without_a_repository_means_the_fork
     path = File.join(APP, "rusp.lock")
     rev = File.read(path)[/^spinel (\h+)$/, 1]
     File.write(path, File.read(path).sub(/^spinel_repo \S+\n/, ""))
     out, st = rusp("check")
     refute st.success?
-    # (whatever SPINEL_VERSION's second line says: a lock from before the field was made from upstream)
-    assert_match "Spinel repository mismatch: rusp.lock pins Spinel #{rev[0, 12]} from https://github.com/matz/spinel, " \
+    # (a lock that names no repository means Rusp's fork)
+    assert_match "Spinel repository mismatch: rusp.lock pins Spinel #{rev[0, 12]} from https://github.com/AdamMusa/spinel, " \
                  "but the Spinel in use came from file://#{FORK}", out
   end
 end

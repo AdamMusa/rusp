@@ -17,8 +17,8 @@
 # --test   then runs test/gem_install_feature_test.rb on the built gem
 #          (installs it in a scratch GEM_HOME; needs Spinel).
 #
-# Also builds the database adapter gems (gems/rusp_sqlite, rusp_pg,
-# rusp_mysql), versioned with rusp, into pkg/.
+# Also builds the first-party gems (gems/rusp_sqlite, rusp_pg, rusp_mysql,
+# rusp_lsp), versioned with rusp, into pkg/.
 #
 # The gem is built from committed files only (rusp.gemspec lists them with
 # git ls-files), so the working tree must have no changes to tracked files.
@@ -55,6 +55,8 @@ unless changelog.match?(/^## #{Regexp.escape(version)}\b/)
   abort "release_gem: CHANGELOG.md has no \"## #{version}\" section; add one (\"## #{version} (unreleased)\"), commit it, and run this again"
 end
 
+require_relative "release_checks"
+ReleaseChecks.spinel_pin!(ROOT, version, "release_gem")
 pinned = File.read("SPINEL_VERSION").lines.first.to_s.strip[0, 12]
 unless File.read("docs/tooling.md").include?("git checkout #{pinned}")
   abort "release_gem: docs/tooling.md's manual Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
@@ -109,10 +111,11 @@ end
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
-# The database adapter gems (gems/rusp_*), versioned with rusp itself.
-ADAPTER_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql]
+# The first-party gems (gems/rusp_*: the database adapters and the language
+# server), versioned with rusp itself; rusp_hello is the example, not released.
+RELEASED_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql rusp_lsp]
 gems = [gem]
-ADAPTER_GEMS.each do |g|
+RELEASED_GEMS.each do |g|
   out = File.expand_path("pkg/#{g}-#{version}.gem")
   File.delete(out) if File.exist?(out)
   Dir.chdir(File.join(ROOT, "gems", g)) { run!("gem", "build", "#{g}.gemspec", "--output", out) }

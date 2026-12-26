@@ -4899,7 +4899,8 @@ module RuspCLI
       ARG SPINEL_REV=
       COPY rusp.lock /tmp/rusp.lock
       RUN rev="${SPINEL_REV:-$(sed -n 's/^spinel //p' /tmp/rusp.lock)}" \\
-       && git clone https://github.com/matz/spinel /spinel && cd /spinel && git checkout "${rev:-#{rev.empty? ? "master" : rev}}" \\
+       && repo="$(sed -n 's/^spinel_repo //p' /tmp/rusp.lock)" \\
+       && git clone "${repo:-https://github.com/AdamMusa/spinel}" /spinel && cd /spinel && git checkout "${rev:-#{rev.empty? ? "master" : rev}}" \\
        && gem install --no-document prism && make deps && make -j"$(nproc)"
       COPY --from=rusp . /rusp
       RUN rm -rf /rusp/bin /rusp/build && SPINEL=/spinel/spinel /rusp/cli/build.sh
@@ -5261,7 +5262,7 @@ module RuspCLI
   def self.spinel_install_steps
     rev = pinned_spinel[0, 12]
     "  Install Spinel (needs git, make and a C compiler):\n" \
-      "    git clone https://github.com/matz/spinel ~/spinel\n" \
+      "    git clone #{pinned_spinel_repo} ~/spinel\n" \
       "    cd ~/spinel && git checkout #{rev.empty? ? "master" : rev} && make deps && make\n" \
       "  then point Rusp to it: export SPINEL=~/spinel/spinel"
   end
@@ -6171,7 +6172,7 @@ module RuspCLI
   def self.run_lsp(args)
     dir = lsp_gem_dir
     if dir.empty?
-      die("rusp lsp is the rusp_lsp gem's: gem install rusp_lsp (its version is Rusp's, #{RUSP_VERSION}),\n" \
+      die("rusp lsp is the rusp_lsp gem's: gem install rusp_lsp -v #{RUSP_VERSION} (its version is Rusp's),\n" \
           "and add it to the Gemfile's development group:\n\n  group :development do\n    gem \"rusp_lsp\"\n  end\n")
     end
     out_dir = File.join(RUSP_CACHE_DIR, "lsp")

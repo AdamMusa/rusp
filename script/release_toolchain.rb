@@ -41,12 +41,13 @@ require "rubygems/package"
 require "tmpdir"
 require "zlib"
 require_relative "../installer/rusp_installer"
+require_relative "release_checks"
 
 ROOT = File.expand_path("..", __dir__)
 VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
 PIN = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.map(&:strip)
 REV = PIN[0].to_s
-REPO = PIN[1].to_s.empty? ? "https://github.com/matz/spinel" : PIN[1].to_s
+REPO = PIN[1].to_s.empty? ? "https://github.com/AdamMusa/spinel" : PIN[1].to_s
 
 opts = { "out" => File.join(ROOT, "pkg"), "toolchain" => File.join(ROOT, "installer/toolchain.json"),
          "base-url" => "https://github.com/AdamMusa/rusp/releases/download/v#{VERSION}" }
@@ -59,6 +60,7 @@ until args.empty?
   else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-cli]"
   end
 end
+ReleaseChecks.spinel_pin!(ROOT, VERSION, "release_toolchain")
 PLATFORM = RuspInstaller.platform
 abort "release_toolchain: no assets for this platform (#{RUBY_PLATFORM})" if PLATFORM.empty?
 OUT = File.expand_path(opts["out"])

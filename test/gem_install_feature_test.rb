@@ -72,7 +72,7 @@ module GemInstall
   def self.setup
     @assets = ENV["RUSP_TEST_ASSETS"].to_s.empty? ? File.join(WORK, "assets") : File.expand_path(ENV["RUSP_TEST_ASSETS"])
     unless File.exist?(File.join(@assets, "toolchain.json"))
-      out, st = Open3.capture2e("ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", @assets,
+      out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", @assets,
                                 "--toolchain", File.join(@assets, "toolchain.json"), "--base-url", "https://example.invalid/rusp", chdir: ROOT)
       raise "release_toolchain failed:\n#{out}" unless st.success?
     end

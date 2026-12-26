@@ -371,7 +371,7 @@ The command runs with `RUSP_HOME` (the framework), `RUSP_DEFAULT_SPINEL`,
 the same into `~/.cache/rusp/spinel`):
 
 ```sh
-git clone https://github.com/matz/spinel ~/spinel
+git clone https://github.com/AdamMusa/spinel ~/spinel
 (cd ~/spinel && git checkout 76523c459a8b && make deps && make && make fluxpinel)
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
@@ -647,7 +647,7 @@ stopping at the first. `rusp check --fix` first sets up everything it can.
 The whole setup of a machine is:
 
 ```sh
-gem install rusp
+gem install rusp --pre   # (a prerelease while Rusp is an alpha)
 rusp check --fix
 rusp build        # in an app
 ```
@@ -750,7 +750,7 @@ fixes after Spinel's output.
 **In CI.** The lock makes the build reproducible; check first, then test:
 
 ```sh
-gem install rusp
+gem install rusp --pre   # (a prerelease while Rusp is an alpha)
 rusp check --fix         # Spinel at rusp.lock's revision (cache ~/.cache/rusp/spinel: keep it between runs), SQLite; then every check, exit 1 on any problem
 rusp test
 rusp build               # bin/<app>
@@ -1391,7 +1391,7 @@ existing app. Commit it, like Gemfile.lock:
 ```
 # rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.
 spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
-spinel_repo https://github.com/matz/spinel
+spinel_repo https://github.com/AdamMusa/spinel
 rusp 0.1.0
 # gems: pinned in Gemfile.lock
 ```
@@ -1461,10 +1461,12 @@ outside, the one of `SPINEL_VERSION`. Each Spinel build gets its own
 compiled command in the cache, so switching between apps locked to
 different revisions does not recompile.
 
-**The repository.** A pin is a repository and a revision. Rusp follows
-upstream Spinel (github.com/matz/spinel) or, while fixes Rusp needs wait
-to be merged there, a fork that carries only fixes passing Spinel's own
-tests (github.com/AdamMusa/spinel, branch `rusp`). `SPINEL_VERSION` has
+**The repository.** A pin is a repository and a revision. Every Rusp
+version is built on Rusp's fork of Spinel, github.com/AdamMusa/spinel: it
+carries upstream's commits (github.com/matz/spinel) plus only fixes that
+pass Spinel's own tests, and each Rusp release's revision is tagged there
+as `rusp-v<version>` (`rusp-v0.1.0.alpha1`), so a release can always be
+rebuilt. `SPINEL_VERSION` has
 the revision on its first line and the repository on its second;
 toolchain.json repeats both, and each install records where its Spinel
 came from (`.rusp-repository` beside it). `rusp check` reports a Spinel
@@ -1473,14 +1475,16 @@ it, and `rusp check --fix` and `rusp spinel:install` clone from the pinned
 repository (`RUSP_SPINEL_REPO` replaces it as the source, for a mirror or
 a local copy, while the pin still names the repository recorded).
 
-Moving between upstream and the fork is the second line of
-`SPINEL_VERSION` (and the first, for another revision), then the assets
-rebuilt with `script/release_toolchain.rb --spinel DIR` from a checkout of
-that repository, so the prebuilt Spinel comes from it; apps move with
-`rusp spinel:update` or `rusp upgrade`, which write both lines of their
-lock. A lock without `spinel_repo` (written before the field existed) is
-read as https://github.com/matz/spinel, the repository it was made from,
-whatever `SPINEL_VERSION` says now.
+Another revision is the first line of `SPINEL_VERSION` (a fork commit,
+tagged `rusp-v<version>` for the release), then the assets rebuilt with
+`script/release_toolchain.rb --spinel DIR` from a checkout of the fork at
+it; apps move with `rusp spinel:update` or `rusp upgrade`, which write
+both lines of their lock. `script/release_toolchain.rb` and
+`script/release_gem.rb` refuse a `SPINEL_VERSION` whose repository is not
+the fork, or whose revision the fork does not carry as the tag
+`rusp-v<version>` (`git ls-remote`; `RUSP_RELEASE_UNCHECKED=1` skips that
+for an offline dry run, with a warning). A lock without `spinel_repo` is
+read as the fork.
 
 `SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
 `cli/build.sh` and `rusp build APP.rb` (a single-file app, which has no

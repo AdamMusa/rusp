@@ -1,13 +1,17 @@
 # Installation
 
-1. Install Rusp:
+Rusp 0.1.0.alpha1 is an alpha, for testing; please report what you find at
+https://github.com/AdamMusa/rusp/issues.
+
+1. Install Rusp (an alpha: `--pre` installs prereleases):
 
    ```sh
-   gem install rusp
+   gem install rusp --pre
    ```
 
 2. Set up its toolchain. `rusp check --fix` clones and builds
-   [Spinel](https://github.com/matz/spinel), the compiler Rusp apps are
+   [Spinel](https://github.com/matz/spinel) (from Rusp's fork,
+   github.com/AdamMusa/spinel), the compiler Rusp apps are
    built with, at the revision this Rusp is verified with, together with
    its interpreter for instant reloads, into `~/.cache/rusp/spinel`, and
    compiles Rusp's SQLite. It takes several minutes, once; run it again

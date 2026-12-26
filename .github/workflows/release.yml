@@ -1,4 +1,4 @@
-# A release, from a v* tag (v0.1.0): the assets `rusp check --fix`
+# A release, from a v* tag (v0.1.0.alpha1): the assets `rusp check --fix`
 # installs, built on each platform; the gems, with the merged toolchain.json
 # inside; an install test of the gem on each platform; and only when all of
 # them pass, a *draft* GitHub release with everything attached. Nothing is
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "the tag to build (v0.1.0); a dry run without a draft release when it is not pushed"
+        description: "the tag to build (v0.1.0.alpha1); a dry run without a draft release when it is not pushed"
         required: true
 
 permissions:
@@ -172,5 +172,7 @@ jobs:
           v="${TAG#v}"
           notes="$(awk -v v="## $v" 'index($0, v) == 1 { on = 1; next } /^## / && on { exit } on' CHANGELOG.md)"
           signed="$(ls "release/toolchain-$v.json" "release/toolchain-$v.json.sig" 2>/dev/null || true)"
-          gh release create "$TAG" --draft --verify-tag --title "Rusp $v" --notes "$notes" \
+          pre=""
+          case "$v" in *[a-z]*) pre="--prerelease" ;; esac # 0.1.0.alpha1: a pre-release, as on RubyGems
+          gh release create "$TAG" --draft $pre --verify-tag --title "Rusp $v" --notes "$notes" \
             release/*.tar.gz release/*.gem release/toolchain.json release/latest.json $signed

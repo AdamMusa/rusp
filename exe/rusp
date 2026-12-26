@@ -75,8 +75,8 @@ module RuspLauncher
     File.exist?(f) ? JSON.parse(File.read(f))["spinel"].to_s : ""
   end
 
-  # A pin that names no repository: upstream (every lock before the field was made from it)
-  DEFAULT_SPINEL_REPO = "https://github.com/matz/spinel"
+  # A pin that names no repository: Rusp's fork of Spinel
+  DEFAULT_SPINEL_REPO = "https://github.com/AdamMusa/spinel"
 
   def self.pinned_repo
     r = if CHECKOUT
@@ -487,7 +487,7 @@ module RuspLauncher
       compiler. Install it at the revision Rusp #{version} is verified with (needs git,
       make and a C compiler):
 
-        git clone https://github.com/matz/spinel ~/spinel
+        git clone #{pinned_repo} ~/spinel
         cd ~/spinel && git checkout #{rev} && make deps && make && make fluxpinel
 
       then point Rusp to it (add this line to your shell profile):
