@@ -714,10 +714,21 @@ module ParityChecks
     ro = Post.where(author: a).readonly.first
     ro_err = begin; ro.update(views: 9); "saved"; rescue ActiveRecord::ReadOnlyRecord => e; e.class.name; end
     pr = Product.create!(name: "orig #{u}", price: 2, quantity: 3)
+    q0 = Rusp::DB.query_count
+    pd = Product.create!(name: "defaults #{u}")
+    create_queries = Rusp::DB.query_count - q0
+    q1 = Rusp::DB.query_count
+    Shelf.create!(name: "s #{u}")
+    plain_create_queries = Rusp::DB.query_count - q1
     ro_attr = begin; pr.update(name: "new"); "saved"; rescue ActiveRecord::ReadonlyAttributeError => e; e.class.name; end
     {
       "strict_lazy" => lazy, "strict_eager" => eager, "readonly" => ro_err, "readonly!" => Post.new.readonly!.readonly?,
-      "attr_readonly" => ro_attr, "generated_column" => Product.find(pr.id).total
+      "attr_readonly" => ro_attr, "generated_column" => Product.find(pr.id).total,
+      # what create gives back without a find: the generated column, the
+      # defaults, the id and the timestamps as stored
+      "created_total" => pr.total, "created_defaults" => [pd.price, pd.quantity, pd.total],
+      "created_id" => pd.id.to_i > pr.id.to_i, "created_stamps" => !pd.created_at.nil? && pd.created_at == Product.find(pd.id).created_at,
+      "create_queries" => create_queries, "plain_create_queries" => plain_create_queries, "db_kind" => Rusp::DB.kind
     }
   end
 

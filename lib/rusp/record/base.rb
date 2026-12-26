@@ -461,6 +461,41 @@ module Rusp
       nil
     end
 
+    # A write whose rows are read (INSERT ... RETURNING): as `write`, the
+    # statement yielded to the block, which steps it.
+    def self.write_rows(sql, binds)
+      DB.qc_clear if $rusp_qc_on
+      if DB.kind > 0
+        DB.query(sql, binds) { |st| yield st }
+        return nil
+      end
+      DB.end_read if @@read_txn
+      inr = @@in_request
+      @@in_request = false # (no read snapshot for the write itself)
+      w = DB.park_wait
+      if w != -1
+        c = conn
+        c.busy_wait_ms(w < 0 ? 0 : w)
+        begin
+          DB.query(sql, binds) { |st| yield st }
+        rescue BusyError => e
+          raise e if w < 0 # (the loop's last attempt: the busy timeout has passed)
+          raise WriteBusy.new("the database is locked: park this request")
+        ensure
+          c.busy_wait_ms(-1)
+          @@in_request = inr
+        end
+      else
+        begin
+          DB.query(sql, binds) { |st| yield st }
+        ensure
+          @@in_request = inr
+        end
+      end
+      @@wrote = true
+      nil
+    end
+
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
       DB.route(sql, binds) if $rusp_multi_db
@@ -1007,6 +1042,9 @@ module Rusp
       @qcols.clear
       @ins_names = nil
       @ins_sql = ""
+      @insr_names = nil
+      @insr_sql = ""
+      @db_computed = false
       @upd_names = nil
       @upd_sql = ""
       @del_sql = ""
@@ -1028,9 +1066,11 @@ module Rusp
           @bool_at[s] = true
         end
         d = TableInfo.parse_default(r["dflt_value"])
+        @db_computed = true if d.nil? && !r["dflt_value"].nil? # (CURRENT_TIMESTAMP, an expression)
         d = Record.truthy?(d) if t == "BOOLEAN" && !d.nil?
         @defaults[s] = d
       end
+      @db_computed = true unless @generated.empty?
       @lock = @index.key?("lock_version") && present?("lock_version")
       @created_at = present?("created_at")
       @updated_at = present?("updated_at")
@@ -1099,6 +1139,24 @@ module Rusp
       @ins_names = names
       @ins_sql = sql
       sql
+    end
+
+    # The same INSERT, the row it made returned (RETURNING *; no columns:
+    # DEFAULT VALUES).
+    #: (String, Array[String]) -> String
+    def insert_returning_sql(qtable, names)
+      l = @insr_names
+      return @insr_sql if !l.nil? && l == names
+      sql = names.empty? ? "INSERT INTO " + qtable + " DEFAULT VALUES RETURNING *" : insert_sql(qtable, names) + " RETURNING *"
+      @insr_names = names
+      @insr_sql = sql
+      sql
+    end
+
+    # Does the database fill in values the record cannot know (a generated
+    # column, a default that is an expression)?
+    def db_computed?
+      @db_computed
     end
 
     # "UPDATE ... SET a = ?, b = ?" for these columns (the last one kept).
@@ -1812,6 +1870,24 @@ module Rusp
     # the records' slots (nothing else runs).
     def self.load_rows(sql, binds)
       load_rows_with(table_info, sql, binds)
+    end
+
+    # The rows an INSERT ... RETURNING made, as records (DB.write_rows).
+    #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
+    def self.load_rows_written(info0, sql, binds)
+      info = Record.table_info_cast(info0)
+      out = Record.record_list
+      DB.write_rows(sql, binds) do |st|
+        map = info.load_map(st)
+        mask = 0
+        map.each { |s| mask |= info.bit(s) if s >= 0 }
+        while st.step
+          rec = rusp_blank(info)
+          rec.rusp_fill(st, map, 0, mask, info)
+          out << rec
+        end
+      end
+      out
     end
 
     #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
@@ -3442,13 +3518,30 @@ module Rusp
       gen = info.generated
       names = info.columns.select { |c| c != "id" && attribute_changed?(c) && !gen.include?(c) }
       names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
-      if names.empty?
-        DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
+      # One statement: the row comes back from the INSERT (RETURNING *) with
+      # what the database filled in -- the id, defaults, generated columns.
+      # MySQL has no RETURNING: the id is last_insert_id, and the row is read
+      # back only when the database computes values the record lacks.
+      found = Record.record_list
+      if DB.kind != 2
+        found = self.class.load_rows_written(info, info.insert_returning_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
       else
-        DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
+        if names.empty?
+          DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
+        else
+          DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
+        end
+        new_id = DB.last_insert_row_id
+        if info.db_computed?
+          found = self.class.load_rows(info.find_sql, [new_id])
+        else
+          unless attribute_changed?("id")
+            slot_set(info.id_slot, new_id)
+            @mask |= info.bit(info.id_slot)
+            changed_list << "id"
+          end
+        end
       end
-      new_id = DB.last_insert_row_id
-      found = self.class.load_rows(info.find_sql, [new_id])
       unless found.empty?
         # Keep the change list (for previous_changes) across the reload.
         copy_slots_from(found[0])
