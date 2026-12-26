@@ -318,9 +318,9 @@ module Rusp
     # of that much more garbage per worker, which goes when the load does.
     GC_BUSY_KB = (ENV["RUSP_GC_BUSY_KB"] || "0").to_i
     # The collector's next trigger: what survived a collection plus
-    # RUSP_GC_PCT percent of it, at least RUSP_GC_HEADROOM_KB more
-    # (Native.rusp_gc_policy). RUSP_GC_PCT=0: the runtime's own rule.
-    GC_PCT = (ENV["RUSP_GC_PCT"] || "0").to_i
+    # RUSP_GC_PCT percent of it (25), at least RUSP_GC_HEADROOM_KB more
+    # (2048) (Native.rusp_gc_policy). RUSP_GC_PCT=0: the runtime's own rule.
+    GC_PCT = (ENV["RUSP_GC_PCT"] || "25").to_i
     GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "2048").to_i
     NO_BYTES = "".b.freeze
 
