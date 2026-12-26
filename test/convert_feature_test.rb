@@ -124,6 +124,7 @@ class ConvertTest < Minitest::Test
     prod = read("config/environments/production.rb")
     refute_match "after_initialize", prod, "a block setting goes whole, its if/end included"
     refute_match "Note.create!", prod
+    refute_match ".tap", prod, "a setting whose value goes on with .method lines goes whole"
     %w[config/application.rb config/environments/development.rb config/environments/test.rb config/environments/production.rb
        config/initializers/greeting.rb config/routes.rb].each do |f|
       out, st = Open3.capture2e("ruby", "-c", File.join(DEST, f))
