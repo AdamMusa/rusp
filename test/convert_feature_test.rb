@@ -121,6 +121,14 @@ class ConvertTest < Minitest::Test
     refute_match "enable_reloading", dev
     refute_match "caching-dev.txt", dev
     assert_match "config.action_mailer.delivery_method", dev, "Rusp's defaults for what the app's file does not set"
+    prod = read("config/environments/production.rb")
+    refute_match "after_initialize", prod, "a block setting goes whole, its if/end included"
+    refute_match "Note.create!", prod
+    %w[config/application.rb config/environments/development.rb config/environments/test.rb config/environments/production.rb
+       config/initializers/greeting.rb config/routes.rb].each do |f|
+      out, st = Open3.capture2e("ruby", "-c", File.join(DEST, f))
+      assert st.success?, "#{f}: #{out}"
+    end
     init = read("config/initializers/greeting.rb")
     assert_match "NOTEBOOK_GREETING = \"Notes, converted\"", init
     refute_match "filter_parameters", init

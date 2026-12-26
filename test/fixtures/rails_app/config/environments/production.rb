@@ -86,4 +86,11 @@ Rails.application.configure do
   #
   # Skip DNS rebinding protection for the default health check endpoint.
   # config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+
+  # Seed a demo note on the first boot.
+  config.after_initialize do
+    if Note.none?
+      Note.create!(title: "Demo")
+    end
+  end
 end
