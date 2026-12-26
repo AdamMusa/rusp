@@ -402,6 +402,10 @@ module Rusp
       @sweep_at = 0
       @idle_waits = 0 # wake-ups in a row that found nothing (see idle_wait_ms)
       @last_tick = 0
+      @io_writes = 0 # (IO_STATS counters)
+      @io_partial = 0
+      @io_nobufs = 0
+      @io_retries = 0
       @ping_cursor = 0 # next slot the ping round visits
       @ping_owed = 0 # slots the round is behind (see sweep_slice)
       @ping_acc = 0
@@ -1245,8 +1249,25 @@ module Rusp
         i += 1
         next unless c.write_wait && live?(c)
         c.write_wait = false
+        @io_retries += 1 if IO_STATS
         flush(c)
       end
+    end
+
+    # RUSP_IO_STATS=1: once a second, what this loop's writes met (a
+    # profiling aid; off by default, the counters are not touched then).
+    IO_STATS = ENV["RUSP_IO_STATS"] == "1"
+    # Sockets a loop writes a shared (broadcast) frame to per pass; the
+    # rest go 1 ms later. 0: no limit. (uncork)
+    FANOUT_BURST = (ENV["RUSP_FANOUT_BURST"] || "512").to_i
+
+    #: () -> void
+    def io_stats_log
+      Rusp.log("io worker #{$rusp_hub_slot}: shared writes #{@io_writes}, partial/EAGAIN #{@io_partial}, ENOBUFS #{@io_nobufs}, ENOBUFS retries #{@io_retries}, waiting #{@ws_waiting.size}, nobufs list #{@nobufs.size}, conns #{@conns.size}")
+      @io_writes = 0
+      @io_partial = 0
+      @io_nobufs = 0
+      @io_retries = 0
     end
 
     # A partial write from the loop's buffer: the rest moves into a buffer
@@ -1336,6 +1357,7 @@ module Rusp
       if sec != @date_sec
         @date_sec = sec
         @date = EventLoop.date_lines
+        io_stats_log if IO_STATS
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
         @quiet_secs = @worked ? 0 : @quiet_secs + 1
         if @gc_idle_kb > 0 && @worked != @gc_busy
@@ -1421,6 +1443,7 @@ module Rusp
     # 100 ms tick back at once.
     #: () -> Integer
     def idle_wait_ms
+      return 1 unless @corked.empty? # (paced fan-out still to send: uncork)
       w = @wait_ms
       return w if @idle_waits < 10 || !@accepting
       return w if RUSP_WEBSOCKETS && PING_MS > 0 && @n_ws > 0
@@ -1861,14 +1884,15 @@ module Rusp
     # (nothing else queued, nothing pending): one native call writes it to
     # each. Answers how many sockets it took (0: fewer than two; flush them
     # one by one).
-    #: (Rusp::ConnList, Integer, Integer) -> Integer
-    def ws_send_shared(list, i, n)
+    #: (Rusp::ConnList, Integer, Integer, Integer) -> Integer
+    def ws_send_shared(list, i, n, cap)
       return 0 if Native::INTERPRETED # (descriptor buffers stay on the C side there)
       f = list.at(i).out
       fb = @fdbuf_out
       k = 0
       j = i
-      while j < n && k < 256
+      cap = 256 if cap > 256
+      while j < n && k < cap
         d = list.at(j)
         # (corked: a socket listed twice -- flushed early by its own read,
         # then queued again -- is taken once.)
@@ -1887,6 +1911,7 @@ module Rusp
       len = f.bytesize
       res = @sent_out
       Native.rusp_write_all(fb, k, f, len, res)
+      @io_writes += k if IO_STATS
       m = 0
       while m < k
         d = list.at(i + m)
@@ -1899,6 +1924,13 @@ module Rusp
         else
           # Partial (or none, or ENOBUFS: -3): the rest of the shared
           # frame waits for room.
+          if IO_STATS
+            if w == -3
+              @io_nobufs += 1
+            else
+              @io_partial += 1
+            end
+          end
           d.out_off = w > 0 ? w : 0
           write_blocked(d, w == -3)
         end
@@ -1914,6 +1946,14 @@ module Rusp
     end
 
     def uncork
+      # Fan-out pacing: at most FANOUT_BURST sockets get a shared frame per
+      # pass; the rest stay corked for the next pass, 1 ms later (see
+      # idle_wait_ms). Eight loops writing 50,000 one-packet frames at once
+      # overran loopback's input queue (rcvq_maxlen 256): 1,249 packets
+      # dropped per 50k broadcast, and the dropped sockets waited out TCP's
+      # retransmission timer -- p99 35 s while the server sat at 26% CPU.
+      budget = FANOUT_BURST > 0 ? FANOUT_BURST : 1 << 40
+      deferred = nil
       until @corked.empty?
         list = @corked
         @corked = @corked_spare # corks made while flushing (a close's callbacks) go round again
@@ -1922,18 +1962,33 @@ module Rusp
         n = list.size
         while i < n
           c = list.at(i)
+          if c.out_shared && budget <= 0 && live?(c)
+            deferred = ConnList.new if deferred.nil?
+            deferred.push(c) # (still corked: the next pass sends it)
+            i += 1
+            next
+          end
           if c.out_shared && i + 1 < n
-            k = ws_send_shared(list, i, n)
+            k = ws_send_shared(list, i, n, budget)
             if k > 0
+              budget -= k
               i += k
               next
             end
           end
+          budget -= 1 if c.out_shared
           c.corked = false
           flush(c) if !c.write_wait && live?(c)
           i += 1
         end
         list.clear
+      end
+      unless deferred.nil?
+        i = 0
+        while i < deferred.size
+          @corked.push(deferred.at(i))
+          i += 1
+        end
       end
       @join_src = WS_IDLE_OUT
       @join_add = WS_IDLE_OUT

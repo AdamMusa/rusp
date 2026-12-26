@@ -522,6 +522,8 @@ servers.each do |s|
       RATES.each do |rate|
         clients.each { |c| c.say("go") }
         c0 = cpu_seconds(Mem.tree(pid))
+        pden0 = mbuf_denied
+        plost0 = lo0_lost
         t0 = Time.now
         pub.say("pub #{rate} #{DUR}")
         ok = watch.sleep_watch(DUR)
@@ -543,6 +545,8 @@ servers.each do |s|
         end
         wall = Time.now - t0
         cpu = cpu_seconds(Mem.tree(pid)) - c0
+        pden = mbuf_denied - pden0
+        plost = lo0_lost - plost0
         sent = nil
         while (l = pub.line(0.2))
           sent = l[/sent=(\d+)/, 1].to_i if l.start_with?("pubdone")
@@ -566,13 +570,15 @@ servers.each do |s|
                          "all_median_us" => alls.empty? ? nil : alls[alls.size / 2], "all_max_us" => alls.max,
                          "complete_msgs" => alls.size, "lost" => tot["lost"],
                          "cpu_pct" => (100.0 * cpu / wall).round(1), "peak_rss" => watch.peak_rss.round, "peak_fp" => watch.peak_fp.round,
-                         "client_rss" => watch.client_peak_rss.round)
+                         "client_rss" => watch.client_peak_rss.round,
+                         "pub_mbuf_denied" => pden, "pub_lo0_dropped" => plost)
         row["note"] = watch.reason if watch.reason
         row["note"] ||= "#{fmt(tot["lost"])} sockets dropped" if tot["lost"].to_i > 0
         rows << row
         $stderr.puts format("%-8s %s %s @%d/s: %s deliveries/s (%.2f%%), p50 %s p99 %s max %s, to all %s / %s, CPU %.0f%%",
                             s[:name], SCENARIO, fmt(N), rate, fmt(row["deliveries_s"]), row["delivered_pct"], ms(row["p50_us"]),
                             ms(row["p99_us"]), ms(row["max_us"]), ms(row["all_median_us"]), ms(row["all_max_us"]), row["cpu_pct"])
+        $stderr.puts format("%-8s   while publishing: %s mbuf requests denied, %s loopback packets dropped", s[:name], fmt(pden), fmt(plost))
         break if watch.reason
       end
       pub.quit
