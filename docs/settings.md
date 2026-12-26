@@ -173,6 +173,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
+| `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-user build cache of the `rusp` gem ([tooling.md](tooling.md)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
