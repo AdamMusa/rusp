@@ -3921,6 +3921,12 @@ module RuspCLI
     out
   end
 
+  # An app with Ruby files in lib/: `require "name"` resolves there, as
+  # the gems' lib/ roots do.
+  def self.app_lib_root?
+    File.exist?("config/routes.rb") && !Dir.glob("lib/**/*.rb").empty?
+  end
+
   def self.app_name
     File.basename(Dir.pwd).gsub(/[^a-zA-Z0-9_-]/, "_")
   end
@@ -3977,6 +3983,7 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp").dump}\n"
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
+    m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
     if gen_uses_core_ext?
@@ -4973,6 +4980,7 @@ module RuspCLI
     File.delete(out) if File.exist?(out)
     argv = [SPINEL, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
+    argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb
     argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).

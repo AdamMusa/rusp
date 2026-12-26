@@ -84,7 +84,7 @@ class ConvertTest < Minitest::Test
     # the app's own code and data
     %w[app/models/note.rb app/controllers/notes_controller.rb app/views/notes/index.html.erb app/views/notes/new.html.erb
        app/views/layouts/application.html.erb app/assets/stylesheets/application.css db/migrate/20250101000000_create_notes.rb
-       db/seeds.rb lib/tasks/notes.rake test/models/note_test.rb test/fixtures/notes.yml public/404.html
+       db/seeds.rb lib/tasks/notes.rake lib/notebook/version.rb test/models/note_test.rb test/fixtures/notes.yml public/404.html
        config/routes.rb config/initializers/greeting.rb config/locales/en.yml README.md config/importmap.rb
        app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
@@ -131,7 +131,8 @@ class ConvertTest < Minitest::Test
       assert st.success?, "#{f}: #{out}"
     end
     init = read("config/initializers/greeting.rb")
-    assert_match "NOTEBOOK_GREETING = \"Notes, converted\"", init
+    assert_match "NOTEBOOK_GREETING = \"Notes, converted (v\#{Notebook::VERSION})\"", init
+    assert_match "require \"notebook/version\"", init
     refute_match "filter_parameters", init
     assert_match "# rusp: GET /up is built in", read("config/routes.rb")
     helper = read("test/test_helper.rb")
@@ -200,7 +201,7 @@ class ConvertTest < Minitest::Test
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "<h1>Notes</h1>", res.body
-      assert_match "Notes, converted", res.body # the initializer ran
+      assert_match "Notes, converted (v1.4.2)", res.body # the initializer ran, and required lib/notebook/version.rb
       assert_match "Welcome", res.body          # the seed
       # a package vendored as a folder named like a file, pinned into and with pin_all_from
       core = res.body[%r{"highlight\.js":"(/assets/highlight\.js/core-\h+\.js)"}, 1]

@@ -1134,10 +1134,14 @@ module RuspCLI
     Dir.glob(File.join(dest, "app/views/**/*.{haml,slim,builder}")).sort.each do |f|
       convert_human(f.delete_prefix(dest + "/") + ":1", File.extname(f) + " template", "Rusp compiles .erb templates: rewrite it as ERB")
     end
-    libs = Dir.glob(File.join(dest, "lib/**/*.rb")).sort
-    unless libs.empty?
-      convert_human("lib/ (#{libs.size} file#{libs.size == 1 ? "" : "s"})", "files the old framework autoloaded",
-                    "Rusp loads app/ only: `require_relative` each lib file from the code that uses it (or from config/application.rb)")
+    # lib/ is on the require path, but only app/ is loaded: a lib file
+    # nothing requires is never compiled in
+    all = files.map { |f| File.read(f) }.join("\n")
+    Dir.glob(File.join(dest, "lib/**/*.rb")).sort.each do |f|
+      feature = f.delete_prefix(File.join(dest, "lib") + "/").delete_suffix(".rb")
+      next if all.include?("\"#{feature}\"") || all.include?("'#{feature}'") || all.include?(File.basename(feature) + "\"")
+      convert_human(f.delete_prefix(dest + "/") + ":1", "a lib/ file nothing requires",
+                    "Rusp compiles app/ and what it requires: add `require \"#{feature}\"` where it is used (lib/ is on the require path)")
     end
   end
 
