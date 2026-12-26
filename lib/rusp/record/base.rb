@@ -1029,6 +1029,10 @@ module Rusp
       @bool_at.clear
       @present = [false]
       @present.clear
+      @time_at = [false] # per slot: a datetime/timestamp column
+      @time_at.clear
+      @usec_at = [false] # ... whose precision keeps microseconds
+      @usec_at.clear
       @bools = [""]
       @bools.clear
       @index = TableInfo.index_table
@@ -1061,6 +1065,11 @@ module Rusp
         @columns << n
         @types[s] = t
         @present[s] = true
+        if t.start_with?("DATETIME") || t.start_with?("TIMESTAMP")
+          @time_at[s] = true
+          st = r["sql_type"]
+          @usec_at[s] = TableInfo.usec_type?(st.nil? ? r["type"].to_s : st.to_s)
+        end
         if t == "BOOLEAN"
           @bools << n
           @bool_at[s] = true
@@ -1189,6 +1198,8 @@ module Rusp
       @defaults << nil
       @bool_at << false
       @present << false
+      @time_at << false
+      @usec_at << false
       @index[n] = s
       s
     end
@@ -1212,6 +1223,36 @@ module Rusp
     #: (Integer) -> bool
     def bool_at?(s)
       @bool_at[s]
+    end
+
+    # A datetime/timestamp column (shown without its fraction; ISO 8601 in JSON).
+    #: (Integer) -> bool
+    def time_at?(s)
+      s >= 0 && @time_at[s]
+    end
+
+    # Does the column `n` keep microseconds? A precision above 0, as
+    # declared (datetime(6), timestamp(6)); PostgreSQL's timestamp keeps
+    # them by default; a datetime with no precision (an older schema, a
+    # precision 0 column) stores whole seconds.
+    #: (String) -> bool
+    def usec?(n)
+      s = @index[n]
+      s.nil? ? false : @usec_at[s]
+    end
+
+    # Do the table's automatic timestamps keep microseconds (updated_at's
+    # precision, else created_at's)?
+    def usec_stamps?
+      @updated_at ? usec?("updated_at") : usec?("created_at")
+    end
+
+    #: (String) -> bool
+    def self.usec_type?(decl)
+      d = decl.downcase
+      i = d.index("(")
+      return d.start_with?("timestamp") && DB.kind == 1 if i.nil?
+      d[i + 1, 2].to_s.to_i > 0
     end
 
     #: (Integer) -> String
@@ -2097,7 +2138,7 @@ module Rusp
         cols << "updated_at" if klass.table_info.updated_at && touch == true
         cols.each do |c|
           sets << DB.quote_name(c) + " = ?"
-          binds << Record.now
+          binds << Record.now_for(klass.table_info, c)
         end
       end
       ids = id.is_a?(Array) ? id : [id]
@@ -2171,7 +2212,7 @@ module Rusp
           cols << c unless cols.include?(c)
         end
       end
-      stamp = record_timestamps ? Record.now : nil
+      stamp = record_timestamps ? Record.now(info.usec_stamps?) : nil
       ts = [""]
       ts.clear
       if record_timestamps
@@ -2480,7 +2521,7 @@ module Rusp
       if s >= 0
         m = @rusp_more
         return m.typed_get(n) if !m.nil? && m.typed_key?(n)
-        return read_slot(s)
+        return @info.time_at?(s) ? Record.display_time(read_slot(s)) : read_slot(s)
       end
       e = @extra
       return e[n] if !e.nil? && e.key?(n)
@@ -2624,7 +2665,7 @@ module Rusp
       i = 0
       n = names.size
       while i < n
-        h[names[i]] = read_slot(i) if slot_present?(i)
+        h[names[i]] = (info.time_at?(i) ? Record.display_time(read_slot(i)) : read_slot(i)) if slot_present?(i)
         i += 1
       end
       e = @extra
@@ -2641,6 +2682,8 @@ module Rusp
       m = @rusp_more
       r = m.nil? ? nil : m.bct
       return r[k] if !r.nil? && r.key?(k)
+      sl = @info.slot(k)
+      return read_slot(sl) if @info.time_at?(sl) # (a datetime as stored, fraction included)
       read_attribute(k)
     end
     alias read_attribute_before_type_cast attribute_before_type_cast
@@ -2809,7 +2852,7 @@ module Rusp
     # updated_at as "%Y%m%d%H%M%S%6N" (nil without updated_at): the stored
     # fraction is kept (a value stored to the second reads as .000000).
     def cache_version
-      u = read_attribute("updated_at")
+      u = updated_at_raw
       return nil if u.nil?
       s = u.to_s
       out = String.new(capacity: 20)
@@ -2822,6 +2865,22 @@ module Rusp
       end
       out << 48 while out.bytesize < 20
       out
+    end
+
+    # An attribute as JSON shows it: a datetime as ISO 8601 (see
+    # Rusp.json_time_format), anything else as read_attribute answers.
+    def rusp_json_attribute(n)
+      s = @info.slot(n.to_s)
+      m = @rusp_more
+      return Record.json_time(read_slot(s)) if @info.time_at?(s) && (m.nil? || !m.typed_key?(n.to_s))
+      read_attribute(n)
+    end
+
+    # updated_at as stored, fraction included (read_attribute shows it to
+    # the second).
+    def updated_at_raw
+      info = @info
+      info.updated_at ? read_slot(info.slot("updated_at")) : nil
     end
 
     def cache_key_with_version
@@ -3128,7 +3187,7 @@ module Rusp
       c = @changed
       c.delete(n) if c
       if touch && self.class.table_info.updated_at
-        set_loaded_value("updated_at", Record.now)
+        set_loaded_value("updated_at", Record.now_for(self.class.table_info, "updated_at"))
       end
       self
     end
@@ -3162,7 +3221,7 @@ module Rusp
     # belongs_to parents declared with touch: true.
     def touch(*cols, time: nil)
       raise Error, "cannot touch on a new or destroyed record object" if new_record? || destroyed?
-      now = time.nil? ? Record.now : Record.to_db(time)
+      now = time.nil? ? Record.now(self.class.table_info.usec_stamps?) : Record.to_db(time)
       names = [""]
       names.clear
       names << "updated_at" if self.class.table_info.updated_at
@@ -3407,7 +3466,8 @@ module Rusp
         next if only && !Record.names_of(only).include?(k)
         next if except && Record.names_of(except).include?(k)
         next if k.end_with?("_digest")
-        h[k] = v
+        s = @info.slot(k)
+        h[k] = @info.time_at?(s) ? Record.json_time(read_slot(s)) : v
       end
       unless ENUMS.empty?
         chain = Record.chain(self.class)
@@ -3518,7 +3578,7 @@ module Rusp
 
     def insert_row
       info = @info
-      now = Record.now
+      now = Record.now(info.usec_stamps?)
       if !rusp_flag?(F_NO_TOUCH)
         write_attribute("updated_at", now) if info.updated_at && read_attribute("updated_at").nil?
         write_attribute("created_at", now) if info.created_at && read_attribute("created_at").nil?
@@ -3570,7 +3630,7 @@ module Rusp
       end
       return if names.empty?
       if info.updated_at && !attribute_changed?("updated_at") && !rusp_flag?(F_NO_TOUCH)
-        write_attribute("updated_at", Record.now)
+        write_attribute("updated_at", Record.now_for(info, "updated_at"))
         names << "updated_at"
       end
       vals = names.map { |c| db_value(c) }
@@ -3645,11 +3705,27 @@ module Rusp
       k
     end
 
+    # A datetime as shown (readers, read_attribute, views): to the second,
+    # as a Time prints. The stored value keeps its fraction (cache_version,
+    # ordering, JSON's milliseconds). A value with no fraction is returned
+    # as it is.
+    def self.display_time(v)
+      return v unless v.is_a?(String) && v.bytesize > 19 && v.getbyte(19) == 46
+      v.byteslice(0, 19).to_s
+    end
+
     # The automatic timestamps (created_at, updated_at, touch), UTC, to the
-    # microsecond: two saves within one second still give the record two
-    # cache versions (fragment keys, ETags).
-    def self.now
-      Time.now.utc.strftime("%Y-%m-%d %H:%M:%S.%6N")
+    # microsecond when the column keeps them: two saves within one second
+    # still give the record two cache versions (fragment keys, ETags).
+    def self.now(usec = true)
+      usec ? Time.now.utc.strftime("%Y-%m-%d %H:%M:%S.%6N") : Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
+    end
+
+    # The automatic timestamp for column `col` of a table: to the
+    # microsecond when the column keeps them (see TableInfo#usec?).
+    #: (Rusp::TableInfo, String) -> String
+    def self.now_for(info, col)
+      Record.now(info.usec?(col))
     end
 
     def self.to_db(v)

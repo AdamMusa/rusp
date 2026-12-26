@@ -206,7 +206,9 @@ module Rusp
 
     # The declared type of a column (what PRAGMA table_info reports and
     # the schema dump reads back): varchar, TEXT, INTEGER, REAL, BOOLEAN,
-    # datetime, date, time, json, BLOB.
+    # datetime(6), date, time, json, BLOB. A datetime keeps microseconds
+    # unless declared with precision: 0 (a plain "datetime", as older
+    # schemas have, stores whole seconds).
     def self.sql_type(t, limit = nil, precision = nil, scale = nil)
       return DB.native_type(t.to_s, limit, precision, scale) if DB.kind > 0
       case t.to_s
@@ -215,7 +217,7 @@ module Rusp
       when "float", "decimal", "numeric" then "REAL"
       when "binary", "blob" then "BLOB"
       when "string", "uuid" then limit.nil? ? "varchar" : "varchar(" + limit.to_i.to_s + ")"
-      when "datetime", "timestamp" then "datetime"
+      when "datetime", "timestamp" then precision.nil? ? "datetime(6)" : (precision.to_i > 0 ? "datetime(" + precision.to_i.to_s + ")" : "datetime")
       when "date" then "date"
       when "time" then "time"
       when "json", "jsonb" then "json"
@@ -729,10 +731,10 @@ module Rusp
     end
     alias remove_belongs_to remove_reference
 
-    def add_timestamps(table, **_o)
+    def add_timestamps(table, precision: nil, **_o)
       return record(MigrationOp.new("remove_timestamps", table.to_s)) if @recording
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" " + TableBuilder.sql_type(:datetime))
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" " + TableBuilder.sql_type(:datetime))
+      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
+      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
       schema_changed(table)
     end
 
@@ -1362,6 +1364,7 @@ module Rusp
   def self.schema_type(decl)
     d = decl.downcase
     return ["string", d[8...(d.length - 1)].to_s] if d.start_with?("varchar(")
+    return ["datetime", ""] if d.start_with?("datetime(")
     case d
     when "varchar" then ["string", ""]
     when "integer" then ["integer", ""]
@@ -1429,6 +1432,7 @@ module Rusp
         end
         line = +"    t.#{ty[0]} #{n.dump}"
         line << ", limit: " + ty[1] unless ty[1].empty?
+        line << ", precision: 0" if c["type"].to_s.downcase == "datetime" # (whole seconds: an older schema's datetime)
         line << ", default: " + schema_literal(c["dflt_value"], ty[0]) unless c["dflt_value"].nil?
         line << ", null: false" if c["notnull"].to_i == 1
         out << line << "\n"

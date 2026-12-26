@@ -1123,7 +1123,7 @@ module Rusp
 
     # Sets updated_at (and the given columns) of every matching row.
     def touch_all(*cols, time: nil)
-      now = time.nil? ? Record.now : Record.to_db(time)
+      now = time.nil? ? Record.now(@klass.table_info.usec_stamps?) : Record.to_db(time)
       h = {}
       h["updated_at"] = now if @klass.table_info.updated_at
       cols.each { |c| h[c.to_s] = now }

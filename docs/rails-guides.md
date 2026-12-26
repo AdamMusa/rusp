@@ -59,8 +59,15 @@ Three differences apply to every guide:
 * A model's primary key is an integer `id`: no composite keys, no
   `self.primary_key = "uuid"` (associations accept `primary_key:`).
 * `datetime`, `date` and `time` columns read as UTC text
-  (`"2026-12-22 10:00:00"`), not `Time` objects; comparisons and ordering
-  work on the text. `Rusp::I18n.l` and `Rusp.to_time` format and parse.
+  (`"2026-12-22 10:00:00"`, what a `Time` prints with `to_s`/`to_fs(:db)`),
+  not `Time` objects; comparisons and ordering work on the text.
+  `Rusp::I18n.l` and `Rusp.to_time` format and parse. Automatic timestamps
+  keep microseconds in `datetime(6)` columns (the default for new columns,
+  as in Rails 7+; a `datetime` with no precision stores whole seconds),
+  which `cache_version` uses; readers show the second.
+* JSON writes datetimes as ISO 8601 with milliseconds, as Rails does;
+  `Rusp.json_time_format = :db` in `config/app.rb` writes the stored text
+  ([data-layer.md](data-layer.md#json)).
 * Decimals are Floats; there is no BigDecimal.
 * Unselected attributes read as `nil` (no `MissingAttributeError`).
 * SQLite, PostgreSQL and MySQL through the `rusp_sqlite`, `rusp_pg` and
@@ -76,8 +83,9 @@ Three differences apply to every guide:
   them on a server, and `db:schema:load` loads the `db/schema.rb` of the build.
 * `t.references` defaults to `null: false` with a cascading foreign key;
   `t.timestamps` columns are nullable.
-* `comment:`, `precision:` and `scale:` are accepted and ignored on SQLite;
-  decimals are stored as REAL.
+* `comment:` and `scale:` are accepted and ignored on SQLite, and so is
+  `precision:` except on `datetime` (`datetime(6)` by default, plain
+  `datetime` with `precision: 0`); decimals are stored as REAL.
 * For `remove_column`, `drop_table` or `execute` in a migration without
   `down`, write the reverse as `# down: SQL` comments ([tooling.md](tooling.md#rollbacks)).
 

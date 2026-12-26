@@ -2220,7 +2220,7 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
 
   def self.gen_uses_core_ext?
     (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
@@ -2933,7 +2933,9 @@ module RuspCLI
             out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
           elsif !enum_attrs.include?(n)
-            out << "  def #{n}; @rusp_v#{slot}; end\n" unless own.include?(n)
+            # a datetime reads to the second (the stored fraction stays for cache_version and JSON)
+            rd = type == "datetime" || type == "timestamp" ? "Rusp::Record.display_time(@rusp_v#{slot})" : "@rusp_v#{slot}"
+            out << "  def #{n}; #{rd}; end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
           end
           if type == "boolean"

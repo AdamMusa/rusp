@@ -4,7 +4,7 @@
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums
              associations collections singular nested sti delegated scopes default_scope callbacks validations
-             errors_api transactions locking dependents strict_readonly schema exceptions json sites mixed_timestamps]
+             errors_api transactions locking dependents strict_readonly schema exceptions json sites mixed_timestamps time_strings]
 
   def self.run(name)
     case name
@@ -16,6 +16,7 @@ module ParityChecks
     when "bulk" then bulk
     when "record_api" then record_api
     when "mixed_timestamps" then mixed_timestamps
+    when "time_strings" then time_strings
     when "attributes" then attributes
     when "secure" then secure
     when "enums" then enums
@@ -238,6 +239,30 @@ module ParityChecks
     o.update!(views: 9)
     resaved = Post.find(old.id).cache_version.to_s > r.cache_version.to_s && Post.where(id: ids).order(updated_at: :desc).first.id == old.id
     { "versions" => versions, "order" => order, "newer" => newer, "resaved" => resaved }
+  end
+
+  # A datetime keeps its microseconds as stored, reads to the second, and
+  # goes out as ISO 8601 with milliseconds in JSON (every JSON path).
+  def self.time_strings
+    u = uid
+    a = author("Times #{u}")
+    p = post(a, "times #{u}")
+    raw = p.created_at_before_type_cast.to_s
+    ms = (raw[20, 3].to_s + "000")[0, 3].to_s
+    iso = raw[0, 10] + "T" + raw[11, 8] + "." + ms + "Z"
+    fresh = Post.find(p.id)
+    streamed = Post.where(id: p.id).to_json_with(only: [:id, :created_at])
+    Post.where(id: p.id).update_all(created_at: "2026-01-01 10:00:00")
+    old = Post.find(p.id)
+    {
+      "stored" => raw.length > 20 && raw[19] == ".",
+      "reader" => [p.created_at.to_s.length, fresh.created_at.to_s == raw[0, 19], fresh.read_attribute(:created_at).to_s == raw[0, 19]],
+      "to_fs" => [fresh.created_at.to_fs(:db) == raw[0, 19], fresh.created_at.to_fs(:iso8601) == raw[0, 10] + "T" + raw[11, 8] + "Z"],
+      "json" => [fresh.to_json_with(only: [:created_at]) == "{\"created_at\":\"#{iso}\"}", fresh.as_json["created_at"] == iso,
+                 streamed == "[{\"id\":#{p.id},\"created_at\":\"#{iso}\"}]"],
+      "seconds_row" => [old.created_at.to_s, old.to_json_with(only: [:created_at])],
+      "precision" => [Rusp::TableInfo.usec_type?("datetime(6)"), Rusp::TableInfo.usec_type?("datetime"), Rusp::TableInfo.usec_type?("DATETIME(0)")]
+    }
   end
 
   def self.record_api

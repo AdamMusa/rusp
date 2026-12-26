@@ -5,7 +5,8 @@ the fast choice, and the measurements behind them:
 [performance-defaults.md](performance-defaults.md). The app binary
 reads them when it starts (the build-time ones are read by `rusp build`).
 Settings in code are `Rusp.*` calls in `config/app.rb`, documented with
-their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
+their feature (for instance `Rusp.json_time_format = :db`,
+[data-layer.md](data-layer.md#json)). `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 `RUSP_*` variable that no page of docs/ mentions.
 
 ## Environment and secrets

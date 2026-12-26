@@ -15,8 +15,8 @@
 #   render json: PostResource.collection(@posts, meta: @posts.pagination)   # {"data":[...],"meta":{...}}
 #   render json: PostResource.new(@post, wrap: "post")    # {"post":{...}}
 #
-# Plain attributes are read with read_attribute (columns, `attribute`s,
-# enums as stored); a block gets the record and may return any JSON value,
+# Plain attributes are read as JSON shows them (columns, `attribute`s,
+# enums as stored, datetimes in ISO 8601); a block gets the record and may return any JSON value,
 # another resource or a collection. The blocks are procs kept in the class
 # (no method is looked up by name).
 module Rusp
@@ -94,7 +94,7 @@ module Rusp
         cond = f.condition
         next if !cond.nil? && !cond.call(rec)
         blk = f.block
-        v = blk.nil? ? rec.read_attribute(f.name) : blk.call(rec)
+        v = blk.nil? ? rec.rusp_json_attribute(f.name) : blk.call(rec)
         h[f.name] = Resource.plain(v)
       end
       h
