@@ -151,10 +151,11 @@ one in only when the app names it. See [integrations.md](integrations.md).
 | Rails | Rusp |
 |---|---|
 | `rails new blog` | `rusp new blog` (`--api` for a JSON backend) |
-| `rails server` | `rusp server` (rebuilds and reloads on every change) |
+| `rails server` | `rusp server` (rebuilds on every change; reloads on save with gem rusp_hot_reload) |
 | `rails generate scaffold Post title:string` | `rusp generate scaffold Post title:string` |
 | `rails db:migrate`, `db:rollback`, `db:seed` | `rusp db:migrate`, `db:rollback`, `db:seed` |
-| `rails console` | `rusp console` (IRB on Fluxpinel, `--sandbox` too) |
+| `rails console` | `rusp console` (IRB on Fluxpinel, `--sandbox` too; gem rusp_console) |
+| rubocop, brakeman | `rusp lint` (gem rusp_linter: what Spinel cannot compile, security basics, `--fix`) |
 | `rails routes` | `rusp routes` |
 | `rails test` | `rusp test` (`FILE:LINE`, `-n NAME`) |
 | `rails runner`, `rails credentials:edit` | `rusp runner`, `rusp credentials:edit` |
