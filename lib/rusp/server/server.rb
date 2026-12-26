@@ -116,10 +116,11 @@ module Rusp
       @min_workers = env_i("RUSP_MIN_WORKERS", (ENV["RUSP_WORKERS"] || "").empty? ? 1 : -1)
       @worker_idle_s = env_i("RUSP_WORKER_IDLE_S", 5)
       # Worker 0 of the default pool stops too after RUSP_WORKER0_IDLE_S
-      # seconds of quiet (10; 0 keeps it): a server that went quiet is the
-      # master alone, below 3 MB, and the next connection forks worker 0,
-      # which serves it. RUSP_MIN_WORKERS set: 0 unless set too.
-      @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 10 : 0)
+      # seconds of quiet (5, as the others; 0 keeps it): a server that went
+      # quiet is the master alone, below 3 MB, within about 7 s, and the next
+      # connection forks worker 0, which serves it (a fork and a few ms).
+      # RUSP_MIN_WORKERS set: 0 unless set too.
+      @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 5 : 0)
     end
 
     #: (String, Integer) -> Integer
