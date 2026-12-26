@@ -338,13 +338,22 @@ module RuspLsp
             n = m[1].to_s
             unless @rusp_defs.key?(n)
               @rusp_defs[n] = r + ":" + ln.to_s + ":" + line.index(n).to_i.to_s
-              @view_helpers << n if r == "lib/rusp/view/helpers.rb" && !n.start_with?("rusp_") && !n.end_with?("=") && !line.include?("def self.")
             end
           elsif (m = line.match(/\A\s*attr_(?:reader|accessor)\s+(.*)\z/))
             m[1].to_s.scan(/:(\w+)/).each { |x| @rusp_defs[x[0].to_s] = r + ":" + ln.to_s + ":0" unless @rusp_defs.key?(x[0].to_s) }
           end
           next unless view
           line.scan(/@(\w+)\s*(?:\|\|)?=(?!=)/).each { |x| @rusp_ivars[x[0].to_s] = true }
+        end
+        next unless view
+        # the public methods of Rusp::Controller: what a template can call
+        Outline.scan(r, Text.lines(File.read(f))).each do |c|
+          next unless c.name == "Rusp::Controller"
+          c.methods_list.each do |m|
+            n = m.name
+            next if m.singleton || m.visibility != "public" || n.start_with?("rusp_") || n.start_with?("_") || n.end_with?("=") || n.end_with?("_block")
+            @view_helpers << n unless @view_helpers.include?(n)
+          end
         end
       end
     end
@@ -605,7 +614,7 @@ module RuspLsp
       @controllers.clear
       @controller_paths.clear
       @classes.each do |name, list|
-        next if list.empty? || list[0].is_module || !name.end_with?("Controller")
+        next if list.empty? || list[0].is_module || !name.end_with?("Controller") || CONTROLLER_BASES.include?(name)
         next unless controller_class?(name) || list[0].file.start_with?("app/controllers/")
         @controllers[name] = list[0]
         path = Text.underscore(name.delete_suffix("Controller"))

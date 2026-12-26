@@ -130,14 +130,26 @@ module RuspLsp
     def self.file_locals(text)
       out = { "" => true }
       out.delete("")
-      b = Text.blank_strings(text)
-      b.scan(/(?<![\w.@$:])([a-z_]\w*)\s*(?:\|\||&&|[-+*\/])?=(?![=~>])/).each { |x| out[x[0].to_s] = true }
-      b.scan(/\|([^|]*)\|/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
-      b.scan(/\bdef\s+(?:self\.)?[\w?!=]+\s*\(([^)]*)\)/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
-      b.scan(/\bdef\s+(?:self\.)?[\w?!=]+\s+([a-z_][\w ,*&:=]*)$/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
-      b.scan(/->\s*\(([^)]*)\)/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
-      b.scan(/\bfor\s+([a-z_]\w*)\s+in\b/).each { |x| out[x[0].to_s] = true }
-      b.scan(/\brescue\b[^=\n]*=>\s*([a-z_]\w*)/).each { |x| out[x[0].to_s] = true }
+      Text.blank_strings(text).each_line do |b|
+        if b.include?("=")
+          b.scan(/(?<![\w.@$:])([a-z_]\w*)\s*(?:\|\||&&|[-+*\/])?=(?![=~>])/).each { |x| out[x[0].to_s] = true }
+          b.scan(/\brescue\b[^=]*=>\s*([a-z_]\w*)/).each { |x| out[x[0].to_s] = true } if b.include?("rescue")
+        end
+        if b.include?("|")
+          b.scan(/\|([^|]*)\|/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
+        end
+        if b.include?("def ")
+          if (m = b.match(/\bdef\s+(?:self\.)?[\w?!=]+\s*\(([^)]*)\)/)) || (m = b.match(/\bdef\s+(?:self\.)?[\w?!=]+\s+([a-z_].*)$/))
+            m[1].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true }
+          end
+        end
+        if b.include?("->")
+          b.scan(/->\s*\(([^)]*)\)/).each { |x| x[0].to_s.scan(/([a-z_]\w*)/).each { |y| out[y[0].to_s] = true } }
+        end
+        if b.include?("for ")
+          b.scan(/\bfor\s+([a-z_]\w*)\s+in\b/).each { |x| out[x[0].to_s] = true }
+        end
+      end
       out
     end
 

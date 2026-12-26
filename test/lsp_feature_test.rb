@@ -1,0 +1,537 @@
+# The Rusp language server (`rusp lsp`, gem rusp_lsp), driven over stdio as
+# an editor drives it, on a copy of test/fixtures/lsp_app: initialize,
+# didOpen of files with each kind of mistake (the diagnostics and their
+# ranges, and the quick fixes), live re-checks on didChange, completion at
+# given positions, go to definition, hover and document symbols; Spinel's
+# own analysis on save; the time the checks take on a Campfire-sized app;
+# and no false positives over every example app.
+#
+#   ruby test/lsp_feature_test.rb
+#   RUSP_LSP_TEST_SPINEL=0 ruby test/lsp_feature_test.rb   # without the (slow) Spinel analysis test
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require "open3"
+require "json"
+require "timeout"
+
+ROOT = File.expand_path("..", __dir__)
+RUSP = File.join(ROOT, "bin/rusp")
+WORK = Dir.mktmpdir("rusp-lsp")
+APP = File.join(WORK, "lsp_app")
+FileUtils.cp_r(File.join(ROOT, "test/fixtures/lsp_app"), APP)
+Minitest.after_run { FileUtils.rm_rf(WORK) }
+
+# The server binary is compiled once (Spinel); later runs reuse it.
+# RUSP_LSP_TEST_CMD runs another command instead (the sources on an interpreter).
+LSP = ENV["RUSP_LSP_TEST_CMD"] ? ENV["RUSP_LSP_TEST_CMD"].split(" ") : [RUSP, "lsp"]
+unless ENV["RUSP_LSP_TEST_CMD"]
+  build_out, build_st = Open3.capture2e(RUSP, "lsp", "--build")
+  raise "rusp lsp --build failed:\n#{build_out}" unless build_st.success?
+end
+
+# A minimal LSP client: framed JSON-RPC over the server's stdin/stdout.
+class LspClient
+  attr_reader :diagnostics, :stderr_text
+
+  def initialize(dir, env = {})
+    @stdin, @stdout, @stderr, @wait = Open3.popen3(env, *LSP, chdir: dir)
+    @id = 0
+    @responses = {}
+    @diagnostics = {}
+    @lock = Mutex.new
+    @cond = ConditionVariable.new
+    @stderr_text = +""
+    @reader = Thread.new { read_loop }
+    @err_reader = Thread.new { @stderr.each_line { |l| @lock.synchronize { @stderr_text << l } } }
+  end
+
+  def read_loop
+    loop do
+      header = +""
+      while (line = @stdout.gets)
+        break if line == "\r\n"
+        header << line
+      end
+      break if line.nil?
+      len = header[/Content-Length:\s*(\d+)/i, 1].to_i
+      msg = JSON.parse(@stdout.read(len))
+      @lock.synchronize do
+        if msg.key?("id") && !msg.key?("method")
+          @responses[msg["id"]] = msg
+        elsif msg["method"] == "textDocument/publishDiagnostics"
+          @diagnostics[msg["params"]["uri"]] = msg["params"]["diagnostics"]
+        end
+        @cond.broadcast
+      end
+    end
+  rescue IOError
+    nil
+  end
+
+  def send_msg(obj)
+    body = JSON.generate(obj)
+    @stdin.write("Content-Length: #{body.bytesize}\r\n\r\n#{body}")
+    @stdin.flush
+  end
+
+  def request(method, params, timeout: 60)
+    id = (@id += 1)
+    send_msg({ "jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params })
+    deadline = Time.now + timeout
+    @lock.synchronize do
+      until @responses.key?(id)
+        left = deadline - Time.now
+        raise "no response to #{method} in #{timeout}s; stderr:\n#{@stderr_text}" if left <= 0
+        @cond.wait(@lock, left)
+      end
+      @responses.delete(id)
+    end
+  end
+
+  def notify(method, params)
+    send_msg({ "jsonrpc" => "2.0", "method" => method, "params" => params })
+  end
+
+  # Waits until the diagnostics of uri satisfy the block; answers them.
+  def wait_diagnostics(uri, timeout: 30)
+    deadline = Time.now + timeout
+    @lock.synchronize do
+      loop do
+        d = @diagnostics[uri]
+        return d if d && yield(d)
+        left = deadline - Time.now
+        raise "diagnostics of #{uri} never matched; last: #{JSON.pretty_generate(d || [])}\nstderr:\n#{@stderr_text}" if left <= 0
+        @cond.wait(@lock, left)
+      end
+    end
+  end
+
+  def close
+    request("shutdown", nil, timeout: 10)
+    notify("exit", nil)
+    Timeout.timeout(10) { @wait.value }
+  rescue StandardError
+    Process.kill("KILL", @wait.pid) rescue nil
+  end
+end
+
+def uri(rel)
+  "file://" + File.join(APP, rel)
+end
+
+def range_of(d)
+  r = d["range"]
+  [r["start"]["line"], r["start"]["character"], r["end"]["line"], r["end"]["character"]]
+end
+
+def find_diag(list, code, text = nil)
+  list.find { |d| d["code"] == code && (text.nil? || d["message"].include?(text)) }
+end
+
+# The 0-based [line, character] of `needle` (its first character, or
+# after its last when at_end) in text.
+def pos_of(text, needle, at_end: false)
+  text.lines.each_with_index do |l, i|
+    c = l.index(needle)
+    return [i, at_end ? c + needle.length : c] if c
+  end
+  raise "#{needle} not in text"
+end
+
+POSTS_CONTROLLER_BAD = <<~RUBY
+  class PostsController < ApplicationController
+    before_action :set_post, only: [:show, :edit, :update, :destroy]
+    before_action :load_sidebar
+    layout "admin"
+
+    def index
+      @posts = Post.where(titel: "x").order(:creatd_at).to_a
+    end
+
+    def show
+    end
+
+    def new
+      @post = Post.new
+    end
+
+    def edit
+    end
+
+    def create
+      @post = Post.new(post_params)
+      if @post.save
+        redirect_to edit_pots_path(@post), notice: t("posts.nope")
+      else
+        render :archive, status: :unprocessable_entity
+      end
+    end
+
+    def update
+      redirect_to post_path(@post)
+    end
+
+    def destroy
+      redirect_to posts_path
+    end
+
+    def publish
+      redirect_to posts_path
+    end
+
+    private
+
+    def set_post
+      @post = Post.find(params[:id])
+    end
+
+    def post_params
+      params.require(:post).permit(:title, :body, :published)
+    end
+  end
+RUBY
+
+POST_MODEL_BAD = <<~RUBY
+  class Post < ApplicationRecord
+    belongs_to :author
+    belongs_to :writer
+    has_many :comments, dependent: :destroy
+    validates :titel, presence: true
+  end
+RUBY
+
+INDEX_VIEW_BAD = <<~ERB
+  <h1><%= t(".title") %> <%= t(".nope") %></h1>
+  <p><%= lnk_to "New post", new_post_path %></p>
+  <%= render "sidebar" %>
+  <% @postz.each do |post| %>
+    <%= link_to "Edit", edit_pots_path(post) %>
+  <% end %>
+ERB
+
+ROUTES_BAD = <<~RUBY
+  Rusp.routes do
+    root "posts#index"
+    resources :posts do
+      resources :comments, only: [:index, :create]
+    end
+    get "/about", to: "pages#about", as: :about
+    get "/ghost", to: "ghosts#show"
+    resources :pages, only: [:index, :show]
+  end
+RUBY
+
+class LspTest < Minitest::Test
+  i_suck_and_my_tests_are_order_dependent!
+
+  def self.client
+    @client ||= begin
+      c = LspClient.new(APP, { "RUSP_LSP_SPINEL" => "0" })
+      res = c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{APP}", "capabilities" => {} }, timeout: 120)
+      @init = res
+      c.notify("initialized", {})
+      Minitest.after_run { c.close }
+      c
+    end
+  end
+
+  def self.init
+    client
+    @init
+  end
+
+  def client
+    LspTest.client
+  end
+
+  def open(rel, text)
+    client.notify("textDocument/didOpen", { "textDocument" => { "uri" => uri(rel), "languageId" => rel.end_with?(".erb") ? "erb" : "ruby", "version" => 1, "text" => text } })
+  end
+
+  def change(rel, text, version)
+    client.notify("textDocument/didChange", { "textDocument" => { "uri" => uri(rel), "version" => version }, "contentChanges" => [{ "text" => text }] })
+  end
+
+  def test_a_initialize
+    caps = LspTest.init["result"]["capabilities"]
+    assert_equal 1, caps["textDocumentSync"]["change"]
+    assert caps["completionProvider"]
+    assert caps["definitionProvider"]
+    assert caps["hoverProvider"]
+    assert caps["documentSymbolProvider"]
+    assert_equal "rusp-lsp", LspTest.init["result"]["serverInfo"]["name"]
+    st = client.request("rusp/status", {})["result"]
+    assert_equal APP, st["root"]
+    assert_equal 3, st["models"]
+    assert_equal 12, st["routes"]
+  end
+
+  def test_b_the_clean_app_has_no_diagnostics
+    open("app/controllers/posts_controller.rb", File.read(File.join(APP, "app/controllers/posts_controller.rb")))
+    sleep 0.5
+    assert_empty(client.diagnostics[uri("app/controllers/posts_controller.rb")] || [])
+    client.diagnostics.each { |u, list| assert_empty list, "#{u}: #{list.inspect}" }
+  end
+
+  def test_c_controller_mistakes
+    rel = "app/controllers/posts_controller.rb"
+    change(rel, POSTS_CONTROLLER_BAD, 2)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 8 }
+    t = POSTS_CONTROLLER_BAD
+    d = find_diag(list, "rusp/missing-method", "load_sidebar")
+    assert d, list.inspect
+    l, c = pos_of(t, "load_sidebar")
+    assert_equal [l, c, l, c + 12], range_of(d)
+    assert_equal 1, d["severity"]
+    d = find_diag(list, "rusp/missing-layout")
+    l, c = pos_of(t, "admin")
+    assert_equal [l, c, l, c + 5], range_of(d)
+    d = find_diag(list, "rusp/unknown-column", "titel")
+    l, c = pos_of(t, "titel")
+    assert_equal [l, c, l, c + 5], range_of(d)
+    assert_match "Post has no column titel", d["message"]
+    d = find_diag(list, "rusp/unknown-column", "creatd_at")
+    l, c = pos_of(t, "creatd_at")
+    assert_equal [l, c, l, c + 9], range_of(d)
+    d = find_diag(list, "rusp/unknown-route-helper", "edit_pots_path")
+    l, c = pos_of(t, "edit_pots_path")
+    assert_equal [l, c, l, c + 14], range_of(d)
+    d = find_diag(list, "rusp/missing-template", "posts/archive")
+    l, c = pos_of(t, ":archive")
+    assert_equal [l, c + 1, l, c + 8], range_of(d)
+    d = find_diag(list, "rusp/unrouted-action", "publish")
+    l, c = pos_of(t, "def publish")
+    assert_equal [l, c + 4, l, c + 11], range_of(d)
+    assert_equal 2, d["severity"]
+    d = find_diag(list, "rusp/missing-translation", "posts.nope")
+    assert_equal 2, d["severity"]
+    # quick fixes
+    d = find_diag(list, "rusp/unknown-column", "titel")
+    acts = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"]
+    fix = acts.find { |a| a["title"] == "Change to title" }
+    assert fix, acts.inspect
+    assert_equal "title", fix["edit"]["changes"][uri(rel)][0]["newText"]
+    d = find_diag(list, "rusp/unknown-route-helper")
+    acts = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"]
+    assert(acts.any? { |a| a["title"] == "Change to edit_post_path" }, acts.inspect)
+    d = find_diag(list, "rusp/missing-template")
+    acts = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"]
+    create = acts.find { |a| a["title"].start_with?("Create app/views/posts/archive") }
+    assert create, acts.inspect
+    assert_equal "create", create["edit"]["documentChanges"][0]["kind"]
+  end
+
+  def test_d_live_fix_clears_the_diagnostics
+    rel = "app/controllers/posts_controller.rb"
+    fixed = POSTS_CONTROLLER_BAD.sub("titel", "title")
+    change(rel, fixed, 3)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.none? { |x| x["message"].include?("titel") } }
+    assert find_diag(list, "rusp/unknown-column", "creatd_at"), "the other mistakes stay"
+    change(rel, File.read(File.join(APP, rel)), 4)
+    client.wait_diagnostics(uri(rel)) { |d| d.empty? }
+  end
+
+  def test_e_model_mistakes
+    rel = "app/models/post.rb"
+    open(rel, POST_MODEL_BAD)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 2 }
+    d = find_diag(list, "rusp/unknown-column", "titel")
+    l, c = pos_of(POST_MODEL_BAD, ":titel")
+    assert_equal [l, c + 1, l, c + 6], range_of(d)
+    assert_equal "Change to title", client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"][0]["title"]
+    d = find_diag(list, "rusp/missing-model", "Writer")
+    l, c = pos_of(POST_MODEL_BAD, ":writer")
+    assert_equal [l, c + 1, l, c + 7], range_of(d)
+    change(rel, File.read(File.join(APP, rel)), 2)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  def test_f_view_mistakes
+    rel = "app/views/posts/index.html.erb"
+    open(rel, INDEX_VIEW_BAD)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 5 }
+    t = INDEX_VIEW_BAD
+    d = find_diag(list, "rusp/unset-ivar", "@postz")
+    l, c = pos_of(t, "@postz")
+    assert_equal [l, c, l, c + 6], range_of(d)
+    assert_equal 2, d["severity"]
+    d = find_diag(list, "rusp/unknown-helper", "lnk_to")
+    l, c = pos_of(t, "lnk_to")
+    assert_equal [l, c, l, c + 6], range_of(d)
+    assert_equal 1, d["severity"]
+    d = find_diag(list, "rusp/missing-partial", "posts/sidebar")
+    l, c = pos_of(t, "sidebar")
+    assert_equal [l, c, l, c + 7], range_of(d)
+    d = find_diag(list, "rusp/unknown-route-helper", "edit_pots_path")
+    l, c = pos_of(t, "edit_pots_path")
+    assert_equal [l, c, l, c + 14], range_of(d)
+    d = find_diag(list, "rusp/missing-translation", "posts.index.nope")
+    l, c = pos_of(t, ".nope")
+    assert_equal [l, c, l, c + 5], range_of(d)
+    refute find_diag(list, "rusp/missing-translation", "posts.index.title"), "the lazy key that exists"
+    change(rel, File.read(File.join(APP, rel)), 2)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  def test_g_route_mistakes
+    rel = "config/routes.rb"
+    open(rel, ROUTES_BAD)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 2 }
+    d = find_diag(list, "rusp/missing-controller", "GhostsController")
+    l, c = pos_of(ROUTES_BAD, "get \"/ghost\"")
+    assert_equal l, range_of(d)[0]
+    assert_equal c, range_of(d)[1]
+    assert_equal 2, d["severity"]
+    d = find_diag(list, "rusp/missing-action", "PagesController")
+    assert_match "index, show", d["message"]
+    change(rel, File.read(File.join(APP, rel)), 2)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  def labels(rel, text, line, ch)
+    open(rel, text)
+    res = client.request("textDocument/completion", { "textDocument" => { "uri" => uri(rel) }, "position" => { "line" => line, "character" => ch } })
+    res["result"]["items"].map { |i| i["label"] }
+  end
+
+  def test_h_completion
+    ctrl = File.read(File.join(APP, "app/controllers/posts_controller.rb"))
+    t = ctrl.sub("@posts = Post.published.to_a", "@posts = Post.where(")
+    l, c = pos_of(t, "Post.where(", at_end: true)
+    assert_includes labels("app/controllers/posts_controller.rb", t, l, c), "title: "
+    t = ctrl.sub("@posts = Post.published.to_a", "@posts = Post.order(:")
+    l, c = pos_of(t, "Post.order(:", at_end: true)
+    got = labels("app/controllers/posts_controller.rb", t, l, c)
+    assert_includes got, "created_at"
+    assert_includes got, "author_id"
+    t = ctrl.sub("before_action :set_post", "before_action :")
+    l, c = pos_of(t, "before_action :", at_end: true)
+    assert_includes labels("app/controllers/posts_controller.rb", t, l, c), "set_post"
+    open("app/controllers/posts_controller.rb", ctrl)
+
+    v = "<%= render \"\" %>\n<%= @post. %>\n<%= t(\"posts. %>\n<%= edit_ %>\n<%= @ %>\n"
+    got = labels("app/views/posts/show.html.erb", v, 0, 12)
+    assert_includes got, "form"
+    got = labels("app/views/posts/show.html.erb", v, 1, 10)
+    %w[title body author comments summary].each { |x| assert_includes got, x }
+    got = labels("app/views/posts/show.html.erb", v, 2, 13)
+    assert_includes got, "posts.created"
+    got = labels("app/views/posts/show.html.erb", v, 3, 9)
+    assert_includes got, "edit_post_path"
+    assert_includes got, "link_to"
+    assert_includes got, "page_title"
+    got = labels("app/views/posts/show.html.erb", v, 4, 5)
+    assert_includes got, "@post"
+    open("app/views/posts/show.html.erb", File.read(File.join(APP, "app/views/posts/show.html.erb")))
+
+    r = File.read(File.join(APP, "config/routes.rb")).sub("to: \"pages#about\"", "to: \"posts#")
+    l, c = pos_of(r, "to: \"posts#", at_end: true)
+    got = labels("config/routes.rb", r, l, c)
+    assert_includes got, "posts#index"
+    assert_includes got, "posts#create"
+    open("config/routes.rb", File.read(File.join(APP, "config/routes.rb")))
+
+    m = "class Post < ApplicationRecord\n  has_\n  validates :\nend\n"
+    got = labels("app/models/post.rb", m, 1, 6)
+    assert_includes got, "has_many"
+    assert_includes got, "has_one"
+    got = labels("app/models/post.rb", m, 2, 13)
+    assert_includes got, "title"
+    assert_includes got, "published"
+    open("app/models/post.rb", File.read(File.join(APP, "app/models/post.rb")))
+  end
+
+  def definition(rel, text, needle, offset = 1)
+    open(rel, text)
+    l, c = pos_of(text, needle)
+    res = client.request("textDocument/definition", { "textDocument" => { "uri" => uri(rel) }, "position" => { "line" => l, "character" => c + offset } })["result"]
+    (res || []).map { |x| [x["uri"].delete_prefix("file://").delete_prefix(APP + "/"), x["range"]["start"]["line"]] }
+  end
+
+  def test_i_definition
+    ctrl = File.read(File.join(APP, "app/controllers/posts_controller.rb"))
+    assert_equal [["app/models/post.rb", 0]], definition("app/controllers/posts_controller.rb", ctrl, "Post.new")
+    set_post = ctrl.lines.index { |l| l.include?("def set_post") }
+    assert_equal [["app/controllers/posts_controller.rb", set_post]], definition("app/controllers/posts_controller.rb", ctrl, "set_post")
+    routes = File.read(File.join(APP, "config/routes.rb"))
+    assert_equal [["config/routes.rb", 2]], definition("app/controllers/posts_controller.rb", ctrl, "post_path")
+    assert_equal [["app/controllers/pages_controller.rb", 1]], definition("config/routes.rb", routes, "pages#about")
+    assert_equal [["app/controllers/posts_controller.rb", 0]], definition("config/routes.rb", routes, ":posts")
+    new_view = File.read(File.join(APP, "app/views/posts/new.html.erb"))
+    assert_equal [["app/views/posts/_form.html.erb", 0]], definition("app/views/posts/new.html.erb", new_view, "\"form\"")
+    model = File.read(File.join(APP, "app/models/post.rb"))
+    assert_equal [["app/models/comment.rb", 0]], definition("app/models/post.rb", model, ":comments")
+    loc = definition("app/models/post.rb", model, ":title")
+    assert_equal "db/migrate/20261226000002_create_posts.rb", loc[0][0]
+    assert_equal 2, loc[0][1]
+    index = File.read(File.join(APP, "app/views/posts/index.html.erb"))
+    assert_equal [["config/locales/en.yml", 4]], definition("app/views/posts/index.html.erb", index, ".title", 2)
+  end
+
+  def test_j_hover_and_symbols
+    ctrl = File.read(File.join(APP, "app/controllers/posts_controller.rb"))
+    open("app/controllers/posts_controller.rb", ctrl)
+    l, c = pos_of(ctrl, "posts_path")
+    h = client.request("textDocument/hover", { "textDocument" => { "uri" => uri("app/controllers/posts_controller.rb") }, "position" => { "line" => l, "character" => c + 2 } })["result"]
+    assert_match "GET /posts", h["contents"]["value"]
+    assert_match "posts#index", h["contents"]["value"]
+    l, c = pos_of(ctrl, "Post.new")
+    h = client.request("textDocument/hover", { "textDocument" => { "uri" => uri("app/controllers/posts_controller.rb") }, "position" => { "line" => l, "character" => c + 1 } })["result"]
+    assert_match "table `posts`", h["contents"]["value"]
+    assert_match "`title` string", h["contents"]["value"]
+    syms = client.request("textDocument/documentSymbol", { "textDocument" => { "uri" => uri("app/controllers/posts_controller.rb") } })["result"]
+    assert_equal "PostsController", syms[0]["name"]
+    names = syms[0]["children"].map { |s| s["name"] }
+    %w[index show new edit create update destroy set_post post_params].each { |n| assert_includes names, n }
+    assert_includes names, "before_action :set_post"
+  end
+
+  # The checks of one file on every keystroke: under 50 ms on a
+  # Campfire-sized app (examples/campfire: 15 models, 36 controllers, 41
+  # templates). Process CPU time, which a loaded machine does not inflate;
+  # the wall time is printed beside it.
+  def test_k_timing_on_campfire
+    out, st = Open3.capture2e(*LSP, "--check", File.join(ROOT, "examples/campfire"), "--time")
+    assert st.success?, out
+    line = out.lines.find { |l| l.start_with?("index:") }
+    puts "\n  campfire: #{line}"
+    cpu = line[/slowest ([\d.]+)ms cpu/, 1].to_f
+    assert cpu < 50.0, line
+  end
+
+  # Every example app: no errors (the ones that build have no mistakes to find).
+  def test_l_no_false_positives_on_the_examples
+    Dir.glob(File.join(ROOT, "examples/*")).sort.each do |dir|
+      next unless File.exist?(File.join(dir, "config/routes.rb")) || File.exist?(File.join(dir, "app.rb"))
+      out, = Open3.capture2e(*LSP, "--check", dir)
+      errors = out.lines.select { |l| l.include?(": error: ") }
+      assert_empty errors, "#{File.basename(dir)}:\n#{out}"
+    end
+  end
+
+  # Spinel's whole-program analysis on save: a method String doesn't have,
+  # reported at its name in the controller, cleared when fixed.
+  def test_m_spinel_analysis_on_save
+    skip "RUSP_LSP_TEST_SPINEL=0" if ENV["RUSP_LSP_TEST_SPINEL"] == "0"
+    dir = File.join(WORK, "spinel_app")
+    FileUtils.cp_r(File.join(ROOT, "test/fixtures/lsp_app"), dir)
+    rel = "app/controllers/pages_controller.rb"
+    path = File.join(dir, rel)
+    File.write(path, File.read(path).sub("def about\n", "def about\n    @size = \"about\".lenght\n"))
+    c = LspClient.new(dir, { "RUSP_LSP_DEBOUNCE_MS" => "50" })
+    c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{dir}", "capabilities" => {} }, timeout: 120)
+    c.notify("initialized", {})
+    u = "file://#{path}"
+    list = c.wait_diagnostics(u, timeout: 1800) { |d| d.any? { |x| x["source"] == "spinel" } }
+    d = list.find { |x| x["source"] == "spinel" }
+    assert_match "lenght", d["message"]
+    l = File.read(path).lines.index { |x| x.include?("lenght") }
+    col = File.read(path).lines[l].index("lenght")
+    assert_equal [l, col, l, col + 6], range_of(d)
+    File.write(path, File.read(path).sub(".lenght", ".length"))
+    c.notify("textDocument/didSave", { "textDocument" => { "uri" => u } })
+    c.wait_diagnostics(u, timeout: 1800) { |x| x.none? { |y| y["source"] == "spinel" } }
+    c.close
+  end
+end

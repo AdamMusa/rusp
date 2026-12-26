@@ -1,0 +1,109 @@
+# `rusp lsp`: the Rusp language server (the rusp_lsp development gem).
+# The rusp command compiles this file with Spinel once per version into
+# its cache and runs it; editors start it with `rusp lsp` and talk LSP over
+# stdin/stdout.
+#
+#   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V]
+#   rusp-lsp --check DIR [--time]   every file's diagnostics, as rusp lsp
+#                                   sends them, one per line; exit 1 on errors
+unless defined?(RUSP_LSP_INTERPRETED)
+  require_relative "../../lib/rusp/server/native"
+  require_relative "../../lib/rusp/support/json"
+end
+require_relative "lsp/text"
+require_relative "lsp/outline"
+require_relative "lsp/routes"
+require_relative "lsp/schema"
+require_relative "lsp/locales"
+require_relative "lsp/index"
+require_relative "lsp/spans"
+require_relative "lsp/checks"
+require_relative "lsp/complete"
+require_relative "lsp/navigate"
+require_relative "lsp/analysis"
+require_relative "lsp/server"
+
+module RuspLsp
+  VERSION_BOX = [""]
+
+  #: () -> String
+  def self.version
+    VERSION_BOX[0]
+  end
+
+  # `--check DIR`: the pure checks over every file of the app at DIR.
+  #: (String, String, bool) -> Integer
+  def self.check_command(dir, home, time)
+    root = Server.app_root(File.expand_path(dir))
+    if root.empty?
+      STDERR.puts "rusp lsp --check: no Rusp app at #{dir} (no config/routes.rb or app.rb)"
+      return 2
+    end
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    index = AppIndex.new(root, home)
+    index.load_all
+    t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    files = index.ruby_files + index.view_files
+    files << index.routes_file unless files.include?(index.routes_file)
+    errors = 0
+    count = 0
+    slowest = 0.0
+    slowest_wall = 0.0
+    slow_file = ""
+    files.each do |f|
+      text = index.text(f)
+      s = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      c = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+      list = Checks.run(index, f, text)
+      e = (Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - c) * 1000.0
+      w = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - s) * 1000.0
+      slowest_wall = w if w > slowest_wall
+      if e > slowest
+        slowest = e
+        slow_file = f
+      end
+      list.each do |d|
+        count += 1
+        errors += 1 if d.severity == Diag::ERROR
+        sev = d.severity == Diag::ERROR ? "error" : "warning"
+        puts "#{f}:#{d.line + 1}:#{d.col + 1}: #{sev}: #{d.message} [#{d.code}]"
+      end
+    end
+    t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    if time
+      puts "index: #{((t1 - t0) * 1000).round(1)}ms (#{index.models.size} models, #{index.controllers.size} controllers, " \
+           "#{index.routes.size} routes, #{index.views.size + index.partials.size + index.layouts.size} templates); " \
+           "checks: #{files.size} files in #{((t2 - t1) * 1000).round(1)}ms, slowest #{slowest.round(1)}ms cpu (#{slow_file}; " \
+           "slowest wall #{slowest_wall.round(1)}ms)"
+    end
+    puts "#{count} diagnostic#{count == 1 ? "" : "s"} (#{errors} error#{errors == 1 ? "" : "s"})"
+    errors > 0 ? 1 : 0
+  end
+
+  #: (Array[String]) -> void
+  def self.main(argv)
+    cli = "rusp"
+    spinel = "spinel"
+    home = File.expand_path("../..", __dir__)
+    check = ""
+    time = false
+    i = 0
+    while i < argv.length
+      a = argv[i].to_s
+      case a
+      when "--cli" then cli = argv[i += 1].to_s
+      when "--spinel" then spinel = argv[i += 1].to_s
+      when "--home" then home = argv[i += 1].to_s
+      when "--version" then VERSION_BOX[0] = argv[i += 1].to_s
+      when "--check" then check = argv[i += 1].to_s
+      when "--time" then time = true
+      end
+      i += 1
+    end
+    exit(check_command(check, home, time)) unless check.empty?
+    STDOUT.sync = true
+    Server.new(cli, spinel, home).run
+  end
+end
+
+RuspLsp.main(ARGV)

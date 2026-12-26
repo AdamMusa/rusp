@@ -1,0 +1,7 @@
+<%= form_with model: post do |f| %>
+  <%= f.label :title %>
+  <%= f.text_field :title %>
+  <%= f.text_area :body %>
+  <%= f.check_box :published %>
+  <%= f.submit %>
+<% end %>

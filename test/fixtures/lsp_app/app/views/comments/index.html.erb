@@ -1,0 +1,4 @@
+<h1>Comments on <%= @post.title %></h1>
+<% @comments.each do |c| %>
+  <p><%= c.body %></p>
+<% end %>

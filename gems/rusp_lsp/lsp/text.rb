@@ -14,19 +14,8 @@ module RuspLsp
     #: (String) -> Array[String]
     def self.lines(text)
       out = strs
-      start = 0
-      n = text.length
-      while true
-        i = text.index("\n", start)
-        if i.nil?
-          out << text[start, n - start].to_s
-          break
-        end
-        l = text[start, i - start].to_s
-        l = l[0, l.length - 1].to_s if l.end_with?("\r")
-        out << l
-        start = i + 1
-      end
+      text.split("\n", -1).each { |l| out << (l.end_with?("\r") ? l[0, l.length - 1].to_s : l) }
+      out << "" if out.empty?
       out
     end
 
@@ -40,102 +29,135 @@ module RuspLsp
     # The line without a trailing `# comment` (quotes and `#{` respected).
     #: (String) -> String
     def self.strip_comment(line)
-      quote = ""
+      return line unless line.include?("#")
+      quote = 0
       i = 0
-      n = line.length
+      n = line.bytesize
       while i < n
-        ch = line[i].to_s
-        if !quote.empty?
-          if ch == "\\"
+        ch = line.getbyte(i).to_i
+        if quote != 0
+          if ch == 92 # backslash
             i += 2
             next
           end
-          quote = "" if ch == quote
-        elsif ch == "\"" || ch == "'" || ch == "`"
+          quote = 0 if ch == quote
+        elsif ch == 34 || ch == 39 || ch == 96 # " ' `
           quote = ch
-        elsif ch == "?" && i + 1 < n && (line[i + 1] == "\"" || line[i + 1] == "'" || line[i + 1] == "#") && (i == 0 || !line[i - 1].to_s.match?(/\w/))
+        elsif ch == 63 && i + 1 < n && [34, 39, 35].include?(line.getbyte(i + 1).to_i) && (i == 0 || !word_byte?(line.getbyte(i - 1).to_i))
           i += 2 # ?" ?' ?# character literals
           next
-        elsif ch == "#" && line[i + 1] != "{"
-          return line[0, i].to_s
+        elsif ch == 35 && line.getbyte(i + 1).to_i != 123 # # not #{
+          return line.byteslice(0, i).to_s
         end
         i += 1
       end
       line
     end
 
+    #: (Integer) -> bool
+    def self.word_byte?(b)
+      (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+    end
+
     # The code with the contents of string literals blanked (quotes kept),
     # so words inside strings are not taken for code; same length.
     #: (String) -> String
     def self.blank_strings(code)
+      return code unless code.include?("\"") || code.include?("'") || code.include?("%")
       out = +""
-      quote = ""
+      quote = 0
       i = 0
-      n = code.length
+      run = 0 # start of the code copied as is
+      n = code.bytesize
       while i < n
-        ch = code[i].to_s
-        if !quote.empty?
-          if ch == "\\" && i + 1 < n
-            out << "  "
-            i += 2
+        ch = code.getbyte(i).to_i
+        if quote != 0
+          if ch == quote
+            quote = 0
+            out << code.byteslice(i, 1).to_s
+            run = i + 1
+            i += 1
             next
           end
-          if ch == quote
-            quote = ""
-            out << ch
-          else
-            out << " "
-          end
-        elsif ch == "\"" || ch == "'"
-          quote = ch
-          out << ch
-        elsif ch == "%" && (k = percent_literal(code, i)) > i
-          # %w[...] %i[...] %q(...) %(...): blanked like a string
-          j = i
-          j += 1 while j < n && !"([{<|!/".include?(code[j].to_s)
-          out << code[i, j - i + 1].to_s
-          out << " " * (k - j - 1)
-          out << code[k].to_s
-          i = k + 1
+          len = 1
+          len = 2 if ch == 92 && i + 1 < n && code.getbyte(i + 1).to_i < 128
+          len = utf8_len(ch) if ch >= 192
+          out << (ch < 128 ? " " * len : code.byteslice(i, len).to_s)
+          i += len
+          run = i
           next
-        else
-          out << ch
+        end
+        if ch == 34 || ch == 39
+          out << code.byteslice(run, i + 1 - run).to_s
+          quote = ch
+          i += 1
+          run = i
+          next
+        end
+        if ch == 37 # %w[...] %i[...] %q(...) %(...): blanked like a string
+          k = percent_literal_at(code, i)
+          if k > i
+            j = i
+            j += 1 while j < n && !"([{<|!/".include?(code.byteslice(j, 1).to_s)
+            out << code.byteslice(run, j + 1 - run).to_s
+            p = j + 1
+            while p < k
+              b = code.getbyte(p).to_i
+              l2 = b >= 192 ? utf8_len(b) : 1
+              out << (b < 128 ? " " : code.byteslice(p, l2).to_s)
+              p += l2
+            end
+            out << code.byteslice(k, 1).to_s
+            i = k + 1
+            run = i
+            next
+          end
         end
         i += 1
       end
+      out << code.byteslice(run, n - run).to_s if run < n
       out
     end
 
-    # The index of the closing delimiter of a %-literal starting at i, or -1.
+    #: (Integer) -> Integer
+    def self.utf8_len(b)
+      return 4 if b >= 240
+      return 3 if b >= 224
+      2
+    end
+
+    # The byte index of the closing delimiter of a %-literal at byte i, or -1.
     #: (String, Integer) -> Integer
-    def self.percent_literal(code, i)
+    def self.percent_literal_at(code, i)
       j = i + 1
-      kind = code[j].to_s
-      if "qQwWiI".include?(kind) && !kind.empty?
+      kind = code.getbyte(j).to_i
+      if [113, 81, 119, 87, 105, 73].include?(kind) # q Q w W i I
         j += 1
       else
         k = i - 1
-        k -= 1 while k >= 0 && code[k] == " "
-        prev = k >= 0 ? code[k].to_s : ""
-        return -1 unless prev.empty? || "(,=[{|&!?:".include?(prev)
+        k -= 1 while k >= 0 && code.getbyte(k).to_i == 32
+        return -1 unless k < 0 || "(,=[{|&!?:".include?(code.byteslice(k, 1).to_s)
       end
-      open = code[j].to_s
+      open = code.byteslice(j, 1).to_s
       close = { "(" => ")", "[" => "]", "{" => "}", "<" => ">", "|" => "|", "!" => "!", "/" => "/" }[open]
       return -1 if close.nil?
+      oc = open.getbyte(0).to_i
+      cc = close.getbyte(0).to_i
       depth = 1
       k = j + 1
-      while k < code.length
-        c = code[k].to_s
-        if c == "\\"
+      n = code.bytesize
+      while k < n
+        c = code.getbyte(k).to_i
+        if c == 92
           k += 2
           next
         end
-        if c == close && open != close
+        if c == cc && oc != cc
           depth -= 1
           return k if depth == 0
-        elsif c == open && open != close
+        elsif c == oc && oc != cc
           depth += 1
-        elsif c == close
+        elsif c == cc
           return k
         end
         k += 1
