@@ -310,11 +310,14 @@ module Rusp
 
     # The server calls rusp_setup, then subscribed, then rejected?; and
     # rusp_perform for actions. Presence.track called meanwhile belongs
-    # to this subscription. Hooks of Rusp::Channel (rusp_after_setup,
-    # rusp_after_stop_streams) and plain redefinitions of its one-line
-    # rejected? and rusp_perform, not alias chains: an alias reads the order
-    # the files load in (see DB.sql_ran).
-    def rusp_after_setup
+    # to this subscription. Plain redefinitions of Rusp::Channel's methods
+    # (their bodies are cable.rb's, kept in step with it), not alias
+    # chains: an alias reads the order the files load in (see DB.sql_ran),
+    # and cable.rb's per-message path stays as it is.
+    #: (Rusp::CableConnection, Rusp::CableIdent) -> void
+    def rusp_setup(connection, ident)
+      @connection = connection
+      @ident = ident
       $rusp_presence_channel = self
     end
 
@@ -334,7 +337,14 @@ module Rusp
       end
     end
 
-    def rusp_after_stop_streams
+    def stop_all_streams
+      l = connection.rusp_loop
+      s = @stream
+      l.cable_unsubscribe(s, self) if s
+      @stream = nil
+      more = @more_streams
+      more.each { |x| l.cable_unsubscribe(x, self) } if more
+      @more_streams = nil
       refs = @rusp_presence_refs
       return if refs.nil? || refs.empty?
       @rusp_presence_refs = nil

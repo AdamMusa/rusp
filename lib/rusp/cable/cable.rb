@@ -478,13 +478,7 @@ module Rusp
     def rusp_setup(connection, ident)
       @connection = connection
       @ident = ident
-      rusp_after_setup
     end
-
-    # Hooks rusp/cable/presence redefines (no-ops here): once per
-    # subscription, never per message.
-    def rusp_after_setup; end
-    def rusp_after_stop_streams; end
 
     #: () -> Rusp::CableIdent
     def rusp_ident
@@ -574,7 +568,6 @@ module Rusp
       more = @more_streams
       more.each { |x| l.cable_unsubscribe(x, self) } if more
       @more_streams = nil
-      rusp_after_stop_streams
     end
 
     # Sends to this subscriber only (a String is sent as JSON text).
