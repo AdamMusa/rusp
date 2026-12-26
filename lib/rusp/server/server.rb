@@ -127,36 +127,42 @@ module Rusp
   end
 
   # One client connection's buffers and timers.
+  #
+  # Fields are declared (and set in `initialize`) words first, flags last:
+  # the struct then packs the eight flags into one word instead of padding
+  # each to eight bytes: 96 bytes instead of 152, two allocation classes
+  # smaller for every open socket (with head_ms/qbytes sharing a field).
   class Connection
     attr_accessor :fd #: Integer
     attr_accessor :inbuf #: String
     attr_accessor :out #: String
     attr_accessor :out_off #: Integer
     attr_accessor :last_ms #: Integer
-    attr_accessor :closing #: bool
-    attr_accessor :write_wait #: bool
-    attr_accessor :paused #: bool
     attr_accessor :kind #: Integer
     attr_accessor :cable #: Rusp::CableConnection?
-    attr_accessor :corked #: bool
-    attr_accessor :held #: bool
-    attr_accessor :head_ms #: Integer
-    # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
-    # never written to; ws_out copies it into a buffer of the socket's own first.
-    attr_accessor :out_shared #: bool
     # WebSockets: frames waiting behind `out`, oldest first -- broadcast
     # frames shared with other sockets (never copied) and, last, at most
     # one buffer of the socket's own still being added to (not frozen).
     # nil until a socket first has more than `out` queued.
     attr_accessor :q #: Array[String]?
-    # Bytes in q, own buffers counted once sealed (EventLoop#ws_seal).
-    attr_accessor :qbytes #: Integer
+    # @rbs @hq: Integer
     # A response body still being produced (lib/rusp/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Rusp::BodyStream?
+    attr_accessor :closing #: bool
+    attr_accessor :write_wait #: bool
+    attr_accessor :paused #: bool
+    attr_accessor :corked #: bool
+    attr_accessor :held #: bool
+    # out is a broadcast frame shared with other sockets (EventLoop#cable_deliver):
+    # never written to; ws_out copies it into a buffer of the socket's own first.
+    attr_accessor :out_shared #: bool
     # A request of this connection is parked (lib/rusp/server/park.rb):
     # what arrives waits behind it.
     attr_accessor :parked #: bool
+    # WebSockets: the cable heartbeat goes out with the next frame written
+    # to it (EventLoop#ping_round, #ws_out).
+    attr_accessor :ping_next #: bool
 
     KIND_HTTP = 0
     KIND_WEBSOCKET = 1
@@ -169,6 +175,31 @@ module Rusp
     # write leaves behind is copied into a buffer of the connection's own.
     NO_OUTPUT = "".freeze
 
+    # HTTP: when the request being read began (EventLoop#sweep_check).
+    # WebSockets: the bytes in q, own buffers counted once sealed
+    # (EventLoop#ws_seal). One field for both -- a connection is one kind
+    # or the other, and the upgrade zeroes it -- which keeps the struct a
+    # size class smaller.
+    #: () -> Integer
+    def head_ms
+      @hq
+    end
+
+    #: (Integer) -> void
+    def head_ms=(v)
+      @hq = v
+    end
+
+    #: () -> Integer
+    def qbytes
+      @hq
+    end
+
+    #: (Integer) -> void
+    def qbytes=(v)
+      @hq = v
+    end
+
     #: (Integer, Integer) -> void
     def initialize(fd, now)
       @fd = fd
@@ -176,19 +207,19 @@ module Rusp
       @out = NO_OUTPUT
       @out_off = 0
       @last_ms = now
+      @kind = 0
+      @cable = nil
+      @hq = now
+      @q = nil
+      @stream = nil
       @closing = false
       @write_wait = false
       @paused = false
-      @kind = 0
-      @cable = nil
       @corked = false
       @held = false
-      @head_ms = now
       @out_shared = false
-      @q = nil
-      @qbytes = 0
-      @stream = nil
       @parked = false
+      @ping_next = false
     end
   end
 
@@ -400,13 +431,28 @@ module Rusp
       # covers the table once a second, the cable ping once every
       # PING_MS (see tick).
       @sweep_at = 0
-      @ping_at = 0
+      @idle_waits = 0 # wake-ups in a row that found nothing (see idle_wait_ms)
+      @last_tick = 0
+      @io_writes = 0 # (IO_STATS counters)
+      @io_partial = 0
+      @io_nobufs = 0
+      @io_retries = 0
+      @ping_cursor = 0 # next slot the ping round visits
+      @ping_owed = 0 # slots the round is behind (see sweep_slice)
+      @ping_acc = 0
       @ping_frame = WS_IDLE_OUT
       @ping_sec = 0
+      # Sockets whose heartbeat waits to ride on their next frame, and
+      # since when (ping_round); sent alone after PING_RIDE_MS.
+      @ping_riders = ConnList.new
+      @ping_riders_ms = [0]
+      @ping_riders_ms.pop
+      @ping_riders_head = 0
       @accepting = true
       @drain_deadline = 0
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
+      @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
       @corked = ConnList.new # sockets with frames queued this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
@@ -463,7 +509,6 @@ module Rusp
       @listening = false
       @inbox = nil
       @n_ws = 0 # WebSockets on this loop
-      @ws_turn = -1 # the last worker given a WebSocket (ws_target)
       @ws_handed = false # processing an upgrade another worker handed over
       @work = 0 # requests, WebSocket messages and deliveries so far
       @cpu_last = 0
@@ -482,6 +527,16 @@ module Rusp
       @control = ElasticControl.new($rusp_el_workers)
       @el_verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
       @fdbuf = IO::Buffer.new(64 * 4)
+      @acc_buf = IO::Buffer.new(64 * 4) # fds from rusp_accept_batch
+      # Descriptors passed to another worker (ws_hand_off, el_move), held
+      # open here until it has them (pass_release): the worker, and when.
+      @passed_fd = [0]
+      @passed_fd.pop
+      @passed_to = [0]
+      @passed_to.pop
+      @passed_ns = [0]
+      @passed_ns.pop
+      @passed_head = 0
       # Where HTTP responses are built: one buffer per loop, lent to the
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
@@ -618,8 +673,9 @@ module Rusp
           n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
           @park_waited += Native.rusp_waited_us - w0
         else
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @el_gated ? 2 : @wait_ms)
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @el_gated ? 2 : idle_wait_ms)
         end
+        @idle_waits = n == 0 ? @idle_waits + 1 : 0
         gc_asked = false
         now = Native.rusp_now_ms
         @pass_ms = now
@@ -669,6 +725,7 @@ module Rusp
         # own transaction, outside the batch)
         park_pass(now) if @park_n > 0
         uncork unless @corked.empty?
+        pass_release(false, false) if @passed_head < @passed_fd.size
         if @el_gated && now >= @el_gate_next
           # (every 2 ms at most: under load a pass takes microseconds, and
           # a poll and a board read on each one cost the busy loop)
@@ -739,19 +796,45 @@ module Rusp
         end
         left = 64 if left > 64
       end
-      while left > 0
-        fd = Native.rusp_accept(lfd)
-        return if fd < 0
-        left -= 1
-        if @conns.size >= @cfg.max_connections
-          Native.rusp_close(fd)
-          next
+      if Native::INTERPRETED
+        while left > 0
+          fd = Native.rusp_accept(lfd)
+          return if fd < 0
+          left -= 1
+          if @conns.size >= @cfg.max_connections
+            Native.rusp_close(fd)
+            next
+          end
+          c = Connection.new(fd, now)
+          track(c)
+          # The kernel can refuse the registration (out of memory with
+          # 100k+ sockets): a connection the poller never reports would hang.
+          close(c) if Native.rusp_watch(@pfd, fd, 0) < 0
         end
-        c = Connection.new(fd, now)
-        track(c)
-        # The kernel can refuse the registration (out of memory with
-        # 100k+ sockets): a connection the poller never reports would hang.
-        close(c) if Native.rusp_watch(@pfd, fd, 0) < 0
+      else
+        # Accepted and registered in C, up to 64 at a time: one native call
+        # and one kevent per batch (a refused registration comes back as
+        # -(fd + 1): that connection is closed, it would never be read).
+        buf = @acc_buf
+        while left > 0
+          want = left > 64 ? 64 : left
+          n = Native.rusp_accept_batch(lfd, @pfd, buf, want)
+          return if n <= 0
+          left -= n
+          i = 0
+          while i < n
+            fd = buf.get_value(:s32, i * 4)
+            i += 1
+            if fd < 0
+              Native.rusp_close(-fd - 1)
+            elsif @conns.size >= @cfg.max_connections
+              Native.rusp_close(fd)
+            else
+              track(Connection.new(fd, now))
+            end
+          end
+          return if n < want # the listen queue is empty
+        end
       end
       # Alone on the listener and past Elastic::SPREAD_AT: let the others
       # in now (el_check wakes them), not at the next tick.
@@ -800,7 +883,6 @@ module Rusp
       # never reads, and trickles a byte now and then kept its queued
       # output (up to MAX_PENDING_OUT) alive forever.
       c.last_ms = now unless c.write_wait
-      c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
       if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET
         @rbuf.set_string(got, 0) if Native::INTERPRETED # frames are parsed in @rbuf
         ws_read(c, r)
@@ -814,6 +896,7 @@ module Rusp
         end
         return
       end
+      c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
       chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
       # A partial request grows in place (a non-empty inbuf is always this
       # connection's own String): `inbuf + chunk` copied the whole buffer on
@@ -875,7 +958,7 @@ module Rusp
         req.rusp_view_scratch = @view_scratch
         @work += 1
         if RUSP_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
-          unless Rusp.cable_origin_allowed?(req.headers["origin"], req.headers["host"])
+          unless Rusp.cable_origin_allowed?(req.header("origin"), req.header("host"))
             error_to(out, 403) # cross-site WebSocket hijacking (lib/rusp/security/origin.rb)
             c.closing = true
             off = len
@@ -1213,8 +1296,25 @@ module Rusp
         i += 1
         next unless c.write_wait && live?(c)
         c.write_wait = false
+        @io_retries += 1 if IO_STATS
         flush(c)
       end
+    end
+
+    # RUSP_IO_STATS=1: once a second, what this loop's writes met (a
+    # profiling aid; off by default, the counters are not touched then).
+    IO_STATS = ENV["RUSP_IO_STATS"] == "1"
+    # Sockets a loop writes a shared (broadcast) frame to per pass; the
+    # rest go 1 ms later. 0: no limit. (uncork)
+    FANOUT_BURST = (ENV["RUSP_FANOUT_BURST"] || "512").to_i
+
+    #: () -> void
+    def io_stats_log
+      Rusp.log("io worker #{$rusp_hub_slot}: shared writes #{@io_writes}, partial/EAGAIN #{@io_partial}, ENOBUFS #{@io_nobufs}, ENOBUFS retries #{@io_retries}, waiting #{@ws_waiting.size}, nobufs list #{@nobufs.size}, conns #{@conns.size}")
+      @io_writes = 0
+      @io_partial = 0
+      @io_nobufs = 0
+      @io_retries = 0
     end
 
     # A partial write from the loop's buffer: the rest moves into a buffer
@@ -1269,6 +1369,7 @@ module Rusp
     end
 
     def close_all(keep_hub = false)
+      pass_release(true, false)
       hub = @hub
       inbox = @inbox
       @conns.each_value do |c|
@@ -1293,6 +1394,8 @@ module Rusp
     # clients (slowloris), stuck writers, and graceful shutdown.
     def tick(now)
       @next_tick = now + 100
+      pass_release(false, true) if @passed_head < @passed_fd.size
+      ping_riders_send(now) if RUSP_WEBSOCKETS && @ping_riders_head < @ping_riders.size
       SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, now) if @sv_slot >= 0
       retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
@@ -1304,6 +1407,7 @@ module Rusp
       if sec != @date_sec
         @date_sec = sec
         @date = EventLoop.date_lines
+        io_stats_log if IO_STATS
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
         @quiet_secs = @worked ? 0 : @quiet_secs + 1
         if @gc_idle_kb > 0 && @worked != @gc_busy
@@ -1368,12 +1472,46 @@ module Rusp
           $rusp_stopping = true
         end
       end
-      sweep_slice(now)
+      # A tick that came late (the loop slept through an idle second, see
+      # idle_wait_ms) does the housekeeping of every tick it skipped, so
+      # each connection is still looked at once a second.
+      slices = @last_tick > 0 ? (now - @last_tick) / 100 : 1
+      slices = 1 if slices < 1
+      slices = TICKS_PER_SWEEP if slices > TICKS_PER_SWEEP
+      @last_tick = now
+      while slices > 0
+        sweep_slice(now)
+        slices -= 1
+      end
+    end
+
+    # How long the loop may sleep: 100 ms (the tick) normally; a second
+    # once it has been idle for a second and nothing needs the tick sooner
+    # -- no heartbeat due on WebSockets, no stream, no write waiting for
+    # buffers, no broadcast queued or polled for -- so a quiet server
+    # wakes once a second per loop, not ten times. Any event brings the
+    # 100 ms tick back at once.
+    #: () -> Integer
+    def idle_wait_ms
+      return 1 unless @corked.empty? # (paced fan-out still to send: uncork)
+      w = @wait_ms
+      return w if @passed_head < @passed_fd.size # (passed descriptors to close: pass_release)
+      return w if @idle_waits < 10 || !@accepting
+      return w if RUSP_WEBSOCKETS && PING_MS > 0 && @n_ws > 0
+      return w unless @nobufs.empty? && @stream_conns.empty? && !@hub_pending && !$rusp_cable_db
+      return w if RUSP_WEBSOCKETS && (@bp_local || !@ws_waiting.empty? || !@bp_conns.empty?)
+      1000
     end
 
     # The cable heartbeat interval (default 3 s; the stock client calls a
     # connection stale after 6 s without one). RUSP_CABLE_PING_MS=0: off.
     PING_MS = (ENV["RUSP_CABLE_PING_MS"] || "3000").to_i
+    # Most of a 100 ms tick the heartbeat may take (see ping_round).
+    PING_BUDGET_MS = (ENV["RUSP_CABLE_PING_BUDGET_MS"] || "10").to_i
+    # How long a heartbeat waits to ride on a socket's next frame
+    # (ping_round): the gap between two stays under 4 s against the stock
+    # client's 6 s.
+    PING_RIDE_MS = 500
     TICKS_PER_SWEEP = 10 # ticks of 100 ms: every connection checked once a second
 
     # One tick's share of the housekeeping. Each connection is looked at
@@ -1397,16 +1535,21 @@ module Rusp
       @sweep_at = k + 1 >= TICKS_PER_SWEEP ? 0 : k + 1
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
-      ping_to = 0
-      pfrom = 0
+      pinging = false
       if RUSP_WEBSOCKETS && PING_MS > 0
         pticks = PING_MS / 100
         pticks = 1 if pticks < 1
-        pk = @ping_at
-        pk = 0 if pk >= pticks
-        @ping_at = pk + 1 >= pticks ? 0 : pk + 1
-        pfrom = slots * pk / pticks
-        ping_to = slots * (pk + 1) / pticks
+        # The round owes a tick's share of the table (the whole of it every
+        # PING_MS); what a tick could not send within its time budget is
+        # owed to the next ones, at most one round's worth.
+        # (slots/pticks a tick exactly, the remainder carried: one socket
+        # is pinged every PING_MS, not every tick)
+        acc = @ping_acc + slots
+        owed = @ping_owed + acc / pticks
+        @ping_acc = acc % pticks
+        owed = slots if owed > slots
+        @ping_owed = owed
+        pinging = true
         sec = @date_sec
         if sec != @ping_sec || @ping_frame.empty?
           @ping_sec = sec
@@ -1414,35 +1557,158 @@ module Rusp
         end
       end
       doomed = nil
-      i = from
-      while i < to
-        c = t.slot(i)
-        i += 1
-        next if c.nil?
-        reason = sweep_check(c, now)
-        if reason
-          doomed = ConnList.new if doomed.nil?
-          doomed.push(c)
-        end
-      end
-      if ping_to > pfrom
-        frame = @ping_frame
-        i = pfrom
-        while i < ping_to
+      if RUSP_WEBSOCKETS && @cfg.ws_idle_timeout_ms <= 0 && @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0) == 0
+        # Only WebSockets here and no idle timeout for them
+        # (RUSP_WS_IDLE_TIMEOUT_MS=0): the sweep's one question is then a
+        # write stuck too long, and only a socket that blocked can be one,
+        # so the list of those is walked (once a round) instead of the
+        # table -- 100,000 quiet subscribers cost the sweep nothing.
+        doomed = sweep_ws_waiting(now) if k == 0
+      else
+        i = from
+        while i < to
           c = t.slot(i)
           i += 1
           next if c.nil?
-          # Queued (corked) with anything else due this pass; a socket with
-          # nothing else queued just points at the shared frame.
-          ws_share(c, frame) if RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.closing
+          reason = sweep_check(c, now)
+          if reason
+            doomed = ConnList.new if doomed.nil?
+            doomed.push(c)
+          end
         end
       end
+      ping_round(t, slots, now) if pinging
       return if doomed.nil?
       i = 0
       while i < doomed.size
         close(doomed.at(i))
         i += 1
       end
+    end
+
+    # WebSockets that blocked on a write since the last round and still
+    # wait: those the write timeout or the queue cap now cut loose.
+    #: (Integer) -> Rusp::ConnList?
+    # (The list itself is kept by bp_update: it drops the sockets that
+    # drained or closed at the end of each pass.)
+    def sweep_ws_waiting(now)
+      list = @ws_waiting
+      return nil if list.empty?
+      doomed = nil
+      i = 0
+      n = list.size
+      while i < n
+        c = list.at(i)
+        i += 1
+        next unless live?(c) && c.write_wait
+        if sweep_check(c, now)
+          doomed = ConnList.new if doomed.nil?
+          doomed.push(c)
+        end
+      end
+      doomed
+    end
+
+    # The heartbeat for the slots this tick owes, sent in batches of 16 and
+    # stopped once PING_BUDGET_MS of this tick went to it: the rest waits
+    # for the next tick. On loopback a send runs the receiver's TCP input
+    # too, and under memory pressure one took ~250 us: the 33,000 pings a
+    # second of 100,000 sockets kept all eight workers in sendto and left
+    # a connect storm's handshakes unanswered. Within the budget the ping
+    # interval stretches under overload instead.
+    #: (Rusp::ConnTable, Integer, Integer) -> void
+    def ping_round(t, slots, now)
+      frame = @ping_frame
+      owed = @ping_owed
+      i = @ping_cursor
+      i = 0 if i >= slots
+      queued = 0
+      seen = 0
+      while owed > 0
+        c = t.slot(i)
+        i += 1
+        i = 0 if i >= slots
+        owed -= 1
+        seen += 1
+        if !c.nil? && RUSP_WEBSOCKETS && c.kind == Connection::KIND_WEBSOCKET && !c.ping_next && !c.closing
+          if now - c.last_ms < PING_MS
+            # The client sent something within the interval: an answer is
+            # likely on its way, and the heartbeat goes out in the same
+            # write (ws_out) instead of a syscall of its own -- 10,000
+            # echoing clients took 3,300 extra writes a second otherwise.
+            # Alone after PING_RIDE_MS if nothing was written meanwhile.
+            c.ping_next = true
+            @ping_riders.push(c)
+            @ping_riders_ms << now
+          elsif ping_due?(c)
+            # Queued (corked) with anything else due this pass; a socket with
+            # nothing else queued just points at the shared frame.
+            ws_share(c, frame)
+            queued += 1
+          end
+        end
+        # Out with every 16 pings, and a look at the clock then and every
+        # 64 slots (a ping_due? is a getsockopt): a send that takes a
+        # millisecond under load overruns the budget by at most 16.
+        if queued == 16 || seen == 64
+          seen = 0
+          if queued > 0
+            queued = 0
+            uncork
+          end
+          break if Native.rusp_now_ms - now >= PING_BUDGET_MS
+        end
+      end
+      @ping_cursor = i
+      @ping_owed = owed
+    end
+
+    # Heartbeats that waited PING_RIDE_MS for a frame to ride on go alone.
+    #: (Integer) -> void
+    def ping_riders_send(now)
+      list = @ping_riders
+      times = @ping_riders_ms
+      n = list.size
+      i = @ping_riders_head
+      frame = @ping_frame
+      while i < n && now - times[i] >= PING_RIDE_MS
+        c = list.at(i)
+        i += 1
+        next unless c.ping_next
+        c.ping_next = false
+        ws_share(c, frame) if live?(c) && ping_due?(c)
+      end
+      if i >= n
+        list.clear
+        times.clear
+        i = 0
+      elsif i >= 1024 && i * 2 >= n
+        j = 0
+        while i < n
+          list.put(j, list.at(i))
+          times[j] = times[i]
+          i += 1
+          j += 1
+        end
+        list.truncate(j)
+        times.pop while times.size > j
+        i = 0
+      end
+      @ping_riders_head = i
+    end
+
+    # A socket gets the heartbeat only when nothing is on its way to it:
+    # no output of ours queued or waiting for room, and the kernel's send
+    # queue empty -- which also means its handshake response (the first
+    # bytes it is sent) has left. A socket with data in flight has no need
+    # of a ping this round. (100,000 clients connecting while pings went to
+    # every socket left some of them waiting for their 101 for good.)
+    #: (Rusp::Connection) -> bool
+    def ping_due?(c)
+      return false if c.closing || c.write_wait
+      o = c.out
+      return false unless o.equal?(WS_IDLE_OUT) || o.equal?(Connection::NO_OUTPUT)
+      Native.rusp_unsent(c.fd) <= 0 # (-1: the platform cannot tell)
     end
 
     # Should the sweep close `c`?
@@ -1640,6 +1906,12 @@ module Rusp
       @cable_scratch
     end
 
+    # Where a WebSocket's kept request head is assembled (Request#rusp_ws_head).
+    #: () -> IO::Buffer
+    def cable_head_buf
+      @wbuf
+    end
+
     # One message frame to one subscriber, built in its output buffer.
     #: (Rusp::CableConnection, Rusp::CableIdent, String) -> void
     def cable_send(conn, ident, payload)
@@ -1652,13 +1924,23 @@ module Rusp
       out << 125 # }
     end
 
-    # The socket's output buffer, registered for the end-of-pass write.
-    #
+    # The socket's output buffer, registered for the end-of-pass write;
+    # a heartbeat waiting to ride (ping_round) goes in first.
+    #: (Rusp::Connection) -> String
+    def ws_out(c)
+      out = ws_out_buf(c)
+      if c.ping_next
+        c.ping_next = false
+        out << @ping_frame unless c.closing
+      end
+      out
+    end
+
     # Corking: frames for a socket accumulate during
     # one pass of the event loop and leave in one write at its end, so a
     # burst of broadcasts costs one syscall per socket, not one per message.
     #: (Rusp::Connection) -> String
-    def ws_out(c)
+    def ws_out_buf(c)
       unless c.corked
         c.corked = true
         @corked.push(c)
@@ -1718,14 +2000,15 @@ module Rusp
     # (nothing else queued, nothing pending): one native call writes it to
     # each. Answers how many sockets it took (0: fewer than two; flush them
     # one by one).
-    #: (Rusp::ConnList, Integer, Integer) -> Integer
-    def ws_send_shared(list, i, n)
+    #: (Rusp::ConnList, Integer, Integer, Integer) -> Integer
+    def ws_send_shared(list, i, n, cap)
       return 0 if Native::INTERPRETED # (descriptor buffers stay on the C side there)
       f = list.at(i).out
       fb = @fdbuf_out
       k = 0
       j = i
-      while j < n && k < 256
+      cap = 256 if cap > 256
+      while j < n && k < cap
         d = list.at(j)
         # (corked: a socket listed twice -- flushed early by its own read,
         # then queued again -- is taken once.)
@@ -1744,6 +2027,7 @@ module Rusp
       len = f.bytesize
       res = @sent_out
       Native.rusp_write_all(fb, k, f, len, res)
+      @io_writes += k if IO_STATS
       m = 0
       while m < k
         d = list.at(i + m)
@@ -1756,6 +2040,13 @@ module Rusp
         else
           # Partial (or none, or ENOBUFS: -3): the rest of the shared
           # frame waits for room.
+          if IO_STATS
+            if w == -3
+              @io_nobufs += 1
+            else
+              @io_partial += 1
+            end
+          end
           d.out_off = w > 0 ? w : 0
           write_blocked(d, w == -3)
         end
@@ -1771,6 +2062,14 @@ module Rusp
     end
 
     def uncork
+      # Fan-out pacing: at most FANOUT_BURST sockets get a shared frame per
+      # pass; the rest stay corked for the next pass, 1 ms later (see
+      # idle_wait_ms). Eight loops writing 50,000 one-packet frames at once
+      # overran loopback's input queue (rcvq_maxlen 256): 1,249 packets
+      # dropped per 50k broadcast, and the dropped sockets waited out TCP's
+      # retransmission timer -- p99 35 s while the server sat at 26% CPU.
+      budget = FANOUT_BURST > 0 ? FANOUT_BURST : 1 << 40
+      deferred = nil
       until @corked.empty?
         list = @corked
         @corked = @corked_spare # corks made while flushing (a close's callbacks) go round again
@@ -1779,18 +2078,33 @@ module Rusp
         n = list.size
         while i < n
           c = list.at(i)
+          if c.out_shared && budget <= 0 && live?(c)
+            deferred = ConnList.new if deferred.nil?
+            deferred.push(c) # (still corked: the next pass sends it)
+            i += 1
+            next
+          end
           if c.out_shared && i + 1 < n
-            k = ws_send_shared(list, i, n)
+            k = ws_send_shared(list, i, n, budget)
             if k > 0
+              budget -= k
               i += k
               next
             end
           end
+          budget -= 1 if c.out_shared
           c.corked = false
           flush(c) if !c.write_wait && live?(c)
           i += 1
         end
         list.clear
+      end
+      unless deferred.nil?
+        i = 0
+        while i < deferred.size
+          @corked.push(deferred.at(i))
+          i += 1
+        end
       end
       @join_src = WS_IDLE_OUT
       @join_add = WS_IDLE_OUT
@@ -2470,11 +2784,12 @@ module Rusp
         sent = ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
         Rusp.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
         k = 0
+        ns = sent > 0 ? ElasticNative.rusp_el_now_ns : 0
         while k < sent
           c = idle.at(i + k)
           @conns.remove(c.fd)
           @by_fd[c.fd] = nil
-          Native.rusp_close(c.fd)
+          pass_hold(c.fd, targets[t], ns)
           k += 1
         end
         i += sent
@@ -2509,10 +2824,10 @@ module Rusp
     # WebSocket placement. A worker's sockets share its one core, so the
     # echo of 64 clients ran on one core against servers that use every
     # one; spread over a few workers it runs on as many. An upgrade
-    # request (the first request on its connection) goes, socket and
-    # bytes, to the next of the first Elastic.ws_workers workers in turn;
-    # that worker answers the handshake. Not a socket that already
-    # carries channel state: placement happens before `connect`.
+    # request (the first request on its connection) stays, or goes with
+    # its socket to the first Elastic.ws_workers worker holding the fewest
+    # (ws_target); that worker answers the handshake. Not a socket that
+    # already carries channel state: placement happens before `connect`.
     #: (Rusp::Connection, String) -> bool
     def ws_hand_off(c, data)
       return false if Native::INTERPRETED || @ws_handed # (one taken from another worker stays)
@@ -2524,28 +2839,113 @@ module Rusp
       c.out = Connection::NO_OUTPUT # (process lent it the loop's buffer)
       @conns.remove(fd)
       @by_fd[fd] = nil
-      Native.rusp_close(fd)
+      # Counted at once (the target publishes its own count at its next
+      # tick), so the next upgrades see where this one went.
+      ElasticNative.rusp_el_add_ws($rusp_el_base, t, 1)
+      pass_hold(fd, t, ElasticNative.rusp_el_now_ns)
       true
     end
 
-    # The worker for the next WebSocket: the first Elastic.ws_workers in
-    # turn, skipping one that is not running or is full; -1 keeps it here.
+    # A descriptor just passed to worker t: out of this loop's poller now,
+    # closed once t has it. Closing it at once, while it was still in
+    # flight, sometimes reset the connection (a client saw its welcome,
+    # then ECONNRESET: 2-3 of 12,000 upgrades handed over); the reference
+    # held here until then keeps the socket alive.
+    #: (Integer, Integer, Integer) -> void
+    def pass_hold(fd, t, ns)
+      Native.rusp_watch(@pfd, fd, 4)
+      @passed_fd << fd
+      @passed_to << t
+      @passed_ns << ns
+    end
+
+    # Closes the passed descriptors whose worker has them (it found its
+    # inbox empty after they were sent), oldest first; after PASS_HOLD_NS
+    # in any case (a worker that died: its successor takes the inbox).
+    # All of them when `all` (the loop ends). Looked at after every pass
+    # (a closed connection's FIN waits for the last copy to close), and
+    # from the tick with `poke`.
+    #: (bool, bool) -> void
+    def pass_release(all, poke)
+      fds = @passed_fd
+      n = fds.size
+      i = @passed_head
+      if i < n
+        base = $rusp_el_base
+        now = ElasticNative.rusp_el_now_ns
+        while i < n
+          ns = @passed_ns[i]
+          t = @passed_to[i]
+          unless all || now - ns > PASS_HOLD_NS || ElasticNative.rusp_el_received(base, t, ns) == 1
+            # It may have emptied its inbox in the moment between the send
+            # and the clock read here: an empty datagram has it look again
+            # (and publish a later time).
+            ElasticNative.rusp_el_poke(base, t) if poke
+            break
+          end
+          Native.rusp_close(fds[i])
+          i += 1
+        end
+      end
+      if i >= n
+        fds.clear
+        @passed_to.clear
+        @passed_ns.clear
+        i = 0
+      elsif i >= 1024 && i * 2 >= n
+        # (the closed ones dropped, so the lists stay short under a steady flow)
+        to = @passed_to
+        nss = @passed_ns
+        j = 0
+        while i < n
+          fds[j] = fds[i]
+          to[j] = to[i]
+          nss[j] = nss[i]
+          i += 1
+          j += 1
+        end
+        while fds.size > j
+          fds.pop
+          to.pop
+          nss.pop
+        end
+        i = 0
+      end
+      @passed_head = i
+    end
+
+    PASS_HOLD_NS = 5_000_000_000
+
+    # The worker for the next WebSocket: the one of the first
+    # Elastic.ws_workers holding the fewest (running, not full), -1 to keep
+    # it here. A worker among them keeps it while it holds at most the
+    # fewest plus a little: when those workers accept in turn -- the
+    # elastic gate evens out their accepts once a few thousand
+    # connections are open -- sockets stay where they arrive, and a pass
+    # (two descriptor syscalls in each process and a wake-up of the
+    # other, ~125k instructions per socket) is paid only to even them out.
     #: () -> Integer
     def ws_target
       base = $rusp_el_base
       k = Elastic.ws_workers
       return -1 if k <= 1
       me = $rusp_hub_slot
-      tries = 0
-      while tries < k
-        r = @ws_turn + 1
-        r = 0 if r >= k
-        @ws_turn = r
-        return -1 if r == me
-        return r if Elastic.available?(base, r) && ElasticNative.rusp_el_ws(base, r) < Elastic::WS_FULL
-        tries += 1
+      best = -1
+      fewest = 0
+      j = 0
+      while j < k
+        if j != me && Elastic.available?(base, j)
+          n = ElasticNative.rusp_el_ws(base, j)
+          if n < Elastic::WS_FULL && (best < 0 || n < fewest)
+            best = j
+            fewest = n
+          end
+        end
+        j += 1
       end
-      -1
+      return -1 if best < 0
+      return -1 if me < k && @n_ws <= fewest + 1 + fewest / 32
+      best
     end
 
     # Descriptors other workers passed to this one: new connections here.
@@ -2564,7 +2964,12 @@ module Rusp
       rounds = 0
       while rounds < 64
         n = ElasticNative.rusp_el_recv_fds(ib.fd, @fdbuf, 64)
-        break if n == 0
+        if n == 0
+          # Empty: whatever was passed before this look has arrived; the
+          # senders may close their copies (pass_release).
+          ElasticNative.rusp_el_drained($rusp_el_base, $rusp_hub_slot)
+          break
+        end
         rounds += 1
         next if n < 0
         k = 0
@@ -2594,11 +2999,11 @@ module Rusp
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the
     # connection's own `connect` (authentication).
     def upgrade(c, req, out)
-      h = req.headers
-      key = h["sec-websocket-key"]
-      return false unless req.get? && key && h["upgrade"].to_s.downcase == "websocket" &&
-                          h["connection"].to_s.downcase.include?("upgrade") && h["sec-websocket-version"] == "13"
-      proto = h["sec-websocket-protocol"].to_s.include?("actioncable-v1-json") ? "Sec-WebSocket-Protocol: actioncable-v1-json\r\n" : ""
+      # (single headers looked up in the raw block: no Hash of them all)
+      key = req.header("sec-websocket-key")
+      return false unless req.get? && key && req.header("upgrade").to_s.downcase == "websocket" &&
+                          req.header("connection").to_s.downcase.include?("upgrade") && req.header("sec-websocket-version") == "13"
+      proto = req.header("sec-websocket-protocol").to_s.include?("actioncable-v1-json") ? "Sec-WebSocket-Protocol: actioncable-v1-json\r\n" : ""
       # From here the buffer carries binary frames; responses pipelined
       # before the upgrade may hold UTF-8 text, so make it plain bytes.
       out.force_encoding(Encoding::BINARY)
@@ -2607,6 +3012,7 @@ module Rusp
       conn = Rusp.cable_connection_build
       conn.rusp_setup(c, req, self)
       c.kind = Connection::KIND_WEBSOCKET
+      c.qbytes = 0 # (it held head_ms)
       @n_ws += 1
       el_full if @el && @n_ws == Elastic::WS_FULL
       c.cable = conn
@@ -2952,6 +3358,15 @@ module Rusp
           end
         end
       end
+      # A subscribe with an identifier subscribed with already on this
+      # loop (every client of a channel after the first): no JSON parse.
+      if conn && sc.subscribe?(b, p, p + n)
+        id = @idents_raw[b.get_string(sc.id_off, sc.id_len)]
+        if id
+          cable_subscribe_command(c, conn, id.name)
+          return
+        end
+      end
       cable_message(c, b.get_string(p, n))
     end
 
@@ -3012,18 +3427,25 @@ module Rusp
         ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident[0, 256].to_s) + ",\"type\":\"reject_subscription\"}")
         return
       end
-      idh = begin
-        JSON.parse_untrusted(ident)
-      rescue JSON::ParserError
-        nil
+      # An identifier other sockets on this loop subscribed with is parsed
+      # already (100,000 clients of one channel: one parse, not 100,000).
+      known = @idents[ident]
+      name = known ? known.channel : ""
+      if name.empty?
+        idh = begin
+          JSON.parse_untrusted(ident)
+        rescue JSON::ParserError
+          nil
+        end
+        name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
       end
-      name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
       ch = name.empty? ? nil : Rusp.channel_build(name)
       if ch.nil?
         ws_out(c) << WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}")
         return
       end
       id = cable_ident(ident)
+      id.channel = name if id.channel.empty?
       ch.rusp_setup(conn, id)
       begin
         ch.subscribed
@@ -3038,7 +3460,7 @@ module Rusp
       else
         conn.rusp_add_sub(ch)
         Telemetry.cable(3, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
-        ws_out(c) << WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"confirm_subscription\"}")
+        ws_share(c, id.confirm_frame)
       end
     end
 
@@ -3049,6 +3471,7 @@ module Rusp
       if id.nil?
         id = CableIdent.new(name.freeze)
         @idents[name] = id
+        @idents_raw[id.raw] = id
       end
       id.refs += 1
       id
@@ -3057,7 +3480,9 @@ module Rusp
     #: (Rusp::CableIdent) -> void
     def cable_release_ident(id)
       id.refs -= 1
-      @idents.delete(id.name) if id.refs <= 0
+      return if id.refs > 0
+      @idents.delete(id.name)
+      @idents_raw.delete(id.raw)
     end
 
     #: (Rusp::Channel) -> void

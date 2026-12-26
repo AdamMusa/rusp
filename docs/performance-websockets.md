@@ -530,6 +530,93 @@ If contention is confirmed, the levers are fewer concurrent writers for
 a broadcast (spreading over two workers instead of four, or putting the
 subscribers of one stream on fewer workers), not anything in user space.
 
+## Round 5 (2026-12-26): handed sockets that reset, the handshake, smaller sockets
+
+Measured on a machine at load average 300-540 (other agents' work), so
+throughput moves by two between runs of one binary; instructions are
+retired per connection or message, all of the server's processes, kernel
+included (`bench/bin/pidstat`), and compared at similar throughput,
+since fewer messages per wake-up cost more instructions each.
+
+**A handed-over socket could be reset.** Placement passes an upgrade's
+socket to another worker (SCM_RIGHTS) and closed the sender's copy right
+after `sendmsg`. Now and then the client then saw its welcome followed by
+`ECONNRESET` (2-3 of 12,000 upgrades; the whole 10,000-client echo cell
+failed on one): the descriptor was still in flight, and the receiving
+worker found the connection already reset when it read the subscribe.
+The sender now takes the descriptor out of its poller, keeps it open,
+and closes it once the receiver has it: each worker publishes when it
+last found its inbox empty (`rusp_el_received`, a monotonic nanosecond
+stamp on the elastic board), and a descriptor sent before that has
+arrived (five seconds at most, for a receiver that died). Idle HTTP
+connections moved between workers (`el_move`) are held the same way.
+36 runs of 1,000 upgrades without a reset, against 2-3 per 12 before.
+
+**Placement passes fewer sockets.** A pass costs a `sendmsg`, a
+`recvmsg`, a registration, a close and a wake-up of the other worker,
+about 125k instructions a socket: 370k per connect, subscribe and close
+with placement against 248k with `RUSP_WS_WORKERS=1`. The first
+`RUSP_WS_WORKERS` now all accept while any socket is open, sockets no
+longer count towards `RUSP_WORKER_SPREAD` (they had all eight workers
+accepting at 10,000 sockets, and half of them were passed on), and a
+worker among them keeps a socket while it holds at most the fewest plus
+a little (`ws_target`); only one accepted elsewhere, or one that evens
+out an imbalance, moves. 10,000 sockets end 2,521 / 2,448 / 2,524 / 2,507.
+
+**The handshake allocates less.** The upgrade looks up its five headers
+in the raw head (`Request#header`, no Hash of them all); the head a
+socket keeps is copied out of the raw block in C (`rusp_head_keep`,
+`Request#rusp_ws_head`); `Sec-WebSocket-Accept` is one C call
+(`rusp_ws_accept_bin`: SHA-1 and base64, one String instead of four); a
+subscribe whose identifier this loop knows is recognised by a C scanner
+(`rusp_cable_scan_sub`) and looked up by its escaped form, with no JSON
+parse; and accepted sockets inherit `TCP_NODELAY`, `SO_NOSIGPIPE` and
+`O_NONBLOCK` from the listener on macOS (checked once per listener), so
+`accept` is followed by one `fcntl` instead of four syscalls; a passed
+socket skips its `O_NONBLOCK` (the flag belongs to the open socket).
+
+Per connection (connect, subscribe, close, 10,000 clients, `wsload -mode
+hold`): 330-370k instructions before, 246-263k after; with
+`RUSP_WS_WORKERS=1` 248k before, 214k after. C retires 150-170k.
+
+**The heartbeat rides along.** A socket whose client sent anything
+within the ping interval gets its ping in the same write as its next
+frame (`ws_out`), not a write of its own; one that gets no frame within
+500 ms is pinged alone, as before, so the gap between pings stays under
+4 s (the stock client gives up after 6). With 10,000 echoing clients
+that was 3,300 writes a second.
+
+**Echo with 10,000 clients**, in the same lock runs (instructions per
+message include the connections' setup, as the harness counts them):
+
+| | msg/s | instructions/msg |
+|---|--:|--:|
+| Rusp, before | 28,361 / 49,679 / 52,561 | 78,546 / 62,813 / 61,075 (one run of three failed: reset) |
+| Rusp, after | 29,647 / 46,176 | 69,537 / 57,192 |
+| C | 35,241 | 43,738 |
+
+About 7-11% fewer instructions per message at the same throughput.
+At this load Node ran at 12-13k msg/s (single-threaded, it gets one
+core's share); its 52-54k came from quiet runs, where the comparison
+still has to be made.
+
+**Smaller sockets.** A collected object carries a 48-byte header and is
+rounded to a 16-byte size class, so fields count in classes:
+
+| | before | after |
+|---|---|---|
+| `Connection` | 18 fields, each flag padded to a word: 192 B | words first, the eight flags in one word, `head_ms` (HTTP) and `qbytes` (WebSockets) one field: 144 B |
+| `CableConnection` | 12 fields: 160 B | 7; extra subscriptions, identifiers, a fragment, cookies and session in a `CableConnectionExtra` made on first use: 112 B |
+
+With the handshake's garbage cut as above, footprint per idle socket
+(`bench/scale_run.rb idle 50000`, eight workers, one lock run): Rusp
+0.65 KB with pings and without, Bun 0.87 KB, C 0.29 KB (was 0.79-0.94
+KB for Rusp). Of what is left, ~380 B are the three objects per socket
+(`Channel`, 128 B, unchanged), the rest the collector's headroom while
+sockets connect (`RUSP_GC_HEADROOM_KB=256 RUSP_GC_PCT=10` measured ~0.6
+KB at 20,000 against ~0.75, at the price of more collections under load,
+so the defaults stay) and the arrays indexed by descriptor and by stream.
+
 ## What still loses, and why
 
 As of round 4 (2026-12-25):
@@ -545,15 +632,15 @@ As of round 4 (2026-12-25):
   the price is 12-31% more instructions per delivery in the fan-out
   cells, and the echo has not yet been measured on a quiet machine
   against C's 109k.
-* **Echo with 10,000 clients** (21-34k msg/s; Node 52-54k, Bun 24-37k).
-  Per message: 68-78k instructions in a run of this cell alone (120k in
-  the full rounds, after five other cells in the same process) against
-  Bun's 52-64k and C's 57-61k. Two parts are measured: the Action Cable
-  heartbeat (a ping to each of 10,000 sockets every 3 s, about 10%:
-  `RUSP_CABLE_PING_MS=0` 68-70k) and the on-demand workers forked under
-  the saturation (about 5-10%: `RUSP_WORKERS=1` 67-74k). The heartbeat
-  is the protocol's (the stock client drops a connection after 6 s
-  without one) and stays.
+* **Echo with 10,000 clients** (21-34k msg/s in quiet runs; Node 52-54k,
+  Bun 24-37k). Per message: 68-78k instructions in a run of this cell
+  alone before round 5, 57-70k after (C 44k at the same load). The
+  handshake now costs 246-263k instructions per connection against C's
+  150-170k, and a message ~55k against C's ~37k once that is taken out;
+  the user-space share of a message is about a quarter (the data Hash,
+  its serialization through an untyped `transmit`, the collector), the
+  rest is the three syscalls. Under load Node falls to 12-13k; on a
+  quiet machine it has not been measured against this round.
 * **Fan-out to 100, per delivery** (7,496 instructions against Bun's
   6,980): the user-space share is gone from the profile (`sendto` and
   nothing else at 1,000 subscribers); at 100 a broadcast's fixed cost
