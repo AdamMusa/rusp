@@ -380,7 +380,8 @@ that version is released with:
    `gem "rusp"` and `gem "rusp_*"` lines to that version. It never touches
    the app's code.
 3. It shows the CHANGELOG entries between the two versions, breaking
-   changes first, and runs `rusp check`, listing what it finds.
+   changes first, and runs `rusp check --fix` (which also compiles the new
+   version's SQLite; it changes no app code), listing what it finds.
 
 The version in use in an app is the one its `rusp.lock` names, when that
 version is installed; elsewhere, the gem's. Older versions stay in

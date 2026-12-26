@@ -408,8 +408,9 @@ module RuspLauncher
     say ""
     say "The previous version stays installed: `rusp upgrade #{current}` goes back to it at once."
     return unless in_app
-    say "rusp check:"
-    ok = system(File.expand_path($PROGRAM_NAME), "check")
+    # check --fix: also what each version keeps for itself (its compiled SQLite);
+    # it changes no app code
+    ok = system(File.expand_path($PROGRAM_NAME), "check", "--fix")
     say(ok ? "Commit rusp.lock and the Gemfile." : "rusp check found problems (above); the app's code is unchanged. Fix them, or `rusp upgrade #{current}`.")
     exit(ok ? 0 : 1)
   end
