@@ -12,6 +12,7 @@ module Rusp
     ffi_source <<~C
       #include <sys/types.h>
       #include <sys/socket.h>
+      #include <sys/ioctl.h>
       #include <netinet/in.h>
       #include <netinet/tcp.h>
       #include <arpa/inet.h>
@@ -175,6 +176,50 @@ module Rusp
         return c;
       }
 
+      /* Up to max (<= 64) connections accepted from lfd and registered for
+         reads in pfd with one kevent call (EV_RECEIPT: a result per fd);
+         their fds go to out (int32 each), a fd whose registration the
+         kernel refused as -(fd + 1) (the caller closes it). Answers the
+         count. One FFI call and one registration syscall per batch, not
+         per connection. */
+      long rusp_accept_batch(long lfd, long pfd, void *out, long max) {
+        int32_t *o = out; long n = 0;
+        if (max > 64) max = 64;
+      #ifdef RUSP_KQUEUE
+        struct kevent ch[64], res[64];
+      #endif
+        while (n < max) {
+          long c = rusp_accept(lfd);
+          if (c < 0) break;
+          o[n] = (int32_t)c;
+      #ifdef RUSP_KQUEUE
+          EV_SET(&ch[n], (uintptr_t)c, EVFILT_READ, EV_ADD | EV_RECEIPT, 0, 0, NULL);
+      #else
+          if (rusp_watch(pfd, c, 0) < 0) o[n] = (int32_t)(-c - 1);
+      #endif
+          n++;
+        }
+      #ifdef RUSP_KQUEUE
+        if (n > 0) {
+          /* (a zero timeout: never wait here; EV_RECEIPT answers every change) */
+          struct timespec zero = { 0, 0 };
+          int got = kevent((int)pfd, ch, (int)n, res, (int)n, &zero);
+          if (got < 0) {
+            /* The call failed as a whole (EINTR from a signal, say): register
+               one by one, and close only a connection the kernel refuses --
+               closing the batch answered good connections with EOF. */
+            for (long i = 0; i < n; i++)
+              if (rusp_watch(pfd, o[i], 0) < 0) o[i] = -o[i] - 1;
+          } else {
+            for (int i = 0; i < got; i++)
+              if ((res[i].flags & EV_ERROR) && res[i].data != 0)
+                for (long k = 0; k < n; k++) if (o[k] == (int32_t)res[i].ident) o[k] = -o[k] - 1;
+          }
+        }
+      #endif
+        return n;
+      }
+
       /* > 0 bytes read, 0 peer closed, -1 try again later, -2 error. */
       long rusp_read(long fd, void *buf, long cap) {
         ssize_t r = read((int)fd, buf, (size_t)cap);
@@ -239,6 +284,20 @@ module Rusp
       }
 
       long rusp_close(long fd) { return close((int)fd); }
+
+      /* Bytes the kernel still holds in fd's send queue (not yet sent or
+         acknowledged); -1 if unknown. */
+      long rusp_unsent(long fd) {
+      #if defined(SO_NWRITE)
+        int n = 0; socklen_t l = sizeof n;
+        return getsockopt((int)fd, SOL_SOCKET, SO_NWRITE, &n, &l) == 0 ? (long)n : -1;
+      #elif defined(__linux__)
+        int n = 0;
+        return ioctl((int)fd, TIOCOUTQ, &n) == 0 ? (long)n : -1;
+      #else
+        return -1;
+      #endif
+      }
 
       /* getpid() here rather than Process.pid: Spinel splices its
          Process.detach support (which starts a Thread, and so links the
@@ -632,10 +691,12 @@ module Rusp
     ffi_func :rusp_watch, [:long, :long, :long], :long
     ffi_func :rusp_wait, [:long, :ptr, :long, :long], :long, blocking: true
     ffi_func :rusp_accept, [:long], :long
+    ffi_func :rusp_accept_batch, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_read, [:long, :ptr, :long], :long
     ffi_func :rusp_write, [:long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
+    ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long
     ffi_func :rusp_restore_priority, [], :long
