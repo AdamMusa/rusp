@@ -1075,3 +1075,74 @@ module Rusp
 
   CONTROLLERS["Rusp::DashboardController"] = DashboardController
 end
+
+# The supervision page's rows (only an app with the dashboard carries them;
+# `bin/<app> supervisor` formats the same text in C).
+module Rusp
+  module Supervision
+    # "3d 4h", "2h 05m", "4m 12s", "9s".
+    #: (Integer) -> String
+    def self.span_text(ms)
+      s = ms / 1000
+      s = 0 if s < 0
+      return "#{s / 86_400}d #{(s % 86_400) / 3600}h" if s >= 86_400
+      return "#{s / 3600}h #{format("%02d", (s % 3600) / 60)}m" if s >= 3600
+      return "#{s / 60}m #{format("%02d", s % 60)}s" if s >= 60
+      "#{s}s"
+    end
+    # The rows of the tree for display (the dashboard and `bin/<app>
+    # supervisor` show the same): one per group, then its children.
+    #   group row: ["group", name, strategy, status, limit, recent, retry in, reason, depth]
+    #   child row: ["child", id, kind, state, pid, uptime, restarts, policy, shutdown, heartbeat, last exit, depth]
+    #: (Array[Array[String]], Integer) -> Array[Array[String]]
+    def self.rows(recs, now_wall)
+      out = [[""]]
+      out.pop
+      recs.each do |r|
+        case field(r, 0)
+        when "G"
+          failed = field(r, 6) == "failed"
+          retry_at = int(r, 8)
+          out << ["group", field(r, 1), field(r, 2), failed ? "FAILED" : "running",
+                  "#{field(r, 3)} in #{field(r, 4)}s, cool-down #{field(r, 5)}s", field(r, 7),
+                  failed && retry_at > 0 ? span_text(retry_at - now_wall) : "", field(r, 9), field(r, 11)]
+        when "C"
+          pid = int(r, 7)
+          started = int(r, 8)
+          st = field(r, 6)
+          running = st == "running" || st == "stopping"
+          exited = int(r, 11)
+          last = field(r, 10)
+          last = "#{last}, #{span_text(now_wall - exited)} ago" if !last.empty? && exited > 0
+          hb_ms = int(r, 12)
+          beat = int(r, 13)
+          hb = if hb_ms <= 0 then "-"
+               elsif beat > 0 then "#{span_text(now_wall - beat)} ago (timeout #{span_text(hb_ms)})"
+               else "none yet (timeout #{span_text(hb_ms)})"
+               end
+          out << ["child", field(r, 2), field(r, 3), st, pid > 0 ? pid.to_s : "-",
+                  running && started > 0 ? span_text(now_wall - started) : "-", field(r, 9), field(r, 4),
+                  "#{int(r, 5) / 1000}s", hb, last.empty? ? "-" : last, field(r, 14)]
+        end
+      end
+      out
+    end
+
+    # The replacements the master logged (crashes, stalls, heartbeats,
+    # error-budget and memory-cap retirements), newest first:
+    #   [when (wall clock), child, what, reason, restart latency]
+    #: (Array[Array[String]]) -> Array[Array[String]]
+    def self.events(recs)
+      out = [[""]]
+      out.pop
+      recs.reverse_each do |r|
+        next unless field(r, 0) == "E"
+        ms = int(r, 5)
+        out << [Time.at(int(r, 1) / 1000).strftime("%Y-%m-%d %H:%M:%S"), field(r, 2), field(r, 3), field(r, 4),
+                ms >= 0 ? "#{ms} ms" : "-"]
+      end
+      out
+    end
+
+  end
+end

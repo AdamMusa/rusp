@@ -5075,6 +5075,12 @@ module RuspCLI
     argv << "-D" << "RUSP_INERTIA=true" if inertia_used?
     argv << "-D" << "RUSP_SPA=true" if spa_used?(src)
     argv << "-D" << "RUSP_ERROR_PAGES=true" if !Dir.glob("public/{400,404,422,500}.html").empty? || ENV["RUSP_ERROR_PAGES"] == "1"
+
+    # An app that declares nothing of the supervision tree (its own
+    # children, groups, boot steps, dynamic children, unique tasks) keeps
+    # the fixed groups and their defaults without the code for those
+    # (lib/rusp/server/supervision_tree.rb, ~150 KB of a hello app).
+    argv << "-D" << "RUSP_SUPERVISION_TREE=false" unless supervision_tree_used?(src)
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
@@ -5102,6 +5108,28 @@ module RuspCLI
         code = line.lstrip
         next if code.start_with?("#") || code.start_with?("def ")
         return true if code.match?(/\Acable(\s|\(|\z)/) || line.match?(/[{;]\s*cable[\s(]/) || line.match?(/\.cable\s*\(?\s*["']/)
+      end
+    end
+    false
+  end
+
+  # Does any file the program loads (the app's, an integration's) declare
+  # part of the supervision tree? The framework's own files (but for its
+  # integrations) are left out, and comment lines. When in doubt: yes. RUSP_SUPERVISION_TREE=1 forces it in.
+  SUPERVISION_TREE_CALL = /\bRusp\.(supervise|supervision_group|boot_step|unique_task|supervisor)\b|\bRusp::(SupervisedChild|ChildRef|SupervisorClient)\b/
+
+  def self.supervision_tree_used?(src)
+    return true if ENV["RUSP_SUPERVISION_TREE"] == "1"
+    files = program_files(src)
+    return true if files.empty?
+    lib = File.join(RUSP_HOME, "lib") + "/"
+    integrations = File.join(lib, "rusp/integrations") + "/"
+    files.each do |f|
+      next if f.start_with?(lib) && !f.start_with?(integrations) # (the framework names the tree in its own messages)
+      return true unless File.file?(f)
+      File.read(f).split("\n").each do |line|
+        next if line.lstrip.start_with?("#")
+        return true if line.match?(SUPERVISION_TREE_CALL)
       end
     end
     false

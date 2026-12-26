@@ -441,14 +441,16 @@ module Rusp
     extra_listeners(cfg, true) unless inherited.empty? # RUSP_PORTS (server.rb)
     install_signal_handlers
     if cfg.workers <= 0
-      Supervision.run_steps_here
+      Supervision.run_steps_here if RUSP_SUPERVISION_TREE
       if lfd < 0
         lfd = open_listener(cfg)
         exit(1) if lfd < 0
       end
       boot_log(cfg)
-      children = SUPERVISED.count { |sp| !sp.is_step }
-      log("#{children} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") if children > 0
+      if RUSP_SUPERVISION_TREE
+        children = SUPERVISED.count { |sp| !sp.is_step }
+        log("#{children} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") if children > 0
+      end
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run

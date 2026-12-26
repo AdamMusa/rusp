@@ -20,6 +20,7 @@ require "tmpdir"
 require "fileutils"
 require "net/http"
 require "open3"
+require "etc"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "test/fixtures/supervision")
@@ -203,18 +204,18 @@ class SupervisionTest < Minitest::Test
   end
 
   def test_a_stalled_worker_is_killed_and_replaced
-    _pid, dir, port = start("stall", BASE + 14, "RUSP_WORKER_STALL_MS" => "1000")
+    _pid, dir, port = start("stall", BASE + 14, "RUSP_WORKER_STALL_MS" => "500")
     before = [running(dir, "worker.0"), running(dir, "worker.1")]
     t = Thread.new do
-      KeepAlive.new(port).get("/stall?ms=6000") # (no client retry: one stuck request)
+      KeepAlive.new(port).get("/stall?ms=300000") # (no client retry: one stuck request, spinning)
     rescue StandardError
       :reset
     end
-    wait_for(dir, "the stall noticed") { log(dir).match?(/worker (\d) \(pid \d+\) stalled: no loop pass for \ds \(RUSP_WORKER_STALL_MS=1000\); killed/) }
+    wait_for(dir, "the stall noticed", 90) { log(dir).match?(/worker (\d) \(pid \d+\) stalled: \d+ ms of CPU without a loop pass \(RUSP_WORKER_STALL_MS=500\); killed/) }
     n = log(dir)[/worker (\d) \(pid \d+\) stalled/, 1]
     wait_for(dir, "a fresh worker #{n}") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
     assert_equal :reset, t.value, "the stuck request's connection is cut"
-    assert_match(/worker #{n} \(pid \d+\) exited \(stalled: no loop pass for 1s or more, killed \(signal 9\)\); restarting/, log(dir))
+    assert_match(/worker #{n} \(pid \d+\) exited \(stalled: 500 ms of CPU without a loop pass, killed \(signal 9\)\); restarting/, log(dir))
     assert_equal 1, tree(dir)["worker.#{n}"][:restarts]
     5.times { assert_equal "200", get(port, "/pid").code }
   end
@@ -300,6 +301,41 @@ class SupervisionTest < Minitest::Test
     out, = Open3.capture2e(BIN, "supervisor", chdir: dir)
     assert_match(/Replacements, newest first/, out)
     by_pid.values.flatten.each(&:close)
+  end
+
+  def test_a_starved_worker_is_not_killed
+    _pid, dir, port = start("starved", BASE + 18, "RUSP_WORKER_STALL_MS" => "1000", "RUSP_ELASTIC" => "0")
+    c = KeepAlive.new(port)
+    victim = c.get("/pid")[1].to_i
+    slot = tree(dir).find { |_, v| v[:pid] == victim }[0]
+    Process.kill("STOP", victim) # no CPU at all for a while: starved, not stuck
+    sleep 4
+    Process.kill("CONT", victim)
+    assert_equal ["200", victim.to_s], c.get("/pid"), "the same worker serves again"
+    refute_match(/stalled: no loop pass/, log(dir))
+    assert_equal victim, running(dir, slot)
+    c.close
+  end
+
+  # A loaded machine: a CPU-heavy but legitimate request (a password hash,
+  # about half a second of CPU) takes far longer than the stall threshold
+  # on the clock, and is not killed.
+  def test_a_long_cpu_request_on_a_loaded_machine_is_not_killed
+    _pid, dir, port = start("cpuheavy", BASE + 19, "RUSP_WORKER_STALL_MS" => "1000")
+    burners = []
+    begin
+      (Etc.nprocessors * 3).times { burners << Process.spawn("yes", out: File::NULL) }
+      t0 = Time.now
+      r = KeepAlive.new(port).get("/hash?cost=13")
+      took = Time.now - t0
+      puts "\n  a cost-13 hash under #{burners.size} CPU burners: #{took.round(1)} s"
+      assert_equal "200", r[0]
+      assert r[1].start_with?("$2a$13$")
+      refute_match(/stalled/, log(dir))
+    ensure
+      burners.each { |b| Process.kill("KILL", b) rescue nil }
+      burners.each { |b| Process.wait(b) rescue nil }
+    end
   end
 
   def test_restart_policies
