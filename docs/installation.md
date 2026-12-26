@@ -43,9 +43,59 @@ https://github.com/AdamMusa/rusp/issues.
    rusp build    # writes bin/myapp
    ```
 
-Rusp runs on macOS and Linux and needs Ruby (for the `rusp` command) and a
+Rusp runs on macOS, Linux and Windows under WSL2 ([Windows](#windows)), and
+needs Ruby (for the `rusp` command) and a
 C compiler; when the compiler is missing, `rusp check --fix` prints the
 command that installs it. `rusp check` verifies the setup, and in an app
 that the app builds. Each app's `rusp.lock` pins the Spinel it is built
 with ([Pinning Spinel](tooling.md#pinning-spinel)); installing Spinel by
 hand is described in [Installing the CLI](tooling.md#installing-the-cli).
+
+## Windows
+
+Rusp 0.1.0.alpha1 runs on Windows under
+[WSL2](https://learn.microsoft.com/windows/wsl/install), the Windows
+Subsystem for Linux, with the Linux toolchain: inside WSL2 everything above
+works as it does on Linux, and CI checks it there on every change
+(`gem install`, `rusp check --fix`, `rusp new`, a scaffold, `rusp build`
+and the built app serving, in `.github/workflows/windows.yml`). Running on
+Windows itself, without WSL2, is not supported yet; the `rusp` command says
+so when it is started by a Windows Ruby (RubyInstaller, MSYS2), and
+[Native Windows](windows-native.md) is the plan for it.
+
+1. Install WSL2 with Ubuntu, once, in PowerShell (then restart if asked and
+   open "Ubuntu" from the Start menu, which asks for a user name and
+   password):
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+2. In Ubuntu, install Ruby and a C compiler, then Rusp. `--user-install`
+   puts the gem in your home directory, so `gem install` needs no `sudo`;
+   the second line puts its `rusp` command on your PATH:
+
+   ```sh
+   sudo apt update && sudo apt install -y ruby build-essential
+   echo 'export PATH="$(ruby -e "puts Gem.user_dir")/bin:$PATH"' >> ~/.bashrc && . ~/.bashrc
+   gem install --user-install rusp --pre
+   rusp check --fix
+   ```
+
+   (A Ruby from rbenv, mise or asdf works as well, without `--user-install`.)
+
+3. Then `rusp new`, `rusp server` and `rusp build` as above. The browser
+   on Windows opens the app at http://localhost:3000: WSL2 forwards
+   `localhost` to it.
+
+Keep your apps in the Linux filesystem (`~/code/myapp`, which Windows sees
+as `\\wsl$\Ubuntu-24.04\home\<you>\code\myapp`), not on a Windows drive
+under `/mnt/c`. Files on `/mnt/c` reach Linux through a network file
+system: they work, but every build reads thousands of files and `rusp
+server` checks your sources for changes several times a second, so both are
+much slower there. Edit them from Windows with VS Code's WSL extension
+(`code .` in the app's directory) or any editor that opens `\\wsl$` paths.
+Sources saved with Windows line ends (CRLF) build as they are.
+
+`rusp build` writes a Linux executable: run it under WSL2, or copy it to a
+Linux server. A Windows `.exe` needs the native port.

@@ -137,6 +137,11 @@ jobs:
           msystem: UCRT64
           update: false
           install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
+      - name: The rusp launcher on Windows' own Ruby points to WSL2
+        run: |
+          if ruby exe/rusp check --fix > launcher.out 2>&1; then cat launcher.out; exit 1; fi
+          cat launcher.out
+          grep -q "under WSL2" launcher.out
       - name: Spinel at the pin (make deps, make)
         id: spinel
         continue-on-error: true
@@ -229,6 +234,42 @@ jobs:
           grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
           tail -30 "$LOGS/cli.log"
           exit 1
+      # gcc stops at the first header it cannot find: each missing one gets
+      # an empty stand-in and the C is checked again, until what is left is
+      # every other error (undeclared names, types), for the whole program.
+      - name: "Census: every error in the C of hello and of the rusp command"
+        id: census
+        if: steps.spinel.outcome == 'success' && (steps.hello.outcome == 'failure' || steps.cli.outcome == 'failure')
+        continue-on-error: true
+        run: |
+          SP="$PWD/$W/spinel"
+          LOGS="$W/logs"
+          "$SP/bin/spinel" examples/hello/app.rb --print-build > "$LOGS/print-build.txt" 2>&1 || true
+          cat "$LOGS/print-build.txt"
+          flags="$(awk '$1 == "cflag" || $1 == "define" { printf "%s ", $2 }' "$LOGS/print-build.txt")"
+          [ -f cli/config.rb ] && "$SP/bin/spinel" cli/rusp.rb -c -o "$W/cli.c" --force > "$LOGS/cli-c.log" 2>&1 || true
+          for prog in hello cli; do
+            [ -f "$W/$prog.c" ] || continue
+            stubs="$W/stubs-$prog"
+            mkdir -p "$stubs"
+            : > "$LOGS/$prog-missing-headers.txt"
+            for i in $(seq 1 60); do
+              if gcc -fsyntax-only -fmax-errors=0 -w -I"$SP/lib/win32" -I"$stubs" -I"$SP/lib" -I"$SP/lib/regexp" -I"$SP/include" \
+                  -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $flags \
+                  "$W/$prog.c" > "$LOGS/$prog-errors.log" 2>&1; then
+                echo "$prog: the C compiles"; break
+              fi
+              h="$(sed -n 's/.*fatal error: \([^:]*\): No such file or directory.*/\1/p' "$LOGS/$prog-errors.log" | head -1)"
+              [ -n "$h" ] || break
+              echo "$h" >> "$LOGS/$prog-missing-headers.txt"
+              mkdir -p "$stubs/$(dirname "$h")"
+              : > "$stubs/$h"
+            done
+            echo "== $prog: missing headers"
+            cat "$LOGS/$prog-missing-headers.txt"
+            echo "== $prog: $(grep -c 'error:' "$LOGS/$prog-errors.log") errors; by message"
+            grep -oE "error: .*" "$LOGS/$prog-errors.log" | sort | uniq -c | sort -rn | head -80
+          done
       - name: Summary
         if: always()
         run: |
@@ -242,6 +283,7 @@ jobs:
             echo "| Rusp's hello compiled | ${{ steps.hello.outcome }} |"
             echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
             echo "| the rusp command | ${{ steps.cli.outcome }} |"
+            for f in "$W"/logs/*-missing-headers.txt; do [ -f "$f" ] && echo "missing headers ($(basename "$f")): $(tr '\n' ' ' < "$f")"; done
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -251,4 +293,5 @@ jobs:
           path: |
             _windows/logs
             _windows/hello.c
+            _windows/cli.c
           if-no-files-found: ignore

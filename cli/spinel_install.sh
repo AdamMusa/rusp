@@ -54,11 +54,11 @@ done
 command -v git >/dev/null || { echo "rusp: spinel:install needs git" >&2; exit 1; }
 command -v make >/dev/null || { echo "rusp: spinel:install needs make" >&2; exit 1; }
 mkdir -p "$ROOT"
-TMP="$ROOT/.build-$$"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+STAGE="$ROOT/.build-$$" # (not TMP: an exported TMP is where the compiler writes its own temporary files)
+trap 'rm -rf "$STAGE"' EXIT INT TERM
 echo "rusp: fetching Spinel $REV from $REPO" >&2
-git clone --quiet "$REPO" "$TMP"
-cd "$TMP"
+git clone --quiet "$REPO" "$STAGE"
+cd "$STAGE"
 git -c advice.detachedHead=false checkout --quiet "$REV"
 FULL="$(git rev-parse HEAD)"
 if [ -f "$REPO/Makefile" ]; then
@@ -76,15 +76,15 @@ fi
 echo "rusp: building Spinel $(echo "$FULL" | cut -c1-12) (make deps && make; several minutes, once)" >&2
 make deps >&2
 make >&2
-[ -x "$TMP/spinel" ] || { echo "rusp: the build finished without $TMP/spinel" >&2; exit 1; }
+[ -x "$STAGE/spinel" ] || { echo "rusp: the build finished without $STAGE/spinel" >&2; exit 1; }
 cd "$ROOT"
 if [ -x "$ROOT/$FULL/spinel" ]; then
   echo "$ROOT/$FULL/spinel" # another install finished first
   exit 0
 fi
-printf '%s\n' "$IDENTITY" > "$TMP/.rusp-repository"
+printf '%s\n' "$IDENTITY" > "$STAGE/.rusp-repository"
 rm -rf "$ROOT/$FULL"
-mv "$TMP" "$ROOT/$FULL"
+mv "$STAGE" "$ROOT/$FULL"
 if [ "$FLUX" = "fluxpinel" ]; then
   fluxpinel "$ROOT/$FULL" # in place: the interpreter is built where it runs
 fi

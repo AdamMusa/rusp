@@ -59,11 +59,11 @@ if [ -f "$LIB" ] && [ "$(cat "$LIB.stamp" 2>/dev/null)" = "$STAMP" ]; then
 fi
 mkdir -p "$OUT"
 echo "rusp: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> ${LIB#$ROOT/}" >&2
-TMP="$OUT/tmp.$$"
+PART="$OUT/tmp.$$" # (not TMP: an exported TMP is where the compiler writes its own temporary files)
 # shellcheck disable=SC2086
-$CC $FLAGS -c "$SRC" -o "$TMP.o"
-rm -f "$TMP.a"
-ar rcs "$TMP.a" "$TMP.o"
-rm -f "$TMP.o"
-mv -f "$TMP.a" "$LIB"
+$CC $FLAGS -c "$SRC" -o "$PART.o"
+rm -f "$PART.a"
+ar rcs "$PART.a" "$PART.o"
+rm -f "$PART.o"
+mv -f "$PART.a" "$LIB"
 printf '%s' "$STAMP" > "$LIB.stamp"

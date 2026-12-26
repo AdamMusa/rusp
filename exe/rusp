@@ -580,12 +580,24 @@ module RuspLauncher
     bin
   end
 
+  # A Ruby for Windows itself (RubyInstaller, MSYS2, Cygwin): Rusp runs
+  # there under WSL2, with the Linux toolchain (docs/installation.md).
+  def self.native_windows!
+    warn "rusp: Rusp #{version} runs on Windows under WSL2 (Windows Subsystem for Linux), not on Windows itself yet.\n\n" \
+         "  wsl --install -d Ubuntu-24.04        # in PowerShell, once; then open Ubuntu\n" \
+         "  sudo apt install ruby build-essential\n" \
+         "  gem install --user-install rusp --pre\n\n" \
+         "See https://github.com/AdamMusa/rusp/blob/main/docs/installation.md#windows"
+    exit(1)
+  end
+
   def self.main(argv)
     cmd = argv[0].to_s
     if ["--version", "-v", "version"].include?(cmd)
       say "Rusp #{version} (verified with Spinel #{pinned[0, 12]})"
       return
     end
+    native_windows! if Gem.win_platform? || RUBY_PLATFORM.include?("cygwin")
     spinel_install(argv) if cmd == "spinel:install" && installed_release?
     return upgrade(argv) if %w[upgrade update].include?(cmd)
     fix = %w[check doctor].include?(cmd) && argv.include?("--fix")
