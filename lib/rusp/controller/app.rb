@@ -268,7 +268,7 @@ module Rusp
         r.content_type = ""
         h = r.headers
         h["Access-Control-Allow-Origin"] = allow
-        h["Access-Control-Allow-Methods"] = "#{cors.methods}"
+        h["Access-Control-Allow-Methods"] = "#{cors.allowed_methods}"
         h["Access-Control-Allow-Headers"] = "#{cors.headers}"
         h["Access-Control-Max-Age"] = "#{cors.max_age}"
         h["Access-Control-Allow-Credentials"] = "true" if cors.credentials
