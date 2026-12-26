@@ -103,6 +103,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
 | `RUSP_DB_CHECKPOINT_MS` | `200` | SQLite WAL checkpoint interval in the master (`0`: left to each worker's COMMIT) |
 | `RUSP_WRITE_QUEUE` | | `1`: SQLite writers queue in arrival order |
+| `RUSP_QUERY_CACHE` | `1` | `0`: no query cache in controller actions (identical model SELECTs of one action are otherwise read once; any write empties it) |
 | `RUSP_WRITE_BATCH`, `RUSP_WRITE_BATCH_MAX` | , `64` | `1`: group commit of a loop's transactions; most per batch |
 
 [data-layer.md](data-layer.md)
