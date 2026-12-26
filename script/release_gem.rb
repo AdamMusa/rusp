@@ -4,14 +4,20 @@
 # Prepares a release of the rusp gem. It never publishes: it prints the
 # commands to run by hand (they need the RubyGems account and its MFA device).
 #
-#   ruby script/release_gem.rb [VERSION] [--test]
+#   ruby script/release_gem.rb [VERSION] [--toolchain FILE] [--test]
 #
 # VERSION  sets Rusp::VERSION in lib/rusp.rb (the gemspec and cli/build.sh
 #          read it there), dates the "## VERSION (unreleased)" heading of
 #          CHANGELOG.md, and commits both locally. Without it, the current
 #          version is built as it is.
+# --toolchain FILE
+#          the toolchain.json the gem ships (release CI merges the four
+#          platforms' into one); without it, the committed installer/toolchain.json
 # --test   then runs test/gem_install_feature_test.rb on the built gem
 #          (installs it in a scratch GEM_HOME; needs Spinel).
+#
+# Also builds the first-party gems of gems/ (rusp_*: the integrations an app
+# names in its Gemfile), at their own versions, into pkg/.
 #
 # The gem is built from committed files only (rusp.gemspec lists them with
 # git ls-files), so the working tree must have no changes to tracked files.
@@ -26,6 +32,12 @@ end
 
 args = ARGV.dup
 test = !args.delete("--test").nil?
+toolchain = ""
+if (i = args.index("--toolchain"))
+  toolchain = File.expand_path(args[i + 1].to_s)
+  args.slice!(i, 2)
+  abort "release_gem: #{toolchain}: no such file" unless File.file?(toolchain)
+end
 wanted = args.shift
 if !args.empty? || (wanted && !wanted.match?(/\A\d+\.\d+\.\d+(\.[0-9A-Za-z]+)*\z/))
   abort "usage: ruby script/release_gem.rb [VERSION] [--test]   (VERSION like 0.1.1 or 0.2.0.rc1)"
@@ -67,7 +79,8 @@ end
 # The gem is the launcher; what it installs is the release assets, which
 # installer/toolchain.json (shipped in the gem) must describe for this version.
 require "json"
-tc = File.exist?("installer/toolchain.json") ? JSON.parse(File.read("installer/toolchain.json")) : {}
+tc_file = toolchain.empty? ? "installer/toolchain.json" : toolchain
+tc = File.exist?(tc_file) ? JSON.parse(File.read(tc_file)) : {}
 missing = []
 missing << "it is for #{tc["version"].inspect}" unless tc["version"] == version
 missing << "no framework asset" unless tc.dig("assets", "framework")
@@ -85,9 +98,28 @@ puts "toolchain  #{version}: framework, rusp command for #{plats.join(", ")}, Sp
 Dir.mkdir("pkg") unless Dir.exist?("pkg")
 gem = "pkg/rusp-#{version}.gem"
 File.delete(gem) if File.exist?(gem)
-run!("gem", "build", "rusp.gemspec", "--output", gem)
+committed = File.read("installer/toolchain.json")
+begin
+  File.write("installer/toolchain.json", File.read(tc_file)) unless toolchain.empty? # the gem ships it
+  run!("gem", "build", "rusp.gemspec", "--output", gem)
+ensure
+  File.write("installer/toolchain.json", committed)
+end
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
+
+# the first-party gems (gems/rusp_*; rusp_hello is the example)
+gems = [gem]
+Dir.glob("gems/rusp_*/*.gemspec").sort.each do |spec|
+  dir = File.dirname(spec)
+  next if File.basename(dir) == "rusp_hello"
+  s = Gem::Specification.load(spec) or abort("release_gem: cannot load #{spec}")
+  out = File.expand_path("pkg/#{s.name}-#{s.version}.gem")
+  File.delete(out) if File.exist?(out)
+  Dir.chdir(dir) { run!("gem", "build", File.basename(spec), "--output", out) }
+  gems << "pkg/#{File.basename(out)}"
+  puts "built      pkg/#{File.basename(out)}"
+end
 
 if test
   run!("ruby", "test/gem_install_feature_test.rb", env: { "RUSP_GEM" => File.expand_path(gem) })
@@ -99,7 +131,7 @@ puts <<~TXT
   for your RubyGems MFA code or security key):
 
     gh release upload v#{version} pkg/rusp-framework-#{version}.tar.gz pkg/rusp-cli-#{version}-*.tar.gz pkg/spinel-*.tar.gz pkg/sqlite-*.tar.gz --clobber
-    gem push #{gem}
+#{gems.map { |g| "    gem push #{g}" }.join("\n")}
     git tag -a v#{version} -m "Rusp #{version}"
     git push origin master v#{version}
 TXT

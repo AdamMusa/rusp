@@ -427,39 +427,57 @@ SPINEL=/path/to/spinel test/run_all.sh
 compiled with `-D RUSP_PORTABLE=true` instead and reads them from the
 environment.
 
-### Releasing the gem
+### Releasing
 
-The assets first, on each platform's machine, from a Spinel checkout built
-at `SPINEL_VERSION` with Fluxpinel:
+A release is built by CI from a tag, `.github/workflows/release.yml`:
+
+1. **Bump and tag.** `ruby script/release_gem.rb 0.1.1` sets `Rusp::VERSION`
+   in `lib/rusp.rb`, dates the CHANGELOG entry and commits both; then
+   `git tag -a v0.1.1 -m "Rusp 0.1.1"` and push the tag (`git push origin
+   master v0.1.1`).
+2. **Assets, on four runners** (macOS arm64 and x86_64, Linux x86_64 and
+   arm64): each clones Spinel at the pin (`SPINEL_VERSION`: revision, then
+   repository), builds it and Fluxpinel, and runs
+   `script/release_toolchain.rb --no-framework` for its prebuilt command,
+   Spinel and SQLite.
+3. **The gems.** One job builds the framework tarball, merges the four
+   platforms' toolchain.json files into one with the release URLs
+   (`script/merge_toolchain.rb`; signed for `rusp upgrade` when the
+   `RUSP_RELEASE_SIGNING_KEY` secret holds an Ed25519 key) and builds the
+   gems with it inside: `script/release_gem.rb --toolchain pkg/toolchain.json`
+   (the launcher gem, a few tens of kilobytes, and the `rusp_*` gems of
+   `gems/`).
+4. **Install tests, on the four runners:** `script/install_test.sh` installs
+   the gem in a clean HOME and runs `rusp check --fix --from` the built
+   assets, `rusp new demo`, a scaffold, `rusp db:migrate`, `rusp build`
+   (which must compile no SQLite), and fetches `/` and `/posts` from the
+   binary.
+5. **A draft release** with every asset, gem and toolchain file is created
+   only when all four install tests pass. Then, by hand: check the draft,
+   `gem push pkg/rusp-0.1.1.gem` (and each `rusp_*` gem) with your own
+   RubyGems OTP, and publish the draft. The gem pushed is the one CI built:
+   its toolchain.json names the release's files and their sha256.
+
+The same on one machine, as a dry run (this platform's assets only):
 
 ```sh
-ruby script/release_toolchain.rb --spinel ~/spinel   # pkg/: framework, rusp-cli, spinel; installer/toolchain.json
+ruby script/release_toolchain.rb --spinel ~/spinel --out pkg --toolchain pkg/toolchain.json
+ruby script/release_gem.rb --toolchain pkg/toolchain.json
+sh script/install_test.sh pkg/rusp-0.1.1.gem pkg
 ```
 
-It keeps the other platforms' entries of `installer/toolchain.json`, so
-each machine adds its own; commit the file, then build the gem, which
-ships it. Both scripts print the `gh release` and `gem push` commands and
-publish nothing.
-
-```sh
-ruby script/release_gem.rb 0.1.1           # bump, commit, build pkg/rusp-0.1.1.gem
-ruby script/release_gem.rb 0.1.1 --test    # the same, then test/gem_install_feature_test.rb on that .gem
-ruby script/release_gem.rb                 # build the current version as it is
-```
-
-The version is `Rusp::VERSION` in `lib/rusp.rb` (the gemspec and
-`cli/build.sh` read it). The script needs a clean working tree, commits
-the bump locally, builds the gem and prints the `gem push` and `git push`
-commands; it never publishes. It refuses a gem whose
-`installer/toolchain.json` is not this version's or lacks the framework, a
-command or a Spinel. `test/gem_install_feature_test.rb` checks the whole
-path offline: it builds every asset for this machine into a scratch
-directory, the gem with that toolchain.json, installs it into a scratch
-`GEM_HOME` and HOME with no Spinel, runs `rusp check --fix` with
-`RUSP_TOOLCHAIN_URL=file://...`, then `rusp new`, a scaffold, `rusp
-build`, the binary serving `/` and `/posts`, and `rusp server`; a tampered
-asset is refused (and the command compiled instead), a platform with no
-assets falls back to building, and the gem must stay under 100 KB.
+`release_gem.rb` needs a clean working tree and a CHANGELOG entry for the
+version, refuses a toolchain.json that is not this version's or lacks the
+framework, a command, a Spinel or SQLite, and prints the `gem push`
+commands; nothing here publishes. `.github/workflows/ci.yml` runs the
+source rules, the unit tests and a fast subset of the feature tests on
+every push. `test/gem_install_feature_test.rb` checks the whole path
+offline: every asset for this machine built into a scratch directory, the
+gem with that toolchain.json installed in a scratch `GEM_HOME` and HOME
+with no Spinel, `rusp check --fix` with `RUSP_TOOLCHAIN_URL=file://...`,
+then `rusp new`, a scaffold, `rusp build`, the binary serving `/` and
+`/posts`, and `rusp server`; a tampered asset is refused, a platform with
+no assets falls back to building, and the gem must stay under 100 KB.
 
 ## The CLI
 

@@ -1,6 +1,7 @@
 <p align="center"><img src="site/public/favicon.svg" width="96" alt="Rusp"></p>
 
 <p align="center">
+<a href="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml"><img src="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
 <a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Gem Version"></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/AdamMusa/rusp" alt="License"></a>
 </p>

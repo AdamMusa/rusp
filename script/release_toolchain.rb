@@ -14,7 +14,8 @@
 #                   version's GitHub release)
 #   --toolchain F   the toolchain.json to merge into and rewrite (default
 #                   installer/toolchain.json, the one the gem ships)
-#   --no-spinel, --no-cli, --no-sqlite   leave that asset out (another machine builds it)
+#   --no-spinel, --no-cli, --no-sqlite, --no-framework
+#                   leave that asset out (another machine builds it)
 #   --sign KEY      an Ed25519 private key (PEM; keep it out of the repository):
 #                   its public key joins toolchain.json's "signing_keys", and
 #                   toolchain-<version>.json with its .sig are written for
@@ -53,7 +54,7 @@ args = ARGV.dup
 until args.empty?
   a = args.shift
   case a
-  when "--no-spinel", "--no-cli", "--no-sqlite" then opts[a.delete_prefix("--")] = true
+  when "--no-spinel", "--no-cli", "--no-sqlite", "--no-framework" then opts[a.delete_prefix("--")] = true
   when "--spinel", "--out", "--base-url", "--toolchain", "--sign" then opts[a.delete_prefix("--")] = args.shift.to_s
   else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-cli]"
   end
@@ -113,9 +114,11 @@ built = []
 # the framework (platform-independent): committed files only
 files = IO.popen(["git", "-C", ROOT, "ls-files", "-z", "--", "lib", "cli", "vendor/sqlite", "gems", "SPINEL_VERSION", "LICENSE", "CHANGELOG.md"], &:read).split("\0")
 files = files.select { |f| File.file?(File.join(ROOT, f)) || File.symlink?(File.join(ROOT, f)) }
-fw = tarball(File.join(OUT, "rusp-framework-#{VERSION}.tar.gz"), files.map { |f| [f, File.join(ROOT, f)] })
-built << ["framework", nil, record(fw)]
-puts "built      #{fw} (#{files.size} files)"
+unless opts["no-framework"]
+  fw = tarball(File.join(OUT, "rusp-framework-#{VERSION}.tar.gz"), files.map { |f| [f, File.join(ROOT, f)] })
+  built << ["framework", nil, record(fw)]
+  puts "built      #{fw} (#{files.size} files)"
+end
 
 # the rusp command, relocatable
 unless opts["no-cli"]
