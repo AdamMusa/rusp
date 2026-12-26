@@ -28,6 +28,43 @@ of the work most web applications share, such as:
 Every worker runs a non-blocking event loop, a supervisor replaces any worker
 that crashes, and the server keeps answering while you deploy.
 
+## Getting Started
+
+You need macOS or Linux, Ruby (to install the gem) and a C compiler
+(`xcode-select --install` on macOS, `build-essential` on Debian and Ubuntu).
+
+```sh
+gem install rusp
+rusp check --fix        # downloads and verifies Spinel and Rusp's toolchain, once
+rusp new myapp
+cd myapp
+rusp server             # or: rusp s -- http://localhost:3000, reloads on save
+```
+
+When you're ready to deploy:
+
+```sh
+rusp build              # writes bin/myapp: one executable, nothing else to install
+```
+
+Copy `bin/myapp` to a server and run it. `rusp check` tells you if anything in
+your setup or your app needs attention.
+
+## Rails developers, you're at home
+
+Your app has `app/models`, `app/controllers`, `app/views` and `config/routes.rb`.
+Models are ActiveRecord-style, with migrations, validations, associations and
+scopes; controllers have filters and strong parameters; views are ERB with
+partials and helpers. Every `rails` command has a `rusp` counterpart:
+`rusp generate scaffold`, `rusp db:migrate`, `rusp console`, `rusp routes`.
+So you already know most of Rusp.
+
+What's new to learn is short: a few rules that let Spinel compile your app
+(no runtime metaprogramming, gems that compile with Spinel), and what Rusp
+adds on top, such as one-binary deploys, the supervision tree, live
+components and presence. [Rusp and the Rails Guides](docs/rails-guides.md)
+lists exactly what differs, guide by guide.
+
 ## Learning Rusp
 
 Rusp follows Rails' conventions, so you learn the framework from the
