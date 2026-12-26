@@ -245,10 +245,11 @@ module Rusp
     # A statement has run (DB.execute, and the ORM's reads when watched):
     # a sql.query event when something listens. A subscriber that queries
     # (or enqueues) does not re-enter here.
+    #: (String, Integer) -> void
     def self.events_sql(sql, t0)
       return nil if $rusp_instrumenting || !$rusp_sql_events
       ev = Event.new("sql.query", { "sql" => sql.to_s })
-      ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
+      ev.duration_ms = ((Native.rusp_now_us - t0) / 1000.0).round(3)
       ev.payload["duration_ms"] = ev.duration_ms
       $rusp_instrumenting = true
       EVENTS.publish_safely(ev)

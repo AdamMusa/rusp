@@ -10,9 +10,10 @@ module Rusp
   # which report when $rusp_sql_watched is set) is timed here: DB.sql_ran's
   # hook, a no-op without telemetry.
   module DB
+    #: (String, Integer, Integer) -> void
     def self.telemetry_sql(sql, t0, rows)
       return nil unless $rusp_telemetry && !$rusp_tm_quiet
-      Telemetry.db_query(sql.to_s, ((Time.now.to_f - t0) * 1_000_000.0).to_i, rows)
+      Telemetry.db_query(sql.to_s, Native.rusp_now_us - t0, rows)
       nil
     end
   end
