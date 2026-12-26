@@ -121,12 +121,31 @@ module RuspCLI
     rel
   end
 
+  # Spinel's refusal lines: [file, line, message]; the file as Spinel names
+  # it, absolute or relative to the app ("" for an error that names none).
+  #: (String) -> Array[Array[String]]
+  def self.spinel_refusal_lines(out)
+    res = [["", "", ""]].first(0)
+    out.each_line do |raw|
+      l = raw.chomp
+      next unless l.start_with?("spinel: ")
+      next if l.include?(": warning: ") || l.match?(/\Aspinel: \d+ refusals?(, nothing written)?\z/)
+      m = l.match(/\Aspinel: ([^:\s][^:]*\.rb):(\d+)(?::\d+)?: (.*)\z/)
+      if m
+        res << [m[1].to_s, m[2].to_s, m[3].to_s]
+      elsif l.match?(/\Aspinel: (internal error|error)/)
+        res << ["", "", l.delete_prefix("spinel: ")]
+      end
+    end
+    res
+  end
+
   # Spinel's refusals, as `file:line: construct (why)` with a fix each:
   # [file, line, "construct (why)", fix].
   #: (String) -> Array[Array[String]]
   def self.refusal_rows(out)
     rows = [["", "", "", ""]].first(0)
-    gems_spinel_refusals(out).each do |r|
+    spinel_refusal_lines(out).each do |r|
       parts = refusal_parts(r[2].to_s)
       file = r[0].to_s.empty? ? "" : refusal_file(r[0].to_s)
       rows << [file, r[1].to_s, "#{parts[0]} (#{parts[1]})", refusal_fix(parts[0], parts[1])]
