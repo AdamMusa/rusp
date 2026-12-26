@@ -139,6 +139,9 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | Variable | Default | |
 |---|---|---|
 | `RUSP_CABLE_PING_MS` | `3000` | ping interval (`0` = off) |
+| `RUSP_CABLE_PING_BUDGET_MS` | `10` | most of a 100 ms tick a loop spends sending pings; what is left goes in the next ticks (the interval stretches under overload instead of starving handshakes) |
+| `RUSP_FANOUT_BURST` | `512` | sockets a loop writes a broadcast frame to per pass; the rest go 1 ms later (`0` = no limit). Simultaneous bursts to tens of thousands of sockets overran loopback's input queue (docs/performance-scale.md) |
+| `RUSP_IO_STATS` | unset | `1`: each loop logs once a second its shared writes, EAGAIN, ENOBUFS and retries (profiling) |
 | `RUSP_WS_BACKLOG_KB` | `4096` | bytes waiting on a loop's WebSockets past which a request that broadcasts is held until they drain (nothing is dropped) |
 | `RUSP_CABLE_REDIS_URL`, `RUSP_CABLE_REDIS_CONNECT_TIMEOUT` | , `0.25` | Redis for broadcasts across servers |
 | `RUSP_CABLE_ORIGIN` | per server | origin tag of a server's broadcasts in the database adapter |
