@@ -362,10 +362,12 @@ def measures(r)
     return out unless label
     k = { "room_show" => "a", "messages_page" => "b", "post_message" => "c", "fanout" => "d" }[r["route"]]
     unit = r["route"] == "fanout" ? "msgs/s" : "req/s"
-    add.("Campfire", "#{label}#{r["route"] == "fanout" ? "" : ", #{r["conc"]} clients"}: #{unit}", "7cf-#{k}1", true, unit, r["rps"]&.to_f)
-    add.("Campfire", "#{label}: p99", "7cf-#{k}2", false, "ms", r["p99_ms"])
+    c = r["conc"].to_i
+    at = r["route"] == "fanout" ? "" : ", #{c} clients"
+    add.("Campfire", "#{label}#{at}: #{unit}", format("7cf-%s%05d1", k, c), true, unit, r["rps"]&.to_f)
+    add.("Campfire", "#{label}#{at}: p99", format("7cf-%s%05d2", k, c), false, "ms", r["p99_ms"])
     if r["route"] == "post_message" && r["peak_rss_kib"]
-      add.("Memory", "Peak RSS under load (Campfire posting)", "5mem-k", false, "MB", r["peak_rss_kib"] / 1024.0)
+      add.("Memory", "Peak RSS under load (Campfire posting#{at})", format("5mem-k%05d", c), false, "MB", r["peak_rss_kib"] / 1024.0)
     end
   end
   out
