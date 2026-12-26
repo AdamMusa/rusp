@@ -15,6 +15,10 @@
 # revision that lacks it too. Prints the installed spinel's path on stdout.
 set -e
 unset SPINEL # Spinel's own Makefiles read SPINEL as their checkout
+# Spinel's build scripts read UTF-8 files: Ruby must not default to US-ASCII
+# when the locale is unset (a bare shell, CI)
+RUBYOPT="-Eutf-8 ${RUBYOPT:-}"
+export RUBYOPT
 REV="$1"
 ROOT="$2"
 REPO="${3:-https://github.com/matz/spinel}"
