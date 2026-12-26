@@ -24,7 +24,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 
 | Variable | Default | |
 |---|---|---|
-| `PORT`, `HOST` | `3000`, `127.0.0.1` | where to listen |
+| `PORT`, `HOST` | `3000`, `127.0.0.1` | where to listen; a port another program already listens on (on that address, or the wildcard `0.0.0.0` beside loopback either way round) stops the server at boot with "another server is already listening there" |
 | `RUSP_PORTS` | | extra listening ports or a range (`9000-9015`) |
 | `RUSP_WORKERS` | one per core | worker processes; `0` serves in one process with no supervisor |
 | `RUSP_MIN_WORKERS` | unset: every worker forked at boot | set: on-demand workers, this many kept running when idle and more forked as load grows ([performance-http.md](performance-http.md#the-default-worker-pool)) |

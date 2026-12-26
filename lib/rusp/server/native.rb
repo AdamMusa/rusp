@@ -17,6 +17,7 @@ module Rusp
       #include <arpa/inet.h>
       #include <unistd.h>
       #include <fcntl.h>
+      #include <poll.h>
       #include <errno.h>
       #include <stdint.h>
       #include <string.h>
@@ -33,9 +34,45 @@ module Rusp
       #include <sys/epoll.h>
       #endif
 
-      /* Listening socket: non-blocking, SO_REUSEADDR, optional SO_REUSEPORT.
-         Negative return codes name the failing step. */
+      /* 1 when a socket already listens where this one would take
+         connections. SO_REUSEADDR (kept: a restart rebinds over the last
+         run's TIME_WAIT connections) also lets a specific address and the
+         wildcard of one port bind side by side, each taking part of the
+         traffic: 127.0.0.1:P beside another program's 0.0.0.0:P (or a
+         dual-stack [::]:P), or 0.0.0.0:P beside its 127.0.0.1:P, which then
+         takes every loopback connection while this server never sees one.
+         A connect to the address finds such a listener (for the wildcard,
+         on loopback): on the same machine it is refused or accepted at
+         once (no answer within 200 ms: taken as free). The probe ends with
+         a reset, so it leaves no TIME_WAIT behind. */
+      static int rusp_port_taken(const char *host, long port) {
+        struct sockaddr_in a; memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
+        if (inet_pton(AF_INET, strcmp(host, "0.0.0.0") == 0 ? "127.0.0.1" : host, &a.sin_addr) != 1) return 0;
+        int fd = socket(AF_INET, SOCK_STREAM, 0), taken = 0;
+        if (fd < 0) return 0;
+        fcntl(fd, F_SETFL, O_NONBLOCK);
+        if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
+          taken = 1;
+        } else if (errno == EINPROGRESS) {
+          struct pollfd p = { fd, POLLOUT, 0 };
+          if (poll(&p, 1, 200) == 1) {
+            int err = 0; socklen_t len = sizeof err;
+            taken = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+          }
+        }
+        struct linger lg = { 1, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+        close(fd);
+        return taken;
+      }
+
+      /* Listening socket: non-blocking, SO_REUSEADDR (never SO_REUSEPORT:
+         a second server on a port this one holds fails to bind instead of
+         taking a share of its connections). Negative return codes name the
+         failing step; -5: another program already listens there. */
       long rusp_listen(const char *host, long port, long backlog) {
+        if (port > 0 && rusp_port_taken(host, port)) return -5;
         int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
         if (fd < 0) return -1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
