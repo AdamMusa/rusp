@@ -369,6 +369,23 @@ module Rusp
       Request.text(raw.byteslice(r >> 24, r & 0xFFFFFF).to_s.strip)
     end
 
+    # The request target and the header lines a WebSocket keeps once its
+    # handshake is done (CableConnection#rusp_connected): "target\n", then
+    # each header line but Upgrade, Connection and Sec-WebSocket-*, with
+    # its CRLF. Built in `buf` and copied out once (no Hash of headers).
+    #: (IO::Buffer) -> String?
+    def rusp_ws_head(buf)
+      return nil if Native::INTERPRETED
+      t = @target
+      tn = t.bytesize
+      return nil if tn + 1 > buf.size
+      buf.set_string(t, 0)
+      buf.set_value(:U8, tn, 10)
+      n = Native.rusp_head_keep(@raw, @head_off, @head_len, buf, tn + 1, buf.size)
+      return nil if n < 0
+      Request.text(buf.get_string(0, n))
+    end
+
     #: () -> String
     def content_type
       ct = @content_type

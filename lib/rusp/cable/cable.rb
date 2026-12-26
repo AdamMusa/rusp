@@ -212,40 +212,69 @@ module Rusp
     end
   end
 
-  # One WebSocket client: its subscriptions and identifiers. Kept small:
-  # the upgrade request is dropped once `connect` returns (a compact copy
-  # of its target and headers rebuilds one if a channel asks), the first
-  # subscription is held directly, and every table is allocated only when
-  # first used.
-  class CableConnection
-    # @rbs @sock: Rusp::Connection?
-    # @rbs @loop: Rusp::EventLoop?
-    # @rbs @request: Rusp::Request?
-    # @rbs @head: String?
-    # @rbs @sub: Rusp::Channel?
-    # @rbs @more_subs: Array[Rusp::Channel]?
-    # @rbs @identifiers: Hash[String, untyped]?
-    # @rbs @frag: String?
-    # @rbs @frag_op: Integer
-    # @rbs @cookies: Rusp::Cookies?
-    # @rbs @session: Rusp::Session?
-    # @rbs @closed: bool
+  # What a CableConnection holds only some of the time: more than one
+  # subscription, identifiers, a fragmented message, cookies and session.
+  # Allocated on first use, so an idle socket with one subscription does
+  # not carry six empty fields.
+  class CableConnectionExtra
+    attr_accessor :more_subs #: Array[Rusp::Channel]?
+    attr_accessor :identifiers #: Hash[String, untyped]?
+    attr_accessor :frag #: String?
+    attr_accessor :frag_op #: Integer
+    attr_accessor :cookies #: Rusp::Cookies?
+    attr_accessor :session #: Rusp::Session?
 
-    # Every field is set here, in one order, so the object is a plain
-    # struct (no per-field bookkeeping).
     def initialize
-      @sock = nil
-      @loop = nil
-      @request = nil
-      @head = nil
-      @sub = nil
       @more_subs = nil
       @identifiers = nil
       @frag = nil
       @frag_op = 0
       @cookies = nil
       @session = nil
+    end
+
+    # Nothing left in it (it can go). (Not `empty?`: an untyped call of
+    # that name elsewhere could bind to it.)
+    #: () -> bool
+    def rusp_unused?
+      @more_subs.nil? && @identifiers.nil? && @frag.nil? && @cookies.nil? && @session.nil?
+    end
+  end
+
+  # One WebSocket client: its subscriptions and identifiers. Kept small:
+  # the upgrade request is dropped once `connect` returns (a compact copy
+  # of its target and headers rebuilds one if a channel asks), the first
+  # subscription is held directly, and everything else lives in a
+  # CableConnectionExtra allocated only when first used.
+  class CableConnection
+    # @rbs @sock: Rusp::Connection?
+    # @rbs @loop: Rusp::EventLoop?
+    # @rbs @request: Rusp::Request?
+    # @rbs @head: String?
+    # @rbs @sub: Rusp::Channel?
+    # @rbs @x: Rusp::CableConnectionExtra?
+    # @rbs @closed: bool
+
+    # Every field is set here, in one order (words first, the flag last),
+    # so the object is a plain struct (no per-field bookkeeping).
+    def initialize
+      @sock = nil
+      @loop = nil
+      @request = nil
+      @head = nil
+      @sub = nil
+      @x = nil
       @closed = false
+    end
+
+    # The rarely used fields, allocated on first use.
+    #: () -> Rusp::CableConnectionExtra
+    def rusp_extra
+      x = @x
+      return x if x
+      x = CableConnectionExtra.new
+      @x = x
+      x
     end
 
     #: (Rusp::Connection, Rusp::Request, Rusp::EventLoop) -> void
@@ -260,10 +289,14 @@ module Rusp
     def rusp_connected
       r = @request
       return if r.nil?
-      @head = rusp_loop.cable_intern_head(CableConnection.compact_head(r))
+      l = rusp_loop
+      @head = l.cable_intern_head(r.rusp_ws_head(l.cable_head_buf) || CableConnection.compact_head(r))
       @request = nil
-      @cookies = nil
-      @session = nil
+      x = @x
+      return if x.nil?
+      x.cookies = nil
+      x.session = nil
+      @x = nil if x.rusp_unused?
     end
 
     #: (Rusp::Request) -> String
@@ -327,7 +360,8 @@ module Rusp
 
     #: () -> Array[Rusp::Channel]?
     def rusp_more_subs
-      @more_subs
+      x = @x
+      x.nil? ? nil : x.more_subs
     end
 
     #: (Rusp::Channel) -> void
@@ -336,9 +370,10 @@ module Rusp
         @sub = ch
         return
       end
-      more = @more_subs
+      x = rusp_extra
+      more = x.more_subs
       if more.nil?
-        @more_subs = [ch]
+        x.more_subs = [ch]
       else
         more << ch
       end
@@ -346,13 +381,13 @@ module Rusp
 
     #: (Rusp::Channel) -> void
     def rusp_remove_sub(ch)
-      more = @more_subs
+      more = rusp_more_subs
       if @sub.equal?(ch)
         @sub = more.nil? || more.empty? ? nil : more.shift
       elsif more
         more.delete(ch)
       end
-      @more_subs = nil if more && more.empty?
+      rusp_extra.more_subs = nil if more && more.empty?
     end
 
     # Every subscription, emptied out (the socket closed).
@@ -362,10 +397,10 @@ module Rusp
       list = [first]
       list.pop
       list << first if first
-      more = @more_subs
+      more = rusp_more_subs
       more.each { |ch| list << ch } if more
       @sub = nil
-      @more_subs = nil
+      rusp_extra.more_subs = nil if more
       list
     end
 
@@ -375,7 +410,7 @@ module Rusp
       first = @sub
       return nil if first.nil?
       return first if first.identifier == name
-      more = @more_subs
+      more = rusp_more_subs
       return nil if more.nil?
       i = 0
       while i < more.size
@@ -389,14 +424,31 @@ module Rusp
     #: () -> Integer
     def rusp_sub_count
       return 0 if @sub.nil?
-      more = @more_subs
+      more = rusp_more_subs
       more.nil? ? 1 : 1 + more.size
     end
 
-    def frag;           @frag;    end
-    def frag=(v);       @frag = v; end
-    def frag_op;        @frag_op; end
-    def frag_op=(v);    @frag_op = v; end
+    #: () -> String?
+    def frag
+      x = @x
+      x.nil? ? nil : x.frag
+    end
+
+    #: (String?) -> void
+    def frag=(v)
+      rusp_extra.frag = v
+    end
+
+    #: () -> Integer
+    def frag_op
+      x = @x
+      x.nil? ? 0 : x.frag_op
+    end
+
+    #: (Integer) -> void
+    def frag_op=(v)
+      rusp_extra.frag_op = v
+    end
 
     # Override in ApplicationConnection: authenticate, then set identifiers
     # (`self[:user_id] = user.id`) or call reject_unauthorized_connection.
@@ -411,16 +463,19 @@ module Rusp
     end
 
     def [](k)
-      t = @identifiers
+      x = @x
+      return nil if x.nil?
+      t = x.identifiers
       return nil if t.nil?
       t[k.to_s]
     end
 
     def []=(k, v)
-      t = @identifiers
+      x = rusp_extra
+      t = x.identifiers
       if t.nil?
         t = CableScanner.table
-        @identifiers = t
+        x.identifiers = t
       end
       t[k.to_s] = v
     end
@@ -430,18 +485,20 @@ module Rusp
     end
 
     def cookies
-      c = @cookies
+      x = rusp_extra
+      c = x.cookies
       return c if c
       c = Cookies.new(request, Response.new)
-      @cookies = c
+      x.cookies = c
       c
     end
 
     def session
-      s = @session
+      x = rusp_extra
+      s = x.session
       return s if s
       s = Session.new(cookies)
-      @session = s
+      x.session = s
       s
     end
   end
@@ -676,8 +733,10 @@ module Rusp
       end
     end
 
+    #: (String) -> String
     def self.accept_key(key)
-      Base64.strict_encode64(Digest::SHA1.digest(key + WS_GUID))
+      return Base64.strict_encode64(Digest::SHA1.digest(key + WS_GUID)) if key.bytesize > 256
+      Digest.rusp_ws_accept_bin(key, key.bytesize)
     end
 
     # The JSON envelope cable clients expect for a broadcast.
@@ -1338,6 +1397,62 @@ module Rusp
         return 1;
       }
 
+      /* A subscribe command, {"command":"subscribe","identifier":"..."}
+         (the two keys in either order, nothing else; ASCII): 1 with the
+         identifier's offset and length, still JSON-escaped, in tok[0..1]. */
+      long rusp_cable_scan_sub(const void *buf, long p, long e, void *tokp) {
+        const unsigned char *b = buf;
+        int64_t *tok = tokp;
+        long i = p;
+        int cmd = 0;
+        tok[0] = -1;
+        if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
+        if (!(i < e && b[i] == 123)) return 0;
+        i++;
+        for (;;) {
+          if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 34)) return 0;
+          long ks = ++i;
+          while (i < e && b[i] != 34) { if (b[i] == 92 || b[i] >= 128 || b[i] < 32) return 0; i++; }
+          if (!(i < e)) return 0;
+          long kn = i - ks;
+          i++;
+          if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 58)) return 0;
+          i++;
+          if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
+          if (!(i < e && b[i] == 34)) return 0;
+          long vs = ++i;
+          while (i < e) {
+            unsigned char c = b[i];
+            if (c == 34) break;
+            if (c >= 128 || c < 32) return 0;
+            if (c == 92) { i = rusp_cs_escape_end(b, i + 1, e); if (i < 0) return 0; }
+            else i++;
+          }
+          if (!(i < e)) return 0;
+          long vn = i - vs;
+          i++;
+          if (rusp_cs_same(b, ks, kn, "command", 7)) {
+            if (cmd || !rusp_cs_same(b, vs, vn, "subscribe", 9)) return 0;
+            cmd = 1;
+          } else if (rusp_cs_same(b, ks, kn, "identifier", 10)) {
+            if (tok[0] >= 0) return 0;
+            tok[0] = vs; tok[1] = vn;
+          } else {
+            return 0;
+          }
+          if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
+          if (!(i < e)) return 0;
+          unsigned char c = b[i];
+          i++;
+          if (c == 44) continue;
+          if (c != 125) return 0;
+          break;
+        }
+        return rusp_cs_ws(b, i, e) == e && cmd && tok[0] >= 0;
+      }
+
       /* Do bytes [off, off + n) of buf equal s? */
       /* A hub record's head "<stream bytes>:<payload bytes>" and a newline at s[off, len):
          -1 when it is not all there yet, -2 when it is malformed, else
@@ -1410,6 +1525,7 @@ module Rusp
     ffi_func :rusp_pipe2, [], :long
     ffi_func :rusp_hub_get_bin, [:long, :long, :long, :long], :binstr
     ffi_func :rusp_cable_scan, [:ptr, :long, :long, :ptr, :ptr], :long
+    ffi_func :rusp_cable_scan_sub, [:ptr, :long, :long, :ptr], :long
     ffi_func :rusp_buf_eq, [:ptr, :long, :str, :long], :long
     ffi_func :rusp_hub_head, [:str, :long, :long], :long
     ffi_func :rusp_ws_unmask, [:ptr, :long, :long, :long], :long
@@ -1491,6 +1607,18 @@ module Rusp
         return false # data["action"].to_s: the generic path
       end
       @data = h
+      true
+    end
+
+    # The envelope [p, e): a subscribe command (then id_off/id_len give
+    # its identifier as it appears in the envelope, still escaped)?
+    #: (IO::Buffer, Integer, Integer) -> bool
+    def subscribe?(b, p, e)
+      return false if Native::INTERPRETED
+      t = @tok
+      return false if CableNative.rusp_cable_scan_sub(b, p, e, t) != 1
+      @id_off = t.get_value(:s64, 0)
+      @id_len = t.get_value(:s64, 8)
       true
     end
 

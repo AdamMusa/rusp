@@ -231,8 +231,8 @@ class ApiTest < Minitest::Test
   def test_zz_rate_limit_is_global_across_workers
     # 10 logins per minute per IP: fresh connections land on different
     # worker processes, and the shared-memory counter still stops the 11th.
-    # The windows are fixed minutes (Time.now.to_i / 60, as Rails'
-    # rate_limit): a burst that straddles a boundary is two windows. So
+    # The windows are fixed minutes (Time.now.to_i / 60, as rate_limit
+    # counts them): a burst that straddles a boundary is two windows. So
     # start right after one, and count each answer in the window of its
     # Date header (the server's clock, same second as its count): on a
     # loaded machine the 14 requests may still take longer than a minute.

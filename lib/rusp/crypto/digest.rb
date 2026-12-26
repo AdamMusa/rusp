@@ -250,9 +250,34 @@ module Rusp
         sp_ffi_bin_len = (int)size;
         return rusp_digest_out;
       }
+
+      /* The WebSocket handshake's Sec-WebSocket-Accept for a key (RFC 6455
+         4.2.2): base64 of SHA-1(key + the protocol's GUID), 28 bytes. One
+         String for the caller instead of four. */
+      static char rusp_ws_acc[32];
+      const char *rusp_ws_accept_bin(const char *key, long klen) {
+        static const char g[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char m[256 + 36];
+        uint8_t d[64];
+        if (klen < 0 || klen > 256) { sp_ffi_bin_len = 0; return rusp_ws_acc; }
+        memcpy(m, key, (size_t)klen);
+        memcpy(m + klen, g, 36);
+        rusp_digest(1, m, klen + 36, d);
+        char *o = rusp_ws_acc;
+        for (int i = 0; i < 18; i += 3) {
+          uint32_t v = (uint32_t)d[i] << 16 | (uint32_t)d[i + 1] << 8 | d[i + 2];
+          *o++ = b64[v >> 18]; *o++ = b64[(v >> 12) & 63]; *o++ = b64[(v >> 6) & 63]; *o++ = b64[v & 63];
+        }
+        uint32_t v = (uint32_t)d[18] << 16 | (uint32_t)d[19] << 8;
+        *o++ = b64[v >> 18]; *o++ = b64[(v >> 12) & 63]; *o++ = b64[(v >> 6) & 63]; *o++ = '=';
+        sp_ffi_bin_len = 28;
+        return rusp_ws_acc;
+      }
     C
 
     ffi_func :rusp_digest_bin, [:long, :str, :long], :binstr
+    ffi_func :rusp_ws_accept_bin, [:str, :long], :binstr
     ffi_func :rusp_hmac_bin, [:long, :str, :long, :str, :long], :binstr
 
     # The raw digest of `data` under algorithm `alg` (see rusp_digest).
