@@ -371,6 +371,14 @@ class LspTest < Minitest::Test
     l, c = pos_of(t, ".nope")
     assert_equal [l, c, l, c + 5], range_of(d)
     refute find_diag(list, "rusp/missing-translation", "posts.index.title"), "the lazy key that exists"
+    # the quick fix creates the partial; the file event re-indexes the views
+    sidebar = File.join(APP, "app/views/posts/_sidebar.html.erb")
+    File.write(sidebar, "<aside></aside>\n")
+    client.notify("workspace/didChangeWatchedFiles", { "changes" => [{ "uri" => uri("app/views/posts/_sidebar.html.erb"), "type" => 1 }] })
+    client.wait_diagnostics(uri(rel)) { |x| !find_diag(x, "rusp/missing-partial") && find_diag(x, "rusp/unknown-helper") }
+    File.delete(sidebar)
+    client.notify("workspace/didChangeWatchedFiles", { "changes" => [{ "uri" => uri("app/views/posts/_sidebar.html.erb"), "type" => 3 }] })
+    client.wait_diagnostics(uri(rel)) { |x| find_diag(x, "rusp/missing-partial") }
     change(rel, File.read(File.join(APP, rel)), 2)
     client.wait_diagnostics(uri(rel)) { |x| x.empty? }
   end
