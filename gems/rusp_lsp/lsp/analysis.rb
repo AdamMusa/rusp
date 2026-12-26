@@ -21,6 +21,11 @@ module RuspLsp
       @spinel = spinel
       @rusp_home = rusp_home
       @shadow = File.join(root, "build/lsp", File.basename(root))
+      # the same folders by their real paths: Spinel names files as the
+      # build's require_relative lines do, from the real working directory
+      # (/private/var/... for /var/... on macOS)
+      @shadow_real = @shadow
+      @root_real = real(root)
       @diags = { "" => [Diag.new(0, 0, 0, 0, 0, "", "")] }
       @diags.delete("")
       @types = { "" => [TypeEntry.new(0, 0, 0, 0)] }
@@ -44,6 +49,13 @@ module RuspLsp
       @has_rsync = File.exist?("/usr/bin/rsync") || File.exist?("/bin/rsync") || File.exist?("/usr/local/bin/rsync")
       @generation = 0
       @last_ms = 0
+    end
+
+    #: (String) -> String
+    def real(path)
+      File.exist?(path) ? File.realpath(path) : path
+    rescue StandardError
+      path
     end
 
     #: () -> bool
@@ -180,6 +192,7 @@ module RuspLsp
       Dir.mkdir(File.join(@root, "build")) unless Dir.exist?(File.join(@root, "build"))
       Dir.mkdir(File.dirname(@shadow)) unless Dir.exist?(File.dirname(@shadow))
       Dir.mkdir(@shadow) unless Dir.exist?(@shadow)
+      @shadow_real = real(@shadow)
       log = log_file(step)
       case step
       when "copy"
@@ -264,8 +277,12 @@ module RuspLsp
     #: (String) -> String
     def app_file(path)
       p = path
-      p = p.delete_prefix(@shadow + "/") if p.start_with?(@shadow + "/")
-      p = p.delete_prefix(@root + "/") if p.start_with?(@root + "/")
+      [@shadow, @shadow_real, @root, @root_real].each do |pre|
+        if p.start_with?(pre + "/")
+          p = p.delete_prefix(pre + "/")
+          break
+        end
+      end
       return "" if p.start_with?("/")
       if p.start_with?("build/") && !p.start_with?("build/main.rb") && p != "build/views.rb"
         orig = "app/" + p.delete_prefix("build/")

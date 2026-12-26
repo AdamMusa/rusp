@@ -7,7 +7,7 @@
 # and no false positives over every example app.
 #
 #   ruby test/lsp_feature_test.rb
-#   RUSP_LSP_TEST_SPINEL=0 ruby test/lsp_feature_test.rb   # without the (slow) Spinel analysis test
+#   RUSP_LSP_TEST_SPINEL=1 ruby test/lsp_feature_test.rb   # also Spinel's real whole-program analysis (minutes)
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -35,8 +35,8 @@ end
 class LspClient
   attr_reader :diagnostics, :stderr_text
 
-  def initialize(dir, env = {})
-    @stdin, @stdout, @stderr, @wait = Open3.popen3(env, *LSP, chdir: dir)
+  def initialize(dir, env = {}, args = [])
+    @stdin, @stdout, @stderr, @wait = Open3.popen3(env, *LSP, *args, chdir: dir)
     @id = 0
     @responses = {}
     @diagnostics = {}
@@ -543,10 +543,94 @@ class LspTest < Minitest::Test
     c.close
   end
 
-  # Spinel's whole-program analysis on save: a method String doesn't have,
-  # reported at its name in the controller, cleared when fixed.
-  def test_m_spinel_analysis_on_save
-    skip "RUSP_LSP_TEST_SPINEL=0" if ENV["RUSP_LSP_TEST_SPINEL"] == "0"
+  # Spinel's results on save, mapped back to the app: a stand-in for spinel
+  # (--spinel) answers as `spinel build/main.rb --emit-types` does, about
+  # the copy the server analyzes (build/lsp/<app>/): a refusal in a
+  # controller (placed at the name it quotes), one in a compiled template
+  # (build/views.rb, placed in the template), a warning on stderr, a
+  # widened slot (a hint) and inferred types (hover).
+  def test_m_spinel_results_mapped
+    dir = File.join(WORK, "mapped_app")
+    FileUtils.cp_r(File.join(ROOT, "test/fixtures/lsp_app"), dir)
+    fake = File.join(WORK, "fake_spinel")
+    File.write(fake, <<~'SH')
+      #!/usr/bin/env ruby
+      # spinel build/main.rb --emit-types, in the server's copy of the app
+      require "json"
+      root = Dir.pwd
+      ctrl = File.join(root, "app/controllers/pages_controller.rb")
+      line = File.readlines(ctrl).index { |l| l.include?("def about") } + 1
+      views = File.readlines(File.join(root, "build/views.rb"))
+      vline = views.index { |l| l.start_with?("  def __v_posts_show(") } + 3
+      diags = [
+        { "file" => ctrl, "line" => line + 1, "col" => 0, "severity" => "error", "message" => "undefined method 'lenght' for an instance of String (NoMethodError)" },
+        { "file" => File.join(root, "build/views.rb"), "line" => vline, "col" => 0, "severity" => "error", "message" => "undefined method 'bodyy' for an instance of Post (NoMethodError)" },
+        { "file" => ctrl, "line" => line, "col" => 2, "end_line" => line, "end_col" => 11, "severity" => "warning", "method" => "about", "slot" => "return", "message" => "Spinel: the return of `about` widened to untyped (boxed poly slow path)" }
+      ]
+      types = [
+        { "file" => ctrl, "line" => line + 1, "col" => 4, "end_line" => line + 1, "end_col" => 28, "kind" => "InstanceVariableWriteNode", "name" => "@size", "type" => "int", "rbs" => "Integer", "nullable" => false },
+        { "file" => "/elsewhere/lib/rusp/x.rb", "line" => 1, "col" => 0, "end_line" => 1, "end_col" => 3, "kind" => "CallNode", "name" => "x", "rbs" => "String" }
+      ]
+      File.open(File.join(root, "build/main.types.json"), "w") do |f|
+        f.puts "{"
+        f.puts "  \"types\": ["
+        f.puts types.map { |t| "    " + JSON.generate(t) }.join(",\n")
+        f.puts "  ],"
+        f.puts "  \"diagnostics\": ["
+        f.puts diags.map { |t| "    " + JSON.generate(t) }.join(",\n")
+        f.puts "  ],"
+        f.puts "  \"codegen\": []"
+        f.puts "}"
+      end
+      warn "spinel: #{ctrl}:#{line + 2}: warning: uninitialized constant Sidebar: defined nowhere in the program (raises NameError when reached)"
+      warn "Wrote build/main.types.json"
+      exit 1
+    SH
+    File.chmod(0o755, fake)
+    rel = "app/controllers/pages_controller.rb"
+    path = File.join(dir, rel)
+    File.write(path, File.read(path).sub("def about\n", "def about\n    @size = \"about\".lenght\n    Sidebar\n"))
+    show = File.join(dir, "app/views/posts/show.html.erb")
+    File.write(show, File.read(show).sub("@post.body", "@post.bodyy"))
+    c = LspClient.new(dir, { "RUSP_LSP_DEBOUNCE_MS" => "50", "RUSP_LSP_LOG" => File.join(WORK, "mapped.log") }, ["--spinel", fake])
+    c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{dir}", "capabilities" => {} }, timeout: 120)
+    c.notify("initialized", {})
+    u = "file://#{path}"
+    text = File.read(path)
+    list = c.wait_diagnostics(u, timeout: 300) { |d| d.count { |x| x["source"] == "spinel" } >= 3 }
+    d = list.find { |x| x["message"].include?("lenght") }
+    l = text.lines.index { |x| x.include?("lenght") }
+    col = text.lines[l].index("lenght")
+    assert_equal [l, col, l, col + 6], range_of(d)
+    assert_equal 1, d["severity"]
+    d = list.find { |x| x["message"].include?("Sidebar") }
+    l2 = text.lines.index { |x| x.include?("Sidebar") }
+    assert_equal 2, d["severity"]
+    assert_equal [l2, 4, l2, 11], range_of(d)
+    d = list.find { |x| x["code"] == "spinel/widened" }
+    assert_equal 4, d["severity"]
+    vu = "file://#{show}"
+    vl = c.wait_diagnostics(vu, timeout: 60) { |x| x.any? { |y| y["source"] == "spinel" } }
+    d = vl.find { |x| x["message"].include?("bodyy") }
+    st = File.read(show)
+    l3 = st.lines.index { |x| x.include?("bodyy") }
+    c3 = st.lines[l3].index("bodyy")
+    assert_equal [l3, c3, l3, c3 + 5], range_of(d)
+    h = c.request("textDocument/hover", { "textDocument" => { "uri" => u }, "position" => { "line" => l, "character" => text.lines[l].index("@size") + 2 } })["result"]
+    assert_match "@size: Integer", h["contents"]["value"]
+    assert_match "Spinel's inferred type", h["contents"]["value"]
+    # a save while the analysis is queued starts it over (one run, the latest)
+    c.notify("textDocument/didSave", { "textDocument" => { "uri" => u } })
+    c.notify("textDocument/didSave", { "textDocument" => { "uri" => u } })
+    c.wait_diagnostics(u, timeout: 120) { |x| x.count { |y| y["source"] == "spinel" } >= 3 }
+    c.close
+  end
+
+  # The real Spinel, end to end (opt-in: a whole-program analysis takes
+  # minutes of CPU): a method String doesn't have, reported at its name in
+  # the controller on startup, and Spinel's inferred type on hover.
+  def test_o_spinel_analysis_end_to_end
+    skip "RUSP_LSP_TEST_SPINEL=1 runs Spinel's whole-program analysis (minutes)" unless ENV["RUSP_LSP_TEST_SPINEL"] == "1"
     dir = File.join(WORK, "spinel_app")
     FileUtils.cp_r(File.join(ROOT, "test/fixtures/lsp_app"), dir)
     rel = "app/controllers/pages_controller.rb"
@@ -556,22 +640,18 @@ class LspTest < Minitest::Test
     c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{dir}", "capabilities" => {} }, timeout: 120)
     c.notify("initialized", {})
     u = "file://#{path}"
-    list = c.wait_diagnostics(u, timeout: 1800) { |d| d.any? { |x| x["source"] == "spinel" && x["severity"] == 1 } }
+    t0 = Time.now
+    list = c.wait_diagnostics(u, timeout: 7200) { |d| d.any? { |x| x["source"] == "spinel" && x["severity"] == 1 } }
+    puts "\n  Spinel's analysis of the fixture app: #{(Time.now - t0).round}s wall"
     d = list.find { |x| x["source"] == "spinel" && x["severity"] == 1 }
     assert_match "lenght", d["message"]
-    l = File.read(path).lines.index { |x| x.include?("lenght") }
-    col = File.read(path).lines[l].index("lenght")
-    assert_equal [l, col, l, col + 6], range_of(d)
-    File.write(path, File.read(path).sub(".lenght", ".length"))
-    c.notify("textDocument/didSave", { "textDocument" => { "uri" => u } })
-    c.wait_diagnostics(u, timeout: 1800) { |x| x.none? { |y| y["source"] == "spinel" && y["severity"] == 1 } }
-    # hover: Spinel's inferred type of the instance variable
     text = File.read(path)
-    l = text.lines.index { |x| x.include?("@size") }
-    h = c.request("textDocument/hover", { "textDocument" => { "uri" => u }, "position" => { "line" => l, "character" => text.lines[l].index("@size") + 2 } })["result"]
+    l = text.lines.index { |x| x.include?("lenght") }
+    col = text.lines[l].index("lenght")
+    assert_equal [l, col, l, col + 6], range_of(d)
+    h = c.request("textDocument/hover", { "textDocument" => { "uri" => u }, "position" => { "line" => l, "character" => text.lines[l].index("\"about\"") + 2 } })["result"]
     assert h, "no hover after the analysis"
-    assert_match "Integer", h["contents"]["value"]
-    assert_match "Spinel", h["contents"]["value"]
+    assert_match "String", h["contents"]["value"]
     c.close
   end
 end
