@@ -26,7 +26,7 @@ module Rusp
       return self if deleted?
       col = soft_delete_column
       ok = false
-      stamp = Record.now
+      stamp = Record.now_for(self.class.table_info, col)
       DB.transaction do
         ok = rusp_callback_chain("destroy", "destroy") do
           DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(col) + " = ? WHERE id = ?", [stamp, id])

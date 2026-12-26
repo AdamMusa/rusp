@@ -300,7 +300,7 @@ run.
 |---|---|---|
 | a worker (segfault, abort, OOM kill) | that worker's connections only: its in-flight requests, its keep-alive connections, its WebSockets (at most `RUSP_WORKER_SOCKETS`, 16,384 by default, per worker); presence entries it owned are dropped | the other workers keep their connections and take over accepting at once (the listening socket is shared and the kernel keeps queueing); connections being passed to the dead worker wait in its inbox for its successor; the tree restarts it after its backoff |
 | an error that escapes a worker's event loop, or `Rusp.crash!` | that worker's connections | let it crash: the worker logs the error with its backtrace and exits (status 70); the tree forks a fresh worker from the master, whose state is pristine because the master never serves (`RUSP_LOOP_RESTART=1` restarts the loop in place instead, for setups that cannot afford a fork) |
-| a worker whose loop stops turning (a request stuck in a long computation or a blocking call) | that worker's connections | every worker stores a heartbeat on the supervision board at each housekeeping tick of its loop (every 100 ms); one older than `RUSP_WORKER_STALL_MS` (default 10 s; it must exceed the longest request the app runs in its loop; 0: off) is killed with SIGKILL and replaced, the stall logged and counted as a crash |
+| a worker whose loop stops turning (a request stuck in a long computation or a blocking call) | that worker's connections | every worker stores a heartbeat on the supervision board at each housekeeping tick of its loop (every 100 ms); one older than `RUSP_WORKER_STALL_MS` (default 10 s; 0: off) is killed with SIGKILL and replaced, the stall logged and counted as a crash -- counted in CPU time: once a worker misses its heartbeat, its CPU time is noted, and it is killed when it has run `RUSP_WORKER_STALL_MS` on a CPU without a loop pass (a loop that spins). A worker that waits for a CPU (on a loaded machine a password hash that needs a second of CPU can take far longer on the clock), is stopped, or sits in a blocking call is left alone: starved is not stuck |
 | an exception that escapes one connection's handling | that connection (closed) | the loop carries on; it counts in the worker's error budget |
 | a worker past `RUSP_WORKER_MAX_MB` (off by default) | nothing: it stops accepting and finishes its in-flight requests | a fresh worker replaces it at once (not counted as a crash) |
 | a worker that keeps failing (more than `RUSP_WORKER_ERROR_BUDGET` errors -- requests' 500s, escaped exceptions -- within `RUSP_WORKER_ERROR_WINDOW_S`; defaults 50 in 10 s) | nothing: it is assumed poisoned and retires gracefully (stops accepting, finishes its in-flight requests) | a fresh worker replaces it at once; a retirement is not counted as a crash (the group's restart intensity still escalates crash loops) |
@@ -378,7 +378,7 @@ events, with handlers running in the master:
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file for `bin/<app> supervisor` (`""`: none) |
 | `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | 50, 10 | errors a worker may log within the window before it is retired and replaced (0: off) |
 | `RUSP_WORKER_MAX_MB` | 0 (none) | a hard memory cap: a worker whose footprint passes it, busy or not, finishes its in-flight requests and is replaced (recycling covers idle workers that grew; docs/performance-memory.md) |
-| `RUSP_WORKER_STALL_MS` | 10000 | a worker whose loop has not ticked for this long is killed and replaced (0: off) |
+| `RUSP_WORKER_STALL_MS` | 10000 | a worker that runs this long on a CPU without a loop pass is killed and replaced (0: off) |
 | `RUSP_LOOP_RESTART=1` | (off) | restart a crashed event loop inside its worker instead of replacing the worker |
 | `RUSP_CHECKPOINTER=process` | (in the master) | run the WAL checkpointer in a child of its own |
 | `Rusp.supervision_group name, strategy:, max_restarts:, within:, cooldown:, parent:` | | per group; `parent:` nests it |
@@ -403,6 +403,19 @@ the master by default, so the tree adds no process and no memory unless you
 declare children. `test/supervision_feature_test.rb` kills children with
 SIGKILL and SIGSEGV and checks the policies, strategies, intensity, the 503,
 heartbeats, the shutdown order and timeouts.
+
+### Binary size
+
+`rusp build` compiles the parts of the tree an app opts into -- its own
+children, groups and nested groups, boot steps, dynamic children, unique
+tasks (`lib/rusp/server/supervision_tree.rb`) -- only when a file the
+program loads names `Rusp.supervise`, `supervision_group`, `boot_step`,
+`unique_task` or `Rusp.supervisor` (otherwise it passes
+`-D RUSP_SUPERVISION_TREE=false`; `RUSP_SUPERVISION_TREE=1` forces them
+in). Every app keeps the fixed groups with all their defaults. The
+published state and `bin/<app> supervisor`'s table are built in C, and so
+are the tree's log lines, which the generated code would make far larger.
+A hello app is 2,625,176 bytes against 2,410,120 before the tree.
 
 ## Limits
 

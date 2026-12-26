@@ -54,6 +54,17 @@ class String
   def presence; strip.empty? ? nil : self; end
   # "  a   b " -> "a b"
   def squish; strip.gsub(/\s+/, " "); end
+
+  # A datetime as text (records hold "YYYY-MM-DD HH:MM:SS[.ffffff]"):
+  # created_at.to_fs(:db) / to_fs -> "2026-12-26 03:56:25";
+  # to_fs(:iso8601) -> "2026-12-26T03:56:25Z". Other text is returned as it is.
+  def to_fs(format = :default)
+    return self unless bytesize >= 19 && getbyte(4) == 45 && getbyte(13) == 58
+    f = format.to_s
+    return byteslice(0, 10).to_s + "T" + byteslice(11, 8).to_s + "Z" if f == "iso8601"
+    byteslice(0, 19).to_s
+  end
+  alias to_formatted_s to_fs
 end
 
 class Symbol

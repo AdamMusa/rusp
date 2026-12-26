@@ -22,11 +22,14 @@ require_relative "../security/rate_limit" # the shared counters (set-associative
 
 module Rusp
   class CorsConfig
-    attr_reader :origins, :methods, :headers, :credentials, :max_age, :expose
+    # (allowed_methods, not methods: a call of `methods` on a receiver whose
+    # class inference cannot pin down compiles to Object#methods, a table of
+    # every class's method names, ~220 KB in a hello app)
+    attr_reader :origins, :allowed_methods, :headers, :credentials, :max_age, :expose
 
     def initialize(origins, methods, headers, credentials, max_age, expose)
       @origins = origins
-      @methods = methods
+      @allowed_methods = methods
       @headers = headers
       @credentials = credentials
       @max_age = max_age

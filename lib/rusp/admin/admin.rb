@@ -360,7 +360,7 @@ module Rusp
       return unless CONFIG.audit
       DB.execute("INSERT INTO rusp_admin_audit (user_id, user_label, action, resource, record_id, record_label, changes, ip, created_at) " \
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 [user_id, user_label, action, resource, record_id, record_label[0, 200].to_s, changes, ip, Record.now])
+                 [user_id, user_label, action, resource, record_id, record_label[0, 200].to_s, changes, ip, Record.now(false)])
     rescue => e
       Rusp.log_error(e, "admin audit")
     end

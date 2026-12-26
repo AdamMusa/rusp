@@ -1372,14 +1372,24 @@ module RuspCLI
 
   BLOB_MIN = 512
 
-  # The files config/app.rb embeds for the app to read, as [name, path]:
+  # The files the app's settings embed for it to read, as [name, path]:
   #   Rusp.embed_files "docs", "../docs/*.md", "../README.md"
-  # (one call per line, String literals: the group, then glob patterns
-  # relative to the app; each file is named "<group>/<file name>").
+  # in config/application.rb (after the Application class), an initializer
+  # or the older config/app.rb (one call per line, String literals: the
+  # group, then glob patterns relative to the app; each file is named
+  # "<group>/<file name>").
   def self.embed_entries
     out = [["", ""]].first(0)
-    return out unless File.exist?("config/app.rb")
-    File.read("config/app.rb").each_line do |line|
+    files = (["config/application.rb", "config/app.rb"] + Dir.glob("config/initializers/*.rb").sort).select { |f| File.exist?(f) }
+    files.each do |cf|
+      embed_entries_of(cf, out)
+    end
+    out
+  end
+
+  #: (String, Array[Array[String]]) -> void
+  def self.embed_entries_of(cf, out)
+    File.read(cf).each_line do |line|
       next if line.lstrip.start_with?("#")
       m = line.match(/\bRusp\.embed_files[\s(]+(.*)/)
       next unless m
@@ -1395,7 +1405,7 @@ module RuspCLI
         end
       end
     end
-    out
+    nil
   end
 
   # The C (an `.incbin` per file, read by the assembler at compile time) and
@@ -2214,7 +2224,7 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
 
   def self.gen_uses_core_ext?
     (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
@@ -2927,7 +2937,9 @@ module RuspCLI
             out << "  def #{n}; read_attribute(#{n.dump}); end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_attribute(#{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
           elsif !enum_attrs.include?(n)
-            out << "  def #{n}; @rusp_v#{slot}; end\n" unless own.include?(n)
+            # a datetime reads to the second (the stored fraction stays for cache_version and JSON)
+            rd = type == "datetime" || type == "timestamp" ? "Rusp::Record.display_time(@rusp_v#{slot})" : "@rusp_v#{slot}"
+            out << "  def #{n}; #{rd}; end\n" unless own.include?(n)
             out << "  def #{n}=(v); write_slot(#{slot}, #{n.dump}, v); end\n" unless own.include?(n + "=") || type == "virtual"
           end
           if type == "boolean"
@@ -5088,6 +5100,12 @@ module RuspCLI
     argv << "-D" << "RUSP_INERTIA=true" if inertia_used?
     argv << "-D" << "RUSP_SPA=true" if spa_used?(src)
     argv << "-D" << "RUSP_ERROR_PAGES=true" if !Dir.glob("public/{400,404,422,500}.html").empty? || ENV["RUSP_ERROR_PAGES"] == "1"
+
+    # An app that declares nothing of the supervision tree (its own
+    # children, groups, boot steps, dynamic children, unique tasks) keeps
+    # the fixed groups and their defaults without the code for those
+    # (lib/rusp/server/supervision_tree.rb, ~150 KB of a hello app).
+    argv << "-D" << "RUSP_SUPERVISION_TREE=false" unless supervision_tree_used?(src)
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
@@ -5115,6 +5133,28 @@ module RuspCLI
         code = line.lstrip
         next if code.start_with?("#") || code.start_with?("def ")
         return true if code.match?(/\Acable(\s|\(|\z)/) || line.match?(/[{;]\s*cable[\s(]/) || line.match?(/\.cable\s*\(?\s*["']/)
+      end
+    end
+    false
+  end
+
+  # Does any file the program loads (the app's, an integration's) declare
+  # part of the supervision tree? The framework's own files (but for its
+  # integrations) are left out, and comment lines. When in doubt: yes. RUSP_SUPERVISION_TREE=1 forces it in.
+  SUPERVISION_TREE_CALL = /\bRusp\.(supervise|supervision_group|boot_step|unique_task|supervisor)\b|\bRusp::(SupervisedChild|ChildRef|SupervisorClient)\b/
+
+  def self.supervision_tree_used?(src)
+    return true if ENV["RUSP_SUPERVISION_TREE"] == "1"
+    files = program_files(src)
+    return true if files.empty?
+    lib = File.join(RUSP_HOME, "lib") + "/"
+    integrations = File.join(lib, "rusp/integrations") + "/"
+    files.each do |f|
+      next if f.start_with?(lib) && !f.start_with?(integrations) # (the framework names the tree in its own messages)
+      return true unless File.file?(f)
+      File.read(f).split("\n").each do |line|
+        next if line.lstrip.start_with?("#")
+        return true if line.match?(SUPERVISION_TREE_CALL)
       end
     end
     false

@@ -1,4 +1,4 @@
-<p align="center"><img src="site/public/favicon.svg" width="96" alt="Rusp"></p>
+<p align="center"><img src="site/public/icon.svg" width="96" alt="Rusp"></p>
 
 <p align="center">
 <a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/dt/rusp" alt="Total Downloads"></a>

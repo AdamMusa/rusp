@@ -1,4 +1,5 @@
-build/
-bin/
-tmp/
-db/*.sqlite3*
+/build/
+/tmp/
+# bin/ holds the app's commands (rusp, dev, setup); the built binary is bin/site
+!/bin/
+/bin/site
