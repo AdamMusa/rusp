@@ -5518,8 +5518,12 @@ module RuspCLI
     say "  warn  #{label}: #{detail}"
   end
 
+  # Whether a server could listen on `port` at HOST (default 127.0.0.1):
+  # rusp_listen also refuses a port another program (another Rusp server
+  # among them) already listens on, wildcard or loopback.
   def self.port_free?(port)
-    fd = Rusp::Native.rusp_listen("127.0.0.1", port, 1)
+    host = ENV["HOST"].to_s
+    fd = Rusp::Native.rusp_listen(host.empty? ? "127.0.0.1" : host, port, 1)
     return false if fd < 0
     Rusp::Native.rusp_close(fd)
     true
