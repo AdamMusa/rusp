@@ -287,9 +287,11 @@ module Rusp
     end
   end
 
-  ASSOCIATIONS = []
+  ASSOCIATIONS = [Association.new("", "", "", "", "")]
+  ASSOCIATIONS.clear
   ASSOC_INDEX = {}
-  ASSOC_LISTS = {}
+  ASSOC_LISTS = { "" => [Association.allocate] }
+  ASSOC_LISTS.clear
   # The Association behind each generated singular reader, found on its
   # first call (`rusp build` numbers the readers).
   ASSOC_SLOTS = [Association.new("", "", "", "", "")]

@@ -52,9 +52,10 @@ module Rusp
 
   CALLBACKS = [RecordCallback.new("", "", "", false)]
   CALLBACKS.clear
-  CALLBACK_CACHE = {}
   NO_CALLBACKS = [RecordCallback.new("", "", "", false)]
   NO_CALLBACKS.clear
+  CALLBACK_CACHE = { "" => NO_CALLBACKS }
+  CALLBACK_CACHE.clear
   # model name -> it has no callbacks (Record.no_callbacks?)
   NO_CALLBACK_MODELS = { "" => true }
   NO_CALLBACK_MODELS.delete("")

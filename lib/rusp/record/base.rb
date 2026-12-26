@@ -1429,13 +1429,21 @@ module Rusp
   # table name -> its quoted form (Record.quoted_table)
   QUOTED_TABLES = { "" => "" }
   QUOTED_TABLES.clear
-  TABLE_NAMES = {}
-  TABLE_INFO = {}
-  ENUMS = []
-  SCOPE_NAMES = []
-  SCOPE_STACK = []
-  PER_PAGE = {}
-  CHAINS = {}
+  # (The tables below start with one typed entry, then empty: Spinel
+  # types a constant from its value, and an empty literal would leave its
+  # keys and values untyped, and every read of them boxed.)
+  TABLE_NAMES = { "" => "" }
+  TABLE_NAMES.clear
+  TABLE_INFO = { "" => TableInfo.allocate }
+  TABLE_INFO.clear
+  ENUMS = [EnumDef.allocate]
+  ENUMS.clear
+  SCOPE_NAMES = [""]
+  SCOPE_NAMES.clear
+  PER_PAGE = { "" => 0 }
+  PER_PAGE.clear
+  CHAINS = { "" => [""] }
+  CHAINS.clear
   MODEL_CLASSES = {}
   NO_COLUMNS = [""]
   NO_COLUMNS.clear
@@ -1692,6 +1700,7 @@ module Rusp
       e
     end
 
+    #: (untyped, untyped) -> Rusp::EnumDef?
     def self.enum_for(klass, attr)
       return nil if ENUMS.empty?
       chain = Record.chain(klass)
@@ -1771,6 +1780,7 @@ module Rusp
     end
 
     # A fresh relation with the default scope applied (no scoping block).
+    #: (singleton(Rusp::Record)) -> Rusp::Relation
     def self.scoped_relation(klass)
       info = klass.table_info
       r = info.type_slot < 0 ? Relation.new(klass) : Record.base_relation(klass)
@@ -2055,6 +2065,7 @@ module Rusp
 
     # Relation.new, plus the type condition of an STI subclass
     # (Car.all: WHERE type IN ('Car', 'SportsCar')).
+    #: (singleton(Rusp::Record)) -> Rusp::Relation
     def self.base_relation(klass)
       r = Relation.new(klass)
       return r if klass.table_info.type_slot < 0 || klass.base_class.name.to_s == klass.name.to_s
@@ -2071,6 +2082,7 @@ module Rusp
     end
 
     # The class a row's type column names (a descendant of `klass`), or klass.
+    #: (singleton(Rusp::Record), String?) -> singleton(Rusp::Record)
     def self.sti_class(klass, t)
       return klass if t.nil? || t.empty? || t == klass.name.to_s
       k = MODEL_CLASSES[t]
@@ -2214,9 +2226,25 @@ module Rusp
     def self.update_counters(id, counters = nil, touch: nil, **kw)
       h = { "" => 0 }
       h.clear
-      counters.each { |k, v| h[k.to_s] = v.to_i } unless counters.nil?
-      kw.each { |k, v| h[k.to_s] = v.to_i }
+      counters.each { |k, v| h[k.to_s] = Record.counter_by(v) } unless counters.nil?
+      kw.each { |k, v| h[k.to_s] = Record.counter_by(v) }
       Record.apply_counters(self, id, h, touch)
+    end
+
+    # { column => step }, its types fixed whatever callers pass for the
+    # step (an Integer, a String, nil): a Hash literal of an untyped value
+    # would take whatever type the whole program gives that value.
+    #: (String, untyped) -> Hash[String, Integer]
+    def self.counter_step(n, by)
+      h = { "" => 0 }
+      h.clear
+      h[n] = Record.counter_by(by)
+      h
+    end
+
+    #: (untyped) -> Integer
+    def self.counter_by(by)
+      by.to_i
     end
 
     #: (untyped, untyped, Hash[String, Integer], untyped) -> Integer
@@ -2237,8 +2265,7 @@ module Rusp
     end
 
     def self.increment_counter(col, id, by: 1, touch: nil)
-      h = { col.to_s => by.to_i }
-      Record.apply_counters(self, id, h, touch)
+      Record.apply_counters(self, id, Record.counter_step(col.to_s, by), touch)
     end
 
     def self.decrement_counter(col, id, by: 1, touch: nil)
@@ -2347,6 +2374,7 @@ module Rusp
 
     # ---- scoping (used by generated scope methods) -------------------------------
 
+    #: (singleton(Rusp::Record)) -> Rusp::Relation?
     def self.current_scope(klass)
       return nil if SCOPE_STACK.empty?
       i = SCOPE_STACK.size - 1
@@ -2358,8 +2386,10 @@ module Rusp
       nil
     end
 
+    #: (Rusp::Relation) -> void
     def self.push_scope(rel)
       SCOPE_STACK << rel
+      nil
     end
 
     def self.pop_scope
@@ -3242,7 +3272,7 @@ module Rusp
     def update_columns(attrs = nil, **kw)
       raise Error, "can't update a new record" if new_record?
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
-      pairs = {}
+      pairs = Record.new_table
       attrs.each { |k, v| pairs[Record.resolve_alias(self.class, k.to_s)] = v } unless attrs.nil?
       kw.each { |k, v| pairs[Record.resolve_alias(self.class, k.to_s)] = v }
       return true if pairs.empty?
@@ -3263,7 +3293,8 @@ module Rusp
     end
 
     def update_column(name, value)
-      h = { name.to_s => value }
+      h = Record.new_table
+      h[name.to_s] = value
       update_columns(h)
     end
 
@@ -3271,9 +3302,9 @@ module Rusp
     # UPDATE ... SET views = views + 5 (no validations or callbacks).
     def increment!(attr, by = 1, touch: nil)
       n = Record.resolve_alias(self.class, attr.to_s)
-      h = { n => by.to_i }
-      Record.apply_counters(self.class, id, h, touch)
-      set_loaded_value(n, read_attribute(n).to_i + by.to_i)
+      step = Record.counter_by(by)
+      Record.apply_counters(self.class, id, Record.counter_step(n, step), touch)
+      set_loaded_value(n, read_attribute(n).to_i + step)
       c = @changed
       c.delete(n) if c
       if touch && self.class.table_info.updated_at
@@ -3801,6 +3832,7 @@ module Rusp
     # The class names a model inherits callbacks, validations and
     # associations from (["Post", "ApplicationRecord", "Rusp::Record", ...]),
     # computed once per class.
+    #: (untyped) -> Array[String]
     def self.chain(klass)
       key = klass.name.to_s
       cached = CHAINS[key]
@@ -3819,6 +3851,7 @@ module Rusp
     # Model classes by name. `rusp build` writes the registry as literal
     # assignments (Rusp::MODEL_CLASSES["Post"] = Post), so polymorphic
     # associations and lazily resolved class names need no const_get.
+    #: (untyped) -> singleton(Rusp::Record)
     def self.model_class(n)
       k = MODEL_CLASSES[n.to_s]
       raise Error, "unknown model #{n} (is it in app/models? run rusp build)" if k.nil?
