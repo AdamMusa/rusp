@@ -59,8 +59,8 @@ end
 class WSClient
   attr_reader :sock
 
-  def initialize(path)
-    @sock = TCPSocket.new("127.0.0.1", PORT)
+  def initialize(path, port = PORT)
+    @sock = TCPSocket.new("127.0.0.1", port)
     key = Base64.strict_encode64(SecureRandom.random_bytes(16))
     @sock.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
                 "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: actioncable-v1-json, actioncable-unsupported\r\n\r\n")
@@ -402,6 +402,66 @@ class CableTest < Minitest::Test
     assert_equal 8, f[0]
     assert_equal 1002, f[1].unpack1("n")
     ws.close
+  end
+
+  # Thousands of clients connecting at once to a server as shipped (four
+  # workers, sockets placed over them at the upgrade: most are passed to
+  # another worker over SCM_RIGHTS): every one gets its 101, its welcome
+  # and its confirmation, and none is reset or closed. A passed socket
+  # closed by its sender while still in flight was sometimes reset after
+  # its welcome (2-3 in 12,000).
+  def test_many_clients_connect_and_subscribe_without_a_reset
+    port = PORT + 1
+    log = File.join(DIR, "placement.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "4",
+                          "DATABASE_PATH" => File.join(DIR, "chat.sqlite3"),
+                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "y" * 64 },
+                        [BIN, BIN], out: log, err: log, chdir: DIR)
+    begin
+      Timeout.timeout(10) do
+        begin
+          TCPSocket.new("127.0.0.1", port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      path = "/cable?token=#{URI.encode_www_form_component(signup)}"
+      room = ident("crowd-#{SecureRandom.hex(3)}")
+      n = (ENV["RUSP_CROWD"] || "6000").to_i
+      threads = 16
+      failures = Queue.new
+      done = Queue.new
+      workers = threads.times.map do |t|
+        Thread.new do
+          (n / threads).times do |i|
+            ws = nil
+            begin
+              ws = WSClient.new(path, port)
+              w = ws.status == 101 ? ws.message(10) : nil
+              c = w && w["type"] == "welcome" ? ws.subscribe(room) : nil
+              if c.nil? || c["type"] != "confirm_subscription"
+                failures << "client #{t}/#{i}: status #{ws.status}, welcome #{w.inspect}, subscribe #{c.inspect}"
+              else
+                done << 1
+              end
+            rescue SystemCallError, IOError => e
+              failures << "client #{t}/#{i}: #{e.class}: #{e.message}"
+            ensure
+              ws&.close
+            end
+          end
+        end
+      end
+      workers.each(&:join)
+      list = []
+      list << failures.pop until failures.empty?
+      assert_empty list.first(5), "#{list.size} of #{n} clients failed (resets or abnormal closes)"
+      assert_equal n / threads * threads, done.size
+    ensure
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 
   def test_zz_broadcasts_survive_a_killed_worker
