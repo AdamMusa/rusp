@@ -124,7 +124,7 @@ module Rusp
 
       /* Nanoseconds this thread has spent waiting in rusp_wait: a loop's
          load is the rest of the wall clock (Rusp::Elastic). */
-      static uint64_t rusp_waited_ns = 0;
+      static _Thread_local uint64_t rusp_waited_ns = 0;
       static uint64_t rusp_mono_ns(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;

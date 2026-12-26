@@ -143,20 +143,23 @@ module Rusp
       static double tm_rate = 0.1;
       static int64_t tm_slow_us = 500000;
       static uint64_t tm_rng = 0x9E3779B97F4A7C15ULL;
-      static tm_trace tm_cur;
-      static int tm_active = 0, tm_sampled = 0;
-      static int64_t tm_t0 = 0;
-      static int tm_stack[TM_STACK];
-      static int tm_depth = 0;
-      static int tm_route_idx = -1;
-      static int64_t tm_last_dur = 0;
+      /* The request in progress and the text a call returns belong to the
+         event loop's thread: with RUSP_THREADS > 1 several loops trace
+         requests at once in one process. */
+      static _Thread_local tm_trace tm_cur;
+      static _Thread_local int tm_active = 0, tm_sampled = 0;
+      static _Thread_local int64_t tm_t0 = 0;
+      static _Thread_local int tm_stack[TM_STACK];
+      static _Thread_local int tm_depth = 0;
+      static _Thread_local int tm_route_idx = -1;
+      static _Thread_local int64_t tm_last_dur = 0;
       static int64_t tm_wall_off = 0; /* wall clock = monotonic + this (refreshed every second) */
-      static int tm_hdr_done = 0;      /* the request's header block was read (traceparent, X-Request-Id) */
-      static int tm_ids = 0;           /* trace and span ids drawn (lazily: only kept traces need them) */
+      static _Thread_local int tm_hdr_done = 0; /* the request's header block was read (traceparent, X-Request-Id) */
+      static _Thread_local int tm_ids = 0;      /* trace and span ids drawn (lazily: only kept traces need them) */
       static int tm_unmatched = -1;    /* route-table index of "(unmatched)" */
       static tm_tick *tm_sec_tick(int64_t sec);
-      static char *tm_out = 0;
-      static size_t tm_out_len = 0, tm_out_cap = 0;
+      static _Thread_local char *tm_out = 0;
+      static _Thread_local size_t tm_out_len = 0, tm_out_cap = 0;
 
       /* Monotonic microseconds. On macOS mach_absolute_time is a register
          read (clock_gettime costs several times more), and the hot path
