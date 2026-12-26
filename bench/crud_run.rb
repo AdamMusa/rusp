@@ -391,6 +391,7 @@ servers.each do |s|
     $stderr.puts "#{s[:name]}: INVALID"
     problems.each { |p| $stderr.puts "  #{p}" }
     results[s[:name]] = { status: "INVALID", problems: problems }
+    BenchJSONL.emit("crud", server: s[:name], invalid: problems.first.to_s.lines.first.to_s.strip[0, 160]) unless VALIDATE_ONLY
     next
   end
   $stderr.puts "#{s[:name]}: valid (#{script(Model.new(SEED)).size} scripted requests + 4 pipelined)"

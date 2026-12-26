@@ -322,6 +322,10 @@ def measures(r)
     add.("Footprint", "Startup to first response (hello)", "6fp-b", false, "ms", r["startup_ms"])
     add.("Footprint", "Idle CPU (hello, % of a core)", "6fp-c", false, "%", r["idle_cpu_pct"])
   when "page"
+    if r["invalid"]
+      %w[a b].each { |k| add.("Page and CRUD", "Page #{k == "a" ? "HTML" : "JSON"}, 64 clients: req/s", "2db-#{k}1", true, "req/s", nil, "INVALID: #{r["invalid"]}") }
+      return out
+    end
     return out unless r["pipe"].to_i == 1
     what = r["path"].to_s.end_with?(".json") ? "Page JSON" : "Page HTML"
     k = r["path"].to_s.end_with?(".json") ? "b" : "a"
@@ -330,7 +334,7 @@ def measures(r)
   when "page_mem"
     add.("Memory", "Peak footprint under load (page)", "5mem-g", false, "MB", r["peak_fp"])
   when "crud"
-    bad = r["count_ok"] == false ? "article count wrong" : nil
+    bad = r["invalid"] ? "INVALID: #{r["invalid"]}" : r["count_ok"] == false ? "article count wrong" : nil
     add.("Page and CRUD", "CRUD mix, 64 clients: req/s", "2db-c1", true, "req/s", bad ? nil : r["rps"].to_f, bad)
     add.("Page and CRUD", "CRUD mix, 64 clients: p99", "2db-c2", false, "ms", bad ? nil : ms(r["p99"]), bad)
     add.("Memory", "Peak footprint under load (CRUD)", "5mem-h", false, "MB", r["peak_fp"])

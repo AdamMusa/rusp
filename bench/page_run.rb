@@ -27,6 +27,7 @@ require "socket"
 require "timeout"
 require "sqlite3"
 require "json"
+require "fileutils"
 require_relative "mem"
 require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
@@ -272,6 +273,27 @@ rescue Errno::ECONNREFUSED
   true
 end
 
+# Each server reads its own copy of the page database, so no server sees
+# the WAL files another left behind. A server whose connections are all
+# read-only cannot create the WAL index (-shm) and fails on one that needs
+# recovery when several of its connections open it at once (one that was
+# killed mid-run leaves such a file): the copy gets its WAL files from a
+# read-write connection that reads, then dies without closing (closing the
+# last connection would delete them).
+def fresh_db(s)
+  return unless DBKIND.empty?
+  db = File.join(File.dirname(DB), "work-#{s[:port]}.sqlite3")
+  [db, "#{db}-wal", "#{db}-shm", "#{db}-journal"].each { |f| File.delete(f) if File.exist?(f) }
+  FileUtils.cp(DB, db)
+  pid = fork do
+    c = SQLite3::Database.new(db)
+    c.execute("SELECT count(*) FROM messages")
+    Process.kill(:KILL, Process.pid)
+  end
+  Process.wait(pid)
+  s[:env]["PAGE_DB"] = db
+end
+
 def start(s)
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
@@ -308,6 +330,7 @@ servers.each do |s|
     $stderr.puts "#{s[:name]}: not built, skipped"
     next
   end
+  fresh_db(s)
   pid, startup_ms = start(s)
   problems, warnings = validate(s[:port])
   warnings.each { |w| $stderr.puts "  warning: #{s[:name]}: #{w}" }
@@ -315,6 +338,7 @@ servers.each do |s|
     $stderr.puts "#{s[:name]}: INVALID"
     problems.each { |p| $stderr.puts "  #{p}" }
     results[s[:name]] = { status: "INVALID", problems: problems }
+    BenchJSONL.emit("page", server: s[:name], invalid: problems.first.to_s.lines.first.to_s.strip[0, 160]) unless VALIDATE_ONLY
     stop(pid)
     next
   end
