@@ -1,0 +1,3 @@
+# LF in every checkout, Windows' included (core.autocrlf): the shell
+# scripts run under WSL2 and MSYS2, where a CR ends each command line.
+* text=auto eol=lf

@@ -1,0 +1,254 @@
+# Rusp on Windows.
+#
+#   toolchain (ubuntu) -> wsl2 (windows): the supported route. The
+#   linux-x86_64 release assets and the gem are built as release.yml builds
+#   them, then installed inside WSL2 Ubuntu on a Windows runner with
+#   script/install_test.sh: gem install, rusp check --fix, new, scaffold,
+#   db:migrate, build, serve. Once with the app in the WSL2 filesystem, once
+#   with it on the Windows drive (/mnt/c) and its sources saved with CRLF.
+#
+#   native (windows): an assessment, not a gate. Spinel at the pin built with
+#   MSYS2's UCRT64 gcc, a small program, then Rusp's hello and the rusp
+#   command; each step records what fails (docs/windows-native.md) and the
+#   job ends with a summary of them.
+name: windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  toolchain:
+    name: linux-x86_64 assets and the gem
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: Linux packages
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION: revision, then repository)"
+        run: |
+          rev="$(sed -n 1p SPINEL_VERSION)"
+          repo="$(sed -n 2p SPINEL_VERSION)"
+          git clone "$repo" "$RUNNER_TEMP/spinel"
+          cd "$RUNNER_TEMP/spinel"
+          git -c advice.detachedHead=false checkout "$rev"
+          unset SPINEL
+          make deps
+          make -j"$(nproc)"
+          make fluxpinel
+          ./spinel -v
+      - name: The command, Spinel, SQLite and the framework
+        run: |
+          ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" \
+            --out pkg --toolchain pkg/toolchain-linux-x86_64.json
+          ruby script/merge_toolchain.rb pkg/toolchain.json pkg/toolchain-linux-x86_64.json
+      - name: The gem, with that toolchain.json
+        run: |
+          ruby script/release_gem.rb --toolchain pkg/toolchain.json
+          ls -la pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: |
+            pkg/*.tar.gz
+            pkg/*.gem
+            pkg/toolchain.json
+          if-no-files-found: error
+
+  wsl2:
+    name: WSL2 Ubuntu (gem install, check --fix, new, build, serve)
+    needs: toolchain
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: wsl-bash {0}
+    steps:
+      # The runner's git checks text out with CRLF (core.autocrlf true), as a
+      # Windows user's does; .gitattributes keeps the scripts LF.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: release
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: ruby build-essential curl ca-certificates git libffi-dev libssl-dev zlib1g-dev pkg-config
+      - name: WSL
+        run: |
+          uname -a
+          cat /etc/os-release | head -2
+          ruby -v
+          cc --version | head -1
+          echo "checkout: $(pwd)"
+          echo "CR characters in script/install_test.sh: $(tr -cd '\r' < script/install_test.sh | wc -c)"
+      - name: "In the WSL2 filesystem: gem install, rusp check --fix, new, scaffold, db:migrate, build, serve"
+        run: |
+          mkdir -p "$HOME/ci"
+          cp -r script release "$HOME/ci/"
+          cd "$HOME/ci"
+          v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
+          START=$(date +%s)
+          sh script/install_test.sh "release/rusp-$v.gem" release 3999
+          echo "(the whole test: $(( $(date +%s) - START ))s)"
+      - name: "The app on the Windows drive (/mnt/c), its sources saved with CRLF"
+        if: always()
+        run: |
+          cd "$HOME/ci"
+          v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
+          mkdir -p /mnt/c/rusp-ci
+          START=$(date +%s)
+          INSTALL_TEST_CRLF=1 sh script/install_test.sh "release/rusp-$v.gem" release 3998 /mnt/c/rusp-ci
+          echo "(the whole test: $(( $(date +%s) - START ))s)"
+
+  native:
+    name: native Windows (assessment)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    # (relative paths: the msys2 shell starts in the checkout, and
+    # RUNNER_TEMP is a Windows path)
+    env:
+      W: _windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
+      - name: Spinel at the pin (make deps, make)
+        id: spinel
+        continue-on-error: true
+        run: |
+          mkdir -p "$W/logs"
+          rev="$(sed -n 1p SPINEL_VERSION | tr -d '\r')"
+          repo="$(sed -n 2p SPINEL_VERSION | tr -d '\r')"
+          git -c core.autocrlf=false clone "$repo" "$W/spinel"
+          LOGS="$PWD/$W/logs"
+          cd "$W/spinel"
+          git -c advice.detachedHead=false checkout "$rev"
+          make deps > "$LOGS/spinel-deps.log" 2>&1 || { tail -50 "$LOGS/spinel-deps.log"; exit 1; }
+          make -j"$(nproc)" > "$LOGS/spinel-make.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/spinel-make.log" | head -80; tail -40 "$LOGS/spinel-make.log"; exit 1; }
+          ls -la bin
+          bin/spinel -v
+      - name: Fluxpinel (make fluxpinel, the interpreter rusp server reloads with)
+        id: fluxpinel
+        if: steps.spinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          cd "$W/spinel"
+          make fluxpinel > "$LOGS/fluxpinel.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/fluxpinel.log" | head -80; tail -40 "$LOGS/fluxpinel.log"; exit 1; }
+          ls -la bin
+      - name: A small program (strings, a thread, a TCP server and client)
+        id: smoke
+        if: steps.spinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          cd "$W"
+          cat > smoke.rb <<'EOF'
+          require "socket"
+          puts [1, 2, 3].map { |x| x * 2 }.sum
+          t = Thread.new { 21 * 2 }
+          puts t.value
+          server = TCPServer.new("127.0.0.1", 3996)
+          c = TCPSocket.new("127.0.0.1", 3996)
+          s = server.accept
+          c.write("ping")
+          puts s.read(4)
+          puts "ok"
+          EOF
+          spinel/bin/spinel smoke.rb -o smoke.exe
+          ./smoke.exe | tee "$LOGS/smoke.out"
+          grep -q '^ok$' "$LOGS/smoke.out"
+      - name: Rusp's hello (examples/hello/app.rb) compiled with Spinel
+        id: hello
+        if: steps.spinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LOGS="$W/logs"
+          spin="$W/spinel/bin/spinel"
+          "$spin" examples/hello/app.rb -c -o "$W/hello.c" --force > "$LOGS/hello-c.log" 2>&1 || { cat "$LOGS/hello-c.log"; exit 1; }
+          ls -la "$W/hello.c"
+          "$spin" examples/hello/app.rb -o "$W/hello.exe" > "$LOGS/hello-build.log" 2>&1 && exit 0
+          echo "== the compile's errors (first 150)"
+          grep -E "error:|undefined reference" "$LOGS/hello-build.log" | head -150
+          echo "== errors by message"
+          grep -oE "error: .*" "$LOGS/hello-build.log" | sed -E "s/'[^']*'/'X'/g" | sort | uniq -c | sort -rn | head -40
+          exit 1
+      - name: Rusp's hello, served (RUSP_WORKERS=0)
+        id: serve
+        if: steps.hello.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          cd "$W"
+          PORT=3997 RUSP_WORKERS=0 ./hello.exe > "$LOGS/hello-serve.log" 2>&1 &
+          pid=$!
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3997/ > "$LOGS/hello-get.out" 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$pid" 2>/dev/null || true
+          cat "$LOGS/hello-serve.log"
+          [ -n "$ok" ] && cat "$LOGS/hello-get.out"
+          [ -n "$ok" ]
+      - name: The rusp command (cli/build.sh, with Rusp's SQLite)
+        id: cli
+        if: steps.spinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LOGS="$W/logs"
+          SPINEL="$PWD/$W/spinel/bin/spinel" sh cli/build.sh > "$LOGS/cli.log" 2>&1 && exit 0
+          echo "== the build's errors (first 150)"
+          grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
+          tail -30 "$LOGS/cli.log"
+          exit 1
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Native Windows (MSYS2 UCRT64), Spinel $(sed -n 1p SPINEL_VERSION | cut -c1-12)"
+            echo "| step | outcome |"
+            echo "|---|---|"
+            echo "| Spinel (make deps, make) | ${{ steps.spinel.outcome }} |"
+            echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
+            echo "| a small program | ${{ steps.smoke.outcome }} |"
+            echo "| Rusp's hello compiled | ${{ steps.hello.outcome }} |"
+            echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
+            echo "| the rusp command | ${{ steps.cli.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-logs
+          path: |
+            _windows/logs
+            _windows/hello.c
+          if-no-files-found: ignore

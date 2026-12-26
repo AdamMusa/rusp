@@ -4,18 +4,25 @@
 #   rusp db:migrate, rusp build, the binary started, / and /posts fetched.
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
-#   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT]
+#   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT] [APP_PARENT]
 #
 # ASSETS_DIR: the release assets (rusp check --fix --from DIR); without it
 # they are downloaded from the URLs in the gem's toolchain.json (or
 # RUSP_TOOLCHAIN_URL). Release CI runs it on each platform before the draft
 # release exists; script/release_gem.rb's dry run runs it on this machine.
+# APP_PARENT: where `rusp new demo` runs (default: the scratch directory);
+# windows.yml points it at a Windows drive under WSL2 (/mnt/c/...).
+# INSTALL_TEST_CRLF=1 rewrites the app's sources with CRLF line ends after
+# the scaffold, as a Windows editor saves them.
 set -eu
 GEM="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ASSETS="${2:-}"
 PORT="${3:-3999}"
 [ -n "$ASSETS" ] && ASSETS="$(cd "$ASSETS" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rusp-install.XXXXXX")"
+APPS="${4:-$WORK}"
+mkdir -p "$APPS"
+APPS="$(cd "$APPS" && pwd)"
 RUBY_BIN="$(dirname "$(command -v ruby)")"
 export HOME="$WORK/home" GEM_HOME="$WORK/gems" GEM_PATH="$WORK/gems"
 export PATH="$WORK/gems/bin:$RUBY_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -24,6 +31,7 @@ mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
 cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; true; }
+elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
@@ -35,12 +43,22 @@ START=$(date +%s)
 if [ -n "$ASSETS" ]; then rusp check --fix --from "$ASSETS"; else rusp check --fix; fi
 echo "(set up in $(( $(date +%s) - START ))s)"
 
-cd "$WORK"
-step "rusp new demo"
+cd "$APPS"
+rm -rf demo
+step "rusp new demo (in $APPS)"
+START=$(date +%s)
 rusp new demo
+elapsed "created" "$START"
 cd demo
 step "rusp generate scaffold Post title:string"
 rusp generate scaffold Post title:string
+if [ "${INSTALL_TEST_CRLF:-}" = "1" ]; then
+  step "the app's sources with CRLF line ends"
+  find app config db -type f \( -name '*.rb' -o -name '*.erb' -o -name '*.yml' \) | while read -r f; do
+    sed 's/\r*$/\r/' "$f" > "$f.crlf" && mv "$f.crlf" "$f"
+  done
+  grep -c "$(printf '\r')$" config/routes.rb
+fi
 step "rusp db:migrate"
 rusp db:migrate
 step "rusp build"
@@ -67,4 +85,6 @@ kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
 step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, build, serve"
+cd /
+[ "$APPS" = "$WORK" ] || rm -rf "$APPS/demo"
 rm -rf "$WORK"
