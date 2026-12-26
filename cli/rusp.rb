@@ -1865,6 +1865,7 @@ module RuspCLI
         next if code.strip.empty?
         METAPROGRAMMING.each do |pat|
           next unless pat[0].match?(code)
+          next if code.match?(/\A\s*class\s*<<\s*self\b/) # class methods: plain Ruby, compiled
           errs << "#{f}:#{i + 1}: #{pat[1]} is runtime metaprogramming, which Spinel cannot compile " \
                   "(see docs/data-layer.md, \"Limits of the data layer\")"
           break
