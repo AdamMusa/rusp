@@ -4,7 +4,8 @@
 # generate), multipart bodies, query strings and percent-decoding, the C
 # request-parameter decoder against the Ruby one (params-json,
 # params-form: Rusp::ParamsNative must give every value Params.flatten_json
-# and Params.parse_query give, or decline), cookie
+# and Params.parse_query give, or decline), the C route matcher against
+# Router#walk on mutated paths (route), cookie
 # jars and the signed/encrypted cookie readers, the cable message
 # scanner and WebSocket unmasking, the Redis (RESP2/RESP3)
 # reply parser, the TLS client's handshake message
@@ -36,7 +37,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query params-json params-form cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query params-json params-form route cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -82,6 +83,10 @@ CORPUS = {
     "post%5Btitle%5D=Hi&post%5Btags%5D%5B%5D=1&post%5Btags%5D%5B%5D=2&x=%00null&&=&y=%E2%9C%93",
     "a=%ff&b=%C0%80&c=%ED%A0%80&d=%F4%90%80%80&e=+%2B+&f=%F0%9F%98%80&g=%e2%82",
     "page=3&per=20&sort[by]=name&sort[dir]=asc&sort[by]=id&%00null&k=%", "a[b]=1&a=2&a[b]]=3&a[]=4&a[c]d]=5"
+  ],
+  "route" => [
+    "/posts/42", "/posts/42/comments/7", "/posts/new", "/posts/1/edit", "/files/a/b%20c/d.txt", "/n/123", "/n/abc",
+    "/a/1/b/2/c/3", "/admin/users/9", "/u/caf%C3%A9+x", "/posts//comments", "/posts/42/", "/posts/42/comments/", "/x%2Fy"
   ],
   "cookies" => [
     "a=1; b=2; _rusp_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_rusp_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
@@ -424,6 +429,66 @@ driver = <<~RUBY
     end
   end
 
+  # Routes for the route target: nested resources, a glob, constraints,
+  # three segments (the Hash path), HEAD falling back to GET.
+  $fz_router = Rusp::Router.new.draw do
+    resources :posts do
+      resources :comments
+      member { post :publish }
+    end
+    get "/files/*path", to: "files#show"
+    get "/n/:id", to: "n#show", constraints: { id: /\\A\\d+\\z/ }
+    get "/n/:slug", to: "n#slug"
+    get "/a/:x/b/:y/c/:z", to: "a#show"
+    get "/u/:name", to: "u#show"
+    namespace :admin do
+      resources :users, only: [:show, :update]
+    end
+  end
+  FZ_VERBS = ["GET", "POST", "HEAD", "PATCH", "PUT", "DELETE", "OPTIONS", "PURGE"]
+
+  # Router#dynamic_match (RouteNative's trie, offsets read through the
+  # request) against Router#dynamic_route (the Ruby walk): the same route
+  # and the same path params, on every verb.
+  def fz_route(data)
+    path = data.start_with?("/") ? data : "/".b + data
+    q = path.byteindex("?")
+    path = path.byteslice(0, q).to_s if q # (the router sees Request#path: no query string)
+    FZ_VERBS.each do |verb|
+      rp = Rusp::Params.table
+      req = Rusp::Request.new(verb, path, "HTTP/1.1", "".b, 0, 0, "".b, true)
+      # (a segment constraint's regexp raises on bytes that are not UTF-8:
+      # then both must raise)
+      want = nil
+      werr = false
+      begin
+        want = $fz_router.dynamic_route(verb, path, rp)
+      rescue ArgumentError
+        werr = true
+      end
+      got = nil
+      gerr = false
+      begin
+        got = $fz_router.dynamic_match(verb, path, req)
+      rescue ArgumentError
+        gerr = true
+      end
+      raise verb + " " + path.inspect + ": raised " + (gerr ? "in C's path only" : "in Ruby's only") if werr != gerr
+      next if werr
+      if want.nil? || got.nil?
+        raise verb + " " + path.inspect + ": C and Ruby disagree on whether a route matches" unless want.nil? && got.nil?
+        next
+      end
+      raise verb + " " + path.inspect + ": C chose " + got.to_s + ", Ruby " + want.to_s unless got.equal?(want)
+      rp.each do |k, v|
+        one = req.rusp_path_param(k) # (from the offsets: no Hash yet)
+        raise verb + " " + path.inspect + ": " + k + " is " + one.inspect + ", Ruby " + v.inspect unless one == v
+      end
+      gp = req.path_params || Rusp::Params.table
+      raise verb + " " + path.inspect + ": path params C " + gp.inspect + ", Ruby " + rp.inspect unless gp == rp
+    end
+  end
+
   def fz_cookies(data)
     head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
     r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
@@ -659,6 +724,7 @@ driver = <<~RUBY
         when "query" then fz_query(data)
         when "params-json" then fz_params(data, 2)
         when "params-form" then fz_params(data, 1)
+        when "route" then fz_route(data)
         when "cookies" then fz_cookies(data)
         when "cable" then fz_cable(data)
         when "tls" then fz_tls(data)
@@ -716,6 +782,7 @@ driver = <<~RUBY
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
     "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
     "params-json" => #{lit(CORPUS["params-json"])}, "params-form" => #{lit(CORPUS["params-form"])},
+    "route" => #{lit(CORPUS["route"])},
     "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])},
     "resp" => #{lit(CORPUS["resp"])},
     "webhook" => #{lit(CORPUS["webhook"])},

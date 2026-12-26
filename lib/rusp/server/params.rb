@@ -773,7 +773,10 @@ module Rusp
         return nil if kind == 3 # multipart: fields and files, in Ruby
         kind = 0 if kind != 1 && kind != 2 # another type: its body is not params
       end
-      return nil if kind == 0 && qs.empty?
+      if kind == 0 && qs.empty?
+        @arena_state = -2 # nothing but path params
+        return nil
+      end
       bl = body.bytesize
       ql = qs.bytesize
       mo = JSON::UNTRUSTED_MAX_OBJECT_KEYS
@@ -824,7 +827,10 @@ module Rusp
       t = @table
       return t[k] if t
       a = arena
-      return table[k] if a.nil?
+      if a.nil?
+        return route_value(k) if @arena_state == -2
+        return table[k]
+      end
       al = a.bytesize
       kl = k.bytesize
       pre = @prefix
@@ -833,10 +839,39 @@ module Rusp
         p = ParamsNative.rusp_pa_sub_find(a, al, pre, pl, k, kl)
         return p < 0 ? nil : Params.arena_value(a, p)
       end
-      rv = @route_params[k] # (path params win: merged last)
+      rv = route_value(k) # (path params win: merged last)
       return rv if rv
       p = ParamsNative.rusp_pa_find(a, al, k, kl)
       p < 0 ? nil : Params.arena_value(a, p)
+    end
+
+    # The path params: the router's Hash, or the request's (made from the
+    # matched offsets, Request#path_params) when the router left them there.
+    #: () -> Hash[String, String]
+    def route_table
+      rp = @route_params
+      return rp unless rp.equal?(NONE)
+      r = @request
+      return rp if r.nil?
+      h = r.path_params
+      h.nil? ? rp : h
+    end
+
+    # One path param, without making their Hash.
+    #: (String) -> String?
+    def route_value(k)
+      rp = @route_params
+      return rp[k] unless rp.equal?(NONE)
+      r = @request
+      r.nil? ? nil : r.rusp_path_param(k)
+    end
+
+    #: () -> bool
+    def route_keys_plain?
+      rp = @route_params
+      return Params.plain_keys?(rp) unless rp.equal?(NONE)
+      r = @request
+      r.nil? || r.rusp_path_keys_plain?
     end
 
     # params.require(:post) over the arena: the parent's arena under a
@@ -909,7 +944,7 @@ module Rusp
         return t
       end
       r = @request
-      rp = @route_params
+      rp = route_table
       # Only path params: use their table as is, no copy.
       if !rp.equal?(NONE) && (r.nil? || (r.body.empty? && r.query_string.empty?))
         @table = rp
@@ -1041,7 +1076,7 @@ module Rusp
     # (expect calls this one: a bare `require(k)` reads as loading a file.)
     def require_key(key)
       name = Params.key_s(key)
-      if @table.nil? && @prefix.nil? && Params.plain_keys?(@route_params)
+      if @table.nil? && @prefix.nil? && route_keys_plain?
         a = arena
         if a
           al = a.bytesize

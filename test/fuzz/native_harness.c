@@ -21,6 +21,9 @@
              where Params expects it, decoding deterministic, the readers
              safe on garbage. (Its differential check against the Ruby
              decoder runs in test/fuzz/parsers.rb, compiled by Spinel.)
+     route   RouteNative.rusp_rt_match over a fixed trie: every captured
+             segment inside the path, left to right, a *glob last. (Its
+             differential check against Router#walk runs in parsers.rb.)
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -61,6 +64,7 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
 #include "frag_params.c"  /* lib/rusp/server/params.rb (ParamsNative) */
+#include "frag_route.c"   /* lib/rusp/routing/router.rb (RouteNative) */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -464,6 +468,63 @@ static void t_params(const uint8_t *d, size_t n0) {
   free(g); free(body); free(qs);
 }
 
+/* ---- route --------------------------------------------------------------- */
+/* Input: byte 0 picks the verb, the rest is the path (copied to a buffer of
+   exactly its size). The trie: /posts/:id(/comments/:cid), /files/ + glob,
+   /:slug with a constrained POST, /a/:x/b/:y/c/:z. */
+static long rt_h;
+static void rt_build(void) {
+  rt_h = rusp_rt_new();
+  /* id, param, leaf, leaf_ruby, glob, glob_ruby; then its static children */
+  rusp_rt_node(rt_h, 0, 3, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "posts", 5, 1); rusp_rt_child(rt_h, "files", 5, 2); rusp_rt_child(rt_h, "a", 1, 7);
+  rusp_rt_node(rt_h, 1, 4, 1 | 2, 0, 0, 0);
+  rusp_rt_node(rt_h, 2, -1, 0, 0, 1, 0);
+  rusp_rt_node(rt_h, 3, -1, 1 | 2, 2, 0, 0);
+  rusp_rt_node(rt_h, 4, -1, 1 | 8 | 16, 0, 0, 0);
+  rusp_rt_child(rt_h, "comments", 8, 5);
+  rusp_rt_node(rt_h, 5, 6, 1 | 2, 0, 0, 0);
+  rusp_rt_node(rt_h, 6, -1, 1, 0, 0, 0);
+  rusp_rt_node(rt_h, 7, 8, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 8, -1, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "b", 1, 9);
+  rusp_rt_node(rt_h, 9, 10, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 10, -1, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "c", 1, 11);
+  rusp_rt_node(rt_h, 11, 12, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 12, -1, 1, 0, 0, 0);
+}
+static void t_route(const uint8_t *d, size_t n0) {
+  if (!rt_h) rt_build();
+  if (n0 < 1) return;
+  static const long verbs[] = { 1, 2, 4, 8, 16, 32, 64, 0, -1 };
+  long verb = verbs[d[0] % 9];
+  size_t n = n0 - 1;
+  uint8_t *p = dup_exact(d + 1, n);
+  long len = (long)n;
+  if (len > 0 && (rnd() & 1)) len = (long)(rnd() % (uint64_t)(n + 1)); /* (the router trims trailing slashes) */
+  long r = rusp_rt_match(rt_h, (const char *)p, len, verb);
+  CHECK(r >= -2 && r < 13 * 2);
+  long ns = rusp_rt_nseg();
+  CHECK(ns >= 0 && ns <= 64);
+  if (r >= 0) {
+    deep++;
+    long prev = 0;
+    for (long i = 0; i < ns; i++) {
+      long sg = rusp_rt_seg(i);
+      long off = sg & 0xFFFFFF, sl = (sg >> 24) & 0xFFFFFF, glob = (sg >> 48) & 1;
+      CHECK(sg >= 0 && off >= prev && off + sl <= len);
+      if (glob) CHECK(i == ns - 1 && off + sl == len && (r & 1) == 1);
+      else CHECK(sl > 0 && memchr(p + off, '/', (size_t)sl) == NULL);
+      prev = off + sl;
+    }
+  } else {
+    CHECK(ns == 0);
+  }
+  CHECK(rusp_rt_seg(ns) == -1 && rusp_rt_seg(-1) == -1);
+  free(p);
+}
+
 static void t_rsa(const uint8_t *d, size_t n0) {
   if (n0 < 4) return;
   size_t kl = ((size_t)d[0] << 24) | ((size_t)d[1] << 16) | ((size_t)d[2] << 8) | d[3];
@@ -505,7 +566,7 @@ int main(int argc, char **argv) {
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
     !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa :
-    !strcmp(target, "params") ? t_params : NULL;
+    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {

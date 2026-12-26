@@ -14,6 +14,7 @@
 #           check) on mutated keys, messages and blinding pairs
 #   params  ParamsNative.rusp_pa_build and the arena readers (request
 #           bodies and query strings decoded for Params)
+#   route   RouteNative.rusp_rt_match (request paths against a route trie)
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -29,7 +30,7 @@ ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
 # (each RSA input is a few private-key operations under ASan)
 RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa params] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa params route] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -56,6 +57,7 @@ write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
 write_frag("frag_params.c", fragment("lib/rusp/server/params.rb", "module ParamsNative"))
+write_frag("frag_route.c", fragment("lib/rusp/routing/router.rb", "module RouteNative"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -91,6 +93,12 @@ SEEDS["params"] = [
   "\x00\x00page=3&per=20&sort[by]=name&sort[dir]=asc",
   " application/json ; charset=utf-8",
   "\x02\xff" + "{\"a\":" * 120 + "1" + "}" * 120
+]
+
+# byte 0: the verb; the rest: the path
+SEEDS["route"] = [
+  "\x00/posts/42", "\x00/posts/42/comments/7", "\x03/posts/42", "\x01/x", "\x00/files/a/b/c.txt", "\x00/a/1/b/2/c/3",
+  "\x05/posts/42/", "\x00//posts", "\x00/" + "a/" * 200, "\x07/posts/1", "\x08/posts/1"
 ]
 
 SEEDS["cable"] = [
