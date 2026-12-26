@@ -13,6 +13,12 @@
              as PG::Connection#read_rows drives it, then every cell read back;
      mysql   MyNative.rusp_my_cols + rusp_my_rows, as the MySQL adapter
              drives them, then every cell and name read back;
+     ws      WsNative (lib/rusp/cable/sockets.rb): a WebSocket's frames fed
+             in random chunks through rusp_ws_begin/next/end (and the String
+             path, rusp_ws_begin_s), every message in bounds and copied out
+             whole; subscriptions, streams and fan-out driven by the bytes
+             (adds, removes, deliveries, lookups by identifier), each
+             socket's queue and tables freed at the end;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
              for Spinel's String runtime whose growth moves the buffer.
@@ -55,6 +61,7 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
+#include "frag_ws.c"      /* lib/rusp/cable/sockets.rb (WsNative) */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -167,6 +174,107 @@ static void t_cable(const uint8_t *d, size_t n0) {
     free(o);
   }
   free(b);
+}
+
+
+/* ---- ws ------------------------------------------------------------------- */
+/* Descriptors far above anything open: rusp_ws_free's close() of them
+   fails harmlessly, and nothing is ever written (no flush is asked for). */
+#define WS_FD0 900
+static long ws_h;
+static void t_ws(const uint8_t *d, size_t n0) {
+  if (!ws_h) ws_h = rusp_ws_loop(-1, 1 << 20);
+  long h = ws_h;
+  int nsock = 1 + (int)(rnd() % 3);
+  for (int i = 0; i < nsock; i++) CHECK(rusp_ws_open(h, WS_FD0 + i, 0, "", 0, 0) == 0);
+  /* a few identifiers and streams, subscriptions on each socket */
+  long cids[3], sids[3];
+  static const char *raws[3] = { "{\\\"channel\\\":\\\"A\\\"}", "{\\\"channel\\\":\\\"B\\\",\\\"r\\\":1}", "x" };
+  for (int i = 0; i < 3; i++) {
+    const char *r = raws[i];
+    char pre[96]; int pl = snprintf(pre, sizeof pre, "{\"identifier\":\"%s\",\"message\":", r);
+    cids[i] = rusp_ws_ident_new(h, r, (long)strlen(r), pre, pl);
+    CHECK(cids[i] > 0);
+    sids[i] = rusp_ws_stream_new(h);
+    CHECK(sids[i] > 0);
+  }
+  long wcap = 1 + (long)(rnd() % 300);
+  uint8_t *wb = malloc((size_t)wcap);
+  size_t pos = 0;
+  int steps = 0;
+  while (pos < n0 && steps++ < 4096) {
+    int fdi = (int)(rnd() % (uint64_t)nsock);
+    long fd = WS_FD0 + fdi;
+    uint8_t ctl = d[pos];
+    /* every 8th step (by the bytes) works the tables instead of reading */
+    if ((ctl & 7) == 7) {
+      pos++;
+      int ci = (ctl >> 3) % 3, si = (ctl >> 5) % 3;
+      switch (rnd() % 7) {
+      case 0: { long r = rusp_ws_sub_add(h, fd, cids[ci], 1 + ci, 2); CHECK(r >= -2 && r <= 1); } break;
+      case 1: { long r = rusp_ws_stream_add(h, fd, cids[ci], sids[si]); CHECK(r >= -1 && r <= 1); } break;
+      case 2: { long r = rusp_ws_stream_del(h, fd, cids[ci], sids[si]); CHECK(r >= -1); } break;
+      case 3: rusp_ws_sub_del(h, fd, cids[ci]); break;
+      case 4: { long r = rusp_ws_deliver(h, sids[si], (const char *)d, (long)(n0 - pos < 64 ? n0 - pos : 64)); CHECK(r >= 0 && r <= nsock); } break;
+      case 5: rusp_ws_send(h, fd, cids[ci], "{}", 2); break;
+      default: {
+        long r = rusp_ws_sub_at(h, fd, 0);
+        if (r >= 0) CHECK(rusp_ws_sub_find(h, fd, r & 0xffffffff) == (r >> 32));
+        for (long i = 0; i < 4; i++) { long sid = rusp_ws_sub_stream_at(h, fd, cids[ci], i); CHECK(sid == -1 || sid == sids[0] || sid == sids[1] || sid == sids[2]); }
+      } break;
+      }
+      continue;
+    }
+    size_t len = 1 + rnd() % 200;
+    if (pos + len > n0) len = n0 - pos;
+    uint8_t *chunk = dup_exact(d + pos, len);
+    pos += len;
+    long r = rnd() % 4 == 0 ? rusp_ws_begin_s(h, fd, (const char *)chunk, (long)len, 1)
+                            : rusp_ws_begin(h, fd, chunk, (long)len, wb, wcap, 1);
+    if (r == 0) {
+      int msgs = 0;
+      for (;;) {
+        long k = rusp_ws_next(h);
+        CHECK(k >= -1 && k <= 3);
+        if (k <= 0) break;
+        long mlen = rusp_ws_mlen(h);
+        CHECK(mlen >= 0 && mlen <= 1024 * 1024);
+        if (k == 1) CHECK(rusp_ws_moff(h) >= 0 && rusp_ws_moff(h) + mlen <= (long)len);
+        if (k == 2) CHECK(rusp_ws_moff(h) >= 0 && rusp_ws_moff(h) + mlen <= wcap);
+        if (k == 3) {
+          uint8_t *big = malloc(mlen ? (size_t)mlen : 1);
+          CHECK(rusp_ws_take(h, big) == mlen);
+          free(big);
+        }
+        /* lookups by the message's own bytes */
+        if (k == 1 && mlen > 0) rusp_ws_sub_raw(h, fd, chunk, rusp_ws_moff(h), mlen < 40 ? mlen : 40);
+        if (++msgs == 1) deep++;
+      }
+      rusp_ws_end(h);
+    }
+    free(chunk);
+    if (rusp_ws_has(h, fd) == 2 || rnd() % 64 == 0) {
+      /* (as EventLoop#ws_close: subscriptions, streams, then the socket) */
+      long sr;
+      while ((sr = rusp_ws_sub_at(h, fd, 0)) >= 0) {
+        long cid = sr & 0xffffffff, sid;
+        while ((sid = rusp_ws_sub_stream_at(h, fd, cid, 0)) > 0) CHECK(rusp_ws_stream_del(h, fd, cid, sid) >= 0);
+        CHECK(rusp_ws_sub_del(h, fd, cid) == 0);
+      }
+      CHECK(rusp_ws_free(h, fd) == 0);
+      CHECK(rusp_ws_open(h, fd, 0, "", 0, 0) == 0);
+    }
+  }
+  rusp_ws_uncork(h, 0); /* (writes to descriptors that are not open: refused, the sockets marked dead) */
+  for (int i = 0; i < nsock; i++) rusp_ws_free(h, WS_FD0 + i);
+  while (rusp_ws_dead_pop(h) >= 0) {}
+  for (int i = 0; i < 3; i++) {
+    CHECK(rusp_ws_stream_size(h, sids[i]) == 0);
+    CHECK(rusp_ws_stream_free(h, sids[i]) == 0);
+    CHECK(rusp_ws_ident_free(h, cids[i]) == 0);
+  }
+  CHECK(rusp_ws_count(h) == 0);
+  free(wb);
 }
 
 /* ---- the result store, read back ----------------------------------------- */
@@ -421,7 +529,7 @@ int main(int argc, char **argv) {
   long iters = atol(argv[2]); rs ^= (uint64_t)atol(argv[3]) * 0x9e3779b97f4a7c15ull;
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
-    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : NULL;
+    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : !strcmp(target, "ws") ? t_ws : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {

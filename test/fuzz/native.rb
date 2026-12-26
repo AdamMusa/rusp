@@ -9,6 +9,8 @@
 #   pg      PGNative.rusp_pg_rows + the rusp_rr_* result store
 #           (a hostile PostgreSQL server or proxy)
 #   mysql   MyNative.rusp_my_cols / rusp_my_rows + rusp_rr_* (MySQL)
+#   ws      WsNative's frame parser and tables (WebSocket input, the
+#           subscriptions and streams it drives)
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
 #   rsa     RSA's private operation (rusp_rsa_private: CRT, blinding, the
 #           check) on mutated keys, messages and blinding pairs
@@ -26,8 +28,10 @@ DIR = File.join(ROOT, "build/fuzz/native")
 ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
 # (each RSA input is a few private-key operations under ASan)
 RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
+# (each WebSocket input is a socket's whole life in chunks, up to 70 KB of frames)
+WS_ITERS = (ENV["FUZZ_NATIVE_WS_ITERS"] || 100_000).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable ws pg mysql escape rsa] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -53,6 +57,7 @@ write_frag("frag_pg.c", fragment("gems/rusp_pg/postgresql.rb", "module PGNative"
 write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
+write_frag("frag_ws.c", fragment("lib/rusp/cable/sockets.rb", "module WsNative"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -165,6 +170,31 @@ SEEDS["mysql"] = [
   mys.([mycol("x", 253)], [bin_row(["\xfe".b + [0x7fff_ffff_ffff_fff0].pack("q<") + "12"])])
 ]
 
+# Client frames (masked), as a stock client sends them: messages, fragments,
+# control frames, the three length forms; then a few broken ones.
+def wsf(op, payload, fin: true, mask: true, key: [1, 2, 3, 4])
+  p = payload.b
+  n = p.bytesize
+  h = [(fin ? 0x80 : 0) | op].pack("C")
+  m = mask ? 0x80 : 0
+  h << (n < 126 ? [m | n].pack("C") : n < 65_536 ? [m | 126, n].pack("Cn") : [m | 127, n].pack("CQ>"))
+  return h + p unless mask
+  h + key.pack("C4") + p.bytes.each_with_index.map { |b, i| b ^ key[i % 4] }.pack("C*")
+end
+WS_MSG = "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"data\":\"{\\\"action\\\":\\\"echo\\\",\\\"n\\\":1}\"}"
+SEEDS["ws"] = [
+  wsf(1, WS_MSG) * 3,
+  wsf(1, "x" * 200) + wsf(1, "y" * 70_000),
+  wsf(1, "{\"a\":", fin: false) + wsf(9, "ping") + wsf(0, "1}", fin: true) + wsf(10, ""),
+  wsf(2, "\x00\x01binary") + wsf(8, "\x03\xE8bye"),
+  wsf(1, "unmasked", mask: false),
+  wsf(0, "orphan continuation"),
+  wsf(9, "p" * 126),
+  wsf(1, "a", fin: false) + wsf(1, "b"),
+  "\x81\xFF\x00\x00\x00\x01\x00\x00\x00\x00".b,
+  wsf(1, "\xFF\xFE invalid utf-8".b) + wsf(1, "") + wsf(1, "z" * 125) + wsf(1, "q" * 126)
+]
+
 SEEDS["escape"] = [
   "plain ascii text without specials, long enough for the 16-byte loop",
   "<script>alert('x')</script> & \"quoted\" \u2028 line \u2029 sep",
@@ -208,7 +238,7 @@ FileUtils.rm_f(Dir.glob(File.join(DIR, "fail-*.bin")))
 TARGETS.each_with_index do |t, i|
   tlog = File.join(DIR, "#{t}.log")
   t0 = Time.now
-  ok = system(env, "./native_harness", t, (t == "rsa" ? RSA_ITERS : ITERS).to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
+  ok = system(env, "./native_harness", t, (t == "rsa" ? RSA_ITERS : t == "ws" ? WS_ITERS : ITERS).to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
   lines = File.read(tlog).lines
   puts "  #{lines.last.to_s.strip} (#{(Time.now - t0).round(1)}s)"
   bad = lines.grep(/ERROR|runtime error|FAILED CHECK|SUMMARY/)
