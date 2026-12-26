@@ -5124,6 +5124,17 @@ module RuspCLI
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb
     argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    # A release build (rusp build) compiles the C as one unit: Spinel splits
+    # a unit of 4 MB or more into parts compiled in parallel, and a split
+    # binary is larger (hello by 50 KB, page and CRUD by 233 KB) at the same
+    # instruction counts; one unit took 1.1-1.4x the compile time of the
+    # split build (measured at a load average of 150-200; 3x at 600). Development and test builds stay
+    # parallel. RUSP_BUILD_JOBS=N splits a release build too (0: Spinel decides).
+    unless incremental
+      jobs = ENV["RUSP_BUILD_JOBS"].to_s
+      jobs = $rusp_cli_jobs if jobs.empty?
+      argv << "--jobs=#{jobs.empty? ? "1" : jobs}"
+    end
     $rusp_cli_defines.each { |d| argv << "-D" << d }
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
