@@ -1391,7 +1391,9 @@ module RuspCLI
     end
     roots = ["app/javascript", "vendor/javascript"]
     roots.each do |root|
+      # files only: a vendored package is often a folder named like a file (highlight.js/)
       Dir.glob(File.join(root, "**/*.{js,mjs}")).sort.each do |f|
+        next unless File.file?(f)
         url = "/assets/" + f.delete_prefix(root + "/")
         out << [url, f] unless out.any? { |e| e[0] == url }
       end
@@ -1412,6 +1414,7 @@ module RuspCLI
         root = roots.find { |r| dir == r || dir.start_with?(r + "/") }
         die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory under app/javascript or vendor/javascript") if root.nil?
         Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
+          next unless File.file?(f)
           rel = f.delete_prefix(dir + "/").sub(/\.m?js\z/, "")
           name = rel.end_with?("index") && rel != "index" ? rel.delete_suffix("/index") : rel
           name = under.empty? ? name : (name == "index" ? under : under + "/" + name)
