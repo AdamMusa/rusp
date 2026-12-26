@@ -164,7 +164,7 @@ class Feature
                 "The same models, controllers, views, routes, migrations, jobs, mailers and channels, written the way " \
                 "you write them today. The ActiveRecord::Migration and ActiveRecord::Base names work as aliases, and " \
                 "rusp generate writes scaffolds, models, controllers and channels.",
-                "coming-from-rails", "Coming from Rails",
+                "rails-guides", "Rusp and the Rails Guides",
                 [["db/migrate/20261225090000_create_posts.rb", "ruby", Samples::MIGRATION],
                  ["app/models/post.rb", "ruby", Samples::MODEL],
                  ["config/routes.rb", "ruby", Samples::ROUTES]]),

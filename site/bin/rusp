@@ -1,0 +1,7 @@
+#!/bin/sh
+# The rusp command for this app: RUSP if set, else the one built in this
+# repository (cli/build.sh), else rusp on PATH.
+[ -n "$RUSP" ] && exec "$RUSP" "$@"
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+[ -x "$here/bin/rusp" ] && exec "$here/bin/rusp" "$@"
+exec rusp "$@"

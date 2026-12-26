@@ -1,0 +1,7 @@
+# rusp_lsp: a development tool, used by the rusp command (cli/), not compiled into
+# the app: no `use` or `file` lines. `rusp lsp` compiles it with Spinel into the
+# per-user cache and runs it; `gem "rusp_lsp"` in the Gemfile's development group
+# turns it on.
+name lsp
+summary rusp lsp: the language server (diagnostics while typing, completion, definition, hover)
+database no

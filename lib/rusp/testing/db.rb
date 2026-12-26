@@ -126,6 +126,7 @@ module Rusp
         break unless Jobs.work_one
         n += 1
       end
+      Jobs.flush_done
       n
     end
 

@@ -24,6 +24,7 @@ Rusp.routes do
     get "/demo/stats", to: "demo#stats"
     post "/demo/counter", to: "demo#counter"
     get "/demo/cache", to: "demo#cache"
+    get "/demo/cache_ops", to: "demo#cache_ops"
     get "/demo/presence", to: "demo#presence"
     post "/demo/make_admin", to: "demo#make_admin"
     get "/demo/instrumented", to: "demo#instrumented"

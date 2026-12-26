@@ -1,0 +1,12 @@
+<h1><%= t(".title") %></h1>
+<p><%= link_to "New post", new_post_path %> · <%= link_to "About", about_path %></p>
+<% if @posts.empty? %>
+  <p><%= t(".empty") %></p>
+<% end %>
+<% @posts.each do |post| %>
+  <article>
+    <h2><%= link_to post.title, post_path(post) %></h2>
+    <p><%= post.summary %></p>
+    <%= link_to "Edit", edit_post_path(post) %>
+  </article>
+<% end %>

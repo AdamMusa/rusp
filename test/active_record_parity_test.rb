@@ -236,6 +236,27 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
   end
 
+  def test_mixed_timestamp_precision
+    r = check("mixed_timestamps")
+    assert_equal ["20260101100000000000", "20260101100000250000", 20], r["versions"], "a value stored to the second reads as .000000"
+    assert r["order"], "rows to the second and with fractions sort together"
+    assert r["newer"], "and compare against a bound value"
+    assert r["resaved"], "an old row saved again gets a microsecond timestamp, newest of all"
+  end
+
+  # Datetime string forms: microseconds stored, the second on display,
+  # ISO 8601 with milliseconds in JSON.
+  def test_time_strings
+    r = check("time_strings")
+    assert r["stored"], "an automatic timestamp keeps its microseconds in a datetime(6) column"
+    assert_equal [19, true, true], r["reader"], "readers and read_attribute show the second"
+    assert_equal [true, true], r["to_fs"]
+    assert_equal [true, true, true], r["json"], "to_json_with, as_json and a streamed relation: ISO 8601 with milliseconds"
+    assert_equal ["2026-01-01 10:00:00", '{"created_at":"2026-01-01T10:00:00.000Z"}'], r["seconds_row"].first(2),
+                 "a value stored to the second reads and serializes as before (its cache_version: test_mixed_timestamp_precision)"
+    assert_equal [true, false, false], r["precision"], "datetime(6) keeps microseconds; datetime and datetime(0) store seconds"
+  end
+
   def test_record_api
     r = check("record_api")
     assert r["attributes"]
@@ -246,6 +267,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal ["12abc", "12abc"], r["before_type_cast"]
     assert r["cache_key"]
     assert r["cache_version"], "cache_version is updated_at with microseconds"
+    assert_equal [true, true, true], r["versions_within_a_second"], "saves within one second give distinct cache versions (stored, not only in memory)"
     assert r["cache_key_with_version"]
     assert_nil r["to_param"][1]
     assert_nil r["to_key"][1]
@@ -519,6 +541,15 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["readonly!"]
     assert_equal "Rusp::ReadonlyAttributeError", r["attr_readonly"]
     assert_equal 6, r["generated_column"], "t.virtual ... stored: true"
+    assert_equal 6, r["created_total"], "create returns the generated column (INSERT ... RETURNING)"
+    assert_equal [0, 1, 0], r["created_defaults"], "create returns the defaults"
+    assert r["created_id"]
+    assert r["created_stamps"], "create's timestamps are what the row holds"
+    # one statement (INSERT ... RETURNING); MySQL, which has no RETURNING,
+    # reads the row back only for a table whose database computes values
+    # (products has a generated column)
+    assert_equal r["db_kind"] == 2 ? 2 : 1, r["create_queries"], "create of a row with a generated column"
+    assert_equal 1, r["plain_create_queries"], "create is one statement"
   end
 
   def test_schema_features
