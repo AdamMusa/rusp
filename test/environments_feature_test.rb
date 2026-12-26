@@ -44,6 +44,7 @@ if SKIP_REASON.nil?
       end
     end
   RUBY
+  FileUtils.mkdir_p(File.join(APP, "config/environments")) # (rusp new writes none)
   File.write(File.join(APP, "config/environments/production.rb"), <<~RUBY)
     Rusp.configure do |config|
       config.log_level = :warn
