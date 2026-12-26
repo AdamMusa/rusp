@@ -13,7 +13,9 @@ chosen at compile time (`#ifdef _WIN32` in C that only Windows compiles, a
 `-D RUSP_WINDOWS=true` that only `rusp build` on Windows passes, files
 that only a Windows build requires), and each step that touches a file a
 POSIX build compiles is checked by building `examples/hello` before and
-after: the same size and the same sha256 on macOS and on Linux.
+after: the same size and the same sha256 on macOS and on Linux. (Both
+builds in one directory and to one file name: the source paths are in the
+binary, and on macOS so is the output's name, in its code signature.)
 
 ## Where it stands
 
@@ -22,21 +24,45 @@ Spinel, community-maintained): MinGW-w64 gcc against the UCRT, as MSYS2
 and RubyInstaller's Devkit ship it, with a POSIX layer over Win32 that
 gives the runtime file descriptors for sockets, `poll`, `mmap`, signals
 delivered on the console's Ctrl-C, Ctrl-Break and close, `posix_spawn`
-over `CreateProcessW`, threads, and `fork` answering `ENOSYS`. On a
-`windows-latest` runner, in an MSYS2 UCRT64 shell, at Spinel's pin:
+over `CreateProcessW`, threads, and `fork` answering `ENOSYS`.
+
+On a `windows-latest` runner, in an MSYS2 UCRT64 shell (the `native` job
+of `.github/workflows/windows.yml`), at Spinel's pin with the fork's
+`windows` branch on top:
 
 | step | result |
 |---|---|
-| Spinel (`make deps && make`): `spinel.exe` and its runtimes | builds |
-| a small program: strings, a `Thread`, a `TCPServer` and a client | builds and runs |
-| Fluxpinel (`make fluxpinel`), the interpreter `rusp server` reloads with | fails: `tools/fetch_libs.rb` runs `tar -xf D:/...`, which MSYS2's tar reads as an archive on a remote host named `D`. Fixed on the fork's `windows` branch (tar runs in the temporary directory, on relative names), for a pull request upstream; then: CENSUS_FLUX |
-| Rusp's hello (`examples/hello/app.rb`) | Spinel generates its C (4.4 MB); gcc stops at the first header Windows lacks, `<sys/random.h>`. The whole census is below |
-| the `rusp` command (`cli/build.sh`) | compiling Rusp's SQLite failed: `vendor/sqlite/build.sh` named its scratch path `TMP`, which MSYS2 exports, so gcc looked for its temporary directory there. Fixed in this branch (the variable is `PART`); then: CENSUS_CLI |
+| Spinel (`make deps && make`) | builds, and a small program (strings, a `Thread`, a `TCPServer` and a client) runs |
+| Fluxpinel (`make fluxpinel`), the interpreter of `rusp server` | fails. Three things in a row: `tools/fetch_libs.rb` ran `tar -xf D:/...`, which MSYS2's tar takes for an archive on a host named `D` (fixed on the fork's `windows` branch: tar runs on relative names); it needs `patch` (an MSYS2 package to install); then Fluxpinel's own compile does not put Spinel's `lib/win32` on the include path, and `spinel_rt.h` stops at `<pwd.h>` |
+| Rusp's hello, its C | Spinel generates it (4.4 MB). Against Spinel's headers alone gcc reports 45 errors in four files (below); with `lib/rusp/win32` ahead of them, none, and it links |
+| the `rusp` command (`cli/build.sh`) | builds, once two things are fixed (both in this branch): `vendor/sqlite/build.sh` named its scratch path `TMP`, which MSYS2 exports, so gcc looked for its temporary directory there; and the command needs `lib/rusp/win32` like any program |
+| `rusp build examples/hello/app.rb` with that command | builds `hello.exe` (9.2 MB, 44 s) |
+| `hello.exe` with `RUSP_WORKERS=0` | boots, logs `listening on http://127.0.0.1:3997`, accepts the first connection, and fails on it: `FrozenError: can't modify frozen String: ""`. This is the 32-bit `long` (below): `rusp_head_scan` packs the request line's offsets into a `long` at bits 20, 40 and 60, and gcc warns `left shift count >= width of type` at each such place (14 in hello's C) |
+| `rusp new`, a scaffold, `rusp db:migrate` with that command | `rusp new` and the scaffold work. `db:migrate` builds its binary, and Spinel writes `build/demo-dev.exe`; the command looks for `build/demo-dev`, finds nothing and says `compilation failed`. (Before that, Spinel did not resolve a `require_relative` of a drive-absolute path, `D:/...`, which every `build/main.rb` uses on Windows: fixed on the fork's `windows` branch) |
 | the `rusp` launcher on a Windows Ruby | says that Rusp runs under WSL2, and how to set that up |
 
-### The census
+### What Spinel's headers lack
 
-CENSUS_TABLE
+The census of the job: gcc on hello's C with Spinel's Windows headers, each
+missing header replaced by an empty one until every other error shows.
+
+| file | what Windows lacks | errors | in `lib/rusp/win32` |
+|---|---|---|---|
+| `server/native.rb` | `<sys/epoll.h>`: `epoll_create1`, `epoll_ctl`, `epoll_wait`, `EPOLL*` | 17 | `sys/epoll.h`: the same calls over `poll` |
+| `server/elastic.rb` | `struct cmsghdr`, `CMSG_*`, `SCM_RIGHTS`; `CLOCK_MONOTONIC_RAW` | 24 | `sys/socket.h`, `time.h` (names only: one process hands no descriptor over) |
+| `crypto/secure_random.rb`, `security/rate_limit.rb` | `<sys/random.h>`: `getrandom` | 1 | `sys/random.h`: over `getentropy` (`BCryptGenRandom`) |
+| `telemetry/native.rb` | `<sys/utsname.h>`: `uname`; `getloadavg` | 3 | `sys/utsname.h`, `stdlib.h` |
+
+The rusp command's C has the epoll and `getrandom` errors only. The
+generic ones (`getrandom`, `uname`, `getloadavg`, `CLOCK_MONOTONIC_RAW`,
+the `CMSG` names) belong in Spinel's Windows layer, as pull requests; the
+epoll calls are Rusp's own need and stay in `lib/rusp/win32`.
+
+`rusp build` (and `cli/build.sh`) put `lib/rusp/win32` first on the C
+include path only on Windows (`windows_host?` in `cli/rusp.rb`, which is
+false in every macOS and Linux build of the command): a POSIX build never
+reads it. `examples/hello` built from `main` and from this branch is the
+same file on macOS and on Linux (the `toolchain` job compares them).
 
 ## What Rusp takes from POSIX
 
@@ -66,49 +92,55 @@ Each step ends with something a person can use, and adds a CI job that
 keeps it working. Estimates are working days for one person who knows
 Rusp's server and Spinel's Windows layer.
 
-### Step 1: one process, built natively (5 to 8 days)
+### Step 1: one process, built natively (4 to 6 days left)
 
 A Windows build that serves in one process: `rusp build` writes
 `bin\myapp.exe`, and the executable runs as `RUSP_WORKERS=0` does on
 POSIX, with `RUSP_THREADS` event loops on Spinel's threads
-(`rusp/server/threads`, compiled in on Windows) for the cores. No
-supervisor, no fork, no elastic board.
+(`rusp/server/threads`) for the cores. No supervisor, no fork, no elastic
+board.
+
+Done in this branch: the headers (`lib/rusp/win32`, above), the poller (its
+`sys/epoll.h`, which `server/native.rb`'s epoll branch compiles against
+unchanged), the rusp command building natively, and `rusp build app.rb`
+writing an executable that boots and listens. Left:
 
 1. **Integers that are 64 bits on Windows too** (2 days, most of it
-   mechanical). Spinel gains an FFI spec for a pointer-sized integer
-   (`:intptr`, C `intptr_t`), a pull request upstream; Rusp's `ffi_func`
-   specs move from `:long` to it, and its C from `long` to `intptr_t`,
-   one word for another on the same line, so no Ruby line moves (line
-   numbers are in every backtrace, and so in the binary). On macOS and
-   Linux `intptr_t` is `long`, the same type: the hello app's size and
-   sha256 must not change, and that is the step's check.
-2. **The poller on Windows** (1 day). A `sys/epoll.h` of Rusp's own,
-   reached only by the include path `rusp build` adds on Windows, gives
-   `epoll_create1`, `epoll_ctl` and `epoll_wait` over Spinel's `poll`:
-   `server/native.rb` compiles its epoll branch unchanged. (Step 3
-   replaces it with a scalable one.)
-3. **The headers Windows lacks** (half a day). `<sys/random.h>`'s
-   `getrandom` over `getentropy`, in Spinel's `lib/win32` (a pull
-   request), and the rest of the census's missing names, each behind
-   `#ifdef _WIN32` inside C that POSIX compiles to the same code, or in
-   Rusp's Windows headers.
-4. **Serving in one process** (1 day). `rusp build` on Windows passes
+   mechanical; what the first request trips on). Spinel gains an FFI spec
+   for a pointer-sized integer (`:intptr`, C `intptr_t`), a pull request
+   upstream; Rusp's `ffi_func` specs move from `:long` to it (348 of 355),
+   and its C from `long` to `intptr_t` (about 2,600 words), one word for
+   another on the same line, so no Ruby line moves (line numbers are in
+   every backtrace, and so in the binary). On macOS and Linux `intptr_t` is
+   `long`, the same type: hello's size and sha256 must not change, and that
+   is the step's check, on both, as the `toolchain` job does now.
+2. **Executables are `.exe`** (half a day). Spinel writes `out.exe` for
+   `-o out`; the rusp command looks for, renames, sizes and starts
+   `build/<app>-dev`, `bin/<app>` and `bin/<app>-tasks` by their POSIX
+   names. One helper in `cli/rusp.rb` names them, `.exe` on Windows.
+3. **Serving in one process** (1 day). `rusp build` on Windows passes
    `-D RUSP_WINDOWS=true`; under it the default worker count is 0, the
    elastic board and the supervisor's process children are left out at
    compile time, `SIGHUP` stops instead of re-executing, and a
    `Rusp.supervise` child or a `RUSP_WORKERS` above 0 is refused at boot
-   with a message. The constant is read only in code that a POSIX build
-   folds away; a statement that names it goes at the end of a file, so no
+   with a message. The constant is read only in code a POSIX build folds
+   away, and a statement that names it goes at the end of a file, so no
    line of a POSIX build moves.
-5. **The `rusp` command and `rusp server`** (2 days). Fluxpinel on
-   Windows (the fork's `windows` branch, then whatever its build needs
-   next), SQLite as a `.dll` for the interpreter (`build.sh shared`), the
-   dev server restarting its child instead of sending it `SIGHUP`, and
-   the commands' shell steps (`spinel_install.sh`, `build.sh`) run under
-   the MSYS2 or Devkit `sh` that Spinel's Windows build already needs.
-6. **CI** (half a day): the `native` job builds the hello app, serves it
-   and fetches `/`, `/json` and `/users/1`, and runs `rusp new`, a
-   scaffold, `rusp build` and the app with the rusp command it built.
+4. **`rusp server`** (1 to 2 days). Fluxpinel on Windows: its compile
+   needs Spinel's `lib/win32` flags (`win32.mk`'s `PLATFORM_FLAGS`), then
+   whatever comes next (it links with `-rdynamic` and loads the
+   `ffi_source` objects it compiles with `dlopen`, both of which have
+   Windows equivalents in Spinel's layer); SQLite as a `.dll` for it
+   (`build.sh shared`); and the dev server restarting its child instead of
+   sending it `SIGHUP` (on Windows `Process.kill` ends a child).
+5. **CI** (half a day): the `native` job's steps become checks (no
+   `continue-on-error`): hello serves `/`, `/json` and `/users/1`, and a
+   scaffolded app builds and serves `/posts`.
+
+Spinel's side, each first on the fork's `windows` branch, then a pull
+request upstream: the two fixes there now (Fluxpinel's `fetch_libs.rb`,
+`require_relative` of a drive-absolute path), the `:intptr` spec,
+Fluxpinel's Windows flags, and the generic headers.
 
 ### Step 2: a windows-x86_64 release (2 to 3 days)
 
@@ -160,9 +192,10 @@ forked:
   shared by several processes is its model).
 - **The boards** (supervision, elastic, rate limits, telemetry, cable)
   are named file mappings the master creates and each worker opens by
-  name: the same structures, the same atomics, mapped where each process
-  chooses, so they keep offsets, not pointers (which they already do,
-  being mapped before fork at one address today: to check).
+  name: the same structures and atomics, mapped where each process
+  chooses, so a board must hold offsets, not pointers into itself (each
+  board to be checked: mapped before fork today, it sits at one address
+  in every worker).
 - **Elastic**'s connection hand-over duplicates the socket into the
   target worker (`WSADuplicateSocket` with its pid) and sends the info
   blob through its inbox pipe instead of `SCM_RIGHTS`.
@@ -193,13 +226,10 @@ forked:
 
 | step | gives | days |
 |---|---|---|
-| 1 | `rusp server`, `rusp build` and a one-process `.exe` on Windows | 5 to 8 |
+| 1 | `rusp server`, `rusp build` and a one-process `.exe` on Windows | 4 to 6 left |
 | 2 | `gem install rusp` and `rusp check --fix` on Windows, prebuilt | 2 to 3 |
 | 3 | thousands of connections per process (wepoll) | 3 to 5 |
 | 4 | worker processes, supervision, elastic workers, reloads | 6 to 10 |
 | 5 | console events and a Windows service | 2 |
 
-About four weeks for all five, the first usable result after one to two.
-Spinel's side (the FFI spec, `<sys/random.h>`, Fluxpinel's build) is a few
-small pull requests to its Windows layer, each on the fork's `windows`
-branch first.
+About four weeks for all five, the first usable result (step 1) after one.

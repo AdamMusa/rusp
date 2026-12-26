@@ -56,7 +56,7 @@ hand is described in [Installing the CLI](tooling.md#installing-the-cli).
 Rusp 0.1.0.alpha1 runs on Windows under
 [WSL2](https://learn.microsoft.com/windows/wsl/install), the Windows
 Subsystem for Linux, with the Linux toolchain: inside WSL2 everything above
-works as it does on Linux, and CI checks it there on every change
+works as it does on Linux, and CI checks it there on every push to main
 (`gem install`, `rusp check --fix`, `rusp new`, a scaffold, `rusp build`
 and the built app serving, in `.github/workflows/windows.yml`). Running on
 Windows itself, without WSL2, is not supported yet; the `rusp` command says
@@ -89,13 +89,16 @@ so when it is started by a Windows Ruby (RubyInstaller, MSYS2), and
    `localhost` to it.
 
 Keep your apps in the Linux filesystem (`~/code/myapp`, which Windows sees
-as `\\wsl$\Ubuntu-24.04\home\<you>\code\myapp`), not on a Windows drive
-under `/mnt/c`. Files on `/mnt/c` reach Linux through a network file
-system: they work, but every build reads thousands of files and `rusp
-server` checks your sources for changes several times a second, so both are
-much slower there. Edit them from Windows with VS Code's WSL extension
-(`code .` in the app's directory) or any editor that opens `\\wsl$` paths.
-Sources saved with Windows line ends (CRLF) build as they are.
+as `\\wsl$\Ubuntu-24.04\home\<you>\code\myapp`) rather than on a Windows
+drive under `/mnt/c`. An app on `/mnt/c` works (CI builds and serves one
+there, with its sources saved with CRLF line ends), and a build takes about
+as long (162 s against 158 s in CI: the compile dominates), but those files
+reach Linux through a network file system (9P), so whatever touches many
+files is slower there: git, `rusp server` checking your sources for
+changes, an editor indexing them. Edit the app from Windows with VS Code's
+WSL extension (`code .` in its directory) or any editor that opens
+`\\wsl$` paths. Sources saved with Windows line ends (CRLF) build as they
+are.
 
 `rusp build` writes a Linux executable: run it under WSL2, or copy it to a
 Linux server. A Windows `.exe` needs the native port.
