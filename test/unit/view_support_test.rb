@@ -73,6 +73,8 @@ class ViewSupportTest < Rusp::TestCase
     assert_equal Encoding::UTF_8, Rusp.escape_html("<\u00e9>").encoding
     long = ("x" * 100) + "&" + ("y" * 100)
     assert_equal ("x" * 100) + "&amp;" + ("y" * 100), Rusp.escape_html(long)
+    many = "<a href=\"x\">'&'</a> " * 500 # grown once, to the counted size
+    assert_equal "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt; " * 500, Rusp.escape_html(many)
     assert_equal "", Rusp.escape_html("")
   end
 
@@ -85,6 +87,18 @@ class ViewSupportTest < Rusp::TestCase
     assert session.equal?(Rusp::Cookies.escape(session))
     assert_equal "caf%C3%A9%20au%20lait%3B%25", Rusp::Cookies.escape("caf\u00e9 au lait;%")
     assert_equal Rusp::Cookies.escape_bytes("a#b$c&d"), Rusp::Cookies.escape("a#b$c&d")
+  end
+
+  # A value with # $ & (and the other characters a cookie cannot carry
+  # bare) comes back from the request's Cookie header as it was set; # $ &
+  # are percent-encoded on the way out.
+  def test_cookie_value_with_hash_dollar_ampersand_round_trips
+    ["a#b$c&d", "#$&", "x=1&y=2#frag", "caf\u00e9 $5 & up; \"q\" #1", "100%"].each do |v|
+      enc = Rusp::Cookies.escape(v)
+      refute_match(/[\#$&;" ]/, enc, v)
+      assert_equal v, Rusp::Params.unescape(enc), v
+    end
+    assert_equal "a%23b%24c%26d", Rusp::Cookies.escape("a#b$c&d")
   end
 
   def regexp_datetime(s, need_seconds)

@@ -410,6 +410,8 @@ module Rusp
       Rusp.log_error(e, "#{request.request_method} #{request.target}")
       msg = @show_exceptions ? "#{e.class}: #{e.message}\n\n#{(e.backtrace || []).first(15).join("\n")}" : "Internal Server Error"
       error_response(500, msg, request)
+    ensure
+      $rusp_qc_on = false # (the query cache: an action that raised skipped request_done)
     end
 
     # `spa "/app"` (Router#spa): index.html for an unmatched GET under the

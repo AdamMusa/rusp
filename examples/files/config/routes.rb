@@ -3,6 +3,7 @@ Rusp.routes do
   get "/info", to: "pages#info"
   get "/go", to: "pages#go"
   get "/cached", to: "pages#cached"
+  get "/cached/viewer", to: "pages#viewer_cached"
   get "/cookies", to: "pages#show_cookies"
   post "/cookies", to: "pages#set_cookies"
   get "/fetch", to: "pages#fetch"

@@ -290,6 +290,34 @@ class CableTest < Minitest::Test
     clients.each(&:close)
   end
 
+  # A subscriber that stops reading while broadcasts pile up: the frames
+  # wait in its queue (shared with the other sockets, not copied) and all
+  # arrive, in order, once it reads again.
+  def test_slow_subscriber_gets_every_broadcast_in_order
+    room = "slow-#{SecureRandom.hex(3)}"
+    reader = WSClient.new("/cable?token=#{URI.encode_www_form_component(signup)}")
+    reader.sock.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, 4096)
+    reader.message
+    assert_equal "confirm_subscription", reader.subscribe(ident(room))["type"]
+    writer = WSClient.new("/cable?token=#{URI.encode_www_form_component(signup)}")
+    writer.message
+    assert_equal "confirm_subscription", writer.subscribe(ident(room))["type"]
+    pad = "x" * 600
+    n = 400
+    n.times { |i| writer.json(command: "message", identifier: ident(room), data: JSON.generate(action: "speak", body: "m#{i} #{pad}")) }
+    sleep 1 # (the reader has read nothing meanwhile: its socket is full)
+    got = []
+    while got.size < n
+      m = reader.message(10)
+      break if m.nil?
+      body = m.dig("message", "message", "body").to_s
+      got << body[/\Am(\d+) /, 1].to_i if body.start_with?("m")
+    end
+    assert_equal (0...n).to_a, got, "every broadcast, in order"
+    reader.close
+    writer.close
+  end
+
   def test_rest_post_is_pushed_to_websockets
     t = signup
     room = "push-#{SecureRandom.hex(3)}"

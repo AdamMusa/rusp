@@ -389,6 +389,35 @@ class RedisAppTest < Minitest::Test
     assert_nil http(APP_B, :get, "/cache/t#{k}")[1]["value"]
   end
 
+  def ops(port, q)
+    http(port, :get, "/cache_ops?" + URI.encode_www_form(q))[1]
+  end
+
+  def test_cache_versions_multi_and_race_condition_ttl
+    k = "v#{rand(1_000_000)}"
+    ops(APP_A, op: "write", k: k, v: "one", version: "1")
+    assert_equal "one", ops(APP_B, op: "read", k: k, version: "1")["value"]
+    assert_nil ops(APP_B, op: "read", k: k, version: "2")["value"], "another version is a miss"
+    assert_equal "two", ops(APP_B, op: "fetch", k: k, v: "two", version: "2")["value"]
+    assert_nil ops(APP_A, op: "read", k: k, version: "1")["value"], "recycled under the new version"
+    a = "ma#{k}"
+    b = "mb#{k}"
+    ops(APP_A, op: "write", k: a, v: "kept")
+    assert_equal({ a => "kept", b => "made:#{b}" }, ops(APP_A, op: "multi", a: a, b: b)["value"])
+    assert_equal "made:#{b}", ops(APP_B, op: "read", k: b)["value"], "fetch_multi kept the miss (one MGET, then a SET)"
+    # race_condition_ttl: server A recomputes the expired entry slowly; B answers the old value meanwhile
+    r = "r#{k}"
+    assert_equal "old", ops(APP_A, op: "fetch", k: r, v: "old", ttl: "1", race: "10")["value"]
+    sleep 1.3
+    slow = Thread.new { ops(APP_A, op: "fetch", k: r, v: "new", ttl: "30", race: "10", slow: "2")["value"] }
+    sleep 0.5
+    t0 = Time.now
+    assert_equal "old", ops(APP_B, op: "fetch", k: r, v: "other", ttl: "30", race: "10")["value"], "the old value while A computes"
+    assert_operator Time.now - t0, :<, 1.5
+    assert_equal "new", slow.value
+    assert_equal "new", ops(APP_B, op: "read", k: r)["value"]
+  end
+
   def test_counters_are_atomic_across_servers
     k = "c#{rand(1_000_000)}"
     threads = 8.times.map do |i|

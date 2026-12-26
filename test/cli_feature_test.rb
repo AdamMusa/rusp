@@ -41,7 +41,7 @@ class CliTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
   def test_a_new_app_layout
-    %w[Dockerfile .dockerignore test/test_helper.rb test/controllers/pages_controller_test.rb db/seeds.rb
+    %w[Dockerfile .dockerignore test/controllers/pages_controller_test.rb db/seeds.rb
        test/models/product_test.rb test/fixtures/products.yml test/controllers/products_controller_test.rb
        test/system/products_test.rb app/mailers/orders_mailer.rb app/mailers/application_mailer.rb
        app/views/orders_mailer/confirmation.html.erb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb

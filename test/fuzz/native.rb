@@ -49,8 +49,8 @@ end
 
 write_frag("frag_guard.c", fragment("lib/rusp/security/http_guard.rb"))
 write_frag("frag_cable.c", fragment("lib/rusp/cable/cable.rb", "module CableNative"))
-write_frag("frag_pg.c", fragment("lib/rusp/record/adapters/postgresql.rb", "module PGNative"))
-write_frag("frag_my.c", fragment("lib/rusp/record/adapters/mysql.rb", "module MyNative"))
+write_frag("frag_pg.c", fragment("gems/rusp_pg/postgresql.rb", "module PGNative"))
+write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
 # The result store only (the rest of the SQLite binding needs sqlite3).

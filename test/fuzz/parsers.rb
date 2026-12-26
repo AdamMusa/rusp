@@ -158,8 +158,13 @@ end
 driver = <<~RUBY
   require_relative #{File.join(ROOT, "lib/rusp").dump}
   require_relative #{File.join(ROOT, "lib/rusp/record/base").dump}
-  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/postgresql").dump}
-  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/mysql").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/crypto/base64").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/crypto/digest").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/record/adapters/remote").dump}
+  require_relative #{File.join(ROOT, "lib/rusp/crypto/secure_random").dump}
+  require_relative #{File.join(ROOT, "gems/rusp_pg/postgresql").dump}
+  require_relative #{File.join(ROOT, "gems/rusp_mysql/mysql").dump}
+  require_relative #{File.join(ROOT, "gems/rusp_mysql/mysql_rsa").dump}
   require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}
   require_relative #{File.join(ROOT, "lib/rusp/integrations/redis/redis").dump}
   require_relative #{File.join(ROOT, "lib/rusp/integrations/webhooks/webhook_verify").dump}

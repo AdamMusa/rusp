@@ -794,7 +794,7 @@ module Rusp
               @active[f.name + "_from"] = from
             end
             if to.match?(/\A\d{4}-\d\d-\d\d\z/)
-              rel = rel.where(res.qcol(f.column) + " <= ?", to + " 23:59:59")
+              rel = rel.where(res.qcol(f.column) + " <= ?", to + " 23:59:59.999999") # (timestamps carry microseconds)
               @active[f.name + "_to"] = to
             end
             next

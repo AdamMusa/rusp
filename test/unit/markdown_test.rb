@@ -57,9 +57,15 @@ class MarkdownTest < Rusp::TestCase
     refute_includes html, "<b>"
   end
 
+  def test_unknown_languages_are_labelled_not_highlighted
+    assert_equal "<div class=\"code-block\" data-lang=\"ini\"><div class=\"code-lang\">ini</div><pre><code class=\"language-ini\">" \
+                 "a = &lt;b&gt;\n</code></pre></div>\n", md("```ini\na = <b>\n```")
+  end
+
   def test_fenced_and_indented_code
     assert_equal "<div class=\"code-block\" data-lang=\"ruby\"><div class=\"code-lang\">ruby</div><pre><code class=\"language-ruby\">" \
-                 "puts &quot;hi&quot; # not a heading\n\n  x = 1\n</code></pre></div>\n",
+                 "puts <span class=\"tok-str\">&quot;hi&quot;</span> <span class=\"tok-com\"># not a heading</span>\n\n" \
+                 "  x <span class=\"tok-op\">=</span> <span class=\"tok-num\">1</span>\n</code></pre></div>\n",
                  md("```ruby\nputs \"hi\" # not a heading\n\n  x = 1\n```\n")
     assert_equal "<pre><code>plain\n</code></pre>\n", md("~~~\nplain\n~~~")
     assert_equal "<pre><code>indented\n  more\n</code></pre>\n", md("    indented\n      more\n")
@@ -71,7 +77,7 @@ class MarkdownTest < Rusp::TestCase
     assert_equal "<ul>\n<li><p>loose</p></li>\n<li><p>items</p></li>\n</ul>\n", md("* loose\n\n* items\n")
     html = md("1. step\n\n   ```sh\n   make\n   ```\n2. next\n")
     assert_includes html, "<li><p>step</p>\n<div class=\"code-block\" data-lang=\"sh\">"
-    assert_includes html, "make\n</code></pre></div></li>"
+    assert_includes html, "<span class=\"tok-fn\">make</span>\n</code></pre></div></li>"
   end
 
   def test_tables
