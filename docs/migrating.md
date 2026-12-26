@@ -3,11 +3,115 @@
 A Rusp app has the conventional layout: `app/models`, `app/controllers`,
 `app/views`, `app/jobs`, `app/mailers`, `app/channels`, `app/javascript`,
 `config/routes.rb`, `config/environments`, `config/initializers`,
-`db/migrate`, `lib/tasks`, `test/`. An app with that layout moves over by
-copying its directory, deleting the files Rusp does not use, and going
-through the shapes that work as written and the few things to edit.
-Then `rusp check`, which lists everything that stops the build at once
-(gems, config files, code Spinel refuses), and `rusp build`.
+`db/migrate`, `lib/tasks`, `test/`. An app with
+that layout, a Rails app for one, moves over with one command, `rusp
+convert` (next section); the sections after it are what the command does
+and what is left for a human: the files Rusp does not use, the shapes
+that work as they are written, and the few things to edit. Then `rusp
+check` lists everything that still stops the build at once (gems, config
+files, code Spinel refuses).
+
+## `rusp convert`
+
+```
+rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check]
+```
+
+(`rusp migrate-from-rails` is the same command.) It writes a new Rusp app
+in `NEW_APP` and never changes `RAILS_APP`. `NEW_APP` must be missing or
+empty; `--force` writes over the files of a directory that has some.
+
+1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
+   after the directory), so `bin/rusp`, the credentials, the error pages
+   and anything else the app has no version of come from Rusp.
+2. **The app's own code and data are copied:** `app/` (models,
+   controllers, views, helpers, jobs, mailers, channels, assets,
+   javascript, components), `config/routes.rb`, `config/locales`,
+   `config/environments`, the initializers Rusp can run, `config/database.yml`,
+   `storage.yml`, `cable.yml`, `cache.yml`, `queue.yml`, `importmap.rb`,
+   `db/migrate`, `db/schema.rb`, `db/seeds.rb`, `lib/` (and `lib/tasks`
+   when it has tasks), `public/`, `test/` (fixtures included),
+   `vendor/javascript`, the app's own scripts in `bin/` and `script/`, and
+   its documentation (`README.md`, `docs/`). The app's version of a file
+   replaces the one `rusp new` wrote, except for `Dockerfile`,
+   `.dockerignore`, `.gitignore` and a stock `bin/setup` / `bin/dev`.
+   No empty folder and no `.keep` is copied.
+3. **Left out, each with its reason in the report:** what only the old
+   stack reads (`config.ru`, `config/boot.rb`, `config/environment.rb`,
+   `config/puma.rb`, bootsnap and spring files, `Rakefile`, `bin/rails`,
+   `bin/rake`, `bin/bundle`, `Procfile`, `Gemfile.lock`, `.ruby-version`),
+   tool configuration (RuboCop, Brakeman, bundler-audit, Thruster, Kamal,
+   CI), Solid Cache/Queue/Cable schemas and `config/recurring.yml`,
+   Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
+   `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
+   and `storage/` (copy `storage/` yourself to keep the data). The
+   credentials file is left out too: Rails encrypts it with a 128-bit key
+   and Marshal, Rusp with a 256-bit key and YAML, so the values move by
+   hand (`bin/rails credentials:show`, then `rusp credentials:edit`).
+4. **Mechanical rewrites, never application logic:**
+
+   | File | Rewrite |
+   |---|---|
+   | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed |
+   | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
+   | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
+   | `db/migrate/*.rb`, `db/schema.rb` | `ActiveRecord::Migration[x.y]` / `Schema[x.y]` lose the version tag |
+   | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in) |
+   | `config/database.yml` | the databases of Solid Cache, Queue and Cable are removed |
+   | `config/importmap.rb` | a pin to a file that is not in `app/javascript` or `vendor/javascript` is vendored from the gem of the local install that ships it (stimulus, turbo, actioncable); otherwise the pin is commented out and listed |
+   | `test/test_helper.rb` | `ENV["RAILS_ENV"]`, `require_relative "../config/environment"`, `require "rails/test_help"` removed |
+   | `*.rb`, `*.rake` | `require` lines of the framework and the bundle removed |
+   | `bin/*`, `script/*`, `*.md` | `bin/rails X`, `rails X`, `rake X`, `bundle exec rails X` become `bin/rusp X` (`db:prepare` is `db:migrate`, `test:system` is `test`, ...); a command with no counterpart is left and listed |
+
+5. **The Gemfile.** A database driver gem becomes Rusp's adapter gem
+   (`sqlite3` → `rusp_sqlite`, `pg` → `rusp_pg`, `mysql2` and `trilogy`
+   → `rusp_mysql`), and the adapter gem `config/database.yml` needs is
+   added when missing (`rusp gems:check --fix` does the same). Gems Rusp
+   has built in are removed, each listed with what replaces it: `rails`
+   and its parts, `puma`, `bcrypt`, `propshaft`, `sprockets`, `importmap-rails`,
+   `turbo-rails`, `stimulus-rails`, `solid_*`, `bootsnap`, `tzinfo-data`,
+   and the development tools (`debug`, `web-console`, RuboCop, Brakeman,
+   `capybara`, `selenium-webdriver`, `kamal`, `thruster`). Gems whose job
+   Rusp does under its own API are commented out with a `# rusp:` note
+   naming it: `devise` (`rusp generate authentication`), `sidekiq` and
+   `resque` (Rusp jobs), `kaminari` and `pagy` (pagination), `pundit`
+   (policies), `jbuilder` (`Rusp::Resource`), `redis`, `image_processing`,
+   ... Every other gem goes through `rusp gems:check`'s resolver, scan and
+   Spinel probe: kept when Spinel compiles it, commented out with the
+   reason otherwise (not installed, a C extension, a plugin that depends
+   on a part of Rails, a `git:` source, a Spinel refusal). Group blocks
+   left empty go, and so do `ruby` and `git_source` lines.
+6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
+   Its problems, and what the conversion found in the code (calls into the
+   gems that were commented out, `.haml` / `.slim` templates, scripts that
+   load `config/environment`, `lib/` files nothing requires),
+   are listed as file:line with the construct and a suggested fix.
+7. **The report.** `NEW_APP/CONVERSION.md` has a summary table, "Needs a
+   human" (the build's problems grouped by kind, then the conversion's
+   findings), every rewritten file with what changed, the Gemfile's
+   kept / removed / commented gems, the settings removed (file:line of the
+   old app), every path left out with its reason, the files where Rusp's
+   own version was kept, the copied files by folder, and the next steps.
+   The terminal gets the same counts and the first items.
+
+```
+$ rusp convert ~/src/blog ~/src/blog-rusp
+...
+Converted to /Users/me/src/blog-rusp (the old app is unchanged):
+  49 files converted automatically (38 copied, 11 rewritten)
+  32 left out, 5 replaced by Rusp's own
+  Gemfile: 0 kept, 20 removed (built in), 2 commented out, 1 adapter gem line
+  33 settings Rusp does not use, removed
+  rusp build: builds
+Report: /Users/me/src/blog-rusp/CONVERSION.md
+$ cd ~/src/blog-rusp && bin/rusp db:migrate && bin/rusp server
+```
+
+What `rusp convert` does not do: port code that calls a gem it commented
+out, turn the Content-Security-Policy or CORS DSL into `Rusp.content_security_policy`
+or `Rusp.cors`, move credentials, or rewrite `.haml` / `.slim` / Jbuilder
+templates. Those are the "Needs a human" lines. `test/convert_feature_test.rb`
+converts `test/fixtures/rails_app` and builds and serves the result.
 
 What does not move is what an ahead-of-time compiled program cannot do:
 code evaluated or loaded at run time, and gems Spinel cannot compile
@@ -134,8 +238,8 @@ end
 ```
 
 Also: `Rails.application.config` and `Rails.application.credentials`
-(Rusp's settings object and encrypted credentials, the same
-`config/credentials.yml.enc` and `config/master.key`), `Rails.env`
+(Rusp's settings object and encrypted credentials: `config/credentials.yml.enc`
+and `config/master.key` in Rusp's format, see step 3 above), `Rails.env`
 (`Rails.env.production?`), `Rails.root` (`Rails.root.join("storage")` is
 a path String), `Rails.logger`; `ActiveRecord::Migration[8.0]`
 migrations and `db/schema.rb`; `ActiveRecord::RecordNotFound` and the
@@ -145,6 +249,15 @@ other guides describe; test classes that inherit `ActiveSupport::TestCase`,
 (`fixtures :all`, `parallelize` and `driven_by` are accepted and do
 nothing: fixtures are loaded for every test, system tests run in process
 with no browser), and `test "does a thing" do` blocks.
+
+What a Rails 8 scaffold writes works too: `params.expect(:id)` and
+`params.expect(post: [:title, :body])` (`require` + `permit`),
+`form.textarea` and `form.checkbox`, `<%= notice %>` and `<%= alert %>`,
+`csp_meta_tag`, `stylesheet_link_tag :app` (every stylesheet under
+`app/assets`), and in `ApplicationController` `allow_browser versions:
+:modern` and `stale_when_importmap_changes`, which are accepted and do
+nothing (every browser is served; the import map changes only with a new
+build).
 
 The settings files (`config/database.yml`, `storage.yml`, `cable.yml`,
 `cache.yml`, `queue.yml`) and `config/initializers/` are read by `rusp
@@ -207,6 +320,18 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
   limitations, which `rusp build` quotes in its errors.
 * **Files loaded at run time.** `require` of a computed path, or a
   directory of plugins loaded by name: require them literally.
+* **Standard-library classes.** `StringIO`, `Date`, `Time.parse`,
+  `URI`, `CGI`, `Shellwords`, `Pathname`, `BigDecimal`, `Forwardable`,
+  `SimpleDelegator`, `Tempfile`, `FileUtils`, `Timeout`, `IPAddr`, `CSV`,
+  `StringScanner` work without a `require`, as they did in the old app:
+  `rusp build` requires the package for each one the app's code names.
+  `JSON`, `Base64`, `Digest` and `SecureRandom` are Rusp's own and `Set`
+  is Spinel's: always there.
+* **`lib/`.** It is a require root, as in the old app: `require
+  "restricted_http/private_network_guard"` finds
+  `lib/restricted_http/private_network_guard.rb`. Only `app/` is loaded
+  by itself, so a lib file is compiled in when something requires it;
+  constants that were autoloaded from `lib/` need that `require`.
 * **Job arguments.** A job's `perform` receives one Hash with String keys
   (the arguments went through JSON): `perform_later("id" => 1)`, then
   `args["id"]`.

@@ -99,6 +99,13 @@
 #
 #   Rusp.unique_task("reindex:#{shop.id}") { Search.reindex(shop) }   # => :ok / :error
 #
+# The tree's tables (children, groups, the replacement log) and its rules
+# (restart policies, intensity, strategies, backoff, stall and heartbeat
+# checks, kill deadlines, the shutdown order, the published state) are C,
+# in SupervisionNative below: Supervisor keeps the forks, and a decision
+# that needs one -- or a log line, or a telemetry event -- comes back to it
+# as a command (rusp_sv_q_next), in order.
+#
 # State is published in a small shared mapping the master creates before
 # it forks (workers read it for /up and the dashboard; app children write
 # their heartbeats into it) and in tmp/supervisor.txt (RUSP_SUPERVISOR_FILE;
@@ -565,8 +572,6 @@ module Rusp
         if (p > 0) { sv_wst = st; return (long)p; }
         return p == 0 ? 0 : -1;
       }
-      long rusp_sv_wsig(void) { return WIFSIGNALED(sv_wst) ? WTERMSIG(sv_wst) : 0; }
-      long rusp_sv_wcode(void) { return WIFEXITED(sv_wst) ? WEXITSTATUS(sv_wst) : -1; }
 
       /* ---- the published state, built here (the text /up, the dashboard
          and `bin/<app> supervisor` read) ---- */
@@ -590,12 +595,12 @@ module Rusp
         for (; *s && sv_pub_len < SV_TEXT; s++) sv_pub[sv_pub_len++] = (*s == '\\t' || *s == '\\n' || *s == '\\r') ? ' ' : *s;
         sv_pub[sv_pub_len] = 0;
       }
-      long rusp_sv_out_master(long pid, long port, long started, long wall) {
+      static long rusp_sv_out_master(long pid, long port, long started, long wall) {
         sv_pub_len = 0; sv_pub[0] = 0;
         sv_put("M\\t%ld\\t%ld\\t%ld\\t%ld\\n", pid, port, started, wall);
         return 0;
       }
-      long rusp_sv_out_group(const char *name, long strategy, long maxr, long within, long cooldown, long failed, long recent,
+      static long rusp_sv_out_group(const char *name, long strategy, long maxr, long within, long cooldown, long failed, long recent,
                              long retry_wall, const char *reason, const char *parent, long depth) {
         sv_put("G\\t%s\\t%s\\t%ld\\t%ld\\t%ld\\t%s\\t%ld\\t%ld", name, sv_name(SV_STRAT, 3, strategy), maxr, within, cooldown,
                failed ? "failed" : "running", recent, retry_wall);
@@ -603,7 +608,7 @@ module Rusp
         sv_put("\\t%s\\t%ld\\n", parent, depth);
         return 0;
       }
-      long rusp_sv_out_child(const char *group, const char *id, long kind, long policy, long shutdown_ms, long state, long pid,
+      static long rusp_sv_out_child(const char *group, const char *id, long kind, long policy, long shutdown_ms, long state, long pid,
                              long started, long restarts, const char *reason, long exited, long hb_ms, long beat_wall, long depth) {
         sv_put("C\\t%s\\t%s\\t%s\\t%s\\t%ld\\t%s\\t%ld\\t%ld\\t%ld", group, id, sv_name(SV_KIND, 8, kind), sv_name(SV_POLICY, 3, policy),
                shutdown_ms, sv_name(SV_STATE, 10, state), pid, started, restarts);
@@ -611,7 +616,7 @@ module Rusp
         sv_put("\\t%ld\\t%ld\\t%ld\\t%ld\\n", exited, hb_ms, beat_wall, depth);
         return 0;
       }
-      long rusp_sv_out_event(long wall, const char *child, const char *what, const char *reason, long ms) {
+      static long rusp_sv_out_event(long wall, const char *child, const char *what, const char *reason, long ms) {
         sv_put("E\\t%ld", wall);
         sv_put_field(child);
         sv_put_field(what);
@@ -622,7 +627,7 @@ module Rusp
       /* Into the shared mapping, and into the state file when `path` is
          not empty (written beside it, then renamed): -1 if the file could
          not be written. */
-      long rusp_sv_out_publish(long base, const char *reason, long failed, const char *path) {
+      static long rusp_sv_out_publish(long base, const char *reason, long failed, const char *path) {
         rusp_sv_publish(base, sv_pub, (long)sv_pub_len, reason, (long)strlen(reason), failed);
         if (!path[0]) return 0;
         char tmp[1100];
@@ -775,48 +780,770 @@ module Rusp
         return sv_rend;
       }
 
-      /* The tree's log lines and reasons, formatted here: in the
+      /* The few log lines and reasons the Ruby side still formats: in the
          generated code an interpolated String costs a few KB a site, a
          call into this one switch a few hundred bytes. */
       static char sv_msg[2048];
       const char *rusp_sv_msg(long id, const char *a, const char *b, const char *c, long x, long y, long z) {
         sv_msg[0] = 0;
         switch (id) {
-          case 1: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) retired (%s); replacing it", a, x, b); break;
-          case 2: snprintf(sv_msg, sizeof sv_msg, "pid %ld retired", x); break;
-          case 3: snprintf(sv_msg, sizeof sv_msg, "done in %ld ms", x); break;
-          case 4: snprintf(sv_msg, sizeof sv_msg, "%s after %ld ms", a, x); break;
           case 5: snprintf(sv_msg, sizeof sv_msg, "boot step %s failed (%s)", a, b); break;
           case 6: snprintf(sv_msg, sizeof sv_msg, "boot step %s: done in %ld ms", a, x); break;
           case 7: snprintf(sv_msg, sizeof sv_msg, "cannot listen on %s:%ld", a, x); break;
           case 8: snprintf(sv_msg, sizeof sv_msg, "%s; not starting", a); break;
-          case 9: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stopped (%s)", a, x, b); break;
-          case 10: snprintf(sv_msg, sizeof sv_msg, "stalled: %ld ms of CPU without a loop pass, killed (%s)", x, a); break;
-          case 11: snprintf(sv_msg, sizeof sv_msg, "no heartbeat for %lds, %s", x, a); break;
-          case 12: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); not restarted (%s)", a, x, b, c); break;
-          case 13: snprintf(sv_msg, sizeof sv_msg, "pid %ld: %s", x, a); break;
-          case 14: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); held until group %s is retried", a, x, b, c); break;
-          case 15: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s)", a, x, b); break;
-          case 16: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); restarting in %ldms", a, x, b, y); break;
-          case 17: snprintf(sv_msg, sizeof sv_msg, "%ld restarts within %lds (limit %ld); last: %s", x, y, z, a); break;
-          case 18: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s FAILED: %s. Its stopped children stay down for %lds, then the group is retried; the health check answers 503 meanwhile", a, b, x); break;
-          case 19: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s: cool-down over; restarting %ld held child(ren)", a, x); break;
-          case 20: snprintf(sv_msg, sizeof sv_msg, "%s replaced in %ld ms (exit to accepting)", a, x); break;
-          case 21: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stalled: %ld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%ld); killed, a fresh worker replaces it", a, x, y, z); break;
-          case 22: snprintf(sv_msg, sizeof sv_msg, "stalled %lds", x); break;
-          case 23: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) did not stop within %ldms; killed", a, x, y); break;
-          case 24: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld): no heartbeat for %lds (timeout %lds); restarting it", a, x, y, z); break;
-          case 25: snprintf(sv_msg, sizeof sv_msg, "shutdown: stopping group %s", a); break;
-          case 26: snprintf(sv_msg, sizeof sv_msg, "group %s failed: %s", a, b); break;
           case 27: snprintf(sv_msg, sizeof sv_msg, "supervision: cannot write %s; `supervisor` will not see this server", a); break;
           case 28: snprintf(sv_msg, sizeof sv_msg, "%s booted (pid %ld)", a, x); break;
-          case 29: snprintf(sv_msg, sizeof sv_msg, "signal %ld", x); break;
-          case 30: snprintf(sv_msg, sizeof sv_msg, "crashed: an error escaped its event loop, status %ld", x); break;
-          case 31: snprintf(sv_msg, sizeof sv_msg, "status %ld", x); break;
           default: break;
         }
-        (void)a; (void)b; (void)c; (void)x; (void)y; (void)z;
+        (void)c; (void)y; (void)z;
         return sv_msg;
+      }
+
+      /* ---- the tree itself, in the master's own memory: its children and
+         groups, and the rules that decide what happens when a child exits,
+         stalls, misses its heartbeat or outlives its shutdown timeout.
+         Ruby forks; a decision that needs a fork, a log line or a
+         telemetry event comes back to it as a command (sv_q), in order. ---- */
+      enum { K_WORKER, K_JOBS, K_SERVICE, K_TASK, K_PROCESS, K_GROUP, K_STEP, K_DYNAMIC };
+      enum { S_RUN, S_BACKOFF, S_STOPPING, S_HELD, S_EXITED, S_IDLE, S_WAITING, S_STOPPED, S_DONE, S_FAILED };
+      enum { W_NONE, W_STRATEGY, W_SHUTDOWN, W_HEARTBEAT, W_REMOVE, W_STALL };
+      enum { P_PERMANENT, P_TRANSIENT, P_TEMPORARY };
+      enum { Q_LOG = 1, Q_LAUNCH, Q_SPAWN, Q_EMIT, Q_DBFAIL, Q_REMOVE };
+
+      /* A child. The int64_t fields come first, in this order: Ruby reads
+         and writes them by position (Supervision::F_*). */
+      typedef struct {
+        int64_t live, gi, kind, idx, policy, shutdown_ms, hb_ms, beat, hub, pid, state, started_ms, started_wall, restarts,
+                backoff, restart_at, kill_at, stop, exited_wall, exited_ms, batch, sub, step_ms, ready_ms, app, ev,
+                stall_mark, stall_beat, stall_cpu, next, prev;
+        char id[128], owner[128], reason[320];
+      } sv_ch;
+      #define SV_NF 31
+
+      /* A group: its settings, its members (a list through the children),
+         its restart log and its failure. */
+      typedef struct {
+        int64_t strategy, maxr, within, cooldown, parent, level, failed, retry_at, pending, batch_at, first, last, nlog, cap;
+        int64_t *log;
+        char name[128], reason[1024];
+      } sv_gr;
+
+      typedef struct { int64_t *v, n, cap; } sv_vec;
+      typedef struct { int64_t wall, ms; char child[300], what[16], reason[340]; } sv_ev;
+      typedef struct { int64_t kind, n[4]; char s0[2048], s1[128], s2[128], s3[16]; } sv_qe;
+
+      static sv_ch *sv_c;
+      static int64_t sv_nc, sv_capc;
+      static sv_gr *sv_g;
+      static int64_t sv_ng, sv_capg;
+      static int64_t sv_wci[SV_WORKERS]; /* a worker slot's child, +1 (0: none) */
+      static sv_board *sv_b;
+      static long sv_base;
+      static int64_t sv_stall, sv_tel, sv_dirty = 1, sv_hb, sv_pub_ms, sv_shut, sv_t0;
+      static int64_t sv_crash, sv_dbst, sv_retire, sv_recycle, sv_poison, sv_memcap;
+      static sv_ev sv_evs[64];
+      static int64_t sv_ev_n, sv_ev_first;
+      static sv_qe *sv_q, sv_qcur, sv_qnone;
+      static int64_t sv_qn, sv_qh, sv_qcap;
+      static sv_vec sv_lvs, sv_stop;
+      static int64_t sv_stop_i, sv_sent;
+
+      static int64_t sv_wall(void) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+      }
+      static int64_t sv_env(const char *n, int64_t d) {
+        const char *v = getenv(n);
+        return v && *v ? strtoll(v, NULL, 10) : d;
+      }
+      static int sv_grow(void **p, int64_t *cap, int64_t need, size_t sz) {
+        if (need <= *cap) return 1;
+        int64_t c = *cap ? *cap * 2 : 16;
+        while (c < need) c *= 2;
+        void *n = realloc(*p, (size_t)c * sz);
+        if (!n) return 0;
+        *p = n;
+        *cap = c;
+        return 1;
+      }
+      static void sv_vpush(sv_vec *v, int64_t x) {
+        if (sv_grow((void **)&v->v, &v->cap, v->n + 1, sizeof(int64_t))) v->v[v->n++] = x;
+      }
+      static int sv_ok(long ci) { return ci >= 0 && ci < sv_nc && sv_c[ci].live; }
+
+      long rusp_sv_init(long base, long stall_ms, long telemetry, long crash, long dbst, long retire, long recycle, long poison, long memcap) {
+        sv_base = base;
+        sv_b = (sv_board *)(intptr_t)base;
+        sv_stall = stall_ms; sv_tel = telemetry;
+        sv_crash = crash; sv_dbst = dbst; sv_retire = retire; sv_recycle = recycle; sv_poison = poison; sv_memcap = memcap;
+        sv_t0 = sv_wall();
+        return 0;
+      }
+
+      /* ---- commands for Ruby ---- */
+      static sv_qe *sv_push(int64_t kind) {
+        if (!sv_grow((void **)&sv_q, &sv_qcap, sv_qn + 1, sizeof(sv_qe))) return &sv_qnone;
+        sv_qe *e = &sv_q[sv_qn++];
+        e->kind = kind;
+        e->n[0] = e->n[1] = e->n[2] = e->n[3] = 0;
+        e->s0[0] = e->s1[0] = e->s2[0] = e->s3[0] = 0;
+        return e;
+      }
+      /* The next command (its kind; 0: none left), then its fields. */
+      long rusp_sv_q_next(void) {
+        if (sv_qh >= sv_qn) { sv_qh = sv_qn = 0; return 0; }
+        sv_qcur = sv_q[sv_qh++];
+        return (long)sv_qcur.kind;
+      }
+      long rusp_sv_q_n(long i) { return i >= 0 && i < 4 ? (long)sv_qcur.n[i] : 0; }
+      const char *rusp_sv_q_s(long i) { return i == 0 ? sv_qcur.s0 : i == 1 ? sv_qcur.s1 : i == 2 ? sv_qcur.s2 : sv_qcur.s3; }
+
+      /* lvl: Logging's levels (1 info, 2 warn, 3 error) */
+      static void sv_log(int64_t lvl, const char *fmt, ...) {
+        sv_qe *e = sv_push(Q_LOG);
+        e->n[0] = lvl;
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(e->s0, sizeof e->s0, fmt, ap);
+        va_end(ap);
+      }
+      /* ev: 1 rusp.supervisor.exit, 2 group_failed, 3 group_retry */
+      static void sv_emit(int64_t ev, int64_t a, int64_t b, int64_t c, const char *reason, const char *child, const char *group, const char *action) {
+        if (!sv_tel) return;
+        sv_qe *e = sv_push(Q_EMIT);
+        e->n[0] = ev; e->n[1] = a; e->n[2] = b; e->n[3] = c;
+        sv_copy_str(e->s0, sizeof e->s0, reason);
+        sv_copy_str(e->s1, sizeof e->s1, child);
+        sv_copy_str(e->s2, sizeof e->s2, group);
+        sv_copy_str(e->s3, sizeof e->s3, action);
+      }
+
+      /* How the logs name a child ("worker 3", "job runner", the app child's name). */
+      static const char *sv_lname(sv_ch *c) {
+        static char b[4][300];
+        static int k;
+        char *o = b[k++ & 3];
+        if (c->kind == K_WORKER) snprintf(o, 300, "worker %lld", (long long)c->idx);
+        else if (c->kind == K_JOBS) snprintf(o, 300, "job runner");
+        else if (c->kind == K_DYNAMIC) snprintf(o, 300, "%s/%s", c->owner, c->id);
+        else snprintf(o, 300, "%s", c->id);
+        return o;
+      }
+
+      /* ---- building the tree ---- */
+      /* A group: -1 settings take the defaults (RUSP_MAX_RESTARTS,
+         RUSP_MAX_RESTARTS_WITHIN_S, RUSP_GROUP_COOLDOWN_S); floor raises
+         the default restart limit (the web group: one per worker). */
+      long rusp_sv_g_add(const char *name, long strategy, long maxr, long within_ms, long cooldown_ms, long parent, long level, long floor) {
+        if (!sv_grow((void **)&sv_g, &sv_capg, sv_ng + 1, sizeof(sv_gr))) return -1;
+        sv_gr *g = &sv_g[sv_ng];
+        memset(g, 0, sizeof *g);
+        sv_copy_str(g->name, sizeof g->name, name);
+        g->strategy = strategy;
+        int64_t m = sv_env("RUSP_MAX_RESTARTS", 5);
+        if (floor > m) m = floor;
+        g->maxr = maxr >= 0 ? maxr : m;
+        g->within = within_ms > 0 ? within_ms : sv_env("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000;
+        g->cooldown = cooldown_ms >= 0 ? cooldown_ms : sv_env("RUSP_GROUP_COOLDOWN_S", 10) * 1000;
+        g->parent = parent;
+        g->level = level;
+        g->first = g->last = -1;
+        sv_dirty = 1;
+        return (long)sv_ng++;
+      }
+
+      /* A child, last in its group: its index (a slot a removed dynamic
+         child left is reused). A worker with no id is "worker.<idx>". */
+      long rusp_sv_c_add(long gi, const char *id, long kind, long idx, long policy, long shutdown_ms, long hb_ms, long beat) {
+        if (gi < 0 || gi >= sv_ng) return -1;
+        int64_t ci = -1;
+        for (int64_t i = 0; i < sv_nc; i++) if (!sv_c[i].live) { ci = i; break; }
+        if (ci < 0) {
+          if (!sv_grow((void **)&sv_c, &sv_capc, sv_nc + 1, sizeof(sv_ch))) return -1;
+          ci = sv_nc++;
+        }
+        sv_ch *c = &sv_c[ci];
+        memset(c, 0, sizeof *c);
+        c->live = 1; c->gi = gi; c->kind = kind; c->idx = idx; c->policy = policy; c->shutdown_ms = shutdown_ms;
+        c->hb_ms = hb_ms; c->beat = beat; c->hub = -1; c->state = S_IDLE; c->backoff = 50; c->sub = -1; c->app = -1; c->ev = -1;
+        if (kind == K_WORKER && !id[0]) snprintf(c->id, sizeof c->id, "worker.%ld", idx);
+        else sv_copy_str(c->id, sizeof c->id, id);
+        if (hb_ms > 0) sv_hb = 1;
+        sv_gr *g = &sv_g[gi];
+        c->prev = g->last; c->next = -1;
+        if (g->last >= 0) sv_c[g->last].next = ci; else g->first = ci;
+        g->last = ci;
+        if (kind == K_WORKER && idx >= 0 && idx < SV_WORKERS) sv_wci[idx] = ci + 1;
+        sv_dirty = 1;
+        return (long)ci;
+      }
+
+      long rusp_sv_c_int(long ci, long f) { return sv_ok(ci) && f >= 0 && f < SV_NF ? (long)((int64_t *)&sv_c[ci])[f] : 0; }
+      long rusp_sv_c_set(long ci, long f, long v) {
+        if (!sv_ok(ci) || f < 0 || f >= SV_NF) return 0;
+        ((int64_t *)&sv_c[ci])[f] = v;
+        if (f == 6 && v > 0) sv_hb = 1; /* hb_ms */
+        sv_dirty = 1;
+        return 1;
+      }
+      /* 0 id, 1 owner group (a dynamic child), 2 last exit, 3 the log name */
+      const char *rusp_sv_c_str(long ci, long w) {
+        if (!sv_ok(ci)) return "";
+        sv_ch *c = &sv_c[ci];
+        return w == 0 ? c->id : w == 1 ? c->owner : w == 2 ? c->reason : sv_lname(c);
+      }
+      long rusp_sv_c_set_str(long ci, long w, const char *s) {
+        if (!sv_ok(ci)) return 0;
+        if (w == 1) sv_copy_str(sv_c[ci].owner, sizeof sv_c[ci].owner, s);
+        else sv_copy_str(sv_c[ci].reason, sizeof sv_c[ci].reason, s);
+        sv_dirty = 1;
+        return 1;
+      }
+      /* 6 failed, 7 retry_at */
+      long rusp_sv_g_int(long gi, long f) { return gi >= 0 && gi < sv_ng && f >= 0 && f < 14 ? (long)((int64_t *)&sv_g[gi])[f] : 0; }
+      long rusp_sv_g_find(const char *name) {
+        for (int64_t i = 0; i < sv_ng; i++) if (strcmp(sv_g[i].name, name) == 0) return (long)i;
+        return -1;
+      }
+      /* The child of a process index (-1: none). */
+      long rusp_sv_find(long idx) {
+        if (idx >= 0 && idx < SV_WORKERS && sv_wci[idx]) return (long)(sv_wci[idx] - 1);
+        for (int64_t i = 0; i < sv_nc; i++)
+          if (sv_c[i].live && sv_c[i].kind != K_GROUP && sv_c[i].kind != K_WORKER && sv_c[i].idx == idx) return (long)i;
+        return -1;
+      }
+      /* A member of the group with this id (-1: none). */
+      long rusp_sv_g_child(long gi, const char *id) {
+        if (gi < 0 || gi >= sv_ng) return -1;
+        for (int64_t m = sv_g[gi].first; m >= 0; m = sv_c[m].next)
+          if (sv_c[m].kind != K_GROUP && strcmp(sv_c[m].id, id) == 0) return (long)m;
+        return -1;
+      }
+      long rusp_sv_g_count(long gi) {
+        long n = 0;
+        if (gi >= 0 && gi < sv_ng) for (int64_t m = sv_g[gi].first; m >= 0; m = sv_c[m].next) n++;
+        return n;
+      }
+      static int sv_anc_failed(int64_t gi) {
+        for (int64_t p = sv_g[gi].parent; p >= 0; p = sv_g[p].parent) if (sv_g[p].failed) return 1;
+        return 0;
+      }
+      /* The group or one it sits in is failed. */
+      long rusp_sv_g_blocked(long gi) { return gi >= 0 && gi < sv_ng && (sv_g[gi].failed || sv_anc_failed(gi)) ? 1 : 0; }
+      /* Whether on-demand placement may fork this worker slot (not while it
+         waits out a backoff or its group is failed). */
+      long rusp_sv_slot_free(long idx) {
+        long ci = rusp_sv_find(idx);
+        return ci < 0 || sv_c[ci].state == S_IDLE ? 1 : 0;
+      }
+
+      /* The children of a group and of the groups nested in it, in start order. */
+      static void sv_collect(int64_t gi, sv_vec *v) {
+        for (int64_t m = sv_g[gi].first; m >= 0; m = sv_c[m].next) {
+          if (sv_c[m].kind == K_GROUP) sv_collect(sv_c[m].sub, v);
+          else sv_vpush(v, m);
+        }
+      }
+      static void sv_all(sv_vec *v) {
+        v->n = 0;
+        for (int64_t i = 0; i < sv_ng; i++) if (sv_g[i].parent < 0) sv_collect(i, v);
+      }
+      /* Every child of the tree, in start order: how many (then rusp_sv_leaf). */
+      long rusp_sv_leaves(void) { sv_all(&sv_lvs); return (long)sv_lvs.n; }
+      long rusp_sv_leaf(long k) { return k >= 0 && k < sv_lvs.n ? (long)sv_lvs.v[k] : -1; }
+
+      /* ---- the rules ---- */
+      static int64_t sv_recent(sv_gr *g, int64_t now) {
+        int64_t k = 0;
+        while (k < g->nlog && g->log[k] <= now - g->within) k++;
+        if (k) { memmove(g->log, g->log + k, (size_t)(g->nlog - k) * sizeof(int64_t)); g->nlog -= k; }
+        return g->nlog;
+      }
+      static void sv_restarted(sv_gr *g, int64_t now) {
+        if (sv_grow((void **)&g->log, &g->cap, g->nlog + 1, sizeof(int64_t))) g->log[g->nlog++] = now;
+      }
+
+      /* Starts (or restarts) a child: a restart counts in its restarts. A
+         task runs in the master; a process is forked by Ruby (fork: 0
+         returns 1 for the caller to fork it, 1 queues the fork). */
+      static long sv_launch(int64_t ci, int64_t now, int queue) {
+        sv_ch *c = &sv_c[ci];
+        if (c->kind == K_STEP || c->kind == K_GROUP) return 0;
+        if (c->started_wall > 0) c->restarts++;
+        c->batch = 0;
+        c->stop = W_NONE;
+        c->state = S_RUN; /* (a process: its pid once forked) */
+        sv_dirty = 1;
+        if (c->kind == K_TASK) {
+          c->pid = 0;
+          c->started_ms = now;
+          c->started_wall = sv_wall();
+          return 0;
+        }
+        if (!queue) return 1;
+        sv_push(Q_LAUNCH)->n[0] = ci;
+        return 0;
+      }
+      long rusp_sv_launch(long ci) { return sv_ok(ci) ? sv_launch(ci, sv_now_ms(), 0) : 0; }
+
+      /* A process forked for the child of this process index. */
+      long rusp_sv_started(long idx, long pid, long started_ms) {
+        long ci = rusp_sv_find(idx);
+        if (ci < 0) return 0;
+        sv_ch *c = &sv_c[ci];
+        c->pid = pid; c->state = S_RUN; c->started_ms = started_ms; c->started_wall = sv_wall();
+        c->stop = W_NONE; c->kill_at = 0; c->batch = 0;
+        sv_dirty = 1;
+        return 1;
+      }
+
+      /* SIGTERM; SIGKILL follows at the child's shutdown deadline. */
+      static void sv_halt(sv_ch *c, int64_t why, int64_t now) {
+        c->stop = why;
+        c->state = S_STOPPING;
+        c->kill_at = now + c->shutdown_ms;
+        if (c->pid > 0) kill((pid_t)c->pid, SIGTERM);
+        sv_dirty = 1;
+      }
+      long rusp_sv_halt(long ci, long why) {
+        if (sv_ok(ci)) sv_halt(&sv_c[ci], why, sv_now_ms());
+        return 0;
+      }
+
+      /* A dynamic child leaves the tree; its id is free again (and, through
+         Ruby, its heartbeat and hub slots). */
+      static void sv_remove(int64_t ci) {
+        sv_ch *c = &sv_c[ci];
+        sv_gr *g = &sv_g[c->gi];
+        if (c->prev >= 0) sv_c[c->prev].next = c->next; else g->first = c->next;
+        if (c->next >= 0) sv_c[c->next].prev = c->prev; else g->last = c->prev;
+        sv_qe *e = sv_push(Q_REMOVE);
+        e->n[0] = c->beat; e->n[1] = c->hub; e->n[2] = ci;
+        sv_log(1, "%s removed", sv_lname(c));
+        c->live = 0; c->beat = -1; c->hub = -1;
+        sv_dirty = 1;
+      }
+      long rusp_sv_remove(long ci) {
+        if (sv_ok(ci) && sv_c[ci].kind == K_DYNAMIC) sv_remove(ci);
+        return 0;
+      }
+
+      /* A replacement for the dashboard's log; its latency is filled in
+         when the successor accepts (rusp_sv_tick). */
+      static void sv_note(sv_ch *c, const char *what, const char *fmt, ...) {
+        if (sv_ev_n >= 64) { memmove(sv_evs, sv_evs + 1, 63 * sizeof(sv_ev)); sv_ev_n--; sv_ev_first++; }
+        sv_ev *e = &sv_evs[sv_ev_n++];
+        e->wall = sv_wall();
+        e->ms = -1;
+        sv_copy_str(e->child, sizeof e->child, sv_lname(c));
+        sv_copy_str(e->what, sizeof e->what, what);
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(e->reason, sizeof e->reason, fmt, ap);
+        va_end(ap);
+        c->ev = sv_ev_first + sv_ev_n - 1;
+        sv_dirty = 1;
+      }
+
+      static void sv_emit_exit(sv_ch *c, sv_gr *g, const char *action, int64_t now) {
+        sv_emit(1, now - c->started_ms, c->restarts, 0, c->reason, c->id, g->name, action);
+      }
+
+      /* rest_for_one / one_for_all: the members a restart at member `pos`
+         takes along (a nested group with all its children) join the
+         group's batch. */
+      static void sv_join(sv_ch *m) {
+        if (m->kind == K_TASK || m->kind == K_STEP) return;
+        if (m->pid != 0 || m->state == S_BACKOFF || m->state == S_HELD) m->batch = 1;
+      }
+      static void sv_mark(int64_t gi, int64_t pos, int64_t at) {
+        sv_gr *g = &sv_g[gi];
+        if (!g->pending || at > g->batch_at) g->batch_at = at;
+        g->pending = 1;
+        int after = 0;
+        for (int64_t m = g->first; m >= 0; m = sv_c[m].next) {
+          if (m == pos) { after = 1; continue; }
+          if (g->strategy != 2 && !after) continue; /* (2: one_for_all) */
+          if (sv_c[m].kind == K_GROUP) {
+            sv_vec v = {0};
+            sv_collect(sv_c[m].sub, &v);
+            for (int64_t i = 0; i < v.n; i++) sv_join(&sv_c[v.v[i]]);
+            free(v.v);
+          } else sv_join(&sv_c[m]);
+        }
+      }
+
+      static void sv_fail(int64_t gi, const char *last, int64_t now);
+      /* To its parent a nested group is one member: its failure is one
+         restart there, and the parent's strategy takes its siblings along. */
+      static void sv_escalate(int64_t gi, int64_t now) {
+        int64_t pi = sv_g[gi].parent;
+        if (pi < 0 || sv_g[pi].failed) return;
+        sv_gr *p = &sv_g[pi];
+        sv_restarted(p, now);
+        if (sv_recent(p, now) > p->maxr) {
+          char last[200];
+          snprintf(last, sizeof last, "group %s failed", sv_g[gi].name);
+          sv_fail(pi, last, now);
+        } else if (p->strategy != 0) {
+          int64_t pos = -1;
+          for (int64_t m = p->first; m >= 0; m = sv_c[m].next) if (sv_c[m].kind == K_GROUP && sv_c[m].sub == gi) pos = m;
+          sv_mark(pi, pos, sv_g[gi].retry_at);
+        }
+      }
+
+      /* Past its restart intensity: the group's stopped children stay down
+         until the cool-down ends; /up answers 503 meanwhile. */
+      static void sv_fail(int64_t gi, const char *last, int64_t now) {
+        sv_gr *g = &sv_g[gi];
+        g->failed = 1;
+        g->retry_at = now + g->cooldown;
+        snprintf(g->reason, sizeof g->reason, "%lld restarts within %llds (limit %lld); last: %s", (long long)g->nlog,
+                 (long long)(g->within / 1000), (long long)g->maxr, last);
+        g->pending = 0;
+        sv_vec v = {0};
+        sv_collect(gi, &v);
+        for (int64_t i = 0; i < v.n; i++) {
+          sv_ch *m = &sv_c[v.v[i]];
+          if (m->pid == 0 && (m->state == S_BACKOFF || m->state == S_WAITING)) m->state = S_HELD;
+          m->batch = 0;
+        }
+        free(v.v);
+        sv_log(3, "supervision: group %s FAILED: %s. Its stopped children stay down for %llds, then the group is retried; the health check answers 503 meanwhile",
+               g->name, g->reason, (long long)(g->cooldown / 1000));
+        sv_emit(2, g->nlog, g->within / 1000, g->cooldown / 1000, g->reason, "", g->name, "");
+        sv_dirty = 1;
+        sv_escalate(gi, now);
+      }
+
+      /* The cool-down is over: a fresh count (for the groups nested in it
+         too), and the held children start again, in order. */
+      static void sv_retry(int64_t gi, int64_t now) {
+        sv_gr *g = &sv_g[gi];
+        g->failed = 0;
+        g->nlog = 0;
+        for (int64_t x = 0; x < sv_ng; x++)
+          for (int64_t p = sv_g[x].parent; p >= 0; p = sv_g[p].parent)
+            if (p == gi) { sv_g[x].failed = 0; sv_g[x].nlog = 0; sv_g[x].reason[0] = 0; break; }
+        sv_vec v = {0};
+        sv_collect(gi, &v);
+        int64_t held = 0;
+        for (int64_t i = 0; i < v.n; i++) if (sv_c[v.v[i]].state == S_HELD) held++;
+        sv_log(2, "supervision: group %s: cool-down over; restarting %lld held child(ren)", g->name, (long long)held);
+        sv_emit(3, held, 0, 0, g->reason, "", g->name, "");
+        g->reason[0] = 0;
+        for (int64_t i = 0; i < v.n; i++) if (sv_c[v.v[i]].state == S_HELD) sv_launch(v.v[i], now, 1);
+        free(v.v);
+        sv_dirty = 1;
+      }
+
+      /* A child exited on its own (or after the master stopped it for a
+         sibling, a stale heartbeat or a stall): its restart policy, its
+         group's intensity and strategy decide what happens. */
+      static void sv_exited(int64_t ci, int failed, int64_t pid, int64_t now) {
+        sv_ch *c = &sv_c[ci];
+        sv_gr *g = &sv_g[c->gi];
+        int64_t why = c->stop;
+        char tmp[320];
+        c->stop = W_NONE;
+        if (why == W_REMOVE) {
+          sv_log(1, "%s (pid %lld) stopped (%s)", sv_lname(c), (long long)pid, c->reason);
+          sv_remove(ci);
+          return;
+        }
+        if (why == W_STRATEGY) { c->state = g->failed ? S_HELD : S_WAITING; return; } /* restarts with its group's batch */
+        int abnormal = failed || why == W_HEARTBEAT || why == W_STALL;
+        if (why == W_STALL) {
+          snprintf(tmp, sizeof tmp, "stalled: %lld ms of CPU without a loop pass, killed (%s)", (long long)sv_stall, c->reason);
+          sv_copy_str(c->reason, sizeof c->reason, tmp);
+        }
+        if (why == W_HEARTBEAT) {
+          snprintf(tmp, sizeof tmp, "no heartbeat for %llds, %s", (long long)(c->hb_ms / 1000), c->reason);
+          sv_copy_str(c->reason, sizeof c->reason, tmp);
+        }
+        if (c->policy == P_TEMPORARY || (c->policy == P_TRANSIENT && !abnormal)) {
+          c->state = S_EXITED;
+          c->batch = 0;
+          sv_log(1, "%s (pid %lld) exited (%s); not restarted (%s)", sv_lname(c), (long long)pid, c->reason, sv_name(SV_POLICY, 3, c->policy));
+          sv_emit_exit(c, g, "exited", now);
+          if (c->kind == K_DYNAMIC) sv_remove(ci);
+          return;
+        }
+        /* A fresh process at once; one that keeps dying within a second of
+           starting backs off (100 ms doubling to 5 s). */
+        int64_t delay = now - c->started_ms < 1000 ? (c->backoff * 2 < 5000 ? c->backoff * 2 : 5000) : 0;
+        sv_note(c, why == W_STALL ? "stall" : why == W_HEARTBEAT ? "heartbeat" : "crash", "pid %lld: %s", (long long)pid, c->reason);
+        c->backoff = delay;
+        if (g->failed) {
+          c->state = S_HELD;
+          c->batch = 0;
+          sv_log(1, "%s (pid %lld) exited (%s); held until group %s is retried", sv_lname(c), (long long)pid, c->reason, g->name);
+          sv_emit_exit(c, g, "held", now);
+          return;
+        }
+        sv_restarted(g, now);
+        if (sv_recent(g, now) > g->maxr) {
+          c->state = S_HELD;
+          c->batch = 0;
+          char last[700];
+          snprintf(last, sizeof last, "%s (pid %lld) exited (%s)", sv_lname(c), (long long)pid, c->reason);
+          sv_fail(c->gi, last, now);
+          sv_emit_exit(c, g, "held", now);
+          return;
+        }
+        sv_log(1, "%s (pid %lld) exited (%s); restarting in %lldms", sv_lname(c), (long long)pid, c->reason, (long long)delay);
+        sv_emit_exit(c, g, "restart", now);
+        c->state = S_BACKOFF;
+        c->restart_at = now + delay;
+        if (g->strategy == 0) { /* one_for_one */
+          if (delay == 0) sv_launch(ci, now, 1);
+          return;
+        }
+        /* rest_for_one / one_for_all: the siblings it takes along are
+           stopped (last first, one at a time: rusp_sv_tick) and everyone
+           restarts in order. */
+        c->batch = 1;
+        sv_mark(c->gi, ci, now + delay);
+      }
+
+      /* The master reaped `pid` (its status from rusp_sv_reap): what the
+         tree does about it. stopping: the server is shutting down;
+         dbsetup: worker 0 runs the database setup. The child's index, or
+         -1 when the pid is none of the tree's. */
+      long rusp_sv_exit(long pid, long stopping, long dbsetup) {
+        int64_t sig = WIFSIGNALED(sv_wst) ? WTERMSIG(sv_wst) : 0, code = WIFEXITED(sv_wst) ? WEXITSTATUS(sv_wst) : -1;
+        int64_t ci = -1, now = sv_now_ms();
+        for (int64_t i = 0; i < sv_nc; i++) if (sv_c[i].live && sv_c[i].kind != K_GROUP && sv_c[i].pid == pid) { ci = i; break; }
+        if (ci < 0 || pid <= 0) return -1;
+        sv_ch *c = &sv_c[ci];
+        c->pid = 0;
+        c->kill_at = 0;
+        c->exited_ms = now;
+        if (sig) snprintf(c->reason, sizeof c->reason, "signal %lld", (long long)sig);
+        else if (code == sv_crash) snprintf(c->reason, sizeof c->reason, "crashed: an error escaped its event loop, status %lld", (long long)code);
+        else snprintf(c->reason, sizeof c->reason, "status %lld", (long long)code);
+        c->exited_wall = sv_wall();
+        sv_dirty = 1;
+        if (stopping) { c->state = S_STOPPED; c->batch = 0; return (long)ci; }
+        if (c->kind == K_WORKER && c->idx == 0 && dbsetup && sig == 0 && code == sv_dbst) { sv_push(Q_DBFAIL); return (long)ci; }
+        if (c->kind == K_WORKER && sig == 0 && c->stop == W_NONE) {
+          /* Stopped for being idle (EventLoop#retire_check): the load forks it again. */
+          if (code == sv_retire) { c->state = S_IDLE; sv_copy_str(c->reason, sizeof c->reason, "idle"); return (long)ci; }
+          if (code == sv_recycle) { /* it gave its memory back (Config#recycle_mb); nothing failed */
+            sv_copy_str(c->reason, sizeof c->reason, "recycled");
+            sv_push(Q_SPAWN)->n[0] = c->idx;
+            return (long)ci;
+          }
+          if (code == sv_poison || code == sv_memcap) { /* past its error budget or its memory cap: replaced at once, not a crash */
+            const char *what = code == sv_poison ? "error budget" : "memory cap";
+            snprintf(c->reason, sizeof c->reason, "retired: %s", what);
+            sv_log(1, "%s (pid %lld) retired (%s); replacing it", sv_lname(c), (long long)pid, what);
+            sv_note(c, what, "pid %lld retired", (long long)pid);
+            sv_push(Q_SPAWN)->n[0] = c->idx;
+            return (long)ci;
+          }
+        }
+        sv_exited(ci, sig != 0 || code != 0, pid, now);
+        return (long)ci;
+      }
+
+      static void sv_gtick(int64_t gi, int64_t now) {
+        sv_gr *g = &sv_g[gi];
+        if (sv_anc_failed(gi)) return; /* (its retry restarts this subtree too) */
+        if (g->failed) { if (now >= g->retry_at) sv_retry(gi, now); return; }
+        if (g->pending) {
+          /* the batch's running members stop one at a time, last first */
+          sv_vec v = {0};
+          sv_collect(gi, &v);
+          for (int64_t i = v.n - 1; i >= 0; i--) {
+            sv_ch *m = &sv_c[v.v[i]];
+            if (m->batch && m->pid != 0) {
+              if (m->state != S_STOPPING) sv_halt(m, W_STRATEGY, now);
+              free(v.v);
+              return;
+            }
+          }
+          if (now >= g->batch_at) {
+            g->pending = 0;
+            for (int64_t i = 0; i < v.n; i++) {
+              sv_ch *m = &sv_c[v.v[i]];
+              if (!m->batch) continue;
+              m->batch = 0;
+              if (m->policy == P_TEMPORARY && m->state == S_WAITING) m->state = S_EXITED;
+              else sv_launch(v.v[i], now, 1);
+            }
+          }
+          free(v.v);
+          return;
+        }
+        for (int64_t m = g->first; m >= 0; m = sv_c[m].next)
+          if (sv_c[m].kind != K_GROUP && sv_c[m].state == S_BACKOFF && sv_c[m].pid == 0 && now >= sv_c[m].restart_at) sv_launch(m, now, 1);
+      }
+
+      /* Every turn of the master's loop: replacement latencies, stalled
+         workers, kill deadlines, heartbeats; then, unless shutting down,
+         due restarts, batches (rest_for_one, one_for_all), cool-downs. */
+      long rusp_sv_tick(void) {
+        int64_t now = sv_now_ms();
+        for (int64_t ci = 0; ci < sv_nc; ci++) {
+          sv_ch *c = &sv_c[ci];
+          if (!c->live || c->kind == K_GROUP || c->pid == 0) continue;
+          if (c->ev >= 0) {
+            /* its predecessor's exit to its first loop pass (accepting); for
+               other children, to their fork */
+            int64_t ready = c->kind == K_WORKER ? rusp_sv_wbeat_at(sv_base, c->idx) : c->started_ms;
+            if (ready > 0) {
+              int64_t i = c->ev - sv_ev_first;
+              if (i >= 0 && i < sv_ev_n) {
+                sv_evs[i].ms = ready - c->exited_ms;
+                if (c->kind == K_WORKER) sv_log(1, "%s replaced in %lld ms (exit to accepting)", sv_lname(c), (long long)(ready - c->exited_ms));
+              }
+              c->ev = -1;
+              sv_dirty = 1;
+            }
+          }
+          if (c->kind == K_WORKER && sv_stall > 0 && c->stop == W_NONE && !sv_shut) {
+            /* Stuck, not starved: once a worker misses its heartbeat (no loop
+               pass for 200 ms) its CPU time is noted, and it is killed only
+               when it has run RUSP_WORKER_STALL_MS on a CPU since without a
+               pass -- a loop that spins. One that waits for a CPU (a loaded
+               machine), is stopped, or sits in a blocking call is left
+               alone. (No heartbeat yet: still starting.) */
+            int64_t beat = rusp_sv_wbeat_at(sv_base, c->idx);
+            if (beat > 0 && now - beat > 200) {
+              int64_t cpu = rusp_sv_cpu_ms(c->pid);
+              if (c->stall_mark == 0 || c->stall_beat != beat) {
+                c->stall_mark = now; c->stall_beat = beat; c->stall_cpu = cpu;
+              } else if (cpu >= 0 && c->stall_cpu >= 0 && cpu - c->stall_cpu >= sv_stall) {
+                sv_log(2, "%s (pid %lld) stalled: %lld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%lld); killed, a fresh worker replaces it",
+                       sv_lname(c), (long long)c->pid, (long long)(cpu - c->stall_cpu), (long long)sv_stall);
+                c->stop = W_STALL;
+                snprintf(c->reason, sizeof c->reason, "stalled %llds", (long long)((now - beat) / 1000));
+                kill((pid_t)c->pid, SIGKILL);
+                continue;
+              }
+            }
+          }
+          if (c->kill_at > 0 && now >= c->kill_at) {
+            kill((pid_t)c->pid, SIGKILL);
+            c->kill_at = 0;
+            sv_log(1, "%s (pid %lld) did not stop within %lldms; killed", sv_lname(c), (long long)c->pid, (long long)c->shutdown_ms);
+          } else if (c->hb_ms > 0 && c->stop == W_NONE && !sv_shut) {
+            int64_t age = rusp_sv_beat_age(sv_base, c->beat);
+            if (age < 0) age = now - c->started_ms; /* (none yet: counted from its start) */
+            if (age > c->hb_ms) {
+              sv_log(2, "%s (pid %lld): no heartbeat for %llds (timeout %llds); restarting it", sv_lname(c), (long long)c->pid,
+                     (long long)(age / 1000), (long long)(c->hb_ms / 1000));
+              sv_halt(c, W_HEARTBEAT, now);
+            }
+          }
+        }
+        if (!sv_shut) for (int64_t gi = 0; gi < sv_ng; gi++) sv_gtick(gi, now);
+        return 0;
+      }
+
+      /* SIGTERM/SIGINT: children stop in the reverse of the tree's order,
+         one step at a time (all the workers are one step); a step's
+         children that outlive their shutdown timeout are killed. */
+      long rusp_sv_shutdown_begin(void) {
+        sv_vec v = {0};
+        sv_shut = 1;
+        sv_all(&v);
+        sv_stop.n = 0;
+        for (int64_t i = v.n - 1; i >= 0; i--) sv_vpush(&sv_stop, v.v[i]);
+        free(v.v);
+        sv_stop_i = 0;
+        sv_sent = 0;
+        for (int64_t i = 0; i < sv_nc; i++) {
+          sv_ch *c = &sv_c[i];
+          if (!c->live || c->kind == K_GROUP) continue;
+          c->batch = 0;
+          if (c->pid == 0 && c->kind != K_STEP) c->state = S_STOPPED;
+        }
+        for (int64_t i = 0; i < sv_ng; i++) sv_g[i].pending = 0;
+        sv_dirty = 1;
+        return 0;
+      }
+      /* 1 once every step has stopped. */
+      long rusp_sv_shutdown_step(void) {
+        int64_t now = sv_now_ms();
+        while (sv_stop_i < sv_stop.n) {
+          int64_t *o = sv_stop.v, i = sv_stop_i, j = i + 1;
+          if (sv_c[o[i]].kind == K_WORKER) while (j < sv_stop.n && sv_c[o[j]].kind == K_WORKER) j++;
+          if (!sv_sent) {
+            if (i == 0 || sv_c[o[i - 1]].gi != sv_c[o[i]].gi) sv_log(1, "shutdown: stopping group %s", sv_g[sv_c[o[i]].gi].name);
+            for (int64_t k = i; k < j; k++) {
+              sv_ch *s = &sv_c[o[k]];
+              if (s->pid != 0) sv_halt(s, W_SHUTDOWN, now);
+              else if (s->kind != K_STEP) s->state = S_STOPPED;
+            }
+            sv_sent = 1;
+          }
+          for (int64_t k = i; k < j; k++) if (sv_c[o[k]].pid != 0) return 0;
+          sv_stop_i = j;
+          sv_sent = 0;
+        }
+        return 1;
+      }
+
+      /* A boot step, run by Ruby in a process of its own. */
+      long rusp_sv_step_begin(long ci) {
+        if (!sv_ok(ci)) return 0;
+        sv_c[ci].state = S_RUN;
+        sv_c[ci].started_wall = sv_wall();
+        sv_dirty = 1;
+        return 1;
+      }
+      /* why: "" when it finished, else why not. */
+      long rusp_sv_step_end(long ci, const char *why, long took) {
+        if (!sv_ok(ci)) return 0;
+        sv_ch *c = &sv_c[ci];
+        c->state = why[0] ? S_FAILED : S_DONE;
+        if (why[0]) snprintf(c->reason, sizeof c->reason, "%s after %ld ms", why, took);
+        else snprintf(c->reason, sizeof c->reason, "done in %ld ms", took);
+        c->exited_wall = sv_wall();
+        sv_dirty = 1;
+        return 1;
+      }
+
+      /* ---- the published state, from the tables ---- */
+      static void sv_pub_group(int64_t gi, int64_t now, int64_t wall, long me) {
+        sv_gr *g = &sv_g[gi];
+        rusp_sv_out_group(g->name, g->strategy, g->maxr, g->within / 1000, g->cooldown / 1000, g->failed ? 1 : 0, sv_recent(g, now),
+                          g->failed ? wall + g->retry_at - now : 0, g->reason, g->parent >= 0 ? sv_g[g->parent].name : "", g->level);
+        for (int64_t m = g->first; m >= 0; m = sv_c[m].next) {
+          sv_ch *c = &sv_c[m];
+          if (c->kind == K_GROUP) { sv_pub_group(c->sub, now, wall, me); continue; }
+          int64_t age = c->hb_ms > 0 && c->pid != 0 ? rusp_sv_beat_age(sv_base, c->beat) : -1;
+          rusp_sv_out_child(g->name, c->id, c->kind, c->policy, c->shutdown_ms, c->state, c->kind == K_TASK && c->state == S_RUN ? me : c->pid,
+                            c->started_wall, c->restarts, c->reason, c->exited_wall, c->hb_ms, age >= 0 ? wall - age : 0, g->level);
+        }
+      }
+      /* The state for /up, the dashboard and `bin/<app> supervisor`, into
+         the shared mapping and the state file (path; "" none), when
+         something changed (and once a second while children report
+         heartbeats): 1 published, 0 nothing to do, -1 the file could not
+         be written. */
+      long rusp_sv_pub_tree(long port, const char *path) {
+        int64_t now = sv_now_ms();
+        if (!sv_dirty && !(sv_hb && now - sv_pub_ms >= 1000)) return 0;
+        sv_dirty = 0;
+        sv_pub_ms = now;
+        int64_t wall = sv_wall();
+        long me = (long)getpid();
+        static char reason[SV_REASON];
+        size_t rl = 0;
+        long failed = 0;
+        reason[0] = 0;
+        rusp_sv_out_master(me, port, sv_t0, wall);
+        for (int64_t i = 0; i < sv_ng; i++) {
+          if (!sv_g[i].failed) continue;
+          failed++;
+          int n = snprintf(reason + rl, sizeof reason - rl, "%sgroup %s failed: %s", rl ? "; " : "", sv_g[i].name, sv_g[i].reason);
+          if (n > 0) rl = rl + (size_t)n < sizeof reason ? rl + (size_t)n : sizeof reason - 1;
+        }
+        for (int64_t i = 0; i < sv_ng; i++) if (sv_g[i].parent < 0) sv_pub_group(i, now, wall, me);
+        for (int64_t i = 0; i < sv_ev_n; i++) rusp_sv_out_event(sv_evs[i].wall, sv_evs[i].child, sv_evs[i].what, sv_evs[i].reason, sv_evs[i].ms);
+        return rusp_sv_out_publish(sv_base, reason, failed, path) < 0 ? -1 : 1;
       }
     C
     ffi_func :rusp_sv_create, [], :long
@@ -855,154 +1582,46 @@ module Rusp
     ffi_func :rusp_sv_task_release_pid, [:long, :long], :long
     ffi_func :rusp_sv_tasks_text, [:long], :str
     ffi_func :rusp_sv_reap, [], :long
-    ffi_func :rusp_sv_wsig, [], :long
-    ffi_func :rusp_sv_wcode, [], :long
-    ffi_func :rusp_sv_out_master, [:long, :long, :long, :long], :long
-    ffi_func :rusp_sv_out_group, [:str, :long, :long, :long, :long, :long, :long, :long, :str, :str, :long], :long
-    ffi_func :rusp_sv_out_child, [:str, :str, :long, :long, :long, :long, :long, :long, :long, :str, :long, :long, :long, :long], :long
-    ffi_func :rusp_sv_out_event, [:long, :str, :str, :str, :long], :long
-    ffi_func :rusp_sv_out_publish, [:long, :str, :long, :str], :long
     ffi_func :rusp_sv_text_master, [:str], :long
     ffi_func :rusp_sv_text_failed, [:str], :long
     ffi_func :rusp_sv_render, [:str, :long], :str
     ffi_func :rusp_sv_msg, [:long, :str, :str, :str, :long, :long, :long], :str
+    ffi_func :rusp_sv_init, [:long, :long, :long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sv_q_next, [], :long
+    ffi_func :rusp_sv_q_n, [:long], :long
+    ffi_func :rusp_sv_q_s, [:long], :str
+    ffi_func :rusp_sv_g_add, [:str, :long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sv_c_add, [:long, :str, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sv_c_int, [:long, :long], :long
+    ffi_func :rusp_sv_c_set, [:long, :long, :long], :long
+    ffi_func :rusp_sv_c_str, [:long, :long], :str
+    ffi_func :rusp_sv_c_set_str, [:long, :long, :str], :long
+    ffi_func :rusp_sv_g_int, [:long, :long], :long
+    ffi_func :rusp_sv_g_find, [:str], :long
+    ffi_func :rusp_sv_find, [:long], :long
+    ffi_func :rusp_sv_g_child, [:long, :str], :long
+    ffi_func :rusp_sv_g_count, [:long], :long
+    ffi_func :rusp_sv_g_blocked, [:long], :long
+    ffi_func :rusp_sv_slot_free, [:long], :long
+    ffi_func :rusp_sv_leaves, [], :long
+    ffi_func :rusp_sv_leaf, [:long], :long
+    ffi_func :rusp_sv_launch, [:long], :long
+    ffi_func :rusp_sv_started, [:long, :long, :long], :long
+    ffi_func :rusp_sv_halt, [:long, :long], :long
+    ffi_func :rusp_sv_remove, [:long], :long
+    ffi_func :rusp_sv_exit, [:long, :long, :long], :long
+    ffi_func :rusp_sv_tick, [], :long
+    ffi_func :rusp_sv_shutdown_begin, [], :long
+    ffi_func :rusp_sv_shutdown_step, [], :long
+    ffi_func :rusp_sv_step_begin, [:long], :long
+    ffi_func :rusp_sv_step_end, [:long, :str, :long], :long
+    ffi_func :rusp_sv_pub_tree, [:long, :str], :long
   end
 
   $rusp_sv_wake = -1 # the write end of the master's wake pipe
 
   # Raised by Rusp.supervisor and the tree's declarations.
   class SupervisionError < Error; end
-
-  # One child of the tree: its specification and its current state.
-  class ChildSpec
-    attr_reader :child_id #: String
-    attr_reader :ctype #: Integer
-    attr_reader :idx #: Integer
-    attr_accessor :restart #: Integer
-    attr_accessor :shutdown_ms #: Integer
-    attr_accessor :heartbeat_ms #: Integer
-    attr_accessor :gi #: Integer
-    attr_accessor :app_index #: Integer
-    attr_accessor :beat #: Integer
-    attr_accessor :hub_slot #: Integer
-    attr_accessor :os_pid #: Integer
-    attr_accessor :state #: Integer
-    attr_accessor :started_ms #: Integer
-    attr_accessor :started_wall #: Integer
-    attr_accessor :restarts #: Integer
-    attr_accessor :backoff_ms #: Integer
-    attr_accessor :restart_at #: Integer
-    attr_accessor :kill_at #: Integer
-    attr_accessor :stop_reason #: Integer
-    attr_accessor :exit_reason #: String
-    attr_accessor :exited_wall #: Integer
-    attr_accessor :in_batch #: bool
-    attr_accessor :subgroup #: Integer
-    attr_accessor :step_timeout_ms #: Integer
-    attr_accessor :ready_ms #: Integer
-    attr_accessor :arg #: String
-    attr_accessor :owner_group #: String
-    attr_accessor :exited_ms #: Integer
-    attr_accessor :event_slot #: Integer
-    attr_accessor :stall_mark #: Integer
-    attr_accessor :stall_beat #: Integer
-    attr_accessor :stall_cpu #: Integer
-
-    #: (String, Integer, Integer) -> void
-    def initialize(id, kind, idx)
-      @child_id = id
-      @ctype = kind
-      @idx = idx
-      @restart = Supervision::PERMANENT
-      @shutdown_ms = 10_000
-      @heartbeat_ms = 0
-      @gi = 0
-      @app_index = -1
-      @beat = -1
-      @hub_slot = -1
-      @os_pid = 0
-      @state = Supervision::S_IDLE
-      @started_ms = 0
-      @started_wall = 0
-      @restarts = 0
-      @backoff_ms = 50
-      @restart_at = 0
-      @kill_at = 0
-      @stop_reason = Supervision::STOP_NONE
-      @exit_reason = ""
-      @exited_wall = 0
-      @in_batch = false
-      @subgroup = -1
-      @step_timeout_ms = 0
-      @ready_ms = 0
-      @arg = ""
-      @owner_group = ""
-      @exited_ms = 0
-      @event_slot = -1 # (its last replacement event, until its successor accepts)
-      @stall_mark = 0 # (a stalled worker: when its CPU time was noted, at which heartbeat, how much)
-      @stall_beat = 0
-      @stall_cpu = 0
-    end
-
-    # How the logs name it ("worker 3", "job runner", the app child's name).
-    def log_name
-      return "worker #{@idx}" if @ctype == Supervision::WORKER
-      return "job runner" if @ctype == Supervision::JOBS
-      return "#{@owner_group}/#{@child_id}" if @ctype == Supervision::DYNAMIC
-      @child_id
-    end
-  end
-
-  # A group: ordered children, a restart strategy and a restart intensity.
-  class SupervisionGroup
-    attr_reader :name #: String
-    attr_accessor :strategy #: Integer
-    attr_accessor :max_restarts #: Integer
-    attr_accessor :within_ms #: Integer
-    attr_accessor :cooldown_ms #: Integer
-    attr_reader :members #: Array[Rusp::ChildSpec]
-    attr_reader :restart_log #: Array[Integer]
-    attr_accessor :in_failure #: bool
-    attr_accessor :retry_at #: Integer
-    attr_accessor :reason #: String
-    attr_accessor :failure_count #: Integer
-    attr_accessor :pending #: bool
-    attr_accessor :batch_at #: Integer
-    attr_accessor :position #: Integer
-    attr_accessor :parent #: Integer
-    attr_accessor :level #: Integer
-
-    #: (String) -> void
-    def initialize(name)
-      @name = name
-      @position = 0
-      @parent = -1
-      @level = 0
-      @strategy = Supervision::ONE_FOR_ONE
-      @max_restarts = Supervision.env_i("RUSP_MAX_RESTARTS", 5)
-      @within_ms = Supervision.env_i("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000
-      @cooldown_ms = Supervision.env_i("RUSP_GROUP_COOLDOWN_S", 10) * 1000
-      @members = [ChildSpec.new("", 0, 0)]
-      @members.pop
-      @restart_log = [0]
-      @restart_log.pop
-      @in_failure = false
-      @retry_at = 0
-      @reason = ""
-      @failure_count = 0
-      @pending = false
-      @batch_at = 0
-    end
-
-    # Restarts within the window, after dropping older ones.
-    #: (Integer) -> Integer
-    def recent_restarts(now)
-      while !@restart_log.empty? && @restart_log[0] <= now - @within_ms
-        @restart_log.shift
-      end
-      @restart_log.size
-    end
-  end
 
   module Supervision
     PERMANENT = 0
@@ -1052,6 +1671,31 @@ module Rusp
     OP_START = 1
     OP_STOP = 2
     DYN_HUB = 16 # broadcast hub slots for dynamic children (the ones past them broadcast nothing)
+
+    # A child's fields in the tree's table (rusp_sv_c_int, rusp_sv_c_set)
+    F_KIND = 2
+    F_IDX = 3
+    F_BEAT = 7
+    F_HUB = 8
+    F_PID = 9
+    F_STATE = 10
+    F_RESTARTS = 13
+    F_STOP = 17
+    F_SUB = 21
+    F_STEP_MS = 22
+    F_READY_MS = 23
+    F_APP = 24
+    # ... a group's (rusp_sv_g_int)
+    G_FAILED = 6
+    G_RETRY_AT = 7
+
+    # what the tree asks of Ruby (rusp_sv_q_next)
+    Q_LOG = 1 # a log line: level, text
+    Q_LAUNCH = 2 # fork child n0
+    Q_SPAWN = 3 # fork process index n0 again (a worker retired or recycled: not a restart)
+    Q_EMIT = 4 # a telemetry event
+    Q_DBFAIL = 5 # worker 0's database setup failed
+    Q_REMOVE = 6 # a dynamic child left: its heartbeat (n0) and hub (n1) slots are free, child n2
 
     #: (String, Integer) -> Integer
     def self.env_i(name, default)

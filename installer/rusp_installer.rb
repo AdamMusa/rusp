@@ -291,11 +291,24 @@ module RuspInstaller
 
   # The newest published version ("" if it cannot be told): latest.json of
   # the latest release, {"version": "x.y.z"}. Only a pointer: what it names
-  # is verified like any other version.
-  def self.latest_version
-    JSON.parse(read_url("#{release_base("latest")}/latest.json"))["version"].to_s
-  rescue Error, JSON::ParserError
-    ""
+  # is verified like any other version. GitHub's latest release is never a
+  # pre-release, so with pre (a prerelease is installed, as `gem install
+  # --pre` would) RubyGems' list of rusp versions counts too.
+  def self.latest_version(pre = false)
+    found = [""]
+    begin
+      found << JSON.parse(read_url("#{release_base("latest")}/latest.json"))["version"].to_s
+    rescue Error, JSON::ParserError
+      nil
+    end
+    if pre && ENV["RUSP_TOOLCHAIN_URL"].to_s.empty?
+      begin
+        JSON.parse(read_url("https://rubygems.org/api/v1/versions/rusp.json")).each { |v| found << v["number"].to_s if v.is_a?(Hash) }
+      rescue Error, JSON::ParserError
+        nil
+      end
+    end
+    found.select { |v| v.match?(/\A\d+\.\d+\.\d+(\.[0-9A-Za-z]+)*\z/) }.max_by { |v| Gem::Version.new(v) }.to_s
   end
 
   # [text, how] of a version's toolchain.json, from the release, verified

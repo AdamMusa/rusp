@@ -60,6 +60,7 @@ typedef struct {
   char *in; uint32_t in_len, in_cap;   /* partial frame / response */
   char *out; uint32_t out_len, out_off; /* bytes the kernel did not take */
   int64_t t0;          /* http: request sent at (ns) */
+  uint8_t attempts;    /* connection attempts so far (refused ones are retried) */
 } conn_t;
 
 static int mode = M_SUB, nconn = 1000, offset_g = 0, channels = 1, conc = 512, body_size = 64;
@@ -132,9 +133,18 @@ static void parse_srcs(const char *s) {
   free(d);
 }
 
-static void watch(int fd, int filt, int flags, void *ud) {
+/* Registers interest; 0 on success. Under memory pressure the kernel can
+ * refuse (ENOMEM): a socket it never reports would sit with its data
+ * unread (seen at 100k connections: Recv-Q full, client still waiting),
+ * so a refusal is retried for up to ~50 ms before giving up. */
+static int watch(int fd, int filt, int flags, void *ud) {
   struct kevent ev; EV_SET(&ev, fd, filt, flags, 0, 0, ud);
-  kevent(kq, &ev, 1, NULL, 0, NULL);
+  for (int i = 0; i < 50; i++) {
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) == 0) return 0;
+    if (errno != ENOMEM && errno != EAGAIN && errno != EINTR && errno != ENOBUFS) return -1;
+    usleep(1000);
+  }
+  return -1;
 }
 
 static void conn_free_bufs(conn_t *c) {
@@ -144,11 +154,26 @@ static void conn_free_bufs(conn_t *c) {
 
 static void open_next(void);
 
+/* A connection refused or reset before it was subscribed is tried again,
+   up to MAX_ATTEMPTS times, 50 ms later -- as a real client reconnects (a
+   server's listen backlog, 128-1024 for most as written, overflows under
+   2,000 handshakes in flight). */
+#define MAX_ATTEMPTS 20
+static int *retry_q; static int64_t *retry_at; static int rq_head = 0, rq_tail = 0, retries = 0;
+
 /* A connection failed before it was ready, or dropped after. */
 static void kill_conn(conn_t *c, int was_ready) {
   if (c->fd >= 0) close(c->fd);
   c->fd = -1;
   conn_free_bufs(c);
+  if (c->state != S_READY && c->state != S_DEAD && retry_q && c->attempts < MAX_ATTEMPTS) {
+    inflight--;
+    c->state = S_DEAD;
+    c->lport_try++;
+    retry_q[rq_tail] = (int)(c - conns); retry_at[rq_tail] = now_ns() + 50000000LL; rq_tail++;
+    retries++;
+    return;
+  }
   if (c->state != S_READY && c->state != S_DEAD) { inflight--; failed++; }
   else if (was_ready && c->state == S_READY) { connected--; lost++; }
   c->state = S_DEAD;
@@ -401,33 +426,45 @@ static int start_conn(conn_t *c) {
     return e == EADDRINUSE || e == EADDRNOTAVAIL ? -2 : -1;
   }
   c->fd = fd; c->state = S_CONNECTING; c->t0 = now_ns();
-  watch(fd, EVFILT_READ, EV_ADD, c);
-  watch(fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c);
+  if (watch(fd, EVFILT_READ, EV_ADD, c) < 0 || watch(fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, c) < 0) {
+    c->fd = -1; c->state = S_DEAD; close(fd);
+    return -2; /* (tried again at once, up to 8 times, like a busy port) */
+  }
   return 0;
 }
 
 static void open_next(void) {
   int total = mode == M_PUB ? pubconns : nconn;
+  int64_t now = rq_head < rq_tail ? now_ns() : 0;
+  while (inflight < conc && rq_head < rq_tail && retry_at[rq_head] <= now) {
+    conn_t *c = &conns[retry_q[rq_head++]];
+    c->attempts++;
+    int r = -2;
+    for (int tries = 0; tries < 8 && r == -2; tries++) { r = start_conn(c); if (r == -2) c->lport_try++; }
+    if (r < 0) { c->state = S_DEAD; failed++; continue; }
+    inflight++;
+  }
   while (inflight < conc && next_open < total) {
     conn_t *c = &conns[next_open];
     c->g = mode == M_PUB ? (uint32_t)next_open : (uint32_t)(offset_g + next_open);
     int r = -2;
     for (int tries = 0; tries < 8 && r == -2; tries++) { r = start_conn(c); if (r == -2) c->lport_try++; }
     next_open++;
+    c->attempts = 1;
     if (r < 0) { c->state = S_DEAD; failed++; continue; }
     inflight++;
   }
-  if (!done_connecting && next_open >= total && inflight == 0) {
+  if (!done_connecting && next_open >= total && inflight == 0 && rq_head == rq_tail) {
     done_connecting = 1; t_ready = now_ns();
-    printf("ready connected=%d failed=%d timeouts=%d ms=%lld\n", connected, failed, timeouts, (long long)((t_ready - t_start) / 1000000));
+    printf("ready connected=%d failed=%d timeouts=%d retries=%d ms=%lld\n", connected, failed, timeouts, retries, (long long)((t_ready - t_start) / 1000000));
     fflush(stdout);
   }
 }
 
 static void print_stats(void) {
-  printf("{\"timeouts\":%d,\"connected\":%d,\"failed\":%d,\"lost\":%d,\"connect_ms\":%lld,\"deliveries\":%llu,\"responses\":%llu,"
+  printf("{\"retries\":%d,\"timeouts\":%d,\"connected\":%d,\"failed\":%d,\"lost\":%d,\"connect_ms\":%lld,\"deliveries\":%llu,\"responses\":%llu,"
          "\"http_errors\":%llu,\"pings\":%llu,\"other\":%llu,\"max_us\":%lld,\"pub_sent\":%llu,\"hist\":[",
-         timeouts, connected, failed, lost, (long long)((t_ready ? t_ready : now_ns()) - t_start) / 1000000,
+         retries, timeouts, connected, failed, lost, (long long)((t_ready ? t_ready : now_ns()) - t_start) / 1000000,
          (unsigned long long)deliveries, (unsigned long long)responses, (unsigned long long)http_errors,
          (unsigned long long)pings, (unsigned long long)other_msgs, (long long)max_us, (unsigned long long)pub_sent);
   int first = 1;
@@ -535,6 +572,8 @@ int main(int argc, char **argv) {
   int total = mode == M_PUB ? pubconns : nconn;
   conns = calloc((size_t)total, sizeof *conns);
   for (int i = 0; i < total; i++) conns[i].fd = -1;
+  retry_q = calloc((size_t)total * MAX_ATTEMPTS + 1, sizeof *retry_q);
+  retry_at = calloc((size_t)total * MAX_ATTEMPTS + 1, sizeof *retry_at);
   if (mode == M_SUB) { idcnt = calloc(MAXID, sizeof *idcnt); idlast = calloc(MAXID, sizeof *idlast); idt = calloc(MAXID, sizeof *idt); }
   kq = kqueue();
   fcntl(0, F_SETFL, O_NONBLOCK);
@@ -569,7 +608,7 @@ int main(int argc, char **argv) {
         int total = mode == M_PUB ? pubconns : nconn;
         for (int i = 0; i < next_open && i < total; i++) {
           conn_t *c = &conns[i];
-          if (c->state < S_READY && c->fd >= 0 && now - c->t0 > OPEN_TIMEOUT_NS) { kill_conn(c, 0); timeouts++; }
+          if (c->state < S_READY && c->fd >= 0 && now - c->t0 > OPEN_TIMEOUT_NS) { c->attempts = MAX_ATTEMPTS; kill_conn(c, 0); timeouts++; }
         }
       }
       open_next();

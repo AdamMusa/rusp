@@ -6,7 +6,9 @@
 #   * a forked worker stops once idle (RUSP_WORKER_IDLE_S) and the server
 #     keeps answering;
 #   * an explicit RUSP_WORKERS keeps that many running, and so does the
-#     default (one per core): on-demand workers are opt-in.
+#     default (one per core): on-demand workers are opt-in;
+#   * the default pool stops every worker after RUSP_WORKER0_IDLE_S of
+#     quiet, serves the next request and forks them all again.
 #   RUSP_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
@@ -111,6 +113,26 @@ class OnDemandTest < Minitest::Test
     begin
       sleep 2
       assert_equal Etc.nprocessors, workers(pid, log).size
+    ensure
+      stop(pid)
+    end
+  end
+
+  # After RUSP_WORKER0_IDLE_S of quiet the default pool is the master
+  # alone; the next request is served by a worker 0 forked for it, and every
+  # worker returns.
+  def test_default_pool_retires_to_the_master_alone_and_comes_back
+    port = BASE + 3
+    pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "2")
+    begin
+      Timeout.timeout(10) { sleep 0.1 until workers(pid, log).size == Etc.nprocessors }
+      Timeout.timeout(20) { sleep 0.2 until workers(pid, log).empty? }
+      assert_match(/on-demand: worker 0 idle for \d+s; stopping/, File.read(log))
+      st, _ = get(port, "/ops/pid")
+      assert_equal "200", st, "the first request after the quiet spell is served"
+      Timeout.timeout(10) { sleep 0.1 until workers(pid, log).size == Etc.nprocessors }
+      5.times { assert_equal "200", get(port, "/ops/pid")[0] }
+      refute_match(/exited \(/, File.read(log), "nothing crashed")
     ensure
       stop(pid)
     end

@@ -463,8 +463,7 @@ module Rusp
     end
 
     # A group's app children, boot steps and nested groups, in declaration order.
-    def tree_entries(g, name, n, parents, first, beats)
-      # the app's entries, in declaration order: children, nested groups
+    def tree_entries(g, name, depth, n, parents, first, beats)
       subs = [""]
       subs.pop
       parents.each { |k, v| subs << k.to_s if v == name }
@@ -473,35 +472,42 @@ module Rusp
       Rusp::SUPERVISED.each_with_index do |sp, i|
         next unless sp.group_name == name
         while si < subs.size && first[subs[si]].to_i < sp.seq
-          add_subgroup(g, subs[si], n, parents, first, beats)
+          add_subgroup(g, depth, subs[si], n, parents, first, beats)
           si += 1
         end
         if sp.is_step
-          add_app_step(g, sp, i)
+          ci = SupervisionNative.rusp_sv_c_add(g, sp.name, Supervision::STEP, APP_IDX + i, Supervision::TEMPORARY, 10_000, 0, -1)
+          SupervisionNative.rusp_sv_c_set(ci, Supervision::F_STEP_MS, sp.step_timeout_ms)
         else
-          add_app_child(g, sp, i, n, beats)
+          ci = SupervisionNative.rusp_sv_c_add(g, sp.name, Supervision::SERVICE, APP_IDX + i, sp.restart, sp.shutdown_ms, sp.heartbeat_ms,
+                                               i < beats ? i : -1)
+          SupervisionNative.rusp_sv_c_set(ci, Supervision::F_READY_MS, sp.ready_ms)
+          SupervisionNative.rusp_sv_c_set(ci, Supervision::F_HUB, $rusp_hub_base != 0 ? n + 2 + i : -1)
         end
+        SupervisionNative.rusp_sv_c_set(ci, Supervision::F_APP, i)
       end
       while si < subs.size
-        add_subgroup(g, subs[si], n, parents, first, beats)
+        add_subgroup(g, depth, subs[si], n, parents, first, beats)
         si += 1
       end
     end
 
-    # Rusp.supervision_group's settings for a group.
-    def group_settings(g)
+    # Rusp.supervision_group's settings for a group: [strategy, max
+    # restarts, within (ms), cool-down (ms)], -1 for a default.
+    def group_settings(name, out)
       Rusp::GROUP_SETTINGS.each do |st|
-        next unless st.name == g.name
-        g.strategy = st.strategy
-        g.max_restarts = st.max_restarts if st.max_restarts >= 0
-        g.within_ms = st.within_ms if st.within_ms > 0
-        g.cooldown_ms = st.cooldown_ms if st.cooldown_ms >= 0
+        next unless st.name == name
+        out[0] = st.strategy
+        out[1] = st.max_restarts if st.max_restarts >= 0
+        out[2] = st.within_ms if st.within_ms > 0
+        out[3] = st.cooldown_ms if st.cooldown_ms >= 0
       end
     end
 
     # An app's boot step: "" when it finished, else why not.
-    def app_step(s)
-      Supervision.run_step(Rusp::SUPERVISED[s.app_index], @lfd, s.step_timeout_ms)
+    def app_step(ci)
+      Supervision.run_step(Rusp::SUPERVISED[SupervisionNative.rusp_sv_c_int(ci, Supervision::F_APP)], @lfd,
+                           SupervisionNative.rusp_sv_c_int(ci, Supervision::F_STEP_MS))
     end
 
     # In the forked process of an app child or a dynamic child: its block;
@@ -528,75 +534,33 @@ module Rusp
       code
     end
 
-    def add_subgroup(g, name, n, parents, first, beats)
-      m = ChildSpec.new(name, Supervision::GROUP, -1)
-      m.gi = g.position
-      g.members << m
-      m.subgroup = make_group(name, g.position, g.level + 1, n, parents, first, beats)
-    end
-
-    def add_app_step(g, sp, i)
-      c = ChildSpec.new(sp.name, Supervision::STEP, APP_IDX + i)
-      c.restart = Supervision::TEMPORARY
-      c.step_timeout_ms = sp.step_timeout_ms
-      c.app_index = i
-      add_child(g, c)
-    end
-
-    def add_app_child(g, sp, i, n, beats)
-      c = ChildSpec.new(sp.name, Supervision::SERVICE, APP_IDX + i)
-      c.restart = sp.restart
-      c.shutdown_ms = sp.shutdown_ms
-      c.heartbeat_ms = sp.heartbeat_ms
-      c.ready_ms = sp.ready_ms
-      c.app_index = i
-      c.beat = i < beats ? i : -1
-      c.hub_slot = $rusp_hub_base != 0 ? n + 2 + i : -1
-      @heartbeats = true if sp.heartbeat_ms > 0
-      add_child(g, c)
+    # A nested group: one member of its parent.
+    def add_subgroup(g, depth, name, n, parents, first, beats)
+      m = SupervisionNative.rusp_sv_c_add(g, name, Supervision::GROUP, -1, Supervision::PERMANENT, 10_000, 0, -1)
+      SupervisionNative.rusp_sv_c_set(m, Supervision::F_SUB, make_group(name, g, depth + 1, n, parents, first, beats))
     end
 
     # Rusp.supervise ready: -- at boot, what follows the child waits for its
     # child.ready!.
-    def wait_ready(s)
-      return if s.beat < 0 || s.os_pid == 0
+    def wait_ready(ci)
+      beat = SupervisionNative.rusp_sv_c_int(ci, Supervision::F_BEAT)
+      pid = SupervisionNative.rusp_sv_c_int(ci, Supervision::F_PID)
+      return if beat < 0 || pid == 0
+      name = SupervisionNative.rusp_sv_c_str(ci, 3)
+      ready_ms = SupervisionNative.rusp_sv_c_int(ci, Supervision::F_READY_MS)
       t0 = Native.rusp_now_ms
-      while SupervisionNative.rusp_sv_beat_age($rusp_sv_base, s.beat) < 0
+      while SupervisionNative.rusp_sv_beat_age($rusp_sv_base, beat) < 0
         return if Rusp.stopping? # (the loop stops the tree)
-        got, _st = Process.wait2(s.os_pid, Process::WNOHANG)
+        got, _st = Process.wait2(pid, Process::WNOHANG)
         unless got.nil?
-          @children.delete(s.os_pid)
-          s.os_pid = 0
-          abort_startup("#{s.log_name} exited before it was ready")
+          @children.delete(pid)
+          SupervisionNative.rusp_sv_c_set(ci, Supervision::F_PID, 0)
+          abort_startup("#{name} exited before it was ready")
         end
-        abort_startup("#{s.log_name} was not ready within #{s.ready_ms / 1000}s") if Native.rusp_now_ms - t0 > s.ready_ms
+        abort_startup("#{name} was not ready within #{ready_ms / 1000}s") if Native.rusp_now_ms - t0 > ready_ms
         Memory.rusp_fd_wait(-1, 5)
       end
-      Rusp.log("#{s.log_name} ready after #{Native.rusp_now_ms - t0} ms")
-    end
-
-    # rest_for_one / one_for_all: the members a restart at `pos` takes along
-    # (a nested group with all its children) join the group's batch.
-    def mark_siblings(g, pos, at)
-      g.batch_at = at if !g.pending || at > g.batch_at
-      g.pending = true
-      i = 0
-      while i < g.members.size
-        m = g.members[i]
-        if i != pos && (g.strategy == Supervision::ONE_FOR_ALL || i > pos)
-          if m.ctype == Supervision::GROUP
-            leaves(@groups[m.subgroup]).each { |l| batch_join(l) }
-          else
-            batch_join(m)
-          end
-        end
-        i += 1
-      end
-    end
-
-    def batch_join(m)
-      return if m.ctype == Supervision::TASK || m.ctype == Supervision::STEP
-      m.in_batch = true if m.os_pid != 0 || m.state == Supervision::S_BACKOFF || m.state == Supervision::S_HELD
+      Rusp.log("#{name} ready after #{Native.rusp_now_ms - t0} ms")
     end
 
     # ---- Dynamic children (Rusp.supervisor) ---------------------------------
@@ -646,98 +610,53 @@ module Rusp
       t = -1
       Rusp::DYNAMIC_GROUPS.each_with_index { |d, i| t = i if d.name == gname }
       return reply(-1, 0, "no dynamic group named #{gname}") if t < 0
-      g = group_named(gname)
-      g.members.each { |m| return reply(2, m.os_pid, "") if m.child_id == id }
+      g = SupervisionNative.rusp_sv_g_find(gname)
+      have = SupervisionNative.rusp_sv_g_child(g, id)
+      return reply(2, SupervisionNative.rusp_sv_c_int(have, Supervision::F_PID), "") if have >= 0
       return reply(-1, 0, "the server is stopping") if @shutdown || Rusp.stopping?
-      if g.in_failure || ancestor_failed?(g)
-        return reply(-1, 0, "group #{gname} is failed; retried in #{(g.retry_at - now) / 1000}s")
+      if SupervisionNative.rusp_sv_g_blocked(g) == 1
+        return reply(-1, 0, "group #{gname} is failed; retried in #{(SupervisionNative.rusp_sv_g_int(g, Supervision::G_RETRY_AT) - now) / 1000}s")
       end
       tp = Rusp::DYNAMIC_GROUPS[t]
-      return reply(-1, 0, "group #{gname}: max_children (#{tp.max_children}) reached") if g.members.size >= tp.max_children
-      c = ChildSpec.new(id, Supervision::DYNAMIC, DYN_IDX + @dyn_next)
+      return reply(-1, 0, "group #{gname}: max_children (#{tp.max_children}) reached") if SupervisionNative.rusp_sv_g_count(g) >= tp.max_children
+      ci = SupervisionNative.rusp_sv_c_add(g, id, Supervision::DYNAMIC, DYN_IDX + @dyn_next, restart >= 0 ? restart : tp.restart, tp.shutdown_ms,
+                                           tp.heartbeat_ms, @dyn_beats.empty? ? -1 : @dyn_beats.shift)
       @dyn_next += 1
-      c.owner_group = gname
-      c.arg = arg
-      c.app_index = t
-      c.restart = restart >= 0 ? restart : tp.restart
-      c.shutdown_ms = tp.shutdown_ms
-      c.heartbeat_ms = tp.heartbeat_ms
-      @heartbeats = true if c.heartbeat_ms > 0
-      c.beat = @dyn_beats.empty? ? -1 : @dyn_beats.shift
-      c.hub_slot = @dyn_hubs.empty? ? -1 : @dyn_hubs.shift
-      add_child(g, c)
-      launch_child(c, now)
-      reply(1, c.os_pid, "")
+      SupervisionNative.rusp_sv_c_set_str(ci, 1, gname)
+      SupervisionNative.rusp_sv_c_set(ci, Supervision::F_APP, t)
+      SupervisionNative.rusp_sv_c_set(ci, Supervision::F_HUB, @dyn_hubs.empty? ? -1 : @dyn_hubs.shift)
+      @dyn_arg[ci] = arg
+      launch(ci)
+      reply(1, SupervisionNative.rusp_sv_c_int(ci, Supervision::F_PID), "")
     end
 
     def dyn_stop(gname, id, now)
-      g = group_named(gname)
-      return reply(0, 0, "") if g.name != gname
-      found = nil
-      g.members.each { |m| found = m if m.child_id == id && m.ctype == Supervision::DYNAMIC }
-      return reply(0, 0, "") if found.nil?
-      if found.os_pid != 0
-        if found.state == Supervision::S_STOPPING
-          found.stop_reason = Supervision::STOP_REMOVE
+      g = SupervisionNative.rusp_sv_g_find(gname)
+      return reply(0, 0, "") if g < 0
+      ci = SupervisionNative.rusp_sv_g_child(g, id)
+      return reply(0, 0, "") if ci < 0 || SupervisionNative.rusp_sv_c_int(ci, Supervision::F_KIND) != Supervision::DYNAMIC
+      pid = SupervisionNative.rusp_sv_c_int(ci, Supervision::F_PID)
+      if pid != 0
+        if SupervisionNative.rusp_sv_c_int(ci, Supervision::F_STATE) == Supervision::S_STOPPING
+          SupervisionNative.rusp_sv_c_set(ci, Supervision::F_STOP, Supervision::STOP_REMOVE)
         else
-          halt_child(found, Supervision::STOP_REMOVE, now)
+          SupervisionNative.rusp_sv_halt(ci, Supervision::STOP_REMOVE)
         end
       else
-        dyn_remove(found)
+        SupervisionNative.rusp_sv_remove(ci)
+        obey
       end
-      reply(1, found.os_pid, "")
+      reply(1, pid, "")
     end
 
-    # A dynamic child leaves the tree; its id is free again.
-    def dyn_remove(s)
-      g = @groups[s.gi]
-      i = 0
-      while i < g.members.size
-        if g.members[i].idx == s.idx
-          g.members.delete_at(i)
-          break
-        end
-        i += 1
-      end
-      @specs.delete(s.idx)
-      @dyn_beats << s.beat if s.beat >= 0
-      @dyn_hubs << s.hub_slot if s.hub_slot >= 0
-      s.beat = -1
-      s.hub_slot = -1
-      Rusp.log("#{s.log_name} removed")
-      @dirty = true
-    end
-
-    # A group's retry gives the groups nested in it a fresh count too.
-    def reset_nested(g)
-      sub = [g]
-      i = 0
-      while i < sub.size
-        sub[i].members.each { |m| sub << @groups[m.subgroup] if m.ctype == Supervision::GROUP }
-        i += 1
-      end
-      sub.each do |x|
-        next if x.position == g.position
-        x.in_failure = false
-        x.restart_log.clear
-        x.reason = ""
-      end
-    end
-
-    def escalate(g, now)
-      # To its parent a nested group is one member: its failure is one
-      # restart there, and the parent's strategy takes its siblings along.
-      return if g.parent < 0
-      p = @groups[g.parent]
-      return if p.in_failure
-      p.restart_log << now
-      if p.recent_restarts(now) > p.max_restarts
-        fail_group(p, "group #{g.name} failed", now)
-      elsif p.strategy != Supervision::ONE_FOR_ONE
-        pos = 0
-        p.members.each_with_index { |m, i| pos = i if m.ctype == Supervision::GROUP && m.subgroup == g.position }
-        mark_siblings(p, pos, g.retry_at)
-      end
+    # A dynamic child left the tree (Q_REMOVE): its heartbeat and hub
+    # slots are free again.
+    def dyn_freed
+      beat = SupervisionNative.rusp_sv_q_n(0)
+      hub = SupervisionNative.rusp_sv_q_n(1)
+      @dyn_beats << beat if beat >= 0
+      @dyn_hubs << hub if hub >= 0
+      @dyn_arg.delete(SupervisionNative.rusp_sv_q_n(2))
     end
   end
 end

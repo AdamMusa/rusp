@@ -39,6 +39,13 @@ class OpsTest < Minitest::Test
     [pid, log]
   end
 
+  # A deployed build: bin/<app>, and bin/<app>-tasks beside it (the
+  # migrations and db: commands, which the server runs at boot).
+  def deploy(bin)
+    FileUtils.cp(BIN, bin)
+    FileUtils.cp(BIN + "-tasks", bin + "-tasks") if File.exist?(BIN + "-tasks")
+  end
+
   def wait_port(port)
     Timeout.timeout(15) do
       begin
@@ -130,7 +137,7 @@ class OpsTest < Minitest::Test
   def test_sighup_reload_drops_no_request
     port = BASE + 5
     bin = File.join(@dir, "app")
-    FileUtils.cp(BIN, bin)
+    deploy(bin)
     master, log = start({ "RUSP_WORKERS" => "2" }, port, bin: bin)
     sleep 0.3
     before = `pgrep -P #{master}`.split.map(&:to_i).sort
@@ -176,7 +183,7 @@ class OpsTest < Minitest::Test
   def test_sighup_with_a_broken_binary_keeps_serving
     port = BASE + 6
     bin = File.join(@dir, "app")
-    FileUtils.cp(BIN, bin)
+    deploy(bin)
     master, log = start({ "RUSP_WORKERS" => "1" }, port, bin: bin)
     File.write(bin + ".new", "#!/bin/sh\nexit 1\n")
     File.chmod(0o755, bin + ".new")

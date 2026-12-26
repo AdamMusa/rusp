@@ -413,7 +413,8 @@ module RuspLauncher
     current = version
     keys = (JSON.parse(File.read(toolchain_file(current)))["signing_keys"] || [] rescue [])
     if target.empty?
-      found = [inst.latest_version] + Gem::Specification.find_all_by_name("rusp").map { |sp| sp.version.to_s }
+      pre = Gem::Version.new(current).prerelease? # an alpha moves to the next alpha or release
+      found = [inst.latest_version(pre)] + Gem::Specification.find_all_by_name("rusp").map { |sp| sp.version.to_s }
       target = found.reject(&:empty?).max_by { |x| Gem::Version.new(x) }.to_s
       if target.empty?
         warn "rusp: cannot tell the latest Rusp version (offline?); name one: rusp upgrade VERSION"

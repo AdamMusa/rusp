@@ -12,6 +12,7 @@ module Rusp
     ffi_source <<~C
       #include <sys/types.h>
       #include <sys/socket.h>
+      #include <sys/ioctl.h>
       #include <netinet/in.h>
       #include <netinet/tcp.h>
       #include <arpa/inet.h>
@@ -21,6 +22,7 @@ module Rusp
       #include <errno.h>
       #include <stdint.h>
       #include <string.h>
+      #include <strings.h>
       #include <sys/resource.h>
       #ifdef __APPLE__
       #include <mach/mach.h>
@@ -82,6 +84,11 @@ module Rusp
         if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -3; }
         if (listen(fd, (int)backlog) < 0) { close(fd); return -4; }
         fcntl(fd, F_SETFL, O_NONBLOCK);
+        /* (accepted sockets inherit these on macOS: rusp_accept) */
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      #ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
         return fd;
       }
 
@@ -162,17 +169,82 @@ module Rusp
         return n < 0 ? 0 : n;
       }
 
+      /* Per listener: do the sockets it accepts carry TCP_NODELAY,
+         SO_NOSIGPIPE and O_NONBLOCK already? macOS copies them from the
+         listener (rusp_listen sets them there; Linux does not copy
+         O_NONBLOCK), which saves three syscalls per connection. Looked
+         at once, on its first connection: 0 not yet, 1 yes, 2 no (set
+         them on each). */
+      static unsigned char rusp_acc_inherits[4096];
       long rusp_accept(long lfd) {
         int c = accept((int)lfd, NULL, NULL);
         if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR) ? -1 : -2;
         int one = 1;
-        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        unsigned char *inh = lfd >= 0 && lfd < 4096 ? &rusp_acc_inherits[lfd] : NULL;
+        if (inh && *inh == 0) {
+          int nd = 0, np = 0; socklen_t l = sizeof nd;
+          getsockopt(c, IPPROTO_TCP, TCP_NODELAY, &nd, &l);
       #ifdef SO_NOSIGPIPE
-        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+          l = sizeof np;
+          getsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &np, &l);
+      #else
+          np = 1;
       #endif
-        fcntl(c, F_SETFL, O_NONBLOCK);
+          *inh = nd && np && (fcntl(c, F_GETFL) & O_NONBLOCK) ? 1 : 2;
+        }
+        if (!inh || *inh != 1) {
+          setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      #ifdef SO_NOSIGPIPE
+          setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
+          fcntl(c, F_SETFL, O_NONBLOCK);
+        }
         fcntl(c, F_SETFD, FD_CLOEXEC);
         return c;
+      }
+
+      /* Up to max (<= 64) connections accepted from lfd and registered for
+         reads in pfd with one kevent call (EV_RECEIPT: a result per fd);
+         their fds go to out (int32 each), a fd whose registration the
+         kernel refused as -(fd + 1) (the caller closes it). Answers the
+         count. One FFI call and one registration syscall per batch, not
+         per connection. */
+      long rusp_accept_batch(long lfd, long pfd, void *out, long max) {
+        int32_t *o = out; long n = 0;
+        if (max > 64) max = 64;
+      #ifdef RUSP_KQUEUE
+        struct kevent ch[64], res[64];
+      #endif
+        while (n < max) {
+          long c = rusp_accept(lfd);
+          if (c < 0) break;
+          o[n] = (int32_t)c;
+      #ifdef RUSP_KQUEUE
+          EV_SET(&ch[n], (uintptr_t)c, EVFILT_READ, EV_ADD | EV_RECEIPT, 0, 0, NULL);
+      #else
+          if (rusp_watch(pfd, c, 0) < 0) o[n] = (int32_t)(-c - 1);
+      #endif
+          n++;
+        }
+      #ifdef RUSP_KQUEUE
+        if (n > 0) {
+          /* (a zero timeout: never wait here; EV_RECEIPT answers every change) */
+          struct timespec zero = { 0, 0 };
+          int got = kevent((int)pfd, ch, (int)n, res, (int)n, &zero);
+          if (got < 0) {
+            /* The call failed as a whole (EINTR from a signal, say): register
+               one by one, and close only a connection the kernel refuses --
+               closing the batch answered good connections with EOF. */
+            for (long i = 0; i < n; i++)
+              if (rusp_watch(pfd, o[i], 0) < 0) o[i] = -o[i] - 1;
+          } else {
+            for (int i = 0; i < got; i++)
+              if ((res[i].flags & EV_ERROR) && res[i].data != 0)
+                for (long k = 0; k < n; k++) if (o[k] == (int32_t)res[i].ident) o[k] = -o[k] - 1;
+          }
+        }
+      #endif
+        return n;
       }
 
       /* > 0 bytes read, 0 peer closed, -1 try again later, -2 error. */
@@ -239,6 +311,20 @@ module Rusp
       }
 
       long rusp_close(long fd) { return close((int)fd); }
+
+      /* Bytes the kernel still holds in fd's send queue (not yet sent or
+         acknowledged); -1 if unknown. */
+      long rusp_unsent(long fd) {
+      #if defined(SO_NWRITE)
+        int n = 0; socklen_t l = sizeof n;
+        return getsockopt((int)fd, SOL_SOCKET, SO_NWRITE, &n, &l) == 0 ? (long)n : -1;
+      #elif defined(__linux__)
+        int n = 0;
+        return ioctl((int)fd, TIOCOUTQ, &n) == 0 ? (long)n : -1;
+      #else
+        return -1;
+      #endif
+      }
 
       /* getpid() here rather than Process.pid: Spinel splices its
          Process.detach support (which starts a Thread, and so links the
@@ -388,6 +474,36 @@ module Rusp
          when the block is read into a Hash. Answers the raw value's offset
          (from s) << 24 | its length (up to the line's end, not stripped),
          or -1. Request#header copies out only that value. */
+      /* The header lines of s[off, off + len) a WebSocket keeps after its
+         handshake (CableConnection.compact_head): every "name: value"
+         line but Upgrade, Connection and Sec-WebSocket-*, copied with its
+         CRLF into out from out_off on. Answers the end offset, -1 when
+         they do not fit in cap. */
+      long rusp_head_keep(const char *s, long off, long len, void *out, long out_off, long cap) {
+        const char *p = s + off, *end = s + off + len;
+        char *o = (char *)out;
+        long n = out_off;
+        while (p < end) {
+          const char *le = p;
+          while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
+          const char *colon = memchr(p, ':', (size_t)(le - p));
+          long nl = colon ? (long)(colon - p) : -1;
+          int skip = nl < 0 ||
+                     (nl == 7 && strncasecmp(p, "upgrade", 7) == 0) ||
+                     (nl == 10 && strncasecmp(p, "connection", 10) == 0) ||
+                     (nl >= 14 && strncasecmp(p, "sec-websocket-", 14) == 0);
+          if (!skip) {
+            long l = (long)(le - p);
+            if (n + l + 2 > cap) return -1;
+            memcpy(o + n, p, (size_t)l);
+            o[n + l] = 13; o[n + l + 1] = 10;
+            n += l + 2;
+          }
+          p = le + 2;
+        }
+        return n;
+      }
+
       long rusp_header_find(const char *s, long off, long len, const char *name, long nlen) {
         const char *p = s + off, *end = s + off + len;
         long found = -1;
@@ -632,10 +748,12 @@ module Rusp
     ffi_func :rusp_watch, [:long, :long, :long], :long
     ffi_func :rusp_wait, [:long, :ptr, :long, :long], :long, blocking: true
     ffi_func :rusp_accept, [:long], :long
+    ffi_func :rusp_accept_batch, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_read, [:long, :ptr, :long], :long
     ffi_func :rusp_write, [:long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
+    ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long
     ffi_func :rusp_restore_priority, [], :long
@@ -647,6 +765,7 @@ module Rusp
     ffi_func :rusp_head_end, [:str, :long, :long], :long
     ffi_func :rusp_head_scan, [:str, :long, :long], :long
     ffi_func :rusp_header_find, [:str, :long, :long, :str, :long], :long
+    ffi_func :rusp_head_keep, [:str, :long, :long, :ptr, :long, :long], :long
     ffi_func :rusp_ncpu, [], :long
     ffi_func :rusp_gc_due, [:long], :long
     ffi_func :rusp_gc_request, [], :long

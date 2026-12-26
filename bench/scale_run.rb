@@ -129,6 +129,14 @@ end
 
 def swap_used_mb = sysctl("vm.swapusage")[/used = ([\d.]+)M/, 1].to_f
 def mbuf_denied = `netstat -m 2>/dev/null`[/(\d+) requests for memory denied/, 1].to_i
+# Packets sent on lo0 but never received: loopback drops (its input queue,
+# net.link.generic.system.rcvq_maxlen, overflowing); TCP retransmits them
+# after its timer.
+def lo0_lost
+  f = `netstat -I lo0 -n 2>/dev/null`.lines.find { |l| l.include?("<Link") }.to_s.split
+  i = f.index { |x| x.start_with?("<Link") }
+  i && f.size > i + 3 ? f[i + 3].to_i - f[i + 1].to_i : 0
+end
 def pressure = sysctl("kern.memorystatus_vm_pressure_level").to_i # 1 normal, 2 warn, 4 critical
 
 def cpu_seconds(pids)
@@ -321,7 +329,15 @@ def connect_all(mode, n, watch_holder, extra = [])
   end
   secs = Time.now - t0
   conn = ready.values.sum { |l| l[/connected=(\d+)/, 1].to_i }
-  failed = ready.values.sum { |l| l[/failed=(\d+)/, 1].to_i } + (clients.size - ready.size) * per
+  failed = ready.values.sum { |l| l[/failed=(\d+)/, 1].to_i }
+  # A client not done by the deadline: what it reported so far counts as
+  # connected, the rest of its share as not connected.
+  clients.each do |c|
+    next if ready[c]
+    got = progress[c].to_i
+    conn += got
+    failed += [per - got, 0].max
+  end
   t99 ||= secs
   [clients, watch, { connected: conn, failed: failed, connect_s: secs.round(2), connect_rate: (conn / secs).round,
                      connect99_s: t99.round(2), connect_rate99: (n * 0.99 / t99).round }]
@@ -446,6 +462,9 @@ abort "N must be > 0" if N <= 0
 Dir.mkdir(File.join(ROOT, "tmp")) unless Dir.exist?(File.join(ROOT, "tmp"))
 
 servers = (SCENARIO == "http" ? HTTP_SERVERS : SERVERS).select { |s| ONLY.nil? || ONLY.any? { |o| s[:name].downcase == o.downcase.tr("_", " ") } }
+# -repeat K: each server K times in one lock hold (one lock run per
+# scenario and size; the PCB drain between servers also runs between runs).
+servers = servers.flat_map { |s| [s] * [opt("repeat", "1").to_i, 1].max }
 servers.each do |s|
   exe = s[:cmd][0]
   ok = exe.include?("/") ? File.executable?(exe) : system("command -v #{exe} >/dev/null 2>&1")
@@ -482,6 +501,7 @@ servers.each do |s|
   abort "port #{$sport} is busy; stop whatever is on it first" if port_open?($sport)
   load0 = sysctl("vm.loadavg")
   den0 = mbuf_denied
+  lost0 = lo0_lost
   pid = start_server(s)
   idle_rss = Mem.rss_mb(Mem.tree(pid))
   idle_fp = Mem.footprint_mb(Mem.tree(pid))
@@ -513,6 +533,8 @@ servers.each do |s|
       RATES.each do |rate|
         clients.each { |c| c.say("go") }
         c0 = cpu_seconds(Mem.tree(pid))
+        pden0 = mbuf_denied
+        plost0 = lo0_lost
         t0 = Time.now
         pub.say("pub #{rate} #{DUR}")
         ok = watch.sleep_watch(DUR)
@@ -534,6 +556,8 @@ servers.each do |s|
         end
         wall = Time.now - t0
         cpu = cpu_seconds(Mem.tree(pid)) - c0
+        pden = mbuf_denied - pden0
+        plost = lo0_lost - plost0
         sent = nil
         while (l = pub.line(0.2))
           sent = l[/sent=(\d+)/, 1].to_i if l.start_with?("pubdone")
@@ -557,13 +581,15 @@ servers.each do |s|
                          "all_median_us" => alls.empty? ? nil : alls[alls.size / 2], "all_max_us" => alls.max,
                          "complete_msgs" => alls.size, "lost" => tot["lost"],
                          "cpu_pct" => (100.0 * cpu / wall).round(1), "peak_rss" => watch.peak_rss.round, "peak_fp" => watch.peak_fp.round,
-                         "client_rss" => watch.client_peak_rss.round)
+                         "client_rss" => watch.client_peak_rss.round,
+                         "pub_mbuf_denied" => pden, "pub_lo0_dropped" => plost)
         row["note"] = watch.reason if watch.reason
         row["note"] ||= "#{fmt(tot["lost"])} sockets dropped" if tot["lost"].to_i > 0
         rows << row
         $stderr.puts format("%-8s %s %s @%d/s: %s deliveries/s (%.2f%%), p50 %s p99 %s max %s, to all %s / %s, CPU %.0f%%",
                             s[:name], SCENARIO, fmt(N), rate, fmt(row["deliveries_s"]), row["delivered_pct"], ms(row["p50_us"]),
                             ms(row["p99_us"]), ms(row["max_us"]), ms(row["all_median_us"]), ms(row["all_max_us"]), row["cpu_pct"])
+        $stderr.puts format("%-8s   while publishing: %s mbuf requests denied, %s loopback packets dropped", s[:name], fmt(pden), fmt(plost))
         break if watch.reason
       end
       pub.quit
@@ -622,7 +648,9 @@ servers.each do |s|
   # Kernel network buffers (mbufs) refused during the step: past ~100k busy
   # loopback sockets the kernel drops packets (TCP then retransmits).
   den = mbuf_denied - den0
-  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"), "mbuf_denied" => den)) }
+  lost = lo0_lost - lost0
+  $stderr.puts "#{s[:name]}: #{fmt(lost)} loopback packets dropped during the step"
+  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"), "mbuf_denied" => den, "lo0_dropped" => lost)) }
   # Clients first (RST, no TIME_WAIT), then the server.
   clients.map { |c| Thread.new { c.quit } }.each(&:join)
   clients.each { |c| Process.kill("KILL", c.pid) rescue nil }
