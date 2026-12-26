@@ -13,7 +13,9 @@
 # APP_PARENT: where `rusp new demo` runs (default: the scratch directory);
 # windows.yml points it at a Windows drive under WSL2 (/mnt/c/...).
 # INSTALL_TEST_CRLF=1 rewrites the app's sources with CRLF line ends after
-# the scaffold, as a Windows editor saves them.
+# the scaffold, as a Windows editor saves them. INSTALL_TEST_DEV=1 also
+# starts `rusp server` (on PORT + 1), fetches /posts, edits the view and
+# waits for the edit to be served.
 set -eu
 GEM="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ASSETS="${2:-}"
@@ -30,7 +32,8 @@ unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUN
 mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; true; }
+DEV=""
+cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ -n "$DEV" ] && kill "$DEV" 2>/dev/null; true; }
 elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
@@ -61,6 +64,32 @@ if [ "${INSTALL_TEST_CRLF:-}" = "1" ]; then
 fi
 step "rusp db:migrate"
 rusp db:migrate
+if [ "${INSTALL_TEST_DEV:-}" = "1" ]; then
+  DEV_PORT=$((PORT + 1))
+  step "rusp server -p $DEV_PORT"
+  START=$(date +%s)
+  rusp server -p "$DEV_PORT" > "$WORK/dev.log" 2>&1 &
+  DEV=$!
+  i=0
+  until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; do
+    i=$((i + 1))
+    if [ "$i" -gt 600 ]; then cat "$WORK/dev.log"; echo "FAIL: rusp server did not answer"; exit 1; fi
+    sleep 1
+  done
+  elapsed "GET /posts from rusp server" "$START"
+  START=$(date +%s)
+  printf '<p>edited-while-serving</p>\n' >> app/views/posts/index.html.erb
+  i=0
+  until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-while-serving; do
+    i=$((i + 1))
+    if [ "$i" -gt 300 ]; then cat "$WORK/dev.log"; echo "FAIL: rusp server did not serve the edited view"; exit 1; fi
+    sleep 1
+  done
+  elapsed "the edited view served" "$START"
+  kill "$DEV"
+  wait "$DEV" 2>/dev/null || true
+  DEV=""
+fi
 step "rusp build"
 START=$(date +%s)
 rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; echo "FAIL: rusp build"; exit 1; }

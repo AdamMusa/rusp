@@ -4,13 +4,16 @@
 #   linux-x86_64 release assets and the gem are built as release.yml builds
 #   them, then installed inside WSL2 Ubuntu on a Windows runner with
 #   script/install_test.sh: gem install, rusp check --fix, new, scaffold,
-#   db:migrate, build, serve. Once with the app in the WSL2 filesystem, once
-#   with it on the Windows drive (/mnt/c) and its sources saved with CRLF.
+#   db:migrate, rusp server (and a reload on save), build, serve. Once with
+#   the app in the WSL2 filesystem, once with it on the Windows drive
+#   (/mnt/c) and its sources saved with CRLF.
 #
 #   native (windows): an assessment, not a gate. Spinel at the pin built with
 #   MSYS2's UCRT64 gcc, a small program, then Rusp's hello and the rusp
 #   command; each step records what fails (docs/windows-native.md) and the
-#   job ends with a summary of them.
+#   job ends with a summary of them. Fluxpinel is built with the Windows
+#   fixes of the fork's `windows` branch on top of the pin, when it has any
+#   (each one a pull request upstream).
 name: windows
 
 on:
@@ -107,7 +110,7 @@ jobs:
           cd "$HOME/ci"
           v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
           START=$(date +%s)
-          sh script/install_test.sh "release/rusp-$v.gem" release 3999
+          INSTALL_TEST_DEV=1 sh script/install_test.sh "release/rusp-$v.gem" release 3990
           echo "(the whole test: $(( $(date +%s) - START ))s)"
       - name: "The app on the Windows drive (/mnt/c), its sources saved with CRLF"
         if: always()
@@ -116,7 +119,7 @@ jobs:
           v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
           mkdir -p /mnt/c/rusp-ci
           START=$(date +%s)
-          INSTALL_TEST_CRLF=1 sh script/install_test.sh "release/rusp-$v.gem" release 3998 /mnt/c/rusp-ci
+          INSTALL_TEST_DEV=1 INSTALL_TEST_CRLF=1 sh script/install_test.sh "release/rusp-$v.gem" release 3980 /mnt/c/rusp-ci
           echo "(the whole test: $(( $(date +%s) - START ))s)"
 
   native:
@@ -164,6 +167,11 @@ jobs:
         run: |
           LOGS="$PWD/$W/logs"
           cd "$W/spinel"
+          repo="$(git remote get-url origin)"
+          if git fetch -q "$repo" windows 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "the fork's windows branch on top of the pin:"; git log --oneline HEAD..FETCH_HEAD
+            git -c advice.detachedHead=false checkout -q FETCH_HEAD
+          fi
           make fluxpinel > "$LOGS/fluxpinel.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/fluxpinel.log" | head -80; tail -40 "$LOGS/fluxpinel.log"; exit 1; }
           ls -la bin
       - name: A small program (strings, a thread, a TCP server and client)

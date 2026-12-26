@@ -34,8 +34,9 @@ that crashes, and the server keeps answering while you deploy.
 Rusp 0.1.0.alpha1 is an alpha, for testing: please report what you find at
 [GitHub issues](https://github.com/AdamMusa/rusp/issues).
 
-You need macOS or Linux, Ruby (to install the gem) and a C compiler
-(`xcode-select --install` on macOS, `build-essential` on Debian and Ubuntu).
+You need macOS, Linux or Windows with WSL2 ([Windows](docs/installation.md#windows)),
+Ruby (to install the gem) and a C compiler (`xcode-select --install` on
+macOS, `build-essential` on Debian and Ubuntu, and in WSL2's Ubuntu).
 
 ```sh
 gem install rusp --pre  # an alpha: --pre installs prereleases
