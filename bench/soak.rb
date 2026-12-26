@@ -54,6 +54,16 @@ require "optparse"
 require_relative "mem"
 
 ROOT = File.expand_path("..", __dir__)
+# The seeds (bench/page/campfire.sqlite3, bench/crud/seed.sqlite3) are built
+# files, not in git: this checkout's, else the main checkout's (a worktree).
+def seed_file(rel)
+  here = File.join(ROOT, rel)
+  return here if File.exist?(here)
+  common = `git -C #{ROOT.dump} rev-parse --path-format=absolute --git-common-dir 2>/dev/null`.strip
+  main = File.join(File.dirname(common), rel)
+  return main if !common.empty? && File.exist?(main)
+  abort "#{rel} missing (build it: ruby #{File.dirname(rel)}/seed.rb)"
+end
 
 opts = { minutes: 30.0, warmup: 5.0, interval: 10.0, rate: nil, workers: 2, port: 8490, bin: nil, out: nil }
 OptionParser.new do |o|
@@ -75,6 +85,8 @@ FileUtils.mkdir_p(DATA)
 
 # ---- HTTP and WebSocket clients -------------------------------------------------
 
+$soak_bad = 0 # 5xx answers and dropped connections (reported with the samples)
+
 # Keep-alive HTTP/1.1 over one socket; reopened when the server closes it.
 class Conn
   def initialize(port)
@@ -93,7 +105,7 @@ class Conn
   # [status, headers, body]
   def request(verb, path, body: nil, headers: {}, close: false)
     @sock ||= TCPSocket.new("127.0.0.1", @port)
-    h = +"#{verb} #{path} HTTP/1.1\r\nHost: localhost\r\n"
+    h = +"#{verb} #{path} HTTP/1.1\r\nHost: 127.0.0.1:#{@port}\r\n"
     headers.each { |k, v| h << "#{k}: #{v}\r\n" }
     h << "Content-Length: #{body.bytesize}\r\n" if body
     h << "Connection: close\r\n" if close
@@ -123,9 +135,11 @@ class Conn
       close = true
     end
     self.close if close || hdrs["connection"]&.first == "close"
+    $soak_bad += 1 if status >= 500 || status.zero?
     [status, hdrs, data]
   rescue SystemCallError, IOError, NoMethodError
     self.close
+    $soak_bad += 1
     [0, {}, ""]
   end
 end
@@ -135,7 +149,7 @@ class WS
   def initialize(port, path, headers = {})
     @sock = TCPSocket.new("127.0.0.1", port)
     key = Base64.strict_encode64(SecureRandom.random_bytes(16))
-    h = +"GET #{path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+    h = +"GET #{path} HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
          "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: actioncable-v1-json\r\n"
     headers.each { |k, v| h << "#{k}: #{v}\r\n" }
     @sock.write(h + "\r\n")
@@ -264,7 +278,7 @@ W["hello"] = {
 
 W["page"] = {
   bin: "examples/page/bin/page", rate: 300, threads: 8,
-  env: { "PAGE_DB" => File.join(ROOT, "bench/page/campfire.sqlite3") },
+  setup: -> { { "PAGE_DB" => seed_file("bench/page/campfire.sqlite3") } },
   step: lambda do |st|
     st[:c] ||= Conn.new(PORT)
     id = 1 + rand(16)
@@ -276,7 +290,7 @@ W["crud"] = {
   bin: "bench/crud-rusp/bin/crud-rusp", rate: 300, threads: 8,
   setup: lambda do
     db = File.join(DATA, "crud.sqlite3")
-    FileUtils.cp(File.join(ROOT, "bench/crud/seed.sqlite3"), db)
+    FileUtils.cp(seed_file("bench/crud/seed.sqlite3"), db)
     { "CRUD_DB" => db }
   end,
   step: lambda do |st|
@@ -414,6 +428,7 @@ CampfireLoad.ready(PORT) if wl[:campfire]
 # ---- load -----------------------------------------------------------------------------
 
 stop = false
+FIRST_ERRORS = Hash.new(0)
 ops = 0
 errors = 0
 lock = Mutex.new
@@ -427,8 +442,15 @@ threads = wl[:threads].times.map do
       begin
         wl[:step].call(st)
         lock.synchronize { ops += 1 }
-      rescue StandardError
-        lock.synchronize { errors += 1 }
+      rescue StandardError => e
+        lock.synchronize do
+          errors += 1
+          # the first few distinct failures, for diagnosis
+          key = "#{e.class}: #{e.message}"[0, 200]
+          if (FIRST_ERRORS[key] += 1) == 1 && FIRST_ERRORS.size <= 20
+            File.write(File.join(OUT, "errors.txt"), "#{key}\n  #{e.backtrace&.first(3)&.join("\n  ")}\n", mode: "a")
+          end
+        end
         st.clear
       end
       nxt += period
@@ -472,7 +494,7 @@ loop do
   end
   gcs << [t, lives.max, lives.min] unless lives.empty?
   cur = lock.synchronize { ops }
-  samples.puts(JSON.generate(t: t.round(1), ops: cur, rate: ((cur - last_ops) / opts[:interval]).round(1), errors: errors,
+  samples.puts(JSON.generate(t: t.round(1), ops: cur, rate: ((cur - last_ops) / opts[:interval]).round(1), errors: errors, failed: $soak_bad,
                              rss: rss.transform_keys(&:to_s), fp: fp.transform_keys(&:to_s), gc_live_max: lives.max, gc_live_min: lives.min))
   samples.flush
   last_ops = cur
@@ -498,7 +520,8 @@ end
 warm = opts[:warmup] * 60
 lines = []
 lines << "soak #{WORKLOAD}: #{opts[:minutes]} min (#{opts[:warmup]} min warm-up), #{RATE} ops/s target, " \
-         "#{(ops / (opts[:minutes] * 60)).round(1)} ops/s done, #{errors} errors, #{opts[:workers]} workers, #{BIN_PATH}"
+         "#{(ops / (opts[:minutes] * 60)).round(1)} ops/s done, #{errors} errors, #{$soak_bad} failed responses (5xx/dropped), " \
+         "#{opts[:workers]} workers, #{BIN_PATH}"
 lines << format("%-8s %-10s %10s %10s %10s %12s", "pid", "metric", "after warm", "last", "MB/hour", "")
 series.keys.map(&:first).uniq.sort.each do |p|
   %w[rss fp].each do |m|

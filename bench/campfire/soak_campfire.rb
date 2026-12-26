@@ -53,7 +53,12 @@ module CampfireLoad
     @cookie = lg("login", "--base", base, "--email", @labels.fetch("emails.david"), "--password", @labels.fetch("passwords.all")).fetch("cookie")
     s = lg("scrape", "--base", base, "--cookie", @cookie, "--room", @room.to_s)
     @csrf = s.fetch("csrf").to_s
-    @streams = s.fetch("streams")
+    # scrape gives "Channel|signed stream name"; a subscription names them
+    # as the page's turbo-cable-stream-source elements do
+    @streams = s.fetch("streams").map do |x|
+      ch, name = x.split("|", 2)
+      JSON.generate(channel: ch, signed_stream_name: name)
+    end
     start_pool((ENV["SOAK_CABLE_CLIENTS"] || "200").to_i)
   end
 
