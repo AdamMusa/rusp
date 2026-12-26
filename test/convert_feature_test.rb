@@ -157,6 +157,7 @@ class ConvertTest < Minitest::Test
       refute_match(/^\s*gem "#{name}"/, g, "#{name} is built in: removed")
     end
     assert_match(/^gem "shouty", "~> 1.2"$/, g)
+    assert_match(/^gem "rusp_sqlite"$/, g, "the SQLite driver gem becomes Rusp's adapter gem")
     assert_match(/^# rusp: a C extension: .*\n# gem "fastparse"/, g)
     assert_match(/^# rusp: .*rusp generate authentication\n# gem "devise"/, g)
     refute_match(/^ruby /, g)
@@ -172,6 +173,7 @@ class ConvertTest < Minitest::Test
     end
     assert_match "| config/application.rb:12 | `config.load_defaults` |", REPORT
     assert_match(/\| `puma` \| the HTTP server is Rusp's own/, REPORT)
+    assert_match(/\| `sqlite3` \| gem "rusp_sqlite": Rusp's adapter/, REPORT)
     assert_match(/\| `fastparse` \| a C extension/, REPORT)
     assert_match "* `shouty`: Spinel compiles it", REPORT
     assert_match(/\| db\/migrate\/20250101000000_create_notes\.rb \| ActiveRecord::Migration\[x\.y\] -> ActiveRecord::Migration \|/, REPORT)

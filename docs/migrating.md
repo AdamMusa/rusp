@@ -61,10 +61,12 @@ empty; `--force` writes over the files of a directory that has some.
    | `*.rb`, `*.rake` | `require` lines of the framework and the bundle removed |
    | `bin/*`, `script/*`, `*.md` | `bin/rails X`, `rails X`, `rake X`, `bundle exec rails X` become `bin/rusp X` (`db:prepare` is `db:migrate`, `test:system` is `test`, ...); a command with no counterpart is left and listed |
 
-5. **The Gemfile.** Gems Rusp has built in are removed, each listed with
-   what replaces it: `rails` and its parts, `puma`, `pg`, `mysql2`,
-   `sqlite3` (the database is the built-in adapter `config/database.yml`
-   selects), `bcrypt`, `propshaft`, `sprockets`, `importmap-rails`,
+5. **The Gemfile.** A database driver gem becomes Rusp's adapter gem
+   (`sqlite3` → `rusp_sqlite`, `pg` → `rusp_pg`, `mysql2` and `trilogy`
+   → `rusp_mysql`), and the adapter gem `config/database.yml` needs is
+   added when missing (`rusp gems:check --fix` does the same). Gems Rusp
+   has built in are removed, each listed with what replaces it: `rails`
+   and its parts, `puma`, `bcrypt`, `propshaft`, `sprockets`, `importmap-rails`,
    `turbo-rails`, `stimulus-rails`, `solid_*`, `bootsnap`, `tzinfo-data`,
    and the development tools (`debug`, `web-console`, RuboCop, Brakeman,
    `capybara`, `selenium-webdriver`, `kamal`, `thruster`). Gems whose job
@@ -96,7 +98,7 @@ $ rusp convert ~/src/blog ~/src/blog-rusp
 Converted to /Users/me/src/blog-rusp (the old app is unchanged):
   49 files converted automatically (38 copied, 11 rewritten)
   32 left out, 5 replaced by Rusp's own
-  Gemfile: 0 kept, 21 removed (built in), 2 commented out
+  Gemfile: 0 kept, 20 removed (built in), 2 commented out, 1 adapter gem line
   33 settings Rusp does not use, removed
   rusp build: builds
 Report: /Users/me/src/blog-rusp/CONVERSION.md

@@ -25,6 +25,7 @@ module RuspCLI
   $cv_gem_kept = [["", ""]].first(0)          # [gem, note]
   $cv_gem_removed = [["", ""]].first(0)       # [gem, what Rusp has instead]
   $cv_gem_commented = [["", ""]].first(0)     # [gem, why]
+  $cv_gem_replaced = [["", ""]].first(0)      # [gem, what took its place] (database drivers -> Rusp's adapter gems)
   $cv_settings = [["", ""]].first(0)          # [file:line, setting] removed
   $cv_human = [["", "", ""]].first(0)         # [file:line, construct, suggested fix]
   $cv_check = [["", "", ""]].first(0)         # [kind, file:line, message] from the build
@@ -154,10 +155,7 @@ module RuspCLI
     "actiontext" => "rich text is built in", "activejob" => "", "activestorage" => "",
     "puma" => "", "falcon" => "", "unicorn" => "", "thin" => "", "webrick" => "", "rack" => "", "rackup" => "", "nio4r" => "",
     "thruster" => "the binary serves HTTP itself (compression, caching headers)",
-    "pg" => "Rusp's built-in PostgreSQL adapter covers it, selected by config/database.yml (adapter: postgresql)",
-    "mysql2" => "Rusp's built-in MySQL adapter covers it, selected by config/database.yml (adapter: mysql2)",
-    "trilogy" => "Rusp's built-in MySQL adapter covers it, selected by config/database.yml (adapter: trilogy)",
-    "sqlite3" => "Rusp's built-in SQLite adapter covers it, selected by config/database.yml (adapter: sqlite3)", "bcrypt" => "",
+    "bcrypt" => "",
     "propshaft" => "", "sprockets" => "", "sprockets-rails" => "the asset pipeline is built in",
     "importmap-rails" => "", "turbo-rails" => "", "stimulus-rails" => "",
     "solid_cache" => "", "solid_queue" => "", "solid_cable" => "", "mission_control-jobs" => "",
@@ -258,6 +256,7 @@ module RuspCLI
     walked = [""].first(0)
     convert_walk(src, "", walked)
     walked.each { |rel| convert_file(rel) }
+    convert_adapter_gems(dest)
     convert_prune_keeps(dest, "")
     convert_scan(dest, gem_constants)
     if check
@@ -961,6 +960,10 @@ module RuspCLI
     decls.each do |d|
       next if d.name.empty?
       name = d.name
+      if DRIVER_GEMS.any? { |g| g[0] == name }
+        verdict << [d.line.to_s, "keep", ""] # gems_adapter_fix puts Rusp's adapter gem in its place (convert_adapter_gems)
+        next
+      end
       if CONVERT_GEMS_REMOVED.key?(name)
         note = CONVERT_GEMS_REMOVED[name].to_s
         note = GEM_ALTERNATIVES[name].to_s if note.empty?
@@ -1069,6 +1072,25 @@ module RuspCLI
       return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}refused by Spinel#{first.empty? ? "" : " (#{first})"}"
     end
     ""
+  end
+
+  # The database driver gems as Rusp's adapter gems (gem "sqlite3" ->
+  # gem "rusp_sqlite"), and the adapter gem config/database.yml needs when
+  # the Gemfile names none: cli/gems.rb's gems_adapter_fix, once the app's
+  # database.yml is in place.
+  #: (String) -> void
+  def self.convert_adapter_gems(dest)
+    done = gems_adapter_fix(dest)
+    return if done.empty?
+    done.each do |l|
+      if (m = l.match(/gem "([\w-]+)" -> gem "([\w-]+)"/))
+        $cv_gem_replaced << [m[1].to_s, "gem \"#{m[2]}\": Rusp's adapter, selected by config/database.yml"]
+      elsif (m = l.match(/added gem "([\w-]+)" \(the ([\w]+) adapter\)/))
+        $cv_gem_replaced << ["(none)", "gem \"#{m[1]}\" added: config/database.yml uses #{m[2]}"]
+      end
+    end
+    r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
+    r[1] = r[1].to_s + ", #{done.size} adapter gem line#{done.size == 1 ? "" : "s"} (#{$cv_gem_replaced.map { |x| x[1].to_s.split(":").first }.join(", ")})" unless r.nil?
   end
 
   # Group blocks left with no gem line.
@@ -1270,6 +1292,7 @@ module RuspCLI
     md << "| Left out | #{$cv_left.size} |\n"
     md << "| Rusp's own file kept instead | #{$cv_rusp.size} |\n"
     md << "| Gems kept / removed (built in) / commented out | #{$cv_gem_kept.size} / #{$cv_gem_removed.size} / #{$cv_gem_commented.size} |\n"
+    md << "| Database driver gems as Rusp's adapter gems | #{$cv_gem_replaced.size} |\n" unless $cv_gem_replaced.empty?
     md << "| Settings Rusp does not use, removed | #{$cv_settings.size} |\n"
     md << "| Needs a human | #{$cv_human.size + $cv_check.size} |\n"
     md << "| `rusp build` | #{$cv_built == "yes" ? "builds" : $cv_built == "no" ? "does not build yet (#{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"})" : "not run (--no-check)"} |\n\n"
@@ -1305,6 +1328,11 @@ module RuspCLI
     unless $cv_gem_kept.empty?
       md << "Kept:\n\n"
       $cv_gem_kept.each { |g| md << "* `#{g[0]}`: #{g[1]}\n" }
+      md << "\n"
+    end
+    unless $cv_gem_replaced.empty?
+      md << "Database adapter:\n\n| Gem | Now |\n|---|---|\n"
+      $cv_gem_replaced.each { |g| md << "| `#{g[0]}` | #{convert_md(g[1])} |\n" }
       md << "\n"
     end
     unless $cv_gem_removed.empty?
@@ -1371,7 +1399,7 @@ module RuspCLI
     say "Converted to #{dest_arg} (the old app is unchanged):"
     say "  #{$cv_copied.size + $cv_rewritten.size} files converted automatically (#{$cv_copied.size} copied, #{$cv_rewritten.size} rewritten)"
     say "  #{$cv_left.size} left out, #{$cv_rusp.size} replaced by Rusp's own"
-    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"
+    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out#{$cv_gem_replaced.empty? ? "" : ", #{$cv_gem_replaced.size} adapter gem line#{$cv_gem_replaced.size == 1 ? "" : "s"}"}"
     say "  #{$cv_settings.size} settings Rusp does not use, removed"
     case $cv_built
     when "yes" then say "  rusp build: builds"
