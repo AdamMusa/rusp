@@ -34,7 +34,53 @@ $ rusp test test/models/note_test.rb          # one file
 $ rusp test test/models/note_test.rb:12       # the test defined on line 12
 $ rusp test -n test_create                    # names containing test_create
 $ rusp test -n "/Notes.*create/" -v           # a regexp; one line per test
+$ rusp test --seed 4242                       # the order of an earlier run
 ```
+
+### Minitest test files, unchanged
+
+An existing app's test/ runs as it is: Rusp's runner speaks Minitest.
+
+* **Classes.** `Minitest::Test`, `ActiveSupport::TestCase`,
+  `ActionDispatch::IntegrationTest`, `ActionController::TestCase`
+  (requests by path or URL helper) and `ActionDispatch::SystemTestCase`
+  are Rusp's test classes; a test_helper that reopens
+  `ActiveSupport::TestCase` to add helpers works.
+* **Tests and hooks.** `def test_x` and `test "does x" do`; `setup do`,
+  `teardown do`, `setup :method` and `def setup` (parents' first, as
+  Minitest runs them). `require "test_helper"`, `require
+  "rails/test_help"`, `require_relative "../config/environment"` and
+  `parallelize(...)` lines are dropped: the manifest loads the helper, and
+  one process runs the tests.
+* **Assertions.** The Minitest set (`assert`, `assert_equal`, `_nil`,
+  `_includes`, `_match`, `_empty`, `_in_delta`, `_in_epsilon`, `_same`,
+  `_kind_of`, `_instance_of`, `_operator`, `_predicate`, `_respond_to`,
+  `_raises`, `_throws`, `_path_exists`, `flunk`, `skip`, `pass`, and each
+  `refute_*`), the `assert_not_*` spellings, and the app-level ones:
+  `assert_difference` / `assert_no_difference` (with a String, an Array of
+  Strings or a lambda), `assert_changes` / `assert_no_changes` (`from:`,
+  `to:`), `assert_response`, `assert_redirected_to`, `assert_select` /
+  `assert_dom` (CSS tags, `#id`, `.class`, `[attr]`, `[attr="v"]`,
+  descendant and `>` combinators; a text, a count, `count:`, `minimum:`,
+  `maximum:`, `text:` or `false`), `assert_enqueued_jobs` /
+  `assert_no_enqueued_jobs` (`only:`), `assert_emails`.
+* **Fixtures and helpers.** `fixtures :all` (every set is loaded before
+  each test), `posts(:one)`, and the `*_url` / `*_path` route helpers the
+  tests call (`_url` on `www.example.com`; requests take either).
+* **Running.** `FILE:LINE`, `-n NAME` or `-n /regexp/`, `-v`, and a random
+  order per run (`Run options: --seed N`; `--seed N` repeats it).
+  `parallelize` is accepted and runs the tests in one process.
+
+Spinel has no `eval` and calls methods by name only at compile time, so
+`rusp test` rewrites what names code by String or Symbol into the code
+itself while copying the files (line numbers kept):
+`assert_difference("Post.count")` becomes `assert_difference(-> {
+Post.count })`, `assert_operator a, :>, b` the comparison, and the
+generated suite calls each test method by name (no reflection). `gem
+"minitest"` in the Gemfile's test group (`rusp new` writes it) is accepted
+and provided by Rusp: the gem itself is not compiled (minitest 6's core
+compiles with Spinel but for one line Spinel refuses; its spec and mock
+files use run-time code generation).
 
 `rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
 minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the

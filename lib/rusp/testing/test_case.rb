@@ -150,6 +150,128 @@ module Rusp
       r
     end
 
+    # Several expressions at once (`assert_difference ["A.count", "B.count"]`,
+    # which `rusp test` turns into one lambda answering an Array): each
+    # element must change by `difference`.
+    def assert_differences(expr, difference = 1, msg = nil)
+      before = expr.call
+      r = yield
+      after = expr.call
+      before.each_with_index do |b, i|
+        assert_equal(b + difference, after[i], msg || "Expected a change of #{difference} in expression #{i + 1} (#{b} -> #{after[i]}).")
+      end
+      r
+    end
+
+    # assert_changes(-> { post.title }) { ... }, with from: / to: (rusp test
+    # turns a string expression into the lambda)
+    def assert_changes(expr, msg = nil, from: nil, to: nil)
+      before = expr.call
+      r = yield
+      after = expr.call
+      refute(before == after, msg || "Expected #{before.inspect} to change.")
+      assert(from == before, msg || "Expected the value to change from #{from.inspect}, but it was #{before.inspect}.") unless from.nil?
+      assert(to == after, msg || "Expected the value to change to #{to.inspect}, but it is #{after.inspect}.") unless to.nil?
+      r
+    end
+
+    def assert_no_changes(expr, msg = nil)
+      before = expr.call
+      r = yield
+      after = expr.call
+      assert(before == after, msg || "Expected #{before.inspect} not to change, but it is now #{after.inspect}.")
+      r
+    end
+
+    # ---- the rest of the assertion set (and its assert_not_* spellings) ----
+
+    def assert_not(cond, msg = nil);                 refute(cond, msg); end
+    def assert_not_nil(v, msg = nil);                refute_nil(v, msg); end
+    def assert_not_equal(exp, act, msg = nil);       refute_equal(exp, act, msg); end
+    def assert_not_includes(coll, obj, msg = nil);   refute_includes(coll, obj, msg); end
+    def assert_not_empty(obj, msg = nil);            refute_empty(obj, msg); end
+    def assert_no_match(pattern, text, msg = nil);   refute_match(pattern, text, msg); end
+
+    def refute_in_delta(expected, actual, delta = 0.001, msg = nil)
+      d = (expected.to_f - actual.to_f).abs
+      refute(d <= delta.to_f, msg || "Expected |#{expected} - #{actual}| (#{d}) to be > #{delta}.")
+    end
+
+    def assert_in_epsilon(expected, actual, epsilon = 0.001, msg = nil)
+      assert_in_delta(expected, actual, [expected.to_f.abs, actual.to_f.abs].min * epsilon.to_f, msg)
+    end
+
+    def assert_same(expected, actual, msg = nil)
+      assert(expected.equal?(actual), msg || "Expected #{actual.inspect} to be the same object as #{expected.inspect}.")
+    end
+
+    def refute_same(expected, actual, msg = nil)
+      refute(expected.equal?(actual), msg || "Expected #{actual.inspect} to not be the same object as #{expected.inspect}.")
+    end
+
+    def assert_kind_of(klass, obj, msg = nil)
+      assert(obj.is_a?(klass), msg || "Expected #{obj.inspect} to be a kind of #{klass.name}, not #{obj.class.name}.")
+    end
+
+    def refute_kind_of(klass, obj, msg = nil)
+      refute(obj.is_a?(klass), msg || "Expected #{obj.inspect} to not be a kind of #{klass.name}.")
+    end
+
+    def assert_instance_of(klass, obj, msg = nil)
+      assert(obj.class == klass, msg || "Expected #{obj.inspect} to be an instance of #{klass.name}, not #{obj.class.name}.")
+    end
+
+    def refute_instance_of(klass, obj, msg = nil)
+      refute(obj.class == klass, msg || "Expected #{obj.inspect} to not be an instance of #{klass.name}.")
+    end
+
+    def assert_path_exists(path, msg = nil)
+      assert(File.exist?(path.to_s), msg || "Expected path '#{path}' to exist.")
+    end
+
+    def refute_path_exists(path, msg = nil)
+      refute(File.exist?(path.to_s), msg || "Expected path '#{path}' to not exist.")
+    end
+
+    # assert_operator / assert_predicate / assert_respond_to with a Symbol
+    # are rewritten by `rusp test` into the call itself (Spinel calls
+    # methods by name only at compile time); these take its result.
+    def assert_operated(ok, a, op, b, msg = nil)
+      assert(ok, msg || "Expected #{a.inspect} to be #{op} #{b.inspect}.")
+    end
+
+    def refute_operated(ok, a, op, b, msg = nil)
+      refute(ok, msg || "Expected #{a.inspect} to not be #{op} #{b.inspect}.")
+    end
+
+    def refute_predicate(obj, ok, msg = nil)
+      refute(ok, msg || "Expected #{obj.inspect} to not satisfy the predicate.")
+    end
+
+    def assert_responds(obj, ok, name, msg = nil)
+      assert(ok, msg || "Expected #{obj.inspect} (#{obj.class.name}) to respond to ##{name}.")
+    end
+
+    def refute_responds(obj, ok, name, msg = nil)
+      refute(ok, msg || "Expected #{obj.inspect} to not respond to ##{name}.")
+    end
+
+    def assert_throws(tag, msg = nil)
+      $rusp_assertions += 1
+      thrown = true
+      catch(tag) do
+        yield
+        thrown = false
+      end
+      raise AssertionFailed, (msg || "Expected #{tag.inspect} to have been thrown.").to_s unless thrown
+      true
+    end
+
+    def pass(_msg = nil)
+      $rusp_assertions += 1
+      true
+    end
+
     # A counter for unique test data: "user-1@example.com", "user-2@...".
     def sequence(name = "seq")
       $rusp_sequence += 1
@@ -299,6 +421,50 @@ module Rusp
       assert(want == got, msg || "Expected a redirect to #{want.inspect}, but it went to #{got.inspect}.")
     end
 
+    # assert_select "h1", "Notes" | assert_select "li.note", 3 |
+    # assert_select "form input[name='note[title]']", count: 1 |
+    # assert_select "p", text: "Saved" | minimum: / maximum: | false
+    # (none): CSS selectors of tags, #id, .class and [attr] / [attr="v"],
+    # with descendant (space) and child (>) combinators, on the last
+    # response's HTML. Answers the matching elements' texts.
+    def assert_select(selector, equality = nil, msg = nil, count: nil, minimum: nil, maximum: nil, text: nil)
+      doc = HTMLDoc.new(response.body)
+      found = doc.select_css(selector.to_s)
+      texts = found.map { |t| doc.text(t) }
+      want_text = text
+      want_count = count
+      case equality
+      when String, Regexp then want_text = equality
+      when Integer then want_count = equality
+      when Range then (minimum = equality.min; maximum = equality.max)
+      when false then want_count = 0
+      when true then minimum = 1
+      end
+      matched = texts
+      unless want_text.nil?
+        matched = texts.select { |t| want_text.is_a?(Regexp) ? want_text.match?(t) : t.strip == want_text.to_s.strip }
+      end
+      n = matched.size
+      what = "#{selector.inspect}#{want_text.nil? ? "" : " with text #{want_text.inspect}"}"
+      if !want_count.nil?
+        assert(n == want_count.to_i, msg || "Expected #{want_count} element(s) matching #{what}, found #{n}.")
+      elsif !minimum.nil? || !maximum.nil?
+        assert(n >= minimum.to_i, msg || "Expected at least #{minimum} element(s) matching #{what}, found #{n}.") unless minimum.nil?
+        assert(n <= maximum.to_i, msg || "Expected at most #{maximum} element(s) matching #{what}, found #{n}.") unless maximum.nil?
+      else
+        assert(n > 0, msg || "Expected at least 1 element matching #{what}, found #{n}.#{want_text.nil? ? "" : " Texts: #{Testing.short(texts.inspect)}"}")
+      end
+      matched
+    end
+
+    def assert_dom(selector, equality = nil, msg = nil, count: nil, minimum: nil, maximum: nil, text: nil)
+      assert_select(selector, equality, msg, count: count, minimum: minimum, maximum: maximum, text: text)
+    end
+
+    def assert_not_dom(selector, msg = nil)
+      assert_select(selector, false, msg)
+    end
+
     # The page's text (tags stripped, entities decoded) contains `text`.
     def assert_select_text(text, msg = nil)
       t = Testing.page_text(response.body)
@@ -336,7 +502,7 @@ module Rusp
     # ---- the in-process client -------------------------------------------------
 
     def rusp_request(verb, path, params, json, extra, csrf)
-      target = path.to_s
+      target = Testing.path_of(path.to_s) # (a URL helper's full URL: its path)
       body = ""
       ctype = ""
       if !json.nil?
@@ -532,10 +698,16 @@ module Rusp
       @files = [""]
       @files.pop
       @verbose = false
+      @seed = -1
       i = 0
       while i < argv.size
         a = argv[i].to_s
-        if a == "-n" || a == "--name"
+        if a == "--seed" || a == "-s"
+          i += 1
+          @seed = argv[i].to_s.to_i
+        elsif a.start_with?("--seed=")
+          @seed = a.delete_prefix("--seed=").to_i
+        elsif a == "-n" || a == "--name"
           i += 1
           @names << argv[i].to_s
         elsif a.start_with?("--name=")
@@ -555,6 +727,25 @@ module Rusp
       @reports.pop
       @t0 = Native.rusp_now_ms
       @col = 0
+      @seed = ((@t0 * 7919) % 65_536).to_i if @seed < 0
+      puts "Run options: --seed #{@seed}"
+    end
+
+    # The order the tests run in: 0...n shuffled by the seed (a 31-bit LCG,
+    # the same order for the same seed and test list), as Minitest
+    # randomizes; --seed N repeats a run.
+    #: (Integer) -> Array[Integer]
+    def order(n)
+      list = (0...n).to_a
+      x = (@seed & 0x7fffffff) | 1
+      i = n - 1
+      while i > 0
+        x = (x * 1_103_515_245 + 12_345) & 0x7fffffff
+        j = x % (i + 1)
+        list[i], list[j] = list[j], list[i]
+        i -= 1
+      end
+      list
     end
 
     # Whether a test passes the command line's filters: file paths (with an
@@ -684,4 +875,14 @@ end
 module ActionDispatch
   IntegrationTest = Rusp::IntegrationTest
   SystemTestCase = Rusp::SystemTest
+end
+
+# (controller tests are integration tests: requests by path or URL helper,
+# as the generated tests make them)
+module ActionController
+  TestCase = Rusp::IntegrationTest
+end
+
+module Minitest
+  Test = Rusp::TestCase
 end

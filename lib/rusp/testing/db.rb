@@ -87,6 +87,25 @@ module Rusp
       end
     end
 
+    # assert_enqueued_jobs 1 { ... } | assert_enqueued_jobs 2, only: MyJob
+    def assert_enqueued_jobs(n, only: nil)
+      name = only.nil? ? "" : only.name.to_s
+      before = TestDB.enqueued.count { |j| name.empty? || j[0] == name }
+      r = yield
+      got = TestDB.enqueued.count { |j| name.empty? || j[0] == name } - before
+      assert(got == n, "Expected #{n} #{name.empty? ? "" : name + " "}job(s) to be enqueued, got #{got}")
+      r
+    end
+
+    def assert_no_enqueued_jobs(only: nil)
+      name = only.nil? ? "" : only.name.to_s
+      before = TestDB.enqueued.count { |j| name.empty? || j[0] == name }
+      r = yield
+      got = TestDB.enqueued.count { |j| name.empty? || j[0] == name } - before
+      assert(got == 0, "Expected no #{name.empty? ? "" : name + " "}jobs to be enqueued, got #{got}")
+      r
+    end
+
     def assert_no_enqueued(job)
       name = job.is_a?(String) ? job : job.name.to_s
       n = TestDB.enqueued.count { |j| j[0] == name }

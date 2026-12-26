@@ -177,6 +177,12 @@ module RuspCLI
   # installed gem is not put on the -I path (it would shadow Spinel's).
   GEMS_SPINEL_PROVIDED = %w[english io-console io-nonblock io-wait net-http net-smtp net-protocol monitor socket stringio strscan json time]
 
+  # Gems whose API Rusp itself provides: the line is accepted (the new-app
+  # Gemfile has it) and nothing of the gem is resolved or compiled. The real
+  # minitest finds tests by reflection Spinel does not compile
+  # (docs/tooling.md, Testing your app).
+  GEMS_RUSP_PROVIDED = [["minitest", "rusp test runs Minitest tests with Rusp's own runner (Minitest::Test, ActiveSupport::TestCase, test \"...\" do, setup/teardown, the assert_*/refute_* set); the gem itself is not compiled"]]
+
   # Rusp's database adapters as first-party gems: [adapter family of
   # config/database.yml, gem]. Only the adapters an app's Gemfile names are
   # compiled into its binary (RUSP_DB_ADAPTERS adds others for a build).
@@ -196,7 +202,8 @@ module RuspCLI
               ["listen", "rusp_hot_reload"], ["spring", "rusp_hot_reload"], ["spring-watcher-listen", "rusp_hot_reload"]]
 
   # The development group `rusp new` writes: the three development gems.
-  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\nend\n"
+  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\nend\n" \
+                      "\ngroup :test do\n  gem \"minitest\" # provided by Rusp: rusp test runs Minitest tests\nend\n"
 
   # Gems that are C extensions (C written against CRuby's C API): refused
   # by name even when no copy is installed here, with the built-in
@@ -733,6 +740,12 @@ module RuspCLI
           next
         end
       end
+      if path.empty? && GEMS_RUSP_PROVIDED.any? { |r| r[0] == name }
+        g.bundled = true
+        g.origin = "Rusp"
+        found << g
+        next
+      end
       if path.empty? && gems_spinel_provided?(name) && gems_candidates(name, root).none? { |c| c[2] == "vendor/gems" }
         g.bundled = true
         g.origin = "Spinel"
@@ -1136,6 +1149,10 @@ module RuspCLI
       alt = GEM_ALTERNATIVES[g.name].to_s
       if g.origin == "integration"
         say "  ok       #{g.name} #{g.version}#{grp}: the integration `#{g.integration}` (#{gems_where(g)}), loaded by its integration.rusp, as `rusp integrations` lists it"
+        next
+      end
+      if g.origin == "Rusp"
+        say "  ok       #{g.name}#{grp}: provided by Rusp: #{GEMS_RUSP_PROVIDED.find { |r| r[0] == g.name }.to_a[1]}"
         next
       end
       if g.bundled
