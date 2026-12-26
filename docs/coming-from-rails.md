@@ -157,7 +157,7 @@ one in only when the app names it. See [integrations.md](integrations.md).
 | `rails console` | `rusp console` (IRB on Fluxpinel, `--sandbox` too; gem rusp_console) |
 | rubocop, brakeman | `rusp lint` (gem rusp_linter: what Spinel cannot compile, security basics, `--fix`) |
 | `rails routes` | `rusp routes` |
-| `rails test` | `rusp test` (`FILE:LINE`, `-n NAME`) |
+| `rails test` | `rusp test` (`FILE:LINE`, `-n NAME`, `--seed N`; Minitest test files run unchanged) |
 | `rails runner`, `rails credentials:edit` | `rusp runner`, `rusp credentials:edit` |
 | | `rusp build` (the release binary), `rusp export` (a static site), `rusp doctor` |
 
