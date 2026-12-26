@@ -160,6 +160,11 @@ class OnDemandTest < Minitest::Test
       assert_match(/on-demand: \d+ connections; \d+ worker\(s\) forked/, File.read(log))
       socks.each(&:close)
       Timeout.timeout(30) { sleep 0.2 until workers(pid, log).size == 1 }
+      # ...and stay stopped: nothing forks them again while all is quiet.
+      forks = File.read(log).scan(/worker\(s\) forked/).size
+      sleep 4
+      assert_equal 1, workers(pid, log).size, "the extras stay stopped while quiet"
+      assert_equal forks, File.read(log).scan(/worker\(s\) forked/).size, "no fork while quiet"
       st = Timeout.timeout(5) { get(port, "/ops/pid")[0] }
       assert_equal "200", st, "the worker left takes connections"
       5.times { assert_equal "200", Timeout.timeout(5) { get(port, "/ops/pid")[0] } }

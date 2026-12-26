@@ -1408,8 +1408,8 @@ module Rusp
 
     # Housekeeping, ten times a second: the Date header, idle and slow
     # clients (slowloris), stuck writers, and graceful shutdown.
-    # How long an idle loop blocks (tick): until its next decision is due, or
-    # for good (-1) when none is.
+    # How long an idle loop blocks (tick): until its next decision is due,
+    # IDLE_BLOCK_MS at most.
     #: (Integer) -> Integer
     def idle_block_ms(now)
       return 1000 if @release_step > 0 # (the release after a burst: a step a second)
@@ -1422,39 +1422,18 @@ module Rusp
       due = r if r > now
       r = @recycle_at > 0 ? @last_work_ms + @recycle_at * 1000 + 50 : -1
       due = r if r > now && (due < 0 || r < due)
-      return -1 if due < 0
+      # (at most IDLE_BLOCK_MS: a loop whose master died -- killed, so it
+      # sent nothing -- notices within that and drains, see the sweep)
+      return IDLE_BLOCK_MS if due < 0 || due - now > IDLE_BLOCK_MS
       due - now
     end
+
+    IDLE_BLOCK_MS = 5000
 
     def tick(now)
       pass_release(false, true) if @passed_head < @passed_fd.size
       ping_riders_send(now) if RUSP_WEBSOCKETS && @ping_riders_head < @ping_riders.size
-      # Ten times a second while the loop has work. With no connection and
-      # nothing done since the last tick it blocks until a connection comes or
-      # its next decision is due (idle_block_ms: a quiet spell's retire, the
-      # release after a burst): an idle worker does not wake. The board marks
-      # it idle, so its silent heartbeat does not look stuck (Elastic).
-      @last_work_ms = now if @worked || @last_work_ms == 0
-      # (Only a loop on the listener blocks: one the elastic controller set
-      # aside must keep looking at the board to take its place again. And
-      # only after a wake-up that found nothing: on one with events this
-      # tick runs before they are served -- a connection about to be
-      # accepted -- and a loop marked idle is never taken for stuck, even
-      # in a long request.)
-      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
-             @passed_head >= @passed_fd.size && (!RUSP_WEBSOCKETS || @ping_riders_head >= @ping_riders.size)
-      if idle
-        @wait_ms = idle_block_ms(now)
-        @next_tick = now # (whatever wakes it runs the tick first)
-      else
-        quiet = !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
-        @wait_ms = quiet ? 400 : 100 # (400: the board's heartbeat stays within Elastic::STUCK_MS)
-        @next_tick = now + @wait_ms
-      end
-      if idle != @board_idle
-        @board_idle = idle
-        ElasticNative.rusp_el_set_idle($rusp_el_base, $rusp_hub_slot, idle ? 1 : 0) if @el
-      end
+      @last_work_ms = now if @worked || @last_work_ms == 0 # (before the second's bookkeeping clears @worked)
       SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, now) if @sv_slot >= 0
       retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
@@ -1541,6 +1520,33 @@ module Rusp
       while slices > 0
         sweep_slice(now)
         slices -= 1
+      end
+      # (Last, after the second's checks: a retire or recycle step just taken
+      # changes what the loop waits for.) Ten times a second while the loop
+      # has work. With no connection and nothing done since the last tick it
+      # blocks until a connection comes or its next decision is due
+      # (idle_block_ms: a quiet spell's retire, the release after a burst;
+      # 5 s at most): an idle worker barely wakes. The board marks it idle,
+      # so its silent heartbeat does not look stuck (Elastic).
+      # (Only a loop on the listener blocks: one the elastic controller set
+      # aside must keep looking at the board to take its place again. And
+      # only after a wake-up that found nothing: on one with events this
+      # tick runs before they are served -- a connection about to be
+      # accepted -- and a loop marked idle is never taken for stuck, even
+      # in a long request.)
+      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
+             @passed_head >= @passed_fd.size && (!RUSP_WEBSOCKETS || @ping_riders_head >= @ping_riders.size)
+      if idle
+        @wait_ms = idle_block_ms(now)
+        @next_tick = now # (whatever wakes it runs the tick first)
+      else
+        quiet = !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+        @wait_ms = quiet ? 400 : 100 # (400: the board's heartbeat stays within Elastic::STUCK_MS)
+        @next_tick = now + @wait_ms
+      end
+      if idle != @board_idle
+        @board_idle = idle
+        ElasticNative.rusp_el_set_idle($rusp_el_base, $rusp_hub_slot, idle ? 1 : 0) if @el
       end
     end
 
@@ -4204,9 +4210,15 @@ module Rusp
         return
       end
       want = ElasticNative.rusp_el_want(base)
-      if want > live
+      loaded = false
+      acc.each { |a| loaded = true if ElasticNative.rusp_el_load(base, a) >= LOADED }
+      if want > live && loaded
         # The elastic controller's next target (a probe): forked now, so
-        # the workers it adds have started by the time it adds them.
+        # the workers it adds have started by the time it adds them. (Only
+        # under load: after a burst the target stays where it was until a
+        # loaded worker's controller lowers it, and the idle workers do not
+        # run it -- following it then forked the extras that had just
+        # stopped, over and over.)
         grow(live, n, want, "elastic target")
       elsif @sat_checks >= 2
         # Saturated: every worker is forked at once (the elastic controller
@@ -4279,6 +4291,10 @@ module Rusp
       end
       true
     end
+
+    # A worker's load (permille of the wall clock) that counts as load for
+    # following the elastic controller's target.
+    LOADED = 200
 
     # A burst: the running workers hold GROW_CONNS open connections or more
     # between them. Every other worker forks at once, so the burst finds them
