@@ -28,7 +28,8 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | where to listen; a port another program already listens on (on that address, or the wildcard `0.0.0.0` beside loopback either way round) stops the server at boot with "another server is already listening there" |
 | `RUSP_PORTS` | | extra listening ports or a range (`9000-9015`) |
 | `RUSP_WORKERS` | one per core | worker processes; `0` serves in one process with no supervisor |
-| `RUSP_MIN_WORKERS` | unset: every worker forked at boot | set: on-demand workers, this many kept running when idle and more forked as load grows ([performance-http.md](performance-http.md#the-default-worker-pool)) |
+| `RUSP_MIN_WORKERS` | `1` (`-1` with `RUSP_WORKERS` set) | on-demand workers: this many kept running when idle, the rest forked at once when the running ones are saturated; `-1` forks every worker at boot ([performance-http.md](performance-http.md#the-default-worker-pool)) |
+| `RUSP_WORKER0_IDLE_S` | `10` (`0` with `RUSP_MIN_WORKERS` set) | worker 0 of the default pool stops after this long quiet too: a quiet server is the master alone, and the next connection forks worker 0 ([performance-memory.md](performance-memory.md)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
 | `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
