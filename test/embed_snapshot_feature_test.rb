@@ -29,9 +29,9 @@ def write(rel, text)
 end
 
 Dir.mkdir(APP)
-%w[config app app/controllers data public].each { |d| Dir.mkdir(File.join(APP, d)) unless Dir.exist?(File.join(APP, d)) }
+%w[config config/initializers app app/controllers data public].each { |d| Dir.mkdir(File.join(APP, d)) unless Dir.exist?(File.join(APP, d)) }
 write("config/routes.rb", "Rusp.routes do\n  get \"/data\", to: \"pages#data\"\nend\n")
-write("config/app.rb", "Rusp.embed_files \"data\", \"data/*.txt\"\n")
+write("config/initializers/embeds.rb", "Rusp.embed_files \"data\", \"data/*.txt\"\n")
 write("app/controllers/application_controller.rb", "class ApplicationController < Rusp::Controller\nend\n")
 write("app/controllers/pages_controller.rb",
       "class PagesController < ApplicationController\n  def data\n    render plain: Rusp.embedded_file(\"data/big.txt\").to_s\n  end\nend\n")

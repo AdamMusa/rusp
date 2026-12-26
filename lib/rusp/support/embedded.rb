@@ -1,12 +1,14 @@
 # Files embedded in the binary for the app to read (not served):
 #
-#   # config/app.rb -- one line per group; patterns are relative to the app
+#   # config/application.rb (after the class) or an initializer -- one line per
+#   # group; patterns are relative to the app
 #   Rusp.embed_files "docs", "../docs/*.md", "../README.md"
 #
 #   Rusp.embedded_files("docs")          # => ["docs/README.md", "docs/api.md", ...] (sorted)
 #   Rusp.embedded_file("docs/api.md")    # => the file's text, or nil
 #
-# `rusp build` reads the Rusp.embed_files lines of config/app.rb, globs each
+# `rusp build` reads the Rusp.embed_files lines of config/application.rb, the
+# initializers and config/app.rb, globs each
 # pattern, and embeds every file it finds as "<group>/<file name>": small
 # files as String literals, larger ones as blobs the assembler includes
 # (copied into memory the first time they are read), as public/ files are.

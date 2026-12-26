@@ -1372,14 +1372,24 @@ module RuspCLI
 
   BLOB_MIN = 512
 
-  # The files config/app.rb embeds for the app to read, as [name, path]:
+  # The files the app's settings embed for it to read, as [name, path]:
   #   Rusp.embed_files "docs", "../docs/*.md", "../README.md"
-  # (one call per line, String literals: the group, then glob patterns
-  # relative to the app; each file is named "<group>/<file name>").
+  # in config/application.rb (after the Application class), an initializer
+  # or the older config/app.rb (one call per line, String literals: the
+  # group, then glob patterns relative to the app; each file is named
+  # "<group>/<file name>").
   def self.embed_entries
     out = [["", ""]].first(0)
-    return out unless File.exist?("config/app.rb")
-    File.read("config/app.rb").each_line do |line|
+    files = (["config/application.rb", "config/app.rb"] + Dir.glob("config/initializers/*.rb").sort).select { |f| File.exist?(f) }
+    files.each do |cf|
+      embed_entries_of(cf, out)
+    end
+    out
+  end
+
+  #: (String, Array[Array[String]]) -> void
+  def self.embed_entries_of(cf, out)
+    File.read(cf).each_line do |line|
       next if line.lstrip.start_with?("#")
       m = line.match(/\bRusp\.embed_files[\s(]+(.*)/)
       next unless m
@@ -1395,7 +1405,7 @@ module RuspCLI
         end
       end
     end
-    out
+    nil
   end
 
   # The C (an `.incbin` per file, read by the assembler at compile time) and

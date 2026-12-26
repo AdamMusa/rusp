@@ -4,10 +4,10 @@
 (function () {
   "use strict";
 
-  // The site's root: this script is served from it (the static export can
-  // put the whole site under a path, e.g. /rusp/).
+  // The site's root: this script is served from <root>/assets/ (the static
+  // export can put the whole site under a path, e.g. /rusp/).
   var script = document.currentScript;
-  var base = script ? new URL(script.src, location.href).pathname.replace(/\/[^\/]*$/, "") : "";
+  var base = script ? new URL(script.src, location.href).pathname.replace(/\/[^\/]*$/, "").replace(/\/assets$/, "") : "";
 
   function ready(fn) {
     if (document.readyState !== "loading") fn();
