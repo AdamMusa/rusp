@@ -164,9 +164,15 @@ module Rusp
         }
       #ifdef RUSP_KQUEUE
         if (n > 0) {
-          int got = kevent((int)pfd, ch, (int)n, res, (int)n, NULL);
+          /* (a zero timeout: never wait here; EV_RECEIPT answers every change) */
+          struct timespec zero = { 0, 0 };
+          int got = kevent((int)pfd, ch, (int)n, res, (int)n, &zero);
           if (got < 0) {
-            for (long i = 0; i < n; i++) o[i] = -o[i] - 1;
+            /* The call failed as a whole (EINTR from a signal, say): register
+               one by one, and close only a connection the kernel refuses --
+               closing the batch answered good connections with EOF. */
+            for (long i = 0; i < n; i++)
+              if (rusp_watch(pfd, o[i], 0) < 0) o[i] = -o[i] - 1;
           } else {
             for (int i = 0; i < got; i++)
               if ((res[i].flags & EV_ERROR) && res[i].data != 0)
