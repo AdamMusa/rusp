@@ -5806,7 +5806,7 @@ module RuspCLI
                   "Field types: string text integer float boolean datetime references",
     "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test.\nRoll the migration back first if it was applied (rusp db:rollback).",
     "build" => "rusp build [--report]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).",
-    "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
+    "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nA change rebuilds it; with gem \"rusp_hot_reload\" (development group) it reloads\non save instead, on Spinel's interpreter.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
     "config" => "rusp config [ENV]\n\nPrints the settings of config/environments/<ENV>.rb (default development)\nas the app sees them, each with its environment variable and where the value\ncame from (the environment wins over the file). On a server: bin/<app> config.",
     "test" => "rusp test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
     "routes" => "rusp routes\n\nBuilds the app and lists every route.",
@@ -5826,12 +5826,19 @@ module RuspCLI
     "task" => "rusp task NAME [args...]   (also: rusp NAME)\n\nRuns a task of lib/tasks/*.rake (`desc`, `namespace :x do`, `task :name do`,\n`task name: :environment do`, `task name: [:a, :b]`) compiled with the app, as\nrusp runner compiles a script; prerequisites run first, each once. Task\narguments (`task :x, [:arg]`) are not supported: read ENV. rusp tasks (or -T)\nlists them. See docs/migrating.md.",
     "tasks" => "rusp tasks   (also: rusp -T)\n\nLists the tasks of lib/tasks/*.rake with their descriptions (rusp task NAME runs one).",
     "runner" => "rusp runner 'CODE' | rusp runner SCRIPT.rb [args...]\n\nCompiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. rusp runner 'puts Note.count'.",
-    "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database. It runs\n" \
-                 "the app's Ruby on Spinel's interpreter, Fluxpinel, as `rusp server` does: build it\n" \
-                 "once with (cd $SPINEL_DIR && make fluxpinel). ENV is the environment (default\n" \
+    "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database (the rusp_console gem, in the\n" \
+                 "Gemfile's development group). It runs the app's Ruby on Spinel's interpreter,\n" \
+                 "Fluxpinel: build it once with (cd $SPINEL_DIR && make fluxpinel). ENV is the environment (default\n" \
                  "development; also -e ENV). --sandbox (-s) rolls back every change on exit.\n" \
                  "Helpers: reload! (writes the sources again and restarts), app.get \"/path\"\n" \
                  "(a request through the app; app.response, app.body). See docs/tooling.md.",
+    "lint" => "rusp lint [--fix] [--json] [PATH...]\n\nChecks the app's Ruby before a compile (the rusp_linter gem, in the Gemfile's\n" \
+              "development group): constructs Spinel cannot compile, method names that\n" \
+              "widen Spinel's dispatch, SQL or HTML built from user input, Rails leftovers.\n" \
+              "Prints FILE:LINE: RULE: message and exits 1 when it finds an error.\n" \
+              "--fix applies the safe mechanical fixes (migration version tags, rails ->\n" \
+              "rusp commands); --json prints the findings as JSON. A line ending in\n" \
+              "`# rusp:disable RULE` is not checked for RULE. See docs/tooling.md.",
     "credentials:edit" => "rusp credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Rusp.credentials[:key].",
     "credentials:show" => "rusp credentials:show\n\nPrints the decrypted credentials.",
     "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
@@ -5870,10 +5877,16 @@ module RuspCLI
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     cli = RUSP_CLI
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
-    interp = dev_interpreter
-    return dev_server_interpreted(cli, interp) unless interp.empty?
-    say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
-    say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
+    # reload on save is the rusp_hot_reload gem's (development group)
+    if gems_dev_tool("rusp_hot_reload").empty?
+      say "        note  every change recompiles (about a minute). For reload on save: add gem \"rusp_hot_reload\""
+      say "              to the Gemfile's development group."
+    else
+      interp = dev_interpreter
+      return dev_server_interpreted(cli, interp) unless interp.empty?
+      say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
+      say "              rusp_hot_reload runs the app on it: build it once with (cd $SPINEL_DIR && make fluxpinel)"
+    end
     built = "build/#{app_name}-dev"
     run = File.join(Dir.pwd, "build/#{app_name}-dev-run")
     stamp = dev_stamp
@@ -5960,9 +5973,14 @@ module RuspCLI
   end
 
   # `rusp console [ENV] [--sandbox]`: the app's Ruby (`build --sources`)
-  # on Fluxpinel, with IRB (see lib/rusp/support/console.rb).
+  # on Fluxpinel, with IRB: the rusp_console gem's (gems/rusp_console/console.rb).
   def self.run_console(args)
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    gem_dir = gems_dev_tool("rusp_console")
+    if gem_dir.empty?
+      die("rusp console is the rusp_console gem's: #{gems_dev_hint("rusp_console")}" \
+          "  For one-off code without it: rusp runner 'puts Note.count'")
+    end
     interp = dev_interpreter
     if interp.empty?
       die("rusp console runs the app on Spinel's interpreter, Fluxpinel, which is not built.\n" \
@@ -5997,12 +6015,21 @@ module RuspCLI
       next if line.start_with?("# Generated by")
       m << line
     end
-    m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/console").dump}\n"
+    m << "require_relative #{File.join(gem_dir, "console").dump}\n"
     m << "Rusp::Console.start(#{sandbox})\n"
     path = File.join(Dir.pwd, "build/console.rb")
     File.write(path, m)
     ENV["RUSP_CONSOLE_ARGV"] = ([RUSP_CLI, "console"] + args).join("\u0001")
     exec(interp, "-r", path, "--irb")
+  end
+
+  # `rusp lint [--fix] [--json] [PATHS]`: the rusp_linter gem's checks
+  # (gems/rusp_linter/lint.rb), run by Ruby: the problems a compile would
+  # find slowly, and some it would not find at all.
+  def self.run_lint(args)
+    gem_dir = gems_dev_tool("rusp_linter")
+    die("rusp lint is the rusp_linter gem's: #{gems_dev_hint("rusp_linter")}") if gem_dir.empty?
+    exec("ruby", File.join(gem_dir, "lint.rb"), *args)
   end
 
   # `rusp server`'s children: the app (its process group is the
@@ -6115,7 +6142,8 @@ module RuspCLI
         rusp runner 'CODE' | SCRIPT.rb             run code against the app
         rusp tasks | rusp task NAME                 lib/tasks/*.rake: list them, run one (also rusp NAME)
         rusp dbconsole                              the database's shell (sqlite3, psql, mysql)
-        rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
+        rusp console [ENV] [--sandbox]             IRB with the app's models (gem rusp_console)
+        rusp lint [--fix] [--json] [PATH...]       problems found before a compile (gem rusp_linter)
         rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
         rusp features [ :enable NAME [SCOPE] ]     feature flags
@@ -6214,6 +6242,8 @@ module RuspCLI
       run_app(argv, {}, true)
     when "console", "c"
       run_console(argv[1..].to_a)
+    when "lint"
+      run_lint(argv[1..].to_a.map(&:to_s))
     when "credentials:edit"
       credentials_edit
     when "credentials:show"
