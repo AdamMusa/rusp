@@ -370,7 +370,7 @@ Where Rusp still loses (rivals as written, same harness, same day):
 
 | | best | Rusp | why |
 |---|---|---|---|
-| Memory per idle socket | C 0.24 KB | 0.79-0.92 KB (Bun 0.87) | ~350 B of objects per subscriber (Connection 88 B, CableConnection 104 B, Channel 72 B, stream slots and fd tables) plus the collector's headroom; C keeps a 0.2 KB struct |
+| Memory per idle socket | C 0.24-0.29 KB | 0.65 KB since round 5 of performance-websockets.md (was 0.79-0.92; Bun 0.87) | ~380 B of objects per subscriber (Connection 144 B, CableConnection 112 B, Channel 128 B, collector headers included) plus stream slots, fd tables and the collector's headroom; C keeps a 0.2 KB struct |
 | Idle CPU, 100k sockets | C 0.00% | 0.10-0.36% after item 9 (1.42% before; pings off), Bun 0.19-0.39% | the supervisor polls 20 times a second and each worker still wakes once a second; C blocks in the poller |
 | Connect, 100k | fastest in 2 of 3 all-server runs (9.1 s, 19.8 s) | C took the other (9.8 s against 23.1 s) | both top servers sit at the client's ceiling, ~10,000/s with 8 processes |
 | Connect, 50k | C 6.4 s | 9.6-10.4 s (Bun 7.7, Go 8.7) | one run |

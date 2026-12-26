@@ -22,6 +22,7 @@ module Rusp
       #include <errno.h>
       #include <stdint.h>
       #include <string.h>
+      #include <strings.h>
       #include <sys/resource.h>
       #ifdef __APPLE__
       #include <mach/mach.h>
@@ -83,6 +84,11 @@ module Rusp
         if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -3; }
         if (listen(fd, (int)backlog) < 0) { close(fd); return -4; }
         fcntl(fd, F_SETFL, O_NONBLOCK);
+        /* (accepted sockets inherit these on macOS: rusp_accept) */
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      #ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
         return fd;
       }
 
@@ -163,15 +169,36 @@ module Rusp
         return n < 0 ? 0 : n;
       }
 
+      /* Per listener: do the sockets it accepts carry TCP_NODELAY,
+         SO_NOSIGPIPE and O_NONBLOCK already? macOS copies them from the
+         listener (rusp_listen sets them there; Linux does not copy
+         O_NONBLOCK), which saves three syscalls per connection. Looked
+         at once, on its first connection: 0 not yet, 1 yes, 2 no (set
+         them on each). */
+      static unsigned char rusp_acc_inherits[4096];
       long rusp_accept(long lfd) {
         int c = accept((int)lfd, NULL, NULL);
         if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR) ? -1 : -2;
         int one = 1;
-        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        unsigned char *inh = lfd >= 0 && lfd < 4096 ? &rusp_acc_inherits[lfd] : NULL;
+        if (inh && *inh == 0) {
+          int nd = 0, np = 0; socklen_t l = sizeof nd;
+          getsockopt(c, IPPROTO_TCP, TCP_NODELAY, &nd, &l);
       #ifdef SO_NOSIGPIPE
-        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+          l = sizeof np;
+          getsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &np, &l);
+      #else
+          np = 1;
       #endif
-        fcntl(c, F_SETFL, O_NONBLOCK);
+          *inh = nd && np && (fcntl(c, F_GETFL) & O_NONBLOCK) ? 1 : 2;
+        }
+        if (!inh || *inh != 1) {
+          setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      #ifdef SO_NOSIGPIPE
+          setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+      #endif
+          fcntl(c, F_SETFL, O_NONBLOCK);
+        }
         fcntl(c, F_SETFD, FD_CLOEXEC);
         return c;
       }
@@ -447,6 +474,36 @@ module Rusp
          when the block is read into a Hash. Answers the raw value's offset
          (from s) << 24 | its length (up to the line's end, not stripped),
          or -1. Request#header copies out only that value. */
+      /* The header lines of s[off, off + len) a WebSocket keeps after its
+         handshake (CableConnection.compact_head): every "name: value"
+         line but Upgrade, Connection and Sec-WebSocket-*, copied with its
+         CRLF into out from out_off on. Answers the end offset, -1 when
+         they do not fit in cap. */
+      long rusp_head_keep(const char *s, long off, long len, void *out, long out_off, long cap) {
+        const char *p = s + off, *end = s + off + len;
+        char *o = (char *)out;
+        long n = out_off;
+        while (p < end) {
+          const char *le = p;
+          while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
+          const char *colon = memchr(p, ':', (size_t)(le - p));
+          long nl = colon ? (long)(colon - p) : -1;
+          int skip = nl < 0 ||
+                     (nl == 7 && strncasecmp(p, "upgrade", 7) == 0) ||
+                     (nl == 10 && strncasecmp(p, "connection", 10) == 0) ||
+                     (nl >= 14 && strncasecmp(p, "sec-websocket-", 14) == 0);
+          if (!skip) {
+            long l = (long)(le - p);
+            if (n + l + 2 > cap) return -1;
+            memcpy(o + n, p, (size_t)l);
+            o[n + l] = 13; o[n + l + 1] = 10;
+            n += l + 2;
+          }
+          p = le + 2;
+        }
+        return n;
+      }
+
       long rusp_header_find(const char *s, long off, long len, const char *name, long nlen) {
         const char *p = s + off, *end = s + off + len;
         long found = -1;
@@ -708,6 +765,7 @@ module Rusp
     ffi_func :rusp_head_end, [:str, :long, :long], :long
     ffi_func :rusp_head_scan, [:str, :long, :long], :long
     ffi_func :rusp_header_find, [:str, :long, :long, :str, :long], :long
+    ffi_func :rusp_head_keep, [:str, :long, :long, :ptr, :long, :long], :long
     ffi_func :rusp_ncpu, [], :long
     ffi_func :rusp_gc_due, [:long], :long
     ffi_func :rusp_gc_request, [], :long
