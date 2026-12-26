@@ -1,7 +1,9 @@
 <p align="center"><img src="site/public/favicon.svg" width="96" alt="Rusp"></p>
 
 <p align="center">
-<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Gem Version"></a>
+<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/dt/rusp" alt="Total Downloads"></a>
+<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Latest Version"></a>
+<a href="https://github.com/AdamMusa/rusp/releases"><img src="https://img.shields.io/github/v/release/AdamMusa/rusp" alt="Latest Release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/AdamMusa/rusp" alt="License"></a>
 </p>
 
