@@ -2706,8 +2706,8 @@ module Rusp
     # updated_at as stored, fraction included (read_attribute shows it to
     # the second).
     def updated_at_raw
-      s = @info.slot("updated_at")
-      s >= 0 && @info.present?("updated_at") ? read_slot(s) : nil
+      info = @info
+      info.updated_at ? read_slot(info.slot("updated_at")) : nil
     end
 
     def cache_key_with_version
