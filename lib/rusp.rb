@@ -248,6 +248,18 @@ module Rusp
     nil
   end
 
+  # The event loop's pass and the read snapshot it lets its requests
+  # share (rusp/record replaces read_end): the loop sets $rusp_read_pass
+  # while it serves what one wake-up brought, and calls read_end, while
+  # $rusp_read_open, before it reads a socket and when the pass ends.
+  $rusp_read_pass = false
+  $rusp_read_open = false
+
+  def self.read_end
+    $rusp_read_open = false
+    nil
+  end
+
   # Called in a worker or the job runner after it has drained, just before
   # it exits (rusp/record closes its database connection, so SQLite
   # checkpoints the WAL and the next process to open the file finds it

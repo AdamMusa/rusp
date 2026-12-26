@@ -324,11 +324,11 @@ module Rusp
       verb = request.request_method
       # HTML forms tunnel PATCH/PUT/DELETE through POST with `_method`.
       if verb == "POST" && !request.body.empty?
-        ct = request.content_type
+        kind = request.rusp_body_kind # (judged in C: no Content-Type String for a JSON body)
         override = nil
-        if ct == "application/x-www-form-urlencoded"
-          override = Params.parse_query(request.body, Params.table)["_method"]
-        elsif ct == "multipart/form-data"
+        if kind == 1
+          override = Params.form_value(request.body, "_method")
+        elsif kind == 3
           override = request.multipart.fields["_method"]
         end
         verb = override.upcase if override && %w[PATCH PUT DELETE].include?(override.upcase)
@@ -350,21 +350,18 @@ module Rusp
       route = @router.static_route(verb, path)
       route_params = Params::NONE
       if route.nil?
-        rp = Params.table
         # "/posts/1.json": route without the format suffix (an implicit
         # "(.:format)"), and remember the format for respond_to.
         fmt = Request.path_format(path)
         if fmt
           bare = path[0, path.rindex(".").to_i].to_s
           route = @router.static_route(verb, bare)
-          route = @router.dynamic_route(verb, bare, rp) if route.nil?
-          if route
-            request.format = fmt
-          else
-            rp = Params.table
-          end
+          route = @router.dynamic_match(verb, bare, request) if route.nil?
+          request.format = fmt if route
         end
-        route = @router.dynamic_route(verb, path, rp) if route.nil?
+        # (the dynamic segments stay where they are in the path: the
+        # request reads one when the action asks for it)
+        route = @router.dynamic_match(verb, path, request) if route.nil?
         if route.nil?
           if verb == "GET" || verb == "HEAD"
             spa = @router.spa_file
@@ -379,8 +376,11 @@ module Rusp
           end
           return error_response(404, "Not Found", request)
         end
-        route_params = rp
-        request.path_params = rp
+        # A Hash only where something renames or reads them all at once:
+        # request constraints (the alternatives name the segments their
+        # own way), or a match Router#walk answered.
+        rp = route.req_constrained ? request.path_params : request.rusp_built_path_params
+        route_params = rp unless rp.nil?
       end
       if route.req_constrained # subdomain:, host:, a lambda, api_version
         route = @router.request_route(route, request, path, route_params)

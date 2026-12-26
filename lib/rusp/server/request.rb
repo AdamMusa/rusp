@@ -12,7 +12,7 @@ module Rusp
     attr_reader :version #: String
     attr_reader :body #: String
     attr_accessor :keep_alive #: bool
-    attr_accessor :path_params #: Hash[String, String]?
+    attr_writer :path_params #: Hash[String, String]?
     attr_accessor :fd #: Integer
     # The event loop's scratch buffer while it serves this request (nil
     # elsewhere, e.g. App#call from tests): `render json:` serializes into
@@ -30,6 +30,10 @@ module Rusp
     # @rbs @format: Symbol?
     # @rbs @path_format: Symbol?
     # @rbs @multipart: Rusp::Multipart?
+    # @rbs @path_params: Hash[String, String]?
+    # @rbs @rp_route: Rusp::Route?
+    # @rbs @rp_a: Integer
+    # @rbs @rp_b: Integer
 
     # The header block is not copied: the request keeps the read buffer and
     # the block's offsets, and parses it only if a handler asks.
@@ -54,6 +58,9 @@ module Rusp
       @headers = nil
       @content_type = nil
       @path_params = nil
+      @rp_route = nil # the route whose dynamic segments are at @rp_a, @rp_b
+      @rp_a = -1
+      @rp_b = -1
       @fd = -1
       @rusp_scratch = nil
       @rusp_view_scratch = nil
@@ -65,6 +72,83 @@ module Rusp
     #: () -> String
     def ip
       remote_ip
+    end
+
+    # ---- path params -----------------------------------------------------
+
+    # Where the matched route's dynamic segments are in the path
+    # (Router#dynamic_match: RouteNative's packed offsets); with more than
+    # two, the router fills #path_params instead.
+    #: (Rusp::Route, Integer, Integer, Integer) -> void
+    def rusp_route_segs(route, n, a, b)
+      return if n > 2
+      @rp_route = route
+      @rp_a = a
+      @rp_b = b
+    end
+
+    # A dynamic segment's value, as Router#walk captures it: percent-decoded
+    # (a *glob's rest of the path is not).
+    #: (String, Integer) -> String
+    def self.seg_value(path, packed)
+      s = path.byteslice(packed & 0xFFFFFF, (packed >> 24) & 0xFFFFFF).to_s
+      return s if (packed >> 48) & 1 == 1
+      s.include?("%") || s.include?("+") ? Params.unescape(s) : s.force_encoding(Encoding::UTF_8)
+    end
+
+    # The path params, as a Hash made on first use; nil for a route
+    # without dynamic segments.
+    #: () -> Hash[String, String]?
+    def path_params
+      h = @path_params
+      return h if h
+      r = @rp_route
+      return nil if r.nil?
+      h = Params.table
+      keys = r.param_keys
+      i = 0
+      while i < keys.size && i < 2
+        h[keys[i]] = Request.seg_value(@path, i == 0 ? @rp_a : @rp_b)
+        i += 1
+      end
+      @path_params = h
+      h
+    end
+
+    # The path params Hash if one was made (Router#walk, or read whole).
+    #: () -> Hash[String, String]?
+    def rusp_built_path_params
+      @path_params
+    end
+
+    # One path param, without the Hash (nil: none by that name).
+    #: (String) -> String?
+    def rusp_path_param(k)
+      h = @path_params
+      return h[k] if h
+      r = @rp_route
+      return nil if r.nil?
+      keys = r.param_keys
+      found = -1
+      i = 0
+      while i < keys.size && i < 2
+        found = i if keys[i] == k # (a name given twice: the last wins, as in the Hash)
+        i += 1
+      end
+      return nil if found < 0
+      Request.seg_value(@path, found == 0 ? @rp_a : @rp_b)
+    end
+
+    # Does no path param name hold a "[" (so none lies under a
+    # params.require prefix)?
+    #: () -> bool
+    def rusp_path_keys_plain?
+      h = @path_params
+      return Params.plain_keys?(h) if h
+      r = @rp_route
+      return true if r.nil?
+      r.param_keys.each { |k| return false if k.include?("[") }
+      true
     end
 
     # ---- content negotiation -------------------------------------------------
@@ -393,6 +477,26 @@ module Rusp
       ct = (header("content-type") || "").split(";").first.to_s.strip
       @content_type = ct
       ct
+    end
+
+    # What the body is, for Params: 1 urlencoded, 2 JSON, 3 multipart, 0
+    # anything else -- Content-Type as #content_type reads it, but judged
+    # in C on the raw head (no String made) when nothing has read it yet.
+    #: () -> Integer
+    def rusp_body_kind
+      if @content_type.nil? && @headers.nil? && !Native::INTERPRETED
+        raw = @raw
+        ho = @head_off
+        hl = @head_len
+        r = Native.rusp_header_find(raw, ho, hl, "content-type", 12)
+        return 0 if r < 0
+        k = ParamsNative.rusp_pa_ctype(raw, r >> 24, r & 0xFFFFFF)
+        return k if k >= 0
+      end
+      ct = content_type
+      return 1 if ct == "application/x-www-form-urlencoded"
+      return 2 if ct == "application/json"
+      ct == "multipart/form-data" ? 3 : 0
     end
 
     def user_agent;  header("user-agent"); end

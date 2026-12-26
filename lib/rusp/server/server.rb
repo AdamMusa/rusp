@@ -517,6 +517,9 @@ module Rusp
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
       @http_out = +""
+      @body_pend = NO_BYTES # a body written apart (flush_apart), and where it is in it
+      @body_off = 0
+      @body_conn_out = @http_out # the output buffer it follows
       # Where `render json:` and `transmit` serialize (Request#rusp_scratch):
       # copied into an output buffer right after, so reused for the next.
       @scratch = +""
@@ -662,6 +665,7 @@ module Rusp
         ev = @events
         bf = @by_fd
         $rusp_in_pass = @batch
+        $rusp_read_pass = true
         while i < n
           # One rescue frame per wake-up, not per event: an error closes the
           # connection whose event raised it, and the pass goes on.
@@ -705,6 +709,8 @@ module Rusp
           end
         end
         $rusp_in_pass = false
+        $rusp_read_pass = false
+        Rusp.read_end if $rusp_read_open
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
@@ -841,8 +847,18 @@ module Rusp
       @conns[fd] = c
     end
 
+    # Every path that reads a connection's bytes calls this first: the
+    # read snapshot this pass's requests shared ends, so the requests in
+    # the bytes read next see every write committed before they arrived,
+    # another worker's included (Rusp.read_end, DB.pass_scoped?).
+    #: () -> void
+    def before_read
+      Rusp.read_end if $rusp_read_open
+    end
+
     #: (Rusp::Connection, Integer) -> void
     def readable(c, now)
+      before_read
       if c.kind >= Connection::KIND_INBOX
         if c.kind == Connection::KIND_INBOX
           el_receive(now) # datagrams carrying descriptors: not a plain read
@@ -903,6 +919,7 @@ module Rusp
     #: (Rusp::Connection, String) -> void
     def process(c, data)
       @worked = true
+      @body_pend = NO_BYTES # (one a request that raised left behind)
       off = 0
       out = c.out
       if out.empty? && c.out_off == 0
@@ -914,6 +931,7 @@ module Rusp
       len = data.bytesize
       draining = !@accepting
       while off < len
+        body_join(out) unless @body_pend.empty? # (what follows a body goes after it)
         start = off
         req = @parser.parse(data, off)
         if req.nil?
@@ -998,6 +1016,7 @@ module Rusp
       end
       # Nothing consumed: keep the String itself (no copy; it grows in place).
       c.inbuf = off >= len ? Connection::NO_INPUT : (off == 0 ? data : data.byteslice(off, len - off))
+      body_join(out) if !@body_pend.empty? && (($rusp_in_pass && Rusp.write_batch_open?) || (RUSP_WEBSOCKETS && !$rusp_deferred_streams.empty?))
       if $rusp_in_pass && Rusp.write_batch_open?
         # Answers written while the pass's transaction is open go out after
         # its COMMIT (batch_release), from a buffer of their own.
@@ -1087,18 +1106,73 @@ module Rusp
       if body.encoding == Encoding::BINARY && !body.ascii_only?
         response.body = body.dup.force_encoding(Encoding::UTF_8)
       end
+      # A large body is not copied behind its head: flush writes both from
+      # their own bytes (flush_apart).
+      apart = response.rusp_body_apart(BODY_APART, req.head?)
       unless keep && !req.head? && response.write_common_to(out, head_blocks)
         response.write_to(out, @date, keep, req.head?)
+      end
+      if apart
+        @body_pend = response.rusp_raw_body
+        @body_off = 0
+        @body_conn_out = out
       end
       # One large response does not pin its size in the scratch buffers.
       @scratch = +"" if @scratch.bytesize > SCRATCH_KEEP
       @view_scratch = +"" if @view_scratch.bytesize > SCRATCH_KEEP
     end
 
+    # Bodies of at least this many bytes go out from their own bytes, after
+    # the head (one writev), instead of being copied into the output buffer.
+    BODY_APART = 8192
+
+    # The body written apart (write_response) joins the output buffer it
+    # follows: another answer comes after it, the answers are held, or the
+    # socket would block (what is left is then kept and sent as before).
+    #: (String) -> void
+    def body_join(out)
+      b = @body_pend
+      return if b.empty?
+      @body_pend = NO_BYTES
+      return unless out.equal?(@body_conn_out)
+      off = @body_off
+      out << (off == 0 ? b : b.byteslice(off, b.bytesize - off).to_s)
+    end
+
+    # The head in `out` (from c.out_off) and the body apart, written with
+    # writev while the socket takes them. Whatever it does not take is
+    # joined (copied) into `out`, for flush's own loop to keep.
+    #: (Rusp::Connection, String) -> void
+    def flush_apart(c, out)
+      b = @body_pend
+      fd = c.fd
+      while true
+        total = out.bytesize
+        off = c.out_off
+        len = total - off
+        boff = @body_off
+        blen = b.bytesize - boff
+        w = Native.rusp_writev2(fd, out, off, len, b, boff, blen)
+        break if w <= 0
+        if w >= len
+          c.out_off = total
+          @body_off = boff + (w - len)
+          if w - len >= blen
+            @body_pend = NO_BYTES
+            return
+          end
+        else
+          c.out_off = off + w
+        end
+      end
+      body_join(out)
+    end
+
     #: (Rusp::Connection) -> void
     def flush(c)
       return hub_flush_out if c.kind == Connection::KIND_HUB
       out = c.out
+      flush_apart(c, out) if !@body_pend.empty? && out.equal?(@body_conn_out)
       total = out.bytesize
       fd = c.fd
       start = c.out_off
@@ -2705,6 +2779,7 @@ module Rusp
       return if WsNative.rusp_ws_has(ws, fd) != 1
       WsNative.rusp_ws_writable(ws, fd) if (kind & 2) != 0
       if (kind & 5) != 0 && WsNative.rusp_ws_has(ws, fd) == 1
+        before_read
         if Native::INTERPRETED
           got = Native.rusp_read_bin(fd, READ_SIZE)
           r = Native.rusp_read_res

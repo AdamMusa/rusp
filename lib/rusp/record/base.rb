@@ -162,6 +162,7 @@ module Rusp
       @@pid = 0
       @@depth = 0
       @@read_txn = false
+      $rusp_read_open = false
       DB.disconnect_remote
     end
 
@@ -177,7 +178,7 @@ module Rusp
       synchronize { conn.execute(sql, binds) }
     end
 
-    # ---- one read snapshot per request ---------------------------------
+    # ---- one read snapshot per request, or per event-loop pass ---------
     # The reads of one GET (Rusp.request_begin .. request_done, from the
     # controller) share one SQLite read transaction, BEGIN at the first
     # one: in WAL mode every transaction takes and drops a read lock on
@@ -188,11 +189,24 @@ module Rusp
     # for other methods: a POST's reads are mostly around its write, and
     # BEGIN/COMMIT around them cost more than the locks they save: CRUD
     # mix +2.5% instructions when every request had one.)
+    # Inside an event loop's pass ($rusp_read_pass, single-threaded
+    # workers) the snapshot outlives the request: the requests that came
+    # in the same read from a socket (pipelined) share it. The loop ends it
+    # (Rusp.read_end) before it reads a socket again -- so a request never
+    # runs on a snapshot older than its own arrival, and sees every write
+    # committed before it, another worker's included -- and when the pass
+    # ends, before it waits.
     @@read_txn = false
     @@in_request = false
 
+    # Does the snapshot stay open after a request (see above)?
+    #: () -> bool
+    def self.pass_scoped?
+      $rusp_read_pass && !Rusp.threaded?
+    end
+
     def self.request_begin(get)
-      DB.end_read if @@read_txn
+      DB.end_read if @@read_txn && !DB.pass_scoped?
       DB.qc_clear # (also what an action that raised left behind)
       $rusp_qc_on = $rusp_qc_default
       @@in_request = get && DB.kind == 0
@@ -209,7 +223,7 @@ module Rusp
     end
 
     def self.request_done
-      DB.end_read if @@read_txn
+      DB.end_read if @@read_txn && !DB.pass_scoped?
       DB.qc_clear if $rusp_qc_on
       $rusp_qc_on = false
       @@in_request = false
@@ -389,6 +403,7 @@ module Rusp
 
     def self.end_read
       @@read_txn = false
+      $rusp_read_open = false
       c = @@conn
       c.exec_cached("COMMIT") if c && @@pid == Native.rusp_getpid && !c.autocommit?
       nil
@@ -445,6 +460,7 @@ module Rusp
           if @@in_request && !@@read_txn && @@depth == 0 && !@@batch_open
             c.exec_cached("BEGIN")
             @@read_txn = true
+            $rusp_read_open = true
           end
           st = c.prepare(sql)
           st.busy = true
@@ -4169,6 +4185,12 @@ module Rusp
   # The event loop's group-commit hooks (defaults in rusp/server/server.rb).
   def self.write_batch_open?
     DB.batch_open?
+  end
+
+  # The event loop ends the read snapshot of its pass (default in
+  # lib/rusp.rb; see DB.pass_scoped?).
+  def self.read_end
+    DB.end_read
   end
 
   def self.write_batch_commit
