@@ -117,10 +117,12 @@ module Rusp
       # 0.25 s (docs/performance-http.md, Part 6).
       @min_workers = env_i("RUSP_MIN_WORKERS", -1)
       @worker_idle_s = env_i("RUSP_WORKER_IDLE_S", 5)
-      # Worker 0 of the default on-demand pool (RUSP_MIN_WORKERS unset) stops
-      # too, after a long quiet spell (RUSP_WORKER0_IDLE_S seconds, 300; 0
-      # keeps it): a server nobody uses is the master alone (~2.3 MB), and
-      # only the first request after the spell waits for a fork.
+      # The default pool (RUSP_WORKERS and RUSP_MIN_WORKERS unset) keeps only
+      # worker 0 after RUSP_WORKER0_IDLE_S seconds of quiet (300; 0 keeps
+      # every worker): the master and one warm worker, which serves the
+      # first request at once while the others fork again. With
+      # RUSP_MIN_WORKERS=1, worker 0 itself stops after it (the master alone).
+      # RUSP_MIN_WORKERS set otherwise: 0, no retire on this account.
       @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 300 : 0)
     end
 
@@ -382,6 +384,8 @@ module Rusp
       # load needs it.
       @retire_at = $rusp_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
       @retire_at = config.worker0_idle_s if @retire_at == 0 && $rusp_on_demand && config.threads == 1 && slot == 0 && config.min_workers == 1 && config.worker0_idle_s > 0
+      # (the default pool: every worker but 0 after RUSP_WORKER0_IDLE_S; 0 stays warm)
+      @retire_at = slot >= 1 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
       @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       # This worker's heartbeat on the supervision board (a store per tick):
@@ -3232,6 +3236,16 @@ module Rusp
       # Elastic workers send new connections to as few workers as the load
       # needs, so the others need not exist until it needs them.
       @on_demand = n > 1 && @cfg.threads == 1 && @cfg.min_workers >= 0 && @cfg.min_workers < n && Elastic.enabled? && !$rusp_el_pinned
+      # The default pool (RUSP_WORKERS and RUSP_MIN_WORKERS unset) starts
+      # every worker, but worker 0 first: the listener opens and worker 0
+      # serves while the others fork (on_demand_tick). After
+      # RUSP_WORKER0_IDLE_S of quiet the others stop, leaving the master and
+      # one warm worker, and the first traffic after that forks them again.
+      @eager = !@on_demand && n > 1 && @cfg.threads == 1 && @cfg.min_workers < 0 && ENV["RUSP_WORKERS"].to_s.empty? && Elastic.enabled? && !$rusp_el_pinned
+      @eager_boot = @eager
+      @eager_work0 = -1 # (eager_tick: worker 0's work count when the pool shrank)
+      @on_demand = true if @eager
+      $rusp_eager_retire = @eager && @cfg.worker0_idle_s > 0
       $rusp_on_demand = @on_demand # (workers past min_workers stop when idle)
       first = @on_demand ? [@cfg.min_workers, 1].max : n
       if $rusp_db_setup != 0 && (!@on_demand || first > 1)
@@ -4356,6 +4370,7 @@ module Rusp
       # Worker 0 has set the database up and serves: a later worker 0
       # (forked again after an idle spell) does not repeat the setup.
       $rusp_db_setup = 0 if $rusp_db_setup != 0 && @slot_pid[0] != 0 && Elastic.available?(base, 0)
+      return if @eager && eager_tick(base, n)
       live = 0
       avail = 0
       blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
@@ -4427,6 +4442,36 @@ module Rusp
     # stopped for being idle, RUSP_MIN_WORKERS=0), the wait is on the
     # listener: a connection forks worker 0 at once and waits for it in
     # the listen queue (~1-2 ms).
+    # The default pool (Supervisor#run): the other workers fork as soon as
+    # worker 0 is on the board, and again at the first traffic after they
+    # stopped for a quiet spell. True when it forked.
+    #: (Integer, Integer) -> bool
+    def eager_tick(base, n)
+      live = 0
+      @slot_pid.each { |p| live += 1 if p != 0 }
+      if live >= n
+        @eager_work0 = -1
+        return false
+      end
+      if @eager_boot
+        return false unless @slot_pid[0] != 0 && Elastic.available?(base, 0)
+        @eager_boot = false
+        grow(live, n, n, "boot")
+        return true
+      end
+      # Traffic: worker 0's work count (requests, messages) moved since the
+      # pool shrank.
+      w = ElasticNative.rusp_el_work(base, 0)
+      if @eager_work0 < 0
+        @eager_work0 = w
+        return false
+      end
+      return false if w <= @eager_work0
+      @eager_work0 = -1
+      grow(live, n, n, "traffic after a quiet spell")
+      true
+    end
+
     def on_demand_wait
       live = 0
       @slot_pid.each { |p| live += 1 if p != 0 }

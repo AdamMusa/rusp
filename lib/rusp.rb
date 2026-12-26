@@ -407,11 +407,14 @@ module Rusp
       # does nothing for a read-only database)
       no_db_command = ARGV.none? { |a| a.to_s.start_with?("db:") }
       if database? && !(database_readonly? && no_db_command)
-        if no_db_command && !jobs_enabled? && cfg.min_workers >= 0
-          # On-demand workers (the default): worker 0 sets the database up
-          # before it serves (Supervisor#spawn), and no other worker starts
-          # until it does -- one fork and one database open fewer on the way
-          # to the first response than a setup child of its own.
+        if no_db_command && !jobs_enabled? && (cfg.min_workers >= 0 || ENV["RUSP_WORKERS"].to_s.empty?)
+          # On-demand workers, and the default pool (which forks the rest as
+          # soon as worker 0 serves): worker 0 sets the database up before it
+          # serves (Supervisor#spawn), and no other worker starts until it
+          # does -- one fork and one database open fewer on the way to the
+          # first response than a setup child of its own. (Where the
+          # supervisor starts several workers at once, it runs this as the
+          # database boot step instead.)
           $rusp_db_setup = migrate ? 1 : 2
         elsif no_db_command
           # the supervision tree's first boot step (system/database)
