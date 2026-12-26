@@ -76,8 +76,9 @@ module Rusp
       #define RUSP_EL_WS_MAX 2000
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
-         load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; uint32_t pad[3]; } rusp_el_w;
+         run: the share it was ready to run and had no core (the kernel's
+         runnable time, waking from kevent/epoll included). */
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening, run; uint32_t pad[2]; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -129,6 +130,8 @@ module Rusp
       long rusp_el_load(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
       long rusp_el_set_cpu(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
       long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
+      long rusp_el_set_run(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->run, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      long rusp_el_run(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->run, __ATOMIC_RELAXED); }
       long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
       long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
       /* Accept balance: publishes worker me's open connections (HTTP and
@@ -290,6 +293,34 @@ module Rusp
         if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
         return (long)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
       }
+      /* Time this process has been ready to run with no core to run on, in
+         microseconds (-1: not known here). Unlike the time outside
+         kevent/epoll it includes the wait for a core after a wake-up, which
+         on a crowded machine is most of it. */
+      #ifdef __APPLE__
+      #include <libproc.h>
+      #include <mach/mach_time.h>
+      long rusp_runnable_us(void) {
+        static mach_timebase_info_data_t tb;
+        struct rusage_info_v4 ri;
+        if (tb.denom == 0) mach_timebase_info(&tb);
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) return -1;
+        return (long)(ri.ri_runnable_time * tb.numer / tb.denom / 1000);
+      }
+      #elif defined(__linux__)
+      #include <stdio.h>
+      long rusp_runnable_us(void) {
+        /* (cpu ns, run-queue wait ns, timeslices) of the main thread */
+        FILE *f = fopen("/proc/self/schedstat", "r");
+        unsigned long long on = 0, wait = 0;
+        if (!f) return -1;
+        int got = fscanf(f, "%llu %llu", &on, &wait);
+        fclose(f);
+        return got == 2 ? (long)(wait / 1000) : -1;
+      }
+      #else
+      long rusp_runnable_us(void) { return -1; }
+      #endif
     C
 
     ffi_func :rusp_el_create, [:long, :long], :long
@@ -309,6 +340,8 @@ module Rusp
     ffi_func :rusp_el_others_listening, [:long, :long, :long], :long
     ffi_func :rusp_el_conns, [:long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
+    ffi_func :rusp_el_set_run, [:long, :long, :long], :long
+    ffi_func :rusp_el_run, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
     ffi_func :rusp_el_http, [:long, :long], :long
     ffi_func :rusp_el_work, [:long, :long], :long
@@ -322,6 +355,7 @@ module Rusp
     ffi_func :rusp_el_ws_len, [], :long
     ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_cpu_us, [], :long
+    ffi_func :rusp_runnable_us, [], :long
   end
 
   $rusp_el_base = 0 # the board (0: elastic workers off)
@@ -331,6 +365,11 @@ module Rusp
 
   module Elastic
     SATURATED = 850 # permille of a core: a loop with no headroom left
+    # Permille of the wall clock a loop waited for a core while it had
+    # work: the machine's other processes are taking the cores, and one
+    # loop is one share of them (a runtime with a thread per core takes
+    # one share per core). More workers then, whatever the loop's load.
+    STARVED = 300
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
     # HTTP connections per worker before the next one accepts
@@ -536,14 +575,22 @@ module Rusp
       ws = 0
       http = 0
       cpu = 0
+      run = 0
       acc.each do |a|
         l = ElasticNative.rusp_el_load(base, a)
         sum += l
         cpu += ElasticNative.rusp_el_cpu(base, a)
+        run += ElasticNative.rusp_el_run(base, a)
         sat = false if l < Elastic::SATURATED
         ws += ElasticNative.rusp_el_ws(base, a)
         http += ElasticNative.rusp_el_http(base, a)
       end
+      # Starved: the active loops, with work to do, spent a good part of the
+      # wall clock waiting for a core. Their load (time outside the wait for
+      # events) does not show it -- a loop woken with work ready and no core
+      # to run on is still inside the wait -- so it counts as saturated.
+      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size
+      sat = true if starving
       if @probing
         return if now < @probe_until
         @probing = false
@@ -591,8 +638,9 @@ module Rusp
       end
       if @sat_ticks >= 3 && k < live && now >= @backoff_until
         # Starved: the active loops were ready to run for a fifth of the
-        # wall clock longer than they ran (another process had the core).
-        @starved = !acc.empty? && sum - cpu > 200 * acc.size
+        # wall clock longer than they ran (another process had the core),
+        # or waited that long for one after a wake-up.
+        @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
         @probing = true
@@ -604,7 +652,9 @@ module Rusp
         # worker, not two (the probe still takes them back if the rate
         # does not follow).
         cost = rate > 0 ? sum * 1000.0 / rate : 0.0
-        @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512)
+        # So is a loop starved of a core: each worker is one more share of
+        # the cores the machine's other processes are taking.
+        @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512 || starving)
         n = k + @step
         n = @workers if n > @workers
         target = n
@@ -615,7 +665,9 @@ module Rusp
         ElasticNative.rusp_el_set_want(base, target)
         return
       end
-      @low_ticks = k > 1 && sum < (k - 1) * 500 ? @low_ticks + 1 : 0
+      # (Not while starved: a loop waiting for a core inside its wait for
+      # events looks idle.)
+      @low_ticks = k > 1 && sum < (k - 1) * 500 && !starving ? @low_ticks + 1 : 0
       if @low_ticks >= 20
         @low_ticks = 0
         set(k - 1)

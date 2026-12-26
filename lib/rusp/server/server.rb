@@ -468,6 +468,7 @@ module Rusp
       @work = 0 # requests, WebSocket messages and deliveries so far
       @cpu_last = 0
       @cpu_used = 0 # this process's CPU time at the last tick (us)
+      @run_used = -1 # its time ready to run with no core, at the last tick (us; -1: not yet)
       @wall_last = 0
       @el_epoch = -1
       @el_quiet_until = 0
@@ -2332,8 +2333,12 @@ module Rusp
       used = ElasticNative.rusp_cpu_us
       cpu = dt > 0 && @wall_last > 0 ? (used - @cpu_used) / dt : 0
       @cpu_used = used
+      ran = ElasticNative.rusp_runnable_us
+      run = ran >= 0 && @run_used >= 0 && dt > 0 && @wall_last > 0 ? (ran - @run_used) / dt : 0
+      @run_used = ran
       @wall_last = now
       ElasticNative.rusp_el_set_cpu($rusp_el_base, $rusp_hub_slot, cpu > 1000 ? 1000 : cpu)
+      ElasticNative.rusp_el_set_run($rusp_el_base, $rusp_hub_slot, run > 1000 ? 1000 : (run < 0 ? 0 : run))
       http = @conns.size - @n_ws - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
       el_gate_ok # (publishes this worker's count: the accept gate, Elastic.acceptors)
