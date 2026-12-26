@@ -105,7 +105,7 @@ module Rusp
         return m[1].to_s if m
       end
       unless param.empty?
-        qm = request.query_string.match(/(?:\A|&)#{param}=v?(\d+(?:\.\d+)?)/)
+        qm = request.query_string.match(Rusp.regexp('(?:\A|&)' + param + '=v?(\d+(?:\.\d+)?)'))
         return qm[1].to_s if qm
       end
       ""

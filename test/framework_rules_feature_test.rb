@@ -51,6 +51,27 @@ module FrameworkSource
     end
   end
 
+  # Like lines, but each line as written (only whole-line comments
+  # dropped): a regexp literal's "#" is not a comment.
+  def self.raw_lines
+    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
+      rel = f.delete_prefix(ROOT + "/")
+      out = []
+      heredoc = nil
+      File.read(f, encoding: "UTF-8").each_line.with_index(1) do |line, n|
+        if heredoc
+          heredoc = nil if line.strip == heredoc
+          next
+        end
+        next if line.strip.start_with?("#") || line.strip.empty?
+        m = strip_comment(line).match(/<<[~-]?(["']?)([A-Z_][A-Z0-9_]*)\1/)
+        heredoc = m[2] if m
+        out << [rel, n, line]
+      end
+      out
+    end
+  end
+
   # Drops a trailing `# ...` that is outside string literals.
   def self.strip_comment(line)
     quote = nil
@@ -159,6 +180,22 @@ class FrameworkRulesTest < Minitest::Test
   def test_no_string_subclass
     assert_none FrameworkSource.offenders(/class\s+\w+\s*<\s*(::)?String\b/),
                 "a String subclass makes Spinel box every String (about 3x slower)"
+  end
+
+  # A regexp literal with #{...} in it, an accidental "#$&" / "#@x" (Ruby
+  # interpolates a global or an instance variable there), or Regexp.new
+  # compiles a pattern on every call, and the runtime never frees one: a
+  # request that does it leaks memory each time (the upload parser's
+  # content-type check lost 16 bytes per file part to "#$&"). Build such a
+  # pattern with Rusp.regexp, which compiles each source once.
+  def test_no_regexp_compiled_per_call
+    interp = %q{#(?:\{|@[A-Za-z_]|\$(?:[A-Za-z_0-9&`'+~!@;,\\.<>*$?:"=]|-\w))}
+    dynamic = Regexp.new("(match\\??|=~|gsub!?|sub!?|scan|split|index|slice|partition)\\s*\\(?\\s*" \
+                         "(\\/(?:[^\\/\\\\\\n]|\\\\.)*?#{interp}|%r\\{[^}\\n]*#{interp})")
+    allowed_new = ->(l) { l[0] == "lib/rusp.rb" || l[0].start_with?("lib/rusp/testing/") }
+    raw = FrameworkSource.raw_lines.select { |l| l[2].match?(dynamic) }.map { |l| "#{l[0]}:#{l[1]}: #{l[2].strip}" }
+    assert_none raw, "a regexp literal that interpolates (compiled per call; use Rusp.regexp, or escape a literal # as \\#)"
+    assert_none FrameworkSource.offenders(/\bRegexp\.new\b/, allow: [allowed_new]), "Regexp.new outside Rusp.regexp (compiled per call)"
   end
 
   def test_cli_defines_each_module_method_once

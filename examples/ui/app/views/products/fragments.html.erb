@@ -1,0 +1,4 @@
+<meta name="viewer-token" content="<%= form_authenticity_token %>">
+<section id="nested"><% cache @category do %><h2 data-at="<%= @rendered_at %>"><%= @category.name %></h2><% @category_products.each do |p| %><% cache p do %><p data-id="<%= p.id %>" data-at="<%= @rendered_at %>"><%= p.name %></p><% end %><% end %><% end %></section>
+<ul id="coll"><%= render partial: "products/cached_item", collection: @category_products, cached: true %></ul>
+<section id="form-block"><% cache "form-block" do %><form method="post" action="/fragments/rename"><input type="hidden" name="authenticity_token" value="<%= form_authenticity_token %>"><span data-at="<%= @rendered_at %>"></span></form><% end %></section>

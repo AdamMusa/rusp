@@ -567,6 +567,18 @@ class TelemetryTest < Minitest::Test
     assert_equal "403", get("/rusp/dashboard", port: port2, auth: false, headers: { "X-Ops-Admin" => "wrong" }).code
     assert_equal "200", get("/rusp/dashboard", port: port2, auth: false, headers: { "X-Ops-Admin" => "let-me-in" }).code
     assert_equal "200", get("/rusp/dashboard/jobs", port: port2, auth: false, headers: { "X-Ops-Admin" => "let-me-in" }).code
+    # Another mount path (RUSP_DASHBOARD_PATH, or Rusp.dashboard path:): the
+    # pages, their links and the live socket move with it.
+    port3 = BASE_PORT + 4 # (BASE_PORT + 3 is test_p_console_reporter's server)
+    pid3 = start_server(port3, { "OPS_ADMIN_TOKEN" => "let-me-in", "RUSP_DASHBOARD_PATH" => "/ops-dashboard/" }, File.join(DIR, "path.log"))
+    EXTRA << pid3
+    admin = { "X-Ops-Admin" => "let-me-in" }
+    page = get("/ops-dashboard", port: port3, auth: false, headers: admin)
+    assert_equal "200", page.code
+    assert_includes page.body, "href=\"/ops-dashboard/metrics\""
+    assert_includes page.body, "content=\"/ops-dashboard/cable\""
+    assert_equal "200", get("/ops-dashboard/jobs", port: port3, auth: false, headers: admin).code
+    assert_equal "404", get("/rusp/dashboard", port: port3, auth: false, headers: admin).code
   end
 
   def test_l_handlers_and_console

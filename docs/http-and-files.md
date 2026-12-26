@@ -436,7 +436,11 @@ gets 406. `request.format` is one of `:html`, `:json`, `:xml`, `:text`,
 ## Caching and downloads
 
 `fresh_when`, `stale?`, `expires_in`, `send_data` and `send_file` work as in
-Rails (`expires_in` takes seconds). `send_data` and `send_file` honour Range (206/416) and If-None-Match
+Rails ([Caching guide](https://guides.rubyonrails.org/caching_with_rails.html#conditional-get-support)).
+Differences: the ETag of `fresh_when`/`stale?` also covers the build (a
+digest of `app/`) and, when the request has a session, everything in it,
+so two people on one browser never get each other's 304; `expires_in`
+takes seconds ([caching.md](caching.md)). `send_data` and `send_file` honour Range (206/416) and If-None-Match
 (304). `send_file` reads only the requested range from disk, sets
 Last-Modified, and answers 404 if the file is missing. A file (or range)
 larger than 512 KB is not read into memory: the event loop sends it in

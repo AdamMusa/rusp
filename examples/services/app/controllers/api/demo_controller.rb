@@ -70,6 +70,35 @@ class Api::DemoController < ApplicationController
     render json: { "greeting" => Rusp.cache.read("greeting"), "computed" => v }
   end
 
+  # The shared store's API for the tests: op = write | read | fetch | multi | delete.
+  def cache_ops
+    k = params[:k].to_s
+    ver = params[:version].to_s
+    vopt = ver.empty? ? nil : ver
+    ttl = params[:ttl].to_s
+    tval = ttl.empty? ? nil : ttl.to_f
+    before = Rusp::DB.version
+    out = nil
+    case params[:op].to_s
+    when "write"
+      Rusp.cache.write(k, params[:v].to_s, expires_in: tval, version: vopt)
+    when "read"
+      out = Rusp.cache.read(k, version: vopt)
+    when "fetch"
+      race = params[:race].to_s
+      slow = params[:slow].to_s
+      out = Rusp.cache.fetch(k, expires_in: tval, version: vopt, race_condition_ttl: race.empty? ? nil : race.to_f) do
+        sleep(slow.to_f) unless slow.empty?
+        params[:v].to_s + "@" + Rusp::Native.rusp_getpid.to_s
+      end
+    when "multi"
+      out = Rusp.cache.fetch_multi(params[:a].to_s, params[:b].to_s) { |key| "made:" + key }
+    when "delete"
+      Rusp.cache.delete(k)
+    end
+    render json: { "value" => out, "db_version_moved" => Rusp::DB.version != before, "pid" => Rusp::Native.rusp_getpid }
+  end
+
   def presence
     render json: Rusp::Presence.list(params[:stream].to_s)
   end
