@@ -119,6 +119,14 @@ end
 
 def swap_used_mb = sysctl("vm.swapusage")[/used = ([\d.]+)M/, 1].to_f
 def mbuf_denied = `netstat -m 2>/dev/null`[/(\d+) requests for memory denied/, 1].to_i
+# Packets sent on lo0 but never received: loopback drops (its input queue,
+# net.link.generic.system.rcvq_maxlen, overflowing); TCP retransmits them
+# after its timer.
+def lo0_lost
+  f = `netstat -I lo0 -n 2>/dev/null`.lines.find { |l| l.include?("<Link") }.to_s.split
+  i = f.index { |x| x.start_with?("<Link") }
+  i && f.size > i + 3 ? f[i + 3].to_i - f[i + 1].to_i : 0
+end
 def pressure = sysctl("kern.memorystatus_vm_pressure_level").to_i # 1 normal, 2 warn, 4 critical
 
 def cpu_seconds(pids)
@@ -482,6 +490,7 @@ servers.each do |s|
   abort "port #{$sport} is busy; stop whatever is on it first" if port_open?($sport)
   load0 = sysctl("vm.loadavg")
   den0 = mbuf_denied
+  lost0 = lo0_lost
   pid = start_server(s)
   idle_rss = Mem.rss_mb(Mem.tree(pid))
   idle_fp = Mem.footprint_mb(Mem.tree(pid))
@@ -622,7 +631,9 @@ servers.each do |s|
   # Kernel network buffers (mbufs) refused during the step: past ~100k busy
   # loopback sockets the kernel drops packets (TCP then retransmits).
   den = mbuf_denied - den0
-  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"), "mbuf_denied" => den)) }
+  lost = lo0_lost - lost0
+  $stderr.puts "#{s[:name]}: #{fmt(lost)} loopback packets dropped during the step"
+  rows.each { |r| record(r.merge("load_end" => sysctl("vm.loadavg"), "mbuf_denied" => den, "lo0_dropped" => lost)) }
   # Clients first (RST, no TIME_WAIT), then the server.
   clients.map { |c| Thread.new { c.quit } }.each(&:join)
   clients.each { |c| Process.kill("KILL", c.pid) rescue nil }
