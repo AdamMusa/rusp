@@ -3563,8 +3563,15 @@ module RuspCLI
   def self.channels_code(files, app)
     code = +""
     names = []
-    scan_class_files(files).each do |c|
+    classes = scan_class_files(files)
+    stateless = stateless_classes(classes, %w[Rusp::Channel Rusp::CableConnection])
+    classes.each do |c|
       cls = c[0].to_s
+      next unless c[1].to_s.end_with?("Channel") || c[1].to_s.end_with?("Connection")
+      # A class whose objects hold nothing of their own: one object serves
+      # every socket that needs one, and an idle socket needs none
+      # (Rusp::Channel#rusp_stateless?).
+      code << "class #{cls}\n  def rusp_stateless?\n    true\n  end\nend\n\n" if stateless.include?(cls)
       next unless c[1].to_s.end_with?("Channel")
       names << cls
       acts = c[2].reject { |mm| CHANNEL_HOOKS.include?(mm[0].to_s) }
@@ -3575,6 +3582,38 @@ module RuspCLI
     end
     code << channel_registry(names, files, app)
     code
+  end
+
+  # The classes of `classes` (scan_class_files) whose source never gives an
+  # object state of its own -- no instance variable written, no attribute
+  # writer, no module mixed in -- and whose parent is one of `roots` or
+  # such a class itself. Read per file: a file with one stateful class
+  # makes every class in it stateful.
+  STATE_WRITE = /@\w+\s*(?:\|\||&&|[-+*\/%|&^]|<<|>>|\*\*)?=(?![=~>])|\binstance_variable_set\b|\battr_(?:writer|accessor)\b|^\s*(?:include|extend|prepend)\s|\bdefine_method\b|\bsend\s*\(|\bpublic_send\b/
+  def self.stateless_classes(classes, roots)
+    clean = {}
+    classes.each { |c| clean[c[3].to_s] = !File.read(c[3].to_s).match?(STATE_WRITE) unless clean.key?(c[3].to_s) }
+    by_name = {}
+    classes.each { |c| by_name[c[0].to_s] = c; by_name[c[0].to_s.split("::").last.to_s] ||= c }
+    out = []
+    changed = true
+    while changed
+      changed = false
+      classes.each do |c|
+        cls = c[0].to_s
+        next if out.include?(cls) || !clean[c[3].to_s]
+        parent = c[1].to_s
+        ok = roots.include?(parent)
+        unless ok
+          pc = by_name[parent] || by_name[parent.split("::").last.to_s]
+          ok = !pc.nil? && out.include?(pc[0].to_s)
+        end
+        next unless ok
+        out << cls
+        changed = true
+      end
+    end
+    out
   end
 
   # The channels a client may subscribe to, by name: the app's, plus the

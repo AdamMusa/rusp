@@ -89,6 +89,9 @@ over `cable.rb`, `server.rb`, `presence.rb`, `live.rb` finds only the C
 
 ## The message path
 
+(As of round 4. Since round 6 the frames, queues, subscriptions and
+fan-out described here are C: see "Round 6" below.)
+
 **Input.** A WebSocket read lands in the loop's 64 KB read buffer (an
 `IO::Buffer`). Frames are parsed where they lie: the header bytes with
 `get_value(:U8)`, the payload unmasked in place four bytes at a time
@@ -145,6 +148,9 @@ inline RBS signatures; the generated C for `cable_deliver`, `ws_frames`,
 `ws_message`, `ws_flush` and `uncork` has no dynamic dispatch left.
 
 ## Memory per socket
+
+(As of round 3. Since round 6 an idle socket is no Ruby object: see
+"Round 6" below.)
 
 What an idle, subscribed socket holds:
 
@@ -616,6 +622,85 @@ KB for Rusp). Of what is left, ~380 B are the three objects per socket
 sockets connect (`RUSP_GC_HEADROOM_KB=256 RUSP_GC_PCT=10` measured ~0.6
 KB at 20,000 against ~0.75, at the price of more collections under load,
 so the defaults stay) and the arrays indexed by descriptor and by stream.
+
+## Round 6 (2026-12-26): WebSockets on the C side
+
+The engine of a WebSocket is C now (`lib/rusp/cable/sockets.rb`,
+`Rusp::WsNative`, driven by `EventLoop` in `lib/rusp/server/server.rb`);
+Ruby keeps the classes an app writes or subclasses and runs their
+callbacks. One C context per event loop holds:
+
+* **the sockets**, a 48-byte struct each, found by descriptor (an array
+  of pointers indexed by fd): flags, the time of its last read, the first
+  subscription inline, and two pointers that stay NULL while it is idle --
+  its output queue and the rarely used rest (more subscriptions, more
+  streams, a frame split across reads, a fragmented message);
+* **subscriptions and streams**: a stream is an array of 8-byte entries
+  (descriptor, identifier id); a subscription remembers its slot there,
+  so leaving is a swap-remove, no search; identifiers keep their bytes
+  as the client escapes them (to match a message's envelope) and the
+  prefix of their messages;
+* **output**: a queue of refcounted frames per socket. `transmit` frames
+  the payload straight into the socket's own buffer (one copy, from the
+  loop's scratch String); a broadcast builds its frame once per identifier
+  and every subscriber's queue takes a reference, never a copy; whatever
+  a socket has queued leaves in one `writev` at the end of the pass (its
+  own replies right after its read). Corking, fan-out pacing
+  (`RUSP_FANOUT_BURST`), the write timeout, the queue cap, the idle
+  timeout and its probe, backpressure accounting and the heartbeat (riding
+  on the next frame, or alone) are all there;
+* **input**: frames are parsed and unmasked where they lie in the loop's
+  read buffer; control frames are answered in C; a message is handed to
+  Ruby in place (or copied once, when it came in fragments).
+
+A socket that must close (its client closed, a protocol error, a
+timeout, a failed write) is only marked dead in C and listed; Ruby runs
+its `unsubscribed` and `disconnect` callbacks between events and only
+then is the struct freed and the descriptor closed, so a descriptor is
+never reused while Ruby may still name it. Nothing in C points into Ruby
+memory: strings passed in are copied before the call returns, and Ruby
+holds plain integers. The frame parser and the tables have a fuzz target
+of their own (`ruby test/fuzz/native.rb ws`, ASan and UBSan: frames fed in
+random chunks through both input paths, subscriptions, streams and
+deliveries driven by the input bytes, every socket freed at the end).
+
+**No Ruby object for an idle socket.** The HTTP `Connection` is dropped at
+the upgrade. A channel class whose code writes no instance variable
+(`rusp build` generates `rusp_stateless?` for it; hand-written programs
+can define it) gets one object per identifier per loop, pointed at the
+socket before each callback; a subscription that takes state of its own
+(a presence entry) gets its own object from then on, and a subscription
+whose class has state always has. Likewise one `CableConnection` serves
+every socket whose connection code set nothing (no identifiers, cookies
+or session; a connection class with no instance variable written): the
+socket keeps only its request head, interned. What an idle subscribed
+socket costs: its C struct, its stream entry, and four 8-byte array
+slots indexed by descriptor.
+
+Measured on a machine at load average 300-800 (instructions retired by
+every process of a server, kernel included, so the load moves them by a
+few percent; footprint is the load-insensitive memory figure). "Base"
+is the tree before this round; C is the hand-written server, measured in
+the same runs. Bun was not run (its fixed port is outside the range this
+round could use); its figures are round 5's.
+
+| | Base | Rusp | C | Bun (round 5) |
+|---|--:|--:|--:|--:|
+| Footprint per idle socket (50,000 held, `scale_run.rb idle`-style, 20 s hold) | 0.62 KB | **0.28 KB** | 0.30 KB | 0.87 KB |
+| Instructions per echo message (64 clients) | 56,593 | 53,924 | **45,663** | |
+| Instructions per delivery, fan-out to 100 | 8,751 | 8,386 | **7,774** | 6,980 |
+| Instructions per delivery, fan-out to 1,000 | 7,026 | 6,774 | **5,783** | |
+| Instructions per connect + subscribe + close (10,000, `wsload -mode hold`) | 272,775 | 246,285 | **156,857** | |
+
+Memory per idle socket now beats C's. The message and connection
+figures moved by 4-10%: of an echo message's time, 80% is the three
+system calls (`kevent`, `read`, `sendto`), which C makes too; what is left
+in user space is mostly the app's own data -- the Hash the action
+receives, and `transmit` serializing it (a Hash whose values the scanner
+types only at run time, so its entries are walked as boxed values). The
+handshake is still parsed and answered in Ruby (the request, its
+headers, the 101): that is most of the 90,000 instructions per connection
+between Rusp and C.
 
 ## What still loses, and why
 

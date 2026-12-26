@@ -423,6 +423,13 @@ module Rusp
       @ch_free.pop
       @cc_by_fd = [CableConnection.new]
       @cc_by_fd[0] = nil
+      # A socket whose connection holds nothing of its own has no object:
+      # only its kept request head (interned: most sockets share one), and
+      # one connection object of the loop is pointed at it when its
+      # channels run (ws_conn).
+      @head_by_fd = [""]
+      @head_by_fd[0] = nil
+      @cc_shared = nil
       @corked = ConnList.new # connections with output this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
@@ -1324,6 +1331,8 @@ module Rusp
       WsNative.rusp_ws_close_all(@ws) if @n_ws > 0
       @n_ws = 0
       @cc_by_fd.clear
+      @head_by_fd.clear
+      @cc_shared = nil
       @ch_objs.clear
       @ch_objs << nil
       @ch_free.clear
@@ -2630,7 +2639,7 @@ module Rusp
       out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " <<
              WS.accept_key(key) << "\r\n" << proto << "\r\n"
       fd = c.fd
-      conn = Rusp.cable_connection_build
+      conn = @cc_shared || Rusp.cable_connection_build
       conn.rusp_setup(fd, req, self)
       @n_ws += 1
       el_full if @el && @n_ws == Elastic::WS_FULL
@@ -2648,8 +2657,18 @@ module Rusp
       @conns.remove(fd)
       @by_fd[fd] = nil
       cc = @cc_by_fd
-      cc << nil while cc.size <= fd
-      cc[fd] = conn
+      hb = @head_by_fd
+      head = conn.rusp_head
+      if closing == 0 && head && conn.rusp_stateless? && conn.rusp_pristine?
+        # Nothing of its own: the socket keeps its head, the object serves the next.
+        hb << nil while hb.size <= fd
+        hb[fd] = head
+        @cc_shared = conn
+      else
+        cc << nil while cc.size <= fd
+        cc[fd] = conn
+        @cc_shared = nil if conn.equal?(@cc_shared)
+      end
       off = c.out_off
       bytes = off == 0 ? out : out.byteslice(off, out.bytesize - off).to_s
       n = bytes.bytesize
@@ -2657,7 +2676,8 @@ module Rusp
       now = @pass_ms
       if WsNative.rusp_ws_open(ws, fd, now, bytes, n, closing) < 0
         # (no memory for it: closed, as a connection that failed)
-        cc[fd] = nil
+        cc[fd] = nil if fd < cc.size
+        hb[fd] = nil if fd < hb.size
         @n_ws -= 1
         Native.rusp_close(fd)
       end
@@ -2754,15 +2774,17 @@ module Rusp
     #: (Integer, IO::Buffer, Integer, Integer) -> void
     def ws_message(fd, b, p, n)
       @work += 1
-      cc = @cc_by_fd
-      conn = fd < cc.size ? cc[fd] : nil
+      conn = ws_conn(fd)
       return if conn.nil?
       sc = @scanner
       if sc.message(b, p, p + n)
         r = ws_sub_of(fd, b)
         if r >= 0
           ch = cable_channel(conn, r)
-          cable_perform(ch, sc.action, sc.data) if ch
+          if ch
+            cable_perform(ch, sc.action, sc.data)
+            cable_settle(fd, r, ch)
+          end
           return
         end
       end
@@ -2793,13 +2815,71 @@ module Rusp
       WsNative.rusp_ws_sub_raw(ws, fd, b, off, len)
     end
 
+    # The connection object of socket fd: its own, or (one that holds
+    # nothing of its own) the loop's shared one, pointed at it.
+    #: (Integer) -> Rusp::CableConnection?
+    def ws_conn(fd)
+      cc = @cc_by_fd
+      c = fd < cc.size ? cc[fd] : nil
+      return c if c
+      hb = @head_by_fd
+      h = fd < hb.size ? hb[fd] : nil
+      return nil if h.nil?
+      s = @cc_shared
+      if s.nil?
+        s = Rusp.cable_connection_build
+        @cc_shared = s
+      end
+      s.rusp_bind(fd, h, self)
+      s
+    end
+
+    # Socket fd keeps its connection object from now on (a channel object
+    # of its own may hold it).
+    #: (Integer) -> void
+    def cable_keep_conn(fd)
+      cc = @cc_by_fd
+      return if fd < cc.size && cc[fd]
+      s = @cc_shared
+      return if s.nil? || s.fd != fd
+      @cc_shared = nil
+      cc << nil while cc.size <= fd
+      cc[fd] = s
+      @head_by_fd[fd] = nil if fd < @head_by_fd.size
+    end
+
     # The channel object of a subscription (r: object index << 32 |
-    # identifier id).
+    # identifier id): its own, or the one its identifier's subscriptions
+    # share, pointed at this connection.
     #: (Rusp::CableConnection, Integer) -> Rusp::Channel?
     def cable_channel(conn, r)
       obj = r >> 32
       objs = @ch_objs
-      obj > 0 && obj < objs.size ? objs[obj] : nil
+      return obj < objs.size ? objs[obj] : nil if obj > 0
+      cid = r & 0xffffffff
+      ids = @idents_by_cid
+      id = cid < ids.size ? ids[cid] : nil
+      return nil if id.nil?
+      ch = id.shared
+      if ch.nil?
+        ch = Rusp.channel_build(id.channel)
+        return nil if ch.nil?
+        id.shared = ch
+      end
+      ch.rusp_setup(conn, id)
+      ch
+    end
+
+    # After a shared channel object ran for socket fd: state it took for
+    # this subscription (presence entries) makes it the subscription's own.
+    #: (Integer, Integer, Rusp::Channel) -> void
+    def cable_settle(fd, r, ch)
+      return if (r >> 32) > 0 || !ch.rusp_held?
+      id = ch.rusp_ident
+      id.shared = nil if id.shared.equal?(ch)
+      obj = cable_obj_add(ch)
+      WsNative.rusp_ws_sub_set_obj(@ws, fd, id.cid, obj)
+      cable_keep_conn(fd)
     end
 
     # Keeps a subscription's channel object; answers the index the C side
@@ -2877,7 +2957,8 @@ module Rusp
       return if id.nil?
       obj = WsNative.rusp_ws_sub_find(@ws, fd, id.cid)
       return if obj < 0
-      ch = cable_channel(conn, obj << 32)
+      r = (obj << 32) | id.cid
+      ch = cable_channel(conn, r)
       if cmd == "unsubscribe"
         cable_drop(fd, ch, obj, id)
       elsif cmd == "message"
@@ -2889,6 +2970,7 @@ module Rusp
         end
         return unless data.is_a?(Hash)
         cable_perform(ch, data["action"].to_s, data)
+        cable_settle(fd, r, ch)
       end
     end
 
@@ -2914,7 +2996,9 @@ module Rusp
         end
         name = idh.is_a?(Hash) ? idh["channel"].to_s : ""
       end
-      ch = name.empty? ? nil : Rusp.channel_build(name)
+      # The identifier's shared object, when its class holds no state.
+      ch = known ? known.shared : nil
+      ch = Rusp.channel_build(name) if ch.nil? && !name.empty?
       if ch.nil?
         ws_send_raw(fd, WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}"))
         return
@@ -2922,11 +3006,18 @@ module Rusp
       id = cable_ident(ident)
       id.channel = name if id.channel.empty?
       cid = id.cid
-      obj = cable_obj_add(ch)
+      shared = ch.rusp_stateless?
+      obj = shared ? 0 : cable_obj_add(ch)
       if WsNative.rusp_ws_sub_add(ws, fd, cid, obj, WS_MAX_SUBSCRIPTIONS) != 1
         cable_obj_free(obj)
         cable_release_ident(id)
         return
+      end
+      if shared
+        id.shared = ch
+        ch.rusp_reset
+      else
+        cable_keep_conn(fd) # (a channel object of its own may hold its connection)
       end
       ch.rusp_setup(conn, id)
       begin
@@ -2939,9 +3030,11 @@ module Rusp
         ch.stop_all_streams
         WsNative.rusp_ws_sub_del(ws, fd, cid)
         cable_obj_free(obj)
+        ch.rusp_reset if shared
         cable_release_ident(id)
         ws_send_raw(fd, WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"reject_subscription\"}"))
       else
+        cable_settle(fd, (obj << 32) | cid, ch) if shared
         Telemetry.cable(3, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
         f = id.confirm_frame
         n = f.bytesize
@@ -3028,10 +3121,12 @@ module Rusp
     def ws_close(fd)
       ws = @ws
       @n_ws -= 1
+      conn = ws_conn(fd)
       cc = @cc_by_fd
-      conn = fd < cc.size ? cc[fd] : nil
+      cc[fd] = nil if fd < cc.size
+      hb = @head_by_fd
+      hb[fd] = nil if fd < hb.size
       if conn
-        cc[fd] = nil
         Telemetry.cable(2, "") if $rusp_telemetry # telemetry hook
         conn.rusp_close
         guard = WS_MAX_SUBSCRIPTIONS + 8

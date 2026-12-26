@@ -95,6 +95,9 @@ module Rusp
     attr_accessor :refs  #: Integer
     attr_accessor :channel #: String
     attr_accessor :cid   #: Integer
+    # The channel object every subscription with this identifier shares
+    # when its class holds no state of its own (Channel#rusp_stateless?).
+    attr_accessor :shared #: Rusp::Channel?
     # @rbs @confirm: String
 
     #: (String) -> void
@@ -109,6 +112,7 @@ module Rusp
       @refs = 0
       @channel = "" # the identifier's "channel", once a subscription parsed it
       @cid = 0 # its id on the C side (Rusp::WsNative), set by EventLoop#cable_ident
+      @shared = nil
       @confirm = "".b.freeze
     end
 
@@ -193,6 +197,40 @@ module Rusp
       @fd = fd
       @loop = loop
       @request = request
+      @head = nil
+      @closed = false
+    end
+
+    # This object now stands for socket fd, whose kept request head is
+    # `head` (a connection that holds nothing of its own serves every such
+    # socket of a loop: EventLoop#ws_conn).
+    #: (Integer, String, Rusp::EventLoop) -> void
+    def rusp_bind(fd, head, loop)
+      @fd = fd
+      @loop = loop
+      @request = nil
+      @head = head
+      @closed = false
+    end
+
+    #: () -> String?
+    def rusp_head
+      @head
+    end
+
+    # Its class gives its objects no state of their own (`rusp build`
+    # generates `true` for an app's connection class whose source writes
+    # no instance variable); with no identifiers set either, one object
+    # serves every socket. The plain CableConnection is such a class.
+    #: () -> bool
+    def rusp_stateless?
+      instance_of?(CableConnection)
+    end
+
+    # Nothing set by `connect` (identifiers, cookies, session).
+    #: () -> bool
+    def rusp_pristine?
+      @x.nil?
     end
 
     # After `connect`: keep the request target and the headers a channel
@@ -372,6 +410,30 @@ module Rusp
 
     def subscribed;   end
     def unsubscribed; end
+
+    # Its class gives its objects no state of their own: no instance
+    # variable written by its code (`rusp build` generates `true` for such
+    # an app channel class). One object then serves every subscription
+    # with the same identifier on a loop, re-pointed at the socket before
+    # each callback, and an idle subscription is no Ruby object at all.
+    #: () -> bool
+    def rusp_stateless?
+      false
+    end
+
+    # State a shared object took for one subscription (presence entries):
+    # it becomes that subscription's own (EventLoop#cable_settle).
+    #: () -> bool
+    def rusp_held?
+      r = @rusp_presence_refs
+      !r.nil? && !r.empty?
+    end
+
+    # A shared object, before it runs for a subscription.
+    def rusp_reset
+      @rejected = false
+      @rusp_presence_refs = nil
+    end
 
     def reject
       @rejected = true
