@@ -287,9 +287,11 @@ module Rusp
     end
   end
 
-  ASSOCIATIONS = []
+  ASSOCIATIONS = [Association.new("", "", "", "", "")]
+  ASSOCIATIONS.clear
   ASSOC_INDEX = {}
-  ASSOC_LISTS = {}
+  ASSOC_LISTS = { "" => [Association.allocate] }
+  ASSOC_LISTS.clear
   # The Association behind each generated singular reader, found on its
   # first call (`rusp build` numbers the readers).
   ASSOC_SLOTS = [Association.new("", "", "", "", "")]
@@ -1086,7 +1088,7 @@ module Rusp
         if !a.polymorphic && a.pk_id && a.scope_fn.empty? && ti.type_slot < 0 && ti.default_scope_fn.empty?
           # the target by primary key, nothing to scope it: find's own
           # cached statement, no Relation
-          found = klass.load_records(ti.find_sql, [fk])
+          found = Record.rusp_load_records_of(klass, ti.find_sql, [fk])
           rec = found.empty? ? nil : found[0]
         else
           rel = Record.scoped_relation(klass)
@@ -1828,7 +1830,7 @@ module Rusp
         json << x.to_s
       end
       json << "]"
-      klass.load_records(klass.table_info.by_ids_sql, [json])
+      Record.rusp_load_records_of(klass, klass.table_info.by_ids_sql, [json])
     end
 
     def self.preload_polymorphic(recs, a)
