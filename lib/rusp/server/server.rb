@@ -628,6 +628,7 @@ module Rusp
         ev = @events
         bf = @by_fd
         $rusp_in_pass = @batch
+        $rusp_read_pass = true
         while i < n
           # One rescue frame per wake-up, not per event: an error closes the
           # connection whose event raised it, and the pass goes on.
@@ -664,6 +665,8 @@ module Rusp
           end
         end
         $rusp_in_pass = false
+        $rusp_read_pass = false
+        Rusp.read_end if $rusp_read_open
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
@@ -774,7 +777,17 @@ module Rusp
     end
 
     #: (Rusp::Connection, Integer) -> void
+    # Every path that reads a connection's bytes calls this first: the
+    # read snapshot this pass's requests shared ends, so the requests in
+    # the bytes read next see every write committed before they arrived,
+    # another worker's included (Rusp.read_end, DB.pass_scoped?).
+    #: () -> void
+    def before_read
+      Rusp.read_end if $rusp_read_open
+    end
+
     def readable(c, now)
+      before_read
       if c.kind >= Connection::KIND_INBOX
         if c.kind == Connection::KIND_INBOX
           el_receive(now) # datagrams carrying descriptors: not a plain read
