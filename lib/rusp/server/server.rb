@@ -37,7 +37,7 @@ module Rusp
       if port != cfg.port
         fd = Native.rusp_listen(cfg.host, port, cfg.backlog)
         if fd < 0
-          log("cannot listen on #{cfg.host}:#{port} (RUSP_PORTS)")
+          log("cannot listen on #{cfg.host}:#{port} (RUSP_PORTS: #{Rusp.listen_error(fd)})")
           exit(1)
         end
         list << fd
