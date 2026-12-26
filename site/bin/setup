@@ -1,0 +1,6 @@
+#!/bin/sh
+# Checks the toolchain (the site has no database).
+set -e
+cd "$(dirname "$0")/.."
+bin/rusp doctor
+echo "Ready: bin/dev"

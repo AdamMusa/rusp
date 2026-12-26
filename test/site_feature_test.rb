@@ -231,11 +231,11 @@ class SiteTest < Minitest::Test
   def test_export_tree
     log = File.read(EXPORT_LOG)
     assert_match(/exported \d+ files \(\d+ pages, 0 redirects\) to /, log)
-    %w[index.html guides/index.html search.json 404.html .nojekyll favicon.svg site.css site.js theme.js robots.txt].each do |f|
+    %w[index.html guides/index.html search.json 404.html .nojekyll icon.svg assets/application.css assets/site.js assets/theme.js robots.txt].each do |f|
       assert File.file?(File.join(EXPORT, f)), "missing #{f}"
     end
     SLUGS.each { |s| assert File.file?(File.join(EXPORT, "guides", s, "index.html")), "missing guides/#{s}/index.html" }
-    assert_equal 1, Dir.glob(File.join(EXPORT, "site-*.css")).size
+    assert_equal 1, Dir.glob(File.join(EXPORT, "assets/application-*.css")).size
     assert_equal get("/search.json").body.b, File.binread(File.join(EXPORT, "search.json"))
     assert_includes File.read(File.join(EXPORT, "404.html")), "Page not found"
     assert_equal get("/guides/rails-guides").body.b, File.binread(File.join(EXPORT, "guides/rails-guides/index.html"))
@@ -270,7 +270,7 @@ class SiteTest < Minitest::Test
       assert_empty bad, "broken links in the export#{base.empty? ? "" : " under #{base}"}"
     end
     based = File.read(File.join(EXPORT_BASED, "index.html"))
-    assert_match(%r{<link rel="stylesheet" href="/rusp/site-[0-9a-f]{16}\.css">}, based)
-    assert_match(%r{<script src="/rusp/site-[0-9a-f]{16}\.js" defer>}, based)
+    assert_match(%r{<link rel="stylesheet" href="/rusp/assets/application-[0-9a-f]{16}\.css">}, based)
+    assert_match(%r{<script src="/rusp/assets/site-[0-9a-f]{16}\.js" defer>}, based)
   end
 end
