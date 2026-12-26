@@ -321,8 +321,12 @@ idle table (Rusp 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    the same lock run: C 10.4 s, Bun 24.5 s).
 9. **Idle wake-ups.** A loop idle for a second, with nothing needing the
    tick sooner, sleeps a second instead of 100 ms (the late tick runs the
-   sweep slices it skipped); a loop holding only WebSockets sweeps the
-   list of sockets that blocked on a write instead of its table.
+   sweep slices it skipped); with `RUSP_WS_IDLE_TIMEOUT_MS=0` a loop
+   holding only WebSockets sweeps the list of sockets that blocked on a
+   write instead of its table (with the idle timeout on -- the default
+   since master's WebSocket idle timeout, 60 s -- every socket is still
+   looked at once a second). The idle-CPU rows above were measured before
+   that merge, with the shortcut active.
 
 ## Still open
 
