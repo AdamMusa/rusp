@@ -538,10 +538,12 @@ none.
   an error in a compiled template is placed at the name it quotes in the
   template). It never touches the build/ a running `rusp server` uses. The
   analysis starts 400 ms after the last save (`RUSP_LSP_DEBOUNCE_MS`); a
-  save while it runs cancels it and starts over. A whole-program analysis
-  takes as long as Spinel's front end does on the app (tens of seconds on
-  a large app); the editor stays responsive meanwhile, since the server
-  waits on the editor and the analysis together. `RUSP_LSP_SPINEL=0` turns
+  save while it runs cancels it and starts over. A syntax error comes back
+  within a second or two (Spinel stops at the parse); a whole-program
+  analysis takes as long as the analysis step of `rusp build` does on the
+  app (minutes on a database app, since the framework is analyzed with
+  it). The editor stays responsive meanwhile: the server waits on the
+  editor and the analysis together, and Rusp's own checks keep running. `RUSP_LSP_SPINEL=0` turns
   it off. Saved files also go through `rusp lint --json` when the app has
   rusp_linter, and a saved Gemfile through `rusp check --json` when this
   rusp has it.

@@ -211,7 +211,7 @@ module RuspLsp
         main = File.join(@shadow, "build/main.rb")
         return false unless File.exist?(main)
         File.delete(File.join(@shadow, "build/main.types.json")) if File.exist?(File.join(@shadow, "build/main.types.json"))
-        argv = [@spinel, "build/main.rb", "--emit-types"]
+        argv = [@spinel, "build/main.rb", "--emit-types", "-o", "build/main.types.json"]
         argv << "-I" << "lib" if Dir.exist?(File.join(@shadow, "lib"))
         @pid = Process.spawn(*argv, chdir: @shadow, out: log, err: [:child, :out])
       when "lint"
@@ -303,8 +303,11 @@ module RuspLsp
       i = line - 1
       i = lines.length - 1 if i >= lines.length
       while i >= 0
-        if (m = lines[i].to_s.match(/\A  def (__[vpl]\w*?)_(\w+)\(/))
-          out << m[1].to_s << m[2].to_s
+        l = lines[i].to_s
+        if l.start_with?("  def ")
+          # the method the line is in: a compiled template, or the build's own dispatch
+          m = l.match(/\A  def (__[vpl]\w*?)_(\w+)\(/)
+          out << m[1].to_s << m[2].to_s unless m.nil?
           return out
         end
         i -= 1
@@ -331,6 +334,7 @@ module RuspLsp
       el = end_line - 1
       ec = end_col
       if rel == "build/views.rb"
+        return if code == "spinel/widened" # the compiled method's own slots, not the template's code
         v = view_at(line)
         return if v.empty?
         rel = template_for(index, v[0], v[1])

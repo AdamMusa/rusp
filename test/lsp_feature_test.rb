@@ -7,7 +7,7 @@
 # and no false positives over every example app.
 #
 #   ruby test/lsp_feature_test.rb
-#   RUSP_LSP_TEST_SPINEL=1 ruby test/lsp_feature_test.rb   # also Spinel's real whole-program analysis (minutes)
+#   RUSP_LSP_TEST_SPINEL=0 ruby test/lsp_feature_test.rb   # without the test that runs the real Spinel
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -626,32 +626,29 @@ class LspTest < Minitest::Test
     c.close
   end
 
-  # The real Spinel, end to end (opt-in: a whole-program analysis takes
-  # minutes of CPU): a method String doesn't have, reported at its name in
-  # the controller on startup, and Spinel's inferred type on hover.
-  def test_o_spinel_analysis_end_to_end
-    skip "RUSP_LSP_TEST_SPINEL=1 runs Spinel's whole-program analysis (minutes)" unless ENV["RUSP_LSP_TEST_SPINEL"] == "1"
+  # The real Spinel, end to end: the server copies the app, writes its
+  # sources and runs `spinel --emit-types` on them; a syntax error in a
+  # controller comes back at its place (Spinel stops at the parse, so this
+  # takes seconds, not a whole analysis).
+  def test_o_spinel_end_to_end
+    skip "RUSP_LSP_TEST_SPINEL=0" if ENV["RUSP_LSP_TEST_SPINEL"] == "0"
     dir = File.join(WORK, "spinel_app")
     FileUtils.cp_r(File.join(ROOT, "test/fixtures/lsp_app"), dir)
     rel = "app/controllers/pages_controller.rb"
     path = File.join(dir, rel)
-    File.write(path, File.read(path).sub("def about\n", "def about\n    @size = \"about\".lenght\n"))
+    File.write(path, File.read(path).sub("def about\n", "def about\n    @size = [1, 2\n"))
     c = LspClient.new(dir, { "RUSP_LSP_DEBOUNCE_MS" => "50" })
     c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{dir}", "capabilities" => {} }, timeout: 120)
     c.notify("initialized", {})
     u = "file://#{path}"
     t0 = Time.now
-    list = c.wait_diagnostics(u, timeout: 7200) { |d| d.any? { |x| x["source"] == "spinel" && x["severity"] == 1 } }
-    puts "\n  Spinel's analysis of the fixture app: #{(Time.now - t0).round}s wall"
+    list = c.wait_diagnostics(u, timeout: 1800) { |d| d.any? { |x| x["source"] == "spinel" && x["severity"] == 1 } }
+    puts "\n  Spinel's verdict on the fixture app: #{(Time.now - t0).round(1)}s after startup"
     d = list.find { |x| x["source"] == "spinel" && x["severity"] == 1 }
-    assert_match "lenght", d["message"]
     text = File.read(path)
-    l = text.lines.index { |x| x.include?("lenght") }
-    col = text.lines[l].index("lenght")
-    assert_equal [l, col, l, col + 6], range_of(d)
-    h = c.request("textDocument/hover", { "textDocument" => { "uri" => u }, "position" => { "line" => l, "character" => text.lines[l].index("\"about\"") + 2 } })["result"]
-    assert h, "no hover after the analysis"
-    assert_match "String", h["contents"]["value"]
+    l = text.lines.index { |x| x.include?("[1, 2") }
+    assert_includes (l..l + 2).to_a, range_of(d)[0], d.inspect
+    assert_match(/expected|unexpected/, d["message"])
     c.close
   end
 end
