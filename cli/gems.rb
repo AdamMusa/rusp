@@ -466,6 +466,14 @@ module RuspCLI
     !pre || named_pre
   end
 
+  # Rusp itself and its first-party gems are versioned with Rusp, so a
+  # prerelease Rusp (0.1.0.alpha1) is theirs too: a line with no version
+  # takes it, as `gem install rusp --pre` did. (Other gems: gems_satisfies?.)
+  #: (String, String) -> bool
+  def self.gems_first_party?(v, reqs)
+    reqs.strip.empty? || gems_satisfies?(v, reqs)
+  end
+
   # ---- where gems are --------------------------------------------------------------
 
   # The RubyGems directories: RUSP_GEM_PATH (colon-separated; set it empty
@@ -707,7 +715,7 @@ module RuspCLI
         g.bundled = true
         g.origin = "Rusp"
         g.version = RUSP_VERSION
-        unless gems_satisfies?(RUSP_VERSION, reqs)
+        unless gems_first_party?(RUSP_VERSION, reqs)
           errors << "MISSING  rusp (#{reqs}), named by the Gemfile: this is Rusp #{RUSP_VERSION}. Move the app with `rusp upgrade VERSION`"
           next
         end
@@ -723,7 +731,7 @@ module RuspCLI
           g.bundled = true # no -I root, no scan, no probe: its integration.rusp loads it
           g.version = gems_integration_version(it.dir)
           want = pin.empty? ? reqs : (reqs.empty? ? "= #{pin}" : "#{reqs}, = #{pin}")
-          unless gems_satisfies?(g.version, want)
+          unless gems_first_party?(g.version, want)
             errors << "MISSING  #{name} (#{want}), needed by #{wanted_by}: the integration #{it.name} here (#{it.dir.delete_prefix(RUSP_HOME + "/")}) is #{g.version}"
             next
           end
