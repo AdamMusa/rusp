@@ -75,7 +75,7 @@ module Rusp
         if c[0] == "mean"
           out << "<th class=\"n\">#{label}</th>"
         else
-          out << "<th class=\"n\"><a href=\"#{BASE}/database?window=#{win}&sort=#{c[0]}\">#{h(label)}</a></th>"
+          out << "<th class=\"n\"><a href=\"#{Dashboard.base}/database?window=#{win}&sort=#{c[0]}\">#{h(label)}</a></th>"
         end
       end
       out << "</tr>"
@@ -198,16 +198,16 @@ module Rusp
         a = stats[q] || [0, 0, 0, 0, 0, 0]
         paused = a[5] == 1
         per_min = Jobs.done_per_minute(q).map(&:to_f)
-        out << "<tr><td><a href=\"#{BASE}/jobs?queue=#{uri(q)}&state=#{state}\"><code>#{h(q)}</code></a></td>"
+        out << "<tr><td><a href=\"#{Dashboard.base}/jobs?queue=#{uri(q)}&state=#{state}\"><code>#{h(q)}</code></a></td>"
         5.times { |i| out << "<td class=\"n#{i == 3 && a[i] > 0 ? " bad" : ""}\">#{num(a[i])}</td>" }
         out << "<td style=\"width:180px\">#{sparkline(per_min)}</td>"
         out << "<td>#{paused ? "<span class=\"pill warn\">paused</span>" : "<span class=\"pill ok\">running</span>"}</td><td>"
         if paused
-          out << post_button("#{BASE}/queues/#{uri(q)}/resume", "Resume", csrf, "Resume queue #{q}?")
+          out << post_button("#{Dashboard.base}/queues/#{uri(q)}/resume", "Resume", csrf, "Resume queue #{q}?")
         else
-          out << post_button("#{BASE}/queues/#{uri(q)}/pause", "Pause", csrf, "Pause queue #{q}? Its jobs wait until it is resumed.")
+          out << post_button("#{Dashboard.base}/queues/#{uri(q)}/pause", "Pause", csrf, "Pause queue #{q}? Its jobs wait until it is resumed.")
         end
-        out << " " + post_button("#{BASE}/jobs/retry_all", "Retry failed", csrf, "Retry all #{a[3]} failed jobs of #{q}?", false,
+        out << " " + post_button("#{Dashboard.base}/jobs/retry_all", "Retry failed", csrf, "Retry all #{a[3]} failed jobs of #{q}?", false,
                                  "<input type=\"hidden\" name=\"queue\" value=\"#{h(q)}\">") if a[3] > 0
         out << "</td></tr>"
       end
@@ -218,14 +218,14 @@ module Rusp
       labels = { "ready" => totals[0], "scheduled" => totals[1], "running" => totals[2], "failed" => totals[3], "done" => totals[4] }
       Jobs::STATES.each do |s|
         on = s == state ? " class=\"on\"" : ""
-        out << "<a#{on} href=\"#{BASE}/jobs?state=#{s}#{queue.empty? ? "" : "&queue=" + uri(queue)}\">#{s} (#{num(labels[s] || 0)}#{s == "done" ? " in 1 h" : ""})</a>"
+        out << "<a#{on} href=\"#{Dashboard.base}/jobs?state=#{s}#{queue.empty? ? "" : "&queue=" + uri(queue)}\">#{s} (#{num(labels[s] || 0)}#{s == "done" ? " in 1 h" : ""})</a>"
       end
       out << "</div>"
-      out << "<p>queue: <code>#{h(queue)}</code> · <a href=\"#{BASE}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
+      out << "<p>queue: <code>#{h(queue)}</code> · <a href=\"#{Dashboard.base}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
       if state == "failed" && totals[3] > 0
         hidden = queue.empty? ? "" : "<input type=\"hidden\" name=\"queue\" value=\"#{h(queue)}\">"
-        out << "<p>" + post_button("#{BASE}/jobs/retry_all", "Retry all failed", csrf, "Retry every failed job#{queue.empty? ? "" : " of " + queue}?", false, hidden) +
-               " " + post_button("#{BASE}/jobs/discard_all", "Discard all failed", csrf, "Delete every failed job#{queue.empty? ? "" : " of " + queue}? This cannot be undone.", true, hidden) + "</p>"
+        out << "<p>" + post_button("#{Dashboard.base}/jobs/retry_all", "Retry all failed", csrf, "Retry every failed job#{queue.empty? ? "" : " of " + queue}?", false, hidden) +
+               " " + post_button("#{Dashboard.base}/jobs/discard_all", "Discard all failed", csrf, "Delete every failed job#{queue.empty? ? "" : " of " + queue}? This cannot be undone.", true, hidden) + "</p>"
       end
       jobs = Jobs.list(state, queue, 100)
       if jobs.empty?
@@ -242,7 +242,7 @@ module Rusp
         out << "<th></th></tr>"
         jobs.each do |j|
           id = j["id"].to_s
-          out << "<tr><td class=\"n\"><a href=\"#{BASE}/jobs/#{h(id)}\">#{h(id)}</a></td><td><code>#{h(j["class"].to_s)}</code></td>" \
+          out << "<tr><td class=\"n\"><a href=\"#{Dashboard.base}/jobs/#{h(id)}\">#{h(id)}</a></td><td><code>#{h(j["class"].to_s)}</code></td>" \
                  "<td>#{h(j["queue"].to_s)}</td><td class=\"n\">#{h(j["attempts"].to_s)}</td><td>#{ms_stamp(j["created_at"].to_s)}</td>"
           case state
           when "scheduled" then out << "<td>#{ms_stamp(j["run_at"].to_s)}</td>"
@@ -257,10 +257,10 @@ module Rusp
           end
           out << "<td>"
           if state == "failed"
-            out << post_button("#{BASE}/jobs/#{h(id)}/retry", "Retry", csrf, "Retry job #{id}?") + " "
+            out << post_button("#{Dashboard.base}/jobs/#{h(id)}/retry", "Retry", csrf, "Retry job #{id}?") + " "
           end
           if state == "failed" || state == "ready" || state == "scheduled"
-            out << post_button("#{BASE}/jobs/#{h(id)}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true,
+            out << post_button("#{Dashboard.base}/jobs/#{h(id)}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true,
                                "<input type=\"hidden\" name=\"state\" value=\"#{h(state)}\">")
           end
           out << "</td></tr>"
@@ -312,7 +312,7 @@ module Rusp
       csrf = o["csrf"].to_s
       id = o["job"].to_s
       j = Jobs.find(id.to_i)
-      out = +"<p><a href=\"#{BASE}/jobs\">← Jobs</a></p>"
+      out = +"<p><a href=\"#{Dashboard.base}/jobs\">← Jobs</a></p>"
       if j.nil?
         out << "<h1>Job #{h(id)} not found</h1><p class=\"muted\">It finished and left the history, or was discarded.</p>"
         return out
@@ -338,9 +338,9 @@ module Rusp
         out << "<tr><th>Backtrace</th><td><pre>#{h(Telemetry.filter_secrets(j["backtrace"].to_s))}</pre></td></tr>" unless j["backtrace"].to_s.empty?
       end
       out << "</table><p>"
-      out << post_button("#{BASE}/jobs/#{h(id)}/retry", "Retry", csrf, "Retry job #{id}?") + " " if state == "failed"
+      out << post_button("#{Dashboard.base}/jobs/#{h(id)}/retry", "Retry", csrf, "Retry job #{id}?") + " " if state == "failed"
       if state == "failed" || state == "ready" || state == "scheduled"
-        out << post_button("#{BASE}/jobs/#{h(id)}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true,
+        out << post_button("#{Dashboard.base}/jobs/#{h(id)}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true,
                            "<input type=\"hidden\" name=\"state\" value=\"#{h(state)}\">")
       end
       out << "</p>"

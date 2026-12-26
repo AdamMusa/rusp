@@ -169,6 +169,9 @@ Each process keeps its newest 48 sampled traces and 32 error/slow ones.
 ## The dashboard
 
 `/rusp/dashboard` (development, or configured access in production).
+Another path: `Rusp.dashboard path: "/dashboard"` in `config/app.rb` (in the
+first `Rusp.dashboard` call), or `RUSP_DASHBOARD_PATH=/dashboard` at run time;
+the pages, their links and the live socket (`<path>/cable`) move with it.
 Pages, each updated once a second while open:
 
 | Page | Shows |
