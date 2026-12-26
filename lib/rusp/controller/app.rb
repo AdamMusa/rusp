@@ -218,6 +218,22 @@ module Rusp
 
     #: (Rusp::Request) -> Rusp::Response
     def call(request)
+      return call_unwatched(request) unless $rusp_request_watched
+      t0 = Time.now.to_f
+      response = call_unwatched(request)
+      events_request(request, response, t0)
+      response
+    end
+
+    # A request has been answered: rusp/events redefines this (http.request
+    # events); a no-op here. A redefinition, not an alias chain (see
+    # DB.sql_ran).
+    #: (Rusp::Request, Rusp::Response, Float) -> void
+    def events_request(request, response, t0)
+      nil
+    end
+
+    def call_unwatched(request)
       t0 = @log_requests ? Native.rusp_now_ms : 0
       Telemetry.request_start(request) if $rusp_telemetry # telemetry hook
       ah = @allowed_hosts

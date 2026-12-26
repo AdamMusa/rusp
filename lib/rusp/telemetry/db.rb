@@ -3,35 +3,16 @@
 # fingerprinted (literals become ?, so no values are recorded), and the
 # job runner samples its own process stats and heartbeat.
 #
-# DB.execute is wrapped here, as rusp/events does, rather than edited:
-# off, the cost is one global read per statement.
+# DB.execute calls the hook below (DB.sql_ran), as it calls rusp/events':
+# off, the cost is a global read per statement.
 module Rusp
+  # Every statement (DB.execute, and the ORM's reads: DB.query, DB.value,
+  # which report when $rusp_sql_watched is set) is timed here: DB.sql_ran's
+  # hook, a no-op without telemetry.
   module DB
-    class << self
-      alias_method :rusp_execute_untraced, :execute
-    end
-
-    def self.execute(sql, binds = [])
-      return rusp_execute_untraced(sql, binds) unless $rusp_telemetry && !$rusp_tm_quiet
-      t0 = TelemetryNative.rusp_tm_now_us
-      rows = rusp_execute_untraced(sql, binds)
-      Telemetry.db_query(sql.to_s, TelemetryNative.rusp_tm_now_us - t0, rows.size)
-      rows
-    end
-  end
-
-  # The ORM's reads (DB.query, DB.value) report through DB.sql_done when
-  # $rusp_sql_watched is set: telemetry sets it and chains onto whatever
-  # sql_done is (rusp/events' when it is loaded).
-  module DB
-    class << self
-      alias_method :rusp_sql_done_untraced, :sql_done
-    end
-
-    def self.sql_done(sql, t0)
-      rusp_sql_done_untraced(sql, t0)
+    def self.telemetry_sql(sql, t0, rows)
       return nil unless $rusp_telemetry && !$rusp_tm_quiet
-      Telemetry.db_query(sql.to_s, ((Time.now.to_f - t0) * 1_000_000.0).to_i, 0)
+      Telemetry.db_query(sql.to_s, ((Time.now.to_f - t0) * 1_000_000.0).to_i, rows)
       nil
     end
   end

@@ -1493,6 +1493,7 @@ module Rusp
     n = 0
     n = migrate!(ARGV.include?("db:migrate") ? version_arg : -1) if migrate && !MIGRATIONS.empty?
     Record.ensure_search_indexes! if migrate
+    after_boot_database
     n
   end
 

@@ -238,30 +238,14 @@ module Rusp
   end
 
   # ---- built-in instrumentation ------------------------------------------------
-  # Wrapped around the originals, so the cost when nobody listens is one
-  # global read per call.
+  # Hooks the originals call, so the cost when nobody listens is one or two
+  # global reads per call.
 
   module DB
-    class << self
-      alias_method :rusp_execute_uninstrumented, :execute
-    end
-
-    def self.execute(sql, binds = [])
-      return rusp_execute_uninstrumented(sql, binds) unless $rusp_sql_events && !$rusp_instrumenting
-      t0 = Time.now.to_f
-      rows = rusp_execute_uninstrumented(sql, binds)
-      ev = Event.new("sql.query", { "sql" => sql.to_s })
-      ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
-      ev.payload["duration_ms"] = ev.duration_ms
-      # A subscriber that queries (or enqueues) must not re-enter here.
-      $rusp_instrumenting = true
-      EVENTS.publish_safely(ev)
-      $rusp_instrumenting = false
-      rows
-    end
-
-    # The ORM's reads (DB.query, DB.value) report here when watched.
-    def self.sql_done(sql, t0)
+    # A statement has run (DB.execute, and the ORM's reads when watched):
+    # a sql.query event when something listens. A subscriber that queries
+    # (or enqueues) does not re-enter here.
+    def self.events_sql(sql, t0)
       return nil if $rusp_instrumenting || !$rusp_sql_events
       ev = Event.new("sql.query", { "sql" => sql.to_s })
       ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
@@ -274,19 +258,15 @@ module Rusp
   end
 
   class App
-    alias rusp_call_uninstrumented call
-
-    #: (Rusp::Request) -> Rusp::Response
-    def call(request)
-      return rusp_call_uninstrumented(request) unless $rusp_request_watched
-      t0 = Time.now.to_f
-      response = rusp_call_uninstrumented(request)
+    # A request has been answered (App#call, when $rusp_request_watched).
+    #: (Rusp::Request, Rusp::Response, Float) -> void
+    def events_request(request, response, t0)
       ev = Event.new("http.request", { "method" => request.request_method, "path" => request.path,
                                        "status" => response.status })
       ev.duration_ms = ((Time.now.to_f - t0) * 1000.0).round(3)
       ev.payload["duration_ms"] = ev.duration_ms
       EVENTS.publish_safely(ev)
-      response
+      nil
     end
   end
 

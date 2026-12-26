@@ -355,7 +355,7 @@ module Rusp
     end
 
     #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
-    def rusp_process(request, route_params, route)
+    def rusp_process_core(request, route_params, route)
       @request = request
       @params = nil
       @rusp_route_params = route_params
@@ -399,9 +399,13 @@ module Rusp
       @response
     end
 
-    # Rusp::Streaming wraps rusp_process in a fiber and calls the original
-    # under this name.
-    alias rusp_process_core rusp_process
+    # Rusp::Streaming redefines rusp_process (a fiber around the action) and
+    # calls rusp_process_core itself: a redefinition, not an alias chain (an
+    # alias reads the order the files load in; see DB.sql_ran).
+    #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
+    def rusp_process(request, route_params, route)
+      rusp_process_core(request, route_params, route)
+    end
 
     # Authentication, CSRF, rate limits, callbacks, the action, and the
     # implicit render.
