@@ -643,6 +643,9 @@ module Rusp
          and colon), the column (from o) in three digits, and t:
            p  the cell as it is (an integer, text or null)
            b  a boolean (an integer: 0 false, else true; or null)
+           t  a datetime: text "YYYY-MM-DD HH:MM:SS[.ffffff]" as ISO 8601
+              with milliseconds ("YYYY-MM-DDTHH:MM:SS.mmmZ"); other text
+              as it is; null
            o  an included record: the key, then "null" when the column (its
               id) is NULL -- everything up to the matching 'e' is skipped --
               else "{"
@@ -657,6 +660,14 @@ module Rusp
       extern char *rusp_out_need(void *h, char *w, long more);
       extern void rusp_out_done(void *h, char *end);
       extern char *rusp_out_json(void *h, char *w, const char *src, long n);
+      /* "YYYY-MM-DD HH:MM:SS" with an optional ".digits" and nothing else. */
+      static int rusp_sq_db_time(const unsigned char *p, long n) {
+        if (n < 19 || p[4] != '-' || p[7] != '-' || p[13] != ':' || p[16] != ':' || (p[10] != ' ' && p[10] != 'T')) return 0;
+        if (n == 19) return 1;
+        if (p[19] != '.' || n == 20) return 0;
+        for (long i = 20; i < n; i++) if (p[i] < '0' || p[i] > '9') return 0;
+        return 1;
+      }
       static char *rusp_sq_raw_at(void *h, char *w, const char *src, long n) {
         if (!(w = rusp_out_need(h, w, n))) return NULL;
         memcpy(w, src, (size_t)n);
@@ -711,6 +722,27 @@ module Rusp
                 if (!(w = rusp_out_json(h, w, p ? (const char *)p : "", len))) return -1;
               } else {
                 return -1; /* a FLOAT or BLOB, a boolean that is not an integer */
+              }
+              break;
+            case 't':
+              if (ty == 5) {
+                if (!(w = rusp_sq_raw_at(h, w, "null", 4))) return -1;
+              } else if (ty == 3) {
+                const unsigned char *p = sqlite3_column_text(s, col);
+                long len = p ? rusp_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
+                if (p && rusp_sq_db_time(p, len)) {
+                  if (!(w = rusp_out_need(h, w, 26))) return -1;
+                  *w++ = '"';
+                  memcpy(w, p, 10); w += 10;
+                  *w++ = 'T';
+                  memcpy(w, p + 11, 8); w += 8;
+                  *w++ = '.';
+                  for (long k = 20; k < 23; k++) *w++ = k < len ? (char)p[k] : '0';
+                  *w++ = 'Z';
+                  *w++ = '"';
+                } else if (!(w = rusp_out_json(h, w, p ? (const char *)p : "", len))) return -1;
+              } else {
+                return -1; /* (an integer or a float in a datetime column: the generic path) */
               }
               break;
             case 'o':

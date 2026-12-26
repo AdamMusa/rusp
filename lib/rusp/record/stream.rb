@@ -321,7 +321,7 @@ module Rusp
       i = 0
       while i < plan.slots.size
         return false if plan.enum_at[i]
-        return false unless StreamJson.entry(d, plan.cell_keys[i], base + i, plan.plain_at[i] ? "p" : "b")
+        return false unless StreamJson.entry(d, plan.cell_keys[i], base + i, JsonPlan.cell_kind(plan.plain_at[i], plan.time_at[i]))
         i += 1
       end
       true
@@ -454,9 +454,13 @@ module Rusp
           s = slots[i]
           out << ckeys[i]
           v = st.value(o + i)
-          v = Record.truthy?(v) if !v.nil? && plan.info.bool_at?(s)
-          v = plan.enums[i].label_for(v) if plan.enum_at[i]
-          Rusp.json_value_into(out, v)
+          if plan.time_at[i]
+            Record.json_time_into(out, v)
+          else
+            v = Record.truthy?(v) if !v.nil? && plan.info.bool_at?(s)
+            v = plan.enums[i].label_for(v) if plan.enum_at[i]
+            Rusp.json_value_into(out, v)
+          end
         end
         i += 1
       end

@@ -104,6 +104,16 @@
 # their heartbeats into it) and in tmp/supervisor.txt (RUSP_SUPERVISOR_FILE;
 # "" = none) for `bin/<app> supervisor`. Nothing here runs per request: a
 # worker reads the mapping only when /up or the dashboard is asked for.
+# `rusp build` passes -D RUSP_SUPERVISION_TREE=false to an app that never
+# declares anything of the tree (Rusp.supervise, supervision_group,
+# boot_step, unique_task, Rusp.supervisor): the app's children, nested and
+# dynamic groups, boot steps and unique tasks (supervision_tree.rb) are
+# folded away, and the tree is its fixed groups -- system (the database
+# step, the checkpointer), jobs and web -- with every default: let it
+# crash, restart intensity, stall kills, the error budget, the memory cap,
+# the dashboard page and `bin/<app> supervisor`.
+RUSP_SUPERVISION_TREE = true unless defined?(RUSP_SUPERVISION_TREE)
+
 $rusp_sv_base = 0 # the shared mapping (0: no supervisor)
 $rusp_sv_beat = -1 # this process's heartbeat slot (app children)
 $rusp_sv_seq = 0 # declaration order of children, steps and nested groups
@@ -120,6 +130,10 @@ module Rusp
       #include <sys/types.h>
       #include <unistd.h>
       #include <poll.h>
+      #include <stdarg.h>
+      #include <stdlib.h>
+      #include <sys/wait.h>
+      #include <sys/stat.h>
       #include <stdio.h>
       #include <sched.h>
 
@@ -275,6 +289,39 @@ module Rusp
         if (fd >= 0) { sa.sa_handler = sv_on_chld; sa.sa_flags = SA_RESTART | SA_NOCLDSTOP; }
         else sa.sa_handler = SIG_DFL;
         return sigaction(SIGCHLD, &sa, NULL) == 0 ? 1 : 0;
+      }
+
+      /* A process's CPU time (user + system) in ms; -1 if unknown. The
+         stall check reads it to tell a loop that spins from one that is
+         starved of CPU. */
+      #if defined(__APPLE__)
+      #include <libproc.h>
+      #include <mach/mach_time.h>
+      #endif
+      long rusp_sv_cpu_ms(long pid) {
+      #if defined(__APPLE__)
+        struct rusage_info_v2 ri;
+        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V2, (rusage_info_t *)&ri) != 0) return -1;
+        static mach_timebase_info_data_t tb;
+        if (tb.denom == 0) mach_timebase_info(&tb);
+        uint64_t t = ri.ri_user_time + ri.ri_system_time; /* mach time units */
+        return (long)(t * tb.numer / tb.denom / 1000000ULL);
+      #else
+        char path[64], buf[1024];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        FILE *f = fopen(path, "r");
+        if (!f) return -1;
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char *p = strrchr(buf, ')'); /* after the command name */
+        if (!p) return -1;
+        unsigned long ut = 0, st = 0;
+        /* state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime */
+        if (sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) != 2) return -1;
+        long hz = sysconf(_SC_CLK_TCK);
+        return hz > 0 ? (long)((ut + st) * 1000 / (unsigned long)hz) : -1;
+      #endif
       }
 
       long rusp_sv_wbeat_at(long base, long slot) {
@@ -508,6 +555,269 @@ module Rusp
         if (got > 0) { char buf[64]; while (read((int)fd, buf, sizeof buf) > 0) {} }
         return got > 0 ? 1 : 0;
       }
+
+      /* ---- the master's reap, in integers (no Process::Status) ---- */
+      static int sv_wst;
+      /* A child that exited: its pid (0: none yet, -1: no child left). */
+      long rusp_sv_reap(void) {
+        int st = 0;
+        pid_t p = waitpid(-1, &st, WNOHANG);
+        if (p > 0) { sv_wst = st; return (long)p; }
+        return p == 0 ? 0 : -1;
+      }
+      long rusp_sv_wsig(void) { return WIFSIGNALED(sv_wst) ? WTERMSIG(sv_wst) : 0; }
+      long rusp_sv_wcode(void) { return WIFEXITED(sv_wst) ? WEXITSTATUS(sv_wst) : -1; }
+
+      /* ---- the published state, built here (the text /up, the dashboard
+         and `bin/<app> supervisor` read) ---- */
+      static const char *SV_STRAT[] = { "one_for_one", "rest_for_one", "one_for_all" };
+      static const char *SV_POLICY[] = { "permanent", "transient", "temporary" };
+      static const char *SV_KIND[] = { "worker", "jobs", "service", "task", "process", "group", "step", "dynamic" };
+      static const char *SV_STATE[] = { "running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped", "done", "failed" };
+      static char sv_pub[SV_TEXT + 1];
+      static size_t sv_pub_len;
+      static const char *sv_name(const char **t, long n, long i) { return i >= 0 && i < n ? t[i] : "?"; }
+      static void sv_put(const char *fmt, ...) {
+        if (sv_pub_len >= SV_TEXT) return;
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(sv_pub + sv_pub_len, SV_TEXT - sv_pub_len, fmt, ap);
+        va_end(ap);
+        if (n > 0) sv_pub_len += (size_t)n < SV_TEXT - sv_pub_len ? (size_t)n : SV_TEXT - sv_pub_len;
+      }
+      /* free text into a field: tabs and newlines become spaces */
+      static void sv_put_field(const char *s) {
+        sv_put("\\t");
+        for (; *s && sv_pub_len < SV_TEXT; s++) sv_pub[sv_pub_len++] = (*s == '\\t' || *s == '\\n' || *s == '\\r') ? ' ' : *s;
+        sv_pub[sv_pub_len] = 0;
+      }
+      long rusp_sv_out_master(long pid, long port, long started, long wall) {
+        sv_pub_len = 0; sv_pub[0] = 0;
+        sv_put("M\\t%ld\\t%ld\\t%ld\\t%ld\\n", pid, port, started, wall);
+        return 0;
+      }
+      long rusp_sv_out_group(const char *name, long strategy, long maxr, long within, long cooldown, long failed, long recent,
+                             long retry_wall, const char *reason, const char *parent, long depth) {
+        sv_put("G\\t%s\\t%s\\t%ld\\t%ld\\t%ld\\t%s\\t%ld\\t%ld", name, sv_name(SV_STRAT, 3, strategy), maxr, within, cooldown,
+               failed ? "failed" : "running", recent, retry_wall);
+        sv_put_field(reason);
+        sv_put("\\t%s\\t%ld\\n", parent, depth);
+        return 0;
+      }
+      long rusp_sv_out_child(const char *group, const char *id, long kind, long policy, long shutdown_ms, long state, long pid,
+                             long started, long restarts, const char *reason, long exited, long hb_ms, long beat_wall, long depth) {
+        sv_put("C\\t%s\\t%s\\t%s\\t%s\\t%ld\\t%s\\t%ld\\t%ld\\t%ld", group, id, sv_name(SV_KIND, 8, kind), sv_name(SV_POLICY, 3, policy),
+               shutdown_ms, sv_name(SV_STATE, 10, state), pid, started, restarts);
+        sv_put_field(reason);
+        sv_put("\\t%ld\\t%ld\\t%ld\\t%ld\\n", exited, hb_ms, beat_wall, depth);
+        return 0;
+      }
+      long rusp_sv_out_event(long wall, const char *child, const char *what, const char *reason, long ms) {
+        sv_put("E\\t%ld", wall);
+        sv_put_field(child);
+        sv_put_field(what);
+        sv_put_field(reason);
+        sv_put("\\t%ld\\n", ms);
+        return 0;
+      }
+      /* Into the shared mapping, and into the state file when `path` is
+         not empty (written beside it, then renamed): -1 if the file could
+         not be written. */
+      long rusp_sv_out_publish(long base, const char *reason, long failed, const char *path) {
+        rusp_sv_publish(base, sv_pub, (long)sv_pub_len, reason, (long)strlen(reason), failed);
+        if (!path[0]) return 0;
+        char tmp[1100];
+        snprintf(tmp, sizeof tmp, "%s.%ld", path, (long)getpid());
+        FILE *f = fopen(tmp, "w");
+        if (!f) {
+          /* the directory may not exist yet (tmp/) */
+          char dir[1100];
+          snprintf(dir, sizeof dir, "%s", path);
+          char *slash = strrchr(dir, '/');
+          if (slash && slash != dir) { *slash = 0; mkdir(dir, 0755); f = fopen(tmp, "w"); }
+          if (!f) return -1;
+        }
+        size_t w = fwrite(sv_pub, 1, sv_pub_len, f);
+        if (fclose(f) != 0 || w != sv_pub_len) { unlink(tmp); return -1; }
+        return rename(tmp, path) == 0 ? 0 : -1;
+      }
+
+      /* ---- `bin/<app> supervisor`: the published text as a table ---- */
+      static char sv_rend[SV_TEXT * 2 + 1];
+      static size_t sv_rend_len;
+      static void sv_r(const char *fmt, ...) {
+        if (sv_rend_len >= sizeof sv_rend - 1) return;
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(sv_rend + sv_rend_len, sizeof sv_rend - sv_rend_len, fmt, ap);
+        va_end(ap);
+        if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > sizeof sv_rend - 1) sv_rend_len = sizeof sv_rend - 1; }
+      }
+      static void sv_span(char *out, size_t cap, long ms) {
+        long s = ms / 1000;
+        if (s < 0) s = 0;
+        if (s >= 86400) snprintf(out, cap, "%ldd %ldh", s / 86400, (s % 86400) / 3600);
+        else if (s >= 3600) snprintf(out, cap, "%ldh %02ldm", s / 3600, (s % 3600) / 60);
+        else if (s >= 60) snprintf(out, cap, "%ldm %02lds", s / 60, s % 60);
+        else snprintf(out, cap, "%lds", s);
+      }
+      #define SV_MAXF 16
+      static int sv_split(char *line, char **f) {
+        int n = 0;
+        f[n++] = line;
+        for (char *p = line; *p && n < SV_MAXF; p++) if (*p == '\\t') { *p = 0; f[n++] = p + 1; }
+        return n;
+      }
+      static const char *sv_f(char **f, int n, int i) { return i < n ? f[i] : ""; }
+      /* The master's pid in the published text (0: none). */
+      long rusp_sv_text_master(const char *text) {
+        return strncmp(text, "M\\t", 2) == 0 ? strtol(text + 2, NULL, 10) : 0;
+      }
+      /* Groups failed in the published text. */
+      long rusp_sv_text_failed(const char *text) {
+        long n = 0;
+        for (const char *p = text; (p = strstr(p, "\\tfailed\\t")) != NULL; p++) {
+          const char *l = p;
+          while (l > text && l[-1] != '\\n') l--;
+          if (l[0] == 'G') n++;
+        }
+        return n;
+      }
+      #define SV_COLS 10
+      typedef struct { char c[SV_COLS][300]; int group; } sv_row;
+      const char *rusp_sv_render(const char *text, long now) {
+        static sv_row rows[600];
+        int nr = 0;
+        sv_rend_len = 0; sv_rend[0] = 0;
+        size_t tl = strlen(text);
+        char *copy = (char *)malloc(tl + 1);
+        if (!copy) return sv_rend;
+        memcpy(copy, text, tl + 1);
+        static const char *hdr[SV_COLS] = { "CHILD", "KIND", "STATE", "PID", "UPTIME", "RESTARTS", "POLICY", "SHUTDOWN", "HEARTBEAT", "LAST EXIT" };
+        for (int i = 0; i < SV_COLS; i++) snprintf(rows[0].c[i], 300, "%s", hdr[i]);
+        rows[0].group = 0;
+        nr = 1;
+        char *evs[64]; int ne = 0;
+        char *save = NULL;
+        char tbuf[64], hb[200], up[64];
+        for (char *line = strtok_r(copy, "\\n", &save); line; line = strtok_r(NULL, "\\n", &save)) {
+          char *f[SV_MAXF];
+          if (line[0] == 'E') { if (ne < 64) evs[ne++] = line; continue; }
+          int n = sv_split(line, f);
+          if (f[0][0] == 'M') {
+            sv_span(tbuf, sizeof tbuf, now - strtol(sv_f(f, n, 3), NULL, 10));
+            sv_r("Supervision tree: master pid %s, port %s, up %s\\n", sv_f(f, n, 1), sv_f(f, n, 2), tbuf);
+          } else if (f[0][0] == 'G' && nr < 600) {
+            int failed = strcmp(sv_f(f, n, 6), "failed") == 0;
+            int depth = atoi(sv_f(f, n, 11));
+            char retry[120] = "";
+            long rw = strtol(sv_f(f, n, 8), NULL, 10);
+            if (failed) { sv_span(tbuf, sizeof tbuf, rw > 0 ? rw - now : 0); snprintf(retry, sizeof retry, " (retry in %s)", rw > 0 ? tbuf : ""); }
+            const char *reason = sv_f(f, n, 9);
+            snprintf(rows[nr].c[0], 300, "%*s%s (%s; %s in %ss, cool-down %ss): %s%s; restarts in window: %s%s%s", depth * 2, "",
+                     sv_f(f, n, 1), sv_f(f, n, 2), sv_f(f, n, 3), sv_f(f, n, 4), sv_f(f, n, 5), failed ? "FAILED" : "running", retry,
+                     sv_f(f, n, 7), reason[0] ? "; " : "", reason);
+            rows[nr++].group = 1;
+          } else if (f[0][0] == 'C' && nr < 600) {
+            sv_row *r = &rows[nr++];
+            r->group = 0;
+            const char *st = sv_f(f, n, 6);
+            long pid = strtol(sv_f(f, n, 7), NULL, 10), started = strtol(sv_f(f, n, 8), NULL, 10);
+            long exited = strtol(sv_f(f, n, 11), NULL, 10), hb_ms = strtol(sv_f(f, n, 12), NULL, 10), beat = strtol(sv_f(f, n, 13), NULL, 10);
+            int depth = atoi(sv_f(f, n, 14));
+            snprintf(r->c[0], 300, "%*s%s", (depth + 1) * 2, "", sv_f(f, n, 2));
+            snprintf(r->c[1], 300, "%s", sv_f(f, n, 3));
+            snprintf(r->c[2], 300, "%s", st);
+            if (pid > 0) snprintf(r->c[3], 300, "%ld", pid); else snprintf(r->c[3], 300, "-");
+            if ((strcmp(st, "running") == 0 || strcmp(st, "stopping") == 0) && started > 0) { sv_span(up, sizeof up, now - started); snprintf(r->c[4], 300, "%s", up); }
+            else snprintf(r->c[4], 300, "-");
+            snprintf(r->c[5], 300, "%s", sv_f(f, n, 9));
+            snprintf(r->c[6], 300, "%s", sv_f(f, n, 4));
+            snprintf(r->c[7], 300, "%lds", strtol(sv_f(f, n, 5), NULL, 10) / 1000);
+            if (hb_ms <= 0) snprintf(hb, sizeof hb, "-");
+            else {
+              char to[64]; sv_span(to, sizeof to, hb_ms);
+              if (beat > 0) { sv_span(tbuf, sizeof tbuf, now - beat); snprintf(hb, sizeof hb, "%s ago (timeout %s)", tbuf, to); }
+              else snprintf(hb, sizeof hb, "none yet (timeout %s)", to);
+            }
+            snprintf(r->c[8], 300, "%s", hb);
+            const char *last = sv_f(f, n, 10);
+            if (!last[0]) snprintf(r->c[9], 300, "-");
+            else if (exited > 0) { sv_span(tbuf, sizeof tbuf, now - exited); snprintf(r->c[9], 300, "%s, %s ago", last, tbuf); }
+            else snprintf(r->c[9], 300, "%s", last);
+          }
+        }
+        int w[SV_COLS] = {0};
+        for (int i = 0; i < nr; i++) if (!rows[i].group) for (int c = 0; c < SV_COLS; c++) { int l = (int)strlen(rows[i].c[c]); if (l > w[c]) w[c] = l; }
+        for (int i = 0; i < nr; i++) {
+          if (rows[i].group) { sv_r("%s\\n", rows[i].c[0]); continue; }
+          size_t start = sv_rend_len;
+          for (int c = 0; c < SV_COLS; c++) {
+            if (c == SV_COLS - 1) sv_r("%s", rows[i].c[c]);
+            else sv_r("%-*s", w[c] + 2, rows[i].c[c]);
+          }
+          while (sv_rend_len > start && sv_rend[sv_rend_len - 1] == ' ') sv_rend_len--;
+          sv_rend[sv_rend_len] = 0;
+          sv_r("\\n");
+        }
+        if (ne > 0) {
+          sv_r("Replacements, newest first (time, child, what, reason, exit to accepting):\\n");
+          for (int i = ne - 1, k = 0; i >= 0 && k < 20; i--, k++) {
+            char *f[SV_MAXF];
+            int n = sv_split(evs[i], f);
+            time_t t = (time_t)(strtol(sv_f(f, n, 1), NULL, 10) / 1000);
+            struct tm tmv; localtime_r(&t, &tmv);
+            strftime(tbuf, sizeof tbuf, "%Y-%m-%d %H:%M:%S", &tmv);
+            long ms = strtol(sv_f(f, n, 5), NULL, 10);
+            char lat[40]; if (ms >= 0) snprintf(lat, sizeof lat, "%ld ms", ms); else snprintf(lat, sizeof lat, "-");
+            sv_r("  %s  %s  %s  %s  %s\\n", tbuf, sv_f(f, n, 2), sv_f(f, n, 3), sv_f(f, n, 4), lat);
+          }
+        }
+        free(copy);
+        return sv_rend;
+      }
+
+      /* The tree's log lines and reasons, formatted here: in the
+         generated code an interpolated String costs a few KB a site, a
+         call into this one switch a few hundred bytes. */
+      static char sv_msg[2048];
+      const char *rusp_sv_msg(long id, const char *a, const char *b, const char *c, long x, long y, long z) {
+        sv_msg[0] = 0;
+        switch (id) {
+          case 1: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) retired (%s); replacing it", a, x, b); break;
+          case 2: snprintf(sv_msg, sizeof sv_msg, "pid %ld retired", x); break;
+          case 3: snprintf(sv_msg, sizeof sv_msg, "done in %ld ms", x); break;
+          case 4: snprintf(sv_msg, sizeof sv_msg, "%s after %ld ms", a, x); break;
+          case 5: snprintf(sv_msg, sizeof sv_msg, "boot step %s failed (%s)", a, b); break;
+          case 6: snprintf(sv_msg, sizeof sv_msg, "boot step %s: done in %ld ms", a, x); break;
+          case 7: snprintf(sv_msg, sizeof sv_msg, "cannot listen on %s:%ld", a, x); break;
+          case 8: snprintf(sv_msg, sizeof sv_msg, "%s; not starting", a); break;
+          case 9: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stopped (%s)", a, x, b); break;
+          case 10: snprintf(sv_msg, sizeof sv_msg, "stalled: %ld ms of CPU without a loop pass, killed (%s)", x, a); break;
+          case 11: snprintf(sv_msg, sizeof sv_msg, "no heartbeat for %lds, %s", x, a); break;
+          case 12: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); not restarted (%s)", a, x, b, c); break;
+          case 13: snprintf(sv_msg, sizeof sv_msg, "pid %ld: %s", x, a); break;
+          case 14: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); held until group %s is retried", a, x, b, c); break;
+          case 15: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s)", a, x, b); break;
+          case 16: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); restarting in %ldms", a, x, b, y); break;
+          case 17: snprintf(sv_msg, sizeof sv_msg, "%ld restarts within %lds (limit %ld); last: %s", x, y, z, a); break;
+          case 18: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s FAILED: %s. Its stopped children stay down for %lds, then the group is retried; the health check answers 503 meanwhile", a, b, x); break;
+          case 19: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s: cool-down over; restarting %ld held child(ren)", a, x); break;
+          case 20: snprintf(sv_msg, sizeof sv_msg, "%s replaced in %ld ms (exit to accepting)", a, x); break;
+          case 21: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stalled: %ld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%ld); killed, a fresh worker replaces it", a, x, y, z); break;
+          case 22: snprintf(sv_msg, sizeof sv_msg, "stalled %lds", x); break;
+          case 23: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) did not stop within %ldms; killed", a, x, y); break;
+          case 24: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld): no heartbeat for %lds (timeout %lds); restarting it", a, x, y, z); break;
+          case 25: snprintf(sv_msg, sizeof sv_msg, "shutdown: stopping group %s", a); break;
+          case 26: snprintf(sv_msg, sizeof sv_msg, "group %s failed: %s", a, b); break;
+          case 27: snprintf(sv_msg, sizeof sv_msg, "supervision: cannot write %s; `supervisor` will not see this server", a); break;
+          case 28: snprintf(sv_msg, sizeof sv_msg, "%s booted (pid %ld)", a, x); break;
+          case 29: snprintf(sv_msg, sizeof sv_msg, "signal %ld", x); break;
+          case 30: snprintf(sv_msg, sizeof sv_msg, "crashed: an error escaped its event loop, status %ld", x); break;
+          case 31: snprintf(sv_msg, sizeof sv_msg, "status %ld", x); break;
+          default: break;
+        }
+        (void)a; (void)b; (void)c; (void)x; (void)y; (void)z;
+        return sv_msg;
+      }
     C
     ffi_func :rusp_sv_create, [], :long
     ffi_func :rusp_sv_beat, [:long, :long], :long
@@ -521,6 +831,7 @@ module Rusp
     ffi_func :rusp_sv_beats_max, [], :long
     ffi_func :rusp_sv_wbeat, [:long, :long, :long], :long
     ffi_func :rusp_sv_wbeat_at, [:long, :long], :long
+    ffi_func :rusp_sv_cpu_ms, [:long], :long
     ffi_func :rusp_sv_sigchld, [:long], :long
     ffi_func :rusp_sv_req_submit, [:long, :long, :str, :str, :str, :long], :long
     ffi_func :rusp_sv_req_state, [:long, :long], :long
@@ -543,223 +854,24 @@ module Rusp
     ffi_func :rusp_sv_task_poll, [:long, :long, :long], :long
     ffi_func :rusp_sv_task_release_pid, [:long, :long], :long
     ffi_func :rusp_sv_tasks_text, [:long], :str
+    ffi_func :rusp_sv_reap, [], :long
+    ffi_func :rusp_sv_wsig, [], :long
+    ffi_func :rusp_sv_wcode, [], :long
+    ffi_func :rusp_sv_out_master, [:long, :long, :long, :long], :long
+    ffi_func :rusp_sv_out_group, [:str, :long, :long, :long, :long, :long, :long, :long, :str, :str, :long], :long
+    ffi_func :rusp_sv_out_child, [:str, :str, :long, :long, :long, :long, :long, :long, :long, :str, :long, :long, :long, :long], :long
+    ffi_func :rusp_sv_out_event, [:long, :str, :str, :str, :long], :long
+    ffi_func :rusp_sv_out_publish, [:long, :str, :long, :str], :long
+    ffi_func :rusp_sv_text_master, [:str], :long
+    ffi_func :rusp_sv_text_failed, [:str], :long
+    ffi_func :rusp_sv_render, [:str, :long], :str
+    ffi_func :rusp_sv_msg, [:long, :str, :str, :str, :long, :long, :long], :str
   end
 
   $rusp_sv_wake = -1 # the write end of the master's wake pipe
 
-  # A child declared with Rusp.supervise.
-  class SupervisedSpec
-    attr_reader :name #: String
-    attr_reader :restart #: Integer
-    attr_reader :shutdown_ms #: Integer
-    attr_reader :group_name #: String
-    attr_reader :heartbeat_ms #: Integer
-    attr_reader :body
-    attr_reader :seq #: Integer
-    attr_reader :is_step #: bool
-    attr_reader :step_timeout_ms #: Integer
-    attr_reader :ready_ms #: Integer
-
-    def initialize(name, restart, shutdown_ms, group, heartbeat_ms, block, step, timeout_ms, ready_ms)
-      @name = name
-      @restart = restart
-      @shutdown_ms = shutdown_ms
-      @group_name = group
-      @heartbeat_ms = heartbeat_ms
-      @body = block
-      @is_step = step
-      @step_timeout_ms = timeout_ms
-      @ready_ms = ready_ms
-      $rusp_sv_seq += 1
-      @seq = $rusp_sv_seq
-    end
-  end
-
-  # A group's settings from Rusp.supervision_group (-1: the default).
-  class GroupSettings
-    attr_reader :name #: String
-    attr_reader :strategy #: Integer
-    attr_reader :max_restarts #: Integer
-    attr_reader :within_ms #: Integer
-    attr_reader :cooldown_ms #: Integer
-    attr_reader :parent #: String
-    attr_reader :seq #: Integer
-
-    #: (String, Integer, Integer, Integer, Integer, String) -> void
-    def initialize(name, strategy, max_restarts, within_ms, cooldown_ms, parent)
-      @name = name
-      @strategy = strategy
-      @max_restarts = max_restarts
-      @within_ms = within_ms
-      @cooldown_ms = cooldown_ms
-      @parent = parent
-      $rusp_sv_seq += 1
-      @seq = $rusp_sv_seq
-    end
-  end
-
-  # A dynamic group's template (Rusp.supervision_group dynamic: true).
-  class DynamicTemplate
-    attr_reader :name #: String
-    attr_reader :max_children #: Integer
-    attr_reader :restart #: Integer
-    attr_reader :shutdown_ms #: Integer
-    attr_reader :heartbeat_ms #: Integer
-    attr_reader :body
-
-    def initialize(name, max_children, restart, shutdown_ms, heartbeat_ms, block)
-      @name = name
-      @max_children = max_children
-      @restart = restart
-      @shutdown_ms = shutdown_ms
-      @heartbeat_ms = heartbeat_ms
-      @body = block
-    end
-  end
-
+  # Raised by Rusp.supervisor and the tree's declarations.
   class SupervisionError < Error; end
-
-  # What Rusp.supervisor.start_child answers.
-  class ChildRef
-    attr_reader :group_name #: String
-    attr_reader :name #: String
-    attr_reader :os_pid #: Integer
-    attr_reader :created #: bool
-
-    #: (String, String, Integer, bool) -> void
-    def initialize(group, id, pid, created)
-      @group_name = group
-      @name = id
-      @os_pid = pid
-      @created = created
-    end
-  end
-
-  SUPERVISED = []
-  GROUP_SETTINGS = []
-  DYNAMIC_GROUPS = []
-
-  # An app child: a long-running block in its own process under the
-  # master (see the top of this file).
-  #   restart:   :permanent (default), :transient or :temporary
-  #   shutdown:  seconds between SIGTERM and SIGKILL (default 10)
-  #   group:     its group (default :services)
-  #   heartbeat: seconds without child.alive! before it is restarted (0: off)
-  #   ready:     at boot, wait up to this many seconds for child.ready!
-  #              before starting what follows it (the workers among them);
-  #              not ready in time, the startup stops (0: do not wait)
-  def self.supervise(name, restart: :permanent, shutdown: 10, group: :services, heartbeat: 0, ready: 0, &block)
-    n = Supervision.entry_name(name.to_s, "Rusp.supervise", block.nil?)
-    g = group.to_s
-    raise Error, "Rusp.supervise #{n}: group web holds the workers" if g == "web"
-    DYNAMIC_GROUPS.each { |d| raise Error, "Rusp.supervise #{n}: #{g} is a dynamic group (Rusp.supervisor.start_child)" if d.name == g }
-    SUPERVISED << SupervisedSpec.new(n, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i, g,
-                                     (heartbeat.to_f * 1000).to_i, block, false, 0, (ready.to_f * 1000).to_i)
-    nil
-  end
-
-  # A boot step: runs once, at its place in the tree, while the server
-  # starts (default: in the system group, after the database step), in a
-  # process of its own forked from the master. What follows it in the tree
-  # starts only once it has finished; an exception (or `timeout:` seconds
-  # passing, 0: none) stops the startup with exit status 1, before any
-  # worker accepts a connection. It prepares what outlives its process: the
-  # database, files, a cache store, a remote service.
-  #   Rusp.boot_step :warm_cache, group: :services do |step|
-  #     Product.featured.each { |p| Rusp.cache.write("product/#{p.id}", p.to_json) }
-  #   end
-  def self.boot_step(name, group: :system, timeout: 0, &block)
-    n = Supervision.entry_name(name.to_s, "Rusp.boot_step", block.nil?)
-    g = group.to_s
-    raise Error, "Rusp.boot_step #{n}: the web group holds only the workers" if g == "web"
-    SUPERVISED << SupervisedSpec.new(n, Supervision::TEMPORARY, 0, g, 0, block, true, (timeout.to_f * 1000).to_i, 0)
-    nil
-  end
-
-  # A group's restart strategy and intensity (for the app's groups and the
-  # built-in system and jobs groups; web is always one_for_one). parent:
-  # nests it inside another group, at this declaration's place among that
-  # group's children.
-  #
-  # dynamic: true makes it a dynamic group, whose block is the template of
-  # the children app code starts by id (Rusp.supervisor.start_child), at
-  # most max_children at once; restart:, shutdown: and heartbeat: are
-  # their defaults. A dynamic group is one_for_one.
-  def self.supervision_group(name, strategy: :one_for_one, max_restarts: -1, within: -1, cooldown: -1, parent: "",
-                             dynamic: false, max_children: 100, restart: :transient, shutdown: 10, heartbeat: 0, &block)
-    n = name.to_s
-    if dynamic
-      raise Error, "Rusp.supervision_group #{n}: a dynamic group needs a block (its children's code)" if block.nil?
-      raise Error, "Rusp.supervision_group #{n}: a dynamic group is one_for_one" if strategy.to_s != "one_for_one"
-      raise Error, "Rusp.supervision_group #{n}: the built-in groups are not dynamic" if Supervision::BUILT_IN.include?(n)
-      DYNAMIC_GROUPS.each { |d| raise Error, "Rusp.supervision_group #{n}: declared dynamic twice" if d.name == n }
-      SUPERVISED.each { |sp| raise Error, "Rusp.supervision_group #{n}: a dynamic group holds only its dynamic children (#{sp.name})" if sp.group_name == n }
-      DYNAMIC_GROUPS << DynamicTemplate.new(n, max_children.to_i, Supervision.policy(restart.to_s, n), (shutdown.to_f * 1000).to_i,
-                                            (heartbeat.to_f * 1000).to_i, block)
-    end
-    pa = parent.to_s
-    st = Supervision.strategy(strategy.to_s, n)
-    raise Error, "Rusp.supervision_group web: the workers' group is always one_for_one" if n == "web" && st != Supervision::ONE_FOR_ONE
-    raise Error, "Rusp.supervision_group #{n}: the built-in groups (system, jobs, web) are not nested" if !pa.empty? && Supervision::BUILT_IN.include?(n)
-    raise Error, "Rusp.supervision_group #{n}: a group cannot be its own parent" if pa == n
-    w = within.to_f < 0 ? -1 : (within.to_f * 1000).to_i
-    c = cooldown.to_f < 0 ? -1 : (cooldown.to_f * 1000).to_i
-    GROUP_SETTINGS << GroupSettings.new(n, st, max_restarts.to_i, w, c, pa)
-    nil
-  end
-
-  # What an app child's block is given.
-  class SupervisedChild
-    attr_reader :name #: String
-    attr_reader :restarts #: Integer
-    attr_reader :group_name #: String
-    attr_reader :arg #: String
-
-    #: (String, Integer, Integer, String, String) -> void
-    def initialize(name, beat, restarts, group, arg)
-      @name = name
-      @beat = beat
-      @restarts = restarts
-      @group_name = group
-      @arg = arg
-    end
-
-    # The server is stopping (SIGTERM from the master, a reload, a
-    # shutdown): finish the current unit of work and return.
-    def stopping?
-      Rusp.stopping?
-    end
-
-    # Ready (Rusp.supervise ready:): what follows this child in the tree
-    # starts once it has called this (it is a heartbeat too).
-    def ready!
-      alive!
-    end
-
-    # Heartbeat: with `heartbeat:` set, a child that has not called this
-    # for that long is restarted (stopped, then killed after `shutdown:`).
-    def alive!
-      SupervisionNative.rusp_sv_beat($rusp_sv_base, @beat) if @beat >= 0
-      nil
-    end
-
-    # Sleeps up to `seconds`, waking early when the server stops; true if
-    # it slept the whole time.
-    def sleep_for(seconds)
-      left = (seconds.to_f * 1000).to_i
-      while left > 0
-        return false if Rusp.stopping?
-        step = left > 50 ? 50 : left
-        Memory.rusp_fd_wait(-1, step) # (poll with no descriptor: a sleep a signal ends)
-        left -= step
-      end
-      !Rusp.stopping?
-    end
-
-    def log(msg)
-      Rusp.log("#{@name}: #{msg}")
-    end
-  end
 
   # One child of the tree: its specification and its current state.
   class ChildSpec
@@ -792,6 +904,9 @@ module Rusp
     attr_accessor :owner_group #: String
     attr_accessor :exited_ms #: Integer
     attr_accessor :event_slot #: Integer
+    attr_accessor :stall_mark #: Integer
+    attr_accessor :stall_beat #: Integer
+    attr_accessor :stall_cpu #: Integer
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -824,6 +939,9 @@ module Rusp
       @owner_group = ""
       @exited_ms = 0
       @event_slot = -1 # (its last replacement event, until its successor accepts)
+      @stall_mark = 0 # (a stalled worker: when its CPU time was noted, at which heartbeat, how much)
+      @stall_beat = 0
+      @stall_cpu = 0
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
@@ -941,80 +1059,10 @@ module Rusp
       v.nil? || v.empty? ? default : v.to_i
     end
 
-    #: (String, String, bool) -> String
-    def self.entry_name(n, what, no_block)
-      raise Error, "#{what} needs a block" if no_block
-      raise Error, "#{what} #{n}: a name of letters, digits, _ . -" unless n.match?(/\A[A-Za-z0-9_.\-]+\z/)
-      SUPERVISED.each { |s| raise Error, "#{what} #{n}: the name is taken" if s.name == n }
-      n
-    end
-
-    # Runs a boot step in a process of its own and waits for it: "" when
-    # it finished, else why not.
-    #: (Rusp::SupervisedSpec, Integer, Integer) -> String
-    def self.run_step(sp, lfd, timeout_ms)
-      name = sp.name
-      Rusp.before_fork
-      pid = Process.fork do
-        $rusp_telemetry = false
-        Rusp.install_signal_handlers
-        Native.rusp_close(lfd) if lfd >= 0
-        code = 0
-        begin
-          sp.body.call(SupervisedChild.new(name, -1, 0, sp.group_name, ""))
-        rescue => e
-          Rusp.log_error(e, "boot step #{name}")
-          code = 1
-        end
-        Rusp.child_exiting
-        exit!(code)
-      end
-      t0 = Native.rusp_now_ms
-      while true
-        got, status = Process.wait2(pid, Process::WNOHANG)
-        unless got.nil?
-          return "" if !status.signaled? && status.exitstatus == 0
-          return status.signaled? ? "signal #{status.termsig}" : "status #{status.exitstatus}"
-        end
-        if (timeout_ms > 0 && Native.rusp_now_ms - t0 > timeout_ms) || Rusp.stopping?
-          begin
-            Process.kill("KILL", pid)
-          rescue StandardError
-            nil
-          end
-          Process.wait2(pid)
-          return Rusp.stopping? ? "interrupted (the server is stopping)" : "timed out after #{timeout_ms / 1000}s"
-        end
-        Memory.rusp_fd_wait(-1, 5)
-      end
-      ""
-    end
-
-    # RUSP_WORKERS=0 (no master): the app's boot steps, in order, before serving.
-    def self.run_steps_here
-      SUPERVISED.each do |sp|
-        next unless sp.is_step
-        t0 = Native.rusp_now_ms
-        why = run_step(sp, -1, sp.step_timeout_ms)
-        unless why.empty?
-          Logging.write(Logging::ERROR, "boot step #{sp.name} failed (#{why}); not starting")
-          exit(1)
-        end
-        Rusp.log("boot step #{sp.name}: done in #{Native.rusp_now_ms - t0} ms")
-      end
-    end
-
     #: (String, String) -> Integer
     def self.policy(s, who)
       i = POLICIES.index(s)
       raise Error, "Rusp.supervise #{who}: restart: must be :permanent, :transient or :temporary (not #{s})" if i.nil?
-      i
-    end
-
-    #: (String, String) -> Integer
-    def self.strategy(s, who)
-      i = STRATEGIES.index(s)
-      raise Error, "Rusp.supervision_group #{who}: strategy: must be :one_for_one, :rest_for_one or :one_for_all (not #{s})" if i.nil?
       i
     end
 
@@ -1069,150 +1117,6 @@ module Rusp
       field(r, i).to_i
     end
 
-    # "3d 4h", "2h 05m", "4m 12s", "9s".
-    #: (Integer) -> String
-    def self.span_text(ms)
-      s = ms / 1000
-      s = 0 if s < 0
-      return "#{s / 86_400}d #{(s % 86_400) / 3600}h" if s >= 86_400
-      return "#{s / 3600}h #{format("%02d", (s % 3600) / 60)}m" if s >= 3600
-      return "#{s / 60}m #{format("%02d", s % 60)}s" if s >= 60
-      "#{s}s"
-    end
-
-    # The rows of the tree for display (the dashboard and `bin/<app>
-    # supervisor` show the same): one per group, then its children.
-    #   group row: ["group", name, strategy, status, limit, recent, retry in, reason, depth]
-    #   child row: ["child", id, kind, state, pid, uptime, restarts, policy, shutdown, heartbeat, last exit, depth]
-    #: (Array[Array[String]], Integer) -> Array[Array[String]]
-    def self.rows(recs, now_wall)
-      out = [[""]]
-      out.pop
-      recs.each do |r|
-        case field(r, 0)
-        when "G"
-          failed = field(r, 6) == "failed"
-          retry_at = int(r, 8)
-          out << ["group", field(r, 1), field(r, 2), failed ? "FAILED" : "running",
-                  "#{field(r, 3)} in #{field(r, 4)}s, cool-down #{field(r, 5)}s", field(r, 7),
-                  failed && retry_at > 0 ? span_text(retry_at - now_wall) : "", field(r, 9), field(r, 11)]
-        when "C"
-          pid = int(r, 7)
-          started = int(r, 8)
-          st = field(r, 6)
-          running = st == "running" || st == "stopping"
-          exited = int(r, 11)
-          last = field(r, 10)
-          last = "#{last}, #{span_text(now_wall - exited)} ago" if !last.empty? && exited > 0
-          hb_ms = int(r, 12)
-          beat = int(r, 13)
-          hb = if hb_ms <= 0 then "-"
-               elsif beat > 0 then "#{span_text(now_wall - beat)} ago (timeout #{span_text(hb_ms)})"
-               else "none yet (timeout #{span_text(hb_ms)})"
-               end
-          out << ["child", field(r, 2), field(r, 3), st, pid > 0 ? pid.to_s : "-",
-                  running && started > 0 ? span_text(now_wall - started) : "-", field(r, 9), field(r, 4),
-                  "#{int(r, 5) / 1000}s", hb, last.empty? ? "-" : last, field(r, 14)]
-        end
-      end
-      out
-    end
-
-    # The replacements the master logged (crashes, stalls, heartbeats,
-    # error-budget and memory-cap retirements), newest first:
-    #   [when (wall clock), child, what, reason, restart latency]
-    #: (Array[Array[String]]) -> Array[Array[String]]
-    def self.events(recs)
-      out = [[""]]
-      out.pop
-      recs.reverse_each do |r|
-        next unless field(r, 0) == "E"
-        ms = int(r, 5)
-        out << [Time.at(int(r, 1) / 1000).strftime("%Y-%m-%d %H:%M:%S"), field(r, 2), field(r, 3), field(r, 4),
-                ms >= 0 ? "#{ms} ms" : "-"]
-      end
-      out
-    end
-
-    # The tree as text, one line per group and child.
-    #: (Array[Array[String]], Integer) -> String
-    def self.render_text(recs, now_wall)
-      m = recs.find { |r| field(r, 0) == "M" }
-      out = +""
-      unless m.nil?
-        out << "Supervision tree: master pid #{field(m, 1)}, port #{field(m, 2)}, up #{span_text(now_wall - int(m, 3))}\n"
-      end
-      table = [["CHILD", "KIND", "STATE", "PID", "UPTIME", "RESTARTS", "POLICY", "SHUTDOWN", "HEARTBEAT", "LAST EXIT"]]
-      groups = [""]
-      groups.pop
-      rows(recs, now_wall).each do |r|
-        if r[0] == "group"
-          pad = "  " * r[8].to_i
-          table << ["#{pad}#{r[1]} (#{r[2]}; #{r[4]}): #{r[3]}#{r[3] == "FAILED" ? " (retry in #{r[6]})" : ""}; restarts in window: #{r[5]}#{r[7].empty? ? "" : "; " + r[7]}"]
-        else
-          table << ["  " * (r[11].to_i + 1) + r[1].to_s] + r[2..10].to_a
-        end
-      end
-      widths = [0] * 10
-      table.each { |r| r.each_with_index { |c, i| widths[i] = c.size if r.size > 1 && i < 10 && c.size > widths[i] } }
-      evs = events(recs)
-      unless evs.empty?
-        table << ["Replacements, newest first (time, child, what, reason, exit to accepting):"]
-        evs.first(20).each { |e| table << ["  #{e[0]}  #{e[1]}  #{e[2]}  #{e[3]}  #{e[4]}"] }
-      end
-      table.each do |r|
-        if r.size == 1
-          out << r[0] << "\n"
-        else
-          line = +""
-          r.each_with_index { |c, i| line << (i == r.size - 1 ? c : c.ljust(widths[i] + 2)) }
-          out << line.rstrip << "\n"
-        end
-      end
-      out
-    end
-
-    # Rusp.supervisor's requests: the answer's slot after the master took it.
-    #: (Integer, String, String, String, Integer) -> Integer
-    def self.ask(op, group, id, arg, restart)
-      base = $rusp_sv_base
-      raise SupervisionError, "Rusp.supervisor needs the master (RUSP_WORKERS > 0)" if base == 0
-      raise SupervisionError, "Rusp.supervisor: group and id must not be empty" if group.empty? || id.empty?
-      raise SupervisionError, "Rusp.supervisor: an id of at most 100 bytes, no tab or newline" if id.bytesize > 100 || id.match?(/[\t\n\r]/)
-      raise SupervisionError, "Rusp.supervisor: arg: at most 1000 bytes" if arg.bytesize > 1000
-      slot = SupervisionNative.rusp_sv_req_submit(base, op, group, id, arg, restart)
-      raise SupervisionError, "Rusp.supervisor: too many requests in flight" if slot < 0
-      SupervisionNative.rusp_sv_wake($rusp_sv_wake)
-      t0 = Native.rusp_now_ms
-      while SupervisionNative.rusp_sv_req_state(base, slot) != 4
-        if Native.rusp_now_ms - t0 > 10_000
-          SupervisionNative.rusp_sv_req_free(base, slot)
-          raise SupervisionError, "Rusp.supervisor: the master did not answer within 10s"
-        end
-        Memory.rusp_fd_wait(-1, 1)
-      end
-      slot
-    end
-
-    # The published children of a group: [id, state, pid] each.
-    #: (String) -> Array[Array[String]]
-    def self.published_children(group)
-      out = [[""]]
-      out.pop
-      live_records.each { |r| out << [field(r, 2), field(r, 6), field(r, 7)] if field(r, 0) == "C" && field(r, 1) == group }
-      out
-    end
-
-    # A unique task's block, here: :ok, or :error (logged) when it raised.
-    def self.run_task(key, block)
-      block.call
-      :ok
-    rescue Crash => e
-      raise e # (Rusp.crash! ends the process: the key is released when it is reaped)
-    rescue Exception => e
-      Rusp.log_error(e, "unique task #{key}")
-      :error
-    end
 
     # Keys running now: [key, pid, ms running, waiters] each (the dashboard).
     #: () -> Array[Array[String]]
@@ -1222,6 +1126,12 @@ module Rusp
       return out if $rusp_sv_base == 0
       SupervisionNative.rusp_sv_tasks_text($rusp_sv_base).split("\n").each { |l| out << l.split("\t", -1) unless l.empty? }
       out
+    end
+
+    # A log line or reason of the tree (rusp_sv_msg's table).
+    #: (Integer, String, String, String, Integer, Integer, Integer) -> String
+    def self.msg(id, a, b, c, x, y, z)
+      SupervisionNative.rusp_sv_msg(id, a, b, c, x, y, z)
     end
 
     def self.command?(argv)
@@ -1239,101 +1149,15 @@ module Rusp
                      "is the server running from this directory? (RUSP_SUPERVISOR_FILE names the file it writes)"
         exit(1)
       end
-      recs = records(File.read(path))
-      m = recs.find { |r| field(r, 0) == "M" }
-      if m.nil? || SupervisionNative.rusp_sv_pid_alive(int(m, 1)) == 0
-        $stderr.puts "#{path} is stale: its master (pid #{m.nil? ? "?" : field(m, 1)}) is not running"
+      text = File.read(path)
+      pid = SupervisionNative.rusp_sv_text_master(text)
+      if pid <= 0 || SupervisionNative.rusp_sv_pid_alive(pid) == 0
+        $stderr.puts "#{path} is stale: its master (pid #{pid}) is not running"
         exit(1)
       end
-      print render_text(recs, wall_ms)
+      print SupervisionNative.rusp_sv_render(text, wall_ms) # (formatted in C: the table costs a binary next to nothing)
       $stdout.flush
-      failed = recs.count { |r| field(r, 0) == "G" && field(r, 6) == "failed" }
-      exit(2) if failed > 0
+      exit(2) if SupervisionNative.rusp_sv_text_failed(text) > 0
     end
-  end
-
-  # Rusp.supervisor: dynamic children, from any process of the server.
-  class SupervisorClient
-    # Starts a child of a dynamic group, or answers the one running with
-    # that id. Raises Rusp::SupervisionError when the group is not dynamic,
-    # is full (max_children), is failed, or the server is stopping.
-    #   restart: :transient (the group's default), :permanent, :temporary
-    def start_child(group, id, arg: "", restart: nil)
-      g = group.to_s
-      r = restart.nil? ? -1 : Supervision.policy(restart.to_s, id.to_s)
-      base = $rusp_sv_base
-      slot = Supervision.ask(Supervision::OP_START, g, id.to_s, arg.to_s, r)
-      result = SupervisionNative.rusp_sv_req_result(base, slot)
-      pid = SupervisionNative.rusp_sv_req_pid(base, slot)
-      err = SupervisionNative.rusp_sv_req_err(base, slot)
-      SupervisionNative.rusp_sv_req_free(base, slot)
-      raise SupervisionError, err if result < 0
-      ChildRef.new(g, id.to_s, pid, result == 1)
-    end
-
-    # Stops a dynamic child (SIGTERM, SIGKILL after its shutdown timeout)
-    # and forgets it; false when there was none with that id.
-    def stop_child(group, id)
-      base = $rusp_sv_base
-      slot = Supervision.ask(Supervision::OP_STOP, group.to_s, id.to_s, "", -1)
-      result = SupervisionNative.rusp_sv_req_result(base, slot)
-      err = SupervisionNative.rusp_sv_req_err(base, slot)
-      SupervisionNative.rusp_sv_req_free(base, slot)
-      raise SupervisionError, err if result < 0
-      result == 1
-    end
-
-    # Whether the group has a child with this id (running, or restarting).
-    def child?(group, id)
-      g = group.to_s
-      i = id.to_s
-      Supervision.published_children(g).each do |c|
-        return true if c[0] == i && (c[1] == "running" || c[1] == "restarting" || c[1] == "held")
-      end
-      false
-    end
-
-    # The ids of the group's children (a dynamic group's, or any group's).
-    def children(group)
-      out = [""]
-      out.pop
-      Supervision.published_children(group.to_s).each { |c| out << c[0] }
-      out
-    end
-  end
-
-  SUPERVISOR_CLIENT = SupervisorClient.new
-
-  def self.supervisor
-    SUPERVISOR_CLIENT
-  end
-
-  # Runs the block once across the whole server for `key` (see the top of
-  # this file): :ok, or :error when the block raised or its process died.
-  # Callers that find the key running wait (polling every 2 ms) for that
-  # run's result; in a worker that wait holds its event loop, so long tasks
-  # belong in jobs or children. Keys: at most 127 bytes, 128 running at once.
-  def self.unique_task(key, &block)
-    k = key.to_s
-    raise Error, "Rusp.unique_task needs a block" if block.nil?
-    base = $rusp_sv_base
-    return Supervision.run_task(k, block) if base == 0 # (one process: nobody to share with)
-    r = SupervisionNative.rusp_sv_task_claim(base, k)
-    raise Error, "Rusp.unique_task #{k}: keys are at most 127 bytes" if r == -2
-    raise Error, "Rusp.unique_task #{k}: called again from inside its own run" if r == -3
-    raise Error, "Rusp.unique_task #{k}: 128 keys are running already" if r < 0
-    slot = (r / 4) % 256
-    gen = r / 1024
-    if r % 4 == 1
-      res = Supervision.run_task(k, block)
-      SupervisionNative.rusp_sv_task_finish(base, slot, gen, res == :ok ? 1 : 2)
-      return res
-    end
-    while true
-      got = SupervisionNative.rusp_sv_task_poll(base, slot, gen)
-      return got == 1 ? :ok : :error if got != 0
-      Memory.rusp_fd_wait(-1, 2)
-    end
-    :error
   end
 end

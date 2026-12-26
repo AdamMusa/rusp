@@ -1,0 +1,2 @@
+# Gems compiled into the binary with the app: only gems Spinel can compile
+# (rusp gems:check). The site has no database, so it needs no adapter gem.

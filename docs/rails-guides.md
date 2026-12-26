@@ -25,23 +25,32 @@ Three differences apply to every guide:
   `file:line` (see [What Spinel compiles](#spinel-and-its-rules)). Rusp's own
   DSLs (attribute methods, associations, callbacks, route helpers, template
   lookup) are written out as plain Ruby by the build, so they work as usual.
-* **Base classes.** `ActiveRecord::Base`, `ActiveRecord::Migration`,
-  `ActiveModel::*` and `ActionController::Base`/`API`/`Live` are aliases of
-  Rusp's classes. Jobs, mailers, channels and tests inherit from Rusp's
-  classes by name: `Rusp::Job`, `Rusp::Mailer`, `Rusp::Mailbox`,
-  `Rusp::Channel`, `Rusp::TestCase`, `Rusp::IntegrationTest`.
+* **Rails' names are aliases.** `ActiveRecord::Base`, `ActiveRecord::Migration`,
+  `ActiveModel::*`, `ActionController::Base`/`API`/`Live`, `ActiveJob::Base`,
+  `ActionMailer::Base`, `ActionCable::Connection::Base`/`Channel::Base`
+  (`ApplicationCable`), `ActiveSupport::TestCase`,
+  `ActionDispatch::IntegrationTest`/`SystemTestCase` and `Rails.application`,
+  `Rails.env`, `Rails.root` and `Rails.logger` name Rusp's classes, so an
+  app's files read as written. Mailboxes inherit from `Rusp::Mailbox`.
+* **Gems are compiled in.** The Gemfile lists only gems Spinel can compile
+  (`rusp gems:check` says which); the database adapters are Rusp's own gems,
+  `rusp_sqlite`, `rusp_pg` and `rusp_mysql`.
 
 ## Getting Started
 
 [Rails guide: Getting Started](https://guides.rubyonrails.org/getting_started.html). **Same, with differences.**
 
 * Install Spinel and the `rusp` gem: [installation.md](installation.md).
-* `rusp new blog`, `rusp generate scaffold Post title:string body:text`,
-  `rusp server`: the same app layout (`app/models`, `app/controllers`,
-  `app/views`, `config/routes.rb`, `db/migrate`).
-* `rusp server` rebuilds the app on every change; the first build takes
-  a while ([tooling.md](tooling.md#incremental-builds)).
+* `rusp new blog` (`--database=postgresql` or `mysql`; `--api`) writes the
+  conventional layout, with only the files Rusp reads: `app/`,
+  `config/application.rb`, `config/routes.rb`, `bin/rusp`, `bin/dev`,
+  `bin/setup`, a Gemfile with the adapter gem, `public/`, `test/`.
+  `bin/rusp` is the app's command; there is no `bin/rails`.
+* `bin/setup`, `bin/rusp generate scaffold Post title:string body:text`,
+  `bin/dev`: `rusp server` rebuilds the app on every change; the first
+  build takes a while ([tooling.md](tooling.md#incremental-builds)).
 * SQLite is compiled into the binary; there is no separate database server to install.
+* Moving an existing app: [migrating.md](migrating.md).
 
 ## Active Record Basics
 
@@ -50,11 +59,20 @@ Three differences apply to every guide:
 * A model's primary key is an integer `id`: no composite keys, no
   `self.primary_key = "uuid"` (associations accept `primary_key:`).
 * `datetime`, `date` and `time` columns read as UTC text
-  (`"2026-12-22 10:00:00"`), not `Time` objects; comparisons and ordering
-  work on the text. `Rusp::I18n.l` and `Rusp.to_time` format and parse.
+  (`"2026-12-22 10:00:00"`, what a `Time` prints with `to_s`/`to_fs(:db)`),
+  not `Time` objects; comparisons and ordering work on the text.
+  `Rusp::I18n.l` and `Rusp.to_time` format and parse. Automatic timestamps
+  keep microseconds in `datetime(6)` columns (the default for new columns,
+  as in Rails 7+; a `datetime` with no precision stores whole seconds),
+  which `cache_version` uses; readers show the second.
+* JSON writes datetimes as ISO 8601 with milliseconds, as Rails does;
+  `Rusp.json_time_format = :db` in `config/app.rb` writes the stored text
+  ([data-layer.md](data-layer.md#json)).
 * Decimals are Floats; there is no BigDecimal.
 * Unselected attributes read as `nil` (no `MissingAttributeError`).
-* SQLite, PostgreSQL and MySQL: [data-layer.md](data-layer.md#postgresql-and-mysql).
+* SQLite, PostgreSQL and MySQL through the `rusp_sqlite`, `rusp_pg` and
+  `rusp_mysql` gems (not `sqlite3`, `pg`, `mysql2` or `trilogy`, which are
+  C extensions): [data-layer.md](data-layer.md#postgresql-and-mysql).
 
 ## Active Record Migrations
 
@@ -65,8 +83,9 @@ Three differences apply to every guide:
   them on a server, and `db:schema:load` loads the `db/schema.rb` of the build.
 * `t.references` defaults to `null: false` with a cascading foreign key;
   `t.timestamps` columns are nullable.
-* `comment:`, `precision:` and `scale:` are accepted and ignored on SQLite;
-  decimals are stored as REAL.
+* `comment:` and `scale:` are accepted and ignored on SQLite, and so is
+  `precision:` except on `datetime` (`datetime(6)` by default, plain
+  `datetime` with `precision: 0`); decimals are stored as REAL.
 * For `remove_column`, `drop_table` or `execute` in a migration without
   `down`, write the reverse as `# down: SQL` comments ([tooling.md](tooling.md#rollbacks)).
 
@@ -163,7 +182,7 @@ Three differences apply to every guide:
 
 [Rails guide: Action Mailer Basics](https://guides.rubyonrails.org/action_mailer_basics.html). **Same, with differences.**
 
-* Mailers inherit from `Rusp::Mailer`; templates, layouts, attachments,
+* Mailers inherit from `ActionMailer::Base` (`Rusp::Mailer`); templates, layouts, attachments,
   `deliver_now` and `deliver_later` work as in Rails.
 * Delivery is chosen with `RUSP_MAIL_DELIVERY` (`smtp`, `log`, `file`, `test`)
   or `Rusp.mail_delivery :ses / :postmark / :resend / :sendgrid / :mailgun`:
@@ -184,8 +203,9 @@ Three differences apply to every guide:
 
 [Rails guide: Active Job Basics](https://guides.rubyonrails.org/active_job_basics.html). **Same, with differences.**
 
-* Jobs inherit from `Rusp::Job`, and `perform` takes one Hash of
-  arguments: `perform_later("user_id" => 1)`.
+* Jobs inherit from `ActiveJob::Base` (`Rusp::Job`), and `perform` takes one
+  Hash of arguments with String keys (they go through JSON):
+  `perform_later("user_id" => 1)`, then `args["user_id"]`.
 * The queue is Rusp's own, in the app's database (or Redis with
   `Rusp.job_queue :redis`); there are no other queue adapters.
 * The job runner is a process the binary supervises; there is no separate worker to run.
@@ -200,11 +220,12 @@ Three differences apply to every guide:
   `reject`, actions called with `perform`) and the `actioncable-v1-json`
   protocol, so Action Cable clients connect unchanged. The server is
   Rusp's own, on the same event loops as HTTP.
-* The connection class inherits from `Rusp::CableConnection`: it stores
-  what it identifies as `self[:user_id] = ...` (read as `connection[:user_id]`
-  in channels) instead of `identified_by`.
-* Broadcast with `Rusp.broadcast("chat:1", message)`. Across servers:
-  `Rusp.cable_adapter :database` or `:redis`.
+* `ApplicationCable::Connection` and `ApplicationCable::Channel` work as
+  written, `identified_by` included (the build makes the names readable in
+  every channel).
+* `ActionCable.server.broadcast("chat:1", message)` or
+  `Rusp.broadcast("chat:1", message)`. Across servers:
+  `Rusp.cable_adapter :database` or `:redis`, or `config/cable.yml`.
 * Rusp adds presence: [app-services.md](app-services.md#presence).
 * Details: [views-and-frontend.md](views-and-frontend.md#websocket-channels).
 
@@ -270,51 +291,102 @@ Three differences apply to every guide:
 [Rails guide: Testing](https://guides.rubyonrails.org/testing.html). **Same, with differences.**
 
 * `rusp test` compiles and runs `test/**/*_test.rb`, with Minitest's
-  assertions and output. Classes: `Rusp::TestCase`, `Rusp::IntegrationTest`,
-  `Rusp::SystemTest`.
+  assertions and output. `ActiveSupport::TestCase`,
+  `ActionDispatch::IntegrationTest` and `ActionDispatch::SystemTestCase`
+  are Rusp's test classes.
 * `assert_difference` takes a lambda, not a string.
 * A test method must be defined in the class that runs it; inherited test methods do not run.
-* System tests drive the page without a browser, so JavaScript does not run.
+* System tests drive the page without a browser (`driven_by` is accepted
+  and ignored), so JavaScript does not run.
 * Fixtures work as in Rails; factories are built in (`Rusp.factory`).
-* Not supported: RSpec, parallel testing.
+* Not supported: RSpec, parallel testing (`parallelize` is accepted and
+  ignored; the tests of one program run in one process).
 * [tooling.md](tooling.md).
 
 ## Configuring Rails Applications
 
 [Rails guide: Configuring](https://guides.rubyonrails.org/configuring.html). **Same, with differences.**
 
-* Settings are Ruby calls in `config/app.rb` (`Rusp.storage_service :s3`,
-  `Rusp.content_security_policy "..."`) and environment variables read at
-  boot. Every one is listed in [settings.md](settings.md).
-* `RUSP_ENV` is the environment (`development`, `test`, `production`).
+* `config/application.rb` (`class Application < Rusp::Application`),
+  `config/environments/<env>.rb` and `config/initializers/*.rb` work as in
+  Rails. `config.*` settings Rusp has (`hosts`, `force_ssl`, `time_zone`,
+  `log_level`, `action_mailer.delivery_method`, `active_storage.service`
+  and more) take effect; others are commented out by the build, with a
+  warning. Environment variables override both; `rusp config [ENV]` shows
+  each value and where it came from.
+* Rusp's own settings are `Rusp.*` calls in those files
+  (`Rusp.storage_service :s3`, `Rusp.content_security_policy "..."`), and
+  every environment variable is listed in [settings.md](settings.md).
+* `RUSP_ENV` is the environment; a release binary starts in `production`
+  when it is unset ([tooling.md](tooling.md#environments-and-configuration)).
 
 ## The Rails Command Line
 
 [Rails guide: the Command Line](https://guides.rubyonrails.org/command_line.html). **Same, with differences.**
 
-There is no `rails` or `bin/rails` command: each one has a `rusp` command.
+There is no `rails` or `bin/rails` command: each one has a `rusp` command
+of the same name. Status: **same** (same name and options), **alias** (the
+Rails name or option was added to a Rusp command), **added** (done by
+Rusp), **pointer** (nothing to do in a Rusp app: the command prints one
+line saying what to use instead, and exits 0). The full list is
+`test/fixtures/rails_commands.txt`, run by `test/rails_commands_feature_test.rb`.
 
-| Rails | Rusp |
-|---|---|
-| `rails new` | `rusp new` (`--api` for a JSON backend) |
-| `rails server` | `rusp server` |
-| `rails console` | `rusp console` (`--sandbox`) |
-| `rails generate` | `rusp generate` |
-| `rails destroy` | `rusp destroy` |
-| `rails db:migrate` | `rusp db:migrate` |
-| `rails db:rollback` | `rusp db:rollback` |
-| `rails db:seed` | `rusp db:seed` |
-| `rails routes` | `rusp routes` |
-| `rails test` | `rusp test` |
-| `rails runner` | `rusp runner` |
-| `rails credentials:edit` | `rusp credentials:edit` |
+| Rails | Rusp | Status |
+|---|---|---|
+| `rails new NAME` | `rusp new NAME` | same |
+| `rails new --database=X` / `-d X` | `rusp new NAME -d postgresql` (`mysql`, `sqlite3`; `mariadb-*` is mysql) | alias |
+| `rails new --api` | `rusp new NAME --api` | same |
+| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) | the same options: those files are left out | added |
+| `rails new` other `--skip-*`, `--minimal` | accepted; a note says a fresh Rusp app has none of those files | pointer |
+| `rails new -j esbuild` (`--javascript`) | import maps; a note: a Vite frontend goes in `frontend/` | pointer |
+| `rails new -m`, `--dev`/`--edge`/`--main`, `-n`, `-r`, `--devcontainer`, `--package-manager` | a note each | pointer |
+| `rails server` (`s`) `-p`, `-b` | `rusp server -p PORT -b HOST` | same |
+| `rails server -e ENV`, `-d`, `-P FILE` | `rusp server -e ENV`; `-d` runs it in the background (`log/<env>.log`, `tmp/pids/server.pid`) | added |
+| `rails server -u`, `-c`, `-C` | a note each | pointer |
+| `rails console` (`c`) `--sandbox`, `-e` | `rusp console [ENV] --sandbox` (on Fluxpinel) | same |
+| `rails generate` (`g`), `rails destroy` (`d`) | `rusp generate`, `rusp destroy` | same |
+| generators: scaffold, model, controller, migration, resource, mailer, job, channel, authentication, system_test, integration_test, task | the same names | same |
+| generators: application_record, helper, mailbox, scaffold_controller, script, stimulus | the same names | added |
+| generators: active_record:application_record | `rusp generate application_record` | alias |
+| generators: benchmark, generator, jbuilder, active_record:multi_db, test_unit:* | one line each | pointer |
+| fields `name:type:index`, `:uniq`, `name:index`, `references`/`belongs_to` | the same syntax | same / added |
+| field types `digest`, `token`, `rich_text`, `attachment(s)`, `references{polymorphic}` | `has_secure_password`, `has_secure_token`, `has_rich_text`, `has_one_attached`/`has_many_attached`, `polymorphic: true` | added |
+| generator options `--skip-routes`, `--skip-migration`, `--skip-test`/`--no-test-framework`, `--skip-fixture`, `--skip-template-engine`, `--parent`, `--force` | the same options | added |
+| `--skip` (`-s`); `--pretend` (`-p`) | existing files are never overwritten; `--pretend` prints one line and generates nothing | same; pointer |
+| `rails db:create`, `db:drop`, `db:migrate`, `db:rollback`, `db:migrate:redo`, `db:migrate:up`, `db:migrate:down`, `db:migrate:status`, `db:reset`, `db:seed`, `db:setup`, `db:prepare`, `db:version`, `db:schema:load`, `db:schema:dump` | the same names after `rusp` (also `bin/<app> db:...` on a server) | same |
+| `rails db:migrate:reset`, `db:system:change --to=X` | the same names | added |
+| `rails db:seed:replant` | `rusp db:reset` | alias |
+| `rails db:encryption:init`, `db:fixtures:load`, `db:environment:set`, `db:schema:cache:dump`/`clear`, `db:test:prepare` | one line each | pointer |
+| `rails routes` | `rusp routes` | same |
+| `rails routes -g`, `-c`, `-E`, `-u`; `rails unused_routes` | the same options; `rusp unused_routes` | added |
+| `rails runner` | `rusp runner` (`r`) | same |
+| `rails runner -e ENV`, `rails runner -` | the same | added |
+| `rails credentials:edit`, `credentials:show` | the same names | same |
+| `rails credentials:fetch PATH`, `credentials:keys` | the same names | added |
+| `rails credentials:edit --environment X` | one file serves every environment (a note) | pointer |
+| `rails credentials:diff`, `encrypted:edit`, `encrypted:show` | one line each | pointer |
+| `rails dbconsole` (`db`) | `rusp dbconsole` | same |
+| `rails dbconsole -e`, `--mode`, `--header` | the same | added |
+| `rails test` (`t`) `FILE:LINE`, `-n` | `rusp test` (runs system tests too) | same |
+| `rails test:system`, `test:models`, `test:controllers`, ... (one folder each) | the same names | added |
+| `rails test:all`, `test:db` | `rusp test` | alias |
+| `rails about`, `notes` (`-a`), `stats`, `secret`, `log:clear`, `tmp:clear`, `middleware`, `initializers`, `time:zones`, `boot` | the same names | added |
+| `rails restart`, `tmp:create`, `plugin new`, `app:update`, `app:template`, `dev:cache`, `devcontainer`, `zeitwerk:check`, `query` | one line each | pointer |
+| `rails assets:precompile`, `assets:clobber`, `assets:clean`, `assets:reveal` | one line each (`rusp build` embeds the assets) | pointer |
+| `rails cache_digests:*`, `importmap:install`, `javascript:install`, `yarn:install`, `stimulus:*`, `turbo:*`, `action_text:*`, `action_mailbox:*`, `active_storage:install` | one line each | pointer |
+| `rails NAME`, `rake NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them | same |
+| `rails version`, `rails help` | `rusp version`, `rusp help` | same |
 
 And commands Rails does not have:
 
 | Rusp | |
 |---|---|
-| `rusp build` | compiles the app to one executable, `bin/<app>` |
+| `rusp build` | compiles the app to one executable, `bin/<app>` (`--report`: the size the app and each gem add) |
 | `rusp export DIR` | writes the app out as a static site |
+| `rusp config [ENV]` | the settings of an environment and where each value came from |
+| `rusp gems:check` | which of the Gemfile's gems Spinel can compile into the binary |
+| `rusp supervisor` | the running server's supervision tree |
+| `rusp down`, `rusp up` | maintenance mode |
 | `rusp check` | checks the toolchain (Spinel at the pinned revision, Fluxpinel, the C compiler, SQLite) and that the app builds, without writing a binary; `--fix` sets the toolchain up; `--json` for tools ([tooling.md](tooling.md#rusp-check)) |
 | `rusp doctor` | the same as `rusp check` |
 | `rusp upgrade [VERSION]` (`rusp update`) | moves the app to another Rusp version with its Spinel; `--dry-run` first; going back is immediate ([tooling.md](tooling.md#rusp-upgrade)) |
@@ -329,9 +401,16 @@ And commands Rails does not have:
 [Rails guide: the Asset Pipeline](https://guides.rubyonrails.org/asset_pipeline.html) and
 [Working with JavaScript](https://guides.rubyonrails.org/working_with_javascript_in_rails.html). **Same, with differences.**
 
-* Files in `public/` are embedded in the binary and fingerprinted, as Propshaft does.
-* Import maps work as in Rails 8 (`config/importmap.rb`, `javascript_importmap_tags`).
-* Not supported: Sprockets, Sass, and JavaScript bundling (esbuild, Bun) in the build.
+* `app/assets/<kind>/` (served at `/assets/`) and `public/` are embedded in
+  the binary and fingerprinted, as Propshaft does; there is no
+  `assets:precompile` to run.
+* Import maps work as in Rails 8 (`config/importmap.rb`,
+  `javascript_importmap_tags`; Turbo and Stimulus are vendored).
+* JavaScript bundling: a Vite frontend (`frontend/` with its
+  `package.json`) is built once by `rusp build` with the machine's Node or
+  Bun and embedded, so the server needs no Node; `vite_*` helpers, Inertia
+  and single-page apps work on it ([views-and-frontend.md](views-and-frontend.md#a-vite-frontend)).
+* Not supported: Sprockets, Sass, and jsbundling's esbuild or Bun scripts.
 * [views-and-frontend.md](views-and-frontend.md#assets).
 
 ## Debugging Rails Applications
@@ -359,7 +438,8 @@ And commands Rails does not have:
 [Rails guide: Custom Credentials](https://guides.rubyonrails.org/security.html#custom-credentials). **Same, with differences.**
 
 * `rusp credentials:edit` writes `config/credentials.yml.enc` in Rails'
-  file format; read values with `Rusp.credentials[:key]` and
+  file format; read values with `Rails.application.credentials`,
+  `Rusp.credentials[:key]` and
   `Rusp.credentials.dig(:smtp, :password)`.
 * One level of nesting; no per-environment credential files.
 * The key comes from `RUSP_MASTER_KEY` or `config/master.key`
@@ -409,8 +489,10 @@ compiled in only when the app names them. [integrations.md](integrations.md),
 The binary is its own process manager: a master process forks the
 workers (one non-blocking event loop each, started as load grows and
 stopped when idle) and a job runner, and restarts any that crashes, with
-backoff. A crash only affects the requests that worker was serving.
-[deploy.md](deploy.md#zero-downtime-deploys-sighup), [settings.md](settings.md)
+backoff. A crash only affects the requests that worker was serving. Apps
+add their own supervised children (`Rusp.supervise`), and `rusp supervisor`
+shows the running tree.
+[fault-tolerance.md](fault-tolerance.md), [deploy.md](deploy.md#zero-downtime-deploys-sighup)
 
 ### Live components
 

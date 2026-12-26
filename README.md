@@ -1,4 +1,4 @@
-<p align="center"><img src="site/public/favicon.svg" width="96" alt="Rusp"></p>
+<p align="center"><img src="site/public/icon.svg" width="96" alt="Rusp"></p>
 
 <p align="center">
 <a href="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml"><img src="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>

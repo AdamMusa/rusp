@@ -32,7 +32,7 @@ module RuspCLI
     when "validator" then gen_validator(name)
     when "integration_test" then gen_integration_test(name)
     when "system_test" then gen_system_test(name)
-    else return false
+    else return gen_extra(kind, name, rest) # helper, mailbox, scaffold_controller, script, stimulus (cli/commands.rb)
     end
     true
   end
@@ -81,7 +81,7 @@ module RuspCLI
     when "system_test"
       remove("test/system/#{underscore(name).delete_suffix("_test")}_test.rb")
     else
-      return false
+      return destroy_extra(kind, name) # cli/commands.rb
     end
     true
   end
