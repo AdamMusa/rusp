@@ -26,9 +26,12 @@
 #   every active worker still saturated); if it did not (the load generator, the
 #   network or the kernel is the limit, not the loop) it goes back and
 #   waits before trying again (5 s, doubling to 30 s; at once when the rate
-#   moves by a third, a different load). When the active
-#   workers could carry their load with one fewer for two seconds, it
-#   removes one.
+#   moves by a third, a different load). A loop that waited for a core
+#   for 30% of the wall clock with work to do (the machine's other
+#   processes have the cores) counts as saturated, and a single such loop
+#   steps straight to every worker: each process is one more share of
+#   the cores. When the active workers could carry their load with one
+#   fewer for two seconds (and are not starved), it removes one.
 # * Only active workers accept connections (the others take their
 #   listener out of their poller). A worker whose loop has not turned for
 #   half a second (one long request, a blocking call) does not count: the

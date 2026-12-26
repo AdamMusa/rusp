@@ -817,6 +817,167 @@ pipelined page JSON, which is preemption on a machine running other agents'
 work (passes of tens of milliseconds with under a millisecond of CPU), and
 memory (Rust 5-33 MB against 51-77 MB).
 
+## Part 7: a starved loop, and what the tail is made of (2026-12-26)
+
+The machine was at load average 300-470 from other agents' builds for the
+whole round (8 cores), so no wall-clock final was possible under the
+bench lock's quiet rule; everything below is either a counter that load
+barely moves (instructions, syscalls and context switches per request,
+CPU per pass) or an interleaved A/B in the same minutes. Counters come
+from `proc_pid_rusage` (instructions, cycles, CPU) and `proc_pidinfo`
+(`PROC_PIDTASKINFO`: Unix syscalls, context switches), summed over every
+process of a server, divided by the requests the load generator counted.
+
+### Per request, against the rivals
+
+hello `/`, 64 keep-alive connections, `bench/loadgen`, 5 s after a 2 s
+warm-up, two rounds (ranges):
+
+| per request | Rusp, 8 active workers | Rusp, 1 active worker | Go fasthttp | Rust actix | C |
+|---|--:|--:|--:|--:|--:|
+| instructions | 50,100-51,100 | 24,500 | 50,400-51,100 | 54,500-55,200 | 37,100-37,500 |
+| cycles | 32,000-32,700 | 15,100 | 26,500-29,100 | 33,500-36,900 | 20,700-21,500 |
+| CPU µs (user) | 11.1-11.4 (2.0-2.2) | 5.2 (1.1) | 8.8-9.9 (1.8-2.1) | 11.6-13.0 (2.5-2.8) | 6.9-7.2 |
+| Unix syscalls | 2.44-2.55 | 1.21 | 3.23-3.27 | 2.44-2.55 | 2.17-2.18 |
+| context switches | 0.34-0.38 | 0.18 | 0.27-0.33 | 0.41-0.51 | 0.16 |
+
+Rusp does no more work per request than Go fasthttp (instructions within
+1%), fewer syscalls (one `read`, one `write` and a share of a `kevent`;
+fasthttp's netpoller adds a would-block `read` per request) and fewer
+instructions than Rust actix. What it pays more of is cycles in the
+kernel per wake-up: eight single-threaded processes each woken for two or
+three connections at a time switch more often (0.36 against 0.30 per
+request) and between address spaces. The same server with one active
+loop does half the work of every rival per request, C included: the
+elastic controller's reason to exist. Where the hello cells were lost was
+not the request path.
+
+### The first cell after a start: a starved loop that never looked saturated
+
+`RUSP_ELASTIC_LOG=1` on a freshly started hello server under that load:
+all 64 connections stayed on worker 0 for 7 s in one run and for the whole
+11 s (1 s warm-up and the 10 s cell) in another, at 7.7-11.3k req/s and a
+p99 of 125-199 ms, while a server with every worker active served 25k.
+The controller adds workers when every active loop has been saturated
+(850 permille of the wall clock outside the wait for events) for three
+ticks. A loop on a crowded machine is woken with work ready and then
+waits for a core -- inside `kevent`, where that time counts as idle.
+Sampled with `proc_pid_rusage` every 200 ms, worker 0 was runnable without
+a core 900-1,000 permille of the time and ran 0-37%: starved, never
+saturated. (The scoreboard's hello cell runs first on a fresh server; the
+JSON cell after it, on a server that had scaled, was a win.)
+
+Now every worker publishes on the board, next to its load and CPU, the
+share of the wall clock it was runnable with no core (`ri_runnable_time`
+from `proc_pid_rusage` on macOS, the run-queue wait in
+`/proc/self/schedstat` on Linux, read once per 100 ms tick). Active loops
+that have work and waited 300 permille or more for a core
+(`Elastic::STARVED`) count as saturated; a single starved loop steps
+straight to every worker (each process is one more share of the cores the
+other processes are taking), as a loop of heavy requests already did; the
+probe keeps the workers unless the rate fell (the existing rule for a
+starved probe); and no worker is retired while the active ones are
+starved (a loop waiting for a core inside its wait for events looks idle).
+On a quiet machine nothing changes: a loop that gets its core is not
+runnable without one, and a probe that does not raise the rate is undone
+as before.
+
+Fresh server, 10 s cells after a 1 s warm-up (the scoreboard's shape), 64
+connections, interleaved, load 330-400:
+
+| hello `/`, 64 clients | req/s (6 runs) | median | p99 median | 8 workers active after |
+|---|---|--:|--:|---|
+| before | 29.3-59.5k | 37.9k | 43.0 ms | 7 s / not in 11 s (2 logged runs) |
+| after | 33.9-60.3k | 49.4k | 35.2 ms | ~1 s (3 of 3) |
+| Go fasthttp, same rounds | 45.8-51.3k | 47.9k | 23.4 ms | |
+| Rust actix, same rounds | 31.6-45.9k | 41.1k | 44.4 ms | |
+
+### Where the p99 comes from: pass-time and GC histograms
+
+A scratch build that timed every pass of the event loop (from `kevent`'s
+return to the next wait; wall clock and the thread's CPU clock), with
+`SPINEL_GC_STATS=1`, 64 connections, 2-3 s of boot and warm-up plus a
+10 s load, load average 300-330. Passes by length (all workers):
+
+| | passes | wall <64 µs | 64-256 µs | 0.26-1 ms | 1-4 ms | 4-16 ms | 16-64 ms | 64-512 ms |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| hello, 1 worker pinned (`RUSP_ELASTIC_ACTIVE=1`, what the old controller often left) | 23,750 | 20,065 | 2,287 | 1,076 | 216 | 41 | 33 | 32 |
+| CPU of the same passes | | 20,232 | 2,295 | 1,100 | 123 | 0 | 0 | 0 |
+| hello, default (8 active) | 283,493 | 265,340 | 16,402 | 871 | 239 | 210 | 307 | 124 |
+| CPU of the same passes | | 269,526 | 13,770 | 190 | 7 | 0 | 0 | 0 |
+| SQLite page `/rooms/1`, default | 57,096 | 12,252 | 29,021 | 14,121 | 644 | 264 | 396 | 398 |
+| CPU of the same passes | | 12,716 | 30,370 | 13,918 | 87 | 5 | 0 | 0 |
+
+No pass of hello needed more than 4 ms of CPU and only 7 of 283,493 more
+than 1 ms; the passes that took 5 ms or more of wall clock (0.22% of
+hello's, 1.8% of the page's) used 168 µs (hello) and 659 µs (page) of CPU
+on average: the loop was preempted in the middle of them. GC: 0.12-0.22 ms
+per collection on hello and 0.08-0.37 ms on the page (55-130 a second
+per worker, 0.4-2.2% of the wall clock); a collection is never the long
+pass. With one loop pinned the same load gave 13.0k req/s at a p99 of
+145 ms, with eight 47.7k at 34 ms (the scratch build, same minutes).
+
+### Which requests wait together
+
+A second load generator (64 connections, closed loop, every request's
+start and latency recorded) counts, for each request at or above the
+p99, how many connections were inside a slow request at its midpoint. A
+stall of one Rusp worker holds its 8 connections; a stall of the load
+generator or of the whole machine holds all 64. Two to four runs each, load
+300-470:
+
+| | p50 | p99 | p99.9 | connections stalled together |
+|---|--:|--:|--:|--:|
+| hello, Rusp (default) | 0.13-0.14 ms | 28-37 ms | 158-187 ms | 50-51 |
+| hello, Go fasthttp | 0.37-0.38 ms | 15-17 ms | 98-120 ms | 52-54 |
+| hello, Rust actix (one run) | 0.13 ms | 28 ms | 172 ms | 51 |
+| page `/rooms/1`, Rusp | 0.30-0.35 ms | 84-109 ms | 250-291 ms | 36-39 |
+| page `/rooms/1`, Rust axum | 1.92-2.31 ms | 29-34 ms | 105-115 ms | 45-47 |
+
+On hello the slow requests are machine-wide stalls for every server
+alike (the load generator shares the cores): Rusp's p99 there is the
+same as Rust actix's, which also pins each connection to one thread, and
+Go fasthttp's lower p99 comes with a p50 three times higher. On the page
+fewer connections stall together for Rusp (36-39 against 45-47): part of
+its tail is one worker losing its core while 8 connections wait on it
+-- 50 µs requests keep a worker on the core longer than hello's, so it
+is preempted mid-pass more often (1.8% of passes against 0.22%). Tokio
+under axum hands a stalled thread's ready tasks to the threads that run
+(work stealing); Rust's page p50 is six times Rusp's, its p99 a third.
+Per request the page costs Rusp 377,000 instructions and 46-49 µs of CPU
+against Rust's 461,000 and 54-56 µs, at 17-23k req/s against 18-21k.
+
+### What would remove the rest: connections another worker can take
+
+Nothing in a pass is long; the tail on pages is a worker that has lost
+its core holding the connections it owns. The fix is for a running
+worker to serve a stalled worker's idle connections:
+
+* every keep-alive connection that has answered a request is also held,
+  as a duplicate descriptor passed over the elastic inbox (batched, 64
+  per datagram), by the other active workers, registered in their
+  pollers but disabled;
+* a slot per connection in the shared board holds its owner and a busy
+  bit: the owner sets it with one compare-and-swap before it reads and
+  clears it after a complete response with nothing pending; a worker
+  that sees another's heartbeat older than a few milliseconds enables
+  that worker's duplicates (`EV_ENABLE` with `EV_DISPATCH`, one `kevent`
+  call), takes each ready one whose slot is idle with a compare-and-swap,
+  and serves it as its own; the old owner, back on its core, finds the
+  slot taken before it reads and drops its descriptor;
+* closing becomes `shutdown()` plus a closed mark in the slot (every
+  holder closes its duplicate at its next tick), and elastic moves become
+  owner changes instead of `SCM_RIGHTS` hand-offs.
+
+Cost on the common path: two uncontended atomics per request; per
+connection, one descriptor and one disabled registration in each active
+worker (capped, e.g. below `Elastic::SPREAD_AT` connections per worker,
+since thousands of connections keep every loop busy anyway). WebSockets,
+parked requests and streams stay with their worker (busy). Not done in
+this round: it changes the ownership rules every connection path relies
+on (parking, streams, write batching, timeouts, elastic moves), and needs
+its own round with the fault-injection tests.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
@@ -903,6 +1064,15 @@ the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 72–88% on one core.
 
 ## Where Rusp still loses, and why
+
+As of 2026-12-26 (Part 7, load average 300-470, counters and interleaved
+A/B only): per request Rusp does no more work than Go fasthttp on hello
+and less than Rust on the page; the first hello cell after a start lost
+to a starved loop the controller did not see (fixed); what remains is the
+p99 -- machine-wide stalls on hello, the same for every server, and on
+the page a worker that loses its core holding its connections, which
+only connections another worker can take would remove (the design is in
+Part 7).
 
 As of 2026-12-24, round 3 (Part 4; two full runs: one before the merge
 of on-demand workers, from a foreground shell, load average 20-24; one
