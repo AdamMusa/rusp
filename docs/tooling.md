@@ -1,5 +1,8 @@
 # Rusp tooling: tests, the CLI, and how Rusp itself is tested
 
+Tests follow the Rails guide [Testing Rails Applications](https://guides.rubyonrails.org/testing.html)
+with Minitest's assertions; the differences are in the sections below.
+
 ## Testing your app: `rusp test`
 
 ```ruby
@@ -163,19 +166,10 @@ a real browser. Also: `click_on`, `uncheck`, `choose`, `select`,
 
 ### Fixtures
 
-`test/fixtures/<table>.yml`, the common YAML subset:
-
-```yaml
-groceries:
-  title: Groceries
-  pinned: true          # true/false -> 1/0
-  body: "quoted: ok"
-first_comment:          # in comments.yml
-  note: groceries       # -> note_id = id of groceries in notes.yml
-```
-
-Rows get ids 1, 2, ... in file order; `created_at`/`updated_at` are filled
-in when the table has them. `notes(:groceries)` reads one back.
+Fixtures work as in Rails (`test/fixtures/<table>.yml`, associations by
+label, `notes(:groceries)`), with these differences: the YAML is the common
+subset (`true`/`false` become 1/0), rows get ids 1, 2, ... in file order, and
+`created_at`/`updated_at` are filled in when the table has them.
 
 ### Factories
 
@@ -217,40 +211,51 @@ its `_id`. Keys a factory does not declare go through
 
 ## The app's layout
 
-`rusp new NAME` writes the conventional layout of a Ruby web app, so an
-existing app's files have a place to go (docs/migrating.md). Only files
-Rusp reads are created; a folder that starts empty holds a `.keep`.
+`rusp new NAME` uses the conventional layout's names and places, so an
+existing app's files have a place to go (docs/migrating.md), and writes
+only what a fresh app uses: the build reads it, the app runs it, or a
+developer needs it on day one. Folders are created when something is
+first written into them (by a generator, or by Rusp itself: `log/`,
+`tmp/`, `storage/`, `db/`), and files that would only restate a default
+are left out; each one is read when the app writes it.
 
 ```
 app/
-  assets/images/  assets/stylesheets/application.css   served at /assets/<name>, fingerprinted
-  controllers/application_controller.rb  controllers/concerns/
-  helpers/application_helper.rb
-  javascript/application.js  javascript/controllers/    import maps (config/importmap.rb)
-  jobs/application_job.rb  mailers/application_mailer.rb
-  models/application_record.rb  models/concerns/
-  channels/                                           (--api, or rusp generate channel)
-  views/layouts/application.html.erb  mailer.html.erb  mailer.text.erb
+  assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
+  controllers/application_controller.rb  pages_controller.rb
+  javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
+  models/application_record.rb                        the base class of the app's models
+  views/layouts/application.html.erb  views/pages/home.html.erb
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
-config/
-  application.rb                                      settings for every environment, then app code
-  environments/{development,test,production}.rb       per-environment settings
-  initializers/                                       run once Rusp has loaded
-  locales/en.yml  routes.rb  importmap.rb  telemetry.rb
-  database.yml  storage.yml  cable.yml  cache.yml  queue.yml
-  credentials.yml.enc  master.key                     (master.key is git-ignored)
-db/migrate/  db/seeds.rb                              (db/schema.rb after the first migration)
-lib/tasks/  log/  storage/  tmp/  vendor/
-public/404.html  422.html  500.html  robots.txt  icon.svg
-test/controllers  models  fixtures  helpers  integration  mailers  system
-test/test_helper.rb  test/application_system_test_case.rb
-Gemfile  rusp.lock  README.md  Dockerfile  .dockerignore  .gitignore
+config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
+config/credentials.yml.enc  master.key               (master.key is git-ignored)
+public/400.html  404.html  422.html  500.html  icon.svg
+test/controllers/pages_controller_test.rb
+Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql)
+rusp.lock                                           the Spinel the app is built with (and its gems' versions)
+README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
+
+Written when first needed: `app/jobs/application_job.rb` (`rusp generate
+job`), `app/mailers/application_mailer.rb` and the mailer layouts (`rusp
+generate mailer`), `app/channels/application_cable/*` (`rusp generate
+channel`), `lib/tasks/NAME.rake` (`rusp generate task NAME`), `db/migrate`
+and `db/schema.rb` (`rusp generate model`, `rusp db:migrate`). Read when
+the app writes them: `config/environments/<env>.rb`,
+`config/initializers/*.rb`, `config/locales/*.yml`, `config/telemetry.rb`,
+`config/schedule.rb`, `config/database.yml`, `storage.yml`, `cable.yml`,
+`cache.yml`, `queue.yml`, `db/seeds.rb`, `test/test_helper.rb`,
+`test/application_system_test_case.rb`, `.env`.
+test/fixtures/conventional_app_paths.txt records every path of the
+conventional layout and what `rusp new` does with it.
 
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
   (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
   `bin/setup` checks the toolchain and migrates the database (its comments
-  list `bin/rusp check`, which checks that the app builds). `rusp build`
+  list `bin/rusp check`, which checks that the app builds);
+  `.github/workflows/ci.yml` installs Rusp, runs `rusp check --fix` (the
+  toolchain of `rusp.lock`, then the build check: gems, config, code) and
+  `rusp test` on every push. `rusp build`
   writes the compiled app to `bin/<app>` (git-ignored); an app named
   `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
   replaces a script.
@@ -486,7 +491,7 @@ no assets falls back to building, and the gem must stay under 100 KB.
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api]` | an app in the conventional layout ([The app's layout](#the-apps-layout)): `config/application.rb`, `config/environments/`, the yml files, credentials, `bin/rusp`, `bin/dev`, `bin/setup`, test folders, a `Dockerfile`; `.env` and `config/master.key` are git-ignored |
+| `rusp new NAME [--api]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `rusp generate mailer Orders confirmation` / `job Restock` | with a test each; the mailer inherits `ApplicationMailer` and renders `app/views/orders_mailer/confirmation.{html,text}.erb`, the job inherits `ApplicationJob` (both base classes written when missing) |
@@ -503,7 +508,9 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
 | `rusp server` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
-| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version` | also `bin/<app> db:...` in production |
+| `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status` | also `bin/<app> db:...` in production |
+| `rusp dbconsole` (`db`) | the database's own shell: sqlite3, psql or mysql, for `RUSP_ENV` |
+| `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
 | `rusp runner 'puts Note.count'` / `rusp runner script.rb args` | compiles the app's code with the script and runs it once |
 | `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit`, `credentials:show` | encrypted secrets, below |
@@ -517,6 +524,21 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
 | `rusp doctor` | the same as `rusp check` (with `--fix`, `--json`) |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+| `rusp lsp [--build \| --check DIR [--time]]` | the language server editors start (development gem `rusp_lsp`), see [Editor support](#editor-support) |
+
+### An existing app's commands
+
+Every command of a Rusp app is a `rusp` command; the app has no other
+entry point.
+
+| An app's | Rusp |
+|---|---|
+| `bin/rails new`, `server` (`s`), `console` (`c`), `generate` (`g`), `destroy` (`d`) | `rusp new`, `rusp server` (`s`), `rusp console` (`c`), `rusp generate` (`g`), `rusp destroy` (`d`) |
+| `bin/rails db:migrate`, `db:rollback`, `db:seed`, `db:prepare`, `db:reset`, `db:schema:load` | the same names after `rusp` |
+| `bin/rails dbconsole`, `routes`, `test`, `runner`, `credentials:edit` | `rusp dbconsole`, `rusp routes`, `rusp test`, `rusp runner`, `rusp credentials:edit` |
+| `bin/rails assets:precompile` | nothing to run: `rusp build` embeds the assets |
+| `bin/rake NAME` | `rusp NAME` or `rusp task NAME` (`rusp tasks` lists them) |
+| | `rusp build`, `rusp gems:check`, `rusp doctor`: no counterpart |
 
 ### Rollbacks
 
@@ -722,6 +744,280 @@ rusp test
 rusp build               # bin/<app>
 ```
 
+
+## Editor support
+
+`rusp lsp` is Rusp's language server: editors start it and talk the
+Language Server Protocol to it over stdin/stdout. It underlines mistakes
+while you type (errors in red, warnings in yellow), completes the names
+your app defines, jumps to definitions and shows Spinel's inferred types
+on hover, in VS Code, Neovim, Zed, Helix or any editor with an LSP client.
+
+```ruby
+# Gemfile
+group :development do
+  gem "rusp_lsp"
+end
+```
+
+What you see, described:
+
+* **A misspelled column.** In `app/controllers/posts_controller.rb` you type
+  `Post.where(titel: params[:q])`. Before you finish the line, `titel` is
+  underlined in red; hovering it reads *Post has no column titel (posts:
+  id, title, body, published, author_id, created_at, updated_at)*, and the
+  light bulb offers *Change to title*.
+* **A partial that isn't there.** In `app/views/posts/index.html.erb`,
+  `<%= render "sidebar" %>` underlines `sidebar`: *missing partial
+  posts/sidebar: app/views/posts/_sidebar.html.erb doesn't exist*, with
+  the quick fix *Create app/views/posts/_sidebar.html.erb*.
+* **An instance variable the action never sets.** `<% @postz.each do |post| %>`
+  gets a yellow underline: *@postz is never set by PostsController#index
+  (nor its callbacks or the methods they call): it is nil here*, and *Change
+  to @posts*.
+* **Spinel's verdict on save.** `"about".lenght` in a controller is
+  underlined a few seconds after you save (the whole-program analysis runs
+  in the background): *undefined method 'lenght' for an instance of String
+  (NoMethodError)*, source `spinel`, at the method name.
+* **Completion.** After `@post.` the list shows the posts table's columns
+  with their types (`title  string (posts.title)`), the model's
+  associations (`author  belongs_to Author`) and its methods; inside
+  `render "` it lists the partials of the view's folder and every
+  `dir/name`; in `config/routes.rb`, `to: "posts#` lists PostsController's
+  actions.
+* **Hover** on `posts_path` shows `GET /posts -> posts#index`; on `Post`,
+  the table and its columns; on a local variable or a method after a save,
+  Spinel's inferred type (`count: Integer`, `PostsController#summary: () -> String`).
+* **Outline** (document symbols): classes, their methods, associations,
+  validations, callbacks and scopes; in the routes file, every route
+  (`GET /posts/:id  posts#show (post_path)`).
+
+### Diagnostics
+
+Rusp's own checks run on every keystroke, on the editor's unsaved text,
+from an index of the app (below). They know what Spinel can't: which
+templates, routes, columns and locale keys exist.
+
+| Code | Severity | What |
+|---|---|---|
+| `rusp/missing-template` | error | `render :edit` / `render "posts/show"` in a controller naming a template app/views doesn't have (fix: create it) |
+| `rusp/missing-partial` | error | `render "form"`, `render partial: "shared/nav"`, `render layout: "boxed"` in a template, helper or controller naming a partial that doesn't exist (fix: create it) |
+| `rusp/missing-layout` | error | `layout "admin"` or `render layout: "admin"` in a controller with no app/views/layouts/admin.html.erb (fix: the closest layout, or create it) |
+| `rusp/unknown-route-helper` | error | a `*_path` / `*_url` call that config/routes.rb doesn't define and no method of the app or Rusp is named (fix: the closest route helper) |
+| `rusp/unrouted-action` | warning | a public controller method no route reaches (make it private if it isn't an action) |
+| `rusp/missing-action`, `rusp/missing-controller` | warning | a route (on its line in config/routes.rb) going to an action the controller doesn't define (and has no template for), or to a controller that doesn't exist; a `resources` line lists every missing action and suggests `only:` / `except:` |
+| `rusp/unknown-action` | warning | `only:` / `except:` of a `before_action` naming an action the controller doesn't have |
+| `rusp/unknown-column` | error | `where(col:)`, `find_by`, `create`, `new`, `order(:col)`, `pluck`, `group`, ... on a model (from the model constant, or bare in the model's own file) and `validates :col` naming a column the schema (db/schema.rb, else the migrations) doesn't have, nor an attribute, association or method of the model (fix: the closest column) |
+| `rusp/missing-model` | error | `has_many` / `has_one` / `belongs_to` / `has_and_belongs_to_many` whose model (inferred, or `class_name:`) doesn't exist (polymorphic ones aren't checked) |
+| `rusp/missing-method` | error | `before_action` / `after_action` / `around_action` / `skip_*`, `rescue_from ... with:`, and model callbacks (`before_save :x`, `validate :x`, ...) naming a method that isn't defined |
+| `rusp/missing-translation` | warning | `t("key")` / `t(".key")` (lazy keys resolved like the build: `posts.index.key`) with a key no config/locales file has (only when the app has locale files; a call with `default:` isn't checked) (fix: the closest key) |
+| `rusp/unset-ivar` | warning | in a view, an instance variable that no action rendering it sets: the action named like the view, and actions that `render` it, with their `before_action`s and the methods they call (partials and layouts aren't checked) |
+| `rusp/unknown-helper` | error | in a template, a call (`name(...)` or `name arg`) that no helper, controller method, route, Rusp helper or local variable is named |
+| `spinel` | error / warning | Spinel's whole-program analysis, on save: undefined methods and constants, type errors, constructs it refuses, syntax errors, at the name in the file and line they come from (templates too) |
+| `spinel/widened` | hint | a parameter or return Spinel widened to untyped (the boxed, slower path): shown faintly, not as a mistake |
+| `rusp/build` | error | what `rusp build` itself stops on (an unclosed `<%`, a bad route) |
+| `rusp check/...` | error / warning | from `rusp check --json`, when this rusp has it: gems Spinel can't compile (on their Gemfile line), config files |
+| lint rules | as the rule | from `rusp lint --json` on the saved file, when the app's Gemfile has the `rusp_linter` gem: every rule of `rusp lint` (listed with the gem), not repeated here |
+
+`rusp lsp --check DIR` prints every file's diagnostics (the same checks, no
+editor needed) and exits 1 when there is an error; the example apps give
+none.
+
+### Completion, definition, hover, symbols
+
+* **Completion**: model columns and associations (after `record.`, from
+  the schema and the model files; `Model.` lists scopes and the query API),
+  columns inside `where(` / `order(:` / `pluck(` / `validates :`, route
+  helpers (with their verb, path and action), Rusp's view helpers and the
+  app's helpers, the model and controller DSL (`validates`, `has_many`,
+  `scope`, `before_action`, `layout`, `render`, `redirect_to`, ...),
+  controller methods after `before_action :` and actions after `only: [:`,
+  partial and template names inside `render "`, layout names, locale keys
+  inside `t("`, `controller#action` after `to: "` in the routes file, and
+  in a view the instance variables its action sets after `@`.
+* **Go to definition**: models and other constants; controller methods
+  (`before_action :set_post` goes to `def set_post`); helpers (the app's,
+  then Rusp's own source); route helpers to their line in config/routes.rb;
+  `to: "posts#show"` and `resources :posts` to the controller and action;
+  `render :edit` / `render "form"` to the template or partial; a layout
+  name to its file; `has_many :comments` to the Comment model; a column
+  (`:title`, `post.title`) to the migration line that adds it; `t("key")`
+  to its line in config/locales.
+* **Hover**: a route helper's verb, path and action; a model's table and
+  columns; a column's type; Spinel's inferred type (or method signature)
+  at the cursor after a save; a Rusp method's signature.
+* **Document symbols**: classes and modules, methods, associations,
+  validations, scopes and callbacks; every route of config/routes.rb.
+
+### How it works
+
+* **Written in Ruby, compiled by Spinel.** The server is a Spinel program
+  (gems/rusp_lsp/lsp.rb). `rusp lsp` compiles it into the per-user cache
+  the first time (about 25 s of CPU; `rusp lsp --build` does it ahead of
+  time) and runs that binary from then on: it starts in milliseconds and
+  checks a file in a few milliseconds. Spinel suits it: the index is
+  ordinary classes holding Strings, Arrays and Hashes of one type each,
+  which Spinel types and compiles well; the only untyped data is the JSON
+  of the protocol, read at the edge with Rusp's own JSON (`Rusp::JSON`,
+  no gems) and turned into typed values at once. Fluxpinel was the other
+  choice (an interpreter for long-lived dynamic structures), but it is an
+  optional build and the server doesn't need eval or dynamic structures.
+* **The index.** At startup the server reads the app: config/routes.rb
+  (the routing DSL interpreted as Rusp's router draws it, with the helper
+  names it gives each route), db/schema.rb or the migrations (as `rusp
+  build` reads them), the classes of app/ and lib/ (methods, their
+  visibility, the instance variables each sets and the names each calls,
+  and class-body calls such as `has_many` and `before_action`), the
+  templates, partials and layouts, config/locales, and the methods of Rusp
+  itself. An open file is read from the editor's text, so completion and
+  checks follow unsaved edits; a saved, created or deleted file updates
+  its part of the index (VS Code sends the file events; other editors send
+  saves).
+* **Every keystroke**: the changed file's checks run against the index
+  (`textDocument/didChange` with the whole text). On examples/campfire (15
+  models, 34 controllers, 98 routes, 41 templates, 123 files) the slowest
+  file takes under 10 ms of CPU (`rusp lsp --check examples/campfire
+  --time`; test/lsp_feature_test.rb asserts under 50 ms), and indexing the
+  whole app at startup about 100 ms. Half a second after an edit to a
+  model, controller or the routes, every file is checked again (a column
+  removed in a migration shows up in the controllers that use it).
+* **On save, in the background**: Spinel's analysis of the whole program,
+  as `rusp build` would compile it. The server copies the app into
+  build/lsp/<app>/ (rsync; build/, tmp/, log/, storage/ and node_modules
+  left out), runs `rusp build --sources` there and then
+  `spinel build/main.rb --emit-types` (the analysis and its diagnostics,
+  no C compiler, no binary), and maps what Spinel reports back to the app's
+  files (the build's copies of models and controllers keep their lines;
+  an error in a compiled template is placed at the name it quotes in the
+  template). It never touches the build/ a running `rusp server` uses. The
+  analysis starts 400 ms after the last save (`RUSP_LSP_DEBOUNCE_MS`); a
+  save while it runs cancels it and starts over. A syntax error comes back
+  within a second or two (Spinel stops at the parse); a whole-program
+  analysis takes as long as the analysis step of `rusp build` does on the
+  app (minutes on a database app, since the framework is analyzed with
+  it). The editor stays responsive meanwhile: the server waits on the
+  editor and the analysis together, and Rusp's own checks keep running. `RUSP_LSP_SPINEL=0` turns
+  it off. Saved files also go through `rusp lint --json` when the app has
+  rusp_linter, and a saved Gemfile through `rusp check --json` when this
+  rusp has it.
+* **One app per server**: the folder with config/routes.rb (or a one-file
+  `app.rb`) at or above the workspace; opening a file of another app
+  switches to it.
+* **Development only**: the gem is a development tool. Nothing of it is
+  compiled into an app; `rusp build` never reads gems/rusp_lsp.
+
+### VS Code
+
+editors/vscode is a minimal client (not published): it starts `rusp lsp`
+for the workspace, sends file events, and highlights ERB with VS Code's own
+HTML and Ruby grammars inside the tags. Build and install it locally (Node
+needed; nothing is installed globally):
+
+```sh
+cd editors/vscode
+npm install                      # vscode-languageclient, into ./node_modules
+npx @vscode/vsce package         # -> rusp-0.1.0.vsix
+code --install-extension rusp-0.1.0.vsix
+```
+
+Settings: `rusp.path` (the rusp command; default `rusp`, e.g.
+`/path/to/rusp/bin/rusp` for a clone), `rusp.spinelAnalysis` (default on),
+`rusp.debounceMs` (400), `rusp.trace.server` (`messages` logs the
+protocol in the Output panel, "Rusp").
+
+### Neovim (nvim-lspconfig)
+
+```lua
+local lspconfig = require("lspconfig")
+local configs = require("lspconfig.configs")
+if not configs.rusp then
+  configs.rusp = {
+    default_config = {
+      cmd = { "rusp", "lsp" },
+      filetypes = { "ruby", "eruby" },
+      root_dir = lspconfig.util.root_pattern("config/routes.rb", "app.rb"),
+      single_file_support = false,
+    },
+  }
+end
+lspconfig.rusp.setup({})
+```
+
+On Neovim 0.11 and later, without nvim-lspconfig:
+
+```lua
+vim.lsp.config("rusp", {
+  cmd = { "rusp", "lsp" },
+  filetypes = { "ruby", "eruby" },
+  root_markers = { "config/routes.rb", "app.rb" },
+})
+vim.lsp.enable("rusp")
+```
+
+### Zed
+
+Zed starts language servers that an extension declares, and lets the
+settings replace the command of one it knows. Rusp apps are Ruby, so point
+Zed's Ruby language server entry at `rusp lsp` (in `.zed/settings.json`
+of the app, or the user settings):
+
+```json
+{
+  "lsp": {
+    "rusp": {
+      "binary": { "path": "rusp", "arguments": ["lsp"] }
+    }
+  },
+  "languages": {
+    "Ruby": { "language_servers": ["rusp", "..."] },
+    "ERB": { "language_servers": ["rusp", "..."] }
+  }
+}
+```
+
+The `rusp` entry needs a Zed extension that registers a language server
+named `rusp` for Ruby and ERB (a few lines of extension.toml and Rust,
+not shipped yet); until then, reuse the name of a Ruby server Zed already
+knows, e.g. `"solargraph": { "binary": { "path": "rusp", "arguments":
+["lsp"] } }` with `"language_servers": ["solargraph"]`.
+
+### Helix
+
+```toml
+# .helix/languages.toml in the app (or ~/.config/helix/languages.toml)
+[language-server.rusp]
+command = "rusp"
+args = ["lsp"]
+
+[[language]]
+name = "ruby"
+language-servers = ["rusp"]
+roots = ["config/routes.rb", "app.rb"]
+
+[[language]]
+name = "embedded-ruby"
+language-servers = ["rusp"]
+roots = ["config/routes.rb"]
+```
+
+### Settings
+
+`RUSP_LSP_SPINEL=0` (no background Spinel analysis), `RUSP_LSP_DEBOUNCE_MS`
+(default 400) and `RUSP_LSP_LOG` (a file the server appends its log to; it
+always logs to stderr, which editors show as the server's output). See
+[settings.md](settings.md#editor-support).
+
+### Limits
+
+* Classes and methods are found by indentation, as `rusp build` reads
+  them: a `class` or `def` ends at the `end` in its column.
+* Receivers aren't typed by the pure checks: `@post.titel` is Spinel's to
+  report (on save); `Post.where(titel:)` and `validates :titel` are
+  checked while you type.
+* Positions are counted in characters; a line with characters outside the
+  Basic Multilingual Plane (emoji) before the mistake is off by one per
+  such character in editors that count UTF-16 units.
+
 ## Gems
 
 **Rusp supports a gem only if Spinel can compile it into the binary.
@@ -755,6 +1051,16 @@ end
 require "terminal-table"
 puts Rainbow("ready").green
 ```
+
+**Database adapters are gems.** `rusp_sqlite`, `rusp_pg` and
+`rusp_mysql` are first-party gems (integrations with a gemspec, versioned
+with Rusp): the Gemfile names the app's adapter and only the named ones
+are compiled in ([data-layer.md](data-layer.md#postgresql-and-mysql)).
+The database driver gems an existing app names (`sqlite3`, `pg`, `mysql2`,
+`trilogy`) are C extensions written against CRuby's C API and are refused;
+`rusp gems:check` also lists an adapter config/database.yml uses without
+its gem, and `rusp gems:check --fix` adds the gem line or puts it in place
+of the driver gem's.
 
 **Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
 version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
@@ -1229,9 +1535,10 @@ Only apps with credentials load `rusp/credentials`.
 
 ## Environments and configuration
 
-`rusp new` writes `config/environments/development.rb`, `test.rb` and
-`production.rb` (add any other: `staging.rb`). `rusp build` compiles all
-of them into the binary; at boot the one named by `RUSP_ENV` runs,
+An app writes `config/environments/development.rb`, `test.rb`,
+`production.rb` or any other (`staging.rb`) when it has settings for that
+environment (`rusp new` writes none: they would restate the defaults).
+`rusp build` compiles all of them into the binary; at boot the one named by `RUSP_ENV` runs,
 before Rusp itself loads:
 
 | Build | `RUSP_ENV` unset means |

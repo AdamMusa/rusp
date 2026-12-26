@@ -1,7 +1,8 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Prepares a release of the rusp gem. It never publishes: it prints the
+# Prepares a release of the rusp gem and of the database adapter gems
+# (gems/rusp_sqlite, rusp_pg, rusp_mysql) into pkg/. It never publishes: it prints the
 # commands to run by hand (they need the RubyGems account and its MFA device).
 #
 #   ruby script/release_gem.rb [VERSION] [--toolchain FILE] [--test]
@@ -16,8 +17,8 @@
 # --test   then runs test/gem_install_feature_test.rb on the built gem
 #          (installs it in a scratch GEM_HOME; needs Spinel).
 #
-# Also builds the first-party gems of gems/ (rusp_*: the integrations an app
-# names in its Gemfile), at their own versions, into pkg/.
+# Also builds the database adapter gems (gems/rusp_sqlite, rusp_pg,
+# rusp_mysql), versioned with rusp, into pkg/.
 #
 # The gem is built from committed files only (rusp.gemspec lists them with
 # git ls-files), so the working tree must have no changes to tracked files.
@@ -108,17 +109,15 @@ end
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
-# the first-party gems (gems/rusp_*; rusp_hello is the example)
+# The database adapter gems (gems/rusp_*), versioned with rusp itself.
+ADAPTER_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql]
 gems = [gem]
-Dir.glob("gems/rusp_*/*.gemspec").sort.each do |spec|
-  dir = File.dirname(spec)
-  next if File.basename(dir) == "rusp_hello"
-  s = Gem::Specification.load(spec) or abort("release_gem: cannot load #{spec}")
-  out = File.expand_path("pkg/#{s.name}-#{s.version}.gem")
+ADAPTER_GEMS.each do |g|
+  out = File.expand_path("pkg/#{g}-#{version}.gem")
   File.delete(out) if File.exist?(out)
-  Dir.chdir(dir) { run!("gem", "build", File.basename(spec), "--output", out) }
-  gems << "pkg/#{File.basename(out)}"
-  puts "built      pkg/#{File.basename(out)}"
+  Dir.chdir(File.join(ROOT, "gems", g)) { run!("gem", "build", "#{g}.gemspec", "--output", out) }
+  puts "built      pkg/#{g}-#{version}.gem"
+  gems << "pkg/#{g}-#{version}.gem"
 end
 
 if test

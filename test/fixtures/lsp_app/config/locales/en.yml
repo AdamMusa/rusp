@@ -1,0 +1,6 @@
+en:
+  posts:
+    created: "Post created."
+    index:
+      title: "Posts"
+      empty: "No posts yet."

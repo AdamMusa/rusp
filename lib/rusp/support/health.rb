@@ -45,10 +45,18 @@ module Rusp
         ok = rusp_probe("database", nil, results) && ok
       end
       HEALTH_PROBES.each { |p| ok = rusp_probe(p.name, p.block, results) && ok }
+      # A failed supervision group (lib/rusp/server/supervision.rb) fails the check too.
+      bad = Supervision.health_failure
+      unless bad.empty?
+        results["supervision"] = { "status" => "failed", "ms" => 0 }
+        ok = false
+      end
       if request.wants_json?
-        render json: { "status" => ok ? "ok" : "failed", "checks" => results }, status: ok ? 200 : 503
+        body = { "status" => ok ? "ok" : "failed", "checks" => results }
+        body["supervision"] = bad unless bad.empty?
+        render json: body, status: ok ? 200 : 503
       else
-        render plain: ok ? HEALTH[1].to_s : "FAILED", status: ok ? 200 : 503
+        render plain: ok ? HEALTH[1].to_s : bad.empty? ? "FAILED" : "FAILED: #{bad}", status: ok ? 200 : 503
       end
     end
 

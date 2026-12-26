@@ -309,6 +309,23 @@ spins before the busy handler's first sleep (21.5k vs 29.1k req/s).
   the end of the pass while it also answers reads. Result: 28.5k (25.2k
   with `RUSP_WRITE_BATCH=0`); show unchanged (46-50k, the same noise for
   every build).
+* **Group commit is opt-in again** (`RUSP_WRITE_BATCH=1`; the adaptive
+  rule above still applies when it is on). Campfire posting, 2 rounds,
+  load 172 -> 159, msg/s and p99:
+
+  | clients | group commit on (adaptive) | off | Go | Rust |
+  |---|---|---|---|---|
+  | 64 | 685, 787 ms | 1,235, 338 ms | 761, 372 ms | 391, 390 ms |
+  | 256 | 722, 2,914 ms | 1,216, 1,893 ms | 611, 1,844 ms | 359, 1,297 ms |
+  | 1,024 | 831, 7,418 ms | 1,074, 7,883 ms | 615, 6,076 ms | 310, 3,843 ms |
+
+  A batch holds SQLite's write lock to the end of the pass; on a busy
+  machine the other workers sleep in the busy handler and the lock sits
+  idle between batches (the writers' queue lost the same way). The 4.0k ->
+  5.9k msg/s gain of the first measurement was on a quiet machine; it
+  gets another A/B there before it is the default again. Browser gate with
+  the adaptive default: 10 of 10 (the one failure in 25 runs, with it on
+  and off alike, was a 30 s page-load timeout at load 200).
 * **Errors.** bench/crud_results.md (2026-12-24 01:57 UTC) showed Rusp
   with 607 and 14,532 errors at 256 and 1,024 connections and the article
   count off. With a crudload that sorts its errors (dial, write, read
@@ -739,3 +756,176 @@ resume it when the answer arrives; with that, one connection per worker
 can also carry several requests' queries pipelined (PostgreSQL's extended
 protocol allows any number of Bind/Execute/Sync in flight). That needs
 changes to lib/rusp/server/server.rb's event loop (owned elsewhere).
+
+
+### Parked requests and pipelined queries (2026-12-25)
+
+What the previous round left: a Rusp worker ran its requests one at a
+time, and each held the worker through its database round trips (~80% of
+the worker's wall time on the PostgreSQL page). A request queued behind
+others on the same worker waited for their round trips too.
+
+**The mechanism** (`lib/rusp/server/park.rb`, owned by this round; the
+SQLite write parking reuses it). When the app may block on a database
+(`Rusp.park_requests?`), `EventLoop#process` makes one test of
+`$rusp_park_on` and hands the request to `park_call`, which runs it on a
+stack of its own. Where the database client would wait it parks instead:
+
+* `Rusp.park_wait` / `Rusp.park_wake(pr)`: until woken (the
+  PostgreSQL/MySQL pipeline wakes a request when its answer is complete);
+* `Rusp.park_sleep(ms)`: until a timer;
+* `Rusp.park_watch_fd(fd, on)`: the loop watches a descriptor and calls
+  `Rusp.park_fd_ready(fd)` when it is readable.
+
+Woken requests resume in the order they were woken, timers in the order
+they were set (no per-pass retry of every parked request, which starved
+3d47af9's parked writes at 1,024 connections). The parked connection
+holds what arrives (pipelined requests are answered after it, in order)
+and is never handed to another worker (elastic moves skip it); the
+locale, deferred broadcasts and telemetry's trace in progress
+(`rusp_tm_park_save` / `restore`) are kept across the wait; parked
+requests get their own scratch buffer for `render json:`.
+
+**SQLite writes** take the other form on the same timer list
+(`EventLoop#park_try`, driving the record layer's `Rusp::DB.park_wait`):
+a request that may write runs with `$rusp_park_wait_ms` set -- no wait in
+SQLite's busy handler for its first 2 ms, then 2 ms plus 1 ms per 200 ms
+waited (at most 5 ms), -2 (the busy timeout's error stands) at 5 s, -1
+while draining. When its first write meets another worker's lock the
+request unwinds with nothing written (`Rusp::WriteBusy`, `App::PARKED`);
+the loop keeps its bytes and runs it again 1 ms later, behind every
+request set aside before it. `RUSP_PARK_WRITES=0` turns it off.
+
+**The Fiber trap.** The first version ran the request on `Fiber.new` in
+`park_call`, a method the common path never enters. It still cost every
+request of every app: Spinel treats any `Fiber.new` in a program as a
+place where Ruby may run while a method holds a String's buffer
+(`an_ruby_runs_unseen`, "deliberately coarse") and then copies every
+String argument of every FFI call, program-wide. The generated C of hello
+grew from 4.2 MB to 9.5 MB. A fiber-backed `Enumerator` (a generator:
+`next` runs it until its yielder takes a value) switches only where
+`Rusp.park_yield` tells it to, never inside a C call, so the copies are
+not needed and Spinel does not make them. Streaming actions
+(`Rusp::LiveStream`) used `Fiber.new` too and now run the same way;
+`test_no_fiber_new_in_lib` keeps it out of lib/. A second, smaller trap: a
+block's captured locals are allocated when the method holding the block
+is entered, so the generator's block lives in `park_spawn`, which only a
+request that parks enters (CRUD show 25.12 -> 22.12 allocations per
+request, master's).
+
+What the common path pays, measured against master with
+`proc_pid_rusage` instructions and Spinel's allocation report (one
+worker, 16 requests pipelined per connection, the difference between 3
+and 1 bursts of 3,200 requests, two rounds; the SQLite apps run with
+write parking compiled in and on):
+
+| Request | master insn/req | this branch | master allocs/req | this branch |
+|---|--:|--:|--:|--:|
+| hello `/json` | 13,096 / 13,147 | 13,257 / 13,207 | 4.13 | 4.13 |
+| SQLite room page `/rooms/1` | 349,603 / 349,830 | 349,926 / 350,414 | 27.13 | 27.13 |
+| SQLite CRUD show `/articles/1` | 71,185 / 71,387 | 70,961 / 71,011 | 22.12 | 22.13 |
+
+Allocations are master's. Instructions: the SQLite GETs are within the
+run-to-run spread (+0.1% and -0.4%); hello's `/json` is about 110
+instructions (0.8%) above master in both rounds, the loop's few added
+tests (`$rusp_park_on`, `c.parked` where a connection is held or
+flushed, `@park_n` once per pass). The `Fiber.new` version cost hello
+4.13 -> 10.25 allocations and 13.1k -> 17.0k instructions, the SQLite
+page 31.1 -> 41.3 allocations and 353k -> 366k instructions.
+
+**The pipeline** (`RemoteBase#run_pipelined`). In a parked request,
+outside a transaction, a prepared SELECT/INSERT/UPDATE/DELETE is sent at
+once behind the queries other parked requests have in flight on the
+worker's connection, and the request waits parked. PostgreSQL allows any
+number of Bind/Execute/Sync in flight (each answered by its own
+ReadyForQuery, an error skips only to its own Sync); MySQL's server reads
+the next command only after answering the previous one, so commands sent
+ahead wait in the socket and the answers come back in order (MariaDB's
+connectors pipeline the same way; no Sync, so an error answers only its
+own command). The loop watches the socket, the C row parsers take what
+has arrived (non-blocking reads), and each request is woken as its answer
+completes, in the order sent. A busy cached statement is cloned (same
+server-side statement, its own result store, pooled per SQL text). A
+transaction first waits parked for the pipeline to empty, then runs
+alone; preparing a statement, `exec`, DDL and the catalog queries drain it
+first. `RUSP_DB_POOL=n` gives each worker up to n connections for
+parked reads (the least busy one is used; writes and transactions stay on
+the first).
+
+**Measured** (bench/page, 24 workers and 24 database connections per
+server, `PAGE_POOL=24` for the rivals; 3 interleaved rounds of 5 s
+cells, medians). The machine was shared with other agents' jobs and its
+load is given with each table; at these loads every server's p99 is
+mostly the operating system's (a loop pass of under 1 ms of CPU taking
+60-155 ms of wall time, measured at load 15-22 by the HTTP work), so
+the tails below say more about the machine than about any server.
+
+First run, load average 47-57 (PostgreSQL) and 52-62 (MySQL); req/s and
+p99:
+
+| PostgreSQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master (no parking) | 16,586 / 120 ms | 18,489 / 72 ms | 18,346 / 287 ms | 19,118 / 292 ms |
+| Rusp, parked + pipelined | 18,049 / 100 ms | 19,414 / 62 ms | 19,687 / 289 ms | 19,851 / 282 ms |
+| Go | 11,661 / 30 ms | 11,174 / 39 ms | 10,887 / 105 ms | 11,502 / 95 ms |
+| Rust | 7,883 / 36 ms | 8,586 / 31 ms | 8,468 / 63 ms | 8,770 / 65 ms |
+| Bun | 1,964 / 124 ms | 3,488 / 130 ms | 1,970 / 210 ms | 4,406 / 153 ms |
+
+| MySQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master (no parking) | 13,782 / 88 ms | 13,753 / 97 ms | 13,826 / 252 ms | 13,821 / 297 ms |
+| Rusp, parked + pipelined | 4,652 / 116 ms | 12,540 / 119 ms | 12,353 / 188 ms | 11,584 / 187 ms |
+| same, 8 workers x 3 connections | 12,493 / 115 ms | 12,699 / 108 ms | 12,084 / 241 ms | 12,011 / 196 ms |
+| Go | 9,369 / 39 ms | 9,393 / 42 ms | 9,375 / 100 ms | 9,738 / 109 ms |
+| Rust | 6,622 / 37 ms | 6,665 / 35 ms | 6,641 / 85 ms | 6,912 / 78 ms |
+| Bun | 1,529 / 197 ms | 3,653 / 126 ms | 1,734 / 273 ms | 4,124 / 160 ms |
+
+Second run, with parked waits counted as load for the elastic
+controller, and every worker accepting (`RUSP_ELASTIC=0`) as a control;
+load average 61-99 (PostgreSQL) and 132-152 (MySQL):
+
+| PostgreSQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master | 10,906 / 186 ms | 11,901 / 170 ms | 11,930 / 324 ms | 14,179 / 310 ms |
+| Rusp, parked + pipelined | 12,397 / 187 ms | 13,176 / 171 ms | 12,108 / 287 ms | 12,217 / 313 ms |
+| same, `RUSP_ELASTIC=0` | 6,931 / 175 ms | 8,933 / 191 ms | 13,807 / 338 ms | 11,883 / 365 ms |
+| master, `RUSP_ELASTIC=0` | 11,424 / 187 ms | 12,023 / 182 ms | 11,992 / 386 ms | 15,593 / 316 ms |
+| Go | 6,618 / 60 ms | 7,287 / 58 ms | 6,028 / 183 ms | 7,693 / 147 ms |
+| Rust | 5,698 / 50 ms | 6,062 / 47 ms | 5,102 / 138 ms | 5,384 / 123 ms |
+
+| MySQL | c=64 HTML | c=64 JSON | c=256 HTML | c=256 JSON |
+|---|--:|--:|--:|--:|
+| master | 10,386 / 145 ms | 10,604 / 168 ms | 10,934 / 256 ms | 11,040 / 300 ms |
+| Rusp, parked + pipelined | 5,890 / 252 ms | 7,580 / 211 ms | 8,829 / 270 ms | 9,051 / 297 ms |
+| same, 8 workers x 3 connections | 9,873 / 169 ms | 9,460 / 162 ms | 9,676 / 314 ms | 8,388 / 304 ms |
+| Go | 6,290 / 77 ms | 6,100 / 80 ms | 6,227 / 196 ms | 7,420 / 154 ms |
+| Rust | 5,282 / 65 ms | 5,579 / 51 ms | 4,086 / 191 ms | 5,267 / 142 ms |
+
+With one worker, parking doubles what the worker serves (PostgreSQL,
+c=16: 6,263 -> 11,485 req/s, p99 5.7 -> 2.7 ms; c=64: 6,292 -> 11,725,
+p99 18.8 -> 9.2 ms; MySQL c=16: 4,614 -> 8,820, p99 9.5 -> 3.4 ms).
+
+**What is ours and what is the machine's.**
+
+* Ours, and won: on PostgreSQL the parked worker serves 5-14% more than
+  master's at 64 connections and 1.6-2.3x Go's and Rust's, at the
+  lowest p50 (0.5-0.7 ms against Go's 3.6-4.6 ms and Rust's 5.5-8.4 ms).
+* Ours, and lost: on MySQL the parked path costs about 20 us of CPU per
+  request more than the blocking one (92-101 against 70-79 us), and with
+  24 workers each has too few connections for overlapping the waits to
+  pay for it: master's blocking workers serve more (10.4k against 5.9k at
+  64 connections in the second run). The elastic controller was not the
+  cause (counting parked waits as load did not recover it, nor did every
+  worker accepting). Parking is therefore opt-in with MySQL
+  (`RUSP_DB_PARK=1`); the database socket now stays in the poller between
+  pipelined queries (two kevent calls fewer per query), not measured yet.
+* The machine's: p99. Master without parking has the same tail as the
+  parked builds in every cell, and the round before (2026-12-24, load
+  22-25) measured Rusp's p99 at 14-16 ms on the same page against Go's
+  28-39 ms. A Rusp loop owns its connections; when the core it needs is
+  taken (load 50-150 on 8 cores), every request on its connections waits,
+  where Go's and Rust's schedulers hand ready work to whichever thread
+  runs. Pinning four workers (`RUSP_ELASTIC_ACTIVE=4`) or turning the
+  elastic controller off does not remove it. The p99 target -- at or
+  below the best rival -- was not met in these runs, and they cannot say
+  whether it is met on a quiet machine.

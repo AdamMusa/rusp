@@ -171,7 +171,7 @@ module Rusp
       when "regex"
         pat = arg
         pat = pat[1, pat.length - 2].to_s if pat.length >= 2 && pat.start_with?("/") && pat.end_with?("/")
-        Regexp.new(pat).match?(s) ? "" : "is invalid"
+        Rusp.regexp(pat).match?(s) ? "" : "is invalid"
       when "confirmed"
         value_of(params, field + "_confirmation") == s ? "" : "confirmation does not match"
       when "same"

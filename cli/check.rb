@@ -581,7 +581,7 @@ module RuspCLI
         done << "rusp.lock: written (Spinel #{full[0, 12]}); commit it"
       end
     end
-    fix_adapter_hook(done) # cli/gems.rb's adapter gem fix, when it is there
+    fix_adapter_hook(done) # the database adapter's gem line (cli/gems.rb)
     text = File.exist?(LOCK_FILE) ? File.read(LOCK_FILE) : ""
     check_fix_gems if File.exist?("Gemfile") && !text.empty?
     if File.exist?(LOCK_FILE) && File.read(LOCK_FILE) != text
@@ -591,23 +591,21 @@ module RuspCLI
     end
   end
 
-  # ---- hooks for the database adapter's gem ----------------------------------------
+  # ---- the database adapter's gem ---------------------------------------------------
   # database.yml's adapter needs its gem in the Gemfile (rusp_sqlite,
-  # rusp_pg, rusp_mysql). The check and the fix belong to cli/gems.rb
-  # (Gems.adapter_check / Gems.adapter_fix); these two hooks are where
-  # `rusp check` and `rusp check --fix` call them. Until then they do nothing.
+  # rusp_pg, rusp_mysql), and a C driver gem (sqlite3, pg, mysql2, trilogy)
+  # has the Rusp adapter gem in its place: cli/gems.rb's check and fix.
 
-  # Problems as [category, file, line, gem, message, fix] (category "gems").
   #: (Array[Array[String]]) -> void
   def self.check_adapter_hook(probs)
-    nil
+    gems_adapter_check(Dir.pwd).each do |msg|
+      check_add(probs, "gems", "Gemfile", "", "", msg.sub(/\s*\(rusp gems:check --fix [^)]*\)\z/, ""), "rusp check --fix (writes the Gemfile line)")
+    end
   end
 
-  # What the fix did, one line each (it may add the missing gem line to the
-  # Gemfile; nothing else is changed).
   #: (Array[String]) -> void
   def self.fix_adapter_hook(done)
-    nil
+    gems_adapter_fix(Dir.pwd).each { |d| done << d }
   end
 
   # rusp.lock's gem lines from a resolution of every group (Gemfile.lock
@@ -740,7 +738,7 @@ module RuspCLI
       steps << ["lock", probs.length == n ? "ok" : "FAIL", probs.length == n ? "rusp.lock pins Spinel #{locked[0, 12]}#{File.exist?("Gemfile") ? " and matches the Gemfile" : ""}" : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
 
       n = probs.length
-      check_adapter_hook(probs) # cli/gems.rb's adapter gem check, when it is there
+      check_adapter_hook(probs) # the database adapter's gem (cli/gems.rb)
       detail = check_gems(probs, warns, usable)
       steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       gem_trouble = probs.length > n

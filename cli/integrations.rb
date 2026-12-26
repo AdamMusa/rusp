@@ -20,6 +20,8 @@
 #   depends mail_api when /Rusp\.mail_delivery/  # ... only when the app's code matches
 #   file gcs.rb                                  # loaded in order
 #   file cache.rb when /cache_store\s*=\s*:redis/  # loaded only when the app's code matches
+#   adapter postgresql                           # a database adapter: loaded with the database
+#                                                # setup when config/database.yml uses it (adapter_requires)
 #
 # The code matched is the app's app/**/*.rb and config/*.rb without
 # comment lines (what services_used reads).
@@ -38,19 +40,24 @@ module RuspCLI
     Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    # an installed rusp (no gems/ beside it): the first-party gems the app's
+    # Gemfile can name come from RubyGems (gem install rusp_pg, cli/gems.rb)
+    gems_installed_first_party.each { |d| out << d } if !Dir.exist?(File.join(RUSP_HOME, "gems")) && File.exist?("Gemfile")
     out
   end
 
-  # One manifest: [name, dir, summary, database ("yes"/"no")], uses,
-  # needs, depends, files ([file, regex source or ""]).
+  # One manifest: [name, dir, summary, database ("yes"/"no"), adapter (the
+  # config/database.yml family it serves, or "")], uses, needs, depends,
+  # files ([file, regex source or ""]).
   class Integration
-    attr_reader :name, :dir, :summary, :database, :uses, :needs, :depends, :files
+    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files
 
     def initialize(dir)
       @dir = dir
       @name = File.basename(dir).sub(/\Arusp_/, "")
       @summary = ""
       @database = "yes"
+      @adapter = ""
       @uses = [""]
       @uses.clear
       @needs = [["", ""]]
@@ -71,6 +78,8 @@ module RuspCLI
           @uses << m[1].to_s
         elsif (m = line.match(/\Adatabase\s+(yes|no)\z/))
           @database = m[1].to_s
+        elsif (m = line.match(/\Aadapter\s+(\w+)\z/))
+          @adapter = m[1].to_s
         elsif (m = line.match(/\Aneeds\s+([\w\/]+)(?:\s+when\s+\/(.*)\/)?\z/))
           @needs << [m[1].to_s, m[2].to_s]
         elsif (m = line.match(/\Adepends\s+([\w-]+)(?:\s+when\s+\/(.*)\/)?\z/))
@@ -103,7 +112,7 @@ module RuspCLI
 
   # The app's code as services_used reads it.
   def self.app_source
-    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb") + Dir.glob("config/environments/*.rb")).sort
+    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
     files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
   end
 
@@ -134,15 +143,30 @@ module RuspCLI
     src = app_source
     integrations_used(src).each do |i|
       next if i.database == "yes" && !uses_db
-      i.needs.each do |n|
-        m << "require_relative #{File.join(lib, "rusp", n[0]).dump}\n" if n[1].empty? || src.match?(Regexp.new(n[1]))
-      end
-      i.files.each do |f|
-        next unless f[1].empty? || src.match?(Regexp.new(f[1]))
-        m << "require_relative #{File.join(i.dir, f[0].sub(/\.rb\z/, "")).dump}\n"
-      end
+      next unless i.adapter.empty? # (database adapters: adapter_requires)
+      integration_lines(m, lib, i, src)
     end
     m << gems_telemetry_late(src, uses_db) # time per gem and integration, when telemetry wants it (cli/gems.rb)
+  end
+
+  def self.integration_lines(m, lib, i, src)
+    i.needs.each do |n|
+      m << "require_relative #{File.join(lib, "rusp", n[0]).dump}\n" if n[1].empty? || src.match?(Regexp.new(n[1]))
+    end
+    i.files.each do |f|
+      next unless f[1].empty? || src.match?(Regexp.new(f[1]))
+      m << "require_relative #{File.join(i.dir, f[0].sub(/\.rb\z/, "")).dump}\n"
+    end
+  end
+
+  # Build hook (with the database setup, before build/database): the
+  # integration whose `adapter` line names this config/database.yml family
+  # (rusp_pg: postgresql, rusp_mysql: mysql2), from wherever the Gemfile's
+  # gem resolves (gems/, vendor/gems, RubyGems: integration_dirs).
+  def self.adapter_requires(m, lib, family)
+    i = integrations.find { |x| x.adapter == family }
+    die("config/database.yml uses #{family}, but gem \"#{gems_adapter_gem(family)}\" is not installed (gem install #{gems_adapter_gem(family)})") if i.nil?
+    integration_lines(m, lib, i, app_source)
   end
 
   # `rusp integrations`: what is installed and what this app uses.

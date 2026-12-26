@@ -1556,6 +1556,20 @@ module Rusp
     DB.master_checkpoint(now_ms)
   end
 
+  # The supervision tree's checkpointer (lib/rusp/server/supervision.rb).
+  def self.checkpointer?
+    DB.master_checkpoints?
+  end
+
+  # RUSP_CHECKPOINTER=process: the checkpoints in a child of their own.
+  def self.run_checkpointer
+    until Rusp.stopping?
+      DB.master_checkpoint(Native.rusp_now_ms)
+      Memory.rusp_fd_wait(-1, 50)
+    end
+    nil
+  end
+
   def self.request_begin(get)
     DB.request_begin(get)
   end

@@ -2,7 +2,9 @@
 
 <p align="center">
 <a href="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml"><img src="https://github.com/AdamMusa/rusp/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
-<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Gem Version"></a>
+<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/dt/rusp" alt="Total Downloads"></a>
+<a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Latest Version"></a>
+<a href="https://github.com/AdamMusa/rusp/releases"><img src="https://img.shields.io/github/v/release/AdamMusa/rusp" alt="Latest Release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/AdamMusa/rusp" alt="License"></a>
 </p>
 
@@ -14,23 +16,64 @@ Ruby you already know, organized the way you already know, and Rusp turns it
 into a single native executable you can copy to any server. Rusp takes care
 of the work most web applications share, such as:
 
-- [Simple, fast routing](docs/routing.md).
+- [Simple, fast routing](docs/http-and-files.md#routing).
 - [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
 - [Views, components and live updates](docs/views-and-frontend.md).
-- [WebSocket channels and presence](docs/introduction.md#real-time).
+- [WebSocket channels and presence](docs/views-and-frontend.md#websocket-channels).
 - [Background jobs, mail and scheduling](docs/app-services.md).
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
 - [Zero-downtime deploys of one file](docs/deploy.md).
+- [Fault tolerance](docs/fault-tolerance.md): a supervision tree that replaces whatever crashes with a fresh process.
 
 Every worker runs a non-blocking event loop, a supervisor replaces any worker
 that crashes, and the server keeps answering while you deploy.
 
+## Getting Started
+
+You need macOS or Linux, Ruby (to install the gem) and a C compiler
+(`xcode-select --install` on macOS, `build-essential` on Debian and Ubuntu).
+
+```sh
+gem install rusp
+rusp check --fix        # downloads and verifies Spinel and Rusp's toolchain, once
+rusp new myapp
+cd myapp
+rusp server             # or: rusp s -- http://localhost:3000, reloads on save
+```
+
+When you're ready to deploy:
+
+```sh
+rusp build              # writes bin/myapp: one executable, nothing else to install
+```
+
+Copy `bin/myapp` to a server and run it. `rusp check` tells you if anything in
+your setup or your app needs attention.
+
+## Rails developers, you're at home
+
+Your app has `app/models`, `app/controllers`, `app/views` and `config/routes.rb`.
+Models are ActiveRecord-style, with migrations, validations, associations and
+scopes; controllers have filters and strong parameters; views are ERB with
+partials and helpers. Every `rails` command has a `rusp` counterpart:
+`rusp generate scaffold`, `rusp db:migrate`, `rusp console`, `rusp routes`.
+So you already know most of Rusp.
+
+What's new to learn is short: a few rules that let Spinel compile your app
+(no runtime metaprogramming, gems that compile with Spinel), and what Rusp
+adds on top, such as one-binary deploys, the supervision tree, live
+components and presence. [Rusp and the Rails Guides](docs/rails-guides.md)
+lists exactly what differs, guide by guide.
+
 ## Learning Rusp
 
-The [installation guide](docs/installation.md) gets you from `gem install rusp`
-to a running application in a few minutes. The [guides](docs/) then cover
-every part of the framework, from routing to deployment.
+Rusp follows Rails' conventions, so you learn the framework from the
+[Rails Guides](https://guides.rubyonrails.org/). [Rusp and the Rails Guides](docs/rails-guides.md)
+lists what differs, guide by guide, and what Rusp adds; everything else
+works as the Rails Guides say. The [installation guide](docs/installation.md)
+gets you to a running application, and the [guides](docs/) are the full
+reference for Rusp's own APIs and settings.
 
 ## Contributing
 

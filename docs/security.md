@@ -729,14 +729,18 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   from inside one.
 * **PageCache** (whole responses per worker, keyed by the app, invalidated
   by SQLite's data version): only a 200's body and type are kept, never
-  headers or cookies. *Fixed in the audit:* a key that forgot the viewer
-  also cached the viewer's CSRF token (served to the next visitor, who
-  could then forge that viewer's requests) and flash; a response that sets
-  a cookie, shows a flash or holds the session's CSRF token is now sent but
-  never kept. And PostgreSQL/MySQL have no data version (`DB.version` is
-  0), so an entry was never invalidated (deleted messages and revoked
-  access served on): `cache_page` now always misses there and in
-  multi-database apps.
+  headers or cookies (a hit runs the request's own before_actions, and
+  sets their cookies, again). A page whose rendering set a cookie, or that
+  shows a flash, is sent but never kept. The session's CSRF token is never
+  kept: the stored page has a hole wherever the token appeared, and each
+  hit fills it with that request's own token (a key that forgot the viewer
+  used to hand one viewer's token, and with it forged requests, to the
+  next visitor). In the gzip form the token goes in as a stored deflate
+  block between parts compressed apart (full flushes), with the CRC-32
+  combined: no compressed byte depends on it, so the token is outside
+  what BREACH measures, and a hit compresses nothing. PostgreSQL and MySQL
+  have no data version (`DB.version` is 0), so `cache_page` always misses
+  there and in multi-database apps.
 * **Signed GlobalIDs**: the hash form (`{"gid","purpose","expires_at"}`)
   inside a purpose-bound message ignored its `expires_at`; honoured now.
   (Defence in depth: the compatible tokens never carry that form inside
@@ -829,9 +833,9 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
 4. Off macOS, AES uses a portable table-based implementation (cache-timing
    side channels on shared hardware).
 5. CSRF tokens are not masked per response. Rusp compresses only what
-   PageCache keeps, and PageCache keeps no page holding the session's CSRF
-   token; a cached page that reflects request input next to another
-   secret is the app's to avoid (BREACH).
+   PageCache keeps, and the token is never inside that compression (a
+   stored block); a cached page that reflects request input next to
+   another secret is the app's to avoid (BREACH).
 6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
    rather than `derive_key`, valid for 12 hours, not bound to a session.
 7. The master key file is chmod'ed after it is written (a short window at

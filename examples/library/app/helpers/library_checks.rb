@@ -21,6 +21,10 @@ module LibraryChecks
     when "validator" then validator
     when "mass_assignment" then mass_assignment
     when "soft_deletes" then soft_deletes
+    when "query_cache" then query_cache
+    when "qc_leak_read" then qc_leak_read
+    when "qc_leak_write" then qc_leak_write
+    when "inverse" then inverse
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -77,6 +81,74 @@ module LibraryChecks
     Member.restore_all
     out["restore_all"] = Member.where(id: keep.id).count
     out
+  end
+
+  # The query cache of an action: one query for a repeated find, separate
+  # records, emptied by a write.
+  def self.query_cache
+    a = author("Cache " + uid)
+    x1 = Author.find(a.id)
+    q0 = Rusp::DB.query_count
+    x2 = Author.find(a.id)
+    x5 = Author.where(id: a.id).to_a.first
+    x6 = Author.where(id: a.id).to_a.first
+    repeat = Rusp::DB.query_count - q0
+    x1.name = "changed in memory"
+    x3 = Author.find(a.id)
+    q1 = Rusp::DB.query_count
+    a.update!(name: "Cache renamed " + uid)
+    x4 = Author.find(a.id)
+    {
+      "repeat_queries" => repeat,
+      "same_object" => x1.equal?(x2) || x5.equal?(x6),
+      "copy_isolated" => x3.name != "changed in memory",
+      "after_write_name" => x4.name.start_with?("Cache renamed"),
+      "after_write_queries" => Rusp::DB.query_count - q1
+    }
+  end
+
+  # Two requests: nothing read in one is answered from the cache in the next.
+  def self.qc_leak_author
+    Author.find_by(name: "QC Leak") || Author.create!(name: "QC Leak", biography: "start")
+  end
+
+  def self.qc_leak_read
+    { "biography" => qc_leak_author.biography.to_s }
+  end
+
+  def self.qc_leak_write
+    v = "bio " + uid
+    Rusp::DB.execute("UPDATE authors SET biography = ? WHERE name = ?", [v, "QC Leak"])
+    { "biography" => v }
+  end
+
+  # inverse_of inferred (Author has_many :books / Book belongs_to :author),
+  # a belongs_to target kept on create, a new record's has_many empty.
+  def self.inverse
+    a = author("Inverse " + uid)
+    b = a.books.create!(title: "Inverse " + uid)
+    q0 = Rusp::DB.query_count
+    created_back = b.author.equal?(a)
+    created_queries = Rusp::DB.query_count - q0
+    list = a.books.to_a
+    q1 = Rusp::DB.query_count
+    loaded_back = list.map { |x| x.author.equal?(a) }.uniq
+    loaded_queries = Rusp::DB.query_count - q1
+    r = Review.new(book: b, rating: 3, body: "kept")
+    r.save!
+    q2 = Rusp::DB.query_count
+    kept = r.book.equal?(b)
+    kept_queries = Rusp::DB.query_count - q2
+    n = Author.new(name: "New " + uid)
+    q3 = Rusp::DB.query_count
+    new_size = n.books.to_a.size
+    new_queries = Rusp::DB.query_count - q3
+    {
+      "created_back" => created_back, "created_queries" => created_queries,
+      "loaded_back" => loaded_back, "loaded_queries" => loaded_queries,
+      "kept" => kept, "kept_queries" => kept_queries,
+      "new_size" => new_size, "new_queries" => new_queries
+    }
   end
 
   def self.uid

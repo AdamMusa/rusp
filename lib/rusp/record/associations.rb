@@ -184,7 +184,7 @@ module Rusp
                   :association_foreign_key, :counter_cache, :touch, :type_column,
                   :inverse_of, :source_type, :scope_fn, :optional, :autosave,
                   :nested, :allow_destroy, :reject_if, :nested_limit, :update_only, :touch_column,
-                  :validate_children, :joinable
+                  :validate_children, :joinable, :auto_inverse
     attr_writer :class_name
     # The LEFT OUTER JOIN of a streamed read, as its first association
     # (Relation#rusp_stream_sql), made once.
@@ -222,6 +222,7 @@ module Rusp
       @validate_children = true
       @joinable = -1 # Record.joinable?: -1 not worked out yet, 0 no, 1 yes
       @stream_join = ""
+      @auto_inverse = "?" # Record.inverse_name: "?" not worked out yet
     end
 
     def primary_key=(k)
@@ -326,7 +327,7 @@ module Rusp
       o = @owner
       return if a.nil? || o.nil?
       raise StrictLoadingViolationError, "`#{o.class.name}` is marked for strict_loading. The #{a.class_name} association named `:#{a.name}` cannot be lazily loaded." if o.strict_loading?
-      inv = a.inverse_of
+      inv = Record.inverse_name(a)
       out.each { |r| r.set_assoc_cache(inv, o) } unless inv.empty?
       return if o.pending_names_or_nil.nil?
       o.rusp_pending_for(a.name).each { |r| out << r if r.new_record? }
@@ -704,6 +705,37 @@ module Rusp
       {}
     end
 
+    # The association on the other side of a has_many / has_one: its
+    # inverse_of:, else (inferred) the target's belongs_to named
+    # after the owner (Post has_many :comments -> Comment belongs_to :post)
+    # with the same foreign key, when neither has a scope, a :through, a
+    # polymorphic side or a custom class. So the records of
+    # post.comments / post.comments.create! / build know their post with
+    # no query. "" when there is none.
+    #: (Rusp::Association) -> String
+    def self.inverse_name(a)
+      inv = a.inverse_of
+      return inv unless inv.empty?
+      ai = a.auto_inverse
+      return ai unless ai == "?"
+      ai = ""
+      if (a.kind == "has_many" || a.kind == "has_one") && a.as.empty? && a.scope_fn.empty?
+        me = Record.underscore(a.owner.split("::").last.to_s)
+        begin
+          b = Record.association_for(a.target, me)
+          if !b.nil? && b.kind == "belongs_to" && !b.polymorphic && b.scope_fn.empty? &&
+             b.foreign_key == a.foreign_key && b.primary_key == a.primary_key &&
+             Record.model_class(b.class_name).name.to_s == a.owner
+            ai = me
+          end
+        rescue Error
+          ai = "" # (a class that is not compiled in: no inverse)
+        end
+      end
+      a.auto_inverse = ai
+      ai
+    end
+
     def self.association_for!(klass, n)
       a = association_for(klass, n)
       raise Error, "#{klass.name} has no association named #{n}" if a.nil?
@@ -1068,7 +1100,8 @@ module Rusp
         return nil if new_record? && a.kind != "has_one_through"
         raise StrictLoadingViolationError, "`#{self.class.name}` is marked for strict_loading. The #{a.class_name} association named `:#{n}` cannot be lazily loaded." if strict_loading?
         rec = Record.collection_scope(a, self).first_record
-        rec.set_assoc_cache(a.inverse_of, self) if !rec.nil? && !a.inverse_of.empty?
+        inv = Record.inverse_name(a)
+        rec.set_assoc_cache(inv, self) if !rec.nil? && !inv.empty?
         set_assoc_cache(n, rec)
         rec
       end
@@ -1197,7 +1230,8 @@ module Rusp
       when "has_many", "has_one"
         rec.write_attribute(a.foreign_key, owner.owner_key(a))
         rec.write_attribute(a.type_column, owner.class.base_class.name.to_s) unless a.as.empty?
-        rec.set_assoc_cache(a.inverse_of, owner) unless a.inverse_of.empty?
+        inv = Record.inverse_name(a)
+        rec.set_assoc_cache(inv, owner) unless inv.empty?
         rec.save
       when "habtm"
         rec.save if rec.new_record?
@@ -1283,7 +1317,8 @@ module Rusp
         rec.write_attribute(a.foreign_key, owner.owner_key(a))
         rec.write_attribute(a.type_column, owner.class.base_class.name.to_s) unless a.as.empty?
       end
-      rec.set_assoc_cache(a.inverse_of, owner) unless a.inverse_of.empty?
+      inv = Record.inverse_name(a)
+      rec.set_assoc_cache(inv, owner) unless inv.empty?
       owner.rusp_add_pending(a.name, rec)
       nil
     end
@@ -1844,7 +1879,7 @@ module Rusp
         g << children[i] if g
         i += 1
       end
-      inv = a.inverse_of
+      inv = Record.inverse_name(a)
       recs.each do |r|
         list = groups[r.owner_key(a)]
         list.each { |c| c.set_assoc_cache(inv, r) } unless inv.empty?

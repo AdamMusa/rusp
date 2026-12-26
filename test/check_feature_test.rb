@@ -82,7 +82,7 @@ class CheckTest < Minitest::Test
 
   def test_b_a_spinel_compilable_gem_passes
     vendor_gem("tinyfmt", "0.1.0", "lib/tinyfmt.rb" => "module Tinyfmt\n  def self.money(cents)\n    format(\"$%d.%02d\", cents / 100, cents % 100)\n  end\nend\n")
-    write("Gemfile", "source \"https://rubygems.org\"\ngem \"tinyfmt\"\n")
+    write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\n")
     write("app/helpers/money_helper.rb", "require \"tinyfmt\"\n\nmodule MoneyHelper\n  def money(cents)\n    Tinyfmt.money(cents)\n  end\nend\n")
     out, st = rusp("check")
     refute st.success?, out
@@ -99,7 +99,7 @@ class CheckTest < Minitest::Test
     refused_gems_and_run_time_code
   ensure
     # whatever failed, the next tests get the app back as it was
-    write("Gemfile", "source \"https://rubygems.org\"\ngem \"tinyfmt\"\n")
+    write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\n")
     FileUtils.rm_f(File.join(APP, "app/models/greeter.rb"))
     FileUtils.rm_f(File.join(APP, "app/controllers/calc_controller.rb"))
     FileUtils.rm_f(File.join(WORK, "greeter.rb"))
@@ -110,7 +110,7 @@ class CheckTest < Minitest::Test
                                      "ext/fastparse/extconf.rb" => "require \"mkmf\"\ncreate_makefile(\"fastparse\")\n",
                                      "ext/fastparse/fastparse.c" => "void Init_fastparse(void) {}\n")
     vendor_gem("plugger", "0.2.0", "lib/plugger.rb" => "module Plugger\n  def self.run(code)\n    eval(code)\n  end\nend\n")
-    write("Gemfile", "source \"https://rubygems.org\"\ngem \"tinyfmt\"\ngem \"fastparse\"\ngem \"plugger\"\n")
+    write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\ngem \"fastparse\"\ngem \"plugger\"\n")
     write("app/controllers/calc_controller.rb", "class CalcController < ApplicationController\n  def show\n    blk = proc { 1 }\n    render plain: blk.binding.local_variables.size.to_s\n  end\nend\n")
     write("app/models/greeter.rb", "class Greeter\n  def self.add(name)\n    define_method(name) { \"hello\" }\n  end\nend\n\nGreeter.add(ENV[\"GREETING\"].to_s)\n")
     out, st = rusp("check")
@@ -142,7 +142,7 @@ class CheckTest < Minitest::Test
     assert_match "define_method", code["message"]
     assert_empty binaries
     # `rusp build` stops on the same refusal and prints it the same way
-    write("Gemfile", "source \"https://rubygems.org\"\ngem \"tinyfmt\"\n")
+    write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\n")
     out, st = rusp("build")
     refute st.success?
     assert_match(%r{app/models/greeter\.rb:\d+: .*define_method}, out)
@@ -151,7 +151,8 @@ class CheckTest < Minitest::Test
 
   def test_d_a_bad_config_key_is_named
     path = File.join(APP, "config/database.yml")
-    saved = File.read(path)
+    had = File.exist?(path) # (rusp new writes none for SQLite, the default)
+    saved = had ? File.read(path) : "development:\n  adapter: sqlite3\n  database: db/development.sqlite3\n"
     File.write(path, saved.sub(/^(\s+)adapter:/) { "#{$1}adaptor:" })
     out, st = rusp("check")
     refute st.success?, out

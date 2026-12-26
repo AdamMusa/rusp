@@ -271,7 +271,10 @@ module Rusp
     # "type/subtype" with optional printable-ASCII parameters, nothing else.
     #: (String) -> bool
     def self.media_type?(v)
-      v.bytesize <= 255 && v.match?(/\A[A-Za-z0-9!#$&^_.+\-]+\/[A-Za-z0-9!#$&^_.+\-]+( *;[ -~]*)?\z/)
+      # (\# : a bare "#$&" in a regexp literal interpolates $&, dropping
+      # those three characters and compiling the pattern again on every
+      # call -- memory the runtime never gives back)
+      v.bytesize <= 255 && v.match?(/\A[A-Za-z0-9!\#$&^_.+\-]+\/[A-Za-z0-9!\#$&^_.+\-]+( *;[ -~]*)?\z/)
     end
 
     # form-data; name="post[title]"; filename="a \"b\".txt"; filename*=UTF-8''%E2%9C%93.txt

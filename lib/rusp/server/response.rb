@@ -340,6 +340,13 @@ module Rusp
       !@set_cookies.nil?
     end
 
+    # How many Set-Cookie lines so far.
+    #: () -> Integer
+    def cookie_count
+      sc = @set_cookies
+      sc.nil? ? 0 : sc.size
+    end
+
     #: (String) -> void
     def add_cookie(line)
       sc = @set_cookies

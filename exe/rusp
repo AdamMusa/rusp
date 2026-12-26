@@ -623,7 +623,8 @@ module RuspLauncher
     end
     bin = native(spin)
     env = { "RUSP_HOME" => home, "RUSP_DEFAULT_SPINEL" => spin, "RUSP_RUNTIME_CACHE" => cache_dir, "RUSP_CLI" => bin,
-            "RUSP_LAUNCHER" => File.expand_path($PROGRAM_NAME) }
+            "RUSP_LAUNCHER" => File.expand_path($PROGRAM_NAME),
+            "RUSP_GEM_PATH" => Gem.path.join(":") } # where an installed rusp_lsp is (rusp lsp)
     exec(env, bin, *argv)
   end
 end

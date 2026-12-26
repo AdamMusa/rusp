@@ -1,0 +1,2 @@
+# The database adapter (only gems Spinel can compile; rusp gems:check).
+gem "rusp_sqlite"
