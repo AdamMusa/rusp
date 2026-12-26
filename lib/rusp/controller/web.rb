@@ -423,9 +423,8 @@ module Rusp
       Cookies.escape_bytes(v)
     end
 
-    # Printable ASCII but space " # $ % & , ; \ (in escape_bytes' class,
-    # "#$&" interpolates $& instead of listing # $ &, so those three are
-    # encoded there: left to it here, as before).
+    # Printable ASCII but space " # $ % & , ; \ (escape_bytes encodes
+    # # $ & as well).
     #: (String) -> bool
     def self.cookie_safe?(v)
       n = v.bytesize
@@ -438,8 +437,11 @@ module Rusp
       true
     end
 
+    # (# $ & are encoded too, as they always were: the class used to read
+    # "!#$&'", whose "#$&" interpolated $& -- a pattern compiled again on
+    # every call, never freed -- and so left those three out)
     def self.escape_bytes(v)
-      v.gsub(/[^A-Za-z0-9!#$&'()*+\-.\/:<=>?@\[\]^_`{|}~]/) { |c| c.bytes.map { |b| "%%%02X" % b }.join }
+      v.gsub(/[^A-Za-z0-9!'()*+\-.\/:<=>?@\[\]^_`{|}~]/) { |c| c.bytes.map { |b| "%%%02X" % b }.join }
     end
   end
 
