@@ -1413,6 +1413,9 @@ module Rusp
     #: (Integer) -> Integer
     def idle_block_ms(now)
       return 1000 if @release_step > 0 # (the release after a burst: a step a second)
+      # (work the tick does on the clock: telemetry's reporters and process
+      # stats, broadcasts polled from the database: once a second)
+      return 1000 if $rusp_telemetry || ($rusp_cable_db && @id == 0)
       # (a decision already taken -- not recycled, not retired -- is not due again)
       due = -1
       r = @retire_at > 0 ? @last_work_ms + @retire_at * 1000 + 50 : -1
@@ -4303,12 +4306,21 @@ module Rusp
 
     # While every worker is idle the master sleeps until something happens
     # (a child's exit, a worker out of its idle wait, a request: all through
-    # the wake pipe; with no worker, a connection on the listener); every 5 s
-    # when it checkpoints a database's WAL or runs other children (the job
-    # runner, the app's), whose exits the listener wait would not see.
+    # the wake pipe; with no worker, a connection on the listener). It wakes
+    # on the clock only for what the tree has scheduled: 50 ms while a
+    # worker waits out its restart backoff or the web group its cool-down,
+    # a second while other children run (the job runner, the app's: their
+    # heartbeats), 5 s when it checkpoints a database's WAL.
     #: () -> Integer
     def quiet_sleep_ms
-      (Rusp.checkpointer? && !@ckpt_process) || @jobs_started || @children.size > live_workers ? 5000 : -1
+      return 50 if web_failed?
+      j = 0
+      while j < @cfg.workers
+        return 50 if @slot_pid[j] == 0 && !slot_free?(j) # (a restart due after its backoff)
+        j += 1
+      end
+      return 1000 if @jobs_started || @children.size > live_workers
+      Rusp.checkpointer? && !@ckpt_process ? 5000 : -1
     end
 
     def live_workers
