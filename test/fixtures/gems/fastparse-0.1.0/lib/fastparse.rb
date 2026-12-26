@@ -1,0 +1,1 @@
+require "fastparse_ext"

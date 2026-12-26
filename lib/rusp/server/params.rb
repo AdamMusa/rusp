@@ -201,9 +201,26 @@ module Rusp
       table.keys
     end
 
+    # params.expect(:id) -> params[:id], refused (400) when missing;
+    # params.expect(post: [:title, :body]) -> params.require(:post).permit(:title, :body).
+    def expect(*keys, **nested)
+      unless nested.empty?
+        k = nested.keys.first
+        return require_key(k).permit(*nested[k].to_a)
+      end
+      v = self[keys.first]
+      raise ParameterMissing, "param is missing or the value is empty: #{keys.first}" if v.nil? || v.to_s.empty?
+      v
+    end
+
     # params.require(:post) -> the `post[...]` keys, unwrapped
     # ("post[title]" -> "title", "post[photos][]" -> "photos[]"), files included.
     def require(key)
+      require_key(key)
+    end
+
+    # (expect calls this one: a bare `require(k)` reads as loading a file.)
+    def require_key(key)
       prefix = key.to_s + "["
       sub = Params.table
       table.each do |k, v|

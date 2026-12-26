@@ -25,14 +25,34 @@ module RuspCLI
     one + "." + two
   end
 
-  # Brackets and do/end opened minus closed on a line (strings skipped).
+  # Brackets, do/end and if/unless/case/begin/def... blocks opened minus
+  # closed on a line (strings skipped).
   #: (String) -> Integer
   def self.config_depth(line)
     code = line.gsub(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/, "\"\"").sub(/\s#.*\z/, "")
     d = code.count("([{") - code.count(")]}")
     d += 1 if code.match?(/\bdo(\s*\|[^|]*\|)?\s*\z/)
+    d += 1 if code.match?(/\A\s*(if|unless|while|until|case|begin|def|class|module)\b/) && !code.match?(/\bend\s*\z/)
     d -= 1 if code.strip == "end"
     d
+  end
+
+  # The last line of the statement that starts at lines[i]: open brackets
+  # and blocks, a trailing `\`, `,` or operator, and next lines that go on
+  # with `.method` / `&.method` all belong to it.
+  #: (Array[String], Integer) -> Integer
+  def self.config_statement_end(lines, i)
+    j = i
+    depth = config_depth(lines[i].to_s)
+    while j + 1 < lines.size
+      cur = lines[j].to_s.sub(/\s#.*\z/, "").rstrip
+      nxt = lines[j + 1].to_s.strip
+      go_on = depth > 0 || cur.end_with?("\\") || cur.match?(/(,|&&|\|\||\+|=)\z/) || nxt.start_with?(".") || nxt.start_with?("&.")
+      break unless go_on
+      j += 1
+      depth += config_depth(lines[j].to_s)
+    end
+    j
   end
 
   # 1.year, 30.days, 5.minutes in a setting -> the seconds (config files
@@ -80,15 +100,10 @@ module RuspCLI
         i += 1
         next
       end
-      # the whole statement (a hash or block over several lines)
-      j = i
-      depth = config_depth(line)
-      stmt = +line
-      while depth > 0 && j + 1 < lines.size
-        j += 1
-        stmt << lines[j].to_s
-        depth += config_depth(lines[j].to_s)
-      end
+      # the whole statement (a hash or block over several lines, a chain)
+      j = config_statement_end(lines, i)
+      stmt = +""
+      (i..j).each { |k| stmt << lines[k].to_s }
       if CONFIG_SETTINGS.include?(key)
         stmt = config_durations(stmt)
         s = stmt.gsub(/\A(\s*)(?:Rails\.application\.|Rusp::Application\.)config\./) { |m| m[/\A\s*/].to_s + "config." }
