@@ -86,6 +86,7 @@ module RuspCLI
       return [m[1].to_s, m[2].to_s]
     end
     text = text.delete_prefix("unsupported ")
+    text = "a call Spinel does not compile" if text == "call"
     return [tick, text] unless tick.empty?
     word = text[/\A[\w.#?!]+/].to_s
     [word.empty? ? "construct" : word, text]
