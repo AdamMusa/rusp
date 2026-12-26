@@ -310,35 +310,31 @@ module Rusp
 
     # The server calls rusp_setup, then subscribed, then rejected?; and
     # rusp_perform for actions. Presence.track called meanwhile belongs
-    # to this subscription.
-    alias rusp_setup_without_presence rusp_setup
-    #: (Rusp::CableConnection, Rusp::CableIdent) -> void
-    def rusp_setup(connection, ident)
-      rusp_setup_without_presence(connection, ident)
+    # to this subscription. Hooks of Rusp::Channel (rusp_after_setup,
+    # rusp_after_stop_streams) and plain redefinitions of its one-line
+    # rejected? and rusp_perform, not alias chains: an alias reads the order
+    # the files load in (see DB.sql_ran).
+    def rusp_after_setup
       $rusp_presence_channel = self
     end
 
-    alias rusp_rejected_without_presence rejected?
     #: () -> bool
     def rejected?
       $rusp_presence_channel = nil
-      rusp_rejected_without_presence
+      @rejected
     end
 
-    alias rusp_perform_without_presence rusp_perform
     #: (String, Hash[String, untyped]) -> void
     def rusp_perform(action, data)
       $rusp_presence_channel = self
       begin
-        rusp_perform_without_presence(action, data)
+        rusp_perform_action(action, data)
       ensure
         $rusp_presence_channel = nil
       end
     end
 
-    alias rusp_stop_streams_without_presence stop_all_streams
-    def stop_all_streams
-      rusp_stop_streams_without_presence
+    def rusp_after_stop_streams
       refs = @rusp_presence_refs
       return if refs.nil? || refs.empty?
       @rusp_presence_refs = nil
