@@ -11,22 +11,21 @@ Gem::Specification.new do |spec|
   spec.version = File.read(File.join(__dir__, "lib/rusp.rb"))[VERSION_LINE, 1]
   spec.authors = ["Rusp contributors"]
   spec.license = "MIT"
-  spec.summary = "A full-stack Ruby web framework that Spinel compiles to one native executable (pre-release)."
+  spec.summary = "A Ruby full-stack web framework built on top of Spinel."
   spec.description = <<~DESC
-    Rusp is a full-stack Ruby web framework (routing, models and migrations,
-    controllers, views, background jobs, mail, WebSocket channels) built on
-    Spinel, the ahead-of-time Ruby compiler: an application and the framework
-    become a single native executable. This is a pre-release; APIs may change
-    between versions. The rusp command needs Spinel and a C compiler; it
-    compiles itself with Spinel the first time it runs (rusp doctor checks the
-    toolchain and prints the install steps).
+    Rusp is a Ruby full-stack web framework built on top of Spinel. You write
+    your application in the Ruby you already know, organized the way you
+    already know, and Rusp turns it into a single native executable you can
+    copy to any server. It includes routing, models and migrations on SQLite,
+    PostgreSQL or MySQL, views and components, WebSocket channels with
+    presence, background jobs, mail, authentication and an admin panel.
   DESC
   spec.homepage = "https://github.com/AdamMusa/rusp"
   spec.required_ruby_version = ">= 3.1"
   spec.metadata = {
     "rubygems_mfa_required" => "true",
     "source_code_uri" => "https://github.com/AdamMusa/rusp",
-    "changelog_uri" => "https://github.com/AdamMusa/rusp/blob/master/CHANGELOG.md",
+    "changelog_uri" => "https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md",
     "bug_tracker_uri" => "https://github.com/AdamMusa/rusp/issues"
   }
 

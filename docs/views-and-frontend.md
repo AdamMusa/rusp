@@ -1,9 +1,12 @@
 # Views, frontend and mail
 
-Rusp's view layer has templates, partials, helpers and forms, components
-with slots, Turbo Streams and Frames, and live components
-(server-rendered reactive components over a
-WebSocket). Everything is compiled ahead of time: `rusp build` turns
+ERB templates, layouts, partials, helpers, forms, i18n, mailers and Turbo
+work as the Rails Guides describe them ([Layouts and Rendering](https://guides.rubyonrails.org/layouts_and_rendering.html),
+[Form Helpers](https://guides.rubyonrails.org/form_helpers.html),
+[Action Mailer](https://guides.rubyonrails.org/action_mailer_basics.html),
+[I18n](https://guides.rubyonrails.org/i18n.html)). This page covers what
+Rusp adds (components with slots, live components, Markdown, syntax
+highlighting, WebSocket channels) and what differs. Everything is compiled ahead of time: `rusp build` turns
 templates into Ruby methods and writes every name-based lookup (templates,
 partials, live classes, event handlers, mail previews, translations) as
 plain generated code, so the app never looks a method up by a computed name
@@ -25,55 +28,18 @@ public/                           static files, embedded and fingerprinted
 
 ## Templates
 
-`<%= %>` escapes (unless the value is a `SafeString`, which helpers
-return), `<%== %>` does not, `<%# %>` is a comment, `-%>` trims the
-newline.
+Templates, layouts, `content_for`, partials (with locals, strict locals,
+collections, counters and spacer templates) and `render layout:` work as in
+Rails, with these differences:
 
-### Layouts and `content_for`
-
-```erb
-<%# a page %>
-<% content_for :title, "Products" %>
-<% content_for :head do %><%= turbo_include_tag %><% end %>
-
-<%# layouts/application.html.erb %>
-<title><%= content_for?(:title) ? yield(:title) : "My app" %></title>
-<%= yield :head %>
-<%= yield %>
-```
-
-`content_for(:x)` without content returns what was stored (or nil).
-Controllers choose layouts with `layout "admin"` / `layout false`.
-
-### Partials with locals
-
-```erb
-<%= render "products/product", product: p, compact: true %>
-<%= render "badge", label: "New" %>                  <%# products/_badge, then application/_badge %>
-<%= render partial: "item", collection: @items, as: :entry, spacer_template: "sep" %>
-<%= render @products %>                              <%# products/_product for each, product_counter %>
-<%= render @product %>
-```
-
-Inside a partial:
-
-* the object is a local named after the partial (`product` in `_product`);
-* every key passed in `locals:` or as keyword arguments is a named local
-  variable (`compact`), `locals` / `local_assigns` hold them all, and keys a
-  call did not pass read as `nil`;
-* collections add `<name>_counter` (0-based);
-* strict locals declare required keys and defaults:
-
-```erb
-<%# locals: (label:, tone: "neutral") -%>
-<span class="badge badge-<%= tone %>"><%= label %></span>
-```
-
-How named locals work: the build scans the app's source for the keys any
-`render`, `locals:`, `turbo_stream.*` or `broadcast_*` call passes, and
-gives each partial a local variable for those keys it reads. A key that
-only ever travels through a variable (`render "x", **opts`) is still in
-`locals[:key]`, or declare it with a strict-locals comment.
+* Templates are `.html.erb`, `.text.erb` (mail) and `.turbo_stream.erb`.
+* A partial gets a local variable for each key that some `render`,
+  `locals:`, `turbo_stream.*` or `broadcast_*` call in the app passes (the
+  build scans for them); a key that only ever travels through a variable
+  (`render "x", **opts`) is still in `locals[:key]`, or declare it with a
+  strict-locals comment (`<%# locals: (label:, tone: "neutral") -%>`).
+* Shared view helpers are methods on `Rusp::Controller` (a file in
+  `app/helpers` reopening it).
 
 ### Components and slots
 
@@ -120,15 +86,13 @@ partial in another.
 
 ### Fragment caching
 
-```erb
-<% cache @product do %> ... <% end %>          <%# key: products/5-<updated_at> %>
-<% cache ["sidebar", current_user_id], expires_in: 300 do %> ... <% end %>
-```
-
-The key also includes the template and line of the block and the locale.
-Fragments live in `Rusp.cache`, one per worker process.
+`cache` works as in Rails. The key also includes the template, the line of
+the block and the locale (not a digest of the template). Fragments live in
+`Rusp.cache`.
 
 ## Helpers
+
+The view helpers Rusp has (each as in Rails unless noted):
 
 | Group | Helpers |
 |---|---|
@@ -143,27 +107,17 @@ Fragments live in `Rusp.cache`, one per worker process.
 
 ### Form builder
 
-```erb
-<%= form_with model: @product do |f| %>
-  <%= f.errors %>                                     <%# all messages %>
-  <%= f.label :name %> <%= f.text_field :name %> <%= f.error :name %>
-  <%= f.select :kind, [["Physical", "physical"], ["Digital", "digital"]], include_blank: true %>
-  <%= f.select :size, %w[S M L], selected: "M", prompt: "Pick one" %>
-  <%= f.collection_select :category_id, @categories, :id, :name, prompt: true %>
-  <%= f.radio_button :kind, "physical" %>
-  <%= f.date_field :released_on %> <%= f.datetime_field :starts_at %> <%= f.file_field :cover %>
-  <%= f.fields_for :address, @product.address do |a| %><%= a.text_field :city %><% end %>  <%# product[address][city] %>
-  <%= f.fields_for :variants, v, index: i do |vf| %>...<% end %>                     <%# product[variants][0][...] %>
-  <%= f.text_area :description, rows: 3 %> <%= f.check_box :published %> <%= f.submit %>
-<% end %>
-```
-
-Fields with errors get `aria-invalid="true"`; `f.error :attr` renders
-`<div class="field-error">Name can't be blank</div>`. `collection_select`
-reads the two attributes by name from each record's attribute table (or
-uses `[label, value]` pairs), without reflection. `multipart: true` sets
-the form's enctype; parsing multipart bodies is the request layer's job.
-
+The builder's fields: `text_field`, `text_area`, `password_field`,
+`email_field`, `telephone_field`, `url_field`, `search_field`,
+`number_field`, `range_field`, `color_field`, `date_field`, `time_field`,
+`datetime_field`, `file_field`, `hidden_field`, `check_box`,
+`radio_button`, `select`, `collection_select`, `label`, `submit`,
+`rich_text_area`, nested `fields_for` (with `index:`), and `errors` / `error`
+for messages. Fields with errors get `aria-invalid="true"`; `f.error :attr`
+renders `<div class="field-error">Name can't be blank</div>`. Not there yet:
+`form_tag`, `form_for` and the `*_tag` helpers, `collection_check_boxes`,
+`collection_radio_buttons`, `grouped_collection_select`, `date_select`,
+`time_select`, month and week fields.
 
 ### Rich text
 
@@ -191,129 +145,163 @@ uses it); without JavaScript it is a textarea of the HTML. Not built in:
 Trix's attachments inside the text (attach files to the record instead)
 and its editing features beyond those buttons.
 
-## i18n
+### Markdown
 
-```yaml
-# config/locales/fr.yml
-fr:
-  greeting: "Bonjour, %{name} !"
-  inbox:
-    one: "%{count} message"
-    other: "%{count} messages"
-  welcome_html: "Bienvenue <em>%{name}</em>"
-  date:
-    formats: { long: "%-d %B %Y" }
-    month_names: [~, janvier, février, ...]
+```erb
+<%= markdown(@post.body) %>                  <%# HTML, safe to emit %>
 ```
 
 ```ruby
-t("greeting", name: "Ada")            # interpolation
-t("inbox", count: n)                  # zero/one/other (CLDR rules for en-like, fr/pt, ja/zh/ko...)
-t(".title")                           # lazy: posts.index.title in posts/index (resolved at build time)
-t("x", default: "Fallback")           # or default: :"other.key"
-t("welcome_html", name: user_input)   # *_html keys are safe; their values are escaped
-l(post.created_at, format: :long)     # time.formats / date.formats, localized %B %b %A %a %p
-number_to_currency(9.5)               # number.currency.format.* of the locale
-
-class ApplicationController < Rusp::Controller
-  before_action :set_locale
-  private
-  def set_locale
-    self.locale = params[:locale] if params[:locale]   # this request only; unknown locales ignored
-  end
-end
-
-Rusp.with_locale(:fr) { UserMailer.welcome(u).deliver_now }   # a block (jobs, mail)
-I18n.t / I18n.l / I18n.locale / I18n.default_locale = "fr"      # top-level I18n entry points
+doc = Rusp::Markdown::Document.new(source,
+        links: { "deploy.md" => "/guides/deploy" },          # relative targets -> URLs (#fragments kept)
+        base_url: "https://github.com/me/app/blob/main/docs/", # other relative targets resolve here
+        anchors: true)                                        # a "#" link in each heading
+doc.html       # the HTML
+doc.title      # the text of the first level-1 heading
+doc.headings   # each Heading's level, text, anchor (its id) and html: a table of contents
+Rusp::Markdown.render(source)                # just the HTML
 ```
 
-Lookup falls back from `pt-BR` to `pt`, then to the default locale, then
-to Rusp's built-in English (formats, `distance_in_words`, number units).
-A plural key resolves in the first locale that has it, so a French count
-never picks English's `zero` form. A missing key renders as
-`<span class="translation_missing" title="translation missing: fr.x">X</span>`
-in views and `"translation missing: fr.x"` elsewhere.
+`Rusp::Markdown` (`lib/rusp/view/markdown.rb`) is a small renderer
+written in Rusp's own Ruby, loaded only by apps that mention it. It
+renders headings (each with a GitHub-style id, so `page.md#some-heading`
+links keep working), paragraphs and hard line breaks, nested bullet and
+ordered lists, tables with column alignment, fenced code blocks with a
+language label (`<div class="code-block" data-lang="ruby">`), highlighted
+when Rusp::Highlight knows the language (below), indented
+code blocks, block quotes, horizontal rules, inline code, links, images,
+autolinks, emphasis, strong text, strikethrough and backslash escapes.
 
-`rusp build` flattens the YAML into one `"fr.inbox.one" => "..."` table
-compiled into the binary (`build/locales.rb`); YAML is never parsed at run
-time (Spinel's bundled YAML runs inside the `rusp` CLI).
+It is safe for text users write: everything that is not Markdown syntax
+is HTML-escaped, raw HTML included (it shows as text), attribute values
+are escaped, and a link or image keeps its URL only when it is relative,
+a `#fragment`, or `http`, `https` or `mailto` (a `javascript:` or
+`data:` link renders as its text). Not supported: reference-style links,
+setext (underlined) headings, footnotes and task lists.
+`test/unit/markdown_test.rb` covers each construct and the escaping.
+
+### Syntax highlighting
+
+```erb
+<%= highlight(@snippet.code, :ruby) %>       <%# escaped code with token spans (a SafeString) %>
+```
+
+```ruby
+Rusp::Highlight.html(code, "yaml")            # the same, as a String
+```
+
+`Rusp::Highlight` (`lib/rusp/view/highlight.rb`) highlights on the server,
+with no JavaScript: Ruby (keywords, strings and their `#{}`
+interpolation, symbols and hash keys, constants, numbers, comments,
+`@ivars`, `@@cvars` and `$globals`, regexps, `%w[]` literals, heredocs),
+ERB (its tags, with the Ruby inside highlighted, in HTML), JavaScript and
+TypeScript, shell, SQL, YAML, JSON, HTML and CSS. Other languages come
+back escaped, without markup. Tokens are `<span>`s with short classes
+for a stylesheet to colour: `tok-kw` (keyword), `tok-str` (string,
+regexp), `tok-com` (comment), `tok-num`, `tok-sym` (symbol, hash key),
+`tok-const`, `tok-var`, `tok-fn` (function or method name), `tok-op`,
+`tok-tag` (HTML tag, ERB delimiter) and `tok-attr` (attribute, key).
+`highlight(text, phrases)` with phrases still marks phrases.
+
+The input is never markup: every byte is HTML-escaped and appears once in
+the output, and the only tags written are those spans.
+`test/unit/highlight_test.rb` checks this for hostile and random input in
+every language. Each language is one forward pass over the bytes with no
+regexps, so time grows linearly with the code; an unterminated string or
+comment runs to the end instead of being searched for again.
+
+## i18n
+
+`config/locales/*.yml`, `t` (interpolation, pluralization, lazy `.keys`,
+`default:`, `*_html` keys), `l`, `I18n.t` / `I18n.l` / `I18n.locale` work
+as in Rails. Differences:
+
+* `rusp build` flattens the YAML into one table compiled into the binary
+  (`build/locales.rb`); YAML is never parsed at run time.
+* Plural rules: English-like, French and Portuguese, and Japanese,
+  Chinese and Korean forms. A plural key resolves in the first locale that
+  has it.
+* Lookup falls back from `pt-BR` to `pt`, then the default locale, then
+  Rusp's built-in English (formats, `distance_in_words`, number units).
+* `self.locale = params[:locale]` in a controller sets the locale for the
+  request; `Rusp.with_locale(:fr) { ... }` for a block (jobs, mail).
+* A missing key renders as `<span class="translation_missing" title="translation missing: fr.x">X</span>`
+  in views and `"translation missing: fr.x"` elsewhere.
+
+## WebSocket channels
+
+Channels speak the Action Cable wire protocol (the `actioncable-v1-json`
+subprotocol), so Action Cable clients, `@rails/actioncable` in the browser
+or any other client of that protocol, connect unchanged. The channel API
+is the Rails one:
+
+```ruby
+# config/routes.rb
+cable "/cable"
+
+# app/channels/chat_channel.rb
+class ChatChannel < Rusp::Channel
+  def subscribed
+    reject if room.empty?
+    stream_from "chat:#{room}"            # or stream_for record
+  end
+
+  def unsubscribed
+  end
+
+  # perform("speak", { body: "..." }) from the client
+  def speak(data)
+    transmit({ "ok" => true })            # to this subscriber only
+    Rusp.broadcast("chat:#{room}", { "body" => data["body"].to_s })
+  end
+
+  private
+
+  def room
+    params[:room].to_s
+  end
+end
+```
+
+`subscribed`, `unsubscribed`, `reject`, `stream_from`, `stream_for`,
+`stop_all_streams`, `transmit`, `receive`, `params` and `connection` work
+as they do in Rails; `rusp generate channel Chat speak` writes one.
+`Rusp.broadcast(stream, message)` reaches every subscriber of the stream
+on every worker, and on other servers through the database or Redis
+adapters ([app-services.md](app-services.md#broadcasts-across-servers-database-adapter)).
+
+The server is an event-loop WebSocket server in the spirit of Bun's: the
+WebSocket connections live on the same non-blocking loops as HTTP, a
+broadcast frame is built once per identifier and shared by every
+subscriber's socket, and writes are corked, gathered during a pass of the
+event loop so each socket gets one `write` at its end.
+[performance-websockets.md](performance-websockets.md) describes the
+message path and has the measured results (echo, fan-out to 100 to
+10,000 subscribers, memory per socket), and [benchmarks.md](benchmarks.md)
+the method.
 
 ## Turbo Streams and Frames
 
-The vendored Turbo 8 (MIT, 37signals; `lib/rusp/assets/turbo.min.js`,
-license alongside) is embedded when a view calls `turbo_include_tag`.
-Without Turbo, `rusp_javascript_tag` (Rusp's own client) applies
-`<turbo-stream>` elements, subscribes `<turbo-cable-stream-source>`, and
-submits forms marked `data-rusp-stream` with `fetch`.
+Turbo 8 is vendored (MIT, 37signals; `lib/rusp/assets/turbo.min.js`, license
+alongside) and embedded when a view calls `turbo_include_tag`. Without Turbo,
+`rusp_javascript_tag` (Rusp's own client) applies `<turbo-stream>` elements,
+subscribes `<turbo-cable-stream-source>`, and submits forms marked
+`data-rusp-stream` with `fetch`. Streams, frames and broadcasts work as with
+turbo-rails, with these differences:
 
-```ruby
-class MessagesController < ApplicationController
-  def create
-    @message = Message.create(message_params)
-    if turbo_stream_request?            # Accept: text/vnd.turbo-stream.html
-      render_turbo_stream turbo_stream.update("message_count", html: Message.count.to_s),
-                          turbo_stream.replace("message_form", partial: "messages/form", locals: { message: Message.new })
-    else
-      redirect_to "/messages"
-    end
-  end
-
-  def destroy
-    @message = Message.find(params[:id])
-    @message.destroy
-    render_turbo_stream                 # app/views/messages/destroy.turbo_stream.erb
-  end
-end
-```
-
-`turbo_stream.append/prepend/replace/update/before/after(target, content = nil, partial:, locals:, html:)`,
-`turbo_stream.remove(target)`, `turbo_stream.refresh`; a record as target
-means its `dom_id`, a record as content renders its partial. Responses are
-`text/vnd.turbo-stream.html; charset=utf-8`.
-
-Broadcasting over Rusp's cable WebSockets (needs `cable "/cable"` in the routes):
-
-```erb
-<%= turbo_stream_from "messages" %>     <%# <turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name=...> %>
-```
-
-```ruby
-class Message < ApplicationRecord
-  include Rusp::Broadcasts
-  after_create :announce
-  after_destroy :retract
-
-  private
-
-  def announce
-    broadcast_append_to "messages"      # renders messages/_message into #messages
-  end
-
-  def retract
-    broadcast_remove_to "messages"      # removes #message_<id>
-  end
-end
-
-Rusp::Turbo.broadcast_update_to("room", @room, target: "count", html: "3")   # from anywhere
-```
-
-Stream names are signed with `SECRET_KEY_BASE`; `Turbo::StreamsChannel`
-rejects anything else. Broadcasts reach every worker process.
-`turbo_frame_tag "edit", src: "/x", loading: "lazy"` (or with a block)
-renders `<turbo-frame>`.
-
-**`render turbo_stream:`** — this spelling needs one branch in
-`Rusp::Controller#render` (lib/rusp/controller/controller.rb, outside this work):
-
-```ruby
-# in render's signature: turbo_stream: nil
-if !turbo_stream.nil?
-  r.body = turbo_stream.is_a?(Array) ? turbo_stream.map(&:to_s).join : turbo_stream.to_s
-  r.content_type = TURBO_STREAM_CONTENT_TYPE
-elsif !json.nil?
-```
-
-Until then use `render_turbo_stream`, which does the same.
+* Respond with `render_turbo_stream` (a list of `turbo_stream.*` actions, or
+  the action's `.turbo_stream.erb` template); `render turbo_stream:` is not
+  supported yet. `turbo_stream_request?` tests the Accept header.
+* `turbo_stream.append/prepend/replace/update/before/after(target, content = nil, partial:, locals:, html:)`,
+  `remove` and `refresh`; a record as target means its `dom_id`, a record as
+  content renders its partial.
+* Models broadcast with `include Rusp::Broadcasts` and `broadcast_append_to`,
+  `broadcast_remove_to` and the others in their callbacks; from anywhere,
+  `Rusp::Turbo.broadcast_update_to("room", @room, target: "count", html: "3")`.
+  `turbo_stream_from "messages"` subscribes a page (the routes need
+  `cable "/cable"`); stream names are signed with `SECRET_KEY_BASE`, and
+  broadcasts reach every worker process.
+* `turbo_frame_tag "edit", src: "/x", loading: "lazy"` (or with a block) renders `<turbo-frame>`.
 
 ## Live components (Rusp::Live)
 
@@ -390,24 +378,9 @@ parts; `every` timers run in the browser; `push_patch` does not call a
 
 ## Mail
 
-```ruby
-class UserMailer < Rusp::Mailer
-  default from: "hello@example.com", reply_to: "support@example.com"
-
-  def welcome(user)
-    @user = user
-    attachments["terms.txt"] = File.read("terms.txt")
-    mail to: user.email, subject: t("mail.welcome.subject", name: user.name)
-  end
-end
-
-UserMailer.welcome(user).deliver_now      # or deliver_later
-```
-
-`app/views/user_mailer/welcome.html.erb` and `welcome.text.erb` are both
-rendered (multipart/alternative); `layouts/mailer.html.erb` and
-`layouts/mailer.text.erb` wrap them when present (`layout "other"` in the
-mailer to change). Mail views see every helper; `*_url` helpers use
+Mailers inherit from `Rusp::Mailer`; templates (HTML and text), mailer
+layouts, attachments, `default` and `deliver_now`/`deliver_later` work as in
+Rails. Mail views see every helper; `*_url` helpers use
 `Rusp::Mailer.default_url_host = "example.com"` (or `RUSP_MAIL_HOST` /
 `RUSP_HOST`). Attachments make the message multipart/mixed; non-ASCII
 subjects are RFC 2047-encoded. `mail(body:)` / `mail(html:)` still work

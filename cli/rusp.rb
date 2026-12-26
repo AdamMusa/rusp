@@ -1247,21 +1247,60 @@ module RuspCLI
     # assembler (.incbin), instead of as Ruby string literals: a page of
     # stylesheets, images and sounds compiles in seconds rather than minutes,
     # and a worker copies a file into memory only when it first serves it.
+    # Every file is read once, here, and a blob is assembled from a copy of
+    # those bytes in build/blobs/ (its length and its ETag come from the same
+    # read): the assembler runs minutes later, and a file edited meanwhile
+    # must not end up in the binary half old, half new.
+    embeds = embed_entries # Rusp.embed_files (rusp/support/embedded): read by the app, not served
+    sources = [""]
+    sources.clear
+    bodies = [""]
+    bodies.clear
+    (entries.map { |e| e[1].to_s } + embeds.map { |e| e[1].to_s }).each do |f|
+      x = File.expand_path(f)
+      next if sources.include?(x)
+      sources << x
+      bodies << File.binread(f)
+    end
     blobs = [""]
     blobs.clear
-    entries.each do |e|
-      f = e[1].to_s
-      blobs << File.expand_path(f) if File.size(f) > BLOB_MIN
+    blob_of = [0]
+    blob_of.clear
+    unless bodies.none? { |b| b.bytesize > BLOB_MIN }
+      mkdir_p("build/blobs")
+      Dir.glob("build/blobs/*").each { |old| File.delete(old) }
+    end
+    bodies.each do |b|
+      if b.bytesize > BLOB_MIN
+        snap = File.expand_path("build/blobs/#{blobs.size}")
+        File.binwrite(snap, b)
+        blob_of << blobs.size
+        blobs << snap
+      else
+        blob_of << -1
+      end
     end
     code << asset_blobs_code(blobs) unless blobs.empty?
+    embeds.each do |e|
+      k = sources.index(File.expand_path(e[1].to_s)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
+        etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
+        code << "Rusp.embed_blob(#{e[0].to_s.dump}, #{bi}, #{etag.dump})\n"
+      else
+        code << "Rusp.embed_file(#{e[0].to_s.dump}, #{body.dump})\n"
+      end
+    end
     entries.each do |e|
       url = e[0].to_s
       f = e[1].to_s
       ext = File.extname(f).downcase
       ctype = CONTENT_TYPES[ext] || "application/octet-stream"
-      body = File.binread(f)
-      bi = blobs.index(File.expand_path(f))
-      if bi
+      k = sources.index(File.expand_path(f)).to_i
+      body = bodies[k].to_s
+      bi = blob_of[k].to_i
+      if bi >= 0
         etag = "\"" + Rusp::Digest::SHA256.hexdigest(body)[0, 16] + "\""
         code << "Rusp.asset_blob(#{url.dump}, #{ctype.dump}, #{bi}, #{etag.dump})\n"
         code << "Rusp.asset_blob(\"/\", #{ctype.dump}, #{bi}, #{etag.dump})\n" if url == "/index.html"
@@ -1281,6 +1320,32 @@ module RuspCLI
   end
 
   BLOB_MIN = 512
+
+  # The files config/app.rb embeds for the app to read, as [name, path]:
+  #   Rusp.embed_files "docs", "../docs/*.md", "../README.md"
+  # (one call per line, String literals: the group, then glob patterns
+  # relative to the app; each file is named "<group>/<file name>").
+  def self.embed_entries
+    out = [["", ""]].first(0)
+    return out unless File.exist?("config/app.rb")
+    File.read("config/app.rb").each_line do |line|
+      next if line.lstrip.start_with?("#")
+      m = line.match(/\bRusp\.embed_files[\s(]+(.*)/)
+      next unless m
+      args = m[1].to_s.scan(/"([^"]*)"/).flatten.map(&:to_s)
+      next if args.size < 2
+      group = args[0].to_s
+      args[1..].to_a.each do |pat|
+        found = Dir.glob(pat.to_s).select { |f| File.file?(f) }.sort
+        say "        warn  Rusp.embed_files #{group.dump}: #{pat.to_s.dump} matches no file" if found.empty?
+        found.each do |f|
+          name = group + "/" + File.basename(f)
+          out << [name, f] unless out.any? { |e| e[0] == name }
+        end
+      end
+    end
+    out
+  end
 
   # The C (an `.incbin` per file, read by the assembler at compile time) and
   # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
@@ -3988,6 +4053,7 @@ module RuspCLI
     return build_runner(m, uses_db) if mode == "runner"
     m << "Rusp::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
     m << "Rusp::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
+    m << "Rusp::StaticExport.dispatch(ARGV)\n" if services_used.include?("static_export") # bin/<app> export DIR
     m << "Rusp::DB.dispatch_named_tasks(ARGV)\n" if uses_db && !$rusp_cli_named_dbs.empty?
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Rusp.run\n"
@@ -4325,6 +4391,9 @@ module RuspCLI
     when "cable_adapters" then "cable/adapters"
     when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
+    when "markdown" then "view/markdown"
+    when "highlight" then "view/highlight"
+    when "web_push" then "net/web_push"
     else "support/" + s # events, notifications, cache_store
     end
   end
@@ -4358,6 +4427,10 @@ module RuspCLI
       used << "http_client"
       used << "webhooks"
     end
+    if src.include?("Rusp::WebPush")
+      used << "http_client"
+      used << "web_push"
+    end
     # Rusp.cable_adapter: the adapter registry; :database is the core one
     used << "cable_adapters" if src.match?(/Rusp\.cable_adapter\b/)
     used << "cable_db" if src.match?(/Rusp\.cable_adapter[\s(]+:(database|solid_cable)\b/)
@@ -4368,11 +4441,15 @@ module RuspCLI
     used << "chain" if src.include?("Rusp::Chain")
     used << "resource" if src.include?("Rusp::Resource") || !Dir.glob("app/resources/**/*.rb").empty?
     used << "features" if src.match?(/Rusp\.feature\b|Rusp::Feature\b|feature_active/) || views.include?("feature_active")
+    used << "embedded" if src.include?("Rusp.embed_files")
+    used << "static_export" if src.include?("Rusp.export_paths") || $rusp_cli_export == true # (rusp export)
+    used << "highlight" if src.include?("Rusp::Highlight") || views.include?("Rusp::Highlight") || views.match?(/\bhighlight\([^)\n]*,\s*:\w/) || src.match?(/\bhighlight\([^)\n]*,\s*:\w/)
+    used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client oauth openapi streaming cable_adapters]
+  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown highlight embedded static_export]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
@@ -5596,6 +5673,13 @@ module RuspCLI
     "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.",
     "test" => "rusp test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
     "routes" => "rusp routes\n\nBuilds the app and lists every route.",
+    "export" => "rusp export DIR [--base /PATH]\n\nBuilds the app (bin/<app>, with the exporter compiled in) and writes it out as a\n" \
+                "static site: every GET route without :params, the paths Rusp.export_paths { ... }\n" \
+                "returns, public/ files, and every page or file they link to, as DIR/<path>/index.html\n" \
+                "(or DIR/<name> for names with an extension), plus 404.html and .nojekyll. A link that\n" \
+                "answers 404 or an error is listed and makes the command fail. --base prefixes\n" \
+                "root-relative URLs in HTML and CSS, for a site served under a path\n" \
+                "(https://user.github.io/repo/). See docs/deploy.md.",
     "db:migrate" => "rusp db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<RUSP_ENV>.sqlite3).",
     "db:rollback" => "rusp db:rollback [STEP=n]\n\nUndoes the last n migrations (default 1). create_table, add_column and\nadd_index reverse automatically; for anything else add `# down: <SQL>` lines.",
     "db:seed" => "rusp db:seed\n\nRuns db/seeds.rb (after pending migrations).",
@@ -5798,6 +5882,7 @@ module RuspCLI
         s << f << " " << File.mtime(f).to_f.to_s << "\n"
       end
     end
+    embed_entries.each { |e| s << e[1].to_s << " " << File.mtime(e[1].to_s).to_f.to_s << "\n" } # Rusp.embed_files
     s
   end
 
@@ -5835,6 +5920,7 @@ module RuspCLI
         rusp server                                build incrementally and run (development)
         rusp test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
         rusp routes                                list routes
+        rusp export DIR [--base /PATH]             write the app out as a static site (GitHub Pages)
         rusp db:migrate | db:rollback [STEP=n]     apply / undo migrations
         rusp db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         rusp runner 'CODE' | SCRIPT.rb             run code against the app
@@ -5852,6 +5938,7 @@ module RuspCLI
   end
 
   def self.main(argv)
+    $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
     cmd = argv[0].to_s
     if argv.include?("--help") || argv.include?("-h")
       help(cmd)
@@ -5907,6 +5994,13 @@ module RuspCLI
       dev_server
     when "routes"
       run_app(["routes"], {}, true)
+    when "export"
+      dir = argv[1].to_s
+      die("usage: rusp export DIR [--base /PATH] (rusp export --help)") if dir.empty? || dir.start_with?("-")
+      $rusp_cli_export = true
+      bin = build
+      args = ["export", File.expand_path(dir)] + argv[2..].to_a.map(&:to_s)
+      exec([bin, bin], *args)
     when "db:migrate", "db:rollback", "db:seed", "db:reset", "db:status", "db:version"
       run_app(argv, {}, true)
     when "runner", "r"
