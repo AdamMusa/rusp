@@ -5720,6 +5720,13 @@ module RuspCLI
                  "development; also -e ENV). --sandbox (-s) rolls back every change on exit.\n" \
                  "Helpers: reload! (writes the sources again and restarts), app.get \"/path\"\n" \
                  "(a request through the app; app.response, app.body). See docs/tooling.md.",
+    "lsp" => "rusp lsp [--build | --check DIR [--time]]\n\nThe Rusp language server (the rusp_lsp development gem): editors start it and\n" \
+             "speak LSP over stdin/stdout. Diagnostics while you type (views, partials,\n" \
+             "layouts, routes and route helpers, columns, models, callbacks, locale keys,\n" \
+             "instance variables in views, unknown helpers), Spinel's analysis on save,\n" \
+             "completion, go to definition, hover and document symbols. Compiled with Spinel\n" \
+             "into the cache on first use. --build only compiles it; --check DIR prints the\n" \
+             "diagnostics of every file of the app at DIR (exit 1 on errors). See docs/tooling.md.",
     "credentials:edit" => "rusp credentials:edit\n\nDecrypts config/credentials.yml.enc into $VISUAL/$EDITOR and encrypts it\nagain when the editor exits (AES-256-GCM). Creates config/master.key on\nfirst use. In the app: Rusp.credentials[:key].",
     "credentials:show" => "rusp credentials:show\n\nPrints the decrypted credentials.",
     "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
@@ -5935,6 +5942,62 @@ module RuspCLI
     exec(interp, "-r", path, "--irb")
   end
 
+  # ---- rusp lsp: the language server (the rusp_lsp development gem) ---------------
+
+  # The rusp_lsp gem's directory: gems/rusp_lsp in a clone of Rusp, else
+  # the installed gem beside this one (rusp_lsp-<version>); "" when neither.
+  #: () -> String
+  def self.lsp_gem_dir
+    [File.join(RUSP_HOME, "gems/rusp_lsp"), File.join(File.dirname(RUSP_HOME), "rusp_lsp-" + RUSP_VERSION)].each do |d|
+      return d if File.exist?(File.join(d, "lsp.rb"))
+    end
+    ""
+  end
+
+  # What the compiled server was built from: its sources, the parts of
+  # Rusp it uses and the Spinel that compiled it (a change compiles it again).
+  #: (String) -> String
+  def self.lsp_stamp(dir)
+    s = +"#{RUSP_VERSION} #{SPINEL} #{File.exist?(SPINEL) ? File.mtime(SPINEL).to_i : 0}\n"
+    files = Dir.glob(File.join(dir, "*.rb")).sort + Dir.glob(File.join(dir, "lsp/*.rb")).sort
+    %w[support/json.rb view/escape.rb server/native.rb].each { |f| files << File.join(RUSP_HOME, "lib/rusp", f) }
+    files.each { |f| s << f << " " << File.size(f).to_s << " " << File.mtime(f).to_i.to_s << "\n" if File.exist?(f) }
+    s
+  end
+
+  # `rusp lsp [--build | --check DIR [--time]]`: compiles the server with
+  # Spinel into the cache the first time (and after an upgrade), then runs
+  # it; editors start it and speak LSP over stdin/stdout.
+  #: (Array[String]) -> void
+  def self.run_lsp(args)
+    dir = lsp_gem_dir
+    if dir.empty?
+      die("rusp lsp is the rusp_lsp gem's: gem install rusp_lsp (its version is Rusp's, #{RUSP_VERSION}),\n" \
+          "and add it to the Gemfile's development group:\n\n  group :development do\n    gem \"rusp_lsp\"\n  end\n")
+    end
+    out_dir = File.join(RUSP_CACHE_DIR, "lsp")
+    mkdir_p(out_dir)
+    bin = File.join(out_dir, "rusp-lsp")
+    stamp_file = bin + ".stamp"
+    stamp = lsp_stamp(dir)
+    if !File.exist?(bin) || !File.exist?(stamp_file) || File.read(stamp_file) != stamp
+      STDERR.puts "rusp lsp: compiling the language server with Spinel (once per version) -> #{bin}"
+      File.delete(bin) if File.exist?(bin) # a fresh file: macOS can SIGKILL a binary overwritten in place
+      # (Spinel's output goes to stderr: stdout is the editor's LSP channel)
+      log = bin + ".log"
+      pid = Process.spawn(SPINEL, File.join(dir, "lsp.rb"), "-I", File.join(RUSP_HOME, "lib"), "-o", bin, out: log, err: [:child, :out])
+      Process.wait(pid)
+      STDERR.puts File.read(log).lines.reject { |l| l.include?("inline RBS") }.join if File.exist?(log)
+      die("rusp lsp: the language server did not compile (above)") unless File.exist?(bin)
+      File.write(stamp_file, stamp)
+    end
+    if args.include?("--build")
+      say bin
+      return
+    end
+    exec(bin, "--cli", RUSP_CLI, "--spinel", SPINEL, "--home", RUSP_HOME, "--version", RUSP_VERSION, *args)
+  end
+
   # Fluxpinel: RUSP_INTERPRETER, else beside the spinel being used, else "".
   #: () -> String
   def self.dev_interpreter
@@ -6001,6 +6064,7 @@ module RuspCLI
         rusp db:seed | db:reset | db:status        seeds, rebuild the database, migration status
         rusp runner 'CODE' | SCRIPT.rb             run code against the app
         rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
+        rusp lsp                                   the language server editors start (gem rusp_lsp)
         rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
         rusp supervisor                            the running server's supervision tree (bin/<app> supervisor)
@@ -6093,6 +6157,8 @@ module RuspCLI
       run_app(argv, {}, true)
     when "console", "c"
       run_console(argv[1..].to_a)
+    when "lsp"
+      run_lsp(argv[1..].to_a.map(&:to_s))
     when "credentials:edit"
       credentials_edit
     when "credentials:show"

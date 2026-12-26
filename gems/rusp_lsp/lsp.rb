@@ -6,9 +6,10 @@
 #   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V]
 #   rusp-lsp --check DIR [--time]   every file's diagnostics, as rusp lsp
 #                                   sends them, one per line; exit 1 on errors
+# (Rusp's lib/ is on the require path: `spinel lsp.rb -I <rusp>/lib`.)
 unless defined?(RUSP_LSP_INTERPRETED)
-  require_relative "../../lib/rusp/server/native"
-  require_relative "../../lib/rusp/support/json"
+  require "rusp/server/native"
+  require "rusp/support/json"
 end
 require_relative "lsp/text"
 require_relative "lsp/outline"

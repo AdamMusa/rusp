@@ -1,0 +1,65 @@
+{
+  "name": "rusp",
+  "displayName": "Rusp",
+  "description": "Rusp language server client: diagnostics while you type, completion, go to definition, hover and outlines for Rusp apps (rusp lsp).",
+  "version": "0.1.0",
+  "publisher": "rusp",
+  "private": true,
+  "license": "MIT",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages", "Linters"],
+  "main": "./extension.js",
+  "activationEvents": [
+    "workspaceContains:config/routes.rb",
+    "workspaceContains:app.rb",
+    "onLanguage:ruby",
+    "onLanguage:erb"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "erb",
+        "aliases": ["ERB", "erb"],
+        "extensions": [".erb", ".html.erb", ".text.erb", ".turbo_stream.erb"],
+        "configuration": "./erb-language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "erb",
+        "scopeName": "text.html.erb",
+        "path": "./syntaxes/erb.tmLanguage.json",
+        "embeddedLanguages": { "source.ruby": "ruby", "text.html.basic": "html", "source.css": "css", "source.js": "javascript" }
+      }
+    ],
+    "configuration": {
+      "title": "Rusp",
+      "properties": {
+        "rusp.path": {
+          "type": "string",
+          "default": "rusp",
+          "description": "The rusp command (a path, or a name on PATH). The extension runs `<rusp.path> lsp`."
+        },
+        "rusp.spinelAnalysis": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run Spinel's whole-program analysis in the background after each save (RUSP_LSP_SPINEL)."
+        },
+        "rusp.debounceMs": {
+          "type": "number",
+          "default": 400,
+          "description": "How long after a save the background analysis starts (RUSP_LSP_DEBOUNCE_MS)."
+        },
+        "rusp.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Log the LSP messages between VS Code and rusp lsp (Output panel, Rusp)."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

@@ -14,6 +14,7 @@ require "fileutils"
 require "open3"
 require "json"
 require "timeout"
+Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
