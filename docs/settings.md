@@ -37,7 +37,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
-| `RUSP_WS_WORKERS` | `4` | WebSockets spread over the first this-many workers, one to each in turn at the upgrade; `1` keeps every socket on the worker that accepted it ([performance-websockets.md](performance-websockets.md)) |
+| `RUSP_WS_WORKERS` | `4` | WebSockets spread evenly over the first this-many workers at the upgrade (they all accept while sockets are open; a socket another worker accepted is passed to the one holding the fewest); `1` keeps every socket on the worker that accepted it ([performance-websockets.md](performance-websockets.md)) |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
 | `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
@@ -152,6 +152,9 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_CABLE_PING_MS` | `3000` | ping interval (`0` = off) |
+| `RUSP_CABLE_PING_BUDGET_MS` | `10` | most of a 100 ms tick a loop spends sending pings; what is left goes in the next ticks (the interval stretches under overload instead of starving handshakes) |
+| `RUSP_FANOUT_BURST` | `512` | sockets a loop writes a broadcast frame to per pass; the rest go 1 ms later (`0` = no limit). Simultaneous bursts to tens of thousands of sockets overran loopback's input queue (docs/performance-scale.md) |
+| `RUSP_IO_STATS` | unset | `1`: each loop logs once a second its shared writes, EAGAIN, ENOBUFS and retries (profiling) |
 | `RUSP_WS_BACKLOG_KB` | `4096` | bytes waiting on a loop's WebSockets past which a request that broadcasts is held until they drain (nothing is dropped) |
 | `RUSP_CABLE_REDIS_URL`, `RUSP_CABLE_REDIS_CONNECT_TIMEOUT` | , `0.25` | Redis for broadcasts across servers |
 | `RUSP_CABLE_ORIGIN` | per server | origin tag of a server's broadcasts in the database adapter |
