@@ -324,26 +324,58 @@ Three differences apply to every guide:
 
 [Rails guide: the Command Line](https://guides.rubyonrails.org/command_line.html). **Same, with differences.**
 
-There is no `rails` or `bin/rails` command: each one has a `rusp` command,
-and `bin/rusp` (which `rusp new` writes) is the app's command.
+There is no `rails` or `bin/rails` command: each one has a `rusp` command
+of the same name. Status: **same** (same name and options), **alias** (the
+Rails name or option was added to a Rusp command), **added** (done by
+Rusp), **pointer** (nothing to do in a Rusp app: the command prints one
+line saying what to use instead, and exits 0). The full list is
+`test/fixtures/rails_commands.txt`, run by `test/rails_commands_feature_test.rb`.
 
-| Rails | Rusp |
-|---|---|
-| `rails new APP` (`--database=`, `--api`) | `rusp new APP` (`--database=sqlite3`, `postgresql` or `mysql`; `--api`) |
-| `rails server` | `rusp server` (rebuilds and reloads on every change) |
-| `rails console` | `rusp console` (`--sandbox`) |
-| `rails dbconsole` | `rusp dbconsole` (sqlite3, psql or mysql) |
-| `rails generate`, `rails destroy` | `rusp generate`, `rusp destroy` |
-| `rails db:migrate`, `db:rollback`, `db:seed`, `db:reset` | the same names: `rusp db:migrate`, ... |
-| `rails db:prepare`, `db:setup`, `db:create`, `db:drop` | the same names |
-| `rails db:schema:load`, `db:schema:dump`, `db:structure:dump` | the same names |
-| `rails db:migrate:status`, `db:migrate:redo`, `db:migrate:up`, `db:migrate:down` | the same names |
-| `rails routes` | `rusp routes` |
-| `rails test` | `rusp test` |
-| `rails runner` | `rusp runner` |
-| `rails credentials:edit`, `credentials:show` | `rusp credentials:edit`, `rusp credentials:show` |
-| `rails assets:precompile` | nothing to run: `rusp build` fingerprints and embeds the assets |
-| `rails NAME`, `rake NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them |
+| Rails | Rusp | Status |
+|---|---|---|
+| `rails new NAME` | `rusp new NAME` | same |
+| `rails new --database=X` / `-d X` | `rusp new NAME -d postgresql` (`mysql`, `sqlite3`; `mariadb-*` is mysql) | alias |
+| `rails new --api` | `rusp new NAME --api` | same |
+| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) | the same options: those files are left out | added |
+| `rails new` other `--skip-*`, `--minimal` | accepted; a note says a fresh Rusp app has none of those files | pointer |
+| `rails new -j esbuild` (`--javascript`) | import maps; a note: a Vite frontend goes in `frontend/` | pointer |
+| `rails new -m`, `--dev`/`--edge`/`--main`, `-n`, `-r`, `--devcontainer`, `--package-manager` | a note each | pointer |
+| `rails server` (`s`) `-p`, `-b` | `rusp server -p PORT -b HOST` | same |
+| `rails server -e ENV`, `-d`, `-P FILE` | `rusp server -e ENV`; `-d` runs it in the background (`log/<env>.log`, `tmp/pids/server.pid`) | added |
+| `rails server -u`, `-c`, `-C` | a note each | pointer |
+| `rails console` (`c`) `--sandbox`, `-e` | `rusp console [ENV] --sandbox` (on Fluxpinel) | same |
+| `rails generate` (`g`), `rails destroy` (`d`) | `rusp generate`, `rusp destroy` | same |
+| generators: scaffold, model, controller, migration, resource, mailer, job, channel, authentication, system_test, integration_test, task | the same names | same |
+| generators: application_record, helper, mailbox, scaffold_controller, script, stimulus | the same names | added |
+| generators: active_record:application_record | `rusp generate application_record` | alias |
+| generators: benchmark, generator, jbuilder, active_record:multi_db, test_unit:* | one line each | pointer |
+| fields `name:type:index`, `:uniq`, `name:index`, `references`/`belongs_to` | the same syntax | same / added |
+| field types `digest`, `token`, `rich_text`, `attachment(s)`, `references{polymorphic}` | `has_secure_password`, `has_secure_token`, `has_rich_text`, `has_one_attached`/`has_many_attached`, `polymorphic: true` | added |
+| generator options `--skip-routes`, `--skip-migration`, `--skip-test`/`--no-test-framework`, `--skip-fixture`, `--skip-template-engine`, `--parent`, `--force` | the same options | added |
+| `--skip` (`-s`); `--pretend` (`-p`) | existing files are never overwritten; `--pretend` prints one line and generates nothing | same; pointer |
+| `rails db:create`, `db:drop`, `db:migrate`, `db:rollback`, `db:migrate:redo`, `db:migrate:up`, `db:migrate:down`, `db:migrate:status`, `db:reset`, `db:seed`, `db:setup`, `db:prepare`, `db:version`, `db:schema:load`, `db:schema:dump` | the same names after `rusp` (also `bin/<app> db:...` on a server) | same |
+| `rails db:migrate:reset`, `db:system:change --to=X` | the same names | added |
+| `rails db:seed:replant` | `rusp db:reset` | alias |
+| `rails db:encryption:init`, `db:fixtures:load`, `db:environment:set`, `db:schema:cache:dump`/`clear`, `db:test:prepare` | one line each | pointer |
+| `rails routes` | `rusp routes` | same |
+| `rails routes -g`, `-c`, `-E`, `-u`; `rails unused_routes` | the same options; `rusp unused_routes` | added |
+| `rails runner` | `rusp runner` (`r`) | same |
+| `rails runner -e ENV`, `rails runner -` | the same | added |
+| `rails credentials:edit`, `credentials:show` | the same names | same |
+| `rails credentials:fetch PATH`, `credentials:keys` | the same names | added |
+| `rails credentials:edit --environment X` | one file serves every environment (a note) | pointer |
+| `rails credentials:diff`, `encrypted:edit`, `encrypted:show` | one line each | pointer |
+| `rails dbconsole` (`db`) | `rusp dbconsole` | same |
+| `rails dbconsole -e`, `--mode`, `--header` | the same | added |
+| `rails test` (`t`) `FILE:LINE`, `-n` | `rusp test` (runs system tests too) | same |
+| `rails test:system`, `test:models`, `test:controllers`, ... (one folder each) | the same names | added |
+| `rails test:all`, `test:db` | `rusp test` | alias |
+| `rails about`, `notes` (`-a`), `stats`, `secret`, `log:clear`, `tmp:clear`, `middleware`, `initializers`, `time:zones`, `boot` | the same names | added |
+| `rails restart`, `tmp:create`, `plugin new`, `app:update`, `app:template`, `dev:cache`, `devcontainer`, `zeitwerk:check`, `query` | one line each | pointer |
+| `rails assets:precompile`, `assets:clobber`, `assets:clean`, `assets:reveal` | one line each (`rusp build` embeds the assets) | pointer |
+| `rails cache_digests:*`, `importmap:install`, `javascript:install`, `yarn:install`, `stimulus:*`, `turbo:*`, `action_text:*`, `action_mailbox:*`, `active_storage:install` | one line each | pointer |
+| `rails NAME`, `rake NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them | same |
+| `rails version`, `rails help` | `rusp version`, `rusp help` | same |
 
 And commands Rails does not have:
 

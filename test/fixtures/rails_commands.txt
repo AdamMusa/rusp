@@ -1,0 +1,198 @@
+# Every command of `bin/rails --help`, `bin/rails -T` and `bin/rails generate --help`
+# in a fresh Rails 8 app (plus the options of the main ones), and its Rusp status:
+#
+#   RAILS COMMAND | STATUS | RUSP
+#
+#   done         rusp has it, same name and options
+#   alias        rusp had it under another name or form; the Rails one was added
+#   implemented  added to rusp, doing the real job
+#   pointer      nothing to do in a Rusp app: `rusp COMMAND` prints one line saying
+#                what to use instead, and exits 0
+#
+# test/rails_commands_feature_test.rb runs each command and each generator through
+# bin/rusp. Lines with options are exercised by its other tests.
+
+# ---- the most common commands
+new | done | rusp new NAME
+new --database | alias | rusp new NAME --database=X, -d X, --database X (mariadb-mysql, mariadb-trilogy: mysql)
+new --api | done | rusp new NAME --api
+new -j | pointer | --javascript=importmap is the default; other values note that a Vite frontend goes in frontend/
+new --skip-git | implemented | -G: no .gitignore
+new --skip-docker | implemented | no Dockerfile, .dockerignore
+new --skip-ci | implemented | no .github/
+new --skip-test | implemented | -T: no test/
+new --skip-javascript | implemented | -J: no app/javascript, config/importmap.rb, import map tag
+new --skip-active-record | implemented | -O: no models, database.yml or adapter gem
+new --skip-action-mailer | pointer | nothing to skip (also -M, --skip-action-mailbox, --skip-action-text, --skip-active-job, --skip-active-storage, -C, -A, --skip-hotwire, --skip-jbuilder, --skip-system-test, --skip-bootsnap, --skip-dev-gems, --skip-thruster, --skip-rubocop, --skip-brakeman, --skip-bundler-audit, --skip-kamal, --skip-solid, -B, --skip-keeps, --skip-decrypted-diffs, --minimal)
+new --template | pointer | -m: a note (no eval in the compiled CLI)
+new --dev | pointer | --edge, --main: a note (bin/rusp runs the rusp that made the app)
+new --name | pointer | -n: a note (named after its folder)
+new --ruby | pointer | -r: a note (no Ruby at run time)
+new --devcontainer | pointer | a note (Dockerfile)
+new --package-manager | pointer | a note (picked from frontend/'s lockfile)
+generate | done | rusp generate (g)
+destroy | done | rusp destroy (d)
+console | done | rusp console (c)
+console --sandbox | done | -s
+console -e | done | rusp console ENV, -e ENV
+server | done | rusp server (s)
+server -p | done | -p/--port
+server -b | done | -b/--binding
+server -e | implemented | -e/--environment sets RUSP_ENV
+server -d | implemented | -d/--daemon: background, log/<env>.log, tmp/pids/server.pid
+server -P | implemented | -P/--pid FILE
+server -u | pointer | a note (Rusp's own server)
+server -c | pointer | a note (no rackup file)
+server -C | pointer | a note (Rusp.cache works in development)
+test | done | rusp test [FILE[:LINE]|DIR] [-n NAME] (t)
+test:system | implemented | rusp test test/system
+dbconsole | done | rusp dbconsole (db)
+dbconsole -e | implemented | -e/--environment
+dbconsole --mode | implemented | --mode MODE, --header (sqlite3)
+dbconsole --include-password | pointer | a note (PGPASSWORD / MYSQL_PWD)
+plugin | pointer | gems compiled into the binary
+help | done | rusp help COMMAND
+version | done | rusp version (-v)
+
+# ---- the other commands
+about | implemented | Rusp, Spinel, cc, environment, database, gems
+action_mailbox:ingress:exim | pointer | /rusp/mailbox/relay
+action_mailbox:ingress:postfix | pointer | /rusp/mailbox/relay
+action_mailbox:ingress:qmail | pointer | /rusp/mailbox/relay
+action_mailbox:install | pointer | nothing to install
+action_mailbox:install:migrations | pointer | nothing to install
+action_text:install | pointer | nothing to install
+action_text:install:migrations | pointer | nothing to install
+active_storage:install | pointer | Rusp's own migration
+app:template | pointer | no eval
+app:update | pointer | compare with a fresh rusp new
+assets:clean | pointer | embedded by rusp build
+assets:clobber | pointer | embedded by rusp build
+assets:precompile | pointer | rusp build
+assets:reveal | pointer | app/assets, app/javascript, public/
+assets:reveal:full | pointer | app/assets, app/javascript, public/
+boot | implemented | rusp boot: build, then bin/<app> --check
+cache_digests:dependencies | pointer | keys digest all of app/
+cache_digests:nested_dependencies | pointer | keys digest all of app/
+credentials:diff | pointer | rusp credentials:show
+credentials:edit | done | rusp credentials:edit
+credentials:edit --environment | pointer | a note: one file for every environment
+credentials:fetch | implemented | rusp credentials:fetch PATH
+credentials:keys | implemented | rusp credentials:keys
+credentials:show | done | rusp credentials:show
+db:create | done | rusp db:create
+db:drop | done | rusp db:drop
+db:encryption:init | pointer | keys derived from secret_key_base
+db:environment:set | pointer | RUSP_ENV
+db:fixtures:load | pointer | rusp test, db/seeds.rb
+db:migrate | done | rusp db:migrate [VERSION=x]
+db:migrate:down | done | rusp db:migrate:down VERSION=x
+db:migrate:redo | done | rusp db:migrate:redo [STEP=n]
+db:migrate:reset | implemented | db:drop, db:create, db:migrate on one build
+db:migrate:status | done | rusp db:migrate:status (also db:status)
+db:migrate:up | done | rusp db:migrate:up VERSION=x
+db:prepare | done | rusp db:prepare
+db:reset | done | rusp db:reset
+db:rollback | done | rusp db:rollback [STEP=n]
+db:schema:cache:clear | pointer | schema compiled in
+db:schema:cache:dump | pointer | schema compiled in
+db:schema:dump | done | rusp db:schema:dump
+db:schema:load | done | rusp db:schema:load
+db:seed | done | rusp db:seed
+db:seed:replant | alias | rusp db:reset
+db:setup | done | rusp db:setup
+db:system:change | implemented | rusp db:system:change --to=postgresql|mysql|sqlite3
+db:test:prepare | pointer | rusp test builds a fresh database
+db:version | done | rusp db:version
+dev:cache | pointer | Rusp.cache in every environment
+devcontainer | pointer | rusp new's Dockerfile
+encrypted:edit | pointer | rusp credentials:edit
+encrypted:show | pointer | rusp credentials:show
+importmap:install | pointer | rusp new writes config/importmap.rb
+initializers | implemented | configuration files in load order
+javascript:install | pointer | rusp build installs frontend/
+log:clear | implemented | truncates log/*.log (LOGS=...)
+middleware | implemented | the app's Rusp.use lines
+notes | implemented | FIXME, OPTIMIZE, TODO (-a TAG...)
+query | pointer | rusp runner, rusp dbconsole
+restart | pointer | rusp server reloads; SIGHUP
+routes | done | rusp routes
+routes --grep | implemented | -g PATTERN
+routes --controller | implemented | -c CONTROLLER
+routes --expanded | implemented | -E
+routes --unused | implemented | -u
+runner | done | rusp runner CODE | FILE (r)
+runner -e | implemented | -e/--environment
+runner - | implemented | code from standard input
+secret | implemented | 128 hex characters
+stats | implemented | lines, LOC, classes, methods per folder
+stimulus:install | pointer | vendored
+stimulus:install:bun | pointer | vendored
+stimulus:install:importmap | pointer | vendored
+stimulus:install:node | pointer | vendored
+stimulus:manifest:display | pointer | pin_all_from
+stimulus:manifest:update | pointer | pin_all_from
+test:all | alias | rusp test
+test:channels | implemented | rusp test test/channels
+test:controllers | implemented | rusp test test/controllers
+test:db | alias | rusp test (always a fresh database)
+test:functionals | implemented | rusp test test/controllers test/mailers test/functional
+test:generators | pointer | no app generators
+test:helpers | implemented | rusp test test/helpers
+test:integration | implemented | rusp test test/integration
+test:jobs | implemented | rusp test test/jobs
+test:mailboxes | implemented | rusp test test/mailboxes
+test:mailers | implemented | rusp test test/mailers
+test:models | implemented | rusp test test/models
+test:units | implemented | rusp test test/models test/helpers test/unit
+time:zones | implemented | rusp time:zones [CC] (time:zones[US], :all, :us, :local)
+tmp:clear | implemented | empties tmp/cache, sockets, screenshots, storage
+tmp:create | pointer | made on first write
+turbo:install | pointer | vendored, turbo_include_tag
+turbo:install:bun | pointer | vendored
+turbo:install:importmap | pointer | vendored
+turbo:install:node | pointer | vendored
+unused_routes | implemented | rusp unused_routes (routes -u)
+yarn:install | pointer | rusp build installs frontend/
+zeitwerk:check | pointer | rusp build compiles every file; rusp boot
+
+# ---- generators (rusp generate KIND ..., rusp destroy KIND ...)
+generate application_record | implemented | app/models/application_record.rb
+generate authentication | done | users, sessions, password reset...
+generate benchmark | pointer | rusp generate script, rusp runner
+generate channel | done | app/channels + test
+generate controller | done | controller, views, routes, test
+generate generator | pointer | built into rusp; rusp generate task
+generate helper | implemented | app/helpers/NAME_helper.rb
+generate integration_test | done | test/integration
+generate jbuilder | pointer | render json:, rusp generate serializer
+generate job | done | app/jobs + test
+generate mailbox | implemented | app/mailboxes (Rusp::Mailbox)
+generate mailer | done | mailer, views, test
+generate migration | done | AddXToY, RemoveXFromY, CreateX
+generate model | done | model, migration, test, fixtures
+generate resource | done | model, migration, controller, route
+generate scaffold | done | model, migration, controller, views, route, tests
+generate scaffold_controller | implemented | scaffold without model and route
+generate script | implemented | script/NAME.rb for rusp runner
+generate system_test | done | test/system
+generate task | done | lib/tasks/NAME.rake
+generate stimulus | implemented | app/javascript/controllers/NAME_controller.js
+generate active_record:application_record | alias | rusp generate application_record
+generate active_record:multi_db | pointer | config/database.yml
+generate test_unit:install | pointer | generators write their tests
+generate field:type:index | implemented | name:type:index, name:type:uniq, name:index
+generate references | done | name:references, name:belongs_to ({polymorphic}: implemented)
+generate digest | implemented | password:digest -> has_secure_password
+generate token | implemented | token -> has_secure_token + unique index
+generate rich_text | implemented | has_rich_text + text column
+generate attachment | implemented | has_one_attached, attachments: has_many_attached
+generate --skip-routes | implemented | no route
+generate --skip-migration | implemented | --no-migration
+generate --skip-test | implemented | --no-test-framework
+generate --skip-fixture | implemented | --no-fixture
+generate --skip-template-engine | implemented | no views
+generate --parent | implemented | model < Parent, no migration
+generate --force | implemented | -f overwrites
+generate --skip | done | -s: existing files are never overwritten
+generate --pretend | pointer | -p: one line, nothing generated
