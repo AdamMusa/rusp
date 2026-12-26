@@ -1,7 +1,10 @@
 # In-process fuzzers for Rusp's parsers, compiled by Spinel (fast: no
 # sockets, millions of inputs): the HTTP/1.1 request parser (with the C
 # head scanners and Rusp::HttpGuard), JSON (parse, parse_untrusted,
-# generate), multipart bodies, query strings and percent-decoding, cookie
+# generate), multipart bodies, query strings and percent-decoding, the C
+# request-parameter decoder against the Ruby one (params-json,
+# params-form: Rusp::ParamsNative must give every value Params.flatten_json
+# and Params.parse_query give, or decline), cookie
 # jars and the signed/encrypted cookie readers, the cable message
 # scanner and WebSocket unmasking, the Redis (RESP2/RESP3)
 # reply parser, the TLS client's handshake message
@@ -33,7 +36,7 @@ ASAN = ARGV.delete("--asan")
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
 ITERS = (ENV["FUZZ_ITERS"] || 100_000).to_i
 DB_ITERS = (ENV["FUZZ_DB_ITERS"] || 300).to_i
-TARGETS = ARGV.empty? ? %w[http json multipart query cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[http json multipart query params-json params-form cookies cable tls p256 resp webhook gcp_key pg mysql] : ARGV.dup
 BUILD = File.join(ROOT, "build/fuzz")
 OUT = File.join(ROOT, "tmp/fuzz")
 FileUtils.mkdir_p(BUILD)
@@ -66,6 +69,19 @@ CORPUS = {
   ],
   "query" => [
     "a=1&b=2&c=%20%2F%zz&d&&e=+x+", "post[title]=x&post[tags][]=1&post[tags][]=2", "%00null=%00null&x=%E2%9C%93", "=&==&a=%"
+  ],
+  "params-json" => [
+    "{\"article\":{\"title\":\"Hi \\u00e9\\n\",\"body\":\"x\",\"author_id\":1,\"published\":true}}",
+    "{\"a\":{\"b\":{\"c\":[1, 2.50, {\"d\":null, \"d\":[]}]},\"e\":-0,\"f\":1.5e10,\"g\":\"\\ud83d\\ude00\",\"h\":-0.0},\"a[b]\":2} /* c */",
+    "{\"p\":{\"t\":1,\"x]\":2,\"]\":3,\"y][\":4},\"p[t]\":3,\"\":{\"k\":\"v\",\"\":{\"z\":1}},\"d\":1,\"d\":2,\"p[]\":5}",
+    "{\"a\":1,\"a\":{\"b\":1},\"n\":12345678901234567890123,\"m\":-9223372036854775808,\"s\":\"\\u0000null\",\"u\":\"\\udc00\\u0041\\/\"} // x",
+    "{\"user\":{\"tags\":[\"x\",\"y\"],\"age\":1e2,\"w\":0.0001,\"v\":1E-5,\"q\":123.456e-7,\"raw\":\"\xff\xfe\"}}",
+    "  {}  ", "[1]", "{\"a\":{\"b\":{}}}"
+  ],
+  "params-form" => [
+    "post%5Btitle%5D=Hi&post%5Btags%5D%5B%5D=1&post%5Btags%5D%5B%5D=2&x=%00null&&=&y=%E2%9C%93",
+    "a=%ff&b=%C0%80&c=%ED%A0%80&d=%F4%90%80%80&e=+%2B+&f=%F0%9F%98%80&g=%e2%82",
+    "page=3&per=20&sort[by]=name&sort[dir]=asc&sort[by]=id&%00null&k=%", "a[b]=1&a=2&a[b]]=3&a[]=4&a[c]d]=5"
   ],
   "cookies" => [
     "a=1; b=2; _rusp_session=abc.def.ghi", "x=%20y; theme=dark--0123abcd; =; ;;", "_rusp_session=AAAA.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA"
@@ -329,6 +345,85 @@ driver = <<~RUBY
     Rusp::Params.unescape(data.dup.force_encoding(Encoding::UTF_8))
   end
 
+  # The arena's entries (key, raw type) in order, read the way the C
+  # readers read them.
+  def fz_arena_keys(a)
+    keys = [""]
+    keys.pop
+    off = 0
+    n = a.bytesize
+    while off + 9 <= n
+      kl = a.getbyte(off).to_i | (a.getbyte(off + 1).to_i << 8) | (a.getbyte(off + 2).to_i << 16) | (a.getbyte(off + 3).to_i << 24)
+      vl = a.getbyte(off + 4).to_i | (a.getbyte(off + 5).to_i << 8) | (a.getbyte(off + 6).to_i << 16) | (a.getbyte(off + 7).to_i << 24)
+      raise "arena entry past its end" if off + 9 + kl + vl > n
+      keys << a.byteslice(off + 9, kl).to_s.force_encoding(Encoding::UTF_8)
+      off += 9 + kl + vl
+    end
+    raise "arena ends inside an entry" if off != n
+    keys
+  end
+
+  # Rusp::ParamsNative against Params.flatten_json / Params.parse_query on
+  # the same bytes (a body, then a query string, as Params#table merges
+  # them): when C gives an arena, every key of the Ruby table must be in it
+  # with the same value, nothing else, and every params.require(prefix)
+  # table must read the same through rusp_pa_sub_find.
+  def fz_params(data, kind)
+    cut = fz_rand(4) == 0 ? fz_rand(data.bytesize + 1) : data.bytesize
+    body = data.byteslice(0, cut).to_s
+    qs = data.byteslice(cut, data.bytesize - cut).to_s
+    rt = Rusp::Params.table
+    refused = false
+    begin
+      if kind == 2
+        Rusp::Params.merge_json(body, rt) unless body.empty?
+      else
+        Rusp::Params.parse_query(body, rt)
+      end
+      Rusp::Params.parse_query(qs, rt)
+    rescue Rusp::BadRequest, JSON::GeneratorError # (an array holding a string that is not UTF-8)
+      refused = true
+    end
+    bl = body.bytesize
+    ql = qs.bytesize
+    mo = JSON::UNTRUSTED_MAX_OBJECT_KEYS
+    mk = JSON::UNTRUSTED_MAX_KEYS
+    me = Rusp::Params::MAX_PARAMS - 1
+    a = Rusp::ParamsNative.rusp_pa_build(body, bl, kind, qs, ql, mo, mk, me)
+    return if Rusp::ParamsNative.rusp_pa_res != 0 # declined: the Ruby decoder answers
+    raise "C decoded what the Ruby decoder refuses" if refused
+    al = a.bytesize
+    rt.each do |k, v|
+      kl = k.bytesize
+      pk = Rusp::ParamsNative.rusp_pa_find(a, al, k, kl)
+      raise "key missing from the arena: " + k.inspect if pk < 0
+      got = Rusp::Params.arena_value(a, pk)
+      raise "value of " + k.inspect + ": C " + got.inspect + ", Ruby " + v.inspect unless got == v
+      br = k.index("[")
+      next if br.nil? || br == 0
+      pre = k[0, br].to_s
+      pl = pre.bytesize
+      sub = Rusp::Params.sub_table(rt, pre + "[")
+      any = Rusp::ParamsNative.rusp_pa_sub_any(a, al, pre, pl) == 1
+      raise "require(" + pre.inspect + ") is " + (any ? "" : "not ") + "empty in C, the other way in Ruby" unless any == !sub.empty?
+      sub.each do |sk, sv|
+        skl = sk.bytesize
+        sp = Rusp::ParamsNative.rusp_pa_sub_find(a, al, pre, pl, sk, skl)
+        raise "require(" + pre.inspect + ")[" + sk.inspect + "] missing" if sp < 0
+        sg = Rusp::Params.arena_value(a, sp)
+        raise "require(" + pre.inspect + ")[" + sk.inspect + "]: C " + sg.inspect + ", Ruby " + sv.inspect unless sg == sv
+      end
+    end
+    fz_arena_keys(a).each { |k| raise "arena key not in the table: " + k.inspect unless rt.key?(k) }
+    # Content-Type classification against Request#content_type's reading
+    ct = Rusp::ParamsNative.rusp_pa_ctype(body, 0, bl)
+    if ct >= 0
+      t = Rusp::Request.text(body.dup.strip).split(";").first.to_s.strip
+      want = t == "application/x-www-form-urlencoded" ? 1 : t == "application/json" ? 2 : t == "multipart/form-data" ? 3 : 0
+      raise "content type " + body.inspect + ": C " + ct.to_s + ", Ruby " + want.to_s unless ct == want
+    end
+  end
+
   def fz_cookies(data)
     head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
     r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
@@ -562,6 +657,8 @@ driver = <<~RUBY
         when "json" then fz_json(data)
         when "multipart" then fz_multipart(data)
         when "query" then fz_query(data)
+        when "params-json" then fz_params(data, 2)
+        when "params-form" then fz_params(data, 1)
         when "cookies" then fz_cookies(data)
         when "cable" then fz_cable(data)
         when "tls" then fz_tls(data)
@@ -618,6 +715,7 @@ driver = <<~RUBY
   corpora = {
     "http" => #{lit(CORPUS["http"])}, "json" => #{lit(CORPUS["json"])}, "multipart" => #{lit(CORPUS["multipart"])},
     "query" => #{lit(CORPUS["query"])}, "cookies" => #{lit(CORPUS["cookies"])}, "cable" => #{lit(CORPUS["cable"])},
+    "params-json" => #{lit(CORPUS["params-json"])}, "params-form" => #{lit(CORPUS["params-form"])},
     "tls" => #{lit(CORPUS["tls"])}, "p256" => #{lit(CORPUS["p256"])},
     "resp" => #{lit(CORPUS["resp"])},
     "webhook" => #{lit(CORPUS["webhook"])},
@@ -834,7 +932,7 @@ TARGETS.each_with_index do |t, i|
   begin
     Timeout.timeout(limit) do
       IO.popen({ "RUSP_ENV" => "test", "ASAN_OPTIONS" => "detect_leaks=0" }, args, err: [:child, :out]) do |io|
-        out << io.read.to_s
+        out << io.read.to_s.scrub("?") # (a failing input may be echoed in a message)
       end
       status = $?
     end

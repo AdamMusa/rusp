@@ -324,11 +324,11 @@ module Rusp
       verb = request.request_method
       # HTML forms tunnel PATCH/PUT/DELETE through POST with `_method`.
       if verb == "POST" && !request.body.empty?
-        ct = request.content_type
+        kind = request.rusp_body_kind # (judged in C: no Content-Type String for a JSON body)
         override = nil
-        if ct == "application/x-www-form-urlencoded"
-          override = Params.parse_query(request.body, Params.table)["_method"]
-        elsif ct == "multipart/form-data"
+        if kind == 1
+          override = Params.form_value(request.body, "_method")
+        elsif kind == 3
           override = request.multipart.fields["_method"]
         end
         verb = override.upcase if override && %w[PATCH PUT DELETE].include?(override.upcase)

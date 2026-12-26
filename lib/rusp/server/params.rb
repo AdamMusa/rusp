@@ -1,8 +1,680 @@
 module Rusp
+  # The request-parameter decoder: one pass of C over a JSON or
+  # application/x-www-form-urlencoded body and the query string, into a
+  # flat table of key paths and values (the "arena", a binary String that
+  # the Params object owns). Params reads a value out of it only when the
+  # app asks for that key, so an action that reads four fields of a JSON
+  # body makes four Strings, not a Hash tree, its flattened copy and the
+  # copies `require` and `permit` made of that.
+  #
+  # The arena is a run of entries, each
+  #   u32 key length | u32 value length | u8 type | key bytes | value bytes
+  # (little-endian), in the order the Ruby decoder (Params.flatten_json,
+  # Params.parse_query) assigns them to its table: a later entry with the
+  # same key is a later assignment. Types: 0 a String (decoded), 1 JSON
+  # null (Params::NULL), 2 a JSON number with a fraction or exponent (the
+  # literal; Ruby makes it the String of its Float), 3 a JSON array (its
+  # text; Ruby makes it what JSON.generate writes for it).
+  #
+  # The C side only decodes what it decodes exactly as the Ruby decoder
+  # does. Anything else -- malformed input, an object member repeated with
+  # an object value, more entries than RUSP_MAX_PARAMS allows, a top-level
+  # value that is not an object, invalid UTF-8 in a form field -- makes it
+  # decline (rusp_pa_res() -1), and Params decodes in Ruby as before, which
+  # raises the same errors it always did.
+  module ParamsNative
+    ffi_source <<~'C'
+      #include <stdint.h>
+      #include <stdlib.h>
+      #include <string.h>
+      #include <math.h>
+
+      #define PA_STR 0
+      #define PA_NULL 1
+      #define PA_FLOAT 2
+      #define PA_ARRAY 3
+      #define PA_HDR 9
+      #define PA_CAP ((size_t)1 << 26)  /* 64 MB of arena: beyond, the Ruby decoder */
+      #define PA_MAX_NESTING 100        /* JSON::MAX_NESTING */
+      #define PA_MAX_NUMBER 4300        /* JSON::MAX_NUMBER_LENGTH */
+
+      typedef struct { char *p; size_t len, cap; } pa_buf;
+      typedef struct { uint64_t h; size_t off, len; int obj; } pa_mem;
+
+      /* Per thread (threaded workers): the arena being built, the key path
+         of the value being read, and the member keys of the objects open
+         on the way to it (the repeated-key check). Kept between calls;
+         given back when a large request is followed by a small one. */
+      static _Thread_local pa_buf pa_out, pa_path, pa_keys;
+      static _Thread_local pa_mem *pa_mems;
+      static _Thread_local size_t pa_nmem, pa_memcap;
+      static _Thread_local long pa_status;
+
+      typedef struct {
+        const unsigned char *s; long n;
+        long entries, max_entries, max_obj, keys_left;
+      } pa_st;
+
+      static int pa_room(pa_buf *b, size_t more) {
+        if (more > PA_CAP || b->len > PA_CAP - more) return 0;
+        size_t need = b->len + more;
+        if (need <= b->cap) return 1;
+        size_t c = b->cap ? b->cap : 1024;
+        while (c < need) c *= 2;
+        char *p = (char *)realloc(b->p, c);
+        if (!p) return 0;
+        b->p = p; b->cap = c;
+        return 1;
+      }
+      static void pa_shrink(pa_buf *b) {
+        if (b->cap > ((size_t)1 << 20)) { free(b->p); b->p = NULL; b->cap = 0; }
+        b->len = 0;
+      }
+      static void pa_put32(char *p, uint32_t v) {
+        p[0] = (char)(v & 255); p[1] = (char)((v >> 8) & 255); p[2] = (char)((v >> 16) & 255); p[3] = (char)(v >> 24);
+      }
+      static uint32_t pa_get32(const unsigned char *p) {
+        return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+      }
+
+      /* A new entry with the current key path: answers the offset of its
+         header (the value is appended after it), or -1. */
+      static long pa_entry(pa_st *st, int type) {
+        if (++st->entries > st->max_entries) return -1;
+        if (!pa_room(&pa_out, PA_HDR + pa_path.len)) return -1;
+        long at = (long)pa_out.len;
+        char *h = pa_out.p + at;
+        pa_put32(h, (uint32_t)pa_path.len);
+        pa_put32(h + 4, 0);
+        h[8] = (char)type;
+        memcpy(h + PA_HDR, pa_path.p, pa_path.len);
+        pa_out.len += PA_HDR + pa_path.len;
+        return at;
+      }
+      static int pa_value_bytes(long at, const char *v, size_t n) {
+        if (!pa_room(&pa_out, n)) return 0;
+        memcpy(pa_out.p + pa_out.len, v, n);
+        pa_out.len += n;
+        pa_put32(pa_out.p + at + 4, (uint32_t)n);
+        return 1;
+      }
+
+      /* ---- JSON, as JSON::Parser reads it (comments included) ---------- */
+
+      static long pa_ws(pa_st *st, long i) {
+        const unsigned char *s = st->s; long n = st->n;
+        while (i < n) {
+          unsigned char c = s[i];
+          if (c == 32 || c == 10 || c == 13 || c == 9) { i++; continue; }
+          if (c != '/') break;
+          if (i + 1 >= n) return -1;
+          if (s[i + 1] == '*') {
+            long k = i + 2;
+            for (;;) {
+              if (k + 1 >= n) return -1; /* unterminated comment */
+              if (s[k] == '*' && s[k + 1] == '/') break;
+              k++;
+            }
+            i = k + 2;
+          } else if (s[i + 1] == '/') {
+            long k = i + 2;
+            while (k < n && s[k] != 10) k++;
+            i = k;
+          } else {
+            return -1;
+          }
+        }
+        return i;
+      }
+
+      static int pa_hex4(pa_st *st, long i, long *v) {
+        if (i < 0 || i + 4 > st->n) return 0;
+        long x = 0;
+        for (int k = 0; k < 4; k++) {
+          unsigned char c = st->s[i + k];
+          int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 87 : c >= 'A' && c <= 'F' ? c - 55 : -1;
+          if (d < 0) return 0;
+          x = (x << 4) | d;
+        }
+        *v = x;
+        return 1;
+      }
+
+      static int pa_utf8(const unsigned char *s, size_t n);
+
+      /* The string literal whose quote is at i, decoded onto the end of out.
+         Bytes that are not UTF-8 pass as they are, as in JSON::Parser. With
+         out NULL (a string inside an array) it is only checked, and must
+         decode to UTF-8 as well: Params keeps an array as what
+         JSON.generate writes for it, and JSON.generate refuses anything
+         else. Answers the index past its closing quote, or -1. */
+      static long pa_string(pa_st *st, long i, pa_buf *out) {
+        const unsigned char *s = st->s; long n = st->n;
+        long j = i + 1;
+        while (j < n) { /* the end: a decoded string is never longer than its literal */
+          unsigned char c = s[j];
+          if (c == '"') break;
+          if (c < 32) return -1;
+          j += c == '\\' ? 2 : 1;
+        }
+        if (j >= n) return -1;
+        if (out && !pa_room(out, (size_t)(j - i - 1))) return -1;
+        char *o = out ? out->p + out->len : NULL;
+        size_t w = 0;
+        long k = i + 1, run = k;
+        while (k < j) {
+          unsigned char c = s[k];
+          if (c != '\\') { if (o) o[w] = (char)c; w++; k++; continue; }
+          if (!out && !pa_utf8(s + run, (size_t)(k - run))) return -1;
+          if (k + 1 >= n) return -1;
+          unsigned char e = s[k + 1];
+          char r = 0;
+          switch (e) {
+            case '"': r = '"'; break;
+            case '\\': r = '\\'; break;
+            case '/': r = '/'; break;
+            case 'n': r = 10; break;
+            case 't': r = 9; break;
+            case 'r': r = 13; break;
+            case 'b': r = 8; break;
+            case 'f': r = 12; break;
+            case 'u': {
+              long cp, lo;
+              if (!pa_hex4(st, k + 2, &cp)) return -1;
+              k += 6;
+              if (cp >= 0xD800 && cp <= 0xDBFF) {
+                if (k + 1 >= n || s[k] != '\\' || s[k + 1] != 'u') return -1;
+                if (!pa_hex4(st, k + 2, &lo) || lo < 0xDC00 || lo > 0xDFFF) return -1;
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                k += 6;
+              } else if (!out && cp >= 0xDC00 && cp <= 0xDFFF) {
+                return -1; /* a lone low surrogate: not UTF-8 */
+              }
+              if (k > j) return -1; /* (an escape cannot run past the closing quote) */
+              unsigned char u[4]; int m;
+              if (cp < 0x80) { u[0] = (unsigned char)cp; m = 1; }
+              else if (cp < 0x800) { u[0] = (unsigned char)(0xC0 | (cp >> 6)); u[1] = (unsigned char)(0x80 | (cp & 0x3F)); m = 2; }
+              else if (cp < 0x10000) { u[0] = (unsigned char)(0xE0 | (cp >> 12)); u[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); u[2] = (unsigned char)(0x80 | (cp & 0x3F)); m = 3; }
+              else { u[0] = (unsigned char)(0xF0 | (cp >> 18)); u[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F)); u[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); u[3] = (unsigned char)(0x80 | (cp & 0x3F)); m = 4; }
+              if (o) memcpy(o + w, u, (size_t)m);
+              w += (size_t)m;
+              run = k;
+              continue;
+            }
+            default: return -1;
+          }
+          if (o) o[w] = r;
+          w++;
+          k += 2;
+          run = k;
+        }
+        if (k != j) return -1;
+        if (!out && !pa_utf8(s + run, (size_t)(j - run))) return -1;
+        if (out) out->len += w;
+        return j + 1;
+      }
+
+      /* -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)? at i: the index past it, -1;
+         *flt says whether it has a fraction or an exponent. */
+      static long pa_number(pa_st *st, long i, int *flt) {
+        const unsigned char *s = st->s; long n = st->n;
+        long start = i;
+        if (i < n && s[i] == '-') i++;
+        long ds = i;
+        while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+        long nd = i - ds;
+        if (nd == 0 || (nd > 1 && s[ds] == '0') || nd > PA_MAX_NUMBER) return -1;
+        *flt = 0;
+        if (i < n && (s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
+          *flt = 1;
+          if (s[i] == '.') {
+            i++;
+            long fs = i;
+            while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+            if (i == fs) return -1;
+          }
+          if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+            i++;
+            if (i < n && (s[i] == '+' || s[i] == '-')) i++;
+            long es = i;
+            while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+            if (i == es) return -1;
+          }
+          if (i - start > PA_MAX_NUMBER) return -1;
+        }
+        return i;
+      }
+
+      static int pa_word(pa_st *st, long i, const char *w, long k) {
+        return i + k <= st->n && memcmp(st->s + i, w, (size_t)k) == 0;
+      }
+
+      static long pa_object(pa_st *st, long i, long depth, int emit);
+      static long pa_array(pa_st *st, long i, long depth);
+
+      /* Any value at i, checked and skipped (inside arrays). */
+      static long pa_skip(pa_st *st, long i, long depth) {
+        if (i >= st->n) return -1;
+        unsigned char c = st->s[i];
+        int flt;
+        if (c == '"') return pa_string(st, i, NULL);
+        if (c == '{') return pa_object(st, i, depth + 1, 0);
+        if (c == '[') return pa_array(st, i, depth + 1);
+        if (c == '-' || (c >= '0' && c <= '9')) {
+          long e = pa_number(st, i, &flt);
+          if (e < 0 || !flt) return e;
+          /* JSON.generate refuses a Float that is not finite (1e999), so an
+             array holding one is left to Ruby, which refuses it too */
+          char num[PA_MAX_NUMBER + 1];
+          memcpy(num, st->s + i, (size_t)(e - i));
+          num[e - i] = 0;
+          return isfinite(strtod(num, NULL)) ? e : -1;
+        }
+        if (c == 't') return pa_word(st, i, "true", 4) ? i + 4 : -1;
+        if (c == 'f') return pa_word(st, i, "false", 5) ? i + 5 : -1;
+        if (c == 'n') return pa_word(st, i, "null", 4) ? i + 4 : -1;
+        return -1;
+      }
+
+      static long pa_array(pa_st *st, long i, long depth) {
+        if (depth > PA_MAX_NESTING) return -1;
+        i = pa_ws(st, i + 1);
+        if (i < 0) return -1;
+        if (i < st->n && st->s[i] == ']') return i + 1;
+        for (;;) {
+          i = pa_skip(st, i, depth);
+          if (i < 0) return -1;
+          i = pa_ws(st, i);
+          if (i < 0 || i >= st->n) return -1;
+          if (st->s[i] == ',') {
+            i = pa_ws(st, i + 1);
+            if (i < 0 || i >= st->n || st->s[i] == ']') return -1; /* a trailing comma */
+            continue;
+          }
+          if (st->s[i] != ']') return -1;
+          return i + 1;
+        }
+      }
+
+      static uint64_t pa_hash(const char *p, size_t n) {
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t k = 0; k < n; k++) { h ^= (unsigned char)p[k]; h *= 1099511628211ULL; }
+        return h;
+      }
+
+      /* A member value of an object being flattened (the key path is set):
+         an entry, or the members of a nested object under the path. */
+      static long pa_member(pa_st *st, long i, long depth) {
+        const unsigned char *s = st->s;
+        unsigned char c = s[i];
+        long at, e;
+        int flt;
+        if (c == '"') {
+          if ((at = pa_entry(st, PA_STR)) < 0) return -1;
+          size_t v0 = pa_out.len;
+          e = pa_string(st, i, &pa_out);
+          if (e < 0) return -1;
+          size_t vn = pa_out.len - v0;
+          if (vn == 5 && memcmp(pa_out.p + v0, "\0null", 5) == 0) { /* Params::NULL: reads as nil */
+            pa_out.p[at + 8] = PA_NULL;
+            pa_out.len = v0;
+            vn = 0;
+          }
+          pa_put32(pa_out.p + at + 4, (uint32_t)vn);
+          return e;
+        }
+        if (c == '{') return pa_object(st, i, depth + 1, 1);
+        if (c == '[') {
+          e = pa_array(st, i, depth + 1);
+          if (e < 0 || (at = pa_entry(st, PA_ARRAY)) < 0) return -1;
+          return pa_value_bytes(at, (const char *)s + i, (size_t)(e - i)) ? e : -1;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+          e = pa_number(st, i, &flt);
+          if (e < 0 || (at = pa_entry(st, flt ? PA_FLOAT : PA_STR)) < 0) return -1;
+          if (!flt && e - i == 2 && s[i] == '-' && s[i + 1] == '0') return pa_value_bytes(at, "0", 1) ? e : -1; /* -0 is 0 */
+          return pa_value_bytes(at, (const char *)s + i, (size_t)(e - i)) ? e : -1;
+        }
+        if (c == 't' && pa_word(st, i, "true", 4)) {
+          if ((at = pa_entry(st, PA_STR)) < 0) return -1;
+          return pa_value_bytes(at, "true", 4) ? i + 4 : -1;
+        }
+        if (c == 'f' && pa_word(st, i, "false", 5)) {
+          if ((at = pa_entry(st, PA_STR)) < 0) return -1;
+          return pa_value_bytes(at, "false", 5) ? i + 5 : -1;
+        }
+        if (c == 'n' && pa_word(st, i, "null", 4)) {
+          if ((at = pa_entry(st, PA_NULL)) < 0) return -1;
+          return i + 4;
+        }
+        return -1;
+      }
+
+      /* The object at i: checked (emit 0), or flattened into entries under
+         the current key path as Params.flatten_json does ("a[b][c]"). */
+      static long pa_object(pa_st *st, long i, long depth, int emit) {
+        if (depth > PA_MAX_NESTING) return -1;
+        const unsigned char *s = st->s; long n = st->n;
+        i = pa_ws(st, i + 1);
+        if (i < 0) return -1;
+        if (i < n && s[i] == '}') return i + 1;
+        long members = 0;
+        size_t mem0 = pa_nmem, keys0 = pa_keys.len, path0 = pa_path.len;
+        for (;;) {
+          if (i >= n || s[i] != '"') return -1;
+          if (st->max_obj > 0) {
+            if (++members > st->max_obj) return -1;
+            if (--st->keys_left == 0) return -1;
+          }
+          long e;
+          if (emit) {
+            /* the path: "key" at the top (an empty path), else "path[key]" */
+            int top = path0 == 0;
+            if (!top) { if (!pa_room(&pa_path, 1)) return -1; pa_path.p[pa_path.len++] = '['; }
+            size_t k0 = pa_path.len;
+            e = pa_string(st, i, &pa_path);
+            if (e < 0) return -1;
+            size_t kn = pa_path.len - k0;
+            /* (a key that is not UTF-8: Params#require cuts keys by
+               character, so such a body is left to Ruby) */
+            if (!pa_utf8((const unsigned char *)pa_path.p + k0, kn)) return -1;
+            if (!top) { if (!pa_room(&pa_path, 1)) return -1; pa_path.p[pa_path.len++] = ']'; }
+            i = pa_ws(st, e);
+            if (i < 0 || i >= n || s[i] != ':') return -1;
+            i = pa_ws(st, i + 1);
+            if (i < 0 || i >= n) return -1;
+            /* A key repeated in one object: the Ruby Hash keeps the last
+               value at the first one's place. Scalars and arrays come out
+               the same here (a later entry for the same key wins); when
+               either value is an object, they do not, so decline. */
+            int obj = s[i] == '{';
+            uint64_t h = pa_hash(pa_path.p + k0, kn);
+            for (size_t m = mem0; m < pa_nmem; m++) {
+              pa_mem *q = &pa_mems[m];
+              if (q->h == h && q->len == kn && memcmp(pa_keys.p + q->off, pa_path.p + k0, kn) == 0 && (q->obj || obj)) return -1;
+            }
+            if (pa_nmem == pa_memcap) {
+              size_t c = pa_memcap ? pa_memcap * 2 : 64;
+              pa_mem *p = (pa_mem *)realloc(pa_mems, c * sizeof *p);
+              if (!p) return -1;
+              pa_mems = p; pa_memcap = c;
+            }
+            if (!pa_room(&pa_keys, kn)) return -1;
+            memcpy(pa_keys.p + pa_keys.len, pa_path.p + k0, kn);
+            pa_mems[pa_nmem].h = h; pa_mems[pa_nmem].off = pa_keys.len; pa_mems[pa_nmem].len = kn; pa_mems[pa_nmem].obj = obj;
+            pa_nmem++;
+            pa_keys.len += kn;
+            e = pa_member(st, i, depth);
+            pa_path.len = path0;
+          } else {
+            e = pa_string(st, i, NULL);
+            if (e < 0) return -1;
+            i = pa_ws(st, e);
+            if (i < 0 || i >= n || s[i] != ':') return -1;
+            i = pa_ws(st, i + 1);
+            if (i < 0 || i >= n) return -1;
+            e = pa_skip(st, i, depth);
+          }
+          if (e < 0) return -1;
+          i = pa_ws(st, e);
+          if (i < 0 || i >= n) return -1;
+          if (s[i] == ',') {
+            i = pa_ws(st, i + 1);
+            if (i < 0) return -1;
+            continue;
+          }
+          if (s[i] != '}') return -1;
+          pa_nmem = mem0; pa_keys.len = keys0;
+          return i + 1;
+        }
+      }
+
+      /* ---- application/x-www-form-urlencoded, as Params.parse_query ---- */
+
+      static int pa_hexd(unsigned char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 87 : c >= 'A' && c <= 'F' ? c - 55 : -1;
+      }
+      /* Params.unescape of s[0, n), onto the end of out. */
+      static int pa_unescape(const unsigned char *s, long n, pa_buf *out) {
+        if (!pa_room(out, (size_t)n)) return 0;
+        char *o = out->p + out->len;
+        long i = 0; size_t w = 0;
+        while (i < n) {
+          unsigned char c = s[i];
+          if (c == '+') { o[w++] = ' '; i++; }
+          else if (c == '%' && i + 2 < n && pa_hexd(s[i + 1]) >= 0 && pa_hexd(s[i + 2]) >= 0) {
+            o[w++] = (char)(pa_hexd(s[i + 1]) * 16 + pa_hexd(s[i + 2]));
+            i += 3;
+          } else { o[w++] = (char)c; i++; }
+        }
+        out->len += w;
+        return 1;
+      }
+      /* Strict UTF-8: no overlong forms, no surrogates, nothing past U+10FFFF. */
+      static int pa_utf8(const unsigned char *s, size_t n) {
+        size_t i = 0;
+        while (i < n) {
+          unsigned char c = s[i];
+          if (c < 0x80) { i++; continue; }
+          size_t m; uint32_t cp;
+          if (c >= 0xC2 && c <= 0xDF) { m = 1; cp = c & 0x1F; }
+          else if (c >= 0xE0 && c <= 0xEF) { m = 2; cp = c & 0x0F; }
+          else if (c >= 0xF0 && c <= 0xF4) { m = 3; cp = c & 0x07; }
+          else return 0;
+          if (n - i <= m) return 0;
+          for (size_t k = 1; k <= m; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (s[i + k] & 0x3F);
+          }
+          if ((m == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (m == 3 && (cp < 0x10000 || cp > 0x10FFFF))) return 0;
+          i += m + 1;
+        }
+        return 1;
+      }
+      static int pa_form(pa_st *st, const unsigned char *q, long n) {
+        long i = 0;
+        while (i < n) {
+          const unsigned char *amp = memchr(q + i, '&', (size_t)(n - i));
+          long j = amp ? (long)(amp - q) : n;
+          if (j > i) {
+            const unsigned char *eq = memchr(q + i, '=', (size_t)(j - i));
+            long ke = eq ? (long)(eq - q) : j;
+            pa_path.len = 0;
+            if (!pa_unescape(q + i, ke - i, &pa_path)) return 0;
+            if (!pa_utf8((const unsigned char *)pa_path.p, pa_path.len)) return 0; /* (Ruby answers 400) */
+            long at = pa_entry(st, PA_STR);
+            if (at < 0) return 0;
+            if (eq) {
+              size_t v0 = pa_out.len;
+              if (!pa_unescape(q + ke + 1, j - ke - 1, &pa_out)) return 0;
+              size_t vn = pa_out.len - v0;
+              if (vn == 5 && memcmp(pa_out.p + v0, "\0null", 5) == 0) {
+                /* Params::NULL_TEXT: a URL never gives nil */
+                pa_out.len = v0;
+                if (!pa_value_bytes(at, "\xEF\xBF\xBDnull", 7)) return 0;
+              } else {
+                if (!pa_utf8((const unsigned char *)pa_out.p + v0, vn)) return 0;
+                pa_put32(pa_out.p + at + 4, (uint32_t)vn);
+              }
+            }
+          }
+          i = j + 1;
+        }
+        return 1;
+      }
+
+      static const char *pa_fail(void) {
+        pa_status = -1;
+        pa_out.len = 0;
+        sp_ffi_bin_len = 0;
+        return "";
+      }
+
+      /* 0: the last rusp_pa_build gave the arena; -1: it declined (decode
+         in Ruby). */
+      long rusp_pa_res(void) { return pa_status; }
+
+      /* The arena for a request: the body (kind 1 urlencoded, 2 JSON, 0
+         none) and then the query string, as Params#table merges them.
+         max_obj and max_keys are JSON.parse_untrusted's member limits;
+         max_entries the most entries Params takes without asking Ruby
+         (Params::MAX_PARAMS - 1). */
+      const char *rusp_pa_build(const char *body, long blen, long kind, const char *qs, long qlen,
+                                long max_obj, long max_keys, long max_entries) {
+        pa_shrink(&pa_out); pa_shrink(&pa_path); pa_shrink(&pa_keys);
+        pa_nmem = 0;
+        if (blen < 0 || qlen < 0 || max_entries < 0) return pa_fail();
+        pa_st st;
+        st.entries = 0; st.max_entries = max_entries;
+        st.max_obj = max_obj; st.keys_left = max_keys > 0 ? max_keys : -1;
+        if (kind == 2 && blen > 0) {
+          if (max_obj <= 0) return pa_fail(); /* (no member limit: the Ruby decoder) */
+          st.s = (const unsigned char *)body; st.n = blen;
+          long i = pa_ws(&st, 0);
+          if (i < 0 || i >= blen || st.s[i] != '{') return pa_fail();
+          i = pa_object(&st, i, 1, 1);
+          if (i < 0) return pa_fail();
+          i = pa_ws(&st, i);
+          if (i != blen) return pa_fail();
+        } else if (kind == 1 && blen > 0) {
+          if (!pa_form(&st, (const unsigned char *)body, blen)) return pa_fail();
+        }
+        if (qlen > 0 && !pa_form(&st, (const unsigned char *)qs, qlen)) return pa_fail();
+        if (pa_out.len > 0x3FFFFFFF) return pa_fail();
+        pa_status = 0;
+        sp_ffi_bin_len = (int)pa_out.len;
+        return pa_out.len ? pa_out.p : "";
+      }
+
+      /* ---- reading the arena -------------------------------------------- */
+
+      /* The entry at off: its key and value spans, checked against alen.
+         Answers the next entry's offset, or -1. */
+      static long pa_at(const unsigned char *a, long alen, long off, long *ko, long *kn, long *vo, long *vn, int *ty) {
+        if (off < 0 || off > alen - PA_HDR) return -1;
+        int64_t k = pa_get32(a + off), v = pa_get32(a + off + 4);
+        if (k > (int64_t)alen - off - PA_HDR || v > (int64_t)alen - off - PA_HDR - k || a[off + 8] > PA_ARRAY) return -1;
+        *ko = off + PA_HDR; *kn = (long)k; *vo = off + PA_HDR + (long)k; *vn = (long)v; *ty = a[off + 8];
+        return off + PA_HDR + (long)(k + v);
+      }
+      static long pa_pack(long vo, long vn, int ty) { return vo | (vn << 30) | ((long)ty << 60); }
+
+      /* The value of key k (the last entry with that key): its offset, bits
+         0-29, its length, bits 30-59, and its type, bits 60-61; -1 none. */
+      long rusp_pa_find(const char *arena, long alen, const char *k, long klen) {
+        const unsigned char *a = (const unsigned char *)arena;
+        long off = 0, found = -1, ko, kn, vo, vn; int ty;
+        if (alen < 0 || alen > 0x3FFFFFFF || klen < 0) return -1;
+        while (off < alen) {
+          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          if (next < 0) return -1;
+          if (kn == klen && memcmp(a + ko, k, (size_t)klen) == 0) found = pa_pack(vo, vn, ty);
+          off = next;
+        }
+        return found;
+      }
+
+      /* Params.sub_key: does key a[ko, kn) lie under "p[" (the key ends
+         with "]", and the first "]" after the prefix is not right after
+         it)? *cut is then the index of that "]" (the sub-key is the key
+         after the prefix without it). */
+      static int pa_under(const unsigned char *a, long ko, long kn, const char *p, long plen, long *cut) {
+        if (kn < plen + 2 || memcmp(a + ko, p, (size_t)plen) != 0 || a[ko + plen] != '[' || a[ko + kn - 1] != ']') return 0;
+        const unsigned char *r = a + ko + plen + 1;
+        const unsigned char *c = memchr(r, ']', (size_t)(kn - plen - 1));
+        if (!c || c == r) return 0;
+        *cut = (long)(c - r);
+        return 1;
+      }
+      static int pa_sub_is(const unsigned char *a, long ko, long kn, long plen, long cut, const char *r, long rlen) {
+        const unsigned char *rest = a + ko + plen + 1;
+        long restn = kn - plen - 1;
+        if (restn - 1 != rlen) return 0;
+        return memcmp(rest, r, (size_t)cut) == 0 && memcmp(rest + cut + 1, r + cut, (size_t)(rlen - cut)) == 0;
+      }
+
+      /* The value of sub-key r under prefix p, as params.require(p)[r]
+         reads it: the table require builds is keyed by sub-key in the
+         order the full keys were first assigned, so among the full keys
+         that give r, the one first assigned last wins, with its last value.
+         Packed as rusp_pa_find; -1 none. */
+      long rusp_pa_sub_find(const char *arena, long alen, const char *p, long plen, const char *r, long rlen) {
+        const unsigned char *a = (const unsigned char *)arena;
+        long off = 0, found = -1, best = -1, ko, kn, vo, vn, cut; int ty;
+        if (alen < 0 || alen > 0x3FFFFFFF || plen < 0 || rlen < 0) return -1;
+        while (off < alen) {
+          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          if (next < 0) return -1;
+          if (pa_under(a, ko, kn, p, plen, &cut) && pa_sub_is(a, ko, kn, plen, cut, r, rlen)) {
+            /* where this full key was first assigned */
+            long f = 0, o2 = 0, ko2, kn2, vo2, vn2; int ty2;
+            while (o2 <= off) {
+              long nx = pa_at(a, alen, o2, &ko2, &kn2, &vo2, &vn2, &ty2);
+              if (nx < 0) return -1;
+              if (kn2 == kn && memcmp(a + ko2, a + ko, (size_t)kn) == 0) { f = o2; break; }
+              o2 = nx;
+            }
+            if (f >= best) { best = f; found = pa_pack(vo, vn, ty); }
+          }
+          off = next;
+        }
+        return found;
+      }
+
+      /* 1 when some key lies under prefix p (params.require(p) is not
+         empty), else 0. */
+      long rusp_pa_sub_any(const char *arena, long alen, const char *p, long plen) {
+        const unsigned char *a = (const unsigned char *)arena;
+        long off = 0, ko, kn, vo, vn, cut; int ty;
+        if (alen < 0 || alen > 0x3FFFFFFF || plen < 0) return 0;
+        while (off < alen) {
+          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          if (next < 0) return 0;
+          if (pa_under(a, ko, kn, p, plen, &cut)) return 1;
+          off = next;
+        }
+        return 0;
+      }
+
+      /* The kind of body a Content-Type value s[off, off + len) names, as
+         Request#content_type reads it (the part before ";", stripped): 1
+         application/x-www-form-urlencoded, 2 application/json, 3
+         multipart/form-data, 0 another; -1 bytes this does not judge
+         (non-ASCII, control bytes other than HTAB): ask Ruby. */
+      long rusp_pa_ctype(const char *s, long off, long len) {
+        if (off < 0 || len < 0) return -1;
+        const unsigned char *p = (const unsigned char *)s + off, *e = p + len;
+        for (const unsigned char *q = p; q < e; q++) if (*q >= 0x80 || (*q < 32 && *q != 9) || *q == 127) return -1;
+        while (p < e && (*p == ' ' || *p == 9)) p++;
+        const unsigned char *semi = memchr(p, ';', (size_t)(e - p));
+        if (semi) e = semi;
+        while (e > p && (e[-1] == ' ' || e[-1] == 9)) e--;
+        size_t n = (size_t)(e - p);
+        if (n == 33 && memcmp(p, "application/x-www-form-urlencoded", 33) == 0) return 1;
+        if (n == 16 && memcmp(p, "application/json", 16) == 0) return 2;
+        if (n == 19 && memcmp(p, "multipart/form-data", 19) == 0) return 3;
+        return 0;
+      }
+    C
+
+    ffi_func :rusp_pa_build, [:str, :long, :long, :str, :long, :long, :long, :long], :binstr
+    ffi_func :rusp_pa_res, [], :long
+    ffi_func :rusp_pa_find, [:str, :long, :str, :long], :long
+    ffi_func :rusp_pa_sub_find, [:str, :long, :str, :long, :str, :long], :long
+    ffi_func :rusp_pa_sub_any, [:str, :long, :str, :long], :long
+    ffi_func :rusp_pa_ctype, [:str, :long, :long], :long
+  end
+
   # Request parameters: path params, query string and form/JSON body merged
   # into one flat String => String table. Keys may be given as Symbols or
   # Strings. Bracketed keys (`post[title]`) are reached with
   # `params.require(:post)`.
+  #
+  # A JSON or urlencoded body and the query string are decoded by C
+  # (ParamsNative) into an arena on first read, and `[]`, `key?`, `fetch`,
+  # `require` and `permit` read single values out of it. Anything that
+  # needs the whole table (`each`, `to_h`, `[]=`, ...) builds it in Ruby,
+  # as it always did; both give the same values.
   class Params
     # @rbs @table: Hash[String, String]?
     # @rbs @request: Rusp::Request?
@@ -10,6 +682,10 @@ module Rusp
     # @rbs @file_keys: Array[String]?
     # @rbs @file_vals: Array[Rusp::UploadedFile]?
     # @rbs @permitted: bool
+    # @rbs @arena: String?
+    # @rbs @arena_state: Integer
+    # @rbs @prefix: String?
+    # @rbs @parent: Rusp::Params?
 
     #: () -> Hash[String, String]
     def self.typed_empty
@@ -45,6 +721,143 @@ module Rusp
       @file_keys = nil
       @file_vals = nil
       @permitted = false
+      @arena = nil
+      @arena_state = 0 # 0 not built yet, 1 built, -1 none (decoded in Ruby)
+      @prefix = nil
+      @parent = nil
+    end
+
+    # The uploads of params that have none (a JSON or urlencoded body).
+    # Shared and never written to.
+    #: () -> Array[String]
+    def self.typed_no_keys
+      a = [""]
+      a.pop
+      a
+    end
+
+    #: () -> Array[Rusp::UploadedFile]
+    def self.typed_no_files
+      a = [UploadedFile.new("", "", "", nil, nil, 0)]
+      a.pop
+      a
+    end
+
+    NO_FILE_KEYS = Params.typed_no_keys
+    @@no_file_vals = nil # (made on first use: UploadedFile is defined after this file)
+
+    #: () -> Array[Rusp::UploadedFile]
+    def self.no_file_vals
+      v = @@no_file_vals
+      return v if v
+      v = Params.typed_no_files
+      @@no_file_vals = v
+      v
+    end
+
+    # The C-decoded body and query string (see ParamsNative), built on
+    # first read; nil when C declined or there is nothing to decode (the
+    # Ruby table answers then).
+    #: () -> String?
+    def arena
+      return @arena if @arena_state == 1
+      return nil if @arena_state < 0
+      @arena_state = -1
+      r = @request
+      return nil if r.nil? || Native::INTERPRETED || !@parent.nil?
+      body = r.body
+      qs = r.query_string
+      kind = 0
+      unless body.empty?
+        kind = r.rusp_body_kind
+        return nil if kind == 3 # multipart: fields and files, in Ruby
+        kind = 0 if kind != 1 && kind != 2 # another type: its body is not params
+      end
+      return nil if kind == 0 && qs.empty?
+      bl = body.bytesize
+      ql = qs.bytesize
+      mo = JSON::UNTRUSTED_MAX_OBJECT_KEYS
+      mk = JSON::UNTRUSTED_MAX_KEYS
+      me = MAX_PARAMS - 1
+      a = ParamsNative.rusp_pa_build(body, bl, kind, qs, ql, mo, mk, me)
+      return nil if ParamsNative.rusp_pa_res != 0
+      @arena = a
+      @arena_state = 1
+      a
+    end
+
+    # One field of an urlencoded body (`_method`), as
+    # parse_query(body, table)[key] answers it, without the table.
+    #: (String, String) -> String?
+    def self.form_value(body, key)
+      unless Native::INTERPRETED
+        bl = body.bytesize
+        me = MAX_PARAMS - 1
+        a = ParamsNative.rusp_pa_build(body, bl, 1, "", 0, 0, 0, me)
+        if ParamsNative.rusp_pa_res == 0
+          al = a.bytesize
+          kl = key.bytesize
+          p = ParamsNative.rusp_pa_find(a, al, key, kl)
+          return p < 0 ? nil : Params.arena_value(a, p)
+        end
+      end
+      Params.parse_query(body, Params.table)[key]
+    end
+
+    # A value the arena packs (rusp_pa_find): the String the Ruby decoder
+    # stores for it.
+    #: (String, Integer) -> String
+    def self.arena_value(a, packed)
+      ty = packed >> 60
+      return NULL if ty == 1
+      v = a.byteslice(packed & 0x3FFFFFFF, (packed >> 30) & 0x3FFFFFFF).to_s
+      v.force_encoding(Encoding::UTF_8)
+      return v if ty == 0
+      return "#{v.to_f}" if ty == 2 # a JSON number with a fraction: the String of its Float
+      JSON.generate(JSON.parse(v)).to_s # a JSON array: its text, as flatten_json writes it
+    end
+
+    # The table's value for k (the JSON-null marker included), or nil:
+    # read from the arena when there is one, without building the table.
+    #: (String) -> String?
+    def lookup(k)
+      t = @table
+      return t[k] if t
+      a = arena
+      return table[k] if a.nil?
+      al = a.bytesize
+      kl = k.bytesize
+      pre = @prefix
+      if pre
+        pl = pre.bytesize
+        p = ParamsNative.rusp_pa_sub_find(a, al, pre, pl, k, kl)
+        return p < 0 ? nil : Params.arena_value(a, p)
+      end
+      rv = @route_params[k] # (path params win: merged last)
+      return rv if rv
+      p = ParamsNative.rusp_pa_find(a, al, k, kl)
+      p < 0 ? nil : Params.arena_value(a, p)
+    end
+
+    # params.require(:post) over the arena: the parent's arena under a
+    # prefix, nothing copied.
+    #: (Rusp::Params, String, String) -> void
+    def adopt_view(parent, a, prefix)
+      @parent = parent
+      @arena = a
+      @arena_state = 1
+      @prefix = prefix
+      @file_keys = NO_FILE_KEYS
+      @file_vals = Params.no_file_vals
+    end
+
+    # Could a path param lie under a require prefix? (Route segment names
+    # hold no "[": then the arena alone answers a view.)
+    #: (Hash[String, String]) -> bool
+    def self.plain_keys?(rp)
+      return true if rp.empty?
+      rp.each_key { |k| return false if k.include?("[") }
+      true
     end
 
     # Strong parameters: only the result of `permit` (or a
@@ -89,6 +902,12 @@ module Rusp
     def table
       t = @table
       return t if t
+      pa = @parent
+      if pa
+        t = Params.sub_table(pa.table, @prefix.to_s + "[")
+        @table = t
+        return t
+      end
       r = @request
       rp = @route_params
       # Only path params: use their table as is, no copy.
@@ -150,7 +969,7 @@ module Rusp
 
     #: (untyped) -> String?
     def [](key)
-      v = table[Params.key_s(key)]
+      v = lookup(Params.key_s(key))
       v.nil? || v == NULL ? nil : v
     end
 
@@ -168,8 +987,8 @@ module Rusp
 
     def fetch(key, default = nil)
       k = Params.key_s(key)
-      if table.key?(k)
-        v = table[k]
+      v = lookup(k)
+      if v
         v == NULL ? nil : v
       elsif default.nil?
         raise ParameterMissing, "param is missing or the value is empty: #{k}"
@@ -180,7 +999,7 @@ module Rusp
 
     #: (untyped) -> bool
     def key?(key)
-      table.key?(Params.key_s(key))
+      !lookup(Params.key_s(key)).nil?
     end
     alias has_key? key?
     alias include? key?
@@ -221,12 +1040,20 @@ module Rusp
 
     # (expect calls this one: a bare `require(k)` reads as loading a file.)
     def require_key(key)
-      prefix = key.to_s + "["
-      sub = Params.table
-      table.each do |k, v|
-        rel = Params.sub_key(k, prefix)
-        sub[rel] = v if rel
+      name = Params.key_s(key)
+      if @table.nil? && @prefix.nil? && Params.plain_keys?(@route_params)
+        a = arena
+        if a
+          al = a.bytesize
+          nl = name.bytesize
+          raise ParameterMissing, "param is missing or the value is empty: #{key}" if ParamsNative.rusp_pa_sub_any(a, al, name, nl) != 1
+          v = Params.new(nil, NONE)
+          v.adopt_view(self, a, name)
+          return v
+        end
       end
+      prefix = name + "["
+      sub = Params.sub_table(table, prefix)
       fk = file_keys
       fv = file_vals
       skeys = [""]
@@ -239,9 +1066,21 @@ module Rusp
         svals << fv[i]
       end
       raise ParameterMissing, "param is missing or the value is empty: #{key}" if sub.empty? && skeys.empty?
-      p = Params.wrap(sub)
+      p = Params.new(nil, NONE)
+      p.replace_table(sub) # (a fresh table of Strings: no copy needed)
       p.replace_files(skeys, svals)
       p
+    end
+
+    # The entries of t under prefix ("post["), keyed by sub-key.
+    #: (Hash[String, String], String) -> Hash[String, String]
+    def self.sub_table(t, prefix)
+      sub = Params.table
+      t.each do |k, v|
+        rel = Params.sub_key(k, prefix)
+        sub[rel] = v if rel
+      end
+      sub
     end
 
     #: (String, String) -> String?
@@ -256,6 +1095,20 @@ module Rusp
     # params.permit(:title, :body) -> only those keys (and files).
     def permit(*keys)
       out = Params.table
+      if @table.nil? && !arena.nil?
+        # One value per name, read out of the arena; the names are the
+        # Symbols' own Strings.
+        keys.each do |key|
+          s = Params.key_s(key)
+          v = lookup(s)
+          out[s] = v unless v.nil?
+        end
+        p = Params.new(nil, NONE)
+        p.replace_table(out)
+        p.replace_files(NO_FILE_KEYS, Params.no_file_vals)
+        p.permit!
+        return p
+      end
       names = keys.map(&:to_s)
       names.each do |s|
         out[s] = table[s] if table.key?(s)
@@ -269,7 +1122,8 @@ module Rusp
         okeys << k
         ovals << file_vals[i]
       end
-      p = Params.wrap(out)
+      p = Params.new(nil, NONE)
+      p.replace_table(out) # (a fresh table of Strings: no copy needed)
       p.replace_files(okeys, ovals)
       p.permit!
       p

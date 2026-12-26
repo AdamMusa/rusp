@@ -12,6 +12,8 @@
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
 #   rsa     RSA's private operation (rusp_rsa_private: CRT, blinding, the
 #           check) on mutated keys, messages and blinding pairs
+#   params  ParamsNative.rusp_pa_build and the arena readers (request
+#           bodies and query strings decoded for Params)
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -27,7 +29,7 @@ ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
 # (each RSA input is a few private-key operations under ASan)
 RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa params] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -53,6 +55,7 @@ write_frag("frag_pg.c", fragment("gems/rusp_pg/postgresql.rb", "module PGNative"
 write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
+write_frag("frag_params.c", fragment("lib/rusp/server/params.rb", "module ParamsNative"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -74,6 +77,20 @@ SEEDS["head"] = [
   "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
   "GET / HTTP/1.1\r\n" + (1..120).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
   "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+]
+
+# byte 0: the body kind (0 none, 1 urlencoded, 2 JSON); byte 1: where the
+# body ends and the query string begins (a fraction of the rest)
+SEEDS["params"] = [
+  "\x02\xff{\"article\":{\"title\":\"Hi \\u00e9\\n\",\"body\":\"x\",\"author_id\":1,\"published\":true}}",
+  "\x02\xc0{\"a\":{\"b\":{\"c\":[1,2,{\"d\":null}]},\"e\":-0,\"f\":1.5e10,\"g\":\"\\ud83d\\ude00\"},\"a[b]\":2} /* c */page=3&q=a+b",
+  "\x02\xff{\"p\":{\"t\":1,\"x]\":2},\"p[t]\":3,\"\":{\"k\":\"v\"},\"d\":1,\"d\":2}",
+  "\x02\xff{\"a\":1,\"a\":{\"b\":1},\"n\":12345678901234567890123,\"s\":\"\\u0000null\"} // x",
+  "\x01\x80post%5Btitle%5D=Hi&post%5Btags%5D%5B%5D=1&post%5Btags%5D%5B%5D=2&x=%00null&&=&y=%E2%9C%93a=1&b=%zz&c",
+  "\x01\xffa=%ff&b=%C0%80&c=%ED%A0%80&d=%F4%90%80%80&e=+%2B+",
+  "\x00\x00page=3&per=20&sort[by]=name&sort[dir]=asc",
+  " application/json ; charset=utf-8",
+  "\x02\xff" + "{\"a\":" * 120 + "1" + "}" * 120
 ]
 
 SEEDS["cable"] = [

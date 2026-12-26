@@ -378,6 +378,26 @@ module Rusp
       ct
     end
 
+    # What the body is, for Params: 1 urlencoded, 2 JSON, 3 multipart, 0
+    # anything else -- Content-Type as #content_type reads it, but judged
+    # in C on the raw head (no String made) when nothing has read it yet.
+    #: () -> Integer
+    def rusp_body_kind
+      if @content_type.nil? && @headers.nil? && !Native::INTERPRETED
+        raw = @raw
+        ho = @head_off
+        hl = @head_len
+        r = Native.rusp_header_find(raw, ho, hl, "content-type", 12)
+        return 0 if r < 0
+        k = ParamsNative.rusp_pa_ctype(raw, r >> 24, r & 0xFFFFFF)
+        return k if k >= 0
+      end
+      ct = content_type
+      return 1 if ct == "application/x-www-form-urlencoded"
+      return 2 if ct == "application/json"
+      ct == "multipart/form-data" ? 3 : 0
+    end
+
     def user_agent;  header("user-agent"); end
     def host;        header("host"); end
     def json?;       content_type == "application/json"; end
