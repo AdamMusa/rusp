@@ -1807,8 +1807,15 @@ module Rusp
             if b.empty?
               out << "NULL"
             else
-              out << b.map { "?" }.join(", ")
-              b.each { |x| flat << x }
+              # one ? per value (a loop rather than map + join: with a class
+              # in the program that includes Enumerable, map over this
+              # untyped value generated C that did not compile)
+              k = 0
+              b.each do |x|
+                out << (k == 0 ? "?" : ", ?")
+                k += 1
+                flat << x
+              end
             end
           elsif b.is_a?(Relation)
             out << b.subquery_sql
