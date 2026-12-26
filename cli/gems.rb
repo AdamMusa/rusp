@@ -202,7 +202,7 @@ module RuspCLI
               ["listen", "rusp_hot_reload"], ["spring", "rusp_hot_reload"], ["spring-watcher-listen", "rusp_hot_reload"]]
 
   # The development group `rusp new` writes: the three development gems.
-  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\nend\n" \
+  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\n  gem \"rusp_lsp\"\nend\n" \
                       "\ngroup :test do\n  gem \"minitest\" # provided by Rusp: rusp test runs Minitest tests\nend\n"
 
   # Gems that are C extensions (C written against CRuby's C API): refused

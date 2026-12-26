@@ -278,7 +278,7 @@ config/credentials.yml.enc  master.key               (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
-                                                    the development gems: rusp_linter, rusp_hot_reload, rusp_console
+                                                    the development gems: rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
 
@@ -955,6 +955,7 @@ group :development do
   gem "rusp_linter"      # rusp lint
   gem "rusp_hot_reload"  # rusp server reloads on save
   gem "rusp_console"     # rusp console
+  gem "rusp_lsp"         # rusp lsp, the language server editors start
 end
 ```
 

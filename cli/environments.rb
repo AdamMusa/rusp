@@ -588,7 +588,7 @@ module RuspCLI
     # the database adapter gem (rusp new --database=postgresql|mysql; SQLite by default)
     family = gems_new_database_family
     write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n" \
-                     "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console." + NEW_APP_DEV_GROUP)
+                     "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." + NEW_APP_DEV_GROUP)
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))

@@ -371,6 +371,7 @@ class GemsTest < Minitest::Test
         gem "rusp_linter"
         gem "rusp_hot_reload"
         gem "rusp_console"
+        gem "rusp_lsp"
         gem "no_such_gem"
       end
       gem "bcrypt", group: :test
