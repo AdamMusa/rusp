@@ -31,6 +31,26 @@ $rusp_tm_next_sample = 0
 $rusp_tm_slot = -2
 
 module Rusp
+  # A request parks (lib/rusp/server/park.rb): its trace in progress and
+  # its telemetry globals are set aside for the requests that run while it
+  # waits, and put back when it resumes.
+  #: () -> Rusp::TelemetryParked?
+  def self.park_telemetry_save
+    return nil unless $rusp_telemetry
+    TelemetryParked.new($rusp_tm_req, $rusp_tm_route, $rusp_tm_dispatching, $rusp_tm_quiet, TelemetryNative.rusp_tm_park_save)
+  end
+
+  #: (Rusp::TelemetryParked?) -> void
+  def self.park_telemetry_restore(t)
+    return nil if t.nil?
+    $rusp_tm_req = t.req
+    $rusp_tm_route = t.route
+    $rusp_tm_dispatching = t.dispatching
+    $rusp_tm_quiet = t.quiet
+    TelemetryNative.rusp_tm_park_restore(t.ctx)
+    nil
+  end
+
   # The router's routes carry their index in this process's telemetry
   # route table (assigned on first use, per process).
   class Route
@@ -148,8 +168,10 @@ module Rusp
     def self.enable!
       return true if $rusp_telemetry
       w = ENV["RUSP_WORKERS"].to_s
-      n = w.empty? ? Native.rusp_ncpu : w.to_i
-      n = Native.rusp_ncpu if n < 0
+      # (as many slots as the supervisor will start workers: a server
+      # database's app runs several per core, Rusp.default_workers)
+      n = w.empty? ? Rusp.default_workers : w.to_i
+      n = Rusp.default_workers if n < 0
       return false if TelemetryNative.rusp_tm_create(n) != 1
       apply_settings
       $rusp_telemetry = true

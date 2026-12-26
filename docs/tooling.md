@@ -1,5 +1,8 @@
 # Rusp tooling: tests, the CLI, and how Rusp itself is tested
 
+Tests follow the Rails guide [Testing Rails Applications](https://guides.rubyonrails.org/testing.html)
+with Minitest's assertions; the differences are in the sections below.
+
 ## Testing your app: `rusp test`
 
 ```ruby
@@ -163,19 +166,10 @@ a real browser. Also: `click_on`, `uncheck`, `choose`, `select`,
 
 ### Fixtures
 
-`test/fixtures/<table>.yml`, the common YAML subset:
-
-```yaml
-groceries:
-  title: Groceries
-  pinned: true          # true/false -> 1/0
-  body: "quoted: ok"
-first_comment:          # in comments.yml
-  note: groceries       # -> note_id = id of groceries in notes.yml
-```
-
-Rows get ids 1, 2, ... in file order; `created_at`/`updated_at` are filled
-in when the table has them. `notes(:groceries)` reads one back.
+Fixtures work as in Rails (`test/fixtures/<table>.yml`, associations by
+label, `notes(:groceries)`), with these differences: the YAML is the common
+subset (`true`/`false` become 1/0), rows get ids 1, 2, ... in file order, and
+`created_at`/`updated_at` are filled in when the table has them.
 
 ### Factories
 

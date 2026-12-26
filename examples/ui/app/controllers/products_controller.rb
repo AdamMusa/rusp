@@ -19,6 +19,19 @@ class ProductsController < ApplicationController
     @product = Product.find(params[:id])
   end
 
+  # Fragment caching: nested blocks (a category and its products) and a
+  # cached collection; data-at tells a fresh render from a kept one.
+  def fragments
+    @category = Category.find((params[:category] || 1).to_i)
+    @category_products = Product.where(category_id: @category.id).order(:id).to_a
+    @rendered_at = (Time.now.to_f * 1_000_000).to_i.to_s
+  end
+
+  def rename
+    Product.find(params[:id].to_i).update!(name: params[:name].to_s)
+    head :no_content
+  end
+
   def new
     @product = Product.new
     @categories = Category.order(:name).to_a

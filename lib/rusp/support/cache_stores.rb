@@ -11,24 +11,101 @@
 # Only apps whose code says `cache_store` compile this file; the others keep
 # Rusp.cache as the memory store with no dispatch at all.
 module Rusp
+  # A shared store: subclasses answer read_entry / write / delete / clear
+  # (and increment); fetch, the *_multi methods and versions are built on
+  # them here, and a store may answer them more directly.
   class CacheStore
-    def read(key)
+    # [value, version, expires_at_ms] of a live entry, or nil.
+    #: (String) -> Array[untyped]?
+    def read_entry(key)
       nil
     end
 
-    def write(key, value, expires_in: nil)
+    def read(key, version: nil)
+      e = read_entry(key.to_s)
+      return nil if e.nil?
+      return nil if !version.nil? && e[1].to_s != version.to_s
+      e[0]
+    end
+
+    def write(key, value, expires_in: nil, version: nil)
       value
     end
 
-    def fetch(key, expires_in: nil)
-      v = read(key)
-      Telemetry.cache_event(key.to_s, !v.nil?) if $rusp_telemetry # telemetry hook: hit/miss
-      return v unless v.nil?
-      write(key, yield, expires_in: expires_in)
+    # The value for key (and version), or the block's, kept for next time
+    # (nil too, unless skip_nil: true); force: true always runs the block.
+    # race_condition_ttl: is a store's own (SqliteCache, RedisCache); the
+    # base ignores it.
+    def fetch(key, expires_in: nil, version: nil, race_condition_ttl: nil, force: false, skip_nil: false)
+      k = key.to_s
+      unless force
+        e = read_entry(k)
+        if e && (version.nil? || e[1].to_s == version.to_s)
+          Telemetry.cache_event(k, true) if $rusp_telemetry # telemetry hook: hit
+          return e[0]
+        end
+      end
+      Telemetry.cache_event(k, false) if $rusp_telemetry # telemetry hook: miss
+      v = yield
+      write(k, v, expires_in: expires_in, version: version) unless v.nil? && skip_nil
+      v
     end
 
-    def exist?(key)
-      !read(key).nil?
+    # A miss filled by the caller (fragment caching): a plain write here.
+    #: (String) -> Integer
+    def fill_mark(key)
+      0
+    end
+
+    def fill(key, value, mark, expires_in: nil, version: nil)
+      write(key, value, expires_in: expires_in, version: version)
+    end
+
+    def exist?(key, version: nil)
+      e = read_entry(key.to_s)
+      !e.nil? && (version.nil? || e[1].to_s == version.to_s)
+    end
+
+    #: (*untyped) -> Hash[String, untyped]
+    def read_multi(*keys)
+      list = keys.map { |k| k.to_s }
+      read_multi_versioned(list, list.map { |_k| "" }, false)
+    end
+
+    # The keys found (with the version given for each, when check), with
+    # their values.
+    #: (Array[String], Array[String], ?bool) -> Hash[String, untyped]
+    def read_multi_versioned(keys, versions, check = true)
+      out = MemoryCache.value_table
+      i = 0
+      while i < keys.size
+        e = read_entry(keys[i])
+        out[keys[i]] = e[0] if e && (!check || e[1].to_s == versions[i])
+        i += 1
+      end
+      out
+    end
+
+    def write_multi(hash, expires_in: nil, version: nil)
+      hash.each { |k, v| write(k, v, expires_in: expires_in, version: version) }
+      nil
+    end
+
+    #: (*untyped) { (String) -> untyped } -> Hash[String, untyped]
+    def fetch_multi(*keys, expires_in: nil, version: nil)
+      list = keys.map { |k| k.to_s }
+      hits = read_multi_versioned(list, list.map { |_k| version.nil? ? "" : version.to_s }, !version.nil?)
+      out = MemoryCache.value_table
+      list.each do |k|
+        if hits.key?(k)
+          out[k] = hits[k]
+        else
+          v = yield(k)
+          write(k, v, expires_in: expires_in, version: version)
+          out[k] = v
+        end
+      end
+      out
     end
 
     def delete(key)

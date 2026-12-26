@@ -27,10 +27,15 @@ module Rusp
   DASHBOARD_BASIC = ["", ""]
   # [mounted (0/1), configured in code (0/1)]
   DASHBOARD_STATE = [0, 0]
+  # Where the dashboard is mounted: Rusp.dashboard path: "/dashboard",
+  # or RUSP_DASHBOARD_PATH; /rusp/dashboard when neither is set.
+  DASHBOARD_PATH = ["/rusp/dashboard"]
 
   # Rusp.dashboard authorize: ->(controller) { ... }  /  Rusp.dashboard { |c| ... }
   # Rusp.dashboard username: "ops", password: "..."
-  def self.dashboard(authorize: nil, username: nil, password: nil, &block)
+  # Rusp.dashboard path: "/dashboard"   (set it in the first Rusp.dashboard call)
+  def self.dashboard(authorize: nil, username: nil, password: nil, path: nil, &block)
+    Dashboard.set_path(path.to_s) unless path.nil?
     DASHBOARD_AUTH << block if block
     DASHBOARD_AUTH << authorize unless authorize.nil?
     DASHBOARD_BASIC[0] = username.to_s unless username.nil?
@@ -43,9 +48,28 @@ module Rusp
   module Dashboard
     PAGES = [["home", "Home"], ["metrics", "Metrics"], ["requests", "Requests"], ["traces", "Traces"],
              ["database", "Database"], ["websockets", "WebSockets"], ["cache", "Cache"], ["logs", "Logs"],
-             ["errors", "Errors"], ["jobs", "Jobs"]]
-    BASE = "/rusp/dashboard"
-    CABLE = "/rusp/dashboard/cable"
+             ["errors", "Errors"], ["jobs", "Jobs"], ["supervision", "Supervision"]]
+    # The mount path, without a trailing slash.
+    def self.base
+      if DASHBOARD_STATE[0] == 0
+        env = ENV["RUSP_DASHBOARD_PATH"].to_s
+        set_path(env) unless env.empty?
+      end
+      DASHBOARD_PATH[0]
+    end
+
+    def self.cable_path
+      base + "/cable"
+    end
+
+    # "/dashboard", "dashboard/" and "/ops/dashboard" are all fine; "" and "/"
+    # keep the default (the dashboard needs a path of its own).
+    def self.set_path(path)
+      p = path.strip
+      p = "/" + p unless p.start_with?("/")
+      p = p[0, p.length - 1] while p.length > 1 && p.end_with?("/")
+      DASHBOARD_PATH[0] = p unless p == "/" || p.include?("//") || p.include?("..") || p.include?("?") || p.include?("#")
+    end
     WINDOWS = [[300, "5 min"], [900, "15 min"], [3600, "1 hour"], [86_400, "24 hours"]]
 
     def self.development?
@@ -86,20 +110,21 @@ module Rusp
     def self.mount!
       return if DASHBOARD_STATE[0] == 1
       return unless ENV["RUSP_DASHBOARD"] != "0" && configured?
+      b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
       Telemetry.enable!
       Rusp.routes do
-        cable "/rusp/dashboard/cable"
-        get "/rusp/dashboard", to: "rusp/dashboard#index"
-        get "/rusp/dashboard/traces/:id", to: "rusp/dashboard#trace"
-        get "/rusp/dashboard/jobs/:id", to: "rusp/dashboard#job"
-        post "/rusp/dashboard/jobs/retry_all", to: "rusp/dashboard#retry_all"
-        post "/rusp/dashboard/jobs/discard_all", to: "rusp/dashboard#discard_all"
-        post "/rusp/dashboard/jobs/:id/retry", to: "rusp/dashboard#retry_job"
-        post "/rusp/dashboard/jobs/:id/discard", to: "rusp/dashboard#discard_job"
-        post "/rusp/dashboard/queues/:queue/pause", to: "rusp/dashboard#pause_queue"
-        post "/rusp/dashboard/queues/:queue/resume", to: "rusp/dashboard#resume_queue"
-        get "/rusp/dashboard/:page", to: "rusp/dashboard#show_page"
+        cable b + "/cable"
+        get b, to: "rusp/dashboard#index"
+        get b + "/traces/:id", to: "rusp/dashboard#trace"
+        get b + "/jobs/:id", to: "rusp/dashboard#job"
+        post b + "/jobs/retry_all", to: "rusp/dashboard#retry_all"
+        post b + "/jobs/discard_all", to: "rusp/dashboard#discard_all"
+        post b + "/jobs/:id/retry", to: "rusp/dashboard#retry_job"
+        post b + "/jobs/:id/discard", to: "rusp/dashboard#discard_job"
+        post b + "/queues/:queue/pause", to: "rusp/dashboard#pause_queue"
+        post b + "/queues/:queue/resume", to: "rusp/dashboard#resume_queue"
+        get b + "/:page", to: "rusp/dashboard#show_page"
       end
       Dashboard.mount_jobs_api
     end
@@ -348,7 +373,7 @@ module Rusp
       out = +"<div class=\"tabs\">"
       WINDOWS.each do |w|
         on = w[0].to_s == cur ? " class=\"on\"" : ""
-        out << "<a#{on} href=\"#{BASE}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
+        out << "<a#{on} href=\"#{Dashboard.base}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
       end
       out << "</div>"
       out
@@ -369,6 +394,7 @@ module Rusp
              when "logs" then page_logs(o)
              when "errors" then page_errors(o)
              when "jobs" then o["job"].to_s.empty? ? Dashboard.page_jobs(o) : Dashboard.page_job(o)
+             when "supervision" then page_supervision(o)
              else page_home(o)
              end
       "<span class=\"clock\">#{h(Time.now.strftime("%H:%M:%S"))}</span>" + body
@@ -446,7 +472,7 @@ module Rusp
       out << "<h2>Routes</h2><table><tr><th>Route</th><th>Action</th>"
       [["count", "Requests"], ["errors", "5xx"], ["total", "Time"], ["p50", "p50"], ["p95", "p95"], ["p99", "p99"], ["max", "Max"]].each do |c|
         mark = c[0] == sort ? " ▾" : ""
-        out << "<th class=\"n\"><a href=\"#{BASE}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
+        out << "<th class=\"n\"><a href=\"#{Dashboard.base}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
       end
       out << "<th class=\"n\">4xx</th></tr>"
       routes.each do |r|
@@ -505,7 +531,7 @@ module Rusp
         st = TelemetryReport.int(r, 2)
         flags = TelemetryReport.int(r, 4)
         tid = TelemetryReport.str(r, 5)
-        link = (flags & 4) != 0 ? "<a href=\"#{BASE}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
+        link = (flags & 4) != 0 ? "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
         tags = +""
         tags << " <span class=\"pill warn\">slow</span>" if (flags & 2) != 0
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(TelemetryReport.str(r, 6))}</td>" \
@@ -551,7 +577,7 @@ module Rusp
            end
       kn = KINDS.index(kind) || 0
       rows = TelemetryReport.traces(200, q, sc, (min.to_f * 1000).to_i, kn)
-      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{BASE}/traces\">"
+      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/traces\">"
       out << "<label>Route, path or name<input name=\"q\" value=\"#{h(q)}\"></label>"
       out << "<label>Status<select name=\"status\">"
       ["", "errors", "2xx", "3xx", "4xx", "5xx"].each { |v| out << "<option value=\"#{v}\"#{v == st ? " selected" : ""}>#{v.empty? ? "any" : v}</option>" }
@@ -576,7 +602,7 @@ module Rusp
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(KINDS[k] || "")}</td>" \
                "<td>#{h(TelemetryReport.str(r, 9))}#{tags}</td><td><code>#{h(TelemetryReport.str(r, 6))} #{h(TelemetryReport.str(r, 7))}</code></td>" \
                "<td class=\"n #{status_class(stv)}\">#{stv}</td><td class=\"n\">#{dur(TelemetryReport.num(r, 1))}</td>" \
-               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" href=\"#{BASE}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
+               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" href=\"#{Dashboard.base}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
       end
       out << "</table>"
       out
@@ -586,7 +612,7 @@ module Rusp
     #: (String) -> String
     def self.page_trace(id)
       recs = TelemetryReport.trace(id)
-      out = +"<p><a href=\"#{BASE}/traces\">← Traces</a></p>"
+      out = +"<p><a href=\"#{Dashboard.base}/traces\">← Traces</a></p>"
       if recs.empty?
         out << "<h1>Trace not found</h1><p class=\"muted\">#{h(id)} is no longer in memory (each process keeps its newest traces).</p>"
         return out
@@ -695,13 +721,100 @@ module Rusp
       out
     end
 
+    # The supervision tree (lib/rusp/server/supervision.rb), as the master
+    # last published it: groups nested as declared, with their strategy,
+    # restart intensity and status; each child's kind, state, pid, uptime,
+    # restarts and last exit; the boot steps with their timing; dynamic
+    # children by id; and the unique-task keys running now (live).
+    # `bin/<app> supervisor` prints the same tree.
+    def self.page_supervision(o)
+      recs = Supervision.live_records
+      now = Supervision.wall_ms
+      out = +"<h1>Supervision</h1>"
+      m = recs.find { |r| Supervision.field(r, 0) == "M" }
+      if m.nil?
+        return out + "<p class=\"muted\">No supervision tree: this server runs without a master (RUSP_WORKERS=0).</p>"
+      end
+      rows = Supervision.rows(recs, now)
+      failed = rows.count { |r| r[0] == "group" && r[3] == "FAILED" }
+      children = rows.count { |r| r[0] == "child" && r[2] != "step" }
+      running = rows.count { |r| r[0] == "child" && r[3] == "running" && r[2] != "step" }
+      dynamic = rows.count { |r| r[0] == "child" && r[2] == "dynamic" }
+      restarts = 0
+      rows.each { |r| restarts += r[6].to_i if r[0] == "child" }
+      tasks = Supervision.tasks_in_flight
+      out << "<div class=\"cards\">"
+      out << card("Master PID", Supervision.field(m, 1))
+      out << card("Up", Supervision.span_text(now - Supervision.int(m, 3)))
+      out << card("Children running", "#{running} of #{children}")
+      out << card("Dynamic children", dynamic.to_s)
+      out << card("Restarts", num(restarts))
+      out << card("Groups failed", failed.to_s)
+      out << card("Unique tasks running", tasks.size.to_s)
+      out << "</div><h2>Tree</h2>"
+      out << "<table><tr><th>Child</th><th>Kind</th><th>State</th><th class=\"n\">PID</th><th class=\"n\">Up</th>" \
+             "<th class=\"n\">Restarts</th><th>Policy</th><th class=\"n\">Shutdown</th><th>Heartbeat</th><th>Last exit</th></tr>"
+      rows.each do |r|
+        if r[0] == "group"
+          bad = r[3] == "FAILED"
+          pad = r[8].to_i * 1.5
+          out << "<tr><th colspan=\"10\" style=\"padding-left:#{pad}em\">#{h(r[1])} <span class=\"muted\">#{h(r[2])}; at most #{h(r[4])}; " \
+                 "#{h(r[5])} restart(s) in the window</span> <span class=\"pill #{bad ? "bad" : "ok"}\">#{h(r[3])}</span>" \
+                 "#{bad ? " <span class=\"bad\">retry in #{h(r[6])}: #{h(r[7])}</span>" : ""}</th></tr>"
+        else
+          st = r[3]
+          cls = st == "running" || st == "done" ? "ok" : st == "held" || st == "restarting" || st == "failed" ? "bad" : st == "stopping" ? "warn" : "muted"
+          pad = (r[11].to_i + 1) * 1.5
+          out << "<tr><td style=\"padding-left:#{pad}em\">#{h(r[1])}</td><td>#{h(r[2])}</td><td class=\"#{cls}\">#{h(st)}</td>" \
+                 "<td class=\"n\">#{h(r[4])}</td><td class=\"n\">#{h(r[5])}</td><td class=\"n\">#{h(r[6])}</td><td>#{h(r[7])}</td>" \
+                 "<td class=\"n\">#{h(r[8])}</td><td>#{h(r[9])}</td><td>#{h(r[10])}</td></tr>"
+        end
+      end
+      out << "</table>"
+      steps = rows.select { |r| r[0] == "child" && r[2] == "step" }
+      unless steps.empty?
+        out << "<h2>Boot steps</h2><table><tr><th>Step</th><th>State</th><th>Result</th></tr>"
+        steps.each do |r|
+          out << "<tr><td>#{h(r[1])}</td><td class=\"#{r[3] == "done" ? "ok" : r[3] == "failed" ? "bad" : "muted"}\">#{h(r[3])}</td>" \
+                 "<td>#{h(r[10].sub(/, [^,]* ago\z/, ""))}</td></tr>"
+        end
+        out << "</table>"
+      end
+      out << "<h2>Replacements</h2>"
+      evs = Supervision.events(recs)
+      if evs.empty?
+        out << "<p class=\"muted\">None: no child has crashed, stalled or been retired.</p>"
+      else
+        out << "<table><tr><th>When</th><th>Child</th><th>What</th><th>Reason</th><th class=\"n\">Exit to accepting</th></tr>"
+        evs.each do |e|
+          out << "<tr><td>#{h(e[0].to_s)}</td><td>#{h(e[1].to_s)}</td><td class=\"#{e[2] == "crash" || e[2] == "stall" ? "bad" : "warn"}\">#{h(e[2].to_s)}</td>" \
+                 "<td>#{h(e[3].to_s)}</td><td class=\"n\">#{h(e[4].to_s)}</td></tr>"
+        end
+        out << "</table>"
+      end
+      out << "<h2>Unique tasks running</h2>"
+      if tasks.empty?
+        out << "<p class=\"muted\">None (Rusp.unique_task).</p>"
+      else
+        out << "<table><tr><th>Key</th><th class=\"n\">Runner PID</th><th class=\"n\">Running for</th><th class=\"n\">Waiting</th></tr>"
+        tasks.each do |t|
+          out << "<tr><td>#{h(t[0].to_s)}</td><td class=\"n\">#{h(t[1].to_s)}</td>" \
+                 "<td class=\"n\">#{dur(t[2].to_s.to_f * 1000.0)}</td><td class=\"n\">#{h(t[3].to_s)}</td></tr>"
+        end
+        out << "</table>"
+      end
+      out << "<p class=\"muted\">Groups start in this order and stop in reverse; workers are placed by the elastic " \
+             "controller (idle: not needed by the load). Published by the master on every change.</p>"
+      out
+    end
+
     LEVELS = ["debug", "info", "warn", "error"]
 
     def self.page_logs(o)
       lvl = LEVELS.index(o["level"].to_s) || 0
       q = o["q"].to_s
       rows = TelemetryReport.logs(300, lvl, q)
-      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{BASE}/logs\">"
+      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/logs\">"
       out << "<label>Contains<input name=\"q\" value=\"#{h(q)}\"></label><label>Level<select name=\"level\">"
       LEVELS.each_with_index { |l, i| out << "<option#{i == lvl ? " selected" : ""}>#{l}</option>" }
       out << "</select></label><button>Filter</button></form>"
@@ -734,7 +847,7 @@ module Rusp
                "<details><summary class=\"muted\">backtrace</summary><pre>#{h(TelemetryReport.str(r, 3))}</pre></details></td>" \
                "<td><code>#{h(TelemetryReport.str(r, 2))}</code></td><td class=\"n\">#{num(TelemetryReport.int(r, 4))}</td>" \
                "<td>#{ago(TelemetryReport.int(r, 5), now)}</td><td>#{ago(TelemetryReport.int(r, 6), now)}</td>" \
-               "<td>#{tid.empty? ? "" : "<a href=\"#{BASE}/traces/#{h(tid)}\">last</a>"}</td></tr>"
+               "<td>#{tid.empty? ? "" : "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">last</a>"}</td></tr>"
       end
       out << "</table>"
       out
@@ -785,14 +898,14 @@ module Rusp
     def self.layout(page, body, csrf, notice)
       out = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
       out << "<title>#{h(PAGES.find { |p| p[0] == page }.to_a[1].to_s)} · Rusp dashboard</title>"
-      out << "<meta name=\"action-cable-url\" content=\"#{CABLE}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">"
+      out << "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">"
       out << "<meta name=\"robots\" content=\"noindex\">"
       out << "<link rel=\"stylesheet\" href=\"#{Rusp.asset_path("/rusp/dashboard.css")}\">"
       out << "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
       out << "</head><body><header><span class=\"brand\">Rusp<small>#{h(app_name)}</small></span><nav>"
       PAGES.each do |p|
         on = p[0] == page ? " class=\"on\"" : ""
-        href = p[0] == "home" ? BASE : "#{BASE}/#{p[0]}"
+        href = p[0] == "home" ? Dashboard.base : "#{Dashboard.base}/#{p[0]}"
         out << "<a#{on} href=\"#{href}\">#{h(p[1].to_s)}</a>"
       end
       out << "</nav></header><main>"
@@ -899,32 +1012,32 @@ module Rusp
 
     def retry_job
       ok = Dashboard.job_action("retry", "#{params[:id]}")
-      redirect_to Dashboard::BASE + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
+      redirect_to Dashboard.base + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
     end
 
     def discard_job
       ok = Dashboard.job_action("discard", "#{params[:id]}")
-      redirect_to Dashboard::BASE + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
+      redirect_to Dashboard.base + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
     end
 
     def retry_all
       n = Dashboard.bulk_action("retry", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
+      redirect_to Dashboard.base + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
     end
 
     def discard_all
       n = Dashboard.bulk_action("discard", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
+      redirect_to Dashboard.base + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
     end
 
     def pause_queue
       Dashboard.queue_action("pause", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs", notice: "Paused queue #{params[:queue]}."
+      redirect_to Dashboard.base + "/jobs", notice: "Paused queue #{params[:queue]}."
     end
 
     def resume_queue
       Dashboard.queue_action("resume", "#{params[:queue]}")
-      redirect_to Dashboard::BASE + "/jobs", notice: "Resumed queue #{params[:queue]}."
+      redirect_to Dashboard.base + "/jobs", notice: "Resumed queue #{params[:queue]}."
     end
 
     private

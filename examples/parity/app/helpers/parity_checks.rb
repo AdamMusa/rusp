@@ -4,7 +4,7 @@
 module ParityChecks
   NAMES = %w[querying finders calculations relation_extras persistence bulk record_api attributes secure enums
              associations collections singular nested sti delegated scopes default_scope callbacks validations
-             errors_api transactions locking dependents strict_readonly schema exceptions json sites]
+             errors_api transactions locking dependents strict_readonly schema exceptions json sites mixed_timestamps]
 
   def self.run(name)
     case name
@@ -15,6 +15,7 @@ module ParityChecks
     when "persistence" then persistence
     when "bulk" then bulk
     when "record_api" then record_api
+    when "mixed_timestamps" then mixed_timestamps
     when "attributes" then attributes
     when "secure" then secure
     when "enums" then enums
@@ -218,12 +219,40 @@ module ParityChecks
     }
   end
 
+  # Rows stored to the second (older data) next to rows with fractions
+  # (another program's, and today's): they read, order and compare together.
+  def self.mixed_timestamps
+    u = uid
+    a = author("Mixed #{u}")
+    old = post(a, "old #{u}")
+    frac = post(a, "frac #{u}")
+    fresh = post(a, "fresh #{u}")
+    ids = [old.id, frac.id, fresh.id]
+    Post.where(id: old.id).update_all(updated_at: "2026-01-01 10:00:00")
+    Post.where(id: frac.id).update_all(updated_at: "2026-01-01 10:00:00.250000")
+    o = Post.find(old.id)
+    r = Post.find(frac.id)
+    versions = [o.cache_version.to_s, r.cache_version.to_s, Post.find(fresh.id).cache_version.to_s.length]
+    order = Post.where(id: ids).order(:updated_at).pluck(:id) == ids
+    newer = Post.where(id: ids).where("updated_at > ?", "2026-01-01 10:00:00").order(:id).pluck(:id) == [frac.id, fresh.id]
+    o.update!(views: 9)
+    resaved = Post.find(old.id).cache_version.to_s > r.cache_version.to_s && Post.where(id: ids).order(updated_at: :desc).first.id == old.id
+    { "versions" => versions, "order" => order, "newer" => newer, "resaved" => resaved }
+  end
+
   def self.record_api
     u = uid
     a = author("Api #{u}")
     p = post(a, "api #{u}", views: 3)
     other = Post.find(p.id)
     p.title = "changed #{u}"
+    # two saves in the same second: each moves cache_version, as stored
+    again = Post.find(p.id)
+    v1 = again.cache_version.to_s
+    again.update!(views: 4)
+    v2 = again.cache_version.to_s
+    again.update!(views: 5)
+    versions = [v1 != v2, v2 != again.cache_version.to_s, Post.find(p.id).cache_version.to_s == again.cache_version.to_s]
     {
       "attributes" => p.attributes.key?("title"), "slice" => p.slice(:id, :views), "values_at" => p.values_at(:views, :status),
       "has_attribute" => [p.has_attribute?(:title), p.has_attribute?(:nope)],
@@ -231,6 +260,7 @@ module ParityChecks
       "before_type_cast" => (p.views = "12abc"; [p.views_before_type_cast, p.read_attribute_before_type_cast(:views)]),
       "cache_key" => other.cache_key == "posts/#{p.id}",
       "cache_version" => other.cache_version.to_s.length == 20,
+      "versions_within_a_second" => versions,
       "cache_key_with_version" => other.cache_key_with_version.start_with?("posts/#{p.id}-"),
       "to_param" => [other.to_param, Post.new.to_param], "to_key" => [other.to_key, Post.new.to_key],
       "equal" => other == Post.find(p.id), "eql_hash" => [other].include?(Post.find(p.id)) && other.hash == Post.find(p.id).hash,

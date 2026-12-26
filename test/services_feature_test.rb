@@ -23,6 +23,7 @@ require "securerandom"
 require "base64"
 require "digest"
 require "uri"
+require "zlib"
 require "openssl"
 
 ROOT = File.expand_path("..", __dir__)
@@ -616,6 +617,59 @@ class ServicesTest < Minitest::Test
     assert_nil json("Get", "/api/demo/cache")["greeting"], "expired"
   end
 
+  def cache_op(query)
+    json("Get", "/api/demo/cache_ops?" + URI.encode_www_form(query))
+  end
+
+  def test_sqlite_cache_writes_leave_the_app_database_alone
+    k = "own-file-" + SecureRandom.hex(3)
+    w = cache_op(op: "write", k: k, v: "x")
+    refute w["db_version_moved"], "a cache write changed the app database (and so every cache_page entry)"
+    assert_equal "x", cache_op(op: "read", k: k)["value"]
+    refute cache_op(op: "delete", k: k)["db_version_moved"]
+    assert File.exist?(File.join(DIR, "services_cache.sqlite3")), "the cache has its own file next to the database"
+  end
+
+  def test_sqlite_cache_versions_and_multi
+    k = "ver-" + SecureRandom.hex(3)
+    cache_op(op: "write", k: k, v: "one", version: "1")
+    assert_equal "one", cache_op(op: "read", k: k, version: "1")["value"]
+    assert_nil cache_op(op: "read", k: k, version: "2")["value"], "another version is a miss"
+    assert_match(/\Atwo@/, cache_op(op: "fetch", k: k, v: "two", version: "2")["value"], "the entry is recycled under the new version")
+    assert_nil cache_op(op: "read", k: k, version: "1")["value"]
+    a = "ma-" + SecureRandom.hex(3)
+    b = "mb-" + SecureRandom.hex(3)
+    cache_op(op: "write", k: a, v: "kept")
+    assert_equal({ a => "kept", b => "made:#{b}" }, cache_op(op: "multi", a: a, b: b)["value"])
+    assert_equal({ a => "kept", b => "made:#{b}" }, cache_op(op: "multi", a: a, b: b)["value"], "the miss was kept")
+  end
+
+  # An expired entry with race_condition_ttl: one worker recomputes it
+  # (slowly), another meanwhile answers the old value at once.
+  def test_sqlite_cache_race_condition_ttl
+    tries = 0
+    begin
+      tries += 1
+      k = "race-" + SecureRandom.hex(3)
+      assert_match(/\Aold@/, cache_op(op: "fetch", k: k, v: "old", ttl: "1")["value"])
+      sleep 1.3
+      slow = Thread.new { t = Time.now; [cache_op(op: "fetch", k: k, v: "new", ttl: "30", race: "10", slow: "2"), Time.now - t] }
+      sleep 0.5
+      t0 = Time.now
+      other = cache_op(op: "fetch", k: k, v: "other", ttl: "30", race: "10")
+      waited = Time.now - t0
+      first, = slow.value
+      raise "same worker" if other["pid"] == first["pid"] && tries < 6
+      assert_match(/\Anew@/, first["value"], "the first to see the expiry computes")
+      assert_match(/\Aold@/, other["value"], "the others answer the old value meanwhile")
+      assert_operator waited, :<, 1.5, "without waiting for the computation"
+      assert_match(/\Anew@/, cache_op(op: "read", k: k)["value"])
+    rescue RuntimeError => e
+      retry if e.message == "same worker"
+      raise
+    end
+  end
+
   # ---- presence ------------------------------------------------------------------------------
 
   def presence_list(stream)
@@ -852,11 +906,55 @@ class ServicesTest < Minitest::Test
     # one connection: one worker, one cache (Net::HTTP keeps no cookies,
     # so each request is another visitor)
     Net::HTTP.start("127.0.0.1", PORT) do |h|
-      tok = h.get("/api/demo/cached_page?k=#{k}&token=1").body[/token=(\S+)/, 1]
+      a = h.get("/api/demo/cached_page?k=#{k}&token=1&n=1").body
+      tok = a[/token=(\S+)/, 1]
       refute_nil tok
-      refute_includes h.get("/api/demo/cached_page?k=#{k}&token=1").body, tok, "a cached page carried another session's CSRF token"
+      b = h.get("/api/demo/cached_page?k=#{k}&token=1&n=1").body
+      refute_includes b, tok, "a cached page carried another session's CSRF token"
+      assert_equal a[/ n=\d+/], b[/ n=\d+/], "the second visitor got the cached page (no render)"
+      tok_b = b[/token=(\S+)/, 1]
+      assert_equal tok.bytesize, tok_b.bytesize
+      assert_includes b, "again=#{tok_b}.", "every hole holds this visitor's token"
       assert_equal "flash=only-for-you", h.get("/api/demo/cached_page?k=f#{k}&flash=only-for-you").body
       assert_equal "flash=", h.get("/api/demo/cached_page?k=f#{k}").body, "a cached page showed another request's flash"
+    end
+  end
+
+  # The gzip form of a page with token holes: valid gzip (CRC and length
+  # checked by the inflater), this visitor's token in it, and the rest of
+  # the page identical to the plain form.
+  def test_page_cache_gzip_form_fills_the_token
+    k = SecureRandom.hex(3)
+    gz = { "Accept-Encoding" => "gzip" }
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      first = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1", gz)
+      assert_equal "gzip", first["content-encoding"]
+      a = Zlib.gunzip(first.body)
+      hit = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1", gz)
+      assert_equal "gzip", hit["content-encoding"]
+      b = Zlib.gunzip(hit.body)
+      ta = a[/token=(\S+)/, 1]
+      tb = b[/token=(\S+)/, 1]
+      refute_equal ta, tb, "another visitor's token in the gzip form"
+      assert_equal a.gsub(ta, "T"), b.gsub(tb, "T"), "the same page around the token"
+      refute_includes hit.body, ta
+      plain = h.get("/api/demo/cached_page?k=g#{k}&token=1&big=1&n=1").body
+      assert_equal b.gsub(tb, "T"), plain.gsub(plain[/token=(\S+)/, 1], "T")
+    end
+  end
+
+  # Cookies: one set ahead of cache_page (a before_action's, set again on
+  # every hit) does not stop caching; one set while rendering does.
+  def test_page_cache_and_cookies
+    k = SecureRandom.hex(3)
+    Net::HTTP.start("127.0.0.1", PORT) do |h|
+      r1 = h.get("/api/demo/cached_page?k=c#{k}&cookie=before&n=1")
+      r2 = h.get("/api/demo/cached_page?k=c#{k}&cookie=before&n=1")
+      assert_equal r1.body, r2.body, "cached despite the before_action's cookie"
+      assert_match(/seen=1/, r2["set-cookie"].to_s, "the hit still sets the request's own cookie")
+      r3 = h.get("/api/demo/cached_page?k=r#{k}&cookie=render&n=1")
+      r4 = h.get("/api/demo/cached_page?k=r#{k}&cookie=render&n=1")
+      refute_equal r3.body, r4.body, "a page whose rendering set a cookie is not kept"
     end
   end
 
