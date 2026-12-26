@@ -2,6 +2,7 @@
 #
 #   # rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.
 #   spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
+#   spinel_repo https://github.com/matz/spinel
 #   rusp 0.1.0
 #   gem rainbow 3.1.1        (only when there is no Gemfile.lock)
 #
@@ -21,7 +22,9 @@
 # and pinned on later builds, the same way.
 module RuspCLI
   LOCK_FILE = "rusp.lock"
-  SPINEL_REPO = "https://github.com/matz/spinel"
+  # The repository of a pin that names none (SPINEL_VERSION's second line
+  # names it for this Rusp; an older rusp.lock may not).
+  SPINEL_REPO = "https://github.com/AdamMusa/spinel"
 
   # ---- the lock file ---------------------------------------------------------------
 
@@ -42,6 +45,56 @@ module RuspCLI
     ""
   end
 
+  # The locked Spinel repository ("" when the lock names none).
+  #: (String) -> String
+  def self.lock_spinel_repo(root)
+    f = lock_path(root)
+    return "" unless File.exist?(f)
+    File.read(f).each_line do |l|
+      m = l.strip.match(/\Aspinel_repo\s+(\S+)\z/)
+      return m[1].to_s if m
+    end
+    ""
+  end
+
+  # The repository the app's Spinel is taken from: its lock's, else SPINEL_VERSION's.
+  #: () -> String
+  def self.wanted_spinel_repo
+    r = lock_spinel_repo(".")
+    r.empty? ? pinned_spinel_repo : r
+  end
+
+  # Two repository URLs naming the same repository (".git", a trailing "/").
+  #: (String, String) -> bool
+  def self.same_repo?(a, b)
+    repo_key(a) == repo_key(b)
+  end
+
+  #: (String) -> String
+  def self.repo_key(u)
+    u.strip.sub(%r{/+\z}, "").sub(/\.git\z/, "").downcase
+  end
+
+  # Where an installed Spinel came from: the .rusp-repository its install
+  # wrote, else its checkout's git origin; "" when it cannot be told.
+  #: (String) -> String
+  def self.spinel_origin(bin)
+    dir = File.dirname(bin)
+    f = File.join(dir, ".rusp-repository")
+    return File.read(f).strip if File.exist?(f)
+    u = capture(["git", "-C", dir, "remote", "get-url", "origin"]).strip
+    u.include?(" ") || u.include?("fatal") ? "" : u
+  end
+
+  # Does the Spinel in use come from the pinned repository? ("" when it
+  # does or cannot be told, else the repository it came from.)
+  #: () -> String
+  def self.spinel_off_repo
+    have = spinel_origin(spinel_bin)
+    return "" if have.empty? || same_repo?(have, wanted_spinel_repo)
+    have
+  end
+
   # The `gem NAME VERSION` lines: [name, version].
   #: (String) -> Array[Array[String]]
   def self.lock_gems(root)
@@ -55,12 +108,13 @@ module RuspCLI
     out
   end
 
-  #: (String, String, Array[Array[String]]) -> String
-  def self.lock_text(root, rev, gems)
+  #: (String, String, Array[Array[String]], String) -> String
+  def self.lock_text(root, rev, gems, repo)
     s = +"# rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.\n" \
          "# `rusp check --fix` builds this revision, `rusp spinel:update [REV]` moves\n" \
          "# the app to another one (docs/tooling.md, \"Pinning Spinel\").\n"
     s << "spinel #{rev}\n"
+    s << "spinel_repo #{repo}\n"
     s << "rusp #{RUSP_VERSION}\n"
     if File.exist?(File.join(root, "Gemfile.lock"))
       s << "# gems: pinned in Gemfile.lock\n"
@@ -70,9 +124,12 @@ module RuspCLI
     s
   end
 
-  #: (String, String) -> void
-  def self.lock_write(root, rev)
-    File.write(lock_path(root), lock_text(root, rev, lock_gems(root)))
+  # rev and repo; repo "" keeps the lock's repository (else SPINEL_VERSION's).
+  #: (String, String, String) -> void
+  def self.lock_write(root, rev, repo)
+    r = repo.empty? ? lock_spinel_repo(root) : repo
+    r = pinned_spinel_repo if r.empty?
+    File.write(lock_path(root), lock_text(root, rev, lock_gems(root), r))
   end
 
   # After a build resolved the Gemfile (no Gemfile.lock): pins the versions
@@ -88,7 +145,8 @@ module RuspCLI
       next if r[1].to_s.empty?
       pins << r unless pins.any? { |g| g[0] == r[0] }
     end
-    text = lock_text(root, rev, pins)
+    repo = lock_spinel_repo(root)
+    text = lock_text(root, rev, pins, repo.empty? ? pinned_spinel_repo : repo)
     File.write(lock_path(root), text) if text != File.read(lock_path(root))
   end
 
@@ -167,13 +225,21 @@ module RuspCLI
     if want.empty?
       return "" unless write
       full = spinel_full_rev(bin, have)
-      lock_write(".", full)
+      origin = spinel_origin(bin)
+      lock_write(".", full, origin.empty? ? pinned_spinel_repo : origin)
       say "      create  rusp.lock (Spinel #{full[0, 12]}, the one in use; commit it like Gemfile.lock)"
       return ""
     end
-    return "" if spinel_matches?(have, want)
     return "" if ENV["RUSP_SPINEL_UNLOCKED"] == "1"
-    spinel_mismatch_message(want, have, bin)
+    return spinel_mismatch_message(want, have, bin) unless spinel_matches?(have, want)
+    want_repo = lock_spinel_repo(".")
+    have_repo = spinel_origin(bin)
+    return "" if want_repo.empty? || have_repo.empty? || same_repo?(want_repo, have_repo)
+    "Spinel repository mismatch: this app is locked to Spinel #{want[0, 12]} from #{want_repo} (rusp.lock), " \
+      "but the Spinel in use (#{bin}) came from #{have_repo}.\n" \
+      "  rusp check --fix               builds it from #{want_repo}" +
+      (ENV["SPINEL"].to_s.empty? ? "" : "\n  unset SPINEL                   SPINEL overrides the locked Spinel") +
+      "\n  or set spinel_repo in rusp.lock to #{have_repo} if that is the one the app should use"
   end
 
   #: () -> void
@@ -182,8 +248,10 @@ module RuspCLI
     die(problem) unless problem.empty?
     want = lock_spinel(".")
     have = spinel_revision
-    if ENV["RUSP_SPINEL_UNLOCKED"] == "1" && !spinel_matches?(have, want)
-      $stderr.puts "rusp: warning: RUSP_SPINEL_UNLOCKED=1: building with Spinel #{have} (#{spinel_bin}), " \
+    origin = spinel_origin(spinel_bin)
+    off_repo = !lock_spinel_repo(".").empty? && !origin.empty? && !same_repo?(lock_spinel_repo("."), origin)
+    if ENV["RUSP_SPINEL_UNLOCKED"] == "1" && (!spinel_matches?(have, want) || off_repo)
+      $stderr.puts "rusp: warning: RUSP_SPINEL_UNLOCKED=1: building with Spinel #{have} (#{spinel_bin}#{off_repo ? ", from #{origin}" : ""}), " \
                    "not #{want[0, 12]} from rusp.lock (the lock is unchanged)"
     end
   end
@@ -207,10 +275,12 @@ module RuspCLI
 
   # ---- rusp spinel:install / spinel:update --------------------------------------
 
+  # Where Spinel is cloned from: RUSP_SPINEL_REPO (a mirror, or a local
+  # repository in tests), else the pinned repository.
   #: () -> String
   def self.spinel_repo
     e = ENV["RUSP_SPINEL_REPO"].to_s
-    e.empty? ? SPINEL_REPO : e
+    e.empty? ? wanted_spinel_repo : e
   end
 
   # Installs a revision (cli/spinel_install.sh: clone, checkout, make deps &&
@@ -220,7 +290,7 @@ module RuspCLI
     have = spinel_cached(rev)
     return have unless have.empty?
     script = File.join(RUSP_HOME, "cli/spinel_install.sh")
-    die("could not install Spinel #{rev[0, 12]} (see above)") unless system("sh", script, rev, spinel_cache_root, spinel_repo)
+    die("could not install Spinel #{rev[0, 12]} (see above)") unless system("sh", script, rev, spinel_cache_root, spinel_repo, "", wanted_spinel_repo)
     f = spinel_cached(rev)
     die("Spinel #{rev[0, 12]} was built but #{spinel_cache_root}/#{rev}*/spinel is missing") if f.empty?
     f
@@ -267,8 +337,8 @@ module RuspCLI
       say "    rusp.lock  already at Spinel #{old[0, 12]}"
       return
     end
-    lock_write(".", full)
-    say "      update  rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]}"
+    lock_write(".", full, pinned_spinel_repo)
+    say "      update  rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]} (#{pinned_spinel_repo})"
     ENV["SPINEL"] = bin # the build and the tests below run with the new Spinel
     ok = system(RUSP_CLI, "build")
     ok = system(RUSP_CLI, "test") if ok && !test_files.empty?
@@ -295,6 +365,7 @@ module RuspCLI
     bin = spinel_bin
     have = File.exist?(bin) ? spinel_revision : ""
     rev = have.empty? ? pinned_spinel : spinel_full_rev(bin, have)
-    write(LOCK_FILE, lock_text(".", rev, [["", ""]].first(0)))
+    origin = have.empty? ? "" : spinel_origin(bin)
+    write(LOCK_FILE, lock_text(".", rev, [["", ""]].first(0), origin.empty? ? pinned_spinel_repo : origin))
   end
 end

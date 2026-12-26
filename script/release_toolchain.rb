@@ -7,8 +7,8 @@
 #
 #   ruby script/release_toolchain.rb --spinel DIR [--out pkg] [--base-url URL] [--no-spinel] [--no-cli]
 #
-#   --spinel DIR    a Spinel checkout built at SPINEL_VERSION's revision, with
-#                   Fluxpinel (make deps && make && make fluxpinel)
+#   --spinel DIR    a Spinel checkout of SPINEL_VERSION's repository, built at its
+#                   revision, with Fluxpinel (make deps && make && make fluxpinel)
 #   --out DIR       where the assets and toolchain.json go (default pkg/)
 #   --base-url URL  where they will be downloaded from (default: this
 #                   version's GitHub release)
@@ -43,7 +43,9 @@ require_relative "../installer/rusp_installer"
 
 ROOT = File.expand_path("..", __dir__)
 VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
-REV = File.read(File.join(ROOT, "SPINEL_VERSION")).strip
+PIN = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.map(&:strip)
+REV = PIN[0].to_s
+REPO = PIN[1].to_s.empty? ? "https://github.com/AdamMusa/spinel" : PIN[1].to_s
 
 opts = { "out" => File.join(ROOT, "pkg"), "toolchain" => File.join(ROOT, "installer/toolchain.json"),
          "base-url" => "https://github.com/AdamMusa/rusp/releases/download/v#{VERSION}" }
@@ -66,6 +68,12 @@ if need_spinel
   abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, "spinel"))
   have = `#{File.join(spinel_dir, "spinel")} -v`[/\(([0-9a-f]+)\)/, 1].to_s
   abort "release_toolchain: #{spinel_dir} is Spinel #{have}, not #{REV[0, 12]} (SPINEL_VERSION)" unless REV.start_with?(have) && !have.empty?
+  origin = IO.popen(["git", "-C", spinel_dir, "remote", "get-url", "origin"], err: File::NULL, &:read).to_s.strip
+  key = ->(u) { u.sub(%r{/+\z}, "").sub(/\.git\z/, "").downcase }
+  unless origin.empty? || key.call(origin) == key.call(REPO)
+    warn "release_toolchain: warning: #{spinel_dir} is a clone of #{origin}, but SPINEL_VERSION pins #{REPO}; " \
+         "its revision #{REV[0, 12]} is the same commit, and the asset records #{REPO}"
+  end
 end
 
 # A reproducible .tar.gz of [path in the archive, file on disk] pairs
@@ -160,11 +168,16 @@ unless opts["no-spinel"]
     add.call("lib/#{c}")
   end
   keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/.*\.(o|d)\z}) }
+  repo_dir = Dir.mktmpdir("rusp-repo")
+  repo_file = File.join(repo_dir, ".rusp-repository")
+  File.write(repo_file, "#{REPO}\n")
+  keep << [".rusp-repository", repo_file] # where this Spinel is from (rusp check compares it with the pin)
   if keep.none? { |n, _| n == "bin/fluxpinel" } && File.executable?(File.join(spinel_dir, "fluxpinel/build/fluxpinel"))
     keep << ["bin/fluxpinel", [:link, "../fluxpinel/build/fluxpinel"]] # where Rusp and the installer look for it
   end
   abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
   sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
+  FileUtils.rm_rf(repo_dir)
   built << ["spinel", PLATFORM, record(sp)]
   puts "built      #{sp} (#{keep.size} files)"
 end
@@ -175,6 +188,7 @@ tc = File.exist?(path) ? JSON.parse(File.read(path)) : {}
 tc = {} unless tc["version"] == VERSION
 tc["version"] = VERSION
 tc["spinel"] = REV
+tc["spinel_repo"] = REPO
 # this version's CHANGELOG entry, for `rusp upgrade --dry-run` before anything is downloaded
 log = File.exist?(File.join(ROOT, "CHANGELOG.md")) ? File.read(File.join(ROOT, "CHANGELOG.md")) : ""
 tc["changelog"] = log.split(/^(?=## )/).find { |sec| sec.start_with?("## #{VERSION}") || sec.start_with?("## v#{VERSION}") }.to_s.strip

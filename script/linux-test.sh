@@ -36,7 +36,7 @@ if ! "$COLIMA" status -p "$PROFILE" >/dev/null 2>&1; then
 fi
 
 [ -f "$ROOT/SPINEL_VERSION" ] || echo 76523c459a8b15a454449bb0f5e19cba3f3333af > "$ROOT/SPINEL_VERSION"
-REV="$(tr -d ' \t\r\n' < "$ROOT/SPINEL_VERSION")"
+REV="$(head -1 "$ROOT/SPINEL_VERSION" | tr -d ' \t\r\n')"
 [ -n "$REV" ] || die "SPINEL_VERSION is empty"
 [ -d "$SPINEL_SRC/.git" ] || die "SPINEL_SRC=$SPINEL_SRC is not a git checkout"
 # Colima mounts the macOS home at the same path; the VM reads both trees there.

@@ -42,7 +42,7 @@ unless changelog.match?(/^## #{Regexp.escape(version)}\b/)
   abort "release_gem: CHANGELOG.md has no \"## #{version}\" section; add one (\"## #{version} (unreleased)\"), commit it, and run this again"
 end
 
-pinned = File.read("SPINEL_VERSION").strip[0, 12]
+pinned = File.read("SPINEL_VERSION").lines.first.to_s.strip[0, 12]
 unless File.read("docs/tooling.md").include?("git checkout #{pinned}")
   abort "release_gem: docs/tooling.md's manual Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
 end

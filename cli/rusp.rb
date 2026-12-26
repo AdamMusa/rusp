@@ -4947,9 +4947,17 @@ module RuspCLI
     m ? m[1].to_s : ""
   end
 
+  # SPINEL_VERSION: the revision on its first line, the repository it is
+  # taken from on the second (cli/spinel_lock.rb).
   def self.pinned_spinel
     f = File.join(RUSP_HOME, "SPINEL_VERSION")
-    File.exist?(f) ? File.read(f).strip : ""
+    File.exist?(f) ? File.read(f).lines.first.to_s.strip : ""
+  end
+
+  def self.pinned_spinel_repo
+    f = File.join(RUSP_HOME, "SPINEL_VERSION")
+    line = File.exist?(f) ? File.read(f).lines[1].to_s.strip : ""
+    line.empty? ? SPINEL_REPO : line
   end
 
   def self.spinel_matches?(have, want)

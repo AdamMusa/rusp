@@ -67,11 +67,29 @@ module RuspLauncher
     v == GEM_VERSION ? TOOLCHAIN_JSON : File.join(version_dir(v), "toolchain.json")
   end
 
-  # The Spinel revision this Rusp version is verified with.
+  # The Spinel revision this Rusp version is verified with, and the
+  # repository it is taken from (SPINEL_VERSION's two lines in a checkout).
   def self.pinned
-    return (File.exist?(File.join(ROOT, "SPINEL_VERSION")) ? File.read(File.join(ROOT, "SPINEL_VERSION")).strip : "") if CHECKOUT
+    return pin_file_line(0) if CHECKOUT
     f = toolchain_file
     File.exist?(f) ? JSON.parse(File.read(f))["spinel"].to_s : ""
+  end
+
+  DEFAULT_SPINEL_REPO = "https://github.com/AdamMusa/spinel"
+
+  def self.pinned_repo
+    r = if CHECKOUT
+          pin_file_line(1)
+        else
+          f = toolchain_file
+          File.exist?(f) ? JSON.parse(File.read(f))["spinel_repo"].to_s : ""
+        end
+    r.empty? ? DEFAULT_SPINEL_REPO : r
+  end
+
+  def self.pin_file_line(n)
+    f = File.join(ROOT, "SPINEL_VERSION")
+    File.exist?(f) ? File.read(f).lines[n].to_s.strip : ""
   end
 
   def self.cache_dir(v = version)
@@ -155,6 +173,12 @@ module RuspLauncher
     rev.empty? ? pinned : rev
   end
 
+  # The repository the pin names: rusp.lock's spinel_repo, else this Rusp's.
+  def self.wanted_repo
+    r = File.file?("rusp.lock") ? File.read("rusp.lock")[/^spinel_repo\s+(\S+)\s*$/, 1].to_s : ""
+    r.empty? ? pinned_repo : r
+  end
+
   # The installed Spinel of a revision, nil if none.
   def self.installed(rev)
     return nil if rev.empty?
@@ -178,9 +202,11 @@ module RuspLauncher
     f ? [f, nil] : [nil, "not found (SPINEL is not set, no spinel on PATH, none installed by `rusp check --fix`)"]
   end
 
+  # Where Spinel is cloned from: RUSP_SPINEL_REPO (a mirror, a local copy),
+  # else the pinned repository.
   def self.repo
     r = ENV["RUSP_SPINEL_REPO"].to_s
-    r.empty? ? "https://github.com/matz/spinel" : r
+    r.empty? ? wanted_repo : r
   end
 
   # Builds a Spinel revision (and Fluxpinel) from source into spinel_root.
@@ -189,7 +215,7 @@ module RuspLauncher
     FileUtils.mkdir_p(root, mode: 0o700) unless File.directory?(root)
     private!(root, true)
     script = File.join(home, "cli/spinel_install.sh")
-    unless File.exist?(script) && system("sh", script, rev, root, repo, "fluxpinel", out: File::NULL)
+    unless File.exist?(script) && system("sh", script, rev, root, repo, "fluxpinel", wanted_repo, out: File::NULL)
       warn "rusp: could not build Spinel #{rev[0, 12]} (see above); `rusp check --fix` again resumes"
       exit(1)
     end
@@ -274,13 +300,15 @@ module RuspLauncher
       if dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
       elsif asset && inst.get(asset, from, File.join(spinel_root, full), notes, v)
+        mark = File.join(spinel_root, full, ".rusp-repository")
+        File.write(mark, "#{tc.data["spinel_repo"] || pinned_repo}\n") unless File.exist?(mark) # (an asset from before the pin named its repository)
         say "  done  Spinel #{full[0, 12]} with Fluxpinel: downloaded, sha256 verified, installed in #{File.join(spinel_root, full)}"
       else
         why = asset ? notes.last : "no Spinel #{rev[0, 12]} asset for #{plat.empty? ? RUBY_PLATFORM : plat}"
         say "  note  #{why}: building Spinel from source (several minutes, once)"
         home_was = File.join(fw, "cli/spinel_install.sh")
         script_home = File.exist?(home_was) ? fw : home
-        unless system("sh", File.join(script_home, "cli/spinel_install.sh"), rev, spinel_root, repo, "fluxpinel", out: File::NULL)
+        unless system("sh", File.join(script_home, "cli/spinel_install.sh"), rev, spinel_root, repo, "fluxpinel", wanted_repo, out: File::NULL)
           warn "rusp: could not build Spinel #{rev[0, 12]} (see above); run it again to resume"
           exit(1)
         end
@@ -335,7 +363,9 @@ module RuspLauncher
       return [File.join(spec.gem_dir, "installer/toolchain.json"), "the toolchain.json of the installed rusp #{v} gem"]
     end
     text, how = installer.fetch_toolchain(v, keys)
-    tmp = File.join(Dir.mktmpdir("rusp-upgrade"), "toolchain.json")
+    dir = Dir.mktmpdir("rusp-upgrade")
+    at_exit { FileUtils.rm_rf(dir) } # (install_release keeps its own copy)
+    tmp = File.join(dir, "toolchain.json")
     File.write(tmp, text)
     [tmp, how]
   rescue RuspInstaller::Error => e
@@ -345,11 +375,14 @@ module RuspLauncher
 
   # rusp.lock and the Gemfile's rusp lines for version v, Spinel rev:
   # [[file, old text, new text]] of what changes.
-  def self.upgrade_edits(v, rev)
+  def self.upgrade_edits(v, rev, spinel_repo)
     edits = []
     if File.file?("rusp.lock")
       old = File.read("rusp.lock")
       new = old.sub(/^spinel\s+\h+\s*$/, "spinel #{rev}").sub(/^rusp\s+\S+\s*$/, "rusp #{v}")
+      unless spinel_repo.empty?
+        new = new.match?(/^spinel_repo\s/) ? new.sub(/^spinel_repo\s+\S+\s*$/, "spinel_repo #{spinel_repo}") : new.sub(/^(spinel\s+\h+)$/) { "#{$1}\nspinel_repo #{spinel_repo}" }
+      end
       edits << ["rusp.lock", old, new] if new != old
     end
     if File.file?("Gemfile")
@@ -401,7 +434,7 @@ module RuspLauncher
     say "  trust  #{how}"
     say "  Spinel #{(in_app ? locked_revision : pinned)[0, 12]} -> #{rev[0, 12]}"
     install_release(target, tc_path, rev, "", dry)
-    edits = in_app ? upgrade_edits(target, rev) : []
+    edits = in_app ? upgrade_edits(target, rev, tc["spinel_repo"].to_s) : []
     edits.each do |file, old, new|
       say "  #{dry ? "would change" : "change"}  #{file}"
       diff_lines(old, new).each { |l| say l }

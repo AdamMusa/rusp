@@ -1055,12 +1055,14 @@ existing app. Commit it, like Gemfile.lock:
 ```
 # rusp.lock: the Spinel this app is built with. Commit it, like Gemfile.lock.
 spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
+spinel_repo https://github.com/matz/spinel
 rusp 0.1.0
 # gems: pinned in Gemfile.lock
 ```
 
-* `spinel` is the full commit hash of the Spinel revision; `rusp` the
-  version of Rusp that wrote the file.
+* `spinel` is the full commit hash of the Spinel revision, `spinel_repo`
+  the repository it is taken from; `rusp` the version of Rusp that wrote
+  the file.
 * Gems: when the app has a `Gemfile.lock`, it pins them and `rusp.lock`
   does not repeat it. Without one, `rusp.lock` holds a `gem NAME VERSION`
   line per gem a build resolved (pure-Ruby gems compiled into the binary),
@@ -1122,6 +1124,26 @@ with the same Spinel: inside an app, the locked revision when installed;
 outside, the one of `SPINEL_VERSION`. Each Spinel build gets its own
 compiled command in the cache, so switching between apps locked to
 different revisions does not recompile.
+
+**The repository.** A pin is a repository and a revision. Rusp follows
+upstream Spinel (github.com/matz/spinel) or, while fixes Rusp needs wait
+to be merged there, a fork that carries only fixes passing Spinel's own
+tests (github.com/AdamMusa/spinel, branch `rusp`). `SPINEL_VERSION` has
+the revision on its first line and the repository on its second;
+toolchain.json repeats both, and each install records where its Spinel
+came from (`.rusp-repository` beside it). `rusp check` reports a Spinel
+whose revision or repository is not the pinned one, `rusp build` refuses
+it, and `rusp check --fix` and `rusp spinel:install` clone from the pinned
+repository (`RUSP_SPINEL_REPO` replaces it as the source, for a mirror or
+a local copy, while the pin still names the repository recorded).
+
+Moving between upstream and the fork is the second line of
+`SPINEL_VERSION` (and the first, for another revision), then the assets
+rebuilt with `script/release_toolchain.rb --spinel DIR` from a checkout of
+that repository, so the prebuilt Spinel comes from it; apps move with
+`rusp spinel:update` or `rusp upgrade`, which write both lines of their
+lock. An older lock without `spinel_repo` is read as
+https://github.com/AdamMusa/spinel.
 
 `SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
 `cli/build.sh` and `rusp build APP.rb` (a single-file app, which has no

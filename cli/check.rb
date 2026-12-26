@@ -529,14 +529,21 @@ module RuspCLI
         done << "Spinel: SPINEL=#{env} is #{have.empty? ? "not a working Spinel" : have}, not #{want[0, 12]}; SPINEL wins, so unset it to use the one --fix installs"
       end
     end
-    if env.empty? || have.empty? || !spinel_matches?(have, want)
-      if !have.empty? && spinel_matches?(have, want) && !flux.empty?
+    off = spinel_off_repo
+    if env.empty? || have.empty? || !spinel_matches?(have, want) || !off.empty?
+      if !have.empty? && spinel_matches?(have, want) && !flux.empty? && off.empty?
         done << "Spinel #{want[0, 12]}: ready (#{spinel_bin})"
       else
+        stale = spinel_cached(want)
+        from = stale.empty? ? "" : spinel_origin(stale)
+        if !from.empty? && !same_repo?(from, wanted_spinel_repo)
+          system("rm", "-rf", File.dirname(stale)) # the same revision, from another repository: taken again from the pinned one
+          done << "Spinel #{want[0, 12]}: the copy from #{from} is replaced by one from #{wanted_spinel_repo}"
+        end
         before = spinel_cached(want)
         before_flux = before.empty? ? false : File.exist?(File.join(File.dirname(before), "bin/fluxpinel"))
         script = File.join(RUSP_HOME, "cli/spinel_install.sh")
-        unless system("sh", script, want, spinel_cache_root, spinel_repo, "fluxpinel")
+        unless system("sh", script, want, spinel_cache_root, spinel_repo, "fluxpinel", wanted_spinel_repo)
           die("could not install Spinel #{want[0, 12]} (see above); `rusp check --fix` again resumes")
         end
         bin = spinel_cached(want)
@@ -550,7 +557,7 @@ module RuspCLI
       end
     elsif flux.empty?
       if spinel_in_cache?
-        system("sh", File.join(RUSP_HOME, "cli/spinel_install.sh"), want, spinel_cache_root, spinel_repo, "fluxpinel")
+        system("sh", File.join(RUSP_HOME, "cli/spinel_install.sh"), want, spinel_cache_root, spinel_repo, "fluxpinel", wanted_spinel_repo)
         done << "Fluxpinel: built in #{File.dirname(spinel_bin)}"
       else
         done << "Fluxpinel: not built in #{File.dirname(spinel_bin)}, which --fix does not change: (cd #{File.dirname(spinel_bin)} && make fluxpinel)"
@@ -569,7 +576,8 @@ module RuspCLI
         done << "rusp.lock: not written (no working Spinel)"
       else
         full = spinel_full_rev(spinel_bin, cur)
-        lock_write(".", full)
+        origin = spinel_origin(spinel_bin)
+        lock_write(".", full, origin.empty? ? pinned_spinel_repo : origin)
         done << "rusp.lock: written (Spinel #{full[0, 12]}); commit it"
       end
     end
@@ -608,7 +616,7 @@ module RuspCLI
   def self.check_fix_gems
     root = Dir.pwd
     if File.exist?("Gemfile.lock")
-      lock_write(root, lock_spinel(root))
+      lock_write(root, lock_spinel(root), "")
       return
     end
     decls = gems_parse_gemfile(File.read("Gemfile"), root)
@@ -676,8 +684,14 @@ module RuspCLI
                                      "Spinel #{have} (#{bin}) is not #{want[0, 12]}, the revision this Rusp is verified with (SPINEL_VERSION)"
       check_add(probs, "spinel", pin_src == "rusp.lock" ? LOCK_FILE : "", "", "", msg, fix)
       steps << ["spinel", "FAIL", msg]
+    elsif !spinel_off_repo.empty? && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
+      usable = false
+      msg = "Spinel repository mismatch: #{pin_src} pins Spinel #{want[0, 12]} from #{wanted_spinel_repo}, but the Spinel in use came from #{spinel_off_repo}"
+      fix = ENV["SPINEL"].to_s.empty? ? "rusp check --fix (builds it from #{wanted_spinel_repo})" : "unset SPINEL (it overrides the pinned one), then rusp check --fix"
+      check_add(probs, "spinel", pin_src == "rusp.lock" ? LOCK_FILE : "", "", "", msg, fix)
+      steps << ["spinel", "FAIL", msg]
     else
-      steps << ["spinel", "ok", "#{have} (#{bin}), the revision of #{pin_src}"]
+      steps << ["spinel", "ok", "#{have} (#{bin}), the revision of #{pin_src} (#{wanted_spinel_repo})"]
     end
     flux = dev_interpreter
     if flux.empty?

@@ -3,7 +3,7 @@
 # `rusp spinel:install` (and the gem's exe/rusp, which runs it before any
 # Spinel exists):
 #
-#   sh cli/spinel_install.sh REVISION ROOT [REPOSITORY [fluxpinel]]
+#   sh cli/spinel_install.sh REVISION ROOT [REPOSITORY [fluxpinel [PINNED_REPOSITORY]]]
 #
 # git clone, checkout REVISION, make deps && make, in a scratch directory
 # that is moved into place whole: a failed build leaves nothing behind, and
@@ -12,7 +12,10 @@
 # versions this revision's Makefile names) lends them, so no network is
 # needed. With `fluxpinel` it also builds Spinel's interpreter (make
 # fluxpinel, for `rusp server`'s instant reloads), into an installed
-# revision that lacks it too. Prints the installed spinel's path on stdout.
+# revision that lacks it too. The install records where its Spinel is
+# from in .rusp-repository: PINNED_REPOSITORY (the pin's repository, when
+# REPOSITORY is a mirror or a local copy of it), else REPOSITORY.
+# Prints the installed spinel's path on stdout.
 set -e
 unset SPINEL # Spinel's own Makefiles read SPINEL as their checkout
 # Spinel's build scripts read UTF-8 files: Ruby must not default to US-ASCII
@@ -23,6 +26,7 @@ REV="$1"
 ROOT="$2"
 REPO="${3:-https://github.com/matz/spinel}"
 FLUX="$4"
+IDENTITY="${5:-$REPO}"
 if [ -z "$REV" ] || [ -z "$ROOT" ]; then
   echo "usage: sh cli/spinel_install.sh REVISION ROOT [REPOSITORY [fluxpinel]]" >&2
   exit 2
@@ -78,6 +82,7 @@ if [ -x "$ROOT/$FULL/spinel" ]; then
   echo "$ROOT/$FULL/spinel" # another install finished first
   exit 0
 fi
+printf '%s\n' "$IDENTITY" > "$TMP/.rusp-repository"
 rm -rf "$ROOT/$FULL"
 mv "$TMP" "$ROOT/$FULL"
 if [ "$FLUX" = "fluxpinel" ]; then

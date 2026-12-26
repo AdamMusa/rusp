@@ -31,7 +31,7 @@ require "rbconfig"
 ROOT = File.expand_path("..", __dir__)
 V1 = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
 V2 = V1.sub(/(\d+)\z/) { (Regexp.last_match(1).to_i + 1).to_s }
-PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).strip
+PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.first.strip
 LOCAL_SPINEL = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
 REPO = LOCAL_SPINEL ? File.dirname(LOCAL_SPINEL) : ""
 
