@@ -353,6 +353,17 @@ idle table (Rusp 0.75-0.9 KB, C 0.2 KB, Bun 0.85 KB: 0.1-0.45 GB; Node
    128 -> 4.98 s / 14.9 s; 32 -> 7.60 s / 16.0 s (no drops, but too slow);
    unpaced -> 6.0-35.7 s / 47-73 s.
 
+   Smaller fan-outs and echo, pacing off (`RUSP_FANOUT_BURST=0`) against
+   on (512), alternating in one lock run (load average ~300, so single
+   cells move a lot): bench/ws_run.rb echo 26,694 / 25,591 msg/s off,
+   34,242 / 18,975 on (p99 55-81 ms either way); fan-out to 100 and
+   1,000 subscribers 87-260k deliveries/s both ways; scale_run fan-out to
+   1,000 at 10/s p99 234 ms off, 25 ms on; to 10,000 at 1, 10, 100/s p99
+   188 ms / 721 ms / 6.03 s off, 180 ms / 541 ms / 4.33 s on (and 100% of
+   the 100/s messages delivered on, 99.99% off). Subscriptions that the
+   10,000-client cells of ws_run lost (close 1006) happened with pacing
+   off and on alike at that load.
+
 ## Still open
 
 Where Rusp still loses (rivals as written, same harness, same day):
