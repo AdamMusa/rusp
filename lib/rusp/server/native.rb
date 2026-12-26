@@ -101,7 +101,8 @@ module Rusp
       }
 
       /* mode: 0 watch reads, 1 also watch writes, 2 stop watching writes,
-               3 watch a shared listener, 4 forget the fd entirely. */
+               3 watch a shared listener, 4 forget the fd entirely,
+               5 pause reads (still registered), 6 resume them. */
       long rusp_watch(long pfd, long fd, long mode) {
       #ifdef RUSP_KQUEUE
         struct kevent ev;
@@ -109,12 +110,16 @@ module Rusp
           case 0: case 3: EV_SET(&ev, fd, EVFILT_READ, EV_ADD, 0, 0, NULL); break;
           case 1: EV_SET(&ev, fd, EVFILT_WRITE, EV_ADD, 0, 0, NULL); break;
           case 2: EV_SET(&ev, fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL); break;
+          case 5: EV_SET(&ev, fd, EVFILT_READ, EV_DISABLE, 0, 0, NULL); break;
+          case 6: EV_SET(&ev, fd, EVFILT_READ, EV_ENABLE, 0, 0, NULL); break;
           default: EV_SET(&ev, fd, EVFILT_READ, EV_DELETE, 0, 0, NULL); break;
         }
         return kevent((int)pfd, &ev, 1, NULL, 0, NULL);
       #else
         struct epoll_event ev; memset(&ev, 0, sizeof ev); ev.data.fd = (int)fd;
         switch (mode) {
+          case 5: ev.events = 0; return epoll_ctl((int)pfd, EPOLL_CTL_MOD, (int)fd, &ev);
+          case 6: ev.events = EPOLLIN | EPOLLRDHUP; return epoll_ctl((int)pfd, EPOLL_CTL_MOD, (int)fd, &ev);
           case 0: ev.events = EPOLLIN | EPOLLRDHUP; return epoll_ctl((int)pfd, EPOLL_CTL_ADD, (int)fd, &ev);
           case 1: ev.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP; return epoll_ctl((int)pfd, EPOLL_CTL_MOD, (int)fd, &ev);
           case 2: ev.events = EPOLLIN | EPOLLRDHUP; return epoll_ctl((int)pfd, EPOLL_CTL_MOD, (int)fd, &ev);
@@ -137,6 +142,22 @@ module Rusp
         return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
       }
       long rusp_waited_us(void) { return (long)(rusp_waited_ns / 1000); }
+      /* The loop's pass word on the elastic board (0: none): rusp_wait
+         stores (monotonic us << 1) | 1 as it starts waiting and the same
+         clock, | 0, when the wait returns -- the clock it reads anyway --
+         and the word after it counts the loop's socket reads and writes,
+         so other workers can see a loop that has been inside one pass
+         without progress, or unable to come back from a wait, for long
+         (Elastic: shared connections). */
+      static int64_t *rusp_pass_word = 0;
+      #define RUSP_PROGRESS() do { if (rusp_pass_word) __atomic_store_n(&rusp_pass_word[1], rusp_pass_word[1] + 1, __ATOMIC_RELAXED); } while (0)
+      long rusp_wait_beat(long addr) { rusp_pass_word = (int64_t *)(intptr_t)addr; return 0; }
+      static void rusp_pass_store(uint64_t ns, int waiting) {
+        if (rusp_pass_word) __atomic_store_n(rusp_pass_word, (int64_t)(((ns / 1000) << 1) | (uint64_t)waiting), __ATOMIC_RELAXED);
+      }
+      /* Both directions of a socket other processes also hold: the peer
+         sees the close now, not when the last holder closes its copy. */
+      long rusp_shutdown(long fd) { return shutdown((int)fd, SHUT_RDWR); }
 
       /* Waits for readiness and writes (fd, kind) int32 pairs into `out`.
          kind bits: 1 readable, 2 writable, 4 hangup/error. */
@@ -144,11 +165,14 @@ module Rusp
         int32_t *o = out; int n;
         if (max > 1024) max = 1024;
         uint64_t t0 = rusp_mono_ns();
+        if (timeout_ms != 0) rusp_pass_store(t0, 1);
       #ifdef RUSP_KQUEUE
         struct kevent evs[1024];
         struct timespec ts = { timeout_ms / 1000, (timeout_ms % 1000) * 1000000 };
         n = kevent((int)pfd, NULL, 0, evs, (int)max, timeout_ms < 0 ? NULL : &ts);
-        rusp_waited_ns += rusp_mono_ns() - t0;
+        uint64_t t1 = rusp_mono_ns();
+        rusp_pass_store(t1, 0);
+        rusp_waited_ns += t1 - t0;
         for (int i = 0; i < n; i++) {
           int k = evs[i].filter == EVFILT_WRITE ? 2 : 1;
           if (evs[i].flags & EV_ERROR) k |= 4;
@@ -157,7 +181,9 @@ module Rusp
       #else
         struct epoll_event evs[1024];
         n = epoll_wait((int)pfd, evs, (int)max, (int)timeout_ms);
-        rusp_waited_ns += rusp_mono_ns() - t0;
+        uint64_t t1 = rusp_mono_ns();
+        rusp_pass_store(t1, 0);
+        rusp_waited_ns += t1 - t0;
         for (int i = 0; i < n; i++) {
           int k = 0; uint32_t e = evs[i].events;
           if (e & (EPOLLIN | EPOLLRDHUP)) k |= 1;
@@ -249,6 +275,7 @@ module Rusp
 
       /* > 0 bytes read, 0 peer closed, -1 try again later, -2 error. */
       long rusp_read(long fd, void *buf, long cap) {
+        RUSP_PROGRESS();
         ssize_t r = read((int)fd, buf, (size_t)cap);
         if (r >= 0) return (long)r;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
@@ -288,6 +315,7 @@ module Rusp
 
       /* >= 0 bytes written from offset `off`, -1 try again later, -2 error. */
       long rusp_write(long fd, const char *s, long off, long len) {
+        RUSP_PROGRESS();
       #ifdef MSG_NOSIGNAL
         ssize_t w = send((int)fd, s + off, (size_t)len, MSG_NOSIGNAL);
       #else
@@ -754,6 +782,8 @@ module Rusp
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
     ffi_func :rusp_unsent, [:long], :long
+    ffi_func :rusp_shutdown, [:long], :long
+    ffi_func :rusp_wait_beat, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long
     ffi_func :rusp_restore_priority, [], :long
