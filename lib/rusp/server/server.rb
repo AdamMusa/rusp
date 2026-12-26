@@ -117,11 +117,11 @@ module Rusp
       # 0.25 s (docs/performance-http.md, Part 6).
       @min_workers = env_i("RUSP_MIN_WORKERS", -1)
       @worker_idle_s = env_i("RUSP_WORKER_IDLE_S", 5)
-      # The default pool (RUSP_WORKERS and RUSP_MIN_WORKERS unset) keeps only
-      # worker 0 after RUSP_WORKER0_IDLE_S seconds of quiet (300; 0 keeps
-      # every worker): the master and one warm worker, which serves the
-      # first request at once while the others fork again. With
-      # RUSP_MIN_WORKERS=1, worker 0 itself stops after it (the master alone).
+      # The default pool (RUSP_WORKERS and RUSP_MIN_WORKERS unset) stops every
+      # worker after RUSP_WORKER0_IDLE_S seconds of quiet (300; 0 keeps them):
+      # a quiet server is the master alone, below 3 MB. The next connection
+      # forks worker 0, which serves it, and the others follow. With
+      # RUSP_MIN_WORKERS=1 the same applies to worker 0 of that pool.
       # RUSP_MIN_WORKERS set otherwise: 0, no retire on this account.
       @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 300 : 0)
     end
@@ -384,8 +384,9 @@ module Rusp
       # load needs it.
       @retire_at = $rusp_on_demand && config.threads == 1 && slot >= 0 && slot >= config.min_workers && slot < config.workers ? config.worker_idle_s : 0
       @retire_at = config.worker0_idle_s if @retire_at == 0 && $rusp_on_demand && config.threads == 1 && slot == 0 && config.min_workers == 1 && config.worker0_idle_s > 0
-      # (the default pool: every worker but 0 after RUSP_WORKER0_IDLE_S; 0 stays warm)
-      @retire_at = slot >= 1 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
+      # (the default pool: every worker after RUSP_WORKER0_IDLE_S of quiet, so
+      # a quiet server is the master alone; the next connection forks worker 0)
+      @retire_at = slot >= 0 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
       @retiring = false # left the board to stop (retire_check)
       @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
       # This worker's heartbeat on the supervision board (a store per tick):
@@ -3775,6 +3776,12 @@ module Rusp
       @slot_pid.each { |p| live += 1 if p != 0 }
       if live >= n
         @eager_work0 = -1
+        return false
+      end
+      if live == 0
+        # Every worker stopped for the quiet spell: the next connection forks
+        # worker 0 (on_demand_wait), and the rest follow once it serves.
+        @eager_boot = true
         return false
       end
       if @eager_boot
