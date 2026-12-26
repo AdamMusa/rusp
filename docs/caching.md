@@ -161,3 +161,19 @@ or render `cached: true`. The SQLite and Redis stores are compiled in only
 when `config/app.rb` names them. On the request path, an app that doesn't
 cache pays one hash lookup per collection render (is `cached:` given?).
 Nothing else changed.
+
+Measured on the page benchmark app (which doesn't cache), master b3d1d36
+against this work, one process, 3,000 requests per cell, three alternating
+rounds (best of three):
+
+| | instructions / request | allocations / request |
+|---|--:|--:|
+| page HTML, before | 385.2 k | 22 objects + 5 strings |
+| page HTML, after | 386.3 k | 22 objects + 5 strings |
+| page JSON, before | 390.3 k | 24 objects + 9 strings |
+| page JSON, after | 386.7 k | 24 objects + 9 strings |
+
+Throughput at 64 connections was the same within the noise of a machine
+at load average 160-200 (median of three, HTML 27.6 k before / 30.8 k
+after req/s, JSON 31.9 k / 33.2 k; server CPU about 50 µs a request on
+both).
