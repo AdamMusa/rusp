@@ -423,6 +423,8 @@ Timeout.timeout(120) do
   end
 end
 sleep 2
+# (a port already taken by another server answers too: the server must be ours)
+abort "the server exited at startup (see #{LOG}); is port #{PORT} in use?" if Process.wait(master, Process::WNOHANG)
 CampfireLoad.ready(PORT) if wl[:campfire]
 
 # ---- load -----------------------------------------------------------------------------

@@ -100,7 +100,14 @@ module CampfireLoad
   def self.step(st)
     st[:c] ||= Conn.new(PORT)
     h = { "Cookie" => @cookie, "Origin" => "http://127.0.0.1:#{PORT}" }
-    r = rand(10)
+    # SOAK_CF_MIX=read|post|ws: only that part of the load (to find which
+    # part something grows with); default all three
+    r = case ENV["SOAK_CF_MIX"]
+        when "read" then 0
+        when "post" then 5
+        when "ws" then 9
+        else rand(10)
+        end
     if r < 5
       st[:c].request("GET", ["/rooms/#{@room}", "/users/me/sidebar", "/searches?q=coffee"].sample, headers: h)
     elsif r < 7
