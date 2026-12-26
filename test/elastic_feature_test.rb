@@ -6,7 +6,9 @@
 #   * a worker stuck in a long request stops accepting: new connections are
 #     served by another worker meanwhile;
 #   * killing the only accepting worker (kill -9) does not stop new
-#     connections from being served.
+#     connections from being served;
+#   * accepts stay even over the workers (the accept gate), with and
+#     without the elastic controller.
 #   RUSP_TEST_PORT=8600 ruby test/elastic_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
@@ -117,6 +119,30 @@ class ElasticTest < Minitest::Test
       conns.each(&:close)
     ensure
       stop(pid)
+    end
+  end
+
+  # Accepts stay even: 1,200 keep-alive connections opened at once over 4
+  # workers (past Elastic::SPREAD_AT every worker accepts) end up within
+  # 15% of the mean on each worker, by default and with RUSP_ELASTIC=0 (the
+  # accept gate hands a connection on to the least loaded worker).
+  def test_accepts_stay_even_over_the_workers
+    [{}, { "RUSP_ELASTIC" => "0" }].each_with_index do |extra, k|
+      port = BASE + 3 + k
+      pid, log = start(port, { "RUSP_WORKERS" => "4", "RUSP_WORKER_SPREAD" => "64" }.merge(extra))
+      begin
+        conns = Array.new(1200) { KeepAlive.new(port) }
+        sleep 2
+        by = Hash.new(0)
+        conns.each { |c| st, body = c.get("/ops/pid"); assert_equal "200", st; by[body.to_i] += 1 }
+        mean = 1200 / 4.0
+        assert_equal 4, by.size, "every worker holds connections #{extra}: #{by}"
+        assert_operator by.values.min, :>=, (mean * 0.85).floor, "even accepts #{extra}: #{by}"
+        assert_operator by.values.max, :<=, (mean * 1.15).ceil, "even accepts #{extra}: #{by}"
+        conns.each(&:close)
+      ensure
+        stop(pid)
+      end
     end
   end
 

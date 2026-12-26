@@ -10,11 +10,20 @@ class Api::DemoController < ApplicationController
   # A page cached under a key that does not name the viewer (an app's
   # mistake): the framework must not keep one viewer's CSRF token or flash
   # for the next.
+  # n counts renders (a hit renders nothing); cookie=before sets a cookie
+  # ahead of cache_page (as a before_action would), cookie=render while
+  # rendering; big=1 pads the page past the gzip threshold.
+  $demo_renders = 0
   def cached_page
+    cookies[:seen] = "1" if params[:cookie].to_s == "before"
     return if cache_page("demo:shared:" + params[:k].to_s)
+    cookies[:mine] = "x" if params[:cookie].to_s == "render"
     flash.now[:notice] = params[:flash].to_s unless params[:flash].to_s.empty?
+    $demo_renders += 1
     body = "flash=#{flash[:notice]}"
-    body += " token=#{form_authenticity_token}" if params[:token].to_s == "1"
+    body += " n=#{$demo_renders}" if params[:n].to_s == "1"
+    body += " token=#{form_authenticity_token} again=#{form_authenticity_token}." if params[:token].to_s == "1"
+    body += " pad=" + ("abcdefgh" * 120) if params[:big].to_s == "1"
     render plain: body
   end
 

@@ -2303,10 +2303,11 @@ module RuspCLI
     return src unless src.include?("render json:")
     changed = false
     out = +""
-    src.lines.each do |line|
+    lines = src.lines
+    lines.each_with_index do |line, li|
       m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
       expr = m ? m[2].to_s : ""
-      if m && gen_plain_expr?(expr)
+      if m && gen_plain_expr?(expr) && !gen_continued?(expr, lines, li)
         out << m[1].to_s << "rusp_render_json(" << expr << ")\n"
         changed = true
       else
@@ -2314,6 +2315,26 @@ module RuspCLI
       end
     end
     changed ? out : src
+  end
+
+  # Does the expression go on past its line? It ends in an operator, a
+  # backslash or a comma, opens a heredoc, or the next line that is not
+  # blank or a comment starts a method chain (`.map`, `&.x`): then rewriting this line alone
+  # would change what the call receives.
+  def self.gen_continued?(expr, lines, li)
+    e = expr.rstrip
+    return true if e.match?(/(\\|,|[-+*\/%|&^<>=~.]|\s[?:]|\b(and|or|not))\z/) # (`x.valid?` is not an operator)
+    return true if e.include?("<<~") || e.include?("<<-") || e.match?(/<<[A-Z_"'`]/)
+    j = li + 1
+    while j < lines.size
+      t = lines[j].to_s.strip
+      if t.empty? || t.start_with?("#")
+        j += 1
+        next
+      end
+      return t.start_with?(".") || t.start_with?("&.")
+    end
+    false
   end
 
   # One complete expression: brackets balanced, strings closed, nothing at
@@ -3991,7 +4012,10 @@ module RuspCLI
     integrations_requires(m, lib, uses_db) # lib/rusp/integrations/* the app uses (cli/integrations.rb)
     admin_requires(m, lib) if uses_db
     ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
+    m << "require_relative #{File.join(root, "config/application").dump}\n" if File.exist?("config/application.rb")
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
+    # config/initializers/*.rb, in name order (Rusp.supervise children, settings)
+    ruby_files("config/initializers").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
     (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs") + ruby_files("app/mailers") + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
@@ -4401,7 +4425,7 @@ module RuspCLI
   end
 
   def self.services_used
-    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/*.rb")).sort
+    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
     # (comment lines left out: a commented-out example loads nothing)
     src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")
     used = []
@@ -5699,6 +5723,7 @@ module RuspCLI
     "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
     "openapi" => "rusp openapi > openapi.json\n\nPrints the app's OpenAPI 3.1 document (needs Rusp.openapi in config/app.rb;\nthe running app serves it at GET /openapi.json). See docs/api.md.",
     "up" => "rusp up\n\nEnds maintenance mode (removes tmp/maintenance.json).",
+    "supervisor" => "rusp supervisor\n\nPrints the supervision tree of the server running from this directory: groups\n(strategy, restart intensity, failed or running) and children (state, pid,\nuptime, restarts, last exit), from tmp/supervisor.txt (RUSP_SUPERVISOR_FILE).\n`bin/<app> supervisor` does the same on a server. Exits 2 when a group is\nfailed. See docs/fault-tolerance.md.",
     "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
@@ -5929,6 +5954,7 @@ module RuspCLI
         rusp console [ENV] [--sandbox]             IRB with the app's models (on Fluxpinel)
         rusp credentials:edit | credentials:show   encrypted secrets (config/credentials.yml.enc)
         rusp down [--secret S] | rusp up          maintenance mode (503 page, bypass secret)
+        rusp supervisor                            the running server's supervision tree (bin/<app> supervisor)
         rusp features [ :enable NAME [SCOPE] ]     feature flags
         rusp openapi                               the API's OpenAPI document (Rusp.openapi)
         rusp doctor                                check the toolchain and the app
@@ -6009,6 +6035,8 @@ module RuspCLI
       run_runner(argv[1..].to_a)
     when "down", "up"
       maintenance(argv)
+    when "supervisor"
+      run_app(["supervisor"], {}, true)
     when "openapi"
       run_app(["openapi"], {}, true)
     when "features", "features:enable", "features:disable", "features:percentage", "features:forget"

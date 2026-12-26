@@ -71,10 +71,13 @@ module Rusp
 
       /* want: the workers the controller is about to use (on-demand workers
          are forked up to it ahead of the probe that activates them). */
+      /* A handed-off upgrade request travels in one datagram; macOS caps a
+         local datagram at 2,048 bytes (net.local.dgram.maxdgram). */
+      #define RUSP_EL_WS_MAX 2000
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; uint32_t pad[5]; } rusp_el_w;
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; uint32_t pad[3]; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -128,6 +131,51 @@ module Rusp
       long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
       long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
       long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
+      /* Accept balance: publishes worker me's open connections (HTTP and
+         WebSocket) and answers 1 while they are at most the mean over the
+         workers in mask (bit j: worker j accepts) plus a slack of
+         max(4, mean/32); 0 when this worker should let the others take
+         the next connections. A worker alone in mask always may. */
+      long rusp_el_conns(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
+      /* How many more connections worker me may take before it passes the
+         mean of the workers in mask plus the slack (publishes its count);
+         64 when it is alone in mask. */
+      long rusp_el_set_listening(long b, long i, long v) {
+        __atomic_store_n(&rusp_el_wk(b, i)->listening, (int32_t)v, __ATOMIC_RELEASE); return 0;
+      }
+      /* Workers in mask other than me that are on the listener now. */
+      long rusp_el_others_listening(long b, long mask, long me) {
+        long n = 0;
+        for (long j = 0; j < 62; j++)
+          if (j != me && ((mask >> j) & 1) && __atomic_load_n(&rusp_el_wk(b, j)->listening, __ATOMIC_ACQUIRE)) n++;
+        return n;
+      }
+      long rusp_el_room(long b, long me, long mine, long mask) {
+        __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
+        long n = 0, sum = 0;
+        for (long j = 0; j < 62; j++) {
+          if (!((mask >> j) & 1)) continue;
+          n++;
+          sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
+        }
+        if (n < 2) return 64;
+        long mean = sum / n, slack = mean / 32;
+        if (slack < 4) slack = 4;
+        return mean + slack - mine;
+      }
+      long rusp_el_gate(long b, long me, long mine, long mask) {
+        __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
+        long n = 0, sum = 0;
+        for (long j = 0; j < 62; j++) {
+          if (!((mask >> j) & 1)) continue;
+          n++;
+          sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
+        }
+        if (n < 2) return 1;
+        long mean = sum / n, slack = mean / 32;
+        if (slack < 4) slack = 4;
+        return mine <= mean + slack ? 1 : 0;
+      }
       long rusp_el_work(long b, long i) { return (long)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
       long rusp_el_set_accepting(long b, long i, long v) {
         __atomic_store_n(&rusp_el_wk(b, i)->accepting, (int32_t)v, __ATOMIC_RELEASE); return 0;
@@ -145,6 +193,14 @@ module Rusp
 
       /* Passes up to n descriptors (int32 each, in fds) to worker i's inbox
          in one datagram; answers how many were sent (0: no room, try later). */
+      /* Wakes worker i: a datagram without descriptors in its inbox (it
+         looks at the board again, EventLoop#el_receive). */
+      long rusp_el_poke(long b, long i) {
+        int s = rusp_el_wk(b, i)->in_w;
+        if (s < 0) return 0;
+        char one = 'W';
+        return send(s, &one, 1, MSG_DONTWAIT) == 1 ? 1 : 0;
+      }
       long rusp_el_send_fds(long b, long i, void *fds, long n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
@@ -164,15 +220,52 @@ module Rusp
 
       /* Descriptors waiting in inbox socket s, up to max (into out, int32
          each); 0 when none. */
+      /* A WebSocket upgrade handed to worker i (EventLoop#ws_hand_off): one
+         datagram, 'W' and the bytes read from the socket so far, with the
+         socket attached. 1 sent; 0 not (no room, or more than a datagram
+         takes): the caller keeps the connection. */
+      long rusp_el_send_ws(long b, long i, long fd, const char *s, long len) {
+        int sock = rusp_el_wk(b, i)->in_w;
+        if (sock < 0 || len <= 0 || len > RUSP_EL_WS_MAX) return 0;
+        char ctl[CMSG_SPACE(sizeof(int))];
+        memset(ctl, 0, sizeof ctl);
+        char tag = 'W';
+        struct iovec iov[2] = { { &tag, 1 }, { (void *)s, (size_t)len } };
+        struct msghdr m; memset(&m, 0, sizeof m);
+        m.msg_iov = iov; m.msg_iovlen = 2;
+        m.msg_control = ctl; m.msg_controllen = sizeof ctl;
+        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+        int f = (int)fd;
+        memcpy(CMSG_DATA(c), &f, sizeof f);
+        return sendmsg(sock, &m, 0) < 0 ? 0 : 1;
+      }
+
+      /* The bytes of the last 'W' datagram rusp_el_recv_fds took (-1: the
+         last one was not a hand-off), copied into out by rusp_el_ws_take. */
+      static char rusp_el_wbytes[RUSP_EL_WS_MAX];
+      static long rusp_el_wlen = -1;
+      long rusp_el_ws_len(void) { return rusp_el_wlen; }
+      long rusp_el_ws_take(void *out) {
+        if (rusp_el_wlen > 0) memcpy(out, rusp_el_wbytes, (size_t)rusp_el_wlen);
+        return rusp_el_wlen;
+      }
+
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
-        char buf[16];
+        char buf[1 + RUSP_EL_WS_MAX];
         struct iovec iov = { buf, sizeof buf };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = &iov; m.msg_iovlen = 1;
         m.msg_control = ctl; m.msg_controllen = sizeof ctl;
-        if (recvmsg((int)s, &m, 0) < 0) return 0;
+        rusp_el_wlen = -1;
+        ssize_t got = recvmsg((int)s, &m, 0);
+        if (got < 0) return 0;
+        if (got >= 1 && buf[0] == 'W') {
+          rusp_el_wlen = (long)got - 1;
+          memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
+        }
         long n = 0;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
           if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
@@ -209,6 +302,12 @@ module Rusp
     ffi_func :rusp_el_add_http, [:long, :long, :long], :long
     ffi_func :rusp_el_load, [:long, :long], :long
     ffi_func :rusp_el_set_cpu, [:long, :long, :long], :long
+    ffi_func :rusp_el_gate, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_room, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_poke, [:long, :long], :long
+    ffi_func :rusp_el_set_listening, [:long, :long, :long], :long
+    ffi_func :rusp_el_others_listening, [:long, :long, :long], :long
+    ffi_func :rusp_el_conns, [:long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
     ffi_func :rusp_el_http, [:long, :long], :long
@@ -219,23 +318,73 @@ module Rusp
     ffi_func :rusp_el_fresh, [:long, :long, :long], :long
     ffi_func :rusp_el_send_fds, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_recv_fds, [:long, :ptr, :long], :long
+    ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long
+    ffi_func :rusp_el_ws_len, [], :long
+    ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_cpu_us, [], :long
   end
 
   $rusp_el_base = 0 # the board (0: elastic workers off)
   $rusp_el_workers = 0
   $rusp_el_pinned = false # RUSP_ELASTIC_ACTIVE: the controller leaves K alone
+  $rusp_el_static = false # RUSP_ELASTIC=0: every worker accepts, nothing moves; the board balances accepts
 
   module Elastic
     SATURATED = 850 # permille of a core: a loop with no headroom left
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
+    # HTTP connections per worker before the next one accepts
+    # (RUSP_WORKER_HTTP). Idle keep-alive connections cost every worker the
+    # same, but piled onto the few active ones (50,000 opened while the
+    # server was idle all landed on worker 0) they had to be passed to the
+    # others by the tens of thousands once the load came, SCM_RIGHTS
+    # datagrams and kevent registrations by the thousand per tick; past
+    # this many, connections spread as they arrive instead.
+    HTTP_FULL = (ENV["RUSP_WORKER_HTTP"] || "2048").to_i
+    # Connections one worker passes per tick when evening out (a large
+    # imbalance is worked off over a few ticks, not in one burst).
+    MOVE_MAX = 256
+    # Open connections per active worker past which more workers accept:
+    # a few busy loops are cheaper than many idle ones, but thousands of
+    # connections keep every loop busy, and they stay where they were
+    # accepted (10,000 opened while one worker was active filled workers
+    # 0-4 up to HTTP_FULL and left the rest empty).
+    SPREAD_AT = (ENV["RUSP_WORKER_SPREAD"] || "512").to_i
+
+    # WebSockets spread over the first this-many workers, a new socket to
+    # each in turn at its upgrade (EventLoop#ws_target); they stay forked
+    # while any socket is open (RUSP_WS_WORKERS; 1 = all on the worker
+    # that accepted them, as before).
+    #: () -> Integer
+    def self.ws_workers
+      k = (ENV["RUSP_WS_WORKERS"] || "4").to_i
+      n = $rusp_el_workers
+      k = n if k > n
+      k < 1 ? 1 : k
+    end
+
+    # Does any worker hold a WebSocket?
+    #: (Integer) -> bool
+    def self.ws_open?(base)
+      j = 0
+      while j < $rusp_el_workers
+        return true if ElasticNative.rusp_el_ws(base, j) > 0
+        j += 1
+      end
+      false
+    end
 
     #: (Integer) -> void
     def self.setup(workers)
-      return if workers <= 1 || ENV["RUSP_ELASTIC"] == "0"
+      return if workers <= 1
       # RUSP_ELASTIC_ACTIVE=n pins the number of active workers.
       pinned = (ENV["RUSP_ELASTIC_ACTIVE"] || "0").to_i
+      # RUSP_ELASTIC=0: every worker active (no controller) and no
+      # connection hand-off; the board is still there so that accepts
+      # stay even (Elastic gate).
+      static = ENV["RUSP_ELASTIC"] == "0"
+      pinned = workers if static
+      $rusp_el_static = static
       base = ElasticNative.rusp_el_create(workers, pinned > 0 ? pinned : 1)
       return if base == 0
       $rusp_el_base = base
@@ -293,12 +442,23 @@ module Rusp
     def self.acceptors(base)
       k = ElasticNative.rusp_el_active(base)
       n = $rusp_el_workers
+      if k < n
+        total = 0
+        j = 0
+        while j < n
+          total += ElasticNative.rusp_el_conns(base, j)
+          j += 1
+        end
+        want = (total + SPREAD_AT - 1) / SPREAD_AT
+        k = want > n ? n : want if want > k
+      end
       hub = $rusp_hub_base
       list = [0]
       list.pop
       j = 0
       while j < n && list.size < k
-        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL
+        if Elastic.available?(base, j) && ElasticNative.rusp_el_ws(base, j) < WS_FULL &&
+           ElasticNative.rusp_el_http(base, j) < HTTP_FULL
           list << j
         end
         j += 1
