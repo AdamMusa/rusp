@@ -206,7 +206,7 @@ jobs:
         with:
           # the rubygems.org account that owns the gems: a pending trusted
           # publisher (a gem pushed for the first time) needs it named
-          owner: "151514"
+          owner: "151514" # AdamMusa: rubygems.org takes the account's immutable ID here, not the username
       - name: Publish the GitHub release (the gems' toolchain.json downloads from it)
         env:
           GH_TOKEN: ${{ github.token }}
