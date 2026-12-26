@@ -501,14 +501,38 @@ class LspTest < Minitest::Test
     assert cpu < 50.0, line
   end
 
-  # Every example app: no errors (the ones that build have no mistakes to find).
+  # Every example app, and a new app with what the generators write: no
+  # errors (apps that build have no mistakes to find).
   def test_l_no_false_positives_on_the_examples
-    Dir.glob(File.join(ROOT, "examples/*")).sort.each do |dir|
+    gen = File.join(WORK, "gen")
+    FileUtils.mkdir_p(gen)
+    env = { "RUSP_SKIP_SPINEL_CHECK" => "1" }
+    Open3.capture2e(env, RUSP, "new", "shop", chdir: gen)
+    shop = File.join(gen, "shop")
+    [%w[generate scaffold Product name:string price:integer available:boolean], %w[generate scaffold Order product:references quantity:integer],
+     %w[generate authentication], %w[generate api Widget name:string], %w[generate mailer Orders confirmation], %w[generate admin],
+     %w[generate component Badge label tone], %w[generate live Clock]].each { |a| Open3.capture2e(env, RUSP, *a, chdir: shop) }
+    dirs = Dir.glob(File.join(ROOT, "examples/*")).sort + [shop]
+    dirs.each do |dir|
       next unless File.exist?(File.join(dir, "config/routes.rb")) || File.exist?(File.join(dir, "app.rb"))
       out, = Open3.capture2e(*LSP, "--check", dir)
       errors = out.lines.select { |l| l.include?(": error: ") }
       assert_empty errors, "#{File.basename(dir)}:\n#{out}"
     end
+  end
+
+  # A workspace that holds apps (a repository with several, like Rusp's
+  # own): the first file opened from an app makes that app the root.
+  def test_n_a_folder_of_apps
+    c = LspClient.new(WORK, { "RUSP_LSP_SPINEL" => "0" })
+    c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{WORK}", "capabilities" => {} }, timeout: 120)
+    c.notify("initialized", {})
+    assert_equal 0, c.request("rusp/status", {})["result"]["models"]
+    c.notify("textDocument/didOpen", { "textDocument" => { "uri" => uri("app/models/post.rb"), "languageId" => "ruby", "version" => 1, "text" => POST_MODEL_BAD } })
+    list = c.wait_diagnostics(uri("app/models/post.rb")) { |d| d.size >= 2 }
+    assert find_diag(list, "rusp/missing-model", "Writer")
+    assert_equal APP, c.request("rusp/status", {})["result"]["root"]
+    c.close
   end
 
   # Spinel's whole-program analysis on save: a method String doesn't have,

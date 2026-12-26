@@ -55,6 +55,7 @@ module RuspLsp
       @seen_generation = 0
       @last_check_ms = 0.0
       @log_path = ENV["RUSP_LSP_LOG"].to_s
+      @is_app = false
     end
 
     # ---- the loop ---------------------------------------------------------------
@@ -248,6 +249,7 @@ module RuspLsp
     #: (String) -> void
     def set_root(path)
       r = Server.app_root(path)
+      @is_app = !r.empty?
       r = path if r.empty?
       return if r == @root
       @analysis.cancel
@@ -268,6 +270,11 @@ module RuspLsp
 
     #: () -> void
     def load
+      unless @is_app
+        # (a folder of several apps, or none: the first file opened from an app picks it)
+        log("no Rusp app at #{@root} (no config/routes.rb or app.rb)")
+        return
+      end
       t0 = @analysis.now
       @index.load_all
       @uris.each_key { |rel| @index.changed(rel) }
@@ -288,12 +295,12 @@ module RuspLsp
     #: (String) -> bool
     def in_app?(uri)
       p = Text.uri_to_path(uri)
-      !@root.empty? && p.start_with?(@root + "/")
+      @is_app && p.start_with?(@root + "/")
     end
 
     #: (String, String) -> void
     def opened(uri, text)
-      unless in_app?(uri)
+      unless in_app?(uri) && @is_app
         r = Server.app_root(Text.uri_to_path(uri))
         set_root(r) unless r.empty?
       end
