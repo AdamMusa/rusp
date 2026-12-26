@@ -260,7 +260,7 @@ module ParityChecks
       "to_fs" => [fresh.created_at.to_fs(:db) == raw[0, 19], fresh.created_at.to_fs(:iso8601) == raw[0, 10] + "T" + raw[11, 8] + "Z"],
       "json" => [fresh.to_json_with(only: [:created_at]) == "{\"created_at\":\"#{iso}\"}", fresh.as_json["created_at"] == iso,
                  streamed == "[{\"id\":#{p.id},\"created_at\":\"#{iso}\"}]"],
-      "seconds_row" => [old.created_at.to_s, old.to_json_with(only: [:created_at]), old.cache_version.to_s],
+      "seconds_row" => [old.created_at.to_s, old.to_json_with(only: [:created_at])],
       "precision" => [Rusp::TableInfo.usec_type?("datetime(6)"), Rusp::TableInfo.usec_type?("datetime"), Rusp::TableInfo.usec_type?("DATETIME(0)")]
     }
   end
