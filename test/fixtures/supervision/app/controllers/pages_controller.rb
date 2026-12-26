@@ -35,10 +35,20 @@ class PagesController < ApplicationController
     render plain: "unreachable"
   end
 
-  # Blocks the worker's loop (a stuck request).
+  # Blocks the worker's loop (a stuck request) in a loop that spins.
   def stall
-    sleep params[:ms].to_s.to_i / 1000.0
-    render plain: "late"
+    t0 = Rusp::Native.rusp_now_ms
+    ms = params[:ms].to_s.to_i
+    n = 0
+    while Rusp::Native.rusp_now_ms - t0 < ms
+      n += 1
+    end
+    render plain: n.to_s
+  end
+
+  # A request that is CPU-heavy but legitimate: a password hash.
+  def pwhash
+    render plain: Rusp::BCrypt.create("correct horse battery staple", cost: params[:cost].to_s.to_i)
   end
 
   # A request that fails (500).

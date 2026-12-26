@@ -4,6 +4,7 @@ Rusp.routes do
   get "/crash", to: "pages#crash"
   get "/crash_loop", to: "pages#crash_loop"
   get "/stall", to: "pages#stall"
+  get "/hash", to: "pages#pwhash"
   get "/boom", to: "pages#boom"
   get "/hog", to: "pages#hog"
   get "/rooms/start", to: "pages#room_start"

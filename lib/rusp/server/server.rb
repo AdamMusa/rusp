@@ -3583,7 +3583,7 @@ module Rusp
       end
       abnormal = failed || why == Supervision::STOP_HEARTBEAT || why == Supervision::STOP_STALL
       if why == Supervision::STOP_STALL
-        s.exit_reason = Supervision.msg(10, s.exit_reason, "", "", @stall_ms / 1000, 0, 0)
+        s.exit_reason = Supervision.msg(10, s.exit_reason, "", "", @stall_ms, 0, 0)
       end
       s.exit_reason = Supervision.msg(11, s.exit_reason, "", "", s.heartbeat_ms / 1000, 0, 0) if why == Supervision::STOP_HEARTBEAT
       if s.restart == Supervision::TEMPORARY || (s.restart == Supervision::TRANSIENT && !abnormal)
@@ -3731,12 +3731,27 @@ module Rusp
         end
         if s.ctype == Supervision::WORKER && @stall_ms > 0 && s.stop_reason == Supervision::STOP_NONE && !@shutdown
           beat = SupervisionNative.rusp_sv_wbeat_at($rusp_sv_base, s.idx)
-          if beat > 0 && now - beat > @stall_ms # (none yet: still starting, the database setup of worker 0)
-            Logging.write(Logging::WARN, Supervision.msg(21, s.log_name, "", "", s.os_pid, (now - beat) / 1000, @stall_ms))
-            s.stop_reason = Supervision::STOP_STALL
-            s.exit_reason = Supervision.msg(22, "", "", "", (now - beat) / 1000, 0, 0)
-            kill9(s.os_pid)
-            next
+          # Stuck, not starved: once a worker misses its heartbeat (no loop
+          # pass for 200 ms) its CPU time is noted, and it is killed only
+          # when it has run RUSP_WORKER_STALL_MS on a CPU since without a
+          # pass -- a loop that spins. One that waits for a CPU (a loaded
+          # machine: a password hash that takes a second of CPU may take
+          # far longer than that on the clock), is stopped, or sits in a
+          # blocking call is left alone.
+          # (no heartbeat yet: still starting, the database setup of worker 0)
+          if beat > 0 && now - beat > 200
+            cpu = SupervisionNative.rusp_sv_cpu_ms(s.os_pid)
+            if s.stall_mark == 0 || s.stall_beat != beat
+              s.stall_mark = now
+              s.stall_beat = beat
+              s.stall_cpu = cpu
+            elsif cpu >= 0 && s.stall_cpu >= 0 && cpu - s.stall_cpu >= @stall_ms
+              Logging.write(Logging::WARN, Supervision.msg(21, s.log_name, "", "", s.os_pid, cpu - s.stall_cpu, @stall_ms))
+              s.stop_reason = Supervision::STOP_STALL
+              s.exit_reason = Supervision.msg(22, "", "", "", (now - beat) / 1000, 0, 0)
+              kill9(s.os_pid)
+              next
+            end
           end
         end
         if s.kill_at > 0 && now >= s.kill_at

@@ -291,6 +291,39 @@ module Rusp
         return sigaction(SIGCHLD, &sa, NULL) == 0 ? 1 : 0;
       }
 
+      /* A process's CPU time (user + system) in ms; -1 if unknown. The
+         stall check reads it to tell a loop that spins from one that is
+         starved of CPU. */
+      #if defined(__APPLE__)
+      #include <libproc.h>
+      #include <mach/mach_time.h>
+      #endif
+      long rusp_sv_cpu_ms(long pid) {
+      #if defined(__APPLE__)
+        struct rusage_info_v2 ri;
+        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V2, (rusage_info_t *)&ri) != 0) return -1;
+        static mach_timebase_info_data_t tb;
+        if (tb.denom == 0) mach_timebase_info(&tb);
+        uint64_t t = ri.ri_user_time + ri.ri_system_time; /* mach time units */
+        return (long)(t * tb.numer / tb.denom / 1000000ULL);
+      #else
+        char path[64], buf[1024];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        FILE *f = fopen(path, "r");
+        if (!f) return -1;
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char *p = strrchr(buf, ')'); /* after the command name */
+        if (!p) return -1;
+        unsigned long ut = 0, st = 0;
+        /* state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime */
+        if (sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) != 2) return -1;
+        long hz = sysconf(_SC_CLK_TCK);
+        return hz > 0 ? (long)((ut + st) * 1000 / (unsigned long)hz) : -1;
+      #endif
+      }
+
       long rusp_sv_wbeat_at(long base, long slot) {
         return base && slot >= 0 && slot < SV_WORKERS ? (long)((sv_board *)(intptr_t)base)->wbeats[slot] : 0;
       }
@@ -758,7 +791,7 @@ module Rusp
           case 7: snprintf(sv_msg, sizeof sv_msg, "cannot listen on %s:%ld", a, x); break;
           case 8: snprintf(sv_msg, sizeof sv_msg, "%s; not starting", a); break;
           case 9: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stopped (%s)", a, x, b); break;
-          case 10: snprintf(sv_msg, sizeof sv_msg, "stalled: no loop pass for %lds or more, killed (%s)", x, a); break;
+          case 10: snprintf(sv_msg, sizeof sv_msg, "stalled: %ld ms of CPU without a loop pass, killed (%s)", x, a); break;
           case 11: snprintf(sv_msg, sizeof sv_msg, "no heartbeat for %lds, %s", x, a); break;
           case 12: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) exited (%s); not restarted (%s)", a, x, b, c); break;
           case 13: snprintf(sv_msg, sizeof sv_msg, "pid %ld: %s", x, a); break;
@@ -769,7 +802,7 @@ module Rusp
           case 18: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s FAILED: %s. Its stopped children stay down for %lds, then the group is retried; the health check answers 503 meanwhile", a, b, x); break;
           case 19: snprintf(sv_msg, sizeof sv_msg, "supervision: group %s: cool-down over; restarting %ld held child(ren)", a, x); break;
           case 20: snprintf(sv_msg, sizeof sv_msg, "%s replaced in %ld ms (exit to accepting)", a, x); break;
-          case 21: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stalled: no loop pass for %lds (RUSP_WORKER_STALL_MS=%ld); killed, a fresh worker replaces it", a, x, y, z); break;
+          case 21: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) stalled: %ld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%ld); killed, a fresh worker replaces it", a, x, y, z); break;
           case 22: snprintf(sv_msg, sizeof sv_msg, "stalled %lds", x); break;
           case 23: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld) did not stop within %ldms; killed", a, x, y); break;
           case 24: snprintf(sv_msg, sizeof sv_msg, "%s (pid %ld): no heartbeat for %lds (timeout %lds); restarting it", a, x, y, z); break;
@@ -798,6 +831,7 @@ module Rusp
     ffi_func :rusp_sv_beats_max, [], :long
     ffi_func :rusp_sv_wbeat, [:long, :long, :long], :long
     ffi_func :rusp_sv_wbeat_at, [:long, :long], :long
+    ffi_func :rusp_sv_cpu_ms, [:long], :long
     ffi_func :rusp_sv_sigchld, [:long], :long
     ffi_func :rusp_sv_req_submit, [:long, :long, :str, :str, :str, :long], :long
     ffi_func :rusp_sv_req_state, [:long, :long], :long
@@ -870,6 +904,9 @@ module Rusp
     attr_accessor :owner_group #: String
     attr_accessor :exited_ms #: Integer
     attr_accessor :event_slot #: Integer
+    attr_accessor :stall_mark #: Integer
+    attr_accessor :stall_beat #: Integer
+    attr_accessor :stall_cpu #: Integer
 
     #: (String, Integer, Integer) -> void
     def initialize(id, kind, idx)
@@ -902,6 +939,9 @@ module Rusp
       @owner_group = ""
       @exited_ms = 0
       @event_slot = -1 # (its last replacement event, until its successor accepts)
+      @stall_mark = 0 # (a stalled worker: when its CPU time was noted, at which heartbeat, how much)
+      @stall_beat = 0
+      @stall_cpu = 0
     end
 
     # How the logs name it ("worker 3", "job runner", the app child's name).
