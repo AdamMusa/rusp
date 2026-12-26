@@ -461,6 +461,7 @@ templates, routes, columns and locale keys exist.
 | `rusp/unset-ivar` | warning | in a view, an instance variable that no action rendering it sets: the action named like the view, and actions that `render` it, with their `before_action`s and the methods they call (partials and layouts aren't checked) |
 | `rusp/unknown-helper` | error | in a template, a call (`name(...)` or `name arg`) that no helper, controller method, route, Rusp helper or local variable is named |
 | `spinel` | error / warning | Spinel's whole-program analysis, on save: undefined methods and constants, type errors, constructs it refuses, syntax errors, at the name in the file and line they come from (templates too) |
+| `spinel/widened` | hint | a parameter or return Spinel widened to untyped (the boxed, slower path): shown faintly, not as a mistake |
 | `rusp/build` | error | what `rusp build` itself stops on (an unclosed `<%`, a bad route) |
 | `rusp check/...` | error / warning | from `rusp check --json`, when this rusp has it: gems Spinel can't compile (on their Gemfile line), config files |
 | lint rules | as the rule | from `rusp lint --json` on the saved file, when the app's Gemfile has the `rusp_linter` gem: every rule of `rusp lint` (listed with the gem), not repeated here |

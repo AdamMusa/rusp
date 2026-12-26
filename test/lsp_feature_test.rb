@@ -548,15 +548,22 @@ class LspTest < Minitest::Test
     c.request("initialize", { "processId" => Process.pid, "rootUri" => "file://#{dir}", "capabilities" => {} }, timeout: 120)
     c.notify("initialized", {})
     u = "file://#{path}"
-    list = c.wait_diagnostics(u, timeout: 1800) { |d| d.any? { |x| x["source"] == "spinel" } }
-    d = list.find { |x| x["source"] == "spinel" }
+    list = c.wait_diagnostics(u, timeout: 1800) { |d| d.any? { |x| x["source"] == "spinel" && x["severity"] == 1 } }
+    d = list.find { |x| x["source"] == "spinel" && x["severity"] == 1 }
     assert_match "lenght", d["message"]
     l = File.read(path).lines.index { |x| x.include?("lenght") }
     col = File.read(path).lines[l].index("lenght")
     assert_equal [l, col, l, col + 6], range_of(d)
     File.write(path, File.read(path).sub(".lenght", ".length"))
     c.notify("textDocument/didSave", { "textDocument" => { "uri" => u } })
-    c.wait_diagnostics(u, timeout: 1800) { |x| x.none? { |y| y["source"] == "spinel" } }
+    c.wait_diagnostics(u, timeout: 1800) { |x| x.none? { |y| y["source"] == "spinel" && y["severity"] == 1 } }
+    # hover: Spinel's inferred type of the instance variable
+    text = File.read(path)
+    l = text.lines.index { |x| x.include?("@size") }
+    h = c.request("textDocument/hover", { "textDocument" => { "uri" => u }, "position" => { "line" => l, "character" => text.lines[l].index("@size") + 2 } })["result"]
+    assert h, "no hover after the analysis"
+    assert_match "Integer", h["contents"]["value"]
+    assert_match "Spinel", h["contents"]["value"]
     c.close
   end
 end

@@ -411,7 +411,13 @@ module RuspLsp
         file = h["file"].to_s
         if section == "diagnostics"
           sev = h["severity"].to_s == "error" ? Diag::ERROR : Diag::WARNING
-          add_mapped(index, file, h["line"].to_i, h["col"].to_i, (h["end_line"] || h["line"]).to_i, (h["end_col"] || 0).to_i, sev, h["message"].to_s, "spinel")
+          code = "spinel"
+          unless h["slot"].nil?
+            # a slot that widened to untyped: a performance hint, not a mistake
+            sev = Diag::HINT
+            code = "spinel/widened"
+          end
+          add_mapped(index, file, h["line"].to_i, h["col"].to_i, (h["end_line"] || h["line"]).to_i, (h["end_col"] || 0).to_i, sev, h["message"].to_s, code)
           next
         end
         rel = app_file(file)

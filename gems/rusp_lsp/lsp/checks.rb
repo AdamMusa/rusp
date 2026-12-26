@@ -17,6 +17,7 @@ module RuspLsp
 
     ERROR = 1
     WARNING = 2
+    HINT = 4
 
     #: (Integer, Integer, Integer, Integer, Integer, String, String) -> void
     def initialize(line, col, end_line, end_col, severity, message, code)
