@@ -252,7 +252,7 @@ class FrameworkRulesTest < Minitest::Test
   CLASS_LEVEL = "a class method (a finder or a DSL declaration read by `rusp build`) called on its own " \
                 "constant, which Spinel types"
   QUERY_NAME_ALLOWED = {
-    SAME_KIND => %w[cable/cable.rb:size controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
+    SAME_KIND => %w[controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
                     crypto/rsa.rb:size integrations/azure/service.rb:exists? integrations/gcs/service.rb:exists?
                     integrations/s3/service.rb:exists? integrations/redis/redis.rb:exists? mailer/mailer.rb:empty?
                     mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?

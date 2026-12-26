@@ -47,6 +47,7 @@
 require_relative "../crypto/digest"
 require_relative "../crypto/base64"
 require_relative "../security/origin"
+require_relative "sockets"
 
 module Rusp
   WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -93,6 +94,10 @@ module Rusp
     attr_reader :prefix  #: String
     attr_accessor :refs  #: Integer
     attr_accessor :channel #: String
+    attr_accessor :cid   #: Integer
+    # The channel object every subscription with this identifier shares
+    # when its class holds no state of its own (Channel#rusp_stateless?).
+    attr_accessor :shared #: Rusp::Channel?
     # @rbs @confirm: String
 
     #: (String) -> void
@@ -106,6 +111,8 @@ module Rusp
       @prefix = ("{\"identifier\":" + q + ",\"message\":").b
       @refs = 0
       @channel = "" # the identifier's "channel", once a subscription parsed it
+      @cid = 0 # its id on the C side (Rusp::WsNative), set by EventLoop#cable_ident
+      @shared = nil
       @confirm = "".b.freeze
     end
 
@@ -129,106 +136,15 @@ module Rusp
     end
   end
 
-  # A stream's subscribers on one event loop.
-  # Parallel lists: the channels (to find one when it leaves) and, for the
-  # delivery loop, each one's socket and identifier -- plain objects of
-  # one class each, so fanning out makes no dynamic dispatch.
-  class CableStream
-    attr_reader :name   #: String
-    attr_reader :subs
-
-    #: (String) -> void
-    def initialize(name)
-      @name = name
-      @subs = [Channel.new]
-      @subs.pop
-      @socks = [Connection.new(-1, 0)]
-      @socks.pop
-      @idents = [CableIdent.new("")]
-      @idents.pop
-    end
-
-    #: () -> Integer
-    def size
-      @socks.size
-    end
-
-    #: (Integer) -> Rusp::Connection
-    def sock_at(i)
-      @socks[i]
-    end
-
-    #: (Integer) -> Rusp::CableIdent
-    def ident_at(i)
-      @idents[i]
-    end
-
-    # A channel's first stream is about to be this one (Channel#stream_from
-    # assigns it after this returns): it remembers its slot, so leaving
-    # is O(1) instead of a search and three shifts of the whole list (with
-    # 60,000 subscribers on one stream, everyone disconnecting at once took
-    # seconds of CPU).
-    #: (Rusp::Channel) -> void
-    def add(ch)
-      ch.rusp_pos = @subs.size if ch.rusp_first_stream.nil?
-      @subs << ch
-      @socks << ch.connection.rusp_sock
-      @idents << ch.rusp_ident
-    end
-
-    # Swap-remove: the last subscriber takes the slot (delivery order
-    # between sockets carries no meaning).
-    #: (Rusp::Channel) -> void
-    def remove(ch)
-      subs = @subs
-      i = -1
-      if ch.rusp_first_stream.equal?(self)
-        pos = ch.rusp_pos
-        i = pos if pos >= 0 && pos < subs.size && subs[pos].equal?(ch)
-      end
-      if i < 0
-        j = subs.index(ch) # a channel's second and later streams (rare)
-        return if j.nil?
-        i = j
-      end
-      last = subs.size - 1
-      if i != last
-        m = subs[last]
-        subs[i] = m
-        @socks[i] = @socks[last]
-        @idents[i] = @idents[last]
-        m.rusp_pos = i if m.rusp_first_stream.equal?(self)
-      end
-      subs.pop
-      @socks.pop
-      @idents.pop
-    end
-
-    #: () -> Hash[String, Rusp::CableStream]
-    def self.table
-      t = { "" => CableStream.new("") }
-      t.delete("")
-      t
-    end
-  end
-
-  # What a CableConnection holds only some of the time: more than one
-  # subscription, identifiers, a fragmented message, cookies and session.
-  # Allocated on first use, so an idle socket with one subscription does
-  # not carry six empty fields.
+  # What a CableConnection holds only some of the time: identifiers,
+  # cookies and session. Allocated on first use.
   class CableConnectionExtra
-    attr_accessor :more_subs #: Array[Rusp::Channel]?
     attr_accessor :identifiers #: Hash[String, untyped]?
-    attr_accessor :frag #: String?
-    attr_accessor :frag_op #: Integer
     attr_accessor :cookies #: Rusp::Cookies?
     attr_accessor :session #: Rusp::Session?
 
     def initialize
-      @more_subs = nil
       @identifiers = nil
-      @frag = nil
-      @frag_op = 0
       @cookies = nil
       @session = nil
     end
@@ -237,32 +153,31 @@ module Rusp
     # that name elsewhere could bind to it.)
     #: () -> bool
     def rusp_unused?
-      @more_subs.nil? && @identifiers.nil? && @frag.nil? && @cookies.nil? && @session.nil?
+      @identifiers.nil? && @cookies.nil? && @session.nil?
     end
   end
 
-  # One WebSocket client: its subscriptions and identifiers. Kept small:
-  # the upgrade request is dropped once `connect` returns (a compact copy
-  # of its target and headers rebuilds one if a channel asks), the first
-  # subscription is held directly, and everything else lives in a
-  # CableConnectionExtra allocated only when first used.
+  # One WebSocket client, as an app sees it. The socket itself -- its
+  # buffers, subscriptions and streams -- lives on the C side
+  # (Rusp::WsNative), found by descriptor; this object holds what the
+  # app's connection code set (identifiers) and a compact copy of the
+  # upgrade request's target and headers, from which a request is rebuilt
+  # if a channel asks.
   class CableConnection
-    # @rbs @sock: Rusp::Connection?
+    # @rbs @fd: Integer
     # @rbs @loop: Rusp::EventLoop?
     # @rbs @request: Rusp::Request?
     # @rbs @head: String?
-    # @rbs @sub: Rusp::Channel?
     # @rbs @x: Rusp::CableConnectionExtra?
     # @rbs @closed: bool
 
     # Every field is set here, in one order (words first, the flag last),
     # so the object is a plain struct (no per-field bookkeeping).
     def initialize
-      @sock = nil
+      @fd = -1
       @loop = nil
       @request = nil
       @head = nil
-      @sub = nil
       @x = nil
       @closed = false
     end
@@ -277,11 +192,45 @@ module Rusp
       x
     end
 
-    #: (Rusp::Connection, Rusp::Request, Rusp::EventLoop) -> void
-    def rusp_setup(sock, request, loop)
-      @sock = sock
+    #: (Integer, Rusp::Request, Rusp::EventLoop) -> void
+    def rusp_setup(fd, request, loop)
+      @fd = fd
       @loop = loop
       @request = request
+      @head = nil
+      @closed = false
+    end
+
+    # This object now stands for socket fd, whose kept request head is
+    # `head` (a connection that holds nothing of its own serves every such
+    # socket of a loop: EventLoop#ws_conn).
+    #: (Integer, String, Rusp::EventLoop) -> void
+    def rusp_bind(fd, head, loop)
+      @fd = fd
+      @loop = loop
+      @request = nil
+      @head = head
+      @closed = false
+    end
+
+    #: () -> String?
+    def rusp_head
+      @head
+    end
+
+    # Its class gives its objects no state of their own (`rusp build`
+    # generates `true` for an app's connection class whose source writes
+    # no instance variable); with no identifiers set either, one object
+    # serves every socket. The plain CableConnection is such a class.
+    #: () -> bool
+    def rusp_stateless?
+      instance_of?(CableConnection)
+    end
+
+    # Nothing set by `connect` (identifiers, cookies, session).
+    #: () -> bool
+    def rusp_pristine?
+      @x.nil?
     end
 
     # After `connect`: keep the request target and the headers a channel
@@ -310,15 +259,9 @@ module Rusp
       h
     end
 
+    #: () -> Integer
     def fd
-      rusp_sock.fd
-    end
-
-    #: () -> Rusp::Connection
-    def rusp_sock
-      s = @sock
-      raise Error, "connection not set up" if s.nil?
-      s
+      @fd
     end
 
     #: () -> Rusp::EventLoop
@@ -348,106 +291,8 @@ module Rusp
       target = head[0, nl].to_s
       raw = head.byteslice(nl + 1, head.bytesize - nl - 1).to_s
       r = Request.new("GET", target, "HTTP/1.1", raw, 0, raw.bytesize, "", false)
-      r.fd = rusp_sock.fd
+      r.fd = @fd
       r
-    end
-
-    # Subscriptions: the first held directly, more (rare) in an Array.
-    #: () -> Rusp::Channel?
-    def rusp_first_sub
-      @sub
-    end
-
-    #: () -> Array[Rusp::Channel]?
-    def rusp_more_subs
-      x = @x
-      x.nil? ? nil : x.more_subs
-    end
-
-    #: (Rusp::Channel) -> void
-    def rusp_add_sub(ch)
-      if @sub.nil?
-        @sub = ch
-        return
-      end
-      x = rusp_extra
-      more = x.more_subs
-      if more.nil?
-        x.more_subs = [ch]
-      else
-        more << ch
-      end
-    end
-
-    #: (Rusp::Channel) -> void
-    def rusp_remove_sub(ch)
-      more = rusp_more_subs
-      if @sub.equal?(ch)
-        @sub = more.nil? || more.empty? ? nil : more.shift
-      elsif more
-        more.delete(ch)
-      end
-      rusp_extra.more_subs = nil if more && more.empty?
-    end
-
-    # Every subscription, emptied out (the socket closed).
-    #: () -> Array[Rusp::Channel]
-    def rusp_take_subs
-      first = @sub
-      list = [first]
-      list.pop
-      list << first if first
-      more = rusp_more_subs
-      more.each { |ch| list << ch } if more
-      @sub = nil
-      rusp_extra.more_subs = nil if more
-      list
-    end
-
-    # The subscription for an identifier name, or nil.
-    #: (String) -> Rusp::Channel?
-    def rusp_sub(name)
-      first = @sub
-      return nil if first.nil?
-      return first if first.identifier == name
-      more = rusp_more_subs
-      return nil if more.nil?
-      i = 0
-      while i < more.size
-        ch = more[i]
-        return ch if ch.identifier == name
-        i += 1
-      end
-      nil
-    end
-
-    #: () -> Integer
-    def rusp_sub_count
-      return 0 if @sub.nil?
-      more = rusp_more_subs
-      more.nil? ? 1 : 1 + more.size
-    end
-
-    #: () -> String?
-    def frag
-      x = @x
-      x.nil? ? nil : x.frag
-    end
-
-    #: (String?) -> void
-    def frag=(v)
-      rusp_extra.frag = v
-    end
-
-    #: () -> Integer
-    def frag_op
-      x = @x
-      x.nil? ? 0 : x.frag_op
-    end
-
-    #: (Integer) -> void
-    def frag_op=(v)
-      rusp_extra.frag_op = v
     end
 
     # Override in ApplicationConnection: authenticate, then set identifiers
@@ -508,36 +353,16 @@ module Rusp
     # @rbs @ident: Rusp::CableIdent?
     # @rbs @params: Rusp::Params?
     # @rbs @rejected: bool
-    # @rbs @stream: Rusp::CableStream?
-    # @rbs @more_streams: Array[Rusp::CableStream]?
-    # @rbs @rusp_pos: Integer
     # @rbs @rusp_presence_refs: Array[String]?
 
-    # Every field is set here, in one order: a plain struct.
+    # Every field is set here, in one order: a plain struct. (Its streams
+    # are kept on the C side, by socket and identifier: Rusp::WsNative.)
     def initialize
       @connection = nil
       @ident = nil
       @params = nil
       @rejected = false
-      @stream = nil
-      @more_streams = nil
-      @rusp_pos = -1 # slot in the first stream's subscriber list (CableStream#remove)
       @rusp_presence_refs = nil # Rusp::Presence entries of this subscription
-    end
-
-    #: () -> Rusp::CableStream?
-    def rusp_first_stream
-      @stream
-    end
-
-    #: () -> Integer
-    def rusp_pos
-      @rusp_pos
-    end
-
-    #: (Integer) -> void
-    def rusp_pos=(i)
-      @rusp_pos = i
     end
 
     #: () -> Rusp::CableConnection
@@ -586,6 +411,30 @@ module Rusp
     def subscribed;   end
     def unsubscribed; end
 
+    # Its class gives its objects no state of their own: no instance
+    # variable written by its code (`rusp build` generates `true` for such
+    # an app channel class). One object then serves every subscription
+    # with the same identifier on a loop, re-pointed at the socket before
+    # each callback, and an idle subscription is no Ruby object at all.
+    #: () -> bool
+    def rusp_stateless?
+      false
+    end
+
+    # State a shared object took for one subscription (presence entries):
+    # it becomes that subscription's own (EventLoop#cable_settle).
+    #: () -> bool
+    def rusp_held?
+      r = @rusp_presence_refs
+      !r.nil? && !r.empty?
+    end
+
+    # A shared object, before it runs for a subscription.
+    def rusp_reset
+      @rejected = false
+      @rusp_presence_refs = nil
+    end
+
     def reject
       @rejected = true
     end
@@ -595,37 +444,11 @@ module Rusp
 
     #: () -> Array[String]
     def streams
-      list = [""]
-      list.pop
-      s = @stream
-      list << s.name if s
-      more = @more_streams
-      more.each { |x| list << x.name } if more
-      list
+      connection.rusp_loop.cable_streams_of(self)
     end
 
-    # The first stream is held directly; more (rare) in an Array.
     def stream_from(stream)
-      s = stream.to_s
-      first = @stream
-      if first.nil?
-        @stream = connection.rusp_loop.cable_subscribe(s, self)
-        return
-      end
-      return if first.name == s
-      more = @more_streams
-      if more.nil?
-        more = [first]
-        more.pop
-        @more_streams = more
-      else
-        i = 0
-        while i < more.size
-          return if more[i].name == s
-          i += 1
-        end
-      end
-      more << connection.rusp_loop.cable_subscribe(s, self)
+      connection.rusp_loop.cable_stream_from(self, stream.to_s)
     end
 
     # stream_for @room -> "Room:5"
@@ -634,13 +457,7 @@ module Rusp
     end
 
     def stop_all_streams
-      l = connection.rusp_loop
-      s = @stream
-      l.cable_unsubscribe(s, self) if s
-      @stream = nil
-      more = @more_streams
-      more.each { |x| l.cable_unsubscribe(x, self) } if more
-      @more_streams = nil
+      connection.rusp_loop.cable_stop_streams(self)
     end
 
     # Sends to this subscriber only (a String is sent as JSON text).
@@ -648,7 +465,7 @@ module Rusp
       c = connection
       l = c.rusp_loop
       if data.is_a?(String)
-        l.cable_send(c, rusp_ident, data.ascii_only? ? data : data.b)
+        l.cable_send(c, rusp_ident, data)
         return
       end
       # Serialized into the loop's scratch buffer, which cable_send copies
