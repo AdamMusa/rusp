@@ -95,6 +95,51 @@ Humans who know the machine is quiet can bypass it with
 other work (compiles, browsers) from running, so check the machine is
 quiet before a run whose numbers you intend to publish.
 
+## The scoreboard
+
+`ruby bench/scoreboard.rb` runs every metric for Rusp and every competitor
+through the harnesses below and writes [bench/SCOREBOARD.md](../bench/SCOREBOARD.md):
+per metric the winner and its margin over the runner-up, Rusp's rank and
+value, the load average, and the metrics Rusp loses ranked by how much.
+Rusp runs as `rusp build` makes it with no setting but its port (the
+defaults, [performance-defaults.md](performance-defaults.md)); every rival
+as written.
+
+```sh
+ruby bench/scoreboard.rb --plan        # sessions, servers, minutes
+ruby bench/scoreboard.rb               # build what is missing, every session, the report
+ruby bench/scoreboard.rb --resume      # after a stop: the sessions not finished yet
+ruby bench/scoreboard.rb --dry-run     # HTTP at 64 clients and WebSocket echo, 2 s cells
+ruby bench/scoreboard.rb --report      # the report again from bench/scoreboard.jsonl
+```
+
+In a worktree whose main checkout does not hold the competitors, say where
+they are: `--rivals /path/to/checkout` (or `RUSP_BENCH_RIVALS`); the
+scoreboard passes it on to every harness.
+
+| Session | Harness | Metrics |
+|---|---|---|
+| `http` | `run.rb` | hello and JSON: req/s, p50, p99 at 64 and 1,024 clients and 10,000 keep-alive; binary size, startup, idle CPU, idle / peak / after-load footprint and RSS |
+| `page`, `crud` | `page_run.rb`, `crud_run.rb` | req/s and p99 at 64 clients; peak footprint |
+| `ws` | `ws_rounds.rb` | echo at 64, 1,000 and 10,000 clients, fan-out to 1,000: msg/s and p99 |
+| `scale-idle-10k`, `-50k`, `-100k`, `scale-fanout-50k` | `scale_run.rb` | connect rate to 10k, 50k and 100k sockets; memory per idle socket (10k); fan-out to 50,000 at 10 msg/s |
+| `campfire` | `campfire/compare.rb` | `room_show`, `messages_page`, posting (256 clients), 1,000-client fan-out; posting's peak RSS |
+
+How it keeps the numbers honest: rounds are interleaved (round 1 of every
+session, then round 2; inside a session the server order rotates), values
+are medians of 3 rounds (`--rounds`); every session is one acquisition of
+the benchmark lock planned under 45 minutes, and skips its remaining steps
+rather than run past it; a session starts only when the 1-minute load
+average is under 10 (`--max-load`; it waits up to `--wait-quiet` seconds,
+then stops, and `--resume` continues); every row records the load average,
+and a metric with a row over 10 is marked noisy and gets no winner. Rows
+go to `bench/scoreboard.jsonl`: the harnesses write them when `JSONL=path`
+is set (`bench/jsonl.rb`), next to their usual tables. Servers that take
+their port from `PORT` listen in 10600-10699 (`PORT_BASE` in each
+harness); the others where their code says. Campfire runs every app with
+`BENCH_CPUS=4` (the verification harness's cpuset, `--campfire-cpus`) and
+Rusp's elastic workers on, as shipped.
+
 ## Workloads
 
 ### 1. HTTP micro-benchmark (`bench/run.rb`)
