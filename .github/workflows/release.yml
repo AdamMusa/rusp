@@ -1,11 +1,14 @@
 # A release, from a v* tag (v0.1.0.alpha1): the assets `rusp check --fix`
 # installs, built on each platform; the gems, with the merged toolchain.json
 # inside; an install test of the gem on each platform; and only when all of
-# them pass, a *draft* GitHub release with everything attached. Nothing is
-# published: a person checks the draft, pushes the gems to RubyGems with
-# their own OTP (`gem push`), then publishes the release.
+# them pass, a *draft* GitHub release with everything attached. Then the
+# publish job publishes that release and pushes the gems to RubyGems through
+# rubygems.org's trusted publishing (no API key, no OTP). Until the trusted
+# publisher is set up on rubygems.org, publish fails before publishing
+# anything, and a person pushes the gems (`gem push`, with their OTP) and
+# publishes the draft by hand.
 #
-#   assets (x4)  -> release (merge, gems) -> install-test (x4) -> draft
+#   assets (x4) -> release (merge, gems) -> install-test (x4) -> draft -> publish
 name: release
 
 on:
@@ -176,3 +179,43 @@ jobs:
           case "$v" in *[a-z]*) pre="--prerelease" ;; esac # 0.1.0.alpha1: a pre-release, as on RubyGems
           gh release create "$TAG" --draft $pre --verify-tag --title "Rusp $v" --notes "$notes" \
             release/*.tar.gz release/*.gem release/toolchain.json release/latest.json $signed
+
+  publish:
+    name: publish (GitHub release, then RubyGems)
+    needs: draft
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # rubygems.org lists this repository, release.yml and this environment as
+    # each gem's trusted publisher: the job gets a short-lived push token from
+    # GitHub's OIDC identity, so no API key is stored and no OTP is asked.
+    environment: rubygems
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: A RubyGems push token from the trusted publisher (fails here, before anything is published, when it is not set up)
+        uses: rubygems/configure-rubygems-credentials@v1.0.0
+      - name: Publish the GitHub release (the gems' toolchain.json downloads from it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false
+      - name: "gem push: rusp first (the rusp_* gems require it), then the rest; a version already on RubyGems is skipped"
+        run: |
+          v="${TAG#v}"
+          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp; do
+            f="release/$g-$v.gem"
+            [ -f "$f" ] || { echo "missing $f"; exit 1; }
+            if gem list --remote --exact --all --prerelease "$g" | grep -q "[( ,]$v[,)]"; then
+              echo "$g $v is already on RubyGems"
+            else
+              gem push "$f"
+            fi
+          done
