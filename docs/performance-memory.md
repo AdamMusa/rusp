@@ -641,6 +641,58 @@ one process: `RUSP_MIN_WORKERS=1` with `RUSP_WORKER0_IDLE_S` lets worker 0
 stop too (2.3-3.0 MB, section 11), at 3-6 ms on the first request after
 the spell.
 
+### 13. Round 4: where the time before `main` goes, and a 347 KB reflection table
+
+**A call named `methods`.** `CorsConfig` had `attr_reader :methods`, and
+the CORS preflight read `cors.methods`. On a receiver of more than one
+class that is Ruby's `Object#methods` too, so Spinel compiled the method
+list of every class into the binary (`sp_value_methods_poly.t`,
+`sp_value_methods.t`). The reader is now `allow_methods`:
+
+| | bytes | load-time pointer fixups |
+|---|--:|--:|
+| page app, before | 7,572,312 | 51,956 |
+| page app, after | **7,225,528** (-347 KB) | **14,120** (-73%) |
+
+**Fixups are not the startup gap.** To time exec plus dyld plus fixups
+alone, I built variants that `_exit(0)` on the first line of `main` when
+`PX_EXIT` is set (a `--cc` wrapper; the rest of the program stays linked).
+CPU per exec, user plus system, 100 execs each, two or three interleaved
+passes, load average ~310, so every figure is inflated:
+
+| | fixups | CPU to `main` |
+|---|--:|--:|
+| empty C program | 35 | 2.72-3.09 ms |
+| empty Spinel program | 551 | 3.13-3.40 ms |
+| hello | 8,609 | 3.81-4.06 ms |
+| page, before the rename | 51,956 | 4.09-4.16 ms |
+| page, after the rename | 14,120 | 3.93-4.25 ms (mean 0.08 ms less) |
+
+Removing 38,000 fixups saved about 0.08 ms, about 2 ns each. Rust's hello
+binary has 10,231 fixups, more than Rusp's hello, and starts faster. The
+gaps that matter, from the trace in section 12:
+
+* exec and load of a larger binary: hello is about 0.6-0.9 ms over an
+  empty C program, and about 0.5 ms of that is Spinel's own runtime;
+* about 1 ms of Rusp's work after `main`;
+* the fork of worker 0: 2.8 ms on this loaded machine, about 0.5-1 ms
+  when quiet.
+
+**CRUD worker setup** (marks inside worker 0, ms, two variants built side
+by side, load ~330):
+
+| phase | before | skipping `migrate!` when schema_migrations matches |
+|---|--:|--:|
+| fork to database open | 0.10 / 0.13 | 0.11 / 0.14 |
+| open and PRAGMAs | 0.55 / 1.35 | 0.66 / 2.28 |
+| migration check | 0.08 / 0.25 | 0.12 / 0.11 |
+| to the event loop | 1.05 / 0.92 | 0.34 / 2.91 |
+
+The migration check costs about 0.1-0.2 ms. Skipping it when every
+compiled-in version is applied saves no more than that, so it was not
+committed. The cost is the open itself: journal mode, synchronous, foreign
+keys, and the first read of the schema.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
@@ -712,6 +764,25 @@ Estimated effect on the page app: the four per-model sets (~200 KB) shrink
 to the switches. Each copied method keeps one generic body, and the
 generic bodies are already linked because Record and ApplicationRecord use
 them.
+
+### Spinel proposal: string tables as offsets, and a warning for reflective names
+
+1. **Offsets instead of pointers.** Spinel's generated and runtime tables
+   of names are arrays of `const char *`: `sp_fzl_all` and `__fzl`
+   (frozen literals), `sp_sym_names`, the `sp_gen_responds_*` tables,
+   `sp_encoding_names`, `sp_sock_constants` and `SP_ERRNO_TAB`. They make
+   up most of a hello binary's 8,600 load-time fixups. As one string pool
+   plus `uint32_t` offsets they need no fixups, take half the space, and
+   their pages stay clean and shared between processes, not dirtied by
+   dyld in each one. Each fixup costs only about 2 ns, so this is about
+   size and shared pages rather than time.
+2. **A warning for reflective names.** A call named `methods`,
+   `public_methods` or `instance_variables` on a receiver Spinel cannot
+   type to one class makes Spinel emit that table for every class. In
+   Rusp's page app that was 347 KB and 38,000 fixups, from an attribute
+   reader that happened to be called `methods`. A warning naming the call
+   site, or tables limited to the classes that can reach it, would have
+   caught it.
 
 ## Results
 
