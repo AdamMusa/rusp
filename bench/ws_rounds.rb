@@ -11,11 +11,15 @@
 #     bench/lock.sh run ruby bench/ws_rounds.rb -only Rusp
 #
 # Rusp listens on PORT_BASE (default 8900), each variant past the first on
-# PORT_BASE+10+i; every rival on its own fixed port (one server at a time).
+# PORT_BASE+10+i; every rival on its own fixed port (one server at a time),
+# except that an explicit PORT_BASE also moves the two that read PORT (C to
+# PORT_BASE+5, Phoenix to PORT_BASE+6). JSONL=path also writes one JSON row
+# per cell and round (bench/jsonl.rb).
 require "socket"
 require "timeout"
 require_relative "bench_lock"
 require_relative "rivals"
+require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -56,6 +60,13 @@ SERVERS = facets + [
   { name: "Node", port: 7314, cmd: ["node", File.join(RIVALS, "bench/ws-node/server.js")] },
   { name: "Phoenix", port: 7316, cmd: [File.join(RIVALS, "bench/ws-phoenix/_build/prod/rel/cable/bin/cable"), "start"], boot: 4 },
 ].each { |s| s[:env] ||= {} }
+unless ENV["PORT_BASE"].to_s.empty?
+  { "C" => PB + 5, "Phoenix" => PB + 6 }.each do |name, port|
+    s = SERVERS.find { |x| x[:name] == name }
+    s[:port] = port
+    s[:env]["PORT"] = port.to_s
+  end
+end
 
 ALL_CELLS = {
   "echo" => ["-mode", "echo", "-c", "64"],
@@ -171,6 +182,8 @@ ROUNDS.times do |round|
             { rate: 0, p50: nil, p99: nil, us: nil, ins: nil, cyc: nil }
           end
       res[s[:name]][cell] << r
+      BenchJSONL.emit("ws", server: s[:name], cell: cell, rate: r[:rate], p50_ms: r[:p50], p99_ms: r[:p99],
+                            us_msg: r[:us]&.round(3), ins_msg: r[:ins]&.round)
       $stderr.puts format("r%d %-14s %-8s %9d/s p50=%8.3fms p99=%8.3fms %6.2fµs %8.0f ins %8.0f cyc", round + 1, s[:name], cell,
                           r[:rate], r[:p50] || -1, r[:p99] || -1, r[:us] || -1, r[:ins] || -1, r[:cyc] || -1)
     end

@@ -9,6 +9,8 @@
 #   DUR=2 bench/lock.sh run ruby bench/crud_run.rb      # shorter
 #   ruby bench/crud_run.rb -validate-only               # correctness only (no lock needed)
 #   ruby bench/crud_run.rb -only C,Go                   # subset (substring match on the name)
+#   PORT_BASE=10620 ...                                  # the servers on 10620.. instead of 8700..
+#   JSONL=/tmp/rows.jsonl ...                            # also one JSON row per server (bench/jsonl.rb)
 #
 # Requires CRuby with the sqlite3 gem, the seed (ruby bench/crud/seed.rb, or
 # bench/build.sh crud-db) and the servers built (bench/build.sh; the Rusp
@@ -20,6 +22,7 @@ require "sqlite3"
 require "json"
 require "fileutils"
 require_relative "mem"
+require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -53,7 +56,8 @@ SERVERS = [
   { name: "Rust (axum + rusqlite)", port: 8703, cmd: [File.join(BIN, "crud-rust")] },
   { name: "Bun (Bun.serve + bun:sqlite, 1 process)", port: 8704, cmd: [BUN, File.join(RIVALS, "bench/crud-bun/server.js")] },
   { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8705, cmd: [PHOENIX_REL, "start"], settle: PHOENIX_SETTLE },
-].each do |s|
+].each_with_index do |s, i|
+  s[:port] = ENV["PORT_BASE"].to_i + i unless ENV["PORT_BASE"].to_s.empty?
   s[:db] = File.join(ROOT, "bench/crud/work-#{s[:port]}.sqlite3")
   s[:env] = { "PORT" => s[:port].to_s, "CRUD_DB" => s[:db], "BUN_BIN" => BUN, "RELEASE_DISTRIBUTION" => "none" }
 end
@@ -401,11 +405,13 @@ servers.each do |s|
   r[:idle_rss] = rss_mb(tree(pid))
   r[:idle_fp] = Mem.footprint_mb(tree(pid))
   c0 = Mem.cpu_total(pid)[0]
+  stop_peak = Mem.peak(pid)
   out = IO.popen([File.join(BIN, "crudload"), "-addr", "127.0.0.1:#{s[:port]}", "-c", CONNS.to_s, "-d", "#{DUR}s", "-w", "1s"],
                  err: [:child, :out], &:read).force_encoding("UTF-8")
   c1 = Mem.cpu_total(pid)[0]
   r[:busy_rss] = rss_mb(tree(pid))
   r[:busy_fp] = Mem.footprint_mb(tree(pid))
+  r[:peak_rss], r[:peak_fp] = stop_peak.call
   if AFTER > 0
     sleep AFTER
     r[:after_rss] = rss_mb(tree(pid))
@@ -422,6 +428,10 @@ servers.each do |s|
   want = 10_000 + r[:created] - r[:deleted]
   r[:count] = article_count(s[:db])
   r[:count_ok] = r[:count] == want
+  BenchJSONL.emit("crud", server: s[:name], conns: CONNS, rps: r[:rps], errors: r[:errors], p50: r[:p50], p99: r[:p99],
+                          wp99: r[:wp99], us_req: r[:us].round(3), count_ok: r[:count_ok], startup_ms: r[:startup_ms],
+                          idle_rss: r[:idle_rss].round(2), idle_fp: r[:idle_fp].round(2), peak_rss: r[:peak_rss].round(2),
+                          peak_fp: r[:peak_fp].round(2), after_rss: r[:after_rss]&.round(2), after_fp: r[:after_fp]&.round(2))
   $stderr.puts format("%-42s %8d req/s  p50=%-10s p99=%-10s writes p99=%-10s %7.1f µs CPU/req  errors=%d  articles %d (want %d)%s",
                       s[:name], r[:rps], r[:p50], r[:p99], r[:wp99], r[:us], r[:errors], r[:count], want,
                       r[:first_error] ? "\n  first error: #{r[:first_error]}" : "")
