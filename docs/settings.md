@@ -12,7 +12,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 
 | Variable | Default | |
 |---|---|---|
-| `RUSP_ENV` | `development` under `rusp server` | `development`, `test` or `production` (set it on servers): request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
+| `RUSP_ENV` | `production` for a release binary; `development` under `rusp server` | `development`, `test`, `production` or any `config/environments/<name>.rb`: request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
 | `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from; required in production |
 | `SECRET_KEY_BASE_FALLBACKS` | | old secrets, comma-separated, still accepted (key rotation) |
 | `RUSP_MASTER_KEY`, `RUSP_MASTER_KEY_FILE` | `config/master.key` | the credentials key, or the file holding it |

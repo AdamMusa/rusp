@@ -158,8 +158,8 @@ class SiteTest < Minitest::Test
       assert_equal "200", r.code, slug
       assert_match(/<article class="prose">\s*<h1 id=/, r.body, slug)
     end
-    assert_equal 19, SLUGS.size
-    assert_equal %w[rails-guides getting-started tooling], SLUGS.first(3)
+    assert_equal 22, SLUGS.size
+    assert_equal %w[rails-guides getting-started migrating], SLUGS.first(3)
     refute_includes SLUGS, "routing"
     refute_includes SLUGS, "introduction"
   end
