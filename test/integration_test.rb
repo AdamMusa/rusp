@@ -391,6 +391,69 @@ class HttpProtocolTest < Minitest::Test
   end
 end
 
+# Large bodies leave from their own bytes after the head (one writev), not
+# copied into the output buffer: what follows them on the connection must
+# still come after them, and a socket that stops taking bytes midway must
+# get the rest of the body (then copied) in order.
+class BodyApartTest < Minitest::Test
+  def large_index
+    big = "y" * 3000
+    r = http("GET", "/posts")
+    i = 0
+    while r.body.bytesize < 80_000
+      http("POST", "/posts", body: "post[title]=apart#{i}&post[body]=#{big}", headers: { "Content-Type" => "application/x-www-form-urlencoded" })
+      i += 1
+      r = http("GET", "/posts") if i % 10 == 0
+    end
+    http("GET", "/posts").body
+  end
+
+  def test_a_large_body_pipelined_between_small_ones
+    whole = large_index
+    c = Client.new
+    c.raw("GET /posts/1 HTTP/1.1\r\nHost: x\r\n\r\nGET /posts HTTP/1.1\r\nHost: x\r\n\r\nGET /posts/2 HTTP/1.1\r\nHost: x\r\n\r\n" \
+          "GET /posts HTTP/1.1\r\nHost: x\r\n\r\nGET /posts HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert_equal 1, JSON.parse(c.read_response.body)["id"]
+    assert_equal whole, c.read_response.body
+    assert_equal 2, JSON.parse(c.read_response.body)["id"]
+    assert_equal whole, c.read_response.body, "two large bodies in a row"
+    assert_equal whole, c.read_response.body
+    c.close
+  end
+
+  def test_a_slow_reader_gets_every_large_body_whole_and_in_order
+    whole = large_index
+    s = Socket.new(:INET, :STREAM)
+    s.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, 4096) # (before connecting: the window stays small)
+    s.connect(Socket.sockaddr_in(PORT, "127.0.0.1"))
+    reqs = ("GET /posts HTTP/1.1\r\nHost: x\r\n\r\n" * 4) + "GET /posts/1 HTTP/1.1\r\nHost: x\r\n\r\n"
+    s.write(reqs)
+    sleep 0.5 # the server's write stops midway: the rest waits, copied
+    buf = +"".b
+    # reads slowly (1.5 KB at a time) and cuts one response off buf
+    take = lambda do
+      Timeout.timeout(20) do
+        loop do
+          if (i = buf.index("\r\n\r\n"))
+            len = buf[0, i][/content-length: (\d+)/i, 1].to_i
+            if buf.bytesize >= i + 4 + len
+              body = buf.byteslice(i + 4, len)
+              buf = buf.byteslice((i + 4 + len)..)
+              return body
+            end
+          end
+          buf << s.readpartial(1500)
+          sleep 0.0005
+        end
+      end
+    end
+    4.times { |i| assert_equal whole.b, take.call, "large body #{i + 1}" }
+    assert_equal 1, JSON.parse(take.call)["id"]
+  ensure
+    s&.close
+  end
+end
+
 class FaultToleranceTest < Minitest::Test
   def test_exception_in_action_is_a_500_and_server_survives
     r = http("GET", "/boom")

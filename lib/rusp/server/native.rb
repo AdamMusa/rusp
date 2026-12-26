@@ -12,6 +12,7 @@ module Rusp
     ffi_source <<~C
       #include <sys/types.h>
       #include <sys/socket.h>
+      #include <sys/uio.h>
       #include <netinet/in.h>
       #include <netinet/tcp.h>
       #include <arpa/inet.h>
@@ -224,6 +225,31 @@ module Rusp
         if (w >= 0) return (long)w;
         /* -3: the kernel is out of network buffers (mbufs) -- with 100,000+
            sockets busy on one machine it is; transient, so not an error. */
+        if (errno == ENOBUFS || errno == ENOMEM) return -3;
+        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+      }
+
+      /* Two byte runs with one call: a[aoff, alen) then b[boff, blen) (a
+         response's head in the output buffer, then its body from its own
+         String). Answers as rusp_write: bytes written, -1 try again later,
+         -3 out of network buffers, -2 error. */
+      long rusp_writev2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen) {
+        if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
+        struct iovec v[2];
+        int n = 0;
+        if (alen > 0) { v[n].iov_base = (void *)(a + aoff); v[n].iov_len = (size_t)alen; n++; }
+        if (blen > 0) { v[n].iov_base = (void *)(b + boff); v[n].iov_len = (size_t)blen; n++; }
+        if (n == 0) return 0;
+      #ifdef MSG_NOSIGNAL
+        struct msghdr m;
+        memset(&m, 0, sizeof m);
+        m.msg_iov = v;
+        m.msg_iovlen = n;
+        ssize_t w = sendmsg((int)fd, &m, MSG_NOSIGNAL);
+      #else
+        ssize_t w = writev((int)fd, v, n);
+      #endif
+        if (w >= 0) return (long)w;
         if (errno == ENOBUFS || errno == ENOMEM) return -3;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
@@ -634,6 +660,7 @@ module Rusp
     ffi_func :rusp_accept, [:long], :long
     ffi_func :rusp_read, [:long, :ptr, :long], :long
     ffi_func :rusp_write, [:long, :str, :long, :long], :long
+    ffi_func :rusp_writev2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
     ffi_func :rusp_getpid, [], :long
