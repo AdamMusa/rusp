@@ -244,7 +244,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["resaved"], "an old row saved again gets a microsecond timestamp, newest of all"
   end
 
-  # Rails' string forms: microseconds stored, the second on display,
+  # Datetime string forms: microseconds stored, the second on display,
   # ISO 8601 with milliseconds in JSON.
   def test_time_strings
     r = check("time_strings")
