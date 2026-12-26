@@ -51,7 +51,7 @@ empty; `--force` writes over the files of a directory that has some.
    | File | Rewrite |
    |---|---|
    | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed |
-   | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); Rusp's defaults for the environment are added for settings the file does not make |
+   | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
    | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
    | `db/migrate/*.rb`, `db/schema.rb` | `ActiveRecord::Migration[x.y]` / `Schema[x.y]` lose the version tag |
    | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in) |
