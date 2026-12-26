@@ -177,6 +177,12 @@ module Rusp
     0
   end
 
+  # What a writable database's boot_database runs last (rusp/jobs: the job
+  # tables). A plain redefinition, not an alias chain (see DB.sql_ran).
+  def self.after_boot_database
+    nil
+  end
+
   # Worker processes when RUSP_WORKERS is not set: one per core
   # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
   # spend part of each request waiting on their database socket).

@@ -16,9 +16,9 @@
 .env	left-out	empty in a fresh app; Rusp reads it in development when it exists
 .github/dependabot.yml	left-out	updates for a gem bundle; a Rusp app has no bundle to update
 .github/workflows/ci.yml	kept	installs Rusp, runs rusp check --fix (the toolchain and the build check) and rusp test on every push
-.rubocop.yml	left-out	configuration of a linter Rusp does not run
+.rubocop.yml	left-out	the linter is rusp lint (gem rusp_linter), with no configuration file
 .ruby-version	left-out	Spinel compiles the app; no interpreter version to pin
-Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database)
+Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database) and the development gems (rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp)
 README.md	kept	the commands a developer needs on day one
 Rakefile	replaced	rusp task NAME (and rusp tasks) runs lib/tasks/*.rake
 app/assets/images/.keep	left-out	empty folder; Rusp reads app/assets/images when it has files
@@ -42,7 +42,7 @@ bin/ci	left-out	the CI steps are the rusp commands of .github/workflows/ci.yml
 bin/dev	kept	rusp server: rebuilds and reloads on every change
 bin/rails	renamed	bin/rusp: every command of the app is a rusp command
 bin/rake	replaced	rusp task NAME runs lib/tasks/*.rake
-bin/rubocop	left-out	a linter Rusp does not run
+bin/rubocop	replaced	rusp lint (gem rusp_linter)
 bin/setup	kept	checks the toolchain and prepares the database
 bin/thrust	left-out	the binary serves HTTP (and TLS) itself
 config.ru	left-out	the binary is the server

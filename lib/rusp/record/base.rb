@@ -170,6 +170,15 @@ module Rusp
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
+      return execute_unwatched(sql, binds) unless $rusp_sql_events || $rusp_telemetry
+      t0 = Native.rusp_now_us
+      rows = execute_unwatched(sql, binds)
+      sql_ran(sql, t0, rows.size)
+      rows
+    end
+
+    #: (String, Array[untyped]) -> Array[Hash[String, untyped]]
+    def self.execute_unwatched(sql, binds)
       DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on # (raw SQL may write)
       @@queries += 1
@@ -423,7 +432,7 @@ module Rusp
       DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on
       @@queries += 1
-      t0 = $rusp_sql_watched ? Time.now.to_f : 0.0
+      t0 = $rusp_sql_watched ? Native.rusp_now_us : 0
       synchronize do
         if DB.kind > 0
           # PostgreSQL / MySQL: the adapter runs the statement and buffers
@@ -553,15 +562,35 @@ module Rusp
       DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on
       @@queries += 1
-      t0 = $rusp_sql_watched ? Time.now.to_f : 0.0
+      t0 = $rusp_sql_watched ? Native.rusp_now_us : 0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
       DB.sql_done(sql, t0) if $rusp_sql_watched
       v
     end
 
-    # A query has run (`query`, `value`): rusp/events replaces this to
-    # publish sql.query events when something listens.
+    # A query has run (`query`, `value`, when $rusp_sql_watched); t0 is
+    # Native.rusp_now_us when it started.
+    #: (String, Integer) -> void
     def self.sql_done(sql, t0)
+      sql_ran(sql, t0, 0)
+    end
+
+    # A statement has run: rusp/events (sql.query events) and telemetry
+    # (statement timings) each redefine their hook, no-ops here. Plain
+    # redefinitions, not alias chains: an alias reads the order the files
+    # load in, which a program with a run-time require leaves open.
+    #: (String, Integer, Integer) -> void
+    def self.sql_ran(sql, t0, rows)
+      events_sql(sql, t0)
+      telemetry_sql(sql, t0, rows)
+      nil
+    end
+
+    def self.events_sql(sql, t0)
+      nil
+    end
+
+    def self.telemetry_sql(sql, t0, rows)
       nil
     end
 

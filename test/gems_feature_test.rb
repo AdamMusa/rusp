@@ -251,6 +251,34 @@ class GemsTest < Minitest::Test
     assert_equal "gem \"rusp_pg\"\ngem \"rusp_sqlite\"\n", File.read(File.join(dir, "Gemfile"))
   end
 
+  # rubocop and friends, web-console, listen/spring: Rusp's development gems
+  # take their place, in their group (DEV_GEMS, cli/gems.rb)
+  def test_development_gems_take_the_place_of_the_ones_they_replace
+    dir = app("devgems", <<~GEMFILE, [])
+      gem "rusp_sqlite"
+
+      group :development, :test do
+        gem "rubocop-rails-omakase", require: false
+        gem "brakeman", require: false
+      end
+
+      group :development do
+        gem "web-console"
+        gem "spring", group: :development
+      end
+    GEMFILE
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "DEVGEM   the Gemfile names rubocop-rails-omakase: gem \"rusp_linter\" does that job for a Rusp app", out
+    assert_match "DEVGEM   the Gemfile names web-console: gem \"rusp_console\"", out
+    out, st = rusp(dir, "gems:check", "--fix", "--fast")
+    assert st.success?, out
+    assert_match "removed gem \"brakeman\" (gem \"rusp_linter\" is there)", out
+    assert_equal "gem \"rusp_sqlite\"\n\ngroup :development, :test do\n  gem \"rusp_linter\"\nend\n\ngroup :development do\n" \
+                 "  gem \"rusp_console\"\n  gem \"rusp_hot_reload\", group: :development\nend\n", File.read(File.join(dir, "Gemfile"))
+    assert_match "3 only in other groups (development, test)", out
+  end
+
   def test_a_build_needs_the_adapter_gem_database_yml_uses
     dir = app("adapterbuild", "gem \"rusp_sqlite\"\n", [])
     gem_file(dir, "config/routes.rb", "Rusp.routes do\nend\n")
@@ -299,7 +327,9 @@ class GemsTest < Minitest::Test
   # The slow one: a real Spinel build of a single-file app with a fixture
   # gem (required by the generated manifest: Bundler.require's job), its
   # dependency (required by the app: resolved through -I), and a gem of the
-  # :test group that the release build leaves out (evilgem would be refused).
+  # :test group that the release build leaves out (evilgem would be refused);
+  # then the same build with development and test groups added, which must
+  # give the same bytes.
   def test_build_compiles_a_pure_ruby_gem_into_the_binary
     need_spinel
     dir = app("build", "gem \"shouty\", \"~> 1.0\"\ngem \"rusp_hello\"\n\ngroup :test do\n  gem \"evilgem\"\nend\n", %w[shouty-1.2.0 tinydep-0.3.0 evilgem-0.1.0])
@@ -332,6 +362,27 @@ class GemsTest < Minitest::Test
     assert st.success?, out
     assert_match "GEMS WORK!\ndependency! 1.2.0\nHello, Ada! (rusp_hello 0.1.0, ", out
     assert_match "pages#index", out
+    # development and test groups are not part of a release build at all:
+    # a gem that is not installed, a refused C extension and the dev tools
+    # change nothing, byte for byte
+    first = File.binread(File.join(dir, "build/app"))
+    File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + <<~GEMFILE)
+      group :development do
+        gem "rusp_linter"
+        gem "rusp_hot_reload"
+        gem "rusp_console"
+        gem "rusp_lsp"
+        gem "no_such_gem"
+      end
+      gem "bcrypt", group: :test
+      group :development, :test do
+        gem "debugtool", "~> 9.0"
+      end
+    GEMFILE
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    refute_match(/no_such_gem|bcrypt|rusp_linter/, out)
+    assert first == File.binread(File.join(dir, "build/app")), "the release binary changed with the development and test groups"
   end
 
   # A full app (rusp new) with telemetry on: `rusp build --report` prints

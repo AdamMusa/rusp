@@ -37,7 +37,53 @@ $ rusp test test/models/note_test.rb          # one file
 $ rusp test test/models/note_test.rb:12       # the test defined on line 12
 $ rusp test -n test_create                    # names containing test_create
 $ rusp test -n "/Notes.*create/" -v           # a regexp; one line per test
+$ rusp test --seed 4242                       # the order of an earlier run
 ```
+
+### Minitest test files, unchanged
+
+An existing app's test/ runs as it is: Rusp's runner speaks Minitest.
+
+* **Classes.** `Minitest::Test`, `ActiveSupport::TestCase`,
+  `ActionDispatch::IntegrationTest`, `ActionController::TestCase`
+  (requests by path or URL helper) and `ActionDispatch::SystemTestCase`
+  are Rusp's test classes; a test_helper that reopens
+  `ActiveSupport::TestCase` to add helpers works.
+* **Tests and hooks.** `def test_x` and `test "does x" do`; `setup do`,
+  `teardown do`, `setup :method` and `def setup` (parents' first, as
+  Minitest runs them). `require "test_helper"`, `require
+  "rails/test_help"`, `require_relative "../config/environment"` and
+  `parallelize(...)` lines are dropped: the manifest loads the helper, and
+  one process runs the tests.
+* **Assertions.** The Minitest set (`assert`, `assert_equal`, `_nil`,
+  `_includes`, `_match`, `_empty`, `_in_delta`, `_in_epsilon`, `_same`,
+  `_kind_of`, `_instance_of`, `_operator`, `_predicate`, `_respond_to`,
+  `_raises`, `_throws`, `_path_exists`, `flunk`, `skip`, `pass`, and each
+  `refute_*`), the `assert_not_*` spellings, and the app-level ones:
+  `assert_difference` / `assert_no_difference` (with a String, an Array of
+  Strings or a lambda), `assert_changes` / `assert_no_changes` (`from:`,
+  `to:`), `assert_response`, `assert_redirected_to`, `assert_select` /
+  `assert_dom` (CSS tags, `#id`, `.class`, `[attr]`, `[attr="v"]`,
+  descendant and `>` combinators; a text, a count, `count:`, `minimum:`,
+  `maximum:`, `text:` or `false`), `assert_enqueued_jobs` /
+  `assert_no_enqueued_jobs` (`only:`), `assert_emails`.
+* **Fixtures and helpers.** `fixtures :all` (every set is loaded before
+  each test), `posts(:one)`, and the `*_url` / `*_path` route helpers the
+  tests call (`_url` on `www.example.com`; requests take either).
+* **Running.** `FILE:LINE`, `-n NAME` or `-n /regexp/`, `-v`, and a random
+  order per run (`Run options: --seed N`; `--seed N` repeats it).
+  `parallelize` is accepted and runs the tests in one process.
+
+Spinel has no `eval` and calls methods by name only at compile time, so
+`rusp test` rewrites what names code by String or Symbol into the code
+itself while copying the files (line numbers kept):
+`assert_difference("Post.count")` becomes `assert_difference(-> {
+Post.count })`, `assert_operator a, :>, b` the comparison, and the
+generated suite calls each test method by name (no reflection). `gem
+"minitest"` in the Gemfile's test group (`rusp new` writes it) is accepted
+and provided by Rusp: the gem itself is not compiled (minitest 6's core
+compiles with Spinel but for one line Spinel refuses; its spec and mock
+files use run-time code generation).
 
 `rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
 minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the
@@ -231,7 +277,8 @@ config/application.rb  routes.rb  importmap.rb       settings and boot code, rou
 config/credentials.yml.enc  master.key               (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
-Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql)
+Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
+                                                    the development gems: rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
@@ -511,7 +558,7 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
-| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
+| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it, rebuilding on each change; with `gem "rusp_hot_reload"` (development group) it runs the app's Ruby on Fluxpinel instead and reloads on save; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
 | `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status`, `db:migrate:redo`, `db:migrate:up`/`down VERSION=x` | also `bin/<app> db:...` in production |
 | `rusp db:migrate:reset`, `db:seed:replant` | drop, create and migrate on one build; `db:reset` |
@@ -535,7 +582,8 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
 | `rusp doctor` | the same as `rusp check` (with `--fix`, `--json`) |
-| `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
+| `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel (`gem "rusp_console"`), see below |
+| `rusp lint [--fix] [--json] [PATH...]` | problems found before a compile (`gem "rusp_linter"`), see [Lint](#rusp-lint) |
 | `rusp lsp [--build \| --check DIR [--time]]` | the language server editors start (development gem `rusp_lsp`), see [Editor support](#editor-support) |
 
 ### An existing app's commands
@@ -551,6 +599,7 @@ entry point.
 | `bin/rails assets:precompile`, `restart`, `turbo:install`, ... | nothing to run: the command prints one line saying what to use instead (`rusp build` embeds the assets) |
 | every other command | [rails-guides.md](rails-guides.md#the-rails-command-line) lists each, with its status |
 | `bin/rake NAME` | `rusp NAME` or `rusp task NAME` (`rusp tasks` lists them) |
+| `bin/rubocop`, `bin/brakeman` | `rusp lint` (`gem "rusp_linter"`) |
 | | `rusp build`, `rusp gems:check`, `rusp doctor`: no counterpart |
 
 ### Rollbacks
@@ -632,6 +681,9 @@ than the binary, which does not matter at a prompt.
   path, params: {...}`, `app.response`, `app.body`), as an integration
   test makes them.
 * `reload!`: writes the sources again and restarts the console.
+* It is the rusp_console gem's (`gem "rusp_console"` in the Gemfile's
+  development group; `rusp new` writes it): its console.rb is the
+  console's side. Without the gem, `rusp console` says to add it.
 * Needs Fluxpinel, built once beside Spinel
   (`cd $SPINEL_DIR && make fluxpinel`), or `RUSP_INTERPRETER`; `rusp
   doctor` reports it. Without it, `rusp console` says so and points at
@@ -757,6 +809,53 @@ rusp test
 rusp build               # bin/<app>
 ```
 
+## `rusp lint`
+
+`rusp lint` (the rusp_linter gem) reads the app's files, line by line, in
+well under a second for an app of a hundred files, and reports what a
+compile would find slowly, or would build into a slow or unsafe binary:
+
+```
+$ rusp lint
+app/models/report.rb:12: names/query-method: `group`: a method named like a query or collection method: ... rename it (warning)
+app/controllers/notes_controller.rb:8: security/sql-interpolation: SQL built with #{...}: ... use placeholders
+rusp lint: 1 error, 1 warning
+```
+
+It reads app/, config/, lib/ (Ruby and `.rake`), db/migrate, test/ and
+the views; for commands, bin/, README.md, docs/ and
+`.github/workflows`. `rusp lint PATH...` reads only those files or
+folders. The exit status is 1 when there is an error (warnings alone
+exit 0); `--json` prints `{"fixed": [...], "findings": [{file, line,
+rule, severity, message}]}`. A line ending in `# rusp:disable RULE`
+(several, comma-separated, or `all`; `<%# rusp:disable RULE %>` in a
+view) is not checked for those rules. `--fix` applies only the
+mechanical fixes marked below, then reports the rest.
+
+| Rule | Severity | Finds | Why |
+|---|---|---|---|
+| `spinel/send` | error | `send`, `public_send`, `__send__` or `.method` with a computed name | Spinel compiles every call ahead of time |
+| `spinel/define-method` | error | `define_method` with a computed name, or a block from a variable | the same |
+| `spinel/eval` | error | `eval`, and `instance_eval` / `class_eval` / `module_eval` of a string | the binary has no Ruby parser |
+| `spinel/method-missing` | error | `method_missing`, `respond_to_missing?` | calls are resolved at compile time |
+| `spinel/ivar-reflection` | error | `instance_variable_get/set` with a computed name | the same |
+| `spinel/class-new` | error | `Class.new(x)` with a superclass that is not a constant | the class hierarchy is fixed at compile time |
+| `spinel/object-space` | error | `ObjectSpace` | not in Spinel's runtime |
+| `spinel/const-get` | error | `const_get` with a computed name, `const_set`, `constantize` | constants are resolved at compile time |
+| `spinel/fiber` | warning | `Fiber.new` | one makes Spinel copy every String argument of every C call, program-wide |
+| `spinel/threads` | warning | `Thread.new`, `Mutex.new`, `Queue.new`, `Process.pid` | links Spinel's threaded runtime |
+| `names/query-method` | warning | a public method or accessor named like a query or collection method (`group`, `sort`, `values`, `page`, `order`, ...) | untyped query-result calls of that name dispatch to it too; one Integer `group` broke `Model.where(...).group(...).count.values.sort` |
+| `names/common` | warning | a method named `kind`, `label` or `pid` | Rusp's runtime calls these on many classes per request; one more widens each call's type switch |
+| `security/sql-interpolation` | error | `where`, `order`, `find_by_sql`, `execute`, ... with a `"...#{}"` string | SQL injection |
+| `security/html-safe` | error | `html_safe` or `raw` on params, cookies or request data | cross-site scripting |
+| `security/open-redirect` | error | `redirect_to params[...]` with `allow_other_host:` | other hosts are refused without it |
+| `security/mass-assignment` | error | `new`, `create`, `update`, ... with `params` or `params[:x]` unpermitted, `permit!` | a request can set any column |
+| `rusp/rails-command` | warning | `bin/rails`, `bundle exec rails`, `rails db:migrate`, `rake ...` in bin/, docs, workflows | **--fix**: rewritten to `bin/rusp` / `rusp` |
+| `rusp/migration-version` | warning | `Migration[x.y]` in db/migrate | Rusp ignores the tag; **--fix** drops it |
+| `rusp/ignored-file` | warning | config.ru, config/puma.rb, config/boot.rb, config/environment.rb, bin/rails, bin/rake, Rakefile, ... | files Rusp does not read |
+
+The rules live in gems/rusp_linter/rules.rb; test/framework_rules_feature_test.rb
+reads Rusp's own lib/ with the same source reader and query names.
 
 ## Editor support
 
@@ -1087,9 +1186,35 @@ records the versions the first build resolved and pins them the same way
 the Gemfile is the one beside APP.rb.
 
 **Groups.** A release build (`rusp build`) compiles the default and
-`:production` groups; `rusp server` (and `rusp build --dev`) adds
-`:development`, `rusp test` adds `:test`. Gems of other groups are not
-resolved, checked or compiled into the binary.
+`:production` groups; `rusp server`, `rusp console` (and `rusp build
+--dev`) add `:development`, `rusp test` adds `:test` (and
+`:development`). Gems of other groups are not resolved, checked or
+compiled into the binary: a release binary is byte for byte the same
+with or without its development and test gems (test/gems_feature_test.rb
+builds it both ways). `rusp gems:check` checks every group and marks
+the gems outside the default one with their groups (`[development]`).
+
+**Development gems.** `rusp new` writes
+
+```ruby
+group :development do
+  gem "rusp_linter"      # rusp lint
+  gem "rusp_hot_reload"  # rusp server reloads on save
+  gem "rusp_console"     # rusp console
+  gem "rusp_lsp"         # rusp lsp, the language server editors start
+end
+```
+
+They are first-party gems, versioned with Rusp, used by the `rusp`
+command and never compiled into the app. Without rusp_hot_reload,
+`rusp server` recompiles on each change and says how to get reload on
+save; without rusp_console or rusp_linter, `rusp console` and `rusp
+lint` say to add them. Fluxpinel, which hot reload and the console run
+the app on, comes with the Spinel toolchain. `rusp gems:check --fix`
+(and the conversion of an existing app) puts them in place of the
+development gems they replace: rubocop and its plugins, standard and
+brakeman become rusp_linter, web-console rusp_console, listen and spring
+rusp_hot_reload (`DEV_GEMS` in cli/gems.rb).
 
 **Resolution.** Each gem is looked up, newest matching version first, in
 this order:

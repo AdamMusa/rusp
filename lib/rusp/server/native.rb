@@ -747,6 +747,13 @@ module Rusp
         return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
 
+      /* Microseconds of the monotonic clock: statement timings (DB.sql_ran)
+         without a Time object per statement. */
+      long rusp_now_us(void) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+      }
+
       /* Signals, handled in C: TERM/INT ask for a graceful stop, HUP for a
          zero-downtime reload, PIPE is ignored. The handlers only set a
          flag the loops read. (A Ruby `trap` anywhere in the program makes
@@ -801,6 +808,7 @@ module Rusp
     ffi_func :rusp_text_open, [], :long
     ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long
+    ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_malloc_release, [], :long
     ffi_func :rusp_signals_install, [], :long
