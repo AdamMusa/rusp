@@ -498,14 +498,15 @@ module Rusp
       $rusp_tm_quiet = false
     end
 
-    # The runner's bookkeeping writes (claiming, finishing, retrying) queue
-    # on the writers' lock the event loops' group commits take (an flock
-    # beside the database file), so a worker's transaction and the runner
-    # hand SQLite's write lock over through the kernel instead of meeting in
-    # the busy handler, whose sleeps add latency to the worker's requests.
+    # The runner's bookkeeping writes (claiming, finishing, retrying) take
+    # their turn on the writers' queue when the workers use it
+    # (RUSP_WRITE_QUEUE=1: DB.write_queue?), so the runner and the workers'
+    # transactions hand SQLite's write lock over in arrival order instead of
+    # meeting in the busy handler. Without the queue nobody else takes that
+    # lock, and the write goes straight to SQLite.
     #: (String, Array[untyped]) -> void
     def self.locked_write(sql, binds)
-      if DB.kind == 0 && DB.batchable?
+      if DB.kind == 0 && DB.write_queue?
         lock = DB.path + "-wlock"
         got = SQLite.rusp_sq_wlock(lock, 1) == 0
         begin
