@@ -469,10 +469,13 @@ the new worker faults its pages in and opens SQLite while competing for
 the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
 to checkpoint the WAL.
 
-### 10. Round 4: the db: commands in a binary of their own
+### 10. Round 4: the db: commands in a binary of their own (opt-in)
 
-A release build of a database app (`rusp build`, one database) is now two
-binaries:
+With `RUSP_TASKS_BINARY=1`, a release build of a database app (one
+database, no dashboard) is two binaries. The default stays one binary:
+deploying is copying one file, a second binary doubles the release build
+time, and the 413 KB it saves is not resident unless used, so it saves
+no memory. The two binaries are:
 
 * `bin/<app>-tasks`: the whole program as before, with the migration
   classes, `db/schema.rb` and the `db:` commands.
@@ -492,8 +495,8 @@ What the server does instead:
   (a container's `CMD`). If the tasks binary is missing and migrations are
   pending, boot fails with an error naming it.
 
-`RUSP_TASKS_BINARY=0` keeps the single binary. Development builds are
-unchanged, and the generated Dockerfile ships both binaries.
+Development builds are unchanged. The generated Dockerfile ships
+whatever `bin/` holds.
 
 | bytes | one binary (= bin/<app>-tasks) | bin/<app> | |
 |---|--:|--:|--:|
@@ -502,8 +505,9 @@ unchanged, and the generated Dockerfile ships both binaries.
 
 The cut is larger than the ~250 KB of migration symbols counted in
 section 9: the migration DSL, the table builder, schema dump and load,
-the seeds and the `db:` dispatch take their helpers with them. A release
-build compiles twice, so `rusp build` takes about twice as long.
+the seeds and the `db:` dispatch take their helpers with them. With the
+option on, a release build compiles twice, so `rusp build` takes about
+twice as long.
 
 ### 11. Round 4: worker 0 stops after a long idle spell
 

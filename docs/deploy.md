@@ -1,11 +1,15 @@
 # Deploying a Rusp app
 
 A Rusp app is one executable (`bin/<app>`) plus a SQLite database file.
-An app with a database also has `bin/<app>-tasks` beside it: the
-migrations and the `db:` commands. The server runs it at boot when
-migrations are pending, and `bin/<app> db:...` execs it. Deploying is
-copying both binaries to a Linux server and running the server under a
+Deploying is copying the binary to a Linux server and running it under a
 supervisor; TLS is a reverse proxy's job.
+
+(Built with `RUSP_TASKS_BINARY=1`, a database app is two binaries:
+`bin/<app>`, the server, about 410 KB smaller, and `bin/<app>-tasks`,
+which holds the migrations and the `db:` commands. The server runs the
+tasks binary at boot when migrations are pending, and `bin/<app> db:...`
+execs it. Ship both. This is for size-critical deployments; the default
+is the one binary.)
 
 ## Production settings
 
@@ -95,8 +99,7 @@ journalctl -u shop -f        # the JSON request log
 
 ```sh
 scp bin/shop server:/srv/shop/shop.new
-scp bin/shop-tasks server:/srv/shop/shop-tasks.new
-ssh server 'mv /srv/shop/shop-tasks.new /srv/shop/shop-tasks && mv /srv/shop/shop.new /srv/shop/shop && systemctl reload shop'
+ssh server 'mv /srv/shop/shop.new /srv/shop/shop && systemctl reload shop'
 ```
 
 `mv` replaces the file atomically (the running program keeps its old

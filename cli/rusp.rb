@@ -3974,12 +3974,15 @@ module RuspCLI
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
     out = dev ? "build/#{app_name}-dev" : "bin/#{app_name}"
-    # A release build of a database app is two binaries: bin/<app>-tasks
-    # (everything, with the migrations and the db: commands) and bin/<app>,
-    # the server without them (~250 KB less), which runs pending
-    # migrations at boot through the tasks binary and execs it for any db:
-    # command. RUSP_TASKS_BINARY=0 builds the one binary with everything.
-    split = !dev && uses_db && $rusp_cli_named_dbs.empty? && ENV["RUSP_TASKS_BINARY"] != "0"
+    # RUSP_TASKS_BINARY=1 (size-critical deployments): a release build of a
+    # database app becomes two binaries, bin/<app>-tasks (everything, with
+    # the migrations and the db: commands) and bin/<app>, the server without
+    # them (~410 KB less), which runs pending migrations at boot through the
+    # tasks binary and execs it for any db: command. The default is the one
+    # binary: deploying is copying one file.
+    # (The dashboard lists the migrations and their status: an app that
+    # mounts it keeps them in the one binary.)
+    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? && ENV["RUSP_TASKS_BINARY"] == "1"
     tasks = "bin/#{app_name}-tasks"
     File.delete(tasks) if !dev && !split && File.exist?(tasks)
     if split
@@ -4661,7 +4664,7 @@ module RuspCLI
       FROM debian:bookworm-slim
       RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
        && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
-      # (bin/#{name}, and bin/#{name}-tasks with the migrations and db: commands)
+      # (bin/#{name}; with RUSP_TASKS_BINARY=1, bin/#{name}-tasks too)
       COPY --from=build /out/ /usr/local/bin/
       USER app
       WORKDIR /data
