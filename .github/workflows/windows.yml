@@ -127,7 +127,7 @@ jobs:
           cd "$HOME/ci"
           v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
           START=$(date +%s)
-          INSTALL_TEST_DEV=1 sh script/install_test.sh "release/rusp-$v.gem" release 3990
+          sh script/install_test.sh "release/rusp-$v.gem" release 3990
           echo "(the whole test: $(( $(date +%s) - START ))s)"
       - name: "The app on the Windows drive (/mnt/c), its sources saved with CRLF"
         if: always()
@@ -136,8 +136,45 @@ jobs:
           v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
           mkdir -p /mnt/c/rusp-ci
           START=$(date +%s)
-          INSTALL_TEST_DEV=1 INSTALL_TEST_CRLF=1 sh script/install_test.sh "release/rusp-$v.gem" release 3980 /mnt/c/rusp-ci
+          INSTALL_TEST_CRLF=1 sh script/install_test.sh "release/rusp-$v.gem" release 3980 /mnt/c/rusp-ci
           echo "(the whole test: $(( $(date +%s) - START ))s)"
+
+      # The released Fluxpinel reads its libraries and its C kit from the
+      # directories it was built in (the release runner's), so `rusp
+      # server` from the downloaded toolchain cannot load them on any
+      # machine (the linux job below shows it). Without the Spinel asset,
+      # `rusp check --fix` builds Spinel and Fluxpinel here, in place.
+      - name: "rusp server and a reload on save, with Spinel built in WSL2 by rusp check --fix"
+        if: always()
+        run: |
+          cd "$HOME/ci"
+          v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
+          rm -rf from-source && cp -r release from-source && rm -f from-source/spinel-*.tar.gz
+          START=$(date +%s)
+          INSTALL_TEST_DEV=1 sh script/install_test.sh "release/rusp-$v.gem" from-source 3970
+          echo "(the whole test: $(( $(date +%s) - START ))s)"
+
+  dev-server-linux:
+    name: rusp server from the released toolchain (Linux, for comparison)
+    needs: toolchain
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: release
+      - name: "gem install, rusp check --fix (the released Spinel and Fluxpinel), new, scaffold, rusp server"
+        run: |
+          v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
+          INSTALL_TEST_DEV=1 sh script/install_test.sh "release/rusp-$v.gem" release 3960
 
   native:
     name: native Windows (assessment)
