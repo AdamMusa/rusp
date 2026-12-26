@@ -7,6 +7,8 @@
 #   rusp-framework-<version>.tar.gz          lib/, cli/, vendor/sqlite, gems/, SPINEL_VERSION
 #   rusp-cli-<version>-<platform>.tar.gz     the rusp command, compiled
 #   spinel-<rev>-<platform>.tar.gz           Spinel, Fluxpinel and the runtime they compile with
+#   sqlite-<key>-<platform>.tar.gz           the vendored SQLite compiled as Rusp compiles it
+#                                            (key: a hash of vendor/sqlite, its flags included)
 #
 # toolchain.json, shipped in the gem, names each asset with its URL, size
 # and sha256: a download is accepted only if it matches the gem's own
@@ -75,6 +77,12 @@ module RuspInstaller
       @data.dig("assets", "cli", platform)
     end
 
+    # [key, asset] of the prebuilt SQLite for a platform, or nil.
+    def sqlite(platform)
+      s = @data.dig("assets", "sqlite") || {}
+      s["key"] && s[platform] ? [s["key"].to_s, s[platform]] : nil
+    end
+
     # The Spinel asset of a revision (full or abbreviated) for a platform.
     def spinel_asset(rev, platform)
       (@data.dig("assets", "spinel") || {}).each do |r, by_platform|
@@ -83,6 +91,18 @@ module RuspInstaller
       end
       nil
     end
+  end
+
+  # What a prebuilt SQLite must have been compiled from: vendor/sqlite's
+  # source and its build script, whose flags decide the library (a Rusp with
+  # other SQLite settings has another key, and compiles its own).
+  def self.sqlite_key(framework)
+    d = Digest::SHA256.new
+    %w[sqlite3.c sqlite3.h build.sh].each do |f|
+      path = File.join(framework, "vendor/sqlite", f)
+      d << f << "\0" << (File.exist?(path) ? File.binread(path) : "") << "\0"
+    end
+    d.hexdigest[0, 16]
   end
 
   # Where an asset is read from: --from DIR, RUSP_TOOLCHAIN_URL (whose

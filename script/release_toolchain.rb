@@ -14,7 +14,7 @@
 #                   version's GitHub release)
 #   --toolchain F   the toolchain.json to merge into and rewrite (default
 #                   installer/toolchain.json, the one the gem ships)
-#   --no-spinel, --no-cli   leave that asset out (another machine builds it)
+#   --no-spinel, --no-cli, --no-sqlite   leave that asset out (another machine builds it)
 #   --sign KEY      an Ed25519 private key (PEM; keep it out of the repository):
 #                   its public key joins toolchain.json's "signing_keys", and
 #                   toolchain-<version>.json with its .sig are written for
@@ -23,6 +23,10 @@
 # Assets (each a .tar.gz, its sha256 and size in toolchain.json):
 #   rusp-framework-<version>.tar.gz         lib/, cli/, vendor/sqlite/, gems/, SPINEL_VERSION, LICENSE
 #   rusp-cli-<version>-<platform>.tar.gz    the rusp command, relocatable (-D RUSP_PORTABLE=true)
+#   sqlite-<key>-<platform>.tar.gz          the vendored SQLite as vendor/sqlite/build.sh compiles it:
+#                                           librusp_sqlite3.a (FTS5), nofts/librusp_sqlite3.a, the shared
+#                                           library for rusp server, with build.sh's stamps; key: a hash of
+#                                           vendor/sqlite (source and flags), RuspInstaller.sqlite_key
 #   spinel-<rev>-<platform>.tar.gz          spinel, Fluxpinel and the runtime they use (lib/, include/,
 #                                           builtins/, packages/), Spinel's LICENSE; no tools, tests,
 #                                           emscripten, threaded or C-extension runtimes, pch
@@ -47,7 +51,7 @@ args = ARGV.dup
 until args.empty?
   a = args.shift
   case a
-  when "--no-spinel", "--no-cli" then opts[a.delete_prefix("--")] = true
+  when "--no-spinel", "--no-cli", "--no-sqlite" then opts[a.delete_prefix("--")] = true
   when "--spinel", "--out", "--base-url", "--toolchain", "--sign" then opts[a.delete_prefix("--")] = args.shift.to_s
   else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-cli]"
   end
@@ -117,6 +121,23 @@ unless opts["no-cli"]
   end
 end
 
+# SQLite, compiled as `rusp build` and `rusp server` compile it (CC unset:
+# build.sh's stamps then match a user's default compiler, so it is reused)
+unless opts["no-sqlite"]
+  key = RuspInstaller.sqlite_key(ROOT)
+  Dir.mktmpdir("rusp-sqlite") do |dir|
+    env = { "RUSP_SQLITE_DIR" => dir, "CC" => nil }
+    [[], ["nofts"], ["shared"]].each do |arg|
+      out, st = Open3.capture2e(env, "sh", File.join(ROOT, "vendor/sqlite/build.sh"), *arg)
+      abort "release_toolchain: compiling SQLite #{arg.join} failed:\n#{out}" unless st.success?
+    end
+    entries = Dir.glob("**/*", base: dir).select { |f| File.file?(File.join(dir, f)) }.map { |f| [f, File.join(dir, f)] }
+    sq = tarball(File.join(OUT, "sqlite-#{key}-#{PLATFORM}.tar.gz"), entries)
+    built << ["sqlite", PLATFORM, record(sq), key]
+    puts "built      #{sq} (#{entries.map(&:first).sort.join(", ")})"
+  end
+end
+
 # Spinel: what compiling an app and running Fluxpinel read
 unless opts["no-spinel"]
   keep = []
@@ -158,12 +179,17 @@ tc["spinel"] = REV
 log = File.exist?(File.join(ROOT, "CHANGELOG.md")) ? File.read(File.join(ROOT, "CHANGELOG.md")) : ""
 tc["changelog"] = log.split(/^(?=## )/).find { |sec| sec.start_with?("## #{VERSION}") || sec.start_with?("## v#{VERSION}") }.to_s.strip
 tc["assets"] ||= {}
-built.each do |kind, plat, rec|
+built.each do |kind, plat, rec, key|
   rec["url"] = "#{opts["base-url"].chomp("/")}/#{rec["name"]}"
   case kind
   when "framework" then tc["assets"]["framework"] = rec
   when "cli" then (tc["assets"]["cli"] ||= {})[plat] = rec
   when "spinel" then ((tc["assets"]["spinel"] ||= {})[REV] ||= {})[plat] = rec
+  when "sqlite"
+    s = tc["assets"]["sqlite"] ||= {}
+    s.clear unless s["key"] == key # another vendor/sqlite: the other platforms' builds no longer match
+    s["key"] = key
+    s[plat] = rec
   end
 end
 signed = []

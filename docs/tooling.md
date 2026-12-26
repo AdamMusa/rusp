@@ -309,6 +309,7 @@ the GitHub release `v<version>` of AdamMusa/rusp:
 | `rusp-framework-<version>.tar.gz` | `lib/`, `cli/` (the command's sources and the app templates), `vendor/sqlite`, `gems/`, `SPINEL_VERSION`; the same on every platform | `~/.cache/rusp/<version>/framework/` |
 | `rusp-cli-<version>-<platform>.tar.gz` | the `rusp` command, compiled (relocatable: the launcher tells it where the framework is) | `~/.cache/rusp/<version>/cli/` |
 | `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | `~/.cache/rusp/spinel/<rev>/` |
+| `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `~/.cache/rusp/<version>/sqlite/` |
 
 Platforms: `darwin-arm64`, `darwin-x86_64`, `linux-x86_64`,
 `linux-arm64`. The Spinel revision is the app's `rusp.lock` (outside an
@@ -325,12 +326,20 @@ and then renamed into place: an interrupted install leaves nothing behind,
 and a second `--fix` finds what is there and skips it. A size or checksum
 that does not match is refused and named.
 
+The SQLite asset's key is a hash of `vendor/sqlite` (the source and
+`build.sh`, whose flags decide the library): `--fix` installs it only when
+the framework's `vendor/sqlite` hashes to the same key, and `build.sh`
+still compares its stamp (compiler, flags, source checksum) before using a
+library, so a Rusp with other SQLite settings never reuses one. With it,
+the first `rusp server` and `rusp build` compile no SQLite.
+
 **When there is no asset, or it is refused.** No `rusp-cli` for the
 platform, or one that fails: the command is compiled from the framework's
 sources with the installed Spinel (about a minute, once). No `spinel` for
 the platform or revision, or one that fails: Spinel is cloned and built
 from source with Fluxpinel (`cli/spinel_install.sh`, several minutes,
-once). The framework has no fallback: without it `--fix` stops and says
+once). No SQLite asset, or one for another key: it is compiled from source
+once, by `--fix` itself. The framework has no fallback: without it `--fix` stops and says
 why. `SPINEL`, when set, wins: nothing is installed for Spinel.
 
 **Mirrors and offline installs.** `RUSP_TOOLCHAIN_URL` replaces the base of

@@ -8,7 +8,8 @@
 #   - `rusp check --fix` with RUSP_TOOLCHAIN_URL=file://... installs the
 #     framework, the prebuilt command and Spinel, each checked, no compile;
 #   - `rusp new`, a scaffold, `rusp build`, the binary serving / and /posts
-#     (ports 10240-10249), `rusp server` serving /;
+#     (ports 10240-10249), `rusp server` serving /, none of them compiling
+#     SQLite (the prebuilt libraries are used: their files never change);
 #   - a tampered rusp-cli asset is refused and the command compiled instead;
 #   - a platform with no assets falls back to building (its Spinel is the
 #     one installed above, copied, unless RUSP_TEST_FULL=1: then Spinel is
@@ -153,6 +154,8 @@ class GemInstallTest < Minitest::Test
     assert_match "framework #{VERSION}: downloaded, sha256 verified", out
     assert_match(/Spinel #{PINNED[0, 12]} with Fluxpinel: downloaded, sha256 verified/, out)
     assert_match "rusp command #{VERSION}: downloaded, sha256 verified (no compile)", out
+    assert_match "SQLite: downloaded, sha256 verified (no compile)", out
+    refute_match "compiling SQLite", out
     refute_match "compiling the rusp command", out
     assert_match "Everything Rusp needs is here", out
     assert File.exist?(File.join(GemInstall.cache, "framework/lib/rusp.rb"))
@@ -169,8 +172,14 @@ class GemInstallTest < Minitest::Test
     assert_equal PINNED, File.read(File.join(GemInstall::APP, "rusp.lock"))[/^spinel (\h+)$/, 1]
     out, st = rusp("generate", "scaffold", "Post", "title:string", dir: GemInstall::APP)
     assert st.success?, out
+    sqlite = Dir.glob(File.join(GemInstall.cache, "sqlite/**/librusp_sqlite3.{a,dylib,so}")).sort
+    assert_equal 3, sqlite.size, "the archive, the nofts archive and the shared library: #{sqlite}"
+    stamps = sqlite.map { |f| [f, File.mtime(f)] }
+    t0 = Time.now
     out, st = rusp("build", dir: GemInstall::APP)
     assert st.success?, out
+    refute_match "compiling SQLite", out
+    puts "\n  first rusp build: #{(Time.now - t0).round(1)}s, no SQLite compiled"
     bin = File.join(GemInstall::APP, "bin/blog")
     assert File.executable?(bin), out
     port = free_port(10240..10244)
@@ -208,6 +217,8 @@ class GemInstallTest < Minitest::Test
         end
       end
       assert_equal "200", code, File.read(log)
+      refute_match "compiling SQLite", File.read(log)
+      assert_equal stamps, sqlite.map { |f| [f, File.mtime(f)] }, "the prebuilt SQLite was used as it is"
     ensure
       begin
         Process.kill("TERM", -pid)
@@ -251,6 +262,7 @@ class GemInstallTest < Minitest::Test
     tc = JSON.parse(saved)
     tc["assets"]["cli"] = {}
     tc["assets"]["spinel"] = {}
+    tc["assets"]["sqlite"] = {}
     system("chmod", "u+w", File.dirname(json), json)
     File.write(json, JSON.generate(tc))
     unless ENV["RUSP_TEST_FULL"] == "1"
@@ -263,6 +275,8 @@ class GemInstallTest < Minitest::Test
       assert st.success?, out
       assert_match "no prebuilt rusp command for", out
       assert_match "compiling it from the framework with Spinel", out
+      assert_match "no prebuilt SQLite for", out
+      assert_match "SQLite: compiled into", out # by the command's own check --fix
       if ENV["RUSP_TEST_FULL"] == "1"
         assert_match "building Spinel from source", out
       else

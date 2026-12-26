@@ -127,7 +127,7 @@ module Up
       FileUtils.cp(File.join(v1, rec["name"]), File.join(v2, name))
       tc2["assets"]["cli"][plat] = record(File.join(v2, name), V2)
     end
-    Dir.glob(File.join(v1, "spinel-*.tar.gz")).each { |f| FileUtils.cp(f, v2) }
+    Dir.glob(File.join(v1, "{spinel,sqlite}-*.tar.gz")).each { |f| FileUtils.cp(f, v2) } # (same vendor/sqlite: same key)
     publish(v2, tc2)
     gem = File.join(WORK, "rusp.gem")
     out, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", gem, chdir: ROOT)

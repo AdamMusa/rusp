@@ -287,6 +287,23 @@ module RuspLauncher
         say "  done  Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_root}"
       end
     end
+    sq = File.join(dir, "sqlite")
+    if File.exist?(sq)
+      say "  done  SQLite: there already (#{sq})"
+    else
+      key, asset = tc.sqlite(plat)
+      notes.clear
+      have = File.exist?(fw) ? inst.sqlite_key(fw) : ""
+      if asset && key != have && !have.empty?
+        say "  note  the prebuilt SQLite was compiled from another vendor/sqlite (#{key}, this Rusp has #{have}): it is compiled here instead"
+      elsif dry
+        say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   SQLite (no asset for #{plat})")
+      elsif asset && inst.get(asset, from, sq, notes, v)
+        say "  done  SQLite: downloaded, sha256 verified (no compile)"
+      else
+        say "  note  #{asset ? notes.last : "no prebuilt SQLite for #{plat.empty? ? RUBY_PLATFORM : plat}"}: compiled from source once (a few minutes)"
+      end
+    end
     if executable?(File.join(cli, "rusp"))
       say "  done  rusp command #{v}: installed already"
     else

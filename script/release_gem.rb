@@ -73,6 +73,7 @@ missing << "it is for #{tc["version"].inspect}" unless tc["version"] == version
 missing << "no framework asset" unless tc.dig("assets", "framework")
 missing << "no prebuilt rusp command" if (tc.dig("assets", "cli") || {}).empty?
 missing << "no Spinel asset" if (tc.dig("assets", "spinel") || {}).empty?
+missing << "no prebuilt SQLite" if (tc.dig("assets", "sqlite") || {}).reject { |k, _| k == "key" }.empty?
 unless missing.empty?
   abort "release_gem: installer/toolchain.json is not ready for #{version} (#{missing.join("; ")}).\n" \
         "Run `ruby script/release_toolchain.rb --spinel DIR` on each platform's machine, commit\n" \
@@ -97,7 +98,7 @@ puts <<~TXT
   Nothing was published. To release #{version}, run these yourself (gem push asks
   for your RubyGems MFA code or security key):
 
-    gh release upload v#{version} pkg/rusp-framework-#{version}.tar.gz pkg/rusp-cli-#{version}-*.tar.gz pkg/spinel-*.tar.gz --clobber
+    gh release upload v#{version} pkg/rusp-framework-#{version}.tar.gz pkg/rusp-cli-#{version}-*.tar.gz pkg/spinel-*.tar.gz pkg/sqlite-*.tar.gz --clobber
     gem push #{gem}
     git tag -a v#{version} -m "Rusp #{version}"
     git push origin master v#{version}
