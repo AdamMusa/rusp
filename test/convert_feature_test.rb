@@ -3,7 +3,8 @@
 # tagged [8.0], an initializer, the settings files and scripts an existing
 # app has, and a Gemfile with built-in gems (rails, puma, sqlite3, bcrypt...),
 # a gem Spinel compiles (shouty, with its dependency tinydep), a C extension
-# (fastparse) and a gem Rusp replaces under its own API (devise). The fixture
+# (fastparse) and a gem Rusp replaces under its own API (devise); an import
+# map with a package vendored as a folder (vendor/javascript/highlight.js/). The fixture
 # gems come from a scratch RubyGems directory (RUSP_GEM_PATH).
 #
 # Checks: the source app is untouched; the new app has the app's files and
@@ -84,7 +85,8 @@ class ConvertTest < Minitest::Test
     %w[app/models/note.rb app/controllers/notes_controller.rb app/views/notes/index.html.erb app/views/notes/new.html.erb
        app/views/layouts/application.html.erb app/assets/stylesheets/application.css db/migrate/20250101000000_create_notes.rb
        db/seeds.rb lib/tasks/notes.rake test/models/note_test.rb test/fixtures/notes.yml public/404.html
-       config/routes.rb config/initializers/greeting.rb config/locales/en.yml README.md].each do |f|
+       config/routes.rb config/initializers/greeting.rb config/locales/en.yml README.md config/importmap.rb
+       app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
@@ -191,6 +193,13 @@ class ConvertTest < Minitest::Test
       assert_match "<h1>Notes</h1>", res.body
       assert_match "Notes, converted", res.body # the initializer ran
       assert_match "Welcome", res.body          # the seed
+      # a package vendored as a folder named like a file, pinned into and with pin_all_from
+      core = res.body[%r{"highlight\.js":"(/assets/highlight\.js/core-\h+\.js)"}, 1]
+      assert core, res.body
+      assert_match %r{"languages/ruby":"/assets/highlight\.js/languages/ruby-\h+\.js"}, res.body
+      js = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}#{core}"))
+      assert_equal "200", js.code
+      assert_match "registerLanguage", js.body
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/1"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "WELCOME!", res.body         # the shouty gem, compiled in
