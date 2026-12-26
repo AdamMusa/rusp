@@ -316,29 +316,37 @@ Three differences apply to every guide:
 
 [Rails guide: the Command Line](https://guides.rubyonrails.org/command_line.html). **Same, with differences.**
 
-There is no `rails` or `bin/rails` command: each one has a `rusp` command.
+There is no `rails` or `bin/rails` command: each one has a `rusp` command,
+and `bin/rusp` (which `rusp new` writes) is the app's command.
 
 | Rails | Rusp |
 |---|---|
-| `rails new` | `rusp new` (`--api` for a JSON backend) |
-| `rails server` | `rusp server` |
+| `rails new APP` (`--database=`, `--api`) | `rusp new APP` (`--database=sqlite3`, `postgresql` or `mysql`; `--api`) |
+| `rails server` | `rusp server` (rebuilds and reloads on every change) |
 | `rails console` | `rusp console` (`--sandbox`) |
-| `rails generate` | `rusp generate` |
-| `rails destroy` | `rusp destroy` |
-| `rails db:migrate` | `rusp db:migrate` |
-| `rails db:rollback` | `rusp db:rollback` |
-| `rails db:seed` | `rusp db:seed` |
+| `rails dbconsole` | `rusp dbconsole` (sqlite3, psql or mysql) |
+| `rails generate`, `rails destroy` | `rusp generate`, `rusp destroy` |
+| `rails db:migrate`, `db:rollback`, `db:seed`, `db:reset` | the same names: `rusp db:migrate`, ... |
+| `rails db:prepare`, `db:setup`, `db:create`, `db:drop` | the same names |
+| `rails db:schema:load`, `db:schema:dump`, `db:structure:dump` | the same names |
+| `rails db:migrate:status`, `db:migrate:redo`, `db:migrate:up`, `db:migrate:down` | the same names |
 | `rails routes` | `rusp routes` |
 | `rails test` | `rusp test` |
 | `rails runner` | `rusp runner` |
-| `rails credentials:edit` | `rusp credentials:edit` |
+| `rails credentials:edit`, `credentials:show` | `rusp credentials:edit`, `rusp credentials:show` |
+| `rails assets:precompile` | nothing to run: `rusp build` fingerprints and embeds the assets |
+| `rails NAME`, `rake NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them |
 
 And commands Rails does not have:
 
 | Rusp | |
 |---|---|
-| `rusp build` | compiles the app to one executable, `bin/<app>` |
+| `rusp build` | compiles the app to one executable, `bin/<app>` (`--report`: the size the app and each gem add) |
 | `rusp export DIR` | writes the app out as a static site |
+| `rusp config [ENV]` | the settings of an environment and where each value came from |
+| `rusp gems:check` | which of the Gemfile's gems Spinel can compile into the binary |
+| `rusp supervisor` | the running server's supervision tree |
+| `rusp down`, `rusp up` | maintenance mode |
 | `rusp doctor` | checks Spinel, the C compiler and the app |
 
 * `rusp console` runs the app on Spinel's interpreter, Fluxpinel, which is built separately.
