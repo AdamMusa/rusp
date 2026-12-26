@@ -54,6 +54,23 @@ jobs:
           make -j"$(nproc)"
           make fluxpinel
           ./spinel -v
+      # Windows code is chosen at compile time and never reaches a POSIX
+      # build: examples/hello built from main and from this commit, in one
+      # directory and to one file name (both are in the binary), is the
+      # same file.
+      - name: Linux binaries unchanged (hello from main and from this commit)
+        run: |
+          git fetch -q --depth=1 origin main
+          tree="$RUNNER_TEMP/tree"
+          mkdir -p "$RUNNER_TEMP/main" "$RUNNER_TEMP/this"
+          git worktree add -q --detach "$tree" FETCH_HEAD
+          (cd "$tree" && "$RUNNER_TEMP/spinel/spinel" examples/hello/app.rb -o "$RUNNER_TEMP/main/hello" > /dev/null 2>&1)
+          git -C "$tree" checkout -q --detach "$GITHUB_SHA"
+          (cd "$tree" && "$RUNNER_TEMP/spinel/spinel" examples/hello/app.rb -o "$RUNNER_TEMP/this/hello" > /dev/null 2>&1)
+          git worktree remove --force "$tree"
+          ls -l "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
+          sha256sum "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
+          cmp "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
       - name: The command, Spinel, SQLite and the framework
         run: |
           ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" \
@@ -139,7 +156,7 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
+          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf patch
       - name: The rusp launcher on Windows' own Ruby points to WSL2
         run: |
           if ruby exe/rusp check --fix > launcher.out 2>&1; then cat launcher.out; exit 1; fi
@@ -196,6 +213,8 @@ jobs:
           spinel/bin/spinel smoke.rb -o smoke.exe
           ./smoke.exe | tee "$LOGS/smoke.out"
           grep -q '^ok$' "$LOGS/smoke.out"
+      # With lib/rusp/win32 ahead of Spinel's headers, as `rusp build` puts
+      # it on Windows.
       - name: Rusp's hello (examples/hello/app.rb) compiled with Spinel
         id: hello
         if: steps.spinel.outcome == 'success'
@@ -206,7 +225,7 @@ jobs:
           spin="$W/spinel/bin/spinel"
           "$spin" examples/hello/app.rb -c -o "$W/hello.c" --force > "$LOGS/hello-c.log" 2>&1 || { cat "$LOGS/hello-c.log"; exit 1; }
           ls -la "$W/hello.c"
-          "$spin" examples/hello/app.rb -o "$W/hello.exe" > "$LOGS/hello-build.log" 2>&1 && exit 0
+          "$spin" examples/hello/app.rb "--cc=gcc -I$(cygpath -m "$PWD/lib/rusp/win32")" -o "$W/hello.exe" > "$LOGS/hello-build.log" 2>&1 && { ls -la "$W/hello.exe"; exit 0; }
           echo "== the compile's errors (first 150)"
           grep -E "error:|undefined reference" "$LOGS/hello-build.log" | head -150
           echo "== errors by message"
@@ -226,9 +245,20 @@ jobs:
             if curl -fsS http://127.0.0.1:3997/ > "$LOGS/hello-get.out" 2>&1; then ok=1; break; fi
             sleep 1
           done
+          if [ -n "$ok" ]; then
+            for path in / /json /users/7; do
+              printf '%s -> ' "$path"; curl -fsS "http://127.0.0.1:3997$path" || ok=""; echo
+            done
+            # keep-alive and a burst: one connection, then 50 at once
+            curl -fsS http://127.0.0.1:3997/ http://127.0.0.1:3997/json > /dev/null || ok=""
+            for i in $(seq 1 50); do curl -fsS -o /dev/null http://127.0.0.1:3997/users/$i & done
+            wait $(jobs -p | grep -v "^$pid$") 2>/dev/null || true
+            curl -fsS http://127.0.0.1:3997/ > /dev/null || ok=""
+          fi
           kill "$pid" 2>/dev/null || true
+          sleep 1
+          echo "== the server's log"
           cat "$LOGS/hello-serve.log"
-          [ -n "$ok" ] && cat "$LOGS/hello-get.out"
           [ -n "$ok" ]
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
         id: cli
@@ -242,6 +272,30 @@ jobs:
           grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
           tail -30 "$LOGS/cli.log"
           exit 1
+      - name: "With the rusp command it built: rusp new, scaffold, db:migrate, build, serve"
+        id: app
+        if: steps.cli.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          export PATH="$PWD/bin:$PATH"
+          cd "$W"
+          rm -rf demo
+          rusp new demo > "$LOGS/app.log" 2>&1 || { cat "$LOGS/app.log"; exit 1; }
+          cd demo
+          { rusp generate scaffold Post title:string && rusp db:migrate && rusp build; } >> "$LOGS/app.log" 2>&1 || { tail -80 "$LOGS/app.log"; exit 1; }
+          ls -la bin
+          PORT=3996 RUSP_WORKERS=0 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" DATABASE_PATH=demo.sqlite3 bin/demo > "$LOGS/demo-serve.log" 2>&1 &
+          pid=$!
+          ok=""
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3996/posts 2>/dev/null | grep -q Posts; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$pid" 2>/dev/null || true
+          cat "$LOGS/demo-serve.log"
+          [ -n "$ok" ] && echo "GET /posts: 200"
+          [ -n "$ok" ]
       # gcc stops at the first header it cannot find: each missing one gets
       # an empty stand-in and the C is checked again, until what is left is
       # every other error (undeclared names, types), for the whole program.
@@ -262,7 +316,7 @@ jobs:
             mkdir -p "$stubs"
             : > "$LOGS/$prog-missing-headers.txt"
             for i in $(seq 1 60); do
-              if gcc -fsyntax-only -fmax-errors=0 -w -I"$SP/lib/win32" -I"$stubs" -I"$SP/lib" -I"$SP/lib/regexp" -I"$SP/include" \
+              if gcc -fsyntax-only -fmax-errors=0 -w -I"$PWD/lib/rusp/win32" -I"$SP/lib/win32" -I"$stubs" -I"$SP/lib" -I"$SP/lib/regexp" -I"$SP/include" \
                   -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $flags \
                   "$W/$prog.c" > "$LOGS/$prog-errors.log" 2>&1; then
                 echo "$prog: the C compiles"; break
@@ -291,6 +345,7 @@ jobs:
             echo "| Rusp's hello compiled | ${{ steps.hello.outcome }} |"
             echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
             echo "| the rusp command | ${{ steps.cli.outcome }} |"
+            echo "| rusp new, scaffold, build, serve with it | ${{ steps.app.outcome }} |"
             for f in "$W"/logs/*-missing-headers.txt; do [ -f "$f" ] && echo "missing headers ($(basename "$f")): $(tr '\n' ' ' < "$f")"; done
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"

@@ -5186,12 +5186,26 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
+    # Rusp's C uses that Windows lacks (docs/windows-native.md).
+    argv << windows_cc if windows_host?
     return check_spinel(argv) if $rusp_cli_check # `rusp build --check`: C only (cli/check.rb)
     gems_spinel_system(argv) # system(*argv); maps a refusal in a gem's file to the gem (cli/gems.rb)
   end
 
   def self.darwin?
     capture(["uname", "-s"]).strip == "Darwin"
+  end
+
+  # A native Windows build (Spinel's MinGW-w64 port), not WSL2.
+  def self.windows_host?
+    RUBY_PLATFORM.include?("mingw")
+  end
+
+  # Spinel's C compiler on Windows, with Rusp's Windows headers ahead of
+  # Spinel's own (lib/rusp/win32 wraps some of those).
+  def self.windows_cc
+    "--cc=gcc -I#{File.join(RUSP_HOME, "lib/rusp/win32")}"
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks

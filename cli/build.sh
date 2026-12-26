@@ -5,6 +5,13 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SPINEL="${SPINEL:-$(command -v spinel || echo "$HOME/spinel-src-dl/spinel/spinel")}"
 [ -x "$SPINEL" ] || { echo "spinel not found; set SPINEL=/path/to/spinel" >&2; exit 1; }
+# Windows (MSYS2, RubyInstaller's Devkit): the paths the built command keeps
+# (cli/config.rb) as Windows names it, C:/..., for a program that is not
+# MSYS2's to read.
+WINDOWS=""
+case "$(uname -s)" in
+  MINGW*|MSYS*) WINDOWS=1; ROOT="$(cygpath -m "$ROOT")"; SPINEL="$(cygpath -m "$SPINEL")" ;;
+esac
 # Rusp is verified against one Spinel revision (SPINEL_VERSION); another
 # one usually works, but say so.
 WANT="$(head -1 "$ROOT/SPINEL_VERSION" 2>/dev/null | tr -d ' \t\r\n' || true)" # (line 2: its repository)
@@ -29,5 +36,9 @@ RUBY
 sh "$ROOT/vendor/sqlite/build.sh" # Rusp's SQLite, compiled once for database apps
 mkdir -p "$ROOT/bin"
 rm -f "$ROOT/bin/rusp" # a fresh file: macOS can SIGKILL a binary overwritten in place
-"$SPINEL" "$ROOT/cli/rusp.rb" -o "$ROOT/bin/rusp"
+# Windows (MSYS2, RubyInstaller's Devkit): Rusp's Windows headers ahead of
+# Spinel's own (docs/windows-native.md)
+CC_ARG=""
+[ -n "$WINDOWS" ] && CC_ARG="--cc=gcc -I$ROOT/lib/rusp/win32"
+"$SPINEL" "$ROOT/cli/rusp.rb" ${CC_ARG:+"$CC_ARG"} -o "$ROOT/bin/rusp"
 echo "built $ROOT/bin/rusp"
