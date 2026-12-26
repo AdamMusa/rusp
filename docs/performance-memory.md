@@ -470,6 +470,320 @@ the new worker faults its pages in and opens SQLite while competing for
 the CPU. The CRUD master is 3.1 MB, not 2.3, because it keeps SQLite open
 to checkpoint the WAL.
 
+### 10. Round 4: the db: commands in a binary of their own (opt-in)
+
+With `RUSP_TASKS_BINARY=1`, a release build of a database app (one
+database, no dashboard) is two binaries. The default stays one binary:
+deploying is copying one file, a second binary doubles the release build
+time, and the 413 KB it saves is not resident unless used, so it saves
+no memory. The two binaries are:
+
+* `bin/<app>-tasks`: the whole program as before, with the migration
+  classes, `db/schema.rb` and the `db:` commands.
+* `bin/<app>`: the server, compiled from `build/main_server.rb` (the same
+  program without those) with `-D RUSP_DB_TASKS=false`.
+
+What the server does instead:
+
+* For any `db:` command (`bin/<app> db:migrate`, `db:rollback`, `db:seed`,
+  `db:migrate:status`, `db:schema:dump`, ...), it execs
+  `bin/<app>-tasks` with the same arguments.
+* At boot (the setup child or worker 0), it compares the applied versions
+  with the migration versions compiled into it, plus the framework parts'
+  own migrations. When one is pending, it runs `bin/<app>-tasks db:migrate`
+  and waits for it.
+* It finds the tasks binary beside `$0`, or on `PATH` when started by name
+  (a container's `CMD`). If the tasks binary is missing and migrations are
+  pending, boot fails with an error naming it.
+
+Development builds are unchanged. The generated Dockerfile ships
+whatever `bin/` holds.
+
+| bytes | one binary (= bin/<app>-tasks) | bin/<app> | |
+|---|--:|--:|--:|
+| page | 7,026,936 | 6,613,736 | -413 KB (-5.9%) |
+| CRUD | 7,059,904 | 6,646,744 | -413 KB (-5.9%) |
+
+The cut is larger than the ~250 KB of migration symbols counted in
+section 9: the migration DSL, the table builder, schema dump and load,
+the seeds and the `db:` dispatch take their helpers with them. With the
+option on, a release build compiles twice, so `rusp build` takes about
+twice as long.
+
+### 11. Round 4: worker 0 stops after a long idle spell
+
+With the default on-demand pool (`RUSP_MIN_WORKERS` unset), worker 0 now
+retires too, once it has held no connection and answered nothing for
+`RUSP_WORKER0_IDLE_S` seconds. The default is 300; 0 keeps worker 0, and
+an explicit `RUSP_MIN_WORKERS` keeps its workers as before. A server
+nobody uses is then the master alone, and the next connection forks
+worker 0. The master also clears the worker-0 database-setup flag once
+worker 0 is on the board, so a worker 0 forked again goes straight to its
+event loop. That is the main reason the p99 below is lower than the
+`RUSP_MIN_WORKERS=0` row of round 3, where every new worker 0 checked the
+migrations again.
+
+Measured under bench/lock.sh with `RUSP_WORKER0_IDLE_S=2` (to keep each
+spell short), 30 spells each, at a load average of 270-350:
+
+| | idle, retired / kept | first request p50, retired / kept | p99, retired / kept |
+|---|--:|--:|--:|
+| hello | 2.3 / 4.3 MB | 3.31 / 0.58 ms | 4.4 / 1.4 ms |
+| page | 2.4 / 5.1 MB | 5.31 / 1.06 ms | 10.2 / 1.7 ms |
+| CRUD | 3.0 / 5.1 MB | 5.73 / 0.82 ms | 63.9 / 3.1 ms |
+
+Rust's hello server idles at 2.7 MB. A retired Rusp hello or page server
+is below that; CRUD's master keeps SQLite open for the WAL checkpoints,
+which costs 0.7 MB. Only the first request after five quiet minutes pays
+the fork: 3-5 ms at the median on this loaded machine, under 3 ms when
+it is quiet (section 9).
+
+**First request after 1, 10 and 60 s of quiet** (under bench/lock.sh, load
+average 165-390; 20, 10 and 5 spells; "kept" is worker 0 kept with
+`RUSP_WORKER0_IDLE_S=0`, "min 0" is `RUSP_MIN_WORKERS=0` with
+`RUSP_WORKER_IDLE_S=1`):
+
+| | quiet | processes | footprint | first request p50 | p99 |
+|---|--:|--:|--:|--:|--:|
+| page, kept | 1 / 10 / 60 s | 2 | 5.0 / 5.1 / 5.2 MB | 0.89 / 1.16 / 1.08 ms | 14.8 / 4.3 / 2.2 ms |
+| page, min 0 | 1 / 10 / 60 s | 2 / 1 / 1 | 4.9 / 2.4 / 2.5 MB | 0.79 / 6.12 / 7.38 ms | 19.1 / 34.0 / 18.0 ms |
+| CRUD, kept | 1 / 10 / 60 s | 2 | 4.9 / 5.1 / 5.1 MB | 0.61 / 0.71 / 0.80 ms | 1.8 / 1.6 / 0.8 ms |
+| CRUD, min 0 | 1 / 10 / 60 s | 2 / 1 / 1 | 5.3 / 3.1 / 3.1 MB | 0.60 / 5.47 / 6.36 ms | 12.1 / 9.8 / 16.0 ms |
+
+* A kept worker does not get colder with time: after 60 s of quiet its
+  first request is as fast as after 1 s, so a supervisor plus one warm
+  worker costs no latency.
+* It also does not beat the idle numbers: it is the two-process 5 MB
+  case.
+* The fork costs 5-6 ms at the median on this machine, whenever the
+  worker is gone.
+
+So the combination is the one section 11 ships: keep worker 0 warm while
+traffic is recent, and retire it only after a long quiet spell (300 s by
+default). A busy or recently used server pays nothing. A server idle for
+five minutes is at 2.4 MB (page) and pays one fork on its next request.
+
+Delaying the worker's first collection does not help.
+`SPINEL_GC_THRESHOLD_KB=16384` saved 0.1 MB after one request (2.62
+against 2.74 MB; that is the frozen-literal pages copied by the first
+mark), but after 100 requests the heap had grown to 6.4 MB against 3.0.
+
+### 12. Round 4, after master's eager pool: worker 0 first, then retire to one warm worker
+
+Master (25d5d1b) made the default pool fork every worker at boot: an idle
+hello server was 9 processes and 18.2 MB of footprint, and the database
+setup ran in a boot-step process before any worker. Now, with
+`RUSP_WORKERS` and `RUSP_MIN_WORKERS` unset:
+
+* **Boot:** worker 0 is forked alone. It sets the database up itself (no
+  boot-step process) and serves. The other workers fork in one go as soon
+  as it is on the elastic board (`Supervisor#eager_tick`).
+* **Quiet:** after `RUSP_WORKER0_IDLE_S` of quiet (default 300 s), workers
+  1..n-1 stop, leaving the master and one warm worker.
+* **Traffic again:** the first request after the spell is served by
+  worker 0 at once. Worker 0's work count moving makes the master fork the
+  others again.
+
+An explicit `RUSP_WORKERS` or `RUSP_MIN_WORKERS` keeps the previous
+behaviour.
+
+**Measured under bench/lock.sh at a load average of 470-520** (the
+machine was oversubscribed: an empty C program took 15-33 ms to reach its
+first line). Read the numbers as comparisons inside one run.
+
+**Startup trace** (first occurrence of each mark, ms from spawn, median of 6):
+
+| | main | +top | +Rusp.run | +booted | +tree/listen | +fork worker 0 | +worker setup | +first response |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| hello | 19.46 | 0.23 | 0.39 | 0.11 | 0.12 | 2.79 | 0.38 | 0.19 |
+| page | 37.92 | 0.13 | 0.53 | 0.05 | 0.14 | 22.11 | 0.64 | 4.66 |
+| CRUD | 15.58 | 0.11 | 0.49 | 0.08 | 1.68 (+3.0 before spawn) | 7.23 | 11.63 (database setup) | 0.35 |
+
+* Rusp's own work after `main` is about 1 ms.
+* The rest is the operating system's: exec and dyld before `main`
+  (the hello binary carries 8K pointer fixups and the page binary 49K,
+  against 551 for an empty program), and the fork of worker 0.
+* On CRUD, worker 0's database setup adds 11.6 ms on this machine: the
+  open, the PRAGMAs and the migration check.
+
+**Spawn to first response** (ms, median of 7, two passes):
+
+| | Rusp | Rust | C | Go | Bun |
+|---|--:|--:|--:|--:|--:|
+| hello | 13.9 / 12.5 | 8.8 / 5.8 | 8.5 / 9.0 | 13.8 / 25.4 | 60.8 / 50.0 |
+| page | 13.6 / 42.1 | 8.4 / 12.0 | 12.2 / 16.5 | 14.8 / 13.8 | |
+| CRUD | 16.4 / 16.1 | 13.2 / 7.9 | 9.7 / 9.4 | 11.9 / 11.8 | |
+
+**Bursts after quiet** (64 connections for 2 s, no warm-up, 3 bursts
+each; medians):
+* "kept" is `RUSP_WORKER0_IDLE_S=0`, every worker kept, master's eager
+  pool.
+* "retire" is `RUSP_WORKER0_IDLE_S=20`, so the 25 s spell is past the
+  threshold, as 300 s and more is with the default.
+
+| | quiet | kept: processes, footprint, req/s, p99 | retire: processes, footprint, req/s, p99 |
+|---|--:|--:|--:|
+| hello | 1 s | 9, 21.2 MB, 54.2k, 22 ms | 9, 20.1 MB, 46.5k, 37 ms |
+| hello | 25 s | 9, 21.7 MB, 12.5k, 102 ms | **2, 5.3 MB**, 15.7k, 88 ms |
+| page | 1 s | 9, 28.2 MB, 20.4k, 101 ms | 9, 28.0 MB, 18.5k, 102 ms |
+| page | 25 s | 9, 28.8 MB, 11.6k, 161 ms | **2, 6.2 MB**, 9.6k, 153 ms |
+| CRUD | 1 s | 9, 29.5 MB, 33.0k, 53 ms | 9, 28.1 MB, 44.5k, 32 ms |
+| CRUD | 25 s | 9, 29.9 MB, 26.5k, 78 ms | **2, 6.5 MB**, 36.2k, 51 ms |
+
+A burst that finds only the warm worker is within the noise of one that
+finds all nine processes, and the quiet server is 4-5 times smaller.
+
+The floor for master plus one worker is about 3.5 MB: two processes
+at 1.76 MB each, the size of an empty Spinel process. The measured 5.3 MB
+(hello) is above round 4's 4.0 MB because master's binary is 430 KB larger
+(the supervision tree; being cut). Rust's 2.7 MB is only reachable with
+one process: `RUSP_MIN_WORKERS=1` with `RUSP_WORKER0_IDLE_S` lets worker 0
+stop too (2.3-3.0 MB, section 11), at 3-6 ms on the first request after
+the spell.
+
+### 13. Round 4: where the time before `main` goes, and a 347 KB reflection table
+
+**A call named `methods`.** `CorsConfig` had `attr_reader :methods`, and
+the CORS preflight read `cors.methods`. On a receiver of more than one
+class that is Ruby's `Object#methods` too, so Spinel compiled the method
+list of every class into the binary (`sp_value_methods_poly.t`,
+`sp_value_methods.t`). The reader is now `allow_methods`:
+
+| | bytes | load-time pointer fixups |
+|---|--:|--:|
+| page app, before | 7,572,312 | 51,956 |
+| page app, after | **7,225,528** (-347 KB) | **14,120** (-73%) |
+
+**Fixups are not the startup gap.** To time exec plus dyld plus fixups
+alone, I built variants that `_exit(0)` on the first line of `main` when
+`PX_EXIT` is set (a `--cc` wrapper; the rest of the program stays linked).
+CPU per exec, user plus system, 100 execs each, two or three interleaved
+passes, load average ~310, so every figure is inflated:
+
+| | fixups | CPU to `main` |
+|---|--:|--:|
+| empty C program | 35 | 2.72-3.09 ms |
+| empty Spinel program | 551 | 3.13-3.40 ms |
+| hello | 8,609 | 3.81-4.06 ms |
+| page, before the rename | 51,956 | 4.09-4.16 ms |
+| page, after the rename | 14,120 | 3.93-4.25 ms (mean 0.08 ms less) |
+
+Removing 38,000 fixups saved about 0.08 ms, about 2 ns each. Rust's hello
+binary has 10,231 fixups, more than Rusp's hello, and starts faster. The
+gaps that matter, from the trace in section 12:
+
+* exec and load of a larger binary: hello is about 0.6-0.9 ms over an
+  empty C program, and about 0.5 ms of that is Spinel's own runtime;
+* about 1 ms of Rusp's work after `main`;
+* the fork of worker 0: 2.8 ms on this loaded machine, about 0.5-1 ms
+  when quiet.
+
+**CRUD worker setup** (marks inside worker 0, ms, two variants built side
+by side, load ~330):
+
+| phase | before | skipping `migrate!` when schema_migrations matches |
+|---|--:|--:|
+| fork to database open | 0.10 / 0.13 | 0.11 / 0.14 |
+| open and PRAGMAs | 0.55 / 1.35 | 0.66 / 2.28 |
+| migration check | 0.08 / 0.25 | 0.12 / 0.11 |
+| to the event loop | 1.05 / 0.92 | 0.34 / 2.91 |
+
+The migration check costs about 0.1-0.2 ms. Skipping it when every
+compiled-in version is applied saves no more than that, so it was not
+committed. The cost is the open itself: journal mode, synchronous, foreign
+keys, and the first read of the schema.
+
+### Spinel proposal: one body for an inherited class method that calls an override
+
+In the page app, every model class has its own copy of dozens of the
+record layer's class methods: Room 59.8 KB (98 methods), User 58.6 KB
+(93), Message 50.0 KB (74), ApplicationRecord 30.7 KB (69), on top of the
+generic copies in Record (453 KB). Spinel copies an inherited class
+method into each subclass whose chain overrides a class method the body
+calls on self, directly or through other methods (`table_name`,
+`columns`, the generated attribute readers and the like). A model app
+overrides several of these in every model, so almost everything that
+reaches one is copied once per model.
+
+Minimal repro (`spinel subclass.rb -c -o subclass.c`):
+
+```ruby
+class Base
+  def self.table_name = "base"
+  def self.load_rows(n)
+    rows = []
+    i = 0
+    while i < n
+      rows << table_name + ":" + i.to_s
+      i += 1
+    end
+    rows
+  end
+end
+class Room < Base; def self.table_name = "rooms"; end
+class User < Base; def self.table_name = "users"; end
+class Message < Base; end
+puts Room.load_rows(2).size + User.load_rows(3).size + Message.load_rows(1).size
+```
+
+The generated C has `sp_Base_s_load_rows(sp_Class _sp_cls, n)`, which
+Message uses, plus full copies `sp_Room_s_load_rows(n)` and
+`sp_User_s_load_rows(n)`. The copies differ only in the one call
+`table_name`, which each binds statically to its own class's override. The
+decision is in `src/analyze_scope.c`, `cmethod_needs_specialization_own`:
+
+```c
+if (cmethod_reaches_override(c, mi, ci, def_cls, 0)) need = 1;
+```
+
+Proposed change (not applied to the pinned Spinel):
+
+1. In `cmethod_needs_specialization_own`, when the override is the only
+   reason (no `new`/`allocate`, no class-level `@ivar`, no computed
+   `send`), and every override of each reached name returns the same C
+   type and takes the same parameter types as the definer's, answer 0:
+   keep one body.
+2. In codegen of a receiverless call inside a generic class-method body
+   (the one that takes `_sp_cls`), when the callee has overrides below
+   the definer, emit a switch on `_sp_cls.id` with one arm per overriding
+   class and the definer's method as the default:
+
+   ```c
+   switch (_sp_cls.id) { case SP_CLS_Room: t = sp_Room_s_table_name(); break;
+                         case SP_CLS_User: t = sp_User_s_table_name(); break;
+                         default:          t = sp_Base_s_table_name(_sp_cls); }
+   ```
+
+   This is the class-side twin of the existing `sp_pd_*` dispatchers: a few
+   instructions per call against a full copy of the caller per subclass.
+3. Keep the copy where it pays: a body under a small size threshold
+   (where inlining the override matters), or a method the profile marks
+   hot. A `# spinel: specialize` annotation could force it.
+
+Estimated effect on the page app: the four per-model sets (~200 KB) shrink
+to the switches. Each copied method keeps one generic body, and the
+generic bodies are already linked because Record and ApplicationRecord use
+them.
+
+### Spinel proposal: string tables as offsets, and a warning for reflective names
+
+1. **Offsets instead of pointers.** Spinel's generated and runtime tables
+   of names are arrays of `const char *`: `sp_fzl_all` and `__fzl`
+   (frozen literals), `sp_sym_names`, the `sp_gen_responds_*` tables,
+   `sp_encoding_names`, `sp_sock_constants` and `SP_ERRNO_TAB`. They make
+   up most of a hello binary's 8,600 load-time fixups. As one string pool
+   plus `uint32_t` offsets they need no fixups, take half the space, and
+   their pages stay clean and shared between processes, not dirtied by
+   dyld in each one. Each fixup costs only about 2 ns, so this is about
+   size and shared pages rather than time.
+2. **A warning for reflective names.** A call named `methods`,
+   `public_methods` or `instance_variables` on a receiver Spinel cannot
+   type to one class makes Spinel emit that table for every class. In
+   Rusp's page app that was 347 KB and 38,000 fixups, from an attribute
+   reader that happened to be called `methods`. A warning naming the call
+   site, or tables limited to the classes that can reach it, would have
+   caught it.
+
 ## Results
 
 The four harnesses, run the same evening through `bench/lock.sh` on the

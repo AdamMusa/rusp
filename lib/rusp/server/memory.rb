@@ -25,6 +25,7 @@ $rusp_db_step = 0 # the supervision tree's database boot step: 1 with migrations
 $rusp_retired = false # this worker is exiting for being idle (Config#min_workers)
 $rusp_exit_status = 0 # why this worker exits, when it is to be replaced (Memory::CRASH_STATUS ...)
 $rusp_on_demand = false # workers past Config#min_workers start under load and stop when idle
+$rusp_eager_retire = false # the default pool: workers past 0 stop after RUSP_WORKER0_IDLE_S of quiet (Supervisor#run)
 
 module Rusp
   module Memory
