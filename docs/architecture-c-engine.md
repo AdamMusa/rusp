@@ -341,6 +341,38 @@ today, and it scales with the number of models. Risk: record semantics
 SQLite, PostgreSQL and MySQL). The data-layer owner should do it with the
 parity suites.
 
+**Done.** Record's inherited class methods (`find`, `find_one`,
+`load_records`, `load_rows`, `create`, `create!`, `update`, `update!`,
+`destroy`, `columns_hash`, `table_info`) now hand `self` to one method of
+Record (`find_in`, `load_records_of`, `rows_of`, `read_rows`, ...), so the
+row loop is compiled once; per model there remain `rusp_blank`, `rusp_new`
+and the generated `rusp_fill_cols`, and `TableInfo` is the per-class
+table the loop reads. A class value's own `new` is never called from the
+shared code: Spinel dispatches it over every class of the program, which
+doubled the binary in a first attempt. An INSERT ... RETURNING fills the
+saved record itself. The query cache keeps its rows in the C row store
+(`rusp_rr_capture`), and a cached answer is read by the same loop. With
+the typing fixes that followed (typed constant tables, class-valued
+returns), measured the same way as above, before -> after:
+
+| | page | CRUD | hello |
+|---|--:|--:|--:|
+| binary | 7,275,208 -> 6,895,272 | 7,258,616 -> 6,944,808 | 2,641,768 (unchanged) |
+| `__text` | 6,427,860 -> 6,067,120 | 6,400,764 -> 6,110,380 | |
+
+| Route | instructions/req | objects/req |
+|---|--:|--:|
+| page `/rooms/1` (depth 16) | 371k -> 365k | 34.2 -> 31.2 |
+| page `/rooms/1/messages.json` | 366k -> 362k | 40.3 -> 37.2 |
+| CRUD `GET /articles/42` | 98.9k -> 95.5k | 31.4 -> 28.2 |
+| CRUD `GET /articles?page=3` | 265k -> 253k | 24.3 -> 24.2 |
+| CRUD `POST /articles` (depth 1) | 909k -> 873k | 299.8 -> 293.1 |
+
+Typing the return of `Record.all` as a Relation was tried and left out:
+it lets the C compiler inline the Relation methods into each of the ~60
+class-side delegators (`where`, `order`, ...), 116 KB more `__text` in
+CRUD for no measurable gain.
+
 ### 2. `Params` decoded in C
 
 `POST /articles` makes 299 objects. The attributed part: `Params.flatten_json`
