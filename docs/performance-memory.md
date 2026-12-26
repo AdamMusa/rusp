@@ -789,6 +789,223 @@ restarting any that dies. `lib/rusp/server/threads.rb` stays opt-in (for
 apps that must share in-process state); a loop that returned because the
 server is stopping is no longer restarted at shutdown.
 
+## Peak memory under load (round 4: posting)
+
+Round 3 left Campfire's posting peak (`compare.rb`, `post_message` at 256
+clients) at 196 MiB against Rust's 123. This round looked at what a
+posting worker holds and at what Rusp itself makes per post.
+
+### What the profile showed
+
+A debuggable copy of the round-3 binary, one posting worker stopped
+(`SIGSTOP`) at its peak, `heap --addresses` for every block of 4 KB and up
+and the first bytes of each read with `lldb` (smoke runs: no lock, load
+average 170-400, memory pressure high enough that `vmmap` showed pages
+compressed):
+
+* **12.9 MB malloc'd, 7.6 MB of Spinel slabs, 5.7-11.5 MB of the binary's
+  text resident.** In the malloc'd part: 461 blocks of 16 KB holding one
+  message's HTML each (9.3 KB in a 16 KB block: a String built by
+  appending, `+"" <<`, grows by doubling) -- the app's own fragment cache,
+  which it allows 32 MB a worker and which is not the framework's to
+  change; **23 blocks of 112 KB, 2.6 MB, each an 11.6 KB JSON string**:
+  the broadcast payload of a message (`Rusp.broadcast` ->
+  `JSON.generate`), grown for the worst case (six bytes per byte) and then
+  doubled by the runtime; 107 blocks of 10 KB; a 512 KB array of
+  pointers (the runtime's list of retired payloads, below); the message
+  actions' HTML (7 KB blocks); the 64 KB read buffer.
+* **The collector lets a worker reach two to three times its live
+  bytes.** `SPINEL_GC_STATS=1`: live 2-17 MB per worker during the run,
+  trigger up to 27 MB. The runtime's rule is twice the survivors, or twice
+  the bytes before the cycle when a cycle freed little (a minor cycle that
+  finds the old generation full of garbage), so the trigger ratchets. The
+  collector itself is cheap here: 0.7-1.8% of the wall time, 0.5-1.4 ms a
+  cycle, 140-180 cycles a worker in a 6 s sample.
+* **What a cycle does not count.** A String that grows retires its old
+  payload (`sp_fd_retire`); retired payloads are freed only by a full
+  cycle and are in no live count until they pass 16 MB. A post's HTML
+  built by appending leaves about its final size again in retired
+  blocks, so between two full cycles the malloc high-water is the
+  trigger plus those.
+* Per post Rusp made: the broadcast's JSON (112 KB counted, for a stream
+  nobody in the benchmark subscribes to), six unread notices' JSON, the
+  response written into the loop's buffer (no copy) and, under group
+  commit, one exact copy of it until the COMMIT.
+
+Spinel's own headroom setting, as a probe (`SPINEL_GC_HEADROOM_KB`: the
+trigger is the survivors plus at most that much), on the round-3 binary,
+three smoke rounds each: peak 131-152 MiB with the default, 102-105 at
+1 MB, 94-105 at 2 MB, 104-113 at 4 MB; `SPINEL_GC_FULL_INTERVAL=1` (every
+cycle full, so retired payloads go every cycle) 135-140, no better than
+the default. The collector's cadence was the lever; the full-cycle
+cadence was not.
+
+### Changes
+
+1. **The collector's trigger is what survived plus a quarter of it, at
+   least 2 MB more** (`Native.rusp_gc_policy`, installed by each event
+   loop; `RUSP_GC_PCT`, `RUSP_GC_HEADROOM_KB`; `RUSP_GC_PCT=0` keeps the
+   runtime's rule). Rusp wraps the runtime's retune hook
+   (`sp_gc_obj_retune_hook`) and caps the trigger it sets: as often a
+   cycle as before for a heap of up to 8 MB, more often above, never the
+   "twice what was there before" ratchet. This is the change that moved
+   the peak (smoke, posting alone, same binary: off 256-328 MiB, 25%
+   123-146, 10% 129-133).
+2. **A broadcast nobody subscribes to costs nothing**
+   (`EventLoop#listened?`): no JSON, nothing held until the end of the
+   pass, when no socket on this loop and no other worker's hub filter
+   has the stream. The posting benchmark has no subscriber, so a post
+   no longer encodes 11.6 KB of JSON and six unread notices.
+3. **JSON, HTML escapes, frames and hub records at their size.** The
+   escapers count the escapes and grow once to the exact size (an append
+   that is most of the buffer gets its size and an eighth more, not twice
+   it); `WS.frame`, `WS.prefixed_frame` and `Hub.record` reserve their
+   size first. The broadcast frame every socket shares, and may queue,
+   is its size instead of up to twice it; a broadcast's JSON is 12 KB
+   instead of 112.
+4. **The page cache keeps bodies at their size** (`Escape.fit`), and
+   **gzip's match table is one window** (128 KB per process instead of 4
+   bytes per byte of the largest page compressed).
+5. **Text pages a process touched once are dropped from its resident
+   set** (`Native.rusp_text_release`): the master once its workers run,
+   the job runner when it starts, a worker when its loop starts and when
+   it goes quiet. The text segment is mapped again from the program's
+   file over itself; the pages stay in the page cache and come back on
+   the next call into them, without I/O. This lowers RSS (which counts
+   the binary's text once per process) and not footprint (clean pages
+   are not in it). Blog example, 2 workers, after load and a quiet
+   second: master 3.2-3.3 -> 1.5 MB, workers 3.0-4.1 -> 2.2-2.8 MB;
+   Campfire's master in a posting smoke: 8 -> 3 MB.
+
+### Results
+
+One locked session on 2026-12-25 (20:53-21:20 EST, load average 127-194,
+other agents compiling), `bench/campfire/compare.rb`, three rounds
+interleaved: master 11ceb22 (`rusp`), this branch (`ruspA`: the build
+measured had the cap off by default and ran with `RUSP_GC_PCT=25`, the
+default now), and the Go, Rust and Elixir ports as written. Posting,
+then the two read routes (`room_show`, `messages_page`) at 256 clients;
+then the 1,000-client fan-out, two rounds. Every response and write
+validated. (Since 11ceb22 group commit is opt-in, so both Rusp builds
+post without it; master's posting peak on this base is much higher than
+round 3's 196 MiB, which was measured with group commit on.)
+
+| 256 clients | req/s | p99 ms | CPU ms/req | peak RSS MiB |
+|---|--:|--:|--:|--:|
+| posting, Rusp master | 1,508 | 778 | 0.905 | 564 (287-564) |
+| **posting, this round** | **1,657** | **543** | 0.894 | **350** (269-350) |
+| posting, Go | 1,481 | 791 | 1.180 | 163 |
+| posting, Rust | 864 | 380 | 1.283 | 116 |
+| posting, Elixir | 136 | 2,263 | 5.622 | 156 |
+| room page, Rusp master | 2,414 | 402 | 0.536 | 186 |
+| **room page, this round** | **2,590** | **266** | 0.577 | **120** |
+| room page, Go | 8,519 | 132 | 0.160 | 67 |
+| room page, Rust | 12,694 | 144 | 0.091 | 65 |
+| room page, Elixir | 791 | 556 | 1.345 | 193 |
+| messages page, Rusp master | 35,318 | 97 | 0.029 | 211 |
+| **messages page, this round** | **38,042** | **84** | 0.034 | **127** |
+| messages page, Go | 7,494 | 180 | 0.161 | 68 |
+| messages page, Rust | 10,814 | 136 | 0.092 | 63 |
+| messages page, Elixir | 801 | 718 | 1.340 | 133 |
+
+| 1,000-client fan-out | delivered msgs/s | paced p50 / p99 ms | connected RSS MiB | peak RSS MiB |
+|---|--:|--:|--:|--:|
+| Rusp master | 146-147 | 12.7-16.1 / 19.8-63.4 | 73-74 | 104-112 |
+| **this round** | **152-157** | 13.3-17.8 / 51.4-55.4 | 65-66 | **87-88** |
+| Go | 74 | 25.5-26.5 / 61.4-81.3 | 101-109 | 142-144 |
+
+No route lost requests a second or p99; CPU per request moved within
+the noise on posting (-1%) and rose on the read routes (room page 0.536
+-> 0.577 ms, messages page 0.029 -> 0.034: more frequent collections on
+a heap that holds the page cache). The posting peak fell by a
+third and the read routes' by two fifths, but posting stays above every
+port. What is left of it is mostly not the framework's: a posting
+worker's live heap at the end of an 8 s sample is 45-53 MB
+(`SPINEL_GC_STATS`), about 16 KB for every post it handled -- Campfire's
+own message fragment cache (`MESSAGE_FRAGMENTS`, a 9.3 KB String grown
+by appending into a 16 KB block per message, cleared at 32 MB of
+fragments per worker). Four workers posting 1.9x Rust's rate fill it to
+~180 MB within the sample; the cap now adds a quarter on top of that
+instead of as much again.
+
+### Tried and not kept (round 4)
+
+* **Shrinking finished HTML in place** (`Rusp.raw` and the page cache
+  giving a large String a payload of its size, so an app's cached
+  fragment shrinks with it): 3,000 cached 9.3 KB fragments took 77.6 MB
+  of footprint against 63.2 MB without. The old payload is retired, not
+  freed (a view of it may be held, and the `SafeString` holds the bytes
+  it was given), so in a burst both are resident; and a String the
+  compiler keeps as a Hash element's handle reaches C as the handle, not
+  its bytes. The page cache keeps its copy at the exact size instead
+  (`Escape.fit`, commit eb6e9cf).
+* **A smaller SQLite page cache** (`PRAGMA cache_size = -512`, 512 KB
+  per connection): posting peak 140-180 MiB against 123-146 with the
+  same cap (smoke, two rounds): no gain inside the noise. Not kept.
+* **Every collection full** (`SPINEL_GC_FULL_INTERVAL=1`, so retired
+  payloads go every cycle): 135-140 MiB against 131-152 (smoke). The
+  trigger mattered, not the full-cycle cadence.
+* **A cap of 10%**: 129-133 MiB against 123-146 at 25% (smoke, posting
+  alone) for two and a half times the collections on a large live heap.
+  25% kept.
+* **`madvise` on the binary's text** (`MADV_DONTNEED`, `MADV_FREE`,
+  `MADV_PAGEOUT`, `msync(MS_INVALIDATE)`) to drop pages from a process:
+  no effect on macOS (resident size unchanged); mapping the segment
+  again from the file is what works (change 5).
+
+### Proposed upstream (Spinel), from round 4
+
+Written down, not applied: Spinel is pinned. Each is something Rusp cannot
+do from its own code.
+
+1. **A string arena for payloads of 16 KB and up.** A String's payload is a
+   `malloc` block, and every growth past it is a fresh one twice the size
+   (`sp_fd_grow_outside`: `need * 2 + 16`). On macOS the allocator keeps
+   the pages of the blocks it frees (`Malloc Small (empty)` and the frag
+   column of `vmmap`'s zone table: 14 MB of a posting worker's 22 MB), and
+   neither `malloc_zone_pressure_relief` nor `MallocSpaceEfficient` gives
+   them back at a cost a server can pay. Payloads of 16 KB and up from
+   size-classed `mmap` chunks that the runtime owns, with
+   `madvise(MADV_FREE_REUSABLE)` on the chunks a full cycle leaves empty
+   (or when the program says it is idle), would return what a burst left
+   behind without an allocator setting.
+2. **Retired payloads counted toward the trigger.** A grown String's old
+   payload is retired (`sp_fd_retire`), freed only by a full cycle's
+   sweep, and counted nowhere until the retired total passes 16 MB
+   (`SP_FD_RETIRED_BUDGET`): a request that builds its page by appending
+   leaves its whole growth chain (about the final size again) outside the
+   live count, so between two full cycles the malloc high-water is the
+   trigger plus that. The retired lists themselves (`r->v`, `r->sz`) grow
+   by doubling and never shrink: 512 KB each in a posting worker. Counting
+   the retired bytes into `sp_gc_bytes` (and letting the lists shrink
+   after a sweep) would bound both.
+3. **Page-aligned or lazily mapped large static arrays.** `sp_gc_roots`,
+   `sp_gc_remembered`, `sp_alloc_stats`, the exception stacks and
+   `sp_bt_line_cache` share 16 KB pages with small, written globals: 17-20
+   dirty `__DATA` pages (about 0.3 MB) in every process. In their own
+   page-aligned section (or `mmap`ed on first use) only the pages a
+   program touches would be dirty.
+4. **Frozen-literal mark bits outside the objects.** A collection stamps
+   the header of every static frozen String it reaches, so a forked
+   worker's first full cycle copies the `__DATA` pages those literals sit
+   on. A side bitmap (or a mark epoch kept per page) would leave them
+   shared with the master.
+5. **Small slab size classes sharing pages.** Each size class takes a 16
+   KB slab page of its own at least: 0.2 MB of live objects after boot sit
+   in about 0.5 MB of pages, in every process. Packing the rarely used
+   classes onto shared pages would save most of the difference.
+6. **The xzone allocator's metadata** (`Malloc Metadata` and `Malloc
+   Metadata metadata`, about 0.4 MB resident per process, more after a
+   burst touches more size classes). A program that allocates its large
+   blocks from its own chunks (1.) leaves fewer classes in use, and so
+   less of it; Spinel could also ask for the scalable zone's legacy mode
+   for processes that allocate little.
+7. **Room for what is known.** `s.b` and `+"" << s` give the copy twice
+   the room of the original (a 26,000-byte String: 52,016), where `dup`,
+   `byteslice`, `String.new(s)` and `+` give it exactly its size; and
+   the first growth of an empty String takes twice what the append needs.
+   A copy (or a first append) of a known size should get that size.
+
 ## Tried and not kept
 * **SQLite built with `-Os`** (footprint round 2): 0.31 MB smaller page
   binary, but +3-5% CPU per page request in an interleaved A/B (p=1 HTML
@@ -865,6 +1082,17 @@ server is stopping is no longer restarted at shutdown.
   same kind of compile-time constant at their call sites.
 
 ## What is left, and why
+
+**Round 4 (posting).** Campfire's posting peak is 269-350 MiB against
+Rust's 116 on master 11ceb22's base (group commit opt-in), from 287-564.
+Most of what remains is the app's message fragment cache (16 KB per post,
+up to 32 MB of fragments per worker), which grows with the posting rate;
+the framework's share -- the collector's headroom, broadcasts nobody
+hears, JSON and frames at twice or twelve times their size, boot-time
+text pages -- is what this round took out. Further framework-side gains
+need Spinel (proposals in round 4): payloads of known size allocated at
+that size, retired payloads counted, and large payloads in chunks the
+runtime can hand back.
 
 **Round 3 (memory under load).** The fan-out is now below every port that
 completed it (123 MiB against Go's 143), at more than twice Go's delivery
