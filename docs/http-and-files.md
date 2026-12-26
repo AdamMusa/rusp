@@ -1,14 +1,58 @@
 # HTTP, files and security
 
-This guide covers what Rusp does at the HTTP layer beyond routing:
-uploads, stored files, downloads, content negotiation, caching, cookies
-and sessions, passwords, request hardening, and outbound requests. The
+Routing, controllers, cookies, sessions and responses work as the Rails
+Guides describe them ([Routing](https://guides.rubyonrails.org/routing.html),
+[Action Controller Overview](https://guides.rubyonrails.org/action_controller_overview.html)).
+This page covers what Rusp adds or does differently at the HTTP layer:
+routing internals, uploads, stored files and their services, middleware,
+streaming, signed URLs, security defaults, cookie and password formats,
+and outbound requests. The
 example app `examples/files` uses all of it, and `test/http_feature_test.rb`
 tests it.
 
 Everything here is lazy. A request that doesn't use a feature pays nothing
 for it, apart from one precomputed string of security headers on each
 response.
+
+## Routing
+
+`config/routes.rb` is the Rails routing DSL (resources, nesting, `shallow:`,
+namespaces, scopes, concerns, `redirect`, segment and request constraints,
+`*glob` segments). It runs once at boot; the result is a Hash of static
+paths (one lookup per request) and a segment trie for paths with `:param`
+and `*glob` segments. A route pointing at a controller or action that does
+not exist fails at boot, not at the first request. `rusp routes` (or
+`bin/<app> routes`) prints the table, constraints included.
+
+* **Route helpers**: `rusp build` writes a method for every `*_path` /
+  `*_url` name the app's code uses; a helper no route has raises
+  `NameError` naming the route. Nested resources also answer to the short
+  names Rusp used before (`comments_path`) when no other route took them.
+* **Request constraints** take a String or Regexp for `subdomain:`, `host:`
+  and `domain:`, a lambda, or an object of a `Rusp::RouteConstraint`
+  subclass (`matches?(request)`); a failed constraint falls through to the
+  next route of the same verb and path. `RUSP_TLD_LENGTH=2` makes
+  `request.subdomain` right for domains such as example.co.uk.
+* **API versions in headers**, which Rails does not have:
+
+  ```ruby
+  api_version 2 do                       # V2::PostsController
+    resources :posts
+  end
+  api_version 1, default: true do        # V1::PostsController, and requests that name no version
+    resources :posts
+  end
+  ```
+
+  A request names its version with `X-API-Version: 2` (`header:` names
+  another), `Accept: application/vnd.myapp.v2+json` or `Accept:
+  application/json; version=2`, or `?api_version=2` (`param:`); a version no
+  block declares is a 404. `module:`, `path:` and `as:` change the controller
+  module, a path prefix and a helper prefix.
+* `cable "/cable"` mounts the WebSocket endpoint; `health_check "/up"`
+  renames the health check (`health_check false` removes it).
+* `/posts/1.json` matches `/posts/:id` with `request.format == :json`, as if
+  every route ended in an optional `(.:format)`.
 
 ## Uploads (multipart/form-data)
 
@@ -376,68 +420,27 @@ logic, use `before_action`.
 
 ## Controller callbacks
 
-```ruby
-class OrdersController < ApplicationController
-  prepend_before_action :start_clock             # ahead of everything declared so far
-  before_action :set_order, only: [:show, :update]
-  around_action :in_transaction, only: [:create, :update]
-  after_action :tag_response
-  skip_before_action :require_authentication, only: [:show]   # also skip_after_action, skip_around_action
-
-  private
-
-  def in_transaction
-    Order.transaction do
-      yield                                      # later callbacks, the action, its render
-    end
-  end
-end
-```
-
-The chain runs in declaration order (a parent's
-callbacks first, prepended ones ahead); a `before_action` that renders or
-redirects halts it; an `around_action` runs the rest of the chain where it
-yields, and one that does not yield halts it (code after an inner halt
-still runs in the arounds that did yield); `after_action`s run when the
-action finished without halting. Inside arounds the implicit render
-(`posts#index` renders `posts/index`) happens before the after callbacks.
-`rusp build` numbers each class's callbacks and arounds and calls them
-through a `case` over integers; each route's chain is resolved at boot. A
-route with no around pays one empty-array check.
+`before_action`, `around_action`, `after_action` and their `prepend_`,
+`append_` and `skip_` forms run as in Rails. `rusp build` numbers each
+class's callbacks and calls them through a `case` over integers; each
+route's chain is resolved at boot.
 
 ## Content negotiation
 
-```ruby
-def show
-  respond_to do |format|
-    format.html                         # renders users/show
-    format.json { render json: @user.as_json }
-  end
-end
-```
-
-* The format comes from a path suffix (`/users/1.json`; routes match
-  without the suffix, as if each ended in an optional `(.:format)`) or from the Accept
-  header, with q-values honoured. `*/*` picks the first format you
-  declared. If the client accepts none of your formats, the response is
-  406.
-* `request.format` returns `:html`, `:json`, `:xml`, `:text`, `:csv` or
-  `:js`. A browser's `*/*` counts as `:html`.
+`respond_to` works as in Rails. The format comes from a path suffix or the
+Accept header (q-values honoured; `*/*` picks the first format declared, and
+counts as `:html` for a browser); a request accepting none of the formats
+gets 406. `request.format` is one of `:html`, `:json`, `:xml`, `:text`,
+`:csv`, `:js`.
 
 ## Caching and downloads
 
-```ruby
-fresh_when @post                           # weak ETag from class/id/updated_at -> 304
-fresh_when etag: [@post.id, current_user.id], last_modified: @post.updated_at, public: true
-return unless stale?(@post)                # same, as a condition
-expires_in 1.hour.to_i, public: true       # Cache-Control: max-age=3600, public
-expires_now
-
-send_data csv, filename: "report.csv", type: "text/csv"           # attachment by default
-send_file "/srv/files/manual.pdf", disposition: "inline"
-```
-
-`send_data` and `send_file` honour Range (206/416) and If-None-Match
+`fresh_when`, `stale?`, `expires_in`, `send_data` and `send_file` work as in
+Rails ([Caching guide](https://guides.rubyonrails.org/caching_with_rails.html#conditional-get-support)).
+Differences: the ETag of `fresh_when`/`stale?` also covers the build (a
+digest of `app/`) and, when the request has a session, everything in it,
+so two people on one browser never get each other's 304; `expires_in`
+takes seconds ([caching.md](caching.md)). `send_data` and `send_file` honour Range (206/416) and If-None-Match
 (304). `send_file` reads only the requested range from disk, sets
 Last-Modified, and answers 404 if the file is missing. A file (or range)
 larger than 512 KB is not read into memory: the event loop sends it in
@@ -523,15 +526,10 @@ stream holds its request's uploads only until the first yield.
 
 ## Responses and redirects
 
-* `head :created, location: url, "X-Request-Id" => id`,
-  `self.status = :accepted`. Every RFC 9110 status has a symbol
-  (`:partial_content`, `:range_not_satisfiable`,
-  `:unprocessable_content`, ...).
-* `redirect_to url` raises `Rusp::UnsafeRedirectError` (a 500) when
-  the URL points at another host. That covers scheme-relative `//host`,
-  `/\host` tricks and non-http schemes such as `javascript:`. Pass
-  `allow_other_host: true` when you mean it. `redirect_back` uses the
-  Referer only when it's this site.
+`head`, status symbols and `redirect_to` work as in Rails. `redirect_to`
+raises `Rusp::UnsafeRedirectError` for a URL on another host (including
+`//host`, `/\host` and non-http schemes) unless `allow_other_host: true`;
+`redirect_back` uses the Referer only when it is this site.
 
 ## Signed URLs
 
@@ -593,12 +591,10 @@ not signed. Without `expires_in:` the link does not expire.
 
 ## Cookies and the session
 
-```ruby
-cookies.encrypted[:token] = "..."                    # AES-256-GCM
-cookies.encrypted.set(:remember, id, expires_in: 30 * 86_400)
-cookies.signed[:user_id] = 5                         # readable, tamper-proof (HMAC-SHA256)
-cookies.encrypted[:token]                            # nil if absent, forged or expired
+`cookies.signed`, `cookies.encrypted` and `session` work as in Rails;
+their formats are Rusp's own. Session options are set in `config/app.rb`:
 
+```ruby
 Rusp.session_options expire_after: 14 * 86_400, secure: true, same_site: "Strict"
 ```
 

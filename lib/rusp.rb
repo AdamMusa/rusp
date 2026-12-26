@@ -50,6 +50,7 @@ $rusp_park_wait_ms = -1
 $rusp_park_ticket = -1
 $rusp_jobs_waiting = false
 $rusp_reload = false
+$rusp_errors = 0 # errors logged by this process (a worker's error budget)
 $rusp_hub_fd = -1
 $rusp_loop = nil
 
@@ -57,6 +58,25 @@ module Rusp
   VERSION = "0.1.0"
   APP = App.new
   CONFIG = Config.new
+
+  # A Regexp built from a String, compiled once per process and kept: a
+  # pattern compiled on every call (Regexp.new, or a regexp literal with
+  # #{...} in it) is never freed, so a request that builds one leaks a
+  # little memory each time. Sources come from code (a validation's
+  # pattern, a header parameter's name), so the table stays small; it is
+  # bounded all the same.
+  REGEXPS = {} #: Hash[String, Regexp]
+  REGEXPS_I = {} #: Hash[String, Regexp]
+
+  #: (String, ?bool) -> Regexp
+  def self.regexp(source, ignore_case = false)
+    t = ignore_case ? REGEXPS_I : REGEXPS
+    r = t[source]
+    return r if r
+    r = ignore_case ? Regexp.new(source, Regexp::IGNORECASE) : Regexp.new(source)
+    t[source] = r if t.size < 256
+    r
+  end
 
   # Rusp.routes do
   #   root "pages#home"
@@ -204,6 +224,18 @@ module Rusp
     nil
   end
 
+  # The WAL checkpointer (rusp/record redefines these for a writable
+  # SQLite database): whether the supervision tree has one, and its loop
+  # when it runs as a process of its own (RUSP_CHECKPOINTER=process; by
+  # default master_tick does the work inside the master).
+  def self.checkpointer?
+    false
+  end
+
+  def self.run_checkpointer
+    nil
+  end
+
   # Around each controller action (Controller#rusp_process): rusp/record
   # gives a GET's reads one SQLite read transaction.
   def self.request_begin(get)
@@ -237,7 +269,16 @@ module Rusp
     Logging.write(Logging::INFO, msg)
   end
 
+  # An invariant of this process broke (a corrupted cache, an impossible
+  # state): the process ends -- past every request's rescue -- and the
+  # supervisor replaces it with a fresh fork of the master. Requests in
+  # flight on it are cut off.
+  def self.crash!(reason)
+    raise Crash, reason.to_s
+  end
+
   def self.log_error(e, context)
+    $rusp_errors += 1
     Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
     bt = (e.backtrace || []).first(5).join("\n    ")
     Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
@@ -251,6 +292,19 @@ module Rusp
   #   RUSP_ENV=development  log every request, show exception details
   #   PORT, HOST        where to listen (default 127.0.0.1:3000)
   JOBS_WAITING_STATUS = 3
+
+  # The listening socket (and RUSP_PORTS' others); < 0, logged, when it
+  # cannot be opened.
+  #: (Rusp::Config) -> Integer
+  def self.open_listener(cfg)
+    lfd = Native.rusp_listen(cfg.host, cfg.port, cfg.backlog)
+    if lfd < 0
+      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
+      return lfd
+    end
+    extra_listeners(cfg, false) # RUSP_PORTS (server.rb)
+    lfd
+  end
 
   def self.boot_database_in_child(migrate)
     pid = Process.fork do
@@ -299,6 +353,7 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
     APP.log_requests = dev || ENV["RUSP_LOG"] == "1"
     APP.show_exceptions = dev
@@ -350,6 +405,9 @@ module Rusp
           # until it does -- one fork and one database open fewer on the way
           # to the first response than a setup child of its own.
           $rusp_db_setup = migrate ? 1 : 2
+        elsif no_db_command
+          # the supervision tree's first boot step (system/database)
+          $rusp_db_step = migrate ? 1 : 2
         else
           boot_database_in_child(migrate)
         end
@@ -358,19 +416,24 @@ module Rusp
       boot_database(migrate)
     end
     # After a SIGHUP reload the listening socket is inherited, not opened.
+    # Under the master it is opened last (Supervisor: just before the
+    # first worker forks), so nothing connects to a half-started app.
     inherited = ENV["RUSP_LISTEN_FD"].to_s
     ENV.delete("RUSP_LISTEN_FD")
-    lfd = inherited.empty? ? Native.rusp_listen(cfg.host, cfg.port, cfg.backlog) : inherited.to_i
-    if lfd < 0
-      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
-      exit(1)
-    end
-    extra_listeners(cfg, !inherited.empty?) # RUSP_PORTS (server.rb)
     cfg.workers = Rusp.default_workers if cfg.workers < 0
     cfg.threads = Native.rusp_ncpu if cfg.threads <= 0
+    lfd = inherited.empty? ? -1 : inherited.to_i
+    extra_listeners(cfg, true) unless inherited.empty? # RUSP_PORTS (server.rb)
     install_signal_handlers
     if cfg.workers <= 0
+      Supervision.run_steps_here
+      if lfd < 0
+        lfd = open_listener(cfg)
+        exit(1) if lfd < 0
+      end
       boot_log(cfg)
+      children = SUPERVISED.count { |sp| !sp.is_step }
+      log("#{children} supervised child(ren) (Rusp.supervise) not started: they need the master (RUSP_WORKERS > 0)") if children > 0
       Server.new(APP, lfd, cfg).run
     else
       Supervisor.new(APP, lfd, cfg).run

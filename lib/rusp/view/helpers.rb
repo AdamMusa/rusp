@@ -13,6 +13,9 @@
 require_relative "escape"
 
 module Rusp
+  # The build's digest of app/ (build/views.rb sets it): in fragment keys.
+  $rusp_views_digest = ""
+
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
   ASSET_PATHS = Params.table
   IMMUTABLE_ASSETS = Params.table
@@ -279,6 +282,7 @@ module Rusp
     #   render "posts/post", post: p, compact: true      (any locals)
     #   render @posts / render @post                     (partial inferred: posts/_post)
     #   render partial: "x", collection: list, as: :item, spacer_template: "sep"
+    #   render partial: "x", collection: list, cached: true   (each item's HTML kept)
     #   render CardComponent.new(title: "Hi")
     #   render "card", layout: "boxed"                   (a partial wrapped in a partial layout)
     def view_render(target = nil, partial: nil, collection: nil, locals: nil, object: nil, as: nil, layout: nil,
@@ -346,6 +350,12 @@ module Rusp
         end
       end
       if coll
+        if rest.key?(:cached)
+          on = rest[:cached] ? true : false
+          merged = merged.dup
+          merged.delete(:cached)
+          return rusp_render_cached_collection(out, coll, pname, merged, as, lay, yields, spacer) if on
+        end
         i = 0
         coll.each do |item|
           rusp_render_into(out, spacer.to_s, nil, nil, nil, nil, nil, nil, nil, rest, nil) if i > 0 && spacer
@@ -505,20 +515,97 @@ module Rusp
     # ---- fragment caching ---------------------------------------------------------------
 
     # <% cache @post do %>...<% end %>: the block's HTML is kept in
-    # Rusp.cache under the template location + key (a record's key includes
-    # its updated_at, so an edit expires it). Per worker process.
+    # Rusp.cache. The key names the build (a digest of app/), the template
+    # and line, what was given (a record by its cache_key) and the locale;
+    # the entry's version is the records' cache_version, so an edit (or a
+    # touch from a child, belongs_to touch: true) renders again and
+    # overwrites the one entry instead of leaving the old one behind.
+    # Blocks nest: an outer block kept whole is reused whole; when it renders
+    # again, the inner ones still come from the cache.
     def cache_block(__o, site, key, expires_in: nil)
-      k = "views/" + site + "/" + Rusp.cache_key_for(key) + "/" + locale.to_s
-      hit = Rusp.cache.read(k)
+      k = "views/" + $rusp_views_digest + "/" + site + "/" + Rusp.cache_key_for(key) + "/" + locale.to_s
+      ver = Rusp.cache_version_for(key)
+      c = Rusp.cache
+      hit = c.read(k, version: ver)
       if hit.is_a?(String)
-        __o << hit
+        __o << rusp_fragment_fill(hit)
         return ""
       end
+      mark = c.fill_mark(k)
       start = __o.bytesize
       yield
-      frag = __o.byteslice(start, __o.bytesize - start).to_s
-      Rusp.cache.write(k, frag, expires_in: expires_in)
+      kept = rusp_fragment_cut(__o.byteslice(start, __o.bytesize - start).to_s)
+      c.fill(k, kept, mark, expires_in: expires_in, version: ver) unless kept.nil?
       ""
+    end
+
+    # A fragment as kept: the session's CSRF token is cut out (a form in a
+    # cached block would otherwise hand one viewer's token to the next) and
+    # each hit puts its own viewer's token back (rusp_fragment_fill). Holes
+    # are NUL bytes, so a fragment that has one of its own is not kept.
+    #: (String) -> String?
+    def rusp_fragment_cut(frag)
+      return nil if frag.start_with?("\x00")
+      s = @session
+      return frag if s.nil?
+      t = s["_csrf_token"]
+      return frag if t.nil?
+      tok = t.to_s
+      return frag if tok.empty? || !frag.include?(tok)
+      return nil if frag.include?("\x00")
+      "\x00" + frag.gsub(tok, "\x00")
+    end
+
+    #: (String) -> String
+    def rusp_fragment_fill(v)
+      return v unless v.start_with?("\x00")
+      v.byteslice(1, v.bytesize - 1).to_s.gsub("\x00", form_authenticity_token.to_s)
+    end
+
+    # render partial: "x", collection: list, cached: true: each item's HTML
+    # is kept as if the partial were wrapped in `cache item`, and all the
+    # items are looked up at once (one round trip with a shared store);
+    # only the misses render.
+    def rusp_render_cached_collection(out, coll, pname, merged, as, lay, yields, spacer)
+      items = coll.to_a
+      keys = [""]
+      keys.clear
+      versions = [""]
+      versions.clear
+      loc = locale.to_s
+      items.each do |item|
+        n = pname || Rusp.partial_for(item)
+        keys << "views/" + $rusp_views_digest + "/" + rusp_partial_path(n) + "/" + Rusp.cache_key_for(item) + "/" + loc
+        versions << Rusp.cache_version_for(item)
+      end
+      c = Rusp.cache
+      hits = c.read_multi_versioned(keys, versions)
+      i = 0
+      while i < items.size
+        rusp_render_into(out, spacer.to_s, nil, nil, nil, nil, nil, nil, nil, merged, nil) if i > 0 && spacer
+        k = keys[i]
+        hit = hits[k]
+        if hit.is_a?(String)
+          out << rusp_fragment_fill(hit)
+        else
+          item = items[i]
+          n = pname || Rusp.partial_for(item)
+          h = merged.dup
+          lname = as.nil? ? File.basename(n) : as.to_s
+          lk = rusp_local_key(lname)
+          h[lk] = item unless lk.nil?
+          ck = rusp_local_key(lname + "_counter")
+          h[ck] = i unless ck.nil?
+          mark = c.fill_mark(k)
+          buf = +""
+          rusp_render_partial_once(buf, n, item, h, lay, yields)
+          out << buf
+          kept = rusp_fragment_cut(buf)
+          c.fill(k, kept, mark, version: versions[i]) unless kept.nil?
+        end
+        i += 1
+      end
+      out
     end
 
     # ---- tags ---------------------------------------------------------------------------
@@ -1010,14 +1097,34 @@ module Rusp
     (parts + [Inflect.pluralize(base), base]).join("/")
   end
 
-  # A cache key: records -> "posts/5-<updated_at>", arrays joined.
+  # A fragment's key: records by cache_key ("posts/5"), arrays joined.
   def self.cache_key_for(key)
     if key.is_a?(Array)
       key.map { |k| Rusp.cache_key_for(k) }.join("/")
     elsif key.is_a?(Record)
-      "#{key.class.table_name}/#{key.to_param}-#{key.read_attribute("updated_at")}"
+      key.cache_key
     else
       key.to_s
+    end
+  end
+
+  # ... and its version: the records' cache_version (updated_at), joined;
+  # "" when no record is named.
+  #: (untyped) -> String
+  def self.cache_version_for(key)
+    if key.is_a?(Array)
+      v = +""
+      key.each do |k|
+        x = Rusp.cache_version_for(k)
+        next if x.empty?
+        v << "-" unless v.empty?
+        v << x
+      end
+      v
+    elsif key.is_a?(Record)
+      key.cache_version.to_s
+    else
+      ""
     end
   end
 

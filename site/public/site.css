@@ -233,6 +233,15 @@ code, kbd, pre { font-family: var(--mono); font-size: 0.9em; }
 }
 .point p { margin: 0; color: var(--muted); font-size: 0.93rem; line-height: 1.55; }
 
+.home > .learn { padding-top: 40px; padding-bottom: 24px; }
+.learn-inner {
+  max-width: 860px; margin: 0 auto; padding: 32px 36px; text-align: center;
+  background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 18px;
+}
+.learn-inner h2 { margin: 0 0 10px; font-size: clamp(1.5rem, 2.8vw, 2rem); letter-spacing: -0.03em; }
+.learn-inner p { margin: 0 auto; max-width: 680px; color: var(--text); }
+.learn-inner .actions { justify-content: center; margin-top: 22px; }
+
 .feature {
   display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: start;
 }

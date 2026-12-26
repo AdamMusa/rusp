@@ -813,11 +813,12 @@ module Rusp
     MAX_BACKLOG = 64 * 1024 * 1024 # queued for one stalled receiver, then dropped
 
     # In the master, before any fork: slots 0..workers-1 are the workers,
-    # `workers` the job runner, `workers + 1` the master itself.
-    #: (Integer) -> void
-    def self.setup(workers)
+    # `workers` the job runner, `workers + 1` the master itself, and one
+    # producer slot per app child (Rusp.supervise) after those.
+    #: (Integer, Integer) -> void
+    def self.setup(workers, children)
       return if workers <= 0
-      base = CableNative.rusp_hub_create(workers + 2, workers, RING)
+      base = CableNative.rusp_hub_create(workers + 2 + children, workers, RING)
       return if base == 0
       rfds = [-1]
       rfds.pop
@@ -888,25 +889,35 @@ module Rusp
     end
 
     # Splits complete records off the front of `buf`; answers the offset
-    # consumed and yields (stream, payload, raw_record).
+    # consumed and yields (stream, payload). The head is read in C
+    # (CableNative.rusp_hub_head): two Strings per record, not six.
     def self.each_record(buf)
       off = 0
       len = buf.bytesize
       while off < len
-        nl = buf.index("\n", off)
-        break unless nl
-        head = buf.byteslice(off, nl - off)
-        colon = head.index(":")
-        break unless colon
-        sl = head[0, colon].to_i
-        pl = head[(colon + 1)..].to_i
-        total = nl + 1 + sl + pl
+        h = Native::INTERPRETED ? Hub.head_rb(buf, off, len) : CableNative.rusp_hub_head(buf, off, len)
+        break if h < 0 # (incomplete; malformed records come only from a broken sender: stop there)
+        start = off + (h >> 56)
+        sl = (h >> 32) & 0xffffff
+        pl = h & 0xffffffff
+        total = start + sl + pl
         break if total > len
-        yield buf.byteslice(nl + 1, sl).force_encoding(Encoding::UTF_8),
-              buf.byteslice(nl + 1 + sl, pl).force_encoding(Encoding::UTF_8), buf.byteslice(off, total - off)
+        yield buf.byteslice(start, sl).force_encoding(Encoding::UTF_8),
+              buf.byteslice(start + sl, pl).force_encoding(Encoding::UTF_8)
         off = total
       end
       off
+    end
+
+    # rusp_hub_head for an interpreter.
+    #: (String, Integer, Integer) -> Integer
+    def self.head_rb(buf, off, len)
+      nl = buf.byteindex("\n", off)
+      return -1 if nl.nil?
+      head = buf.byteslice(off, nl - off).to_s
+      colon = head.index(":")
+      return -2 if colon.nil?
+      ((nl + 1 - off) << 56) | (head[0, colon].to_s.to_i << 32) | head[(colon + 1)..].to_s.to_i
     end
   end
 
@@ -1312,6 +1323,22 @@ module Rusp
       }
 
       /* Do bytes [off, off + n) of buf equal s? */
+      /* A hub record's head "<stream bytes>:<payload bytes>" and a newline at s[off, len):
+         -1 when it is not all there yet, -2 when it is malformed, else
+         (head length << 56) | (stream bytes << 32) | payload bytes. */
+      long rusp_hub_head(const char *s, long off, long len) {
+        long i = off, a = 0, b = 0, na = 0, nb = 0;
+        while (i < len && s[i] >= '0' && s[i] <= '9' && na < 9) { a = a * 10 + (s[i] - '0'); i++; na++; }
+        if (i >= len) return -1;
+        if (s[i] != ':' || na == 0) return -2;
+        i++;
+        while (i < len && s[i] >= '0' && s[i] <= '9' && nb < 10) { b = b * 10 + (s[i] - '0'); i++; nb++; }
+        if (i >= len) return -1;
+        if (s[i] != 10 || nb == 0 || a >= (1L << 24) || b >= (1L << 32)) return -2;
+        i++;
+        return ((i - off) << 56) | (a << 32) | b;
+      }
+
       long rusp_buf_eq(const void *buf, long off, const char *s, long n) {
         return memcmp((const char *)buf + off, s, (size_t)n) == 0;
       }
@@ -1368,6 +1395,7 @@ module Rusp
     ffi_func :rusp_hub_get_bin, [:long, :long, :long, :long], :binstr
     ffi_func :rusp_cable_scan, [:ptr, :long, :long, :ptr, :ptr], :long
     ffi_func :rusp_buf_eq, [:ptr, :long, :str, :long], :long
+    ffi_func :rusp_hub_head, [:str, :long, :long], :long
     ffi_func :rusp_ws_unmask, [:ptr, :long, :long, :long], :long
   end
 
