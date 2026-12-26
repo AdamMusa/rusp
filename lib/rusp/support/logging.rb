@@ -206,10 +206,17 @@ module Rusp
   end
 
   # Answers GET /up (load balancers, uptime monitors, `docker
-  # HEALTHCHECK`): 200 once the app has booted and is serving.
+  # HEALTHCHECK`): 200 once the app has booted and is serving; 503 with
+  # the reason while a supervision group is failed (a crash loop past its
+  # restart intensity, lib/rusp/server/supervision.rb).
   class HealthController < Controller
     def show
-      render plain: HEALTH[1].to_s
+      bad = Supervision.health_failure
+      if bad.empty?
+        render plain: HEALTH[1].to_s
+      else
+        render plain: "FAILED: #{bad}", status: 503
+      end
     end
 
     # Framework controllers write the dispatch `rusp build` generates for

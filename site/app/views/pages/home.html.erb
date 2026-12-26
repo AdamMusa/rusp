@@ -1,0 +1,106 @@
+<main id="main" class="home">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-inner">
+      <p class="eyebrow">Ruby, compiled ahead of time</p>
+      <h1 id="hero-title">Rusp is a Ruby full-stack web framework built on top of Spinel.</h1>
+      <p class="lead">Rusp is the Rails you already know: you write models, controllers, views, background jobs and real-time channels the way you always have, and your code and the framework become a single native executable.</p>
+      <div class="actions">
+        <a class="button button-primary button-large" href="<%= guide_path("getting-started") %>">Get started</a>
+        <a class="button button-large" href="<%= guide_path("rails-guides") %>">Know Rails? Read the differences</a>
+        <a class="button button-ghost button-large" href="<%= Guides::REPO %>">GitHub</a>
+      </div>
+      <p class="hero-install"><code>gem install rusp</code> <span>after installing Spinel</span></p>
+    </div>
+  </section>
+
+  <section class="points" aria-labelledby="points-title">
+    <h2 id="points-title" class="visually-hidden">Why Rusp</h2>
+    <ul class="point-grid">
+      <li class="point">
+        <h3>Concurrent from the ground up</h3>
+        <p>A non-blocking event loop in every worker (kqueue on macOS, epoll on Linux), one worker per core, thousands of connections each. Long-lived connections never hold up other requests.</p>
+      </li>
+      <li class="point">
+        <h3>Fault tolerant</h3>
+        <p>A supervisor restarts any worker or job runner that crashes, with backoff. <code>SIGHUP</code> reloads a checked build with no downtime.</p>
+      </li>
+      <li class="point">
+        <h3>Real time</h3>
+        <p>Rails-style channels over the Action Cable wire protocol, presence, and live components that re-render on the server.</p>
+      </li>
+      <li class="point">
+        <h3>Everything built in</h3>
+        <p>Routing, an ORM on SQLite, PostgreSQL or MySQL, jobs, mail, authentication, an admin panel, telemetry and file storage.</p>
+      </li>
+      <li class="point">
+        <h3>One native binary</h3>
+        <p>Deploying means copying one file: no Ruby installation, gems or system libraries on the server.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="learn" aria-labelledby="learn-title">
+    <div class="learn-inner">
+      <h2 id="learn-title">Learn Rusp from the Rails Guides</h2>
+      <p>Rusp follows Rails' conventions, so the <a href="https://guides.rubyonrails.org/">Rails Guides</a> teach the framework: models, migrations, controllers, views, routes, jobs, mail and channels. Rusp's guides cover only what is different and what Rusp adds.</p>
+      <div class="actions">
+        <a class="button button-primary" href="<%= guide_path("rails-guides") %>">Read the differences</a>
+        <a class="button" href="https://guides.rubyonrails.org/">Open the Rails Guides</a>
+      </div>
+    </div>
+  </section>
+
+  <% Feature::FEATURES.each_with_index do |f, i| %>
+  <section class="feature<%= i.odd? ? " feature-flip" : "" %>" aria-labelledby="feature-<%= i %>">
+    <div class="feature-text">
+      <p class="eyebrow"><%= f.kicker %></p>
+      <h2 id="feature-<%= i %>"><%= f.heading %></h2>
+      <p><%= f.blurb %></p>
+      <p class="feature-more"><a href="<%= guide_path(f.more_slug) %>"><%= f.more_label %> <span aria-hidden="true">→</span></a></p>
+    </div>
+    <div class="feature-code">
+      <% f.samples.each do |s| %><%= code_sample(s[0], s[1], s[2]) %><% end %>
+    </div>
+  </section>
+  <% end %>
+
+  <section class="install" aria-labelledby="install-title">
+    <div class="section-head section-head-center">
+      <p class="eyebrow">Install</p>
+      <h2 id="install-title">Get started in 3 steps</h2>
+      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command), a C compiler, and Spinel.</p>
+    </div>
+    <ol class="steps">
+      <li class="step">
+        <h3>Install Spinel at the revision Rusp is verified with</h3>
+        <%= install_step(0) %>
+      </li>
+      <li class="step">
+        <h3>Install Rusp</h3>
+        <%= install_step(1) %>
+      </li>
+      <li class="step">
+        <h3>Create an application and start the server</h3>
+        <%= install_step(2, 3) %>
+      </li>
+    </ol>
+    <p class="more more-center"><a href="<%= guide_path("getting-started") %>">The full installation guide</a> · <a href="<%= guide_path("deploy") %>">Deploying a Rusp app</a></p>
+  </section>
+
+  <section class="guide-index" aria-labelledby="guides-title">
+    <div class="section-head">
+      <p class="eyebrow">Documentation</p>
+      <h2 id="guides-title">Guides</h2>
+      <p>Rendered from the repository's documentation.</p>
+    </div>
+    <%= render "shared/guide_groups" %>
+  </section>
+
+  <section class="cta" aria-labelledby="cta-title">
+    <h2 id="cta-title">Write Rails. Ship one binary.</h2>
+    <div class="actions">
+      <a class="button button-primary button-large" href="<%= guide_path("getting-started") %>">Get started</a>
+      <a class="button button-large" href="<%= guides_path %>">Read the guides</a>
+    </div>
+  </section>
+</main>

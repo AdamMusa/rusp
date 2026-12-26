@@ -135,7 +135,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Feature | Rails | Laravel | Phoenix | Rusp | Note |
 |---|---|---|---|---|---|
 | Uploads and attachments | Active Storage | Storage | lib | present | signed URLs, range requests |
-| Image variants | yes | package | lib | present | vips/ImageMagick/sips |
+| Image variants | yes | package | lib | present | Rusp::Image, compiled into the binary: PNG, JPEG, GIF, lossless WebP |
 | S3-compatible service | yes | yes | lib | present | SigV4 over Rusp's HTTP/TLS; presigned redirects; R2/MinIO via endpoint (the s3 integration) |
 | Google Cloud Storage *new* | Active Storage GCS service (google-cloud-storage gem) | package (flysystem-google-cloud-storage) | lib | present | `Rusp.storage_service :gcs` (the gcs integration): service-account keys (RS256 JWT -> OAuth token, cached), GOOGLE_APPLICATION_CREDENTIALS, the metadata server (+ IAM signBlob), XML API, V4 signed URLs, create-only direct uploads; RSA signing in timing-safe C |
 | Azure Blob Storage *new* | Active Storage Azure service (gem, deprecated) | package (flysystem-azure-blob-storage) | lib | present | `Rusp.storage_service :azure` (the azure integration): Shared Key, service SAS (read; create-only for direct uploads), connection strings, Azurite endpoints |

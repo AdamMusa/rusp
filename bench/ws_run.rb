@@ -39,7 +39,8 @@ BUN = File.executable?(LOCAL_BUN) ? LOCAL_BUN : "bun"
 # The BEAM's RSS peaks while it boots and falls ~10 s later: idle RSS is taken after PHOENIX_SETTLE s (default 15).
 PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 SERVERS = [
-  { name: "Rusp (Spinel)", port: 7310, cmd: [File.join(ROOT, "build/wsbench")], env: { "PORT" => "7310" } },
+  { name: "Rusp (Spinel)", port: (ENV["RUSP_PORT"] || "7310").to_i, cmd: [File.expand_path(ENV["RUSP_BIN"] || "build/wsbench", ROOT)],
+    env: { "PORT" => ENV["RUSP_PORT"] || "7310" } },
   { name: "C (hand-written)", port: 7315, cmd: [File.join(BIN, "c-ws")] },
   { name: "Go (gorilla/websocket)", port: 7311, cmd: [File.join(BIN, "ws-go")] },
   { name: "Rust (tokio-tungstenite)", port: 7312, cmd: [File.join(BIN, "ws-rust")] },

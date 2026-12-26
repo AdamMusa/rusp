@@ -530,6 +530,8 @@ module Rusp
         q.recover unless q.nil?
       end
       Rusp.log("job runner started")
+      # (the boot's text pages: the runner's loop and its jobs fault theirs back in)
+      Native.rusp_text_release if Native::TEXT_RELEASE && Native.rusp_text_open == 1
       until Rusp.stopping?
         did = false
         run_hooks

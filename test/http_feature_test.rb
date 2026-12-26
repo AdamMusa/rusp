@@ -838,6 +838,35 @@ class HttpFeatureTest < Minitest::Test
     assert_equal "200", c.get("/cached", "If-Modified-Since" => "Wed, 31 Dec 2025 00:00:00 GMT").code
   end
 
+  # One browser, two people: the second never gets a 304 for the first
+  # one's copy, and a session change (sign-in, flash) is a new ETag.
+  def test_conditional_get_is_per_session
+    a = Client.new
+    b = Client.new
+    a.get("/cached/viewer?who=alice")
+    ra = a.get("/cached/viewer")
+    assert_equal "hello alice\n", ra.body
+    assert_equal "max-age=0, private, stale-while-revalidate=60, stale-if-error=300", ra["cache-control"]
+    assert_equal "304", a.get("/cached/viewer", "If-None-Match" => ra["etag"]).code
+    b.get("/cached/viewer?who=bob")
+    rb = b.get("/cached/viewer", "If-None-Match" => ra["etag"])
+    assert_equal "200", rb.code, "another session's ETag answered 304"
+    assert_equal "hello bob\n", rb.body
+    refute_equal ra["etag"], rb["etag"]
+    anon = Client.new.get("/cached/viewer", "If-None-Match" => ra["etag"])
+    assert_equal "200", anon.code, "a request without the session answered 304"
+    3.times { assert_equal "304", a.get("/cached/viewer", "If-None-Match" => ra["etag"]).code, "the same viewer keeps getting 304" }
+    a.get("/cached/viewer?signout=1")
+    assert_equal "200", a.get("/cached/viewer", "If-None-Match" => ra["etag"]).code, "signed out: the old copy is not current"
+    a.get("/cached/viewer?who=alice")
+    back = a.get("/cached/viewer", "If-None-Match" => ra["etag"])
+    assert_equal "200", back.code, "signed in again (a new session): a new ETag"
+    refute_equal ra["etag"], back["etag"]
+    assert_equal "304", a.get("/cached/viewer", "If-None-Match" => back["etag"]).code
+    a.get("/cached/viewer?who=carol")
+    assert_equal "200", a.get("/cached/viewer", "If-None-Match" => back["etag"]).code, "a changed session keeps the old ETag"
+  end
+
   def test_send_data_and_send_file
     c = Client.new
     r = c.get("/downloads/report")

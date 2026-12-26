@@ -60,7 +60,7 @@ api_version 2 do resources :posts end               # X-API-Version: 2, Accept: 
 api_version 1, default: true do resources :posts end
 ```
 
-See [routing.md](routing.md#api-versions-in-headers).
+See [http-and-files.md](http-and-files.md#routing).
 
 ## Rate limiting
 

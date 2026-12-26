@@ -139,20 +139,23 @@ module Rusp
       long rusp_sq_errcode(long db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
       const char *rusp_sq_errmsg(long db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
       long rusp_sq_changes(long db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
-      /* The writers' queue (DB.transaction): a FIFO ticket lock in a small
-         shared file beside the database (PATH, mapped once per process: a
-         forked worker maps its own). Waiters are served in the order they
-         came: an flock woke whichever waiter the kernel chose, and under
-         load a worker could lose the lock for seconds while the others took
-         it in turn (Campfire posting p99 7.7 s at 1,024 clients). A waiter
-         polls its own turn -- no herd wakes when the lock frees -- spinning
-         briefly, then sleeping 20 us doubling to 500 us. A turn whose
-         process is gone (killed while waiting or holding) is skipped.
-         on=1 takes a ticket and waits for it, 0 hands the lock to the next. */
+      /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
+         ticket lock in a small shared file beside the database (PATH,
+         mapped once per process: a forked worker maps its own). Waiters are
+         served in the order they came; each polls its own turn (no herd
+         wakes when the lock frees). A turn whose process is gone (killed
+         while waiting or holding) is skipped. on=1 takes a ticket and waits
+         for it, 0 hands the lock to the next.
+         A request the event loop can park does not wait here: it takes a
+         ticket (rusp_sq_wticket), the loop asks whether its turn has come
+         (rusp_sq_wready / rusp_sq_wturn) between its other work, and a
+         ticket given up unserved is marked (rusp_sq_wdrop: pid -1) so its
+         turn is skipped at once. */
       #include <fcntl.h>
       #include <errno.h>
       #include <signal.h>
       #include <sched.h>
+      #include <time.h>
       #include <sys/mman.h>
       #include <sys/stat.h>
       #define RUSP_WQ_SLOTS 1024
@@ -177,7 +180,77 @@ module Rusp
         return rusp_wq;
       }
       static int rusp_wq_gone(long owner) {
+        if (owner == -1) return 1; /* given up unserved (rusp_sq_wdrop) */
         return owner > 0 && kill((pid_t)owner, 0) != 0 && errno == ESRCH;
+      }
+      /* This process's tickets held by parked requests (their turn not
+         come yet), and those of them whose turn a blocking writer of this
+         process took over (below). */
+      #define RUSP_WQ_OUT 1024
+      static long rusp_wq_out[RUSP_WQ_OUT];
+      static long rusp_wq_nout = 0;
+      static long rusp_wq_lost[RUSP_WQ_OUT];
+      static long rusp_wq_nlost = 0;
+      static int rusp_wq_del(long *a, long *n, long t) {
+        for (long i = 0; i < *n; i++) if (a[i] == t) { a[i] = a[--*n]; return 1; }
+        return 0;
+      }
+      long rusp_sq_wticket(const char *path) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q || rusp_wq_nout >= RUSP_WQ_OUT) return -1;
+        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        rusp_wq_out[rusp_wq_nout++] = t;
+        return t;
+      }
+      /* 1 when ticket t's turn has come (the lock is this process's now:
+         rusp_sq_wlock(path, 0) hands it on), 0 not yet (dead turns ahead
+         are skipped), -1 when the turn was lost to a blocking writer of
+         this process (give it up with rusp_sq_wdrop, take a new one). */
+      long rusp_sq_wturn(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return 1;
+        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1; /* (until rusp_sq_wdrop) */
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv >= t) { rusp_wq_mine = t; rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t); return 1; }
+          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (!rusp_wq_gone(owner)) return 0;
+          __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+      }
+      /* rusp_sq_wturn without taking the turn: 1 it has come, 0 not
+         yet, -1 lost (the loop's look before it runs the request again;
+         the ticket stays this process's parked one until then). */
+      long rusp_sq_wready(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return 1;
+        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1;
+        for (;;) {
+          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          if (sv >= t) return 1;
+          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          if (!rusp_wq_gone(owner)) return 0;
+          __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+      }
+      /* Ticket t is given up before its turn: skipped when it comes. */
+      long rusp_sq_wdrop(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q || t < 0) return -1;
+        rusp_wq_del(rusp_wq_lost, &rusp_wq_nlost, t);
+        if (!rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t)) return 0; /* (served or lost already) */
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
+        long sv = t;
+        __atomic_compare_exchange_n(&q->serving, &sv, t + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        return 0;
+      }
+      static long rusp_sq_wwait_q(rusp_wq_t *q, long t);
+      /* Waits for ticket t's turn (the loop's last attempt). */
+      long rusp_sq_wwait(const char *path, long t) {
+        rusp_wq_t *q = rusp_wq_map(path);
+        if (!q) return -1;
+        return rusp_sq_wwait_q(q, t);
       }
       long rusp_sq_wlock(const char *path, long on) {
         rusp_wq_t *q = rusp_wq_map(path);
@@ -191,22 +264,48 @@ module Rusp
         }
         long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
         __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
-        long spins = 0, nap = 20, waited = 0;
+        return rusp_sq_wwait_q(q, t);
+      }
+      static long rusp_sq_wwait_q(rusp_wq_t *q, long t) {
+        /* The next in line stays awake (sched_yield), so the lock does not
+           sit idle while a sleeping successor wakes; the others sleep in
+           proportion to their place (20 us per turn ahead, at most 200 us).
+           Whether the turn being served belongs to a dead process is checked
+           only once the queue has not moved for 10 ms. (Opt-in,
+           RUSP_WRITE_QUEUE=1: on a busy machine any FIFO hand-off still
+           waits for the successor to be scheduled -- DB.write_queue?.) */
+        long last_sv = -1, iter = 0;
+        struct timespec moved;
+        clock_gettime(CLOCK_MONOTONIC, &moved);
         for (;;) {
           long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
-          if (sv == t) { rusp_wq_mine = t; return 0; }
-          if (sv > t) { rusp_wq_mine = t; return 0; } /* (skipped past: ours, as a dead turn's successor) */
-          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
-          if (rusp_wq_gone(owner) || (owner == 0 && waited > 5000000)) {
-            /* that turn's process is gone (or never wrote its pid): next */
+          if (sv >= t) { rusp_wq_mine = t; return 0; } /* (sv > t: skipped past, as a dead turn's successor) */
+          /* The turn of a ticket this process's parked request holds: it
+             cannot come back while this process waits here (one loop), so
+             this writer takes the turn over and the parked request takes
+             a new ticket when it runs again (rusp_sq_wturn: -1). */
+          if (rusp_wq_nout > 0 && rusp_wq_del(rusp_wq_out, &rusp_wq_nout, sv)) {
+            if (rusp_wq_nlost < RUSP_WQ_OUT) rusp_wq_lost[rusp_wq_nlost++] = sv;
+            __atomic_store_n(&q->pids[sv % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
             __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-            waited = 0;
             continue;
           }
-          if (spins < 64) { spins++; sched_yield(); continue; }
-          usleep((useconds_t)nap);
-          waited += nap;
-          if (nap < 500) nap *= 2;
+          if (sv != last_sv) { last_sv = sv; clock_gettime(CLOCK_MONOTONIC, &moved); iter = 0; }
+          else if ((++iter & 255) == 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long stalled_us = (long)(now.tv_sec - moved.tv_sec) * 1000000 + (long)(now.tv_nsec - moved.tv_nsec) / 1000;
+            long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+            if (stalled_us > 10000 && (rusp_wq_gone(owner) || (owner == 0 && stalled_us > 5000000))) {
+              /* that turn's process is gone (or never wrote its pid): next */
+              __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+              continue;
+            }
+          }
+          long ahead = t - sv;
+          if (ahead <= 1) { sched_yield(); continue; }
+          long nap = 20 * (ahead - 1);
+          usleep((useconds_t)(nap > 200 ? 200 : nap));
         }
       }
       /* The database's version now: PRAGMA data_version (it changes when
@@ -767,6 +866,11 @@ module Rusp
     ffi_func :rusp_sq_errmsg, [:long], :str
     ffi_func :rusp_sq_changes, [:long], :long
     ffi_func :rusp_sq_wlock, [:str, :long], :long
+    ffi_func :rusp_sq_wticket, [:str], :long
+    ffi_func :rusp_sq_wturn, [:str, :long], :long
+    ffi_func :rusp_sq_wready, [:str, :long], :long
+    ffi_func :rusp_sq_wdrop, [:str, :long], :long
+    ffi_func :rusp_sq_wwait, [:str, :long], :long
     ffi_func :rusp_sq_version, [:long], :long
     ffi_func :rusp_sq_last_insert_rowid, [:long], :long
     ffi_func :rusp_sq_autocommit, [:long], :long
@@ -1138,6 +1242,9 @@ module Rusp
       attr_accessor :rname, :rid, :rnparams, :rready, :rtranslated, :rcount
       # PostgreSQL: the start of the statement's Bind message (made once).
       attr_accessor :rhead
+      # A copy sharing another statement's server-side statement
+      # (RemoteBase#clone_of); may it be pipelined (-1 not known yet, 0, 1).
+      attr_accessor :rclone, :rpipe
       attr_reader :rparams, :rctypes, :rcflags
 
       #: (String, String) -> Rusp::SQLite::Statement
@@ -1153,6 +1260,8 @@ module Rusp
         @rtranslated = translated
         @rname = ""
         @rhead = "".b
+        @rclone = false
+        @rpipe = -1
         @rid = 0
         @rnparams = -1
         @rready = false
@@ -1173,6 +1282,35 @@ module Rusp
       #: () -> bool
       def remote?
         @remote
+      end
+
+      # Becomes a copy of `s`, a prepared statement of the same SQL: the same
+      # server-side statement, its own result store.
+      #: (Rusp::SQLite::Statement) -> void
+      def remote_clone_from(s)
+        @rclone = true
+        @rname = s.rname
+        @rhead = s.rhead
+        @rid = s.rid
+        @rnparams = s.rnparams
+        @rpipe = s.rpipe
+        p = @rparams
+        p.clear
+        s.rparams.each { |x| p << x }
+        t = @rctypes
+        t.clear
+        s.rctypes.each { |x| t << x }
+        k = @rcflags
+        k.clear
+        s.rcflags.each { |x| k << x }
+        remote_columns(s.columns)
+        i = 0
+        while i < k.size
+          remote_kind(i, k[i], 0)
+          i += 1
+        end
+        @rready = s.rready
+        nil
       end
 
       # The result store is no longer needed (a statement dropped from its
@@ -1366,11 +1504,11 @@ module Rusp
         # automatic checkpoint is the safety net for a log it cannot keep
         # short (~40 MB at 4 KB pages).
         exec("PRAGMA wal_autocheckpoint = 10000") if !readonly && $rusp_db_ckpt_master
-        # Group commit (on unless RUSP_WRITE_BATCH=0) runs each transaction of a batch
+        # Group commit (RUSP_WRITE_BATCH=1) runs each transaction of a batch
         # in a savepoint; SQLite keeps what a savepoint may need to undo in a
         # sub-journal, which spills to a temporary file past 64 KB unless temp
         # files live in memory (a 64-post batch: 91 -> 32 us per post).
-        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] != "0"
+        exec("PRAGMA temp_store = MEMORY") if !readonly && ENV["RUSP_WRITE_BATCH"] == "1"
         exec("PRAGMA foreign_keys = ON") if foreign_keys
       end
 

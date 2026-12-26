@@ -38,9 +38,14 @@ Environment (all optional except the secret):
 | `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `RUSP_MAX_BODY_BYTES`, `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_CONNECTIONS`, `RUSP_HEADER_TIMEOUT_MS`, `RUSP_KEEPALIVE_TIMEOUT_MS`, `RUSP_WRITE_TIMEOUT_MS`, `RUSP_SHUTDOWN_GRACE_MS` | | |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `RUSP_RECYCLE_MB=0` = off (docs/performance-memory.md) |
+| `RUSP_MAX_RESTARTS`, `RUSP_MAX_RESTARTS_WITHIN_S`, `RUSP_GROUP_COOLDOWN_S` | `5`, `10`, `10` | restart intensity per supervision group and the cool-down of a failed group (docs/fault-tolerance.md) |
+| `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state `bin/<app> supervisor` reads (`""`: none) |
 | `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |
 
-Pending migrations run once in the master before workers fork.
+Pending migrations run once before the workers fork, as the supervision
+tree's first boot step (in a short-lived child of the master), and the
+listening socket opens only after every boot step: a failing migration
+stops the startup before anything is served (docs/fault-tolerance.md).
 `bin/app db:rollback`, `db:seed`, `db:status` work on the server too.
 
 ## Building for Linux
@@ -73,7 +78,11 @@ ExecStart=/srv/shop/shop
 # Zero-downtime reload: see below.
 ExecReload=/bin/kill -HUP $MAINPID
 KillSignal=SIGTERM
-TimeoutStopSec=20
+# SIGTERM to the master alone: it stops its children in order (workers
+# first, then the job runner, your services, the system group), and kills
+# any that outlive their shutdown timeout (docs/fault-tolerance.md).
+KillMode=mixed
+TimeoutStopSec=30
 Restart=always
 RestartSec=1
 Environment=RUSP_ENV=production PORT=3000 HOST=127.0.0.1
@@ -122,8 +131,12 @@ under load and checks that no request fails. Migrations must be compatible
 with the old code for the few seconds both run (add columns before using
 them; drop them a release later).
 
-SIGTERM/SIGINT stop gracefully; a crashed worker or job runner is
-restarted by the master with backoff.
+SIGTERM/SIGINT stop gracefully, in the supervision tree's reverse order.
+A crashed worker, job runner or app child is restarted by the master
+according to its restart policy and its group's strategy, with backoff and
+a restart intensity: a group that keeps crashing is marked failed (logged,
+`/up` answers 503) and retried after a cool-down. `bin/shop supervisor`
+prints the tree. See docs/fault-tolerance.md.
 
 ## Maintenance mode
 
@@ -198,7 +211,61 @@ $http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
 
 * `GET /up` is 200 once the app booted (see docs/tooling.md to rename it,
   and for database and custom probes: `Rusp.health_check "/up", database: true`,
-  `Rusp.health_probe(:name) { ... }`, 503 when one fails).
+  `Rusp.health_probe(:name) { ... }`, 503 when one fails). It is 503 too,
+  with the reason, while a supervision group is failed (a crash loop past
+  its restart intensity, docs/fault-tolerance.md).
 * SQLite runs in WAL mode. Back up with `sqlite3 production.sqlite3
   ".backup '/backups/shop-$(date +%F).sqlite3'"` (safe while serving), or
   stream it with Litestream.
+
+## Static export (GitHub Pages)
+
+An app whose pages do not depend on the visitor (a documentation site, a
+blog, a landing page) can also be published as plain files:
+
+```sh
+rusp export ../out                  # writes the site to ../out
+rusp export ../out --base /myrepo   # for a site served under a path (https://user.github.io/myrepo/)
+```
+
+`rusp export DIR` builds the app (`bin/<app>`, with the exporter compiled
+in) and runs `bin/<app> export DIR`, which boots the app and requests, in
+process (no socket, as integration tests do), every GET route without a
+`:param` or `*glob` segment, every file of `public/` (under its plain and
+fingerprinted names), and the paths an `export_paths` block returns for
+dynamic routes:
+
+```ruby
+# config/routes.rb
+Rusp.export_paths { Article.all.map { |a| "/articles/#{a.slug}" } }
+```
+
+Every HTML page and stylesheet it gets is scanned for links (`href`,
+`src`, `url(...)`) to paths of the same site, which are exported in turn,
+so a page that is only linked to is written too. What is written:
+
+| Response for | File |
+|---|---|
+| `/` | `DIR/index.html` |
+| `/guides/routing` (no extension) | `DIR/guides/routing/index.html`, served at `/guides/routing/` |
+| `/search.json`, `/site-1f2e3d4c5b6a7980.css` | the same name under `DIR` |
+| a redirect | a small HTML page that forwards to the target |
+| an unknown path, when the app answers it with an HTML 404 | `DIR/404.html` (static hosts serve it for missing files) |
+| | `DIR/.nojekyll`, so GitHub Pages serves every file as it is |
+
+`--base /PATH` prefixes root-relative URLs in the HTML (`href`, `src`,
+`action`) and in the CSS (`url(...)`); JavaScript and JSON are written as
+they are, so scripts that build URLs should take the site's root from
+their own URL (`document.currentScript.src`). A link to a path of the site
+that answers 404 or an error is a broken link: the exporter lists each one
+with the page that links it and exits with status 1, so an export is also
+a link check. Routes of Rusp itself (the health check, `rusp/*`
+controllers) and other verbs are not exported, and nothing the visitor
+sends (cookies, query strings, forms) reaches a static page.
+
+To publish the export on GitHub Pages, push the directory's contents to
+the branch Pages serves (for example `gh-pages`), or upload it with the
+`actions/upload-pages-artifact` and `actions/deploy-pages` workflow actions;
+choose the source under the repository's Settings, Pages. The site in
+`site/` (Rusp's own documentation) is built this way: see
+`test/site_feature_test.rb`.

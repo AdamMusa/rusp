@@ -3,6 +3,7 @@ Rusp.routes do
   post "/cache/:key", to: "demo#write"
   post "/counter/:key", to: "demo#counter"
   post "/cache_clear", to: "demo#clear"
+  get "/cache_ops", to: "demo#cache_ops"
   post "/broadcast", to: "demo#broadcast"
   post "/jobs", to: "demo#jobs"
   get "/jobs/counts", to: "demo#counts"

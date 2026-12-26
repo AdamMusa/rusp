@@ -36,7 +36,8 @@ module Rusp
       until Rusp.stopping? || $rusp_recycled # (a lone loop that recycled its worker: Config#recycle_mb)
         sleep 0.25
         threads.each_with_index do |t, i|
-          next if t.alive? || $rusp_recycled
+          # (a loop that returned because the server is stopping is not restarted)
+          next if t.alive? || $rusp_recycled || Rusp.stopping?
           Rusp.log("event loop #{i} died; starting a new one")
           threads[i] = spawn_loop(i)
         end

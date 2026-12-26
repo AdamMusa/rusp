@@ -498,6 +498,9 @@ module Rusp
         @thread_id = 0
         @unix = false
         @sock = DBSocket.new(-1, 1000)
+        # parked requests' executions in flight at once (RemoteBase#run_pipelined;
+        # see pipe_ok? for why more than one is allowed)
+        @pipe_max = (ENV["RUSP_MYSQL_PIPELINE"] || "8").to_i
         connect_now
       end
 
@@ -807,6 +810,7 @@ module Rusp
 
       #: () -> bool
       def alive?
+        return true unless @pending.empty? # (answers in flight are not a hang-up)
         @sock.alive?
       end
 
@@ -817,12 +821,14 @@ module Rusp
 
       #: () -> void
       def abandon
+        pipe_close
         @sock.shut
         nil
       end
 
       #: () -> void
       def shut
+        pipe_close
         if @sock.open?
           begin
             command(0x01, "")
@@ -855,6 +861,7 @@ module Rusp
       #: (Rusp::SQLite::Statement) -> void
       def forget_statement(st)
         return nil unless st.rready && st.rid > 0 && @sock.open?
+        drain_pipeline unless @pending.empty?
         command(0x19, Wire.le(st.rid, 4)) # COM_STMT_CLOSE: no response
         st.rready = false
         nil
@@ -926,7 +933,7 @@ module Rusp
       end
 
       #: (Rusp::SQLite::Statement, Array[untyped]) -> void
-      def run(st, binds)
+      def run_direct(st, binds)
         run_inner(st, binds)
       rescue SQLError => e
         # CREATE INDEX IF NOT EXISTS (translated): the index is there
@@ -1080,6 +1087,25 @@ module Rusp
       # COM_STMT_EXECUTE with typed parameters; binary rows.
       #: (Rusp::SQLite::Statement, Array[untyped]) -> void
       def execute_prepared(st, binds)
+        send_execute(st, binds)
+        pk = read_packet
+        h = pk.getbyte(0).to_i
+        if h == 0x00
+          ok_packet
+          drain_more
+          return nil
+        end
+        raise err_packet if h == 0xff
+        ncols = lenenc_at(pk, 0)
+        binary_columns(st, ncols)
+        read_binary_rows(st, ncols)
+        drain_more
+        nil
+      end
+
+      # COM_STMT_EXECUTE (nothing read).
+      #: (Rusp::SQLite::Statement, Array[untyped]) -> void
+      def send_execute(st, binds)
         n = st.rnparams
         if binds.size != n
           raise SQLError.new("MySQL: the statement takes #{n} bind values, #{binds.size} given: #{st.sql[0, 200]}", 25)
@@ -1125,18 +1151,185 @@ module Rusp
           arg << 1.chr << types << vals
         end
         command(0x17, arg)
-        pk = read_packet
-        h = pk.getbyte(0).to_i
-        if h == 0x00
-          ok_packet
-          drain_more
-          return nil
+        nil
+      end
+
+      # ---- the pipeline (RemoteBase#run_pipelined) --------------------------
+      #
+      # The classic protocol is one command, then its answer; the server
+      # reads the next command from the socket only after it has written
+      # the answer, so commands sent ahead simply wait in the socket and
+      # the answers come back in the order sent (MariaDB's connectors
+      # pipeline the same way). Unlike PostgreSQL there is no Sync: an
+      # error answers only its own command, so nothing is skipped. What is
+      # pipelined is limited to what cannot change the session or answer
+      # more than one result: COM_STMT_EXECUTE of an already prepared
+      # SELECT/INSERT/UPDATE/DELETE outside a transaction, without the
+      # emulated RETURNING. The commands are small, so the client never
+      # blocks writing while the server waits for it to read.
+
+      #: (Rusp::SQLite::Statement, Array[untyped]) -> bool
+      def pipe_ok?(st, binds)
+        k = st.rpipe
+        if k < 0
+          q = st.rtranslated
+          h = q.lstrip[0, 6].to_s.upcase
+          k = (h == "SELECT" || h == "INSERT" || h == "UPDATE" || h == "DELETE") && returning_split(q)[1].empty? ? 1 : 0
+          st.rpipe = k
         end
-        raise err_packet if h == 0xff
-        ncols = lenenc_at(pk, 0)
-        binary_columns(st, ncols)
-        read_binary_rows(st, ncols)
-        drain_more
+        k == 1 && !binds.empty?
+      end
+
+      #: (Rusp::SQLite::Statement, Array[untyped]) -> void
+      def send_pipelined(st, binds)
+        send_execute(st, binds)
+      end
+
+      #: (Rusp::SQLite::Statement) -> void
+      def prepare_remote(st)
+        describe(st, st.rtranslated)
+      rescue SQLError => e
+        raise unless e.code == 1295 # not preparable: runs directly (text protocol)
+        st.rpipe = 0
+        nil
+      end
+
+      #: () -> Integer
+      def socket_fd
+        @sock.fd
+      end
+
+      # A whole packet buffered? (with `block`, waits for it.)
+      #: (bool) -> bool
+      def packet_ready(block)
+        sock = @sock
+        while true
+          if sock.available >= 4
+            len = Wire.u24le(sock.inbuf, sock.rpos)
+            return true if len >= 0xffffff || sock.available >= 4 + len
+            need = 4 + len
+          else
+            need = 4
+          end
+          if block
+            sock.fill_to(need)
+          else
+            return false unless sock.fill_nb
+          end
+        end
+      end
+
+      #: (Rusp::PipeEntry, bool) -> Integer
+      def pump_entry(e, block)
+        st = e.st
+        sock = @sock
+        while true
+          if e.phase == 0
+            # the first packet: OK, ERR, or the column count
+            return 0 unless packet_ready(block)
+            pk = read_packet
+            h = pk.getbyte(0).to_i
+            if h == 0x00
+              ok_packet
+              e.changes = @changes
+              e.last_id = @last_id
+              e.status = @status
+              return 1
+            elsif h == 0xff
+              e.err = err_packet
+              e.status = @status
+              return 1
+            end
+            e.ncols = lenenc_at(pk, 0)
+            e.phase = 1
+          elsif e.phase == 1
+            hs = st.remote_store
+            b = sock.inbuf
+            p = sock.rpos
+            np = MyNative.rusp_my_cols(hs, b, p, b.bytesize, e.ncols, @deprecate_eof ? 0 : 1)
+            stop = MyNative.rusp_my_stop
+            if stop == 0
+              sock.skip_bytes(np - p)
+              if MyNative.rusp_my_same != 1 || st.column_count != e.ncols
+                names = [""]
+                names.clear
+                i = 0
+                while i < e.ncols
+                  names << Wire.utf8(SQLite.rusp_rr_name(hs, i))
+                  i += 1
+                end
+                st.remote_columns(names)
+              end
+              e.phase = 2
+            elsif stop == 1
+              if block
+                sock.fill_to(MyNative.rusp_my_need)
+              else
+                return 0 unless sock.fill_nb
+              end
+            elsif stop == 3
+              sock.shut
+              raise ConnectionNotEstablished, "MySQL: malformed column definition"
+            elsif stop == 6
+              raise ConnectionNotEstablished, "MySQL: out of memory for a result"
+            else
+              binary_columns(st, e.ncols) # (Ruby's reader, waiting for what it needs)
+              e.phase = 2
+            end
+          else
+            hs = st.remote_store
+            b = sock.inbuf
+            p = sock.rpos
+            np = MyNative.rusp_my_rows(hs, b, p, b.bytesize, e.ncols)
+            sock.skip_bytes(np - p) if np > p
+            stop = MyNative.rusp_my_stop
+            if stop == 2
+              k = MyNative.rusp_my_eofkind
+              e.status = k > 0 ? MyNative.rusp_my_status : @status
+              if k == 2
+                e.changes = MyNative.rusp_my_changes
+                e.last_id = MyNative.rusp_my_lastid
+              end
+              return 1
+            elsif stop == 1
+              if block
+                sock.fill_to(MyNative.rusp_my_need)
+              else
+                return 0 unless sock.fill_nb
+              end
+            elsif stop == 3
+              sock.shut
+              raise ConnectionNotEstablished, "MySQL: malformed row"
+            elsif stop == 6
+              raise ConnectionNotEstablished, "MySQL: out of memory for a result"
+            else
+              # a packet the C parser leaves to Ruby (an ERR, a 16 MB row,
+              # a FLOAT column): whole, or waited for
+              return 0 unless packet_ready(block)
+              b2 = read_packet
+              if eof_packet?
+                eof_status
+                e.status = @status
+                return 1
+              end
+              if b2.getbyte(0).to_i == 0xff
+                e.err = err_packet
+                return 1
+              end
+              binary_row(st, b2, e.ncols)
+            end
+          end
+        end
+      end
+
+      #: (Rusp::PipeEntry, Array[untyped]) -> void
+      def finish_pipelined(e, binds)
+        @status = e.status
+        @in_txn = (@status & SERVER_STATUS_IN_TRANS) != 0
+        @changes = e.changes if e.changes >= 0
+        @last_id = e.last_id if e.last_id > 0
+        err = e.err
+        raise err if err
         nil
       end
 
@@ -1354,6 +1547,7 @@ module Rusp
       # COM_QUERY, results read and dropped (any number of statements).
       #: (String) -> void
       def exec(sql)
+        drain_pipeline unless @pending.empty?
         if sql.include?(";")
           set_multi(true)
           begin

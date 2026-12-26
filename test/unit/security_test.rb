@@ -267,6 +267,29 @@ class SecurityTest < Rusp::TestCase
 
   # ---- uploads: temp files ------------------------------------------------------
 
+  # The part Content-Type check lists # $ & (RFC 6838 token characters)
+  # literally: written bare, "#$&" interpolated $& -- the three were left out
+  # and the pattern was compiled again for every file part, never freed.
+  def test_multipart_content_type_check_is_a_constant_pattern
+    assert Rusp::Multipart.media_type?("application/x-a#b$c&d")
+    assert Rusp::Multipart.media_type?("image/png; name=x")
+    refute Rusp::Multipart.media_type?("image/png\r\nX-Evil: 1")
+    body = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\nContent-Type: image/x-a#b\r\n\r\nPNG\r\n--B--\r\n"
+    assert_equal "image/x-a#b", Rusp::Multipart.parse(body, "B").files[0].content_type
+  end
+
+  # Patterns built from Strings are compiled once and kept: the table
+  # holds one entry per source however often it is asked for.
+  def test_rusp_regexp_compiles_each_source_once
+    src = "(?:\\A|&)ver=v?(\\d+)"
+    first = Rusp.regexp(src)
+    n = Rusp::REGEXPS.size
+    500.times { assert Rusp.regexp(src).equal?(first) }
+    assert_equal n, Rusp::REGEXPS.size
+    assert_equal "3", "a=1&ver=v3".match(first)[1]
+    assert Rusp.regexp("ABC", true).match?("xabcx")
+  end
+
   def test_multipart_temp_files_are_private_and_removed_on_errors
     dir = "/private/tmp/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)

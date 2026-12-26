@@ -1,0 +1,12 @@
+<div class="group-grid">
+  <% Guides::GROUPS.each do |group| %>
+    <section class="group-card" aria-label="<%= group %>">
+      <h3><%= group %></h3>
+      <ul>
+        <% Guides.in_group(group).each do |g| %>
+          <li><a href="<%= g.path %>"><%= g.title %></a><span><%= g.summary %></span></li>
+        <% end %>
+      </ul>
+    </section>
+  <% end %>
+</div>
