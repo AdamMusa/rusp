@@ -202,7 +202,11 @@ jobs:
           name: release
           path: release
       - name: A RubyGems push token from the trusted publisher (fails here, before anything is published, when it is not set up)
-        uses: rubygems/configure-rubygems-credentials@v1.0.0
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          # the rubygems.org account that owns the gems: a pending trusted
+          # publisher (a gem pushed for the first time) needs it named
+          owner: "151514"
       - name: Publish the GitHub release (the gems' toolchain.json downloads from it)
         env:
           GH_TOKEN: ${{ github.token }}
