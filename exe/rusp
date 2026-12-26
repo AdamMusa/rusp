@@ -75,7 +75,8 @@ module RuspLauncher
     File.exist?(f) ? JSON.parse(File.read(f))["spinel"].to_s : ""
   end
 
-  DEFAULT_SPINEL_REPO = "https://github.com/AdamMusa/spinel"
+  # A pin that names no repository: upstream (every lock before the field was made from it)
+  DEFAULT_SPINEL_REPO = "https://github.com/matz/spinel"
 
   def self.pinned_repo
     r = if CHECKOUT
@@ -175,8 +176,9 @@ module RuspLauncher
 
   # The repository the pin names: rusp.lock's spinel_repo, else this Rusp's.
   def self.wanted_repo
-    r = File.file?("rusp.lock") ? File.read("rusp.lock")[/^spinel_repo\s+(\S+)\s*$/, 1].to_s : ""
-    r.empty? ? pinned_repo : r
+    return pinned_repo if locked_revision.empty?
+    r = File.read("rusp.lock")[/^spinel_repo\s+(\S+)\s*$/, 1].to_s
+    r.empty? ? DEFAULT_SPINEL_REPO : r
   end
 
   # The installed Spinel of a revision, nil if none.

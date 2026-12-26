@@ -45,7 +45,7 @@ ROOT = File.expand_path("..", __dir__)
 VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
 PIN = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.map(&:strip)
 REV = PIN[0].to_s
-REPO = PIN[1].to_s.empty? ? "https://github.com/AdamMusa/spinel" : PIN[1].to_s
+REPO = PIN[1].to_s.empty? ? "https://github.com/matz/spinel" : PIN[1].to_s
 
 opts = { "out" => File.join(ROOT, "pkg"), "toolchain" => File.join(ROOT, "installer/toolchain.json"),
          "base-url" => "https://github.com/AdamMusa/rusp/releases/download/v#{VERSION}" }

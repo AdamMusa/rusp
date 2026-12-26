@@ -22,9 +22,10 @@
 # and pinned on later builds, the same way.
 module RuspCLI
   LOCK_FILE = "rusp.lock"
-  # The repository of a pin that names none (SPINEL_VERSION's second line
-  # names it for this Rusp; an older rusp.lock may not).
-  SPINEL_REPO = "https://github.com/AdamMusa/spinel"
+  # The repository of a pin that names none: every rusp.lock written before
+  # the pin named its repository was made from upstream Spinel. (Which
+  # repository this Rusp itself uses is SPINEL_VERSION's second line.)
+  SPINEL_REPO = "https://github.com/matz/spinel"
 
   # ---- the lock file ---------------------------------------------------------------
 
@@ -45,7 +46,8 @@ module RuspCLI
     ""
   end
 
-  # The locked Spinel repository ("" when the lock names none).
+  # The locked Spinel repository: its spinel_repo line, or upstream for a
+  # lock written before the line existed ("" without a lock).
   #: (String) -> String
   def self.lock_spinel_repo(root)
     f = lock_path(root)
@@ -54,7 +56,7 @@ module RuspCLI
       m = l.strip.match(/\Aspinel_repo\s+(\S+)\z/)
       return m[1].to_s if m
     end
-    ""
+    lock_spinel(root).empty? ? "" : SPINEL_REPO
   end
 
   # The repository the app's Spinel is taken from: its lock's, else SPINEL_VERSION's.

@@ -1142,8 +1142,9 @@ Moving between upstream and the fork is the second line of
 rebuilt with `script/release_toolchain.rb --spinel DIR` from a checkout of
 that repository, so the prebuilt Spinel comes from it; apps move with
 `rusp spinel:update` or `rusp upgrade`, which write both lines of their
-lock. An older lock without `spinel_repo` is read as
-https://github.com/AdamMusa/spinel.
+lock. A lock without `spinel_repo` (written before the field existed) is
+read as https://github.com/matz/spinel, the repository it was made from,
+whatever `SPINEL_VERSION` says now.
 
 `SPINEL_VERSION` holds the Spinel commit Rusp is verified against.
 `cli/build.sh` and `rusp build APP.rb` (a single-file app, which has no
