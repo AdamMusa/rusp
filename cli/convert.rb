@@ -1169,7 +1169,7 @@ module RuspCLI
     end
     out.each_line do |raw|
       l = raw.chomp
-      if (m = l.match(/\Aspinel: (\/[^:]+):(\d+)(?::\d+)?: (.*)\z/))
+      if (m = l.match(/\Aspinel: ([^:]+\.rb):(\d+)(?::\d+)?: (.*)\z/))
         next if m[3].to_s.start_with?("warning:")
         $cv_check << ["Spinel refusal", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
       elsif (m = l.match(/\Aspinel: (internal error|error)[: ]+(.*)\z/))
@@ -1246,6 +1246,8 @@ module RuspCLI
     return "keep the String (compare Strings, key the Hash by Strings): a Symbol made at run time switches the whole program to dynamic dispatch" if msg.include?("to_sym on a runtime String")
     return "define the methods in the object's class (or a module it includes)" if msg.include?("class << on an object")
     return "a method name chosen at run time: call the methods by name (a `case` over the names)" if msg.match?(/\b(send|define_method|method_missing|instance_variable_get|const_get|constantize)\b.*runtime metaprogramming/)
+    add = msg[/add `[^`]+`/].to_s
+    return add + " at the top of the file" unless add.empty?
     hint = msg[/\((write [^()]*|use [^()]*)\)\s*\z/, 1].to_s
     return hint unless hint.empty?
     return "the constant comes from a gem or a part of the old framework Rusp does not have: replace the call, or remove it" if msg.match?(/uninitialized constant|undefined constant|unknown constant/i)
