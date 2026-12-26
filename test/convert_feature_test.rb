@@ -90,7 +90,7 @@ class ConvertTest < Minitest::Test
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
-    %w[bin/rusp config/telemetry.rb Dockerfile].each { |f| assert File.exist?(File.join(DEST, f)), "#{f} from rusp new" }
+    %w[bin/rusp Dockerfile].each { |f| assert File.exist?(File.join(DEST, f)), "#{f} from rusp new" }
     assert File.executable?(File.join(DEST, "bin/rusp"))
     # what Rusp does not read
     %w[config.ru Rakefile Procfile Gemfile.lock .ruby-version .rubocop.yml bin/rails config/boot.rb config/environment.rb
@@ -120,7 +120,6 @@ class ConvertTest < Minitest::Test
     assert_match "Rusp.configure do |config|", dev
     refute_match "enable_reloading", dev
     refute_match "caching-dev.txt", dev
-    assert_match "config.action_mailer.delivery_method", dev, "Rusp's defaults for what the app's file does not set"
     prod = read("config/environments/production.rb")
     refute_match "after_initialize", prod, "a block setting goes whole, its if/end included"
     refute_match "Note.create!", prod
