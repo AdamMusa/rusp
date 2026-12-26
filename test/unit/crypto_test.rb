@@ -87,6 +87,19 @@ class CryptoTest < Rusp::TestCase
     assert_equal JSON.generate(JSON.parse(src)), JSON.generate(JSON.parse(JSON.generate(JSON.parse(src))))
   end
 
+  # A long String with every kind of escape, so the output is sized by
+  # counting them (and grown once) rather than for the worst case.
+  def test_json_generate_long_strings_with_every_escape
+    unit = "q\"b\\n\nr\rt\tb\bf\fc\u0001<p>&amp;\u2028\u2029\u2713\u00e9 "
+    want = "q\\\"b\\\\n\\nr\\rt\\tb\\bf\\fc\\u0001\\u003cp\\u003e\\u0026amp;\\u2028\\u2029\u2713\u00e9 "
+    [1, 3, 40, 400].each do |n|
+      assert_equal "\"" + want * n + "\"", JSON.generate(unit * n)
+      assert_equal "{\"k\":\"" + want * n + "\",\"n\":1}", JSON.generate({ "k" => unit * n, "n" => 1 })
+    end
+    plain = "x" * 5000
+    assert_equal "\"" + plain + "\"", JSON.generate(plain)
+  end
+
   def test_base64_rfc4648_vectors
     { "" => "", "f" => "Zg==", "fo" => "Zm8=", "foo" => "Zm9v", "foob" => "Zm9vYg==", "fooba" => "Zm9vYmE=",
       "foobar" => "Zm9vYmFy" }.each do |plain, enc|

@@ -326,6 +326,11 @@ module Rusp
     # always). A larger budget collects less often under load at the cost
     # of that much more garbage per worker, which goes when the load does.
     GC_BUSY_KB = (ENV["RUSP_GC_BUSY_KB"] || "0").to_i
+    # The collector's next trigger: what survived a collection plus
+    # RUSP_GC_PCT percent of it (25), at least RUSP_GC_HEADROOM_KB more
+    # (2048) (Native.rusp_gc_policy). RUSP_GC_PCT=0: the runtime's own rule.
+    GC_PCT = (ENV["RUSP_GC_PCT"] || "25").to_i
+    GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "2048").to_i
     NO_BYTES = "".b.freeze
 
     # WebSocket state (see "WebSockets" below)
@@ -360,6 +365,7 @@ module Rusp
       # own when a second passes without a request.
       @gc_busy = false
       @gc_idle_kb = GC_BUSY_KB > 0 && !Native::INTERPRETED ? Native.rusp_gc_floor_kb(0) : 0
+      Native.rusp_gc_policy(GC_HEADROOM_KB, GC_PCT) if GC_PCT > 0 && !Native::INTERPRETED
       # Recycling (Config#recycle_mb): supervised single-loop workers only,
       # staggered by slot so that the workers of an idle server are never
       # all being replaced at once.
@@ -584,6 +590,8 @@ module Rusp
         hub_join
       end
       el_check(Native.rusp_now_ms) if @el
+      # (what the master's boot and this worker's own start touched)
+      Native.rusp_text_release if Native::TEXT_RELEASE && @cfg.threads <= 1 && Native.rusp_text_open == 1
       SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, Native.rusp_now_ms) if @sv_slot >= 0 # (accepting from now on)
       gc_asked = false # (at most one request per idle moment)
       while true
@@ -1326,6 +1334,8 @@ module Rusp
           # malloc_trim; macOS 27's allocator keeps them, see native.rb).
           @release_step = 0
           Native.rusp_malloc_release
+          # and the text pages the burst ran through
+          Native.rusp_text_release if Native::TEXT_RELEASE && @cfg.threads <= 1
         end
         budget_check(now) if @err_budget > 0 && @accepting
         memory_cap_check(now) if @max_kb > 0 && @accepting
@@ -1889,6 +1899,18 @@ module Rusp
         end
         sock.qbytes += frame.bytesize
       end
+    end
+
+    # Whether a broadcast to `stream` reaches anyone: a subscriber on this
+    # loop, or another worker whose subscription filter has the stream's
+    # bit (a filter may answer yes for a stream it does not hold, never no
+    # for one it does).
+    #: (String) -> bool
+    def listened?(stream)
+      st = @streams[stream]
+      return true if !st.nil? && st.size > 0
+      return false if @hub.nil?
+      CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
     end
 
     # Queues a broadcast for every other live worker; it goes into their
@@ -3176,6 +3198,8 @@ module Rusp
     end
 
     def run
+      # (opened before any fork: every process of this program inherits it)
+      Native.rusp_text_open if Native::TEXT_RELEASE
       dyn_hub = Rusp::DYNAMIC_GROUPS.empty? ? 0 : Supervision::DYN_HUB
       Hub.setup(@cfg.workers, Rusp::SUPERVISED.size + dyn_hub)
       $rusp_sv_base = SupervisionNative.rusp_sv_create
@@ -3238,6 +3262,8 @@ module Rusp
       publish(@grown_at)
       Rusp.boot_log(@cfg) # (after the fork: the first worker starts while the master logs)
       retire_previous_generation
+      # The boot's text pages: the master runs little more than this loop.
+      Native.rusp_text_release if Native::TEXT_RELEASE
       # Until every child has stopped after SIGTERM/SIGINT. (With nothing
       # running -- on-demand workers all idle, a failed group in its
       # cool-down -- the master keeps watching.)

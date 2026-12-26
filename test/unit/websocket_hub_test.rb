@@ -41,6 +41,17 @@ class WebSocketTest < Rusp::TestCase
     assert_equal "héllo ✓".bytesize, f.getbyte(1)
   end
 
+  def test_prefixed_frames_of_every_length_encoding
+    [10, 200, 70_000].each do |n|
+      body = "\"" + ("é" * n) + "\""
+      want = ("{\"identifier\":\"i\",\"message\":" + body + "}").b
+      f = Rusp::WS.prefixed_frame("{\"identifier\":\"i\",\"message\":", body)
+      assert_equal 0x81, f.getbyte(0)
+      hdr = f.getbyte(1) < 126 ? 2 : (f.getbyte(1) == 126 ? 4 : 10)
+      assert_equal want, f.byteslice(hdr, f.bytesize - hdr).to_s.b
+    end
+  end
+
   def test_message_frame_envelope
     f = Rusp::WS.message_frame("\"{\\\"channel\\\":\\\"C\\\"}\"", "{\"a\":1}")
     payload = f.byteslice(2, f.bytesize - 2).to_s.force_encoding(Encoding::UTF_8)
@@ -55,6 +66,16 @@ class HubTest < Rusp::TestCase
     got = []
     used = Rusp::Hub.each_record(buf) { |s, p, raw| got << [s, p, raw] }
     [used, got]
+  end
+
+  def test_record_of_a_long_payload
+    long = "\u2713" * 5000
+    rec = Rusp::Hub.record("room:1", long).b
+    used, got = records(rec)
+    assert_equal rec.bytesize, used
+    assert_equal 1, got.size
+    assert_equal "room:1", got[0][0]
+    assert_equal long.b, got[0][1].b
   end
 
   def test_round_trip_of_several_records

@@ -317,7 +317,9 @@ module Rusp
       crcs = [0]
       crcs.clear
       e = if segs.empty?
-            PageEntry.new(body, zip ? Gzip.compress(body, 6) : "", ct, @rusp_page_version.to_i, segs, none, crcs)
+            # (kept until the database moves: its size, not the room it grew;
+            # the pieces of a page with holes are slices, already their size)
+            PageEntry.new(Escape.fit(body), zip ? Gzip.compress(body, 6) : "", ct, @rusp_page_version.to_i, segs, none, crcs)
           else
             segs.each { |s| crcs << Gzip.crc32(s) }
             pe = PageEntry.new("", "", ct, @rusp_page_version.to_i, segs, zip ? Gzip.deflate_parts(segs, 6) : none, crcs)

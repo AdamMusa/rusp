@@ -4931,7 +4931,9 @@ module RuspCLI
   # Development builds (`rusp server`, `rusp test`) use Spinel's
   # --incremental: unchanged C units come from a cache, so a rebuild after
   # a small edit skips most of the C compile. Release builds (`rusp
-  # build`) stay whole-program, with cross-unit inlining.
+  # build`) are whole-program, at Spinel's -O2; Spinel compiles a generated
+  # unit of 4 MB or more (hello's is) as one part per core, which measured
+  # within noise of a single unit (docs/performance-defaults.md).
   def self.spinel_compile(src, out, incremental)
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
@@ -5696,7 +5698,7 @@ module RuspCLI
                   "Field types: string text integer float boolean datetime references",
     "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test.\nRoll the migration back first if it was applied (rusp db:rollback).",
     "build" => "rusp build\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).",
-    "server" => "rusp server   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\nPORT, HOST, RUSP_WORKERS etc. are read from the environment.",
+    "server" => "rusp server [-p PORT] [-b HOST]   (alias: s)\n\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\n-p/--port and -b/--binding set PORT and HOST. When the default port 3000 is\nin use, the next free one is used and printed; a port you chose that is in\nuse stops with how to pick another. RUSP_WORKERS etc. come from the environment.",
     "test" => "rusp test [FILE[:LINE]...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.",
     "routes" => "rusp routes\n\nBuilds the app and lists every route.",
     "export" => "rusp export DIR [--base /PATH]\n\nBuilds the app (bin/<app>, with the exporter compiled in) and writes it out as a\n" \
@@ -5752,8 +5754,55 @@ module RuspCLI
   # re-executes it on the same listening socket and drains the old
   # workers: no request is refused, no restart by hand. A build that fails
   # leaves the previous version serving.
+  # rusp server -p PORT / --port PORT, -b HOST / --binding HOST (as PORT and
+  # HOST in the environment). Anything else is refused with the usage line.
+  def self.server_options(args)
+    i = 0
+    while i < args.size
+      a = args[i].to_s
+      v = args[i + 1].to_s
+      if a == "-p" || a == "--port"
+        die("rusp server: #{a} needs a port number (rusp server -p 3001)") unless v.match?(/\A\d+\z/) && v.to_i.between?(1, 65_535)
+        ENV["PORT"] = v
+        $rusp_port_chosen = true
+        i += 2
+      elsif a.start_with?("--port=")
+        v = a.delete_prefix("--port=")
+        die("rusp server: --port needs a port number (rusp server -p 3001)") unless v.match?(/\A\d+\z/) && v.to_i.between?(1, 65_535)
+        ENV["PORT"] = v
+        $rusp_port_chosen = true
+        i += 1
+      elsif a == "-b" || a == "--binding"
+        die("rusp server: #{a} needs an address (rusp server -b 0.0.0.0)") if v.empty? || v.start_with?("-")
+        ENV["HOST"] = v
+        i += 2
+      else
+        die("rusp server: unknown option #{a}\nusage: rusp server [-p PORT] [-b HOST]")
+      end
+    end
+  end
+  $rusp_port_chosen = false
+
+  # The port `rusp server` listens on. One that is in use: an explicit choice
+  # (-p, PORT) stops with how to pick another; the default 3000 moves to the
+  # next free port and says so.
+  def self.dev_port!
+    explicit = $rusp_port_chosen || !ENV["PORT"].to_s.empty?
+    port = (ENV["PORT"] || "3000").to_i
+    return if port_free?(port)
+    if explicit
+      die("port #{port} is in use; start on another one with `rusp server -p #{port + 1}`")
+    end
+    alt = port + 1
+    alt += 1 while alt < port + 100 && !port_free?(alt)
+    die("ports #{port}-#{alt} are in use; choose one with `rusp server -p PORT`") unless port_free?(alt)
+    ENV["PORT"] = alt.to_s
+    say "        port  #{port} is in use, using #{alt} (choose one with `rusp server -p PORT`)"
+  end
+
   def self.dev_server
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    dev_port!
     cli = RUSP_CLI
     interp = dev_interpreter
     return dev_server_interpreted(cli, interp) unless interp.empty?
@@ -6019,6 +6068,7 @@ module RuspCLI
       run_tests(argv[1..].to_a)
     when "server", "s"
       ENV["RUSP_ENV"] = ENV["RUSP_ENV"] || "development"
+      server_options(argv[1..].to_a)
       dev_server
     when "routes"
       run_app(["routes"], {}, true)

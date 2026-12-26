@@ -421,6 +421,46 @@ module Rusp
       #endif
       }
 
+      /* The collector's next trigger after a collection. The runtime's
+         rule is twice what survived (twice what was there before, when a
+         cycle freed little): on a server whose live set is a few MB, up to
+         that much again of garbage per process before the next cycle, all
+         of it malloc'd blocks the allocator keeps resident afterwards.
+         Rusp's rule caps it at what survived plus pct% of it, and never
+         below kb KB of headroom: as often a collection as before for a
+         small heap, more often for a large one, which costs little (a
+         cycle is ~1-4 ms here) and lowers the high-water mark by the
+         garbage it does not let pile up. Installed per worker
+         (rusp_gc_policy); pct <= 0 leaves the runtime's rule. */
+      #ifdef SP_RUNTIME_H
+      extern void (*sp_gc_obj_retune_hook)(size_t before);
+      static void (*rusp_gc_prev_retune)(size_t before);
+      static size_t rusp_gc_head_bytes, rusp_gc_pct;
+      static void rusp_gc_retune(size_t before) {
+        if (rusp_gc_prev_retune) rusp_gc_prev_retune(before);
+        size_t live = sp_gc_bytes;
+        size_t room = live / 100 * rusp_gc_pct;
+        if (room < rusp_gc_head_bytes) room = rusp_gc_head_bytes;
+        size_t cap = live + room;
+        if (cap < sp_gc_threshold_init) cap = sp_gc_threshold_init;
+        if (sp_gc_threshold > cap) sp_gc_threshold = cap;
+      }
+      #endif
+      long rusp_gc_policy(long kb, long pct) {
+      #ifdef SP_RUNTIME_H
+        if (pct <= 0) return 0;
+        rusp_gc_head_bytes = (size_t)(kb > 0 ? kb : 0) * 1024;
+        rusp_gc_pct = (size_t)pct;
+        if (sp_gc_obj_retune_hook != rusp_gc_retune) {
+          rusp_gc_prev_retune = sp_gc_obj_retune_hook;
+          sp_gc_obj_retune_hook = rusp_gc_retune;
+        }
+        return 1;
+      #else
+        return 0;
+      #endif
+      }
+
       long rusp_ncpu(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
@@ -442,6 +482,82 @@ module Rusp
         return (long)malloc_zone_pressure_relief(NULL, 0);
       #elif defined(__GLIBC__)
         return (long)malloc_trim(0);
+      #else
+        return 0;
+      #endif
+      }
+
+      /* The program's text pages a process has touched stay in its
+         resident set (and in RSS, once per process) until it exits, used
+         again or not: the master's boot, a worker's first requests to
+         every route. Mapping the text segment again from the program's
+         file, over itself, empties that set; the pages stay in the page
+         cache, and the next call into a function faults its page back in
+         (no I/O). The file is opened at boot and must be this program --
+         the same Mach-O header and load commands, its UUID included -- so
+         a binary deployed over the path later (a reload, SIGHUP) is never
+         mapped into a process running the old one. macOS only (on Linux
+         the text could be dropped with madvise; not done). Opt-in
+         (RUSP_TEXT_RELEASE=1): it lowers RSS only (clean text is not in
+         the footprint), and remapping a running program's own code leans
+         on macOS validating the code signature of the pages it faults
+         back in -- a binary signed or loaded differently could crash
+         there. */
+      #if defined(__APPLE__) && defined(__LP64__)
+      #include <mach-o/dyld.h>
+      #include <mach-o/loader.h>
+      #include <limits.h>
+      #include <stdlib.h>
+      #endif
+      static int rusp_text_fd = -1;
+      static uintptr_t rusp_text_at = 0;
+      static size_t rusp_text_len = 0;
+      long rusp_text_open(void) {
+      #if defined(__APPLE__) && defined(__LP64__)
+        if (rusp_text_fd >= 0) return 1;
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
+        if (!mh || mh->magic != MH_MAGIC_64) return 0;
+        const struct load_command *lc = (const struct load_command *)(mh + 1);
+        const struct segment_command_64 *text = NULL;
+        int has_uuid = 0;
+        for (uint32_t i = 0; i < mh->ncmds; i++) {
+          if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64 *)lc)->segname, "__TEXT") == 0)
+            text = (const struct segment_command_64 *)lc;
+          else if (lc->cmd == LC_UUID)
+            has_uuid = 1;
+          lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+        }
+        if (!text || !has_uuid || text->fileoff != 0 || text->filesize != text->vmsize) return 0;
+        char path[PATH_MAX];
+        uint32_t n = sizeof path;
+        if (_NSGetExecutablePath(path, &n) != 0) return 0;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return 0;
+        size_t hl = sizeof(*mh) + mh->sizeofcmds;
+        char *buf = (char *)malloc(hl);
+        int same = buf && pread(fd, buf, hl, 0) == (ssize_t)hl && memcmp(buf, mh, hl) == 0;
+        free(buf);
+        if (!same) { close(fd); return 0; }
+        rusp_text_fd = fd;
+        rusp_text_at = (uintptr_t)mh;
+        rusp_text_len = (size_t)text->vmsize;
+        return 1;
+      #else
+        return 0;
+      #endif
+      }
+      /* Only from a single-threaded process (the master, a worker with one
+         loop, the job runner): another thread may be running that text. */
+      long rusp_text_release(void) {
+      #if defined(__APPLE__) && defined(__LP64__)
+        if (rusp_text_fd < 0) return 0;
+        void *m = mmap((void *)rusp_text_at, rusp_text_len, PROT_READ | PROT_EXEC, MAP_FIXED | MAP_PRIVATE, rusp_text_fd, 0);
+        if (m == MAP_FAILED || (uintptr_t)m != rusp_text_at) {
+          close(rusp_text_fd);
+          rusp_text_fd = -1;
+          return -1;
+        }
+        return 1;
       #else
         return 0;
       #endif
@@ -498,6 +614,9 @@ module Rusp
     ffi_func :rusp_gc_due, [:long], :long
     ffi_func :rusp_gc_request, [], :long
     ffi_func :rusp_gc_floor_kb, [:long], :long
+    ffi_func :rusp_gc_policy, [:long, :long], :long
+    ffi_func :rusp_text_open, [], :long
+    ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_malloc_release, [], :long
@@ -514,5 +633,10 @@ module Rusp
     # True under an interpreter (`rusp server` on Fluxpinel): buffers then
     # stay on the C side (rusp_wait_ev, rusp_read_bin). Compiled: false.
     INTERPRETED = Native.rusp_interpreted == 1
+    # RUSP_TEXT_RELEASE=1 (off by default): drop the text pages a process
+    # touched once (rusp_text_release) -- a worker when its loop starts and
+    # when it goes quiet, the master once its workers run, the job runner
+    # when it starts.
+    TEXT_RELEASE = ENV["RUSP_TEXT_RELEASE"] == "1" && !INTERPRETED
   end
 end

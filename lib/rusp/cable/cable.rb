@@ -634,6 +634,7 @@ module Rusp
     #: (Integer, String) -> String
     def self.frame(opcode, payload)
       out = "".b
+      Escape.rusp_reserve(out, payload.bytesize + 10) unless Native::INTERPRETED # its size, not twice it
       header_into(out, opcode, payload.bytesize)
       out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
       out
@@ -674,7 +675,11 @@ module Rusp
     #: (String, String) -> String
     def self.prefixed_frame(prefix, payload)
       out = "".b
-      header_into(out, 1, prefix.bytesize + payload.bytesize + 1)
+      n = prefix.bytesize + payload.bytesize + 1
+      # (sockets share the frame and may queue it for a while: its size,
+      # not the twice-its-size an append would grow it to)
+      Escape.rusp_reserve(out, n + 10) unless Native::INTERPRETED
+      header_into(out, 1, n)
       out << prefix
       out << (payload.frozen? ? payload.b : payload.force_encoding(Encoding::BINARY))
       out << 125 # }
@@ -706,10 +711,13 @@ module Rusp
   # From anywhere: delivers to local subscribers and, through the hub, to
   # every other worker's.
   def self.broadcast(stream, message)
-    payload = JSON.generate(message)
     s = stream.to_s
     Telemetry.cable(7, s) if $rusp_telemetry # telemetry hook
     l = $rusp_loop
+    # No subscriber on any worker (and no streaming action or other server
+    # to tell): nothing to encode or deliver.
+    return nil if l && !$rusp_live && !$rusp_cable_db && !l.listened?(s)
+    payload = JSON.generate(message)
     if l
       # Broadcast while an HTTP request is being handled: held until its
       # response is on the wire (Rusp.deliver_deferred_broadcasts), so the
@@ -845,7 +853,10 @@ module Rusp
 
     #: (String, String) -> String
     def self.record(stream, payload)
-      "#{stream.bytesize}:#{payload.bytesize}\n" + stream + payload
+      head = "#{stream.bytesize}:#{payload.bytesize}\n"
+      out = +""
+      Escape.rusp_reserve(out, head.bytesize + stream.bytesize + payload.bytesize) unless Native::INTERPRETED
+      out << head << stream << payload # one copy of the payload, at its size
     end
 
     # For processes without an event loop (the job runner, the master):

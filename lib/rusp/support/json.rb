@@ -540,7 +540,7 @@ module Rusp
     #: () -> String
     def self.buffer
       out = +""
-      Escape.rusp_reserve(out, 120) unless Native::INTERPRETED # an interpreter passes no String to C
+      Escape.rusp_reserve(out, 200) unless Native::INTERPRETED # an interpreter passes no String to C
       out
     end
 
