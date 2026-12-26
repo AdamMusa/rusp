@@ -541,6 +541,79 @@ module Rusp
       const int64_t *rusp_rr_auxs(long h) { rusp_rr *r = RUSP_RR(h); return r ? r->aux : NULL; }
       long rusp_rr_kind(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->kind[i] : 0; }
       long rusp_rr_aux(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->aux[i] : 0; }
+      /* The query cache's rows (Record.rows_of): the current row of a
+         statement -- a SQLite one, or a remote one's store (a tagged
+         handle) -- appended to the store h as cells. h owns copies of the
+         bytes; the statement is only read. A TEXT cell keeps the bytes a
+         :str read of it would answer (up to its first NUL). The first row
+         sets h's column count; a row with another count is refused.
+         0, or -1 (memory, a bad handle, no current row). */
+      long rusp_rr_capture(long h, long st) {
+        rusp_rr *r = RUSP_RR(h);
+        if (!r || st == 0 || st == h) return -1;
+        long n;
+        rusp_rr *src = NULL;
+        if (st & 1L) {
+          src = RUSP_RR(st);
+          if (src->row < 0 || src->row >= src->nrows) return -1;
+          n = src->ncols;
+        } else {
+          n = sqlite3_column_count(RUSP_SQ_ST(st));
+        }
+        if (n < 0 || n > 65535) return -1;
+        if (r->nrows == 0) r->ncols = n;
+        else if (r->ncols != n) return -1;
+        long mark = r->n, dmark = r->dlen;
+        for (long i = 0; i < n; i++) {
+          long rc = 0;
+          if (src) {
+            rusp_rr_cell *c = rusp_rr_at(st, i);
+            if (!c) rc = rusp_rr_add_null(h);
+            else if (c->num == 0) {
+              if (c->off < 0 || c->len < 0 || c->off + (long)c->len > src->dlen) rc = -1;
+              else rc = rusp_rr_add_text(h, src->data + c->off, c->len, c->type);
+            } else {
+              rusp_rr_cell *d = rusp_rr_push(h);
+              if (!d) rc = -1;
+              else { d->v = c->v; d->type = c->type; d->num = c->num; }
+            }
+          } else {
+            sqlite3_stmt *q = RUSP_SQ_ST(st);
+            switch (sqlite3_column_type(q, (int)i)) {
+              case 1: rc = rusp_rr_add_int(h, (long)sqlite3_column_int64(q, (int)i)); break;
+              case 2: rc = rusp_rr_add_dbl(h, sqlite3_column_double(q, (int)i)); break;
+              case 3: {
+                const unsigned char *p = sqlite3_column_text(q, (int)i);
+                int len = sqlite3_column_bytes(q, (int)i);
+                long k = 0;
+                if (p && len > 0) {
+                  const void *z = memchr(p, 0, (size_t)len);
+                  k = z ? (long)((const unsigned char *)z - p) : (long)len;
+                }
+                rc = rusp_rr_add_text(h, p ? (const char *)p : "", k, 3);
+                break;
+              }
+              case 4: {
+                const void *p = sqlite3_column_blob(q, (int)i);
+                int len = sqlite3_column_bytes(q, (int)i);
+                rc = rusp_rr_add_text(h, p ? (const char *)p : "", p && len > 0 ? (long)len : 0, 4);
+                break;
+              }
+              default: rc = rusp_rr_add_null(h); break;
+            }
+          }
+          if (rc < 0) { r->n = mark; r->dlen = dmark; return -1; }
+        }
+        r->nrows++;
+        return 0;
+      }
+      /* Reads the store from its first row again (rusp_rr_step). */
+      long rusp_rr_rewind(long h) {
+        rusp_rr *r = RUSP_RR(h);
+        if (!r) return -1;
+        r->row = -1; r->base = 0;
+        return 0;
+      }
       /* MySQL sends the column definitions with every execution: their
          names are kept here (each NUL-terminated), and an execution whose
          names are the same needs no Strings made for them. The parser
@@ -951,6 +1024,8 @@ module Rusp
     ffi_func :rusp_rr_name, [:long, :long], :binstr
     ffi_func :rusp_rr_kind, [:long, :long], :long
     ffi_func :rusp_rr_aux, [:long, :long], :long
+    ffi_func :rusp_rr_capture, [:long, :long], :long
+    ffi_func :rusp_rr_rewind, [:long], :long
     ffi_func :rusp_sq_libversion, [], :str
     ffi_func :rusp_sq_threadsafe, [], :long
     ffi_func :rusp_sq_option, [:str], :long
@@ -1342,6 +1417,30 @@ module Rusp
           i += 1
         end
         @rready = s.rready
+        nil
+      end
+
+      # The current row, appended to the C row store `h` (the query cache):
+      # false when it could not be.
+      #: (Integer) -> bool
+      def capture_into(h)
+        SQLite.rusp_rr_capture(h, @handle) == 0
+      end
+
+      # Becomes a reader of the rows kept in the C row store `h`, with the
+      # columns `names` (the query cache's answer, read by the same row
+      # loop as a fresh result). The store stays its owner's: reset or
+      # free is never called on it through this statement.
+      #: (Integer, Array[String]) -> void
+      def read_rows(h, names)
+        @remote = true
+        @handle = h
+        @names = names
+        @ncols = names.size
+        @load_key = -1
+        @load_map = nil
+        @load_full = false
+        SQLite.rusp_rr_rewind(h)
         nil
       end
 
