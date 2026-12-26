@@ -737,6 +737,86 @@ compiled and applied `.sort` to render's return value, and a trailing
 `JsonFormsController` has each form; `test/integration_test.rb` checks
 the responses and that only the plain form is rewritten.
 
+### Elastic at many connections and many workers
+
+* `Elastic::HTTP_FULL` (`RUSP_WORKER_HTTP`, default 2,048): a worker holding
+  that many HTTP connections stops accepting (it says so the moment an accept
+  burst crosses it) and keeps what it holds; 50,000 connections opened while
+  the server is idle no longer all land on worker 0 to be passed on later by
+  the tens of thousands. `Elastic::MOVE_MAX`: at most 256 connections passed
+  per tick. HTTP keep-alive at 50,000 (scale_run, load average ~50): master
+  11,483 req/s, p99 9.4 s; with these 12,407 req/s, p99 10.0 s; both
+  connected all 50,000 with no errors (master's own ENOBUFS and refused-
+  registration handling already stopped the drops). At 100,000 the machine
+  was at load average 170 and neither run completed (97,018 and 98,735
+  connected).
+* Evening out moves connections only past `share + max(share/4, 4)` (it was
+  `share + share/8 + 1`). 24 workers, 64 connections, 3 rounds (load 51):
+
+| CRUD show | req/s | p99 |
+|---|--:|--:|
+| before | 73.2k | 14.1-17.0 ms |
+| before, `RUSP_ELASTIC_ACTIVE=24` | 54.2k | 12.2-27.8 ms |
+| `RUSP_ELASTIC=0` (no hand-off) | 65.7k | 9.8-31.5 ms |
+| after | **79.8k** | **10.6-11.6 ms** |
+| after, `RUSP_ELASTIC_ACTIVE=24` | 76.3k | 11.5-13.1 ms |
+
+  Page p1 in the same session moved 61 connections in 21 datagrams in a run
+  (before and after alike), and its p99 was worst with no hand-off at all
+  (`RUSP_ELASTIC=0`, 41-73 ms): the hand-off is not what makes the tail; the
+  machine's preemption is (see above).
+
+### The write timeout counts from write progress
+
+A connection waiting to write was timed from `last_ms`, which every read
+refreshed: a client that pipelines, never reads, and sends a byte every 20 s
+kept up to 1 MB of queued output alive forever. `readable` no longer
+refreshes it while `write_wait` is set; `flush` does when a blocked write
+makes progress or completes. `test/integration_test.rb` SlowReaderTest cuts
+such a client off at a 2 s write timeout (it fails without the fix).
+
+### Campfire: elastic placement of WebSockets drops cable sockets
+
+Campfire's cable phase (1,000 clients, 2 rounds each, load 88-124): with
+elastic workers on, 52-597 clients per round got a read or protocol error
+after confirming their subscriptions, with or without worker recycling; with
+`RUSP_ELASTIC=0` every round passed (paced p50 12-14 ms, p99 16-25 ms).
+Recycling was not the cause. `bench/campfire/apps/rusp.sh` sets
+`RUSP_ELASTIC=0` until WebSocket placement (spreading sockets at upgrade
+time) lands; Campfire results taken with it say so.
+
+### GC settings (CRUD, 64 connections, 3 rounds, load ~45; RSS 3 s after the load)
+
+| | show req/s | index req/s | RSS show / index |
+|---|--:|--:|--:|
+| default | 76.0k | 45.7k | 66 / 74 MB |
+| `RUSP_ELASTIC=0` | 71.6k | 41.1k | 61 / 73 MB |
+| `SPINEL_GC_FULL_INTERVAL=8` | 74.7k | 46.1k | 66 / 83 MB |
+| `SPINEL_GC_THRESHOLD_KB=8192` | 79.8k | 51.1k | 124 / 206 MB |
+| `SPINEL_GC_THRESHOLD_KB=65536` | 78.5k | 53.6k | 372 / 625 MB |
+
+A raised floor buys 5-17% at roughly floor x workers of peak memory; peak
+memory is a metric too, so the default stays (an adaptive, busy-only floor
+is the memory work's). The full-collection interval showed no gain.
+
+### Against Rust, end of this round (3 rounds, load average 44-58)
+
+| cell | Rusp req/s | Rust req/s | Rusp p99 | Rust p99 | Rusp CPU/req | Rust CPU/req |
+|---|--:|--:|--:|--:|--:|--:|
+| page p1, 64 | **38.9k** | 32.0k | 38-45 ms | **10-12 ms** | **50.3 us** | 64.6 us |
+| page p1, 1,024 | **37.2k** | 28.7k | 122-156 ms | 129-137 ms | **48.1 us** | 68.5 us |
+| page JSON p16, 1,024 | **56.8k** | 42.5k | 1.7-1.8 s | **0.85-0.9 s** | **38.9 us** | 52.6 us |
+| CRUD show, 64 | **78.1k** | 72.7k | 6.5-7.6 ms | **4.5-4.8 ms** | 22.5 us | **21.3 us** |
+| CRUD show, 1,024 | **76.8k** | 70.7k | 108-122 ms | **84-86 ms** | **20.3 us** | 22.2 us |
+| CRUD index, 64 | **47.8k** | 35.1k | 25-37 ms | **9.5-12 ms** | **38.7 us** | 51.7 us |
+| CRUD index, 1,024 | **40.8k** | 32.2k | 121-177 ms | 136-149 ms | **37.0 us** | 54.2 us |
+
+Rusp served more than Rust in 20 of 21 cell-rounds (CRUD show, 64, round 2:
+76.4k against 77.0k). Where it loses is p99 at 64 connections and on
+pipelined page JSON, which is preemption on a machine running other agents'
+work (passes of tens of milliseconds with under a millisecond of CPU), and
+memory (Rust 5-33 MB against 51-77 MB).
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
