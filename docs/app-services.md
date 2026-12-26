@@ -259,7 +259,7 @@ class OrderShipped < Rusp::Notification
   end
 end
 
-# config/app.rb
+# config/application.rb
 Rusp.notification_channel(:sms) { |user, payload| SmsGateway.deliver(payload["to"], payload["text"]) }
 ```
 
@@ -396,7 +396,7 @@ Rusp.allows?(:admin, user)
 ## Broadcasts across servers (database adapter)
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.cable_adapter :database, polling_interval: 0.1, message_retention: 86_400
 ```
 
@@ -460,7 +460,7 @@ channel ties an entry to that subscription explicitly.
 ## Feature flags
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.feature(:new_checkout) { |user| !user.nil? && user.beta? }   # a resolver
 Rusp.feature(:dark_mode)                                          # off unless switched on
 Rusp.feature(:search_v2, default: true)
@@ -507,7 +507,7 @@ stored: a resolver should be cheap and deterministic.
 ## Cache shared by all workers
 
 ```ruby
-# config/app.rb
+# config/application.rb
 Rusp.cache_store = :sqlite          # default :memory (per worker, coherent)
 
 Rusp.cache.fetch("stats", expires_in: 60) { expensive }   # any JSON value
@@ -534,7 +534,7 @@ and their trade-offs: [caching.md](caching.md).
 ## Redis: cache, broadcasts, jobs and rate limits across servers
 
 ```ruby
-# config/app.rb: each line compiles in what it names, and nothing else
+# config/application.rb: each line compiles in what it names, and nothing else
 Rusp.cache_store = :redis                               # the cache, shared by every server
 Rusp.cable_adapter :redis, channel_prefix: "shop"       # broadcasts across servers
 Rusp.job_queue :redis                                    # the job queue (the database queue stays the default)
@@ -706,7 +706,7 @@ Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
 provider + uid) and `Identity` model, `has_many :identities` on `User`,
 `OauthController` with `GET /auth/:provider` and
 `GET /auth/:provider/callback`, "Sign in with ..." buttons on the sign-in
-page, and one line per provider in `config/app.rb`:
+page, and one line per provider in `config/application.rb`:
 
 ```ruby
 Rusp::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s

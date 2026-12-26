@@ -192,3 +192,9 @@ across a reload), `RUSP_OLD_PIDS` (the workers a reload replaces),
 (`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
 `RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.
+`RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
+with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
+`TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,
+`RUSP_VITE_ROOT`, `RUSP_VITE_USER_CONFIG` (what `rusp` hands the Vite build) are
+also Rusp's own. `RUSP_ASSET_EXTRAS`, `RUSP_ERROR_PAGES` and `RUSP_SPA` are
+constants `rusp build` compiles in (`-D`) from what the app uses, not variables.

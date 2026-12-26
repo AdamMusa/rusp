@@ -7,9 +7,9 @@
 # Adapter selection is plain code: Rusp::DB keeps one SQLite connection or
 # one Rusp::RemoteDB (Rusp::PG::Connection, Rusp::MySQL::Connection) per
 # process and branches on DB.kind once per statement, never per row. The
-# network adapters are compiled into an app only when its database.yml (or
-# RUSP_DB_ADAPTERS at build time) names them: lib/rusp/record/adapters/postgresql.rb and
-# lib/rusp/record/adapters/mysql.rb replace the open_* stubs below.
+# network adapters are compiled into an app only when its Gemfile names
+# their gem (or RUSP_DB_ADAPTERS does at build time): gems/rusp_pg/postgresql.rb
+# and gems/rusp_mysql/mysql.rb replace the open_* stubs below.
 
 module Rusp
   # Several statements in one SQL string are run only from a migration's
@@ -788,19 +788,19 @@ module Rusp
       a
     end
 
-    # Replaced by lib/rusp/record/adapters/postgresql.rb when the app is built with the PostgreSQL
-    # adapter.
+    # Replaced by gems/rusp_pg/postgresql.rb when the app is built with the PostgreSQL
+    # adapter (gem "rusp_pg").
     #: (Rusp::DBConfig) -> Rusp::RemoteDB
     def self.open_postgresql(cfg)
-      raise ConnectionNotEstablished, "the PostgreSQL adapter is not compiled into this app: name it in config/database.yml " \
-                                      "(adapter: postgresql) or set RUSP_DB_ADAPTERS=postgresql when running rusp build"
+      raise ConnectionNotEstablished, "the PostgreSQL adapter is not compiled into this app: add gem \"rusp_pg\" to the Gemfile " \
+                                      "or set RUSP_DB_ADAPTERS=postgresql when running rusp build"
     end
 
-    # Replaced by lib/rusp/record/adapters/mysql.rb.
+    # Replaced by gems/rusp_mysql/mysql.rb.
     #: (Rusp::DBConfig) -> Rusp::RemoteDB
     def self.open_mysql(cfg)
-      raise ConnectionNotEstablished, "the MySQL adapter is not compiled into this app: name it in config/database.yml " \
-                                      "(adapter: mysql2) or set RUSP_DB_ADAPTERS=mysql2 when running rusp build"
+      raise ConnectionNotEstablished, "the MySQL adapter is not compiled into this app: add gem \"rusp_mysql\" to the Gemfile " \
+                                      "or set RUSP_DB_ADAPTERS=mysql2 when running rusp build"
     end
   end
 end

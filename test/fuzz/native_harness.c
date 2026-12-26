@@ -51,8 +51,8 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_guard.c"   /* lib/rusp/security/http_guard.rb */
 #include "frag_cable.c"   /* lib/rusp/cable/cable.rb (CableNative) */
 #include "frag_rr.c"      /* lib/rusp/record/adapters/sqlite.rb (rusp_rr_*) */
-#include "frag_pg.c"      /* lib/rusp/record/adapters/postgresql.rb (PGNative) */
-#include "frag_my.c"      /* lib/rusp/record/adapters/mysql.rb (MyNative) */
+#include "frag_pg.c"      /* gems/rusp_pg/postgresql.rb (PGNative) */
+#include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
 

@@ -339,6 +339,10 @@ module Rusp
         hr = hook.call(request)
         return hr if hr
       end
+      if RUSP_INERTIA && verb == "GET" # rusp/controller/inertia: stale asset version -> 409
+        ir = Rusp.inertia_conflict(request)
+        return ir if ir
+      end
       unless ASSETS.empty?
         asset = ASSETS[path]
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
@@ -362,10 +366,16 @@ module Rusp
         end
         route = @router.dynamic_route(verb, path, rp) if route.nil?
         if route.nil?
-          spa = @router.spa
-          if !spa.empty? && (verb == "GET" || verb == "HEAD") && !request.wants_json?
-            idx = ASSETS[spa]
-            return asset_response(request, idx) if idx
+          if verb == "GET" || verb == "HEAD"
+            spa = @router.spa_file
+            if !spa.empty? && !request.wants_json?
+              idx = ASSETS[spa]
+              return asset_response(request, idx) if idx
+            end
+            if RUSP_SPA && !@router.spa_prefixes.empty?
+              sr = spa_response(request, path)
+              return sr if sr
+            end
           end
           return error_response(404, "Not Found", request)
         end
@@ -404,18 +414,85 @@ module Rusp
       $rusp_qc_on = false # (the query cache: an action that raised skipped request_done)
     end
 
+    # `spa "/app"` (Router#spa): index.html for an unmatched GET under the
+    # prefix from a client that accepts HTML. A path whose last segment
+    # has an extension (/app/missing.js) stays a 404.
+    #: (Rusp::Request, String) -> Rusp::Response?
+    def spa_response(request, path)
+      return nil if request.wants_json?
+      accept = request["accept"].to_s
+      last = path[(path.rindex("/") || 0)..].to_s
+      html = accept.include?("text/html") || ((accept.empty? || accept.include?("*/*")) && !last.include?("."))
+      return nil unless html
+      prefixes = @router.spa_prefixes
+      files = @router.spa_files
+      i = 0
+      while i < prefixes.size
+        pre = prefixes[i]
+        if pre == "/" || path == pre || path.start_with?(pre + "/")
+          f = files[i]
+          idx = f.empty? ? Rusp.spa_index : ASSETS["/" + f.delete_prefix("/")]
+          return asset_response(request, idx) if idx
+        end
+        i += 1
+      end
+      nil
+    end
+
     # JSON for API clients ({"error":..., "status":...}), text otherwise.
     def error_response(code, message, request)
       r = Response.new
       r.status = code
+      page = !RUSP_ERROR_PAGES || @show_exceptions || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
       if @json_errors || request.wants_json?
         r.body = JSON.generate({ "error" => message, "status" => code })
         r.content_type = CT_JSON
+      elsif page
+        # public/404.html, 422.html, 500.html (not in development, which shows the error)
+        r.body = page.body
+        r.content_type = "text/html; charset=utf-8"
       else
         r.body = message + "\n"
       end
       r
     end
+  end
+
+  # Redefined by rusp/controller/inertia (loaded by apps that render
+  # Inertia pages).
+  $rusp_inertia = false
+  # Compile-time switches `rusp build` sets with -D when the app uses the
+  # feature (cli/rusp.rb spinel_compile): Inertia pages, `spa "/x"` routes,
+  # public/404.html-style error pages. Off, their code folds away.
+  RUSP_INERTIA = false unless defined?(RUSP_INERTIA)
+  RUSP_SPA = false unless defined?(RUSP_SPA)
+  RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
+
+  #: (Rusp::Request) -> Rusp::Response?
+  def self.inertia_conflict(request)
+    nil
+  end
+
+  #: (String) -> void
+  def self.inertia_build_version(v)
+    nil
+  end
+
+  # The single-page app's entry: the frontend build's index.html
+  # (embedded under the Vite base, see rusp/view/vite), else
+  # public/index.html.
+  $rusp_spa_index = "/vite/index.html"
+
+  #: () -> Rusp::Asset?
+  def self.spa_index
+    a = ASSETS[$rusp_spa_index]
+    a = ASSETS["/index.html"] if a.nil?
+    a
+  end
+
+  # config/app.rb: Rusp.spa "/app" (the same as `spa "/app"` in the routes).
+  def self.spa(prefix = "/", index: "")
+    APP.router.spa(prefix, index: index)
   end
 
   # Rusp.allow_hosts "example.com", ".example.com"  (see App#allow_hosts)

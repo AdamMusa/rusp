@@ -16,10 +16,7 @@
 #
 # Not done: TLS (sslmode other than disable/prefer/allow is refused),
 # COPY, LISTEN/NOTIFY, cancel requests.
-require_relative "../../crypto/base64"
-require_relative "../../crypto/digest"
-require_relative "remote"
-require_relative "../../crypto/secure_random"
+# (its core libraries come first: the `needs` lines of integration.rusp)
 
 module Rusp
   # The hot part of reading a result: the messages after Bind/Execute

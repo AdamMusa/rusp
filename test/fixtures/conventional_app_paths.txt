@@ -1,0 +1,114 @@
+# The paths of a newly generated app of the conventional layout (the
+# reference generator, Dec 2026, `new APP --skip-bundle --skip-git
+# --skip-docker`, plus the paths its installers add once the bundle is
+# installed), and what `rusp new` does with each. Rusp writes a path only
+# when the build reads it, the app runs it, or a developer needs it on day
+# one; folders Rusp creates when it first writes there are left out.
+#
+# Columns (tab-separated): path, what rusp new does, reason.
+#   kept      rusp new writes it, same name, same place
+#   renamed   rusp new writes the path named first in the reason instead
+#   replaced  a rusp command does its job (named in the reason)
+#   left-out  not written (the reason)
+#   rusp      not in the reference: a file rusp new adds
+# test/layout_feature_test.rb checks that rusp new writes exactly the
+# kept and rusp paths and the rename targets.
+.env	left-out	empty in a fresh app; Rusp reads it in development when it exists
+.github/dependabot.yml	left-out	updates for a gem bundle; a Rusp app has no bundle to update
+.github/workflows/ci.yml	kept	runs rusp gems:check and rusp test on every push
+.rubocop.yml	left-out	configuration of a linter Rusp does not run
+.ruby-version	left-out	Spinel compiles the app; no interpreter version to pin
+Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database)
+README.md	kept	the commands a developer needs on day one
+Rakefile	replaced	rusp task NAME (and rusp tasks) runs lib/tasks/*.rake
+app/assets/images/.keep	left-out	empty folder; Rusp reads app/assets/images when it has files
+app/assets/stylesheets/application.css	kept	linked by the layout
+app/controllers/application_controller.rb	kept	the base class of the app's controllers
+app/controllers/concerns/.keep	left-out	empty folder
+app/helpers/application_helper.rb	left-out	an empty module; add helpers when there are some
+app/jobs/application_job.rb	left-out	rusp generate job writes it with the first job
+app/mailers/application_mailer.rb	left-out	rusp generate mailer writes it with the first mailer
+app/models/application_record.rb	kept	the base class of the app's models
+app/models/concerns/.keep	left-out	empty folder
+app/views/layouts/application.html.erb	kept	the layout of every page
+app/views/layouts/mailer.html.erb	left-out	rusp generate mailer writes it with the first mailer
+app/views/layouts/mailer.text.erb	left-out	rusp generate mailer writes it with the first mailer
+app/views/pwa/manifest.json.erb	left-out	Rusp renders no progressive web app files
+app/views/pwa/offline.html.erb	left-out	Rusp renders no progressive web app files
+app/views/pwa/service-worker.js	left-out	Rusp renders no progressive web app files
+bin/brakeman	left-out	a scanner Rusp does not run (the build refuses run-time eval and loading itself)
+bin/bundler-audit	left-out	a scanner of a gem bundle; rusp gems:check checks the Gemfile
+bin/ci	left-out	the CI steps are the rusp commands of .github/workflows/ci.yml
+bin/dev	kept	rusp server: rebuilds and reloads on every change
+bin/rails	renamed	bin/rusp: every command of the app is a rusp command
+bin/rake	replaced	rusp task NAME runs lib/tasks/*.rake
+bin/rubocop	left-out	a linter Rusp does not run
+bin/setup	kept	checks the toolchain and prepares the database
+bin/thrust	left-out	the binary serves HTTP (and TLS) itself
+config.ru	left-out	the binary is the server
+config/application.rb	kept	the app's settings and boot code; rusp build reads it
+config/boot.rb	left-out	rusp build loads the app in its own order
+config/bootsnap.rb	left-out	nothing is loaded at run time, so there is nothing to cache
+config/bundler-audit.yml	left-out	configuration of a scanner Rusp does not run
+config/cable.yml	left-out	the defaults need no file; Rusp reads it when the app writes one
+config/ci.rb	left-out	the CI steps are the rusp commands of .github/workflows/ci.yml
+config/credentials.yml.enc	kept	the app's secret_key_base
+config/database.yml	left-out	SQLite in db/ needs no file (rusp new --database=postgresql|mysql writes one)
+config/environment.rb	left-out	rusp build loads the app in its own order
+config/environments/development.rb	left-out	would restate the defaults; Rusp reads the file when the app writes one
+config/environments/production.rb	left-out	would restate the defaults; Rusp reads the file when the app writes one
+config/environments/test.rb	left-out	would restate the defaults; Rusp reads the file when the app writes one
+config/initializers/assets.rb	left-out	Rusp fingerprints each asset by its content; no version to set
+config/initializers/content_security_policy.rb	left-out	empty (only comments) in a fresh app; Rusp reads initializers when the app writes them
+config/initializers/filter_parameter_logging.rb	left-out	Rusp masks secret-looking parameters in logs and traces by a fixed rule
+config/initializers/inflections.rb	left-out	no inflection rules setting
+config/locales/en.yml	left-out	no translations in a fresh app; Rusp reads config/locales when the app writes them
+config/master.key	kept	decrypts config/credentials.yml.enc (git-ignored)
+config/puma.rb	left-out	the binary is the server (PORT, RUSP_WORKERS)
+config/routes.rb	kept	the app's routes
+config/storage.yml	left-out	a fresh app stores no files; Rusp reads it when the app writes one
+db/seeds.rb	left-out	nothing to seed in a fresh app; rusp db:seed runs it when it exists
+lib/tasks/.keep	left-out	rusp generate task writes the first task file
+log/.keep	left-out	Rusp logs to standard error
+public/400.html	kept	served for a bad request
+public/404.html	kept	served for an unknown path
+public/406-unsupported-browser.html	left-out	Rusp has no browser-version gate
+public/422.html	kept	served for a rejected change
+public/500.html	kept	served for an error
+public/icon.png	left-out	the layout links icon.svg
+public/icon.svg	kept	the icon the layout links
+public/robots.txt	left-out	empty (only a comment) in a fresh app
+script/.keep	left-out	empty folder
+storage/.keep	left-out	Rusp creates storage/ when it first stores a file
+test/controllers/.keep	left-out	the folder holds the generated pages_controller_test.rb
+test/fixtures/files/.keep	left-out	empty folder
+test/helpers/.keep	left-out	empty folder
+test/integration/.keep	left-out	empty folder
+test/mailers/.keep	left-out	empty folder; rusp generate mailer writes the first test
+test/models/.keep	left-out	empty folder; rusp generate model writes the first test
+test/test_helper.rb	left-out	empty in a fresh app; rusp test loads it when it exists
+tmp/.keep	left-out	Rusp creates tmp/ when it first writes there
+tmp/pids/.keep	left-out	no pid files
+tmp/storage/.keep	left-out	Rusp creates the folders it stores into
+vendor/.keep	left-out	empty folder
+app/javascript/application.js	kept	installer; the import map's entry module
+app/javascript/controllers/application.js	kept	installer; starts Stimulus (vendored with Rusp)
+app/javascript/controllers/hello_controller.js	kept	installer; the Stimulus controller the start page uses
+app/javascript/controllers/index.js	kept	installer; registers the controllers
+config/importmap.rb	kept	installer; the import map rusp build compiles in
+vendor/javascript/.keep	left-out	installer; empty folder (Turbo and Stimulus are vendored with Rusp)
+config/cache.yml	left-out	installer; the default cache needs no file; Rusp reads it when the app writes one
+config/queue.yml	left-out	installer; the default queue needs no file; Rusp reads it when the app writes one
+config/recurring.yml	left-out	installer; recurring jobs are config/schedule.rb
+db/cache_schema.rb	left-out	installer; Rusp creates its cache table itself
+db/queue_schema.rb	left-out	installer; Rusp creates its job tables itself
+db/cable_schema.rb	left-out	installer; Rusp creates its broadcast table itself
+bin/jobs	left-out	installer; the job runner is part of the binary
+test/application_system_test_case.rb	left-out	installer; system tests inherit Rusp::SystemTest
+test/system/.keep	left-out	installer; empty folder
+.gitignore	rusp	keeps build output, databases and the master key out of git
+.dockerignore	rusp	with the Dockerfile
+Dockerfile	rusp	builds the binary and a small image to deploy it
+app/controllers/pages_controller.rb	rusp	the start page
+app/views/pages/home.html.erb	rusp	the start page
+test/controllers/pages_controller_test.rb	rusp	a first test for rusp test

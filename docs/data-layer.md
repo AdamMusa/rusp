@@ -101,10 +101,24 @@ the YAML is not read at run time). ERB is limited to
 `<%= ENV["X"] %>`, `<%= ENV.fetch("X", "default") %>` and
 `<%= ENV.fetch("X") { "default" } %>`, looked up when the app starts;
 `<<: *default` merges and a multi-database entry's `primary` are read.
-The PostgreSQL and MySQL clients are compiled in only when an entry names
-them (or `RUSP_DB_ADAPTERS=postgresql,mysql2` at build time), so a SQLite
-app's binary is unchanged; a `DATABASE_URL` naming an adapter that is not
-compiled in fails at startup with that message.
+**The Gemfile names the adapters.** Each adapter is a first-party gem:
+`rusp_sqlite`, `rusp_pg` (PostgreSQL), `rusp_mysql` (MySQL, MariaDB);
+`rusp new` writes `gem "rusp_sqlite"`, and `rusp new APP
+--database=postgresql` (or `mysql`) writes `gem "rusp_pg"` (or
+`rusp_mysql`) and a `config/database.yml` for that server. Only the
+adapters the Gemfile names are compiled into the binary
+(`RUSP_DB_ADAPTERS=postgresql,mysql2` adds others for one build), so a
+SQLite app's binary has no PostgreSQL or MySQL client; a `DATABASE_URL`
+naming an adapter that is not compiled in fails at startup with that
+message. database.yml must agree with the Gemfile: an entry whose
+adapter's gem the Gemfile lacks stops `rusp build` with the line to add,
+and `rusp gems:check` lists it (`rusp gems:check --fix` adds the line, and
+puts `rusp_sqlite`, `rusp_pg` or `rusp_mysql` in place of a `sqlite3`,
+`pg`, `mysql2` or `trilogy` line: those gems are C extensions Spinel
+cannot compile). The PostgreSQL and MySQL clients live in their gems
+(`gems/rusp_pg`, `gems/rusp_mysql`, or the installed gem). SQLite is still
+part of Rusp's core for now, so a SQLite app without `rusp_sqlite` builds,
+with a note.
 
 `bin/app db:create` and `db:drop` create and drop the server's database;
 `db:migrate`, `db:rollback`, `db:migrate:redo`, `db:schema:dump` and
@@ -121,7 +135,7 @@ way `lib/rusp/server/native.rb` does the HTTP server): no libpq, no
 libmysqlclient, no Spinel `socket` or `openssl` package, so a PostgreSQL
 or MySQL app links the same single-threaded runtime as a SQLite one.
 
-* **PostgreSQL** (`lib/rusp/record/adapters/postgresql.rb`): protocol v3; SCRAM-SHA-256, md5 and
+* **PostgreSQL** (`gems/rusp_pg/postgresql.rb`): protocol v3; SCRAM-SHA-256, md5 and
   cleartext authentication (HMAC-SHA256 from `Rusp::Crypto`, PBKDF2 from
   `Rusp::BCrypt`, MD5 from `Digest`); the extended query protocol, each
   distinct SQL text parsed once per connection into a named server-side
@@ -132,10 +146,10 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   once per statement; `ErrorResponse` SQLSTATEs map to Rusp's error
   classes; NOTICE/WARNING messages are kept (`Rusp::DB.notices`, printed
   with `RUSP_DB_NOTICES=1`).
-* **MySQL** (`lib/rusp/record/adapters/mysql.rb`): handshake v10; caching_sha2_password
+* **MySQL** (`gems/rusp_mysql/mysql.rb`): handshake v10; caching_sha2_password
   (the fast path from the server's cache; the full authentication sends
   the password over a Unix socket, or RSA-OAEP-encrypted with the server's
-  public key over TCP: `lib/rusp/record/adapters/mysql_rsa.rb` parses the key and does
+  public key over TCP: `gems/rusp_mysql/mysql_rsa.rb` parses the key and does
   the modular exponentiation in Ruby, on 28-bit limbs) and
   mysql_native_password; statements with binds use
   `COM_STMT_PREPARE`/`COM_STMT_EXECUTE` and the binary protocol (prepared
@@ -242,7 +256,7 @@ shards), `connected_to(role:, database:, shard:)`, `while_preventing_writes`
 and per-database migrations work as in the Rails guide
 [Multiple Databases](https://guides.rubyonrails.org/active_record_multiple_databases.html).
 Rusp adds `Rusp.connected_to(database: :animals) { ... }` for raw SQL, and
-automatic role switching in `config/app.rb`: GET and HEAD read from replicas
+automatic role switching in `config/application.rb`: GET and HEAD read from replicas
 unless the client wrote within the delay (a cookie):
 
 ```ruby

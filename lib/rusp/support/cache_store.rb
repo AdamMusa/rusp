@@ -209,7 +209,7 @@ module Rusp
   end
 
   SQLITE_CACHE = SqliteCache.new
-  $rusp_cache_sqlite = false
+  $rusp_cache_sqlite = ENV["RUSP_CACHE_STORE"] == "sqlite" # config.cache_store = :sqlite (Rusp.cache reads it)
   $rusp_cache_next_ms = 0
 
   Rusp.register_cache_store("sqlite", SQLITE_CACHE)

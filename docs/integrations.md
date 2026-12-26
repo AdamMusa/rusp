@@ -7,14 +7,17 @@ Rusp ships it as *integrations*, separate packages:
 * Each integration is one self-contained directory,
   `lib/rusp/integrations/<name>/`. It holds its code, an
   `integration.rusp` manifest, a `README.md` and its own `test/`.
-  Once Rusp has gems, each directory becomes `gems/rusp-<name>/` with no
-  code change.
+  A first-party gem, `gems/rusp_<name>/`, is the same directory plus a
+  gemspec (`gems/rusp_hello` is the example): moving an integration there
+  changes no code.
 * The core never requires or names an integration. Each integration
   registers itself with one of the core's registries when it loads. That
   registration is the only coupling.
 * `rusp build` reads the manifests and compiles an integration in only
-  when the app's code names it, usually one line in `config/app.rb`.
-  Other apps get none of its code and pay nothing at run time.
+  when the app's code names it, usually one line in `config/application.rb`, or
+  when the app's Gemfile does (`gem "rusp_<name>"`, see
+  [tooling.md](tooling.md#gems)). Other apps get none of its code and pay
+  nothing at run time.
 
 ```
 $ rusp integrations
@@ -104,6 +107,11 @@ file acme.rb                                     # this directory's files, in or
 file extra.rb when /Rusp\.acme_extra\b/         # ... only when the app's code matches
 ```
 
+A database adapter's manifest adds `adapter postgresql` (the
+`config/database.yml` family it serves, as in `gems/rusp_pg`): its
+`needs` and `file` lines are loaded with the database setup, before the
+app's database config, when the Gemfile names its gem.
+
 ```ruby
 # acme.rb
 module Rusp
@@ -136,11 +144,23 @@ end
 * The app's code is matched without its comment lines:
   `app/**/*.rb` and `config/*.rb`, `config/telemetry.rb` included.
 * Integration files are loaded after the core's services and telemetry,
-  and before `config/app.rb`, so the configuration call finds the
+  and before `config/application.rb`, so the configuration call finds the
   registration.
 * Integrations are searched in `RUSP_INTEGRATIONS_PATH` (colon-separated)
-  first, then `lib/rusp/integrations`, then `gems/rusp-*`. The first one
-  found under a name wins, so an app can override a shipped integration.
+  first, then the app's `vendor/gems/rusp_*`, then `lib/rusp/integrations`,
+  then `gems/rusp_*`. The first one found under a name wins, so an app can
+  override a shipped integration.
+* **Gemfile.** `gem "rusp_<name>"` (in a group the build compiles) turns
+  integration `<name>` on whatever the app's code says; its version
+  requirement is checked against the directory's gemspec (an in-tree
+  integration's version is Rusp's). Without a Gemfile line the `use`
+  lines decide, for in-tree integrations and `gems/rusp_*` alike. A
+  single-file app (`rusp build APP.rb`) loads only the integrations its
+  Gemfile names. `rusp integrations` marks those `(Gemfile: ...)`, and
+  `rusp gems:check` lists them with the gems.
+* `rusp build --report` shows each integration's code size, and with
+  telemetry on, time spent in an integration's classes counts as
+  `rusp_<name>` in `rusp.gem.duration` (tooling.md, telemetry-and-dashboard.md).
 * An integration's `test/` directory is its own: CRuby fakes and fixture
   apps. `test/framework_rules_feature_test.rb` does not apply the library
   rules there. `test/run_all.sh` runs every

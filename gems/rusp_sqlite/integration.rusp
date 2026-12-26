@@ -1,0 +1,9 @@
+# rusp_sqlite: Rusp's SQLite adapter as a first-party gem. `gem "rusp_sqlite"` in an app's
+# Gemfile compiles it in; config/database.yml selects it with `adapter: sqlite3`
+# (rusp gems:check reports a database.yml adapter whose gem the Gemfile lacks,
+# and --fix adds the gem line).
+# SQLite stays in Rusp's core for now (lib/rusp/record/adapters/sqlite.rb and vendor/sqlite): this gem
+# declares the app's database and is what `rusp check` looks for. Its files move here in a later release.
+name sqlite
+summary SQLite database adapter for Rusp (the vendored SQLite, linked into the binary)
+database yes

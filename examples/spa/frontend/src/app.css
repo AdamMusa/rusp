@@ -1,0 +1,8 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
+.shell { max-width: 760px; margin: 0 auto; padding: 24px 20px; }
+nav { display: flex; gap: 16px; align-items: center; margin-bottom: 24px; }
+nav button { background: none; border: 0; color: #0b5cad; cursor: pointer; padding: 0; font: inherit; }
+a { color: #0b5cad; }
+label { display: block; margin-bottom: 12px; }
+.notice { background: #e8f5e9; padding: 8px 12px; border-radius: 6px; }
+.error { color: #b00020; margin: 4px 0 12px; }

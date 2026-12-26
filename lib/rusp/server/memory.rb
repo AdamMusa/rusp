@@ -86,6 +86,8 @@ module Rusp
         }
         if (!digit || (later_alpha && strchr(rule, ',') == NULL)) return;
         setenv("TZ", rule, 1);
+        /* the machine's zone, not one the environment chose: config.time_zone may replace it */
+        if (tz == NULL || tz[0] == 0) setenv("RUSP_TZ_FROM_SYSTEM", "1", 1);
       }
       #endif
 

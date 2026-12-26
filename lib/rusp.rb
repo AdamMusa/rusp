@@ -1,5 +1,6 @@
 # Rusp: a full-stack Ruby web framework that Spinel compiles to one
 # native executable. See README.md.
+require_relative "rusp/support/environment" # RUSP_ENV, .env, Rusp.configure (first: they set ENV)
 require_relative "rusp/crypto/base64"
 require_relative "rusp/crypto/digest"
 require_relative "rusp/crypto/secure_random"
@@ -364,8 +365,9 @@ module Rusp
     cfg.host = host unless host.nil?
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
-    APP.log_requests = dev || ENV["RUSP_LOG"] == "1"
-    APP.show_exceptions = dev
+    # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
+    APP.log_requests = ENV["RUSP_LOG"] == "1" || (dev && ENV["RUSP_LOG"] != "0")
+    APP.show_exceptions = ENV["RUSP_SHOW_EXCEPTIONS"] == "1" || (dev && ENV["RUSP_SHOW_EXCEPTIONS"] != "0")
     APP.boot!
     if !RUSP_WEBSOCKETS && APP.cable_enabled
       # (rusp build found no `cable` route in the program's sources)
@@ -376,14 +378,18 @@ module Rusp
     # log its warnings with the boot line once the first worker is forked
     # (boot_log): the first log line costs ~0.5 ms (local time zone, the
     # secrets filter) that need not delay the first response.
-    serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config" || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
     if serving
       Rusp.secret
     else
-      Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes")
+      Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config"
     end
     if ARGV.include?("routes")
       puts APP.routes_table
+      return
+    end
+    if ARGV[0] == "config" # the settings and where each came from (rusp/support/environment)
+      Rusp.print_configuration
       return
     end
     return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up

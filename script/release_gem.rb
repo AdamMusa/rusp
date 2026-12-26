@@ -1,7 +1,8 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Prepares a release of the rusp gem. It never publishes: it prints the
+# Prepares a release of the rusp gem and of the database adapter gems
+# (gems/rusp_sqlite, rusp_pg, rusp_mysql) into pkg/. It never publishes: it prints the
 # commands to run by hand (they need the RubyGems account and its MFA device).
 #
 #   ruby script/release_gem.rb [VERSION] [--test]
@@ -71,6 +72,16 @@ run!("gem", "build", "rusp.gemspec", "--output", gem)
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
+# The database adapter gems (gems/rusp_*), versioned with rusp itself.
+ADAPTER_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql]
+adapter_pkgs = ADAPTER_GEMS.map do |g|
+  out = File.expand_path("pkg/#{g}-#{version}.gem")
+  File.delete(out) if File.exist?(out)
+  Dir.chdir(File.join(ROOT, "gems", g)) { run!("gem", "build", "#{g}.gemspec", "--output", out) }
+  puts "built      pkg/#{g}-#{version}.gem"
+  "pkg/#{g}-#{version}.gem"
+end
+
 if test
   run!("ruby", "test/gem_install_feature_test.rb", env: { "RUSP_GEM" => File.expand_path(gem) })
 end
@@ -81,6 +92,6 @@ puts <<~TXT
   for your RubyGems MFA code or security key):
 
     gem push #{gem}
-    git tag -a v#{version} -m "Rusp #{version}"
+#{adapter_pkgs.map { |p| "    gem push #{p}\n" }.join}    git tag -a v#{version} -m "Rusp #{version}"
     git push origin master v#{version}
 TXT

@@ -15,6 +15,7 @@ the dashboard reads and merges all of them.
 - [Events and handlers](#events-and-handlers)
 - [Metrics (`config/telemetry.rb`)](#metrics-configtelemetryrb)
 - [Tracing](#tracing)
+- [Time per gem](#time-per-gem)
 - [The dashboard](#the-dashboard)
 - [Jobs](#jobs)
 - [Exporters: Prometheus, console, OpenTelemetry, Sentry](#exporters)
@@ -33,14 +34,15 @@ the dashboard reads and merges all of them.
 | `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |
 | `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
-`rusp new` writes a fully commented `config/telemetry.rb` and the
-`Rusp.dashboard` lines in `config/app.rb`. `rusp doctor` reports what is
-on.
+`config/telemetry.rb` (below) is written by the app when it has settings
+(`rusp new` writes the commented `Rusp.dashboard` lines in
+`config/application.rb`, and no telemetry file). `rusp doctor` reports what
+is on.
 
 ## Events and handlers
 
 ```ruby
-# config/app.rb (or anywhere that runs at boot)
+# config/application.rb (or anywhere that runs at boot)
 Rusp::Telemetry.attach("rusp.request.stop") do |measurements, meta|
   Rusp.log("slow: #{meta["route"]}") if measurements["duration"] > 250
 end
@@ -95,6 +97,7 @@ Rusp.telemetry do
   prometheus true              # GET /rusp/metrics
   console every: 10            # summary line on stderr (worker 0)
   otlp "http://127.0.0.1:4318", service: "shop", every: 10
+  gems true                    # time per gem (default: when telemetry is compiled in)
 
   event "orders.placed"
   counter      "orders.count",   event: "orders.placed", tags: [:plan]
@@ -165,6 +168,69 @@ written while a request is being served carries it (`[id]` in text logs,
 request logging is on.
 
 Each process keeps its newest 48 sampled traces and 32 error/slow ones.
+
+## Time per gem
+
+An app with gems (a Gemfile, [tooling.md](tooling.md#gems)) can see how
+much of each request is spent in each gem's code, so a slowdown can be
+traced to a gem:
+
+* a span `gem NAME` in the request's trace (the Traces page's waterfall),
+  for the outermost call into the gem (its calls into itself are not
+  counted again);
+* the summary metric `rusp.gem.duration` (milliseconds, tags `gem` and
+  `route`): count, sum, p50/p95/p99 and max per gem and route on the
+  dashboard's Metrics page (the app metrics table), and in
+  `GET /rusp/metrics`:
+
+  ```
+  # TYPE rusp_gem_duration summary
+  rusp_gem_duration{gem="rainbow",route="GET /posts/:id",quantile="0.5"} 0.012
+  rusp_gem_duration_sum{gem="rainbow",route="GET /posts/:id"} 0.84
+  rusp_gem_duration_count{gem="rainbow",route="GET /posts/:id"} 61
+  ```
+
+  (outside a request, in a job or a cable message, `route` is `-`).
+
+Integrations count too: time in an integration's own classes is
+reported as `gem="rusp_NAME"` (`rusp_s3`, `rusp_redis`, a first-party
+gem's name), its reopenings of core classes and of `Rusp` left out.
+
+How: `rusp build` generates `build/gem_telemetry.rb`. For every class
+of a gem or integration that the manifest loads, a module of wrappers is prepended on
+it, one per public method (instance methods of the gem's classes,
+singleton methods of its classes and modules), each with the method's own
+parameters and a bare `super`:
+
+```ruby
+module RuspGemTm8
+  def red
+    rusp_gem_t__ = Rusp::GemTelemetry.enter(2)
+    begin
+      super
+    ensure
+      Rusp::GemTelemetry.leave(2, rusp_gem_t__)
+    end
+  end
+end
+Rainbow::Presenter.prepend(RuspGemTm8)
+```
+
+Plain Ruby, generated at build time: nothing is looked up or defined at
+run time (`lib/rusp/telemetry/gems.rb` has the two counters). Off, a
+wrapper is one global read; on, the outermost call costs two clock reads,
+a span and one metric observation (`rusp_tm_metric`, as for the app's
+metrics). Not wrapped: instance methods of modules (mixins), methods Ruby
+calls by itself (`to_s`, `==`, `each`, `initialize`, `new`, ...),
+operators, setters, `module_function`s, and methods whose signature the
+generator cannot copy safely (a default naming a constant, `...`, several
+lines); time in those counts for the wrapped method that called them.
+
+When: in builds with telemetry compiled in (development builds; `enabled
+true`, `dashboard true` or `prometheus true`). `gems true` / `gems false`
+in `config/telemetry.rb` (or `RUSP_GEM_TELEMETRY=1` / `0`) decides
+explicitly. A release build without telemetry, or an app without gems or integrations,
+has no wrappers: zero cost.
 
 ## The dashboard
 
@@ -252,12 +318,12 @@ export (spans with their parents, attributes `http.request.method`,
 `rusp.request_id`) and the metrics above. It uses `rusp/http_client`
 (Rusp's own HTTP and TLS client), so only apps that configure `otlp` carry it (it is
 the `otel` integration, `lib/rusp/integrations/otel`; `Rusp.telemetry_exporter :otlp,
-endpoint: "...", service: "...", every: 10` in `config/app.rb` is the same); the
+endpoint: "...", service: "...", every: 10` in `config/application.rb` is the same); the
 exporter needs the job runner, so an app with no database exports nothing
 (`rusp doctor` says so).
 
 **Sentry** (the `sentry` integration, `lib/rusp/integrations/sentry`:
-`Rusp.error_reporter :sentry` in `config/app.rb`, `SENTRY_DSN` at run
+`Rusp.error_reporter :sentry` in `config/application.rb`, `SENTRY_DSN` at run
 time, or `dsn: "..."`; `every: 5` sets how often, default 5 s): the errors
 telemetry groups -- everything `Rusp.log_error` sees (requests,
 channels, the event loop) and failed jobs -- go to the DSN's envelope
