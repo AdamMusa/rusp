@@ -36,6 +36,8 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
+| `RUSP_GC_PCT`, `RUSP_GC_HEADROOM_KB` | `25`, `2048` | the collector's next trigger: what survived a collection plus this percent of it, at least this many KB more; `RUSP_GC_PCT=0` = the runtime's own rule (twice the survivors) ([performance-memory.md](performance-memory.md), round 4) |
+| `RUSP_TEXT_RELEASE` | off | `1`: each process maps the binary's text segment again over itself (macOS), dropping text pages it touched once from its resident set; lowers RSS only (footprint unchanged); remaps the running program's own code, so opt-in ([performance-memory.md](performance-memory.md), round 4) |
 | `RUSP_MAX_CONNECTIONS` | `100000` | open connections per event loop |
 | `RUSP_MAX_BODY_BYTES` | 8 MiB | request body (413 beyond) |
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |

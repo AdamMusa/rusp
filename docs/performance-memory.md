@@ -867,8 +867,12 @@ cadence was not.
 4. **The page cache keeps bodies at their size** (`Escape.fit`), and
    **gzip's match table is one window** (128 KB per process instead of 4
    bytes per byte of the largest page compressed).
-5. **Text pages a process touched once are dropped from its resident
-   set** (`Native.rusp_text_release`): the master once its workers run,
+5. **Opt-in (`RUSP_TEXT_RELEASE=1`): text pages a process touched once
+   are dropped from its resident set** (`Native.rusp_text_release`). Off
+   by default: the gain is RSS only (footprint is unchanged), and
+   remapping the running program's own code relies on macOS validating
+   the code signature of every page it faults back in, which a binary
+   signed or loaded another way may not survive. When on: the master once its workers run,
    the job runner when it starts, a worker when its loop starts and when
    it goes quiet. The text segment is mapped again from the program's
    file over itself; the pages stay in the page cache and come back on
@@ -884,7 +888,9 @@ One locked session on 2026-12-25 (20:53-21:20 EST, load average 127-194,
 other agents compiling), `bench/campfire/compare.rb`, three rounds
 interleaved: master 11ceb22 (`rusp`), this branch (`ruspA`: the build
 measured had the cap off by default and ran with `RUSP_GC_PCT=25`, the
-default now), and the Go, Rust and Elixir ports as written. Posting,
+default now; it also had the text-page release on, since made opt-in,
+worth about 5 MB of the posting figure -- the master's boot pages), and
+the Go, Rust and Elixir ports as written. Posting,
 then the two read routes (`room_show`, `messages_page`) at 256 clients;
 then the 1,000-client fan-out, two rounds. Every response and write
 validated. (Since 11ceb22 group commit is opt-in, so both Rusp builds
@@ -1089,8 +1095,8 @@ Rust's 116 on master 11ceb22's base (group commit opt-in), from 287-564.
 Most of what remains is the app's message fragment cache (16 KB per post,
 up to 32 MB of fragments per worker), which grows with the posting rate;
 the framework's share -- the collector's headroom, broadcasts nobody
-hears, JSON and frames at twice or twelve times their size, boot-time
-text pages -- is what this round took out. Further framework-side gains
+hears, JSON and frames at twice or twelve times their size -- is what
+this round took out (boot-time text pages too, opt-in). Further framework-side gains
 need Spinel (proposals in round 4): payloads of known size allocated at
 that size, retired payloads counted, and large payloads in chunks the
 runtime can hand back.

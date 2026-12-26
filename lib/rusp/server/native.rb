@@ -497,7 +497,12 @@ module Rusp
          the same Mach-O header and load commands, its UUID included -- so
          a binary deployed over the path later (a reload, SIGHUP) is never
          mapped into a process running the old one. macOS only (on Linux
-         the text could be dropped with madvise; not done). */
+         the text could be dropped with madvise; not done). Opt-in
+         (RUSP_TEXT_RELEASE=1): it lowers RSS only (clean text is not in
+         the footprint), and remapping a running program's own code leans
+         on macOS validating the code signature of the pages it faults
+         back in -- a binary signed or loaded differently could crash
+         there. */
       #if defined(__APPLE__) && defined(__LP64__)
       #include <mach-o/dyld.h>
       #include <mach-o/loader.h>
@@ -628,9 +633,10 @@ module Rusp
     # True under an interpreter (`rusp server` on Fluxpinel): buffers then
     # stay on the C side (rusp_wait_ev, rusp_read_bin). Compiled: false.
     INTERPRETED = Native.rusp_interpreted == 1
-    # Drop the text pages a process touched once (rusp_text_release): a
-    # worker when its loop starts and when it goes quiet, the master once
-    # its workers run, the job runner when it starts. RUSP_TEXT_RELEASE=0: never.
-    TEXT_RELEASE = ENV["RUSP_TEXT_RELEASE"] != "0" && !INTERPRETED
+    # RUSP_TEXT_RELEASE=1 (off by default): drop the text pages a process
+    # touched once (rusp_text_release) -- a worker when its loop starts and
+    # when it goes quiet, the master once its workers run, the job runner
+    # when it starts.
+    TEXT_RELEASE = ENV["RUSP_TEXT_RELEASE"] == "1" && !INTERPRETED
   end
 end
