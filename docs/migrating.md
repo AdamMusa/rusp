@@ -79,7 +79,7 @@ empty; `--force` writes over the files of a directory that has some.
 6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
    Its problems, and what the conversion found in the code (calls into the
    gems that were commented out, `.haml` / `.slim` templates, scripts that
-   load `config/environment`, `lib/` files, which Rusp does not autoload),
+   load `config/environment`, `lib/` files nothing requires),
    are listed as file:line with the construct and a suggested fix.
 7. **The report.** `NEW_APP/CONVERSION.md` has a summary table, "Needs a
    human" (the build's problems grouped by kind, then the conversion's
@@ -276,6 +276,11 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
   limitations, which `rusp build` quotes in its errors.
 * **Files loaded at run time.** `require` of a computed path, or a
   directory of plugins loaded by name: require them literally.
+* **`lib/`.** It is a require root, as in the old app: `require
+  "restricted_http/private_network_guard"` finds
+  `lib/restricted_http/private_network_guard.rb`. Only `app/` is loaded
+  by itself, so a lib file is compiled in when something requires it;
+  constants that were autoloaded from `lib/` need that `require`.
 * **Job arguments.** A job's `perform` receives one Hash with String keys
   (the arguments went through JSON): `perform_later("id" => 1)`, then
   `args["id"]`.
