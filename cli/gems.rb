@@ -1913,6 +1913,9 @@ module RuspCLI
       end
     end
     ints.each do |it|
+      # (not the database adapters: their time is the db spans', and a
+      # wrapper per protocol call would sit on every query's path)
+      next unless it.adapter.empty?
       it.files.each do |fl|
         next unless fl[1].empty? || src.match?(Regexp.new(fl[1]))
         files << [File.join(it.dir, fl[0].to_s), "rusp_" + it.name, "integration"]
