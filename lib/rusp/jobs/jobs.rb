@@ -446,10 +446,12 @@ module Rusp
         raise Error, "unknown job class #{cname} (not compiled into this binary)" if job.nil?
         execute(job, JSON.parse(row["args"].to_s), id, queue, attempts)
         $rusp_tm_quiet = true
-        if ukey.empty?
+        if ukey.empty? && !row["args"].to_s.include?("\"_batch_id\"")
           Jobs.finished(id)
         else
-          Jobs.locked_write("DELETE FROM rusp_jobs WHERE id = ?", [id]) # (before its unique lock goes)
+          # (a unique job's row goes before its lock; a batch counts its
+          # jobs' rows when cancelled)
+          Jobs.locked_write("DELETE FROM rusp_jobs WHERE id = ?", [id])
           unlock(ukey)
         end
         Jobs.batch_progress(row["args"].to_s, true) # rusp/jobs/batch
