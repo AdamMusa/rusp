@@ -344,10 +344,10 @@ parity suites.
 **Done.** Record's inherited class methods (`find`, `find_one`,
 `load_records`, `load_rows`, `create`, `create!`, `update`, `update!`,
 `destroy`, `columns_hash`, `table_info`) now hand `self` to one method of
-Record (`find_in`, `load_records_of`, `rows_of`, `read_rows`, ...), so the
-row loop is compiled once; per model there remain `rusp_blank`, `rusp_new`
-and the generated `rusp_fill_cols`, and `TableInfo` is the per-class
-table the loop reads. A class value's own `new` is never called from the
+Record (`rusp_find_in`, `rusp_load_records_of`, `rusp_rows_of`,
+`rusp_read_rows`, ...), so the row loop is compiled once; per model
+there remain `rusp_blank`, `rusp_new` and the generated `rusp_fill_cols`,
+and `TableInfo` is the per-class table the loop reads. A class value's own `new` is never called from the
 shared code: Spinel dispatches it over every class of the program, which
 doubled the binary in a first attempt. An INSERT ... RETURNING fills the
 saved record itself. The query cache keeps its rows in the C row store

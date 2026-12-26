@@ -218,7 +218,7 @@ module Rusp
     end
 
     # ---- the query cache of a controller action -------------------------
-    # While an action runs, a model query (Record.rows_of: find, find_by,
+    # While an action runs, a model query (Record.rusp_rows_of: find, find_by,
     # where(...).to_a, associations) that is the same SQL with the same
     # binds as an earlier one of the same request is answered from that
     # earlier result: fresh records made from the rows read then, so
@@ -1530,7 +1530,7 @@ module Rusp
     # The model's TableInfo (kept once the table exists). Subclasses of a
     # single-table-inheritance hierarchy share their base class's.
     def self.table_info
-      Record.info_for(self)
+      Record.rusp_info_for(self)
     end
 
     # table_info for a model class given as a value. The class methods
@@ -1540,7 +1540,7 @@ module Rusp
     # Spinel compiles an inherited class method once per model when its
     # body does that, and once for all models when it does not.
     #: (singleton(Rusp::Record)) -> Rusp::TableInfo
-    def self.info_for(klass)
+    def self.rusp_info_for(klass)
       k = klass.name.to_s
       i = TABLE_INFO[k]
       return i if i
@@ -1584,11 +1584,11 @@ module Rusp
 
     # { "title" => #<Column name="title" type=:string null=false default=nil>, ... }
     def self.columns_hash
-      Record.columns_hash_of(self)
+      Record.rusp_columns_hash_of(self)
     end
 
     #: (singleton(Rusp::Record)) -> Hash[String, Rusp::Column]
-    def self.columns_hash_of(klass)
+    def self.rusp_columns_hash_of(klass)
       h = { "" => Column.new("", "", true, nil, false) }
       h.clear
       DB.table_xinfo(klass.table_name).each do |r|
@@ -1910,26 +1910,26 @@ module Rusp
 
     # Post.find(5) / find("5-slug") -> a record; find(1, 2) / find([1, 2]) -> an Array
     def self.find(id = nil, *more)
-      Record.find_in(self, id, more)
+      Record.rusp_find_in(self, id, more)
     end
 
-    def self.find_in(klass, id, more)
+    def self.rusp_find_in(klass, id, more)
       if more.empty? && !id.is_a?(Array)
-        return klass.all.find(id) unless SCOPE_STACK.empty? && Record.info_for(klass).default_scope_fn.empty?
-        return Record.find_one_in(klass, id)
+        return klass.all.find(id) unless SCOPE_STACK.empty? && Record.rusp_info_for(klass).default_scope_fn.empty?
+        return Record.rusp_find_one_in(klass, id)
       end
       klass.all.find(id, *more)
     end
 
     # find(id) with nothing to scope it: one cached statement, no Relation.
     def self.find_one(id)
-      Record.find_one_in(self, id)
+      Record.rusp_find_one_in(self, id)
     end
 
     #: (singleton(Rusp::Record), untyped) -> Rusp::Record
-    def self.find_one_in(klass, id)
+    def self.rusp_find_one_in(klass, id)
       raise RecordNotFound, "Couldn't find #{klass.name} without an ID" if id.nil?
-      found = Record.load_records_of(klass, klass.table_info.find_sql, [Record.id_value(id)])
+      found = Record.rusp_load_records_of(klass, klass.table_info.find_sql, [Record.id_value(id)])
       raise RecordNotFound, "Couldn't find #{klass.name} with 'id'=#{id}" if found.empty?
       found[0]
     end
@@ -1953,7 +1953,7 @@ module Rusp
 
     # Post.find_by_sql("SELECT * FROM posts WHERE ...", [binds])
     def self.find_by_sql(sql, binds = [])
-      Record.load_records_of(self, sql, binds)
+      Record.rusp_load_records_of(self, sql, binds)
     end
 
     def self.count_by_sql(sql, binds = [])
@@ -1963,13 +1963,13 @@ module Rusp
     # Runs a query and builds a record from each row (after_find and
     # after_initialize run, serialized/encrypted/typed attributes are read).
     def self.load_records(sql, binds)
-      Record.load_records_of(self, sql, binds)
+      Record.rusp_load_records_of(self, sql, binds)
     end
 
     #: (singleton(Rusp::Record), String, Array[untyped]) -> Array[Rusp::Record]
-    def self.load_records_of(klass, sql, binds)
+    def self.rusp_load_records_of(klass, sql, binds)
       info = klass.table_info
-      out = Record.rows_of(klass, info, sql, binds)
+      out = Record.rusp_rows_of(klass, info, sql, binds)
       if info.type_slot >= 0
         out.each { |r| r.rusp_after_load if Record.load_hooks?(r.class) }
       elsif info.load_hooks(klass)
@@ -1981,7 +1981,7 @@ module Rusp
     # The rows as records, the columns read straight off the statement into
     # the records' slots (nothing else runs).
     def self.load_rows(sql, binds)
-      Record.rows_of(self, table_info, sql, binds)
+      Record.rusp_rows_of(self, table_info, sql, binds)
     end
 
     # The row loop of every model: the query cache, single-table
@@ -1991,14 +1991,14 @@ module Rusp
     # table's). What differs between models comes from `info` and from
     # those two per-model methods, so this loop is compiled once.
     #: (singleton(Rusp::Record), Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
-    def self.rows_of(klass, info, sql, binds)
+    def self.rusp_rows_of(klass, info, sql, binds)
       out = Record.record_list
       qkey = ""
       if $rusp_qc_on && info.type_slot < 0
         qkey = DB.qc_key(sql, binds)
         hit = DB.qc_get(qkey)
         unless hit.nil?
-          Record.read_rows(klass, info, hit, out, 0)
+          Record.rusp_read_rows(klass, info, hit, out, 0)
           return out
         end
       end
@@ -2010,7 +2010,7 @@ module Rusp
         end
         kept = false
         begin
-          kept = Record.read_rows(klass, info, st, out, keep)
+          kept = Record.rusp_read_rows(klass, info, st, out, keep)
         ensure
           # (the store is the cache's once put; otherwise -- the rows could
           # not be kept, or reading them raised -- it is freed here)
@@ -2029,7 +2029,7 @@ module Rusp
     # cannot be kept (a column that is not the model's -- a preload's
     # owner key, a computed column -- is held outside the slots).
     #: (singleton(Rusp::Record), Rusp::TableInfo, Rusp::SQLite::Statement, Array[Rusp::Record], Integer) -> bool
-    def self.read_rows(klass, info, st, out, keep)
+    def self.rusp_read_rows(klass, info, st, out, keep)
       map = info.load_map(st)
       mask = 0
       map.each { |s| mask |= info.bit(s) if s >= 0 }
@@ -2038,7 +2038,7 @@ module Rusp
       ts = info.type_slot
       me = ts >= 0 ? klass.name.to_s : ""
       while st.step
-        rec = Record.blank_of(klass, info)
+        rec = Record.rusp_blank_of(klass, info)
         if full
           # SELECT * of a compiled model whose table matches its migrations
           rec.rusp_fill_cols(st, 0)
@@ -2059,7 +2059,7 @@ module Rusp
 
     # A blank record of `klass` (its own rusp_blank), as a Record.
     #: (singleton(Rusp::Record), Rusp::TableInfo) -> Rusp::Record
-    def self.blank_of(klass, info)
+    def self.rusp_blank_of(klass, info)
       klass.rusp_blank(info)
     end
 
@@ -2076,7 +2076,7 @@ module Rusp
     #: (singleton(Rusp::Record), Rusp::Record, String) -> Rusp::Record
     def self.sti_convert(klass, rec, t)
       k = Record.sti_class(klass, t)
-      r = Record.blank_of(k, rec.table_info)
+      r = Record.rusp_blank_of(k, rec.table_info)
       r.rusp_copy_loaded(rec)
       r
     end
@@ -2127,19 +2127,19 @@ module Rusp
 
     # Post.create(title: "x") / create([{...}, {...}]) / create(title: "x") { |p| ... }
     def self.create(attrs = nil, **kw, &blk)
-      Record.create_in(self, attrs, kw, blk, false)
+      Record.rusp_create_in(self, attrs, kw, blk, false)
     end
 
     def self.create!(attrs = nil, **kw, &blk)
-      Record.create_in(self, attrs, kw, blk, true)
+      Record.rusp_create_in(self, attrs, kw, blk, true)
     end
 
     # create / create!: save, or save! when `bang`.
-    def self.create_in(klass, attrs, kw, blk, bang)
+    def self.rusp_create_in(klass, attrs, kw, blk, bang)
       if attrs.is_a?(Array)
-        return attrs.map { |a| Record.create_in(klass, a, Record.no_kw, blk, bang) }
+        return attrs.map { |a| Record.rusp_create_in(klass, a, Record.rusp_no_kw, blk, bang) }
       end
-      rec = Record.new_of(klass, attrs, kw)
+      rec = Record.rusp_new_of(klass, attrs, kw)
       blk.call(rec) if blk
       if bang
         rec.save!
@@ -2153,7 +2153,7 @@ module Rusp
     # rusp_new (`new` called on a class value is dispatched over every
     # class of the program, not only the models).
     #: (singleton(Rusp::Record), untyped, Hash[Symbol, untyped]) -> Rusp::Record
-    def self.new_of(klass, attrs, kw)
+    def self.rusp_new_of(klass, attrs, kw)
       klass.rusp_new(attrs, kw)
     end
 
@@ -2163,7 +2163,7 @@ module Rusp
     end
 
     #: () -> Hash[Symbol, untyped]
-    def self.no_kw
+    def self.rusp_no_kw
       h = { a: nil }
       h.clear
       h
@@ -2177,22 +2177,22 @@ module Rusp
     # Post.update(5, title: "x") / update([1, 2], [{...}, {...}]) -- through
     # save, with validations and callbacks; answers the record(s).
     def self.update(id = NO_ARG, attrs = nil, **kw)
-      Record.update_in(self, id, attrs, kw, false)
+      Record.rusp_update_in(self, id, attrs, kw, false)
     end
 
     def self.update!(id = NO_ARG, attrs = nil, **kw)
-      Record.update_in(self, id, attrs, kw, true)
+      Record.rusp_update_in(self, id, attrs, kw, true)
     end
 
     # update / update!: through save, or save! when `bang`.
-    def self.update_in(klass, id, attrs, kw, bang)
+    def self.rusp_update_in(klass, id, attrs, kw, bang)
       if id.is_a?(Array) && !bang
-        return id.each_with_index.map { |x, i| Record.update_in(klass, x, attrs.is_a?(Array) ? attrs[i] : attrs, Record.no_kw, false) }
+        return id.each_with_index.map { |x, i| Record.rusp_update_in(klass, x, attrs.is_a?(Array) ? attrs[i] : attrs, Record.rusp_no_kw, false) }
       end
       if id.is_a?(String) && id == NO_ARG
         return bang ? klass.all.update!(attrs, **kw) : klass.all.update(attrs, **kw)
       end
-      rec = Record.find_in(klass, id, Record.no_more)
+      rec = Record.rusp_find_in(klass, id, Record.rusp_no_more)
       if bang
         rec.update!(attrs, **kw)
       else
@@ -2201,18 +2201,18 @@ module Rusp
       rec
     end
 
-    def self.no_more
+    def self.rusp_no_more
       []
     end
 
     # Post.destroy(5) / destroy([1, 2]): loads and destroys (callbacks run).
     def self.destroy(id)
-      Record.destroy_in(self, id)
+      Record.rusp_destroy_in(self, id)
     end
 
-    def self.destroy_in(klass, id)
-      return id.map { |x| Record.destroy_in(klass, x) } if id.is_a?(Array)
-      Record.find_in(klass, id, Record.no_more).destroy
+    def self.rusp_destroy_in(klass, id)
+      return id.map { |x| Record.rusp_destroy_in(klass, x) } if id.is_a?(Array)
+      Record.rusp_find_in(klass, id, Record.rusp_no_more).destroy
     end
 
     # Post.delete(5) / delete([1, 2]): one DELETE, no callbacks; answers the row count.
@@ -2226,8 +2226,8 @@ module Rusp
     def self.update_counters(id, counters = nil, touch: nil, **kw)
       h = { "" => 0 }
       h.clear
-      counters.each { |k, v| h[k.to_s] = Record.counter_by(v) } unless counters.nil?
-      kw.each { |k, v| h[k.to_s] = Record.counter_by(v) }
+      counters.each { |k, v| h[k.to_s] = Record.rusp_counter_by(v) } unless counters.nil?
+      kw.each { |k, v| h[k.to_s] = Record.rusp_counter_by(v) }
       Record.apply_counters(self, id, h, touch)
     end
 
@@ -2235,15 +2235,15 @@ module Rusp
     # step (an Integer, a String, nil): a Hash literal of an untyped value
     # would take whatever type the whole program gives that value.
     #: (String, untyped) -> Hash[String, Integer]
-    def self.counter_step(n, by)
+    def self.rusp_counter_step(n, by)
       h = { "" => 0 }
       h.clear
-      h[n] = Record.counter_by(by)
+      h[n] = Record.rusp_counter_by(by)
       h
     end
 
     #: (untyped) -> Integer
-    def self.counter_by(by)
+    def self.rusp_counter_by(by)
       by.to_i
     end
 
@@ -2265,7 +2265,7 @@ module Rusp
     end
 
     def self.increment_counter(col, id, by: 1, touch: nil)
-      Record.apply_counters(self, id, Record.counter_step(col.to_s, by), touch)
+      Record.apply_counters(self, id, Record.rusp_counter_step(col.to_s, by), touch)
     end
 
     def self.decrement_counter(col, id, by: 1, touch: nil)
@@ -2280,7 +2280,7 @@ module Rusp
     # A record from a row Hash (DB.execute's form): only the row's columns
     # (select(:id, :title) gives records with those two).
     def self.instantiate(row)
-      rec = Record.blank_of(self, Record.info_for(self))
+      rec = Record.rusp_blank_of(self, Record.rusp_info_for(self))
       rec.load_row(row)
       rec.rusp_after_load if Record.load_hooks?(self)
       rec
@@ -2495,7 +2495,7 @@ module Rusp
     end
 
     # The whole row in the table's column order, straight into the
-    # generated ivars (Record.rows_of uses it when the statement's
+    # generated ivars (Record.rusp_rows_of uses it when the statement's
     # columns are exactly the model's), from result column `o` on (a row of
     # a JOIN holds several records). Generated per model.
     #: (Rusp::SQLite::Statement, Integer) -> void
@@ -2530,7 +2530,7 @@ module Rusp
       h
     end
 
-    # Fills the record from the current row of a statement (Record.rows_of):
+    # Fills the record from the current row of a statement (Record.rusp_rows_of):
     # map[i] is the slot of result column o + i.
     #: (Rusp::SQLite::Statement, Array[Integer], Integer, Integer, Rusp::TableInfo) -> void
     def rusp_fill(st, map, o, mask, info)
@@ -3302,8 +3302,8 @@ module Rusp
     # UPDATE ... SET views = views + 5 (no validations or callbacks).
     def increment!(attr, by = 1, touch: nil)
       n = Record.resolve_alias(self.class, attr.to_s)
-      step = Record.counter_by(by)
-      Record.apply_counters(self.class, id, Record.counter_step(n, step), touch)
+      step = Record.rusp_counter_by(by)
+      Record.apply_counters(self.class, id, Record.rusp_counter_step(n, step), touch)
       set_loaded_value(n, read_attribute(n).to_i + step)
       c = @changed
       c.delete(n) if c

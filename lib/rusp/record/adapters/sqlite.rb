@@ -541,7 +541,7 @@ module Rusp
       const int64_t *rusp_rr_auxs(long h) { rusp_rr *r = RUSP_RR(h); return r ? r->aux : NULL; }
       long rusp_rr_kind(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->kind[i] : 0; }
       long rusp_rr_aux(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->aux[i] : 0; }
-      /* The query cache's rows (Record.rows_of): the current row of a
+      /* The query cache's rows (Record.rusp_rows_of): the current row of a
          statement -- a SQLite one, or a remote one's store (a tagged
          handle) -- appended to the store h as cells. h owns copies of the
          bytes; the statement is only read. A TEXT cell keeps the bytes a

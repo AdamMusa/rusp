@@ -616,7 +616,7 @@ module Rusp
       end
       heads = @includes.empty? ? Record.association_list : join_includes
       if heads.empty?
-        out = Record.load_records_of(@klass, build_sql(select_clause), query_binds)
+        out = Record.rusp_load_records_of(@klass, build_sql(select_clause), query_binds)
         Record.preload(out, @includes) unless @includes.empty?
       else
         out = Record.load_joined(self, heads)
