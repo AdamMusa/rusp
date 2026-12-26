@@ -162,7 +162,7 @@ jobs:
           if ruby exe/rusp check --fix > launcher.out 2>&1; then cat launcher.out; exit 1; fi
           cat launcher.out
           grep -q "under WSL2" launcher.out
-      - name: Spinel at the pin (make deps, make)
+      - name: Spinel at the pin, with the fork's windows branch on top (make deps, make)
         id: spinel
         continue-on-error: true
         run: |
@@ -173,6 +173,10 @@ jobs:
           LOGS="$PWD/$W/logs"
           cd "$W/spinel"
           git -c advice.detachedHead=false checkout "$rev"
+          if git fetch -q origin windows 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "the fork's windows branch on top of the pin:"; git log --oneline HEAD..FETCH_HEAD | tee "$LOGS/spinel-fixes.txt"
+            git -c advice.detachedHead=false checkout -q FETCH_HEAD
+          fi
           make deps > "$LOGS/spinel-deps.log" 2>&1 || { tail -50 "$LOGS/spinel-deps.log"; exit 1; }
           make -j"$(nproc)" > "$LOGS/spinel-make.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/spinel-make.log" | head -80; tail -40 "$LOGS/spinel-make.log"; exit 1; }
           ls -la bin
@@ -184,13 +188,11 @@ jobs:
         run: |
           LOGS="$PWD/$W/logs"
           cd "$W/spinel"
-          repo="$(git remote get-url origin)"
-          if git fetch -q "$repo" windows 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
-            echo "the fork's windows branch on top of the pin:"; git log --oneline HEAD..FETCH_HEAD
-            git -c advice.detachedHead=false checkout -q FETCH_HEAD
-          fi
-          make fluxpinel > "$LOGS/fluxpinel.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/fluxpinel.log" | head -80; tail -40 "$LOGS/fluxpinel.log"; exit 1; }
-          ls -la bin
+          make fluxpinel > "$LOGS/fluxpinel.log" 2>&1 && { ls -la bin; exit 0; }
+          grep -n -E "error|Error" "$LOGS/fluxpinel.log" | head -60
+          tail -30 "$LOGS/fluxpinel.log"
+          for f in fluxpinel/build/*.log; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; cp "$f" "$LOGS/fluxpinel-$(basename "$f")"; }; done
+          exit 1
       - name: A small program (strings, a thread, a TCP server and client)
         id: smoke
         if: steps.spinel.outcome == 'success'
@@ -231,9 +233,32 @@ jobs:
           echo "== errors by message"
           grep -oE "error: .*" "$LOGS/hello-build.log" | sed -E "s/'[^']*'/'X'/g" | sort | uniq -c | sort -rn | head -40
           exit 1
+      - name: The rusp command (cli/build.sh, with Rusp's SQLite)
+        id: cli
+        if: steps.spinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LOGS="$W/logs"
+          SPINEL="$PWD/$W/spinel/bin/spinel" sh cli/build.sh > "$LOGS/cli.log" 2>&1 && exit 0
+          echo "== the build's errors (first 150)"
+          grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
+          tail -30 "$LOGS/cli.log"
+          exit 1
+      # `rusp build app.rb`: a single-file app's controllers are registered
+      # by the build, which a bare spinel compile of it does not do.
+      - name: Rusp's hello built by the rusp command (rusp build examples/hello/app.rb)
+        id: hellobuild
+        if: steps.cli.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          bin/rusp build examples/hello/app.rb -o "$W/hello.exe" > "$LOGS/hello-rusp-build.log" 2>&1 || { tail -60 "$LOGS/hello-rusp-build.log"; exit 1; }
+          tail -3 "$LOGS/hello-rusp-build.log"
+          ls -la "$W/hello.exe"
       - name: Rusp's hello, served (RUSP_WORKERS=0)
         id: serve
-        if: steps.hello.outcome == 'success'
+        if: steps.hellobuild.outcome == 'success'
         continue-on-error: true
         run: |
           LOGS="$PWD/$W/logs"
@@ -260,18 +285,6 @@ jobs:
           echo "== the server's log"
           cat "$LOGS/hello-serve.log"
           [ -n "$ok" ]
-      - name: The rusp command (cli/build.sh, with Rusp's SQLite)
-        id: cli
-        if: steps.spinel.outcome == 'success'
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          LOGS="$W/logs"
-          SPINEL="$PWD/$W/spinel/bin/spinel" sh cli/build.sh > "$LOGS/cli.log" 2>&1 && exit 0
-          echo "== the build's errors (first 150)"
-          grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
-          tail -30 "$LOGS/cli.log"
-          exit 1
       - name: "With the rusp command it built: rusp new, scaffold, db:migrate, build, serve"
         id: app
         if: steps.cli.outcome == 'success'
@@ -340,11 +353,13 @@ jobs:
             echo "| step | outcome |"
             echo "|---|---|"
             echo "| Spinel (make deps, make) | ${{ steps.spinel.outcome }} |"
+            [ -s "$W/logs/spinel-fixes.txt" ] && echo "(with the fork's windows branch: $(tr '\n' ';' < "$W/logs/spinel-fixes.txt"))"
             echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
             echo "| a small program | ${{ steps.smoke.outcome }} |"
-            echo "| Rusp's hello compiled | ${{ steps.hello.outcome }} |"
-            echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
+            echo "| Rusp's hello compiled (spinel) | ${{ steps.hello.outcome }} |"
             echo "| the rusp command | ${{ steps.cli.outcome }} |"
+            echo "| Rusp's hello built (rusp build app.rb) | ${{ steps.hellobuild.outcome }} |"
+            echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
             echo "| rusp new, scaffold, build, serve with it | ${{ steps.app.outcome }} |"
             for f in "$W"/logs/*-missing-headers.txt; do [ -f "$f" ] && echo "missing headers ($(basename "$f")): $(tr '\n' ' ' < "$f")"; done
           } >> "$GITHUB_STEP_SUMMARY"
