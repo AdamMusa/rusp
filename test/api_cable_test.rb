@@ -6,6 +6,7 @@
 #   ruby test/api_cable_test.rb examples/chat/bin/chat
 require "minitest/autorun"
 require "net/http"
+require "time"
 require "json"
 require "socket"
 require "securerandom"
@@ -58,8 +59,8 @@ end
 class WSClient
   attr_reader :sock
 
-  def initialize(path)
-    @sock = TCPSocket.new("127.0.0.1", PORT)
+  def initialize(path, port = PORT)
+    @sock = TCPSocket.new("127.0.0.1", port)
     key = Base64.strict_encode64(SecureRandom.random_bytes(16))
     @sock.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
                 "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: actioncable-v1-json, actioncable-unsupported\r\n\r\n")
@@ -230,12 +231,32 @@ class ApiTest < Minitest::Test
   def test_zz_rate_limit_is_global_across_workers
     # 10 logins per minute per IP: fresh connections land on different
     # worker processes, and the shared-memory counter still stops the 11th.
-    codes = 14.times.map { req("Post", "/api/login", body: { email: "rl@example.com", password: "x" }).code }
-    assert_includes codes, "429"
-    assert codes.count("401") <= 10, "at most 10 attempts got through: #{codes.inspect}"
-    r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
-    assert_equal "429", r.code
-    assert r["retry-after"].to_i.between?(1, 60)
+    # The windows are fixed minutes (Time.now.to_i / 60, as rate_limit
+    # counts them): a burst that straddles a boundary is two windows. So
+    # start right after one, and count each answer in the window of its
+    # Date header (the server's clock, same second as its count): on a
+    # loaded machine the 14 requests may still take longer than a minute.
+    # A loaded machine can spread the 15 answers over a boundary so that no
+    # window sees 11; then the burst is tried again in the next fresh window.
+    by_window = nil
+    3.times do
+      sleep(60.5 - Time.now.to_f % 60) if by_window || Time.now.to_f % 60 > 10
+      answers = 15.times.map do
+        r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
+        [Time.httpdate(r["date"]).to_i / 60, r]
+      end
+      by_window = answers.group_by(&:first)
+      break if by_window.values.any? { |rs| rs.size > 10 }
+    end
+    by_window.each do |w, rs|
+      codes = rs.map { |_, r| r.code }
+      assert codes.count("401") <= 10, "at most 10 attempts got through in window #{w}: #{codes.inspect}"
+      next if codes.size <= 10
+      assert_equal 10, codes.count("401"), "the first 10 of window #{w} pass: #{codes.inspect}"
+      assert_equal codes.size - 10, codes.count("429"), "the rest of window #{w} is refused: #{codes.inspect}"
+      rs.each { |_, r| assert r["retry-after"].to_i.between?(1, 60) if r.code == "429" }
+    end
+    assert by_window.values.any? { |rs| rs.size > 10 }, "15 requests within a minute of a boundary: one window saw 11"
   end
 end
 
@@ -387,6 +408,66 @@ class CableTest < Minitest::Test
     assert_equal 8, f[0]
     assert_equal 1002, f[1].unpack1("n")
     ws.close
+  end
+
+  # Thousands of clients connecting at once to a server as shipped (four
+  # workers, sockets placed over them at the upgrade: most are passed to
+  # another worker over SCM_RIGHTS): every one gets its 101, its welcome
+  # and its confirmation, and none is reset or closed. A passed socket
+  # closed by its sender while still in flight was sometimes reset after
+  # its welcome (2-3 in 12,000).
+  def test_many_clients_connect_and_subscribe_without_a_reset
+    port = PORT + 1
+    log = File.join(DIR, "placement.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "4",
+                          "DATABASE_PATH" => File.join(DIR, "chat.sqlite3"),
+                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "y" * 64 },
+                        [BIN, BIN], out: log, err: log, chdir: DIR)
+    begin
+      Timeout.timeout(10) do
+        begin
+          TCPSocket.new("127.0.0.1", port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      path = "/cable?token=#{URI.encode_www_form_component(signup)}"
+      room = ident("crowd-#{SecureRandom.hex(3)}")
+      n = (ENV["RUSP_CROWD"] || "6000").to_i
+      threads = 16
+      failures = Queue.new
+      done = Queue.new
+      workers = threads.times.map do |t|
+        Thread.new do
+          (n / threads).times do |i|
+            ws = nil
+            begin
+              ws = WSClient.new(path, port)
+              w = ws.status == 101 ? ws.message(10) : nil
+              c = w && w["type"] == "welcome" ? ws.subscribe(room) : nil
+              if c.nil? || c["type"] != "confirm_subscription"
+                failures << "client #{t}/#{i}: status #{ws.status}, welcome #{w.inspect}, subscribe #{c.inspect}"
+              else
+                done << 1
+              end
+            rescue SystemCallError, IOError => e
+              failures << "client #{t}/#{i}: #{e.class}: #{e.message}"
+            ensure
+              ws&.close
+            end
+          end
+        end
+      end
+      workers.each(&:join)
+      list = []
+      list << failures.pop until failures.empty?
+      assert_empty list.first(5), "#{list.size} of #{n} clients failed (resets or abnormal closes)"
+      assert_equal n / threads * threads, done.size
+    ensure
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 
   def test_zz_broadcasts_survive_a_killed_worker

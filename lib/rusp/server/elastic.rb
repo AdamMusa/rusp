@@ -77,7 +77,10 @@ module Rusp
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; uint32_t pad[2]; } rusp_el_w;
+      /* drained: when the worker last found its inbox empty (rusp_el_now_ns
+         taken just before the receive that came back empty). idle: the
+         worker holds nothing and blocks until a connection (rusp_el_fresh). */
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; int64_t drained; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -125,6 +128,19 @@ module Rusp
       }
       long rusp_el_add_http(long b, long i, long n) {
         __atomic_add_fetch(&rusp_el_wk(b, i)->http, (int32_t)n, __ATOMIC_RELAXED); return 0;
+      }
+      long rusp_el_add_ws(long b, long i, long n) {
+        __atomic_add_fetch(&rusp_el_wk(b, i)->ws, (int32_t)n, __ATOMIC_RELAXED); return 0;
+      }
+      /* A monotonic clock in nanoseconds, the same in every process. */
+      long rusp_el_now_ns(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+        return (long)t.tv_sec * 1000000000L + t.tv_nsec;
+      }
+      /* Descriptors passed to worker i before `ns` have reached it: it has
+         since found its inbox empty. */
+      long rusp_el_received(long b, long i, long ns) {
+        return __atomic_load_n(&rusp_el_wk(b, i)->drained, __ATOMIC_ACQUIRE) > (int64_t)ns;
       }
       long rusp_el_load(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
       long rusp_el_set_cpu(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
@@ -257,6 +273,14 @@ module Rusp
         return rusp_el_wlen;
       }
 
+      /* When the last receive began (rusp_el_drained publishes it once a
+         receive comes back empty). */
+      static long rusp_el_try_ns = 0;
+      long rusp_el_drained(long b, long i) {
+        __atomic_store_n(&rusp_el_wk(b, i)->drained, (int64_t)rusp_el_try_ns, __ATOMIC_RELEASE);
+        return 0;
+      }
+
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
@@ -266,6 +290,7 @@ module Rusp
         m.msg_iov = &iov; m.msg_iovlen = 1;
         m.msg_control = ctl; m.msg_controllen = sizeof ctl;
         rusp_el_wlen = -1;
+        rusp_el_try_ns = rusp_el_now_ns();
         ssize_t got = recvmsg((int)s, &m, 0);
         if (got < 0) return 0;
         if (got >= 1 && buf[0] == 'W') {
@@ -279,7 +304,9 @@ module Rusp
           int *fd = (int *)CMSG_DATA(c);
           for (long j = 0; j < k; j++) {
             if (n < max) {
-              fcntl(fd[j], F_SETFL, O_NONBLOCK);
+              /* (non-blocking already: O_NONBLOCK belongs to the open
+                 socket, which every sender set; close-on-exec is the
+                 descriptor's own) */
               fcntl(fd[j], F_SETFD, FD_CLOEXEC);
               ((int32_t *)out)[n++] = fd[j];
             } else {
@@ -306,6 +333,10 @@ module Rusp
     ffi_func :rusp_el_set_active, [:long, :long], :long
     ffi_func :rusp_el_publish, [:long, :long, :long, :long, :long, :long], :long
     ffi_func :rusp_el_add_http, [:long, :long, :long], :long
+    ffi_func :rusp_el_add_ws, [:long, :long, :long], :long
+    ffi_func :rusp_el_now_ns, [], :long
+    ffi_func :rusp_el_received, [:long, :long, :long], :long
+    ffi_func :rusp_el_drained, [:long, :long], :long
     ffi_func :rusp_el_load, [:long, :long], :long
     ffi_func :rusp_el_set_cpu, [:long, :long, :long], :long
     ffi_func :rusp_el_gate, [:long, :long, :long, :long], :long
@@ -358,13 +389,15 @@ module Rusp
     # 0-4 up to HTTP_FULL and left the rest empty).
     SPREAD_AT = (ENV["RUSP_WORKER_SPREAD"] || "512").to_i
 
-    # WebSockets spread over the first this-many workers, a new socket to
-    # each in turn at its upgrade (EventLoop#ws_target); they stay forked
-    # while any socket is open (RUSP_WS_WORKERS; 1 = all on the worker
-    # that accepted them, as before).
+    # WebSockets spread over the first this-many workers, kept even at the
+    # upgrade (EventLoop#ws_target); they all accept and stay forked while
+    # any socket is open (RUSP_WS_WORKERS; 1 = all on the worker that
+    # accepted them, as before).
+    WS_WORKERS = (ENV["RUSP_WS_WORKERS"] || "4").to_i
+
     #: () -> Integer
     def self.ws_workers
-      k = (ENV["RUSP_WS_WORKERS"] || "4").to_i
+      k = WS_WORKERS
       n = $rusp_el_workers
       k = n if k > n
       k < 1 ? 1 : k
@@ -445,20 +478,30 @@ module Rusp
 
     # The workers that take new connections now: the first `active` live
     # ones that are not full; all live ones when every one is full.
+    #
+    # With WebSockets spread over the first ws_workers (EventLoop#ws_target)
+    # those workers all accept while any socket is open, and only HTTP
+    # connections count towards SPREAD_AT: a socket that lands on one of
+    # them stays, one accepted by any other worker is passed over. Counting
+    # the sockets too had all eight workers accepting at 10,000 sockets,
+    # and half of them were passed on.
     #: (Integer) -> Array[Integer]
     def self.acceptors(base)
       k = ElasticNative.rusp_el_active(base)
       n = $rusp_el_workers
+      wsk = ws_workers
       if k < n
         total = 0
         j = 0
         while j < n
           total += ElasticNative.rusp_el_conns(base, j)
+          total -= ElasticNative.rusp_el_ws(base, j) if wsk > 1
           j += 1
         end
         want = (total + SPREAD_AT - 1) / SPREAD_AT
         k = want > n ? n : want if want > k
       end
+      k = wsk if wsk > 1 && k < wsk && ws_open?(base)
       hub = $rusp_hub_base
       list = [0]
       list.pop
