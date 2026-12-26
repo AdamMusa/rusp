@@ -140,6 +140,30 @@ module Mem
 
   def footprint_mb(pids) = footprints(pids).values.sum
 
+  # Peak memory of a server's tree while something runs: samples RSS and
+  # footprint every `every` seconds on a thread until the returned stopper
+  # is called, which answers [peak RSS MB, peak footprint MB].
+  #   stop = Mem.peak(pid); ...load...; peak_rss, peak_fp = stop.call
+  def peak(root, every: 0.5)
+    top = [0.0, 0.0]
+    done = false
+    th = Thread.new do
+      until done
+        pids = tree(root)
+        r = rss_mb(pids)
+        f = footprint_mb(pids)
+        top[0] = r if r > top[0]
+        top[1] = f if f > top[1]
+        sleep every
+      end
+    end
+    lambda do
+      done = true
+      th.join
+      top
+    end
+  end
+
   # Footprint categories (dirty bytes) summed over pids: { "Malloc Small" => MB, ... }
   def categories(pids)
     args = pids.flat_map { |p| ["-p", p.to_s] }

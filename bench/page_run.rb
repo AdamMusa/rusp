@@ -8,6 +8,8 @@
 #   ruby bench/page_run.rb -validate-only               # correctness only (no lock needed)
 #   ruby bench/page_run.rb -only C,Go                   # subset (substring match on the name)
 #   ruby bench/page_run.rb -write-expected              # golden files in bench/page/expected/
+#   PORT_BASE=10610 ...                                  # the servers on 10610.. instead of 8600..
+#   JSONL=/tmp/rows.jsonl ...                            # also one JSON row per cell (bench/jsonl.rb)
 #
 # The same page against a PostgreSQL or MySQL server (the database loaded
 # by bench/page/load_server.rb; Rusp built with the adapters into
@@ -25,7 +27,9 @@ require "socket"
 require "timeout"
 require "sqlite3"
 require "json"
+require "fileutils"
 require_relative "mem"
+require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
@@ -74,6 +78,12 @@ SERVERS = [
   { name: "Phoenix (Bandit + Ecto/ecto_sqlite3)", port: 8606,
     cmd: [File.join(RIVALS, "bench/page-phoenix/_build/prod/rel/page/bin/page"), "start"], settle: PHOENIX_SETTLE },
 ].each { |s| s[:env] = { "PORT" => s[:port].to_s, "PAGE_DB" => DB, "BUN_BIN" => BUN } }
+if (pb = ENV["PORT_BASE"].to_s) != "" && DBKIND.empty?
+  SERVERS.each_with_index do |s, i|
+    s[:port] = pb.to_i + i
+    s[:env]["PORT"] = s[:port].to_s
+  end
+end
 unless DBKIND.empty?
   pg = DBKIND == "postgresql"
   # PAGE_PORT_BASE moves the four ports (default 8620..8624).
@@ -263,6 +273,27 @@ rescue Errno::ECONNREFUSED
   true
 end
 
+# Each server reads its own copy of the page database, so no server sees
+# the WAL files another left behind. A server whose connections are all
+# read-only cannot create the WAL index (-shm) and fails on one that needs
+# recovery when several of its connections open it at once (one that was
+# killed mid-run leaves such a file): the copy gets its WAL files from a
+# read-write connection that reads, then dies without closing (closing the
+# last connection would delete them).
+def fresh_db(s)
+  return unless DBKIND.empty?
+  db = File.join(File.dirname(DB), "work-#{s[:port]}.sqlite3")
+  [db, "#{db}-wal", "#{db}-shm", "#{db}-journal"].each { |f| File.delete(f) if File.exist?(f) }
+  FileUtils.cp(DB, db)
+  pid = fork do
+    c = SQLite3::Database.new(db)
+    c.execute("SELECT count(*) FROM messages")
+    Process.kill(:KILL, Process.pid)
+  end
+  Process.wait(pid)
+  s[:env]["PAGE_DB"] = db
+end
+
 def start(s)
   abort "port #{s[:port]} is busy; stop whatever is on it first" unless port_free?(s[:port])
   argv = s[:cmd].size == 1 ? [[s[:cmd][0], s[:cmd][0]]] : s[:cmd] # argv form: no shell
@@ -299,6 +330,7 @@ servers.each do |s|
     $stderr.puts "#{s[:name]}: not built, skipped"
     next
   end
+  fresh_db(s)
   pid, startup_ms = start(s)
   problems, warnings = validate(s[:port])
   warnings.each { |w| $stderr.puts "  warning: #{s[:name]}: #{w}" }
@@ -306,6 +338,7 @@ servers.each do |s|
     $stderr.puts "#{s[:name]}: INVALID"
     problems.each { |p| $stderr.puts "  #{p}" }
     results[s[:name]] = { status: "INVALID", problems: problems }
+    BenchJSONL.emit("page", server: s[:name], invalid: problems.first.to_s.lines.first.to_s.strip[0, 160]) unless VALIDATE_ONLY
     stop(pid)
     next
   end
@@ -319,6 +352,7 @@ servers.each do |s|
   sleep(s[:settle] || 0.5)
   r[:idle_rss] = rss_mb(tree(pid))
   r[:idle_fp] = Mem.footprint_mb(tree(pid))
+  stop_peak = Mem.peak(pid)
   PIPES.each do |p|
     PATHS.each do |path|
       c0 = Mem.cpu_total(pid)[0]
@@ -333,17 +367,23 @@ servers.each do |s|
       us = (c1 - c0) * 1e6 / (m[1].to_i * (DUR + 1.0) / DUR)
       dbus = (d1 - d0) * 1e6 / (m[1].to_i * (DUR + 1.0) / DUR)
       rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5], us: us, dbus: dbus }
+      BenchJSONL.emit("page", server: s[:name], path: path, pipe: p, conns: CONNS, rps: m[3].to_i, errors: m[2].to_i,
+                              p50: m[4], p99: m[5], us_req: us.round(3))
       $stderr.puts format("%-42s p=%-2d %-24s %8d rps  p50=%-12s p99=%-12s %7.1f µs CPU/req  %s errors=%s",
                           s[:name], p, path, m[3].to_i, m[4], m[5], us, DB_PID > 0 ? format("(+%.1f µs DB)", dbus) : "", m[2])
     end
   end
   r[:busy_rss] = rss_mb(tree(pid))
   r[:busy_fp] = Mem.footprint_mb(tree(pid))
+  r[:peak_rss], r[:peak_fp] = stop_peak.call
   if AFTER > 0
     sleep AFTER
     r[:after_rss] = rss_mb(tree(pid))
     r[:after_fp] = Mem.footprint_mb(tree(pid))
   end
+  BenchJSONL.emit("page_mem", server: s[:name], startup_ms: startup_ms, idle_rss: r[:idle_rss].round(2), idle_fp: r[:idle_fp].round(2),
+                              peak_rss: r[:peak_rss].round(2), peak_fp: r[:peak_fp].round(2),
+                              after_rss: r[:after_rss]&.round(2), after_fp: r[:after_fp]&.round(2))
   stop(pid)
   sleep 0.5
 end

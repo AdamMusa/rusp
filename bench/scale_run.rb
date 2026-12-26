@@ -24,6 +24,8 @@
 #   -dur S           seconds per measured window (default 10; idle: HOLD=60)
 #   -channels K      channels scenario: number of rooms (default N / 100)
 #   -hold S          idle scenario: seconds to hold (default 60)
+#   -scale_jsonl P   append the step's rows to P instead of bench/scale_results.jsonl
+#                    (and rebuild no .md); JSONL=path also gets them (bench/jsonl.rb)
 #
 # The client is bench/bin/scaleload (C, kqueue; bench/scaleload/scaleload.c).
 # A memory watchdog stops a step when the machine runs short (memory
@@ -33,20 +35,22 @@ require "socket"
 require "json"
 require "timeout"
 require_relative "mem"
+require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
 
 ROOT = File.expand_path("..", __dir__)
 require_relative "rivals"
 RIVALS = BenchRivals.root(ROOT) # competitor servers live in the main checkout (bench/rivals.rb)
 BIN = File.join(ROOT, "bench/bin")
-JSONL = File.join(ROOT, "bench/scale_results.jsonl")
-MD = File.join(ROOT, "bench/scale_results.md")
-
 def opt(name, default)
   i = ARGV.index("-#{name}")
   return ARGV[i + 1] if i
   ENV[name.upcase] || default
 end
+
+OWN_JSONL = opt("scale_jsonl", nil)
+JSONL = OWN_JSONL || File.join(ROOT, "bench/scale_results.jsonl")
+MD = File.join(ROOT, "bench/scale_results.md")
 
 SCENARIO = ARGV[0].to_s
 N = ARGV[1].to_i
@@ -73,6 +77,9 @@ SERVERS = [
   # every socket every 3 s). The same build with it off:
   { name: "Rusp-noping", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_CABLE_PING_MS" => "0" } },
+  # As shipped: no setting but the port.
+  { name: "Rusp-default", port: RUSP_PORT, rooms: true, cmd: [File.join(ROOT, opt("rusp_bin", "build/wsbench"))],
+    env: { "PORT" => RUSP_PORT.to_s } },
   { name: "C", port: 7315, cmd: [File.join(BIN, "c-ws")], env: { "PORT" => "7315" } },
   { name: "Rust", port: 7312, cmd: [File.join(BIN, "ws-rust")] },
   { name: "Go", port: 7311, cmd: [File.join(BIN, "ws-go")] },
@@ -92,6 +99,9 @@ HTTP_SERVERS = [
   # connections passed between workers).
   { name: "Rusp-static", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_ELASTIC" => "0", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
+  # As shipped: no setting but the port.
+  { name: "Rusp-default", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+    env: { "PORT" => RUSP_PORT.to_s } },
   { name: "C", port: 3001, cmd: [File.join(BIN, "c-kqueue")] },
   { name: "Rust", port: 3004, cmd: [File.join(BIN, "rust-actix")] },
   { name: "Go", port: 3003, cmd: [File.join(BIN, "go-fasthttp")] },
@@ -365,6 +375,7 @@ end
 
 def record(row)
   File.open(JSONL, "a") { |f| f.puts(JSON.generate(row)) }
+  BenchJSONL.emit("scale", row)
 end
 
 def report
@@ -623,4 +634,4 @@ servers.each do |s|
   end
   $stderr.puts "#{s[:name]}: #{fmt(den)} mbuf requests denied during the step"
 end
-report
+report unless OWN_JSONL

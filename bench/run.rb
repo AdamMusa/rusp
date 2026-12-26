@@ -19,6 +19,7 @@ require "socket"
 require "timeout"
 require_relative "bench_lock"
 require_relative "mem"
+require_relative "jsonl"
 Encoding.default_external = Encoding::UTF_8
 
 STARTED = []
@@ -45,18 +46,24 @@ PHOENIX_SETTLE = (ENV["PHOENIX_SETTLE"] || "15").to_f
 
 # ONLY="Rusp,C" runs only the servers whose names contain one of these.
 ONLY = (ENV["ONLY"] || "").split(",").map(&:strip).reject(&:empty?)
+# PORT_BASE moves the servers that take their port from PORT (Rusp, Bun,
+# Phoenix); the others listen where their code says.
+PB = ENV["PORT_BASE"].to_s.empty? ? nil : ENV["PORT_BASE"].to_i
+P_RUSP = PB ? PB : 7300
+P_BUN = PB ? PB + 5 : 3005
+P_PHX = PB ? PB + 6 : 3006
 SERVERS = [
-  { name: "Rusp (Spinel)", port: 7300, cmd: [RUSP_HELLO], env: { "PORT" => "7300" }, file: RUSP_HELLO },
+  { name: "Rusp (Spinel)", port: P_RUSP, cmd: [RUSP_HELLO], env: { "PORT" => P_RUSP.to_s }, file: RUSP_HELLO },
   { name: "C (kqueue, hand-written)", port: 3001, cmd: [File.join(BIN, "c-kqueue")], file: File.join(BIN, "c-kqueue") },
   { name: "Go fasthttp", port: 3003, cmd: [File.join(BIN, "go-fasthttp")], file: File.join(BIN, "go-fasthttp") },
   { name: "Rust actix-web", port: 3004, cmd: [File.join(BIN, "rust-actix")], file: File.join(BIN, "rust-actix") },
   { name: "Go net/http", port: 3002, cmd: [File.join(BIN, "go-nethttp")], file: File.join(BIN, "go-nethttp") },
   # One process, one JavaScript thread (see bench/bun-hello/server.js).
-  { name: "Bun (1 process)", port: 3005, cmd: [BUN, File.join(RIVALS, "bench/bun-hello/server.js")],
-    env: { "PORT" => "3005" }, file: BUN },
+  { name: "Bun (1 process)", port: P_BUN, cmd: [BUN, File.join(RIVALS, "bench/bun-hello/server.js")],
+    env: { "PORT" => P_BUN.to_s }, file: BUN },
   # Phoenix 1.8 on Bandit, a MIX_ENV=prod release (bench/build.sh phoenix).
   # Its "binary" is the release directory (ERTS, compiled BEAM files, start script).
-  { name: "Phoenix (Bandit)", port: 3006, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => "3006" }, file: PHOENIX_HELLO,
+  { name: "Phoenix (Bandit)", port: P_PHX, cmd: [PHOENIX_HELLO, "start"], env: { "PORT" => P_PHX.to_s }, file: PHOENIX_HELLO,
     dir: File.expand_path("../..", PHOENIX_HELLO), settle: PHOENIX_SETTLE },
 ]
 SERVERS.select! { |s| ONLY.any? { |o| s[:name].include?(o) } } unless ONLY.empty?
@@ -66,11 +73,15 @@ SERVERS.reject! do |s|
   $stderr.puts "#{s[:name]}: not built (#{s[:cmd][0]}), skipped" if missing
   missing
 end
-PATHS = ["/", "/json", "/users/42"]
-PIPES = [1, 16]
+# PATHS="/,/json" and PIPES=1 measure a subset of the cells.
+PATHS = (ENV["PATHS"] || "/,/json,/users/42").split(",").map(&:strip).reject(&:empty?)
+PIPES = (ENV["PIPES"] || "1,16").split(",").map(&:to_i).reject(&:zero?)
 # High concurrency: `/json`, one request in flight, on this many keep-alive
 # connections (HIGH="" skips these cells).
 HIGH = (ENV["HIGH"] || "1000,10000").split(",").map(&:to_i).reject(&:zero?)
+HIGH_PATHS = (ENV["HIGH_PATHS"] || "/json").split(",").map(&:strip).reject(&:empty?)
+# IDLE_CPU=s: CPU the idle server uses over s seconds after it settles (0 = not measured).
+IDLE_CPU = (ENV["IDLE_CPU"] || "0").to_f
 # Thousands of sockets on each side: lift the descriptor limit (children inherit it).
 begin
   Process.setrlimit(:NOFILE, [65_536, Process.getrlimit(:NOFILE)[1]].min)
@@ -146,6 +157,12 @@ SERVERS.each do |s|
   sleep(s[:settle] || 0.5)
   idle_rss = rss_mb(tree(pid))
   idle_fp = Mem.footprint_mb(tree(pid))
+  if IDLE_CPU > 0
+    c0 = Mem.cpu_total(pid)[0]
+    sleep IDLE_CPU
+    s[:idle_cpu_pct] = 100.0 * (Mem.cpu_total(pid)[0] - c0) / IDLE_CPU
+  end
+  stop_peak = Mem.peak(pid)
   PIPES.each do |p|
     PATHS.each do |path|
       c0 = Mem.cpu_total(pid)
@@ -161,12 +178,15 @@ SERVERS.each do |s|
       user_us = (c1[1] - c0[1]) * 1e6 / total_reqs
       rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i,
                 p50: m[4], p99: m[5], us_req: us_per_req, user_us: user_us }
+      BenchJSONL.emit("http", server: s[:name], path: path, pipe: p, conns: CONNS, rps: m[3].to_i, errors: m[2].to_i,
+                              p50: m[4], p99: m[5], us_req: us_per_req.round(3))
       $stderr.puts format("%-26s p=%-2d %-10s %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  errors=%s",
                           s[:name], p, path, m[3].to_i, m[5], us_per_req, user_us, m[2])
     end
   end
   busy_rss = rss_mb(tree(pid))
   busy_fp = Mem.footprint_mb(tree(pid))
+  s[:peak_rss], s[:peak_fp] = stop_peak.call
   # AFTER s after the load (default 15; AFTER=0 skips): what an idle server
   # hands back once a burst is over.
   if AFTER > 0
@@ -174,21 +194,23 @@ SERVERS.each do |s|
     s[:after_rss] = rss_mb(tree(pid))
     s[:after_fp] = Mem.footprint_mb(tree(pid))
   end
-  HIGH.each do |conns|
+  HIGH_PATHS.product(HIGH).each do |hpath, conns|
     wait_time_wait(4000)
     c0 = Mem.cpu_total(pid)
-    out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", "/json",
+    out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", hpath,
                     "-c", conns.to_s, "-p", "1", "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
     c1 = Mem.cpu_total(pid)
     m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
-    row = { server: s[:name], conns: conns, rps: -1, errors: 0, p50: "failed", p99: "failed", us_req: -1.0, user_us: -1.0 }
+    row = { server: s[:name], conns: conns, path: hpath, rps: -1, errors: 0, p50: "failed", p99: "failed", us_req: -1.0, user_us: -1.0 }
     if m && m[1].to_i > 0
       total_reqs = m[1].to_i * (DUR + 1.0) / DUR
       row.merge!(rps: m[3].to_i, errors: m[2].to_i, p50: m[4], p99: m[5],
                  us_req: (c1[0] - c0[0]) * 1e6 / total_reqs, user_us: (c1[1] - c0[1]) * 1e6 / total_reqs)
     end
     rows << row
-    $stderr.puts format("%-26s c=%-5d /json %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  errors=%s",
+    BenchJSONL.emit("http", server: s[:name], path: hpath, pipe: 1, conns: conns, rps: row[:rps], errors: row[:errors],
+                            p50: row[:p50], p99: row[:p99], us_req: row[:us_req].round(3))
+    $stderr.puts format("%-26s c=%-5d #{hpath} %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  errors=%s",
                         s[:name], conns, row[:rps], row[:p99], row[:us_req], row[:user_us], row[:errors])
   end
   Process.kill("TERM", pid)
@@ -205,6 +227,10 @@ SERVERS.each do |s|
   s[:idle_fp] = idle_fp
   s[:busy_fp] = busy_fp
   s[:size_mb] = s[:dir] ? IO.popen(["du", "-sk", s[:dir]], &:read).to_i / 1024.0 : File.size(s[:file]) / 1024.0 / 1024.0
+  BenchJSONL.emit("footprint", server: s[:name], size_mb: s[:size_mb].round(2), startup_ms: startup_ms,
+                               idle_rss: idle_rss.round(2), idle_fp: idle_fp.round(2), idle_cpu_pct: s[:idle_cpu_pct]&.round(3),
+                               peak_rss: s[:peak_rss].round(2), peak_fp: s[:peak_fp].round(2),
+                               after_rss: s[:after_rss]&.round(2), after_fp: s[:after_fp]&.round(2))
 end
 
 cpu = `sysctl -n machdep.cpu.brand_string 2>/dev/null`.strip
@@ -225,17 +251,17 @@ File.open(OUT, "w") do |f|
     SERVERS.each do |s|
       cells = PATHS.map { |x| rows.find { |r| r[:server] == s[:name] && r[:pipe] == p && r[:path] == x && r[:conns].nil? } }
       f.puts "| #{s[:name]} | " + cells.map { |c| c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse }.join(" | ") +
-             " | " + cells.map { |c| format("%.2f (%.2f)", c[:us_req], c[:user_us]) }.join(" | ") + " | #{cells[1][:p99]} |"
+             " | " + cells.map { |c| format("%.2f (%.2f)", c[:us_req], c[:user_us]) }.join(" | ") + " | #{(cells[1] || cells[0])[:p99]} |"
     end
     f.puts
   end
   unless HIGH.empty?
-    f.puts "## High concurrency (`/json`, one request in flight per connection)"
+    f.puts "## High concurrency (`#{HIGH_PATHS.last}`, one request in flight per connection)"
     f.puts
     f.puts "| Server | " + HIGH.map { |c| "#{c.to_s.reverse.scan(/\d{1,3}/).join(",").reverse} conns req/s | µs CPU/req (user) | p99" }.join(" | ") + " |"
     f.puts "|---|" + (["--:"] * (HIGH.size * 3)).join("|") + "|"
     SERVERS.each do |s|
-      cells = HIGH.map { |c| rows.find { |r| r[:server] == s[:name] && r[:conns] == c } }
+      cells = HIGH.map { |c| rows.find { |r| r[:server] == s[:name] && r[:conns] == c && r[:path] == HIGH_PATHS.last } }
       f.puts "| #{s[:name]} | " + cells.map { |c|
         next "failed | - | -" if c.nil? || c[:rps] < 0
         "#{c[:rps].to_s.reverse.scan(/\d{1,3}/).join(",").reverse} | #{format("%.2f (%.2f)", c[:us_req], c[:user_us])} | #{c[:p99]}"

@@ -1,6 +1,8 @@
 # Settings
 
-Every environment variable Rusp reads, with its default. The app binary
+Every environment variable Rusp reads, with its default. Which defaults are
+the fast choice, and the measurements behind them:
+[performance-defaults.md](performance-defaults.md). The app binary
 reads them when it starts (the build-time ones are read by `rusp build`).
 Settings in code are `Rusp.*` calls in `config/app.rb`, documented with
 their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
@@ -25,7 +27,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | where to listen |
 | `RUSP_PORTS` | | extra listening ports or a range (`9000-9015`) |
 | `RUSP_WORKERS` | one per core | worker processes; `0` serves in one process with no supervisor |
-| `RUSP_MIN_WORKERS` | `1` | workers kept running when idle (more start as load grows) |
+| `RUSP_MIN_WORKERS` | unset: every worker forked at boot | set: on-demand workers, this many kept running when idle and more forked as load grows ([performance-http.md](performance-http.md#the-default-worker-pool)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
 | `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
@@ -34,7 +36,14 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
+| `RUSP_WS_WORKERS` | `4` | WebSockets spread over the first this-many workers, one to each in turn at the upgrade; `1` keeps every socket on the worker that accepted it ([performance-websockets.md](performance-websockets.md)) |
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
+| `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
+| `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
+| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | errors a worker may log within the window before it is retired and replaced (`0` = off) |
+| `RUSP_MAX_RESTARTS`, `RUSP_MAX_RESTARTS_WITHIN_S`, `RUSP_GROUP_COOLDOWN_S` | `5`, `10`, `10` | restart intensity per supervision group, and how long a failed group's children stay down |
+| `RUSP_LOOP_RESTART` | off | `1`: restart a crashed event loop inside its worker instead of replacing the worker |
+| `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file `bin/<app> supervisor` reads (`""`: none) |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
 | `RUSP_GC_PCT`, `RUSP_GC_HEADROOM_KB` | `25`, `2048` | the collector's next trigger: what survived a collection plus this percent of it, at least this many KB more; `RUSP_GC_PCT=0` = the runtime's own rule (twice the survivors) ([performance-memory.md](performance-memory.md), round 4) |
 | `RUSP_TEXT_RELEASE` | off | `1`: each process maps the binary's text segment again over itself (macOS), dropping text pages it touched once from its resident set; lowers RSS only (footprint unchanged); remaps the running program's own code, so opt-in ([performance-memory.md](performance-memory.md), round 4) |
@@ -43,6 +52,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |
 | `RUSP_HEADER_TIMEOUT_MS`, `RUSP_HEADER_TOTAL_MS` | `10000`, `30000` | time to send a request's headers (per read, in all) |
 | `RUSP_KEEPALIVE_TIMEOUT_MS` | `15000` | idle keep-alive connections are closed after this |
+| `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |
 | `RUSP_SHUTDOWN_GRACE_MS` | `10000` | time in-flight requests get on shutdown or reload |
 | `RUSP_MAX_PARAMS`, `RUSP_MAX_JSON_KEYS` | `1000`, `10000` | parameters and JSON keys per request |
@@ -104,6 +114,7 @@ their feature. `test/docs_feature_test.rb` fails when lib/ or cli/ read a
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
 | `RUSP_DB_CHECKPOINT_MS` | `200` | SQLite WAL checkpoint interval in the master (`0`: left to each worker's COMMIT) |
+| `RUSP_CHECKPOINTER` | in the master | `process`: run the WAL checkpointer in a child process of its own |
 | `RUSP_WRITE_QUEUE` | | `1`: SQLite writers queue in arrival order |
 | `RUSP_WRITE_BATCH`, `RUSP_WRITE_BATCH_MAX` | , `64` | `1`: group commit of a loop's transactions; most per batch |
 
@@ -155,6 +166,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
+| `RUSP_CACHE_DIR` | the per-user build cache of the `rusp` gem ([tooling.md](tooling.md)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter for `rusp console` and `rusp server` |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |

@@ -4931,7 +4931,9 @@ module RuspCLI
   # Development builds (`rusp server`, `rusp test`) use Spinel's
   # --incremental: unchanged C units come from a cache, so a rebuild after
   # a small edit skips most of the C compile. Release builds (`rusp
-  # build`) stay whole-program, with cross-unit inlining.
+  # build`) are whole-program, at Spinel's -O2; Spinel compiles a generated
+  # unit of 4 MB or more (hello's is) as one part per core, which measured
+  # within noise of a single unit (docs/performance-defaults.md).
   def self.spinel_compile(src, out, incremental)
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
