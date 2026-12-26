@@ -4189,18 +4189,26 @@ module RuspCLI
     # RUSP_TASKS_BINARY=1 (size-critical deployments): a release build of a
     # database app becomes two binaries, bin/<app>-tasks (everything, with
     # the migrations and the db: commands) and bin/<app>, the server without
-    # them (~410 KB less), which runs pending migrations at boot through the
-    # tasks binary and execs it for any db: command. The default is the one
-    # binary: deploying is copying one file.
+    # them (~330-410 KB less), which runs pending migrations at boot through
+    # the tasks binary and execs it for any db: command. The default is the
+    # one binary: deploying is copying one file. An app whose config sets
+    # `Rusp::DB.readonly = true` never migrates when it serves, so it is two
+    # binaries unless RUSP_TASKS_BINARY=0: the server never needs the other.
     # (The dashboard lists the migrations and their status: an app that
     # mounts it keeps them in the one binary.)
-    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? && ENV["RUSP_TASKS_BINARY"] == "1"
+    tb = ENV["RUSP_TASKS_BINARY"].to_s
+    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? &&
+            (tb == "1" || (tb.empty? && app_source_match?(READONLY_DB_LINE)))
     tasks = "bin/#{app_name}-tasks"
     File.delete(tasks) if !dev && !split && File.exist?(tasks)
     if split
       say "     compile  db: commands and migrations -> #{tasks}"
       t1 = Time.now
-      die("compilation failed") unless spinel_compile("build/main.rb", tasks, dev)
+      # (the tasks binary is run, not served: compiled in parallel parts)
+      $rusp_cli_jobs = "0"
+      ok = spinel_compile("build/main.rb", tasks, dev)
+      $rusp_cli_jobs = ""
+      die("compilation failed") unless ok
       say "       built  #{tasks} (#{(File.size(tasks) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t1).round(1)}s"
       File.write("build/main_server.rb", gen_server_main(m, root, migrations))
     end
@@ -4928,7 +4936,7 @@ module RuspCLI
       FROM debian:bookworm-slim
       RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
        && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
-      # (bin/#{name}; with RUSP_TASKS_BINARY=1, bin/#{name}-tasks too)
+      # (bin/#{name}; with the tasks binary, bin/#{name}-tasks too)
       COPY --from=build /out/ /usr/local/bin/
       USER app
       WORKDIR /data
@@ -5219,6 +5227,9 @@ module RuspCLI
     end
     false
   end
+
+  # A config line making the database read-only (build: the tasks binary).
+  READONLY_DB_LINE = /^[ \t]*Rusp::DB\.readonly[ \t]*=[ \t]*true[ \t]*(#.*)?$/
 
   # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
   def self.app_source_match?(re)
