@@ -70,6 +70,14 @@ module Rusp
   end
 
   class Relation
+    # First in the class body, before any of its statements run, so a
+    # relation has this inspect from the moment one can exist (defined
+    # later, every relation would carry the order its variables were set
+    # in, for the default inspect, the whole run).
+    def inspect
+      "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
+    end
+
     include Enumerable
 
     # @rbs @loaded: Array[Rusp::Record]?
@@ -1361,9 +1369,6 @@ module Rusp
       to_a.map { |r| r.as_json(only: only, except: except, include: include, methods: methods) }
     end
 
-    def inspect
-      "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
-    end
 
     # The SELECT this relation runs, with its values inlined (for logs and tests).
     def to_sql
