@@ -342,8 +342,11 @@ module Rusp
       pp = @@prevent_writes
       ps = @@shard
       @@reading = role.to_s == "reading" unless role.nil?
-      @@forced = database.to_s unless database.nil?
-      @@shard = (shard.to_s == "default" ? "" : shard.to_s) unless shard.nil?
+      # (Interpolated, not to_s: a String whatever the callers pass --
+      # a Symbol from one, a String from another -- so the routing state
+      # stays an Array of Strings for the parked requests that carry it.)
+      @@forced = "#{database}" unless database.nil?
+      @@shard = (shard.to_s == "default" ? "" : "#{shard}") unless shard.nil?
       @@prevent_writes = true if prevent_writes
       begin
         yield
@@ -372,8 +375,8 @@ module Rusp
       return if s.size != 4
       @@reading = !s[0].to_s.empty?
       @@prevent_writes = !s[1].to_s.empty?
-      @@forced = s[2].to_s
-      @@shard = s[3].to_s
+      @@forced = "#{s[2]}"
+      @@shard = "#{s[3]}"
     end
 
     # The databases that are shards of another (migrated with its migrations).
