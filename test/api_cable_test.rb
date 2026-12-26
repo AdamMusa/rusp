@@ -236,12 +236,18 @@ class ApiTest < Minitest::Test
     # start right after one, and count each answer in the window of its
     # Date header (the server's clock, same second as its count): on a
     # loaded machine the 14 requests may still take longer than a minute.
-    sleep(60.5 - Time.now.to_f % 60) if Time.now.to_f % 60 > 10
-    answers = 15.times.map do
-      r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
-      [Time.httpdate(r["date"]).to_i / 60, r]
+    # A loaded machine can spread the 15 answers over a boundary so that no
+    # window sees 11; then the burst is tried again in the next fresh window.
+    by_window = nil
+    3.times do
+      sleep(60.5 - Time.now.to_f % 60) if by_window || Time.now.to_f % 60 > 10
+      answers = 15.times.map do
+        r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
+        [Time.httpdate(r["date"]).to_i / 60, r]
+      end
+      by_window = answers.group_by(&:first)
+      break if by_window.values.any? { |rs| rs.size > 10 }
     end
-    by_window = answers.group_by(&:first)
     by_window.each do |w, rs|
       codes = rs.map { |_, r| r.code }
       assert codes.count("401") <= 10, "at most 10 attempts got through in window #{w}: #{codes.inspect}"
