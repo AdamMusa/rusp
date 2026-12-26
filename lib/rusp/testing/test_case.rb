@@ -735,7 +735,7 @@ module Rusp
     # the same order for the same seed and test list), as Minitest
     # randomizes; --seed N repeats a run.
     #: (Integer) -> Array[Integer]
-    def order(n)
+    def run_order(n)
       list = (0...n).to_a
       x = (@seed & 0x7fffffff) | 1
       i = n - 1

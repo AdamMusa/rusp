@@ -5224,7 +5224,7 @@ module RuspCLI
     s << "  def self.run_one(r, i)\n    case i\n"
     tests.each_index { |i| s << "    when #{i} then t#{i}(r)\n" }
     s << "    end\n    nil\n  end\n\n"
-    s << "  def self.run_all(r)\n    r.order(#{tests.size}).each { |i| run_one(r, i) }\n    nil\n  end\nend\n\n"
+    s << "  def self.run_all(r)\n    r.run_order(#{tests.size}).each { |i| run_one(r, i) }\n    nil\n  end\nend\n\n"
     s << "Rusp::APP.boot!\n"
     s << "Rusp::TestDB.prepare\n" if uses_db
     s << "rusp_runner = Rusp::TestRunner.new(ARGV)\n"
@@ -5297,7 +5297,7 @@ module RuspCLI
     out
   end
 
-  # Minitest and Rails assertions that name code by String or Symbol, as the
+  # Minitest and app-level assertions that name code by String or Symbol, as the
   # call itself (Spinel has no eval and calls methods by name only at
   # compile time):
   #   assert_difference("Note.count", -1) do       -> assert_difference(-> { Note.count }, -1) do
