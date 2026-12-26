@@ -15,9 +15,11 @@ module RuspCLI
   # Standard-library classes an app may use without requiring them (as an
   # existing app does, its framework having loaded them): [pattern, the
   # Spinel package that defines it]. JSON, Base64, Digest and SecureRandom
-  # are Rusp's own and always there (lib/rusp.rb).
+  # are Rusp's own and always there (lib/rusp.rb); Set is Spinel's own
+  # (its set package, a Ruby Set in place of the built-in one, is not
+  # pulled in).
   COMPAT_STDLIB = [
-    [/\bStringIO\b/, "stringio"], [/\bSet(\.new\b|\[)|\.to_set\b|\bSortedSet\b/, "set"],
+    [/\bStringIO\b/, "stringio"],
     [/\bDate(Time)?\.|\bDate(Time)?\b\s*[,)\]]|\.to_date\b|\.to_datetime\b/, "date"],
     [/\bTime\.(parse|iso8601|xmlschema|strptime|rfc2822|httpdate)\b|\.iso8601\b/, "time"],
     [/\bURI(\.|::)/, "uri"], [/\bCGI\./, "cgi"], [/\bShellwords\b|\.shellescape\b|\.shellsplit\b/, "shellwords"],

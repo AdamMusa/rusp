@@ -276,13 +276,13 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
   limitations, which `rusp build` quotes in its errors.
 * **Files loaded at run time.** `require` of a computed path, or a
   directory of plugins loaded by name: require them literally.
-* **Standard-library classes.** `StringIO`, `Set`, `Date`, `Time.parse`,
+* **Standard-library classes.** `StringIO`, `Date`, `Time.parse`,
   `URI`, `CGI`, `Shellwords`, `Pathname`, `BigDecimal`, `Forwardable`,
   `SimpleDelegator`, `Tempfile`, `FileUtils`, `Timeout`, `IPAddr`, `CSV`,
   `StringScanner` work without a `require`, as they did in the old app:
   `rusp build` requires the package for each one the app's code names.
-  `JSON`, `Base64`, `Digest` and `SecureRandom` are Rusp's own and always
-  there.
+  `JSON`, `Base64`, `Digest` and `SecureRandom` are Rusp's own and `Set`
+  is Spinel's: always there.
 * **`lib/`.** It is a require root, as in the old app: `require
   "restricted_http/private_network_guard"` finds
   `lib/restricted_http/private_network_guard.rb`. Only `app/` is loaded

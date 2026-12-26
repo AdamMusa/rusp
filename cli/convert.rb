@@ -1178,7 +1178,7 @@ module RuspCLI
         $cv_check << ["build step", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
       elsif (m = l.match(/\Arusp: ([\w\/.-]+\.(?:rb|erb|yml)): (.*)\z/))
         $cv_check << ["build step", convert_build_path(m[1].to_s, dest), m[2].to_s] unless m[2].to_s.include?("settings Rusp does not use")
-      elsif (m = l.match(/\A(\/[^:]+\.(?:c|h)):(\d+):\d+: error: (.*)\z/))
+      elsif (m = l.match(/\A(\/[^:]+\.(?:c|h)):(\d+)(?::\d+)?: error: (.*)\z/))
         $cv_check << ["C compiler", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
       elsif l.match?(/\A\s+REFUSED\s+/)
         $cv_check << ["gem refused", "Gemfile", l.strip.delete_prefix("REFUSED").strip]
