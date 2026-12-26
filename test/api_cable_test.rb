@@ -6,6 +6,7 @@
 #   ruby test/api_cable_test.rb examples/chat/bin/chat
 require "minitest/autorun"
 require "net/http"
+require "time"
 require "json"
 require "socket"
 require "securerandom"
@@ -230,12 +231,26 @@ class ApiTest < Minitest::Test
   def test_zz_rate_limit_is_global_across_workers
     # 10 logins per minute per IP: fresh connections land on different
     # worker processes, and the shared-memory counter still stops the 11th.
-    codes = 14.times.map { req("Post", "/api/login", body: { email: "rl@example.com", password: "x" }).code }
-    assert_includes codes, "429"
-    assert codes.count("401") <= 10, "at most 10 attempts got through: #{codes.inspect}"
-    r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
-    assert_equal "429", r.code
-    assert r["retry-after"].to_i.between?(1, 60)
+    # The windows are fixed minutes (Time.now.to_i / 60, as Rails'
+    # rate_limit): a burst that straddles a boundary is two windows. So
+    # start right after one, and count each answer in the window of its
+    # Date header (the server's clock, same second as its count): on a
+    # loaded machine the 14 requests may still take longer than a minute.
+    sleep(60.5 - Time.now.to_f % 60) if Time.now.to_f % 60 > 10
+    answers = 15.times.map do
+      r = req("Post", "/api/login", body: { email: "rl@example.com", password: "x" })
+      [Time.httpdate(r["date"]).to_i / 60, r]
+    end
+    by_window = answers.group_by(&:first)
+    by_window.each do |w, rs|
+      codes = rs.map { |_, r| r.code }
+      assert codes.count("401") <= 10, "at most 10 attempts got through in window #{w}: #{codes.inspect}"
+      next if codes.size <= 10
+      assert_equal 10, codes.count("401"), "the first 10 of window #{w} pass: #{codes.inspect}"
+      assert_equal codes.size - 10, codes.count("429"), "the rest of window #{w} is refused: #{codes.inspect}"
+      rs.each { |_, r| assert r["retry-after"].to_i.between?(1, 60) if r.code == "429" }
+    end
+    assert by_window.values.any? { |rs| rs.size > 10 }, "15 requests within a minute of a boundary: one window saw 11"
   end
 end
 
