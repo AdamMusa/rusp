@@ -213,6 +213,7 @@ class ConvertTest < Minitest::Test
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/1"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "WELCOME!", res.body         # the shouty gem, compiled in
+      assert_match "Words: 3", res.body         # Set and StringIO with no require, as the app had them
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/new"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "name=\"note[title]\"", res.body
