@@ -5638,58 +5638,6 @@ module RuspCLI
     warn_line("telemetry", "config/telemetry.rb has an error (rusp build shows it)")
   end
 
-  def self.doctor
-    say "Rusp #{RUSP_VERSION} at #{RUSP_HOME}"
-    good = true
-    have = File.exist?(spinel_bin) ? spinel_revision : ""
-    good &= check(!have.empty?, "spinel", have.empty? ? "#{spinel_bin} does not run" : "#{spinel_bin} (#{have})")
-    say spinel_install_steps if have.empty?
-    want = pinned_spinel
-    if !have.empty? && !spinel_matches?(have, want)
-      warn_line("spinel revision", "#{have} is not the verified #{want[0, 12]} (SPINEL_VERSION); builds may fail or differ")
-    elsif !have.empty?
-      check(true, "spinel revision", "matches SPINEL_VERSION")
-    end
-    cc = capture(["cc", "--version"]).lines.first.to_s.strip
-    good &= check(!cc.empty?, "C compiler", cc.empty? ? "`cc` not found (macOS: xcode-select --install; Debian/Ubuntu: sudo apt install build-essential)" : cc)
-    sq = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
-    # The archive with FTS5, and the one without (apps that use no full-text search).
-    archs = [File.join(sqlite_dir, "librusp_sqlite3.a"), File.join(sqlite_dir, "nofts/librusp_sqlite3.a")].select { |a| File.exist?(a) }
-    good &= check(File.exist?(sq), "SQLite (vendored)",
-                  File.exist?(sq) ? (archs.empty? ? "compiled on the first database build, into #{sqlite_dir}" : archs.join(", ")) : "#{sq} is missing")
-    flux = dev_interpreter
-    if flux.empty?
-      warn_line("Fluxpinel", "not built: rusp console and instant reloads need it (cd #{File.dirname(spinel_bin)} && make fluxpinel)")
-    else
-      check(true, "Fluxpinel", "#{flux} (rusp console, rusp server reloads)")
-    end
-    port = (ENV["PORT"] || "3000").to_i
-    if port_free?(port)
-      check(true, "port #{port}", "free")
-    else
-      warn_line("port #{port}", "in use (set PORT for `rusp server`)")
-    end
-    if File.exist?("config/routes.rb")
-      say "app #{app_name}:"
-      good &= doctor_spinel_lock # cli/spinel_lock.rb
-      if File.exist?("config/credentials.yml.enc")
-        key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
-        good &= check(key, "credentials key", key ? "present" : "no config/master.key and no RUSP_MASTER_KEY")
-      end
-      gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
-      if File.exist?("config/master.key") && !gi.include?("master.key")
-        warn_line("config/master.key", "not in .gitignore -- never commit it")
-      end
-      doctor_admin
-      tests = test_files.size
-      tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
-      doctor_telemetry
-      warn_line(".env", "present; loaded in development only") if File.exist?(".env")
-    end
-    say good ? "\nEverything Rusp needs is here." : "\nSome checks failed."
-    exit(good ? 0 : 1)
-  end
-
   # ---- credentials ---------------------------------------------------------------------
 
   CREDENTIALS_TEMPLATE = "# Secrets for this app, encrypted in config/credentials.yml.enc.\n" \
@@ -5817,7 +5765,7 @@ module RuspCLI
     "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
-    "doctor" => "rusp doctor\n\nChecks Spinel (and its revision against SPINEL_VERSION), the C compiler,\nSQLite, the port, and the app's credentials key and tests.",
+    "doctor" => "rusp doctor [--fix] [--json]\n\nThe same as rusp check (rusp help check).",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
     "check" => "rusp check [--fix] [--json]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the probe of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views) and Spinel's\nfront end over the whole program (`spinel -c`: no C compiler), each refusal as\nfile:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
@@ -6105,7 +6053,7 @@ module RuspCLI
         rusp check [--fix] [--json]                toolchain and app: every problem with its fix (--fix sets up Spinel...)
         rusp spinel:install [REV]                  build the app's locked Spinel (rusp.lock) into ~/.cache/rusp/spinel
         rusp spinel:update [REV]                   move rusp.lock to another Spinel, rebuild and test
-        rusp doctor                                check the toolchain and the app
+        rusp doctor                                the same as rusp check
         rusp integrations                          the integrations installed (S3, GCS, Redis...) and those the app uses
         rusp help COMMAND | rusp COMMAND --help   details
 
@@ -6214,7 +6162,7 @@ module RuspCLI
     when "tasks", "-T"
       compat_list_tasks
     when "doctor"
-      doctor
+      check_command(argv[1..].to_a) # one command: rusp check (cli/check.rb)
     when "integrations"
       list_integrations
     when "help"

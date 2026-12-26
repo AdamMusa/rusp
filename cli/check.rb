@@ -772,6 +772,7 @@ module RuspCLI
     end
     say "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
     steps.each { |s| say "  #{s[1].ljust(4)}  #{s[0].ljust(9)} #{s[2]}" }
+    check_app_notes if in_app
     unless probs.empty?
       say ""
       say "Problems:"
@@ -791,6 +792,27 @@ module RuspCLI
     say "#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}." +
         (fixable && done.empty? ? " `rusp check --fix` sets up what it can." : "") + " (--json for tools)"
     exit(1)
+  end
+
+  # The app's operational state, for information (none of it fails the
+  # check): the port, the credentials key, tests, .env, the admin panel,
+  # telemetry and the dashboard.
+  #: () -> void
+  def self.check_app_notes
+    say "app #{app_name}:"
+    port = (ENV["PORT"] || "3000").to_i
+    port_free?(port) ? check(true, "port #{port}", "free") : warn_line("port #{port}", "in use (set PORT for `rusp server`)")
+    if File.exist?("config/credentials.yml.enc")
+      key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
+      key ? check(true, "credentials key", "present") : warn_line("credentials key", "no config/master.key and no RUSP_MASTER_KEY")
+    end
+    gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
+    warn_line("config/master.key", "not in .gitignore -- never commit it") if File.exist?("config/master.key") && !gi.include?("master.key")
+    tests = test_files.size
+    tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
+    doctor_admin
+    doctor_telemetry
+    warn_line(".env", "present; loaded in development only") if File.exist?(".env")
   end
 
   #: (Array[String]) -> void

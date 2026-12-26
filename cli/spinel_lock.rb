@@ -285,20 +285,6 @@ module RuspCLI
     say "              built#{test_files.empty? ? "" : " and tested"} with Spinel #{full[0, 12]}. Commit rusp.lock."
   end
 
-  # `rusp doctor`'s lines for the lock.
-  #: () -> bool
-  def self.doctor_spinel_lock
-    want = lock_spinel(".")
-    have = spinel_revision
-    if want.empty?
-      warn_line("rusp.lock", "none yet: the next build writes it from the Spinel in use#{have.empty? ? "" : " (#{have})"}")
-      return true
-    end
-    ok = !have.empty? && spinel_matches?(have, want)
-    check(ok, "rusp.lock", ok ? "Spinel #{want[0, 12]}, the one in use" :
-                             "locked to Spinel #{want[0, 12]}, the one in use is #{have.empty? ? "missing" : have} (`rusp check --fix`, or `rusp spinel:update #{have}`)")
-    ok
-  end
 end
 
 module RuspCLI

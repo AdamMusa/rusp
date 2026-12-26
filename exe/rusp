@@ -535,7 +535,7 @@ module RuspLauncher
     end
     spinel_install(argv) if cmd == "spinel:install" && installed_release?
     return upgrade(argv) if %w[upgrade update].include?(cmd)
-    fix = cmd == "check" && argv.include?("--fix")
+    fix = %w[check doctor].include?(cmd) && argv.include?("--fix")
     if fix
       if cc.nil?
         say "rusp check --fix: no C compiler. Install one, then run `rusp check --fix` again:\n\n  #{cc_command}"

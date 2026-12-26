@@ -488,7 +488,7 @@ assets falls back to building, and the gem must stay under 100 KB.
 | `rusp upgrade [VERSION] [--dry-run]` (`rusp update`) | move the app to another Rusp version with its Spinel and command; back again is a rollback ([rusp upgrade](#rusp-upgrade)) |
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | build the locked Spinel; move the lock ([Pinning Spinel](#pinning-spinel)) |
-| `rusp doctor` | Spinel and its revision, the app's `rusp.lock` (the install steps when it is missing), `cc`, SQLite, the port, the app's key and tests, the admin panel's resources and access rule |
+| `rusp doctor` | the same as `rusp check` (with `--fix`, `--json`) |
 | `rusp console [ENV] [--sandbox]` | IRB with the app's models, on Fluxpinel, see below |
 
 ### Rollbacks
@@ -635,7 +635,10 @@ Problems:
 3 problems: `rusp build` stops on them. (--json for tools)
 ```
 
-Outside an app, `rusp check` checks the toolchain only.
+Outside an app, `rusp check` checks the toolchain only. In an app it also
+lists, for information, the port, the credentials key, the tests, the admin
+panel's resources and access rule, telemetry and the dashboard. `rusp
+doctor` is the same command.
 
 The checks, in this order; each runs even when an earlier one failed:
 
@@ -1102,8 +1105,8 @@ when that is REV), writes the lock, rebuilds the app and runs its tests
 with it if it has any; a failed build or test puts the old lock back.
 Then commit `rusp.lock`.
 
-**`rusp doctor`** shows the active Spinel, whether it is the verified
-revision, and in an app the locked revision and whether they match.
+**`rusp check`** (and `rusp doctor`, the same command) shows the active
+Spinel and whether it is the revision of the app's lock.
 
 **The gem's launcher** (`exe/rusp`) compiles the `rusp` command itself
 with the same Spinel: inside an app, the locked revision when installed;
