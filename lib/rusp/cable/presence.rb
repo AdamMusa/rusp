@@ -308,23 +308,25 @@ module Rusp
       transmit({ "type" => "presence_state", "state" => Presence.list(stream) })
     end
 
-    # The server calls rusp_setup, then subscribed, then rejected?; and
-    # rusp_perform for actions. Presence.track called meanwhile belongs
-    # to this subscription. Plain redefinitions of Rusp::Channel's methods
-    # (their bodies are cable.rb's, kept in step with it), not alias
-    # chains: an alias reads the order the files load in (see DB.sql_ran),
-    # and cable.rb's per-message path stays as it is.
-    #: (Rusp::CableConnection, Rusp::CableIdent) -> void
-    def rusp_setup(connection, ident)
-      @connection = connection
-      @ident = ident
-      $rusp_presence_channel = self
-    end
-
-    #: () -> bool
-    def rejected?
-      $rusp_presence_channel = nil
-      @rejected
+    # Presence.track called while `subscribed` runs, or an action, belongs
+    # to this subscription; its entries are untracked when the
+    # subscription ends. The cable calls rusp_subscription once per
+    # subscription step (Channel::SUB_SETUP, SUB_READY, SUB_END), never per
+    # message; an action is rusp_perform, cable.rb's wrapper around the
+    # channel's generated rusp_perform_action, redefined here so the
+    # per-message path of an app without presence stays as it is.
+    #: (Integer) -> void
+    def rusp_subscription(step)
+      if step == SUB_SETUP
+        $rusp_presence_channel = self
+      elsif step == SUB_READY
+        $rusp_presence_channel = nil
+      else
+        refs = @rusp_presence_refs
+        return if refs.nil? || refs.empty?
+        @rusp_presence_refs = nil
+        refs.each { |ref| Presence.untrack_ref(ref) }
+      end
     end
 
     #: (String, Hash[String, untyped]) -> void
@@ -335,20 +337,6 @@ module Rusp
       ensure
         $rusp_presence_channel = nil
       end
-    end
-
-    def stop_all_streams
-      l = connection.rusp_loop
-      s = @stream
-      l.cable_unsubscribe(s, self) if s
-      @stream = nil
-      more = @more_streams
-      more.each { |x| l.cable_unsubscribe(x, self) } if more
-      @more_streams = nil
-      refs = @rusp_presence_refs
-      return if refs.nil? || refs.empty?
-      @rusp_presence_refs = nil
-      refs.each { |ref| Presence.untrack_ref(ref) }
     end
   end
 end

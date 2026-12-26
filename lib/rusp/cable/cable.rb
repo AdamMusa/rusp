@@ -411,6 +411,19 @@ module Rusp
     def subscribed;   end
     def unsubscribed; end
 
+    # Once per subscription, at each step of its life (never per message):
+    # SUB_SETUP just before `subscribed`, SUB_READY right after it, SUB_END
+    # when the subscription ends (unsubscribed, rejected or its socket
+    # closed: EventLoop#cable_drop), after its streams stopped and before
+    # `unsubscribed`. Empty here; rusp/presence redefines it.
+    #: (Integer) -> void
+    def rusp_subscription(step)
+    end
+
+    SUB_SETUP = 0
+    SUB_READY = 1
+    SUB_END = 2
+
     # Its class gives its objects no state of their own: no instance
     # variable written by its code (`rusp build` generates `true` for such
     # an app channel class). One object then serves every subscription

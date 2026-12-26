@@ -3106,14 +3106,17 @@ module Rusp
         cable_keep_conn(fd) # (a channel object of its own may hold its connection)
       end
       ch.rusp_setup(conn, id)
+      ch.rusp_subscription(Channel::SUB_SETUP)
       begin
         ch.subscribed
       rescue => e
         Rusp.log_error(e, "#{name}#subscribed")
         ch.reject
       end
+      ch.rusp_subscription(Channel::SUB_READY)
       if ch.rejected?
         ch.stop_all_streams
+        ch.rusp_subscription(Channel::SUB_END)
         WsNative.rusp_ws_sub_del(ws, fd, cid)
         cable_obj_free(obj)
         ch.rusp_reset if shared
@@ -3175,6 +3178,7 @@ module Rusp
       if ch
         Telemetry.cable(4, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
         ch.stop_all_streams
+        ch.rusp_subscription(Channel::SUB_END)
         begin
           ch.unsubscribed
         rescue => e
