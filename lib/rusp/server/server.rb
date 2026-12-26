@@ -3998,51 +3998,26 @@ module Rusp
     # old generation to drain (SIGTERM: finish in-flight requests, exit).
     # Connections keep being accepted throughout. A binary that does not
     # boot (`--check`) is not exec'd; the old one keeps serving.
+    # (The check, the environment and the exec are C: SupervisionNative.)
     def reexec
       Rusp.reload_done
       bin = $0
       # Under `rusp server` the app is a script run by an interpreter
       # (RUSP_INTERPRETER): check and re-run "interpreter script" instead.
       interp = Native::INTERPRETED ? ENV["RUSP_INTERPRETER"].to_s : ""
-      return reexec_interpreted(interp, bin) unless interp.empty?
-      unless system(bin, "--check")
-        Rusp.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
+      what = interp.empty? ? "SIGHUP" : "reload"
+      if SupervisionNative.rusp_sv_reexec_check(interp, bin) != 1
+        Rusp.log(interp.empty? ? "SIGHUP: #{bin} --check failed; not reloading (still serving the running version)" :
+                                 "reload: the new code does not boot (see above); still serving the running version")
         return
       end
       pids = @children.keys.map(&:to_s).join(",")
-      ENV["RUSP_LISTEN_FD"] = @lfd.to_s
-      ENV["RUSP_OLD_PIDS"] = pids
       Rusp.jobs_before_exec(@jobs_started)
-      Rusp.log("SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run")
+      Rusp.log(interp.empty? ? "SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run" :
+                               "reload: running the new code; the current processes (#{pids}) drain once the new ones run")
       $stderr.flush
-      begin
-        exec([bin, bin], *ARGV)
-      rescue SystemCallError => e
-        ENV.delete("RUSP_LISTEN_FD")
-        ENV.delete("RUSP_OLD_PIDS")
-        Rusp.log("SIGHUP: exec failed (#{e.message}); still serving")
-      end
-    end
-
-    # reexec for an interpreted app: `interp script --check`, then exec it.
-    def reexec_interpreted(interp, script)
-      unless system(interp, script, "--check")
-        Rusp.log("reload: the new code does not boot (see above); still serving the running version")
-        return
-      end
-      pids = @children.keys.map(&:to_s).join(",")
-      ENV["RUSP_LISTEN_FD"] = @lfd.to_s
-      ENV["RUSP_OLD_PIDS"] = pids
-      Rusp.jobs_before_exec(@jobs_started)
-      Rusp.log("reload: running the new code; the current processes (#{pids}) drain once the new ones run")
-      $stderr.flush
-      begin
-        exec([interp, interp], script, *ARGV)
-      rescue SystemCallError => e
-        ENV.delete("RUSP_LISTEN_FD")
-        ENV.delete("RUSP_OLD_PIDS")
-        Rusp.log("reload: exec failed (#{e.message}); still serving")
-      end
+      e = SupervisionNative.rusp_sv_reexec(interp, bin, @lfd, pids, ARGV.join("\x1f"))
+      Rusp.log("#{what}: exec failed (#{SupervisionNative.rusp_sv_strerror(e)}); still serving")
     end
 
     # After a reload: the processes the previous program started are our
