@@ -620,14 +620,9 @@ module RuspCLI
         i += 1
         next
       end
-      j = i
-      depth = config_depth(line)
-      stmt = +line
-      while depth > 0 && j + 1 < lines.size
-        j += 1
-        stmt << lines[j].to_s
-        depth += config_depth(lines[j].to_s)
-      end
+      j = config_statement_end(lines, i)
+      stmt = +""
+      (i..j).each { |k| stmt << lines[k].to_s }
       if CONFIG_SETTINGS.include?(key)
         out << config_durations(stmt)
       else
@@ -1244,6 +1239,11 @@ module RuspCLI
   # A suggested fix for a problem of the build.
   #: (String) -> String
   def self.convert_fix_for(msg)
+    return "keep the String (compare Strings, key the Hash by Strings): a Symbol made at run time switches the whole program to dynamic dispatch" if msg.include?("to_sym on a runtime String")
+    return "define the methods in the object's class (or a module it includes)" if msg.include?("class << on an object")
+    return "a method name chosen at run time: call the methods by name (a `case` over the names)" if msg.match?(/\b(send|define_method|method_missing|instance_variable_get|const_get|constantize)\b.*runtime metaprogramming/)
+    hint = msg[/\((write [^()]*|use [^()]*)\)\s*\z/, 1].to_s
+    return hint unless hint.empty?
     return "the constant comes from a gem or a part of the old framework Rusp does not have: replace the call, or remove it" if msg.match?(/uninitialized constant|undefined constant|unknown constant/i)
     return "a method Rusp does not define: replace the call with Rusp's (see the guides in docs/), or define it in the app" if msg.match?(/undefined method|no method|unknown method/i)
     return "code evaluated at run time: write the literal form (a `case` over names, a block)" if msg.match?(/\beval\b|instance_eval|class_eval/)
