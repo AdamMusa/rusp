@@ -8,7 +8,7 @@ Rusp is a Ruby full-stack framework with the conventions of Rails. [Spinel](http
 
 ### Install
 
-You need macOS or Linux, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu.
+You need macOS, Linux or Windows with WSL2, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu (WSL2's included).
 
 ```sh
 gem install rusp --pre   # an alpha: --pre installs prereleases
@@ -30,7 +30,7 @@ Prebuilt toolchains (the Spinel compiler with its Fluxpinel interpreter, the `ru
 - Linux x86_64
 - Linux arm64
 
-On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. Windows is not supported; WSL2 is untested.
+On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. On Windows, Rusp runs under WSL2 with the Linux x86_64 toolchain, which CI checks there (`gem install`, `rusp check --fix`, `rusp new`, a scaffold, `rusp server`, `rusp build` and the built app serving); see `docs/installation.md#windows`. Windows itself, without WSL2, is not supported yet.
 
 ### What's in the gem
 

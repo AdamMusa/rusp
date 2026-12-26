@@ -73,7 +73,10 @@ if [ "${INSTALL_TEST_DEV:-}" = "1" ]; then
   i=0
   until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; do
     i=$((i + 1))
-    if [ "$i" -gt 600 ]; then cat "$WORK/dev.log"; echo "FAIL: rusp server did not answer"; exit 1; fi
+    if [ "$i" -gt 300 ]; then
+      curl -sS -o /dev/null -w 'GET /posts: %{http_code}\n' "http://127.0.0.1:$DEV_PORT/posts" || true
+      tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not answer"; exit 1
+    fi
     sleep 1
   done
   elapsed "GET /posts from rusp server" "$START"
@@ -82,7 +85,7 @@ if [ "${INSTALL_TEST_DEV:-}" = "1" ]; then
   i=0
   until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-while-serving; do
     i=$((i + 1))
-    if [ "$i" -gt 300 ]; then cat "$WORK/dev.log"; echo "FAIL: rusp server did not serve the edited view"; exit 1; fi
+    if [ "$i" -gt 120 ]; then tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not serve the edited view"; exit 1; fi
     sleep 1
   done
   elapsed "the edited view served" "$START"
