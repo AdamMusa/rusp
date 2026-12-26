@@ -45,6 +45,7 @@ $rusp_stopping = false
 # App::PARKED) instead of waiting longer; -1: no parking, the write waits
 # up to the busy timeout as before (Rusp::DB.parkable?).
 $rusp_park_wait_ms = -1
+$rusp_qc_on = false # the database layer's query cache is on (a controller action runs)
 # The writers' queue ticket of the request the event loop dispatches, kept
 # by the loop across its attempts (Rusp::DB.park_turn); -1: none.
 $rusp_park_ticket = -1

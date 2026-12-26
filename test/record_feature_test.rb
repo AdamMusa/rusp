@@ -122,6 +122,37 @@ class RecordFeatureTest < Minitest::Test
     assert r["author_comments_deleted"]
   end
 
+  # ---- the query cache, inverse_of ------------------------------------------------
+
+  def test_query_cache_within_an_action
+    r = check("query_cache")
+    assert_equal 1, r["repeat_queries"], "repeated identical reads come from the cache (one where query, then hits)"
+    refute r["same_object"], "each find gets its own record"
+    assert r["copy_isolated"], "changing one record does not change what the cache gives next"
+    assert r["after_write_name"], "a write empties the cache"
+    assert_operator r["after_write_queries"], :>=, 2
+  end
+
+  def test_query_cache_does_not_cross_requests
+    check("qc_leak_read")
+    w = check("qc_leak_write")
+    assert_equal w["biography"], check("qc_leak_read")["biography"]
+    w2 = check("qc_leak_write")
+    assert_equal w2["biography"], check("qc_leak_read")["biography"]
+  end
+
+  def test_inverse_of_inferred_and_targets_kept
+    r = check("inverse")
+    assert r["created_back"], "a.books.create! knows its author"
+    assert_equal 0, r["created_queries"]
+    assert_equal [true], r["loaded_back"], "a.books' records know their author"
+    assert_equal 0, r["loaded_queries"]
+    assert r["kept"], "a belongs_to target assigned before save stays loaded"
+    assert_equal 0, r["kept_queries"]
+    assert_equal 0, r["new_size"]
+    assert_equal 0, r["new_queries"], "a new record's has_many reads nothing"
+  end
+
   # ---- eager loading -------------------------------------------------------------
 
   def test_includes_avoids_n_plus_one

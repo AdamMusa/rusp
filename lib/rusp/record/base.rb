@@ -170,6 +170,7 @@ module Rusp
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
       DB.route(sql, binds) if $rusp_multi_db
+      DB.qc_write(sql) if $rusp_qc_on # (raw SQL may write)
       @@queries += 1
       return DB.remote_execute(sql, binds) if DB.kind > 0
       DB.end_read if @@read_txn # (it may write)
@@ -192,6 +193,8 @@ module Rusp
 
     def self.request_begin(get)
       DB.end_read if @@read_txn
+      DB.qc_clear # (also what an action that raised left behind)
+      $rusp_qc_on = $rusp_qc_default
       @@in_request = get && DB.kind == 0
       @@req_active = true
       @@wrote = false
@@ -207,9 +210,73 @@ module Rusp
 
     def self.request_done
       DB.end_read if @@read_txn
+      DB.qc_clear if $rusp_qc_on
+      $rusp_qc_on = false
       @@in_request = false
       @@req_active = false
       nil
+    end
+
+    # ---- the query cache of a controller action -------------------------
+    # While an action runs, a model query (load_rows_with: find, find_by,
+    # where(...).to_a, associations) that is the same SQL with the same
+    # binds as an earlier one of the same request is answered from that
+    # earlier result: fresh records copied from the rows read then, so
+    # changing one never changes another. Any write -- execute, write, a
+    # transaction, a query that is not a SELECT -- empties it, and it is
+    # emptied and off again when the action ends (App#dispatch turns it off
+    # when the action raised, and the next action empties it before use):
+    # nothing crosses requests.
+    # Outside actions it is off (one global test per query). Writes by
+    # other processes during the action are not seen.
+    # RUSP_QUERY_CACHE=0 turns it off.
+    QC = {} #: Hash[String, Array[Rusp::Record]]
+    QC_MAX = 256 # entries per action, then it starts over
+    $rusp_qc_default = ENV["RUSP_QUERY_CACHE"] != "0"
+
+    #: (String, Array[untyped]) -> String
+    def self.qc_key(sql, binds)
+      k = String.new(capacity: sql.bytesize + 16) # (a new String: never the caller's SQL)
+      k << sql
+      binds.each do |b|
+        k << "\0"
+        if b.nil?
+          k << "n"
+        elsif b.is_a?(Integer)
+          k << "i" << b.to_s
+        elsif b.is_a?(String)
+          k << "s" << b
+        else
+          k << "o" << b.class.to_s << ":" << b.to_s
+        end
+      end
+      k
+    end
+
+    #: (String) -> Array[Rusp::Record]?
+    def self.qc_get(key)
+      QC[key]
+    end
+
+    #: (String, Array[Rusp::Record]) -> void
+    def self.qc_put(key, rows)
+      QC.clear if QC.size >= QC_MAX
+      QC[key] = rows
+      nil
+    end
+
+    def self.qc_clear
+      QC.clear unless QC.empty?
+      nil
+    end
+
+    # A statement that may write (not SELECT / WITH): the cache goes.
+    #: (String) -> void
+    def self.qc_write(sql)
+      return unless $rusp_qc_on
+      c = sql.getbyte(0).to_i
+      c = sql.lstrip.getbyte(0).to_i if c == 32 || c == 10 || c == 9 || c == 40
+      DB.qc_clear unless c == 83 || c == 115 || c == 87 || c == 119 # S s W w
     end
 
     # ---- parking a write that waits for SQLite's lock -----------------
@@ -303,6 +370,7 @@ module Rusp
     # the caller to step and read; the statement is reset afterwards.
     def self.query(sql, binds)
       DB.route(sql, binds) if $rusp_multi_db
+      DB.qc_write(sql) if $rusp_qc_on
       @@queries += 1
       t0 = $rusp_sql_watched ? Time.now.to_f : 0.0
       synchronize do
@@ -361,6 +429,7 @@ module Rusp
     # stepped once off the cached statement, no row list; elsewhere as
     # execute.
     def self.write(sql, binds)
+      DB.qc_clear if $rusp_qc_on
       if DB.kind > 0
         DB.execute(sql, binds)
         return nil
@@ -392,9 +461,45 @@ module Rusp
       nil
     end
 
+    # A write whose rows are read (INSERT ... RETURNING): as `write`, the
+    # statement yielded to the block, which steps it.
+    def self.write_rows(sql, binds)
+      DB.qc_clear if $rusp_qc_on
+      if DB.kind > 0
+        DB.query(sql, binds) { |st| yield st }
+        return nil
+      end
+      DB.end_read if @@read_txn
+      inr = @@in_request
+      @@in_request = false # (no read snapshot for the write itself)
+      w = DB.park_wait
+      if w != -1
+        c = conn
+        c.busy_wait_ms(w < 0 ? 0 : w)
+        begin
+          DB.query(sql, binds) { |st| yield st }
+        rescue BusyError => e
+          raise e if w < 0 # (the loop's last attempt: the busy timeout has passed)
+          raise WriteBusy.new("the database is locked: park this request")
+        ensure
+          c.busy_wait_ms(-1)
+          @@in_request = inr
+        end
+      else
+        begin
+          DB.query(sql, binds) { |st| yield st }
+        ensure
+          @@in_request = inr
+        end
+      end
+      @@wrote = true
+      nil
+    end
+
     # The first column of the first row, or nil.
     def self.value(sql, binds = [])
       DB.route(sql, binds) if $rusp_multi_db
+      DB.qc_write(sql) if $rusp_qc_on
       @@queries += 1
       t0 = $rusp_sql_watched ? Time.now.to_f : 0.0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
@@ -465,6 +570,7 @@ module Rusp
     # differ: a nested call joins the outer transaction
     # unless requires_new: true.)
     def self.transaction(&block)
+      DB.qc_clear if $rusp_qc_on
       synchronize do
         slot = DB.slot_index # (several databases: statements in the block may route elsewhere)
         c = DB.kind > 0 ? nil : conn
@@ -936,6 +1042,9 @@ module Rusp
       @qcols.clear
       @ins_names = nil
       @ins_sql = ""
+      @insr_names = nil
+      @insr_sql = ""
+      @db_computed = false
       @upd_names = nil
       @upd_sql = ""
       @del_sql = ""
@@ -957,9 +1066,11 @@ module Rusp
           @bool_at[s] = true
         end
         d = TableInfo.parse_default(r["dflt_value"])
+        @db_computed = true if d.nil? && !r["dflt_value"].nil? # (CURRENT_TIMESTAMP, an expression)
         d = Record.truthy?(d) if t == "BOOLEAN" && !d.nil?
         @defaults[s] = d
       end
+      @db_computed = true unless @generated.empty?
       @lock = @index.key?("lock_version") && present?("lock_version")
       @created_at = present?("created_at")
       @updated_at = present?("updated_at")
@@ -1028,6 +1139,24 @@ module Rusp
       @ins_names = names
       @ins_sql = sql
       sql
+    end
+
+    # The same INSERT, the row it made returned (RETURNING *; no columns:
+    # DEFAULT VALUES).
+    #: (String, Array[String]) -> String
+    def insert_returning_sql(qtable, names)
+      l = @insr_names
+      return @insr_sql if !l.nil? && l == names
+      sql = names.empty? ? "INSERT INTO " + qtable + " DEFAULT VALUES RETURNING *" : insert_sql(qtable, names) + " RETURNING *"
+      @insr_names = names
+      @insr_sql = sql
+      sql
+    end
+
+    # Does the database fill in values the record cannot know (a generated
+    # column, a default that is an expression)?
+    def db_computed?
+      @db_computed
     end
 
     # "UPDATE ... SET a = ?, b = ?" for these columns (the last one kept).
@@ -1743,6 +1872,24 @@ module Rusp
       load_rows_with(table_info, sql, binds)
     end
 
+    # The rows an INSERT ... RETURNING made, as records (DB.write_rows).
+    #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
+    def self.load_rows_written(info0, sql, binds)
+      info = Record.table_info_cast(info0)
+      out = Record.record_list
+      DB.write_rows(sql, binds) do |st|
+        map = info.load_map(st)
+        mask = 0
+        map.each { |s| mask |= info.bit(s) if s >= 0 }
+        while st.step
+          rec = rusp_blank(info)
+          rec.rusp_fill(st, map, 0, mask, info)
+          out << rec
+        end
+      end
+      out
+    end
+
     #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
     def self.load_rows_with(info0, sql, binds)
       # (Spinel copies this method into each model -- it calls the model's
@@ -1751,10 +1898,26 @@ module Rusp
       info = Record.table_info_cast(info0)
       out = Record.record_list
       sti = info.type_slot >= 0
+      qkey = ""
+      if $rusp_qc_on && !sti
+        qkey = DB.qc_key(sql, binds)
+        hit = DB.qc_get(qkey)
+        unless hit.nil?
+          hit.each do |p|
+            rec = rusp_blank(info)
+            rec.rusp_copy_loaded(p)
+            out << rec
+          end
+          return out
+        end
+      end
       DB.query(sql, binds) do |st|
         map = info.load_map(st)
         mask = 0
         map.each { |s| mask |= info.bit(s) if s >= 0 }
+        # (columns that are not the model's -- a preload's owner key, a
+        # computed column -- are kept outside the slots: not cached)
+        qkey = "" if !qkey.empty? && map.any? { |s| s < 0 }
         if sti
           # single-table inheritance: each row as the class its type names
           me = name.to_s
@@ -1784,6 +1947,16 @@ module Rusp
             out << rec
           end
         end
+      end
+      unless qkey.empty?
+        # what was read, kept apart from the records handed out
+        keep = Record.record_list
+        out.each do |r|
+          c = rusp_blank(info)
+          c.rusp_copy_loaded(r)
+          keep << c
+        end
+        DB.qc_put(qkey, keep)
       end
       out
     end
@@ -3354,13 +3527,30 @@ module Rusp
       gen = info.generated
       names = info.columns.select { |c| c != "id" && attribute_changed?(c) && !gen.include?(c) }
       names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
-      if names.empty?
-        DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
+      # One statement: the row comes back from the INSERT (RETURNING *) with
+      # what the database filled in -- the id, defaults, generated columns.
+      # MySQL has no RETURNING: the id is last_insert_id, and the row is read
+      # back only when the database computes values the record lacks.
+      found = Record.record_list
+      if DB.kind != 2
+        found = self.class.load_rows_written(info, info.insert_returning_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
       else
-        DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
+        if names.empty?
+          DB.execute("INSERT INTO " + self.class.quoted_table + " DEFAULT VALUES")
+        else
+          DB.write(info.insert_sql(self.class.quoted_table, names), names.map { |c| db_value(c) })
+        end
+        new_id = DB.last_insert_row_id
+        if info.db_computed?
+          found = self.class.load_rows(info.find_sql, [new_id])
+        else
+          unless attribute_changed?("id")
+            slot_set(info.id_slot, new_id)
+            @mask |= info.bit(info.id_slot)
+            changed_list << "id"
+          end
+        end
       end
-      new_id = DB.last_insert_row_id
-      found = self.class.load_rows(info.find_sql, [new_id])
       unless found.empty?
         # Keep the change list (for previous_changes) across the reload.
         copy_slots_from(found[0])

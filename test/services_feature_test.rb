@@ -873,7 +873,14 @@ class ServicesTest < Minitest::Test
     MAIL
     assert_equal "401", relay(raw, password: "wrong").code
     assert_equal "204", relay(raw).code
-    st = wait_for("the mailbox to run") { j = json("Get", "/api/demo/inbound"); j["runs"].any? { |r| r.include?(tag) } ? j : nil }
+    # (the action reads the emails, then the runs: a run recorded in between
+    # shows with its email still pending -- wait for both)
+    st = wait_for("the mailbox to run") do
+      j = json("Get", "/api/demo/inbound")
+      r = j["runs"].find { |x| x.include?(tag) }
+      e = r && j["emails"].find { |x| r.start_with?("mail:#{x["id"]}:") }
+      e && !%w[pending processing].include?(e["status"]) ? j : nil
+    end
     run = st["runs"].find { |r| r.include?(tag) }
     assert_match(/\Amail:\d+:Café order #{tag}\|ann@example\.com\|Hello café team\|receipt\.pdf\(application\/pdf,9\)\z/, run)
     email = st["emails"].find { |e| run.start_with?("mail:#{e["id"]}:") }

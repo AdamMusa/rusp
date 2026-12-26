@@ -528,6 +528,15 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["readonly!"]
     assert_equal "Rusp::ReadonlyAttributeError", r["attr_readonly"]
     assert_equal 6, r["generated_column"], "t.virtual ... stored: true"
+    assert_equal 6, r["created_total"], "create returns the generated column (INSERT ... RETURNING)"
+    assert_equal [0, 1, 0], r["created_defaults"], "create returns the defaults"
+    assert r["created_id"]
+    assert r["created_stamps"], "create's timestamps are what the row holds"
+    # one statement (INSERT ... RETURNING); MySQL, which has no RETURNING,
+    # reads the row back only for a table whose database computes values
+    # (products has a generated column)
+    assert_equal r["db_kind"] == 2 ? 2 : 1, r["create_queries"], "create of a row with a generated column"
+    assert_equal 1, r["plain_create_queries"], "create is one statement"
   end
 
   def test_schema_features
