@@ -299,11 +299,19 @@ module Rusp
   def self.open_listener(cfg)
     lfd = Native.rusp_listen(cfg.host, cfg.port, cfg.backlog)
     if lfd < 0
-      log("cannot listen on #{cfg.host}:#{cfg.port} (#{lfd == -3 ? "address in use or not permitted" : "error #{lfd}"})")
+      log("cannot listen on #{cfg.host}:#{cfg.port} (#{Rusp.listen_error(lfd)})")
       return lfd
     end
     extra_listeners(cfg, false) # RUSP_PORTS (server.rb)
     lfd
+  end
+
+  # Why Native.rusp_listen refused (its negative answer).
+  #: (Integer) -> String
+  def self.listen_error(code)
+    return "another server is already listening there" if code == -5
+    return "address in use or not permitted" if code == -3
+    "error #{code}"
   end
 
   def self.boot_database_in_child(migrate)
