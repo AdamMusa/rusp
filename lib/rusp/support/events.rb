@@ -26,12 +26,19 @@ module Rusp
   # One published event: its name, payload and (for instrumented blocks)
   # duration.
   class Event
+    # (The payload holds any values -- durations, exception pairs, ids --
+    # whatever one producer passes: a producer that passes only Strings
+    # must not narrow it for the others.)
+    # @rbs @payload: Hash[String, untyped]
     attr_reader :name, :payload
     attr_accessor :duration_ms
 
+    #: (String, Hash[String, untyped]) -> void
     def initialize(name, payload)
       @name = name
-      @payload = payload
+      h = {} #: Hash[String, untyped]
+      payload.each { |k, v| h[k] = v }
+      @payload = h
       @duration_ms = 0.0
     end
 
@@ -166,8 +173,9 @@ module Rusp
     EVENTS.subscribe(pattern, &block)
   end
 
+  #: (untyped, Hash[Symbol, untyped]) -> Hash[String, untyped]
   def self.event_payload(payload, kw)
-    h = {}
+    h = {} #: Hash[String, untyped]
     if payload.is_a?(Hash)
       payload.each { |k, v| h[k.to_s] = v }
     elsif !payload.nil?
