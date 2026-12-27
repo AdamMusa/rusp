@@ -18,6 +18,15 @@
 # An archive is unpacked into a scratch directory beside its destination,
 # refusing any entry or link that would land outside it, then renamed into
 # place: an interrupted install leaves nothing half written.
+#
+# Each download shows its progress (Progress): on a terminal one line,
+# redrawn, with the size, a bar, the percentage and the speed; elsewhere a
+# line when it starts. RUSP_DOWNLOAD_RATE (bytes a second) caps the speed.
+# A dropped connection, a timeout, a failed TLS handshake or a 5xx answer
+# is tried again (3 attempts, 1 s then 2 s apart), resuming from the bytes
+# received when the server takes a Range request. A mirror on this machine
+# (http://127.0.0.1, localhost) may be plain HTTP: the checksum is what
+# vouches for a file.
 require "digest"
 require "fileutils"
 require "json"
@@ -117,38 +126,178 @@ module RuspInstaller
     asset["url"].to_s
   end
 
+  # "12.3 MB", "640 KB".
+  def self.size_text(bytes)
+    bytes >= 1_048_576 ? "#{(bytes / 1_048_576.0).round(1)} MB" : "#{(bytes / 1024.0).round} KB"
+  end
+
+  def self.utf8?
+    loc = [ENV["LC_ALL"], ENV["LC_CTYPE"], ENV["LANG"]].map(&:to_s).find { |l| !l.empty? }.to_s.downcase
+    loc.include?("utf-8") || loc.include?("utf8")
+  end
+
+  # One download's progress. On a terminal: a line redrawn at most ten
+  # times a second, "  name  12.3 MB  [#####-----]  48%  3.1 MB/s"; else
+  # one line when it starts. finish answers the seconds it took.
+  class Progress
+    attr_reader :bytes
+
+    def initialize(label, total, io = $stdout)
+      @label = label
+      @total = total.to_i
+      @io = io
+      @tty = io.tty?
+      @t0 = now
+      @drawn = 0.0
+      @bytes = 0
+      @rate = ENV["RUSP_DOWNLOAD_RATE"].to_i
+      @io.puts "  downloading #{label} (#{RuspInstaller.size_text(@total)})" unless @tty
+      @io.flush
+    end
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def add(n)
+      @bytes += n
+      sleep(@bytes.to_f / @rate - (now - @t0)) if @rate > 0 && @bytes.to_f / @rate > now - @t0
+      return unless @tty
+      t = now
+      return if t - @drawn < 0.1 && @bytes < @total
+      @drawn = t
+      draw(t)
+    end
+
+    def draw(t)
+      frac = @total > 0 ? [@bytes.to_f / @total, 1.0].min : 0.0
+      full, empty = RuspInstaller.utf8? ? ["█", "░"] : ["#", "-"]
+      n = (frac * 24).round
+      speed = @bytes / [t - @t0, 0.001].max
+      @io.print "\r\e[2K  #{@label}  #{RuspInstaller.size_text(@total)}  [#{full * n}#{empty * (24 - n)}] #{(frac * 100).round.to_s.rjust(3)}%  #{RuspInstaller.size_text(speed.round)}/s"
+      @io.flush
+    end
+
+    # A message under (or instead of) the bar: "retrying (2/3)...".
+    def note(text)
+      @io.print "\r\e[2K" if @tty
+      @io.puts "  #{@label}: #{text}"
+      @io.flush
+    end
+
+    # Starting again from byte `at` (0: from the start).
+    def restart(at)
+      @bytes = at
+    end
+
+    # The line cleared (on a terminal); the seconds the download took.
+    def finish
+      if @tty
+        @io.print "\r\e[2K"
+        @io.flush
+      end
+      now - @t0
+    end
+  end
+
+  # [bytes, seconds] of the last download (for the line saying it is done).
+  @last_fetch = [0, 0.0]
+  class << self
+    attr_accessor :last_fetch
+  end
+
   # Fetches an asset into dir and checks it against the gem's record.
   # Answers the file; raises Error saying what is wrong.
-  def self.fetch(asset, from, dir, version)
+  def self.fetch(asset, from, dir, version, label = nil)
     src = source(asset, from, version)
     out = File.join(dir, asset["name"])
+    bar = Progress.new(label || asset["name"], asset["size"].to_i)
     case src
-    when %r{\Ahttps://}
-      download(URI(src), out, 0)
+    when %r{\Ahttps://}, %r{\Ahttp://(127\.0\.0\.1|localhost|\[::1\])[:/]}
+      download_retrying(URI(src), out, bar)
     when %r{\Afile://}
-      FileUtils.cp(URI(src).path, out)
+      copy(URI(src).path, out, bar)
     when %r{\A/}
       raise Error, "#{src}: no such file" unless File.file?(src)
-      FileUtils.cp(src, out)
+      copy(src, out, bar)
     else
       raise Error, "refusing #{src}: only https:// (or file:// and --from DIR) is used"
     end
+    self.last_fetch = [bar.bytes, bar.finish]
     verify(asset, out)
     out
   rescue URI::InvalidURIError, SystemCallError, IOError, SocketError, Timeout::Error, Net::HTTPExceptions, Net::OpenTimeout, Net::ReadTimeout, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : IOError) => e
+    bar&.finish
     raise Error, "#{asset["name"]}: #{e.message}"
+  rescue Error
+    bar&.finish
+    raise
   end
 
-  def self.download(uri, out, hops)
+  # A local file (file://, --from), in chunks through the progress line.
+  def self.copy(src, out, bar)
+    File.open(src, "rb") do |i|
+      File.open(out, "wb") do |o|
+        while (chunk = i.read(65_536))
+          o.write(chunk)
+          bar.add(chunk.bytesize)
+        end
+      end
+    end
+  end
+
+  ATTEMPTS = 3
+
+  # An error worth another attempt (the network, not the file).
+  class Transient < StandardError; end
+
+  TRANSIENT = [Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::EPIPE,
+               Errno::EHOSTUNREACH, Errno::ENETUNREACH, EOFError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,
+               SocketError, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : EOFError)].freeze
+
+  # download, up to ATTEMPTS times, each one resuming where the last stopped.
+  def self.download_retrying(uri, out, bar)
+    File.binwrite(out, "")
+    attempt = 1
+    begin
+      download(uri, out, 0, bar)
+    rescue Transient, *TRANSIENT => e
+      raise Error, "#{uri}: #{e.message} (#{attempt} attempts)" if attempt >= ATTEMPTS
+      attempt += 1
+      bar.note("#{e.message}; retrying (#{attempt}/#{ATTEMPTS})...")
+      sleep(attempt - 1)
+      retry
+    end
+  end
+
+  def self.download(uri, out, hops, bar)
     raise Error, "#{uri}: too many redirects" if hops > 5
-    raise Error, "refusing #{uri}: not https" unless uri.scheme == "https"
-    Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 120) do |http|
-      http.request(Net::HTTP::Get.new(uri)) do |res|
+    local = uri.scheme == "http" && %w[127.0.0.1 localhost ::1 [::1]].include?(uri.host)
+    raise Error, "refusing #{uri}: not https" unless uri.scheme == "https" || local
+    have = File.size(out)
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 30
+    http.read_timeout = 120
+    http.max_retries = 0 # (each attempt is counted and shown: download_retrying)
+    http.start do
+      req = Net::HTTP::Get.new(uri)
+      req["Range"] = "bytes=#{have}-" if have > 0
+      http.request(req) do |res|
         case res
         when Net::HTTPRedirection
-          return download(URI.join(uri.to_s, res["location"]), out, hops + 1)
+          return download(URI.join(uri.to_s, res["location"]), out, hops + 1, bar)
         when Net::HTTPSuccess
-          File.open(out, "wb") { |f| res.read_body { |chunk| f.write(chunk) } }
+          resumed = res.code == "206"
+          bar.restart(resumed ? have : 0)
+          File.open(out, resumed ? "ab" : "wb") do |f|
+            res.read_body do |chunk|
+              f.write(chunk)
+              bar.add(chunk.bytesize)
+            end
+          end
+        when Net::HTTPServerError, Net::HTTPTooManyRequests
+          raise Transient, "HTTP #{res.code}"
         else
           raise Error, "#{uri}: HTTP #{res.code}"
         end
@@ -229,14 +378,17 @@ module RuspInstaller
 
   # Fetches, checks and installs one asset into dest; answers dest, or nil
   # with the reason in `notes` when it cannot (the caller falls back).
-  def self.get(asset, from, dest, notes, version)
+  def self.get(asset, from, dest, notes, version, label = nil)
     return dest if File.exist?(dest)
     Dir.mktmpdir("rusp-fetch") do |dir|
-      file = fetch(asset, from, dir, version)
+      file = fetch(asset, from, dir, version, label)
       install(file, dest)
     end
   rescue Error => e
     notes << e.message
+    nil
+  rescue SystemCallError, IOError => e # (a full disk while unpacking: install left nothing behind)
+    notes << "#{asset["name"]}: #{e.message}"
     nil
   end
 end

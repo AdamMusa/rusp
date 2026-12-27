@@ -114,9 +114,21 @@ module Rusp
     end
 
     def to_s
+      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target_text}"
+    end
+
+    # controller#action (or the redirect), with any request constraints.
+    #: () -> String
+    def target_text
       target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
       cons = @req_constrained ? "  {" + @req_constraints.map(&:describe).join(", ") + "}" : ""
-      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target}#{cons}"
+      target + cons
+    end
+
+    # One row of `routes`: [prefix (the route's name), verb, pattern, target].
+    #: () -> Array[String]
+    def table_row
+      [@name.to_s, @verb, @pattern, target_text]
     end
 
     # Do the request constraints hold?
@@ -160,6 +172,194 @@ module Rusp
       @target = target
       @status = status
     end
+  end
+
+  # The route trie's matcher, in C: Router builds a copy of its RouteNode
+  # trie here (once, at the first request with a dynamic path) and asks it
+  # for the leaf a path reaches, in the order Router#walk tries them
+  # (static children, then the :param, then the *glob). It answers where
+  # the dynamic segments are, not Strings: Request#rusp_path_param slices
+  # one when the app reads it. A leaf whose route has segment constraints
+  # (`id: /\d+/`) is left to Router#walk, which can call the regexps.
+  module RouteNative
+    ffi_source <<~'C'
+      #include <stdint.h>
+      #include <stdlib.h>
+      #include <string.h>
+
+      #define RT_FALLBACK (-2)
+      #define RT_MAX_SEGS 64
+      #define RT_MAX_DEPTH 256
+
+      typedef struct { int32_t cstart, ccount, param; uint16_t leaf, leaf_ruby, glob, glob_ruby; } rt_node;
+      typedef struct { int64_t off; int32_t len, child; } rt_kid;
+      typedef struct {
+        rt_node *nodes; int32_t nn, ncap;
+        rt_kid *kids; int32_t nk, kcap;
+        char *names; int64_t nl, nlcap;
+      } rt_trie;
+
+      /* Tries by handle (index + 1). Built at boot, before the event loops
+         start, and only read after that. */
+      static rt_trie **rt_tries;
+      static long rt_ntries;
+
+      /* The last match's dynamic segments, left to right: offset bits 0-23,
+         length 24-47, bit 48 a *glob (the rest of the path). Per thread. */
+      static _Thread_local int64_t rt_seg[RT_MAX_SEGS];
+      static _Thread_local long rt_nseg;
+
+      static rt_trie *rt_get(long h) {
+        return h >= 1 && h <= rt_ntries ? rt_tries[h - 1] : NULL;
+      }
+
+      long rusp_rt_new(void) {
+        rt_trie *t = (rt_trie *)calloc(1, sizeof *t);
+        if (!t) return 0;
+        rt_trie **p = (rt_trie **)realloc(rt_tries, (size_t)(rt_ntries + 1) * sizeof *p);
+        if (!p) { free(t); return 0; }
+        rt_tries = p;
+        rt_tries[rt_ntries++] = t;
+        return rt_ntries;
+      }
+
+      long rusp_rt_free(long h) {
+        rt_trie *t = rt_get(h);
+        if (!t) return 0;
+        free(t->nodes); free(t->kids); free(t->names); free(t);
+        rt_tries[h - 1] = NULL;
+        return 1;
+      }
+
+      /* Node `id` (ids are given in order, from 0): its :param child (-1
+         none), the verbs that end at it (leaf), those of them whose route
+         has segment constraints (leaf_ruby), and the same for its *glob.
+         Verb bits: GET 1, POST 2, PUT 4, PATCH 8, DELETE 16, HEAD 32,
+         OPTIONS 64. Answers 0, or -1. */
+      long rusp_rt_node(long h, long id, long param, long leaf, long leaf_ruby, long glob, long glob_ruby) {
+        rt_trie *t = rt_get(h);
+        if (!t || id != t->nn || id >= 0x7FFFFFFF) return -1;
+        if (t->nn == t->ncap) {
+          int32_t c = t->ncap ? t->ncap * 2 : 16;
+          rt_node *p = (rt_node *)realloc(t->nodes, (size_t)c * sizeof *p);
+          if (!p) return -1;
+          t->nodes = p; t->ncap = c;
+        }
+        rt_node *n = &t->nodes[t->nn++];
+        n->cstart = t->nk; n->ccount = 0; n->param = (int32_t)param;
+        n->leaf = (uint16_t)leaf; n->leaf_ruby = (uint16_t)leaf_ruby;
+        n->glob = (uint16_t)glob; n->glob_ruby = (uint16_t)glob_ruby;
+        return 0;
+      }
+
+      /* A static child of the last node added, in Router's order. */
+      long rusp_rt_child(long h, const char *name, long nlen, long child) {
+        rt_trie *t = rt_get(h);
+        if (!t || t->nn == 0 || nlen < 0 || nlen > 0xFFFFFF) return -1;
+        if (t->nk == t->kcap) {
+          int32_t c = t->kcap ? t->kcap * 2 : 16;
+          rt_kid *p = (rt_kid *)realloc(t->kids, (size_t)c * sizeof *p);
+          if (!p) return -1;
+          t->kids = p; t->kcap = c;
+        }
+        if (t->nl + nlen > t->nlcap) {
+          int64_t c = t->nlcap ? t->nlcap : 256;
+          while (c < t->nl + nlen) c *= 2;
+          char *p = (char *)realloc(t->names, (size_t)c);
+          if (!p) return -1;
+          t->names = p; t->nlcap = c;
+        }
+        memcpy(t->names + t->nl, name, (size_t)nlen);
+        rt_kid *k = &t->kids[t->nk++];
+        k->off = t->nl; k->len = (int32_t)nlen; k->child = (int32_t)child;
+        t->nl += nlen;
+        t->nodes[t->nn - 1].ccount++;
+        return 0;
+      }
+
+      typedef struct { rt_trie *t; const char *p; long len, verb; int glob; long segs[RT_MAX_SEGS]; long nseg; } rt_m;
+
+      /* The verb's route at a node with verbs `have`: the verb's own, or
+         GET's for HEAD. 0 none. */
+      static long rt_pick(long verb, long have) {
+        if (have & verb) return verb;
+        if (verb == 32 && (have & 1)) return 1;
+        return 0;
+      }
+
+      /* Router#walk: the node path[pos, len) reaches below n, -1 none,
+         RT_FALLBACK when Ruby must decide. */
+      static long rt_walk(rt_m *m, long n, long pos, int depth) {
+        if (depth > RT_MAX_DEPTH) return RT_FALLBACK;
+        const rt_node *nd = &m->t->nodes[n];
+        if (pos >= m->len) {
+          long v = rt_pick(m->verb, nd->leaf);
+          if (!v) return -1;
+          return (nd->leaf_ruby & v) ? RT_FALLBACK : n;
+        }
+        const char *s = m->p + pos;
+        const char *sl = memchr(s, '/', (size_t)(m->len - pos));
+        long e = sl ? (long)(sl - m->p) : m->len;
+        long seglen = e - pos;
+        for (int32_t i = 0; i < nd->ccount; i++) {
+          const rt_kid *k = &m->t->kids[nd->cstart + i];
+          if (k->len == seglen && memcmp(m->t->names + k->off, s, (size_t)seglen) == 0) {
+            if (k->child < 0 || k->child >= m->t->nn) return RT_FALLBACK;
+            long r = rt_walk(m, k->child, e + 1, depth + 1);
+            if (r != -1) return r;
+            break; /* (names are unique in a node) */
+          }
+        }
+        if (nd->param >= 0 && seglen > 0) {
+          if (nd->param >= m->t->nn) return RT_FALLBACK;
+          long r = rt_walk(m, nd->param, e + 1, depth + 1);
+          if (r == RT_FALLBACK) return r;
+          if (r >= 0) {
+            if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
+            m->segs[m->nseg++] = pos | (seglen << 24);
+            return r;
+          }
+        }
+        long v = rt_pick(m->verb, nd->glob);
+        if (v) {
+          if (nd->glob_ruby & v) return RT_FALLBACK;
+          if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
+          m->segs[m->nseg++] = pos | ((m->len - pos) << 24) | ((long)1 << 48);
+          m->glob = 1;
+          return n;
+        }
+        return -1;
+      }
+
+      /* The leaf `verb` + path[0, len) reaches: node id * 2 (+ 1 when its
+         *glob took the rest of the path), -1 no route, RT_FALLBACK ask
+         Router#walk. Matching starts at offset 1 (after the leading "/"),
+         as Router#dynamic_route does. */
+      long rusp_rt_match(long h, const char *path, long len, long verb) {
+        rt_nseg = 0;
+        rt_trie *t = rt_get(h);
+        if (!t || t->nn == 0 || verb <= 0 || len < 0 || len > 0xFFFFFF) return RT_FALLBACK;
+        rt_m m;
+        m.t = t; m.p = path; m.len = len; m.verb = verb; m.glob = 0; m.nseg = 0;
+        long r = rt_walk(&m, 0, 1, 0);
+        if (r < 0) return r;
+        /* captured while unwinding (right to left): stored left to right */
+        for (long i = 0; i < m.nseg; i++) rt_seg[i] = m.segs[m.nseg - 1 - i];
+        rt_nseg = m.nseg;
+        return r * 2 + m.glob;
+      }
+
+      long rusp_rt_nseg(void) { return rt_nseg; }
+      long rusp_rt_seg(long i) { return i >= 0 && i < rt_nseg ? (long)rt_seg[i] : -1; }
+    C
+
+    ffi_func :rusp_rt_new, [], :long
+    ffi_func :rusp_rt_free, [:long], :long
+    ffi_func :rusp_rt_node, [:long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_rt_child, [:long, :str, :long, :long], :long
+    ffi_func :rusp_rt_match, [:long, :str, :long, :long], :long
+    ffi_func :rusp_rt_nseg, [], :long
+    ffi_func :rusp_rt_seg, [:long], :long
   end
 
   # Segment trie for patterns with dynamic segments (`/users/:id`,
@@ -220,7 +420,13 @@ module Rusp
     # @rbs @static_get: Hash[String, Integer]
     # @rbs @cable_paths: Hash[String, Integer]
 
+    # @rbs @c_trie: Integer
+    # @rbs @c_nodes: Array[Rusp::RouteNode]
+
     def initialize
+      @c_trie = 0 # RouteNative's copy of the trie (0: not built yet)
+      @c_nodes = [RouteNode.new]
+      @c_nodes.pop
       @routes = []
       # "VERB path" / path -> index into @routes: a typed String => Integer
       # table, so a lookup never boxes the key or the value.
@@ -520,6 +726,132 @@ module Rusp
       i.nil? ? nil : @routes[i]
     end
 
+    # The bit RouteNative knows a verb by (0: another verb, left to Ruby).
+    #: (String) -> Integer
+    def self.verb_bit(v)
+      return 1 if v == "GET"
+      return 2 if v == "POST"
+      return 32 if v == "HEAD"
+      return 8 if v == "PATCH"
+      return 4 if v == "PUT"
+      return 16 if v == "DELETE"
+      v == "OPTIONS" ? 64 : 0
+    end
+
+    # The verbs of a node's routes (bits 0-7), and those whose route has
+    # segment constraints (bits 8-15).
+    #: (Hash[String, Rusp::Route]) -> Integer
+    def self.verb_masks(routes)
+      m = 0
+      routes.each do |v, r|
+        b = Router.verb_bit(v)
+        m |= b
+        m |= b << 8 if r.constrained
+      end
+      m
+    end
+
+    # RouteNative's copy of the trie, built on first use (the trie is
+    # complete by then: routes are drawn at boot); 0 when there is none.
+    #: () -> Integer
+    def c_trie
+      t = @c_trie
+      return t if t != 0
+      @c_trie = -1
+      return -1 if Native::INTERPRETED
+      nodes = [@root]
+      kids = [[0]]
+      kids.pop
+      params = [0]
+      params.pop
+      i = 0
+      while i < nodes.size
+        n = nodes[i]
+        ids = [0]
+        ids.pop
+        n.child_nodes.each do |c|
+          ids << nodes.size
+          nodes << c
+        end
+        pc = n.param_child
+        if pc
+          params << nodes.size
+          nodes << pc
+        else
+          params << -1
+        end
+        kids << ids
+        i += 1
+      end
+      h = RouteNative.rusp_rt_new
+      return -1 if h <= 0
+      i = 0
+      while i < nodes.size
+        n = nodes[i]
+        lm = Router.verb_masks(n.routes)
+        gm = n.glob_name.empty? ? 0 : Router.verb_masks(n.glob_routes)
+        if RouteNative.rusp_rt_node(h, i, params[i], lm & 255, lm >> 8, gm & 255, gm >> 8) != 0
+          RouteNative.rusp_rt_free(h)
+          return -1
+        end
+        names = n.child_names
+        ids = kids[i]
+        j = 0
+        while j < names.size
+          nm = names[j]
+          nl = nm.bytesize
+          RouteNative.rusp_rt_child(h, nm, nl, ids[j])
+          j += 1
+        end
+        i += 1
+      end
+      @c_nodes = nodes
+      @c_trie = h
+      h
+    end
+
+    # dynamic_route for a request: the route, with where its dynamic
+    # segments are left on the request (Request#rusp_route_segs), no
+    # String or Hash made; the request's path params are a Hash
+    # (Request#path_params) only when Router#walk had to answer. nil: no
+    # route.
+    #: (String, String, Rusp::Request) -> Rusp::Route?
+    def dynamic_match(verb, path, request)
+      t = c_trie
+      vb = Router.verb_bit(verb)
+      if t > 0 && vb > 0
+        len = path.bytesize
+        len -= 1 while len > 1 && path.getbyte(len - 1) == 47
+        r = RouteNative.rusp_rt_match(t, path, len, vb)
+        return nil if r == -1
+        if r >= 0
+          node = @c_nodes[r >> 1]
+          routes = (r & 1) == 1 ? node.glob_routes : node.routes
+          route = routes[verb]
+          route = routes["GET"] if route.nil? && verb == "HEAD"
+          if route
+            n = RouteNative.rusp_rt_nseg
+            request.rusp_route_segs(route, n, RouteNative.rusp_rt_seg(0), RouteNative.rusp_rt_seg(1))
+            if n > 2
+              h = Params.table
+              keys = route.param_keys
+              j = 0
+              while j < n && j < keys.size
+                h[keys[j]] = Request.seg_value(path, RouteNative.rusp_rt_seg(j))
+                j += 1
+              end
+              request.path_params = h
+            end
+            return route
+          end
+        end
+      end
+      rp = Params.table
+      route = dynamic_route(verb, path, rp)
+      request.path_params = rp if route
+      route
+    end
+
     #: (String, String, Hash[String, String]) -> Rusp::Route?
     def dynamic_route(verb, path, params)
       vals = [""]
@@ -625,6 +957,10 @@ module Rusp
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       apply_constraints(route, cons)
       @routes << route
+      if @c_trie > 0 # (a route added after the first match: the copy is rebuilt)
+        RouteNative.rusp_rt_free(@c_trie)
+        @c_trie = 0
+      end
       nm = name.to_s
       unless nm.empty?
         prefix = @as_scope.reject(&:empty?)

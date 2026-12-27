@@ -94,6 +94,7 @@ module Rusp
     SHARE_INCLUDES = 8
     SHARE_ALL = 15
 
+    #: (singleton(Rusp::Record)) -> void
     def initialize(klass)
       @klass = klass
       @wheres = NO_STRS
@@ -623,7 +624,7 @@ module Rusp
       end
       heads = @includes.empty? ? Record.association_list : join_includes
       if heads.empty?
-        out = @klass.load_records(build_sql(select_clause), query_binds)
+        out = Record.rusp_load_records_of(@klass, build_sql(select_clause), query_binds)
         Record.preload(out, @includes) unless @includes.empty?
       else
         out = Record.load_joined(self, heads)
@@ -1796,6 +1797,11 @@ module Rusp
       sql
     end
   end
+
+  # The relations of the scoping blocks being run (Relation#scoping,
+  # Model.unscoped { }), innermost last (typed by its first entry).
+  SCOPE_STACK = [Relation.allocate]
+  SCOPE_STACK.clear
 
   class Record
     # "a = ? AND b IN (?)" with [1, [2, 3]] -> ["a = ? AND b IN (?, ?)", [1, 2, 3]]

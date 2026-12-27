@@ -2,15 +2,28 @@
 
 ## 0.1.0.alpha3 (2026-12-27)
 
-Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs, runs every development command on Spinel's interpreter (only `rusp build` compiles), and gives the `rusp` command one output style with download progress and retries. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
 
 ### Fixed
 
 - **`rusp s` on Fedora, Arch, openSUSE and other distributions.** In 0.1.0.alpha2 the development server stopped at once with `fluxpinel: error while loading shared libraries: libcrypt.so.1: cannot open shared object file`, then printed "server stopped; it starts again after the next change" on every save. The prebuilt Fluxpinel, Spinel's interpreter that `rusp s` runs the app on, was built on Ubuntu 24.04 and loaded Ubuntu's libcrypt, libffi and OpenSSL. It now links them in, and needs nothing but glibc.
 - **Linux systems older than Ubuntu 24.04.** Every Linux binary of 0.1.0.alpha2 needed glibc 2.38, so Debian 12, Ubuntu 22.04, RHEL 9 and older could not run them. The Linux toolchain is now built against glibc 2.28: Debian 10, Ubuntu 18.10, RHEL 8, Fedora 29, openSUSE Leap 15.3 and anything newer.
 - **macOS 12 to 14, and Macs without Homebrew's OpenSSL.** The macOS binaries needed macOS 15, and Fluxpinel loaded OpenSSL from Homebrew. They now run on macOS 12 (Monterey) and later with only the system's libraries.
-- **A program that does not start says why.** When a downloaded program cannot load, `rusp check --fix`, `rusp check` and `rusp s` name the missing library (or the glibc or macOS version it needs) and the package that provides it on your distribution: `sudo dnf install libxcrypt-compat`, `sudo apt install libffi8` and so on. `rusp s` then serves by recompiling on each change instead of looping. `rusp check` now runs each installed program once to check that it starts.
+- **A program that does not start says why.** When a downloaded program cannot load, `rusp check --fix`, `rusp check` and `rusp s` name the missing library (or the glibc or macOS version it needs) and the package that provides it on your distribution: `sudo dnf install libxcrypt-compat`, `sudo apt install libffi8` and so on. `rusp s` stops with that message instead of looping. `rusp check` now runs each installed program once to check that it starts.
 - On Alpine and other musl systems, `rusp check --fix` builds Spinel and the `rusp` command from source instead of downloading glibc binaries ([Alpine and musl](docs/installation.md#alpine-and-musl)).
+
+### Development: only `rusp build` compiles
+
+- **Every development command runs the app on Fluxpinel**, Spinel's interpreter: `rusp server`, `console`, `test`, `runner`, `routes`, the generators and every `db:` task write the app's Ruby (about a second) and run it, a few seconds each. In 0.1.0.alpha2 `rusp db:migrate` and its kin compiled the whole app first, which took over half an hour on a fresh scaffold app. `rusp build` (and `rusp export`) is the one command that compiles. Without Fluxpinel the other commands say how to install it instead of compiling.
+- **`rusp s` no longer crashes its workers** with "unsupported a IO::Buffer as an FFI pointer": under the interpreter every worker died at startup and was restarted forever. JSON rendering and streamed template loops no longer stop the app under the interpreter either, and interpreted workers are not recycled every few seconds.
+- `rusp check` runs in seconds: it checks the toolchain, `rusp.lock`, the gems, the config files and the build's own steps; `rusp check --deep` adds Spinel's analysis of the whole program and the gem probes. It never deletes or replaces a built binary.
+- `rusp build` compiles in stages, one line per phase with its time; what Spinel and the C compiler print goes to `log/build.log` (`rusp build --verbose` shows it too), and a refused construct is shown as a compiler error with the file, line, a caret and the fix.
+- `db/schema.rb` is written after migrations in development, and `rusp db:migrate` says when nothing was pending.
+
+### The `rusp` command's output and setup
+
+- **One style for every command**: a right-aligned status column coloured per word (`create`, `identical`, `skip`, `conflict`...), checklists with the fix under each problem in `rusp check` and `rusp doctor`, a Next steps frame after `rusp new`, elapsed times and sizes. Colour only on a terminal, never with `NO_COLOR` or `RUSP_NO_COLOR`; ASCII marks outside a UTF-8 locale.
+- **Setting Rusp up says what it does.** A command run before the setup says what Rusp needs and how big it is, and on a terminal asks "Download now? [Y/n]". Each download shows its progress (size, bar, percentage, speed) and then that it was verified; a dropped connection, a timeout or a server error is retried, and Spinel is never built from source without saying so.
 
 ### How the release is checked
 

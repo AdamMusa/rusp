@@ -305,6 +305,11 @@ end
 # elements subscribe with a signed stream name.
 module Turbo
   class StreamsChannel < Rusp::Channel
+    #: () -> bool
+    def rusp_stateless?
+      true
+    end
+
     def subscribed
       name = Rusp::Turbo.verify_stream_name(params["signed_stream_name"].to_s)
       if name.nil? || !Rusp::Turbo.stream_allowed?(name)

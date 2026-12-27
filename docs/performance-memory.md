@@ -693,6 +693,83 @@ compiled-in version is applied saves no more than that, so it was not
 committed. The cost is the open itself: journal mode, synchronous, foreign
 keys, and the first read of the schema.
 
+### 14. Round 6: on-demand by default, an idle server that does not wake, a smaller binary
+
+**The default pool is on demand** (`RUSP_WORKERS` and `RUSP_MIN_WORKERS`
+unset; `RUSP_MIN_WORKERS=-1` keeps the eager pool):
+
+* Boot forks worker 0 alone.
+* A burst (the running workers hold 16 open connections or more:
+  `Supervisor#on_demand_burst`) forks every other worker at once. The
+  worker that leaves its idle wait to accept writes to the master's wake
+  pipe, so there is no sleep on that path.
+* The extras stop after `RUSP_WORKER_IDLE_S` (5 s) of quiet, and worker 0
+  after `RUSP_WORKER0_IDLE_S` (5 s). The next connection forks worker 0,
+  which serves it.
+* The supervisor follows the elastic controller's target only while an
+  acceptor is loaded (200 permille or more). Following it while quiet
+  forked the extras again as soon as they had stopped.
+
+**An idle server does not wake:**
+
+* A loop with no connection, on the listener, and with nothing done since
+  its last wake-up blocks until a connection comes or its next decision is
+  due: the quiet spell's retire, or the release steps after a burst. It
+  blocks 5 s at most, so a loop whose master was killed still drains.
+* The elastic board marks such a loop idle, so its silent heartbeat does
+  not count as stuck. A busy loop beats every 100 ms as before, and the
+  stall kill (CPU used without a loop pass) is unchanged.
+* While every worker is idle, the master sleeps until a child exits, a
+  worker wakes or a request comes. With no worker, a connection on the
+  listener wakes it. It wakes on the clock only for scheduled work: 50 ms
+  for a restart backoff or the web group's cool-down, 1 s while other
+  children run, and 5 s when it checkpoints a WAL.
+* With telemetry, or broadcasts polled from the database, an idle loop
+  still ticks once a second.
+
+**Measured with the scoreboard's method** (`bench/run.rb`: start, one
+request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64
+connections, footprint 15 s after), hello, under bench/lock.sh:
+
+| | startup | idle | idle CPU | 15 s after the load |
+|---|--:|--:|--:|--:|
+| Rusp, eager pool (6c98562) | 11.7-29 ms | 9 processes, 18.1-18.9 MB | 0-0.4% | 9 processes, 18.9-22.3 MB |
+| Rusp, round 6 | 5.9-22.3 ms | 2 processes, 4.36-4.45 MB | 0.000% | the master alone, 2.59-2.66 MB |
+| Rust | 4.8-13 ms | 2.70-2.84 MB | 0.000% | 4.1-4.5 MB |
+| Go | 7.0-27.5 ms | 3.9-4.2 MB | 0.000% | 6.5-6.8 MB |
+| C | 4.2-13.6 ms | 1.45-1.53 MB | 0.000% | 2.5-2.6 MB |
+
+Startup times are wall-clock at load averages from 7 to 540 (Rust once took
+159 ms at 470, left out). At a load average of 7: Rusp 5.9 ms, Rust 4.8-6.9,
+Go 7.0-7.8, C 4.2-4.4.
+
+Instructions retired (start, one request, stop; median of 5; independent of
+load): Rusp 23.4-25.9 M, Rust 24.6-26.0 M, C 15.8-17.3 M, Go 36.6-37.4 M.
+The eager pool used 48.9 M, because it forks 8 workers at boot.
+
+**Binary size** (bytes; "before" is the split compile, one binary, every
+framework part in):
+
+| app | before | one C unit (`rusp build`) | read-only: migrations in `-tasks` | unused layers left out | total |
+|---|--:|--:|--:|--:|--:|
+| hello | 2,575,784 | 2,525,584 | | 2,393,240 | -7.1% |
+| page | 7,225,688 | 6,992,952 | 6,596,344 | 6,530,136 | -9.6% |
+| CRUD | 7,242,216 | 7,009,432 | | 6,926,712 | -4.4% |
+
+* **One C unit.** `rusp build` passes `--jobs=1`. Development, test and
+  `rusp server` builds stay parallel. `RUSP_BUILD_JOBS=N` splits a release
+  build.
+* **Read-only apps.** An app with `Rusp::DB.readonly = true` is two
+  binaries. `bin/<app> db:...` execs `bin/<app>-tasks`, and the tasks binary
+  is compiled in parallel parts.
+* **Unused layers.** Templates, cookies/session/flash/CSRF, and multipart
+  uploads are left out of an app with no use of them (`RUSP_TEMPLATES`,
+  `RUSP_SESSIONS`, `RUSP_UPLOADS`; `=1` forces one in). `rusp build
+  --report` lists what detection left out.
+* **The reload in C.** The SIGHUP reload's check and exec are C
+  (`rusp_sv_reexec_check`, `rusp_sv_reexec`): hello goes from 2,393,240 to
+  2,376,520 bytes.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
@@ -783,6 +860,54 @@ them.
    reader that happened to be called `methods`. A warning naming the call
    site, or tables limited to the classes that can reach it, would have
    caught it.
+
+### Spinel proposals: a smaller idle process
+
+Measured on hello (master `6c98562` + `d4ca41f`), per process at idle, with
+`footprint` (KB):
+
+| category | master | worker 0 | an empty C process (`pause()`) |
+|---|--:|--:|--:|
+| Untagged (Spinel's GC slabs, 136 regions) | 736 | 480 at start, 512-544 after requests | 32 |
+| __DATA (the program's data pages, dirtied) | 449 | 387 (already at start, before any request) | 80 |
+| Malloc Metadata + Small + Tiny | 672 | 656 | 432 |
+| page table, system libraries' data, dyld, stack | about 600 | about 540 | about 560 |
+| **total** | **about 2,500** | **about 2,100** | **about 1,100 (1,480 phys_footprint)** |
+
+Calling `GC.start`, then `malloc_zone_pressure_relief`, then re-mapping the
+text in the master after it forks saves 30 KB (2,528 to 2,496 KB).
+Rusp cannot release the rest: the master is the fork template for
+every later worker, so it keeps its booted heap, and Spinel keeps its slab
+regions. Three Spinel changes would cut both processes:
+
+1. **Hand empty slab pages back to the OS.** About 0.5-0.7 MB of slabs
+   per process hold about 0.2 MB of live objects (`SPINEL_GC_STATS` in
+   section 7: 0.4 MB live in a busy worker against about 1.5 MB of slab).
+   After a full collection, a page with no live object would be
+   `madvise(MADV_FREE_REUSABLE)` (macOS) or `MADV_DONTNEED` (Linux),
+   keeping one page per size class. This is about 0.3-0.5 MB per process.
+2. **Keep mark bits for static objects outside them.** A forked worker
+   already has 387 KB of __DATA dirty before its first request, against
+   80 KB for an empty program; the master has 449 KB. Frozen literals and
+   the program's static objects live in __DATA, and their mark bits are
+   written in place, so every collection copies those pages into each
+   process. A side bitmap for objects in the static range (one bit per
+   16 bytes: about 3 KB for 400 KB of __DATA) leaves the pages clean and
+   shared. This is about 0.3 MB per process. The Spinel memory session's
+   static-literal-mark branch may already do this; I could not find it in a
+   local checkout.
+3. **Write fewer tables at boot.** Before `main`, hello runs 19.4 M
+   instructions against 14.2 M for an empty Spinel program and 10.1 M for
+   an empty C one (the minimum of 9 runs, with `/usr/bin/time -l`). Page
+   faults (284 against 276 page reclaims) and pointer fixups (about 8
+   instructions each: cutting 38,000 of them saved 0.3 M) do not explain
+   the extra 5 M. Spinel's static initializers do run before `main`:
+   `sp_gc_install_tu_hooks`, `sp_json_install_hooks`,
+   `sp_exc_install_at_exit`, `sp_exc_depths_agree`, `sp_gc_debug_env`,
+   `sp_alloc_install_hooks`, `sp_alloc_report_boot` and
+   `sp_char_cache_fill`, plus Rusp's `rusp_runtime_defaults`. Timing each
+   one, and moving table fills to first use, should show where the 5 M
+   goes.
 
 ## Results
 

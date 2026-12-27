@@ -21,6 +21,11 @@
 require_relative "../crypto/secure_random"
 
 module Rusp
+  # rusp build folds multipart bodies away (-D RUSP_UPLOADS=false) for an
+  # app with no template and no upload in its code: a multipart body is then
+  # a 400, like a malformed one.
+  RUSP_UPLOADS = true unless defined?(RUSP_UPLOADS)
+
   class UploadedFile
     attr_reader :field_name #: String
     attr_reader :original_filename #: String
