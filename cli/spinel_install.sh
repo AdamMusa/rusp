@@ -53,6 +53,22 @@ for d in "$ROOT/$REV"*; do
 done
 command -v git >/dev/null || { echo "rusp: spinel:install needs git" >&2; exit 1; }
 command -v make >/dev/null || { echo "rusp: spinel:install needs make" >&2; exit 1; }
+# Spinel's build generates tables with Ruby's prism library, a default gem
+# from Ruby 3.3 on; an older Ruby gets the gem (whose extension compiles
+# against Ruby's headers).
+if ! ruby -e 'require "prism"' 2>/dev/null; then
+  echo "rusp: Spinel's build needs Ruby's prism library; installing the prism gem" >&2
+  if [ -n "${GEM_HOME:-}" ]; then
+    gem install --no-document prism >&2 || true
+  else
+    gem install --no-document --user-install prism >&2 || true
+  fi
+  if ! ruby -e 'require "prism"' 2>/dev/null; then
+    echo "rusp: could not install the prism gem. Install Ruby's headers (ruby-dev on Debian and Ubuntu)" \
+         "and run this again, or use Ruby 3.3 or newer, which has prism built in." >&2
+    exit 1
+  fi
+fi
 mkdir -p "$ROOT"
 TMP="$ROOT/.build-$$"
 trap 'rm -rf "$TMP"' EXIT INT TERM
