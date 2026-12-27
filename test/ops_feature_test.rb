@@ -104,7 +104,7 @@ class OpsTest < Minitest::Test
     Timeout.timeout(5) { got << s.readpartial(65_536) until got.scan("HTTP/1.1 200").size == 20 }
     s.close
     piped = []
-    Timeout.timeout(5) { sleep 0.05 until (piped = File.readlines(log).select { |l| l.include?("\"p-") }).size == 20 }
+    Timeout.timeout(5) { sleep 0.05 until (piped = File.readlines(log, encoding: "UTF-8").select { |l| l.include?("\"p-") }).size == 20 }
     rows = piped.map { |l| JSON.parse(l) }
     assert_equal (1..20).map { |i| "p-#{i}" }, rows.map { |r| r["request_id"] }
     assert_equal "q\"uote \\ back\ttab caf\u00e9", rows[0]["user_agent"]
