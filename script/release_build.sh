@@ -61,7 +61,7 @@ for pkg in openssl ffi; do
   exit 1
 done
 # shellcheck disable=SC2086
-if ! (cd "$SP" && make fluxpinel LINK_STATIC="$STATIC" $MAKEVARS && ./spinel -v); then
+if ! (cd "$SP" && make fluxpinel LINK_STATIC="$STATIC/lib" $MAKEVARS && ./spinel -v); then
   for f in "$SP/fluxpinel/build/link.log" "$SP/fluxpinel/build/compile.log"; do
     [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }
   done
