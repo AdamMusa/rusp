@@ -4249,10 +4249,11 @@ module RuspCLI
     # (The dashboard lists the migrations and their status: an app that
     # mounts it keeps them in the one binary.)
     tb = ENV["RUSP_TASKS_BINARY"].to_s
-    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? &&
+    # (`rusp check` reads the whole program, as one, and writes no binary)
+    split = !$rusp_cli_check && !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? &&
             (tb == "1" || (tb.empty? && app_source_match?(READONLY_DB_LINE)))
     tasks = "bin/#{app_name}-tasks"
-    File.delete(tasks) if !dev && !split && File.exist?(tasks)
+    File.delete(tasks) if !dev && !split && !$rusp_cli_check && File.exist?(tasks)
     if split
       status("compile", "db: commands and migrations -> #{tasks}")
       t1 = Time.now
@@ -5197,8 +5198,9 @@ module RuspCLI
   def self.spinel_compile(src, out, incremental)
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
-    # the old file's code signature).
-    File.delete(out) if File.exist?(out)
+    # the old file's code signature). `rusp check` (spinel -c into
+    # build/rusp_check.c) leaves the built binary as it is.
+    File.delete(out) if File.exist?(out) && !$rusp_cli_check
     argv = [spinel_bin, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb

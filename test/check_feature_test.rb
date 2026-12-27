@@ -80,6 +80,22 @@ class CheckTest < Minitest::Test
     assert_empty binaries, "rusp check writes no binary"
   end
 
+  # A check never deletes or replaces what `rusp build` built (`rusp
+  # doctor` is a check: one in an app removed bin/<app>, and the next run
+  # rebuilt it from scratch).
+  def test_a_b_a_check_leaves_the_built_binaries
+    built = { "bin/shop" => "built server\n", "bin/shop-tasks" => "built tasks\n" }
+    built.each { |rel, text| write(rel, text) }
+    out, st = rusp("check")
+    assert st.success?, out
+    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp check" }
+    out, st = rusp("doctor")
+    assert st.success?, out
+    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp doctor" }
+  ensure
+    built.each_key { |rel| FileUtils.rm_f(File.join(APP, rel)) }
+  end
+
   def test_b_a_spinel_compilable_gem_passes
     vendor_gem("tinyfmt", "0.1.0", "lib/tinyfmt.rb" => "module Tinyfmt\n  def self.money(cents)\n    format(\"$%d.%02d\", cents / 100, cents % 100)\n  end\nend\n")
     write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\n")
