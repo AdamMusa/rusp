@@ -175,21 +175,6 @@ module Rusp
          O_NONBLOCK), which saves three syscalls per connection. Looked
          at once, on its first connection: 0 not yet, 1 yes, 2 no (set
          them on each). */
-      /* TLS on the server's sockets (rusp/server/tls_server, compiled in
-         only when an app is built with it): the connection's session per
-         descriptor, and the functions that read, write, open and close
-         through it. Null here, so a build without TLS pays one predicted
-         branch per call. */
-      void **rusp_tls_tab = 0;
-      long rusp_tls_cap = 0;
-      long (*rusp_tls_read_fn)(long, void *, long) = 0;
-      long (*rusp_tls_write_fn)(long, const char *, long) = 0;
-      void (*rusp_tls_close_fn)(long) = 0;
-      void (*rusp_tls_accept_fn)(long) = 0;
-      #define RUSP_TLS_FD(fd) (rusp_tls_tab && (fd) >= 0 && (fd) < rusp_tls_cap && rusp_tls_tab[(fd)])
-      /* 1 when the server terminates TLS (its connections hold sessions). */
-      long rusp_tls_on(void) { return rusp_tls_accept_fn ? 1 : 0; }
-
       static unsigned char rusp_acc_inherits[4096];
       long rusp_accept(long lfd) {
         int c = accept((int)lfd, NULL, NULL);
@@ -215,7 +200,6 @@ module Rusp
           fcntl(c, F_SETFL, O_NONBLOCK);
         }
         fcntl(c, F_SETFD, FD_CLOEXEC);
-        if (rusp_tls_accept_fn) rusp_tls_accept_fn(c);
         return c;
       }
 
@@ -265,7 +249,6 @@ module Rusp
 
       /* > 0 bytes read, 0 peer closed, -1 try again later, -2 error. */
       long rusp_read(long fd, void *buf, long cap) {
-        if (RUSP_TLS_FD(fd)) return rusp_tls_read_fn(fd, buf, cap);
         ssize_t r = read((int)fd, buf, (size_t)cap);
         if (r >= 0) return (long)r;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
@@ -305,7 +288,6 @@ module Rusp
 
       /* >= 0 bytes written from offset `off`, -1 try again later, -2 error. */
       long rusp_write(long fd, const char *s, long off, long len) {
-        if (RUSP_TLS_FD(fd)) return rusp_tls_write_fn(fd, s + off, len);
       #ifdef MSG_NOSIGNAL
         ssize_t w = send((int)fd, s + off, (size_t)len, MSG_NOSIGNAL);
       #else
@@ -328,10 +310,7 @@ module Rusp
         return 0;
       }
 
-      long rusp_close(long fd) {
-        if (RUSP_TLS_FD(fd)) rusp_tls_close_fn(fd);
-        return close((int)fd);
-      }
+      long rusp_close(long fd) { return close((int)fd); }
 
       /* Bytes the kernel still holds in fd's send queue (not yet sent or
          acknowledged); -1 if unknown. */
@@ -774,7 +753,6 @@ module Rusp
     ffi_func :rusp_write, [:long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
-    ffi_func :rusp_tls_on, [], :long
     ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long

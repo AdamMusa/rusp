@@ -170,7 +170,6 @@ module Rusp
     # ---- host, proxy and connection details -----------------------------------
 
     def ssl?
-      return true if $rusp_tls_server # (TLS terminated here: rusp/server/tls_server)
       ENV["RUSP_TRUST_PROXY"] == "1" && header("x-forwarded-proto").to_s.downcase == "https"
     end
 

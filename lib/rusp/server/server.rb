@@ -480,9 +480,6 @@ module Rusp
       @accepting = true
       @drain_deadline = 0
       @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
-      # JSON request logs, one loop per process: lines buffered for the
-      # pass (Rusp::LogNative; with several loops each line is written alone)
-      @log_batch = config.threads <= 1 && app.log_requests && Logging.json?
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
@@ -753,7 +750,6 @@ module Rusp
           end
         end
         $rusp_in_pass = false
-        LogNative.rusp_access_flush if @log_batch # (the pass's request log lines: one write)
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
@@ -1000,7 +996,7 @@ module Rusp
           end
           # The first request on the connection, nothing written yet: the
           # socket and its bytes may go to the worker whose turn it is.
-          return if start == 0 && out.empty? && @el && !$rusp_tls_server && ws_hand_off(c, data)
+          return if start == 0 && out.empty? && @el && ws_hand_off(c, data)
           if upgrade(c, req, out)
             # Frames pipelined behind the handshake are read as if they
             # had arrived on their own.
@@ -2783,7 +2779,6 @@ module Rusp
     # topping each up to `below`.
     #: (Array[Integer], Integer, Integer, Integer) -> void
     def el_move(acc, count, below, now)
-      return if $rusp_tls_server # (a TLS session lives in this process: its connection cannot move)
       base = $rusp_el_base
       me = $rusp_hub_slot
       count = Elastic::MOVE_MAX if count > Elastic::MOVE_MAX

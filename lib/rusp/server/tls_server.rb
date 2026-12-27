@@ -14,14 +14,18 @@
 #
 # The sessions live in each worker's event loop: the master loads the
 # certificate once, before it forks, and each worker accepts, reads and
-# writes through OpenSSL in C (rusp_read / rusp_write / rusp_close in
-# lib/rusp/server/native.rb call the functions below for a descriptor
-# that has a session). A renewed certificate is picked up by a reload
-# (SIGHUP: the new program loads it, the old workers drain).
+# writes through OpenSSL in C (this file redefines Native's socket calls
+# to go through it for a descriptor that has a session). A renewed
+# certificate is picked up by a reload (SIGHUP: the new program loads it,
+# the old workers drain). A server started without RUSP_TLS_CERT loads
+# no library and serves plain HTTP.
 #
 # Compiled in only when the build is asked for it (RUSP_TLS=1 rusp build,
-# or `config.tls_certificate` in config/environments/*.rb).
+# or `config.tls_certificate` in config/environments/*.rb); the core
+# files are the same in every build, so a build without it is
+# byte-identical to one of a Rusp without this file.
 $rusp_tls_lib = "" # the OpenSSL library loaded
+$rusp_tls_server = false # the server terminates TLS (set by TLSServer.setup)
 
 module Rusp
   module TLSServer
@@ -32,12 +36,17 @@ module Rusp
       #include <stdint.h>
       #include <limits.h>
       #include <stdio.h>
-      extern void **rusp_tls_tab;
-      extern long rusp_tls_cap;
-      extern long (*rusp_tls_read_fn)(long, void *, long);
-      extern long (*rusp_tls_write_fn)(long, const char *, long);
-      extern void (*rusp_tls_close_fn)(long);
-      extern void (*rusp_tls_accept_fn)(long);
+      /* the plain socket calls of lib/rusp/server/native.rb */
+      long rusp_read(long fd, void *buf, long cap);
+      long rusp_write(long fd, const char *s, long off, long len);
+      long rusp_close(long fd);
+      long rusp_accept(long lfd);
+      long rusp_accept_batch(long lfd, long pfd, void *out, long max);
+      /* the session of each descriptor (0: plain) */
+      static void **rusp_tls_tab = 0;
+      static long rusp_tls_cap = 0;
+      static int rusp_tls_ready = 0;
+      #define RUSP_TLS_FD(fd) (rusp_tls_tab && (fd) >= 0 && (fd) < rusp_tls_cap && rusp_tls_tab[(fd)])
 
       typedef struct rusp_ssl_ctx RUSP_SSL_CTX;
       typedef struct rusp_ssl RUSP_SSL;
@@ -206,11 +215,39 @@ module Rusp
         if (rt_SSL_CTX_use_PrivateKey_file(rt_ctx, key, RT_FILETYPE_PEM) != 1) { rt_openssl_error("cannot use the private key in RUSP_TLS_KEY"); return -1; }
         if (rt_SSL_CTX_check_private_key(rt_ctx) != 1) { rt_openssl_error("RUSP_TLS_KEY is not the certificate's key"); return -1; }
         snprintf(rt_err, sizeof rt_err, "%s", path);
-        rusp_tls_read_fn = rt_read;
-        rusp_tls_write_fn = rt_write;
-        rusp_tls_close_fn = rt_drop;
-        rusp_tls_accept_fn = rt_accept;
+        rusp_tls_ready = 1;
         return 0;
+      }
+
+      /* The server's socket calls once TLS is set up (Native's methods of
+         the same names call these, below): a descriptor with a session
+         goes through OpenSSL, any other to the plain call. */
+      long rusp_tls_rd(long fd, void *buf, long cap) {
+        return RUSP_TLS_FD(fd) ? rt_read(fd, buf, cap) : rusp_read(fd, buf, cap);
+      }
+      long rusp_tls_wr(long fd, const char *p, long off, long len) {
+        return RUSP_TLS_FD(fd) ? rt_write(fd, p + off, len) : rusp_write(fd, p, off, len);
+      }
+      long rusp_tls_wr_all(const void *fds, long n, const char *p, long len, void *res) {
+        const int32_t *fd = fds;
+        int64_t *out = res;
+        for (long i = 0; i < n; i++) out[i] = rusp_tls_wr((long)fd[i], p, 0, len);
+        return 0;
+      }
+      long rusp_tls_cl(long fd) {
+        if (RUSP_TLS_FD(fd)) rt_drop(fd);
+        return rusp_close(fd);
+      }
+      long rusp_tls_acc(long lfd) {
+        long c = rusp_accept(lfd);
+        if (c >= 0 && rusp_tls_ready) rt_accept(c);
+        return c;
+      }
+      long rusp_tls_acc_batch(long lfd, long pfd, void *out, long max) {
+        long n = rusp_accept_batch(lfd, pfd, out, max);
+        const int32_t *o = out;
+        if (rusp_tls_ready) for (long i = 0; i < n; i++) if (o[i] >= 0) rt_accept(o[i]);
+        return n;
       }
       /* The last error, or the library loaded. */
       const char *rusp_tls_error(void) { return rt_err; }
@@ -218,6 +255,12 @@ module Rusp
 
     ffi_func :rusp_tls_setup, [:str, :str, :str], :long
     ffi_func :rusp_tls_error, [], :str
+    ffi_func :rusp_tls_rd, [:long, :ptr, :long], :long
+    ffi_func :rusp_tls_wr, [:long, :str, :long, :long], :long
+    ffi_func :rusp_tls_wr_all, [:ptr, :long, :str, :long, :ptr], :long
+    ffi_func :rusp_tls_cl, [:long], :long
+    ffi_func :rusp_tls_acc, [:long], :long
+    ffi_func :rusp_tls_acc_batch, [:long, :long, :ptr, :long], :long
 
     # Called at boot (Rusp.run) when RUSP_TLS_CERT is set: loads OpenSSL
     # and the certificate, or stops the boot with the reason.
@@ -259,7 +302,79 @@ module Rusp
     end
   end
 
-  def self.tls_setup
-    TLSServer.setup
+  # The event loop's socket calls, through OpenSSL for TLS connections
+  # (and as before for everything else: the hub, the inbox, database
+  # sockets). Redefined here so the core files stay as they are in a
+  # build without TLS.
+  module Native
+    def self.rusp_read(fd, buf, cap)
+      TLSServer.rusp_tls_rd(fd, buf, cap)
+    end
+
+    def self.rusp_write(fd, s, off, len)
+      TLSServer.rusp_tls_wr(fd, s, off, len)
+    end
+
+    def self.rusp_write_all(fds, n, s, len, res)
+      TLSServer.rusp_tls_wr_all(fds, n, s, len, res)
+    end
+
+    def self.rusp_close(fd)
+      TLSServer.rusp_tls_cl(fd)
+    end
+
+    def self.rusp_accept(lfd)
+      TLSServer.rusp_tls_acc(lfd)
+    end
+
+    def self.rusp_accept_batch(lfd, pfd, out, max)
+      TLSServer.rusp_tls_acc_batch(lfd, pfd, out, max)
+    end
+  end
+
+  class << self
+    alias_method :rusp_run_without_tls, :run
+  end
+
+  # Loads the certificate before the server starts (and in a reload's
+  # --check, so a broken certificate leaves the running version serving).
+  def self.run(port: nil, host: nil)
+    commands = ARGV.any? { |a| a.to_s.start_with?("db:") } || ARGV.include?("routes") || ARGV[0] == "config" ||
+               ARGV[0] == "down" || ARGV[0] == "up" || ARGV[0] == "supervisor"
+    if !ENV["RUSP_TLS_CERT"].to_s.empty? && !commands
+      begin
+        TLSServer.setup
+      rescue BootError => e
+        log("cannot start: #{e.message}")
+        exit(CONFIG_ERROR_STATUS)
+      end
+    end
+    rusp_run_without_tls(port: port, host: host)
+  end
+
+  class Request
+    # TLS ends here (when the server was started with a certificate).
+    def ssl?
+      return true if $rusp_tls_server
+      ENV["RUSP_TRUST_PROXY"] == "1" && header("x-forwarded-proto").to_s.downcase == "https"
+    end
+  end
+
+  class EventLoop
+    alias_method :rusp_el_move_plain, :el_move
+    alias_method :rusp_ws_hand_off_plain, :ws_hand_off
+
+    # A TLS session lives in the worker that accepted the connection: no
+    # idle HTTP connection or new WebSocket moves to another worker.
+    def el_move(acc, count, below, now)
+      return nil if $rusp_tls_server
+      rusp_el_move_plain(acc, count, below, now)
+    end
+
+    def ws_hand_off(c, data)
+      return false if $rusp_tls_server
+      rusp_ws_hand_off_plain(c, data)
+    end
+    private :el_move, :ws_hand_off
   end
 end

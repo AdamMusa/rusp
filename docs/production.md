@@ -29,7 +29,7 @@ its ranked "What remains" list. This page only links to it.
 | 3 | SIGTERM closed the listener at once: behind a load balancer or in Kubernetes, requests in the seconds before the health check noticed were refused | High | **fixed**: `RUSP_DRAIN_DELAY_MS` (ad2a9b3) |
 | 4 | A server setting that did not parse read as 0 (`RUSP_WORKERS=four` meant no supervisor) | High | **fixed** (2cc4111) |
 | 5 | HTTP/1.1 requests without `Host` were accepted (RFC 9112 requires 400); two `Host` fields were accepted | High (raised by the security audit) | **fixed** (8d9db24) |
-| 6 | The JSON request log built a Hash, formatted it with `JSON.generate` and made one `write` per request | High (cost) | **fixed**: formatted in C, one write per loop pass (baa7f0b) |
+| 6 | The JSON request log built a Hash, formatted it with `JSON.generate` and made one `write` per request | High (cost) | **fixed**: formatted in C, written ten times a second, in builds that ask for JSON logs (`config.log_format = :json`) |
 | 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` is a no-op | High for large PostgreSQL tables | handed off (migration format) |
 | 8 | No TLS termination in the binary: a single binary facing clients needed a proxy, and that hop was Rusp's largest cost in the production benchmark | High (cost) | **fixed**: `RUSP_TLS_CERT` with the system's OpenSSL (3cfd1be) |
 | 9 | `SECRET_KEY_BASE` missing in production logs a warning and uses a random secret per boot instead of refusing to start | High | handed off (credentials/security) |
@@ -86,7 +86,7 @@ the server starts with a certificate. A server is a larger and more
 exposed state machine than a client, and the system's library is the one
 that gets security patches and hardware-accelerated AES. The binary
 links nothing, and a build without `RUSP_TLS=1` carries none of it.
-A server started without `RUSP_TLS_CERT` never loads OpenSSL, so release
+The TLS code lives in its own file, which redefines the event loop's socket calls only when it is compiled in, so a build without it is unchanged byte for byte. A server started without `RUSP_TLS_CERT` never loads OpenSSL, so release
 binaries need nothing outside the base system. With it set and no
 libssl/libcrypto (3.x or 1.1.1) to load, the boot stops with exit status
 78 (EX_CONFIG) and a message naming the libraries tried and the package

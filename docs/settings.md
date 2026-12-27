@@ -69,7 +69,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request |
 | `RUSP_LOG_LEVEL` | `info` (`warn` under test) | `debug`, `info`, `warn`, `error` |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement |
 | `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
@@ -89,7 +89,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_HOSTS` | any | allowed Host headers (`example.com,.example.com`) |
 | `RUSP_REQUIRE_HOST` | on | an HTTP/1.1 request without a `Host` field is answered 400 (RFC 9112), as is any request with two; `0` accepts a missing one (old clients, hand-written health probes) |
 | `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies |
-| `RUSP_TLS_CERT`, `RUSP_TLS_KEY` | | the server terminates TLS itself with this certificate chain and key (PEM; one file may hold both); needs a build with TLS (`RUSP_TLS=1` below, or `config.tls_certificate`) ([deploy.md](deploy.md#tls-in-the-binary)) |
+| `RUSP_TLS_CERT`, `RUSP_TLS_KEY` | | the server terminates TLS itself with this certificate chain and key (PEM; one file may hold both); needs a build with TLS (`RUSP_TLS=1` below, or `config.tls_certificate`, which also sets it): a binary built without it has none of the TLS code and ignores the variable ([deploy.md](deploy.md#tls-in-the-binary)) |
 | `RUSP_TLS_LIB` | `libssl.so.3`, `libssl.so.1.1`, Homebrew's `openssl@3` | the OpenSSL library the server loads for TLS. Only a server started with `RUSP_TLS_CERT` loads one; when none can be loaded the boot stops (exit status 78) with what was tried and the package to install (`libssl3` on Debian, Ubuntu and Alpine, `openssl-libs` on Fedora and RHEL, `brew install openssl@3` on macOS) |
 | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | | secure session cookie; sliding expiry in seconds |
 | `RUSP_SECURITY_HEADERS` | on | `0`: no default security headers |
@@ -178,6 +178,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |

@@ -6,10 +6,13 @@
 # - keep-alive, pipelined requests, a 300 KB response (partial writes) and
 #   a 200 KB request body (reads of many records);
 # - two workers (the master loads the certificate before forking);
+# - JSON request logs formatted in C (the app is built with
+#   RUSP_LOG_FORMAT=json too, rusp/support/log_json);
 # - refusals at boot (exit status 78): a missing certificate file, a key
 #   that is not the certificate's, no OpenSSL library to load (the message
-#   names the package to install), and RUSP_TLS_CERT on a binary built
-#   without TLS.
+#   names the package to install);
+# - a build without RUSP_TLS carries none of it (the core files stay as
+#   they are).
 #
 #   ruby test/tls_server_feature_test.rb
 require "minitest/autorun"
@@ -18,6 +21,7 @@ require "socket"
 require "timeout"
 require "fileutils"
 require "open3"
+require "json"
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
@@ -100,7 +104,7 @@ class TLSServerTest < Minitest::Test
 
   def setup
     unless @@built
-      build({ "RUSP_TLS" => "1" }, BIN)
+      build({ "RUSP_TLS" => "1", "RUSP_LOG_FORMAT" => "json" }, BIN)
       @@built = true
     end
     @pids = []
@@ -190,6 +194,29 @@ class TLSServerTest < Minitest::Test
     s.close
   end
 
+  # JSON request logs formatted in C (the build asked for them:
+  # RUSP_LOG_FORMAT=json): every line of a pipelined burst, in order, valid
+  # JSON with the fields of the Ruby lines, malformed UTF-8 as U+FFFD.
+  def test_json_request_log_in_c
+    port = BASE + 4
+    _, log = start(port, "RUSP_LOG" => "1", "RUSP_LOG_FORMAT" => "json")
+    s = tls(port)
+    ua = "q\"uote \\ back\ttab caf\u00e9 bad\xff".b
+    s.write((1..30).map { |i| "GET /?n=#{i} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ".b + ua + "\r\nX-Request-Id: c-#{i}\r\n\r\n".b }.join)
+    30.times { assert_equal 200, read_response(s)[0] }
+    s.close
+    rows = []
+    Timeout.timeout(5) { sleep 0.05 until (rows = File.readlines(log).select { |l| l.include?("\"c-") }).size == 30 }
+    rows = rows.map { |l| JSON.parse(l) }
+    assert_equal (1..30).map { |i| "c-#{i}" }, rows.map { |r| r["request_id"] }
+    r = rows[0]
+    assert_equal %w[time level pid request_id method path status duration_ms query user_agent], r.keys
+    assert_equal "q\"uote \\ back\ttab caf\u00e9 bad\ufffd", r["user_agent"]
+    assert_equal ["GET", "/", 200, "n=1"], [r["method"], r["path"], r["status"], r["query"]]
+    assert_match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/, r["time"])
+    assert_kind_of Integer, r["duration_ms"]
+  end
+
   def test_tls_12_and_two_workers
     port = BASE + 1
     start(port, "RUSP_WORKERS" => "2")
@@ -230,7 +257,19 @@ class TLSServerTest < Minitest::Test
     refuse.call({ "RUSP_TLS_LIB" => "/nonexistent/libssl.so.3" }, BIN,
                 %r{cannot start: TLS: RUSP_TLS_CERT is set, and TLS needs OpenSSL's libssl and libcrypto \(3\.x or 1\.1\.1\), which could not be loaded \(tried /nonexistent/libssl\.so\.3\)\. Install (OpenSSL 3 with Homebrew|libssl3|openssl-libs)})
     refute_match(/dlopen|image not found|No such file/, File.read(File.join(WORK, "refused.log")))
+  end
+
+  # A build without RUSP_TLS carries none of it: the core files are not
+  # touched by TLS (tls_server.rb redefines their socket calls only when it
+  # is compiled in), so such a binary is the one a Rusp without TLS makes.
+  def test_a_build_without_tls_carries_none_of_it
     build({}, PLAIN_BIN)
-    refuse.call({}, PLAIN_BIN, /cannot start: RUSP_TLS_CERT is set, but this binary was built without TLS/)
+    main = File.read(PLAIN_BIN + ".main.rb")
+    refute_includes main, "tls_server"
+    bytes = File.binread(PLAIN_BIN)
+    refute_includes bytes, "libssl.so.3"
+    refute_includes bytes, "RUSP_TLS_LIB"
+    assert_includes File.read(BIN + ".main.rb"), "tls_server"
+    assert_includes File.binread(BIN), "libssl.so.3"
   end
 end

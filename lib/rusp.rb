@@ -43,8 +43,6 @@ $rusp_stopping = false
 # Stopping, but still serving for RUSP_DRAIN_DELAY_MS: the health check
 # answers 503 so load balancers stop sending (lib/rusp/server/server.rb).
 $rusp_draining = false
-# The server terminates TLS itself (RUSP_TLS_CERT, lib/rusp/server/tls_server.rb).
-$rusp_tls_server = false
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,
@@ -64,7 +62,8 @@ $rusp_loop = nil
 module Rusp
   VERSION = "0.1.0.alpha2"
   # Exit status of a boot refused for its configuration (a setting that
-  # does not parse, a TLS certificate or library that cannot be loaded):
+  # does not parse; rusp/server/tls_server: a certificate or OpenSSL that
+  # cannot be loaded):
   # EX_CONFIG, which the documented systemd unit does not restart on
   # (RestartPreventExitStatus=78), so a bad deploy fails once instead of
   # looping.
@@ -123,13 +122,6 @@ module Rusp
 
   def self.config
     CONFIG
-  end
-
-  # RUSP_TLS_CERT on a build without TLS (rusp/server/tls_server
-  # replaces this in builds that carry it).
-  def self.tls_setup
-    raise BootError, "RUSP_TLS_CERT is set, but this binary was built without TLS: rebuild with RUSP_TLS=1 rusp build " \
-                     "(or set config.tls_certificate in config/environments/production.rb)"
   end
 
   # TERM or INT arrived (see Native.rusp_signals_install), or the
@@ -407,14 +399,6 @@ module Rusp
       Rusp.secret
     else
       Rusp.check_secret unless ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config"
-    end
-    if !ENV["RUSP_TLS_CERT"].to_s.empty? && (serving || ARGV.include?("--check"))
-      begin
-        Rusp.tls_setup # (a reload's --check loads the new certificate too)
-      rescue BootError => e
-        log("cannot start: #{e.message}")
-        exit(CONFIG_ERROR_STATUS)
-      end
     end
     if ARGV.include?("routes")
       puts APP.routes_table

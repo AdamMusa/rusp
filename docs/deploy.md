@@ -284,6 +284,7 @@ itself:
 
 ```sh
 RUSP_TLS=1 rusp build          # or config.tls_certificate in config/environments/production.rb
+                               # (a binary built without it ignores RUSP_TLS_CERT)
 RUSP_TLS_CERT=/etc/letsencrypt/live/shop.example.com/fullchain.pem \
 RUSP_TLS_KEY=/etc/letsencrypt/live/shop.example.com/privkey.pem \
 PORT=443 HOST=0.0.0.0 RUSP_FORCE_SSL=1 bin/shop
