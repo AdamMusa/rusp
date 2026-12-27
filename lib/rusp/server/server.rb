@@ -371,6 +371,7 @@ module Rusp
     SHARE_EAGER = ENV["RUSP_SHARED_CONNECTIONS"] == "eager"
     SHARE_ALWAYS = ENV["RUSP_SHARED_CONNECTIONS"] == "1" || SHARE_EAGER
     SH_BUSY_US = 1000
+    SH_PARKED = 2 # requests parked on a worker's database connection before it shares (RUSP_SH_PARKED in elastic.rb)
     SH_PER = 256 # connections one worker shares at most (RUSP_SH_PER in elastic.rb)
     SH_PEERS = 7 # workers that hold a duplicate of each
     SH_AGE_MS = 500 # open this long before it is shared
@@ -2638,6 +2639,7 @@ module Rusp
       run = run > 1000 ? 1000 : (run < 0 ? 0 : run)
       @el_run = run
       ElasticNative.rusp_el_set_run($rusp_el_base, $rusp_hub_slot, run)
+      ElasticNative.rusp_el_set_parked($rusp_el_base, $rusp_hub_slot, @park_n)
       el_fd_room(now)
       http = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
@@ -3247,11 +3249,13 @@ module Rusp
     end
 
     # Share this tick's idle connections? Only while this loop waits for
-    # a core (the kernel's runnable time, SH_RUN_MIN of the last tick):
-    # on a quiet machine nothing is shared and nothing changes.
+    # a core (the kernel's runnable time, SH_RUN_MIN of the last tick), or
+    # has SH_PARKED requests or more parked on its database connection
+    # (the others then serve its ready ones on theirs: rusp_sh_stuck): on a
+    # quiet machine with nothing parked nothing is shared.
     #: () -> bool
     def sh_sharing?
-      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @el_run >= SH_RUN_MIN)
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
     end
 
     # Nothing of the connection left in this process?

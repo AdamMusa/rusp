@@ -1485,6 +1485,30 @@ default is left as it is while parking moves to C coroutines; the next
 measurement is that branch, with and without pipelined queries per
 backend, against `RUSP_DB_PARK=0`.
 
+A trace of the parked requests (the coroutine work's) found the other
+half: at accept time one worker took all 64 connections and held up to 64
+requests parked behind its single backend (median 43) while the other
+backends idled, and a parking worker never looks held up, so nobody took
+its ready connections. Each worker now publishes how many requests it
+has parked (`parked` on the board); one with two or more parked, and two
+more than the looking worker, counts as held up without the second look,
+and a worker with two or more parked shares its connections whatever the
+machine's load. The others then serve its ready requests on their own
+backends. In the elastic log the connections spread (worker 0 from 58 to
+7 within five seconds) and about 9% of requests went to another worker.
+Four rounds at load 36-87, each server fresh, in turn:
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, parking (with the parked count) | 0.56 ms | 79.2 ms | 312.8 ms | 20,713 |
+| Rusp, parking, nothing shared (as before) | 0.52 ms | 92.4 ms | 328.4 ms | 20,834 |
+| Rusp, `RUSP_DB_PARK=0` | 1.78 ms | 18.8 ms | 201.7 ms | 20,807 |
+| Go (pgx) | 3.56 ms | 26.9 ms | 59.2 ms | 12,456 |
+
+The parked count takes 15% off parking's p99; blocking queries take 76%,
+and lead Go on p99 by 30% (in every round: 18.6-18.8 against 25.2-28.2 ms)
+at 1.7 times its rate and half its p50, behind it on p99.9.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
