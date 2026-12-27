@@ -32,8 +32,9 @@
 # database or a job queue, and the program as an interpreter runs it has
 # no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
 # than 1 and RUSP_TEXT_RELEASE=1 keep the master in Ruby, and so does a
-# first child that finds telemetry on: the master then runs the program
-# again without the lean master (docs/settings.md).
+# first child that finds telemetry on, several event loops configured or
+# more than 64 workers: the master then runs the program again without the
+# lean master (docs/settings.md).
 module Rusp
   module LeanMaster
     ffi_source <<~C
