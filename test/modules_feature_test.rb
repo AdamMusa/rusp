@@ -195,8 +195,16 @@ elsif SKIP_REASON.nil?
         true
       end
 
+      def create?
+        !user.nil? && permission?("posts.add")
+      end
+
       def update?
         !user.nil? && permission?("posts.change")
+      end
+
+      def destroy?
+        !user.nil? && permission?("posts.delete")
       end
 
       def resolve(scope)
