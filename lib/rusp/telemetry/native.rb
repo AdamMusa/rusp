@@ -411,16 +411,25 @@ module Rusp
       /* ---- setup ----------------------------------------------------------- */
       /* Maps the shared region (master, before any fork): one slot per
          worker, one for the job runner, one for the master. */
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_tm_create(long nworkers) {
         if (tm_base) return 1;
         if (nworkers < 0) nworkers = 0;
         if (nworkers > 256) nworkers = 256;
         int64_t nslots = nworkers + 2;
         size_t size = 4096 + (size_t)nslots * sizeof(tm_slot);
-        void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        int fresh = 1;
+        void *p = rusp_shared_map("tm", size, &fresh);
+        if (!p) return 0;
         tm_base = (char *)p;
         tm_head *h = (tm_head *)tm_base;
+        if (!fresh) { /* (a process of the lean master: the region is set up; Telemetry.forked takes its slot) */
+          tm_nslots = h->nslots; tm_nworkers = h->nworkers;
+          tm_me = tm_slot_at(tm_nslots - 1);
+          tm_wall_off = tm_wall_us() - tm_mono_us();
+          tm_seed();
+          return 1;
+        }
         h->magic = TM_MAGIC; h->nslots = nslots; h->nworkers = nworkers;
         h->created_us = tm_wall_us(); h->master_pid = getpid();
         tm_nslots = nslots; tm_nworkers = nworkers;

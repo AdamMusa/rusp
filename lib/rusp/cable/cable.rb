@@ -1093,11 +1093,14 @@ module Rusp
         return rings + ((size_t)(((uintptr_t)rings + 16383) & ~(uintptr_t)16383) - (size_t)(uintptr_t)rings) + off;
       }
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_hub_create(long nprod, long ncons, long ring) {
         size_t meta = 64 + 64 * (size_t)ncons + sizeof(rusp_hub_ring) * (size_t)(nprod * ncons) + 16384;
         size_t total = meta + (size_t)(nprod * ncons) * (size_t)ring;
-        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        int fresh = 1;
+        void *p = rusp_shared_map("hub", total, &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p;
         rusp_hub_hdr *h = p;
         h->magic = 0x46616365744875ULL; h->nprod = (uint64_t)nprod; h->ncons = (uint64_t)ncons; h->ring = (uint64_t)ring;
         for (long i = 0; i < ncons; i++) rusp_hub_c((long)(intptr_t)p, i)->wake_fd = -1;

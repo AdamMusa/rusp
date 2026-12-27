@@ -7,6 +7,12 @@ require_relative "supervision"
 # `cable` route turns up after all (Rusp.run).
 RUSP_WEBSOCKETS = true unless defined?(RUSP_WEBSOCKETS)
 
+# false (spinel -D RUSP_LEAN_MASTER=false: `rusp build` passes it for an
+# app with its own supervised children, a database or a job queue, and for
+# development and test builds) keeps the master in Ruby; otherwise a
+# compiled server's master is the C process of lean_master.rb.
+RUSP_LEAN_MASTER = true unless defined?(RUSP_LEAN_MASTER)
+
 # Listening sockets besides the main one (RUSP_PORTS, see Rusp.extra_listeners).
 $rusp_extra_lfds = [0]
 $rusp_extra_lfds.pop
@@ -4166,6 +4172,7 @@ module Rusp
     end
 
     def run
+      lean_child if RUSP_LEAN_MASTER # (a process the lean master started: does not return)
       # (opened before any fork: every process of this program inherits it)
       Native.rusp_text_open if Native::TEXT_RELEASE
       extra = 0 # broadcast hub slots for app and dynamic children
@@ -4540,6 +4547,40 @@ module Rusp
       Rusp.log("reloaded; asked #{old.split(",").size} previous process(es) to drain")
     end
 
+    # A worker's or the job runner's life, in its own process: forked from
+    # this master, or started by the lean master (lean_master.rb).
+    #: (Integer, Rusp::App, Integer, Rusp::Config) -> void
+    def self.child_main(idx, app, lfd, cfg)
+      # This process's hub slot; a worker's event loop also watches its
+      # wake pipe (the job runner only sends).
+      if idx == JOBS_IDX
+        $rusp_hub_slot = cfg.workers
+      else
+        $rusp_hub_slot = idx
+        $rusp_hub_fd = $rusp_hub_rfds[idx] if idx < $rusp_hub_rfds.size
+      end
+      SupervisionNative.rusp_sv_sigchld(-1)
+      Telemetry.forked(idx) if $rusp_telemetry # telemetry hook: this child's shared-memory slot
+      Rusp.install_signal_handlers
+      if idx == JOBS_IDX
+        Native.rusp_close(lfd) # the job runner serves no HTTP
+        Rusp.run_job_runner
+      else
+        if idx == 0 && $rusp_db_setup != 0
+          # (Rusp.run: the database setup, here instead of in a child)
+          begin
+            Rusp.boot_database($rusp_db_setup == 1)
+          rescue => e
+            Rusp.log_error(e, "database setup")
+            exit!(Memory::DB_SETUP_STATUS)
+          end
+        end
+        Server.new(app, lfd, cfg).run
+      end
+      Rusp.child_exiting
+      exit!($rusp_exit_status != 0 ? $rusp_exit_status : $rusp_recycled ? Memory::RECYCLE_STATUS : $rusp_retired ? Memory::RETIRE_STATUS : 0)
+    end
+
     #: (Integer) -> void
     def spawn(idx)
       app = @app
@@ -4549,34 +4590,7 @@ module Rusp
       workers = @cfg.workers
       SupervisionNative.rusp_sv_wbeat($rusp_sv_base, idx, 0) if idx < workers # (no heartbeat yet: its predecessor's is gone)
       pid = Process.fork do
-        # This process's hub slot; a worker's event loop also watches its
-        # wake pipe (the job runner only sends).
-        if idx == JOBS_IDX
-          $rusp_hub_slot = workers
-        else
-          $rusp_hub_slot = idx
-          $rusp_hub_fd = $rusp_hub_rfds[idx] if idx < $rusp_hub_rfds.size
-        end
-        SupervisionNative.rusp_sv_sigchld(-1)
-        Telemetry.forked(idx) if $rusp_telemetry # telemetry hook: this child's shared-memory slot
-        Rusp.install_signal_handlers
-        if idx == JOBS_IDX
-          Native.rusp_close(lfd) # the job runner serves no HTTP
-          Rusp.run_job_runner
-        else
-          if idx == 0 && $rusp_db_setup != 0
-            # (Rusp.run: the database setup, here instead of in a child)
-            begin
-              Rusp.boot_database($rusp_db_setup == 1)
-            rescue => e
-              Rusp.log_error(e, "database setup")
-              exit!(Memory::DB_SETUP_STATUS)
-            end
-          end
-          Server.new(app, lfd, cfg).run
-        end
-        Rusp.child_exiting
-        exit!($rusp_exit_status != 0 ? $rusp_exit_status : $rusp_recycled ? Memory::RECYCLE_STATUS : $rusp_retired ? Memory::RETIRE_STATUS : 0)
+        Supervisor.child_main(idx, app, lfd, cfg)
       end
       @children[pid] = idx
       @starts[idx] = Native.rusp_now_ms
@@ -4909,3 +4923,6 @@ require_relative "park"
 # The tree's opt-in parts (an app's children, groups, boot steps, dynamic
 # children, unique tasks): only when the app uses them (supervision.rb).
 require_relative "supervision_tree" if RUSP_SUPERVISION_TREE
+# The master as a C process that never runs the program (compiled servers
+# with the fixed tree).
+require_relative "lean_master" if RUSP_LEAN_MASTER

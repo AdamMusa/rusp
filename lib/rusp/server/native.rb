@@ -430,16 +430,222 @@ module Rusp
         return (long)ntohl(a.sin_addr.s_addr);
       }
 
+      /* ---- memory every process of the server shares ----
+         The broadcast hub, the elastic board, the supervision board, rate
+         limits, cache generations and telemetry live in shared mappings
+         made before the processes that use them start. Under the lean
+         master (lean_master.rb) every process boots the program afresh,
+         so they come from one region the master maps before the program
+         starts: each mapping has a tag there, and a process asking for a
+         tag that exists gets the same memory, not a new copy (*fresh = 0:
+         already set up, leave its contents alone). The region also carries
+         what the first process hands the master (rusp_lm_iv ...). Without
+         the lean master each is a mapping of its own, as before. */
+      #include <sys/mman.h>
+      #include <sched.h>
+      #include <signal.h>
+      #include <stdio.h>
+      #include <stdlib.h>
+      #if defined(__APPLE__)
+      #include <libproc.h>
+      #else
+      #include <dirent.h>
+      #endif
+      #define RUSP_SHM_TAGS 64
+      #define RUSP_SHM_IV 128
+      #define RUSP_SHM_SV 8
+      #define RUSP_SHM_FDS 512
+      #define RUSP_SHM_ENV 65536
+      typedef struct { char tag[24]; int64_t off, size; } rusp_shm_tag;
+      typedef struct {
+        uint64_t magic;
+        volatile int64_t lock; /* the holder's pid */
+        int64_t brk, ntags;
+        rusp_shm_tag tags[RUSP_SHM_TAGS];
+        int64_t iv[RUSP_SHM_IV];
+        char sv[RUSP_SHM_SV][1024];
+        int64_t nfds;
+        int32_t fds[RUSP_SHM_FDS], fdfl[RUSP_SHM_FDS];
+        int64_t env_len;
+        char env[RUSP_SHM_ENV];
+      } rusp_shm_head;
+      char *rusp_lm_arena = NULL;      /* set before the program starts (lean_master.rb) */
+      size_t rusp_lm_arena_size = 0;
+      #define RUSP_SHM_PAGE ((int64_t)16384)
+      static int64_t rusp_shm_round(int64_t n) { return (n + RUSP_SHM_PAGE - 1) / RUSP_SHM_PAGE * RUSP_SHM_PAGE; }
+      static void rusp_shm_lock(rusp_shm_head *h) {
+        int64_t me = (int64_t)getpid();
+        for (int spins = 0;; spins++) {
+          int64_t z = 0;
+          if (__atomic_compare_exchange_n(&h->lock, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+          if (spins >= 1000) { /* a holder that died is taken over */
+            spins = 0;
+            if (z > 0 && kill((pid_t)z, 0) != 0 && errno == ESRCH)
+              __atomic_compare_exchange_n(&h->lock, &z, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            sched_yield();
+          }
+        }
+      }
+      static void rusp_shm_unlock(rusp_shm_head *h) { __atomic_store_n(&h->lock, 0, __ATOMIC_RELEASE); }
+      /* The region (before the program starts, in the lean master). */
+      long rusp_shm_init(void *at, long size) {
+        rusp_shm_head *h = (rusp_shm_head *)at;
+        h->magic = 0x527573705348ULL;
+        h->brk = rusp_shm_round((int64_t)sizeof(rusp_shm_head));
+        rusp_lm_arena = (char *)at;
+        rusp_lm_arena_size = (size_t)size;
+        return 0;
+      }
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh) {
+        if (fresh) *fresh = 1;
+        if (rusp_lm_arena) {
+          rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
+          void *p = NULL;
+          rusp_shm_lock(h);
+          for (int64_t i = 0; i < h->ntags; i++) {
+            if (strcmp(h->tags[i].tag, tag) == 0 && h->tags[i].size >= (int64_t)n) {
+              p = rusp_lm_arena + h->tags[i].off;
+              if (fresh) *fresh = 0;
+              break;
+            }
+          }
+          if (!p && h->ntags < RUSP_SHM_TAGS && h->brk + rusp_shm_round((int64_t)n) <= (int64_t)rusp_lm_arena_size) {
+            rusp_shm_tag *t = &h->tags[h->ntags++];
+            snprintf(t->tag, sizeof t->tag, "%s", tag);
+            t->off = h->brk;
+            t->size = (int64_t)n;
+            h->brk += rusp_shm_round((int64_t)n);
+            p = rusp_lm_arena + t->off;
+          }
+          rusp_shm_unlock(h);
+          if (p) return p;
+        }
+        void *m = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+        return m == MAP_FAILED ? NULL : m;
+      }
+      /* The first process's hand-off to the lean master: numbers, strings
+         and the descriptors every process inherits (lean_master.rb). */
+      long rusp_lm_iv(long k) {
+        return rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV ? (long)((rusp_shm_head *)rusp_lm_arena)->iv[k] : 0;
+      }
+      long rusp_lm_iv_set(long k, long v) {
+        if (rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV) ((rusp_shm_head *)rusp_lm_arena)->iv[k] = v;
+        return 0;
+      }
+      const char *rusp_lm_sv(long k) {
+        return rusp_lm_arena && k >= 0 && k < RUSP_SHM_SV ? ((rusp_shm_head *)rusp_lm_arena)->sv[k] : "";
+      }
+      long rusp_lm_sv_set(long k, const char *s) {
+        if (rusp_lm_arena && k >= 0 && k < RUSP_SHM_SV) snprintf(((rusp_shm_head *)rusp_lm_arena)->sv[k], 1024, "%s", s);
+        return 0;
+      }
+      /* Every descriptor this process holds (but `skip`), with its flags:
+         what a fork of it would inherit. */
+      static void rusp_lm_fd_note(rusp_shm_head *h, int fd, int skip) {
+        if (fd < 3 || fd == skip || h->nfds >= RUSP_SHM_FDS) return;
+        int fl = fcntl(fd, F_GETFD);
+        if (fl < 0) return;
+        h->fds[h->nfds] = fd;
+        h->fdfl[h->nfds++] = fl;
+      }
+      long rusp_lm_fds_note(int skip) {
+        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
+        if (!h) return 0;
+        h->nfds = 0;
+        /* The open descriptors as the kernel lists them: a loop up to the
+           descriptor limit (65,536 under a load generator) took a syscall
+           for each number. */
+      #if defined(__APPLE__)
+        int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+        if (bytes > 0) {
+          struct proc_fdinfo *list = malloc((size_t)bytes + sizeof(struct proc_fdinfo) * 16);
+          if (list) {
+            int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list, bytes + (int)sizeof(struct proc_fdinfo) * 16);
+            for (int i = 0; got > 0 && i < got / (int)sizeof(struct proc_fdinfo); i++) rusp_lm_fd_note(h, list[i].proc_fd, skip);
+            free(list);
+            if (got > 0) return (long)h->nfds;
+          }
+        }
+      #else
+        DIR *d = opendir("/proc/self/fd");
+        if (d) {
+          int own = dirfd(d);
+          struct dirent *e;
+          while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            int fd = atoi(e->d_name);
+            if (fd != own) rusp_lm_fd_note(h, fd, skip);
+          }
+          closedir(d);
+          return (long)h->nfds;
+        }
+      #endif
+        int top = getdtablesize();
+        if (top > 4096) top = 4096;
+        for (int fd = 3; fd < top; fd++) rusp_lm_fd_note(h, fd, skip);
+        return (long)h->nfds;
+      }
+      long rusp_lm_nfds(void) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
+      long rusp_lm_fd_at(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fds[i] : -1; }
+      long rusp_lm_fd_flags(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fdfl[i] : 0; }
+      /* The environment as the first process left it (.env, config/app.rb),
+         which the master and every later process take. */
+      extern char **environ;
+      long rusp_lm_env_save(void) {
+        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
+        if (!h) return 0;
+        size_t k = 0;
+        for (char **e = environ; *e; e++) {
+          size_t l = strlen(*e) + 1;
+          if (k + l >= RUSP_SHM_ENV) break;
+          memcpy(h->env + k, *e, l);
+          k += l;
+        }
+        h->env_len = (int64_t)k;
+        return (long)k;
+      }
+      long rusp_lm_env_apply(void) {
+        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
+        if (!h || h->env_len <= 0) return 0;
+        /* names not in the saved block are removed (RUSP_LISTEN_FD, ...) */
+        for (;;) {
+          int gone = 0;
+          for (char **e = environ; *e; e++) {
+            const char *eq = strchr(*e, '=');
+            size_t nl = eq ? (size_t)(eq - *e) : strlen(*e);
+            int found = 0;
+            for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1)
+              if (strncmp(h->env + k, *e, nl) == 0 && h->env[k + (int64_t)nl] == '=') { found = 1; break; }
+            if (!found) {
+              char name[256];
+              if (nl >= sizeof name) continue;
+              memcpy(name, *e, nl); name[nl] = 0;
+              unsetenv(name);
+              gone = 1;
+              break;
+            }
+          }
+          if (!gone) break;
+        }
+        for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1) {
+          const char *v = h->env + k, *eq = strchr(v, '=');
+          if (!eq || (size_t)(eq - v) >= 256) continue;
+          char name[256];
+          memcpy(name, v, (size_t)(eq - v)); name[eq - v] = 0;
+          const char *cur = getenv(name);
+          if (!cur || strcmp(cur, eq + 1) != 0) setenv(name, eq + 1, 1);
+        }
+        return 1;
+      }
+
       /* Rate-limit counters in memory shared by every worker process
          (mapped before fork): a direct-mapped table of fixed windows,
          updated with atomics, so limits hold across the whole server. */
-      #include <sys/mman.h>
       typedef struct { uint64_t key; uint64_t window_count; } rusp_rl_slot;
       #define RUSP_RL_SLOTS 65536
       long rusp_rl_create(void) {
-        void *p = mmap(NULL, sizeof(rusp_rl_slot) * RUSP_RL_SLOTS, PROT_READ | PROT_WRITE,
-                       MAP_SHARED | MAP_ANON, -1, 0);
-        return p == MAP_FAILED ? 0 : (long)(intptr_t)p;
+        void *p = rusp_shared_map("rl", sizeof(rusp_rl_slot) * RUSP_RL_SLOTS, NULL);
+        return (long)(intptr_t)p;
       }
       /* Counts one hit for `key` in window `win`; answers the count so far. */
       long rusp_rl_hit(long base, long key, long win) {
@@ -824,6 +1030,10 @@ module Rusp
     ffi_func :rusp_socketpair, [:ptr], :long
     ffi_func :rusp_peer_ip, [:long], :long
     ffi_func :rusp_rl_create, [], :long
+    ffi_func :rusp_lm_iv, [:long], :long
+    ffi_func :rusp_lm_iv_set, [:long, :long], :long
+    ffi_func :rusp_lm_sv, [:long], :str
+    ffi_func :rusp_lm_sv_set, [:long, :str], :long
     ffi_func :rusp_rl_hit, [:long, :long, :long], :long
     ffi_func :rusp_bytes_eq, [:str, :long, :str, :long], :long
     ffi_func :rusp_head_end, [:str, :long, :long], :long

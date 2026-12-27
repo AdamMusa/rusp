@@ -181,18 +181,26 @@ module Rusp
   # At boot, before any worker forks: settles the secret once (so every
   # worker shares it) and says when there is none.
   def self.check_secret
+    w = secret_warning
+    Rusp.log(w) unless w.empty?
+    Rusp.secret
+    nil
+  end
+
+  # What check_secret warns about ("" when the secret is fine).
+  #: () -> String
+  def self.secret_warning
     s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
     env = ENV["RUSP_ENV"].to_s
     if s.nil? || s.empty?
       if Rusp.credentials_secret_key_base.empty? && env != "development" && env != "test"
-        Rusp.log("WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
-                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.")
+        return "WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
+               "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE."
       end
     elsif s.bytesize < 32
-      Rusp.log("WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)")
+      return "WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)"
     end
-    Rusp.secret
-    nil
+    ""
   end
 
   # ---- message encryption (encrypted cookies, the session) -----------------------
@@ -801,11 +809,14 @@ module Rusp
   module CacheGenerations
     ffi_source <<~C
       #include <stdint.h>
-      #include <sys/mman.h>
+      #include <stdio.h>
       #define RUSP_CG_SLOTS 65536
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_cg_create(void) {
-        void *p = mmap(NULL, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        return p == MAP_FAILED ? 0 : (long)(intptr_t)p;
+        static int made; /* one table per cache store, in the order they are made */
+        char tag[24];
+        snprintf(tag, sizeof tag, "cg%d", made++);
+        return (long)(intptr_t)rusp_shared_map(tag, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), NULL);
       }
       /* The generation of the key whose hash is h: its slot's plus clear's
          (both only grow, so the sum moves whenever either does). */

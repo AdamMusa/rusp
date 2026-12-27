@@ -115,11 +115,14 @@ module Rusp
       }
 
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_el_create(long nworkers, long active) {
         size_t total = rusp_el_sh_off(nworkers) + sizeof(rusp_sh_slot) * RUSP_SH_PER * (size_t)nworkers;
-        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
-        memset(p, 0, total);
+        int fresh = 1;
+        void *p = rusp_shared_map("el", total, &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p; /* (the lean master's processes: set up by the first) */
+        /* (a new anonymous mapping reads as zeros) */
         rusp_el_hdr *h = p;
         h->active = (int32_t)(active < 1 ? 1 : active > nworkers ? nworkers : active); h->nworkers = (int32_t)nworkers;
         for (long i = 0; i < nworkers; i++) {

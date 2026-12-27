@@ -165,18 +165,22 @@ module Rusp
         char key[128];
       } sv_task;
 
+      /* What the master and the workers touch on every turn comes first, the
+         rest after: an idle process is charged for each page it reads. */
       typedef struct {
         uint64_t magic;
         volatile int64_t seq;     /* odd while the master writes */
         volatile int64_t failed;  /* groups failed */
-        int64_t text_len, reason_len, pad[3];
+        int64_t text_len, reason_len;
+        volatile int64_t lock;    /* the unique tasks' table: the holder's pid */
+        volatile int64_t claimed; /* unique tasks ever claimed (0: the table was never used) */
+        int64_t pad;
+        volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
         volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
         char reason[SV_REASON];
         char text[SV_TEXT];
         sv_req reqs[SV_REQS];
-        volatile int64_t lock; /* the unique tasks' table: the holder's pid */
         sv_task tasks[SV_TASKS];
-        volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
       } sv_board;
 
       static char sv_out[SV_TEXT + 1];
@@ -195,10 +199,14 @@ module Rusp
         dst[n] = 0;
       }
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_sv_create(void) {
-        void *p = mmap(NULL, sizeof(sv_board), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
-        memset(p, 0, sizeof(sv_board));
+        int fresh = 1;
+        void *p = rusp_shared_map("sv", sizeof(sv_board), &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p;
+        /* (a new anonymous mapping reads as zeros: no memset, which would make
+           this process pay for every page of the board) */
         ((sv_board *)p)->magic = 0x52757370535631ULL;
         return (long)(intptr_t)p;
       }
@@ -389,6 +397,7 @@ module Rusp
           else { t->prev_gen = 0; t->prev_result = 0; t->waiters = 0; sv_copy_str(t->key, sizeof t->key, key); }
           t->gen++;
           t->state = 1; t->pid = me; t->result = 0; t->started_ms = sv_now_ms();
+          __atomic_add_fetch(&b->claimed, 1, __ATOMIC_RELEASE);
           ret = (long)(t->gen * 1024 + slot * 4 + 1);
         }
         sv_unlock(b);
@@ -429,6 +438,7 @@ module Rusp
       long rusp_sv_task_release_pid(long base, long pid) {
         if (!base) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
+        if (__atomic_load_n(&b->claimed, __ATOMIC_ACQUIRE) == 0) return 0; /* (no unique task ever ran) */
         long n = 0;
         sv_lock(b);
         for (int i = 0; i < SV_TASKS; i++) {
@@ -910,7 +920,7 @@ module Rusp
       }
       static int sv_grow(void **p, int64_t *cap, int64_t need, size_t sz) {
         if (need <= *cap) return 1;
-        int64_t c = *cap ? *cap * 2 : 16;
+        int64_t c = *cap ? *cap * 2 : 4; /* (small first: the master's tables are a few entries, and an idle master pays for each page) */
         while (c < need) c *= 2;
         void *n = realloc(*p, (size_t)c * sz);
         if (!n) return 0;
