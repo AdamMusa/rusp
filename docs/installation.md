@@ -49,3 +49,34 @@ command that installs it. `rusp check` verifies the setup, and in an app
 that the app builds. Each app's `rusp.lock` pins the Spinel it is built
 with ([Pinning Spinel](tooling.md#pinning-spinel)); installing Spinel by
 hand is described in [Installing the CLI](tooling.md#installing-the-cli).
+
+## Supported systems
+
+`rusp check --fix` downloads a prebuilt toolchain (Spinel, its interpreter
+Fluxpinel, the `rusp` command and SQLite) for:
+
+- **Linux** on x86_64 and arm64 with glibc 2.28 or newer: Ubuntu 18.10+,
+  Debian 10+, Fedora 29+, RHEL, AlmaLinux and Rocky 8+, Arch, openSUSE
+  Leap 15.3+ and Tumbleweed, and the like. The binaries need nothing but
+  glibc: libffi, OpenSSL and libcrypt are linked in.
+- **macOS 12** (Monterey) or newer, on Apple silicon and Intel. The
+  binaries use only the system's own libraries.
+
+Every release is install-tested on Ubuntu, Fedora, Arch, Debian stable,
+openSUSE Tumbleweed and AlmaLinux 8, and on both macOS architectures,
+before it is published. When a downloaded program does not start anyway,
+`rusp check` names the library that is missing and the package that
+provides it on your distribution.
+
+### Alpine and musl
+
+The Linux toolchain is built for glibc, so on a musl system such as Alpine
+`rusp check --fix` builds Spinel and the `rusp` command from source instead
+(several minutes, once). That needs git, make, a C compiler, libffi and
+OpenSSL with their headers:
+
+```sh
+apk add ruby ruby-dev build-base git linux-headers libffi-dev openssl-dev
+gem install rusp --pre
+rusp check --fix
+```
