@@ -78,6 +78,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_DASHBOARD`, `RUSP_DASHBOARD_USER`, `RUSP_DASHBOARD_PASSWORD` | on in development | the dashboard at `/rusp/dashboard` and its HTTP Basic login |
 | `RUSP_DASHBOARD_PATH` | `/rusp/dashboard` | where the dashboard is mounted (also `Rusp.dashboard path:`); its pages, links and live socket follow it |
 | `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor outside development, and its password |
+| `RUSP_WELCOME` | on in development | `0`: no welcome page at `/` while `config/routes.rb` has no root route (development builds only; release builds never have it, [tooling.md](tooling.md#the-apps-layout)) |
 
 [telemetry-and-dashboard.md](telemetry-and-dashboard.md)
 

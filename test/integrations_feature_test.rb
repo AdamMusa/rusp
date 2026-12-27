@@ -156,7 +156,6 @@ write("app/controllers/boom_controller.rb", <<~'RUBY')
 RUBY
 write("config/routes.rb", <<~'RUBY')
   Rusp.routes do
-    root "pages#home"
     post "/mails", to: "mails#create"
     get "/notes/count", to: "notes#count"
     post "/hooks/stripe", to: "hooks#stripe"

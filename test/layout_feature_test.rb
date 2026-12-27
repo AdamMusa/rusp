@@ -7,7 +7,7 @@
 # its require lines and settings Rusp has no knob for, an environment file
 # in the `Rails.application.configure do` form, an initializer, and
 # storage.yml / cache.yml / queue.yml. The build warns about what it does
-# not use; the binary applies the rest; `rusp test` runs the new app's tests.
+# not use; the binary applies the rest; `rusp test` runs the app's tests.
 #
 #   RUSP_TEST_PORT=9500 ruby test/layout_feature_test.rb
 require "minitest/autorun"
@@ -43,7 +43,7 @@ if SKIP_REASON.nil?
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }
                  .select { |f| File.file?(File.join(APP, f)) }.sort.freeze
-  NEW_HOME = File.read(File.join(APP, "app/views/pages/home.html.erb")).freeze
+  NEW_ROUTES = File.read(File.join(APP, "config/routes.rb")).freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)
   File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\nend\n")
@@ -60,7 +60,23 @@ if SKIP_REASON.nil?
   RUBY
   FileUtils.mkdir_p(File.join(APP, "app/assets/images"))
   File.write(File.join(APP, "app/assets/images/logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
+  FileUtils.mkdir_p(File.join(APP, "app/views/pages"))
   File.write(File.join(APP, "app/views/pages/home.html.erb"), "<h1>Welcome to Shop</h1>\n<%= image_tag \"logo.svg\", alt: \"logo\" %>\n")
+  FileUtils.mkdir_p(File.join(APP, "test/controllers"))
+  File.write(File.join(APP, "test/controllers/pages_controller_test.rb"), <<~RUBY)
+    class PagesControllerTest < Rusp::IntegrationTest
+      def test_home
+        get "/"
+        assert_response :success
+        assert_select_text "Welcome to Shop"
+      end
+
+      def test_health_check
+        get "/up"
+        assert_response :success
+      end
+    end
+  RUBY
   out, st = rusp("build")
   raise "rusp build failed:\n#{out}" unless st.success?
   BUILD_OUTPUT = out
@@ -84,9 +100,11 @@ class LayoutTest < Minitest::Test
       text = File.read(File.join(APP, f))
       refute text.lines.all? { |l| l.strip.empty? || l.lstrip.start_with?("#") }, "#{f} has content"
     end
-    # the start page uses the vendored Stimulus through the import map
+    # the vendored Stimulus through the import map
     assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
-    assert_match "data-controller=\"hello\"", NEW_HOME
+    # no start page of its own: development shows Rusp's welcome page until a root route
+    refute_match(/^\s*root\b/, NEW_ROUTES)
+    assert_match "# root \"posts#index\"", NEW_ROUTES
   end
 
   def test_b_the_guide_says_what_rusp_leaves_out
@@ -155,7 +173,7 @@ class LayoutTest < Minitest::Test
     end
   end
 
-  def test_e_rusp_test_runs_the_new_apps_tests
+  def test_e_rusp_test_runs_the_apps_tests
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/2 runs, \d+ assertions, 0 failures, 0 errors/, out)
