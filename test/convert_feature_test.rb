@@ -4,7 +4,9 @@
 # app has, and a Gemfile with built-in gems (rails, puma, sqlite3, bcrypt...),
 # a gem Spinel compiles (shouty, with its dependency tinydep), a C extension
 # (fastparse) and a gem Rusp replaces under its own API (devise); an import
-# map with a package vendored as a folder (vendor/javascript/highlight.js/). The fixture
+# map with a package vendored as a folder (vendor/javascript/highlight.js/);
+# two packs (packs/blog, packs/shop: a model, a controller, a view and
+# routes each) added to the app's code folders by config/application.rb. The fixture
 # gems come from a scratch RubyGems directory (RUSP_GEM_PATH).
 #
 # A second fixture, test/fixtures/rails_inertia_app, is an Inertia + React
@@ -97,7 +99,10 @@ class ConvertTest < Minitest::Test
        app/views/layouts/application.html.erb app/assets/stylesheets/application.css db/migrate/20250101000000_create_notes.rb
        db/seeds.rb lib/tasks/notes.rake lib/notebook/version.rb test/models/note_test.rb test/fixtures/notes.yml public/404.html
        config/routes.rb config/initializers/greeting.rb config/locales/en.yml README.md config/importmap.rb
-       app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js].each do |f|
+       app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js
+       packs/blog/app/models/post.rb packs/blog/app/controllers/posts_controller.rb packs/blog/app/views/posts/index.html.erb
+       packs/blog/config/routes.rb packs/shop/app/models/item.rb packs/shop/app/controllers/shop/items_controller.rb
+       packs/shop/app/views/shop/items/index.html.erb packs/shop/config/routes.rb].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
@@ -127,6 +132,8 @@ class ConvertTest < Minitest::Test
     refute_match "Bundler", app
     refute_match "load_defaults", app
     refute_match "autoload_lib", app
+    assert_match "Rusp.app_folders \"packs/*/app\"", app, "the packs' code folders"
+    refute_match "config.paths", app
     dev = read("config/environments/development.rb")
     assert_match "Rusp.configure do |config|", dev
     refute_match "enable_reloading", dev
@@ -229,6 +236,16 @@ class ConvertTest < Minitest::Test
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/new"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "name=\"note[title]\"", res.body
+      # the packs: their models, controllers, views and routes compiled like app/'s
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_match "<h1>Blog pack</h1>", res.body
+      assert_match "Posts: 0", res.body
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/shop/items"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_match "<h1>Shop pack</h1>", res.body
+      assert_match "Mug (1200 cents)", res.body # the seed, through the pack model's method
+      assert_match "Items: 1", res.body
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)

@@ -382,7 +382,8 @@ module RuspCLI
   # compiled in.
   #: (String) -> bool
   def self.compat_names_used?(dir)
-    Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")).each do |f|
+    extra = dir == "." ? (app_glob("app/**/*.rb") + app_routes_files) : [""].first(0)
+    (Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")) + extra).each do |f|
       next if base_only_file?(f)
       return true if File.read(f).match?(/\bRails\.(application|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
     end
@@ -406,7 +407,7 @@ module RuspCLI
   #: (String) -> bool
   def self.spa_used?(src)
     return true if ENV["RUSP_SPA"] == "1"
-    files = Dir.glob("config/*.rb") + Dir.glob("app/**/*.rb") + [src]
+    files = Dir.glob("config/*.rb") + app_glob("app/**/*.rb") + [src]
     files.each do |f|
       next unless File.file?(f)
       File.read(f).each_line do |l|

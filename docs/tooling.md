@@ -295,6 +295,16 @@ conventional layout and what `rusp new` does with it.
 * **app/assets/**: every file under `app/assets/<kind>/` is embedded at
   `/assets/<path under the kind>` with a fingerprinted name;
   `stylesheet_link_tag "application"` and `image_tag "logo.svg"` find them.
+* **More code folders laid out like app/**: `packs/*/app` (the packs
+  layout), and the folders `Rusp.app_folders "components/*/app"` names in
+  `config/application.rb` (literal globs, read by the build; the call does
+  nothing at run time). Their models, controllers, concerns, jobs,
+  mailers, helpers, channels, views and assets are compiled exactly like
+  app/'s, and the `config/routes.rb` beside each folder (packs/blog/config/routes.rb)
+  is loaded after the app's own. `rusp convert` turns `config.paths["app"]
+  << ...` additions (often a loop over `packs/*`) into the
+  `Rusp.app_folders` line and copies those folders whole. Their tests are
+  not yet run by `rusp test`.
 * **public/404.html, 422.html, 500.html** are the error pages outside
   development (a JSON client still gets JSON).
 * **test/application_system_test_case.rb** is loaded after

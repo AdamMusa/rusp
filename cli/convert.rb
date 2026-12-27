@@ -35,6 +35,8 @@ module RuspCLI
   $cv_skip = ""                               # set by a transform that leaves its file out
   $cv_src = ""
   $cv_dest = ""
+  $cv_app_globs = [""].first(0)               # app folders the old app adds (Rusp.app_folders globs)
+  $cv_app_globs_read = false
   $cv_locale_globs = [""].first(0)            # locale globs of the app's i18n load path
   $cv_locale_globs_read = false
   $cv_vite_out = [""].first(0)                # public/ folders of the old Vite gem's builds
@@ -355,6 +357,11 @@ module RuspCLI
         if reason.empty? && r.start_with?("vendor/") && r != "vendor/javascript" && !r.start_with?("vendor/javascript/")
           reason = r == "vendor/bundle" || r == "vendor/cache" ? "installed gems (Bundler): Rusp compiles the gems the Gemfile keeps" : "vendored files Rusp does not read"
         end
+        if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c) && convert_app_folder_globs.any? { |g| g.start_with?(c + "/") }
+          # folders of app code (Rusp.app_folders, packs/*/app): taken whole
+          convert_walk(src, r, out)
+          next
+        end
         if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c)
           reason = "not part of the app's code: Rusp does not read it"
           # locale files an initializer loads from here (Rusp.locale_files) come along
@@ -609,10 +616,64 @@ module RuspCLI
   # settings Rusp has stay, the others are removed (and listed).
   #: (String, String) -> String
   def self.convert_application_rb(src, rel)
-    out = convert_settings(src, rel)
+    out = convert_settings(convert_app_paths(src), rel)
     o2 = out.sub(/<\s*Rails::Application\b/, "< Rusp::Application")
     $cv_notes << "Rails::Application -> Rusp::Application" if o2 != out
     o2
+  end
+
+  # More code folders laid out like app/ (config.paths["app"] << ..., often
+  # in a loop over a directory listing such as packs/*), as one
+  # Rusp.app_folders line with their glob: rusp build compiles them like
+  # app/ and loads the config/routes.rb beside each, so the loop's other
+  # path additions (views, routes, assets) go with it.
+  #: (String) -> String
+  def self.convert_app_paths(src)
+    lines = src.lines
+    out = +""
+    i = 0
+    while i < lines.size
+      l = lines[i].to_s
+      m = l.match(/\A(\s*)Dir(?:\[|\.glob\(\s*)\s*(?:(?:Rails\.)?root\.join\(\s*)?["']([^"'#]+)["']\s*\)?\s*[\])](?:\.select\s*\{[^{}]*\})?(?:\.sort)?\.each\s+do\s*\|(\w+)\|\s*\z/)
+      if m
+        ind = m[1].to_s
+        j = i + 1
+        j += 1 while j < lines.size && lines[j].to_s.rstrip != ind + "end"
+        body = lines[(i + 1)...j].to_a.join
+        sub = body[/config\.paths\[\s*["']app["']\s*\]\s*<<\s*File\.join\(\s*#{m[3]}\s*,\s*["']([^"']+)["']\s*\)/, 1].to_s
+        if j < lines.size && !sub.empty?
+          glob = m[2].to_s.delete_suffix("/") + "/" + sub.delete_suffix("/")
+          out << "#{ind}Rusp.app_folders #{glob.dump}\n"
+          $cv_notes << "config.paths[\"app\"] additions -> Rusp.app_folders #{glob.dump}"
+          i = j + 1
+          next
+        end
+      end
+      if (m = l.match(/\A(\s*)config\.paths\[\s*["']app["']\s*\]\s*<<\s*(?:(?:Rails\.)?root\.join\(\s*)?["']([^"'#]+)["']\s*\)?\s*\z/))
+        out << "#{m[1]}Rusp.app_folders #{m[2].to_s.delete_suffix("/").dump}\n"
+        $cv_notes << "config.paths[\"app\"] << ... -> Rusp.app_folders"
+        i += 1
+        next
+      end
+      out << l
+      i += 1
+    end
+    out
+  end
+
+  # The app folders the old app adds (its config/application.rb, as
+  # convert_app_paths reads it) and packs/*/app: their top folders are
+  # copied whole.
+  #: () -> Array[String]
+  def self.convert_app_folder_globs
+    return $cv_app_globs if $cv_app_globs_read
+    $cv_app_globs_read = true
+    path = File.join($cv_src, "config/application.rb")
+    if File.exist?(path)
+      convert_app_paths(File.read(path)).scan(/Rusp\.app_folders\s+"([^"]+)"/).each { |x| $cv_app_globs << x[0].to_s }
+    end
+    $cv_app_globs << "packs/*/app" unless $cv_app_globs.include?("packs/*/app") || Dir.glob(File.join($cv_src, "packs/*/app")).empty?
+    $cv_app_globs
   end
 
   # An environment file in Rusp's form, with Rusp's defaults for the
@@ -1347,7 +1408,9 @@ module RuspCLI
   # are gone, templates Rusp does not compile, lib/ not being autoloaded.
   #: (String, Array[Array[String]]) -> void
   def self.convert_scan(dest, gems)
-    files = (Dir.glob(File.join(dest, "app/**/*.{rb,erb}")) + Dir.glob(File.join(dest, "lib/**/*.{rb,rake}")) +
+    folders = [""].first(0)
+    convert_app_folder_globs.each { |g| Dir.glob(File.join(dest, g, "**/*.{rb,erb}")).each { |f| folders << f } }
+    files = (Dir.glob(File.join(dest, "app/**/*.{rb,erb}")) + folders + Dir.glob(File.join(dest, "lib/**/*.{rb,rake}")) +
              Dir.glob(File.join(dest, "config/**/*.rb")) + Dir.glob(File.join(dest, "test/**/*.rb")) +
              Dir.glob(File.join(dest, "db/seeds.rb"))).sort
     gems.each do |g|

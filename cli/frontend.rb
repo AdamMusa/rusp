@@ -428,7 +428,7 @@ module RuspCLI
   #: () -> bool
   def self.vite_used?
     return true if !frontend_dir.empty? && !frontend_vite_config(frontend_dir).empty?
-    Dir.glob("app/**/*.erb").each { |f| return true if File.read(f).include?("vite_") }
+    app_glob("app/**/*.erb").each { |f| return true if File.read(f).include?("vite_") }
     false
   end
 
