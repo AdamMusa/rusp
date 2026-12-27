@@ -569,7 +569,7 @@ class DatabaseAdaptersTest < Minitest::Test
   def run_parking(kind, port)
     fresh_db(kind)
     app_cmd(kind, "db:migrate")
-    s = AppServer.new(kind, port, workers: 1, env: { "RUSP_DB_PARK" => "1" }) # (opt-in with MySQL)
+    s = AppServer.new(kind, port, workers: 1, env: { "RUSP_DB_PARK" => "1" }) # (opt-in)
     begin
       s.check("crud")
       t0 = Time.now

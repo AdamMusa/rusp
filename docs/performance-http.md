@@ -1280,6 +1280,113 @@ as dead by its live bit alone (cleared by the supervisor when the
 process exits); a successor, at its start, hands the slots it finds held
 in its name to the others to shut down.
 
+### api_cable with sharing
+
+`test/api_cable_test.rb` (WebSockets across four workers, 6,000 upgrades
+at once, rate limits) failed 2-3 of its 20 tests at load 650-830 in Part
+8, with sharing on and off alike. On this tree, at load 128-143, it passes
+20 of 20 with sharing at its default, forced on and off. Its HTTP requests
+open a connection each and its WebSockets are never shared (an upgrade on
+a shared connection frees the connection's slot first), so sharing does not
+touch it; the failures at load 650+ (messages not arriving within the
+test's 3 s) were most likely the load. That load did not come back while
+these runs were made, so they were not repeated at it.
+
+### What the slowest 1% of the page is made of
+
+A scratch build logged every event-loop pass of 2 ms or more (wall time,
+the thread's own CPU time, the collections and full collections inside
+it and their time, the events it handled, whether the 100 ms tick ran in
+it); the load generator dumped every request at or above its p99 with
+its wall-clock start, and each slow request was matched with the long
+passes it overlapped. One 10 s run of the room page at load 265 (2,514
+slow requests, 3,160 long passes over eight workers):
+
+| the long pass a slow request overlapped | share of the slow requests |
+|---|--:|
+| preempted (wall time 2 ms or more above its CPU time) | 55% |
+| more than 2 ms of CPU for about eight requests | 39% |
+| more than 1 ms of collection | 6% |
+| the tick | 0% |
+| none | 0% |
+
+* **Collections** are not the tail: about 19 per thousand requests per
+  worker, half of them full (the heap is tiny: 0.3 MB live, a collection
+  at 0.6 MB), 0.15-0.4 ms each. The few with 60-115 ms of wall time spent
+  under 1 ms on the CPU: the worker lost its core in the middle of one.
+  What a collection leaves is larger than the collection: logging each
+  pass's own instructions and CPU, the first pass after a collection
+  costs its requests three times the CPU of other passes (median 150
+  against 50 µs a request, 1.3M against 0.36M instructions), the second
+  1.4 times, on whichever core; with ~65 collections a second per worker,
+  about one pass in ten. A busy-only floor of 16 MB (`RUSP_GC_BUSY_KB=16384`)
+  makes them rarer: in two rounds at load 140-180 it gave p99 21.9 / 20.5
+  against 34.0 / 23.4 ms and 5-20% more requests, but in three rounds at
+  load 39-70 it was worse (p99 16.4 / 20.6 / 27.3 against 11.7 / 14.1 /
+  26.4 ms, 10-20% fewer requests): the work a collection leaves grows
+  with the garbage it collects. Not changed.
+* **CPU per request is two-humped.** Over every pass, a request costs 25-50
+  µs of CPU (median 52) and a second hump runs from 75 to 450 µs (p90 218,
+  p99 572). The M2 has four performance and four efficiency cores, and a
+  request on an efficiency core takes two to four times as long.
+* **The share on efficiency cores sets the tail of every server.**
+  `proc_pid_rusage` counts the instructions retired on performance cores;
+  the rest ran on efficiency cores. In four runs one after another (load
+  ~230), the same two servers:
+
+  | | share on efficiency cores | p99 | req/s |
+  |---|--:|--:|--:|
+  | Rusp | 18% | 26 ms | 25,241 |
+  | Rust axum | 26% | 130 ms | 9,280 |
+  | Rusp | 30% | 106 ms | 11,003 |
+  | Rust axum | 15% | 15.7 ms | 24,308 |
+
+  The share moves from run to run with the machine's other work and moves
+  the p99 by several times, for both. A single sequential comparison (Rusp
+  24.6 against axum's 16.1 ms in one run at load 42-60) cannot tell a
+  server from its luck: the same load generator against the two back to
+  back at load ~140 gave Rusp 24.7 / 19.0 ms and axum 25.3 / 22.2 ms.
+  `bench/run.rb` now reports the share beside every p99
+  (docs/benchmarks.md).
+
+What a work-stealing runtime does with a thread on a slow core is take its
+queue away from it; a Rusp worker on a slow core still owns its
+connections, and on a quiet machine sharing is off, so nobody helps.
+`RUSP_SHARED_CONNECTIONS=eager` (off by default) shares always and counts
+a worker that has been inside one pass for 1 ms as held up even while it
+reads and writes, so the others take its ready connections; a loop with
+duplicates and work this second waits at most 1 ms for events, to look as
+often. Three rounds at load 39-70 (the lowest of the session), each server
+fresh, in turn, with its share of instructions on efficiency cores:
+
+| round | Rusp | Rusp, eager | Rust axum |
+|---|---|---|---|
+| 1 | 11.7 ms, 40.2k/s, 20% | 12.9 ms, 39.3k/s, 20% | 10.2 ms, 32.5k/s, 18% |
+| 2 | 14.1 ms, 36.3k/s, 22% | 12.3 ms, 38.9k/s, 21% | 12.2 ms, 26.7k/s, 12% |
+| 3 | 26.4 ms, 27.8k/s, 19% | 24.4 ms, 30.1k/s, 19% | 11.1 ms, 28.0k/s, 12% |
+
+(p99, req/s, share on efficiency cores.) Rusp serves up to 36% more
+requests (level in round 3) at a 26-37% lower p50 (1.02-1.19 ms against 1.39-1.65) and is 15-140%
+behind on p99; `eager` is within the noise of the default. Rusp's
+eight processes ran 19-22% of their instructions on efficiency cores in
+every round, axum 12-18%.
+
+Fewer workers do not put fewer instructions on efficiency cores. Three
+rounds at load 42-107, interleaved (p99, req/s, share on efficiency cores):
+
+| round | 8 workers (default) | 6 | 4 (the M2's performance cores) | Rust axum |
+|---|---|---|---|---|
+| 1 | 10.6 ms, 37.6k, 18% | 13.7 ms, 34.7k, 18% | 18.1 ms, 28.9k, 20% | 7.9 ms, 36.8k, 17% |
+| 2 | 9.1 ms, 41.2k, 20% | 15.4 ms, 34.6k, 20% | 23.9 ms, 24.9k, 20% | 8.6 ms, 35.0k, 17% |
+| 3 | 10.8 ms, 38.4k, 18% | 16.9 ms, 32.7k, 19% | 39.3 ms, 18.7k, 17% | 11.2 ms, 27.9k, 12% |
+
+Each worker removed raises the p99 and lowers the rate; the share stays
+17-20%. One worker per core stays the default (no performance-core
+count from `hw.perflevel0.physicalcpu`).
+often. It becomes the default only if a quiet-machine A/B against today's
+behaviour and axum, with the efficiency-core share beside each p99, shows
+a lower p99 at no cost to p50 or req/s.
+
 ### Under heavier load, and against C
 
 Load average 395-679, sequential, the hand-written C servers included
@@ -1362,6 +1469,72 @@ database, not saturated -- never asked for another. With every worker
 active (pinned, run 2) the p99 fell by 15% and the rate rose by 24% in
 every round. The controller now remembers a step cut short and finishes
 it once the forked workers have booted, as a probe of its own.
+
+With that fix built, at load 38-104 (sequential, the same cluster): the
+step from 17 to 24 workers is finished and then undone by its probe at
+this load (the rate did not rise), and pinning 24 no longer changes the
+p99. What does is parking itself. With `RUSP_DB_PARK=0` (a query blocks
+its worker, which other workers then see held up and serve around,
+Part 8) the p99 falls by 30-70% in every round:
+
+| run | load | | p50 | p99 | p99.9 | req/s |
+|---|---|---|--:|--:|--:|--:|
+| 1 (3 rounds) | 68-104 | Rusp, parking (default) | 0.58 ms | 111.3 ms | 383.6 ms | 16,417 |
+| | | Rusp, `RUSP_DB_PARK=0` | 1.86 ms | 33.5 ms | 233.9 ms | 18,219 |
+| | | Go (pgx) | 6.54 ms | 65.5 ms | 94.7 ms | 5,749 |
+| 2 (4 rounds) | 50-64 | Rusp, parking (default) | 0.61 ms | 116.2 ms | 386.4 ms | 14,603 |
+| | | Rusp, `RUSP_DB_PARK=0` | 2.12 ms | 68.3 ms | 243.2 ms | 12,301 |
+| | | Go (pgx) | 5.06 ms | 86.8 ms | 148.9 ms | 6,449 |
+| | | Rust (sqlx) | 8.84 ms | 77.3 ms | 148.8 ms | 5,296 |
+
+Without parking Rusp leads Go and Rust on p99 at twice their rate and a
+quarter of their p50 or less, and trails them on p99.9. With parking the
+slow 1% is Rusp's alone: neither the load generator (the same with its
+collector off), nor the number of backends (48 single-connection workers
+did worse than 24), nor the rate (8 workers at Go's rate kept a p99 of
+165 ms) explains it; a parked request cannot be served by another worker,
+and its worker, waiting on the database, does not look held up. The
+default is left as it is while parking moves to C coroutines; the next
+measurement is that branch, with and without pipelined queries per
+backend, against `RUSP_DB_PARK=0`.
+
+A trace of the parked requests (the coroutine work's) found the other
+half: at accept time one worker took all 64 connections and held up to 64
+requests parked behind its single backend (median 43) while the other
+backends idled, and a parking worker never looks held up, so nobody took
+its ready connections. Each worker now publishes how many requests it
+has parked (`parked` on the board); one with two or more parked, and two
+more than the looking worker, counts as held up without the second look,
+and a worker with two or more parked shares its connections whatever the
+machine's load. The others then serve its ready requests on their own
+backends. In the elastic log the connections spread (worker 0 from 58 to
+7 within five seconds) and about 9% of requests went to another worker.
+Four rounds at load 36-87, each server fresh, in turn:
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, parking (with the parked count) | 0.56 ms | 79.2 ms | 312.8 ms | 20,713 |
+| Rusp, parking, nothing shared (as before) | 0.52 ms | 92.4 ms | 328.4 ms | 20,834 |
+| Rusp, `RUSP_DB_PARK=0` | 1.78 ms | 18.8 ms | 201.7 ms | 20,807 |
+| Go (pgx) | 3.56 ms | 26.9 ms | 59.2 ms | 12,456 |
+
+The parked count takes 15% off parking's p99; blocking queries take 76%,
+and lead Go on p99 by 30% (in every round: 18.6-18.8 against 25.2-28.2 ms)
+at 1.7 times its rate and half its p50, behind it on p99.9.
+
+Blocking is now the default for server databases (`RUSP_DB_PARK=1` parks).
+The same page built from that tree, three rounds at load 22-35 (the
+quietest of the session):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp (default: queries block) | 1.81 ms | 17.7 ms | 187.6 ms | 21,078 |
+| Rusp, `RUSP_DB_PARK=1` | 0.60 ms | 71.5 ms | 269.7 ms | 21,114 |
+| Go (pgx) | 3.62 ms | 21.9 ms | 60.2 ms | 13,021 |
+| Rust (sqlx) | 5.35 ms | 17.7 ms | 47.6 ms | 10,498 |
+
+Ahead of Go and level with Rust on p99, at 1.6-2.0 times their rate and a
+half to a third of their p50; behind both on p99.9.
 
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 

@@ -825,13 +825,16 @@ module Rusp
   # database every request runs parkable -- a query waits for its answer
   # parked, so the worker serves its other connections meanwhile, and
   # several requests' queries share the worker's one connection
-  # (RemoteBase#run_pipelined). On by default with PostgreSQL
-  # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
-  # the default 24 workers each has few connections to serve, and the
-  # parked path cost MySQL about a quarter more CPU per request than the
-  # blocking one, which outweighed what overlapping the waits gained;
-  # PostgreSQL gains. With one worker and many connections parking doubles
-  # MySQL's rate too (docs/performance-data.md).
+  # (RemoteBase#run_pipelined). Opt-in with PostgreSQL and MySQL
+  # (RUSP_DB_PARK=1). A parked request cannot move to another worker, and a
+  # worker waiting on its database does not look held up to the others, so
+  # the requests parked behind one connection share its tail: on
+  # PostgreSQL a blocking query, whose worker the others then see held up
+  # and serve around (shared connections), had a quarter of parking's p99
+  # at the same rate. With MySQL the parked path also cost about a quarter
+  # more CPU per request. With one worker and many connections parking
+  # doubles MySQL's rate (docs/performance-data.md, performance-http.md
+  # Part 9).
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by
@@ -839,8 +842,7 @@ module Rusp
   # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
   def self.park_requests?
-    return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
-    return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
+    return ENV["RUSP_DB_PARK"] == "1" if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
   end
 

@@ -96,8 +96,9 @@ module Rusp
            reads and writes of sockets so far (rusp_read, rusp_write). pid:
            the process in this slot now (a successor has another). room:
            the descriptors it can still take from others, plus one (0: not
-           published yet), rusp_el_set_room. */
-        int64_t pass, prog; int32_t pid; int32_t room; } rusp_el_w;
+           published yet), rusp_el_set_room. parked: its requests parked
+           right now (waiting on the database or a timer), rusp_el_set_parked. */
+        int64_t pass, prog; int32_t pid; int32_t room; int32_t parked; int32_t pad3; } rusp_el_w;
       /* Shared keep-alive connections (EventLoop "Connections another
          worker can serve"): RUSP_SH_PER slots per worker, after the
          workers. word: gen << 32 | owner << 16 | holder << 8 | state;
@@ -254,6 +255,11 @@ module Rusp
       long rusp_el_set_pid(long b, long i, long pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
       /* Where rusp_wait stores worker i's pass word (Native.rusp_wait_beat). */
       long rusp_el_pass_addr(long b, long i) { return (long)(intptr_t)&rusp_el_wk(b, i)->pass; }
+      long rusp_el_set_parked(long b, long i, long n) {
+        if (b == 0) return 0;
+        __atomic_store_n(&rusp_el_wk(b, i)->parked, (int32_t)(n < 0 ? 0 : n), __ATOMIC_RELAXED); return 0;
+      }
+      long rusp_el_parked(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->parked, __ATOMIC_RELAXED); }
       long rusp_el_set_room(long b, long i, long v) {
         if (v < 0) v = 0;
         if (v > 0x3fffffff) v = 0x3fffffff;
@@ -418,6 +424,13 @@ module Rusp
          look was less than look_us ago. */
       static long rusp_sh_waiting_mask = 0;
       static int64_t rusp_sh_prog[62], rusp_sh_prog_us[62], rusp_sh_last_look_us = 0;
+      /* RUSP_SHARED_CONNECTIONS=eager (rusp_sh_set_busy): a worker inside one
+         pass this long counts as held up even while it reads and writes --
+         on a slow core, or in a long request, its other connections' ready
+         requests wait behind it -- on a quiet machine too. 0: off. */
+      static long rusp_sh_busy_us = 0;
+      #define RUSP_SH_PARKED 2
+      long rusp_sh_set_busy(long us) { rusp_sh_busy_us = us; return 0; }
       long rusp_sh_stuck(long b, long me, long stuck_us, long idle_us, long run_min, long silent_us, long load_min, long mask,
                          long look_us) {
         rusp_el_hdr *h = rusp_el_h(b);
@@ -426,9 +439,16 @@ module Rusp
         int64_t now = (int64_t)rusp_sh_now_us();
         if (now - rusp_sh_last_look_us < look_us) return -1;
         rusp_sh_last_look_us = now;
+        int32_t mine = __atomic_load_n(&rusp_el_wk(b, me)->parked, __ATOMIC_RELAXED);
         for (long j = 0; j < n; j++) {
           if (j == me || !((mask >> j) & 1)) continue;
           rusp_el_w *w = rusp_el_wk(b, j);
+          /* Requests parked behind its one database connection (RUSP_SH_PARKED
+             or more, and as many more than this worker has): its ready
+             connections go to workers whose connection is less busy, with no
+             second look (its pass word moves with every result). */
+          int32_t pk = __atomic_load_n(&w->parked, __ATOMIC_RELAXED);
+          if (pk >= RUSP_SH_PARKED && pk >= mine + RUSP_SH_PARKED) { m |= 1L << j; continue; }
           int64_t p = __atomic_load_n(&w->pass, __ATOMIC_RELAXED);
           int64_t g = __atomic_load_n(&w->prog, __ATOMIC_RELAXED);
           if (g != rusp_sh_prog[j]) { rusp_sh_prog[j] = g; rusp_sh_prog_us[j] = now; }
@@ -440,7 +460,7 @@ module Rusp
               m |= 1L << j;
               wm |= 1L << j;
             }
-          } else if (age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) {
+          } else if ((age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) || (rusp_sh_busy_us > 0 && age >= rusp_sh_busy_us)) {
             m |= 1L << j;
           }
         }
@@ -880,6 +900,8 @@ module Rusp
     ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_el_set_pid, [:long, :long, :long], :long
     ffi_func :rusp_el_set_room, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_parked, [:long, :long, :long], :long
+    ffi_func :rusp_el_parked, [:long, :long], :long
     ffi_func :rusp_el_fd_room, [:long, :long], :long
     ffi_func :rusp_el_lost, [], :long
     ffi_func :rusp_fd_limit, [], :long
@@ -899,6 +921,7 @@ module Rusp
     ffi_func :rusp_sh_reclaim, [:long, :long, :long, :long], :long
     ffi_func :rusp_sh_stuck, [:long, :long, :long, :long, :long, :long, :long, :long, :long], :long
     ffi_func :rusp_sh_waiting, [], :long
+    ffi_func :rusp_sh_set_busy, [:long], :long
     ffi_func :rusp_sh_pass, [:long, :long], :long
     ffi_func :rusp_el_send_shared, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_shared_meta, [:long], :long
