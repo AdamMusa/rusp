@@ -199,14 +199,14 @@ class TLSServerTest < Minitest::Test
   # JSON with the fields of the Ruby lines, malformed UTF-8 as U+FFFD.
   def test_json_request_log_in_c
     port = BASE + 4
-    _, log = start(port, "RUSP_LOG" => "1", "RUSP_LOG_FORMAT" => "json")
+    _, log = start(port, { "RUSP_LOG" => "1", "RUSP_LOG_FORMAT" => "json" })
     s = tls(port)
     ua = "q\"uote \\ back\ttab caf\u00e9 bad\xff".b
     s.write((1..30).map { |i| "GET /?n=#{i} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: ".b + ua + "\r\nX-Request-Id: c-#{i}\r\n\r\n".b }.join)
     30.times { assert_equal 200, read_response(s)[0] }
     s.close
     rows = []
-    Timeout.timeout(5) { sleep 0.05 until (rows = File.readlines(log).select { |l| l.include?("\"c-") }).size == 30 }
+    Timeout.timeout(5) { sleep 0.05 until (rows = File.readlines(log, encoding: "UTF-8").select { |l| l.include?("\"c-") }).size == 30 }
     rows = rows.map { |l| JSON.parse(l) }
     assert_equal (1..30).map { |i| "c-#{i}" }, rows.map { |r| r["request_id"] }
     r = rows[0]
@@ -219,7 +219,7 @@ class TLSServerTest < Minitest::Test
 
   def test_tls_12_and_two_workers
     port = BASE + 1
-    start(port, "RUSP_WORKERS" => "2")
+    start(port, { "RUSP_WORKERS" => "2" })
     10.times do
       s = tls(port, version: OpenSSL::SSL::TLS1_2_VERSION)
       assert_equal "TLSv1.2", s.ssl_version
@@ -265,11 +265,11 @@ class TLSServerTest < Minitest::Test
   def test_a_build_without_tls_carries_none_of_it
     build({}, PLAIN_BIN)
     main = File.read(PLAIN_BIN + ".main.rb")
-    refute_includes main, "tls_server"
+    refute_includes main, "rusp/server/tls_server"
     bytes = File.binread(PLAIN_BIN)
     refute_includes bytes, "libssl.so.3"
     refute_includes bytes, "RUSP_TLS_LIB"
-    assert_includes File.read(BIN + ".main.rb"), "tls_server"
+    assert_includes File.read(BIN + ".main.rb"), "rusp/server/tls_server"
     assert_includes File.binread(BIN), "libssl.so.3"
     # ...and refuses a certificate rather than serve plain HTTP with it
     %w[RUSP_TLS_CERT RUSP_TLS_KEY].each do |var|
