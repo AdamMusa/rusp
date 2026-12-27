@@ -218,7 +218,9 @@ module RuspCLI
     "resque" => "Resque", "resque-pool" => "Resque", "aws-sdk-s3" => "Aws::S3", "jbuilder" => "Jbuilder",
     "devise" => "Devise|devise|authenticate_user!", "pundit" => "Pundit|authorize|policy_scope",
     "kaminari" => "Kaminari", "pagy" => "Pagy", "sidekiq" => "Sidekiq", "redis" => "Redis", "jwt" => "JWT",
-    "nokogiri" => "Nokogiri", "platform_agent" => "PlatformAgent", "faraday" => "Faraday", "httparty" => "HTTParty"
+    "nokogiri" => "Nokogiri", "platform_agent" => "PlatformAgent", "faraday" => "Faraday", "httparty" => "HTTParty",
+    "ruby_llm" => "RubyLLM", "minitest-mock" => "Minitest::Mock|.stub",
+    "activerecord-tenanted" => "ActiveRecord::Tenanted|with_tenant|create_tenant|destroy_tenant|tenant_exist?|current_tenant|tenanted"
   }
 
   # A command of the old stack's command line, or a rake task, as a rusp command ("" = none).
@@ -1273,7 +1275,8 @@ module RuspCLI
       first = (bad.spinel + bad.refused).first.to_s
       first = first.strip
       first = first[0, 200].to_s.sub(/\s+\S*\z/, "") + "..." if first.length > 200
-      return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}refused by Spinel#{first.empty? ? "" : " (#{first})"}"
+      by = bad.spinel.empty? ? "refused by the source scan" : "refused by Spinel"
+      return "#{bad.name == d.name ? "" : "its dependency #{bad.name}: "}#{by}#{first.empty? ? "" : " (#{first})"}"
     end
     ""
   end
