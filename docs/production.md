@@ -24,16 +24,16 @@ its ranked "What remains" list. This page only links to it.
 
 | # | Gap | Severity | State |
 |---|---|---|---|
-| 1 | No TLS to PostgreSQL or MySQL: `sslmode=require` is refused, and managed databases (RDS with `rds.force_ssl`, Azure, Neon, Supabase, Heroku) require TLS | Critical for managed databases | open: see [Reliability](#reliability) |
+| 1 | No TLS to PostgreSQL or MySQL: `sslmode=require` was refused, and managed databases (RDS with `rds.force_ssl`, Azure, Neon, Supabase, Heroku) require TLS | Critical for managed databases | **fixed**: PostgreSQL `sslmode` (04da2a8), MySQL `ssl_mode` (fecbb8b) |
 | 2 | Migrations had no cross-server lock and no lock timeout: a fleet booting together migrated in parallel, and an `ALTER TABLE` stuck behind a long transaction blocked its table | High | **fixed** (1bd0873) |
 | 3 | SIGTERM closed the listener at once: behind a load balancer or in Kubernetes, requests in the seconds before the health check noticed were refused | High | **fixed**: `RUSP_DRAIN_DELAY_MS` (ad2a9b3) |
 | 4 | A server setting that did not parse read as 0 (`RUSP_WORKERS=four` meant no supervisor) | High | **fixed** (2cc4111) |
 | 5 | HTTP/1.1 requests without `Host` were accepted (RFC 9112 requires 400); two `Host` fields were accepted | High (raised by the security audit) | **fixed** (8d9db24) |
-| 6 | The JSON request log builds a Hash, formats it with `JSON.generate` and makes one `write` per request | High (cost) | see [Performance](#performance-in-production-conditions) |
+| 6 | The JSON request log built a Hash, formatted it with `JSON.generate` and made one `write` per request | High (cost) | **fixed**: formatted in C, one write per loop pass (baa7f0b) |
 | 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` is a no-op | High for large PostgreSQL tables | handed off (migration format) |
-| 8 | No TLS termination in the binary. TLS is a proxy's job (Caddy, nginx, a cloud load balancer) | Medium | decision below |
+| 8 | No TLS termination in the binary: a single binary facing clients needed a proxy, and that hop was Rusp's largest cost in the production benchmark | High (cost) | **fixed**: `RUSP_TLS_CERT` with the system's OpenSSL (3cfd1be) |
 | 9 | `SECRET_KEY_BASE` missing in production logs a warning and uses a random secret per boot instead of refusing to start | High | handed off (credentials/security) |
-| 10 | Outbound `Rusp::HTTP` has a per-wait timeout but no total deadline, retries or circuit breaker, and it blocks the event loop when called from a request | Medium | open |
+| 10 | Outbound `Rusp::HTTP` had no retries; it still has no total deadline or circuit breaker, and it blocks the event loop when called from a request | Medium | retries **fixed** (606416a); the rest open |
 | 11 | No production readiness command (`bin/<app> doctor --production`: secret, hosts, TLS settings, database reachable, migrations, writable paths) | Medium | open |
 | 12 | Unknown `RUSP_*` names (typos) are ignored silently | Medium | open |
 
@@ -64,7 +64,7 @@ its ranked "What remains" list. This page only links to it.
 
 | Item | What Rusp has | Missing | Severity |
 |---|---|---|---|
-| TLS termination | None in the binary. [deploy.md](deploy.md#tls-with-caddy) documents Caddy (ACME, HTTP/2 and 3, renewal) | In-binary TLS, ACME | Medium (decision below) |
+| TLS termination | This round: in the binary with `RUSP_TLS_CERT`/`RUSP_TLS_KEY` (the system's OpenSSL, loaded at start; [deploy.md](deploy.md#tls-in-the-binary)), or Caddy in front ([deploy.md](deploy.md#tls-with-caddy)) | ACME inside the binary (certbot plus a reload hook does it) | Low |
 | HTTP/1.1 conformance | Strict head parser (smuggling, obs-fold, bare CR/LF, field limits), pipelining, chunked bodies, 100-field and 32 KB limits; Host now required ([security.md](security.md)) | none known | - |
 | Keep-alive limits | Idle timeout (`RUSP_KEEPALIVE_TIMEOUT_MS`), header timeouts (per read and total), write timeout, connection cap per loop | No requests-per-connection cap. A proxy in front recycles its connections itself | Low |
 | HTTP/2 | None | Leave it to the proxy (decision below) | Low |
@@ -75,15 +75,17 @@ its ranked "What remains" list. This page only links to it.
 
 **In-binary TLS: decision.** Rails (Puma's SSL is rarely used), Phoenix
 and Go teams alike usually terminate TLS at a load balancer or proxy that
-also does ACME, HTTP/2 and 3, and compression. In-process TLS matters
-for a single binary on a single host without a proxy. For Rusp it would
-mean either a hand-written TLS 1.3 server (Rusp's TLS client already has
-the AES-GCM, X25519 and P-256 primitives, but a server is a separate,
-security-critical state machine plus an ACME client) or loading the
-system's libssl at run time. The production benchmark below measures
-what the proxy costs Rusp against servers that terminate TLS themselves.
-That cost is the case for doing it, and it is listed as the next engine
-item rather than built in this round.
+also does ACME, HTTP/2 and 3, and compression, and Rusp still documents
+that. But a single binary on a single host should not need a second
+server, and the production benchmark showed the proxy hop to be Rusp's
+largest cost against servers that terminate TLS themselves. So the
+binary terminates TLS too. The choice was between a hand-written TLS 1.3
+server (Rusp's client already has the AES-GCM, X25519 and P-256 pieces)
+and the system's OpenSSL. Rusp loads OpenSSL with `dlopen`, only when
+the server starts with a certificate. A server is a larger and more
+exposed state machine than a client, and the system's library is the one
+that gets security patches and hardware-accelerated AES. The binary
+links nothing, and a build without `RUSP_TLS=1` carries none of it.
 
 **HTTP/2: decision.** Its gains (multiplexing, header compression) show
 over high-latency client links with many requests per page. Between a
@@ -111,7 +113,7 @@ HTTP/2 and HTTP/3 to the proxy.
 |---|---|---|---|
 | Request timeout | A stuck event loop is killed after `RUSP_WORKER_STALL_MS` (10 s) and its worker replaced | No per-request deadline that cancels one request alone | Medium |
 | DB timeouts | `connect_timeout` (5 s), `read_timeout` (30 s); PostgreSQL `statement_timeout` and any other server setting pass through from `database.yml` keys | none | - |
-| Outbound HTTP | `timeout:` per connect and per wait, SSRF guard | Total deadline, retries with backoff, circuit breaker; blocking in a request worker | Medium |
+| Outbound HTTP | `timeout:` per connect and per wait, SSRF guard; this round `retries:` (idempotent requests; timeouts, broken connections, 429/502/503/504; backoff with jitter, Retry-After) | Total deadline, circuit breaker; blocking in a request worker | Medium |
 | Backpressure | Paused reads while output is backed up, WebSocket backlog limit, connection caps, elastic workers | none | - |
 | Memory limits | `RUSP_WORKER_MAX_MB` (drain and replace), idle recycling | none | - |
 | Crash loops | Restart intensity per supervision group, cool-down, `/up` 503 while failed | none | - |
@@ -119,7 +121,7 @@ HTTP/2 and HTTP/3 to the proxy.
 | Replicas / failover | `connects_to` with replica roles, shards | No automatic failover or replica lag checks; DNS failover works through reconnects | Medium |
 | SQLite in production | WAL, `synchronous=NORMAL`, busy timeout 5 s, checkpointer in the master, write queue / group commit | Backups are a `sqlite3 .backup` or Litestream recipe, not built in | Medium |
 | PostgreSQL / MySQL reconnects | A dropped connection is replaced between requests; idle connections are checked; tested across server restarts | none | - |
-| TLS to the database | none | `sslmode=require`/`verify-full` refused (fails closed) | **Critical** for managed databases |
+| TLS to the database | This round: PostgreSQL `sslmode` and MySQL `ssl_mode` (prefer/require/verify-ca/verify-full), CA bundles, Rusp's own TLS client ([data-layer.md](data-layer.md)) | TLS connections run queries directly (no pipelining of parked requests' reads) | **fixed**; the pipelining Medium |
 
 ## Background jobs
 
