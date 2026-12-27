@@ -197,14 +197,13 @@ module Rusp
       else
         heads = rusp_stream_heads(sj.uses)
         return nil if heads.nil?
-        unless heads.equal?(sj.heads) || heads == sj.heads
+        unless sj.same_heads?(heads)
           # the same options, another relation shape: plan it again
           sj = StreamJson.new(@klass, heads, only, except, include, JsonPlan.includes_of(include))
         end
       end
       plan = sj.plan
       keys = sj.keys
-      plans = sj.plans
       at = sj.at
       head_cols = sj.head_cols
       out = +"["
@@ -228,7 +227,7 @@ module Rusp
               out << "null"
             else
               out << "{"
-              Record.json_cells_into(out, st, at[i] + 1, plans[i])
+              Record.json_cells_into(out, st, at[i] + 1, sj.plan_at(i))
               out << "}"
             end
             i += 1
@@ -244,8 +243,13 @@ module Rusp
   # options (keys rendered, the columns of each include), made on the
   # first call and kept (a few per process, found by comparing the options
   # with copies of those they were made for).
+  #
+  # @heads and @plans are its own arrays, filled and read only by its
+  # instance methods (a copy of the relation's associations, compared by
+  # same_heads?; each include's plan, read by plan_at), so they are the
+  # unboxed arrays their declarations ask for.
   class StreamJson
-    attr_reader :info, :uses, :heads, :plan, :keys, :plans, :at, :head_cols, :row_desc
+    attr_reader :info, :uses, :plan, :keys, :at, :head_cols, :row_desc
 
     # @rbs @heads: Array[Rusp::Association]
     # @rbs @uses: Array[String]
@@ -259,7 +263,12 @@ module Rusp
     #: (untyped, Array[Rusp::Association], untyped, untyped, untyped, Array[Rusp::JsonInclude]) -> void
     def initialize(klass, heads, only, except, include, incs)
       @info = klass.table_info
-      @heads = heads
+      @heads = Record.association_list
+      j = 0
+      while j < heads.size
+        @heads.push(heads[j])
+        j += 1
+      end
       @only = JsonPlan.opt_copy(only)
       @except = JsonPlan.opt_copy(except)
       @include = JsonPlan.opt_copy(include)
@@ -285,7 +294,7 @@ module Rusp
         k << ":"
         @keys << k
         p = JsonPlan.new(a.target, ti, incs[h].only, incs[h].except, nil)
-        @plans << p
+        @plans.push(p)
         l = [ti.slot("id")]
         p.slots.each { |x| l << x }
         @head_cols << l
@@ -293,14 +302,36 @@ module Rusp
         pos += l.size
         h += 1
       end
-      @row_desc = StreamJson.row_desc(@plan, @keys, @plans, @at)
+      @row_desc = whole_row_desc
+    end
+
+    # Were `heads` the associations this plan was made for (the same
+    # objects, in the same order)?
+    #: (Array[Rusp::Association]) -> bool
+    def same_heads?(heads)
+      return false unless heads.size == @heads.length
+      i = 0
+      while i < heads.size
+        return false unless heads[i].equal?(@heads[i])
+        i += 1
+      end
+      true
+    end
+
+    # The plan of include i.
+    #: (Integer) -> Rusp::JsonPlan
+    def plan_at(i)
+      @plans[i]
     end
 
     # The whole row as one C call writes it (rusp_sq_json_cells), or ""
     # when a cell cannot be (an enum, a key or column past 999).
-    #: (Rusp::JsonPlan, Array[String], Array[Rusp::JsonPlan], Array[Integer]) -> String
-    def self.row_desc(plan, keys, plans, at)
+    #: () -> String
+    def whole_row_desc
       d = +""
+      plan = @plan
+      keys = @keys
+      at = @at
       StreamJson.entry(d, "{", 0, "r")
       return +"" unless StreamJson.cells(d, plan, 0)
       h = 0
@@ -308,7 +339,7 @@ module Rusp
         k = keys[h]
         k = "," + k unless plan.slots.empty? && h == 0
         StreamJson.entry(d, k, at[h], "o")
-        return +"" unless StreamJson.cells(d, plans[h], at[h] + 1)
+        return +"" unless StreamJson.cells(d, @plans[h], at[h] + 1)
         StreamJson.entry(d, "", 0, "e")
         h += 1
       end
@@ -359,11 +390,14 @@ module Rusp
   # `@records.each do |r|` that reads only columns and belongs_to columns,
   # see stream_views in cli/rusp.rb): the relation's rows, reading the
   # columns the loop reads, in an order the build worked out.
+  #
+  # @heads and @head_cols are the relation's and the template's own
+  # arrays, passed on to rusp_stream_each as they are (a stream is opened
+  # on every render: no copy), so they stay ordinary arrays, typed by
+  # initialize's signature.
   class RowStream
     # @rbs @rel: Rusp::Relation
-    # @rbs @heads: Array[Rusp::Association]
     # @rbs @cols: Array[Integer]
-    # @rbs @head_cols: Array[Array[Integer]]
     # @rbs @ids: Array[Integer]
 
     # The stream of `v` when it is a relation of `model` that can be
