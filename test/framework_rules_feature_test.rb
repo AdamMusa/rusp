@@ -32,7 +32,11 @@ module FrameworkSource
   def self.lines
     # (an integration's test/ directory is its test suite -- CRuby fakes and
     # fixture apps, not framework code; it moves to gems/rusp-<name>/test)
-    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
+    # (lib/rusp/provided is the API third-party gems call -- Concern, on_load,
+    # delegate, OrderedOptions -- compiled only into an app whose gems depend
+    # on a library Rusp provides (cli/gems.rb): it is the metaprogramming those gems
+    # do, and it is not framework code any other app compiles)
+    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil
@@ -54,7 +58,7 @@ module FrameworkSource
   # Like lines, but each line as written (only whole-line comments
   # dropped): a regexp literal's "#" is not a comment.
   def self.raw_lines
-    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
+    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil

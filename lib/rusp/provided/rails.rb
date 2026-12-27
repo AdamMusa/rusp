@@ -1,0 +1,179 @@
+# The application and engine API third-party gems call, provided by Rusp
+# (see active_support.rb beside this file for how a gem reaches it).
+#
+#   class MyGem::Railtie < Rails::Railtie        # or Rails::Engine
+#     config.my_gem = ActiveSupport::OrderedOptions.new
+#     initializer "my_gem.setup" do |app|        # kept; run by Rails.rusp_boot
+#       ActiveSupport.on_load(:action_controller) { helper MyGem::Helper }
+#     end
+#     config.after_initialize { ... }             # run after the initializers
+#     rake_tasks { ... }                          # (no rake in a compiled app: ignored)
+#   end
+#
+# Rails.rusp_boot is called once by the program `rusp build` generates,
+# after the gems are loaded: it runs each initializer block in declaration
+# order, then the load hooks of each name on the class the name stands for
+# (ActiveSupport.on_load), then the after_initialize blocks.
+require_relative "active_support"
+require_relative "../support/compat"
+
+module Rails
+  module VERSION
+    MAJOR = 8
+    MINOR = 1
+    TINY = 0
+    PRE = nil
+    STRING = "8.1.0"
+  end
+
+  def self.version
+    VERSION::STRING
+  end
+
+  def self.gem_version
+    VERSION::STRING
+  end
+
+  CONFIGURATION = ActiveSupport::OrderedOptions.new
+  INITIALIZERS = [] #: Array[Proc]
+  AFTER_INITIALIZE = [] #: Array[Proc]
+  $rusp_rails_booted = false
+
+  def self.configuration
+    CONFIGURATION
+  end
+
+  def self.cache
+    nil
+  end
+
+  def self.error
+    ErrorReporter.new
+  end
+
+  # Rails.error.report(e) / handle { }: logged.
+  class ErrorReporter
+    def report(error, handled: true, severity: :error, context: {}, source: nil)
+      Rusp.logger.error("#{error.class}: #{error.message}")
+      nil
+    end
+
+    def handle(*classes, **opts)
+      yield
+    rescue => e
+      report(e)
+      nil
+    end
+
+    def record(*classes, **opts)
+      yield
+    rescue => e
+      report(e)
+      raise e
+    end
+  end
+
+  class Railtie
+    def self.initializer(name, opts = {}, &block)
+      INITIALIZERS << block
+      nil
+    end
+
+    def self.config
+      CONFIGURATION
+    end
+
+    def self.railtie_name(name = nil)
+      name.to_s
+    end
+
+    def self.rake_tasks(&block)
+      nil
+    end
+
+    def self.generators(&block)
+      nil
+    end
+
+    def self.console(&block)
+      nil
+    end
+
+    def self.runner(&block)
+      nil
+    end
+
+    def self.server(&block)
+      nil
+    end
+
+    def self.isolate_namespace(mod)
+      nil
+    end
+
+    def self.paths
+      CONFIGURATION
+    end
+
+    def self.root
+      Rusp::AppRoot.new
+    end
+
+    def self.instance
+      new
+    end
+
+    def config
+      CONFIGURATION
+    end
+  end
+
+  class Engine < Railtie
+    def self.routes(&block)
+      Rusp::Application.routes
+    end
+
+    def self.engine_name(name = nil)
+      name.to_s
+    end
+  end
+
+  # config.after_initialize { } (on Rails.configuration and a Railtie's config)
+  class << CONFIGURATION
+    def after_initialize(&block)
+      AFTER_INITIALIZE << block
+      nil
+    end
+
+    def before_initialize(&block)
+      INITIALIZERS << block
+      nil
+    end
+
+    def to_prepare(&block)
+      AFTER_INITIALIZE << block
+      nil
+    end
+  end
+
+  # Runs the gems' initializers, load hooks and after_initialize blocks
+  # (once; the generated program calls it after the gems are loaded).
+  def self.rusp_boot
+    return nil if $rusp_rails_booted
+    $rusp_rails_booted = true
+    app = Rusp::Application
+    INITIALIZERS.each { |b| b.call(app) }
+    hooks = ActiveSupport::LOAD_HOOKS
+    hooks[:action_controller]&.each { |b| ActionController::Base.class_eval(&b) }
+    hooks[:action_controller_base]&.each { |b| ActionController::Base.class_eval(&b) }
+    hooks[:action_controller_api]&.each { |b| ActionController::Base.class_eval(&b) }
+    hooks[:action_view]&.each { |b| ActionView::Base.class_eval(&b) } if defined?(ActionView::Base)
+    hooks[:active_record]&.each { |b| ActiveRecord::Base.class_eval(&b) } if defined?(ActiveRecord::Base)
+    hooks[:active_job]&.each { |b| ActiveJob::Base.class_eval(&b) } if defined?(ActiveJob::Base)
+    hooks[:action_mailer]&.each { |b| ActionMailer::Base.class_eval(&b) } if defined?(ActionMailer::Base)
+    hooks[:before_initialize]&.each { |b| b.call(app) }
+    hooks[:after_initialize]&.each { |b| b.call(app) }
+    AFTER_INITIALIZE.each { |b| b.call(app) }
+    nil
+  end
+end

@@ -207,6 +207,99 @@ class GemsTest < Minitest::Test
     assert_match "json (Spinel): Spinel's own library", out
   end
 
+  # A gem built on the framework API (its gemspec names railties and
+  # activesupport) resolves against what Rusp provides: the dependency
+  # tree of the real libraries (concurrent-ruby, i18n, zeitwerk, rack...)
+  # is not pulled in, and a requirement Rusp's API version does not meet is
+  # a conflict.
+  def test_framework_api_dependencies_are_provided_by_rusp
+    dir = app("provided", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(4 files scanned\)/, out)
+    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.0 API): Rails::Railtie / Rails::Engine", out
+    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.0 API): ActiveSupport::Concern", out
+    refute_match(/concurrent-ruby|zeitwerk|i18n|MISSING/, out)
+    dir = app("tooold", "gem \"oldrails\"\n", %w[oldrails-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.0 API", out
+  end
+
+  # The real build: the gem's `require "active_support"`, `require
+  # "rails/railtie"` and `require "active_support/core_ext/object/blank"`
+  # resolve to lib/rusp/provided (the last through a generated one-line
+  # file), its initializer and on_load hook run at boot, and its concern
+  # is mixed into the app's controller.
+  def test_build_runs_a_gem_on_the_provided_framework_api
+    need_spinel
+    dir = app("providedbuild", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        include Railsy::Greeting
+
+        def index
+          render plain: "\#{railsy_greeting}; \#{railsy_blank?("  ")}; \#{Railsy.booted}"
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Railsy.booted if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    assert File.exist?(File.join(dir, "build/provided/active_support/core_ext/object/blank.rb")), "the generated feature file"
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "initializer ran, hook ran on Rusp::Controller", out
+  end
+
+  # Lines the source scan read as mixins or run-time loading that are not:
+  # an object's own method named prepend, a `K.singleton_class.prepend(M)`
+  # and a `K.include M` on constants, `included`/`include_private` words,
+  # an autoload whose path is on the next line.
+  def test_scan_reads_methods_named_like_mixins_as_calls
+    dir = app("mixnames", "gem \"mixnames\"\n", %w[mixnames-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match(/ok\s+mixnames 0\.1\.0: vendor\/gems\/mixnames-0\.1\.0 \(3 files scanned\)$/, out)
+    refute_match "refused", out
+  end
+
+  # A C extension whose C stays within the part of CRuby's C API Spinel
+  # implements is compiled by Spinel's C-extension layer (its recipe read
+  # from extconf.rb: the feature, the sources, `$defs`) and linked into the
+  # binary with the gem's Ruby; one that uses more stays refused, with the
+  # compiler's complaint.
+  def test_c_extensions_compile_through_spinels_c_extension_layer
+    need_spinel
+    skip "this Spinel has no C-extension layer (bin/spinel-cext-build)" unless File.executable?(File.join(File.dirname(spinel_path), "bin/spinel-cext-build"))
+    dir = app("cextok", "gem \"tinyc\"\ngem \"needsgvl\"\n", %w[tinyc-0.1.0 needsgvl-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match(/ok\s+tinyc 0\.1\.0: vendor\/gems\/tinyc-0\.1\.0 \(1 file scanned; its C extension compiled by Spinel's C-extension layer\)/, out)
+    assert_match(/REFUSED  needsgvl 0\.1\.0: a C extension -- its gemspec declares a C extension \(ext\/needsgvl\/extconf\.rb\); Spinel's C-extension layer does not compile it yet: .*rb_fiber_current/, out)
+    File.write(File.join(dir, "Gemfile"), "gem \"tinyc\"\n")
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      puts "\#{Tinyc.greeting}: \#{Tinyc.sum([1, 2, 3])} \#{Tinyc.scale(4)}" if ARGV[0] == "routes"
+      Rusp.routes do
+      end
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hello from C: 6 40", out
+  end
+
   def test_database_driver_gems_are_refused_with_the_built_in_adapter
     # not installed here: refused by name, no install hint for a gem that would be refused
     dir = app("dbgems", "gem \"sqlite3\", \"~> 2.0\"\ngem \"pg\"\ngem \"mysql2\"\ngem \"trilogy\"\n", [])
