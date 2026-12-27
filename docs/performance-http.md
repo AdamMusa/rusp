@@ -1370,6 +1370,19 @@ requests (level in round 3) at a 26-37% lower p50 (1.02-1.19 ms against 1.39-1.6
 behind on p99; `eager` is within the noise of the default. Rusp's
 eight processes ran 19-22% of their instructions on efficiency cores in
 every round, axum 12-18%.
+
+Fewer workers do not put fewer instructions on efficiency cores. Three
+rounds at load 42-107, interleaved (p99, req/s, share on efficiency cores):
+
+| round | 8 workers (default) | 6 | 4 (the M2's performance cores) | Rust axum |
+|---|---|---|---|---|
+| 1 | 10.6 ms, 37.6k, 18% | 13.7 ms, 34.7k, 18% | 18.1 ms, 28.9k, 20% | 7.9 ms, 36.8k, 17% |
+| 2 | 9.1 ms, 41.2k, 20% | 15.4 ms, 34.6k, 20% | 23.9 ms, 24.9k, 20% | 8.6 ms, 35.0k, 17% |
+| 3 | 10.8 ms, 38.4k, 18% | 16.9 ms, 32.7k, 19% | 39.3 ms, 18.7k, 17% | 11.2 ms, 27.9k, 12% |
+
+Each worker removed raises the p99 and lowers the rate; the share stays
+17-20%. One worker per core stays the default (no performance-core
+count from `hw.perflevel0.physicalcpu`).
 often. It becomes the default only if a quiet-machine A/B against today's
 behaviour and axum, with the efficiency-core share beside each p99, shows
 a lower p99 at no cost to p50 or req/s.
