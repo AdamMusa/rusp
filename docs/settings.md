@@ -116,7 +116,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_APP_NAME` | `rusp` | PostgreSQL `application_name` |
 | `RUSP_DB_POOL` | `1` | connections per worker for PostgreSQL and MySQL |
 | `RUSP_DB_WORKERS_PER_CORE` | `3` | workers per core for a PostgreSQL or MySQL app |
-| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | on (PostgreSQL), off (MySQL); on | park requests waiting on the database instead of blocking the loop |
+| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | off; on | `RUSP_DB_PARK=1`: park requests waiting on a server database (PostgreSQL, MySQL) instead of blocking the loop; `RUSP_PARK_WRITES`: retry a SQLite write that meets another worker's lock parked ([performance-http.md](performance-http.md), Part 9) |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
 | `RUSP_DB_CHECKPOINT_MS` | `200` | SQLite WAL checkpoint interval in the master (`0`: left to each worker's COMMIT) |
