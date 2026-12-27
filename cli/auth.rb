@@ -35,7 +35,8 @@ module RuspCLI
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     if File.exist?("app/models/user.rb")
       say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
-          "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns)"
+          "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns;\n" \
+          "              an admin boolean makes a user a superuser for the admin)"
     else
       v = migration_version
       write("db/migrate/#{v}_create_users.rb", <<~RUBY)
@@ -49,6 +50,7 @@ module RuspCLI
             t.integer :otp_last_step, null: false, default: 0
             t.text :otp_recovery_codes
             t.integer :magic_link_nonce, null: false, default: 0
+            t.boolean :admin, null: false, default: false
             t.timestamps
           end
           add_index :users, :email, unique: true
@@ -104,6 +106,7 @@ module RuspCLI
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
     add_route(AUTH_ROUTES)
+    return if $rusp_auth_quiet # (rusp new says what comes next)
     say "\nAuthentication added: sign up, sign in (remember me, rate limited), email confirmation,\n" \
         "password reset and two-factor sign-in (/two_factor). Protect a controller with\n" \
         "`before_action :require_authentication` (or :require_confirmed_email); `current_user`\n" \

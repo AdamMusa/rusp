@@ -17,6 +17,12 @@
 #   end
 #
 #   <% if policy(@post).update? %> ... <% end %>     (views)
+#   <% if allowed_to?(:update?, @post) %> ... <% end %>
+#
+# Replacing the layer: these are plain methods of Rusp::Controller, so a
+# module that defines its own authorize / policy_scope / policy (another
+# authorization library, included in ApplicationController) takes their
+# place for the whole app (docs/modules.md).
 #
 #   Rusp.gate(:admin) { |user| !user.nil? && user.admin? }
 #   allowed?(:admin) / denied?(:admin) / authorize_gate(:admin)
@@ -159,6 +165,12 @@ module Rusp
       @rusp_authorized = true
       raise NotAuthorized.new(gate.to_s, record.nil? ? "action" : Rusp.policy_record_name(record)) unless allowed?(gate, record)
       true
+    end
+
+    # allowed_to?(:update?, @post): the policy's answer, without raising
+    # (for showing or hiding a link; views too).
+    def allowed_to?(query, record)
+      policy(record).rusp_query(query.to_s) ? true : false
     end
 
     def skip_authorization

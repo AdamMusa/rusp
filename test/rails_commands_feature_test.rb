@@ -41,7 +41,8 @@ end
 # [command, status, note] of each line.
 ENTRIES = File.readlines(LIST).map(&:strip).reject { |l| l.empty? || l.start_with?("#") }.map { |l| l.split(" | ", 3) }
 
-rusp!("new", "shop", dir: WORK)
+# (authentication and the mounted tools have their own suites: auth_feature_test, modules_feature_test)
+rusp!("new", "shop", "--skip-auth", "--skip-tools", dir: WORK)
 rusp!("generate", "scaffold", "Post", "title:string:index", "body:text", "published:boolean")
 USAGE_START = rusp("help", "no-such-command")[0].lines.first.to_s
 
@@ -347,7 +348,7 @@ class RailsCommandsTest < Minitest::Test
   # rusp new -d, then db:migrate:reset through rusp (drop, create, migrate),
   # and db:migrate:status, db:drop, db:create, db:migrate on its build.
   def server_db_tasks(name, adapter, url)
-    rusp!("new", name, "-d", adapter, dir: WORK)
+    rusp!("new", name, "-d", adapter, "--skip-auth", "--skip-tools", dir: WORK)
     dir = File.join(WORK, name)
     rusp!("generate", "model", "Note", "title:string:index", dir: dir)
     env = { "DATABASE_URL" => url }

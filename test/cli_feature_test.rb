@@ -19,7 +19,8 @@ def rusp(*args, env: {}, dir: APP)
   [out.lines.reject { |l| l.include?("define_method") }.join, st]
 end
 
-out, st = rusp("new", "shop", dir: WORK)
+# (authentication and the mounted tools have their own suites: auth_feature_test, modules_feature_test)
+out, st = rusp("new", "shop", "--skip-auth", "--skip-tools", dir: WORK)
 raise "rusp new failed:\n#{out}" unless st.success?
 rusp("generate", "scaffold", "Product", "name:string", "price:integer", "available:boolean")
 rusp("generate", "migration", "AddSkuToProducts", "sku:string")

@@ -75,11 +75,31 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_TELEMETRY_CONSOLE` | | print a telemetry summary every N seconds (0 = off) |
 | `RUSP_OTLP_ENDPOINT` | | OTLP collector URL (`""` = off) |
 | `RUSP_PROMETHEUS`, `RUSP_METRICS_TOKEN` | | `1`: serve `/rusp/metrics`; the bearer token it requires |
-| `RUSP_DASHBOARD`, `RUSP_DASHBOARD_USER`, `RUSP_DASHBOARD_PASSWORD` | on in development | the dashboard at `/rusp/dashboard` and its HTTP Basic login |
-| `RUSP_DASHBOARD_PATH` | `/rusp/dashboard` | where the dashboard is mounted (also `Rusp.dashboard path:`); its pages, links and live socket follow it |
-| `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor outside development, and its password |
+| `RUSP_DASHBOARD`, `RUSP_DASHBOARD_USER`, `RUSP_DASHBOARD_PASSWORD` | on in development | the dashboard at `/rusp/dashboard` and its HTTP Basic login; `0` also turns off a mounted dashboard (`config.dashboard.enabled = false`) |
+| `RUSP_DASHBOARD_PATH` | `/rusp/dashboard`, or the mount line's path | where the dashboard is mounted (also `Rusp.dashboard path:`, `config.dashboard.path`); its pages, links and live socket follow it |
+| `RUSP_DASHBOARD_PUBLIC` | | `1`: the mounted dashboard is open to everyone (`config.dashboard.public = true`; warned about at boot and by `rusp check` in production) ([modules.md](modules.md)) |
+| `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor's JSON API (`/rusp/jobs`) outside development, and its password |
 
 [telemetry-and-dashboard.md](telemetry-and-dashboard.md)
+
+## The mounted tools
+
+`mount ... => "/path"` lines in `config/routes.rb` ([modules.md](modules.md)); each
+has a `config.<tool>.*` setting that writes the variable.
+
+| Variable | Default | |
+|---|---|---|
+| `RUSP_ADMIN_PATH` | the mount line's path | where the admin answers (`config.admin.path`) |
+| `RUSP_ADMIN` | on | `0`: the admin draws no routes (`config.admin.enabled = false`) |
+| `RUSP_ADMIN_CREATE_PASSWORD` | | the password `rusp admin:create EMAIL` (`bin/<app> admin:create`) gives the new admin |
+| `RUSP_JOBS_PATH` | the mount line's path | where the job monitor answers (`config.jobs.path`) |
+| `RUSP_JOBS_MONITOR` | on | `0`: the job monitor draws no routes (`config.jobs.enabled = false`) |
+| `RUSP_JOBS_PUBLIC` | | `1`: the job monitor is open to everyone (`config.jobs.public = true`; warned about at boot and by `rusp check` in production) |
+| `RUSP_MAIL_INBOX_PATH` | the mount line's path | where the development inbox answers (`config.mailbox.path`) |
+| `RUSP_MAIL_INBOX` | on in development | `0`: the inbox answers 404 and draws no routes (`config.mailbox.enabled = false`) |
+| `RUSP_MAIL_INBOX_DIR` | `tmp/mail_inbox` | the folder the inbox keeps its messages in |
+
+[modules.md](modules.md)
 
 ## Security
 
@@ -131,7 +151,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_JOBS_ADAPTER` | `database` | `redis`: the Redis job queue |
 | `RUSP_JOBS_REDIS_URL`, `RUSP_JOBS_NAMESPACE` | | Redis for jobs |
 | `RUSP_SCHEDULE_TZ` | `UTC` | time zone of `config/schedule.rb` |
-| `RUSP_MAIL_DELIVERY` | `log` | `smtp`, `log`, `file`, `test`, or a provider |
+| `RUSP_MAIL_DELIVERY` | `log` (`inbox` in a development build that mounts `Rusp::Mailbox`) | `smtp`, `log`, `file`, `test`, `inbox`, or a provider |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | , , , , `auto` | SMTP delivery ([deploy.md](deploy.md#production-settings)) |
 | `RUSP_MAIL_HOST` | `RUSP_HOST` | host of URLs in mail |
 | `RUSP_MAIL_PREVIEWS` | on in development | `1`: serve `/rusp/mailers` |

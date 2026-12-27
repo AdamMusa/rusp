@@ -150,6 +150,7 @@ module RuspCLI
   $rusp_gen_no_model = false
   $rusp_gen_parent = ""
   $rusp_new_skip_js = false
+  $rusp_new_skip_tools = [""].first(0) # rusp new --skip-auth, --skip-admin, --skip-dashboard, --skip-jobs, --skip-mailbox (cli/modules.rb)
 
   # Files of a new app that nothing in Rusp needs to skip: they are never
   # written (each part is compiled in only when the app uses it).
@@ -207,6 +208,13 @@ module RuspCLI
         $rusp_new_skip_js = true
       when "-O", "--skip-active-record"
         $rusp_gen_skip << "app/models/" << "config/database.yml" << "Gemfile"
+        $rusp_new_skip_tools << "auth" << "admin" << "jobs" << "mailbox" # (they keep their data in the database)
+      when "--skip-auth", "--skip-authentication" then $rusp_new_skip_tools << "auth"
+      when "--skip-admin" then $rusp_new_skip_tools << "admin"
+      when "--skip-dashboard" then $rusp_new_skip_tools << "dashboard"
+      when "--skip-jobs", "--skip-jobs-monitor" then $rusp_new_skip_tools << "jobs"
+      when "--skip-mailbox", "--skip-mail-inbox" then $rusp_new_skip_tools << "mailbox"
+      when "--skip-tools" then $rusp_new_skip_tools << "admin" << "dashboard" << "jobs" << "mailbox"
       when "-m", "--template"
         say "        note  --template: templates are Ruby run with eval, which the compiled rusp command has not; script the changes instead"
       when "--dev", "--edge", "--main", "--master", "--no-dev", "--no-edge", "--no-main"

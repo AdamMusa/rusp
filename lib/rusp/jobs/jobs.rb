@@ -26,6 +26,8 @@
 # it is retried or discarded (see the /rusp/jobs dashboard). The same
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
+$rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
+
 module Rusp
   JOB_CLASSES = []
   JOB_RETRIES = {}
@@ -261,7 +263,7 @@ module Rusp
   module Jobs
     COLUMNS = [["queue", "TEXT NOT NULL DEFAULT 'default'"], ["priority", "INTEGER NOT NULL DEFAULT 0"],
                ["unique_key", "TEXT"], ["failed_at", "INTEGER"], ["started_at", "INTEGER"], ["backtrace", "TEXT"]]
-    # Finished jobs kept for the dashboard (while telemetry is on).
+    # Finished jobs kept for the dashboard (while telemetry is on) and the job monitor.
     DONE_KEEP = 1000
 
     def self.setup!
@@ -456,14 +458,14 @@ module Rusp
         end
         Jobs.batch_progress(row["args"].to_s, true) # rusp/jobs/batch
         Jobs.chain_progress(row["args"].to_s, true, cname) # rusp/jobs/chain
-        if $rusp_telemetry
+        if $rusp_telemetry || $rusp_jobs_history # the dashboard's or the job monitor's "done" list
           begin
             record_done(id, cname, queue, row["args"].to_s, attempts, row["created_at"].to_i, started)
           rescue => e2
             Rusp.log_error(e2, "job history")
           end
-          Telemetry.job_stop(cname, queue, attempts, 0) # telemetry hook
         end
+        Telemetry.job_stop(cname, queue, attempts, 0) if $rusp_telemetry # telemetry hook
       rescue => e
         $rusp_tm_quiet = true
         rule = job.nil? ? ["retry", 1, 0] : job.rusp_rule_for(e)

@@ -42,7 +42,7 @@ if SKIP_REASON.nil?
   out, st = rusp("new", "shop", dir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }
-                 .select { |f| File.file?(File.join(APP, f)) }.sort.freeze
+                 .select { |f| File.file?(File.join(APP, f)) }.map { |f| f.sub(%r{\Adb/migrate/\d+_}, "db/migrate/TIMESTAMP_") }.sort.freeze
   NEW_HOME = File.read(File.join(APP, "app/views/pages/home.html.erb")).freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)

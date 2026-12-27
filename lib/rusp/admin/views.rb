@@ -36,6 +36,7 @@ module Rusp
           end
         end
         o << "</ul><p class=\"group\">System</p><ul>"
+        o << adm_nav_item("Groups", Admin.url("groups"), current == "groups") if Admin.mounted? && adm_groups_allowed?
         o << adm_nav_item("Audit log", Admin.url("audit"), current == "audit") if Admin.config.audit
         o << "</ul></nav></aside><div class=\"main\"><header class=\"top\">"
         o << "<label for=\"adm-nav\" class=\"menu-btn\" aria-label=\"Menu\">&#9776;</label>"
@@ -45,7 +46,10 @@ module Rusp
         o << "<button type=\"button\" class=\"icon-btn\" data-theme-toggle aria-label=\"Toggle dark mode\" title=\"Toggle dark mode\">&#9680;</button>"
         who = rusp_admin_user_label
         o << "<span class=\"who\">" << Admin.h(who) << "</span>" unless who.empty?
-        unless cfg.sign_out.empty?
+        if Admin.has_login?
+          o << "<form method=\"post\" action=\"" << Admin.h(Admin.url("logout")) << "\" class=\"inline\">"
+          o << adm_token << "<button class=\"link\" type=\"submit\">Log out</button></form>"
+        elsif !cfg.sign_out.empty?
           o << "<form method=\"post\" action=\"" << Admin.h(cfg.sign_out) << "\" class=\"inline\"><input type=\"hidden\" name=\"_method\" value=\"delete\">"
           o << adm_token << "<button class=\"link\" type=\"submit\">Sign out</button></form>"
         end
