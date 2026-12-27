@@ -73,9 +73,9 @@ class MultiDbTest < Minitest::Test
   def test_a_migrations_per_database_and_their_tasks
     out, st = app_cmd("db:migrate")
     assert st.success?, out
-    assert_match "migrated 20261224100000 create posts", out
-    assert_match "migrated 20261224100100 create dogs", out
-    assert_equal 2, out.scan("migrated 20261224100200 create events").size, "the default shard and shard_one"
+    assert_match "== 20261224100000 CreatePosts: migrated", out
+    assert_match "== 20261224100100 CreateDogs: migrated", out
+    assert_equal 2, out.scan("== 20261224100200 CreateEvents: migrated").size, "the default shard and shard_one"
     out, = app_cmd("db:status")
     assert_match(/shard_one\.sqlite3.*up\s+20261224100200\s+create events/m, out)
     assert_match(/primary\.sqlite3.*up\s+20261224100000\s+create posts/m, out)
@@ -83,7 +83,7 @@ class MultiDbTest < Minitest::Test
     refute_match(/primary\.sqlite3[^\n]*\n(?:[^\n]*\n){2}[^\n]*create dogs/, out)
     out, st = app_cmd("db:rollback:animals")
     assert st.success?, out
-    assert_match "rolled back 20261224100100", out
+    assert_match "== 20261224100100 CreateDogs: reverted", out
     out, = app_cmd("db:status:animals")
     assert_match(/down\s+20261224100100\s+create dogs/, out)
     out, st = app_cmd("db:migrate:animals")

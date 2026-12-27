@@ -33,7 +33,7 @@ module Rusp
     attr_accessor :hook #: Rusp::RequestHook?
     attr_accessor :allowed_hosts #: Array[String]?
     attr_accessor :maintenance #: Rusp::MaintenanceState?
-    attr_reader :middleware #: Array[Rusp::Middleware]
+    attr_reader :middleware # Rusp::Middleware objects (a boxed array: Rusp.use adds to it from outside the class)
 
     # What dispatch answers for a request whose write was parked: no
     # response is written; the loop keeps the request and runs it again.
@@ -334,8 +334,20 @@ module Rusp
       response
     end
 
+    # The routes as a table: Prefix (right-aligned), Verb, URI Pattern,
+    # Controller#Action, under a header.
     def routes_table
-      @router.routes.map(&:to_s).join("\n")
+      rows = [["Prefix", "Verb", "URI Pattern", "Controller#Action"]]
+      @router.routes.each { |r| rows << r.table_row }
+      w0 = 0
+      w1 = 0
+      w2 = 0
+      rows.each do |r|
+        w0 = r[0].length if r[0].length > w0
+        w1 = r[1].length if r[1].length > w1
+        w2 = r[2].length if r[2].length > w2
+      end
+      rows.map { |r| "#{r[0].rjust(w0)} #{r[1].ljust(w1)} #{r[2].ljust(w2)} #{r[3]}" }.join("\n")
     end
 
     private

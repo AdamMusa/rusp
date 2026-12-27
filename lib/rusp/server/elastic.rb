@@ -793,6 +793,18 @@ module Rusp
         return n > 3 ? n - 3 : 0; /* ., .. and the directory's own */
       #endif
       }
+      /* The same send and receive for an interpreter (rusp server on
+         Fluxpinel), whose FFI passes no buffer to C: the descriptors stay
+         in this array, set and read one at a time. The compiled build
+         passes its IO::Buffer as before. */
+      static int32_t rusp_el_fd_io[64];
+      long rusp_el_fd_at(long k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
+      long rusp_el_fd_put(long k, long fd) {
+        if (k >= 0 && k < 64) rusp_el_fd_io[k] = (int32_t)fd;
+        return 0;
+      }
+      long rusp_el_send_fds_c(long b, long i, long n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
+      long rusp_el_recv_fds_c(long s, long max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
 
       /* CPU time this process has used (user + system), in microseconds. */
       long rusp_cpu_us(void) {
@@ -902,6 +914,10 @@ module Rusp
     ffi_func :rusp_sh_look, [:long, :long, :long, :long, :ptr, :long], :long
     ffi_func :rusp_sh_borrow, [:long, :long, :long, :long], :long
     ffi_func :rusp_sh_reap_dups, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_fd_at, [:long], :long
+    ffi_func :rusp_el_fd_put, [:long, :long], :long
+    ffi_func :rusp_el_send_fds_c, [:long, :long, :long], :long
+    ffi_func :rusp_el_recv_fds_c, [:long, :long], :long
     ffi_func :rusp_cpu_us, [], :long
     ffi_func :rusp_runnable_us, [], :long
   end

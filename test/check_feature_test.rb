@@ -67,10 +67,14 @@ class CheckTest < Minitest::Test
   def test_a_a_clean_app_passes
     out, st = rusp("check")
     assert st.success?, out
-    assert_match(/ok\s+spinel\s.*the revision of rusp\.lock/, out)
-    assert_match(/ok\s+fluxpinel\s/, out)
-    assert_match(/ok\s+lock\s/, out)
-    assert_match(/ok\s+code\s/, out)
+    assert_match(/(?:✓|ok)\s+spinel\s.*the revision of rusp\.lock/, out)
+    assert_match(/(?:✓|ok)\s+fluxpinel\s/, out)
+    assert_match(/(?:✓|ok)\s+lock\s/, out)
+    assert_match(/(?:✓|ok)\s+code\s/, out)
+    assert_match "No problems found", out
+    refute_match "The app builds.", out, "plain rusp check stops before Spinel: it cannot say the app builds"
+    out, st = rusp("check", "--deep")
+    assert st.success?, out
     assert_match "The app builds.", out
     data, st, raw = check_json
     assert st.success?, raw
@@ -86,9 +90,9 @@ class CheckTest < Minitest::Test
   def test_a_b_a_check_leaves_the_built_binaries
     built = { "bin/shop" => "built server\n", "bin/shop-tasks" => "built tasks\n" }
     built.each { |rel, text| write(rel, text) }
-    out, st = rusp("check")
+    out, st = rusp("check", "--deep") # (Spinel's front end: the build's compile step, as far as it goes)
     assert st.success?, out
-    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp check" }
+    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp check --deep" }
     out, st = rusp("doctor")
     assert st.success?, out
     built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp doctor" }
@@ -107,7 +111,7 @@ class CheckTest < Minitest::Test
     assert st.success?, out
     assert_match "rusp.lock: updated to match the Gemfile", out
     assert_match(/^gem tinyfmt 0\.1\.0$/, File.read(File.join(APP, "rusp.lock")))
-    assert_match(/ok\s+gems\s+1 gem resolved/, out)
+    assert_match(/(?:✓|ok)\s+gems\s+1 gem resolved/, out)
     assert_empty binaries
   end
 
@@ -131,14 +135,18 @@ class CheckTest < Minitest::Test
     write("app/models/greeter.rb", "class Greeter\n  def self.add(name)\n    define_method(name) { \"hello\" }\n  end\nend\n\nGreeter.add(ENV[\"GREETING\"].to_s)\n")
     out, st = rusp("check")
     refute st.success?, out
-    assert_match(/FAIL\s+gems\s+2 problems/, out)
+    assert_match(/(?:✗|FAIL)\s+gems\s+2 problems/, out)
     assert_match(/fastparse.*C extension/, out)
     assert_match(%r{vendor/gems/plugger-0\.2\.0/lib/plugger\.rb:3: .*plugger 0\.2\.0: eval}, out)
     # (a model: the build's own model step refuses it before Spinel sees it)
     assert_match(%r{app/models/greeter\.rb:\d+: .*define_method}, out)
-    # without the model: Spinel's own refusal of the controller, file:line: construct (why)
+    # without the model: Spinel's own refusal of the controller, file:line:
+    # construct (why) -- Spinel's analysis runs with --deep only
     File.rename(File.join(APP, "app/models/greeter.rb"), File.join(WORK, "greeter.rb"))
-    out2, st2 = rusp("check")
+    out2, = rusp("check")
+    refute_match "calc_controller", out2 # (the refused gems still fail it)
+    assert_match "rusp check --deep", out2
+    out2, st2 = rusp("check", "--deep")
     refute st2.success?, out2
     assert_match(%r{app/controllers/calc_controller\.rb:4: binding \(a call Spinel does not compile\)}, out2)
     assert_match "fix: pass the values explicitly", out2
@@ -183,8 +191,8 @@ class CheckTest < Minitest::Test
     File.chmod(0o755, fake)
     out, st = rusp("check", env: { "SPINEL" => fake })
     refute st.success?, out
-    assert_match(/FAIL\s+spinel\s+Spinel mismatch: this app is locked to Spinel \h{12} \(rusp\.lock\), but the Spinel in use is deadbee12/, out)
-    assert_match(/skip\s+code/, out)
+    assert_match(/(?:✗|FAIL)\s+spinel\s+Spinel mismatch: this app is locked to Spinel \h{12} \(rusp\.lock\), but the Spinel in use is deadbee12/, out)
+    assert_match(/(?:-|skip)\s+code\s/, out)
     data, = check_json(env: { "SPINEL" => fake })
     assert_equal "spinel", data["problems"].first["category"]
     assert_equal "deadbee12", data["spinel"]["active"]

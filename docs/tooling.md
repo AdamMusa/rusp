@@ -87,8 +87,11 @@ files use run-time code generation).
 
 `rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
 minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the
-test files and a generated list of tests), compiles it to
-`build/test_<app>` with Spinel (incrementally) and runs it. The exit status
+test files and a generated list of tests) and runs it on Spinel's
+interpreter, Fluxpinel: nothing is compiled, so a run starts in seconds
+([Development commands](#development-commands-fluxpinel-nothing-compiled)).
+What needs the native binary is tested against `rusp build`'s
+`bin/<app>`, as the black-box suites of Rusp itself do. The exit status
 is non-zero if any test fails or errors. Output is Minitest's:
 
 ```
@@ -125,10 +128,10 @@ Expected response to be :redirect, but was 422.
   method by name. A test method must be defined (by `def test_x` with no
   arguments) in the class that runs it: test methods inherited from a
   parent test class are not run for the subclass.
-* **file:line.** A compiled program's backtrace names only the frame that
-  raised (methods are inlined), so the copies of your test files that get
-  compiled (`build/test/...`, same line numbers) have
-  `$rusp_at = "file:line";` prefixed to each assertion and request line.
+* **file:line.** The copies of your test files that run (`build/test/...`,
+  same line numbers) have `$rusp_at = "file:line";` prefixed to each
+  assertion and request line (a compiled program's backtrace would name
+  only the frame that raised).
   Failures report that line; errors also show the raising frame.
 * **A fresh database per run**, in memory (`RUSP_TEST_DATABASE=path` to use
   a file), with every migration applied and the job table created.
@@ -278,7 +281,7 @@ config/credentials.yml.enc  master.key               encrypted secrets (master.k
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
-                                                    the development gems: rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp
+                                                    the development gems: rusp_linter, rusp_console, rusp_lsp
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
@@ -371,12 +374,23 @@ app, the release's).
 size and sha256, and it comes with the gem: what RubyGems installed is the
 only source of the checksums, so a download is accepted only if it matches
 a sha256 the gem already had, never one fetched next to the file.
-Downloads are `https://` only (redirects too). An archive is unpacked into
+Downloads are `https://` only (redirects too; a mirror on the machine
+itself, `http://127.0.0.1` or `localhost`, may be plain HTTP). An archive is unpacked into
 a scratch directory beside its destination, refusing an absolute path, an
 entry with `..` that leaves the directory, or a link that points outside,
 and then renamed into place: an interrupted install leaves nothing behind,
 and a second `--fix` finds what is there and skips it. A size or checksum
 that does not match is refused and named.
+
+**What a download shows.** Each asset has its progress line: on a terminal
+one line redrawn with the name, size, a bar, the percentage and the speed;
+in a log a line when it starts. Then the asset's line says it was verified
+and installed, with its size and time, and the last line the total. A
+dropped connection, a timeout, a failed TLS handshake or a 5xx answer is
+tried again, three attempts per asset, resuming from the bytes already
+received (GitHub's release assets take Range requests), and says
+`retrying (2/3)...`. A failure says what failed and what to do, in one
+line. (`RUSP_DOWNLOAD_RATE` caps the speed, in bytes a second.)
 
 The SQLite asset's key is a hash of `vendor/sqlite` (the source and
 `build.sh`, whose flags decide the library): `--fix` installs it only when
@@ -388,9 +402,16 @@ the first `rusp server` and `rusp build` compile no SQLite.
 **When there is no asset, or it is refused.** No `rusp-cli` for the
 platform, or one that fails: the command is compiled from the framework's
 sources with the installed Spinel (about a minute, once). No `spinel` for
-the platform or revision, or one that fails: Spinel is cloned and built
-from source with Fluxpinel (`cli/spinel_install.sh`, several minutes,
-once). No SQLite asset, or one for another key: it is compiled from source
+the platform or revision: Spinel is cloned and built from source with
+Fluxpinel (`cli/spinel_install.sh`, about ten minutes, once), each stage on
+its own line with its time (the clone with git's progress, the runtime,
+Spinel, Fluxpinel), the build tools checked first (git, make, a C compiler,
+and on Linux pkg-config and libffi; a missing one is named with the
+command that installs it: apt, dnf, pacman, apk or brew). A Spinel download
+that still fails after its retries is never followed by a build unasked: on
+a terminal `--fix` offers `[r]etry download / [b]uild Spinel from source /
+[q]uit`; elsewhere it prints both commands, `rusp check --fix` and `rusp
+check --fix --build-spinel`, and stops. No SQLite asset, or one for another key: it is compiled from source
 once, by `--fix` itself. The framework has no fallback: without it `--fix` stops and says
 why. `SPINEL`, when set, wins: nothing is installed for Spinel.
 
@@ -400,9 +421,13 @@ check --fix --from DIR` installs from a directory of downloaded assets. The
 checksums still come from the gem.
 
 **Before `--fix`.** `rusp --version`, `rusp help` and `rusp check` (a
-report of what is missing) work; every other command says to run `rusp
-check --fix`. (`rusp new` does not run the fix itself: a download of tens
-of megabytes is better asked for once, explicitly.)
+report of what is missing) work. Every other command says what Rusp needs
+and how big it is ("Rusp 0.1.0 needs its toolchain (Spinel compiler,
+framework, rusp command, SQLite: 55 MB, downloaded once into
+~/.cache/rusp)"); on a terminal it asks `Download now? [Y/n]`, sets Rusp
+up as `rusp check --fix` does, then runs the command (`rusp new demo`
+goes on to make the app). Without a terminal it says to run `rusp check
+--fix` and stops.
 
 **From a checkout.** `exe/rusp` run from a git clone uses the clone's own
 `lib/` and `cli/`, compiles the command from them with Spinel (cached per
@@ -419,7 +444,7 @@ the same into `~/.cache/rusp/spinel`):
 
 ```sh
 git clone https://github.com/AdamMusa/spinel ~/spinel
-(cd ~/spinel && git checkout 76523c459a8b && make deps && make && make fluxpinel)
+(cd ~/spinel && git checkout 9ec7349189ae && make deps && make && make fluxpinel)
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 
@@ -534,7 +559,10 @@ no assets falls back to building, and the gem must stay under 100 KB.
 ## The CLI
 
 `rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
---help` explains one.
+--help` explains one. Output follows one style: a status column
+(`create`, `identical`, `skip`, `route`...), checklists with the fix under
+each problem, errors in red with a hint; colour only on a terminal
+([settings.md](settings.md#terminal-output)).
 
 | Command | |
 |---|---|
@@ -558,10 +586,10 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
-| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it, rebuilding on each change; with `gem "rusp_hot_reload"` (development group) it runs the app's Ruby on Fluxpinel instead and reloads on save; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
+| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | runs the app on Fluxpinel, reloading on save (nothing compiled; `bin/<app>` comes only from `rusp build`); with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
 | `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status`, `db:migrate:redo`, `db:migrate:up`/`down VERSION=x` | also `bin/<app> db:...` in production |
-| `rusp db:migrate:reset`, `db:seed:replant` | drop, create and migrate on one build; `db:reset` |
+| `rusp db:migrate:reset`, `db:seed:replant` | drop, create and migrate in a row; `db:reset` |
 | `rusp db:system:change --to=postgresql\|mysql\|sqlite3` | the Gemfile's adapter gem and config/database.yml |
 | `rusp dbconsole [-e ENV] [--mode M] [--header]` (`db`) | the database's own shell: sqlite3, psql or mysql, for `RUSP_ENV` |
 | `rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]`, `rusp unused_routes` | filtered, expanded, or the routes whose action has no method and no template |
@@ -570,13 +598,14 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp secret`, `log:clear`, `tmp:clear` | a 128-character hex secret; truncate log/*.log; empty tmp/cache, sockets, screenshots, storage |
 | `rusp middleware`, `initializers`, `time:zones [CC]`, `boot` | the app's `Rusp.use` lines; configuration files in load order; zone names; build and boot without serving |
 | `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
-| `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | compiles the app's code with the script (or standard input) and runs it once |
-| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
+| `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | runs the script (or standard input) once with the app's code loaded, on Fluxpinel |
+| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, run one with the app, as `rusp runner` does ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit [-e ENV]`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys`, `credentials:diff --enroll` | encrypted secrets, below (per environment with `-e`) |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `rusp build [--verbose]` | the release build, `bin/<app>`: each phase of the compile on a line with its time (analyzing the app, generating C, compiling C, linking), then the binary, its size and the total time. What Spinel and the C compiler print goes to `log/build.log` (`--verbose`: to the terminal too); Spinel's warnings about the app's own files are listed after the build, and a construct Spinel refuses is shown at its line with a caret and the fix |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
 | `rusp upgrade [VERSION] [--dry-run]` (`rusp update`) | move the app to another Rusp version with its Spinel and command; back again is a rollback ([rusp upgrade](#rusp-upgrade)) |
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
@@ -604,36 +633,71 @@ entry point.
 
 ### Rollbacks
 
-Migrations are blocks with no `down`, and Spinel has no eval, so `rusp
-build` derives the reverse of each migration from its source and compiles
-it into the binary: `create_table` -> `DROP TABLE`, `add_column` -> `DROP
-COLUMN`, `add_index` -> `DROP INDEX`, in reverse order. For anything else
-(`remove_column`, `drop_table`, `execute`), write the reverse as comments;
-without them a rollback stops with an error:
+`rusp generate migration` (and `model`, `scaffold`) write Rails' class
+form, and `db:rollback` runs `change` backwards as Active Record does:
+`create_table` -> `DROP TABLE`, `add_column` -> `DROP COLUMN`,
+`add_index` -> `DROP INDEX`, `remove_column` with its type -> `ADD
+COLUMN`, in reverse order. For anything else (`execute`, `drop_table`
+without its block) write `def up` and `def down`, or `up { }` / `down
+{ }` blocks inside `change`; without them a rollback stops with an error:
 
 ```ruby
-Rusp.migration 20261222160000, "remove body from notes" do
-  remove_column :notes, :body
-  # down: ALTER TABLE "notes" ADD COLUMN "body" TEXT
+class RemoveBodyFromNotes < ActiveRecord::Migration[8.1]
+  def change
+    remove_column :notes, :body, :text
+  end
 end
 ```
+
+Rusp's block form, `Rusp.migration 20261222160000, "remove body from
+notes" do ... end`, runs the same way, so existing apps' migrations keep
+working.
 
 ### Seeds
 
 `db/seeds.rb` is compiled into the binary as the body of a method (so it
 cannot define classes) and runs with `db:seed` and after `db:reset`.
 
-### Incremental builds
+### Development commands: Fluxpinel, nothing compiled
 
-`rusp server`, `rusp test` and `rusp runner` pass `--incremental` to
-Spinel: the generated C is cut into units and unchanged units come from
-`~/.cache/spinel`. Measured on examples/notes' test binary (85 units): a
-rebuild after editing one test hit the cache for all 85 units, and the C
-step took 2.6 s instead of ~20 s. Spinel's front end (type inference and C
-generation over the whole program) still runs in full, 25–60 s depending on
-machine load, so a rebuild is not instant. `RUSP_INCREMENTAL=0` turns it
-off; `rusp build` (release) never uses it, since units do not inline
-across each other.
+Only `rusp build` (and `rusp export`, which builds) compile the app. The
+development commands -- `rusp server`, `console`, `test`, `runner`,
+`routes`, `config`, `boot`, the generators, `rusp task NAME` and every
+`db:` task, `db:create` included -- write the app's
+Ruby as `rusp build --sources` does (preprocessed models, views, routes,
+the generated dispatch: about a second) and run it on Spinel's
+interpreter, Fluxpinel, which `rusp check --fix` installs with Spinel.
+Rusp's native code (the vendored SQLite, built once as a shared library,
+the crypto, the escapers) runs as its C, compiled once into Fluxpinel's
+cache (`FLUXPINEL_CACHE`; by default one directory per Fluxpinel binary
+and Rusp version under the Rusp cache, so another interpreter never loads
+objects built for a different one). So a command starts in seconds, as in Rails:
+
+| on a fresh `rusp new` app with a scaffold | compiled (before) | Fluxpinel |
+|---|---|---|
+| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 0.8 s |
+| `rusp db:rollback` | the same compile | 1.3 s |
+| `rusp routes` | 93 min (the same compile) | 0.6 s |
+| `rusp runner 'puts Post.count'` | 76 min (a program of its own) | 1.3 s |
+| `rusp console` (to the first result) | (always Fluxpinel) | 1.9 s |
+| `rusp test` (10 tests) | 34 min (a program of its own) | 1.7 s |
+
+The first command after installing Rusp also compiles the framework's C
+fragments into Fluxpinel's cache, once: 18 s for `db:migrate` there, and
+21 s more for the first `runner` or `test` (the mailer's and the job
+queue's C). (Both columns measured while the machine ran other builds.)
+
+Spinel only writes warnings about the app's own files (app/, config/,
+db/, lib/, test/); those about Rusp's lib/, the code `rusp build`
+generates, the gems and Spinel's packages are shown with `--verbose`.
+
+Without Fluxpinel these commands stop and say how to install it (`rusp
+check --fix`); they never compile the app instead. `rusp build --dev`
+still writes a development binary on request (`build/<app>-dev`, with
+Spinel's `--incremental`: unchanged C units come from a cache kept per
+Spinel binary under the Rusp cache, or `SPINEL_CACHE_DIR`;
+`RUSP_INCREMENTAL=0` turns that off). The gem probes' cached verdicts are
+keyed by the Spinel binary too: another Spinel probes and builds again.
 
 ### `rusp console`
 
@@ -696,7 +760,10 @@ than the binary, which does not matter at a prompt.
 
 `rusp check` answers "is everything here, and does this app build?"
 without writing a binary, and lists every problem with its fix instead of
-stopping at the first. `rusp check --fix` first sets up everything it can.
+stopping at the first. It takes seconds: Spinel's analysis of the whole
+program, which `rusp build` runs anyway and which can take most of an
+hour on a big app, runs only with `rusp check --deep`. `rusp check --fix`
+first sets up everything it can.
 The whole setup of a machine is:
 
 ```sh
@@ -727,26 +794,26 @@ works on a machine with no Spinel at all: the launcher builds Spinel
 first, then compiles the `rusp` command with it.
 
 ```
-$ rusp check
+$ rusp check --deep
 rusp check  shop
-  ok    spinel    76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
-  ok    fluxpinel /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
-  ok    cc        Apple clang version 21.0.0
-  ok    sqlite    /home/me/.cache/rusp/0.1.0/sqlite
-  ok    lock      rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
-  FAIL  gems      2 problems
-  ok    config    database.yml, storage.yml, cable.yml, cache.yml, queue.yml
-  FAIL  code      1 problem
+  ✓ spinel     76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
+  ✓ fluxpinel  /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
+  ✓ cc         Apple clang version 21.0.0
+  ✓ sqlite     /home/me/.cache/rusp/0.1.0/sqlite
+  ✓ lock       rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
+  ✗ gems       2 problems
+  ✓ config     database.yml, storage.yml, cable.yml, cache.yml, queue.yml
+  ✗ code       1 problem
 
-Problems:
-  gems    vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  gems    vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  code    app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
-          fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
+Problems
+  ✗ gems       vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ gems       vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ code       app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
+    fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
 
-3 problems: `rusp build` stops on them. (--json for tools)
+✗ 3 problems: `rusp build` stops on them. (--json for tools)
 ```
 
 Outside an app, `rusp check` checks the toolchain only. In an app it also
@@ -767,8 +834,8 @@ The checks, in this order; each runs even when an earlier one failed:
    Gemfile.lock it pins every gem the Gemfile resolves to and none it no
    longer needs.
 4. **gems**: every Gemfile gem (all groups) is resolved, pure Ruby, and
-   compiled by Spinel: the source scan and the cached probe of `rusp
-   gems:check` ([Gems](#gems)). A C extension is an error naming the gem
+   compiled by Spinel: the source scan of `rusp gems:check`, and with
+   `--deep` its cached probe ([Gems](#gems)). A C extension is an error naming the gem
    and the reason; a refusal names the gem, its file and line and the
    construct, with Rusp's built-in alternative when there is one.
 5. **config**: `config/database.yml`, `storage.yml`, `cable.yml`,
@@ -778,8 +845,8 @@ The checks, in this order; each runs even when an earlier one failed:
    them, that it decrypts them, that the result is YAML.
 6. **code**: the build's own steps as `rusp build` runs them (views,
    assets, locales, models and migrations, `config/environments`, routes
-   and the controller and action table, credentials), then Spinel's front
-   end over the whole program: `spinel -c` writes the C and stops before
+   and the controller and action table, credentials), then, with `--deep`,
+   Spinel's front end over the whole program: `spinel -c` writes the C and stops before
    the C compiler and the linker (Spinel has no analysis-only mode; its
    `--emit-types` also generates the code). Each refusal is
    `file:line: construct (why)`, in the app's own file (a model's line
@@ -1199,22 +1266,21 @@ the gems outside the default one with their groups (`[development]`).
 ```ruby
 group :development do
   gem "rusp_linter"      # rusp lint
-  gem "rusp_hot_reload"  # rusp server reloads on save
   gem "rusp_console"     # rusp console
   gem "rusp_lsp"         # rusp lsp, the language server editors start
 end
 ```
 
 They are first-party gems, versioned with Rusp, used by the `rusp`
-command and never compiled into the app. Without rusp_hot_reload,
-`rusp server` recompiles on each change and says how to get reload on
-save; without rusp_console or rusp_linter, `rusp console` and `rusp
-lint` say to add them. Fluxpinel, which hot reload and the console run
-the app on, comes with the Spinel toolchain. `rusp gems:check --fix`
-(and the conversion of an existing app) puts them in place of the
-development gems they replace: rubocop and its plugins, standard and
-brakeman become rusp_linter, web-console rusp_console, listen and spring
-rusp_hot_reload (`DEV_GEMS` in cli/gems.rb).
+command and never compiled into the app. Without rusp_console or
+rusp_linter, `rusp console` and `rusp lint` say to add them. Both ship
+with the framework Rusp installs, so the Gemfile line is all they need.
+`rusp server` runs the app on Fluxpinel, which comes with the Spinel
+toolchain, and reloads on save with no gem. `rusp gems:check --fix` (and
+the conversion of an existing app) puts them in place of the development
+gems they replace: rubocop and its plugins, standard and brakeman become
+rusp_linter, web-console rusp_console; listen and spring are removed
+(`DEV_GEMS` in cli/gems.rb).
 
 **Resolution.** Each gem is looked up, newest matching version first, in
 this order:

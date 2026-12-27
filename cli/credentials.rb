@@ -190,7 +190,7 @@ module RuspCLI
     say "Ignoring #{pattern} so it won't end up in Git history:"
     say ""
     File.write(".gitignore", gi + (gi.empty? || gi.end_with?("\n") ? "" : "\n") + "\n# Ignore key files for decrypting credentials and more.\n#{pattern}\n\n")
-    say "      append  .gitignore"
+    status("append", ".gitignore")
     say ""
   end
 
@@ -201,10 +201,10 @@ module RuspCLI
     if key.empty?
       key = Rusp::Credentials.generate_key
       credentials_write_key(Rusp::Credentials::MASTER_KEY, key)
-      say "      create  config/master.key (keep it secret; it is in .gitignore)"
+      status("create", "config/master.key (keep it secret; it is in .gitignore)")
     end
     credentials_write(Rusp::Credentials::MAIN, credentials_template(true), key)
-    say "      create  config/credentials.yml.enc"
+    status("create", "config/credentials.yml.enc")
   end
 
   # $VISUAL, else $EDITOR, as words ("code --wait" -> ["code", "--wait"]).
@@ -294,7 +294,7 @@ module RuspCLI
       credentials_write_key(key_path, key)
       credentials_write(content, edited, key)
       say "File encrypted and saved."
-      say "      update  #{key_path}: a new key (#{content} is now in the current format, which takes a 32-character key)."
+      status("update", "#{key_path}: a new key (#{content} is now in the current format, which takes a 32-character key).")
       say "              Deploy with the new key (RAILS_MASTER_KEY or RUSP_MASTER_KEY where the server reads it)."
     else
       credentials_write(content, edited, key) if edited != plain

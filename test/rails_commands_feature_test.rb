@@ -8,9 +8,10 @@
 #     added generators and their destroy;
 #   - about, notes, stats, secret, log:clear, tmp:clear, middleware,
 #     initializers, time:zones, credentials:fetch / keys, db:system:change;
-#   - compiled: routes -g / -c / -E / -u, unused_routes, boot and the db:
-#     tasks on SQLite; on PostgreSQL and MySQL when their servers are
-#     installed (started here on ports 9638 and 9639, else skipped).
+#   - on Fluxpinel (nothing compiled): routes -g / -c / -E / -u,
+#     unused_routes, boot and the db: tasks on SQLite; on PostgreSQL and
+#     MySQL when their servers are installed (started here on ports 9638
+#     and 9639, else skipped).
 #
 #   ruby test/rails_commands_feature_test.rb
 require "minitest/autorun"
@@ -86,7 +87,8 @@ class RailsCommandsTest < Minitest::Test
     end
     out, st = rusp("frobnicate")
     refute st.success?, "an unknown command still fails"
-    assert_match "Usage:", out
+    assert_match "rusp: unknown command `frobnicate`", out
+    assert_match "rusp --help", out
   end
 
   # Each generator kind: the pointers print one line; the others are in
@@ -308,40 +310,72 @@ class RailsCommandsTest < Minitest::Test
     assert_match "adapter: sqlite3", read("config/database.yml")
   end
 
-  # Each rusp command here builds the app (incrementally); the db: tasks
-  # rusp passes through unchanged run on that build's binary,
-  # build/<app>-dev, as `rusp db:...` would after building.
+  # Only `rusp build` compiles: every development command runs the app on
+  # Fluxpinel, so none leaves a binary in build/ (build/<app>-dev,
+  # build/test_<app>, build/runner_<app>) or bin/<app>.
+  def test_h2_development_commands_compile_nothing
+    env = { "DATABASE_PATH" => File.join(WORK, "nocompile.sqlite3") }
+    [%w[db:create], %w[db:migrate], %w[db:version], %w[db:migrate:status], %w[db:seed], %w[db:rollback],
+     %w[db:migrate], %w[db:reset], %w[db:drop], %w[db:prepare], %w[db:setup], %w[routes], %w[routes -g posts],
+     ["runner", "puts Post.count"], %w[config], %w[boot], %w[test], %w[generate model Tag name:string],
+     %w[db:migrate], %w[destroy model Tag]].each do |args|
+      out, st = rusp(*args, env: env)
+      assert st.success?, "rusp #{args.join(" ")}:\n#{out}"
+      refute_match(/inline RBS|^\s*compile\s/, out, "rusp #{args.join(" ")}")
+    end
+    out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_ENV" => nil }.merge(env), RUSP, "console",
+                              stdin_data: "Post.count\n", chdir: APP)
+    assert st.success?, out
+    built = Dir.glob(File.join(APP, "build", "*")).select { |f| File.file?(f) && File.executable?(f) }
+    assert_empty built, "a development command compiled the app"
+    assert_empty Dir.glob(File.join(APP, "build/*-dev*"))
+    refute File.exist?(File.join(APP, "bin/shop"))
+  end
+
+  # Each rusp command here writes the app's sources and runs them on
+  # Fluxpinel (nothing is compiled), the db: tasks included: each is its
+  # own rusp command, seconds each.
   def test_i_routes_and_boot
     File.write(File.join(APP, "config/routes.rb"), read("config/routes.rb").sub(/end\s*\z/, "  get \"/ghost\", to: \"posts#ghost\"\nend\n"))
     out = rusp!("routes", "-g", "posts", "-E")
-    assert_match(/--\[ Route 1 \]-+\nVerb +\| GET\nURI +\| \/posts/, out)
+    assert_match(/--\[ Route 1 \]-+\nPrefix +\| posts\nVerb +\| GET\nURI +\| \/posts/, out)
     assert_match "Controller#Action | posts#ghost", out
     refute_match "pages#home", out
     out = rusp!("routes", "-c", "PostsController", "--unused")
     assert_match "Found 1 unused route:", out
-    assert_match(%r{GET +/ghost +posts#ghost}, out)
+    assert_match(/^ *Prefix Verb +URI Pattern +Controller#Action$/, out)
+    assert_match(%r{^ +GET +/ghost +posts#ghost$}, out)
     refute_match "posts#index", out
     assert_match "booted (development)", rusp!("boot")
   end
 
   def test_j_db_tasks_on_sqlite
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3"), "RUSP_SKIP_SPINEL_CHECK" => "1" }
-    bin = ->(*a) { Open3.capture2e(env, File.join(APP, "build/shop-dev"), *a, chdir: APP)[0] }
+    bin = ->(*a) { rusp(*a, env: env)[0] }
     File.write(File.join(APP, "db/seeds.rb"), "Post.create!(title: \"Seeded\", body: \"b\")\nputs \"seeded \#{Post.count}\"\n")
     out = rusp!("db:migrate:reset", env: env)
     assert_match "dropped", out
-    assert_match "1 migration(s) applied", out
+    assert_match(/^== \d+ CreatePosts: migrated \(\d+\.\d{4}s\) =+$/, out)
     refute_match(/^seeded/, out) # (a Spinel warning of the build may say "seeded signature")
     assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
-    assert_match "rolled back", bin.call("db:rollback")
+    assert_match(/^== \d+ CreatePosts: reverting =+\n-- drop_table\(:posts\)\n   -> /, bin.call("db:rollback"))
     assert_match "Current version: 0", bin.call("db:version")
     bin.call("db:migrate")
+    # db/schema.rb after migrations: ActiveRecord::Schema[8.1].define
+    schema = read("db/schema.rb")
+    assert_match(/^ActiveRecord::Schema\[8\.1\]\.define\(version: \d{4}_\d\d_\d\d_\d{6}\) do$/, schema)
+    assert_match(/create_table "posts", force: :cascade do \|t\|\n    t\.string "title"/, schema)
+    out = bin.call("db:migrate")
+    assert_match "Nothing to migrate: all 1 migration(s) are applied", out
+    refute_match "0 migration(s) applied", out
     out = bin.call("db:migrate:redo")
-    assert_match "rolled back", out
-    assert_match "1 migration(s) applied", out
+    assert_match "CreatePosts: reverted", out
+    assert_match "CreatePosts: migrated", out
     assert_match "seeded 1", bin.call("db:seed")
     bin.call("db:schema:dump")
     assert_match "create_table", read("db/schema.rb")
+    assert_match(/loaded db\/schema.rb \(version \d+\)/, bin.call("db:schema:load"))
+    assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
     out = rusp!("db:seed:replant", env: env)
     assert_match "dropped", out
     assert_match "seeded 1", out
@@ -351,21 +385,21 @@ class RailsCommandsTest < Minitest::Test
 
   # PostgreSQL and MySQL: a throwaway server on 9638 / 9639, an app made with
   # rusp new -d, then db:migrate:reset through rusp (drop, create, migrate),
-  # and db:migrate:status, db:drop, db:create, db:migrate on its build.
+  # and db:migrate:status, db:drop, db:create, db:migrate.
   def server_db_tasks(name, adapter, url)
     rusp!("new", name, "-d", adapter, dir: WORK)
     dir = File.join(WORK, name)
     rusp!("generate", "model", "Note", "title:string:index", dir: dir)
     env = { "DATABASE_URL" => url }
-    bin = ->(*a) { Open3.capture2e(env, File.join(dir, "build/#{name}-dev"), *a, chdir: dir)[0] }
+    bin = ->(*a) { rusp(*a, env: env, dir: dir)[0] }
     out = rusp!("db:migrate:reset", env: env, dir: dir)
     assert_match "dropped database", out
     assert_match "created database", out
-    assert_match "1 migration(s) applied", out
+    assert_match "CreateNotes: migrated", out
     assert_match(/up\s+\d+\s+create notes/, bin.call("db:migrate:status"))
     assert_match "dropped database", bin.call("db:drop")
     assert_match "created database", bin.call("db:create")
-    assert_match "1 migration(s) applied", bin.call("db:migrate")
+    assert_match "CreateNotes: migrated", bin.call("db:migrate")
     assert_match "dropped database", bin.call("db:drop")
   end
 
@@ -419,5 +453,53 @@ class RailsCommandsTest < Minitest::Test
       Process.wait(pid)
       FileUtils.rm_rf(sock)
     end
+  end
+
+  # An explicit SPINEL wins for every stage, and another Spinel always
+  # means another build: `rusp build` with one SPINEL, then another, runs
+  # the second for the revision check, the load-graph analysis and the
+  # compile (fake compilers here, which log their command line and write a
+  # stand-in binary), and says that it overrides rusp.lock's pin; the
+  # development commands run the Fluxpinel beside it, each with its own
+  # cache of the framework's C.
+  def test_z_an_explicit_spinel_wins_for_every_stage
+    real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
+    skip "no Spinel (cli/config.rb)" unless File.executable?(real)
+    fakes = %w[a b].map do |n|
+      dir = File.join(WORK, "spinel-#{n}")
+      FileUtils.mkdir_p(File.join(dir, "bin"))
+      path = File.join(dir, "spinel")
+      File.write(path, <<~SH)
+        #!/bin/sh
+        echo "$*" >> #{(path + ".log").dump}
+        case "$1" in -v|--version) exec #{real.dump} "$@" ;; esac
+        out=""; prev=""
+        for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+        [ -n "$out" ] && printf '#!/bin/sh\necho stand-in\n' > "$out" && chmod +x "$out"
+        exit 0
+      SH
+      File.write(File.join(dir, "bin/fluxpinel"), "#!/bin/sh\necho \"fluxpinel-#{n} cache=$FLUXPINEL_CACHE\"\n")
+      File.chmod(0o755, path)
+      File.chmod(0o755, File.join(dir, "bin/fluxpinel"))
+      path
+    end
+    caches = fakes.map do |f|
+      name = File.basename(File.dirname(f))
+      out, st = rusp("build", env: { "SPINEL" => f })
+      assert st.success?, out
+      assert_match "spinel  #{f} (overrides rusp.lock's ", out
+      log = File.read(f + ".log")
+      assert_match(/^-v$/, log, "#{name}: the revision check")
+      assert_match(/--dump-load-graph/, log, "#{name}: the load graph")
+      assert_match(%r{-o \S*bin/shop}, log, "#{name}: the compile")
+      out, st = rusp("runner", "puts 1", env: { "SPINEL" => f, "RUSP_INTERPRETER" => nil, "FLUXPINEL_CACHE" => nil })
+      assert st.success?, out
+      assert_match "fluxpinel-#{name.delete_prefix("spinel-")} cache=", out # the Fluxpinel beside that Spinel
+      out[/cache=(\S+)/, 1].to_s
+    end
+    refute_empty caches[0]
+    refute_equal caches[0], caches[1], "each Fluxpinel binary has its own cache"
+  ensure
+    FileUtils.rm_f(File.join(APP, "bin/shop"))
   end
 end

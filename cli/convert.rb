@@ -248,7 +248,7 @@ module RuspCLI
     $cv_src = src
     $cv_dest = dest
     here = Dir.pwd
-    say "     convert  #{src} -> #{dest}"
+    status("convert", "#{src} -> #{dest}")
     convert_fresh_app(dest)
     Dir.chdir(here)
     gem_constants = convert_gemfile(src, dest)
@@ -985,7 +985,7 @@ module RuspCLI
     text = File.read(path)
     decls = gems_parse_gemfile(text, src)
     verdict = [["", "", ""]].first(0) # [line number, "keep"/"remove"/"comment", note]
-    say "        gems  checking the Gemfile's gems with Spinel (cached after the first time)"
+    status("gems", "checking the Gemfile's gems with Spinel (cached after the first time)")
     decls.each do |d|
       next if d.name.empty?
       name = d.name
@@ -1209,7 +1209,7 @@ module RuspCLI
   # [kind, file:line, message] entries.
   #: (String) -> void
   def self.convert_check(dest)
-    say "       check  rusp build (the compile step reports what Rusp cannot compile yet)"
+    status("check", "rusp build (the compile step reports what Rusp cannot compile yet)")
     Dir.chdir(dest)
     out = capture([RUSP_CLI, "build"])
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))

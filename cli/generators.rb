@@ -60,7 +60,7 @@ module RuspCLI
       line = "Rusp.use #{camelize(base)}.new\n"
       if File.exist?(app_config_file) && File.read(app_config_file).include?(line)
         File.write(app_config_file, File.read(app_config_file).sub(line, ""))
-        say "      remove  #{line.strip} (#{app_config_file})"
+        status("remove", "#{line.strip} (#{app_config_file})")
       end
     when "component"
       base = underscore(name).delete_suffix("_component")
@@ -151,7 +151,7 @@ module RuspCLI
       end
     RUBY
     src = File.exist?("app/controllers/application_controller.rb") ? File.read("app/controllers/application_controller.rb") : ""
-    say "        note  policies ask `current_user` (rusp generate authentication defines it)" unless src.include?("current_user")
+    status("note", "policies ask `current_user` (rusp generate authentication defines it)") unless src.include?("current_user")
   end
 
   def self.gen_notification(name)
@@ -215,7 +215,7 @@ module RuspCLI
     src = File.exist?(app_config_file) ? File.read(app_config_file) : ""
     unless src.include?(line)
       File.write(app_config_file, src + (src.empty? || src.end_with?("\n") ? "" : "\n") + line)
-      say "      append  #{line.strip} (#{app_config_file})"
+      status("append", "#{line.strip} (#{app_config_file})")
     end
   end
 

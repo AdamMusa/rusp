@@ -176,7 +176,7 @@ module RuspCLI
     css = "app/assets/stylesheets/application.css"
     if File.exist?(css) && !File.read(css).include?(".outbox")
       File.write(css, File.read(css) + OFFLINE_CSS)
-      say "      append  #{css}"
+      status("append", "#{css}")
     end
     say "\nOffline support is in. Next:\n" \
         "  - a model's lock_version column turns on conflict checks: add `<%= f.hidden_field :lock_version %>`\n" \
@@ -190,7 +190,7 @@ module RuspCLI
   def self.offline_pins
     path = "config/importmap.rb"
     unless File.exist?(path)
-      say "        note  no config/importmap.rb: pin \"rusp-offline\" and \"offline_config\" in your JavaScript setup"
+      status("note", "no config/importmap.rb: pin \"rusp-offline\" and \"offline_config\" in your JavaScript setup")
       return
     end
     src = File.read(path)
@@ -199,7 +199,7 @@ module RuspCLI
     add << "pin \"offline_config\"\n" unless src.include?("\"offline_config\"")
     return if add.empty?
     File.write(path, src + (src.end_with?("\n") || src.empty? ? "" : "\n") + add)
-    say "      append  #{path}"
+    status("append", "#{path}")
   end
 
   # The layout: the manifest link and the change stream in <head>, the
@@ -208,7 +208,7 @@ module RuspCLI
   def self.offline_layout
     path = "app/views/layouts/application.html.erb"
     unless File.exist?(path)
-      say "        note  no #{path}: add the manifest link, turbo_stream_from \"rusp:offline\" and the outbox element (docs/offline.md)"
+      status("note", "no #{path}: add the manifest link, turbo_stream_from \"rusp:offline\" and the outbox element (docs/offline.md)")
       return
     end
     src = File.read(path)
@@ -225,7 +225,7 @@ module RuspCLI
       out = out[0, j].to_s + OFFLINE_BODY + out[j..].to_s
     end
     File.write(path, out)
-    say "      insert  #{path}"
+    status("insert", "#{path}")
   end
 
   # ApplicationController answers Rusp::StaleObjectError (lock_version) as a
@@ -236,15 +236,15 @@ module RuspCLI
     src = File.read(path)
     return if src.include?("render_offline_conflict")
     unless Dir.exist?("app/models") && !Dir.glob("app/models/**/*.rb").empty? || !Dir.glob("db/migrate/*.rb").empty?
-      say "        note  once the app has models, add to ApplicationController:\n" \
-          "              rescue_from Rusp::StaleObjectError, with: :render_offline_conflict"
+      status("note", "once the app has models, add to ApplicationController:\n" \
+          "              rescue_from Rusp::StaleObjectError, with: :render_offline_conflict")
       return
     end
     m = src.match(/^class ApplicationController\b[^\n]*\n/)
     return if m.nil?
     j = src.index(m[0].to_s).to_i + m[0].to_s.length
     File.write(path, src[0, j].to_s + "  rescue_from Rusp::StaleObjectError, with: :render_offline_conflict\n" + src[j..].to_s)
-    say "      insert  #{path}"
+    status("insert", "#{path}")
   end
 
   # ---- rusp build ----------------------------------------------------------------

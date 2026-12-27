@@ -116,7 +116,7 @@ module RuspCLI
       i = j + 1
     end
     unless ignored.empty?
-      $stderr.puts "rusp: #{file}: settings Rusp does not use, commented out in the build: #{ignored.map { |x| x.split(" (").first }.uniq.join(", ")}"
+      warn_msg "#{file}: settings Rusp does not use, commented out in the build: #{ignored.map { |x| x.split(" (").first }.uniq.join(", ")}"
     end
     [out, moved]
   end
@@ -238,7 +238,7 @@ module RuspCLI
       svc = cfg["service"].to_s
       kind = { "Disk" => "disk", "S3" => "s3", "GCS" => "gcs", "AzureStorage" => "azure" }[svc]
       if kind.nil?
-        $stderr.puts "rusp: config/storage.yml: #{name}: service #{svc} is not one Rusp has (Disk, S3, GCS, AzureStorage); ignored"
+        warn_msg "config/storage.yml: #{name}: service #{svc} is not one Rusp has (Disk, S3, GCS, AzureStorage); ignored"
         next
       end
       vars = [""]
@@ -282,7 +282,7 @@ module RuspCLI
           when "async", "test", ""
             nil
           else
-            $stderr.puts "rusp: config/cable.yml: #{env}: adapter #{a} is not one Rusp has (async, redis, solid_cable); ignored"
+            warn_msg "config/cable.yml: #{env}: adapter #{a} is not one Rusp has (async, redis, solid_cable); ignored"
           end
         end
       end

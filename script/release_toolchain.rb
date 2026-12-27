@@ -29,7 +29,8 @@
 #                                           library for rusp server, with build.sh's stamps; key: a hash of
 #                                           vendor/sqlite (source and flags), RuspInstaller.sqlite_key
 #   spinel-<rev>-<platform>.tar.gz          spinel, Fluxpinel and the runtime they use (lib/, include/,
-#                                           builtins/, packages/), Spinel's LICENSE; no tools, tests,
+#                                           builtins/, packages/, Fluxpinel's lib/ and its build kit,
+#                                           which it finds beside itself), Spinel's LICENSE; no tools, tests,
 #                                           emscripten, threaded or C-extension runtimes, pch
 # toolchain.json keeps the other platforms' entries, so each platform's
 # machine adds its own; commit it before `gem build`, which ships it.
@@ -167,7 +168,7 @@ unless opts["no-spinel"]
       keep << [rel, path]
     end
   end
-  %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/deps/libs].each { |r| add.call(r) }
+  %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/lib fluxpinel/deps/libs].each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
     next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
     add.call("lib/#{c}")

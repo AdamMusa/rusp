@@ -1060,7 +1060,7 @@ module Rusp
 
     # Every key's value: the cached ones, and the block's for the others
     # (called with each missing key; the values are kept).
-    #: (*untyped) { (String) -> untyped } -> Hash[String, untyped]
+    #: (*untyped, ?expires_in: untyped, ?version: untyped) { (String) -> untyped } -> Hash[String, untyped]
     def fetch_multi(*keys, expires_in: nil, version: nil)
       out = MemoryCache.value_table
       keys.each do |key|

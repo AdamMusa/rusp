@@ -15,8 +15,11 @@
 # revision that lacks it too. The install records where its Spinel is
 # from in .rusp-repository: PINNED_REPOSITORY (the pin's repository, when
 # REPOSITORY is a mirror or a local copy of it), else REPOSITORY.
-# Prints the installed spinel's path on stdout.
+# Prints the installed spinel's path on stdout. With RUSP_STAGES=1 (the
+# gem's launcher) it also marks each stage on stderr ("::rusp-stage clone",
+# deps, spinel, fluxpinel) and lets git report its clone progress.
 set -e
+stage() { if [ -n "$RUSP_STAGES" ]; then echo "::rusp-stage $1" >&2; fi; }
 unset SPINEL # Spinel's own Makefiles read SPINEL as their checkout
 # Spinel's build scripts read UTF-8 files: Ruby must not default to US-ASCII
 # when the locale is unset (a bare shell, CI)
@@ -39,6 +42,7 @@ fluxpinel() {
     cp -R "$REPO/fluxpinel/deps/libs" "$1/fluxpinel/deps/"
     echo "rusp: Fluxpinel's libraries from $REPO/fluxpinel/deps/libs" >&2
   fi
+  stage fluxpinel
   echo "rusp: building Fluxpinel in $1 (make fluxpinel; a few minutes, once)" >&2
   (cd "$1" && make fluxpinel >&2)
 }
@@ -53,11 +57,32 @@ for d in "$ROOT/$REV"*; do
 done
 command -v git >/dev/null || { echo "rusp: spinel:install needs git" >&2; exit 1; }
 command -v make >/dev/null || { echo "rusp: spinel:install needs make" >&2; exit 1; }
+# Spinel's build generates tables with Ruby's prism library, a default gem
+# from Ruby 3.3 on; an older Ruby gets the gem (whose extension compiles
+# against Ruby's headers).
+if ! ruby -e 'require "prism"' 2>/dev/null; then
+  echo "rusp: Spinel's build needs Ruby's prism library; installing the prism gem" >&2
+  if [ -n "${GEM_HOME:-}" ]; then
+    gem install --no-document prism >&2 || true
+  else
+    gem install --no-document --user-install prism >&2 || true
+  fi
+  if ! ruby -e 'require "prism"' 2>/dev/null; then
+    echo "rusp: could not install the prism gem. Install Ruby's headers (ruby-dev on Debian and Ubuntu)" \
+         "and run this again, or use Ruby 3.3 or newer, which has prism built in." >&2
+    exit 1
+  fi
+fi
 mkdir -p "$ROOT"
 TMP="$ROOT/.build-$$"
 trap 'rm -rf "$TMP"' EXIT INT TERM
+stage clone
 echo "rusp: fetching Spinel $REV from $REPO" >&2
-git clone --quiet "$REPO" "$TMP"
+if [ -n "$RUSP_STAGES" ]; then
+  git clone --progress "$REPO" "$TMP"
+else
+  git clone --quiet "$REPO" "$TMP"
+fi
 cd "$TMP"
 git -c advice.detachedHead=false checkout --quiet "$REV"
 FULL="$(git rev-parse HEAD)"
@@ -74,7 +99,9 @@ if [ -f "$REPO/Makefile" ]; then
   done
 fi
 echo "rusp: building Spinel $(echo "$FULL" | cut -c1-12) (make deps && make; several minutes, once)" >&2
+stage deps
 make deps >&2
+stage spinel
 make >&2
 [ -x "$TMP/spinel" ] || { echo "rusp: the build finished without $TMP/spinel" >&2; exit 1; }
 cd "$ROOT"

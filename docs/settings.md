@@ -172,9 +172,9 @@ Read by `rusp build`, not by the app:
 
 | Variable | |
 |---|---|
-| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel`, and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
+| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel` for every stage (the revision check, the analysis, the compile, and the Fluxpinel beside it that the development commands run), says so in one line (`spinel  PATH (overrides rusp.lock's REV)`), and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
 | `RUSP_SPINEL_UNLOCKED` | `1`: build with a Spinel that is not the one `rusp.lock` pins (a warning; the lock is unchanged) |
-| `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp server`, `rusp test`, `rusp runner` |
+| `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp build --dev` |
 | `RUSP_BUILD_JOBS` | `1` | `rusp build` (a release build) compiles the C as one unit: the smallest binary (hello 50 KB, page and CRUD 233 KB smaller than split), 1.1-3x the compile time; `N`: in N parts in parallel, `0`: split when the C is 4 MB or more. `rusp server`, development and test builds always compile in parallel, so the edit-reload loop is not slowed |
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
@@ -185,9 +185,22 @@ Read by `rusp build`, not by the app:
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
-| `RUSP_INTERPRETER` | the Fluxpinel interpreter for `rusp console` and `rusp server` |
+| `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
+
+## Terminal output
+
+The `rusp` command colours its output (the status column of the
+generators, `rusp check`'s checklist, errors) only when it writes to a
+terminal; a file, a pipe and `--json` output carry no escape codes. Its
+marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` or
+`LANG`); under any other locale the same output is plain ASCII.
+
+| Variable | |
+|---|---|
+| `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
+| `RUSP_NO_COLOR` | the same, for `rusp` alone |
 
 ## Installing and upgrading
 
@@ -198,6 +211,7 @@ gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
 |---|---|---|
 | `RUSP_TOOLCHAIN_URL` | the GitHub release of the version | where the assets are downloaded from instead (an https mirror, or `file:///dir`); `{version}` in it is the version; the checksums still come from the gem |
 | `RUSP_SPINEL_REPO` | the pinned repository (`SPINEL_VERSION`, `rusp.lock`) | where Spinel is cloned from when it is built from source (a mirror, a local checkout); the pin still names the repository recorded |
+| `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
 

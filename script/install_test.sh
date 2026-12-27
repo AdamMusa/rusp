@@ -1,7 +1,9 @@
 #!/bin/sh
 # What a tester does, on a clean machine: the gem installed, then
 #   rusp check --fix, rusp new demo, rusp generate scaffold Post title:string,
-#   rusp db:migrate, rusp build, the binary started, / and /posts fetched.
+#   rusp db:migrate, rusp server (on PORT + 1: / and /posts fetched, a view
+#   edited and the edit served), rusp build, the binary started, / and
+#   /posts fetched.
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
 #   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT]
@@ -23,7 +25,9 @@ unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUN
 mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; true; }
+DEV=""
+cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ -n "$DEV" ] && kill "$DEV" 2>/dev/null; true; }
+elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
@@ -43,6 +47,37 @@ step "rusp generate scaffold Post title:string"
 rusp generate scaffold Post title:string
 step "rusp db:migrate"
 rusp db:migrate
+
+DEV_PORT=$((PORT + 1))
+step "rusp server -p $DEV_PORT"
+START=$(date +%s)
+rusp server -p "$DEV_PORT" > "$WORK/dev.log" 2>&1 &
+DEV=$!
+i=0
+until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; do
+  i=$((i + 1))
+  if [ "$i" -gt 300 ] || ! kill -0 "$DEV" 2>/dev/null; then
+    curl -sS -o /dev/null -w 'GET /posts: %{http_code}\n' "http://127.0.0.1:$DEV_PORT/posts" || true
+    tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not answer"; exit 1
+  fi
+  sleep 1
+done
+curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; echo "FAIL: rusp server: GET /"; exit 1; }
+elapsed "GET / and GET /posts from rusp server: 200" "$START"
+START=$(date +%s)
+printf '<p>edited-while-serving</p>\n' >> app/views/posts/index.html.erb
+i=0
+until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-while-serving; do
+  i=$((i + 1))
+  if [ "$i" -gt 120 ]; then tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not serve the edited view"; exit 1; fi
+  sleep 1
+done
+elapsed "the edited view served" "$START"
+kill "$DEV"
+wait "$DEV" 2>/dev/null || true
+DEV=""
+tail -20 "$WORK/dev.log"
+
 step "rusp build"
 START=$(date +%s)
 rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; echo "FAIL: rusp build"; exit 1; }
@@ -66,5 +101,5 @@ echo "GET / and GET /posts: 200"
 kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
-step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, build, serve"
+step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, rusp server, build, serve"
 rm -rf "$WORK"

@@ -508,7 +508,7 @@ class RecordFeatureTest < Minitest::Test
     assert_match(/"commentable_type" varchar/, full)
     assert_match(/"editor_id" INTEGER REFERENCES "authors"\("id"\) ON DELETE SET NULL/, full, "add_foreign_key")
     out = app_command("db:rollback", "2", db: db, dir: dir)
-    assert_match "2 migration(s) rolled back", out
+    assert_equal 2, out.scan(/^== \d+ \w+: reverted \(\d+\.\d{4}s\) =+$/).size, out
     app_command("db:schema:dump", db: db, dir: dir)
     back = File.read(File.join(dir, "db/schema.sql"))
     assert_match(/"bio" TEXT/, back, "rename_column reversed")

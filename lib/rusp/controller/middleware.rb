@@ -36,7 +36,7 @@ module Rusp
     end
 
     # A response to return from `before`.
-    #: (Integer, String, ?content_type: String) -> Rusp::Response
+    #: (Integer, ?String, ?content_type: String) -> Rusp::Response
     def respond(status, body = "", content_type: "text/plain; charset=utf-8")
       r = Response.new
       r.status = status

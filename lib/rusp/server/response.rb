@@ -220,8 +220,10 @@ module Rusp
 
     attr_accessor :status #: Integer
     attr_accessor :content_type #: String
+
     # @rbs @body: String
     # @rbs @scratch: bool
+
     # A body produced while it is written (lib/rusp/server/stream.rb): a
     # large file, a streaming action. nil for every other response.
     attr_accessor :stream #: Rusp::BodyStream?

@@ -62,7 +62,7 @@ $rusp_hub_fd = -1
 $rusp_loop = nil
 
 module Rusp
-  VERSION = "0.1.0.alpha1"
+  VERSION = "0.1.0.alpha2"
   APP = App.new
   CONFIG = Config.new
 
@@ -72,10 +72,13 @@ module Rusp
   # little memory each time. Sources come from code (a validation's
   # pattern, a header parameter's name), so the table stays small; it is
   # bounded all the same.
-  REGEXPS = {} #: Hash[String, Regexp]
-  REGEXPS_I = {} #: Hash[String, Regexp]
+  REGEXPS = {} # source => Regexp (a constant's type comes from its value)
+  REGEXPS_I = {} # source => Regexp, ignoring case
 
-  #: (String, ?bool) -> Regexp
+  # (Its parameters are typed; the Regexp it answers is left to inference:
+  # Spinel pins no Regexp type in a signature.)
+  # @rbs source: String
+  # @rbs ignore_case: bool
   def self.regexp(source, ignore_case = false)
     t = ignore_case ? REGEXPS_I : REGEXPS
     r = t[source]
@@ -371,9 +374,18 @@ module Rusp
   # The secret's warnings and the "listening on" line: logged by the
   # master once its first worker is forked (Supervisor#run), or before a
   # lone process starts serving.
+  # In development (text logs, not a reload) it is the block `rusp server`
+  # shows under its own boot lines: version, environment, pid, the address,
+  # how to stop.
   def self.boot_log(cfg)
     Rusp.check_secret
-    log(boot_line(cfg))
+    if Rusp.env.development? && !Logging.json? && ENV["RUSP_OLD_PIDS"].to_s.empty?
+      puts "* Rusp #{VERSION} (#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)\n" \
+           "*  Environment: #{Rusp.env}\n*          PID: #{Native.rusp_getpid}\n" \
+           "* Listening on http://#{cfg.host}:#{cfg.port}\nUse Ctrl-C to stop"
+    else
+      log(boot_line(cfg))
+    end
     $stdout.flush
   end
 
@@ -432,7 +444,11 @@ module Rusp
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)
-      puts "#{n} migration(s) applied"
+      if n == 0
+        puts Rusp.nothing_to_migrate
+      elsif !$rusp_migrate_say # (each one printed itself)
+        puts "#{n} migration(s) applied"
+      end
       return
     end
     # Pending migrations (and the job tables, search indexes) are set up

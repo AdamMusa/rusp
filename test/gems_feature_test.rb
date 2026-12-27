@@ -274,9 +274,10 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check", "--fix", "--fast")
     assert st.success?, out
     assert_match "removed gem \"brakeman\" (gem \"rusp_linter\" is there)", out
+    assert_match "removed gem \"spring\" (rusp server reloads on save)", out
     assert_equal "gem \"rusp_sqlite\"\n\ngroup :development, :test do\n  gem \"rusp_linter\"\nend\n\ngroup :development do\n" \
-                 "  gem \"rusp_console\"\n  gem \"rusp_hot_reload\", group: :development\nend\n", File.read(File.join(dir, "Gemfile"))
-    assert_match "3 only in other groups (development, test)", out
+                 "  gem \"rusp_console\"\nend\n", File.read(File.join(dir, "Gemfile"))
+    assert_match "2 only in other groups (development, test)", out
   end
 
   def test_a_build_needs_the_adapter_gem_database_yml_uses
@@ -369,7 +370,6 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + <<~GEMFILE)
       group :development do
         gem "rusp_linter"
-        gem "rusp_hot_reload"
         gem "rusp_console"
         gem "rusp_lsp"
         gem "no_such_gem"
