@@ -96,7 +96,16 @@ module ParityChecks
       "sanitize_like_found" => Post.where("title LIKE ? ESCAPE '\\'", "%" + Post.sanitize_sql_like("two #{u}") + "%").count,
       "sanitize_array" => Post.sanitize_sql_array(["title = ? AND views IN (?)", "it's", [1, 2]]),
       "sanitize_named" => Post.sanitize_sql_array(["views > :min", { min: 3 }]),
-      "sanitize_conditions" => [Post.sanitize_sql_for_conditions(["views = ?", 5]), Post.sanitize_sql("views = 1"), Post.sanitize_sql(nil)]
+      "sanitize_conditions" => [Post.sanitize_sql_for_conditions(["views = ?", 5]), Post.sanitize_sql("views = 1"), Post.sanitize_sql(nil)],
+      "preventing_writes" => begin
+                               Post.while_preventing_writes { Post.create!(title: "never #{u}", views: 1) }
+                               "wrote"
+                             rescue ActiveRecord::ReadOnlyError
+                               "refused"
+                             end,
+      "preventing_reads" => Post.while_preventing_writes { Post.where(views: 3).count } >= 0,
+      "preventing_after" => Post.preventing_writes?,
+      "compact_blank" => [["a", "", nil, " ", "b"].compact_blank, { "x" => "", "y" => "1", "z" => nil }.compact_blank]
     }
   end
 

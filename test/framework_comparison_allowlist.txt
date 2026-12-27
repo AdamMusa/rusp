@@ -50,6 +50,5 @@ lib/rusp/provided/**/*  /.*/  -- the API those gems call, by its names (Rails::R
 cli/gems.rb  /\b(rails|railties|activesupport|actionpack|actionview|activemodel|activerecord|activejob|actionmailer|actioncable|activestorage|actiontext|actionmailbox)\b|\bRails::(Railtie|Engine)\b|\bRails\.rusp_boot\b|`require "rails"`/  -- the gem names and API Rusp provides for gems that depend on them
 test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations name the provided gems and their API
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API
-cli/rusp.rb  /\bRails\.rusp_boot\b/  -- the boot call of the provided API
-cli/lowering.rb  /ActiveSupport\.on_load(\(:\w+\))?|\bRails\.rusp_boot\b|\bActionController::Base(\.\w+)?/  -- the hook API gems call and the boot call the lowering targets
+cli/lowering.rb  /ActiveSupport::CurrentAttributes(\.instance)?|ActiveSupport\.on_load(\(:\w+\))?|\bRails\.rusp_boot\b|\bActionController::Base(\.\w+)?/  -- the hook API gems call and the boot call the lowering targets
 **/*  /\bRack\b(::\w+)*|\brack\.\w+(\.\w+)*|\bRack middleware\b/  -- Rack is the name of the middleware interface (env, call, [status, headers, body]) Rusp's compiled chain implements; it cannot be described without it

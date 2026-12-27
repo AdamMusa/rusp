@@ -34,6 +34,8 @@ module RuspCLI
   # The mixins the build places (`ActionController::Base.include(M)`),
   # emitted before Rails.rusp_boot.
   $rusp_cli_hook_mixins = [""].first(0)
+  # The gems' CurrentAttributes classes (reset as each request begins).
+  $rusp_cli_gem_current = [""].first(0)
 
   #: (String) -> String
   def self.lower_hook_target(hook)
@@ -102,18 +104,27 @@ module RuspCLI
   # nothing changed) and adds the placements to `placed`.
   #: (String, Array[String], Array[String]) -> String
   def self.lower_hooks(src, defined, placed)
-    return "" unless src.include?("on_load")
+    return "" unless src.include?("on_load") || src.include?("initializer")
     lines = src.lines
     nest = lower_nesting(lines)
     changed = false
     target = ""
     block_indent = -1
+    init_indent = -1 # inside a Railtie's `initializer "..." do` block: its explicit `K.include M` are placed too
     lines.each_with_index do |raw, i|
       code = gen_strip_comment(raw.chomp)
       ind = code.length - code.lstrip.length
       if block_indent >= 0 && ind <= block_indent && code.strip.match?(/\A(end|\})\b/)
         block_indent = -1
         target = ""
+        next
+      end
+      if block_indent < 0 && init_indent >= 0 && ind <= init_indent && code.strip.match?(/\A(end|\})\b/)
+        init_indent = -1
+        next
+      end
+      if block_indent < 0 && init_indent < 0 && code.match?(/\A\s*initializer\b.*\bdo\b\s*(\|[^|]*\|)?\s*\z/)
+        init_indent = ind
         next
       end
       if (h = code.match(/ActiveSupport\.on_load\s*\(?\s*:(\w+)[^{]*?(\bdo\b|\{)(.*)\z/))
@@ -134,14 +145,14 @@ module RuspCLI
         block_indent = ind
         next
       end
-      next if block_indent < 0
+      next if block_indent < 0 && init_indent < 0
       kind = ""
       mod = ""
-      on = target
-      if (m = code.match(/\A\s*(include|extend|prepend)\s+((::)?[A-Z][\w:]*)\s*\z/))
+      on = block_indent >= 0 ? target : ""
+      if block_indent >= 0 && (m = code.match(/\A\s*(include|extend|prepend)\s+((::)?[A-Z][\w:]*)\s*\z/))
         kind = m[1].to_s
         mod = m[2].to_s
-      elsif (m = code.match(/\A\s*((::)?[A-Z][\w:]*)\.(include|extend|prepend)\s*\(?\s*((::)?[A-Z][\w:]*)\s*\)?\s*\z/))
+      elsif (m = code.match(/\A\s*((::)?[A-Z][\w:]*)\.(include|extend|prepend)\s*\(?\s*((::)?[A-Z][\w:]*)\s*\)?\s*(?:if\s+defined\?\(\s*\1\s*\))?\s*\z/))
         on = m[1].to_s.delete_prefix("::")
         kind = m[3].to_s
         mod = m[4].to_s
@@ -151,7 +162,9 @@ module RuspCLI
         mod = m[4].to_s
       end
       next if kind.empty? || on.empty?
-      placed << "#{on}.#{kind}(#{lower_qualify(mod, nest[i].to_s, defined)})"
+      # (one in an initializer, outside a hook, is placed after the
+      # initializers ran: the files they require define its module)
+      placed << "#{block_indent >= 0 ? "" : "after:"}#{on}.#{kind}(#{lower_qualify(mod, nest[i].to_s, defined)})"
       lines[i] = (" " * ind) + "nil # placed by rusp build: #{on}.#{kind}\n"
       changed = true
     end
@@ -267,6 +280,7 @@ module RuspCLI
   #: (Array[RuspCLI::GemFound]) -> void
   def self.lower_gems(found)
     $rusp_cli_hook_mixins = [""].first(0)
+    $rusp_cli_gem_current = [""].first(0)
     found.each do |g|
       next if g.bundled || g.dir.empty?
       roots = g.require_paths.map { |p| File.join(g.dir, p) }.select { |r| Dir.exist?(r) }
@@ -279,7 +293,8 @@ module RuspCLI
         next unless g.paths.empty? || g.paths.include?(f)
         src = File.read(f)
         blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
-        next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || blocks != src
+        blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
+        next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
         end
@@ -311,11 +326,67 @@ module RuspCLI
     end
   end
 
-  # The placements' lines (guarded where the class may not be in the app).
+  # A gem's `class X < ActiveSupport::CurrentAttributes`: each `attribute
+  # :a, :b` line of its body becomes, on the same line, the readers and
+  # writers on the instance and on the class (the class's per-request
+  # instance: ActiveSupport::CurrentAttributes.instance). Adds the class to
+  # `classes`.
+  #: (String, Array[String]) -> String
+  def self.lower_current_attributes(src, classes)
+    lines = src.lines
+    nest = lower_nesting(lines)
+    cur = ""
+    cur_ind = -1
+    out = +""
+    lines.each_with_index do |raw, i|
+      code = gen_strip_comment(raw.chomp)
+      ind = code.length - code.lstrip.length
+      if (m = code.match(/\A\s*class\s+([A-Z][\w:]*)\s*<\s*(::)?ActiveSupport::CurrentAttributes\b/))
+        outer = nest[i].to_s
+        cur = outer.empty? ? m[1].to_s : "#{outer}::#{m[1]}"
+        cur_ind = ind
+        classes << cur unless classes.include?(cur)
+      elsif cur_ind >= 0 && ind == cur_ind && code.strip == "end"
+        cur_ind = -1
+      elsif cur_ind >= 0 && (am = code.match(/\A\s*attribute\s+((?::\w+\s*,\s*)*:\w+)\s*(?:,\s*default:.*)?\z/))
+        defs = am[1].to_s.scan(/:(\w+)/).map do |x|
+          a = x[0].to_s
+          "def #{a}; @#{a}; end; def #{a}=(v); @#{a} = v; end; def self.#{a}; instance.#{a}; end; def self.#{a}=(v); instance.#{a} = v; end"
+        end
+        raw = (" " * ind) + defs.join("; ") + "\n"
+      end
+      out << raw
+    end
+    out
+  end
+
+  # What the generated program runs to boot the gems: the hooks' placements,
+  # Rails.rusp_boot (initializers, load hooks), then the initializers'
+  # own placements.
+  #: () -> String
+  def self.lower_boot_lines
+    out = lower_mixin_lines + "Rails.rusp_boot\n"
+    $rusp_cli_hook_mixins.uniq.each do |l|
+      next unless l.start_with?("after:")
+      x = l.delete_prefix("after:")
+      on = x[/\A[\w:]+/].to_s
+      out << (on == "ActionController::Base" ? "#{x}\n" : "#{x} if defined?(#{on})\n")
+    end
+    out
+  end
+
+  # The placements' lines (guarded where the class may not be in the app),
+  # and the reset of the gems' CurrentAttributes classes.
   #: () -> String
   def self.lower_mixin_lines
     out = +""
+    unless $rusp_cli_gem_current.empty?
+      out << "module Rusp\n  def self.rusp_reset_gem_current\n"
+      $rusp_cli_gem_current.each { |c| out << "    #{c}.reset\n" }
+      out << "    nil\n  end\nend\n"
+    end
     $rusp_cli_hook_mixins.uniq.each do |l|
+      next if l.start_with?("after:")
       on = l[/\A[\w:]+/].to_s
       out << (on == "ActionController::Base" ? "#{l}\n" : "#{l} if defined?(#{on})\n")
     end

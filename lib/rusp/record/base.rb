@@ -47,6 +47,12 @@ module Rusp
   # statement.
   $rusp_multi_db = false
 
+  # A program that calls while_preventing_writes (rusp build reads the
+  # app's and its gems' code: -D RUSP_PREVENT_WRITES=true); off, the write
+  # path has no check.
+  RUSP_PREVENT_WRITES = false unless defined?(RUSP_PREVENT_WRITES)
+  $rusp_preventing_writes = false if RUSP_PREVENT_WRITES
+
   module DB
     @@conn = nil
     @@pid = 0
@@ -165,10 +171,23 @@ module Rusp
       DB.disconnect_remote
     end
 
+    # while_preventing_writes: a write raises ReadOnlyError (compiled in
+    # only for an app or gem that calls it: -D RUSP_PREVENT_WRITES=true).
+    #: (String) -> void
+    def self.refuse_write(sql)
+      raise ReadOnlyError, "Write query attempted while in readonly mode: #{sql}"
+    end
+
+    #: (String) -> bool
+    def self.write_sql?(sql)
+      sql.match?(/\A\s*(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER|TRUNCATE)\b/i)
+    end
+
     # Rows as Hashes keyed by column name (migrations, framework tables,
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
+      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes && DB.write_sql?(sql)
       DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on # (raw SQL may write)
       @@queries += 1
@@ -429,6 +448,7 @@ module Rusp
     # stepped once off the cached statement, no row list; elsewhere as
     # execute.
     def self.write(sql, binds)
+      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes
       DB.qc_clear if $rusp_qc_on
       if DB.kind > 0
         DB.execute(sql, binds)
@@ -1436,6 +1456,22 @@ module Rusp
       q = DB.quote_name(t)
       QUOTED_TABLES[t] = q
       q
+    end
+
+    # ActiveRecord::Base.while_preventing_writes { ... }: inside the block
+    # (in this request) a write raises ReadOnlyError; reads run.
+    def self.while_preventing_writes(enabled = true)
+      was = $rusp_preventing_writes
+      $rusp_preventing_writes = enabled
+      begin
+        yield
+      ensure
+        $rusp_preventing_writes = was
+      end
+    end
+
+    def self.preventing_writes?
+      $rusp_preventing_writes
     end
 
     # ---- sanitizing SQL fragments ------------------------------------------

@@ -218,7 +218,7 @@ with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,
 `RUSP_VITE_ROOT`, `RUSP_VITE_USER_CONFIG` (what `rusp` hands the Vite build) are
 also Rusp's own. `RUSP_ASSET_EXTRAS`, `RUSP_ERROR_PAGES`, `RUSP_SPA`, `RUSP_RENDERERS` (a gem on the
-provided controller API), `RUSP_RACK` (Rack middleware registered), `RUSP_STDLIB_DIGEST` and
+provided controller API), `RUSP_RACK` (Rack middleware registered), `RUSP_PREVENT_WRITES` (while_preventing_writes called), `RUSP_STDLIB_DIGEST` and
 `RUSP_STDLIB_SECURERANDOM` (a gem requires Spinel's digest/openssl or
 securerandom, which then keep those names) are constants `rusp build`
 compiles in (`-D`) from what the app and its gems use, not variables.

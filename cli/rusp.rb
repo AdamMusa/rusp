@@ -2237,7 +2237,7 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|compact_blank|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
 
   def self.gen_uses_core_ext?
     (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
@@ -3898,7 +3898,7 @@ module RuspCLI
     gem_infos = scan_controller_sources(dispatch_gem_files)
     base_mods = [""].first(0)
     $rusp_cli_hook_mixins.each do |l|
-      hm = l.match(/\AActionController::Base\.include\(([\w:]+)\)/)
+      hm = l.delete_prefix("after:").match(/\AActionController::Base\.include\(([\w:]+)\)/)
       base_mods << hm[1].to_s if hm
     end
     code = +""
@@ -4162,6 +4162,9 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
+    # while_preventing_writes in the app or its gems: the write path's check compiled in
+    $rusp_cli_prevent_writes = (Dir.glob("{app,lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("while_preventing_writes") }
+    m = "RUSP_PREVENT_WRITES = true\n" + m if $rusp_cli_prevent_writes && !compile # (the interpreter gets no -D switches)
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
@@ -4207,7 +4210,7 @@ module RuspCLI
     m << "require_relative #{File.join(root, "build/application").dump}\n" if File.exist?("config/application.rb")
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << compile_initializers(root)
-    m << lower_mixin_lines + "Rails.rusp_boot\n" if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
+    m << lower_boot_lines if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
     # Rack middleware the app or its gems register (cli/rack.rb): none, no Rack code
     rack = rack_stack_code(rack_sources)
     unless rack.empty?

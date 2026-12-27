@@ -334,6 +334,14 @@ backslash). `sanitize_sql_array(["views > ? AND id IN (?)", 3, ids])` and
 list); `sanitize_sql_for_conditions` (and `sanitize_sql`) sanitize an
 Array, keep a String and answer nil for nil or `""`.
 
+### Read-only blocks
+
+`ActiveRecord::Base.while_preventing_writes { ... }` (or a model's):
+inside the block a write (a save, `insert_all`, a raw `INSERT`/`UPDATE`/
+`DELETE`/DDL through `execute`) raises `ActiveRecord::ReadOnlyError`;
+reads run. `preventing_writes?` answers whether one is in force. The check
+is compiled into the write path only for an app (or a gem) that calls it.
+
 ### JSON
 
 ```ruby

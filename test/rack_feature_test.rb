@@ -79,6 +79,34 @@ class RackTest < Minitest::Test
         end
       end
 
+      class SessionMiddleware
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          session = ActionDispatch::Request.new(env).session
+          loaded = session.loaded?
+          session["mw"] = "set by the middleware"
+          status, headers, body = @app.call(env)
+          headers["x-session"] = "\#{loaded} \#{session["from_ctrl"]}"
+          session.delete("gone")
+          [status, headers, body]
+        end
+      end
+
+      class EnvMiddleware
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          status, headers, body = @app.call(env)
+          headers["x-env"] = "production only"
+          [status, headers, body]
+        end
+      end
+
       class OuterMiddleware
         def initialize(app)
           @app = app
@@ -94,7 +122,26 @@ class RackTest < Minitest::Test
     RUBY
     app_rb = File.join(dir, "config/application.rb")
     src = File.read(app_rb)
-    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n" })
+    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n#{l[/\A\s*/]}  config.middleware.use SessionMiddleware\n" })
+    FileUtils.mkdir_p(File.join(dir, "config/environments"))
+    File.write(File.join(dir, "config/environments/production.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
+    File.write(File.join(dir, "config/environments/staging.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
+    File.write(File.join(dir, "app/controllers/pages_controller.rb"), <<~RUBY)
+      class PagesController < ApplicationController
+        def home
+          session[:from_ctrl] = "set by the controller"
+          session[:gone] = "deleted by the middleware"
+          render plain: "home"
+        end
+
+        def peek
+          render plain: "\#{session[:mw]} / \#{session[:from_ctrl]} / \#{session[:gone].inspect}"
+        end
+      end
+    RUBY
+    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/peek\", to: \"pages#peek\"\nend\n")
+    # (the provided controller API's ActionDispatch::Request: a gem on it)
+    File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + "\ngem \"actionpack\"\n")
     # Rack's Request, Response and Utils are provided by Rusp
     File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + "\ngem \"rack\"\n")
     out, st = rusp("build", dir: dir)
@@ -103,6 +150,8 @@ class RackTest < Minitest::Test
     stack = File.read(File.join(dir, "build/rack_stack.rb"))
     assert_match "app = StampMiddleware.new(app, \"x-stamp\")", stack
     assert_operator stack.index("StampMiddleware.new").to_i, :<, stack.index("OuterMiddleware.new").to_i # (the innermost built first)
+    assert_match "app = EnvMiddleware.new(app) if Rusp.env.name == \"production\"", stack
+    assert_match "app = EnvMiddleware.new(app) if Rusp.env.name == \"staging\"", stack
     pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "bin/rackapp"), chdir: dir, out: File::NULL, err: File::NULL)
     begin
       40.times do
@@ -112,6 +161,13 @@ class RackTest < Minitest::Test
       r = Net::HTTP.start("127.0.0.1", PORT) { |h| h.get("/", { "X-Probe" => "probe" }) }
       assert_equal ["200", "home"], [r.code, r.body]
       assert_equal "GET probe", r["x-stamp"]
+      assert_equal "production only", r["x-env"]
+      # one session for the middleware and the controller, committed once after the chain
+      assert_equal "false set by the controller", r["x-session"]
+      cookie = r["set-cookie"].to_s.split(";").first.to_s
+      refute_empty cookie
+      r = Net::HTTP.start("127.0.0.1", PORT) { |h| h.get("/peek", { "Cookie" => cookie }) }
+      assert_equal "set by the middleware / set by the controller / nil", r.body
       assert_equal "outer, then stamp", r["x-order"]
       r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/blocked"))
       assert_equal ["403", "blocked"], [r.code, r.body]

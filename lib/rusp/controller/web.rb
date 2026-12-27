@@ -584,6 +584,15 @@ module Rusp
 
     def dirty?; @dirty; end
 
+    # Read from the cookie yet? (A middleware leaves an unread session alone.)
+    def loaded?; !@data.nil?; end
+
+    # The cookies a commit writes to (the session a Rack middleware opened
+    # before the controller's response existed, committed on the final one).
+    def rusp_cookies=(c)
+      @cookies = c
+    end
+
     def commit
       return unless @dirty
       ea = $rusp_session_expire_after

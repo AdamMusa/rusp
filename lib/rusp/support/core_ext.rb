@@ -75,12 +75,14 @@ end
 
 class Array
   def blank?; empty?; end
+  def compact_blank; reject { |x| x.respond_to?(:blank?) ? x.blank? : x.nil? }; end
   def present?; !empty?; end
   def presence; empty? ? nil : self; end
 end
 
 class Hash
   def blank?; empty?; end
+  def compact_blank; reject { |_k, v| v.respond_to?(:blank?) ? v.blank? : v.nil? }; end
   def present?; !empty?; end
   def presence; empty? ? nil : self; end
 end

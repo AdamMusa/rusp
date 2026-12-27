@@ -46,6 +46,59 @@ end
 module ActionDispatch
   class IllegalStateError < StandardError
   end
+
+  # A request as a Rack middleware sees it: ActionDispatch::Request.new(env)
+  # over the env of Rusp's Rack chain (its session is the controller's).
+  class Request
+    # request.headers["X-Inertia"]: the env's HTTP_ entries by header name.
+    class Headers
+      def initialize(env)
+        @env = env
+      end
+
+      def [](name)
+        n = name.to_s
+        @env[n.include?("_") && n == n.upcase ? n : "HTTP_" + n.upcase.tr("-", "_")]
+      end
+
+      def key?(name)
+        !self[name].nil?
+      end
+
+      def []=(name, value)
+        @env["HTTP_" + name.to_s.upcase.tr("-", "_")] = value
+      end
+    end
+
+    attr_reader :env
+
+    def initialize(env)
+      @env = env
+    end
+
+    def session = @env["rack.session"]
+    def headers = Headers.new(@env)
+    def get_header(k) = @env[k]
+    def set_header(k, v) = (@env[k] = v)
+    def request_method = @env["REQUEST_METHOD"].to_s
+    def method = request_method
+    def path = @env["PATH_INFO"].to_s
+    def query_string = @env["QUERY_STRING"].to_s
+    def fullpath = query_string.empty? ? path : "#{path}?#{query_string}"
+    def original_fullpath = fullpath
+    def url = "#{@env["rack.url_scheme"]}://#{@env["SERVER_NAME"]}#{fullpath}"
+    def host = @env["SERVER_NAME"].to_s
+    def get? = request_method == "GET"
+    def post? = request_method == "POST"
+    def put? = request_method == "PUT"
+    def patch? = request_method == "PATCH"
+    def delete? = request_method == "DELETE"
+    def head? = request_method == "HEAD"
+    def xhr? = @env["HTTP_X_REQUESTED_WITH"] == "XMLHttpRequest"
+    def content_type = @env["CONTENT_TYPE"]
+    def user_agent = @env["HTTP_USER_AGENT"]
+    def referer = @env["HTTP_REFERER"]
+  end
 end
 
 module AbstractController

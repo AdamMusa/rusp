@@ -153,6 +153,11 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal "title = 'it''s' AND views IN (1,2)", r["sanitize_array"]
     assert_equal "views > 3", r["sanitize_named"]
     assert_equal ["views = 5", "views = 1", nil], r["sanitize_conditions"]
+    # while_preventing_writes: a write inside raises ReadOnlyError, reads run, the flag is off after
+    assert_equal "refused", r["preventing_writes"]
+    assert r["preventing_reads"]
+    assert_equal false, r["preventing_after"]
+    assert_equal [%w[a b], { "y" => "1" }], r["compact_blank"]
   end
 
   def test_finders

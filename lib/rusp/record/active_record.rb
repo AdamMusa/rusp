@@ -26,6 +26,7 @@ module ActiveRecord
   ConstraintError = Rusp::ConstraintError
   StaleObjectError = Rusp::StaleObjectError
   ReadOnlyRecord = Rusp::ReadOnlyRecord
+  ReadOnlyError = Rusp::ReadOnlyError
   ReadonlyAttributeError = Rusp::ReadonlyAttributeError
   StrictLoadingViolationError = Rusp::StrictLoadingViolationError
   AssociationTypeMismatch = Rusp::AssociationTypeMismatch

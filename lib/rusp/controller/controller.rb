@@ -127,6 +127,8 @@ module Rusp
   # Compiled in only for a build whose gems use the provided controller API
   # (rusp build passes -D RUSP_RENDERERS=true, cli/gems.rb).
   RUSP_RENDERERS = false unless defined?(RUSP_RENDERERS)
+  # ...and one whose gems define CurrentAttributes classes (RUSP_GEM_CURRENT=true).
+  RUSP_GEM_CURRENT = false unless defined?(RUSP_GEM_CURRENT)
 
   class Controller
     # Renderers a gem registers (lib/rusp/provided/action_controller.rb), by name.
@@ -384,6 +386,7 @@ module Rusp
 
     #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
     def rusp_process(request, route_params, route)
+      Rusp.rusp_reset_gem_current if RUSP_GEM_CURRENT # a gem's CurrentAttributes start empty (generated: cli/lowering.rb)
       @request = request
       @params = nil
       @rusp_route_params = route_params
@@ -539,7 +542,7 @@ module Rusp
       fl = @flash
       fl.commit if fl
       se = @session
-      se.commit if se
+      se.commit if se && !RUSP_RACK # (with Rack middleware: after the chain, Rusp.rack_dispatch)
     end
 
     # ---- rendering -----------------------------------------------------------
@@ -974,6 +977,13 @@ module Rusp
     def session
       s = @session
       return s if s
+      if RUSP_RACK
+        # the one a Rack middleware may have opened (env["rack.session"]):
+        # controller and middleware share it, and it is committed after the chain
+        rs = Rusp.rack_session(@request)
+        @session = rs
+        return rs
+      end
       s = Session.new(cookies)
       @session = s
       s

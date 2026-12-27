@@ -2,7 +2,9 @@
 # (lib/rusp/server/rack.rb runs it):
 #
 #   config.middleware.use Klass, *args           config/application.rb, config/app.rb,
-#   config.middleware.insert_before Anchor, K    config/initializers/*.rb, and the
+#   config.middleware.insert_before Anchor, K    config/environments/<env>.rb (built in for
+#                                                that environment: `if Rusp.env.name == "<env>"`),
+#                                                config/initializers/*.rb, and the
 #   config.middleware.insert_after Anchor, K     Gemfile's gems (a Railtie's `app.middleware.use K`)
 #   config.middleware.unshift K / delete K / swap Old, New
 #
@@ -24,11 +26,12 @@
 # every app has.
 module RuspCLI
   $rusp_cli_rack = false
+  $rusp_cli_prevent_writes = false # (cli/rusp.rb: while_preventing_writes used)
 
   # [the chain, outermost first: [class, arguments]], and the notes.
   #: (Array[String]) -> Array[untyped]
   def self.rack_chain(files)
-    chain = [["", ""]].first(0)
+    chain = [["", "", ""]].first(0)
     notes = [""].first(0)
     files.each do |f|
       next unless File.file?(f)
@@ -49,7 +52,9 @@ module RuspCLI
           next
         end
         klass = klass.delete_prefix("::")
-        entry = [klass, rest.join(", ")]
+        # (config/environments/<env>.rb: only in that environment, as the binary runs)
+        envm = f.match(/config\/environments\/(\w+)\.rb\z/)
+        entry = [klass, rest.join(", "), envm.nil? ? "" : envm[1].to_s]
         anchor = args[0].to_s.delete_prefix("::")
         at = chain.index { |e| e[0] == anchor }
         case verb
@@ -86,7 +91,8 @@ module RuspCLI
     code << "module Rusp\n  module RackStack\n    def self.build(app)\n"
     chain.reverse_each do |e|
       a = e[1].to_s
-      code << "      app = #{e[0]}.new(app#{a.empty? ? "" : ", " + a})\n"
+      guard = e[2].to_s.empty? ? "" : " if Rusp.env.name == #{e[2].to_s.dump}"
+      code << "      app = #{e[0]}.new(app#{a.empty? ? "" : ", " + a})#{guard}\n"
     end
     code << "      app\n    end\n\n    def self.app\n      @app ||= build(RackApp.new)\n    end\n  end\nend\n"
     code
@@ -96,6 +102,7 @@ module RuspCLI
   # Gemfile's gems the build compiles (their lowered copies where made).
   #: () -> Array[String]
   def self.rack_sources
-    (["config/application.rb", "config/app.rb"] + Dir.glob("config/initializers/*.rb").sort + dispatch_gem_files).select { |f| File.file?(f) }
+    (["config/application.rb", "config/app.rb"] + Dir.glob("config/environments/*.rb").sort +
+     Dir.glob("config/initializers/*.rb").sort + dispatch_gem_files).select { |f| File.file?(f) }
   end
 end

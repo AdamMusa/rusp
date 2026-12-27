@@ -17,7 +17,7 @@
 #   ActiveSupport::SecurityUtils      secure_compare
 #   ActiveSupport::Inflector          underscore, camelize, demodulize, constantize, ...
 #   ActiveSupport::JSON               encode / decode
-#   blank?/present?/presence (Rusp's core extensions)
+#   blank?/present?/presence, Array and Hash#compact_blank (Rusp's core extensions)
 #   String#underscore, #camelize, #demodulize, #constantize, #safe_constantize, ...
 #
 # Not here yet, because Spinel does not compile them in a whole program:
@@ -109,6 +109,39 @@ module ActiveSupport
     return nil if list.nil?
     list.each { |hook| base.instance_exec(&hook) }
     nil
+  end
+
+  # ---- CurrentAttributes -----------------------------------------------------------
+
+  # Per-request attributes of a gem's `class Current < ActiveSupport::CurrentAttributes`:
+  # rusp build turns each `attribute :a, :b` line into the readers and
+  # writers, on the instance and on the class (cli/lowering.rb), and the
+  # request path resets every such class as a request begins.
+  class CurrentAttributes
+    def self.instance
+      i = @rusp_instance
+      return i unless i.nil?
+      i = new
+      @rusp_instance = i
+      i
+    end
+
+    def self.reset
+      @rusp_instance = nil
+      nil
+    end
+
+    def self.resets(&block)
+      nil
+    end
+
+    def self.before_reset(&block)
+      nil
+    end
+
+    def self.set(**attrs)
+      yield
+    end
   end
 
   # ---- Deprecation ---------------------------------------------------------------

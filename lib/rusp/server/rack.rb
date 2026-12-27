@@ -130,6 +130,7 @@ module Rusp
       when "rack.input"
         @input = RackInput.new(r.body) if @input.nil?
         @input
+      when "rack.session" then Rusp.rack_session(r)
       when "CONTENT_TYPE" then r.header("content-type")
       when "CONTENT_LENGTH"
         n = r.header("content-length")
@@ -182,11 +183,37 @@ module Rusp
     end
   end
 
+  # The request's session, shared by its Rack middleware (env["rack.session"])
+  # and its controller: opened on first use, read from the cookie when a
+  # key is read, committed once on the final response (rack_dispatch).
+  $rusp_rack_session = nil
+  $rusp_rack_session_request = nil
+
+  #: (Rusp::Request) -> Rusp::Session
+  def self.rack_session(request)
+    s = $rusp_rack_session
+    return s if !s.nil? && $rusp_rack_session_request.equal?(request)
+    s = Session.new(Cookies.new(request, Response.new))
+    $rusp_rack_session = s
+    $rusp_rack_session_request = request
+    s
+  end
+
   # One request through the Rack chain (App#call when RUSP_RACK).
   #: (Rusp::Request) -> Rusp::Response
   def self.rack_dispatch(request)
+    $rusp_rack_session = nil
+    $rusp_rack_session_request = nil
     triple = RackStack.app.call(RackEnv.new(request))
-    Rusp.rack_response(triple)
+    response = Rusp.rack_response(triple)
+    s = $rusp_rack_session
+    if !s.nil? && $rusp_rack_session_request.equal?(request) && s.dirty?
+      s.rusp_cookies = Cookies.new(request, response)
+      s.commit
+    end
+    $rusp_rack_session = nil
+    $rusp_rack_session_request = nil
+    response
   rescue => e
     Rusp.log_error(e, "rack middleware: #{request.request_method} #{request.target}")
     r = Response.new

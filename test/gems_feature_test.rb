@@ -217,7 +217,7 @@ class GemsTest < Minitest::Test
     dir = app("provided", "gem \"railsy\"\n", %w[railsy-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     assert st.success?, out
-    assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(4 files scanned\)/, out)
+    assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(5 files scanned\)/, out)
     assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.0 API): Rails::Railtie / Rails::Engine", out
     assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.0 API): ActiveSupport::Concern", out
     refute_match(/concurrent-ruby|zeitwerk|i18n|MISSING/, out)
@@ -381,6 +381,12 @@ class GemsTest < Minitest::Test
           render plain: "fresh" if stale?(etag: "page")
         end
 
+        def who
+          before = Railsy::Current.who.inspect
+          Railsy::Current.who = params[:who]
+          render plain: "\#{before} \#{Railsy::Current.who}"
+        end
+
         private
 
         def mark
@@ -394,6 +400,7 @@ class GemsTest < Minitest::Test
         get "/missing", to: "pages#missing"
         get "/shout", to: "pages#shout"
         get "/cached", to: "pages#cached"
+        get "/who", to: "pages#who"
       end
 
       Rusp.run
@@ -421,6 +428,9 @@ class GemsTest < Minitest::Test
       tag = r["ETag"].to_s
       refute_empty tag
       assert_equal "304", get.("/cached", { "If-None-Match" => tag }).code
+      # a gem's CurrentAttributes: per request, empty as each begins
+      assert_equal "nil a", get.("/who?who=a").body
+      assert_equal "nil b", get.("/who?who=b").body
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
