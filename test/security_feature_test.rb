@@ -448,6 +448,43 @@ class SlowClientTest < Minitest::Test
     assert closed, "the connection was still open after #{(Time.now - t0).round(1)}s"
     assert_operator Time.now - t0, :<, 5
   end
+
+  # The body had only the idle timeout: one byte every few seconds held a
+  # connection (and its worker's slot) forever. It must now keep up
+  # RUSP_BODY_MIN_RATE once RUSP_HEADER_TOTAL_MS has passed; a body that
+  # does arrives whole.
+  def test_a_body_that_trickles_is_cut_off
+    env = default_env.merge("RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_HEADER_TOTAL_MS" => "2000", "RUSP_BODY_MIN_RATE" => "1000")
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("POST /echo_size HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\n")
+    t0 = Time.now
+    closed = false
+    30.times do
+      sleep 0.4
+      begin
+        s.write("a")
+      rescue SystemCallError, IOError
+        closed = true
+        break
+      end
+      if IO.select([s], nil, nil, 0)
+        closed = (s.read_nonblock(100, exception: false).nil? rescue true)
+        break if closed
+      end
+    end
+    s.close rescue nil
+    assert closed, "the connection was still open after #{(Time.now - t0).round(1)}s"
+    assert_operator Time.now - t0, :<, 6
+    body = "b" * 6000 # 3 s at 2000 bytes/s: past RUSP_HEADER_TOTAL_MS, above the rate
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("POST /echo_size HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: #{body.bytesize}\r\n\r\n")
+    body.bytes.each_slice(400) do |b|
+      s.write(b.pack("C*"))
+      sleep 0.2
+    end
+    assert_match(/size=6000/, s.read.to_s)
+    s.close
+  end
 end
 
 class CableLimitsTest < Minitest::Test
