@@ -282,6 +282,7 @@ module Rusp
       raise BootError, "TLS: #{TLSServer.rusp_tls_error}" if r != 0
       $rusp_tls_lib = TLSServer.rusp_tls_error.to_s
       $rusp_tls_server = true
+      Rusp.log("TLS: connections are encrypted with #{cert} (OpenSSL from #{$rusp_tls_lib}); the address below is served as https")
       nil
     end
   end
