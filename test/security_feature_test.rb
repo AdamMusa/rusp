@@ -206,6 +206,14 @@ class HeaderInjectionTest < Minitest::Test
     assert_match(/\AHTTP\/1.1 400/, r)
   end
 
+  # A second Host: Request#host read the last while a proxy routes by the
+  # first -- absolute URLs built from it (reset links) named the client's
+  # host. Now a 400.
+  def test_a_second_host_field_is_400
+    r = raw("GET /ping HTTP/1.1\r\nHost: app.example\r\nHost: evil.example\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+  end
+
   def test_obs_fold_and_smuggled_te_are_400
     r = raw("POST /ping HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n")
     assert_match(/\AHTTP\/1.1 400/, r)

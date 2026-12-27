@@ -44,6 +44,14 @@ class SecurityTest < Rusp::TestCase
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nX(y): z\r\n\r\n")
   end
 
+  # Two Host fields: a proxy routes by the first, Request#host read the
+  # last (an absolute URL the app built -- a reset link -- could name the
+  # client's choice of host). RFC 9112 3.2: 400.
+  def test_a_second_host_field_is_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nHost: app.example\r\nhOsT: evil.example\r\n\r\n")
+    assert_equal 200, parse_status("GET / HTTP/1.1\r\nHost: app.example\r\nX-Host: b\r\nHosts: c\r\n\r\n")
+  end
+
   # The response field checks are one C pass each now: the same fields are
   # dropped (CR, LF and NUL anywhere, bad names), UTF-8 values are kept,
   # and a default security header set by the action replaces the default

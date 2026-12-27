@@ -74,7 +74,7 @@ SEEDS["head"] = [
   "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\nX-A:\tv\t \r\n\r\n5\r\nhello\r\n0\r\n\r\n",
   "GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.1\r\nConnection: close\r\n\r\n",
   "\r\n\r\n", "GET\r\n\r\n", "GET / HTTP/1.1\r\n x: folded\r\n\r\n", "GET / HTTP/1.1\r\nBad Name: v\r\n\r\n",
-  "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
+  "GET / HTTP/1.1\r\nHost: a\r\nhOsT: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
   "GET / HTTP/1.1\r\n" + (1..120).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
   "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
 ]
