@@ -259,7 +259,7 @@ module Rusp
         if (v > 0x3fffffff) v = 0x3fffffff;
         __atomic_store_n(&rusp_el_wk(b, i)->room, (int32_t)(v + 1), __ATOMIC_RELAXED); return 0;
       }
-      long rusp_el_room(long b, long i) {
+      long rusp_el_fd_room(long b, long i) {
         int32_t v = __atomic_load_n(&rusp_el_wk(b, i)->room, __ATOMIC_RELAXED);
         return v == 0 ? 0x3fffffff : (long)v - 1;
       }
@@ -858,7 +858,7 @@ module Rusp
     ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_el_set_pid, [:long, :long, :long], :long
     ffi_func :rusp_el_set_room, [:long, :long, :long], :long
-    ffi_func :rusp_el_room, [:long, :long], :long
+    ffi_func :rusp_el_fd_room, [:long, :long], :long
     ffi_func :rusp_el_lost, [], :long
     ffi_func :rusp_fd_limit, [], :long
     ffi_func :rusp_fd_open, [], :long

@@ -2748,7 +2748,7 @@ module Rusp
         h = ElasticNative.rusp_el_http(base, a)
         next if h >= below
         r = below - h
-        fr = ElasticNative.rusp_el_room(base, a) # (descriptors it can take: el_fd_room)
+        fr = ElasticNative.rusp_el_fd_room(base, a) # (descriptors it can take: el_fd_room)
         r = fr if fr < r
         next if r <= 0
         targets << a
@@ -2968,7 +2968,7 @@ module Rusp
       fewest = 0
       j = 0
       while j < k
-        if j != me && Elastic.available?(base, j) && ElasticNative.rusp_el_room(base, j) > 0
+        if j != me && Elastic.available?(base, j) && ElasticNative.rusp_el_fd_room(base, j) > 0
           n = ElasticNative.rusp_el_ws(base, j)
           if n < Elastic::WS_FULL && (best < 0 || n < fewest)
             best = j
@@ -3440,7 +3440,7 @@ module Rusp
         end
         next if tmp.empty?
         # (not to a peer without the descriptors for them: el_fd_room)
-        peers.each { |p| ElasticNative.rusp_el_send_shared(base, p, @shbuf, tmp.size) if ElasticNative.rusp_el_room(base, p) >= tmp.size }
+        peers.each { |p| ElasticNative.rusp_el_send_shared(base, p, @shbuf, tmp.size) if ElasticNative.rusp_el_fd_room(base, p) >= tmp.size }
         # (taken busy when allocated: no peer serves it before this)
         k = 0
         while k < tmp.size
