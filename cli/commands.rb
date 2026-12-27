@@ -611,10 +611,10 @@ module RuspCLI
         die("rusp routes: unknown option #{a}\nusage: rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]")
       end
     end
-    return run_app(["routes"], {}, true) if grep.empty? && ctrl.empty? && !expanded && !unused
-    bin = build("app", true)
+    return run_app(["routes"]) if grep.empty? && ctrl.empty? && !expanded && !unused
+    prog = dev_program("app") # Fluxpinel, or a compiled binary (rusp.rb)
     rows = [["", "", ""]].first(0) # [verb, path, target]
-    capture([bin, "routes"]).each_line do |l|
+    capture(prog + ["routes"]).each_line do |l|
       m = l.chomp.match(/\A([A-Z][A-Z|,]*)\s+(\S+)\s+(.+?)\s*\z/)
       rows << [m[1].to_s, m[2].to_s, m[3].to_s] if m
     end
@@ -758,8 +758,8 @@ module RuspCLI
   # Several db: tasks in a row on one build (stops at the first that fails).
   #: (Array[String]) -> void
   def self.cmd_db_steps(tasks)
-    bin = build("app", true)
-    tasks.each { |t| exit(1) unless system(bin, t) }
+    prog = dev_program("app")
+    tasks.each { |t| exit(1) unless system(*(prog + [t])) }
   end
 
   # rusp db:system:change --to=postgresql|mysql|sqlite3: the adapter gem of
@@ -1144,8 +1144,8 @@ module RuspCLI
     args.each_with_index do |a, i|
       ENV["RUSP_ENV"] = args[i + 1].to_s if a == "-e" || a == "--environment"
     end
-    bin = build("app", true)
-    exit(1) unless system(bin, "--check")
+    prog = dev_program("app")
+    exit(1) unless system(*(prog + ["--check"]))
     env = ENV["RUSP_ENV"].to_s
     say "booted (#{env.empty? ? "development" : env})"
   end

@@ -67,10 +67,13 @@ module Rusp
   # little memory each time. Sources come from code (a validation's
   # pattern, a header parameter's name), so the table stays small; it is
   # bounded all the same.
-  REGEXPS = {} #: Hash[String, Regexp]
-  REGEXPS_I = {} #: Hash[String, Regexp]
+  REGEXPS = {} # source => Regexp (a constant's type comes from its value)
+  REGEXPS_I = {} # source => Regexp, ignoring case
 
-  #: (String, ?bool) -> Regexp
+  # (Its parameters are typed; the Regexp it answers is left to inference:
+  # Spinel pins no Regexp type in a signature.)
+  # @rbs source: String
+  # @rbs ignore_case: bool
   def self.regexp(source, ignore_case = false)
     t = ignore_case ? REGEXPS_I : REGEXPS
     r = t[source]
@@ -414,7 +417,7 @@ module Rusp
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)
-      puts "#{n} migration(s) applied"
+      puts n == 0 ? Rusp.nothing_to_migrate : "#{n} migration(s) applied"
       return
     end
     # Pending migrations (and the job tables, search indexes) are set up

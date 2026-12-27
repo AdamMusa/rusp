@@ -1187,7 +1187,7 @@ module Rusp
     end
   end
 
-  # db/schema.rb: ActiveRecord::Schema[8.0].define(version: ...) do ... end.
+  # db/schema.rb: ActiveRecord::Schema[8.1].define(version: ...) do ... end.
   # rusp build compiles the file into the binary (as Rusp::Schema), so
   # `db:schema:load` loads the schema the app was built with.
   # (rusp build rewrites it as a class; define is for code it did not)
@@ -1402,10 +1402,14 @@ module Rusp
     out = +"# This file is auto-generated from the current state of the database. Instead\n"
     out << "# of editing this file, please use the migrations feature of Active Record to\n"
     out << "# incrementally modify your database, and then regenerate this schema definition.\n#\n"
-    out << "# `rusp build` compiles it into the app; `db:schema:load` recreates the database from it.\n\n"
+    out << "# This file is the source Rusp uses to define your schema when running `rusp\n"
+    out << "# db:schema:load` (`rusp build` compiles it into the app). When creating a new\n"
+    out << "# database, `rusp db:schema:load` tends to be faster and is potentially less\n"
+    out << "# error prone than running all of your migrations from scratch.\n#\n"
+    out << "# It's strongly recommended that you check this file into your version control system.\n\n"
     vs = v.to_s
     vs = vs[0, 4].to_s + "_" + vs[4, 2].to_s + "_" + vs[6, 2].to_s + "_" + vs[8..].to_s if vs.length == 14
-    out << "ActiveRecord::Schema[8.0].define(version: #{vs}) do\n"
+    out << "ActiveRecord::Schema[8.1].define(version: #{vs}) do\n"
     return Rusp.schema_rb_remote(out) if DB.kind > 0
     fks = +""
     tables = DB.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' " \
@@ -1489,6 +1493,30 @@ module Rusp
     s.match?(/\A\d+\z/) ? s.to_i : -1
   end
 
+  # db/schema.rb after migrations (ActiveRecord::Schema.define): in development and
+  # from the app's directory (db/migrate is here; a deployed binary has no
+  # source tree to keep it in). Written when migrations ran (`rusp
+  # db:migrate`, rusp server applying one at boot) or when there is none yet.
+  #: (Integer) -> bool
+  def self.dump_schema_after_migration(ran)
+    return false unless Rusp.env.development? && Dir.exist?("db/migrate")
+    return false if ran == 0 && File.exist?("db/schema.rb")
+    File.write("db/schema.rb", schema_rb)
+    true
+  end
+
+  # What `rusp db:migrate` says when nothing was pending.
+  #: () -> String
+  def self.nothing_to_migrate
+    done = applied_versions
+    return "Nothing to migrate: the app has no migrations (rusp generate migration NAME writes one)" if done.empty? && MIGRATIONS.empty?
+    last = MIGRATIONS.find { |m| m.version == done.last }
+    s = +"Nothing to migrate: all #{done.size} migration(s) are applied"
+    s << " (the latest: #{last.version} #{last.name})" if last
+    s << ".\nA running `rusp server` applies a new migration itself when the file is saved." if Rusp.env.development?
+    s
+  end
+
   def self.boot_database(migrate)
     cmd = db_command
     unless cmd.empty?
@@ -1503,6 +1531,7 @@ module Rusp
     n = 0
     if RUSP_DB_TASKS
       n = migrate!(ARGV.include?("db:migrate") ? version_arg : -1) if migrate && !MIGRATIONS.empty?
+      dump_schema_after_migration(n) if migrate
     elsif migrate && tasks_pending?
       n = run_boot_tasks
     end
@@ -1572,6 +1601,7 @@ module Rusp
       arg = i ? ARGV[i + 1].to_s : ""
       steps = arg.match?(/\A\d+\z/) ? arg.to_i : (ENV["STEP"] || "1").to_i
       n = rollback!(steps)
+      dump_schema_after_migration(n)
       puts "#{n} migration(s) rolled back"
     when "db:seed"
       migrate!
@@ -1580,6 +1610,7 @@ module Rusp
       puts "#{n} seed block(s) run"
     when "db:setup", "db:prepare"
       n = migrate!
+      dump_schema_after_migration(n)
       Record.ensure_search_indexes!
       s = seed!
       puts "#{n} migration(s) applied, #{s} seed block(s) run"

@@ -33,7 +33,7 @@ module Rusp
     attr_accessor :hook #: Rusp::RequestHook?
     attr_accessor :allowed_hosts #: Array[String]?
     attr_accessor :maintenance #: Rusp::MaintenanceState?
-    attr_reader :middleware #: Array[Rusp::Middleware]
+    attr_reader :middleware # Rusp::Middleware objects (a boxed array: Rusp.use adds to it from outside the class)
 
     # What dispatch answers for a request whose write was parked: no
     # response is written; the loop keeps the request and runs it again.
