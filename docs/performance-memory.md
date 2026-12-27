@@ -770,6 +770,126 @@ framework part in):
   (`rusp_sv_reexec_check`, `rusp_sv_reexec`): hello goes from 2,393,240 to
   2,376,520 bytes.
 
+### 15. The lean master: a supervisor that never runs the program
+
+Round 6 left an idle hello server at two processes, 4.36-4.45 MB: the
+master 2.40-2.49 MB, worker 0 2.06-2.15 MB. The master was the program
+booted like a worker and kept as the template the workers fork from, so it
+could release nothing. Crash isolation stays: app code runs only in
+workers, so the fix is a master that holds nothing of the program
+(`lib/rusp/server/lean_master.rb`):
+
+* A C constructor runs before the runtime's own and forks. The parent is
+  the master and stays in C for the server's life; at that point it is an
+  empty process (1,120 KB, measured by pausing there).
+* The child boots the program and does what the master did before its
+  first fork: the shared mappings, the wake pipe, the listening socket.
+  It hands the master its numbers through a region the master mapped
+  first, and every descriptor it holds over a socket. Then it serves as
+  worker 0.
+* Every later worker (a burst, a replacement, worker 0 after a quiet
+  spell) is a fork of the master that boots the program afresh. The
+  shared mappings have tags in that region (`rusp_shared_map`), so the
+  boot finds the hub, the board and the rate-limit table the first child
+  made instead of making its own.
+* The tree's rules are the C of supervision.rb, as before. The loop around
+  them is now C too: forks, reaping, the on-demand pool, log lines, the
+  published state, SIGHUP and the shutdown.
+
+Not running the program, the master no longer zeroes the supervision board
+(a new anonymous mapping reads as zeros; the memset charged the 220 KB
+board to whoever ran it), and an app built without WebSockets publishes no
+presence records when a worker exits (each wrote a page of every live
+worker's ring into the master's footprint).
+
+`rusp build` compiles it into release builds of apps with the fixed tree
+and no database. Apps with their own children, a database or a job queue
+keep the master in Ruby for now: their master checkpoints SQLite and
+starts the job runner, which in the lean master would be roles of their
+own. So do development and test builds, and `RUSP_LEAN_MASTER=0`
+(docs/settings.md).
+
+**Measured with the scoreboard's method** (`bench/run.rb`: start, one
+request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64
+connections, footprint 15 s after), hello on integrate-post-alpha bdcb50b,
+two rounds under bench/lock.sh at a load average of 170-300. "Ruby
+master" is the same binary with `RUSP_LEAN_MASTER=0`:
+
+| | startup | idle | 15 s after the load |
+|---|--:|--:|--:|
+| Rusp, lean master | 19.9 ms / 283.8 ms | 2 processes, 3.6 / 3.6 MB | the master alone, 1.4 / 1.5 MB |
+| Rusp, Ruby master | 72.0 / 81.9 ms | 2 processes, 4.2 / 4.2 MB | 2.3 / 2.3 MB |
+| Rust | 16.5 / 141.3 ms | 2.8 / 2.7 MB | 4.5 / 4.1 MB |
+| Go (fasthttp, net/http) | 15.1-28.3 ms | 3.7-4.1 MB | 11.3-12.2 MB |
+| C | 121.4 / 31.2 ms | 1.4 / 1.4 MB | 1.4 / 1.4 MB |
+
+Idle CPU was 0.000% for every server. Startup times at this load are
+noise (C took 121 ms in one round, Rust 141 ms).
+
+Per process (footprint, KB, `bench/mem.rb`-style runs outside the lock):
+
+| | master | worker 0 |
+|---|--:|--:|
+| Ruby master (round 6, d557488) | 2,400-2,490 | 2,064-2,150 |
+| lean master | 1,392-1,491 | 2,304-2,425 |
+
+* The master is 1.0 MB smaller. Of its 1.39-1.49 MB, 1.10 MB is what any
+  process costs here (an empty C program: 368 KB allocator metadata, 256
+  KB page tables, the system libraries' data). The rest is the
+  supervision tables (~50 KB of allocations), ~110 KB of written globals,
+  and ~110 KB of the shared region it reads (the hand-off, the boards).
+* Worker 0 is 0.2-0.3 MB larger: a fresh boot touches every page the boot
+  touched (its garbage too), where a fork of a booted master touched only
+  what serving needs. A single-process server (`RUSP_WORKERS=0`) is 2.23
+  MB, the same order.
+
+**Instructions retired** (start, one request, SIGTERM until exit, the
+whole process tree, `/usr/bin/time -l`; five runs each under the lock):
+lean master 32.2-35.4 M (median 32.65), Ruby master 33.9-36.1 M (34.85),
+Rust 24.2-35.2 M (25.46), C 15.4-16.1 M (15.7). Counted this way Rusp
+does not reach Rust's count with either master (round 6's 23-26 M was a
+different count); the lean master takes about 2 M off it, the fork of a
+booted program.
+
+**The first request after a quiet spell** is served by a worker 0 that
+boots afresh instead of a fork of the booted master. Per spell (quiet,
+retire, a request, the new worker) it costs the same work: 12.9 M
+instructions against 13.1 M with the Ruby master (four spells, minus the
+same run without them). The latency is the machine's: under the lock
+(load 170-300) the medians of six spells were 24.2 ms for the lean master
+(with one at 203 ms) and 4.5 ms for the Ruby master; outside it, two sets
+of ten spells each, 3.0-33.6 ms (medians 7.0 and 6.8) against 2.1-34.6 ms
+(5.5 and 9.6). The fastest spells differ by about 1 ms: the runtime's
+startup and the program's top-level code, which a fork skipped.
+
+**Why idle is not below Rust's 2.7 MB.** Two processes with Spinel's
+runtime started cost 2.59 MB before any Ruby runs: the master at its
+floor (1.12 MB) plus a process that has run the runtime's initialisers
+(1.47 MB, paused at the start of `main`: 192 KB more of written globals
+and 112 KB of slab metadata and stack than an empty process). The boot
+and one request add ~0.85 MB to the worker: one 16 KB slab chunk per size
+class in use (448 KB for hello), ~110 KB more written globals, allocator
+growth. The remaining levers are in Spinel (the proposals in "Spinel
+proposals: a smaller idle process" below):
+
+* `SPINEL_GC_SLAB=0` (no slab, objects from malloc) takes 180-300 KB off
+  a worker, but cost one worker ~15% more CPU per request (12.3-12.6 µs
+  against 12.5-15.0 µs, `/users/42`, 16 connections). Not kept.
+* The Spinel memory session's merged work (static-literal mark bits,
+  large payloads in their own mappings, bounded freeze, packed proc flags;
+  mem-up3 on upstream #19715) does not move the idle footprint: the Ruby
+  master build measured 2.47-2.49 MB (master), 2.11-2.16 MB (worker) and
+  2.28 MB (single process) against 2.40, 2.06-2.15 and 2.23 MB on the
+  pinned Spinel.
+
+**Tried and not kept:**
+
+* A small C master that execs the program in a worker role: each start
+  pays exec and dyld again (an empty C program alone is 10 M instructions,
+  hello 19 M to `main`). Forking the master before the program starts
+  gives the same small master without the exec.
+* A template child kept booted for fast forks: a third process of 2.4 MB.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the

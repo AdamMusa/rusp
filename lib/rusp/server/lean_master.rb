@@ -153,6 +153,9 @@ module Rusp
         if (role != R_BOOT && lm_ctl >= 0) { close(lm_ctl); lm_ctl = -1; }
         rusp_lm_role_v = role;
         rusp_lm_idx_v = idx;
+        /* One event loop per worker: the runtime sized for one thread from
+           the start (Rusp.run would otherwise re-exec a threaded build for it). */
+        if (!getenv("SPINEL_WORKERS")) setenv("SPINEL_WORKERS", "1", 1);
         siglongjmp(lm_jb, 1);
         return 0;
       }
@@ -788,7 +791,7 @@ module Rusp
       return unless LeanMaster.child?
       n = @cfg.workers
       if LeanMaster.rusp_lm_role == LeanMaster::BOOT
-        if $rusp_telemetry || n < 1 || n > LeanMaster::MAX_WORKERS
+        if $rusp_telemetry || @cfg.threads != 1 || n < 1 || n > LeanMaster::MAX_WORKERS
           # (not under this master: it runs the program again with the master in Ruby)
           LeanMaster.rusp_lm_fallback
           exit!(0)
