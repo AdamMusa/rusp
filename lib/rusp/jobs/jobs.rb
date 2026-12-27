@@ -975,6 +975,20 @@ module Rusp
     false
   end
 
+  def self.jobs_lazy?
+    $rusp_jobs_lazy
+  end
+
+  #: (bool) -> void
+  def self.jobs_lazy!(on)
+    $rusp_jobs_lazy = on
+    nil
+  end
+
+  def self.jobs_listening?
+    $rusp_jobs_listening
+  end
+
   def self.jobs_runner_requested?
     $rusp_jobs_lazy && JobsNative.rusp_jobs_asked_p == 1
   end

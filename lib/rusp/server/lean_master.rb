@@ -26,11 +26,16 @@
 #   * The tree's rules are the C of supervision.rb, as with the master in
 #     Ruby; the loop around them (forks, reaping, the on-demand pool, logs,
 #     the published state, SIGHUP, the shutdown) is here.
+#   * A database app's master work is done by processes it starts: the
+#     database boot step (pending migrations, the job tables) before any
+#     worker, the job runner (at boot, or at the first enqueue), and SQLite's
+#     WAL checkpoints by a checkpointer that runs while the WAL grows and
+#     stops once it has been quiet for 5 s (all the time with
+#     RUSP_CHECKPOINTER=process).
 #
 # Only for a compiled program whose tree is the fixed one: `rusp build`
-# passes -D RUSP_LEAN_MASTER=false to an app with its own children, a
-# database or a job queue, and the program as an interpreter runs it has
-# no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
+# passes -D RUSP_LEAN_MASTER=false to an app with its own children, and the
+# program as an interpreter runs it has no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
 # than 1 and RUSP_TEXT_RELEASE=1 keep the master in Ruby, and so does a
 # first child that finds telemetry on, several event loops configured or
 # more than 64 workers: the master then runs the program again without the
@@ -55,6 +60,7 @@ module Rusp
       #include <sys/wait.h>
       #include <sys/mman.h>
       #include <sys/resource.h>
+      #include <sys/stat.h>
       #if defined(__APPLE__)
       #include <crt_externs.h>
       #include <mach-o/dyld.h>
@@ -63,6 +69,7 @@ module Rusp
       /* native.rb */
       long rusp_shm_init(void *at, long size);
       long rusp_lm_iv(long k);
+      long rusp_lm_iv_set(long k, long v);
       const char *rusp_lm_sv(long k);
       long rusp_lm_fds_note(int skip);
       long rusp_lm_nfds(void);
@@ -78,6 +85,9 @@ module Rusp
       long rusp_sv_g_add(const char *name, long strategy, long maxr, long within_ms, long cooldown_ms, long parent, long level, long floor);
       long rusp_sv_c_add(long gi, const char *id, long kind, long idx, long policy, long shutdown_ms, long hb_ms, long beat);
       long rusp_sv_g_find(const char *name);
+      long rusp_sv_find(long idx);
+      long rusp_sv_step_begin(long ci);
+      long rusp_sv_step_end(long ci, const char *why, long took);
       long rusp_sv_g_int(long gi, long f);
       long rusp_sv_c_int(long ci, long f);
       long rusp_sv_leaves(void);
@@ -122,10 +132,16 @@ module Rusp
              LK_HUB, LK_HUB_WORKERS, LK_EL, LK_EL_WORKERS, LK_EL_PINNED, LK_EL_STATIC, LK_SV, LK_ON_DEMAND, LK_EAGER,
              LK_EAGER_RETIRE, LK_LOG_LEVEL, LK_LOG_JSON, LK_VERBOSE, LK_WS_WORKERS, LK_WS_FULL, LK_HTTP_FULL, LK_SPREAD_AT,
              LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_SATURATED, LK_BUSY, LK_STUCK_MS, LK_PRESENCE,
+             LK_DB_SETUP, LK_DB_STEP, LK_CKPT, LK_CKPT_MS, LK_JOBS, LK_JOBS_AT_BOOT, LK_JOBS_LAZY, LK_JOBS_LISTENING, LK_DB_DONE,
+             LK_JOBS_WAITING,
              LK_HUB_RFD = 64 };
-      enum { LS_STATUS, LS_WARN, LS_BOOT };
-      enum { R_BOOT = 0, R_WORKER = 1 };
-      enum { SV_WORKER = 0, SV_F_KIND = 2, SV_F_IDX = 3, SV_G_FAILED = 6,
+      enum { LS_STATUS, LS_WARN, LS_BOOT, LS_WAL };
+      enum { R_BOOT = 0, R_WORKER = 1, R_DBSTEP = 2, R_CKPT = 3 };
+      /* the tree's indexes of the children that are not workers (Supervisor::JOBS_IDX ...) */
+      enum { LM_JOBS_IDX = 1000, LM_CKPT_IDX = 1001, LM_DBSTEP_IDX = 1002, LM_CKPT_RUN = 1003 };
+      enum { SV_WORKER = 0, SV_JOBS = 1, SV_TASK = 3, SV_CHECKPOINTER = 4, SV_STEP = 6, SV_F_STATE = 10, SV_S_IDLE = 5,
+             SV_PERMANENT = 0, SV_TEMPORARY = 2,
+             SV_F_KIND = 2, SV_F_IDX = 3, SV_G_FAILED = 6,
              SV_Q_LOG = 1, SV_Q_LAUNCH, SV_Q_SPAWN, SV_Q_EMIT, SV_Q_DBFAIL, SV_Q_REMOVE };
       #define LM_MAX_WORKERS 64
       #define LM_LOADED 200
@@ -135,7 +151,7 @@ module Rusp
       static sigjmp_buf lm_jb;
       static int lm_ctl = -1, lm_ctl_peer = -1; /* the socket to the first child (each end) */
       static const char *lm_argv0 = "";
-      static volatile sig_atomic_t lm_sig_stop, lm_sig_reload, lm_sig_any;
+      static volatile sig_atomic_t lm_sig_stop, lm_sig_reload, lm_sig_any, lm_jobs_asked;
       static int lm_stop_passed; /* a stop asked before the hand-off, passed on to the first child */
       static int lm_wake_w = -1;
 
@@ -198,8 +214,11 @@ module Rusp
       static void lm_poke(void) { if (lm_wake_w >= 0) { char c = 3; ssize_t w = write(lm_wake_w, &c, 1); (void)w; } }
       static void lm_on_stop(int s) { (void)s; int e = errno; lm_sig_stop = 1; lm_sig_any = 1; lm_poke(); errno = e; }
       static void lm_on_reload(int s) { (void)s; int e = errno; lm_sig_reload = 1; lm_sig_any = 1; lm_poke(); errno = e; }
+      /* SIGUSR2: a worker queued a job for a runner not started yet */
+      static void lm_on_jobs(int s) { (void)s; int e = errno; lm_jobs_asked = 1; lm_poke(); errno = e; }
       static void lm_signals(void) {
         struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
+        sa.sa_handler = lm_on_jobs; sa.sa_flags = SA_RESTART; sigaction(SIGUSR2, &sa, NULL); sa.sa_flags = 0;
         sa.sa_handler = lm_on_stop; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
         sa.sa_handler = lm_on_reload; sigaction(SIGHUP, &sa, NULL);
         sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
@@ -237,6 +256,11 @@ module Rusp
       static long lm_on_demand, lm_eager, lm_verbose, lm_ws_workers_cfg, lm_ws_full, lm_http_full, lm_spread_at, lm_saturated, lm_busy_at, lm_stuck_ms;
       static long lm_web = -1, lm_stopping, lm_shutdown_on, lm_sat_checks, lm_stuck_checks, lm_busy_checks, lm_grown_at, lm_od_quiet, lm_od_awake_until;
       static long lm_eager_work0 = -1, lm_eager_boot, lm_status_failed, lm_presence;
+      static long lm_db_setup, lm_db_failed, lm_ckpt, lm_ckpt_ms, lm_ckpt_next, lm_ckpt_quiet_at, lm_jobs, lm_jobs_lazy, lm_jobs_listening;
+      static long lm_jobs_started, lm_jobs_waiting, lm_jobs_wait_status, lm_jobs_start_ms;
+      static pid_t lm_ckpt_pid;
+      static long long lm_wal_size = -1, lm_wal_mtime = -1;
+      static char lm_wal[1024];
       static pid_t lm_slot_pid[LM_MAX_WORKERS];
       static long lm_starts[LM_MAX_WORKERS];
       static pid_t lm_kid_pid[LM_MAX_WORKERS * 2];
@@ -284,6 +308,15 @@ module Rusp
 
       /* ---- forks ---- */
       static void lm_spawn(long idx) {
+        if (idx == LM_JOBS_IDX) {
+          pid_t jp = lm_fork(R_WORKER, idx);
+          if (jp < 0) { lm_log(3, "fork failed"); return; }
+          lm_kid_add(jp, idx);
+          lm_jobs_start_ms = rusp_now_ms();
+          rusp_sv_started(idx, jp, lm_jobs_start_ms);
+          char jm[96]; snprintf(jm, sizeof jm, "job runner booted (pid %ld)", (long)jp); lm_log(1, jm);
+          return;
+        }
         if (idx < 0 || idx >= lm_n_workers) return;
         rusp_sv_wbeat(lm_svb, idx, 0); /* (no heartbeat yet: its predecessor's is gone) */
         pid_t pid;
@@ -308,8 +341,18 @@ module Rusp
         }
       }
       static void lm_fork_child(long ci) {
-        if (rusp_sv_c_int(ci, SV_F_KIND) != SV_WORKER) return;
-        long idx = rusp_sv_c_int(ci, SV_F_IDX);
+        long kind = rusp_sv_c_int(ci, SV_F_KIND), idx = rusp_sv_c_int(ci, SV_F_IDX);
+        if (kind == SV_JOBS) { lm_spawn(LM_JOBS_IDX); return; }
+        if (kind == SV_CHECKPOINTER) {
+          /* RUSP_CHECKPOINTER=process: a checkpointer that runs all the time */
+          pid_t cp = lm_fork(R_CKPT, 0);
+          if (cp < 0) { lm_log(3, "fork failed"); return; }
+          lm_kid_add(cp, LM_CKPT_IDX);
+          rusp_sv_started(LM_CKPT_IDX, cp, rusp_now_ms());
+          char cm[96]; snprintf(cm, sizeof cm, "checkpointer booted (pid %ld)", (long)cp); lm_log(1, cm);
+          return;
+        }
+        if (kind != SV_WORKER) return;
         if (idx >= 0 && idx < lm_n_workers && lm_slot_pid[idx] == 0) lm_spawn(idx);
       }
       static void lm_launch(long ci) { if (rusp_sv_launch(ci) == 1) lm_fork_child(ci); }
@@ -320,7 +363,7 @@ module Rusp
           if (k == SV_Q_LOG) lm_log(rusp_sv_q_n(0), rusp_sv_q_s(0));
           else if (k == SV_Q_LAUNCH) lm_fork_child(rusp_sv_q_n(0));
           else if (k == SV_Q_SPAWN) lm_spawn(rusp_sv_q_n(0));
-          else if (k == SV_Q_DBFAIL) lm_stopping = 1;
+          else if (k == SV_Q_DBFAIL) { lm_db_failed = 1; lm_stopping = 1; }
         }
       }
       static void lm_grow(long live, long n, long want, const char *why) {
@@ -398,6 +441,8 @@ module Rusp
       }
       static void lm_od_tick(void) {
         long n = lm_n_workers, now = rusp_now_ms();
+        /* Worker 0 has set the database up and serves: a later worker 0 does not repeat it. */
+        if (lm_db_setup && lm_slot_pid[0] && lm_available(0)) { lm_db_setup = 0; rusp_lm_iv_set(LK_DB_DONE, 1); }
         lm_od_quiet = now >= lm_od_awake_until && lm_od_quiet_now();
         if (lm_eager && lm_eager_tick()) return;
         if (lm_od_quiet) return;
@@ -440,7 +485,8 @@ module Rusp
       static long lm_quiet_sleep_ms(void) {
         if (lm_web_failed()) return 50;
         for (long j = 0; j < lm_n_workers; j++) if (lm_slot_pid[j] == 0 && !lm_slot_free(j)) return 50;
-        return lm_nkids > lm_live_workers() ? 1000 : -1;
+        if (lm_jobs_started || lm_nkids > lm_live_workers()) return 1000;
+        return lm_ckpt == 1 ? 5000 : -1; /* (the checkpointer's look at the WAL) */
       }
       static void lm_od_wait(void) {
         if (lm_live_workers() > 0 || lm_web_failed() || !lm_slot_free(0)) {
@@ -453,6 +499,64 @@ module Rusp
         if (poll(p, 2, (int)lm_quiet_sleep_ms()) <= 0) return;
         if (p[1].revents & POLLIN) { char buf[64]; while (read((int)lm_wake_r, buf, sizeof buf) > 0) {} }
         if ((p[0].revents & POLLIN) && !lm_sig_stop) { lm_spawn(0); lm_grown_at = rusp_now_ms(); }
+      }
+
+      /* The database boot step, in a process of its own: what follows it
+         starts once it is done (the job runner too, if it found jobs). */
+      static void lm_boot_step(long ci) {
+        long t0 = rusp_now_ms();
+        rusp_sv_step_begin(ci);
+        pid_t p = lm_fork(R_DBSTEP, 0);
+        int st = 0;
+        if (p < 0) st = 1 << 8;
+        else while (waitpid(p, &st, 0) < 0 && errno == EINTR) { if (lm_sig_stop) kill(p, SIGTERM); }
+        long took = rusp_now_ms() - t0;
+        int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        char m[300];
+        if (WIFEXITED(st) && (code == 0 || code == lm_jobs_wait_status)) {
+          if (code == lm_jobs_wait_status) lm_jobs_waiting = 1;
+          rusp_sv_step_end(ci, "", took);
+          snprintf(m, sizeof m, "boot step database: done in %ld ms", took);
+          lm_log(1, m);
+          return;
+        }
+        if (WIFSIGNALED(st)) snprintf(m, sizeof m, "database setup failed (signal %d); not starting", WTERMSIG(st));
+        else snprintf(m, sizeof m, "database setup failed (status %d); not starting", code);
+        lm_log(1, m);
+        if (lm_c0_waiting) { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; }
+        while (waitpid(lm_c0_pid, &st, 0) < 0 && errno == EINTR) {}
+        if (lm_status_path[0]) unlink(lm_status_path);
+        _exit(1);
+      }
+
+      /* The SQLite WAL's checkpoints, which the master in Ruby runs itself:
+         while the WAL grows a checkpointer process runs (RUSP_CHECKPOINTER=process's
+         loop), and once it has not changed for 5 s that process stops. A
+         quiet server has none. */
+      static void lm_checkpoint_tick(long now) {
+        if (now < lm_ckpt_next || !lm_wal[0]) return;
+        lm_ckpt_next = now + (lm_ckpt_ms > 0 ? lm_ckpt_ms : 200);
+        struct stat sb;
+        long long size = -1, mtime = -1;
+        if (stat(lm_wal, &sb) == 0) {
+          size = (long long)sb.st_size;
+      #if defined(__APPLE__)
+          mtime = (long long)sb.st_mtimespec.tv_sec * 1000000000LL + sb.st_mtimespec.tv_nsec;
+      #else
+          mtime = (long long)sb.st_mtim.tv_sec * 1000000000LL + sb.st_mtim.tv_nsec;
+      #endif
+        }
+        if (size != lm_wal_size || mtime != lm_wal_mtime) {
+          lm_wal_size = size; lm_wal_mtime = mtime;
+          lm_ckpt_quiet_at = now + 5000;
+          if (size > 0 && lm_ckpt_pid == 0) {
+            pid_t p = lm_fork(R_CKPT, 0);
+            if (p > 0) { lm_ckpt_pid = p; lm_kid_add(p, LM_CKPT_RUN); }
+          }
+        } else if (lm_ckpt_pid != 0 && now >= lm_ckpt_quiet_at) {
+          kill(lm_ckpt_pid, SIGTERM); /* (it checkpoints once more as it closes the database) */
+          lm_ckpt_quiet_at = now + 60000;
+        }
       }
 
       static void lm_publish(void) {
@@ -477,7 +581,14 @@ module Rusp
         for (long i = 0; i < lm_nkids && k < sizeof pids - 24; i++) k += (size_t)snprintf(pids + k, sizeof pids - k, "%s%ld", i ? "," : "", (long)lm_kid_pid[i]);
         snprintf(m, sizeof m, "SIGHUP: reloading %s; the current processes (%s) drain once the new ones run", bin, pids);
         lm_log(1, m);
+        if (lm_jobs_listening) {
+          /* (a caught SIGUSR2 would end the new program before it installs its handler;
+             it starts its runner at once if this one had one) */
+          signal(SIGUSR2, SIG_IGN);
+          setenv("RUSP_JOBS_RUNNER", lm_jobs_started ? "1" : "0", 1);
+        }
         long e = rusp_sv_reexec("", bin, lm_lfd, pids, "");
+        lm_signals();
         snprintf(m, sizeof m, "SIGHUP: exec failed (%s); still serving", strerror((int)e));
         lm_log(1, m);
       }
@@ -568,24 +679,40 @@ module Rusp
         lm_ws_workers_cfg = rusp_lm_iv(LK_WS_WORKERS); lm_ws_full = rusp_lm_iv(LK_WS_FULL); lm_http_full = rusp_lm_iv(LK_HTTP_FULL);
         lm_spread_at = rusp_lm_iv(LK_SPREAD_AT); lm_saturated = rusp_lm_iv(LK_SATURATED); lm_busy_at = rusp_lm_iv(LK_BUSY); lm_stuck_ms = rusp_lm_iv(LK_STUCK_MS);
         lm_presence = rusp_lm_iv(LK_PRESENCE);
+        lm_db_setup = rusp_lm_iv(LK_DB_SETUP); lm_ckpt = rusp_lm_iv(LK_CKPT); lm_ckpt_ms = rusp_lm_iv(LK_CKPT_MS);
+        lm_jobs = rusp_lm_iv(LK_JOBS); lm_jobs_lazy = rusp_lm_iv(LK_JOBS_LAZY); lm_jobs_listening = rusp_lm_iv(LK_JOBS_LISTENING);
+        lm_jobs_wait_status = rusp_lm_iv(LK_JOBS_WAITING);
+        snprintf(lm_wal, sizeof lm_wal, "%s", rusp_lm_sv(LS_WAL));
         if (lm_spread_at < 1) lm_spread_at = 1;
         snprintf(lm_status_path, sizeof lm_status_path, "%s", rusp_lm_sv(LS_STATUS));
         lm_eager_boot = lm_eager;
         rusp_sv_sigchld(lm_wake_w); /* (a child's death wakes the loop) */
         rusp_sv_init(lm_svb, rusp_lm_iv(LK_STALL_MS), 0, rusp_lm_iv(LK_CRASH), rusp_lm_iv(LK_DBST), rusp_lm_iv(LK_RETIRE),
                      rusp_lm_iv(LK_RECYCLE), rusp_lm_iv(LK_POISON), rusp_lm_iv(LK_MEMCAP));
-        /* The fixed tree: system and jobs are empty here, lm_web holds the workers. */
-        rusp_sv_g_add("system", 0, -1, -1, -1, -1, 0, 0);
-        rusp_sv_g_add("jobs", 0, -1, -1, -1, -1, 0, 0);
+        /* The fixed tree: system (the database step, the checkpointer), jobs, web. */
+        long gs = rusp_sv_g_add("system", 0, -1, -1, -1, -1, 0, 0);
+        if (rusp_lm_iv(LK_DB_STEP) != 0) rusp_sv_c_add(gs, "database", SV_STEP, LM_DBSTEP_IDX, SV_TEMPORARY, 10000, 0, -1);
+        if (lm_ckpt) rusp_sv_c_add(gs, "checkpointer", lm_ckpt == 2 ? SV_CHECKPOINTER : SV_TASK, LM_CKPT_IDX, SV_PERMANENT, 5000, 0, -1);
+        long gj = rusp_sv_g_add("jobs", 0, -1, -1, -1, -1, 0, 0);
+        if (lm_jobs) rusp_sv_c_add(gj, "jobs", SV_JOBS, LM_JOBS_IDX, SV_PERMANENT, lm_shut_grace + 5000, 0, -1);
         long g = rusp_sv_g_add("web", 0, -1, -1, -1, -1, 0, lm_n_workers);
         for (long w = 0; w < lm_n_workers; w++) rusp_sv_c_add(g, "", SV_WORKER, w, 0, lm_shut_grace + 2000, 0, -1);
         lm_web = rusp_sv_g_find("web");
         long first = lm_on_demand ? (lm_min_workers > 1 ? lm_min_workers : 1) : lm_n_workers;
         lm_c0_waiting = 1;
         long count = rusp_sv_leaves();
+        int jobs_decided = 0;
         for (long k = 0; k < count; k++) {
           long ci = rusp_sv_leaf(k);
-          if (rusp_sv_c_int(ci, SV_F_KIND) == SV_WORKER && rusp_sv_c_int(ci, SV_F_IDX) >= first) continue;
+          long kind = rusp_sv_c_int(ci, SV_F_KIND), idx = rusp_sv_c_int(ci, SV_F_IDX);
+          if (!jobs_decided && idx != LM_DBSTEP_IDX) {
+            /* (after the database step, which tells whether jobs wait) */
+            lm_jobs_started = lm_jobs && (rusp_lm_iv(LK_JOBS_AT_BOOT) || lm_jobs_waiting);
+            jobs_decided = 1;
+          }
+          if (kind == SV_WORKER && idx >= first) continue;
+          if (kind == SV_JOBS && !lm_jobs_started) continue;
+          if (kind == SV_STEP) { lm_boot_step(ci); continue; }
           lm_launch(ci);
         }
         if (lm_c0_waiting) { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; lm_c0_waiting = 0; }
@@ -599,10 +726,21 @@ module Rusp
           if (lm_sig_stop) lm_stopping = 1;
           if (lm_stopping && lm_nkids == 0) break;
           if (lm_sig_reload && !lm_stopping) lm_reexec();
-          if (lm_stopping && !lm_shutdown_on) { lm_shutdown_on = 1; rusp_sv_shutdown_begin(); }
+          if (!lm_jobs_started && lm_jobs && !lm_stopping && lm_jobs_lazy && lm_jobs_asked) {
+            /* a lazily started job runner: the first enqueue asks for it */
+            lm_jobs_started = 1;
+            long js = rusp_sv_find(LM_JOBS_IDX);
+            if (js >= 0 && rusp_sv_c_int(js, SV_F_STATE) == SV_S_IDLE) lm_launch(js);
+          }
+          if (lm_stopping && !lm_shutdown_on) {
+            lm_shutdown_on = 1;
+            rusp_sv_shutdown_begin();
+            if (lm_ckpt_pid) kill(lm_ckpt_pid, SIGTERM);
+          }
           if (lm_shutdown_on) { rusp_sv_shutdown_step(); lm_obey(); }
           if (lm_on_demand && !lm_stopping) { lm_od_wait(); lm_od_tick(); }
           else rusp_sv_sleep(lm_wake_r, 50);
+          if (lm_ckpt == 1 && !lm_stopping) lm_checkpoint_tick(rusp_now_ms());
           for (;;) {
             long pid = rusp_sv_reap();
             if (pid < 0) { lm_nkids = 0; break; }
@@ -610,9 +748,10 @@ module Rusp
             rusp_sv_task_release_pid(lm_svb, pid);
             long idx = lm_kid_take((pid_t)pid);
             if (idx < 0) continue;
+            if (idx == LM_CKPT_RUN) { lm_ckpt_pid = 0; continue; } /* (the checkpoints while the WAL grew) */
             if (idx < lm_n_workers && lm_slot_pid[idx] == (pid_t)pid) lm_slot_pid[idx] = 0;
             lm_hub_gone(idx, (pid_t)pid);
-            rusp_sv_exit(pid, lm_stopping, 0);
+            rusp_sv_exit(pid, lm_stopping, lm_db_setup ? 1 : 0);
             lm_obey();
           }
           rusp_sv_tick();
@@ -623,6 +762,7 @@ module Rusp
         lm_publish();
         if (lm_status_path[0]) unlink(lm_status_path);
         lm_log(1, "all workers stopped");
+        if (lm_db_failed) { lm_log(1, "database setup failed; not starting"); _exit(1); }
         lm_log(1, "shut down cleanly");
         (void)m;
         _exit(0);
@@ -723,7 +863,9 @@ module Rusp
     ffi_func :rusp_lm_fallback, [], :long
 
     BOOT = 0
-    WORKER = 1
+    WORKER = 1 # a worker, or the job runner (Supervisor::JOBS_IDX)
+    DB_STEP = 2 # the database boot step
+    CHECKPOINTER = 3 # the SQLite WAL checkpointer
 
     # The hand-off's numbers (the C enum above).
     K_WORKERS = 0
@@ -762,11 +904,22 @@ module Rusp
     K_BUSY = 33
     K_STUCK_MS = 34
     K_PRESENCE = 35
+    K_DB_SETUP = 36
+    K_DB_STEP = 37
+    K_CKPT = 38
+    K_CKPT_MS = 39
+    K_JOBS = 40
+    K_JOBS_AT_BOOT = 41
+    K_JOBS_LAZY = 42
+    K_JOBS_LISTENING = 43
+    K_DB_DONE = 44
+    K_JOBS_WAITING = 45
     K_HUB_RFD = 64 # one per worker
     MAX_WORKERS = 64
     S_STATUS = 0
     S_WARN = 1
     S_BOOT = 2
+    S_WAL = 3
 
     # This process was started by the lean master (BOOT: the first one).
     def self.child?
@@ -804,6 +957,27 @@ module Rusp
         Supervisor.child_main(0, @app, @lfd, @cfg)
       end
       lean_adopt(n)
+      role = LeanMaster.rusp_lm_role
+      if role == LeanMaster::DB_STEP
+        # (as Rusp.boot_database_in_child: pending migrations, the job tables)
+        code = 0
+        begin
+          Rusp.boot_database(LeanMaster.get(LeanMaster::K_DB_STEP) == 1)
+          code = Rusp::JOBS_WAITING_STATUS if Rusp.jobs_waiting?
+        rescue => e
+          Rusp.log_error(e, "database setup")
+          code = 1
+        end
+        exit!(code)
+      end
+      if role == LeanMaster::CHECKPOINTER
+        Rusp.install_signal_handlers
+        Native.rusp_close(@lfd)
+        $rusp_extra_lfds.each { |fd| Native.rusp_close(fd) }
+        Rusp.run_checkpointer
+        Rusp.child_exiting
+        exit!(0)
+      end
       Supervisor.child_main(LeanMaster.rusp_lm_idx, @app, @lfd, @cfg)
     end
 
@@ -822,6 +996,16 @@ module Rusp
       @on_demand = true if @eager
       $rusp_eager_retire = @eager && @cfg.worker0_idle_s > 0
       $rusp_on_demand = @on_demand
+      first = @on_demand ? [@cfg.min_workers, 1].max : n
+      if $rusp_db_setup != 0 && (!@on_demand || first > 1)
+        # Several workers start at once: the setup runs first, as the
+        # database boot step (a process the master starts).
+        $rusp_db_step = $rusp_db_setup
+        $rusp_db_setup = 0
+      end
+      # (before any process starts: whether an enqueue wakes the master for a
+      # lazily started job runner; the database step can still find jobs waiting)
+      jobs_at_boot = Rusp.jobs_runner_at_boot?
       open_listener
 
       LeanMaster.put(LeanMaster::K_WORKERS, n)
@@ -860,6 +1044,18 @@ module Rusp
       LeanMaster.put(LeanMaster::K_BUSY, Memory::BUSY)
       LeanMaster.put(LeanMaster::K_STUCK_MS, Elastic::STUCK_MS)
       LeanMaster.put(LeanMaster::K_PRESENCE, RUSP_WEBSOCKETS ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_DB_SETUP, $rusp_db_setup)
+      LeanMaster.put(LeanMaster::K_DB_STEP, $rusp_db_step)
+      ckpt = 0
+      ckpt = ENV["RUSP_CHECKPOINTER"] == "process" ? 2 : 1 if Rusp.checkpointer?
+      LeanMaster.put(LeanMaster::K_CKPT, ckpt)
+      LeanMaster.put(LeanMaster::K_CKPT_MS, Rusp.checkpoint_ms)
+      Native.rusp_lm_sv_set(LeanMaster::S_WAL, Rusp.checkpoint_wal)
+      LeanMaster.put(LeanMaster::K_JOBS, Rusp.jobs_enabled? ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_JOBS_AT_BOOT, jobs_at_boot ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_JOBS_LAZY, Rusp.jobs_lazy? ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_JOBS_LISTENING, Rusp.jobs_listening? ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_JOBS_WAITING, Rusp::JOBS_WAITING_STATUS)
       i = 0
       while i < $rusp_hub_rfds.size && i < LeanMaster::MAX_WORKERS
         LeanMaster.put(LeanMaster::K_HUB_RFD + i, $rusp_hub_rfds[i])
@@ -896,6 +1092,11 @@ module Rusp
       $rusp_eager_retire = LeanMaster.get(LeanMaster::K_EAGER_RETIRE) == 1
       @lfd = LeanMaster.get(LeanMaster::K_LFD)
       Rusp.extra_listeners(@cfg, true) if $rusp_extra_lfds.empty?
+      # Worker 0 sets the database up until one has (the master notes it);
+      # an enqueue wakes the master when the job runner starts lazily.
+      $rusp_db_setup = LeanMaster.get(LeanMaster::K_DB_DONE) == 1 ? 0 : LeanMaster.get(LeanMaster::K_DB_SETUP)
+      $rusp_db_step = 0
+      Rusp.jobs_lazy!(LeanMaster.get(LeanMaster::K_JOBS_LAZY) == 1)
     end
   end
 end

@@ -802,12 +802,17 @@ board to whoever ran it), and an app built without WebSockets publishes no
 presence records when a worker exits (each wrote a page of every live
 worker's ring into the master's footprint).
 
-`rusp build` compiles it into release builds of apps with the fixed tree
-and no database. Apps with their own children, a database or a job queue
-keep the master in Ruby for now: their master checkpoints SQLite and
-starts the job runner, which in the lean master would be roles of their
-own. So do development and test builds, and `RUSP_LEAN_MASTER=0`
-(docs/settings.md).
+`rusp build` compiles it into release builds of apps with the fixed tree.
+A database app's master work is done by processes the lean master starts:
+the database boot step before any worker, the job runner (at boot, or at
+the first enqueue), and the SQLite WAL's checkpoints, by a checkpointer
+that runs while the WAL grows and stops after 5 s without a change (the
+master in Ruby checkpoints in its own process; `RUSP_CHECKPOINTER=process`
+keeps one running). Apps with their own children keep the master in Ruby
+for now, as do development and test builds and `RUSP_LEAN_MASTER=0`
+(docs/settings.md). The measurements below are of hello, before the
+database support; page and CRUD under the lean master are not measured
+yet.
 
 **Measured with the scoreboard's method** (`bench/run.rb`: start, one
 request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64

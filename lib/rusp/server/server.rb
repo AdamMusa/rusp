@@ -8,9 +8,9 @@ require_relative "supervision"
 RUSP_WEBSOCKETS = true unless defined?(RUSP_WEBSOCKETS)
 
 # false (spinel -D RUSP_LEAN_MASTER=false: `rusp build` passes it for an
-# app with its own supervised children, a database or a job queue, and for
-# development and test builds) keeps the master in Ruby; otherwise a
-# compiled server's master is the C process of lean_master.rb.
+# app with its own supervised children, and for development and test
+# builds) keeps the master in Ruby; otherwise a compiled server's master is
+# the C process of lean_master.rb.
 RUSP_LEAN_MASTER = true unless defined?(RUSP_LEAN_MASTER)
 
 # Listening sockets besides the main one (RUSP_PORTS, see Rusp.extra_listeners).
