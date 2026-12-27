@@ -228,7 +228,7 @@ module Rusp
       nil
     end
 
-    # A wait inside the action (a Rusp::Task's value, a Rusp::Channel):
+    # A wait inside the action (a Rusp::Task's value, a Rusp::TaskChannel):
     # handed back to the loop, which runs it again on its next pass (or
     # once ms have passed).
     #: (Integer) -> Integer

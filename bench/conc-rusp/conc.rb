@@ -3,7 +3,7 @@
 # with the same command line and one JSON line out):
 #   spawn N | pingpong M | ring N M | fanout N R | restart STRATEGY N R | storm MAXR WITHIN_MS [UNLIMITED]
 # A unit is a Rusp::Task on a C coroutine; messages go through
-# Rusp::Channel; supervision is Rusp::TaskSupervisor.
+# Rusp::TaskChannel; supervision is Rusp::TaskSupervisor.
 #   $SPINEL bench/conc-rusp/conc.rb -o build/conc-rusp
 require_relative "../../lib/rusp/server/coroutine"
 
@@ -46,36 +46,43 @@ mode = ARGV[0].to_s
 case mode
 when "spawn"
   n = ARGV[1].to_i
-  # warm-up: the code paths and a first stack
-  w = Rusp::Task.spawn { Rusp::Co.wait(-1) }
+  # warm-up: the code paths and the first allocations
+  w = Rusp.spawn { Rusp::Co.wait(-1) }
   Rusp::Co.run_ready
-  Rusp::Co.rusp_co_wake(w.handle)
-  w.join
+  Rusp::Co.rusp_co_wake(w)
+  Rusp::Co.run_ready
   before = BenchNative.bench_rss_kb
   parked = 0
-  tasks = [] #: Array[Rusp::Task]
+  handles = [0] * n # (a unit is Rusp.spawn's coroutine: a handle, no object to wait on)
   t0 = now_ns
-  n.times do
-    tasks << Rusp::Task.spawn do
+  i = 0
+  while i < n
+    handles[i] = Rusp.spawn do
       parked += 1
       Rusp::Co.wait(-1)
       nil
     end
+    i += 1
   end
   Rusp::Co.run_ready # every unit starts and parks
   t1 = now_ns
   after = BenchNative.bench_rss_kb
   abort("only #{parked} of #{n} parked") if parked != n
+  st = Rusp::Co.stats
   t2 = now_ns
-  tasks.each { |t| Rusp::Co.rusp_co_wake(t.handle) }
+  handles.each { |h| Rusp::Co.rusp_co_wake(h) }
   Rusp::Co.run_ready
   t3 = now_ns
+  # what a parked unit holds in C, by part (the rest of bytes_per_unit is
+  # its Ruby objects and the allocator's slack)
+  parts = "\"stack_copy_b\":#{st["parked_copy_bytes"] / n},\"exc_ctx_b\":#{st["parked_exc_bytes"] / n},\"roots_b\":#{st["parked_root_bytes"] / n}," \
+          "\"struct_b\":#{st["parked_struct_bytes"] / n},\"handlers\":#{fmt(st["parked_handlers"].to_f / n)}"
   puts "{\"mode\":\"spawn\",\"n\":#{n},\"spawn_ns_per_unit\":#{fmt((t1 - t0).to_f / n)},\"bytes_per_unit\":#{fmt((after - before) * 1024.0 / n)}," \
-       "\"rss_before_kb\":#{before},\"rss_after_kb\":#{after},\"wake_ns_per_unit\":#{fmt((t3 - t2).to_f / n)}}"
+       "\"rss_before_kb\":#{before},\"rss_after_kb\":#{after},\"wake_ns_per_unit\":#{fmt((t3 - t2).to_f / n)},#{parts}}"
 when "pingpong"
   m = ARGV[1].to_i
-  a = Rusp::Channel.new
-  b = Rusp::Channel.new
+  a = Rusp::TaskChannel.new
+  b = Rusp::TaskChannel.new
   pong = Rusp::Task.spawn do
     m.times { b.push(a.pop) }
     nil
@@ -88,14 +95,14 @@ when "pingpong"
   ping.join
   pong.join
   t1 = now_ns
-  puts "{\"mode\":\"pingpong\",\"m\":#{m},\"ns_per_roundtrip\":#{fmt((t1 - t0).to_f / m)},\"note\":\"two tasks, one Rusp::Channel per direction\"}"
+  puts "{\"mode\":\"pingpong\",\"m\":#{m},\"ns_per_roundtrip\":#{fmt((t1 - t0).to_f / m)},\"note\":\"two tasks, one Rusp::TaskChannel per direction\"}"
 when "ring"
   n = ARGV[1].to_i
   m = ARGV[2].to_i
-  chans = [] #: Array[Rusp::Channel]
-  n.times { chans << Rusp::Channel.new }
+  chans = [] #: Array[Rusp::TaskChannel]
+  n.times { chans << Rusp::TaskChannel.new }
   hops = 0
-  done = Rusp::Channel.new
+  done = Rusp::TaskChannel.new
   n.times do |i|
     inbox = chans[i]
     out = chans[(i + 1) % n]

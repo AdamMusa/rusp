@@ -946,7 +946,7 @@ request.
   the bytes it used (from its stack pointer to the top) are copied out,
   and on resume they are copied back to the same addresses. A parked
   coroutine therefore costs its depth, not a page of stack: a task parked
-  on a `Rusp::Channel` keeps 1,824 bytes. While it is parked, the GC reads
+  on a `Rusp::TaskChannel` keeps 1,824 bytes. While it is parked, the GC reads
   its roots (root frames included) and its proc-return chain through the
   copy, translating each address on the run stack to the same offset in
   the copy.
@@ -982,16 +982,22 @@ figures are not affected by the load):
 
 | | compact (default) | private stacks |
 |---|---:|---:|
-| memory per parked task, all-in (`bench/conc-rusp`, `spawn 10000`) | 3.6 KB | 18 KB |
-| spawn, per task | 1.2 µs | 8.7 µs |
+| memory per parked unit, all-in (`bench/conc-rusp`, `spawn 100000`, `Rusp.spawn`) | 1.83 KB | 18 KB |
+| spawn, per unit | 0.5–0.6 µs | 8.7 µs |
 | fan-out of 10,000 short tasks, one round | 4.5 ms | 200 ms |
 | memory per held long-poll request (5,000 held, `RUSP_PARK=1`, connection state included) | 10 KB | 20 KB |
 | instructions per task for spawn + park + wake + exit, 100,000 tasks | 8.8k | |
 
-At 1,000,000 parked tasks the process's peak footprint was 3.66 GB, the
-same 3.6 KB per task.
+What a parked unit holds, by part: a 688-byte copy of its stack, a
+424-byte exception context (one armed handler: the coroutine's base),
+64 bytes of saved roots, the 128-byte coroutine, and about 520 bytes of
+Ruby objects (its job, the block and its captures) and allocator slack.
+`RUSP_CO_FRAMES=n` prints the frames a parked coroutine keeps, with their
+sizes. A `Rusp::Task` adds its object and one more handler (its rescue,
+which keeps the exception for `#value`).
 
-`Rusp::Task.spawn { ... }` and `Rusp::Channel` run on the same engine,
+`Rusp.spawn { ... }` (fire and forget), `Rusp::Task.spawn { ... }` and
+`Rusp::TaskChannel` run on the same engine,
 scheduled by a FIFO ready queue and a timer heap in C. While parked
 requests wait, the loop runs them in its park pass. `Task#value` parks the
 caller, not the loop. `Task#cancel` raises `Rusp::Cancelled` at the

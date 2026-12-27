@@ -328,7 +328,7 @@ module Rusp
 
   # Does this app have requests that may block on a database? (Or wait
   # in Ruby: RUSP_PARK=1 runs every request on a coroutine, so a request
-  # can wait on Rusp::Task, Rusp::Channel or Rusp.sleep_ms without
+  # can wait on Rusp::Task, Rusp::TaskChannel or Rusp.sleep_ms without
   # holding up the loop -- long polls, fan-out.)
   #: () -> bool
   def self.park_requests?

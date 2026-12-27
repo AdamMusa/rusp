@@ -95,7 +95,7 @@ j, h = raw("park2")
 check("works after overflow", Rusp::Co.rusp_co_resume(h) == 1 && Rusp::Co.rusp_co_resume(h) == 1 && Rusp::Co.rusp_co_resume(h) == 0)
 
 # 3. tasks and channels: values, ordering
-ch = Rusp::Channel.new
+ch = Rusp::TaskChannel.new
 got = [0]
 got.pop
 t1 = Rusp::Task.spawn do
@@ -165,7 +165,7 @@ def find_first_over(limit, ch)
   end
   -1
 end
-ch2 = Rusp::Channel.new
+ch2 = Rusp::TaskChannel.new
 t = Rusp::Task.spawn do
   out = [0]
   out.pop
@@ -186,7 +186,7 @@ check("break next return across parks", t.value == [1, 3, 3], t.value.inspect)
 feeder.join
 
 # 7. a timed-out wait raises Cancelled and leaves the channel usable
-ch3 = Rusp::Channel.new
+ch3 = Rusp::TaskChannel.new
 t = Rusp::Task.spawn do
   begin
     ch3.pop(5)
@@ -199,7 +199,7 @@ check("pop timeout", t.value == "timeout")
 
 # 8. the GC while many coroutines are parked holding objects, and while
 #    one runs: everything they hold survives
-gate = Rusp::Channel.new
+gate = Rusp::TaskChannel.new
 holders = [] #: Array[Rusp::Task]
 200.times do |i|
   holders << Rusp::Task.spawn do
@@ -227,6 +227,17 @@ big = Rusp::Task.spawn do
   total
 end
 check("gc while running", big.value == 400_000)
+
+# 8b. fire and forget: Rusp.spawn runs the block on its own coroutine; one
+#     that raises is logged and leaves nothing behind
+seen = [0]
+seen.pop
+300.times { |i| Rusp.spawn { Rusp.sleep_ms(1); seen << i } }
+50.times { Rusp.spawn { Rusp.sleep_ms(1); raise ArgumentError, "spawned failure" } }
+Rusp::Co.run_all
+st = Rusp::Co.stats
+check("spawn runs and contains failures", seen.size == 300 && st["live"] == 0, "#{seen.size} #{st.inspect}")
+check("spawn frees failed slots", Rusp::CO_FREE_SLOTS.size >= 350, Rusp::CO_FREE_SLOTS.size.to_s)
 
 # 9. churn: many short coroutines leave nothing behind
 stats0 = Rusp::Co.stats

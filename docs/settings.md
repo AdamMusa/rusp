@@ -112,12 +112,13 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_DB_POOL` | `1` | connections per worker for PostgreSQL and MySQL |
 | `RUSP_DB_WORKERS_PER_CORE` | `3` | workers per core for a PostgreSQL or MySQL app |
 | `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | on (PostgreSQL), off (MySQL); on | park requests waiting on the database instead of blocking the loop |
-| `RUSP_PARK` | off | `1`: every request runs on a C coroutine, so it can wait (`Rusp.sleep_ms`, `Rusp::Task#value`, `Rusp::Channel#pop`, a long poll) without holding up its worker; database apps park their database waits either way |
+| `RUSP_PARK` | off | `1`: every request runs on a C coroutine, so it can wait (`Rusp.sleep_ms`, `Rusp::Task#value`, `Rusp::TaskChannel#pop`, a long poll) without holding up its worker; database apps park their database waits either way |
 | `RUSP_CO` | on | `0`: parked requests, Live streams and `Rusp::Task` run on Enumerator stacks instead of C coroutines ([performance-data.md](performance-data.md#c-coroutines)) |
 | `RUSP_CO_STACK_KB` | `256` | with `RUSP_CO_COMPACT=0`, or for a coroutine started inside another: the size of its own stack (virtual: a parked coroutine costs the pages it touched; at least 128 KB, of which the last 64 KB is the runtime's margin); a recursion past it raises SystemStackError in that request only |
 | `RUSP_CPU_THREADS` | half the cores (1 to 4) | threads of the CPU pool that hashes passwords (bcrypt) for requests running on a coroutine, which park meanwhile instead of holding up their worker |
 | `RUSP_CPU_OFFLOAD` | on | `0`: password hashing runs on the event loop even in a request that could park |
 | `RUSP_CO_COMPACT` | on | coroutines resumed by the loop share one 1 MB run stack, and a parked one keeps a copy of only the bytes it used (memory per parked request or task: its depth, not a page of stack); `0`: a stack of its own for each |
+| `RUSP_CO_FRAMES` | | `n`: print the frames of the first n compact parks to stderr, with their sizes (for tuning what a parked coroutine keeps) |
 | `RUSP_CO_POOL` | `64` | (private stacks) finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |

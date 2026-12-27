@@ -44,7 +44,7 @@ module Rusp
   # (Rusp::Task#cancel) or its wait times out; ensure blocks run.
   class Cancelled < StandardError; end
   # A push to a closed channel, or a wait off any coroutine.
-  class ChannelError < StandardError; end
+  class TaskChannelError < StandardError; end
 
   module Co
     ffi_source <<~C
@@ -84,6 +84,7 @@ module Rusp
       void sp_exc_arm(jmp_buf b);
       void sp_exc_disarm(void);
       const char *sp_exc_cur_cls(void);
+      const char *sp_exc_cur_msg(void);
 
       /* ---- the switch -------------------------------------------------------
          rusp_co_swap(save, to): pushes the callee-saved registers on the
@@ -158,23 +159,26 @@ module Rusp
 
       typedef struct rusp_co {
         void *sp;                   /* saved stack pointer while not running */
-        char *map; char *lo; char *hi; /* the mapping (guard first), the usable stack */
-        void ***roots; int nroots, rcap; /* its shadow roots while not running */
+        char *lo; char *hi;         /* the stack it runs on: the shared run stack, or its own */
+        char *map;                  /* its own mapping (guard first; NULL: none) */
+        void ***roots;              /* its shadow roots while not running */
         void *exc;                  /* its exception context */
         struct rusp_co *resumer;    /* who resumed it (NULL: the loop) */
         struct rusp_co *next_free;  /* the pool */
-        long id;                    /* its handle: index in rusp_co_tab */
-        long slot;                  /* the Ruby job it runs (Rusp.co_entry's argument) */
-        long gen;                   /* bumped at each park: stale timers and wakes are ignored */
-        long wake_at;               /* its timer's deadline (ms), 0: none */
-        int state;
-        int why;                    /* what ended its park */
-        int queued;                 /* on the ready queue */
-        int cancel;                 /* cancel requested: its park answers CO_CANCELLED */
-        int external;               /* resumed by its owner (a parked request's loop), not rusp_co_run */
-        int compact;                /* runs on the shared run stack; parked, it keeps a copy of what it used */
-        char *save; size_t saved, save_cap; /* that copy: the bytes from its sp to the run stack's top */
+        char *save;                 /* compact: the copy of what it used, from its sp to the run stack's top */
         char *err;                  /* class of an exception that escaped it (malloc'd; NULL: none) */
+        long wake_at;               /* its timer's deadline (ms), 0: none */
+        int id;                     /* its handle: index in rusp_co_tab */
+        int slot;                   /* the Ruby job it runs (Rusp.co_entry's argument) */
+        int gen;                    /* bumped at each park: stale timers and wakes are ignored */
+        int nroots, rcap;
+        unsigned saved, save_cap;   /* bytes in the copy, and allocated */
+        unsigned char state;
+        unsigned char why;          /* what ended its park */
+        unsigned char queued;       /* on a ready queue */
+        unsigned char cancel;       /* cancel requested: its park answers CO_CANCELLED */
+        unsigned char external;     /* resumed by its owner (a parked request's loop), not rusp_co_run */
+        unsigned char compact;      /* runs on the shared run stack */
       } rusp_co;
 
       static rusp_co **rusp_co_tab;           /* by handle */
@@ -201,6 +205,7 @@ module Rusp
       static char *rusp_co_run_map, *rusp_co_run_lo, *rusp_co_run_hi; static size_t rusp_co_run_size = 1024 * 1024;
       static rusp_co *rusp_co_on_run;         /* whose frames are on the run stack now (NULL: none) */
       static long rusp_co_saved_bytes;        /* in all copies of parked coroutines */
+      static int rusp_co_dump_frames = -1;    /* RUSP_CO_FRAMES=n: the frames of the first n parks, to stderr */
 
       /* ---- shadow roots ------------------------------------------------------ */
       static void rusp_co_roots_save(void ****buf, int *n, int *cap) {
@@ -346,11 +351,14 @@ module Rusp
 
       /* The first code a coroutine runs. Never returns: it ends by
          switching back to its resumer for good. */
+      /* (the base handler's buffer: setjmp fills it, sp_exc_arm copies it
+         into the handler stack, and nothing reads it again -- kept off the
+         coroutine's stack, where a parked one would carry it) */
+      static jmp_buf rusp_co_boot_jb;
       static void rusp_co_boot(void) {
         rusp_co *volatile c = rusp_co_cur;
-        jmp_buf base;
-        if (setjmp(base) == 0) {
-          sp_exc_arm(base);
+        if (setjmp(rusp_co_boot_jb) == 0) {
+          sp_exc_arm(rusp_co_boot_jb);
           sp_Rusp_s_co_entry((sp_int)c->slot);
           sp_exc_disarm();
           c->state = CO_DONE;
@@ -358,12 +366,38 @@ module Rusp
           /* an exception no rescue in it took (SystemStackError, an
              Exception that is not a StandardError, a raise in an ensure) */
           const char *cls = sp_exc_cur_cls();
-          c->err = strdup(cls && *cls ? cls : "an exception");
+          const char *msg = sp_exc_cur_msg();
+          size_t n = strlen(cls ? cls : "") + strlen(msg ? msg : "") + 32;
+          c->err = (char *)malloc(n);
+          if (c->err) snprintf(c->err, n, "%s%s%s", cls && *cls ? cls : "an exception", msg && *msg ? ": " : "", msg ? msg : "");
           c->state = CO_FAILED;
         }
         rusp_co *r = c->resumer;
         rusp_co_swap(&c->sp, r ? r->sp : rusp_co_home_sp);
         abort(); /* (never resumed again) */
+      }
+
+      /* The frames of a parked compact coroutine, from the switch up to its
+         first: where its bytes go (RUSP_CO_FRAMES, for tuning). */
+      #include <dlfcn.h>
+      static void rusp_co_frames(rusp_co *c) {
+        char *top = c->hi;
+        void **fp = (void **)((char *)c->sp + 80); /* the switch saved x29 here (aarch64), rbp at +40 (x86_64) */
+      #if defined(__x86_64__)
+        fp = (void **)((char *)c->sp + 40);
+      #endif
+        char *prev = (char *)c->sp;
+        fprintf(stderr, "coroutine %ld parked: %ld bytes\\n", (long)c->id, (long)(top - (char *)c->sp));
+        char *f = (char *)*fp;
+        while (f && f > prev && f < top) {
+          void *ret = ((void **)f)[1];
+          Dl_info di; const char *nm = dladdr(ret, &di) && di.dli_sname ? di.dli_sname : "?";
+          long off = dladdr(ret, &di) ? (long)((char *)ret - (char *)di.dli_fbase) : 0;
+          fprintf(stderr, "  %6ld bytes  frame returning into %p (image offset 0x%lx, near %s)\\n", (long)(f + 16 - prev), ret, off, nm);
+          prev = f + 16;
+          f = (char *)((void **)f)[0];
+        }
+        fprintf(stderr, "  %6ld bytes  above the last frame\\n", (long)(top - prev));
       }
 
       /* ---- the API ----------------------------------------------------------- */
@@ -385,6 +419,8 @@ module Rusp
         if (rusp_co_stack < 4 * pg) rusp_co_stack = 4 * pg;
         rusp_co_guard = (rusp_co_guard + pg - 1) / pg * pg;
         if (pool >= 0) rusp_co_pool_max = pool;
+        const char *fd = getenv("RUSP_CO_FRAMES");
+        if (fd && *fd) rusp_co_dump_frames = atoi(fd);
         const char *ce = getenv("RUSP_CO_COMPACT");
         if (!(ce && ce[0] == '0')) {
           size_t len = rusp_co_guard + rusp_co_run_size;
@@ -427,11 +463,11 @@ module Rusp
             if (!nt) { rusp_co_unmap(c); free(c); return -1; }
             rusp_co_tab = nt; rusp_co_cap = nc;
           }
-          c->id = rusp_co_n;
+          c->id = (int)rusp_co_n;
           rusp_co_tab[rusp_co_n++] = c;
         }
         if (!rusp_co_compact_on && !c->map && !rusp_co_map(c)) { c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++; return -1; }
-        c->slot = slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
+        c->slot = (int)slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
         c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->external = 0; c->compact = 0; c->saved = 0;
         rusp_co_live++; rusp_co_spawns++;
         if (rusp_co_live > rusp_co_peak) rusp_co_peak = rusp_co_live;
@@ -508,10 +544,11 @@ module Rusp
               size_t cap = (used + 15) & ~(size_t)15;
               char *nb = (char *)realloc(c->save, cap);
               if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
-              c->save = nb; c->save_cap = cap;
+              c->save = nb; c->save_cap = (unsigned)cap;
             }
             memcpy(c->save, c->sp, used);
-            c->saved = used; rusp_co_saved_bytes += (long)used;
+            c->saved = (unsigned)used; rusp_co_saved_bytes += (long)used;
+            if (rusp_co_dump_frames > 0) { rusp_co_dump_frames--; rusp_co_frames(c); }
           }
           rusp_co_on_run = NULL;
         }
@@ -703,6 +740,10 @@ module Rusp
          resumes ran. Answers how many ran. Finished coroutines' handles go
          back to the pool; a failed one is reported through Rusp.co_failed
          by its Ruby side before it is freed. */
+      /* job slots of coroutines that failed in rusp_co_run, for their Ruby
+         side to free (Rusp::Co.run_ready) */
+      static long *rusp_co_fs; static long rusp_co_fs_n, rusp_co_fs_cap;
+      long rusp_co_failed_slot(void) { return rusp_co_fs_n > 0 ? rusp_co_fs[--rusp_co_fs_n] : -1; }
       long rusp_co_run(long budget) {
         rusp_co_timers_due();
         long ran = 0;
@@ -713,7 +754,18 @@ module Rusp
           if (!c || !c->queued || (c->state != CO_PARKED && c->state != CO_FRESH)) continue;
           ran++;
           long st = rusp_co_resume(h);
-          if (st < 0) rusp_co_free(h); /* (its Ruby side saw the error: Rusp::Task#co_run rescues everything it can) */
+          if (st == -1) {
+            /* an exception its block did not rescue (a Rusp.spawn block:
+               no rescue of its own, its stack keeps only the base handler) */
+            fprintf(stderr, "rusp: a coroutine failed: %s\\n", c->err ? c->err : "an exception");
+            if (rusp_co_fs_n == rusp_co_fs_cap) {
+              long nc = rusp_co_fs_cap ? rusp_co_fs_cap * 2 : 64;
+              long *nf = (long *)realloc(rusp_co_fs, sizeof(long) * (size_t)nc);
+              if (nf) { rusp_co_fs = nf; rusp_co_fs_cap = nc; }
+            }
+            if (rusp_co_fs_n < rusp_co_fs_cap) rusp_co_fs[rusp_co_fs_n++] = c->slot;
+            rusp_co_free(h);
+          }
         }
         if (rusp_co_rq_head == rusp_co_rq_tail) rusp_co_rq_head = rusp_co_rq_tail = 0;
         return ran;
@@ -778,6 +830,33 @@ module Rusp
         case 6: return rusp_co_peak; case 7: return (long)rusp_co_stack; case 8: return (long)rusp_co_guard;
         case 9: return rusp_co_rq_tail - rusp_co_rq_head; case 10: return rusp_co_th_n;
         case 11: return rusp_co_saved_bytes; case 12: return rusp_co_compact_on;
+        case 13: case 14: case 15: case 16: {
+          /* what the parked coroutines hold, by part: 13 their structs, 14
+             their saved roots, 15 their exception contexts, 16 their stack
+             copies (allocated) */
+          long t = 0;
+          for (long i = 0; i < rusp_co_n; i++) {
+            rusp_co *c = rusp_co_tab[i];
+            if (!c || c->state != CO_PARKED) continue;
+            if (k == 13) t += (long)sizeof(rusp_co);
+            else if (k == 14) t += (long)c->rcap * (long)sizeof(void **);
+            else if (k == 16) t += (long)c->save_cap;
+            else if (c->exc) {
+              sp_exc_ctx_t *x = (sp_exc_ctx_t *)c->exc;
+              t += (long)sizeof(sp_exc_ctx_t) + (long)x->ecap * (long)sizeof(sp_exc_saved_frame) + (long)x->ccap * (long)sizeof(sp_catch_saved_frame)
+                 + (long)x->bcap * (long)sizeof(sp_brk_saved_frame) + (long)x->rcap * (long)sizeof(void *) + (long)x->rrcap * (long)sizeof(sp_poly_recur_frame);
+            }
+          }
+          return t;
+        }
+        case 17: { /* the handlers a parked coroutine keeps armed, summed */
+          long t = 0;
+          for (long i = 0; i < rusp_co_n; i++) {
+            rusp_co *c = rusp_co_tab[i];
+            if (c && c->state == CO_PARKED && c->exc) t += ((sp_exc_ctx_t *)c->exc)->en;
+          }
+          return t;
+        }
         default: return -1;
         }
       }
@@ -799,6 +878,7 @@ module Rusp
       long rusp_co_external(long h) { (void)h; return 0; }
       long rusp_co_ext_next(void) { return -1; }
       long rusp_co_run(long budget) { (void)budget; return 0; }
+      long rusp_co_failed_slot(void) { return -1; }
       long rusp_co_next_ms(void) { return -1; }
       long rusp_co_stat(long k) { (void)k; return 0; }
       long rusp_co_notify_fd(void) { return -1; }
@@ -823,6 +903,7 @@ module Rusp
     ffi_func :rusp_co_external, [:long], :long
     ffi_func :rusp_co_ext_next, [], :long
     ffi_func :rusp_co_run, [:long], :long
+    ffi_func :rusp_co_failed_slot, [], :long
     ffi_func :rusp_co_next_ms, [], :long
     ffi_func :rusp_co_stat, [:long], :long
     ffi_func :rusp_co_clock_ms, [], :long
@@ -886,7 +967,12 @@ module Rusp
     # Rusp::Co.run_all.
     #: () -> Integer
     def self.run_ready
-      $rusp_co_state == 1 ? Co.rusp_co_run(1 << 20) : 0
+      return 0 unless $rusp_co_state == 1
+      n = Co.rusp_co_run(1 << 20)
+      while (s = Co.rusp_co_failed_slot) >= 0
+        Co.detach(s)
+      end
+      n
     end
 
     # Runs scheduled coroutines until none is ready and no timer is set
@@ -895,7 +981,7 @@ module Rusp
     def self.run_all
       return nil unless $rusp_co_state == 1
       loop do
-        Co.rusp_co_run(1 << 20)
+        Co.run_ready
         d = Co.rusp_co_next_ms
         break if d < 0
         sleep(d / 1000.0) if d > 0
@@ -945,7 +1031,8 @@ module Rusp
     #: () -> Hash[String, Integer]
     def self.stats
       h = {} #: Hash[String, Integer]
-      %w[live parked mapped pooled spawns switches peak stack_bytes guard_bytes ready timers saved_bytes compact].each_with_index do |k, i|
+      %w[live parked mapped pooled spawns switches peak stack_bytes guard_bytes ready timers saved_bytes compact
+         parked_struct_bytes parked_root_bytes parked_exc_bytes parked_copy_bytes parked_handlers].each_with_index do |k, i|
         h[k] = Co.rusp_co_stat(i)
       end
       h
@@ -1100,7 +1187,7 @@ module Rusp
           @joiners << me unless @joiners.include?(me)
           Co.wait(-1)
         else
-          Co.rusp_co_run(1 << 20)
+          Co.run_ready
           next if @done
           d = Co.rusp_co_next_ms
           break if d < 0
@@ -1115,6 +1202,54 @@ module Rusp
     def cancel
       return false if @done || @handle < 0
       Co.rusp_co_cancel(@handle) == 1
+    end
+  end
+
+  # Fire and forget: the block runs on a C coroutine of its own, scheduled
+  # by the loop, with no Rusp::Task to wait on (an exception that escapes
+  # it is logged). The cheapest unit of concurrency: what a parked one
+  # costs is the stack it used and a few words.
+  #   Rusp.spawn { consume(queue) }
+  #: () { () -> untyped } -> Integer
+  def self.spawn(&blk)
+    if Co.on?
+      slot = Co.attach(Spawned.new(blk))
+      h = Co.spawn(slot)
+      if h >= 0
+        Co.rusp_co_wake(h)
+        return h
+      end
+      Co.detach(slot)
+    end
+    Spawned.new(blk).co_run
+    -1
+  end
+
+  # (Rusp.spawn's job)
+  class Spawned
+    def initialize(blk)
+      @blk = blk
+    end
+
+    # (No rescue here: an exception that escapes the block ends at the
+    # coroutine's base, which logs it -- one armed handler less for every
+    # parked spawn to keep.)
+    def co_run
+      @blk.call
+      nil
+    end
+
+    #: (Integer) -> Integer
+    def co_wait(ms)
+      r = Co.rusp_co_park_ms(ms)
+      raise Cancelled, "cancelled" if r == Co::CANCELLED
+      r
+    end
+
+    #: (Integer) -> void
+    def co_wake(h)
+      Co.rusp_co_wake(h)
+      nil
     end
   end
 
@@ -1294,7 +1429,7 @@ module Rusp
   # A FIFO between coroutines: #pop parks the caller while it is empty,
   # #push wakes the first waiter. A capacity > 0 bounds it: #push parks
   # while it is full (backpressure).
-  class Channel
+  class TaskChannel
     #: (?Integer) -> void
     def initialize(capacity = 0)
       @cap = capacity
@@ -1319,13 +1454,13 @@ module Rusp
     end
 
     def push(v)
-      raise ChannelError, "push to a closed channel" if @closed
+      raise TaskChannelError, "push to a closed channel" if @closed
       while @cap > 0 && queued >= @cap
         me = Co.current
-        raise ChannelError, "channel full and not on a coroutine" if me < 0
+        raise TaskChannelError, "channel full and not on a coroutine" if me < 0
         @givers << me
         Co.wait(-1)
-        raise ChannelError, "push to a closed channel" if @closed
+        raise TaskChannelError, "push to a closed channel" if @closed
       end
       @buf << v
       Co.wake(@takers.shift) unless @takers.empty?
@@ -1339,7 +1474,7 @@ module Rusp
       while queued == 0
         return nil if @closed
         me = Co.current
-        raise ChannelError, "channel empty and not on a coroutine" if me < 0
+        raise TaskChannelError, "channel empty and not on a coroutine" if me < 0
         left = -1
         if ms >= 0
           left = deadline - Co.rusp_co_clock_ms
