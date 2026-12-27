@@ -90,9 +90,9 @@ class CheckTest < Minitest::Test
   def test_a_b_a_check_leaves_the_built_binaries
     built = { "bin/shop" => "built server\n", "bin/shop-tasks" => "built tasks\n" }
     built.each { |rel, text| write(rel, text) }
-    out, st = rusp("check")
+    out, st = rusp("check", "--deep") # (Spinel's front end: the build's compile step, as far as it goes)
     assert st.success?, out
-    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp check" }
+    built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp check --deep" }
     out, st = rusp("doctor")
     assert st.success?, out
     built.each { |rel, text| assert_equal text, File.read(File.join(APP, rel)), "#{rel} after rusp doctor" }
