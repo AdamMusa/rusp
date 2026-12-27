@@ -2,7 +2,8 @@
 
 A Rusp app is one executable (`bin/<app>`) plus a SQLite database file.
 Deploying is copying the binary to a Linux server and running it under a
-supervisor; TLS is a reverse proxy's job. A JavaScript frontend (React,
+supervisor. TLS is terminated by a reverse proxy, or by the binary itself
+(see [TLS in the binary](#tls-in-the-binary)). A JavaScript frontend (React,
 Vue, Svelte through Vite) is inside the binary too: the server needs no
 Node, no `node_modules` and no `dist/` (docs/views-and-frontend.md#javascript-frameworks).
 
@@ -272,6 +273,37 @@ The runtime image is `debian:bookworm-slim` with `libssl3` and the binary
 (SQLite is compiled in), running as an unprivileged user with the database on the
 `/data` volume and `HEALTHCHECK` on `/up`. `docker stop` sends SIGTERM:
 in-flight requests finish.
+
+## TLS in the binary
+
+A server that faces clients with no proxy in front can terminate TLS
+itself:
+
+```sh
+RUSP_TLS=1 rusp build          # or config.tls_certificate in config/environments/production.rb
+RUSP_TLS_CERT=/etc/letsencrypt/live/shop.example.com/fullchain.pem \
+RUSP_TLS_KEY=/etc/letsencrypt/live/shop.example.com/privkey.pem \
+PORT=443 HOST=0.0.0.0 RUSP_FORCE_SSL=1 bin/shop
+```
+
+TLS 1.2 and 1.3, ALPN `http/1.1`, no renegotiation and no compression.
+The records go through the system's OpenSSL (`libssl3` on Debian and
+Ubuntu, Homebrew's `openssl@3` on macOS), which the server loads with
+`dlopen` when it starts with a certificate. The binary itself links no
+library, and the cryptography is the one the system patches
+(`RUSP_TLS_LIB` names another library). The master loads the
+certificate once, before it forks; each worker's event loop accepts,
+reads and writes through OpenSSL in C. `request.ssl?` is true.
+
+Renewal: certbot (or any ACME client) renews the files, and a deploy
+hook reloads the server (`systemctl reload shop`, i.e. SIGHUP). The
+reload's `--check` loads the new certificate first, so a broken one
+leaves the running server as it is. Binding port 443 as a non-root user
+needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the systemd unit.
+
+What a proxy still adds: ACME without a cron job, HTTP/2 and 3, and
+compression of dynamic responses. The production benchmark
+(docs/production.md) measures both setups.
 
 ## TLS with Caddy
 

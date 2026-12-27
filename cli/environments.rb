@@ -8,7 +8,7 @@ module RuspCLI
   # Settings a config file may set (Rusp::Configuration's writers); any
   # other `config.x` line is commented out by the build, with a warning.
   CONFIG_SETTINGS = %w[log_level log_format log_requests log_sql show_exceptions consider_all_requests_local hosts
-                       force_ssl assume_ssl trust_proxy proxy_hops cache_store asset_host port bind workers threads
+                       force_ssl assume_ssl trust_proxy tls_certificate tls_key proxy_hops cache_store asset_host port bind workers threads
                        time_zone database_path database_url migrate_on_boot session_secure session_expire_after
                        security_headers jobs_inline cable_origins set
                        action_mailer.delivery_method action_mailer.smtp_settings action_mailer.default_url_options

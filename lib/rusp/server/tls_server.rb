@@ -1,0 +1,240 @@
+# TLS termination in the server, for a binary that faces clients with no
+# proxy in front (docs/deploy.md#tls-in-the-binary):
+#
+#   RUSP_TLS_CERT=/etc/shop/fullchain.pem RUSP_TLS_KEY=/etc/shop/privkey.pem bin/shop
+#
+# The certificate chain and key are PEM files (Let's Encrypt's
+# fullchain.pem and privkey.pem as certbot writes them). TLS 1.2 and 1.3,
+# ALPN http/1.1, no renegotiation, no compression. The records are the
+# system's OpenSSL (libssl 3 or 1.1.1), loaded with dlopen when the server
+# starts with a certificate: the binary still links no library, a build
+# that never terminates TLS loads none, and the crypto is the one the
+# system patches. RUSP_TLS_LIB names the library when it is not found
+# (libssl.so.3 / libssl.so.1.1; Homebrew's openssl@3 on macOS).
+#
+# The sessions live in each worker's event loop: the master loads the
+# certificate once, before it forks, and each worker accepts, reads and
+# writes through OpenSSL in C (rusp_read / rusp_write / rusp_close in
+# lib/rusp/server/native.rb call the functions below for a descriptor
+# that has a session). A renewed certificate is picked up by a reload
+# (SIGHUP: the new program loads it, the old workers drain).
+#
+# Compiled in only when the build is asked for it (RUSP_TLS=1 rusp build,
+# or `config.tls_certificate` in config/environments/*.rb).
+$rusp_tls_lib = "" # the OpenSSL library loaded
+
+module Rusp
+  module TLSServer
+    ffi_source <<~C
+      #include <dlfcn.h>
+      #include <stdlib.h>
+      #include <string.h>
+      #include <stdint.h>
+      #include <limits.h>
+      #include <stdio.h>
+      extern void **rusp_tls_tab;
+      extern long rusp_tls_cap;
+      extern long (*rusp_tls_read_fn)(long, void *, long);
+      extern long (*rusp_tls_write_fn)(long, const char *, long);
+      extern void (*rusp_tls_close_fn)(long);
+      extern void (*rusp_tls_accept_fn)(long);
+
+      typedef struct rusp_ssl_ctx RUSP_SSL_CTX;
+      typedef struct rusp_ssl RUSP_SSL;
+      static void *(*rt_TLS_server_method)(void);
+      static RUSP_SSL_CTX *(*rt_SSL_CTX_new)(void *);
+      static int (*rt_SSL_CTX_use_certificate_chain_file)(RUSP_SSL_CTX *, const char *);
+      static int (*rt_SSL_CTX_use_PrivateKey_file)(RUSP_SSL_CTX *, const char *, int);
+      static int (*rt_SSL_CTX_check_private_key)(const RUSP_SSL_CTX *);
+      static long (*rt_SSL_CTX_ctrl)(RUSP_SSL_CTX *, int, long, void *);
+      static uint64_t (*rt_SSL_CTX_set_options)(RUSP_SSL_CTX *, uint64_t);
+      static void (*rt_SSL_CTX_set_alpn_select_cb)(RUSP_SSL_CTX *,
+          int (*)(RUSP_SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *), void *);
+      static RUSP_SSL *(*rt_SSL_new)(RUSP_SSL_CTX *);
+      static int (*rt_SSL_set_fd)(RUSP_SSL *, int);
+      static void (*rt_SSL_set_accept_state)(RUSP_SSL *);
+      static int (*rt_SSL_read)(RUSP_SSL *, void *, int);
+      static int (*rt_SSL_write)(RUSP_SSL *, const void *, int);
+      static int (*rt_SSL_get_error)(const RUSP_SSL *, int);
+      static int (*rt_SSL_shutdown)(RUSP_SSL *);
+      static void (*rt_SSL_free)(RUSP_SSL *);
+      static unsigned long (*rt_ERR_get_error)(void);
+      static void (*rt_ERR_error_string_n)(unsigned long, char *, size_t);
+      static void (*rt_ERR_clear_error)(void);
+      static RUSP_SSL_CTX *rt_ctx = 0;
+      static char rt_err[512];
+
+      /* OpenSSL's constants (stable across 1.1.1 and 3.x). */
+      #define RT_FILETYPE_PEM 1
+      #define RT_CTRL_MODE 33
+      #define RT_CTRL_SET_MIN_PROTO 123
+      #define RT_TLS1_2 0x0303
+      #define RT_MODE_PARTIAL_WRITE 1
+      #define RT_MODE_MOVING_BUFFER 2
+      #define RT_MODE_RELEASE_BUFFERS 16
+      #define RT_OP_NO_COMPRESSION (1UL << 17)
+      #define RT_OP_SERVER_PREFERENCE (1UL << 22)
+      #define RT_OP_NO_RENEGOTIATION (1UL << 30)
+      #define RT_WANT_READ 2
+      #define RT_WANT_WRITE 3
+      #define RT_SYSCALL 5
+      #define RT_ZERO_RETURN 6
+      #define RT_ALPN_OK 0
+      #define RT_ALPN_NOACK 3
+
+      static void rt_openssl_error(const char *what) {
+        unsigned long e = rt_ERR_get_error ? rt_ERR_get_error() : 0;
+        char buf[256] = "";
+        if (e && rt_ERR_error_string_n) rt_ERR_error_string_n(e, buf, sizeof buf);
+        snprintf(rt_err, sizeof rt_err, "%s%s%s", what, buf[0] ? ": " : "", buf);
+      }
+
+      /* ALPN: http/1.1 when the client offers it; otherwise no protocol is
+         agreed (an HTTP/1.1 client that sends none still works). */
+      static int rt_alpn(RUSP_SSL *s, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+                         unsigned int inlen, void *arg) {
+        (void)s; (void)arg;
+        unsigned int i = 0;
+        while (i < inlen) {
+          unsigned int n = in[i];
+          if (i + 1 + n > inlen) break;
+          if (n == 8 && memcmp(in + i + 1, "http/1.1", 8) == 0) { *out = in + i + 1; *outlen = 8; return RT_ALPN_OK; }
+          i += 1 + n;
+        }
+        return RT_ALPN_NOACK;
+      }
+
+      static void rt_drop(long fd) {
+        if (fd < 0 || fd >= rusp_tls_cap || !rusp_tls_tab[fd]) return;
+        RUSP_SSL *s = rusp_tls_tab[fd];
+        rusp_tls_tab[fd] = 0;
+        rt_SSL_shutdown(s); /* (one non-blocking close_notify; the answer is not waited for) */
+        rt_SSL_free(s);
+      }
+
+      static void rt_accept(long fd) {
+        if (fd < 0) return;
+        if (fd >= rusp_tls_cap) {
+          long cap = rusp_tls_cap ? rusp_tls_cap : 1024;
+          while (cap <= fd) cap *= 2;
+          void **t = realloc(rusp_tls_tab, (size_t)cap * sizeof(void *));
+          if (!t) return;
+          memset(t + rusp_tls_cap, 0, (size_t)(cap - rusp_tls_cap) * sizeof(void *));
+          rusp_tls_tab = t; rusp_tls_cap = cap;
+        }
+        rt_drop(fd); /* a session left by a descriptor closed some other way */
+        RUSP_SSL *s = rt_SSL_new(rt_ctx);
+        if (!s) return;
+        rt_SSL_set_fd(s, (int)fd);
+        rt_SSL_set_accept_state(s);
+        rusp_tls_tab[fd] = s;
+      }
+
+      /* Like rusp_read: > 0 bytes, 0 the peer closed, -1 try again later,
+         -2 error. The handshake runs inside the first reads. SSL_read is
+         called only with room for a whole record (16 KB), so OpenSSL never
+         keeps decrypted bytes back: anything not read yet is still in the
+         socket, and the poller says so. */
+      static long rt_read(long fd, void *buf, long cap) {
+        RUSP_SSL *s = rusp_tls_tab[fd];
+        char *b = buf;
+        long got = 0;
+        rt_ERR_clear_error();
+        while (got == 0 || cap - got >= 16384) {
+          long room = cap - got;
+          int n = rt_SSL_read(s, b + got, room > INT_MAX ? INT_MAX : (int)room);
+          if (n > 0) { got += n; continue; }
+          int e = rt_SSL_get_error(s, n);
+          if (e == RT_WANT_READ || e == RT_WANT_WRITE) break;
+          if (got > 0) break; /* (the close or the error comes with the next read) */
+          if (e == RT_ZERO_RETURN || (e == RT_SYSCALL && n == 0)) return 0;
+          return -2;
+        }
+        return got > 0 ? got : -1;
+      }
+
+      /* Like rusp_write: >= 0 bytes taken, -1 try again later (with the same
+         bytes: OpenSSL may hold an encrypted record of them), -2 error. */
+      static long rt_write(long fd, const char *p, long len) {
+        RUSP_SSL *s = rusp_tls_tab[fd];
+        if (len <= 0) return 0;
+        rt_ERR_clear_error();
+        int n = rt_SSL_write(s, p, len > INT_MAX ? INT_MAX : (int)len);
+        if (n > 0) return n;
+        int e = rt_SSL_get_error(s, n);
+        if (e == RT_WANT_WRITE || e == RT_WANT_READ) return -1;
+        return -2;
+      }
+
+      #define RT_SYM(name) if (!(*(void **)&rt_##name = dlsym(lib, #name))) { \\
+          snprintf(rt_err, sizeof rt_err, "%s has no %s (OpenSSL 1.1.1 or 3 is needed)", path, #name); return -1; }
+
+      /* Loads libssl and the certificate; installs the hooks. 0 ok, -1
+         error (rusp_tls_error says what). */
+      long rusp_tls_setup(const char *libpath, const char *cert, const char *key) {
+        void *lib = 0;
+        const char *path = libpath;
+        if (libpath && libpath[0]) {
+          lib = dlopen(libpath, RTLD_NOW | RTLD_GLOBAL);
+          if (!lib) { snprintf(rt_err, sizeof rt_err, "cannot load RUSP_TLS_LIB=%s: %s", libpath, dlerror()); return -1; }
+        } else {
+          /* (never a bare libssl.dylib on macOS: the system's aborts the process) */
+          static const char *tries[] = { "libssl.so.3", "libssl.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
+                                         "/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/opt/local/lib/libssl.3.dylib", 0 };
+          for (int i = 0; tries[i] && !lib; i++) {
+            lib = dlopen(tries[i], RTLD_NOW | RTLD_GLOBAL);
+            path = tries[i];
+          }
+          if (!lib) { snprintf(rt_err, sizeof rt_err, "no OpenSSL library found (libssl.so.3 or 1.1.1; set RUSP_TLS_LIB)"); return -1; }
+        }
+        RT_SYM(TLS_server_method) RT_SYM(SSL_CTX_new) RT_SYM(SSL_CTX_use_certificate_chain_file)
+        RT_SYM(SSL_CTX_use_PrivateKey_file) RT_SYM(SSL_CTX_check_private_key) RT_SYM(SSL_CTX_ctrl)
+        RT_SYM(SSL_CTX_set_options) RT_SYM(SSL_CTX_set_alpn_select_cb) RT_SYM(SSL_new) RT_SYM(SSL_set_fd)
+        RT_SYM(SSL_set_accept_state) RT_SYM(SSL_read) RT_SYM(SSL_write) RT_SYM(SSL_get_error) RT_SYM(SSL_shutdown)
+        RT_SYM(SSL_free) RT_SYM(ERR_get_error) RT_SYM(ERR_error_string_n) RT_SYM(ERR_clear_error)
+        rt_ctx = rt_SSL_CTX_new(rt_TLS_server_method());
+        if (!rt_ctx) { rt_openssl_error("SSL_CTX_new failed"); return -1; }
+        rt_SSL_CTX_ctrl(rt_ctx, RT_CTRL_SET_MIN_PROTO, RT_TLS1_2, 0);
+        rt_SSL_CTX_ctrl(rt_ctx, RT_CTRL_MODE, RT_MODE_PARTIAL_WRITE | RT_MODE_MOVING_BUFFER | RT_MODE_RELEASE_BUFFERS, 0);
+        rt_SSL_CTX_set_options(rt_ctx, RT_OP_NO_COMPRESSION | RT_OP_SERVER_PREFERENCE | RT_OP_NO_RENEGOTIATION);
+        rt_SSL_CTX_set_alpn_select_cb(rt_ctx, rt_alpn, 0);
+        if (rt_SSL_CTX_use_certificate_chain_file(rt_ctx, cert) != 1) { rt_openssl_error("cannot use the certificate chain in RUSP_TLS_CERT"); return -1; }
+        if (rt_SSL_CTX_use_PrivateKey_file(rt_ctx, key, RT_FILETYPE_PEM) != 1) { rt_openssl_error("cannot use the private key in RUSP_TLS_KEY"); return -1; }
+        if (rt_SSL_CTX_check_private_key(rt_ctx) != 1) { rt_openssl_error("RUSP_TLS_KEY is not the certificate's key"); return -1; }
+        snprintf(rt_err, sizeof rt_err, "%s", path);
+        rusp_tls_read_fn = rt_read;
+        rusp_tls_write_fn = rt_write;
+        rusp_tls_close_fn = rt_drop;
+        rusp_tls_accept_fn = rt_accept;
+        return 0;
+      }
+      /* The last error, or the library loaded. */
+      const char *rusp_tls_error(void) { return rt_err; }
+    C
+
+    ffi_func :rusp_tls_setup, [:str, :str, :str], :long
+    ffi_func :rusp_tls_error, [], :str
+
+    # Called at boot (Rusp.run) when RUSP_TLS_CERT is set: loads OpenSSL
+    # and the certificate, or stops the boot with the reason.
+    #: () -> void
+    def self.setup
+      cert = ENV["RUSP_TLS_CERT"].to_s
+      key = ENV["RUSP_TLS_KEY"].to_s
+      key = cert if key.empty? # (one PEM file holding both)
+      [cert, key].uniq.each do |f|
+        raise BootError, "RUSP_TLS_CERT/RUSP_TLS_KEY: #{f} is not a readable file" unless File.file?(f) && File.readable?(f)
+      end
+      if TLSServer.rusp_tls_setup(ENV["RUSP_TLS_LIB"].to_s, cert, key) != 0
+        raise BootError, "TLS: #{TLSServer.rusp_tls_error}"
+      end
+      $rusp_tls_lib = TLSServer.rusp_tls_error.to_s
+      $rusp_tls_server = true
+      nil
+    end
+  end
+
+  def self.tls_setup
+    TLSServer.setup
+  end
+end

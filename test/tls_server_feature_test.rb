@@ -1,0 +1,230 @@
+# TLS terminated by the server (lib/rusp/server/tls_server.rb): a
+# single-file app built with RUSP_TLS=1 and started with RUSP_TLS_CERT /
+# RUSP_TLS_KEY, against CRuby's OpenSSL as the client:
+#
+# - TLS 1.3 and 1.2 handshakes, ALPN http/1.1, request.ssl? true;
+# - keep-alive, pipelined requests, a 300 KB response (partial writes) and
+#   a 200 KB request body (reads of many records);
+# - two workers (the master loads the certificate before forking);
+# - refusals at boot: a missing certificate file, a key that is not the
+#   certificate's, and RUSP_TLS_CERT on a binary built without TLS.
+#
+#   ruby test/tls_server_feature_test.rb
+require "minitest/autorun"
+require "openssl"
+require "socket"
+require "timeout"
+require "fileutils"
+require "open3"
+
+ROOT = File.expand_path("..", __dir__)
+RUSP = File.join(ROOT, "bin/rusp")
+BASE = (ENV["RUSP_TEST_PORT"] || (7700 + rand(100))).to_i
+WORK = File.join(ROOT, "tmp", "tls-server-test")
+APP_DIR = File.join(ROOT, "tmp", "tls-server-app")
+BIN = File.join(ROOT, "build", "tls_server_app")
+PLAIN_BIN = File.join(ROOT, "build", "tls_server_plain")
+FileUtils.mkdir_p(WORK)
+FileUtils.mkdir_p(APP_DIR)
+
+APP = <<~RUBY
+  require_relative "../../lib/rusp"
+
+  class ApplicationController < Rusp::Controller
+  end
+
+  class PagesController < ApplicationController
+    skip_forgery_protection
+
+    def hello
+      render plain: "hello ssl=\#{request.ssl?} \#{request.protocol}"
+    end
+
+    def big
+      render plain: "x" * 300_000
+    end
+
+    def echo
+      render plain: request.body.bytesize.to_s
+    end
+  end
+
+  Rusp.routes do
+    root "pages#hello"
+    get "/big", to: "pages#big"
+    post "/echo", to: "pages#echo"
+  end
+
+  Rusp.run
+RUBY
+
+def build(env, out)
+  File.write(File.join(APP_DIR, "app.rb"), APP)
+  return if File.exist?(out) && File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/server/tls_server.rb")) &&
+            File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/server/native.rb"))
+  out_s, st = Open3.capture2e(env, RUSP, "build", File.join(APP_DIR, "app.rb"), "-o", out, chdir: ROOT)
+  raise "rusp build failed:\n#{out_s}" unless st.success?
+end
+
+module Certs
+  KEY = OpenSSL::PKey::EC.generate("prime256v1")
+  OTHER_KEY = OpenSSL::PKey::EC.generate("prime256v1")
+
+  def self.cert
+    c = OpenSSL::X509::Certificate.new
+    c.version = 2
+    c.serial = 1
+    c.subject = c.issuer = OpenSSL::X509::Name.parse("/CN=localhost")
+    c.public_key = KEY
+    c.not_before = Time.now - 60
+    c.not_after = Time.now + 86_400
+    ef = OpenSSL::X509::ExtensionFactory.new
+    ef.subject_certificate = ef.issuer_certificate = c
+    c.add_extension(ef.create_extension("subjectAltName", "DNS:localhost,IP:127.0.0.1", false))
+    c.sign(KEY, OpenSSL::Digest.new("SHA256"))
+    c
+  end
+
+  CERT = File.join(WORK, "cert.pem")
+  KEYF = File.join(WORK, "key.pem")
+  OTHER = File.join(WORK, "other.pem")
+  File.write(CERT, cert.to_pem)
+  File.write(KEYF, KEY.to_pem)
+  File.write(OTHER, OTHER_KEY.to_pem)
+end
+
+class TLSServerTest < Minitest::Test
+  @@built = false
+
+  def setup
+    unless @@built
+      build({ "RUSP_TLS" => "1" }, BIN)
+      @@built = true
+    end
+    @pids = []
+  end
+
+  def teardown
+    @pids.each do |pid|
+      Process.kill("TERM", pid) rescue nil
+      Timeout.timeout(15) { Process.wait(pid) } rescue nil
+    end
+  end
+
+  def start(port, env = {}, bin: BIN)
+    log = File.join(WORK, "server-#{port}.log")
+    base = { "PORT" => port.to_s, "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "1",
+             "RUSP_TLS_CERT" => Certs::CERT, "RUSP_TLS_KEY" => Certs::KEYF }
+    pid = Process.spawn(base.merge(env), [bin, bin], out: log, err: log)
+    @pids << pid
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        raise "the server exited:\n#{File.read(log)}" if Process.waitpid(pid, Process::WNOHANG)
+        sleep 0.05
+        retry
+      end
+    end
+    [pid, log]
+  end
+
+  def tls(port, version: nil)
+    ctx = OpenSSL::SSL::SSLContext.new
+    ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    ctx.cert_store = OpenSSL::X509::Store.new.tap { |st| st.add_file(Certs::CERT) }
+    ctx.alpn_protocols = ["h2", "http/1.1"]
+    if version
+      ctx.min_version = version
+      ctx.max_version = version
+    end
+    s = OpenSSL::SSL::SSLSocket.new(TCPSocket.new("127.0.0.1", port), ctx)
+    s.hostname = "localhost"
+    s.sync_close = true
+    s.connect
+    s.post_connection_check("localhost")
+    s
+  end
+
+  # One response: [status, headers, body].
+  def read_response(s)
+    status = s.gets("\r\n").to_s.split(" ")[1].to_i
+    h = {}
+    while (line = s.gets("\r\n")) && line != "\r\n"
+      k, v = line.chomp.split(": ", 2)
+      h[k.downcase] = v
+    end
+    body = s.read(h["content-length"].to_i).to_s
+    [status, h, body]
+  end
+
+  def get(s, path)
+    s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    read_response(s)
+  end
+
+  def test_tls_13_keep_alive_pipelining_and_large_bodies
+    port = BASE
+    start(port)
+    s = tls(port)
+    assert_equal "TLSv1.3", s.ssl_version
+    assert_equal "http/1.1", s.alpn_protocol
+    st, _, body = get(s, "/")
+    assert_equal 200, st
+    assert_equal "hello ssl=true https://", body
+    # pipelined, on the same connection
+    s.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n" * 5)
+    5.times { assert_equal "hello ssl=true https://", read_response(s)[2] }
+    # a response of many records, read slowly (the server meets a full socket)
+    s.write("GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    sleep 0.3
+    st, _, body = read_response(s)
+    assert_equal 200, st
+    assert_equal 300_000, body.bytesize
+    # a request body of many records
+    payload = "y" * 200_000
+    s.write("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: #{payload.bytesize}\r\n\r\n#{payload}")
+    assert_equal "200000", read_response(s)[2]
+    s.close
+  end
+
+  def test_tls_12_and_two_workers
+    port = BASE + 1
+    start(port, "RUSP_WORKERS" => "2")
+    10.times do
+      s = tls(port, version: OpenSSL::SSL::TLS1_2_VERSION)
+      assert_equal "TLSv1.2", s.ssl_version
+      assert_equal "hello ssl=true https://", get(s, "/")[2]
+      s.close
+    end
+    20.times { s = tls(port); assert_equal 200, get(s, "/")[0]; s.close }
+  end
+
+  def test_plain_http_on_a_tls_port_is_refused
+    port = BASE + 2
+    start(port)
+    c = TCPSocket.new("127.0.0.1", port)
+    c.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    got = (Timeout.timeout(5) { c.read(5) } rescue nil)
+    refute_equal "HTTP/", got.to_s[0, 5]
+    c.close
+    s = tls(port) # still serving
+    assert_equal 200, get(s, "/")[0]
+  end
+
+  def test_boot_refusals
+    refuse = lambda do |env, bin, want|
+      log = File.join(WORK, "refused.log")
+      base = { "PORT" => (BASE + 3).to_s, "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "1",
+               "RUSP_TLS_CERT" => Certs::CERT, "RUSP_TLS_KEY" => Certs::KEYF }
+      pid = Process.spawn(base.merge(env), [bin, bin], out: log, err: log)
+      _, st = Timeout.timeout(20) { Process.wait2(pid) }
+      refute st.success?
+      assert_match want, File.read(log)
+    end
+    refuse.call({ "RUSP_TLS_CERT" => File.join(WORK, "nope.pem") }, BIN, /cannot start: .*nope\.pem is not a readable file/)
+    refuse.call({ "RUSP_TLS_KEY" => Certs::OTHER }, BIN, /cannot start: TLS: .*RUSP_TLS_KEY/)
+    build({}, PLAIN_BIN)
+    refuse.call({}, PLAIN_BIN, /cannot start: RUSP_TLS_CERT is set, but this binary was built without TLS/)
+  end
+end
