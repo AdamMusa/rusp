@@ -144,8 +144,10 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_CACHE_REDIS_URL`, `RUSP_CACHE_NAMESPACE` | | Redis for `Rusp.cache` |
 | `RUSP_RATE_LIMIT_REDIS_URL`, `RUSP_RATE_LIMIT_REDIS_TIMEOUT`, `RUSP_RATE_LIMIT_NAMESPACE` | , `0.25` | Redis for rate limits |
 | `RUSP_REDIS_MAX_BULK` | 64 MiB | largest Redis reply accepted |
+| `RUSP_IDEMPOTENCY_TTL` | `86400` | seconds the response of an `Idempotency-Key` request is kept (`Rusp.offline ttl:`) ([offline.md](offline.md#idempotency-keys)) |
+| `RUSP_IDEMPOTENCY_SLOTS`, `RUSP_IDEMPOTENCY_BYTES` | `4096`, `8192` | entries of the key table, shared by every worker, and response bytes kept per entry (a longer response keeps its status and headers) |
 
-[app-services.md](app-services.md), [http-and-files.md](http-and-files.md)
+[app-services.md](app-services.md), [http-and-files.md](http-and-files.md), [offline.md](offline.md)
 
 ## WebSockets
 
@@ -171,6 +173,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
+| `RUSP_OFFLINE` | `1`: compile the offline layer in ([offline.md](offline.md)) without `app/views/pwa` or a `Rusp.offline` call |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |

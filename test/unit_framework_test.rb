@@ -33,6 +33,7 @@ main << "require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/view/markdown").dump}\n" # test/unit/markdown_test.rb (and highlight, test/unit/highlight_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/web_push").dump}\n" # test/unit/web_push_test.rb
+main << "require_relative #{File.join(ROOT, "lib/rusp/offline/offline").dump}\n" # test/unit/offline_test.rb
 # Integrations' unit tests (lib/rusp/integrations/<name>/test/unit/*_test.rb)
 # with the files they test: what UNIT_FILES lists for each (clients only:
 # the unit program has no record layer).
