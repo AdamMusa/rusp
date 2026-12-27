@@ -27,7 +27,6 @@
 module RuspCLI
   $rusp_cli_rack = false
   $rusp_cli_prevent_writes = false # (cli/rusp.rb: while_preventing_writes used)
-  $rusp_cli_etags = false           # (cli/rusp.rb: a controller declares etag { })
 
   # [the chain, outermost first: [class, arguments]], and the notes.
   #: (Array[String]) -> Array[untyped]

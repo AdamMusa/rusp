@@ -162,7 +162,7 @@ module Rusp
           next if skipped.include?(cb.name)
           kind = cb.kind
           if kind == "around"
-            id = klass.rusp_around_id(cb.name); next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller" # (a gem concern's, on the base: the app's controllers only)
+            id = klass.rusp_around_id(cb.name)
             raise BootError, "#{cname}: around_action :#{cb.name} names no method of the controller" if id < 0
             route.around << id
             route.chain_kinds << 2
@@ -170,7 +170,7 @@ module Rusp
             next
           end
           next unless kind == "before" || kind == "after"
-          id = klass.rusp_callback_id(cb.name); next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller"
+          id = klass.rusp_callback_id(cb.name)
           raise BootError, "#{cname}: #{kind}_action :#{cb.name} names no method of the controller" if id < 0
           if kind == "before"
             route.before << id

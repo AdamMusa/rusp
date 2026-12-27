@@ -6,26 +6,24 @@ require_relative "rails"
 module Rusp
   class Controller
     # Renderers a gem registers (ActionController::Renderers.add), by name:
-    # `render name: obj` runs the block on the controller (Controller#render).
+    # `render name: obj` runs the block on the controller (render, below).
     RENDERERS = {} #: Hash[Symbol, Proc]
+
+    alias_method :rusp_render_own, :render
 
     # render name: obj, through the renderer registered under `name`: the
     # block runs on the controller with the object and the other options.
-    # True when one ran.
-    def rusp_custom_render(rest, status, layout, location, content_type)
-      return false if rest.empty? || RENDERERS.empty?
-      rest.each do |k, v|
-        blk = RENDERERS[k]
-        next if blk.nil?
-        opts = rest.reject { |k2, _v| k2 == k }
-        opts[:status] = status unless status == 200
-        opts[:layout] = layout unless layout.nil?
-        opts[:location] = location unless location.nil?
-        opts[:content_type] = content_type unless content_type.nil?
-        instance_exec(v, opts, &blk)
-        return true
+    # Anything else renders as Rusp does (lib/rusp/controller/controller.rb).
+    def render(template = nil, **opts)
+      if template.nil? && !RENDERERS.empty?
+        opts.each do |k, v|
+          blk = RENDERERS[k]
+          next if blk.nil?
+          instance_exec(v, opts.reject { |k2, _v| k2 == k }, &blk)
+          return nil
+        end
       end
-      false
+      rusp_render_own(template, **opts)
     end
 
     # helper_method :current_policy / helper MyGem::Helper: a view renders

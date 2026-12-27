@@ -2237,7 +2237,7 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|compact_blank|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
 
   def self.gen_uses_core_ext?
     (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb")).any? do |f|
@@ -3767,6 +3767,7 @@ module RuspCLI
           params = "" if m[4].to_s.empty? && !params.match?(/\A[a-z_*&]/)
           params = params.sub(/\s*[;#].*\z/, "") if m[4].to_s.empty?
           info.params[name] = params.strip
+          info.etaggers << name if name.start_with?("rusp_etag_") && !info.etaggers.include?(name) # (an `etag { }` block: cli/lowering.rb)
           if st_priv.last || !m[1].to_s.empty?
             info.privates << name unless info.privates.include?(name)
           else
@@ -3794,8 +3795,6 @@ module RuspCLI
             end
           elsif word == "include"
             m[2].to_s.scan(/[A-Z][\w:]*/).each { |inc| info.includes << inc.to_s }
-          elsif word == "rusp_etag" # (an `etag { }` block, as cli/lowering.rb writes it)
-            decl_names(m[2].to_s).each { |n| info.etaggers << n unless info.etaggers.include?(n) }
           end
         end
       end
@@ -3950,11 +3949,11 @@ module RuspCLI
       etags = [""].first(0)
       chain.reverse_each { |c| c.etaggers.each { |n| etags << n unless etags.include?(n) } }
       mods.each { |mi| mi.etaggers.each { |n| etags << n unless etags.include?(n) } }
-      $rusp_cli_etags = true unless etags.empty?
       code << "class #{info.name}\n"
       unless etags.empty?
-        code << "  def rusp_etag_parts\n    out = +\"\"\n"
-        etags.each { |n| code << "    out << Rusp.etag_source(#{n}) << \"|\"\n" }
+        # the `etag { }` blocks' values join what fresh_when and stale? put in the ETag
+        code << "  def rusp_etag_viewer\n    out = +super\n"
+        etags.each { |n| code << "    out << \"|\" << Rusp.etag_source(#{n})\n" }
         code << "    out\n  end\n\n"
       end
       code << dispatch_pair("action", actions, "", "") { |a| a }
@@ -4077,7 +4076,8 @@ module RuspCLI
       end
       if (m = line.match(/\A(\s*)require_relative\s+(["'])([^"']+)\2(.*)\z/m))
         target = File.expand_path(m[3].to_s, dir)
-        main << m[1].to_s << "require_relative " << target.dump << m[4].to_s
+        entry = target == File.join(RUSP_HOME, "lib/rusp") ? gems_rusp_entry(File.dirname(out)) : target # (cli/gems.rb)
+        main << m[1].to_s << "require_relative " << entry.dump << m[4].to_s
         if target == File.join(RUSP_HOME, "lib/rusp") && File.read(path).match?(/\bRails\.(application|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
           # the alias names (docs/migrating.md)
           main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/configuration").dump}\n"
@@ -4138,7 +4138,6 @@ module RuspCLI
     $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
     $rusp_cli_rt_used = [false, false, false]
     $rusp_cli_rack = false
-    $rusp_cli_etags = false
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
     models = gen_model_load_order(models).map { |f| File.join("build", f.sub(/\Aapp\//, "")) }
@@ -4164,17 +4163,22 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
+    entry = gems_rusp_entry(File.join(root, "build")) # (Digest/SecureRandom left to a gem's library)
+    m = m.sub("require_relative #{File.join(lib, "rusp").dump}\n", "require_relative #{entry.dump}\n") unless entry == File.join(lib, "rusp")
     # while_preventing_writes in the app or its gems: the write path's check compiled in
     $rusp_cli_prevent_writes = (Dir.glob("{app,lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("while_preventing_writes") }
-    m = "RUSP_PREVENT_WRITES = true\n" + m if $rusp_cli_prevent_writes && !compile # (the interpreter gets no -D switches)
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
     if gen_uses_core_ext?
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
+    # Array/Hash#compact_blank, only for code that calls it
+    m << "require_relative #{File.join(lib, "rusp/support/compact_blank").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).include?(".compact_blank") }
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "rusp/record/prevent_writes").dump}\n" if uses_db && $rusp_cli_prevent_writes
+    # Model.sanitize_sql_* only for code that calls one
+    m << "require_relative #{File.join(lib, "rusp/record/sanitize").dump}\n" if uses_db && (Dir.glob("{app,lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("sanitize_sql") }
     # cli/frontend.rb: the Vite tag helpers, the Inertia protocol
     m << "require_relative #{File.join(lib, "rusp/view/vite").dump}\n" if vite_used?
     m << "require_relative #{File.join(lib, "rusp/controller/inertia").dump}\n" if inertia_used?
@@ -4307,13 +4311,6 @@ module RuspCLI
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Rusp.cache_share\n" if cache_used?
     m << "Rusp.run\n"
-    unless compile
-      # (the interpreter gets no -D switches: the gems' and the dispatch's as constants first)
-      pre = +""
-      $rusp_cli_gem_defines.each { |d| pre << d.sub("=", " = ") << "\n" }
-      pre << "RUSP_ETAGS = true\n" if $rusp_cli_etags
-      m = pre + m
-    end
     File.write("build/main.rb", m)
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.

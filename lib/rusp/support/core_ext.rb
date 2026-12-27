@@ -84,12 +84,3 @@ class Hash
   def present?; !empty?; end
   def presence; empty? ? nil : self; end
 end
-
-# compact_blank: the elements (values) that are not blank? left.
-class Array
-  def compact_blank; reject { |x| x.respond_to?(:blank?) ? x.blank? : x.nil? }; end
-end
-
-class Hash
-  def compact_blank; reject { |_k, v| v.respond_to?(:blank?) ? v.blank? : v.nil? }; end
-end

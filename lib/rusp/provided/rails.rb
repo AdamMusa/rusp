@@ -236,6 +236,26 @@ module Rails
 
   # Runs the gems' initializers, load hooks and after_initialize blocks
   # (once; the generated program calls it after the gems are loaded).
+  # The controller callbacks a gem's concern declares on the controller
+  # base (through a load hook or an include the build placed) are the
+  # app's: they apply to its controllers (ApplicationController's chain),
+  # whose dispatch the build generated with the gem's methods, not to the
+  # framework's own controllers. Marked before the boot lines, moved after.
+  def self.rusp_callbacks_mark
+    $rusp_rails_cb_mark = Rusp::CALLBACKS.size
+    nil
+  end
+
+  def self.rusp_callbacks_to_app
+    i = $rusp_rails_cb_mark
+    while i < Rusp::CALLBACKS.size
+      cb = Rusp::CALLBACKS[i]
+      cb.owner = "ApplicationController" if cb.owner == "Rusp::Controller"
+      i += 1
+    end
+    nil
+  end
+
   def self.rusp_boot
     return nil if $rusp_rails_booted
     $rusp_rails_booted = true
@@ -253,6 +273,14 @@ module Rails
     hooks[:after_initialize]&.each { |b| b.call(app) }
     AFTER_INITIALIZE.each { |b| b.call(app) }
     nil
+  end
+end
+
+$rusp_rails_cb_mark = 0
+
+module Rusp
+  class Callback
+    attr_writer :owner
   end
 end
 

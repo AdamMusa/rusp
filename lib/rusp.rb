@@ -31,13 +31,13 @@ require_relative "rusp/view/turbo"
 require_relative "rusp/view/live"
 require_relative "rusp/telemetry/telemetry" # telemetry: events, metrics, traces (off unless enabled)
 
-# Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb, Ruby over OS APIs,
-# no Spinel packages); application code reaches them under the names it knows (Digest and SecureRandom
-# stay Spinel's when a gem requires them: -D RUSP_STDLIB_DIGEST / RUSP_STDLIB_SECURERANDOM, cli/gems.rb).
+# Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb,
+# Ruby over OS APIs, no Spinel packages); application code reaches them
+# under the names it knows.
 JSON = Rusp::JSON
 Base64 = Rusp::Base64
-Digest = Rusp::Digest unless defined?(RUSP_STDLIB_DIGEST) && RUSP_STDLIB_DIGEST
-SecureRandom = Rusp::SecureRandom unless defined?(RUSP_STDLIB_SECURERANDOM) && RUSP_STDLIB_SECURERANDOM
+Digest = Rusp::Digest
+SecureRandom = Rusp::SecureRandom
 
 $rusp_stopping = false
 # Set by the event loop for the request it dispatches when it can retry

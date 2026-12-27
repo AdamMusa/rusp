@@ -362,16 +362,19 @@ module RuspCLI
 
   # What the generated program runs to boot the gems: the hooks' placements,
   # Rails.rusp_boot (initializers, load hooks), then the initializers'
-  # own placements.
+  # own placements; the controller callbacks all of these declared on the
+  # controller base are then the app's (rusp_callbacks_to_app, in the
+  # provided package).
   #: () -> String
   def self.lower_boot_lines
-    out = lower_mixin_lines + "Rails.rusp_boot\n"
+    out = "Rails.rusp_callbacks_mark\n" + lower_mixin_lines + "Rails.rusp_boot\n"
     $rusp_cli_hook_mixins.uniq.each do |l|
       next unless l.start_with?("after:")
       x = l.delete_prefix("after:")
       on = x[/\A[\w:]+/].to_s
       out << (on == "ActionController::Base" ? "#{x}\n" : "#{x} if defined?(#{on})\n")
     end
+    out << "Rails.rusp_callbacks_to_app\n"
     out
   end
 
@@ -381,9 +384,11 @@ module RuspCLI
   def self.lower_mixin_lines
     out = +""
     unless $rusp_cli_gem_current.empty?
-      out << "module Rusp\n  def self.rusp_reset_gem_current\n"
+      # each request starts with them empty (Rusp.request_begin runs first)
+      out << "module Rusp\n  class << self\n    alias_method :rusp_request_begin_own, :request_begin\n  end\n\n"
+      out << "  def self.request_begin(get)\n"
       $rusp_cli_gem_current.each { |c| out << "    #{c}.reset\n" }
-      out << "    nil\n  end\nend\n"
+      out << "    rusp_request_begin_own(get)\n  end\nend\n"
     end
     $rusp_cli_hook_mixins.uniq.each do |l|
       next if l.start_with?("after:")
@@ -408,7 +413,7 @@ module RuspCLI
   #   around_action { |c, a| t { a.call } }   around_action :rusp_cb_1a2b3c_3; def rusp_cb_1a2b3c_3; c = self; a = proc { yield }; t { a.call }; end
   #   rescue_from E do |e| ... end           rescue_from E, with: :rusp_rescue_1a2b3c_4; def rusp_rescue_1a2b3c_4(e)
   #   rescue_from E, with: ->(e) { x }        rescue_from E, with: :rusp_rescue_1a2b3c_5; def rusp_rescue_1a2b3c_5(e) = (x)
-  #   etag { current_user&.id }               rusp_etag :rusp_etag_1a2b3c_6; def rusp_etag_1a2b3c_6 = (current_user&.id)
+  #   etag { current_user&.id }               def rusp_etag_1a2b3c_6 = (current_user&.id)
   #
   # if:/unless: take a Symbol or a block without parameters (or with the
   # controller as its one); a declaration this cannot read is left as written.
@@ -527,7 +532,7 @@ module RuspCLI
       elsif (m = code.match(/\A\s*etag\s*(?:\{\s*(.*)\}\s*|do\s*)\z/))
         n += 1
         name = "rusp_etag_#{key}_#{n}"
-        line = m[1].nil? || code.match?(/\bdo\s*\z/) ? "#{ind}rusp_etag :#{name}; def #{name}\n" : "#{ind}rusp_etag :#{name}; def #{name} = (#{m[1].to_s.strip})\n"
+        line = m[1].nil? || code.match?(/\bdo\s*\z/) ? "#{ind}def #{name}\n" : "#{ind}def #{name} = (#{m[1].to_s.strip})\n"
       end
       out << line
     end
