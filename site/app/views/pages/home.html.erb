@@ -9,7 +9,7 @@
         <a class="button button-large" href="<%= guide_path("rails-guides") %>">Know Rails? Read the differences</a>
         <a class="button button-ghost button-large" href="<%= Guides::REPO %>">GitHub</a>
       </div>
-      <p class="hero-install"><code>gem install rusp</code> <span>after installing Spinel</span></p>
+      <p class="hero-install"><code>gem install rusp --pre</code> <span>then <code>rusp check --fix</code></span></p>
     </div>
   </section>
 
@@ -68,15 +68,15 @@
     <div class="section-head section-head-center">
       <p class="eyebrow">Install</p>
       <h2 id="install-title">Get started in 3 steps</h2>
-      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command), a C compiler, and Spinel.</p>
+      <p>Rusp needs macOS or Linux, Ruby (to install the <code>rusp</code> command) and a C compiler; <code>rusp check --fix</code> sets up the rest.</p>
     </div>
     <ol class="steps">
       <li class="step">
-        <h3>Install Spinel at the revision Rusp is verified with</h3>
+        <h3>Install Rusp</h3>
         <%= install_step(0) %>
       </li>
       <li class="step">
-        <h3>Install Rusp</h3>
+        <h3>Set up Spinel and the toolchain</h3>
         <%= install_step(1) %>
       </li>
       <li class="step">

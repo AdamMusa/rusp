@@ -92,13 +92,17 @@ module Rusp
 
   ATTR_SPECS = [AttrSpec.new("", "")]
   ATTR_SPECS.clear
-  ATTR_SPEC_CACHE = {}
+  ATTR_SPEC_CACHE = { "" => { "" => AttrSpec.new("", "") } }
+  ATTR_SPEC_CACHE.clear
   ATTR_ALIASES = { "" => "" }
   ATTR_ALIASES.clear
   # class name -> whether loading its rows needs rusp_after_load
-  LOAD_HOOKS = {}
-  TOKEN_DEFS = []
-  SECURE_TOKENS = []
+  LOAD_HOOKS = { "" => false }
+  LOAD_HOOKS.clear
+  TOKEN_DEFS = [[""]]
+  TOKEN_DEFS.clear
+  SECURE_TOKENS = [[""]]
+  SECURE_TOKENS.clear
   SIGNED_PURPOSE = "rusp signed id"
 
   class Record
@@ -332,6 +336,7 @@ module Rusp
 
     # Does reading a row of this class need rusp_after_load (callbacks,
     # types, serialization, encryption)?
+    #: (untyped) -> bool
     def self.load_hooks?(klass)
       k = klass.name.to_s
       v = LOAD_HOOKS[k]

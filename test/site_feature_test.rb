@@ -124,7 +124,7 @@ class SiteTest < Minitest::Test
      "db/migrate/20261225090000_create_posts.rb"].each { |f| assert_includes body, f }
     assert_includes body, "<span class=\"tok-fn\">gem</span> install rusp" # the install steps, from docs/installation.md, highlighted
     assert_includes body, "<span class=\"tok-kw\">class</span> <span class=\"tok-const\">Post</span>" # the sample, highlighted
-    assert_includes body, File.read(File.join(ROOT, "SPINEL_VERSION")).strip[0, 12] # the pinned Spinel
+    assert_includes body, "rusp check --fix"                    # sets up Spinel at the pinned revision
     assert_includes body, "href=\"/guides\""
     assert_includes body, "href=\"https://github.com/AdamMusa/rusp\""
     assert_match(/<svg class="mark"/, body)                     # the wordmark

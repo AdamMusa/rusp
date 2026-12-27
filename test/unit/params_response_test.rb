@@ -49,6 +49,74 @@ class ParamsTest < Rusp::TestCase
     assert post.key?(:none)
   end
 
+  def json_request(body, target = "/x")
+    request("POST #{target} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+  end
+
+  # The C decoder (ParamsNative) answers single reads; the Ruby table
+  # (to_h) must agree with every one of them.
+  def test_c_decoded_reads_match_the_ruby_table
+    body = "{\"article\":{\"title\":\"T \\u00e9\",\"n\":-0,\"f\":1.50,\"big\":12345678901234567890123,\"ok\":false,\"tags\":[1, \"a\"],\"none\":null},\"article[title]\":\"later\",\"d\":1,\"d\":2} // c"
+    p = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
+    assert p.arena, "a JSON body is decoded in C"
+    a = p.require(:article)
+    assert_equal "later", a[:title], "the last assignment of a key wins, as in the table"
+    assert_equal "0", a[:n]
+    assert_equal "1.5", a[:f]
+    assert_equal "12345678901234567890123", a[:big]
+    assert_equal "false", a[:ok]
+    assert_equal "[1,\"a\"]", a[:tags]
+    assert_nil a[:none]
+    assert a.key?(:none)
+    assert !a.key?(:missing)
+    assert_equal "3", p[:page]
+    assert_equal "q", p[:d], "the query string comes after the body"
+    allowed = a.permit(:title, :n, :none, :missing)
+    assert allowed.permitted?
+    assert_equal ["title", "n", "none"], allowed.to_h.keys
+    assert_nil allowed[:none]
+    # the same, from the Ruby table
+    q = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
+    t = q.to_h
+    assert_equal t["article[title]"], p[:"article[title]"]
+    assert_equal q.require(:article).to_h, a.to_h
+    assert_equal t.size, p.size
+  end
+
+  def test_c_decoded_require_follows_the_ruby_sub_keys
+    body = "{\"p\":{\"t\":1,\"x]\":2},\"p[t]\":3,\"p[]\":4}"
+    p = Rusp::Params.new(json_request(body), nil)
+    sub = p.require(:p)
+    assert_equal "3", sub[:t]
+    assert_equal "2", sub["x]"]
+    assert_equal({ "t" => "3", "x]" => "2" }, sub.to_h)
+    assert_raises(Rusp::ParameterMissing) { p.require(:t) }
+    assert_raises(Rusp::ParameterMissing) { Rusp::Params.new(json_request("{\"p\":\"scalar\"}"), nil).require(:p) }
+  end
+
+  def test_repeated_object_keys_fall_back_to_ruby
+    body = "{\"a\":{\"x\":1},\"a\":{\"y\":2}}"
+    p = Rusp::Params.new(json_request(body), nil)
+    assert_nil p.arena, "C declines: the Ruby Hash keeps only the last object"
+    a = p.require(:a)
+    assert_nil a[:x]
+    assert_equal "2", a[:y]
+  end
+
+  def test_form_and_query_decoded_in_c_with_path_params
+    r = request("POST /x?q=search&id=fromquery&n=%00null HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\npost%5Btitle%5D=Hi&post%5Bn%5D=3")
+    rp = Rusp::Params.table
+    rp["id"] = "7"
+    p = Rusp::Params.new(r, rp)
+    assert p.arena
+    assert_equal "7", p[:id]
+    assert_equal "search", p.fetch(:q)
+    assert_equal "\uFFFDnull", p[:n], "a URL never gives nil"
+    assert_equal "Hi", p.require(:post).permit(:title)[:title]
+    bad = request("GET /x?a=%ff HTTP/1.1\r\n\r\n")
+    assert_raises(Rusp::BadRequest) { Rusp::Params.new(bad, nil)[:a] }
+  end
+
   def test_malformed_json_is_a_bad_request
     r = request("POST /x HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\n{nope")
     assert_raises(Rusp::BadRequest) { Rusp::Params.new(r, nil)[:x] }

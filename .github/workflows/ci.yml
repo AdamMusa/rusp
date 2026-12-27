@@ -1,0 +1,86 @@
+# On every push and pull request: the rules checked on the source, then,
+# on macOS and Linux, the framework's unit tests and a fast subset of the
+# feature suites with Spinel at the pin (built once per pin and cached).
+# The full suites are test/run_all.sh; the release path is release.yml.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: framework rules and docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: The rules checked on the source
+        run: |
+          gem install --no-document minitest
+          for t in test/framework_rules_feature_test.rb test/docs_feature_test.rb; do
+            [ -f "$t" ] || continue
+            echo "== $t"
+            ruby "$t"
+          done
+
+  test:
+    name: unit and fast feature tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
+      - name: The pinned Spinel, cached by pin
+        id: spinel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spinel
+          key: spinel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('SPINEL_VERSION') }}
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION: revision, then repository)"
+        if: steps.spinel-cache.outputs.cache-hit != 'true'
+        run: |
+          rev="$(sed -n 1p SPINEL_VERSION)"
+          repo="$(sed -n 2p SPINEL_VERSION)"
+          git clone "$repo" "$RUNNER_TEMP/spinel"
+          cd "$RUNNER_TEMP/spinel"
+          git -c advice.detachedHead=false checkout "$rev"
+          jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
+          unset SPINEL
+          make deps
+          make -j"$jobs"
+          make fluxpinel
+      - name: The rusp command
+        run: |
+          gem install --no-document minitest
+          SPINEL="$RUNNER_TEMP/spinel/spinel" cli/build.sh
+      - name: Unit tests and the fast feature tests
+        env:
+          RUSP_TEST_PORT: "8500"
+        run: |
+          export SPINEL="$RUNNER_TEMP/spinel/spinel"
+          ruby test/framework_rules_feature_test.rb
+          ruby test/unit_framework_test.rb
+          ruby test/spinel_fork_feature_test.rb
+          ruby test/spinel_lock_feature_test.rb -n '/test_a_|test_b_|test_e_/'

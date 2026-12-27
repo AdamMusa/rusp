@@ -21,6 +21,12 @@ class BenchChannel < Rusp::Channel
     Rusp.broadcast(identifier, data)
   end
 
+  # (`rusp build` generates this for a channel class whose code writes no
+  # instance variable.)
+  def rusp_stateless?
+    true
+  end
+
   def rusp_perform_action(action, data)
     case action
     when "echo" then echo(data)

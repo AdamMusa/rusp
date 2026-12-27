@@ -31,6 +31,11 @@ module Rusp
 
   # subdomain: / host: / domain: with a String (equal) or a Regexp (matches).
   class HostConstraint < RouteConstraint
+    # @rbs @kind: String
+    # @rbs @text: String
+    # @rbs @re: Regexp?
+
+    #: (String, String, Regexp?) -> void
     def initialize(kind, text, re)
       @kind = kind
       @text = text
@@ -49,8 +54,10 @@ module Rusp
       v == @text
     end
 
+    #: () -> String
     def describe
-      "#{@kind}: #{@re ? @re.inspect : @text.inspect}"
+      re = @re
+      "#{@kind}: #{re ? re.inspect : @text.inspect}"
     end
   end
 

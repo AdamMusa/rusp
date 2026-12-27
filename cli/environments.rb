@@ -492,10 +492,14 @@ module RuspCLI
 
   #: (String) -> void
   def self.write_bin_scripts(name)
+    # (the launcher that ran this command when there is one: the gem's rusp)
+    creator = ENV["RUSP_LAUNCHER"].to_s.empty? ? RUSP_CLI : ENV["RUSP_LAUNCHER"].to_s
     write("bin/rusp", "#!/bin/sh\n# The rusp command for this app: RUSP if set, else the one that created\n# the app, else rusp on PATH.\n" \
-                      "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{RUSP_CLI.dump} ] && exec #{RUSP_CLI.dump} \"$@\"\nexec rusp \"$@\"\n")
+                      "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{creator.dump} ] && exec #{creator.dump} \"$@\"\nexec rusp \"$@\"\n")
     write("bin/dev", "#!/bin/sh\n# The app in development: rebuilds and reloads on every change.\nexec \"$(dirname \"$0\")/rusp\" server \"$@\"\n")
-    write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\nset -e\ncd \"$(dirname \"$0\")/..\"\nbin/rusp doctor\nbin/rusp db:migrate\necho \"Ready: bin/dev\"\n")
+    write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\n" \
+                       "# Then: bin/rusp check (does the app build? every problem at once; also in CI),\n" \
+                       "#       bin/dev (the server), bin/rusp test.\nset -e\ncd \"$(dirname \"$0\")/..\"\nbin/rusp doctor\nbin/rusp db:migrate\necho \"Ready: bin/dev\"\n")
     BIN_SCRIPTS.each { |s| File.chmod(0o755, "bin/#{s}") }
   end
 
@@ -602,7 +606,8 @@ module RuspCLI
     write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
     # the database adapter gem (rusp new --database=postgresql|mysql; SQLite by default)
     family = gems_new_database_family
-    write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n")
+    write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n" \
+                     "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." + NEW_APP_DEV_GROUP)
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
@@ -620,10 +625,12 @@ module RuspCLI
     write_deploy_files(name)
   end
 
-  # .github/workflows/ci.yml: the gem check and the tests on every push.
+  # .github/workflows/ci.yml: the toolchain, the build check (gems
+  # included) and the tests, on every push.
   CI_WORKFLOW = <<~YAML
-    # Runs on every push and pull request. The runner needs Spinel and Rusp:
-    # bin/rusp uses the rusp command RUSP names, else rusp on PATH.
+    # Runs on every push and pull request: Rusp and the Spinel of rusp.lock
+    # (rusp check --fix: downloaded and verified, kept in the cache), the
+    # build check (rusp check: gems, config, code), then the tests.
     name: CI
     on:
       push:
@@ -633,9 +640,16 @@ module RuspCLI
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v4
-          - name: Gems (only gems Spinel compiles into the binary)
-            run: "[ ! -f Gemfile ] || bin/rusp gems:check"
+          - uses: ruby/setup-ruby@v1
+            with:
+              ruby-version: "3.4"
+          - uses: actions/cache@v4
+            with:
+              path: ~/.cache/rusp
+              key: rusp-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rusp.lock') }}
+          - name: Rusp, its toolchain, and the build check
+            run: gem install rusp -v #{RUSP_VERSION} && rusp check --fix
           - name: Tests
-            run: bin/rusp test
+            run: rusp test
   YAML
 end

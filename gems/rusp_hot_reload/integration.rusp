@@ -1,0 +1,6 @@
+# rusp_hot_reload: a development tool, used by the rusp command (cli/), not compiled into
+# the app: no `use` or `file` lines. `gem "rusp_hot_reload"` in the Gemfile's development
+# group turns it on (cli/gems.rb gems_dev_tool).
+name hot_reload
+summary rusp server's reload on save, on Spinel's interpreter (Fluxpinel)
+database no

@@ -7,7 +7,9 @@ A Rusp app has the conventional layout: `app/models`, `app/controllers`,
 that layout, a Rails app for one, moves over with one command, `rusp
 convert` (next section); the sections after it are what the command does
 and what is left for a human: the files Rusp does not use, the shapes
-that work as they are written, and the few things to edit.
+that work as they are written, and the few things to edit. Then `rusp
+check` lists everything that still stops the build at once (gems, config
+files, code Spinel refuses).
 
 ## `rusp convert`
 
@@ -138,7 +140,9 @@ new` writes); the app has no other command-line entry point.
 | `bin/rake NAME`, `bin/rails NAME` (a task of `lib/tasks`) | `rusp NAME` or `rusp task NAME`; `rusp tasks` lists them |
 | | `rusp build`: the whole app as one binary to deploy |
 | | `rusp gems:check`: which gems Spinel compiles into the binary |
-| | `rusp doctor`: checks the toolchain and the app |
+| | `rusp check` (`rusp doctor`): the toolchain, and does the app build? `--fix` sets the toolchain up |
+| | `rusp upgrade [VERSION]`: the app to another Rusp version, with its Spinel |
+| | `rusp spinel:install`, `rusp spinel:update [REV]`: the Spinel of `rusp.lock` |
 
 ## Files Rusp does not use
 
@@ -331,6 +335,25 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
 * **Job arguments.** A job's `perform` receives one Hash with String keys
   (the arguments went through JSON): `perform_later("id" => 1)`, then
   `args["id"]`.
+
+## The Spinel lock
+
+The first `rusp build` of a moved app writes `rusp.lock`, which pins the
+Spinel revision the app is built with (and, when there is no
+Gemfile.lock, the gem versions resolved). Commit it with the app. From
+then on every build checks the active Spinel against it and stops on a
+mismatch, so a Spinel upgrade on the machine never changes the app by
+surprise. To move the app to a newer Spinel deliberately:
+
+```sh
+rusp spinel:update          # to the revision this Rusp is verified with
+git add rusp.lock && git commit -m "Spinel <rev>"
+```
+
+On another machine (a colleague, CI, the build server), `rusp check
+--fix` builds the locked revision once into `~/.cache/rusp/spinel/`, and
+the app's builds use it from then on. See
+[Pinning Spinel](tooling.md#pinning-spinel).
 
 ## Generators
 

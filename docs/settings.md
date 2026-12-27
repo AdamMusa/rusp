@@ -167,7 +167,8 @@ Read by `rusp build`, not by the app:
 
 | Variable | |
 |---|---|
-| `SPINEL` | the Spinel compiler to use |
+| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel`, and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
+| `RUSP_SPINEL_UNLOCKED` | `1`: build with a Spinel that is not the one `rusp.lock` pins (a warning; the lock is unchanged) |
 | `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp server`, `rusp test`, `rusp runner` |
 | `RUSP_BUILD_JOBS` | `1` | `rusp build` (a release build) compiles the C as one unit: the smallest binary (hello 50 KB, page and CRUD 233 KB smaller than split), 1.1-3x the compile time; `N`: in N parts in parallel, `0`: split when the C is 4 MB or more. `rusp server`, development and test builds always compile in parallel, so the edit-reload loop is not slowed |
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
@@ -176,11 +177,23 @@ Read by `rusp build`, not by the app:
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
-| `RUSP_CACHE_DIR` | the per-user build cache of the `rusp` gem ([tooling.md](tooling.md)) |
+| `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter for `rusp console` and `rusp server` |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
+
+## Installing and upgrading
+
+Read by `rusp check --fix`, `rusp upgrade`, `rusp spinel:install` and the
+gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
+
+| Variable | Default | |
+|---|---|---|
+| `RUSP_TOOLCHAIN_URL` | the GitHub release of the version | where the assets are downloaded from instead (an https mirror, or `file:///dir`); `{version}` in it is the version; the checksums still come from the gem |
+| `RUSP_SPINEL_REPO` | the pinned repository (`SPINEL_VERSION`, `rusp.lock`) | where Spinel is cloned from when it is built from source (a mirror, a local checkout); the pin still names the repository recorded |
+| `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
+| `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
 
 ## Editor support
 
@@ -197,7 +210,11 @@ Read by `rusp lsp`, the language server ([tooling.md](tooling.md#editor-support)
 Variables Rusp passes between its own processes; do not set them:
 `RUSP_LISTEN_FD` and `RUSP_EXTRA_LISTEN_FDS` (listening sockets inherited
 across a reload), `RUSP_OLD_PIDS` (the workers a reload replaces),
-`RUSP_JOBS_RUNNER` (marks the job runner), `RUSP_CONSOLE_ARGV`
+`RUSP_JOBS_RUNNER` (marks the job runner), `RUSP_HOME`,
+`RUSP_DEFAULT_SPINEL`, `RUSP_RUNTIME_CACHE`, `RUSP_CLI`, `RUSP_LAUNCHER` and
+`RUSP_GEM_PATH` (what the gem's launcher tells the `rusp` command: the
+framework, the Spinel to use, the cache, its own path, the launcher's and
+RubyGems' paths), `RUSP_CONSOLE_ARGV`
 (`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
 `RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.

@@ -1507,6 +1507,7 @@ module Rusp
       n = run_boot_tasks
     end
     Record.ensure_search_indexes! if migrate
+    after_boot_database
     n
   end
 

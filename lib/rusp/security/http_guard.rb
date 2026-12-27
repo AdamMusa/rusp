@@ -93,7 +93,7 @@ module Rusp
          before the head's end has arrived.
          Answers the offset of the ending CRLF CRLF, or -1 more bytes are
          needed, -2 malformed (400), -3 more than max_fields lines (431). */
-      static long rusp_hp_info = -1;
+      static _Thread_local long rusp_hp_info = -1; /* per event loop: RUSP_THREADS */
       long rusp_head_parse(const char *s, long off, long len, long max_fields) {
         const unsigned char *b = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + len;
