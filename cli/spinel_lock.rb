@@ -270,7 +270,7 @@ module RuspCLI
     pin = want.empty? ? pinned_spinel : want
     bin = spinel_bin
     return if !pin.empty? && bin == spinel_cached(pin)
-    say "      spinel  #{bin} (overrides #{want.empty? ? "the pinned" : "rusp.lock's"} #{pin[0, 10]})"
+    status("spinel", "#{bin} (overrides #{want.empty? ? "the pinned" : "rusp.lock's"} #{pin[0, 10]})")
   end
   $rusp_cli_spinel_noted = false
 
