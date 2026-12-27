@@ -313,15 +313,29 @@ class GemsTest < Minitest::Test
       end
 
       puts Zeity.hello if ARGV[0] == "routes"
-      puts PagesController.new.hooky_greeting if ARGV[0] == "routes"
       Rusp.run
     RUBY
     out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
     assert st.success?, out
+    # the concern's before_action reaches the controller's generated dispatch
+    assert_match "when \"hooky_mark\" then", File.read(File.join(dir, "build/app.dispatch.rb"))
     out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
     assert st.success?, out
     assert_match "square of 3: 9 api", out
-    assert_match "hooked into PagesController", out
+    port = (ENV["RUSP_TEST_PORT"] || "12600").to_i + 11
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "build/app"), chdir: dir, out: File::NULL, err: File::NULL)
+    begin
+      body = nil
+      40.times do
+        body = (Net::HTTP.get(URI("http://127.0.0.1:#{port}/")) rescue nil)
+        break if body
+        sleep 0.25
+      end
+      assert_equal "hooked into PagesController, marked by its before_action", body
+    ensure
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    end
   end
 
   # Lines the source scan read as mixins or run-time loading that are not:
