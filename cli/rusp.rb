@@ -6781,7 +6781,7 @@ module RuspCLI
       return destroy_admin(argv[2].to_s) if argv[1].to_s == "admin"
       destroy(argv[1].to_s, argv[2].to_s, argv[3..].to_a)
     when "build"
-      $rusp_build_verbose = argv.include?("--verbose") || argv.include?("-v") # Spinel's own output too (cli/ui.rb)
+      $rusp_build_verbose = $rusp_cli_verbose || argv.include?("-v") # Spinel's own output too (cli/ui.rb; take_cli_flags took --verbose)
       argv = argv.reject { |a| a == "--verbose" || a == "-v" }
       return gems_build_report(argv) if argv.include?("--report") # size per gem (cli/gems.rb)
       if argv[1].to_s.end_with?(".rb")

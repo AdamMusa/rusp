@@ -240,7 +240,7 @@ class GemsTest < Minitest::Test
     assert st.success?, out
     assert_match "fixed  Gemfile: added gem \"rusp_pg\" (the postgresql adapter)", out
     assert_equal "gem \"rusp_pg\"\ngem \"rusp_sqlite\"\n", File.read(File.join(dir, "Gemfile"))
-    assert_match(/ok\s+rusp_pg [\d.]+: the integration `pg` \(gems\/rusp_pg\)/, out)
+    assert_match(/ok\s+rusp_pg \d[\w.]*: the integration `pg` \(gems\/rusp_pg\)/, out) # (a prerelease too: 0.1.0.alpha2)
     # a driver gem's line: refused, and --fix puts the adapter gem in its place
     File.write(File.join(dir, "Gemfile"), "gem \"pg\", \"~> 1.5\" # the database\ngem \"sqlite3\"\n")
     out, st = rusp(dir, "gems:check", "--fast")
@@ -303,7 +303,7 @@ class GemsTest < Minitest::Test
     assert_match "gem \"rusp_sqlite\"", File.read(File.join(lite, "Gemfile"))
     refute File.exist?(File.join(lite, "config/database.yml")), "SQLite needs no database.yml"
     out, = rusp(lite, "gems:check", "--fast")
-    assert_match(/ok\s+rusp_sqlite [\d.]+: the integration `sqlite`/, out)
+    assert_match(/ok\s+rusp_sqlite \d[\w.]*: the integration `sqlite`/, out)
   end
 
   def test_build_stops_on_a_refused_gem_before_compiling
