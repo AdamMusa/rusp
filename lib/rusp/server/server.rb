@@ -983,9 +983,10 @@ module Rusp
         return
       end
       # An upgrade the C side answers whole (ws_fast): the first bytes of a
-      # connection with nothing else going on.
+      # connection with nothing else going on (and not shared with other
+      # workers: its slot is freed on the general way's terms).
       if RUSP_WEBSOCKETS && @ws_fast && c.inbuf.empty? && c.out_off == 0 && c.out.empty? && c.kind == Connection::KIND_HTTP &&
-         !c.closing && !c.paused && !c.parked && !c.write_wait && !$rusp_telemetry
+         !c.closing && !c.paused && !c.parked && !c.write_wait && !$rusp_telemetry && c.sh_slot < 0
         return if ws_fast(c, r, now)
       end
       # A connection waiting to write is timed from its last write
