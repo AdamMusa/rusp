@@ -193,6 +193,35 @@ class HttpParserTest < Rusp::TestCase
     assert_equal 501, pr.status
   end
 
+  # Chunk lines, trailers and Transfer-Encoding read the same way by any
+  # proxy in front, or refused (request smuggling).
+  def test_lenient_chunk_framing_is_refused
+    te = "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    [
+      "5;a\nb\r\nhello\r\n0\r\n\r\n",          # bare LF in an extension
+      "5;\x01\r\nhello\r\n0\r\n\r\n",          # control byte in an extension
+      " 5\r\nhello\r\n0\r\n\r\n",              # leading whitespace
+      "5 x\r\nhello\r\n0\r\n\r\n",             # junk after the size
+      "5 \n\r\nhello\r\n0\r\n\r\n",            # BWS then a bare LF
+      "0\r\nX: y\n\nGET /p HTTP/1.1\r\n\r\n",  # bare LF in the trailer
+      "0\r\nX: y\rZ\r\n\r\n",                  # bare CR in the trailer
+      "0\r\n folded\r\n\r\n",                  # obs-fold in the trailer
+      "0\r\nno colon\r\n\r\n"                  # not a field line
+    ].each do |body|
+      pr = parser
+      assert_nil pr.parse(req(te + body), 0), body.inspect
+      assert_equal 400, pr.status, body.inspect
+    end
+    r = parser.parse(req(te + "5 ;a=b\r\nhello\r\n0\t\r\nX-T: v\r\n\r\n"), 0)
+    assert_equal "hello", r.body
+    pr = parser
+    assert_nil pr.parse(req("POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), 0)
+    assert_equal 400, pr.status
+    pr = parser
+    assert_nil pr.parse(req("POST /c HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), 0)
+    assert_equal 400, pr.status
+  end
+
   def test_versions
     pr = parser
     r = pr.parse(req("GET / HTTP/1.0\r\n\r\n"), 0)

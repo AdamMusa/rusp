@@ -264,17 +264,15 @@ module Rusp
         memcpy(key, pw, (size_t)keylen);
         if (keylen < 72) key[keylen++] = 0;
 
-        static rusp_bf_ctx init_done; static int have_init = 0;
+        /* (copied from the constant tables on every call: a lazily filled
+           static, flagged before its stores were visible to another event
+           loop thread, could start a hash from zeroed boxes) */
         rusp_bf_ctx c;
-        if (!have_init) {
-          memcpy(init_done.P, rusp_bf_P, sizeof rusp_bf_P);
-          memcpy(init_done.S[0], rusp_bf_S0, sizeof rusp_bf_S0);
-          memcpy(init_done.S[1], rusp_bf_S1, sizeof rusp_bf_S1);
-          memcpy(init_done.S[2], rusp_bf_S2, sizeof rusp_bf_S2);
-          memcpy(init_done.S[3], rusp_bf_S3, sizeof rusp_bf_S3);
-          have_init = 1;
-        }
-        c = init_done;
+        memcpy(c.P, rusp_bf_P, sizeof rusp_bf_P);
+        memcpy(c.S[0], rusp_bf_S0, sizeof rusp_bf_S0);
+        memcpy(c.S[1], rusp_bf_S1, sizeof rusp_bf_S1);
+        memcpy(c.S[2], rusp_bf_S2, sizeof rusp_bf_S2);
+        memcpy(c.S[3], rusp_bf_S3, sizeof rusp_bf_S3);
         rusp_bf_expand(&c, salt, 16, key, keylen);
         uint64_t rounds = (uint64_t)1 << cost;
         for (uint64_t i = 0; i < rounds; i++) {

@@ -14,12 +14,13 @@ module Rusp
       #include <stdlib.h>
       #include <string.h>
       #include <stdint.h>
+      #include <pthread.h>
 
       /* ---- CRC-32 (IEEE, reflected), slicing by 8 ---- */
       static uint32_t rusp_crc_t[8][256];
       static int rusp_crc_ready = 0;
-      static void rusp_crc_init(void) {
-        if (rusp_crc_ready) return;
+      /* (tables built once per process, pthread_once: threaded event loops) */
+      static void rusp_crc_init_once(void) {
         for (uint32_t i = 0; i < 256; i++) {
           uint32_t c = i;
           for (int k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
@@ -30,6 +31,8 @@ module Rusp
             rusp_crc_t[t][i] = (rusp_crc_t[t - 1][i] >> 8) ^ rusp_crc_t[0][rusp_crc_t[t - 1][i] & 0xff];
         rusp_crc_ready = 1;
       }
+      static pthread_once_t rusp_crc_once = PTHREAD_ONCE_INIT;
+      static void rusp_crc_init(void) { pthread_once(&rusp_crc_once, rusp_crc_init_once); }
       static uint32_t rusp_crc_update(uint32_t crc, const unsigned char *p, size_t n) {
         rusp_crc_init();
         uint32_t c = ~crc;
@@ -71,8 +74,7 @@ module Rusp
         for (int b = 1; b < 16; b++) { c = (c + count[b - 1]) << 1; next[b] = c; }
         for (int i = 0; i < n; i++) code[i] = len[i] ? rusp_rev(next[len[i]]++, len[i]) : 0;
       }
-      static void rusp_defl_init(void) {
-        if (rusp_defl_ready) return;
+      static void rusp_defl_init_once(void) {
         for (int s = 0; s < 29; s++) {
           int hi = s == 28 ? 258 : rusp_len_base[s + 1] - 1;
           if (s == 27) hi = 257;
@@ -92,6 +94,8 @@ module Rusp
         rusp_codes(rusp_fix_d, 30, rusp_fix_d_code);
         rusp_defl_ready = 1;
       }
+      static pthread_once_t rusp_defl_once = PTHREAD_ONCE_INIT;
+      static void rusp_defl_init(void) { pthread_once(&rusp_defl_once, rusp_defl_init_once); }
       static int rusp_dsym(int d) { return d <= 256 ? rusp_dist_sym[d - 1] : rusp_dist_sym[256 + ((d - 1) >> 7)]; }
 
       /* Huffman code lengths for freq[0..n), none longer than maxbits
@@ -454,7 +458,7 @@ module Rusp
         for (int k = 0; k < 32; k++) t[k] = rusp_gf2_times(a, b[k]);
         memcpy(out, t, sizeof t);
       }
-      static char rusp_crc_op_buf[128];
+      static _Thread_local char rusp_crc_op_buf[128]; /* per thread: returned until Spinel copies it */
       const char *rusp_crc_op_add(const char *op, long oplen, long nbytes) {
         uint32_t m[32], acc[32], p[32], two[32], four[32];
         memset(acc, 0, sizeof acc);

@@ -54,6 +54,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_MAX_BODY_BYTES` | 8 MiB | request body (413 beyond) |
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |
 | `RUSP_HEADER_TIMEOUT_MS`, `RUSP_HEADER_TOTAL_MS` | `10000`, `30000` | time to send a request's headers (per read, in all) |
+| `RUSP_BODY_MIN_RATE` | `1024` | once `RUSP_HEADER_TOTAL_MS` has passed, the average rate (bytes per second since the request began) below which an unfinished request body is cut off; `0` turns it off |
 | `RUSP_KEEPALIVE_TIMEOUT_MS` | `15000` | idle keep-alive connections are closed after this |
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |
@@ -88,14 +89,14 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_HOSTS` | any | allowed Host headers (`example.com,.example.com`) |
-| `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies |
+| `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies; WebSocket origins must be `https://` |
 | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | | secure session cookie; sliding expiry in seconds |
 | `RUSP_SECURITY_HEADERS` | on | `0`: no default security headers |
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
 | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | , `1` | use `X-Forwarded-For`/`-Proto` from a proxy you control |
 | `RUSP_TLD_LENGTH` | `1` | labels in the top-level domain, for `request.subdomain` |
 | `RUSP_BCRYPT_COST` | `12` | bcrypt cost of new password digests |
-| `RUSP_CABLE_ORIGINS` | the app's own host | other WebSocket origins allowed (`*`: any) |
+| `RUSP_CABLE_ORIGINS` | the app's own scheme and host | other WebSocket origins allowed (`*`: any); the scheme is https with `RUSP_FORCE_SSL=1` or an `X-Forwarded-Proto: https` |
 | `RUSP_CABLE_MAX_SUBSCRIPTIONS` | `100` | subscriptions per WebSocket connection |
 | `RUSP_HTTP_PUBLIC_ONLY`, `RUSP_HTTP_MAX_BODY` | , 64 MiB | outbound `Rusp::HTTP`: refuse private addresses; largest response body |
 | `RUSP_WEBHOOK_ALLOW_PRIVATE` | | `1`: outgoing webhooks may target private addresses |

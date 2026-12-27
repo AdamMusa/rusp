@@ -116,11 +116,16 @@ class CliTest < Minitest::Test
 
   def test_e_credentials_and_runner
     editor = File.join(WORK, "editor.sh")
-    File.write(editor, "#!/bin/sh\nprintf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
+    mode = File.join(WORK, "editor-mode")
+    File.write(editor, "#!/bin/sh\nruby -e 'print File.stat(ARGV[0]).mode & 0777' \"$1\" > #{mode}\n" \
+                       "printf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
     File.chmod(0o755, editor)
     out, st = rusp("credentials:edit", env: { "EDITOR" => editor })
     assert st.success?, out
     assert File.exist?(File.join(APP, "config/master.key"))
+    # created private (O_EXCL, mode 600), not written then chmod'ed
+    assert_equal 0o600, File.stat(File.join(APP, "config/master.key")).mode & 0o777
+    assert_equal "384", File.read(mode), "the decrypted copy the editor opens is private" # 0o600
     refute_match "sk_123", File.read(File.join(APP, "config/credentials.yml.enc"))
     out, = rusp("credentials:show")
     assert_match "api_key: sk_123", out

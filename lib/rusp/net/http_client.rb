@@ -421,9 +421,35 @@ module Rusp
       #include <stdint.h>
 
       static int rusp_v4_private(uint32_t a) {
-        uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16);
+        uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16), b2 = (uint8_t)(a >> 8);
         return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 172 && (b1 & 0xf0) == 16) ||
-               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xc0) == 64) || b0 >= 224;
+               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xc0) == 64) || b0 >= 224 ||
+               (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) ||   /* IETF protocol assignments, TEST-NET-1 */
+               (b0 == 198 && (b1 & 0xfe) == 18) ||                 /* benchmarking 198.18.0.0/15 */
+               (b0 == 198 && b1 == 51 && b2 == 100) || (b0 == 203 && b1 == 0 && b2 == 113); /* TEST-NET-2, -3 */
+      }
+      static uint32_t rusp_v4_at(const uint8_t *b) {
+        return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+      }
+
+      /* 1 when the IPv6 address b[16] is public. Forms that carry an IPv4
+         address are judged by it: a NAT64 or 6to4 gateway, or a stack that
+         routes ::a.b.c.d, delivers to that address (64:ff9b::10.0.0.1 is
+         10.0.0.1 behind DNS64). */
+      static int rusp_v6_public(const uint8_t *b) {
+        static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        static const uint8_t nat64[12] = {0,0x64,0xff,0x9b,0,0,0,0,0,0,0,0};
+        static const uint8_t zero[12] = {0};
+        if (memcmp(b, mapped, 12) == 0 || memcmp(b, nat64, 12) == 0 || memcmp(b, zero, 12) == 0)
+          return !rusp_v4_private(rusp_v4_at(b + 12));   /* ::ffff:a.b.c.d, 64:ff9b::/96, ::a.b.c.d (:: and ::1 too) */
+        if (b[0] == 0x20 && b[1] == 0x02) return !rusp_v4_private(rusp_v4_at(b + 2)); /* 2002::/16 6to4 */
+        if (b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1) return 0; /* 64:ff9b:1::/48 local NAT64 */
+        if (b[0] == 0x20 && b[1] == 0x01 && ((b[2] == 0 && b[3] == 0) || (b[2] == 0x0d && b[3] == 0xb8))) return 0; /* Teredo, documentation */
+        if (b[0] == 0x01 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0) return 0; /* 100::/64 discard */
+        if ((b[0] & 0xfe) == 0xfc) return 0;        /* fc00::/7 unique local */
+        if (b[0] == 0xfe && (b[1] & 0x80) == 0x80) return 0; /* fe80::/10 link local, fec0::/10 site local */
+        if (b[0] == 0xff) return 0;                 /* multicast */
+        return 1;
       }
 
       /* 1 when fd's peer is a public address, 0 otherwise (or unknown). */
@@ -435,23 +461,19 @@ module Rusp
           struct sockaddr_in *a = (struct sockaddr_in *)&ss;
           return !rusp_v4_private(ntohl(a->sin_addr.s_addr));
         }
-        if (ss.ss_family == AF_INET6) {
-          const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
-          static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-          if (memcmp(b, mapped, 12) == 0)
-            return !rusp_v4_private(((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | b[15]);
-          int zero = 1;
-          for (int i = 0; i < 15; i++) if (b[i]) zero = 0;
-          if (zero) return 0;                         /* :: and ::1 */
-          if ((b[0] & 0xfe) == 0xfc) return 0;        /* fc00::/7 unique local */
-          if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 0; /* fe80::/10 link local */
-          if (b[0] == 0xff) return 0;                 /* multicast */
-          return 1;
-        }
+        if (ss.ss_family == AF_INET6) return rusp_v6_public(((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr);
+        return 0;
+      }
+
+      /* The same judgment of a raw address, 4 or 16 bytes (tests). */
+      long rusp_ip_public(const char *a, long n) {
+        if (n == 4) return !rusp_v4_private(rusp_v4_at((const uint8_t *)a));
+        if (n == 16) return rusp_v6_public((const uint8_t *)a);
         return 0;
       }
     C
 
     ffi_func :rusp_peer_public, [:long], :long
+    ffi_func :rusp_ip_public, [:str, :long], :long
   end
 end

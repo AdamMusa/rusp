@@ -68,7 +68,7 @@ module Rusp
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms, :ws_idle_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
-                  :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
+                  :shutdown_grace_ms, :header_total_ms, :body_min_rate, :recycle_mb, :recycle_idle_s,
                   :min_workers, :worker_idle_s, :worker0_idle_s
 
     def initialize
@@ -86,6 +86,10 @@ module Rusp
       # however slowly it trickles in (slowloris resets the idle timer
       # with a byte every few seconds).
       @header_total_ms = env_i("RUSP_HEADER_TOTAL_MS", 30_000)
+      # After that, the body must keep up this average rate (bytes per
+      # second since the request began): a body trickled a byte every few
+      # seconds held its connection forever.
+      @body_min_rate = env_i("RUSP_BODY_MIN_RATE", 1024)
       @write_timeout_ms = env_i("RUSP_WRITE_TIMEOUT_MS", 30_000)
       # A WebSocket that sends nothing for half this long gets a protocol
       # ping (clients answer with a pong, which counts as traffic); one
@@ -481,12 +485,26 @@ module Rusp
       @cc_by_fd = [CableConnection.new]
       @cc_by_fd[0] = nil
       # A socket whose connection holds nothing of its own has no object:
-      # only its kept request head (interned: most sockets share one), and
-      # one connection object of the loop is pointed at it when its
-      # channels run (ws_conn).
-      @head_by_fd = [""]
-      @head_by_fd[0] = nil
+      # the C side keeps its request head (interned: most sockets share
+      # one), and one connection object of the loop is pointed at it when
+      # its channels run (ws_conn).
       @cc_shared = nil
+      # The view of a message's data an action gets (cable_run): one per
+      # loop, pointed at each message in turn.
+      @cd_view = CableData.new
+      # Upgrades answered on the C side (ws_fast): an app with no `connect`
+      # of its own has nothing to run at a handshake.
+      @ws_fast = false
+      if RUSP_WEBSOCKETS && !Native::INTERPRETED && app.cable_enabled && !Rusp.cable_connects?
+        app.cable_paths.each { |cp| WsNative.rusp_ws_cable_path(@ws, cp, cp.bytesize) }
+        WsNative.rusp_ws_hs_flags(@ws, ($rusp_cable_origins.include?("*") ? 1 : 0) | (ENV["RUSP_FORCE_SSL"] == "1" ? 2 : 0))
+        @ws_fast = true
+      end
+      # The last stream looked up by name, and its id (cable_sid): a
+      # channel's `stream_from identifier` names the same frozen String each
+      # time.
+      @sid_name = ""
+      @sid_last = 0
       @corked = ConnList.new # connections with output this pass (flushed once each)
       @corked_spare = ConnList.new
       @nobufs = ConnList.new # sockets whose last write met ENOBUFS (write_blocked)
@@ -964,6 +982,12 @@ module Rusp
         close(c)
         return
       end
+      # An upgrade the C side answers whole (ws_fast): the first bytes of a
+      # connection with nothing else going on.
+      if RUSP_WEBSOCKETS && @ws_fast && c.inbuf.empty? && c.out_off == 0 && c.out.empty? && c.kind == Connection::KIND_HTTP &&
+         !c.closing && !c.paused && !c.parked && !c.write_wait && !$rusp_telemetry
+        return if ws_fast(c, r, now)
+      end
       # A connection waiting to write is timed from its last write
       # progress (flush), not from what it sends: a client that pipelines,
       # never reads, and trickles a byte now and then kept its queued
@@ -1033,7 +1057,7 @@ module Rusp
         req.rusp_view_scratch = @view_scratch
         @work += 1
         if RUSP_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
-          unless Rusp.cable_origin_allowed?(req.header("origin"), req.header("host"))
+          unless Rusp.cable_origin_allowed?(req.header("origin"), req.header("host"), Rusp.cable_https?(req.header("x-forwarded-proto")))
             error_to(out, 403) # cross-site WebSocket hijacking (lib/rusp/security/origin.rb)
             c.closing = true
             off = len
@@ -1509,8 +1533,9 @@ module Rusp
       WsNative.rusp_ws_close_all(@ws) if @n_ws > 0
       @n_ws = 0
       @cc_by_fd.clear
-      @head_by_fd.clear
       @cc_shared = nil
+      @sid_name = ""
+      @sid_last = 0
       @ch_objs.clear
       @ch_objs << nil
       @ch_free.clear
@@ -1706,7 +1731,12 @@ module Rusp
       # (with elastic workers the board's heartbeat stays within
       # Elastic::STUCK_MS, or a loop holding idle keep-alive connections
       # would look stuck to the supervisor)
-      @el ? 400 : 1000
+      most = @el ? 400 : 1000
+      # A short WebSocket idle timeout is looked at four times within it: an
+      # idle socket gets its probe, then its close, on time.
+      lim = @cfg.ws_idle_timeout_ms
+      most = lim / 4 if RUSP_WEBSOCKETS && @n_ws > 0 && lim > 0 && lim / 4 < most
+      most < w ? w : most
     end
 
     # The cable heartbeat interval (default 3 s; the stock client calls a
@@ -1825,9 +1855,15 @@ module Rusp
       return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
       return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
-      # idle too long, or a head still incomplete long after it began
-      idle > @cfg.header_timeout_ms ||
-        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+      # idle too long, or a request still incomplete long after it began:
+      # its head after RUSP_HEADER_TOTAL_MS, its body once it falls below
+      # RUSP_BODY_MIN_RATE on average
+      return true if idle > @cfg.header_timeout_ms
+      age = now - c.head_ms
+      return false if age <= @cfg.header_total_ms
+      return true if c.inbuf.byteindex("\r\n\r\n").nil?
+      rate = @cfg.body_min_rate
+      rate > 0 && age > @cfg.header_total_ms + c.inbuf.bytesize * 1000 / rate
     end
 
     # More escaped exceptions than the budget in the window: retire and be
@@ -1950,7 +1986,7 @@ module Rusp
       conn = ch.connection
       return if conn.rusp_closed?
       ws = @ws
-      sid = @streams[stream].to_i
+      sid = cable_sid(stream)
       if sid <= 0
         sid = WsNative.rusp_ws_stream_new(ws)
         return if sid <= 0
@@ -2007,9 +2043,27 @@ module Rusp
       list
     end
 
+    # The id of a stream subscribed here (0: none). The last one looked up
+    # is remembered by the String itself: a channel's `stream_from
+    # identifier` and its broadcasts name the same frozen String each time.
+    #: (String) -> Integer
+    def cable_sid(stream)
+      return @sid_last if stream.equal?(@sid_name)
+      sid = @streams[stream].to_i
+      if sid > 0 && stream.frozen?
+        @sid_name = stream
+        @sid_last = sid
+      end
+      sid
+    end
+
     # The last subscriber here left stream sid.
     #: (Integer) -> void
     def cable_stream_gone(sid)
+      if @sid_last == sid
+        @sid_name = ""
+        @sid_last = 0
+      end
       names = @stream_names
       if sid < names.size
         name = names[sid]
@@ -2043,6 +2097,35 @@ module Rusp
     #: () -> IO::Buffer
     def cable_head_buf
       @wbuf
+    end
+
+    # A message's data (a view) to one subscriber, framed on the C side
+    # straight from the client's bytes. False: not a view (the caller
+    # serializes the Hash).
+    #: (Rusp::CableConnection, Rusp::CableIdent, Rusp::CableData) -> bool
+    def cable_send_view(conn, ident, data)
+      return false unless data.rusp_view?
+      return true if conn.rusp_closed?
+      b = data.rusp_buf
+      WsNative.rusp_ws_send_view(@ws, conn.fd, ident.cid, b, b.size, data.rusp_tok, JSON.escape_html_entities? ? 1 : 0) >= 0
+    end
+
+    # A broadcast of a message's data (a view) to this loop's subscribers
+    # of `stream`, framed once on the C side from the client's bytes. False
+    # when another worker listens too (the caller then makes the payload,
+    # which the hub carries).
+    #: (String, Rusp::CableData) -> bool
+    def cable_deliver_view(stream, data)
+      return false unless data.rusp_view?
+      return false if @hub && CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
+      sid = cable_sid(stream)
+      return true if sid <= 0
+      b = data.rusp_buf
+      n = WsNative.rusp_ws_deliver_view(@ws, sid, b, b.size, data.rusp_tok, JSON.escape_html_entities? ? 1 : 0)
+      return false if n < 0
+      @work += n
+      @worked = true
+      true
     end
 
     # One message frame to one subscriber, framed straight into its output
@@ -2100,11 +2183,12 @@ module Rusp
     #: (String, String) -> void
     def cable_deliver(stream, payload)
       Rusp.live_deliver(stream, payload) if $rusp_live # streaming actions subscribed to it (rusp/controller/streaming)
-      sid = @streams[stream].to_i
+      sid = cable_sid(stream)
       return if sid <= 0
       ws = @ws
       n = payload.bytesize
       @work += WsNative.rusp_ws_deliver(ws, sid, payload, n)
+      @worked = true
     end
 
     # Whether a broadcast to `stream` reaches anyone: a subscriber on this
@@ -2113,7 +2197,7 @@ module Rusp
     # for one it does).
     #: (String) -> bool
     def listened?(stream)
-      sid = @streams[stream].to_i
+      sid = cable_sid(stream)
       return true if sid > 0 && WsNative.rusp_ws_stream_size(@ws, sid) > 0
       return false if @hub.nil?
       CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
@@ -2131,13 +2215,14 @@ module Rusp
       # Only the workers with subscribers for this stream (their filters
       # in the hub): an app whose sockets all live on this worker writes
       # no ring and wakes nobody.
-      mask = CableNative.rusp_hub_targets(base, me, Hub.bit(stream))
-      return if mask == 0
+      bit = Hub.bit(stream)
+      return if CableNative.rusp_hub_targets(base, me, bit) == 0
       rec = Hub.record(stream, payload).force_encoding(Encoding::BINARY)
       j = 0
       n = @hub_out.size
       while j < n
-        if j < 62 && (mask >> j) & 1 == 1
+        # (every worker's slot: a mask of them stopped at the 62nd)
+        if CableNative.rusp_hub_wants(base, me, j, bit) == 1
           o = @hub_out[j]
           if o.bytesize - @hub_off[j] > Hub::MAX_BACKLOG
             Rusp.log("broadcast hub: dropping a message for stalled worker #{j}")
@@ -2163,9 +2248,12 @@ module Rusp
           @hub_out << "".b
           @hub_off << 0
         end
-        ($rusp_hub_workers + 2).times { @hub_in << HUB_NO_INPUT }
+        # one per producer slot: workers, the job runner, the master and
+        # every app child (Rusp.supervise), whose broadcasts went unread
+        CableNative.rusp_hub_nprod(base).times { @hub_in << HUB_NO_INPUT }
       end
       CableNative.rusp_hub_reset(base, me)
+      CableNative.rusp_hub_resync(base, me, -1) # (what a predecessor in this slot left half written)
       @hub_filter_stale = true # a restarted loop may still have streams
       hub_filter_rebuild
       CableNative.rusp_hub_set_alive(base, me, 1)
@@ -2213,6 +2301,8 @@ module Rusp
       n = @hub_in.size
       while p < n
         if p != me
+          # its producer started afresh: the partial record held is void
+          @hub_in[p] = HUB_NO_INPUT if CableNative.rusp_hub_restarted(base, me, p) == 1
           rounds = 0
           while rounds < max_rounds
             if Native::INTERPRETED
@@ -2243,7 +2333,10 @@ module Rusp
         end
       end
       if used < data.bytesize
-        @hub_in[p] = data.byteslice(used, data.bytesize - used).to_s
+        rest = data.bytesize
+        bad = Native::INTERPRETED ? Hub.head_rb(data, used, rest) : CableNative.rusp_hub_head(data, used, rest)
+        # (a malformed head can never complete: keeping it grew without bound)
+        @hub_in[p] = bad == -2 ? HUB_NO_INPUT : data.byteslice(used, rest - used).to_s
       elsif !pre.empty?
         @hub_in[p] = HUB_NO_INPUT
       end
@@ -2700,8 +2793,12 @@ module Rusp
     def ws_received(c)
       len = ElasticNative.rusp_el_ws_take(@rbuf)
       return if len <= 0
-      bytes = @rbuf.get_string(0, len)
       @ws_handed = true
+      if RUSP_WEBSOCKETS && @ws_fast && !$rusp_telemetry && ws_fast(c, len, @pass_ms)
+        @ws_handed = false
+        return
+      end
+      bytes = @rbuf.get_string(0, len)
       begin
         process(c, bytes)
       rescue => e
@@ -2709,6 +2806,40 @@ module Rusp
         close(c)
       end
       @ws_handed = false
+    end
+
+    # An upgrade request read whole into the read buffer (r bytes), for an
+    # app with no `connect` of its own: answered on the C side
+    # (WsNative.rusp_ws_hs) -- no String, Request or connection object for
+    # it, and the socket is the C side's at once. False leaves the bytes to
+    # the general way (anything unusual, or a socket placed elsewhere).
+    #: (Rusp::Connection, Integer, Integer) -> bool
+    def ws_fast(c, r, now)
+      rb = @rbuf
+      return false if r < 18 || rb.get_value(:u32, 0) != 0x20544547 # "GET " (any other request: the general way)
+      fd = c.fd
+      ws = @ws
+      mh = @cfg.max_header_bytes
+      mf = HttpGuard::MAX_FIELDS
+      if @el && !@ws_handed
+        t = ws_target
+        if t >= 0
+          # Another worker's to answer: passed on as read, unparsed here.
+          return false if WsNative.rusp_ws_hs(ws, fd, rb, r, now, mh, mf, 1) != 1
+          return ws_hand_off_to(c, rb.get_string(0, r), t)
+        end
+      end
+      return false if WsNative.rusp_ws_hs(ws, fd, rb, r, now, mh, mf, 0) != 1
+      @work += 1
+      @worked = true
+      @conns.remove(fd)
+      @by_fd[fd] = nil
+      @n_ws += 1
+      ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, 1) if @el && !@ws_handed # (a handed one its sender counted)
+      el_full if @el && @n_ws == Elastic::WS_FULL
+      WsNative.rusp_ws_flush_now(ws, fd)
+      ws_reap
+      true
     end
 
     # WebSocket placement. A worker's sockets share its one core, so the
@@ -2723,6 +2854,12 @@ module Rusp
       return false if Native::INTERPRETED || @ws_handed || c.sh_slot >= 0 # (one taken from another worker stays)
       t = ws_target
       return false if t < 0
+      ws_hand_off_to(c, data, t)
+    end
+
+    # The upgrade request `data` and its socket go to worker t.
+    #: (Rusp::Connection, String, Integer) -> bool
+    def ws_hand_off_to(c, data, t)
       fd = c.fd
       len = data.bytesize
       return false if ElasticNative.rusp_el_send_ws($rusp_el_base, t, fd, data, len) != 1
@@ -2834,7 +2971,12 @@ module Rusp
         j += 1
       end
       return -1 if best < 0
-      return -1 if me < k && @n_ws <= fewest + 1 + fewest / 32
+      # (the accept gate keeps each accepting worker within max(4, mean/32)
+      # of their mean: within twice that of the fewest, a socket stays where
+      # it was accepted)
+      slack = fewest / 16
+      slack = 8 if slack < 8
+      return -1 if me < k && @n_ws <= fewest + slack
       best
     end
 
@@ -3359,6 +3501,9 @@ module Rusp
       conn = @cc_shared || Rusp.cable_connection_build
       conn.rusp_setup(fd, req, self)
       @n_ws += 1
+      # (on the board at once, not at the next tick: the next upgrades'
+      # placement reads it; a handed one its sender counted)
+      ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, 1) if @el && !@ws_handed
       el_full if @el && @n_ws == Elastic::WS_FULL
       Telemetry.cable(1, req.path) if $rusp_telemetry # telemetry hook
       closing = 0
@@ -3374,12 +3519,11 @@ module Rusp
       @conns.remove(fd)
       @by_fd[fd] = nil
       cc = @cc_by_fd
-      hb = @head_by_fd
       head = conn.rusp_head
-      if closing == 0 && head && conn.rusp_stateless? && conn.rusp_pristine?
-        # Nothing of its own: the socket keeps its head, the object serves the next.
-        hb << nil while hb.size <= fd
-        hb[fd] = head
+      shared = closing == 0 && head && conn.rusp_stateless? && conn.rusp_pristine?
+      if shared
+        # Nothing of its own: the C side keeps the socket's head (below),
+        # the object serves the next.
         @cc_shared = conn
       else
         cc << nil while cc.size <= fd
@@ -3394,9 +3538,11 @@ module Rusp
       if WsNative.rusp_ws_open(ws, fd, now, bytes, n, closing) < 0
         # (no memory for it: closed, as a connection that failed)
         cc[fd] = nil if fd < cc.size
-        hb[fd] = nil if fd < hb.size
         @n_ws -= 1
+        ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, -1) if @el
         Native.rusp_close(fd)
+      elsif shared && head
+        WsNative.rusp_ws_head_set(ws, fd, head, head.bytesize)
       end
       c.out = Connection::NO_OUTPUT
       c.out_off = 0
@@ -3422,6 +3568,10 @@ module Rusp
         if r == 0 || r < -1
           WsNative.rusp_ws_kill(ws, fd)
         elsif r > 0
+          # (a WebSocket's messages are this second's work too: a worker
+          # that served only them did not stop the moment its last socket
+          # closed, as one quiet all along does)
+          @worked = true
           if Native::INTERPRETED
             ws_input_s(fd, got)
           else
@@ -3500,22 +3650,61 @@ module Rusp
         if r >= 0
           ch = cable_channel(conn, r)
           if ch
-            cable_perform(ch, sc.action, sc.data)
+            cable_run(ch, b)
             cable_settle(fd, r, ch)
           end
           return
         end
       end
       # A subscribe with an identifier subscribed with already on this
-      # loop (every client of a channel after the first): no JSON parse.
-      if sc.subscribe?(b, p, p + n)
-        id = @idents_raw[b.get_string(sc.id_off, sc.id_len)]
-        if id
-          cable_subscribe_command(fd, conn, id.name)
-          return
+      # loop (every client of a channel after the first): found by its
+      # bytes on the C side, no JSON parse, no String.
+      if Native::INTERPRETED
+        if sc.subscribe?(b, p, p + n)
+          id = @idents_raw[b.get_string(sc.id_off, sc.id_len)]
+          if id
+            cable_subscribe_command(fd, conn, id.name)
+            return
+          end
+        end
+      else
+        cid = WsNative.rusp_ws_known_sub(@ws, b, p, p + n)
+        if cid > 0
+          ids = @idents_by_cid
+          id = cid < ids.size ? ids[cid] : nil
+          if id
+            cable_subscribe_id(fd, conn, id.name, id)
+            return
+          end
         end
       end
       cable_message(fd, conn, b.get_string(p, n))
+    end
+
+    # A scanned "message" command runs its action: on a view of the data
+    # when the action takes one (Channel#rusp_perform_view), else on the
+    # Hash built from it.
+    #: (Rusp::Channel, IO::Buffer) -> void
+    def cable_run(ch, b)
+      sc = @scanner
+      action = sc.action
+      Telemetry.message_start(ch, action) if $rusp_telemetry # telemetry hook: message trace
+      unless Native::INTERPRETED
+        v = @cd_view
+        v.rusp_view(b, sc.tok, @ws)
+        done = ch.rusp_run_view(action, v)
+        v.rusp_end
+        if done
+          Telemetry.message_stop(ch, action) if $rusp_telemetry # telemetry hook
+          return
+        end
+      end
+      ch.rusp_perform(action, sc.table(b))
+      Telemetry.message_stop(ch, action) if $rusp_telemetry # telemetry hook
+    rescue => e
+      @cd_view.rusp_end
+      Rusp.log_error(e, "#{ch.class.name}##{sc.action}")
+      Telemetry.message_stop(ch, sc.action) if $rusp_telemetry # telemetry hook (failed: the trace is kept)
     end
 
     # The subscription of fd the scanned message names, compared as the
@@ -3540,16 +3729,19 @@ module Rusp
       cc = @cc_by_fd
       c = fd < cc.size ? cc[fd] : nil
       return c if c
-      hb = @head_by_fd
-      h = fd < hb.size ? hb[fd] : nil
-      return nil if h.nil?
       s = @cc_shared
       if s.nil?
         s = Rusp.cable_connection_build
         @cc_shared = s
       end
-      s.rusp_bind(fd, h, self)
+      s.rusp_bind(fd, self)
       s
+    end
+
+    # Socket fd's kept request head (target and headers), from the C side.
+    #: (Integer) -> String
+    def cable_head(fd)
+      WsNative.rusp_ws_head_bin(@ws, fd).force_encoding(Encoding::UTF_8)
     end
 
     # Socket fd keeps its connection object from now on (a channel object
@@ -3560,10 +3752,10 @@ module Rusp
       return if fd < cc.size && cc[fd]
       s = @cc_shared
       return if s.nil? || s.fd != fd
+      s.rusp_head # (its own copy from now on)
       @cc_shared = nil
       cc << nil while cc.size <= fd
       cc[fd] = s
-      @head_by_fd[fd] = nil if fd < @head_by_fd.size
     end
 
     # The channel object of a subscription (r: object index << 32 |
@@ -3694,8 +3886,14 @@ module Rusp
 
     #: (Integer, Rusp::CableConnection, String) -> void
     def cable_subscribe_command(fd, conn, ident)
+      cable_subscribe_id(fd, conn, ident, @idents[ident])
+    end
+
+    # A subscribe with identifier `ident`, interned on this loop as `known`
+    # (nil: not yet).
+    #: (Integer, Rusp::CableConnection, String, Rusp::CableIdent?) -> void
+    def cable_subscribe_id(fd, conn, ident, known)
       ws = @ws
-      known = @idents[ident]
       return if known && WsNative.rusp_ws_sub_find(ws, fd, known.cid) >= 0
       # Each subscription is a channel object and stream entries: a client
       # sending endless distinct identifiers would grow memory without bound.
@@ -3721,7 +3919,12 @@ module Rusp
         ws_send_raw(fd, WS.frame(1, "{\"identifier\":" + JSON.generate(ident) + ",\"type\":\"reject_subscription\"}"))
         return
       end
-      id = cable_ident(ident)
+      if known
+        id = known
+        id.refs += 1
+      else
+        id = cable_ident(ident)
+      end
       id.channel = name if id.channel.empty?
       cid = id.cid
       shared = ch.rusp_stateless?
@@ -3843,11 +4046,10 @@ module Rusp
     def ws_close(fd)
       ws = @ws
       @n_ws -= 1
+      ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, -1) if @el
       conn = ws_conn(fd)
       cc = @cc_by_fd
       cc[fd] = nil if fd < cc.size
-      hb = @head_by_fd
-      hb[fd] = nil if fd < hb.size
       if conn
         Telemetry.cable(2, "") if $rusp_telemetry # telemetry hook
         conn.rusp_close

@@ -21,7 +21,7 @@
              socket's queue and tables freed at the end;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
-             for Spinel's String runtime whose growth moves the buffer.
+             for Spinel's String runtime whose growth moves the buffer;
      params  ParamsNative.rusp_pa_build (JSON and urlencoded bodies, query
              strings) and the arena readers: every entry in bounds and found
              where Params expects it, decoding deterministic, the readers
@@ -30,6 +30,22 @@
      route   RouteNative.rusp_rt_match over a fixed trie: every captured
              segment inside the path, left to right, a *glob last. (Its
              differential check against Router#walk runs in parsers.rb.)
+     wshs    WsNative.rusp_ws_hs, the upgrade handshake answered in C: what
+             it takes is a head HttpGuard.rusp_head_parse takes whole, the
+             socket it opens writes the 101 (with the right accept key for
+             the RFC's sample) and the welcome to a real socket, its kept
+             head is the target and the lines it keeps; the head table and
+             the socket freed after;
+     wsdata  a scanned message's data re-emitted from its bytes
+             (rusp_ws_view_json, rusp_ws_send_view, rusp_ws_deliver_view,
+             rusp_ws_dv_find) and the subscribe lookup by identifier
+             (rusp_ws_known_sub): the JSON well formed, every key once,
+             lookups answering the last field of a key, and tokens that do
+             not describe the bytes refused;
+     filter  Telemetry's secret filter (rusp_tm_filter, every log line):
+             bounds, no NUL before the end, idempotent; first from four
+             threads at once against single-threaded answers (event loops
+             of one process run in parallel threads).
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -37,6 +53,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <limits.h>
+#include <unistd.h>
+#include <strings.h>
+#include <sys/socket.h>
 
 int sp_ffi_bin_len;
 
@@ -69,9 +88,12 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
+#include "frag_digest.c"  /* lib/rusp/crypto/digest.rb (SHA-1 for the handshake) */
 #include "frag_ws.c"      /* lib/rusp/cable/sockets.rb (WsNative) */
 #include "frag_params.c"  /* lib/rusp/server/params.rb (ParamsNative) */
 #include "frag_route.c"   /* lib/rusp/routing/router.rb (RouteNative) */
+#include "frag_tm.c"      /* lib/rusp/telemetry/native.rb */
+#include <pthread.h>
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -667,6 +689,328 @@ static void t_rsa(const uint8_t *d, size_t n0) {
   free(key); free(msg); free(rb); free(m); free(r);
 }
 
+/* ---- wshs ------------------------------------------------------------------ */
+/* A close frame (payload p[0, n), masked with a zero key) to a fresh socket:
+   what the socket writes back must be want[0, wn). */
+static void close_case(long h, const char *p, int n, const char *want, int wn) {
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return;
+  CHECK(rusp_ws_open(h, sv[0], 0, "", 0, 0) == 0);
+  char f[64] = { (char)0x88, (char)(0x80 | n), 0, 0, 0, 0 };
+  memcpy(f + 6, p, (size_t)n);
+  CHECK(rusp_ws_begin_s(h, sv[0], f, 6 + n, 0) == 0);
+  while (rusp_ws_next(h) > 0) {}
+  rusp_ws_end(h);
+  rusp_ws_flush_now(h, sv[0]);
+  char out[64];
+  long got = (long)read(sv[1], out, sizeof out);
+  CHECK(got == wn && memcmp(out, want, (size_t)wn) == 0);
+  CHECK(rusp_ws_free(h, sv[0]) == 0);
+  close(sv[1]);
+}
+static void close_cases(long h) {
+  close_case(h, "", 0, "\x88\x00", 2);                         /* nothing: nothing back */
+  close_case(h, "\x03\xe8ok", 4, "\x88\x02\x03\xe8", 4);         /* 1000 and a reason: 1000 */
+  close_case(h, "\x0f\xa0", 2, "\x88\x02\x0f\xa0", 4);           /* 4000 (private use): 4000 */
+  close_case(h, "\x03\xe7", 2, "\x88\x02\x03\xea", 4);           /* 999: 1002 */
+  close_case(h, "\x03\xed", 2, "\x88\x02\x03\xea", 4);           /* 1005 (never sent): 1002 */
+  close_case(h, "\x0b\xb8", 2, "\x88\x02\x0b\xb8", 4);           /* 3000: 3000 */
+  close_case(h, "\x07\xd0", 2, "\x88\x02\x03\xea", 4);           /* 2000 (reserved): 1002 */
+  close_case(h, "\x03", 1, "\x88\x02\x03\xea", 4);               /* one byte: 1002 */
+  close_case(h, "\x03\xe8\xff", 3, "\x88\x02\x03\xef", 4);       /* a reason not UTF-8: 1007 */
+  close_case(h, "\x03\xe8\xed\xa0\x80", 5, "\x88\x02\x03\xef", 4); /* a surrogate: 1007 */
+  close_case(h, "\x03\xe8\xc3\xa9", 4, "\x88\x02\x03\xe8", 4);  /* UTF-8: 1000 */
+}
+
+/* The idle timeout (rusp_ws_sweep, 2,000 ms): half way a probe, closed only
+   once probed and still silent, kept by a pong. */
+static void idle_cases(long h) {
+  int a[2], b[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, a) != 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, b) != 0) return;
+  CHECK(rusp_ws_open(h, a[0], 0, "", 0, 0) == 0);
+  CHECK(rusp_ws_open(h, b[0], 0, "", 0, 0) == 0);
+  long top = (a[0] > b[0] ? a[0] : b[0]) + 1;
+  char out[16];
+  rusp_ws_pass(h, 900);
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0);  /* not half way yet */
+  rusp_ws_pass(h, 2600);                               /* a late visit, past the limit: */
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0);  /* probed, not closed */
+  CHECK(rusp_ws_has(h, a[0]) == 1 && rusp_ws_has(h, b[0]) == 1);
+  rusp_ws_uncork(h, 0);
+  CHECK(read(a[1], out, sizeof out) == 2 && memcmp(out, "\x89\x00", 2) == 0);
+  CHECK(read(b[1], out, sizeof out) == 2 && memcmp(out, "\x89\x00", 2) == 0);
+  /* b answers with a (masked, empty) pong */
+  CHECK(rusp_ws_begin_s(h, b[0], "\x8a\x80\x01\x02\x03\x04", 6, 2700) == 0);
+  while (rusp_ws_next(h) > 0) {}
+  rusp_ws_end(h);
+  rusp_ws_pass(h, 3700);
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 1);  /* a, probed and silent: closed */
+  CHECK(rusp_ws_has(h, a[0]) == 2 && rusp_ws_has(h, b[0]) == 1);
+  rusp_ws_pass(h, 5000);                               /* b: half way again, probed again */
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0 && rusp_ws_has(h, b[0]) == 1);
+  CHECK(rusp_ws_free(h, a[0]) == 0 && rusp_ws_free(h, b[0]) == 0);
+  close(a[1]); close(b[1]);
+}
+
+static long hs_h;
+static void t_wshs(const uint8_t *d, size_t n0) {
+  if (!hs_h) {
+    hs_h = rusp_ws_loop(-1, 1 << 20);
+    CHECK(rusp_ws_cable_path(hs_h, "/cable", 6) == 0);
+    CHECK(rusp_ws_cable_path(hs_h, "/c2", 3) == 0);
+    close_cases(hs_h);
+    idle_cases(hs_h);
+  }
+  long h = hs_h;
+  rusp_ws_hs_flags(h, (rnd() % 8 == 0 ? 1 : 0) | (rnd() % 4 == 0 ? 2 : 0));
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { free(b); return; }
+  long mf = 1 + (long)(rnd() % 120);
+  long c = rusp_ws_hs(h, sv[0], b, n, 0, 8192, mf, 1);
+  CHECK(rusp_ws_has(h, sv[0]) == 0);
+  long r = rusp_ws_hs(h, sv[0], b, n, 0, 8192, mf, 0);
+  CHECK(r == 0 || r == 1);
+  CHECK(c == r);
+  if (r == 1) {
+    deep++;
+    CHECK(rusp_head_parse((const char *)b, 0, n, 200) == n - 4);
+    CHECK(rusp_ws_has(h, sv[0]) == 1);
+    const char *hd = rusp_ws_head_bin(h, sv[0]);
+    long hl = sp_ffi_bin_len;
+    CHECK(hl >= 2 && hd[0] == '/');
+    const char *nl = memchr(hd, '\n', (size_t)hl);
+    CHECK(nl != NULL);
+    if (nl) {
+      CHECK(nl - hd < n && memcmp(hd, b + 4, (size_t)(nl - hd)) == 0);
+      long rest = hl - (long)(nl - hd) - 1;
+      CHECK(rest == 0 || (rest >= 2 && hd[hl - 2] == 13 && hd[hl - 1] == 10));
+      for (const char *q = nl + 1; q + 14 <= hd + hl; q++)
+        if ((q == nl + 1 || q[-1] == 10) && (strncasecmp(q, "upgrade:", 8) == 0 || strncasecmp(q, "sec-websocket-", 14) == 0)) CHECK(0);
+    }
+    CHECK(rusp_ws_flush_now(h, sv[0]) == 1);
+    char out[1024];
+    long got = (long)read(sv[1], out, sizeof out - 1);
+    CHECK(got > 40);
+    if (got > 40) {
+      out[got] = 0;
+      CHECK(memcmp(out, "HTTP/1.1 101 Switching Protocols\r\n", 34) == 0);
+      CHECK(memcmp(out + got - 20, "\x81\x12{\"type\":\"welcome\"}", 20) == 0);
+      static const char sample[] = "\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+      long sl = (long)sizeof sample - 1;
+      int has = 0;
+      for (long q = 0; q + sl <= n && !has; q++) has = memcmp(b + q, sample, (size_t)sl) == 0;
+      if (has) CHECK(strstr(out, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != NULL);
+    }
+    /* shared frames around one of its own: joined for one write, in order */
+    static long f1, f2;
+    if (!f1) { f1 = rusp_ws_frame(h, "\x81\x01x", 3); f2 = rusp_ws_frame(h, "\x81\x02yy", 4); }
+    CHECK(rusp_ws_share(h, sv[0], f1) == 1);
+    CHECK(rusp_ws_send_frame(h, sv[0], 1, "abc", 3) == 1);
+    CHECK(rusp_ws_share(h, sv[0], f2) == 1);
+    CHECK(rusp_ws_flush_now(h, sv[0]) == 1);
+    got = (long)read(sv[1], out, sizeof out);
+    CHECK(got == 12 && memcmp(out, "\x81\x01x\x81\x03" "abc\x81\x02yy", 12) == 0);
+    CHECK(rusp_ws_head_set(h, sv[0], "/x\nA: b\r\n", 10) == 0);
+    rusp_ws_head_bin(h, sv[0]);
+    CHECK(sp_ffi_bin_len == 10);
+    CHECK(rusp_ws_free(h, sv[0]) == 0); /* (closes sv[0]) */
+    rusp_ws_head_bin(h, sv[0]);
+    CHECK(sp_ffi_bin_len == 0);
+  } else {
+    CHECK(rusp_ws_has(h, sv[0]) == 0);
+    close(sv[0]);
+  }
+  close(sv[1]);
+  free(b);
+}
+
+/* ---- wsdata ------------------------------------------------------------------ */
+/* The JSON of a scanned data object, the plain way (byte by byte), to check
+   rusp_ws_view_json against. */
+static long dv_ref_str(char *o, const uint8_t *s, long n, int html) {
+  long w = 0;
+  o[w++] = '"';
+  for (long i = 0; i < n; i++) {
+    uint8_t c = s[i];
+    if (c < 32 || c == '"' || c == '\\' || (html && (c == '<' || c == '>' || c == '&'))) w += sprintf(o + w, "\\u%04x", c);
+    else o[w++] = (char)c;
+  }
+  o[w++] = '"';
+  return w;
+}
+static long dv_ref_json(char *o, const uint8_t *b, const int64_t *tok, int html) {
+  long w = 0, nf = tok[2];
+  o[w++] = '{';
+  int first = 1;
+  for (long j = 0; j < nf; j++) {
+    const int64_t *f = tok + 8 + 6 * j, *v = f;
+    int dup = 0;
+    for (long q = 0; q < j; q++) { const int64_t *g = tok + 8 + 6 * q; if (g[2] == f[2] && memcmp(b + g[1], b + f[1], (size_t)f[2]) == 0) dup = 1; }
+    if (dup) continue;
+    for (long q = j + 1; q < nf; q++) { const int64_t *g = tok + 8 + 6 * q; if (g[2] == f[2] && memcmp(b + g[1], b + f[1], (size_t)f[2]) == 0) v = g; }
+    if (!first) o[w++] = ',';
+    first = 0;
+    w += dv_ref_str(o + w, b + f[1], f[2], html);
+    o[w++] = ':';
+    if (v[3] == 0) w += dv_ref_str(o + w, b + v[4], v[5], html);
+    else if (v[3] == 1) w += sprintf(o + w, "%lld", (long long)v[4]);
+    else w += sprintf(o + w, "%s", v[3] == 2 ? "true" : v[3] == 3 ? "false" : "null");
+  }
+  o[w++] = '}';
+  return w;
+}
+
+static long dv_h, dv_cid, dv_sid, dv_iter;
+#define DV_FD (WS_FD0 + 40)
+static void t_wsdata(const uint8_t *d, size_t n0) {
+  if (!dv_h) {
+    dv_h = rusp_ws_loop(-1, 1 << 20);
+    static const char raw[] = "{\\\"channel\\\":\\\"A\\\"}";
+    static const char pre[] = "{\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"message\":";
+    dv_cid = rusp_ws_ident_new(dv_h, raw, (long)strlen(raw), pre, (long)strlen(pre));
+    CHECK(dv_cid > 0);
+    dv_sid = rusp_ws_stream_new(dv_h);
+  }
+  long h = dv_h;
+  if (dv_iter++ % 256 == 0) {
+    if (rusp_ws_has(h, DV_FD)) { rusp_ws_stream_del(h, DV_FD, dv_cid, dv_sid); rusp_ws_sub_del(h, DV_FD, dv_cid); rusp_ws_free(h, DV_FD); }
+    CHECK(rusp_ws_open(h, DV_FD, 0, "", 0, 0) == 0);
+    CHECK(rusp_ws_sub_add(h, DV_FD, dv_cid, 0, 4) == 1);
+    CHECK(rusp_ws_stream_add(h, DV_FD, dv_cid, dv_sid) >= 0);
+  }
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  long k = rusp_ws_known_sub(h, b, 0, n);
+  CHECK(k == -1 || k == 0 || k == dv_cid);
+  if (rusp_cable_scan(b, 0, n, cs_tok, cs_kt) == 1) {
+    deep++;
+    CHECK(cs_tok[3] >= 0 && cs_tok[4] >= 0 && cs_tok[3] + cs_tok[4] <= n);
+    CHECK(cs_tok[5] >= -2);
+    if (cs_tok[5] != -2) CHECK(cs_tok[6] >= 0 && cs_tok[7] >= 0 && cs_tok[6] + cs_tok[7] <= n);
+    int html = (int)(rnd() % 2);
+    const char *j = rusp_ws_view_json(h, b, n, cs_tok, html);
+    long jl = sp_ffi_bin_len;
+    CHECK(jl >= 2 && j[0] == '{' && j[jl - 1] == '}');
+    char *js = malloc((size_t)jl + 1);
+    memcpy(js, j, (size_t)jl); js[jl] = 0;
+    char *rj = malloc((size_t)n * 6 + 64);
+    long rl = dv_ref_json(rj, b, cs_tok, html);
+    CHECK(rl == jl && memcmp(rj, js, (size_t)jl) == 0);
+    free(rj);
+    for (long q = 0; q < jl; q++) CHECK((unsigned char)js[q] >= 32 && (unsigned char)js[q] < 128 && (!html || (js[q] != '<' && js[q] != '>' && js[q] != '&')));
+    int64_t nf = cs_tok[2];
+    for (int64_t f = 0; f < nf; f++) {
+      int64_t *fl = cs_tok + 8 + 6 * f;
+      long o = rusp_ws_dv_find(b, n, cs_tok, (const char *)b + fl[1], fl[2]);
+      CHECK(o >= 8 + 6 * f && (o - 8) % 6 == 0 && o < 8 + 6 * nf);
+      /* the key once in the JSON (keys free of < > &, whose escapes change them) */
+      if (fl[2] < 60 && !memchr(b + fl[1], '<', (size_t)fl[2]) && !memchr(b + fl[1], '>', (size_t)fl[2]) && !memchr(b + fl[1], '&', (size_t)fl[2])) {
+        char pat[64]; pat[0] = '"'; memcpy(pat + 1, b + fl[1], (size_t)fl[2]); pat[fl[2] + 1] = '"'; pat[fl[2] + 2] = ':'; pat[fl[2] + 3] = 0;
+        int count = 0;
+        for (char *q = js; (q = strstr(q, pat)); q++) if (q == js + 1 || q[-1] == ',') count++;
+        CHECK(count == 1);
+      }
+    }
+    free(js);
+    CHECK(rusp_ws_dv_find(b, n, cs_tok, "\x01no such key", 12) == -1);
+    CHECK(rusp_ws_send_view(h, DV_FD, dv_cid, b, n, cs_tok, html) >= 0);
+    CHECK(rusp_ws_deliver_view(h, dv_sid, b, n, cs_tok, html) >= 0);
+    /* tokens that do not describe these bytes: refused, never read */
+    if (nf > 0) {
+      int64_t *fl = cs_tok + 8 + 6 * (rnd() % (uint64_t)nf);
+      int64_t save = fl[1];
+      fl[1] = n + 1 + (int64_t)(rnd() % 1000);
+      CHECK(rusp_ws_send_view(h, DV_FD, dv_cid, b, n, cs_tok, html) == -1);
+      CHECK(rusp_ws_dv_find(b, n, cs_tok, "a", 1) == -1);
+      rusp_ws_view_json(h, b, n, cs_tok, html);
+      CHECK(sp_ffi_bin_len == 0);
+      fl[1] = save;
+    }
+  }
+  free(b);
+}
+
+/* A large append into a small buffer: rusp_room's "size it once" path
+   asked the runtime for half the room and counted on its doubling; this
+   stand-in grows to exactly what is asked, so ASan sees any write past
+   the room actually granted. */
+static void escape_fixed(void) {
+  for (size_t n = 16; n < 4096; n = n * 3 / 2 + 1) {
+    char *src = malloc(n);
+    memset(src, 'a', n);
+    fz_out = new_out(2);
+    long r = rusp_html_append(fz_out->data, src, (long)n);
+    cur = (uint8_t *)src; curn = n;
+    CHECK(r == (long)(2 + n) && fz_out->len == r && fz_out->data[r] == 0);
+    free_out(fz_out);
+    fz_out = new_out(2);
+    r = rusp_json_str_append(fz_out->data, src, (long)n);
+    CHECK(r == (long)(2 + n + 2));
+    free_out(fz_out);
+    fz_out = NULL;
+    free(src);
+  }
+}
+
+/* ---- filter --------------------------------------------------------------- */
+static void t_filter(const uint8_t *d, size_t n) {
+  uint8_t *src = dup_exact(d, n);
+  const char *out = rusp_tm_filter((const char *)src, (long)n);
+  size_t k = strlen(out);
+  CHECK(k < tm_out_cap); /* (the output is cut at the buffer, never past it) */
+  /* all of it is readable as a C string (a NUL in the text cut the line) */
+  char *ref = malloc(tm_out_cap);
+  CHECK(tm_redact((const char *)src, n, ref, tm_out_cap) == k);
+  free(ref);
+  char *once = malloc(k + 1); memcpy(once, out, k + 1);
+  if (k == n && memcmp(once, src, n) == 0) {
+    /* nothing filtered */
+  } else {
+    deep++;
+  }
+  /* filtering what was filtered changes nothing (the marker is no secret) */
+  const char *twice = rusp_tm_filter(once, (long)k);
+  CHECK(strlen(twice) == k && memcmp(twice, once, k) == 0);
+  free(once); free(src);
+}
+
+/* Four threads filter lines of many sizes at once; each answer must be the
+   one a single thread computed (a shared output buffer was overwritten,
+   or reallocated from under another thread's tm_redact). */
+#define FT_N 24
+static char *ft_in[FT_N], *ft_want[FT_N]; static size_t ft_len[FT_N];
+static long ft_bad = 0;
+static void *ft_run(void *arg) {
+  long id = (long)arg;
+  for (int r = 0; r < 400; r++) {
+    int i = (int)((r * 7 + id * 5) % FT_N);
+    const char *got = rusp_tm_filter(ft_in[i], (long)ft_len[i]);
+    if (strcmp(got, ft_want[i]) != 0) __atomic_fetch_add(&ft_bad, 1, __ATOMIC_SEQ_CST);
+  }
+  return NULL;
+}
+static void filter_threads(void) {
+  for (int i = 0; i < FT_N; i++) {
+    size_t n = 64 + ((size_t)i * i * 211) % 70000;
+    char *s = malloc(n + 1);
+    for (size_t j = 0; j < n; j++) s[j] = (char)('a' + (j * 31 + i) % 26);
+    memcpy(s, "GET /x?password=", 16);
+    if (n > 40) memcpy(s + n - 20, "&token=abcdef ", 14);
+    s[n] = 0;
+    ft_in[i] = s; ft_len[i] = n;
+    const char *w = rusp_tm_filter(s, (long)n);
+    ft_want[i] = strdup(w);
+  }
+  pthread_t th[4];
+  for (long t = 0; t < 4; t++) pthread_create(&th[t], NULL, ft_run, (void *)t);
+  for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
+  cur = (uint8_t *)"threads"; curn = 7;
+  CHECK(ft_bad == 0);
+  for (int i = 0; i < FT_N; i++) { free(ft_in[i]); free(ft_want[i]); }
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
   target = argv[1];
@@ -674,8 +1018,12 @@ int main(int argc, char **argv) {
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
     !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : !strcmp(target, "ws") ? t_ws :
-    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route : NULL;
+    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route :
+    !strcmp(target, "wshs") ? t_wshs : !strcmp(target, "wsdata") ? t_wsdata :
+    !strcmp(target, "filter") ? t_filter : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
+  if (fn == t_filter) filter_threads();
+  if (fn == t_escape) escape_fixed();
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {
     FILE *f = fopen(argv[i], "rb"); if (!f) continue;

@@ -64,6 +64,12 @@ class SecController < ApplicationController
     raise "boom"
   end
 
+  # A path param: nil only if absent, never from the URL's bytes.
+  def token
+    t = params[:t]
+    render plain: t.nil? ? "t=nil" : "t=#{t.bytesize}"
+  end
+
   def echo_type
     render plain: "ok", content_type: params[:t].to_s
   end
@@ -125,6 +131,7 @@ Rusp.routes do
   post "/echo_param", to: "sec#echo_param"
   post "/echo_size", to: "sec#echo_size"
   get "/echo_param", to: "sec#echo_param"
+  get "/token/:t", to: "sec#token"
 end
 
 Rusp.run

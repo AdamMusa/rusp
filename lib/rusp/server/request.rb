@@ -645,6 +645,10 @@ module Rusp
             elsif name == "transfer-encoding"
               v = data.byteslice(colon + 1, nl - colon - 1).strip.downcase
               return refuse(501) unless v == "chunked"
+              # A second Transfer-Encoding field ("chunked, chunked"), or one
+              # in an HTTP/1.0 request, is faulty framing (RFC 9112 6.1):
+              # what a proxy in front made of it is anyone's guess.
+              return refuse(400) if chunked || minor == 48
               chunked = true
             end
           end
@@ -732,6 +736,42 @@ module Rusp
       true
     end
 
+    # The size on the chunk line data[pos, nl) (RFC 9112 7.1): hex digits
+    # first (no leading whitespace), then optional BWS and `;` chunk
+    # extensions without control bytes. -1 malformed, -2 more digits than
+    # any body limit. Leniency here is a smuggling vector: " 5", or an
+    # extension holding a bare LF ("5;\nX"), reads differently to a proxy
+    # that ends lines at LF or skips leading spaces.
+    #: (String, Integer, Integer) -> Integer
+    def self.chunk_size(data, pos, nl)
+      i = pos
+      size = 0
+      sig = 0
+      while i < nl
+        c = data.getbyte(i)
+        v = if c >= 48 && c <= 57 then c - 48
+            elsif c >= 97 && c <= 102 then c - 87
+            elsif c >= 65 && c <= 70 then c - 55
+            else -1
+            end
+        break if v < 0
+        sig += 1 if sig > 0 || v > 0
+        return -2 if sig > 15
+        size = size * 16 + v
+        i += 1
+      end
+      return -1 if i == pos
+      i += 1 while i < nl && (data.getbyte(i) == 32 || data.getbyte(i) == 9)
+      return size if i == nl
+      return -1 unless data.getbyte(i) == 59 # ';'
+      while i < nl
+        c = data.getbyte(i)
+        return -1 if (c < 32 && c != 9) || c == 127
+        i += 1
+      end
+      size
+    end
+
     # Digits after the leading zeros.
     #: (String) -> Integer
     def self.significant_digits(v)
@@ -787,20 +827,11 @@ module Rusp
           @status = 1
           return dechunk_pause(data, start, line, out)
         end
-        size_s = data.byteslice(pos, nl - pos)
-        semi = size_s.index(";")
-        size_s = size_s[0, semi] if semi
-        size_s = size_s.strip
-        unless size_s.match?(/\A[0-9a-fA-F]+\z/)
-          @status = 400
+        size = Parser.chunk_size(data, pos, nl)
+        if size < 0
+          @status = size == -2 ? 413 : 400
           return nil
         end
-        # More hex digits than any body limit: too large (and no Bignum).
-        if size_s.bytesize > 15 && size_s.sub(/\A0+/, "").bytesize > 15
-          @status = 413
-          return nil
-        end
-        size = size_s.to_i(16)
         pos = nl + 2
         if size == 0
           t = data.byteindex("\r\n\r\n", pos - 2)
@@ -812,6 +843,18 @@ module Rusp
           unless t
             @status = 1
             return dechunk_pause(data, start, line, out)
+          end
+          # Trailer fields are checked as strictly as the head (a bare LF
+          # there let a LF-tolerant proxy end the message where Rusp did
+          # not: "0\r\nX: y\n\nGET /admin ..." was one request to Rusp).
+          if t > pos - 2
+            mf = HttpGuard::MAX_FIELDS
+            from = pos - 2
+            tv = HttpGuard.rusp_head_valid(data, from, t, mf)
+            if tv != 1
+              @status = tv < 0 ? 431 : 400
+              return nil
+            end
           end
           @next_off = t + 4
           return out
