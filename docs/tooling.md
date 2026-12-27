@@ -1403,8 +1403,8 @@ extension.
 
 | Gem | Scan | What blocks it |
 |---|---|---|
-| bcrypt 3.1.22 | ok | nothing in the gem: its C extension compiles through Spinel's C-extension layer; in a Rusp app it requires openssl, whose digest package Spinel refuses beside Rusp (packages/digest/digest.rb:158, as rotp) |
-| pundit 2.5.2 | ok (activesupport provided) | none found by the scan; Spinel: compiles past analysis in a Rusp app with the provided API |
+| bcrypt 3.1.22 | ok | nothing in the gem: its C extension compiles through Spinel's C-extension layer and the gem compiles and runs on its own; in a Rusp app its `require "openssl"` brings Spinel's digest, which Rusp's top-level `Digest` alias used to shadow (now -D RUSP_STDLIB_DIGEST) |
+| pundit 2.5.2 | ok (activesupport provided) | none found by the scan; with bcrypt in one app, Spinel's analysis passes once the provided API adds no Array/Hash methods (the last build was not finished) |
 | platform_agent 1.0.1 | ok (activesupport provided) | `delegate` (Spinel: a define_method macro defined on Module) |
 | geared_pagination 1.2.0 | ok (activesupport, railties provided) | its on_load hook includes a module (`ActionController::Base.send :include`): Spinel |
 | inertia_rails 3.24.0 | ok (railties provided) | engine hooks that include and prepend (Spinel); ActionDispatch::Request, Flash, Routing::Mapper, Renderers and Rack middleware APIs not provided yet (Rusp) |

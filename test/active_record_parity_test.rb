@@ -146,6 +146,13 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal [25, 5, 15], r["in_order_of"]
     assert_equal 'SELECT * FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
     assert r["annotate"]
+    # sanitize_sql_like: the escape character, % and _ escaped (a backslash unless given)
+    assert_equal "100\\%\\_off\\\\", r["sanitize_like"]
+    assert_equal "a!!b!%c", r["sanitize_like_escape"]
+    assert_equal 1, r["sanitize_like_found"]
+    assert_equal "title = 'it''s' AND views IN (1,2)", r["sanitize_array"]
+    assert_equal "views > 3", r["sanitize_named"]
+    assert_equal ["views = 5", "views = 1", nil], r["sanitize_conditions"]
   end
 
   def test_finders

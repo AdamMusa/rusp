@@ -322,6 +322,18 @@ against N+1.
 Rusp's additions to querying (the rest is the
 [Rails Query Interface guide](https://guides.rubyonrails.org/active_record_querying.html)):
 
+### Sanitizing SQL fragments
+
+`Model.sanitize_sql_like(text, escape_character = "\\")` puts the escape
+character in front of itself, `%` and `_`, so a user's search text is
+matched literally: `where("title LIKE ? ESCAPE '\\'", "%" +
+Post.sanitize_sql_like(params[:q]) + "%")` (SQLite takes no escape
+character unless `ESCAPE` names one; PostgreSQL and MySQL take a
+backslash). `sanitize_sql_array(["views > ? AND id IN (?)", 3, ids])` and
+`(["views > :min", { min: 3 }])` quote the binds (an Array as a comma
+list); `sanitize_sql_for_conditions` (and `sanitize_sql`) sanitize an
+Array, keep a String and answer nil for nil or `""`.
+
 ### JSON
 
 ```ruby

@@ -219,13 +219,13 @@ module Rails
     app = App.new
     INITIALIZERS.each { |b| b.call(app) }
     hooks = ActiveSupport::LOAD_HOOKS
-    hooks[:action_controller]&.each { |b| ActionController::Base.instance_exec(&b) }
-    hooks[:action_controller_base]&.each { |b| ActionController::Base.instance_exec(&b) }
-    hooks[:action_controller_api]&.each { |b| ActionController::Base.instance_exec(&b) }
-    hooks[:action_view]&.each { |b| ActionView::Base.instance_exec(&b) } if defined?(ActionView::Base)
-    hooks[:active_record]&.each { |b| ActiveRecord::Base.instance_exec(&b) } if defined?(ActiveRecord::Base)
-    hooks[:active_job]&.each { |b| ActiveJob::Base.instance_exec(&b) } if defined?(ActiveJob::Base)
-    hooks[:action_mailer]&.each { |b| ActionMailer::Base.instance_exec(&b) } if defined?(ActionMailer::Base)
+    hooks[:action_controller]&.each { |b| ::ActionController::Base.instance_exec(&b) }
+    hooks[:action_controller_base]&.each { |b| ::ActionController::Base.instance_exec(&b) }
+    hooks[:action_controller_api]&.each { |b| ::ActionController::Base.instance_exec(&b) }
+    hooks[:action_view]&.each { |b| ::ActionView::Base.instance_exec(&b) } if defined?(::ActionView::Base)
+    hooks[:active_record]&.each { |b| ::ActiveRecord::Base.instance_exec(&b) } if defined?(::ActiveRecord::Base)
+    hooks[:active_job]&.each { |b| ::ActiveJob::Base.instance_exec(&b) } if defined?(::ActiveJob::Base)
+    hooks[:action_mailer]&.each { |b| ::ActionMailer::Base.instance_exec(&b) } if defined?(::ActionMailer::Base)
     hooks[:before_initialize]&.each { |b| b.call(app) }
     hooks[:after_initialize]&.each { |b| b.call(app) }
     AFTER_INITIALIZE.each { |b| b.call(app) }
