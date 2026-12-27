@@ -176,14 +176,23 @@ module Rusp
         volatile int64_t claimed; /* unique tasks ever claimed (0: the table was never used) */
         int64_t pad;
         volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
-        volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
+        char text[SV_TEXT]; /* (a server's published tree is a few KB: on the page above) */
         char reason[SV_REASON];
-        char text[SV_TEXT];
+        volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
         sv_req reqs[SV_REQS];
         sv_task tasks[SV_TASKS];
       } sv_board;
 
-      static char sv_out[SV_TEXT + 1];
+      /* The large buffers are allocated on first use: as static arrays they
+         spread the small globals around them over more pages, each of which
+         a process that writes one of those globals is charged for. */
+      static void *sv_alloc(size_t n) {
+        void *p = calloc(1, n);
+        if (!p) abort();
+        return p;
+      }
+      static char *sv_out_p;
+      #define sv_out (sv_out_p ? sv_out_p : (sv_out_p = (char *)sv_alloc(SV_TEXT + 1)))
       static char sv_small[4][1100];
 
       static int64_t sv_now_ms(void) {
@@ -640,7 +649,8 @@ module Rusp
       static const char *SV_POLICY[] = { "permanent", "transient", "temporary" };
       static const char *SV_KIND[] = { "worker", "jobs", "service", "task", "process", "group", "step", "dynamic" };
       static const char *SV_STATE[] = { "running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped", "done", "failed" };
-      static char sv_pub[SV_TEXT + 1];
+      static char *sv_pub_p;
+      #define sv_pub (sv_pub_p ? sv_pub_p : (sv_pub_p = (char *)sv_alloc(SV_TEXT + 1)))
       static size_t sv_pub_len;
       static const char *sv_name(const char **t, long n, long i) { return i >= 0 && i < n ? t[i] : "?"; }
       static void sv_put(const char *fmt, ...) {
@@ -708,14 +718,16 @@ module Rusp
       }
 
       /* ---- `bin/<app> supervisor`: the published text as a table ---- */
-      static char sv_rend[SV_TEXT * 2 + 1];
+      #define SV_REND_CAP (SV_TEXT * 2 + 1)
+      static char *sv_rend_p;
+      #define sv_rend (sv_rend_p ? sv_rend_p : (sv_rend_p = (char *)sv_alloc(SV_REND_CAP)))
       static size_t sv_rend_len;
       static void sv_r(const char *fmt, ...) {
-        if (sv_rend_len >= sizeof sv_rend - 1) return;
+        if (sv_rend_len >= SV_REND_CAP - 1) return;
         va_list ap; va_start(ap, fmt);
-        int n = vsnprintf(sv_rend + sv_rend_len, sizeof sv_rend - sv_rend_len, fmt, ap);
+        int n = vsnprintf(sv_rend + sv_rend_len, SV_REND_CAP - sv_rend_len, fmt, ap);
         va_end(ap);
-        if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > sizeof sv_rend - 1) sv_rend_len = sizeof sv_rend - 1; }
+        if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > SV_REND_CAP - 1) sv_rend_len = SV_REND_CAP - 1; }
       }
       static void sv_span(char *out, size_t cap, long ms) {
         long s = ms / 1000;
@@ -750,7 +762,8 @@ module Rusp
       #define SV_COLS 10
       typedef struct { char c[SV_COLS][300]; int group; } sv_row;
       const char *rusp_sv_render(const char *text, long now) {
-        static sv_row rows[600];
+        static sv_row *rows;
+        if (!rows) rows = (sv_row *)sv_alloc(sizeof(sv_row) * 600);
         int nr = 0;
         sv_rend_len = 0; sv_rend[0] = 0;
         size_t tl = strlen(text);
@@ -902,7 +915,8 @@ module Rusp
       static long sv_base;
       static int64_t sv_stall, sv_tel, sv_dirty = 1, sv_hb, sv_pub_ms, sv_shut, sv_t0;
       static int64_t sv_crash, sv_dbst, sv_retire, sv_recycle, sv_poison, sv_memcap;
-      static sv_ev sv_evs[64];
+      static sv_ev *sv_evs_p;
+      #define sv_evs (sv_evs_p ? sv_evs_p : (sv_evs_p = (sv_ev *)sv_alloc(sizeof(sv_ev) * 64)))
       static int64_t sv_ev_n, sv_ev_first;
       static sv_qe *sv_q, sv_qcur, sv_qnone;
       static int64_t sv_qn, sv_qh, sv_qcap;

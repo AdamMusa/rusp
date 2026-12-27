@@ -425,26 +425,37 @@ module Rusp
       #endif
       #define RUSP_SHM_TAGS 64
       #define RUSP_SHM_IV 128
-      #define RUSP_SHM_SV 8
+      #define RUSP_SHM_SV 4
+      #define RUSP_SHM_SMALL 8192
       #define RUSP_SHM_FDS 512
       #define RUSP_SHM_ENV 65536
+      #define RUSP_SHM_PAGE ((int64_t)16384)
       typedef struct { char tag[24]; int64_t off, size; } rusp_shm_tag;
+      /* The region's first page: what every process reads (the hand-off's
+         numbers and strings, the tags), and the small mappings themselves
+         (the elastic board), so a process that reads them touches one page. */
       typedef struct {
         uint64_t magic;
         volatile int64_t lock; /* the holder's pid */
-        int64_t brk, ntags;
-        rusp_shm_tag tags[RUSP_SHM_TAGS];
+        int64_t brk, ntags, small_used, pad[3];
         int64_t iv[RUSP_SHM_IV];
         char sv[RUSP_SHM_SV][1024];
+        rusp_shm_tag tags[RUSP_SHM_TAGS];
+        char small[RUSP_SHM_SMALL] __attribute__((aligned(64)));
+      } rusp_shm_head;
+      typedef char rusp_shm_head_fits[sizeof(rusp_shm_head) <= RUSP_SHM_PAGE ? 1 : -1];
+      /* Pages of their own after it: what only the master reads, once, at
+         the hand-off (it unmaps them then: rusp_lm_handoff_drop). */
+      typedef struct {
         int64_t nfds;
         int32_t fds[RUSP_SHM_FDS], fdfl[RUSP_SHM_FDS];
         int64_t env_len;
         char env[RUSP_SHM_ENV];
-      } rusp_shm_head;
+      } rusp_shm_handoff;
       char *rusp_lm_arena = NULL;      /* set before the program starts (lean_master.rb) */
       size_t rusp_lm_arena_size = 0;
-      #define RUSP_SHM_PAGE ((int64_t)16384)
       static int64_t rusp_shm_round(int64_t n) { return (n + RUSP_SHM_PAGE - 1) / RUSP_SHM_PAGE * RUSP_SHM_PAGE; }
+      static rusp_shm_handoff *rusp_shm_ho(void) { return (rusp_shm_handoff *)(rusp_lm_arena + RUSP_SHM_PAGE); }
       static void rusp_shm_lock(rusp_shm_head *h) {
         int64_t me = (int64_t)getpid();
         for (int spins = 0;; spins++) {
@@ -463,7 +474,7 @@ module Rusp
       long rusp_shm_init(void *at, long size) {
         rusp_shm_head *h = (rusp_shm_head *)at;
         h->magic = 0x527573705348ULL;
-        h->brk = rusp_shm_round((int64_t)sizeof(rusp_shm_head));
+        h->brk = RUSP_SHM_PAGE + rusp_shm_round((int64_t)sizeof(rusp_shm_handoff));
         rusp_lm_arena = (char *)at;
         rusp_lm_arena_size = (size_t)size;
         return 0;
@@ -481,7 +492,16 @@ module Rusp
               break;
             }
           }
-          if (!p && h->ntags < RUSP_SHM_TAGS && h->brk + rusp_shm_round((int64_t)n) <= (int64_t)rusp_lm_arena_size) {
+          int64_t small = ((int64_t)n + 63) / 64 * 64;
+          if (!p && h->ntags < RUSP_SHM_TAGS && h->small_used + small <= RUSP_SHM_SMALL) {
+            /* a small one: on the first page, beside what every process reads */
+            rusp_shm_tag *t = &h->tags[h->ntags++];
+            snprintf(t->tag, sizeof t->tag, "%s", tag);
+            t->off = (int64_t)(h->small - rusp_lm_arena) + h->small_used;
+            t->size = (int64_t)n;
+            h->small_used += small;
+            p = rusp_lm_arena + t->off;
+          } else if (!p && h->ntags < RUSP_SHM_TAGS && h->brk + rusp_shm_round((int64_t)n) <= (int64_t)rusp_lm_arena_size) {
             rusp_shm_tag *t = &h->tags[h->ntags++];
             snprintf(t->tag, sizeof t->tag, "%s", tag);
             t->off = h->brk;
@@ -513,7 +533,7 @@ module Rusp
       }
       /* Every descriptor this process holds (but `skip`), with its flags:
          what a fork of it would inherit. */
-      static void rusp_lm_fd_note(rusp_shm_head *h, int fd, int skip) {
+      static void rusp_lm_fd_note(rusp_shm_handoff *h, int fd, int skip) {
         if (fd < 3 || fd == skip || h->nfds >= RUSP_SHM_FDS) return;
         int fl = fcntl(fd, F_GETFD);
         if (fl < 0) return;
@@ -521,8 +541,8 @@ module Rusp
         h->fdfl[h->nfds++] = fl;
       }
       long rusp_lm_fds_note(int skip) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h) return 0;
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
         h->nfds = 0;
         /* The open descriptors as the kernel lists them: a loop up to the
            descriptor limit (65,536 under a load generator) took a syscall
@@ -557,15 +577,15 @@ module Rusp
         for (int fd = 3; fd < top; fd++) rusp_lm_fd_note(h, fd, skip);
         return (long)h->nfds;
       }
-      long rusp_lm_nfds(void) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
-      long rusp_lm_fd_at(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fds[i] : -1; }
-      long rusp_lm_fd_flags(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fdfl[i] : 0; }
+      long rusp_lm_nfds(void) { return rusp_lm_arena ? (long)rusp_shm_ho()->nfds : 0; }
+      long rusp_lm_fd_at(long i) { return rusp_lm_arena ? (long)rusp_shm_ho()->fds[i] : -1; }
+      long rusp_lm_fd_flags(long i) { return rusp_lm_arena ? (long)rusp_shm_ho()->fdfl[i] : 0; }
       /* The environment as the first process left it (.env, config/app.rb),
          which the master and every later process take. */
       extern char **environ;
       long rusp_lm_env_save(void) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h) return 0;
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
         size_t k = 0;
         for (char **e = environ; *e; e++) {
           size_t l = strlen(*e) + 1;
@@ -577,8 +597,9 @@ module Rusp
         return (long)k;
       }
       long rusp_lm_env_apply(void) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h || h->env_len <= 0) return 0;
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
+        if (h->env_len <= 0) return 0;
         /* names not in the saved block are removed (RUSP_LISTEN_FD, ...) */
         for (;;) {
           int gone = 0;
@@ -608,6 +629,14 @@ module Rusp
           if (!cur || strcmp(cur, eq + 1) != 0) setenv(name, eq + 1, 1);
         }
         return 1;
+      }
+
+      /* The master, once it has read the hand-off: its pages leave its
+         address space, so it is not charged for them (no later process
+         reads them: each takes the master's environment and descriptors). */
+      long rusp_lm_handoff_drop(void) {
+        if (!rusp_lm_arena) return 0;
+        return munmap(rusp_lm_arena + RUSP_SHM_PAGE, (size_t)rusp_shm_round((int64_t)sizeof(rusp_shm_handoff))) == 0 ? 1 : 0;
       }
 
       /* Rate-limit counters in memory shared by every worker process

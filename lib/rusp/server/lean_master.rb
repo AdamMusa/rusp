@@ -70,6 +70,7 @@ module Rusp
       long rusp_lm_fd_flags(long i);
       long rusp_lm_env_save(void);
       long rusp_lm_env_apply(void);
+      long rusp_lm_handoff_drop(void);
       extern char *rusp_lm_arena;
       long rusp_now_ms(void);
       /* supervision.rb */
@@ -558,6 +559,7 @@ module Rusp
         if (lm_receive(lm_c0_pid) < 0) { kill(lm_c0_pid, SIGKILL); _exit(1); }
         if (lm_stop_passed) lm_sig_stop = 1;
         rusp_lm_env_apply();
+        rusp_lm_handoff_drop(); /* (read once: the hand-off's descriptors and environment) */
         lm_n_workers = rusp_lm_iv(LK_WORKERS); lm_min_workers = rusp_lm_iv(LK_MIN_WORKERS); lm_shut_grace = rusp_lm_iv(LK_SHUT_GRACE);
         lm_port = rusp_lm_iv(LK_PORT); lm_lfd = rusp_lm_iv(LK_LFD); lm_wake_r = rusp_lm_iv(LK_WAKE_R); lm_wake_w = (int)rusp_lm_iv(LK_WAKE_W);
         lm_hub = rusp_lm_iv(LK_HUB); lm_hubw = rusp_lm_iv(LK_HUB_WORKERS); lm_el = rusp_lm_iv(LK_EL); lm_elw = rusp_lm_iv(LK_EL_WORKERS);
