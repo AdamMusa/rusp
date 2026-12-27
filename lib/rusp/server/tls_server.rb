@@ -170,13 +170,14 @@ module Rusp
           snprintf(rt_err, sizeof rt_err, "%s has no %s (OpenSSL 1.1.1 or 3 is needed)", path, #name); return -1; }
 
       /* Loads libssl and the certificate; installs the hooks. 0 ok, -1
-         error (rusp_tls_error says what). */
+         error (rusp_tls_error says what), -2 no libssl could be loaded
+         (rusp_tls_error names what was tried). */
       long rusp_tls_setup(const char *libpath, const char *cert, const char *key) {
         void *lib = 0;
         const char *path = libpath;
         if (libpath && libpath[0]) {
           lib = dlopen(libpath, RTLD_NOW | RTLD_GLOBAL);
-          if (!lib) { snprintf(rt_err, sizeof rt_err, "cannot load RUSP_TLS_LIB=%s: %s", libpath, dlerror()); return -1; }
+          if (!lib) { snprintf(rt_err, sizeof rt_err, "%s", libpath); return -2; }
         } else {
           /* (never a bare libssl.dylib on macOS: the system's aborts the process) */
           static const char *tries[] = { "libssl.so.3", "libssl.so.1.1", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
@@ -185,7 +186,10 @@ module Rusp
             lib = dlopen(tries[i], RTLD_NOW | RTLD_GLOBAL);
             path = tries[i];
           }
-          if (!lib) { snprintf(rt_err, sizeof rt_err, "no OpenSSL library found (libssl.so.3 or 1.1.1; set RUSP_TLS_LIB)"); return -1; }
+          if (!lib) {
+            snprintf(rt_err, sizeof rt_err, "libssl.so.3, libssl.so.1.1, openssl@3's libssl.3.dylib");
+            return -2;
+          }
         }
         RT_SYM(TLS_server_method) RT_SYM(SSL_CTX_new) RT_SYM(SSL_CTX_use_certificate_chain_file)
         RT_SYM(SSL_CTX_use_PrivateKey_file) RT_SYM(SSL_CTX_check_private_key) RT_SYM(SSL_CTX_ctrl)
@@ -225,12 +229,33 @@ module Rusp
       [cert, key].uniq.each do |f|
         raise BootError, "RUSP_TLS_CERT/RUSP_TLS_KEY: #{f} is not a readable file" unless File.file?(f) && File.readable?(f)
       end
-      if TLSServer.rusp_tls_setup(ENV["RUSP_TLS_LIB"].to_s, cert, key) != 0
-        raise BootError, "TLS: #{TLSServer.rusp_tls_error}"
+      r = TLSServer.rusp_tls_setup(ENV["RUSP_TLS_LIB"].to_s, cert, key)
+      if r == -2
+        raise BootError, "TLS: RUSP_TLS_CERT is set, and TLS needs OpenSSL's libssl and libcrypto (3.x or 1.1.1), " \
+                         "which could not be loaded (tried #{TLSServer.rusp_tls_error}). Install #{TLSServer.package_hint}, " \
+                         "or set RUSP_TLS_LIB to the library's path"
       end
+      raise BootError, "TLS: #{TLSServer.rusp_tls_error}" if r != 0
       $rusp_tls_lib = TLSServer.rusp_tls_error.to_s
       $rusp_tls_server = true
       nil
+    end
+  end
+
+  module TLSServer
+    # The package that holds libssl on this system.
+    #: () -> String
+    def self.package_hint
+      return "OpenSSL 3 with Homebrew (brew install openssl@3)" if File.directory?("/System/Library") # macOS
+      os = File.file?("/etc/os-release") ? File.read("/etc/os-release").downcase : ""
+      ids = os.split("\n").select { |l| l.start_with?("id=") || l.start_with?("id_like=") }.join(" ")
+      return "libssl3 (apk add libssl3)" if ids.include?("alpine")
+      return "libssl3 (apt install libssl3)" if ids.include?("debian") || ids.include?("ubuntu")
+      if ids.include?("rhel") || ids.include?("fedora") || ids.include?("centos") || ids.include?("amzn") || ids.include?("suse")
+        return "openssl-libs (dnf install openssl-libs)"
+      end
+      return "openssl (pacman -S openssl)" if ids.include?("arch")
+      "your system's OpenSSL library package (libssl3 on Debian/Ubuntu, openssl-libs on Fedora/RHEL)"
     end
   end
 

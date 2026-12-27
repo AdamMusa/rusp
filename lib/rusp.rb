@@ -63,6 +63,12 @@ $rusp_loop = nil
 
 module Rusp
   VERSION = "0.1.0.alpha2"
+  # Exit status of a boot refused for its configuration (a setting that
+  # does not parse, a TLS certificate or library that cannot be loaded):
+  # EX_CONFIG, which the documented systemd unit does not restart on
+  # (RestartPreventExitStatus=78), so a bad deploy fails once instead of
+  # looping.
+  CONFIG_ERROR_STATUS = 78
   APP = App.new
   CONFIG = Config.new
 
@@ -379,7 +385,7 @@ module Rusp
       # (before anything starts: a reload's --check fails too, and the
       # running version keeps serving)
       cfg.errors.each { |e| log("cannot start: #{e}") }
-      exit(1)
+      exit(CONFIG_ERROR_STATUS)
     end
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
@@ -407,7 +413,7 @@ module Rusp
         Rusp.tls_setup # (a reload's --check loads the new certificate too)
       rescue BootError => e
         log("cannot start: #{e.message}")
-        exit(1)
+        exit(CONFIG_ERROR_STATUS)
       end
     end
     if ARGV.include?("routes")

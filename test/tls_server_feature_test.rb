@@ -6,8 +6,10 @@
 # - keep-alive, pipelined requests, a 300 KB response (partial writes) and
 #   a 200 KB request body (reads of many records);
 # - two workers (the master loads the certificate before forking);
-# - refusals at boot: a missing certificate file, a key that is not the
-#   certificate's, and RUSP_TLS_CERT on a binary built without TLS.
+# - refusals at boot (exit status 78): a missing certificate file, a key
+#   that is not the certificate's, no OpenSSL library to load (the message
+#   names the package to install), and RUSP_TLS_CERT on a binary built
+#   without TLS.
 #
 #   ruby test/tls_server_feature_test.rb
 require "minitest/autorun"
@@ -219,11 +221,15 @@ class TLSServerTest < Minitest::Test
                "RUSP_TLS_CERT" => Certs::CERT, "RUSP_TLS_KEY" => Certs::KEYF }
       pid = Process.spawn(base.merge(env), [bin, bin], out: log, err: log)
       _, st = Timeout.timeout(20) { Process.wait2(pid) }
-      refute st.success?
+      assert_equal 78, st.exitstatus, File.read(log) # EX_CONFIG: the systemd unit does not restart it
       assert_match want, File.read(log)
     end
     refuse.call({ "RUSP_TLS_CERT" => File.join(WORK, "nope.pem") }, BIN, /cannot start: .*nope\.pem is not a readable file/)
     refuse.call({ "RUSP_TLS_KEY" => Certs::OTHER }, BIN, /cannot start: TLS: .*RUSP_TLS_KEY/)
+    # No libssl: a clear message naming the package, no dlopen text, no crash loop
+    refuse.call({ "RUSP_TLS_LIB" => "/nonexistent/libssl.so.3" }, BIN,
+                %r{cannot start: TLS: RUSP_TLS_CERT is set, and TLS needs OpenSSL's libssl and libcrypto \(3\.x or 1\.1\.1\), which could not be loaded \(tried /nonexistent/libssl\.so\.3\)\. Install (OpenSSL 3 with Homebrew|libssl3|openssl-libs)})
+    refute_match(/dlopen|image not found|No such file/, File.read(File.join(WORK, "refused.log")))
     build({}, PLAIN_BIN)
     refuse.call({}, PLAIN_BIN, /cannot start: RUSP_TLS_CERT is set, but this binary was built without TLS/)
   end

@@ -115,6 +115,9 @@ KillMode=mixed
 TimeoutStopSec=30
 Restart=always
 RestartSec=1
+# A boot refused for its configuration (a setting that does not parse, a
+# TLS certificate or OpenSSL that cannot be loaded) exits 78: not restarted
+RestartPreventExitStatus=78
 Environment=RUSP_ENV=production PORT=3000 HOST=127.0.0.1
 Environment=DATABASE_PATH=/srv/shop/db/production.sqlite3
 Environment=RUSP_LOG=1 RUSP_LOG_FORMAT=json
@@ -291,7 +294,13 @@ The records go through the system's OpenSSL (`libssl3` on Debian and
 Ubuntu, Homebrew's `openssl@3` on macOS), which the server loads with
 `dlopen` when it starts with a certificate. The binary itself links no
 library, and the cryptography is the one the system patches
-(`RUSP_TLS_LIB` names another library). The master loads the
+(`RUSP_TLS_LIB` names another library). A server without
+`RUSP_TLS_CERT` never loads it, so release binaries still need nothing
+outside the base system. With `RUSP_TLS_CERT` set and no libssl/libcrypto
+3.x or 1.1.1 to load, the boot stops with exit status 78 and a message
+that names what was tried and the package to install (`libssl3`,
+`openssl-libs`, or Homebrew's `openssl@3`); the systemd unit above does
+not restart on 78, and a reload keeps the running version. The master loads the
 certificate once, before it forks; each worker's event loop accepts,
 reads and writes through OpenSSL in C. `request.ssl?` is true.
 

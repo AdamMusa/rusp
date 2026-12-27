@@ -86,6 +86,16 @@ the server starts with a certificate. A server is a larger and more
 exposed state machine than a client, and the system's library is the one
 that gets security patches and hardware-accelerated AES. The binary
 links nothing, and a build without `RUSP_TLS=1` carries none of it.
+A server started without `RUSP_TLS_CERT` never loads OpenSSL, so release
+binaries need nothing outside the base system. With it set and no
+libssl/libcrypto (3.x or 1.1.1) to load, the boot stops with exit status
+78 (EX_CONFIG) and a message naming the libraries tried and the package
+for the system (`libssl3` on Debian, Ubuntu and Alpine, `openssl-libs` on
+Fedora and RHEL, `brew install openssl@3` on macOS), never a raw `dlopen`
+error. The documented systemd unit has `RestartPreventExitStatus=78`, so
+the failure happens once instead of in a crash loop, and a SIGHUP reload
+whose new process cannot load it keeps the old one serving
+(`test/tls_server_feature_test.rb` covers this).
 
 **HTTP/2: decision.** Its gains (multiplexing, header compression) show
 over high-latency client links with many requests per page. Between a

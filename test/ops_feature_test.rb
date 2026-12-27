@@ -225,7 +225,7 @@ class OpsTest < Minitest::Test
             "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "four", "RUSP_SHUTDOWN_GRACE_MS" => "10s" }
     pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
     _, st = Timeout.timeout(15) { Process.wait2(pid) }
-    refute st.success?
+    assert_equal 78, st.exitstatus # EX_CONFIG (systemd: RestartPreventExitStatus=78)
     out = File.read(log)
     assert_match(/cannot start: RUSP_WORKERS="four" is not a whole number/, out)
     assert_match(/cannot start: RUSP_SHUTDOWN_GRACE_MS="10s" is not a whole number/, out)
