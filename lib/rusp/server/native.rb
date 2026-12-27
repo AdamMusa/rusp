@@ -417,6 +417,12 @@ module Rusp
       #include <sched.h>
       #include <signal.h>
       #include <stdio.h>
+      #include <stdlib.h>
+      #if defined(__APPLE__)
+      #include <libproc.h>
+      #else
+      #include <dirent.h>
+      #endif
       #define RUSP_SHM_TAGS 64
       #define RUSP_SHM_IV 128
       #define RUSP_SHM_SV 8
@@ -507,18 +513,48 @@ module Rusp
       }
       /* Every descriptor this process holds (but `skip`), with its flags:
          what a fork of it would inherit. */
+      static void rusp_lm_fd_note(rusp_shm_head *h, int fd, int skip) {
+        if (fd < 3 || fd == skip || h->nfds >= RUSP_SHM_FDS) return;
+        int fl = fcntl(fd, F_GETFD);
+        if (fl < 0) return;
+        h->fds[h->nfds] = fd;
+        h->fdfl[h->nfds++] = fl;
+      }
       long rusp_lm_fds_note(int skip) {
         rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
         if (!h) return 0;
         h->nfds = 0;
-        int top = getdtablesize();
-        for (int fd = 3; fd < top && h->nfds < RUSP_SHM_FDS; fd++) {
-          if (fd == skip) continue;
-          int fl = fcntl(fd, F_GETFD);
-          if (fl < 0) continue;
-          h->fds[h->nfds] = fd;
-          h->fdfl[h->nfds++] = fl;
+        /* The open descriptors as the kernel lists them: a loop up to the
+           descriptor limit (65,536 under a load generator) took a syscall
+           for each number. */
+      #if defined(__APPLE__)
+        int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+        if (bytes > 0) {
+          struct proc_fdinfo *list = malloc((size_t)bytes + sizeof(struct proc_fdinfo) * 16);
+          if (list) {
+            int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list, bytes + (int)sizeof(struct proc_fdinfo) * 16);
+            for (int i = 0; got > 0 && i < got / (int)sizeof(struct proc_fdinfo); i++) rusp_lm_fd_note(h, list[i].proc_fd, skip);
+            free(list);
+            if (got > 0) return (long)h->nfds;
+          }
         }
+      #else
+        DIR *d = opendir("/proc/self/fd");
+        if (d) {
+          int own = dirfd(d);
+          struct dirent *e;
+          while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            int fd = atoi(e->d_name);
+            if (fd != own) rusp_lm_fd_note(h, fd, skip);
+          }
+          closedir(d);
+          return (long)h->nfds;
+        }
+      #endif
+        int top = getdtablesize();
+        if (top > 4096) top = 4096;
+        for (int fd = 3; fd < top; fd++) rusp_lm_fd_note(h, fd, skip);
         return (long)h->nfds;
       }
       long rusp_lm_nfds(void) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
