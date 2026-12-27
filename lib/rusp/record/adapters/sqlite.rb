@@ -1172,7 +1172,7 @@ module Rusp
       # writers read a remote statement's store too: its handle is tagged.)
       #: (String, Integer) -> void
       def json_into(out, i)
-        if SQLite.rusp_sq_json_col(out, @handle, i) < 0
+        if Native::INTERPRETED || SQLite.rusp_sq_json_col(out, @handle, i) < 0 # (an interpreter passes no String to C)
           Rusp.json_value_into(out, value(i))
         end
         nil
@@ -1183,14 +1183,14 @@ module Rusp
       # buffer stopped growing part way (an error, as a failed append is).
       #: (String, Integer, String) -> Integer
       def json_cells_into(out, o, desc)
-        return -1 if @remote
+        return -1 if @remote || Native::INTERPRETED
         SQLite.rusp_sq_json_cells(out, @handle, o, desc)
       end
 
       # out << key, then the column as json_into writes it (one call).
       #: (String, String, Integer) -> void
       def json_kv_into(out, key, i)
-        r = SQLite.rusp_sq_json_kv(out, @handle, i, key, key.bytesize)
+        r = Native::INTERPRETED ? -1 : SQLite.rusp_sq_json_kv(out, @handle, i, key, key.bytesize)
         if r == -1
           out << key
           Rusp.json_value_into(out, value(i))
@@ -1204,7 +1204,7 @@ module Rusp
       # without making a String of it (a streamed template loop).
       #: (String, Integer) -> void
       def html_into(out, i)
-        if SQLite.rusp_sq_html_col(out, @handle, i) < 0
+        if Native::INTERPRETED || SQLite.rusp_sq_html_col(out, @handle, i) < 0
           Rusp.out_into(out, value(i))
         end
         nil
@@ -1214,7 +1214,7 @@ module Rusp
       # ASCII TEXT cell in place.
       #: (String, Integer, Integer, Integer) -> void
       def html_slice_into(out, i, a, b)
-        if SQLite.rusp_sq_html_slice(out, @handle, i, a, b) < 0
+        if Native::INTERPRETED || SQLite.rusp_sq_html_slice(out, @handle, i, a, b) < 0
           Rusp.out_into(out, str_at(i)[a, b])
         end
         nil
