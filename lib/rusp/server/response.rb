@@ -369,7 +369,10 @@ module Rusp
 
     #: (untyped) -> Integer
     def self.code_for(status)
-      return status.to_i if status.is_a?(Integer)
+      # (Integer(status), not status.to_i: under an is_a?(Integer) guard Spinel
+      # still takes every class's to_i as a candidate of the send, and one
+      # that returns untyped widens this Integer)
+      return Integer(status) if status.is_a?(Integer)
       code = STATUS_CODES[status]
       raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
       code.to_i

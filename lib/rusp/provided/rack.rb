@@ -22,7 +22,8 @@ module Rack
     HTTP_STATUS_CODES = Rusp::REASONS
 
     def self.status_code(status)
-      return status.to_i if status.is_a?(Integer) || status.is_a?(String)
+      return Integer(status) if status.is_a?(Integer)
+      return status.to_i if status.is_a?(String)
       Rusp::Response.code_for(status)
     end
 
