@@ -1579,8 +1579,8 @@ module Rusp
     versions = applied_versions
     v = versions.empty? ? 0 : versions.last
     out = +"# This file is auto-generated from the current state of the database. Instead\n"
-    out << "# of editing this file, please use the migrations feature of Active Record to\n"
-    out << "# incrementally modify your database, and then regenerate this schema definition.\n#\n"
+    out << "# of editing this file, write a migration (rusp generate migration NAME) to\n"
+    out << "# change your database incrementally; rusp db:migrate then writes this file again.\n#\n"
     out << "# This file is the source Rusp uses to define your schema when running `rusp\n"
     out << "# db:schema:load` (`rusp build` compiles it into the app). When creating a new\n"
     out << "# database, `rusp db:schema:load` tends to be faster and is potentially less\n"
