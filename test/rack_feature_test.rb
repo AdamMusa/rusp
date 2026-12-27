@@ -181,14 +181,17 @@ class RackTest < Minitest::Test
   end
 
   # No registration, no Rack: no stack file, no Rack code in the binary
-  # (the env's key names are not in it), and the build is the same with
-  # the switch's default as with it said off.
+  # (the env's key names are not in it), none of the other files loaded
+  # only when used, and the build is reproducible.
   def test_an_app_without_rack_middleware_has_none_of_it
     dir = new_app("plainapp")
     out, st = rusp("build", dir: dir)
     assert st.success?, out
     refute File.exist?(File.join(dir, "build/rack_stack.rb"))
-    refute_match "rusp/server/rack", File.read(File.join(dir, "build/main.rb"))
+    main = File.read(File.join(dir, "build/main.rb"))
+    %w[rusp/server/rack rusp/record/prevent_writes rusp/record/sanitize rusp/support/compact_blank rusp/provided rusp_entry].each do |f|
+      refute_match f, main
+    end
     bin = File.binread(File.join(dir, "bin/plainapp"))
     refute bin.include?("rack.url_scheme"), "the binary holds the Rack layer"
     first = Digest::SHA256.hexdigest(bin)
