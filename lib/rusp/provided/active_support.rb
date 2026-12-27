@@ -37,7 +37,6 @@
 # hook's block that mixes a module into the class (`include M`) is refused
 # by Spinel: the class graph is fixed when the program is compiled.
 require_relative "../support/core_ext"
-require_relative "../support/compact_blank"
 
 module ActiveSupport
   VERSION = "8.1.0"
