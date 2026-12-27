@@ -186,3 +186,56 @@ scraped every second, against PostgreSQL. It compares Rusp with Rust
 (axum + sqlx + rustls), Go (net/http + pgx + crypto/tls), Bun (Bun.serve +
 Bun.sql), Phoenix (Bandit + Ecto) and hand-written C (OpenSSL + libpq),
 each set up the way its community runs it.
+
+### Preliminary results (2026-12-27)
+
+Apple M2, 8 cores. Other agents' builds were still running: the load
+average was 25 to 85 during the cells. These are not the quiet-window
+numbers. Each value is the better of two interleaved 10 s rounds. Every
+server had 24 PostgreSQL connections, and none had any errors.
+
+| Server | req/s | p50 | p99 | µs CPU/req (server) | k instructions/req | DB µs/req |
+|---|--:|--:|--:|--:|--:|--:|
+| C (kqueue + libpq + OpenSSL, hand-written) | 19,751 | 1.38 ms | 63.7 ms | 75.3 | 418 | 89.6 |
+| **Rusp, TLS in the binary** (this round) | 16,455 | 0.83 ms | 176.7 ms | 117.6 | 597 | 92.7 |
+| Go (net/http + pgx + crypto/tls) | 12,905 | 3.92 ms | 41.1 ms | 159.0 | 835 | 101.4 |
+| Rust (axum + sqlx + rustls) | 10,081 | 6.23 ms | 25.9 ms | 187.4 | 809 | 140.1 |
+| Rusp + Caddy (TLS at the proxy) | 10,448 | 3.69 ms | 107.2 ms | 295.4 (Caddy 157.9) | 1,304 | 103.3 |
+| Bun (Bun.serve + Bun.sql, 1 process) | 2,925 | 16.69 ms | 98.5 ms | 204.0 | 1,071 | 138.0 |
+| Phoenix (Bandit + Ecto) | 2,390 | 20.18 ms | 195.4 ms | 614.5 | 2,976 | 205.9 |
+
+What each Rusp production feature costs, without TLS (same binary and
+mix):
+
+| Rusp, no TLS | req/s | p99 | µs CPU/req | k instructions/req |
+|---|--:|--:|--:|--:|
+| no logs, no metrics | 20,839 | 91.2 ms | 100.7 | 501 |
+| JSON request logs only (C formatter) | 17,813 | 99.8 ms | 98.0 | 507 |
+| Prometheus metrics only (telemetry on, scraped every second) | 15,802 | 126.4 ms | 113.0 | 535 |
+| JSON logs and metrics | 20,526 | 113.8 ms | 105.7 | 521 |
+
+Reading them:
+
+* **TLS.** In the binary, TLS costs Rusp about 76k instructions per
+  request (597k against 521k): 10 to 15% of CPU. Behind Caddy, the proxy
+  costs 158 µs a request, more than Rusp's own 117, and the extra hop
+  caps throughput at about 10k req/s. Before the elastic fix (a77c423),
+  every TLS connection stayed on the worker that accepted it, and those
+  workers shared a single database connection: 1,512 req/s in the first
+  round.
+* **JSON request logs** cost about 6k instructions a request, with lines
+  written ten times a second.
+* **Metrics** are the most expensive feature: about 34k instructions a
+  request (telemetry's per-request hooks plus rendering the scrape), and
+  a longer tail. Locating this in the C telemetry path is the next item.
+* **Against the rivals.** With every production feature on, Rusp serves
+  more requests than Go (+27%) and Rust (+63%) and uses less CPU per
+  request (118 µs against 159 and 187). Hand-written C still leads:
+  19.8k req/s at 75 µs. Rusp's p99 is the weak spot (126 to 177 ms
+  against Rust's 26 and Go's 41). Its p50 is the lowest of all.
+  Phoenix's logger dropped lines under this load (6,520 of 23,904), its
+  default overload protection.
+
+`bench/prod_results_preliminary.md` and
+`bench/prod_results_preliminary_rusp.md` in the benchmark checkout hold
+the full tables, with the load average before and after each cell.
