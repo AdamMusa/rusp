@@ -2714,7 +2714,7 @@ module Rusp
 
     # write_attribute with the slot already known (generated writers pass it).
     def write_slot(s, n, value)
-      raise FrozenError, "can't modify frozen #{self.class.name}: #{inspect}" if !@rusp_more.nil? && rusp_flag?(F_FROZEN)
+      raise FrozenError, "can't modify frozen #{self.class.name}: #<#{self.class.name} id: #{id}>" if !@rusp_more.nil? && rusp_flag?(F_FROZEN)
       v = value
       unless ENUMS.empty?
         e = Record.enum_for(self.class, n)
