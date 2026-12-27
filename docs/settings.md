@@ -165,7 +165,7 @@ Read by `rusp build`, not by the app:
 
 | Variable | |
 |---|---|
-| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel`, and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
+| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel` for every stage (the revision check, the analysis, the compile, and the Fluxpinel beside it that the development commands run), says so in one line (`spinel  PATH (overrides rusp.lock's REV)`), and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
 | `RUSP_SPINEL_UNLOCKED` | `1`: build with a Spinel that is not the one `rusp.lock` pins (a warning; the lock is unchanged) |
 | `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp build --dev` |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |

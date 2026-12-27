@@ -251,6 +251,7 @@ module RuspCLI
     die(problem) unless problem.empty?
     want = lock_spinel(".")
     have = spinel_revision
+    spinel_override_note(want)
     origin = spinel_origin(spinel_bin)
     off_repo = !lock_spinel_repo(".").empty? && !origin.empty? && !same_repo?(lock_spinel_repo("."), origin)
     if ENV["RUSP_SPINEL_UNLOCKED"] == "1" && (!spinel_matches?(have, want) || off_repo)
@@ -258,6 +259,20 @@ module RuspCLI
                    "not #{want[0, 12]} from rusp.lock (the lock is unchanged)"
     end
   end
+
+  # SPINEL set: that Spinel compiles, analyses and runs everything (its
+  # Fluxpinel too: dev_interpreter looks beside it), never the one rusp.lock
+  # pins. Said once per command when it is not the pinned install itself.
+  #: (String) -> void
+  def self.spinel_override_note(want)
+    return if ENV["SPINEL"].to_s.empty? || $rusp_cli_spinel_noted
+    $rusp_cli_spinel_noted = true
+    pin = want.empty? ? pinned_spinel : want
+    bin = spinel_bin
+    return if !pin.empty? && bin == spinel_cached(pin)
+    say "      spinel  #{bin} (overrides #{want.empty? ? "the pinned" : "rusp.lock's"} #{pin[0, 10]})"
+  end
+  $rusp_cli_spinel_noted = false
 
   #: (String, String, String) -> String
   def self.spinel_mismatch_message(want, have, bin)
