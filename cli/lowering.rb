@@ -328,6 +328,53 @@ module RuspCLI
     end
   end
 
+  # ---- settings objects' names -------------------------------------------------
+  #
+  # ActiveSupport::OrderedOptions (Rails.configuration, a Railtie's config,
+  # config.my_gem = ActiveSupport::OrderedOptions.new) reads and writes its
+  # settings by method. The provided class has no method_missing (a hook
+  # there is a candidate of every send Spinel cannot type, and widens what
+  # it answers): the build gives it a reader, a writer and a bang reader for
+  # each name the app and its gems use on one, read from their sources.
+
+  # Methods the settings classes have themselves (lib/rusp/provided).
+  OPTIONS_OWN = %w[each to_h key? middleware after_initialize before_initialize to_prepare initialize class object_id
+                   send public_send respond_to? nil? is_a? hash inspect to_s dup freeze frozen? instance_variable_get]
+
+  #: (Array[String]) -> Array[String]
+  def self.lower_option_names(files)
+    out = [""].first(0)
+    files.each do |f|
+      next unless File.file?(f)
+      src = File.read(f)
+      vars = ["config", "configuration"]
+      src.scan(/\b([a-z_]\w*)\s*=\s*(?:::)?ActiveSupport::(?:Ordered|Inheritable)Options\.new\b/) { |m| vars << m[0].to_s }
+      src.scan(/\b([a-z_]\w*(?:\.[a-z_]\w*)+)/) do |m|
+        parts = m[0].to_s.split(".")
+        at = parts.index { |p| vars.include?(p) }
+        next if at.nil?
+        parts[(at + 1)..].to_a.each do |n|
+          next if n.empty? || OPTIONS_OWN.include?(n) || out.include?(n)
+          out << n
+        end
+      end
+    end
+    out.sort
+  end
+
+  # The accessors, reopening the provided class ("" for none).
+  #: (Array[String]) -> String
+  def self.lower_options_code(names)
+    return "" if names.empty?
+    out = +"class ActiveSupport::OrderedOptions # (the settings' names the app and its gems use: cli/lowering.rb)\n"
+    names.each do |n|
+      out << "  def #{n} = self[#{n.dump}]\n"
+      out << "  def #{n}=(v)\n    self[#{n.dump}] = v\n  end\n"
+      out << "  def #{n}!\n    v = self[#{n.dump}]\n    raise KeyError, #{(":" + n + " is blank").dump} if v.nil?\n    v\n  end\n"
+    end
+    out << "end\n"
+  end
+
   # The OpenSSL a gem uses, when it is all Rusp's own (lib/rusp/provided/
   # openssl.rb): its `require "openssl"` then loads that file, not Spinel's
   # openssl package (which brings a second Digest and widens the program's

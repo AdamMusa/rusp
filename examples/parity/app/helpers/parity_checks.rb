@@ -91,6 +91,7 @@ module ParityChecks
       "in_order_of" => mine.in_order_of(:views, [25, 5, 15]).pluck(:views),
       "to_sql" => Post.where(views: 3).order(:id).limit(2).to_sql,
       "annotate" => Post.where(views: 3).annotate("from parity").to_sql.include?("/* from parity */"),
+      "limit_string" => [mine.order(:id).limit("2").pluck(:views), mine.order(:id).limit(2).offset("1").pluck(:views)],
       "sanitize_like" => Post.sanitize_sql_like("100%_off\\"),
       "sanitize_like_escape" => Post.sanitize_sql_like("a!b%c", "!"),
       "sanitize_like_found" => Post.where("title LIKE ? ESCAPE '\\'", "%" + Post.sanitize_sql_like("two #{u}") + "%").count,

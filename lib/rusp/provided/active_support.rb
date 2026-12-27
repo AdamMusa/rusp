@@ -182,7 +182,10 @@ module ActiveSupport
 
   # Settings read and written by method (config.x.foo = 1), over a Hash
   # it holds (not a Hash subclass: a subclass's [] would make every Hash
-  # read in the program a dynamic call).
+  # read in the program a dynamic call). The methods are the names the app
+  # and its gems use, which the build generates (cli/lowering.rb,
+  # lower_options_code): no method_missing, which would be a candidate of
+  # every send Spinel cannot type.
   class OrderedOptions
     def initialize
       @h = {}
@@ -208,20 +211,7 @@ module ActiveSupport
       @h.dup
     end
 
-    def method_missing(name, *args)
-      n = name.to_s
-      if n.end_with?("=")
-        @h[n.chomp("=")] = args[0]
-      elsif n.end_with?("!")
-        v = @h[n.chomp("!")]
-        raise KeyError, ":#{n.chomp("!")} is blank" if v.nil?
-        v
-      else
-        @h[n]
-      end
-    end
-
-    def respond_to_missing?(name, include_private = false)
+    def respond_to?(name, include_private = false)
       true
     end
   end
