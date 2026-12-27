@@ -17,15 +17,16 @@
 #   ActiveSupport::SecurityUtils      secure_compare
 #   ActiveSupport::Inflector          underscore, camelize, demodulize, constantize, ...
 #   ActiveSupport::JSON               encode / decode
-#   Object#in?, #presence, blank?/present? (Rusp's core extensions)
+#   blank?/present?/presence (Rusp's core extensions)
 #   String#underscore, #camelize, #demodulize, #constantize, #safe_constantize, ...
-#   Array#extract_options!, Hash#symbolize_keys, #stringify_keys, #deep_merge, ...
 #
 # Not here yet, because Spinel does not compile them in a whole program:
 # Module#delegate, mattr_accessor, cattr_accessor and class_attribute (a
 # define_method of a name a class body passes, from a method of Module),
-# and Object#try (a send of a computed name in a method of Object, whose
-# mere presence keeps a concern's `included` block from being expanded).
+# Object#try (a send of a computed name in a method of Object, whose mere
+# presence keeps a concern's `included` block from being expanded), and the
+# Array, Hash and Object extensions (methods added to every Array and Hash
+# change the types Spinel infers for the framework's own Arrays).
 # A gem that calls one is refused at its line, by Spinel.
 #
 # Hooks: `ActiveSupport.on_load(:action_controller) { ... }` keeps the block
@@ -146,26 +147,44 @@ module ActiveSupport
 
   # ---- OrderedOptions ------------------------------------------------------------
 
-  # A Hash whose keys read and write as methods (config.x.foo = 1).
-  class OrderedOptions < Hash
+  # Settings read and written by method (config.x.foo = 1), over a Hash
+  # it holds (not a Hash subclass: a subclass's [] would make every Hash
+  # read in the program a dynamic call).
+  class OrderedOptions
+    def initialize
+      @h = {}
+    end
+
     def [](key)
-      super(key.to_sym)
+      @h[key.to_s]
     end
 
     def []=(key, value)
-      super(key.to_sym, value)
+      @h[key.to_s] = value
+    end
+
+    def key?(key)
+      @h.key?(key.to_s)
+    end
+
+    def each(&block)
+      @h.each(&block)
+    end
+
+    def to_h
+      @h.dup
     end
 
     def method_missing(name, *args)
       n = name.to_s
       if n.end_with?("=")
-        self[n.chomp("=")] = args[0]
+        @h[n.chomp("=")] = args[0]
       elsif n.end_with?("!")
-        v = self[n.chomp("!")]
+        v = @h[n.chomp("!")]
         raise KeyError, ":#{n.chomp("!")} is blank" if v.nil?
         v
       else
-        self[n]
+        @h[n]
       end
     end
 
@@ -177,7 +196,7 @@ module ActiveSupport
   class InheritableOptions < OrderedOptions
     def initialize(parent = nil)
       super()
-      parent.each { |k, v| self[k] = v } if parent.is_a?(Hash)
+      parent.each { |k, v| self[k] = v } unless parent.nil?
     end
   end
 
@@ -312,41 +331,8 @@ module ActiveSupport
       Rusp::JSON.parse(json.to_s)
     end
   end
-
-  # HashWithIndifferentAccess: string keys, read and written with either.
-  class HashWithIndifferentAccess < Hash
-    def initialize(constructor = nil)
-      super()
-      constructor.each { |k, v| self[k] = v } if constructor.is_a?(Hash)
-    end
-
-    def [](key)
-      super(key.is_a?(Symbol) ? key.to_s : key)
-    end
-
-    def []=(key, value)
-      super(key.is_a?(Symbol) ? key.to_s : key, value)
-    end
-
-    def key?(key)
-      super(key.is_a?(Symbol) ? key.to_s : key)
-    end
-
-    def fetch(key, *rest)
-      super(key.is_a?(Symbol) ? key.to_s : key, *rest)
-    end
-
-    def delete(key)
-      super(key.is_a?(Symbol) ? key.to_s : key)
-    end
-
-    def with_indifferent_access
-      self
-    end
-  end
 end
 
-HashWithIndifferentAccess = ActiveSupport::HashWithIndifferentAccess
 
 # ---- core extensions gems call ----------------------------------------------------
 
@@ -356,38 +342,7 @@ class Module
   end
 end
 
-class Object
-  def in?(another_object)
-    another_object.include?(self)
-  end
 
-  def presence_in(another_object)
-    in?(another_object) ? self : nil
-  end
-
-  def to_param
-    to_s
-  end
-
-  def to_query(key)
-    "#{Rusp::Params.escape(key.to_s)}=#{Rusp::Params.escape(to_param.to_s)}"
-  end
-
-  def deep_dup
-    duplicable? ? dup : self
-  end
-
-  def duplicable?
-    true
-  end
-
-end
-
-class NilClass
-  def to_param
-    self
-  end
-end
 
 class String
   def underscore = ActiveSupport::Inflector.underscore(self)
@@ -419,81 +374,5 @@ class String
   def to_param = self
 end
 
-class Symbol
-  def to_param = to_s
-end
 
-class Array
-  def extract_options!
-    last.is_a?(Hash) ? pop : {}
-  end
 
-  def to_sentence(words_connector: ", ", two_words_connector: " and ", last_word_connector: ", and ")
-    case length
-    when 0 then ""
-    when 1 then self[0].to_s
-    when 2 then "#{self[0]}#{two_words_connector}#{self[1]}"
-    else "#{self[0...-1].join(words_connector)}#{last_word_connector}#{self[-1]}"
-    end
-  end
-
-  def second = self[1]
-  def third = self[2]
-  def excluding(*elements) = self - elements.flatten
-  def including(*elements) = self + elements.flatten
-  def in_groups_of(number, fill_with = nil)
-    out = []
-    each_slice(number) { |s| out << (s.length < number && fill_with != false ? s + [fill_with] * (number - s.length) : s) }
-    out
-  end
-  def to_param = map(&:to_param).join("/")
-end
-
-class Hash
-  def symbolize_keys = transform_keys { |k| k.respond_to?(:to_sym) ? k.to_sym : k }
-  def stringify_keys = transform_keys(&:to_s)
-  def symbolize_keys! = replace(symbolize_keys)
-  def stringify_keys! = replace(stringify_keys)
-  def deep_symbolize_keys = deep_transform_keys { |k| k.respond_to?(:to_sym) ? k.to_sym : k }
-  def deep_stringify_keys = deep_transform_keys(&:to_s)
-
-  def deep_transform_keys(&block)
-    out = {}
-    each { |k, v| out[yield(k)] = v.is_a?(Hash) ? v.deep_transform_keys(&block) : v }
-    out
-  end
-
-  def deep_merge(other, &block)
-    dup.deep_merge!(other, &block)
-  end
-
-  def deep_merge!(other, &block)
-    other.each do |k, v|
-      cur = self[k]
-      self[k] = if cur.is_a?(Hash) && v.is_a?(Hash)
-                  cur.deep_merge(v, &block)
-                elsif block && key?(k)
-                  yield(k, cur, v)
-                else
-                  v
-                end
-    end
-    self
-  end
-
-  def reverse_merge(other) = other.merge(self)
-  def reverse_merge!(other) = replace(other.merge(self))
-  def with_defaults(other) = reverse_merge(other)
-  def with_indifferent_access = ActiveSupport::HashWithIndifferentAccess.new(self)
-  def assert_valid_keys(*valid_keys)
-    valid = valid_keys.flatten
-    each_key { |k| raise ArgumentError, "Unknown key: #{k.inspect}. Valid keys are: #{valid.map(&:inspect).join(", ")}" unless valid.include?(k) }
-    self
-  end
-  def extractable_options? = instance_of?(Hash)
-  def to_param(namespace = nil) = to_query(namespace)
-  def to_query(namespace = nil)
-    map { |k, v| v.to_query(namespace ? "#{namespace}[#{k}]" : k.to_s) }.sort.join("&")
-  end
-  def compact_blank = reject { |_k, v| v.respond_to?(:empty?) ? v.empty? : !v }
-end

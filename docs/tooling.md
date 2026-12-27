@@ -1109,8 +1109,8 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 | `ActiveSupport.on_load(:name)` | kept and run at boot, after the initializers, with the class the name stands for as self (`instance_exec`; `:action_controller` and `:action_controller_base` on `ActionController::Base`, i.e. `Rusp::Controller`; `:active_record`, `:active_job`, `:action_mailer` on theirs when the app has them) |
 | `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application` (its `config`, `env`, `root`), `Rails.env/root/logger` | Rusp's environment, directory and logger |
 | `ActiveSupport::Concern` | the concern shape Spinel compiles: dependencies, `ClassMethods`, `included do`, `class_methods do` |
-| `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON`, `HashWithIndifferentAccess` | small implementations over Rusp's logger, JSON and comparisons |
-| core extensions | `blank?`/`present?`/`presence` (Rusp's), `in?`, String inflections (`underscore`, `camelize`, `constantize`, `safe_constantize`...), `Array#extract_options!`, `Hash#deep_merge`, `symbolize_keys`, ... |
+| `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON` | small implementations over Rusp's logger, JSON and comparisons |
+| core extensions | `blank?`/`present?`/`presence` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
 
 The generated program calls `Rails.rusp_boot` once the app is loaded
 (after config/initializers; a single-file app right after its gems).
@@ -1394,6 +1394,32 @@ build/app`, `build/app routes`):
 | tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
 | hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
 | mustermann 3.1.1 | refused | the scan: computed require (mustermann.rb:102: pattern types load at run time), `Class.new(superclass.parser)`; Spinel, once `mustermann/sinatra` is required: define_method in a method body (translator.rb:69) | |
+
+**Rails-ecosystem gems** (Spinel 76523c459, the pin's compiler; the gems
+fetched from RubyGems; "scan" is `rusp gems:check --fast`, "Spinel" a
+compile of the gem): what still stands between each gem and the binary,
+by who fixes it: the provided API (Rusp), a Spinel feature, or a C
+extension.
+
+| Gem | Scan | What blocks it |
+|---|---|---|
+| bcrypt 3.1.22 | ok | nothing in the gem: its C extension compiles through Spinel's C-extension layer; in a Rusp app it requires openssl, whose digest package Spinel refuses beside Rusp (packages/digest/digest.rb:158, as rotp) |
+| pundit 2.5.2 | ok (activesupport provided) | none found by the scan; Spinel: compiles past analysis in a Rusp app with the provided API |
+| platform_agent 1.0.1 | ok (activesupport provided) | `delegate` (Spinel: a define_method macro defined on Module) |
+| geared_pagination 1.2.0 | ok (activesupport, railties provided) | its on_load hook includes a module (`ActionController::Base.send :include`): Spinel |
+| inertia_rails 3.24.0 | ok (railties provided) | engine hooks that include and prepend (Spinel); ActionDispatch::Request, Flash, Routing::Mapper, Renderers and Rack middleware APIs not provided yet (Rusp) |
+| vite_rails 3.11.1 | ok (railties provided) | vite_ruby needs zeitwerk (run-time autoload); rack-proxy needs rack (`eval`, `binding` in rack/builder) |
+| lexxy 1.0.4 | ok (its ext/ builds an asset, not C) | engine and ActionText APIs (Rusp) |
+| rqrcode 3.2.0 | ok | chunky_png: a computed `send` on self in a module a class extends (Spinel) |
+| stripe 22.0.0 | ok (346 autoloads read correctly) | Spinel's verdict not taken here (1,521 files) |
+| faraday 2.17.0, httparty 0.25.1, image_processing 2.3.3 | ok | Spinel's verdict not taken here |
+| http 6.0.7 | refused | llhttp's C extension computes its method IDs (`rb_intern2`); `binding` in http/options.rb |
+| pagy 43.9.0 | refused | autoload paths built with Pathname, `require_relative cond ? "a" : "b"` (Spinel) |
+| kaminari 1.3.3 | refused | `eval` of a String, refinements, includes on a class held in a variable |
+| devise 5.0.4 | refused | warden needs rack; responders builds classes at run time; on_load includes |
+| friendly_id 5.7.0, activerecord-tenanted 0.9.0 | refused | the data layer's internals they patch; zeitwerk |
+| ruby_llm 2.3.0 | refused | zeitwerk |
+| sqlite3 2.12.0, pg 1.7.1, mysql2 0.5.7, trilogy 2.13.3 | refused | C API Spinel's C-extension layer lacks (see "Database adapters are gems") |
 
 So: small, plain gems (string formatting, terminal output, sorting)
 compile and run; gems built on run-time loading, run-time class building
