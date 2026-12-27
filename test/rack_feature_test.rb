@@ -140,7 +140,7 @@ class RackTest < Minitest::Test
       end
     RUBY
     File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/peek\", to: \"pages#peek\"\nend\n")
-    # (the provided controller API's ActionDispatch::Request: a gem on it)
+    # (a gem on the provided controller API: the request object a middleware builds)
     File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + "\ngem \"actionpack\"\n")
     # Rack's Request, Response and Utils are provided by Rusp
     File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + "\ngem \"rack\"\n")
