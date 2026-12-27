@@ -2109,6 +2109,13 @@ module Rusp
       @cable_scratch
     end
 
+    # Socket fd's kept request head (target and headers), from the C side
+    # (CableConnection#rusp_head asks for it: public).
+    #: (Integer) -> String
+    def cable_head(fd)
+      WsNative.rusp_ws_head_bin(@ws, fd).force_encoding(Encoding::UTF_8)
+    end
+
     # Where a WebSocket's kept request head is assembled (Request#rusp_ws_head).
     #: () -> IO::Buffer
     def cable_head_buf
@@ -3789,12 +3796,6 @@ module Rusp
       s
     end
 
-    # Socket fd's kept request head (target and headers), from the C side.
-    #: (Integer) -> String
-    def cable_head(fd)
-      WsNative.rusp_ws_head_bin(@ws, fd).force_encoding(Encoding::UTF_8)
-    end
-
     # Socket fd keeps its connection object from now on (a channel object
     # of its own may hold it).
     #: (Integer) -> void
@@ -3985,13 +3986,16 @@ module Rusp
         cable_release_ident(id)
         return
       end
+      # (set up before anything else can raise: the C side holds the
+      # subscription now, and dropping it -- the socket closed after an
+      # error -- runs the channel's stop_all_streams)
+      ch.rusp_setup(conn, id)
       if shared
         id.shared = ch
         ch.rusp_reset
       else
         cable_keep_conn(fd) # (a channel object of its own may hold its connection)
       end
-      ch.rusp_setup(conn, id)
       ch.rusp_subscription(Channel::SUB_SETUP)
       begin
         ch.subscribed
