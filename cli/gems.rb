@@ -1461,7 +1461,7 @@ module RuspCLI
         next
       end
       if g.origin == "provided"
-        why = GEMS_RUSP_OWN.find { |r| r[0] == g.name }.to_a[1].to_s
+        why = GEMS_RUSP_PROVIDED.find { |r| r[0] == g.name }.to_a[1].to_s
         say "  ok       #{g.name}#{grp}#{via}: provided by Rusp (its #{g.version} API): #{why}; the gem itself is not compiled"
         next
       end
