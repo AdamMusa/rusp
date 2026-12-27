@@ -232,3 +232,5 @@ module Rails
     nil
   end
 end
+
+require_relative "action_controller"
