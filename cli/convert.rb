@@ -138,9 +138,9 @@ module RuspCLI
 
   # Framework hooks an initializer may use that have no counterpart:
   # Rusp loads everything when it is built.
-  # (config.to_prepare, config.after_initialize and ActiveSupport.on_load
-  # blocks are kept: rusp build runs them once the app has loaded; so are
-  # requires of a Dir listing, which it expands.)
+  # (to_prepare, after_initialize and on_load blocks are kept: rusp build
+  # runs them once the app has loaded; so are requires of a Dir listing,
+  # which it expands.)
   CONVERT_HOOKS = [
     ["config.before_initialize", "an initialization hook: put the code in config/application.rb"],
     ["ActiveSupport::Inflector", "no inflection rules setting"],
