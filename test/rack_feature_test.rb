@@ -51,6 +51,8 @@ class RackTest < Minitest::Test
     dir = new_app("rackapp")
     FileUtils.mkdir_p(File.join(dir, "app/middleware"))
     File.write(File.join(dir, "app/middleware/stamp_middleware.rb"), <<~RUBY)
+      require "rack"
+
       class StampMiddleware
         def initialize(app, header)
           @app = app
@@ -62,6 +64,18 @@ class RackTest < Minitest::Test
           status, headers, body = @app.call(env)
           headers[@header] = "\#{env["REQUEST_METHOD"]} \#{env["HTTP_X_PROBE"]}"
           [status, headers, body]
+        end
+      end
+
+      class TeapotMiddleware
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          req = Rack::Request.new(env)
+          return Rack::Response.new("short and stout", 418, { "Content-Type" => "text/plain" }).finish if req.path == "/teapot"
+          @app.call(env)
         end
       end
 
@@ -80,9 +94,12 @@ class RackTest < Minitest::Test
     RUBY
     app_rb = File.join(dir, "config/application.rb")
     src = File.read(app_rb)
-    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n" })
+    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n" })
+    # Rack's Request, Response and Utils are provided by Rusp
+    File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + "\ngem \"rack\"\n")
     out, st = rusp("build", dir: dir)
     assert st.success?, out
+    assert_match(/rack: provided by Rusp/, rusp("gems:check", "--fast", dir: dir)[0])
     stack = File.read(File.join(dir, "build/rack_stack.rb"))
     assert_match "app = StampMiddleware.new(app, \"x-stamp\")", stack
     assert_operator stack.index("StampMiddleware.new").to_i, :<, stack.index("OuterMiddleware.new").to_i # (the innermost built first)
@@ -99,6 +116,8 @@ class RackTest < Minitest::Test
       r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/blocked"))
       assert_equal ["403", "blocked"], [r.code, r.body]
       assert_equal "text/plain", r["content-type"]
+      r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/teapot"))
+      assert_equal ["418", "short and stout"], [r.code, r.body]
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
