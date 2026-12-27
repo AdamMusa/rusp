@@ -117,6 +117,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_CO_STACK_KB` | `256` | the size of a coroutine's stack (virtual: a parked coroutine costs the pages it touched; at least 128 KB, of which the last 64 KB is the runtime's margin); a recursion past it raises SystemStackError in that request only |
 | `RUSP_CPU_THREADS` | half the cores (1 to 4) | threads of the CPU pool that hashes passwords (bcrypt) for requests running on a coroutine, which park meanwhile instead of holding up their worker |
 | `RUSP_CPU_OFFLOAD` | on | `0`: password hashing runs on the event loop even in a request that could park |
+| `RUSP_CO_COMPACT` | off | `1`: coroutines resumed by the loop share one 1 MB run stack, and a parked one keeps a copy of only the bytes it used (memory per parked request or task: its depth, not a page of stack) |
 | `RUSP_CO_POOL` | `64` | finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |

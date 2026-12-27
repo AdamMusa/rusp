@@ -210,6 +210,8 @@ holders = [] #: Array[Rusp::Task]
   end
 end
 Rusp::Co.run_ready
+st = Rusp::Co.stats
+puts "info parked #{st["parked"]}, stack bytes kept per parked coroutine #{st["saved_bytes"] / 200} (compact) or #{st["mapped"]} stacks mapped"
 junk = 0
 300_000.times { |k| junk += "x#{k}".size } # several collections, all of them parked
 200.times { gate.push(1) }

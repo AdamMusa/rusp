@@ -80,6 +80,12 @@ class CoroutineTest < Minitest::Test
     assert_probe(false, "RUSP_CO_STACK_KB" => "16", "RUSP_CO_POOL" => "8")
   end
 
+  # Compact parking: coroutines share one run stack and a parked one
+  # keeps a copy of what it used (the GC reads its roots there).
+  def test_engine_compact
+    assert_probe(false, "RUSP_CO_COMPACT" => "1")
+  end
+
   # Development builds compile in parts (--incremental): the trampoline
   # must still find Rusp.co_entry.
   def test_engine_incremental_build
