@@ -265,6 +265,45 @@ class HubRingTest < Rusp::TestCase
     assert_equal 904, Rusp::CableNative.rusp_hub_put(base, 0, 1, big, 4096, 904)
   end
 
+  # A record left half written (its producer died, or gave up waiting for
+  # room) used to run into the next one: the next record's stream and
+  # payload were read as the rest of the first -- one stream's data
+  # delivered to another's subscribers. A producer that starts afresh
+  # resyncs; the consumer reads nothing new until it has dropped the half.
+  def test_a_producer_that_starts_afresh_voids_its_half_record
+    base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
+    buf = IO::Buffer.new(8192)
+    a = Rusp::Hub.record("public_room", "a" * 5000)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_put(base, 0, 1, a, 0, a.bytesize)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192) # (the consumer holds the half)
+    Rusp::CableNative.rusp_hub_resync(base, 0, -1)
+    b = Rusp::Hub.record("user_42", "{\"secret\":\"s3cr3t\"}")
+    assert_equal b.bytesize, Rusp::CableNative.rusp_hub_put(base, 0, 1, b, 0, b.bytesize)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192), "nothing past an unseen epoch"
+    assert_equal 1, Rusp::CableNative.rusp_hub_restarted(base, 1, 0)
+    assert_equal 0, Rusp::CableNative.rusp_hub_restarted(base, 1, 0)
+    n = Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192)
+    assert_equal b, buf.get_string(0, n)
+  end
+
+  def test_unread_bytes_before_a_resync_are_skipped
+    base = Rusp::CableNative.rusp_hub_create(3, 2, 4096)
+    buf = IO::Buffer.new(8192)
+    whole = Rusp::Hub.record("s", "x" * 3000)
+    assert_equal whole.bytesize, Rusp::CableNative.rusp_hub_put(base, 2, 1, whole, 0, whole.bytesize)
+    half = Rusp::Hub.record("t", "y" * 3000)
+    took = Rusp::CableNative.rusp_hub_put(base, 2, 1, half, 0, half.bytesize)
+    assert took > 0 && took < half.bytesize, "half of it fits"
+    Rusp::CableNative.rusp_hub_resync(base, 2, 1)
+    assert_equal 1, Rusp::CableNative.rusp_hub_restarted(base, 1, 2)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
+    c = Rusp::Hub.record("u", "z")
+    Rusp::CableNative.rusp_hub_put(base, 2, 1, c, 0, c.bytesize)
+    n = Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
+    assert_equal c, buf.get_string(0, n)
+    assert_equal 3, Rusp::CableNative.rusp_hub_nprod(base)
+  end
+
   def test_reset_drops_what_a_dead_receiver_left
     base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
     Rusp::CableNative.rusp_hub_put(base, 0, 1, "stale", 0, 5)

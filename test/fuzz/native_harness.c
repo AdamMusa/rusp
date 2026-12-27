@@ -21,7 +21,7 @@
              socket's queue and tables freed at the end;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
-             for Spinel's String runtime whose growth moves the buffer.
+             for Spinel's String runtime whose growth moves the buffer;
      params  ParamsNative.rusp_pa_build (JSON and urlencoded bodies, query
              strings) and the arena readers: every entry in bounds and found
              where Params expects it, decoding deterministic, the readers
@@ -41,7 +41,11 @@
              rusp_ws_dv_find) and the subscribe lookup by identifier
              (rusp_ws_known_sub): the JSON well formed, every key once,
              lookups answering the last field of a key, and tokens that do
-             not describe the bytes refused.
+             not describe the bytes refused;
+     filter  Telemetry's secret filter (rusp_tm_filter, every log line):
+             bounds, no NUL before the end, idempotent; first from four
+             threads at once against single-threaded answers (event loops
+             of one process run in parallel threads).
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -88,6 +92,8 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_ws.c"      /* lib/rusp/cable/sockets.rb (WsNative) */
 #include "frag_params.c"  /* lib/rusp/server/params.rb (ParamsNative) */
 #include "frag_route.c"   /* lib/rusp/routing/router.rb (RouteNative) */
+#include "frag_tm.c"      /* lib/rusp/telemetry/native.rb */
+#include <pthread.h>
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -862,6 +868,85 @@ static void t_wsdata(const uint8_t *d, size_t n0) {
   free(b);
 }
 
+/* A large append into a small buffer: rusp_room's "size it once" path
+   asked the runtime for half the room and counted on its doubling; this
+   stand-in grows to exactly what is asked, so ASan sees any write past
+   the room actually granted. */
+static void escape_fixed(void) {
+  for (size_t n = 16; n < 4096; n = n * 3 / 2 + 1) {
+    char *src = malloc(n);
+    memset(src, 'a', n);
+    fz_out = new_out(2);
+    long r = rusp_html_append(fz_out->data, src, (long)n);
+    cur = (uint8_t *)src; curn = n;
+    CHECK(r == (long)(2 + n) && fz_out->len == r && fz_out->data[r] == 0);
+    free_out(fz_out);
+    fz_out = new_out(2);
+    r = rusp_json_str_append(fz_out->data, src, (long)n);
+    CHECK(r == (long)(2 + n + 2));
+    free_out(fz_out);
+    fz_out = NULL;
+    free(src);
+  }
+}
+
+/* ---- filter --------------------------------------------------------------- */
+static void t_filter(const uint8_t *d, size_t n) {
+  uint8_t *src = dup_exact(d, n);
+  const char *out = rusp_tm_filter((const char *)src, (long)n);
+  size_t k = strlen(out);
+  CHECK(k < tm_out_cap); /* (the output is cut at the buffer, never past it) */
+  /* all of it is readable as a C string (a NUL in the text cut the line) */
+  char *ref = malloc(tm_out_cap);
+  CHECK(tm_redact((const char *)src, n, ref, tm_out_cap) == k);
+  free(ref);
+  char *once = malloc(k + 1); memcpy(once, out, k + 1);
+  if (k == n && memcmp(once, src, n) == 0) {
+    /* nothing filtered */
+  } else {
+    deep++;
+  }
+  /* filtering what was filtered changes nothing (the marker is no secret) */
+  const char *twice = rusp_tm_filter(once, (long)k);
+  CHECK(strlen(twice) == k && memcmp(twice, once, k) == 0);
+  free(once); free(src);
+}
+
+/* Four threads filter lines of many sizes at once; each answer must be the
+   one a single thread computed (a shared output buffer was overwritten,
+   or reallocated from under another thread's tm_redact). */
+#define FT_N 24
+static char *ft_in[FT_N], *ft_want[FT_N]; static size_t ft_len[FT_N];
+static long ft_bad = 0;
+static void *ft_run(void *arg) {
+  long id = (long)arg;
+  for (int r = 0; r < 400; r++) {
+    int i = (int)((r * 7 + id * 5) % FT_N);
+    const char *got = rusp_tm_filter(ft_in[i], (long)ft_len[i]);
+    if (strcmp(got, ft_want[i]) != 0) __atomic_fetch_add(&ft_bad, 1, __ATOMIC_SEQ_CST);
+  }
+  return NULL;
+}
+static void filter_threads(void) {
+  for (int i = 0; i < FT_N; i++) {
+    size_t n = 64 + ((size_t)i * i * 211) % 70000;
+    char *s = malloc(n + 1);
+    for (size_t j = 0; j < n; j++) s[j] = (char)('a' + (j * 31 + i) % 26);
+    memcpy(s, "GET /x?password=", 16);
+    if (n > 40) memcpy(s + n - 20, "&token=abcdef ", 14);
+    s[n] = 0;
+    ft_in[i] = s; ft_len[i] = n;
+    const char *w = rusp_tm_filter(s, (long)n);
+    ft_want[i] = strdup(w);
+  }
+  pthread_t th[4];
+  for (long t = 0; t < 4; t++) pthread_create(&th[t], NULL, ft_run, (void *)t);
+  for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
+  cur = (uint8_t *)"threads"; curn = 7;
+  CHECK(ft_bad == 0);
+  for (int i = 0; i < FT_N; i++) { free(ft_in[i]); free(ft_want[i]); }
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
   target = argv[1];
@@ -870,8 +955,11 @@ int main(int argc, char **argv) {
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
     !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : !strcmp(target, "ws") ? t_ws :
     !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route :
-    !strcmp(target, "wshs") ? t_wshs : !strcmp(target, "wsdata") ? t_wsdata : NULL;
+    !strcmp(target, "wshs") ? t_wshs : !strcmp(target, "wsdata") ? t_wsdata :
+    !strcmp(target, "filter") ? t_filter : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
+  if (fn == t_filter) filter_threads();
+  if (fn == t_escape) escape_fixed();
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {
     FILE *f = fopen(argv[i], "rb"); if (!f) continue;

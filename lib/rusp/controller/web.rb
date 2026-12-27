@@ -312,7 +312,12 @@ module Rusp
         v = Params.unescape(pair[(eq + 1)..].to_s.strip)
         # (a cookie that is not UTF-8 is dropped: String methods would raise on it)
         next unless k.valid_encoding? && v.valid_encoding?
-        j[k] = v
+        # The first of several with one name wins: browsers send the most
+        # specific (longest path) first. The last one used to win,
+        # so a cookie set later for the same path by a sibling subdomain
+        # (Domain=.example.com) replaced the session: fixation by cookie
+        # tossing.
+        j[k] = v unless j.key?(k)
       end
       @jar = j
       j

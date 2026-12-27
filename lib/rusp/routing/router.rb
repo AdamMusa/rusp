@@ -1056,7 +1056,7 @@ module Rusp
         if r
           seg = path.byteslice(pos, seglen).to_s
           # (A segment with nothing escaped is used as it is: unescape copies.)
-          vals << (seg.include?("%") || seg.include?("+") ? Params.unescape(seg) : seg.force_encoding(Encoding::UTF_8))
+          vals << (seg.include?("%") || seg.include?("+") ? Router.segment_value(seg) : seg.force_encoding(Encoding::UTF_8))
           return r
         end
       end
@@ -1069,6 +1069,18 @@ module Rusp
         end
       end
       nil
+    end
+
+    # A percent-encoded path segment as a param value. As for query
+    # strings (Params.parse_query): bytes that do not decode to UTF-8 are
+    # a 400, not a String that raises in the action (a 500), and NUL+"null"
+    # stays text -- `find_by(token: params[:token])` on /reset/%00null read
+    # params[:token] as nil and matched the rows whose token IS NULL.
+    #: (String) -> String
+    def self.segment_value(seg)
+      v = Params.unescape(seg)
+      raise BadRequest, "invalid UTF-8 in the path" unless v.valid_encoding?
+      v == Params::NULL ? Params::NULL_TEXT : v
     end
 
     def normalize(path)

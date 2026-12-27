@@ -6193,12 +6193,20 @@ module RuspCLI
     die("config/credentials.yml.enc exists but config/master.key is missing") if File.exist?("config/credentials.yml.enc")
     k = Rusp::Credentials.generate_key
     mkdir_p("config")
-    File.write("config/master.key", k + "\n")
-    File.chmod(0o600, "config/master.key")
+    write_private("config/master.key", k + "\n")
     say "      create  config/master.key (keep it secret; it is in .gitignore)"
     gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
     File.write(".gitignore", gi + (gi.empty? || gi.end_with?("\n") ? "" : "\n") + "config/master.key\n") unless gi.include?("config/master.key") || gen_skipped?(".gitignore")
     k
+  end
+
+  # A new file only its owner can read, from its creation: written first
+  # and chmod'ed after, the key (or the decrypted credentials) sat at the
+  # umask's mode -- often world-readable -- for a moment, and for good if
+  # the process died in between. O_EXCL: never through an existing file
+  # or a link planted in its place.
+  def self.write_private(path, data)
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(data) }
   end
 
   def self.credentials_plain(key)
@@ -6214,8 +6222,7 @@ module RuspCLI
     plain = CREDENTIALS_TEMPLATE + "secret_key_base: #{Rusp::Credentials.generate_key}#{Rusp::Credentials.generate_key}\n" if plain.empty?
     mkdir_p("tmp")
     tmp = "tmp/credentials-#{Rusp::Credentials.generate_key[0, 12]}.yml"
-    File.write(tmp, plain)
-    File.chmod(0o600, tmp)
+    write_private(tmp, plain)
     editor = (ENV["VISUAL"] || ENV["EDITOR"] || "vi").to_s.split(" ")
     ok = system(*editor, tmp)
     edited = File.exist?(tmp) ? File.read(tmp) : plain

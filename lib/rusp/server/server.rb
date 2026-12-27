@@ -68,7 +68,7 @@ module Rusp
     attr_accessor :host, :port, :workers, :threads, :backlog,
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms, :ws_idle_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
-                  :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
+                  :shutdown_grace_ms, :header_total_ms, :body_min_rate, :recycle_mb, :recycle_idle_s,
                   :min_workers, :worker_idle_s, :worker0_idle_s
 
     def initialize
@@ -86,6 +86,10 @@ module Rusp
       # however slowly it trickles in (slowloris resets the idle timer
       # with a byte every few seconds).
       @header_total_ms = env_i("RUSP_HEADER_TOTAL_MS", 30_000)
+      # After that, the body must keep up this average rate (bytes per
+      # second since the request began): a body trickled a byte every few
+      # seconds held its connection forever.
+      @body_min_rate = env_i("RUSP_BODY_MIN_RATE", 1024)
       @write_timeout_ms = env_i("RUSP_WRITE_TIMEOUT_MS", 30_000)
       # A WebSocket that sends nothing for half this long gets a protocol
       # ping (clients answer with a pong, which counts as traffic); one
@@ -1740,9 +1744,15 @@ module Rusp
       return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
       return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
-      # idle too long, or a head still incomplete long after it began
-      idle > @cfg.header_timeout_ms ||
-        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+      # idle too long, or a request still incomplete long after it began:
+      # its head after RUSP_HEADER_TOTAL_MS, its body once it falls below
+      # RUSP_BODY_MIN_RATE on average
+      return true if idle > @cfg.header_timeout_ms
+      age = now - c.head_ms
+      return false if age <= @cfg.header_total_ms
+      return true if c.inbuf.byteindex("\r\n\r\n").nil?
+      rate = @cfg.body_min_rate
+      rate > 0 && age > @cfg.header_total_ms + c.inbuf.bytesize * 1000 / rate
     end
 
     # More errors than the budget in the window: retire and be replaced.
@@ -2125,9 +2135,12 @@ module Rusp
           @hub_out << "".b
           @hub_off << 0
         end
-        ($rusp_hub_workers + 2).times { @hub_in << HUB_NO_INPUT }
+        # one per producer slot: workers, the job runner, the master and
+        # every app child (Rusp.supervise), whose broadcasts went unread
+        CableNative.rusp_hub_nprod(base).times { @hub_in << HUB_NO_INPUT }
       end
       CableNative.rusp_hub_reset(base, me)
+      CableNative.rusp_hub_resync(base, me, -1) # (what a predecessor in this slot left half written)
       @hub_filter_stale = true # a restarted loop may still have streams
       hub_filter_rebuild
       CableNative.rusp_hub_set_alive(base, me, 1)
@@ -2175,6 +2188,8 @@ module Rusp
       n = @hub_in.size
       while p < n
         if p != me
+          # its producer started afresh: the partial record held is void
+          @hub_in[p] = HUB_NO_INPUT if CableNative.rusp_hub_restarted(base, me, p) == 1
           rounds = 0
           while rounds < max_rounds
             if Native::INTERPRETED
@@ -2205,7 +2220,10 @@ module Rusp
         end
       end
       if used < data.bytesize
-        @hub_in[p] = data.byteslice(used, data.bytesize - used).to_s
+        rest = data.bytesize
+        bad = Native::INTERPRETED ? Hub.head_rb(data, used, rest) : CableNative.rusp_hub_head(data, used, rest)
+        # (a malformed head can never complete: keeping it grew without bound)
+        @hub_in[p] = bad == -2 ? HUB_NO_INPUT : data.byteslice(used, rest - used).to_s
       elsif !pre.empty?
         @hub_in[p] = HUB_NO_INPUT
       end

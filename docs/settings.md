@@ -53,6 +53,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_MAX_BODY_BYTES` | 8 MiB | request body (413 beyond) |
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |
 | `RUSP_HEADER_TIMEOUT_MS`, `RUSP_HEADER_TOTAL_MS` | `10000`, `30000` | time to send a request's headers (per read, in all) |
+| `RUSP_BODY_MIN_RATE` | `1024` | once `RUSP_HEADER_TOTAL_MS` has passed, the average rate (bytes per second since the request began) below which an unfinished request body is cut off; `0` turns it off |
 | `RUSP_KEEPALIVE_TIMEOUT_MS` | `15000` | idle keep-alive connections are closed after this |
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |

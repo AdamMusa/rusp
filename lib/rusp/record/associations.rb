@@ -1504,7 +1504,7 @@ module Rusp
         if attrs.is_a?(Array)
           attrs.each { |h| list << h }
         else
-          h = attrs.is_a?(Params) ? attrs.to_h : attrs
+          h = attrs.is_a?(Params) ? attrs.table : attrs
           h.each { |_k, v| list << v }
         end
         if a.nested_limit >= 0 && list.size > a.nested_limit
@@ -1555,7 +1555,7 @@ module Rusp
     #: (untyped) -> Hash[String, untyped]
     def self.nested_hash(raw)
       out = new_table
-      h = raw.is_a?(Params) ? raw.to_h : raw
+      h = raw.is_a?(Params) ? raw.table : raw
       h.each { |k, v| out[k.to_s] = v }
       out
     end

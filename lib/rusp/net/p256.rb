@@ -33,6 +33,7 @@ module Rusp
     ffi_source <<~C
       #include <stdint.h>
       #include <string.h>
+      #include <pthread.h>
 
       typedef unsigned __int128 fp_u128;
       static const uint64_t fp_P[4] = {0xffffffffffffffffULL, 0x00000000ffffffffULL, 0x0000000000000000ULL, 0xffffffff00000001ULL};
@@ -268,8 +269,10 @@ module Rusp
         uint64_t keep = 0 - ((~t[4] & borrow) & 1);
         for (int j = 0; j < 4; j++) r[j] = (t[j] & keep) | (s[j] & ~keep);
       }
-      static void fn_init(void) {
-        if (fn_ready) return;
+      /* Once per process (pthread_once: event loops of one process run in
+         parallel threads, and a flag set before the stores are visible
+         gave another thread zero constants: a wrong ECDSA signature). */
+      static void fn_init_once(void) {
         uint64_t inv = 1;
         for (int i = 0; i < 7; i++) inv *= 2 - fp_N[0] * inv;
         fn_n0 = 0 - inv;
@@ -278,6 +281,8 @@ module Rusp
         memcpy(fn_R2, x, 32);
         fn_ready = 1;
       }
+      static pthread_once_t fn_once = PTHREAD_ONCE_INIT;
+      static void fn_init(void) { pthread_once(&fn_once, fn_init_once); }
       /* a^(n-2), Montgomery form in and out (the exponent is public) */
       static void fn_inv(uint64_t r[4], const uint64_t a[4]) {
         uint64_t e[4] = {fp_N[0] - 2, fp_N[1], fp_N[2], fp_N[3]}, acc[4];
