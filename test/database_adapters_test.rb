@@ -521,6 +521,67 @@ class DatabaseAdaptersTest < Minitest::Test
     end
   end
 
+  # sslmode: TLS to PostgreSQL with Rusp's own client. The server gets a
+  # certificate from a throwaway CA (for "localhost" only), and a role
+  # that pg_hba.conf lets in over TLS alone, so a login proves encryption.
+  def test_postgresql_tls
+    need(:pg)
+    openssl = ["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/bin/openssl"].find { |x| File.executable?(x) }
+    skip "openssl not found" if openssl.nil?
+    dir = File.join(WORK, "pgtls")
+    FileUtils.mkdir_p(dir)
+    ca = File.join(dir, "ca.pem")
+    sh!({}, openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", File.join(dir, "ca.key"),
+        "-out", ca, "-days", "2", "-subj", "/CN=rusp-test-ca", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+    sh!({}, openssl, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", File.join(dir, "server.key"),
+        "-out", File.join(dir, "server.csr"), "-subj", "/CN=localhost")
+    File.write(File.join(dir, "ext"), "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n")
+    sh!({}, openssl, "x509", "-req", "-in", File.join(dir, "server.csr"), "-CA", ca, "-CAkey", File.join(dir, "ca.key"), "-CAcreateserial",
+        "-out", File.join(dir, "server.crt"), "-days", "2", "-extfile", File.join(dir, "ext"))
+    File.chmod(0o600, File.join(dir, "server.key"))
+    hba = File.join(PGServer::DATA, "pg_hba.conf")
+    File.write(hba, "hostssl all rusp_tls 127.0.0.1/32 scram-sha-256\nhostnossl all rusp_tls all reject\nhost all rusp_tls ::1/128 reject\n" + File.read(hba))
+    PGServer.psql("ALTER SYSTEM SET ssl_cert_file = '#{File.join(dir, "server.crt")}'")
+    PGServer.psql("ALTER SYSTEM SET ssl_key_file = '#{File.join(dir, "server.key")}'")
+    PGServer.psql("ALTER SYSTEM SET ssl = on")
+    PGServer.psql("DO $$BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rusp_tls') THEN CREATE ROLE rusp_tls LOGIN SUPERUSER PASSWORD 'tlspw'; END IF; END$$")
+    PGServer.psql("SELECT pg_reload_conf()")
+    sleep 0.5
+    fresh_db(:pg)
+    url = ->(host, q) { "postgres://rusp_tls:tlspw@#{host}:#{PG_PORT}/rusp_adapters?#{q}" }
+    # plain TCP is refused for this role: the logins below went over TLS
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=disable") }, ok: false)
+    refute ok, out
+    out, = app_cmd(:pg, "db:migrate", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=require") })
+    assert_match(/migration\(s\) applied/, out)
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=prefer") })
+    assert_match(/up\s+20261223000300/, out)
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    # the chain without the name: verify-ca passes where verify-full refuses
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=verify-ca&sslrootcert=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=verify-full&sslrootcert=#{ca}") }, ok: false)
+    refute ok, out
+    assert_match(/certificate is for localhost, not 127\.0\.0\.1/, out)
+    # not signed by a root the client trusts
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full"), "SSL_CERT_FILE" => File.join(dir, "server.crt") }, ok: false)
+    refute ok, out
+    assert_match(/TLS with the database at localhost failed: certificate verify failed/, out)
+    # a server running the app's queries over TLS (no pipelining there)
+    s = AppServer.new(:pg, BASE + 9, env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
+    begin
+      assert_equal "PostgreSQL", s.check("info")["adapter"]
+    ensure
+      s.stop
+    end
+  ensure
+    if PG_READY
+      PGServer.psql("ALTER SYSTEM SET ssl = off") rescue nil
+      PGServer.psql("SELECT pg_reload_conf()") rescue nil
+    end
+  end
+
   def test_postgresql_migration_locks
     need(:pg)
     run_migration_locks(:pg)

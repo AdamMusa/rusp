@@ -247,6 +247,12 @@ module Rusp
       @fd >= 0
     end
 
+    # Encrypted (Rusp::TLSDBSocket, rusp/db_tls)?
+    #: () -> bool
+    def tls?
+      false
+    end
+
     # The server has not hung up (checked before reusing an idle connection).
     #: () -> bool
     def alive?
@@ -488,5 +494,13 @@ module Rusp
     def self.hex(s)
       s.unpack1("H*").to_s
     end
+  end
+
+  # TLS to the database (sslmode): rusp/db_tls replaces this in builds
+  # that carry it.
+  #: (Rusp::DBSocket, String, String, String, Integer) -> Rusp::DBSocket
+  def self.db_tls_start(sock, host, mode, rootcert, timeout_ms)
+    sock.shut
+    raise ConnectionNotEstablished, "sslmode=#{mode}: this build has no TLS client for the database"
   end
 end

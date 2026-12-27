@@ -335,12 +335,15 @@ module Rusp
         elsif host.empty?
           host = "localhost"
         end
-        mode = c.sslmode
-        unless mode.empty? || mode == "disable" || mode == "allow" || mode == "prefer"
-          raise ConnectionNotEstablished, "sslmode=#{mode}: Rusp's PostgreSQL client does not speak TLS (use disable/prefer, or a local socket/tunnel)"
-        end
+        mode = c.sslmode.downcase
         @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
         @unix_sock = !unix.empty?
+        # sslmode prefer, require, verify-ca, verify-full: TLS before the
+        # startup message (rusp/db_tls; never over a Unix socket)
+        if unix.empty? && !mode.empty? && mode != "disable" && mode != "allow"
+          @sock = Rusp.db_tls_start(@sock, host, mode, c.variables["sslrootcert"].to_s, c.connect_timeout * 1000)
+          @pipe_max = 0 if @sock.tls? # (see rusp/db_tls: no pipelining over TLS)
+        end
         user = c.username.empty? ? (ENV["USER"] || "postgres") : c.username
         db = c.database.empty? ? user : c.database
         body = "".b
@@ -357,6 +360,7 @@ module Rusp
         @allow_cleartext = c.variables["allow_cleartext_password"] == "true"
         c.variables.each do |k, v|
           next if k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "schema_search_path"
+          next if k == "sslrootcert" || k == "sslcert" || k == "sslkey" # (client-side TLS settings, not server parameters)
           next if k == "standard_conforming_strings" || k == "allow_cleartext_password"
           PG.kv(body, k, v)
         end

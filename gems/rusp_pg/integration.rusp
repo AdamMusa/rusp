@@ -12,4 +12,5 @@ needs crypto/base64
 needs crypto/digest
 needs record/adapters/remote
 needs crypto/secure_random
+needs net/db_tls
 file postgresql.rb

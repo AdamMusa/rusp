@@ -200,9 +200,30 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   `RUSP_PG_PIPELINE` / `RUSP_MYSQL_PIPELINE` cap the queries in flight
   (32 / 8). A query that is slow on the server still holds up the queries
   queued behind it on the same connection (the server runs them in
-  order), but no longer the worker's requests that do not wait on it. TLS
-  to the database is not implemented (use a Unix socket, a private network
-  or a tunnel); `sslmode=require` is refused rather than silently ignored.
+  order), but no longer the worker's requests that do not wait on it.
+
+**TLS to PostgreSQL** follows libpq's `sslmode`, from `config/database.yml`
+or the URL (`DATABASE_URL=postgres://u:p@db.example.com/app?sslmode=verify-full`):
+
+| `sslmode` | |
+|---|---|
+| unset, `disable`, `allow` | plain TCP |
+| `prefer` | TLS when the server offers it, else plain TCP |
+| `require` | TLS without checking the certificate (libpq's meaning; with `sslrootcert`, as `verify-ca`) |
+| `verify-ca` | TLS, the certificate chain checked against the roots |
+| `verify-full` | TLS, the chain and the host name checked: use this one |
+
+`sslrootcert` names a PEM file of roots, such as a cloud provider's CA
+bundle (Amazon RDS's `global-bundle.pem`, for instance); without it the
+system's trust store is used (`SSL_CERT_FILE`). Unix sockets never use
+TLS. The handshake is Rusp's own TLS client (TLS 1.3, or 1.2 with ECDHE
+and AES-GCM), compiled into every PostgreSQL app. A TLS connection runs
+each query directly, without the pipeline above: the event loop wakes on
+a readable socket, and records the client has already read past would
+never wake it. `test/database_adapters_test.rb` runs the modes against a
+server with a certificate from a throwaway CA. MySQL has no TLS yet:
+`ssl_mode=REQUIRED` is refused rather than silently ignored (use a Unix
+socket, a private network or a tunnel).
 
 ### What differs per database
 

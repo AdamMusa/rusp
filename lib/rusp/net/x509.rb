@@ -958,12 +958,13 @@ module Rusp
     # Verifies that certs[0] (the server's) chains to a root of `store`
     # through the others, is valid at `now` and names `host`. Raises
     # Error naming the first problem.
-    #: (Array[Rusp::X509::Certificate], String, Rusp::X509::TrustStore, Integer) -> void
-    def self.verify_chain(certs, host, store, now)
+    # (check_host false: the chain only, for a database's sslmode=verify-ca.)
+    #: (Array[Rusp::X509::Certificate], String, Rusp::X509::TrustStore, Integer, ?bool) -> void
+    def self.verify_chain(certs, host, store, now, check_host = true)
       raise Error, "the server sent no certificate" if certs.empty?
       leaf = certs[0]
       raise Error, "certificate expired or not yet valid (#{leaf.common_name})" unless leaf.valid_at?(now)
-      unless X509.host_matches?(leaf, host)
+      if check_host && !X509.host_matches?(leaf, host)
         names = (leaf.dns_names + [leaf.common_name]).reject(&:empty?).uniq.first(4).join(", ")
         raise Error, "certificate is for #{names}, not #{host}"
       end
