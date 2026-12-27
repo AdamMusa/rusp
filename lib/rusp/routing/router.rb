@@ -117,11 +117,25 @@ module Rusp
       "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target_text}"
     end
 
+    # The constraints, described ("subdomain: \"api\", ..."). Each is
+    # narrowed to the constraint classes first: a `describe` on a value of no
+    # known class would have every class's describe as a candidate.
+    #: (Array[Rusp::RouteConstraint]) -> String
+    def self.describe_all(list)
+      out = +""
+      list.each do |c|
+        next unless c.is_a?(RouteConstraint)
+        out << ", " unless out.empty?
+        out << c.describe
+      end
+      out
+    end
+
     # controller#action (or the redirect), with any request constraints.
     #: () -> String
     def target_text
       target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
-      cons = @req_constrained ? "  {" + @req_constraints.map(&:describe).join(", ") + "}" : ""
+      cons = @req_constrained ? "  {" + Route.describe_all(@req_constraints) + "}" : ""
       target + cons
     end
 

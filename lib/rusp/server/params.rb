@@ -1294,6 +1294,9 @@ module Rusp
     # arrays stay JSON text.
     #: (untyped, String, Hash[String, String]) -> void
     def self.flatten_json(h, prefix, table)
+      # (narrowed here: `each` on a value of no known class has every
+      # program `each` as a candidate)
+      return nil unless h.is_a?(Hash)
       h.each do |k, v|
         key = prefix.empty? ? "#{k}" : "#{prefix}[#{k}]"
         raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; RUSP_MAX_PARAMS)" if table.size >= MAX_PARAMS

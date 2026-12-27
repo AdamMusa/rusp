@@ -4025,13 +4025,13 @@ module Rusp
     end
 
     def typed_key?(n); @typed.key?(n); end
-    def typed_get(n); b = @typed[n]; b.nil? ? nil : b.value; end
+    def typed_get(n); b = @typed[n]; b.is_a?(AttrBox) ? b.value : nil; end # (is_a?: no other class's #value a candidate)
     def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
     def typed_clear; @typed.clear; end
     def typed_empty?; @typed.empty?; end
     def typed_names; @typed.keys; end
     def orig_key?(n); @typed_orig.key?(n); end
-    def orig_get(n); b = @typed_orig[n]; b.nil? ? nil : b.value; end
+    def orig_get(n); b = @typed_orig[n]; b.is_a?(AttrBox) ? b.value : nil; end
     def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
     def orig_delete(n); @typed_orig.delete(n); nil; end
     def orig_clear; @typed_orig.clear; end
