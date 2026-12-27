@@ -20,6 +20,7 @@ of the work most web applications share, such as:
 - [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
 - [Views, components and live updates](docs/views-and-frontend.md).
 - [WebSocket channels and presence](docs/views-and-frontend.md#websocket-channels).
+- [Offline support](docs/offline.md): apps that keep working without the network and sync when it is back.
 - [Background jobs, mail and scheduling](docs/app-services.md).
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).

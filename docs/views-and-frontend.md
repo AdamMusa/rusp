@@ -308,6 +308,10 @@ turbo-rails, with these differences:
   broadcasts reach every worker process.
 * `turbo_frame_tag "edit", src: "/x", loading: "lazy"` (or with a block) renders `<turbo-frame>`.
 
+Pages that keep working offline -- the manifest and service worker of
+`app/views/pwa`, an outbox for writes, sync on reconnect -- are
+[offline.md](offline.md) (`rusp generate pwa`).
+
 ## Live components (Rusp::Live)
 
 ```ruby
