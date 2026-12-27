@@ -338,6 +338,40 @@ class GemsTest < Minitest::Test
     end
   end
 
+  # A gem's settings on the application's configuration, read and written
+  # by method (config.configy.greeting = "hello", opts.name!): the build
+  # gives the settings class a reader, writer and bang reader for each name
+  # the app and its gems use (cli/lowering.rb), no method_missing.
+  def test_settings_by_method_without_method_missing
+    need_spinel
+    dir = app("optionsbuild", "gem \"configy\"\n", %w[configy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        def index
+          render plain: Configy.greeting
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Configy.greeting if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    main = File.read(File.join(dir, "build/app.main.rb"))
+    assert_match "def greeting = self[\"greeting\"]", main
+    assert_match "def name!", main
+    refute_match "method_missing", File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb"))
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hello, configy (nil)", out
+  end
+
   # Callbacks, rescue_from handlers and etags given as blocks (with only:,
   # if: and a lambda) become methods the generated dispatch calls by name
   # (cli/lowering.rb, the same line); a renderer a gem registers answers

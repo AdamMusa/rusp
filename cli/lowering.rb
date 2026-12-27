@@ -330,8 +330,8 @@ module RuspCLI
 
   # ---- settings objects' names -------------------------------------------------
   #
-  # ActiveSupport::OrderedOptions (Rails.configuration, a Railtie's config,
-  # config.my_gem = ActiveSupport::OrderedOptions.new) reads and writes its
+  # The provided API's settings objects (the application's configuration,
+  # a gem's config, an options object a gem makes) read and write their
   # settings by method. The provided class has no method_missing (a hook
   # there is a candidate of every send Spinel cannot type, and widens what
   # it answers): the build gives it a reader, a writer and a bang reader for
@@ -339,7 +339,12 @@ module RuspCLI
 
   # Methods the settings classes have themselves (lib/rusp/provided).
   OPTIONS_OWN = %w[each to_h key? middleware after_initialize before_initialize to_prepare initialize class object_id
-                   send public_send respond_to? nil? is_a? hash inspect to_s dup freeze frozen? instance_variable_get]
+                   send public_send respond_to? nil? is_a? hash inspect to_s dup freeze frozen? instance_variable_get
+                   delete merge merge! except slice include call presence blank? present? empty? size keys values
+                   fetch dig select reject map any? to_json tap then]
+
+  OPTIONS_KEYWORDS = %w[alias and begin break case def defined do else elsif end ensure false for if in module next nil not or
+                        redo rescue retry return self super then true undef unless until when while yield]
 
   #: (Array[String]) -> Array[String]
   def self.lower_option_names(files)
@@ -349,11 +354,15 @@ module RuspCLI
       src = File.read(f)
       vars = ["config", "configuration"]
       src.scan(/\b([a-z_]\w*)\s*=\s*(?:::)?ActiveSupport::(?:Ordered|Inheritable)Options\.new\b/) { |m| vars << m[0].to_s }
-      src.scan(/\b([a-z_]\w*(?:\.[a-z_]\w*)+)/) do |m|
+      # (a local holding a settings object read off the configuration)
+      src.scan(/^\s*([a-z_]\w*)\s*=\s*[\w:.]*\b(?:config|configuration)\.[a-z_][\w.]*\s*$/) { |m| vars << m[0].to_s }
+      src.scan(/\b([a-z_]\w*(?:\.[a-z_]\w*)+)(\(|[ \t]+[:\w"'@\[])?/) do |m|
         parts = m[0].to_s.split(".")
         at = parts.index { |p| vars.include?(p) }
         next if at.nil?
-        parts[(at + 1)..].to_a.each do |n|
+        names = parts[(at + 1)..].to_a
+        names.pop unless m[1].nil? # (a call with arguments: a method, not a setting)
+        names.each do |n|
           next if n.empty? || OPTIONS_OWN.include?(n) || out.include?(n)
           out << n
         end
@@ -368,7 +377,9 @@ module RuspCLI
     return "" if names.empty?
     out = +"class ActiveSupport::OrderedOptions # (the settings' names the app and its gems use: cli/lowering.rb)\n"
     names.each do |n|
-      out << "  def #{n} = self[#{n.dump}]\n"
+      next if OPTIONS_KEYWORDS.include?(n)
+      # (config.x: the app's own namespace, made on first use)
+      out << (n == "x" ? "  def x = (self[\"x\"] ||= ActiveSupport::OrderedOptions.new)\n" : "  def #{n} = self[#{n.dump}]\n")
       out << "  def #{n}=(v)\n    self[#{n.dump}] = v\n  end\n"
       out << "  def #{n}!\n    v = self[#{n.dump}]\n    raise KeyError, #{(":" + n + " is blank").dump} if v.nil?\n    v\n  end\n"
     end
