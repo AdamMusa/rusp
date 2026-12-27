@@ -1943,63 +1943,86 @@ module Rusp
       if $rusp_qc_on && !sti
         qkey = DB.qc_key(sql, binds)
         hit = DB.qc_get(qkey)
-        unless hit.nil?
-          hit.each do |p|
-            rec = rusp_blank(info)
-            rec.rusp_copy_loaded(p)
-            out << rec
-          end
-          return out
-        end
+        return load_rows_cached(hit, info, out) unless hit.nil?
       end
-      DB.query(sql, binds) do |st|
-        map = info.load_map(st)
-        mask = 0
-        map.each { |s| mask |= info.bit(s) if s >= 0 }
-        # (columns that are not the model's -- a preload's owner key, a
-        # computed column -- are kept outside the slots: not cached)
-        qkey = "" if !qkey.empty? && map.any? { |s| s < 0 }
-        if sti
-          # single-table inheritance: each row as the class its type names
-          me = name.to_s
-          ts = info.type_slot
-          while st.step
-            rec = rusp_blank(info)
-            rec.rusp_fill(st, map, 0, mask, info)
-            t = rec.read_slot(ts)
-            if t.nil? || t.to_s.empty? || t.to_s == me
-              out << rec
-            else
-              out << Record.sti_convert(self, rec, t.to_s)
-            end
-          end
-        elsif st.load_full
-          # SELECT * of a compiled model whose table matches its migrations
-          while st.step
-            rec = rusp_blank(info)
-            rec.rusp_fill_cols(st, 0)
-            rec.rusp_loaded(mask)
-            out << rec
-          end
-        else
-          while st.step
-            rec = rusp_blank(info)
-            rec.rusp_fill(st, map, 0, mask, info)
-            out << rec
-          end
-        end
-      end
-      unless qkey.empty?
-        # what was read, kept apart from the records handed out
-        keep = Record.record_list
-        out.each do |r|
-          c = rusp_blank(info)
-          c.rusp_copy_loaded(r)
-          keep << c
-        end
-        DB.qc_put(qkey, keep)
+      # (the loops in methods of their own: a block here capturing info or
+      # out kept them in cells allocated on every load, hit or not)
+      DB.query(sql, binds) { |st| load_rows_from(st, info, out, sti, qkey) }
+      out
+    end
+
+    # Copies of the query cache's records into out.
+    def self.load_rows_cached(hit, info, out)
+      i = 0
+      while i < hit.size
+        rec = rusp_blank(info)
+        rec.rusp_copy_loaded(hit[i])
+        out << rec
+        i += 1
       end
       out
+    end
+
+    # The rows of a statement as records into out; with a query-cache key,
+    # what was read is also kept in the cache (unless a column is not the
+    # model's).
+    def self.load_rows_from(st, info, out, sti, qkey)
+      map = info.load_map(st)
+      mask = 0
+      cacheable = !qkey.empty?
+      j = 0
+      while j < map.size
+        s = map[j]
+        if s >= 0
+          mask |= info.bit(s)
+        else
+          # (columns that are not the model's -- a preload's owner key, a
+          # computed column -- are kept outside the slots: not cached)
+          cacheable = false
+        end
+        j += 1
+      end
+      if sti
+        # single-table inheritance: each row as the class its type names
+        me = name.to_s
+        ts = info.type_slot
+        while st.step
+          rec = rusp_blank(info)
+          rec.rusp_fill(st, map, 0, mask, info)
+          t = rec.read_slot(ts)
+          if t.nil? || t.to_s.empty? || t.to_s == me
+            out << rec
+          else
+            out << Record.sti_convert(self, rec, t.to_s)
+          end
+        end
+      elsif st.load_full
+        # SELECT * of a compiled model whose table matches its migrations
+        while st.step
+          rec = rusp_blank(info)
+          rec.rusp_fill_cols(st, 0)
+          rec.rusp_loaded(mask)
+          out << rec
+        end
+      else
+        while st.step
+          rec = rusp_blank(info)
+          rec.rusp_fill(st, map, 0, mask, info)
+          out << rec
+        end
+      end
+      return nil unless cacheable
+      # what was read, kept apart from the records handed out
+      keep = Record.record_list
+      i = 0
+      while i < out.size
+        c = rusp_blank(info)
+        c.rusp_copy_loaded(out[i])
+        keep << c
+        i += 1
+      end
+      DB.qc_put(qkey, keep)
+      nil
     end
 
     # Relation.new, plus the type condition of an STI subclass
