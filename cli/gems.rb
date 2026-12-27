@@ -1407,7 +1407,7 @@ module RuspCLI
                     "Rusp.routes do\n  root \"rusp_gem_probe#index\"\nend\n\nRusp.run\n")
     out_c = File.join(dir, "probe.c")
     File.delete(out_c) if File.exist?(out_c)
-    say "     probing  #{g.name} #{g.version} with Spinel (cached after the first time)"
+    status("probing", "#{g.name} #{g.version} with Spinel (cached after the first time)")
     ENV["RUSP_GEMS_PROBE"] = "1"
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
     ENV["RUSP_WEBSOCKETS"] = "1"
@@ -1454,24 +1454,20 @@ module RuspCLI
   def self.gems_spinel_system(argv)
     o = argv.index("-o")
     out_path = o ? argv[o + 1].to_s : ""
-    buf = +""
-    IO.popen(argv, err: [:child, :out]) do |io|
-      io.each_line do |l|
-        if spinel_line_shown?(l) # warnings about Rusp's own code: --verbose (rusp.rb)
-          $stdout.print(l)
-          $stdout.flush
-        end
-        buf << l
-      end
+    buf = compile_in_stages(argv) # each phase a stage; the raw output in log/build.log (cli/ui.rb)
+    if !out_path.empty? && File.exist?(out_path)
+      app_warnings(buf)
+      return true
     end
-    return true if !out_path.empty? && File.exist?(out_path)
-    print_refusals(buf) # file:line: construct (why), and the fix (cli/check.rb)
+    stage_done(false, "")
     refusals = gems_spinel_refusals(buf)
+    print_refusals(buf) # file:line, the source line, why, and the fix (cli/check.rb)
+    compile_failure_tail(buf) if refusal_rows(buf).empty?
     unless refusals.empty? || $rusp_cli_gem_found.empty?
       found = $rusp_cli_gem_found
       found.each { |g| g.spinel.clear }
       say ""
-      say "        gems  Spinel refused the build:"
+      status("gems", "Spinel refused the build:")
       loose = gems_attribute(refusals, found, nil)
       found.each do |g|
         next if g.spinel.empty?
@@ -1494,7 +1490,7 @@ module RuspCLI
   def self.gems_check_command(args)
     root = Dir.pwd
     gemfile = File.join(root, "Gemfile")
-    gems_adapter_fix(root).each { |c| say "       fixed  #{c}" } if args.include?("--fix")
+    gems_adapter_fix(root).each { |c| status("fixed", "#{c}") } if args.include?("--fix")
     adapter_problems = gems_adapter_check(root)
     unless File.exist?(gemfile)
       die("no Gemfile here (see docs/tooling.md#gems)") if adapter_problems.empty?
@@ -1598,7 +1594,7 @@ module RuspCLI
       errors.clear
     end
     if !errors.empty? || found.any? { |g| gems_blocked?(g) }
-      say "        gems  the Gemfile's gems (#{groups.join(", ")}) cannot all be compiled:"
+      status("gems", "the Gemfile's gems (#{groups.join(", ")}) cannot all be compiled:")
       gems_report(found, errors, notes, false)
       die("gems refused (above): Rusp supports a gem only if Spinel can compile it into the binary (`rusp gems:check --verbose` for every finding)")
     end
@@ -1608,7 +1604,7 @@ module RuspCLI
       lock_record_gems(root, wanted, found.reject { |g| g.bundled || g.dir.empty? }.map { |g| [g.name, g.version] })
     end
     if ENV["RUSP_GEMS_FORCE"] == "1" && found.any? { |g| !g.refused.empty? }
-      say "        gems  RUSP_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands"
+      status("gems", "RUSP_GEMS_FORCE=1: past the source scan's refusals; Spinel's verdict still stands")
     end
     lines = +"# gems (Gemfile, groups: #{groups.join(", ")})\n"
     names = [""].first(0)
@@ -1618,7 +1614,7 @@ module RuspCLI
       next if g.bundled
       $rusp_cli_gem_found << g
       unless g.checks.empty?
-        say "     warning  #{g.name}: #{g.checks.length} construct#{g.checks.length == 1 ? "" : "s"} Spinel may not follow (rusp gems:check)"
+        status("warning", "#{g.name}: #{g.checks.length} construct#{g.checks.length == 1 ? "" : "s"} Spinel may not follow (rusp gems:check)")
       end
     end
     gems_roots(found).each do |d|
@@ -1640,7 +1636,7 @@ module RuspCLI
       end
       lines << gems_telemetry(root, $rusp_cli_gem_found, ints, src) if $rusp_cli_gem_tm
     end
-    say "        gems  #{names.join(", ")}" unless names.empty?
+    status("gems", "#{names.join(", ")}") unless names.empty?
     lines
   end
 
@@ -1823,7 +1819,7 @@ module RuspCLI
     return true if ENV["RUSP_DB_ADAPTERS"].to_s.split(",").any? { |a| db_adapter_family(a.strip) == family }
     return false unless db_adapters.include?(family)
     if family == "sqlite3"
-      say "        note  the app's database is SQLite: add gem \"rusp_sqlite\" to the Gemfile (rusp gems:check --fix adds it)"
+      status("note", "the app's database is SQLite: add gem \"rusp_sqlite\" to the Gemfile (rusp gems:check --fix adds it)")
       return true
     end
     die("config/database.yml uses #{family}, but the Gemfile has no gem \"#{g}\": add it (rusp gems:check --fix adds it)")
@@ -1875,7 +1871,7 @@ module RuspCLI
     dir = File.join(File.dirname(src), "report")
     mkdir_p(dir)
     prof = File.join(dir, File.basename(out) + "-profile")
-    say "      report  profile build (unstripped, for symbol sizes) -> #{prof}"
+    status("report", "profile build (unstripped, for symbol sizes) -> #{prof}")
     $rusp_cli_spinel_extra = ["--profile"]
     ok = spinel_compile(src, prof, false)
     $rusp_cli_spinel_extra = [""].first(0)
@@ -2084,7 +2080,7 @@ module RuspCLI
     mkdir_p(File.join(root, "build"))
     path = File.join(root, "build", "gem_telemetry.rb")
     File.write(path, head + code)
-    say "   telemetry  time per gem: #{k} class#{k == 1 ? "" : "es"} of #{names.join(", ")} instrumented (build/gem_telemetry.rb)"
+    status("telemetry", "time per gem: #{k} class#{k == 1 ? "" : "es"} of #{names.join(", ")} instrumented (build/gem_telemetry.rb)")
     "require_relative #{path.dump}\n"
   end
 

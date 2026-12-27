@@ -378,6 +378,7 @@ module Rusp
       @ops = [MigrationOp.new("", "")]
       @ops.clear
       @verbose = true
+      @op_depth = 0
     end
 
     # ActiveRecord::Migration[x.y]: the version tag is accepted and ignored
@@ -540,20 +541,30 @@ module Rusp
 
     def create_table(name, id: true, primary_key: nil, force: false, if_not_exists: false, **_o, &block)
       return record(MigrationOp.new("drop_table", name.to_s)) if @recording
-      t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
-      block.call(t) unless block.nil?
-      DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name) + (DB.kind == 1 ? " CASCADE" : "")) if force
-      DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
-      t.indexes.each_with_index do |cols, i|
-        add_index(name, cols, unique: t.index_uniques[i], name: t.index_names[i], where: t.index_wheres[i].empty? ? nil : t.index_wheres[i])
+      said = rusp_op_begin("create_table(#{rusp_arg(name)})")
+      begin
+        t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
+        block.call(t) unless block.nil?
+        DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name) + (DB.kind == 1 ? " CASCADE" : "")) if force
+        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
+        t.indexes.each_with_index do |cols, i|
+          add_index(name, cols, unique: t.index_uniques[i], name: t.index_names[i], where: t.index_wheres[i].empty? ? nil : t.index_wheres[i])
+        end
+        schema_changed(name)
+      ensure
+        rusp_op_end(said)
       end
-      schema_changed(name)
     end
 
     # change_table :books do |t| t.string :x; t.remove :y; t.rename :a, :b end
     def change_table(name, **_o)
-      yield ChangeTableBuilder.new(self, name.to_s)
-      nil
+      said = rusp_op_begin("change_table(#{rusp_arg(name)})")
+      begin
+        yield ChangeTableBuilder.new(self, name.to_s)
+        nil
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # create_join_table :books, :categories  -> books_categories (book_id, category_id)
@@ -562,28 +573,38 @@ module Rusp
       tb = b.to_s
       jt = table_name.nil? ? [ta, tb].sort.join("_") : table_name.to_s
       return record(MigrationOp.new("drop_join_table", jt, ta, tb)) if @recording
-      ca = Inflect.singularize(ta) + "_id"
-      cb = Inflect.singularize(tb) + "_id"
-      if DB.kind == 2
-        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
-                   DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
-                   "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
-                   "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
-      else
-        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
-                   DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
-                   DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
+      said = rusp_op_begin("create_join_table(#{rusp_arg(a)}, #{rusp_arg(b)})")
+      begin
+        ca = Inflect.singularize(ta) + "_id"
+        cb = Inflect.singularize(tb) + "_id"
+        if DB.kind == 2
+          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+                     DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
+                     "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
+                     "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
+        else
+          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+                     DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
+                     DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
+        end
+        add_index(jt, [ca, cb], unique: true)
+        add_index(jt, cb)
+        schema_changed(jt)
+      ensure
+        rusp_op_end(said)
       end
-      add_index(jt, [ca, cb], unique: true)
-      add_index(jt, cb)
-      schema_changed(jt)
     end
 
     def drop_join_table(a, b, table_name: nil, **_o)
       jt = table_name.nil? || table_name.to_s.empty? ? [a.to_s, b.to_s].sort.join("_") : table_name.to_s
       return record(MigrationOp.new("create_join_table", jt, a.to_s, b.to_s)) if @recording
-      DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(jt))
-      schema_changed(jt)
+      said = rusp_op_begin("drop_join_table(#{rusp_arg(a)}, #{rusp_arg(b)})")
+      begin
+        DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(jt))
+        schema_changed(jt)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # drop_table :x is reversible only with the table's definition as a block.
@@ -592,15 +613,25 @@ module Rusp
         irreversible("drop_table :#{name} without a block") if block.nil?
         return record(MigrationOp.new("create_table", name.to_s, "", "", nil, false, nil, block))
       end
-      DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name))
-      schema_changed(name)
+      said = rusp_op_begin("drop_table(#{rusp_arg(name)})")
+      begin
+        DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name))
+        schema_changed(name)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     def rename_table(from, to, **_o)
       return record(MigrationOp.new("rename_table", to.to_s, from.to_s)) if @recording
-      DB.execute("ALTER TABLE " + DB.quote_name(from) + " RENAME TO " + DB.quote_name(to))
-      schema_changed(from)
-      schema_changed(to)
+      said = rusp_op_begin("rename_table(#{rusp_arg(from)}, #{rusp_arg(to)})")
+      begin
+        DB.execute("ALTER TABLE " + DB.quote_name(from) + " RENAME TO " + DB.quote_name(to))
+        schema_changed(from)
+        schema_changed(to)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # add_column :books, :isbn, :string, null: false, default: "", limit: 13, index: true
@@ -608,12 +639,17 @@ module Rusp
       if @recording
         return record(MigrationOp.new("remove_column", table.to_s, name.to_s))
       end
-      return if if_not_exists && column_exists?(table, name)
-      t = TableBuilder.new(table.to_s, id: false)
-      t.column(name, type, null: null, default: default, **o)
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + t.columns.last.to_s)
-      add_index(table, name, unique: index.is_a?(Hash) && index[:unique] == true) if index
-      schema_changed(table)
+      said = rusp_op_begin("add_column(#{rusp_arg(table)}, #{rusp_arg(name)}, #{rusp_arg(type)})")
+      begin
+        return if if_not_exists && column_exists?(table, name)
+        t = TableBuilder.new(table.to_s, id: false)
+        t.column(name, type, null: null, default: default, **o)
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + t.columns.last.to_s)
+        add_index(table, name, unique: index.is_a?(Hash) && index[:unique] == true) if index
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # remove_column :books, :subtitle, :string  (the type makes it reversible)
@@ -625,9 +661,14 @@ module Rusp
         opts[:limit] = o[:limit] if o[:limit]
         return record(MigrationOp.new("add_column", table.to_s, name.to_s, type.to_s, nil, !null, opts))
       end
-      return if if_exists && !column_exists?(table, name)
-      Migration.drop_column(table.to_s, name.to_s)
-      schema_changed(table)
+      said = rusp_op_begin("remove_column(#{rusp_arg(table)}, #{rusp_arg(name)})")
+      begin
+        return if if_exists && !column_exists?(table, name)
+        Migration.drop_column(table.to_s, name.to_s)
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     def remove_columns(table, *names, type: nil, **_o)
@@ -636,8 +677,13 @@ module Rusp
 
     def rename_column(table, from, to)
       return record(MigrationOp.new("rename_column", table.to_s, to.to_s, from.to_s)) if @recording
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " RENAME COLUMN " + DB.quote_name(from) + " TO " + DB.quote_name(to))
-      schema_changed(table)
+      said = rusp_op_begin("rename_column(#{rusp_arg(table)}, #{rusp_arg(from)}, #{rusp_arg(to)})")
+      begin
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " RENAME COLUMN " + DB.quote_name(from) + " TO " + DB.quote_name(to))
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # add_index :books, :isbn, unique: true, name: "x", where: "isbn IS NOT NULL"
@@ -645,16 +691,21 @@ module Rusp
       list = TableBuilder.names(cols)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list) : name.to_s
       return record(MigrationOp.new("remove_index", table.to_s, iname)) if @recording
-      if DB.kind == 2
-        # MySQL: no IF NOT EXISTS and no partial indexes
-        return nil if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
-        DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + DB.quote_name(iname) +
-                   " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")")
-        return nil
+      said = rusp_op_begin("add_index(#{rusp_arg(table)}, #{rusp_arg(cols)})")
+      begin
+        if DB.kind == 2
+          # MySQL: no IF NOT EXISTS and no partial indexes
+          return nil if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+          DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + DB.quote_name(iname) +
+                     " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")")
+          return nil
+        end
+        DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + DB.quote_name(iname) +
+                   " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" +
+                   (where.nil? ? "" : " WHERE " + where.to_s))
+      ensure
+        rusp_op_end(said)
       end
-      DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + DB.quote_name(iname) +
-                 " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" +
-                 (where.nil? ? "" : " WHERE " + where.to_s))
     end
 
     # remove_index :books, :title / remove_index :books, name: "index_books_on_title" / column: [:a, :b]
@@ -666,27 +717,37 @@ module Rusp
         irreversible("remove_index without columns") if list.nil?
         return record(MigrationOp.new("add_index", table.to_s, iname, "", list, unique))
       end
-      if DB.kind == 2
-        DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table)) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
-        return nil
+      said = rusp_op_begin("remove_index(#{rusp_arg(table)}, #{rusp_arg(iname)})")
+      begin
+        if DB.kind == 2
+          DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table)) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+          return nil
+        end
+        DB.execute("DROP INDEX IF EXISTS " + DB.quote_name(iname))
+      ensure
+        rusp_op_end(said)
       end
-      DB.execute("DROP INDEX IF EXISTS " + DB.quote_name(iname))
     end
 
     def rename_index(table, from, to)
       return record(MigrationOp.new("rename_index", table.to_s, to.to_s, from.to_s)) if @recording
-      if DB.kind == 1
-        DB.execute("ALTER INDEX " + DB.quote_name(from.to_s) + " RENAME TO " + DB.quote_name(to.to_s))
-        return nil
-      elsif DB.kind == 2
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " RENAME INDEX " + DB.quote_name(from.to_s) + " TO " + DB.quote_name(to.to_s))
-        return nil
+      said = rusp_op_begin("rename_index(#{rusp_arg(table)}, #{rusp_arg(from)}, #{rusp_arg(to)})")
+      begin
+        if DB.kind == 1
+          DB.execute("ALTER INDEX " + DB.quote_name(from.to_s) + " RENAME TO " + DB.quote_name(to.to_s))
+          return nil
+        elsif DB.kind == 2
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + " RENAME INDEX " + DB.quote_name(from.to_s) + " TO " + DB.quote_name(to.to_s))
+          return nil
+        end
+        row = DB.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [from.to_s]).first
+        return if row.nil?
+        sql = row["sql"].to_s.sub(DB.quote_name(from.to_s), DB.quote_name(to.to_s))
+        DB.execute("DROP INDEX " + DB.quote_name(from.to_s))
+        DB.execute(sql)
+      ensure
+        rusp_op_end(said)
       end
-      row = DB.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [from.to_s]).first
-      return if row.nil?
-      sql = row["sql"].to_s.sub(DB.quote_name(from.to_s), DB.quote_name(to.to_s))
-      DB.execute("DROP INDEX " + DB.quote_name(from.to_s))
-      DB.execute(sql)
     end
 
     def index_exists?(table, cols, name: nil, unique: nil, **_o)
@@ -699,56 +760,76 @@ module Rusp
     # add_reference :books, :publisher (publisher_id, indexed; foreign_key: true adds the constraint)
     def add_reference(table, ref, polymorphic: false, index: true, foreign_key: false, null: true, to_table: nil, type: nil, **_o)
       return record(MigrationOp.new("remove_reference", table.to_s, ref.to_s, "", nil, polymorphic)) if @recording
-      col = ref.to_s + "_id"
-      if polymorphic
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(ref.to_s + "_type") + " " + TableBuilder.sql_type(:string))
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(col) + " " + DB.fk_type)
-        add_index(table, [ref.to_s + "_type", col]) if index
-      else
-        sql = DB.quote_name(col) + " " + DB.fk_type
-        sql += " NOT NULL DEFAULT 0" unless null
-        if foreign_key
-          target = to_table.nil? ? Inflect.pluralize(ref.to_s) : to_table.to_s
-          if foreign_key.is_a?(Hash)
-            tt = foreign_key[:to_table]
-            target = tt.to_s unless tt.nil?
+      said = rusp_op_begin("add_reference(#{rusp_arg(table)}, #{rusp_arg(ref)})")
+      begin
+        col = ref.to_s + "_id"
+        if polymorphic
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(ref.to_s + "_type") + " " + TableBuilder.sql_type(:string))
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + DB.quote_name(col) + " " + DB.fk_type)
+          add_index(table, [ref.to_s + "_type", col]) if index
+        else
+          sql = DB.quote_name(col) + " " + DB.fk_type
+          sql += " NOT NULL DEFAULT 0" unless null
+          if foreign_key
+            target = to_table.nil? ? Inflect.pluralize(ref.to_s) : to_table.to_s
+            if foreign_key.is_a?(Hash)
+              tt = foreign_key[:to_table]
+              target = tt.to_s unless tt.nil?
+            end
+            if DB.kind == 2
+              DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
+              sql = ""
+              DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name("fk_" + table.to_s + "_" + col) +
+                         " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, null ? :nullify : :cascade))
+            else
+              sql += TableBuilder.references_sql(target, null ? :nullify : :cascade)
+            end
           end
-          if DB.kind == 2
-            DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
-            sql = ""
-            DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name("fk_" + table.to_s + "_" + col) +
-                       " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, null ? :nullify : :cascade))
-          else
-            sql += TableBuilder.references_sql(target, null ? :nullify : :cascade)
-          end
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql) unless sql.empty?
+          add_index(table, col) if index
         end
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql) unless sql.empty?
-        add_index(table, col) if index
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      schema_changed(table)
     end
     alias add_belongs_to add_reference
 
     def remove_reference(table, ref, polymorphic: false, **_o)
       return record(MigrationOp.new("add_reference", table.to_s, ref.to_s, "", nil, polymorphic)) if @recording
-      Migration.drop_column(table.to_s, ref.to_s + "_id")
-      Migration.drop_column(table.to_s, ref.to_s + "_type") if polymorphic
-      schema_changed(table)
+      said = rusp_op_begin("remove_reference(#{rusp_arg(table)}, #{rusp_arg(ref)})")
+      begin
+        Migration.drop_column(table.to_s, ref.to_s + "_id")
+        Migration.drop_column(table.to_s, ref.to_s + "_type") if polymorphic
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
     alias remove_belongs_to remove_reference
 
     def add_timestamps(table, precision: nil, **_o)
       return record(MigrationOp.new("remove_timestamps", table.to_s)) if @recording
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
-      DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
-      schema_changed(table)
+      said = rusp_op_begin("add_timestamps(#{rusp_arg(table)})")
+      begin
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"created_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
+        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN \"updated_at\" " + TableBuilder.sql_type(:datetime, nil, precision))
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     def remove_timestamps(table, **_o)
       return record(MigrationOp.new("add_timestamps", table.to_s)) if @recording
-      Migration.drop_column(table.to_s, "created_at")
-      Migration.drop_column(table.to_s, "updated_at")
-      schema_changed(table)
+      said = rusp_op_begin("remove_timestamps(#{rusp_arg(table)})")
+      begin
+        Migration.drop_column(table.to_s, "created_at")
+        Migration.drop_column(table.to_s, "updated_at")
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
+      end
     end
 
     # change_column_default :books, :status, from: 0, to: 1   (reversible)
@@ -760,45 +841,60 @@ module Rusp
         irreversible("change_column_default without from:/to:") unless has_from_to
         return record(MigrationOp.new("change_column_default", table.to_s, col.to_s, "", nil, false, from))
       end
-      if DB.kind > 0
-        Migration.alter_column(table.to_s, col.to_s, "", value.nil? ? "DROP DEFAULT" : "SET DEFAULT " + TableBuilder.literal(value), value)
-        return schema_changed(table)
+      said = rusp_op_begin("change_column_default(#{rusp_arg(table)}, #{rusp_arg(col)})")
+      begin
+        if DB.kind > 0
+          Migration.alter_column(table.to_s, col.to_s, "", value.nil? ? "DROP DEFAULT" : "SET DEFAULT " + TableBuilder.literal(value), value)
+          return schema_changed(table)
+        end
+        Migration.rebuild_table(table.to_s) do |cols|
+          cols.each { |c| c.default_sql = (value.nil? ? "" : TableBuilder.literal(value)) if c.name == col.to_s }
+        end
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      Migration.rebuild_table(table.to_s) do |cols|
-        cols.each { |c| c.default_sql = (value.nil? ? "" : TableBuilder.literal(value)) if c.name == col.to_s }
-      end
-      schema_changed(table)
     end
 
     def change_column_null(table, col, null, default = nil)
       return record(MigrationOp.new("change_column_null", table.to_s, col.to_s, "", nil, !null)) if @recording
-      DB.execute("UPDATE " + DB.quote_name(table) + " SET " + DB.quote_name(col) + " = ? WHERE " + DB.quote_name(col) + " IS NULL", [Record.to_db(default)]) if !null && !default.nil?
-      if DB.kind > 0
-        Migration.alter_column(table.to_s, col.to_s, "", null ? "DROP NOT NULL" : "SET NOT NULL", nil)
-        return schema_changed(table)
+      said = rusp_op_begin("change_column_null(#{rusp_arg(table)}, #{rusp_arg(col)}, #{null})")
+      begin
+        DB.execute("UPDATE " + DB.quote_name(table) + " SET " + DB.quote_name(col) + " = ? WHERE " + DB.quote_name(col) + " IS NULL", [Record.to_db(default)]) if !null && !default.nil?
+        if DB.kind > 0
+          Migration.alter_column(table.to_s, col.to_s, "", null ? "DROP NOT NULL" : "SET NOT NULL", nil)
+          return schema_changed(table)
+        end
+        Migration.rebuild_table(table.to_s) do |cols|
+          cols.each { |c| c.notnull = !null if c.name == col.to_s }
+        end
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      Migration.rebuild_table(table.to_s) do |cols|
-        cols.each { |c| c.notnull = !null if c.name == col.to_s }
-      end
-      schema_changed(table)
     end
 
     # change_column :books, :pages, :integer, null: false  (not reversible)
     def change_column(table, col, type, null: nil, default: :rusp_none, limit: nil, **_o)
       irreversible("change_column") if @recording
-      if DB.kind > 0
-        Migration.change_column_remote(table.to_s, col.to_s, TableBuilder.sql_type(type, limit, _o[:precision], _o[:scale]), null, default)
-        return schema_changed(table)
-      end
-      Migration.rebuild_table(table.to_s) do |cols|
-        cols.each do |c|
-          next unless c.name == col.to_s
-          c.type = TableBuilder.sql_type(type, limit)
-          c.notnull = !null unless null.nil?
-          c.default_sql = (default.nil? ? "" : TableBuilder.literal(default)) unless default == :rusp_none
+      said = rusp_op_begin("change_column(#{rusp_arg(table)}, #{rusp_arg(col)}, #{rusp_arg(type)})")
+      begin
+        if DB.kind > 0
+          Migration.change_column_remote(table.to_s, col.to_s, TableBuilder.sql_type(type, limit, _o[:precision], _o[:scale]), null, default)
+          return schema_changed(table)
         end
+        Migration.rebuild_table(table.to_s) do |cols|
+          cols.each do |c|
+            next unless c.name == col.to_s
+            c.type = TableBuilder.sql_type(type, limit)
+            c.notnull = !null unless null.nil?
+            c.default_sql = (default.nil? ? "" : TableBuilder.literal(default)) unless default == :rusp_none
+          end
+        end
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      schema_changed(table)
     end
 
     def change_column_comment(_t, _c, _comment = nil, **_o); nil; end
@@ -808,26 +904,31 @@ module Rusp
     def add_foreign_key(from, to, column: nil, on_delete: :cascade, **_o)
       col = column.nil? ? Inflect.singularize(to.to_s) + "_id" : column.to_s
       return record(MigrationOp.new("remove_foreign_key", from.to_s, col)) if @recording
-      od = case on_delete.to_s
-           when "cascade" then "CASCADE"
-           when "nullify" then "SET NULL"
-           when "restrict" then "RESTRICT"
-           else ""
-           end
-      if DB.kind > 0
-        DB.execute("ALTER TABLE " + DB.quote_name(from) + " ADD CONSTRAINT " + DB.quote_name("fk_" + from.to_s + "_" + col) +
-                   " FOREIGN KEY (" + DB.quote_name(col) + ") REFERENCES " + DB.quote_name(to) + " (\"id\")" + (od.empty? ? "" : " ON DELETE " + od))
-        return schema_changed(from)
-      end
-      Migration.rebuild_table(from.to_s) do |cols|
-        cols.each do |c|
-          if c.name == col
-            c.ref_table = to.to_s
-            c.on_delete = od
+      said = rusp_op_begin("add_foreign_key(#{rusp_arg(from)}, #{rusp_arg(to)})")
+      begin
+        od = case on_delete.to_s
+             when "cascade" then "CASCADE"
+             when "nullify" then "SET NULL"
+             when "restrict" then "RESTRICT"
+             else ""
+             end
+        if DB.kind > 0
+          DB.execute("ALTER TABLE " + DB.quote_name(from) + " ADD CONSTRAINT " + DB.quote_name("fk_" + from.to_s + "_" + col) +
+                     " FOREIGN KEY (" + DB.quote_name(col) + ") REFERENCES " + DB.quote_name(to) + " (\"id\")" + (od.empty? ? "" : " ON DELETE " + od))
+          return schema_changed(from)
+        end
+        Migration.rebuild_table(from.to_s) do |cols|
+          cols.each do |c|
+            if c.name == col
+              c.ref_table = to.to_s
+              c.on_delete = od
+            end
           end
         end
+        schema_changed(from)
+      ensure
+        rusp_op_end(said)
       end
-      schema_changed(from)
     end
 
     def remove_foreign_key(from, to = nil, column: nil, **_o)
@@ -836,14 +937,19 @@ module Rusp
         irreversible("remove_foreign_key without the target table") if to.nil?
         return record(MigrationOp.new("add_foreign_key", from.to_s, to.to_s, col))
       end
-      if DB.kind > 0
-        Migration.drop_foreign_keys(from.to_s, col)
-        return schema_changed(from)
+      said = rusp_op_begin("remove_foreign_key(#{rusp_arg(from)}, #{rusp_arg(col)})")
+      begin
+        if DB.kind > 0
+          Migration.drop_foreign_keys(from.to_s, col)
+          return schema_changed(from)
+        end
+        Migration.rebuild_table(from.to_s) do |cols|
+          cols.each { |c| c.ref_table = "" if c.name == col }
+        end
+        schema_changed(from)
+      ensure
+        rusp_op_end(said)
       end
-      Migration.rebuild_table(from.to_s) do |cols|
-        cols.each { |c| c.ref_table = "" if c.name == col }
-      end
-      schema_changed(from)
     end
 
     def foreign_key_exists?(from, to = nil, column: nil, **_o)
@@ -856,12 +962,17 @@ module Rusp
     def add_check_constraint(table, expr, name: nil, **_o)
       n = name.nil? ? "chk_" + table.to_s + "_" + Digest::SHA256.hexdigest(expr.to_s)[0, 10].to_s : name.to_s
       return record(MigrationOp.new("remove_check_constraint", table.to_s, n, expr.to_s)) if @recording
-      if DB.kind > 0
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name(n) + " CHECK (" + expr.to_s + ")")
-        return schema_changed(table)
+      said = rusp_op_begin("add_check_constraint(#{rusp_arg(table)}, #{rusp_arg(expr)})")
+      begin
+        if DB.kind > 0
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name(n) + " CHECK (" + expr.to_s + ")")
+          return schema_changed(table)
+        end
+        Migration.rebuild_table(table.to_s, "", n, expr.to_s) { |_c| nil }
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      Migration.rebuild_table(table.to_s, "", n, expr.to_s) { |_c| nil }
-      schema_changed(table)
     end
 
     def remove_check_constraint(table, expr = nil, name: nil, **_o)
@@ -870,12 +981,17 @@ module Rusp
         irreversible("remove_check_constraint without its expression") if expr.nil?
         return record(MigrationOp.new("add_check_constraint", table.to_s, n, expr.to_s))
       end
-      if DB.kind > 0
-        DB.execute("ALTER TABLE " + DB.quote_name(table) + (DB.kind == 2 ? " DROP CHECK " : " DROP CONSTRAINT ") + DB.quote_name(n))
-        return schema_changed(table)
+      said = rusp_op_begin("remove_check_constraint(#{rusp_arg(table)}, #{rusp_arg(n)})")
+      begin
+        if DB.kind > 0
+          DB.execute("ALTER TABLE " + DB.quote_name(table) + (DB.kind == 2 ? " DROP CHECK " : " DROP CONSTRAINT ") + DB.quote_name(n))
+          return schema_changed(table)
+        end
+        Migration.rebuild_table(table.to_s, "", "-" + n, "") { |_c| nil }
+        schema_changed(table)
+      ensure
+        rusp_op_end(said)
       end
-      Migration.rebuild_table(table.to_s, "", "-" + n, "") { |_c| nil }
-      schema_changed(table)
     end
 
     def check_constraints(table)
@@ -885,12 +1001,17 @@ module Rusp
 
     def execute(sql)
       irreversible("execute") if @recording
-      prev = $rusp_sql_multi
-      $rusp_sql_multi = true # a migration may run several statements
+      said = rusp_op_begin("execute(#{rusp_arg(sql)})")
       begin
-        DB.execute(sql)
+        prev = $rusp_sql_multi
+        $rusp_sql_multi = true # a migration may run several statements
+        begin
+          DB.execute(sql)
+        ensure
+          $rusp_sql_multi = prev
+        end
       ensure
-        $rusp_sql_multi = prev
+        rusp_op_end(said)
       end
     end
 
@@ -920,13 +1041,45 @@ module Rusp
     end
 
     def say(msg, sub = false)
-      Rusp.log((sub ? "   -> " : "-- ") + msg.to_s) if @verbose
+      return nil unless @verbose
+      line = (sub ? "   -> " : "-- ") + msg.to_s
+      $rusp_migrate_say ? puts(line) : Rusp.log(line)
       nil
     end
 
     def say_with_time(msg)
       say(msg)
-      yield
+      t0 = Time.now.to_f
+      r = yield
+      say(format("%.4fs", Time.now.to_f - t0), true)
+      r
+    end
+
+    # A db: command's line for one operation, "-- create_table(:posts)",
+    # and when it is done "   -> 0.0012s" (rusp_op_end). Only the
+    # outermost operation prints: create_table's own add_index calls do not.
+    # -1.0 when nothing was printed.
+    #: (String) -> Float
+    def rusp_op_begin(desc)
+      @op_depth += 1
+      return -1.0 if @op_depth > 1 || @recording || !@verbose || !$rusp_migrate_say
+      puts "-- #{desc}"
+      Time.now.to_f
+    end
+
+    #: (Float) -> void
+    def rusp_op_end(t0)
+      @op_depth -= 1
+      puts "   -> #{format("%.4f", Time.now.to_f - t0)}s" if t0 >= 0.0
+      nil
+    end
+
+    # An argument as a migration writes it: :posts, "a SQL string", [:a, :b]
+    # (a name is shown as a Symbol, also when the migration passed a String).
+    def rusp_arg(v)
+      return ":#{v}" if v.is_a?(Symbol)
+      return (v.match?(/\A[A-Za-z_]\w*\z/) ? ":#{v}" : v.dump) if v.is_a?(String)
+      v.inspect
     end
 
     def suppress_messages
@@ -1242,16 +1395,14 @@ module Rusp
         next unless v > target
         m = MIGRATIONS.find { |x| x.version == v }
         raise Error, "cannot roll back #{v}: no migration with that version in this build" if m.nil?
-        run_migration(m, false)
-        Rusp.log("rolled back #{m.version} #{m.name}")
+        run_announced(m, false)
       end
       done = applied_versions
     end
     MIGRATIONS.sort_by(&:version).each do |m|
       next if done.include?(m.version)
       next if target >= 0 && m.version > target
-      run_migration(m, true)
-      Rusp.log("migrated #{m.version} #{m.name}")
+      run_announced(m, true)
       ran += 1
     end
     Record.reset_table_infos
@@ -1266,8 +1417,7 @@ module Rusp
       break if n >= steps
       m = MIGRATIONS.find { |x| x.version == v }
       raise Error, "cannot roll back #{v}: no migration with that version in this build" if m.nil?
-      run_migration(m, false)
-      Rusp.log("rolled back #{m.version} #{m.name}")
+      run_announced(m, false)
       n += 1
     end
     Record.reset_table_infos
@@ -1280,10 +1430,39 @@ module Rusp
     raise Error, "no migration with version #{version}" if m.nil?
     done = applied_versions.include?(version)
     return 0 if done == up
-    run_migration(m, up)
-    Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
+    run_announced(m, up)
     Record.reset_table_infos
     1
+  end
+
+  # db: commands from the command line print each migration as it runs
+  # (run_announced); the migrations a server runs at boot, and any run with
+  # JSON logs, are logged instead.
+  $rusp_migrate_say = ARGV.any? { |a| a.to_s.start_with?("db:") } && ENV["RUSP_LOG_FORMAT"] != "json"
+
+  # One migration, up or down, between its banners:
+  #   == 20261227015552 CreatePosts: migrating ===============================
+  #   -- create_table(:posts)
+  #      -> 0.0012s
+  #   == 20261227015552 CreatePosts: migrated (0.0015s) ======================
+  def self.run_announced(m, up)
+    unless $rusp_migrate_say
+      run_migration(m, up)
+      Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
+      return
+    end
+    title = m.name.split(" ").map(&:capitalize).join
+    migration_banner("#{m.version} #{title}: #{up ? "migrating" : "reverting"}")
+    t0 = Time.now.to_f
+    run_migration(m, up)
+    migration_banner("#{m.version} #{title}: #{up ? "migrated" : "reverted"} (#{format("%.4f", Time.now.to_f - t0)}s)")
+    puts ""
+    $stdout.flush
+  end
+
+  #: (String) -> void
+  def self.migration_banner(text)
+    puts "== #{text} #{"=" * [0, 75 - text.length].max}"
   end
 
   # [{ "version" => 2026..., "name" => "create books", "status" => "up" }, ...]
@@ -1602,7 +1781,7 @@ module Rusp
       steps = arg.match?(/\A\d+\z/) ? arg.to_i : (ENV["STEP"] || "1").to_i
       n = rollback!(steps)
       dump_schema_after_migration(n)
-      puts "#{n} migration(s) rolled back"
+      puts "#{n} migration(s) rolled back" unless $rusp_migrate_say # (each one printed itself)
     when "db:seed"
       migrate!
       Record.ensure_search_indexes!
@@ -1613,7 +1792,7 @@ module Rusp
       dump_schema_after_migration(n)
       Record.ensure_search_indexes!
       s = seed!
-      puts "#{n} migration(s) applied, #{s} seed block(s) run"
+      puts $rusp_migrate_say ? "#{s} seed block(s) run" : "#{n} migration(s) applied, #{s} seed block(s) run"
     when "db:migrate:status"
       migration_status.each { |h| puts "#{h["status"].to_s.ljust(5)} #{h["version"]}  #{h["name"]}" }
     when "db:schema:dump"

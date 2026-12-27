@@ -182,6 +182,19 @@ Read by `rusp build`, not by the app:
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 
+## Terminal output
+
+The `rusp` command colours its output (the status column of the
+generators, `rusp check`'s checklist, errors) only when it writes to a
+terminal; a file, a pipe and `--json` output carry no escape codes. Its
+marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` or
+`LANG`); under any other locale the same output is plain ASCII.
+
+| Variable | |
+|---|---|
+| `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
+| `RUSP_NO_COLOR` | the same, for `rusp` alone |
+
 ## Installing and upgrading
 
 Read by `rusp check --fix`, `rusp upgrade`, `rusp spinel:install` and the
@@ -191,6 +204,7 @@ gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
 |---|---|---|
 | `RUSP_TOOLCHAIN_URL` | the GitHub release of the version | where the assets are downloaded from instead (an https mirror, or `file:///dir`); `{version}` in it is the version; the checksums still come from the gem |
 | `RUSP_SPINEL_REPO` | the pinned repository (`SPINEL_VERSION`, `rusp.lock`) | where Spinel is cloned from when it is built from source (a mirror, a local checkout); the pin still names the repository recorded |
+| `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
 

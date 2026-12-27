@@ -374,12 +374,23 @@ app, the release's).
 size and sha256, and it comes with the gem: what RubyGems installed is the
 only source of the checksums, so a download is accepted only if it matches
 a sha256 the gem already had, never one fetched next to the file.
-Downloads are `https://` only (redirects too). An archive is unpacked into
+Downloads are `https://` only (redirects too; a mirror on the machine
+itself, `http://127.0.0.1` or `localhost`, may be plain HTTP). An archive is unpacked into
 a scratch directory beside its destination, refusing an absolute path, an
 entry with `..` that leaves the directory, or a link that points outside,
 and then renamed into place: an interrupted install leaves nothing behind,
 and a second `--fix` finds what is there and skips it. A size or checksum
 that does not match is refused and named.
+
+**What a download shows.** Each asset has its progress line: on a terminal
+one line redrawn with the name, size, a bar, the percentage and the speed;
+in a log a line when it starts. Then the asset's line says it was verified
+and installed, with its size and time, and the last line the total. A
+dropped connection, a timeout, a failed TLS handshake or a 5xx answer is
+tried again, three attempts per asset, resuming from the bytes already
+received (GitHub's release assets take Range requests), and says
+`retrying (2/3)...`. A failure says what failed and what to do, in one
+line. (`RUSP_DOWNLOAD_RATE` caps the speed, in bytes a second.)
 
 The SQLite asset's key is a hash of `vendor/sqlite` (the source and
 `build.sh`, whose flags decide the library): `--fix` installs it only when
@@ -391,9 +402,16 @@ the first `rusp server` and `rusp build` compile no SQLite.
 **When there is no asset, or it is refused.** No `rusp-cli` for the
 platform, or one that fails: the command is compiled from the framework's
 sources with the installed Spinel (about a minute, once). No `spinel` for
-the platform or revision, or one that fails: Spinel is cloned and built
-from source with Fluxpinel (`cli/spinel_install.sh`, several minutes,
-once). No SQLite asset, or one for another key: it is compiled from source
+the platform or revision: Spinel is cloned and built from source with
+Fluxpinel (`cli/spinel_install.sh`, about ten minutes, once), each stage on
+its own line with its time (the clone with git's progress, the runtime,
+Spinel, Fluxpinel), the build tools checked first (git, make, a C compiler,
+and on Linux pkg-config and libffi; a missing one is named with the
+command that installs it: apt, dnf, pacman, apk or brew). A Spinel download
+that still fails after its retries is never followed by a build unasked: on
+a terminal `--fix` offers `[r]etry download / [b]uild Spinel from source /
+[q]uit`; elsewhere it prints both commands, `rusp check --fix` and `rusp
+check --fix --build-spinel`, and stops. No SQLite asset, or one for another key: it is compiled from source
 once, by `--fix` itself. The framework has no fallback: without it `--fix` stops and says
 why. `SPINEL`, when set, wins: nothing is installed for Spinel.
 
@@ -403,9 +421,13 @@ check --fix --from DIR` installs from a directory of downloaded assets. The
 checksums still come from the gem.
 
 **Before `--fix`.** `rusp --version`, `rusp help` and `rusp check` (a
-report of what is missing) work; every other command says to run `rusp
-check --fix`. (`rusp new` does not run the fix itself: a download of tens
-of megabytes is better asked for once, explicitly.)
+report of what is missing) work. Every other command says what Rusp needs
+and how big it is ("Rusp 0.1.0 needs its toolchain (Spinel compiler,
+framework, rusp command, SQLite: 55 MB, downloaded once into
+~/.cache/rusp)"); on a terminal it asks `Download now? [Y/n]`, sets Rusp
+up as `rusp check --fix` does, then runs the command (`rusp new demo`
+goes on to make the app). Without a terminal it says to run `rusp check
+--fix` and stops.
 
 **From a checkout.** `exe/rusp` run from a git clone uses the clone's own
 `lib/` and `cli/`, compiles the command from them with Spinel (cached per
@@ -537,7 +559,10 @@ no assets falls back to building, and the gem must stay under 100 KB.
 ## The CLI
 
 `rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
---help` explains one.
+--help` explains one. Output follows one style: a status column
+(`create`, `identical`, `skip`, `route`...), checklists with the fix under
+each problem, errors in red with a hint; colour only on a terminal
+([settings.md](settings.md#terminal-output)).
 
 | Command | |
 |---|---|
@@ -580,6 +605,7 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `rusp build [--verbose]` | the release build, `bin/<app>`: each phase of the compile on a line with its time (analyzing the app, generating C, compiling C, linking), then the binary, its size and the total time. What Spinel and the C compiler print goes to `log/build.log` (`--verbose`: to the terminal too); Spinel's warnings about the app's own files are listed after the build, and a construct Spinel refuses is shown at its line with a caret and the fix |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
 | `rusp upgrade [VERSION] [--dry-run]` (`rusp update`) | move the app to another Rusp version with its Spinel and command; back again is a rollback ([rusp upgrade](#rusp-upgrade)) |
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
@@ -763,24 +789,24 @@ first, then compiles the `rusp` command with it.
 ```
 $ rusp check
 rusp check  shop
-  ok    spinel    76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
-  ok    fluxpinel /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
-  ok    cc        Apple clang version 21.0.0
-  ok    sqlite    /home/me/.cache/rusp/0.1.0/sqlite
-  ok    lock      rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
-  FAIL  gems      2 problems
-  ok    config    database.yml, storage.yml, cable.yml, cache.yml, queue.yml
-  FAIL  code      1 problem
+  ✓ spinel     76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
+  ✓ fluxpinel  /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
+  ✓ cc         Apple clang version 21.0.0
+  ✓ sqlite     /home/me/.cache/rusp/0.1.0/sqlite
+  ✓ lock       rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
+  ✗ gems       2 problems
+  ✓ config     database.yml, storage.yml, cable.yml, cache.yml, queue.yml
+  ✗ code       1 problem
 
-Problems:
-  gems    vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  gems    vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  code    app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
-          fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
+Problems
+  ✗ gems       vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ gems       vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ code       app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
+    fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
 
-3 problems: `rusp build` stops on them. (--json for tools)
+✗ 3 problems: `rusp build` stops on them. (--json for tools)
 ```
 
 Outside an app, `rusp check` checks the toolchain only. In an app it also

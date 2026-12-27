@@ -114,9 +114,21 @@ module Rusp
     end
 
     def to_s
+      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target_text}"
+    end
+
+    # controller#action (or the redirect), with any request constraints.
+    #: () -> String
+    def target_text
       target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
       cons = @req_constrained ? "  {" + @req_constraints.map(&:describe).join(", ") + "}" : ""
-      "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target}#{cons}"
+      target + cons
+    end
+
+    # One row of `routes`: [prefix (the route's name), verb, pattern, target].
+    #: () -> Array[String]
+    def table_row
+      [@name.to_s, @verb, @pattern, target_text]
     end
 
     # Do the request constraints hold?

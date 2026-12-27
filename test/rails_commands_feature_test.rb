@@ -87,7 +87,8 @@ class RailsCommandsTest < Minitest::Test
     end
     out, st = rusp("frobnicate")
     refute st.success?, "an unknown command still fails"
-    assert_match "Usage:", out
+    assert_match "rusp: unknown command `frobnicate`", out
+    assert_match "rusp --help", out
   end
 
   # Each generator kind: the pointers print one line; the others are in
@@ -331,12 +332,13 @@ class RailsCommandsTest < Minitest::Test
   def test_i_routes_and_boot
     File.write(File.join(APP, "config/routes.rb"), read("config/routes.rb").sub(/end\s*\z/, "  get \"/ghost\", to: \"posts#ghost\"\nend\n"))
     out = rusp!("routes", "-g", "posts", "-E")
-    assert_match(/--\[ Route 1 \]-+\nVerb +\| GET\nURI +\| \/posts/, out)
+    assert_match(/--\[ Route 1 \]-+\nPrefix +\| posts\nVerb +\| GET\nURI +\| \/posts/, out)
     assert_match "Controller#Action | posts#ghost", out
     refute_match "pages#home", out
     out = rusp!("routes", "-c", "PostsController", "--unused")
     assert_match "Found 1 unused route:", out
-    assert_match(%r{GET +/ghost +posts#ghost}, out)
+    assert_match(/^ *Prefix Verb +URI Pattern +Controller#Action$/, out)
+    assert_match(%r{^ +GET +/ghost +posts#ghost$}, out)
     refute_match "posts#index", out
     assert_match "booted (development)", rusp!("boot")
   end
@@ -347,10 +349,10 @@ class RailsCommandsTest < Minitest::Test
     File.write(File.join(APP, "db/seeds.rb"), "Post.create!(title: \"Seeded\", body: \"b\")\nputs \"seeded \#{Post.count}\"\n")
     out = rusp!("db:migrate:reset", env: env)
     assert_match "dropped", out
-    assert_match "1 migration(s) applied", out
+    assert_match(/^== \d+ CreatePosts: migrated \(\d+\.\d{4}s\) =+$/, out)
     refute_match(/^seeded/, out) # (a Spinel warning of the build may say "seeded signature")
     assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
-    assert_match "rolled back", bin.call("db:rollback")
+    assert_match(/^== \d+ CreatePosts: reverting =+\n-- drop_table\(:posts\)\n   -> /, bin.call("db:rollback"))
     assert_match "Current version: 0", bin.call("db:version")
     bin.call("db:migrate")
     # db/schema.rb after migrations: ActiveRecord::Schema[8.1].define
@@ -361,8 +363,8 @@ class RailsCommandsTest < Minitest::Test
     assert_match "Nothing to migrate: all 1 migration(s) are applied", out
     refute_match "0 migration(s) applied", out
     out = bin.call("db:migrate:redo")
-    assert_match "rolled back", out
-    assert_match "1 migration(s) applied", out
+    assert_match "CreatePosts: reverted", out
+    assert_match "CreatePosts: migrated", out
     assert_match "seeded 1", bin.call("db:seed")
     bin.call("db:schema:dump")
     assert_match "create_table", read("db/schema.rb")
@@ -387,11 +389,11 @@ class RailsCommandsTest < Minitest::Test
     out = rusp!("db:migrate:reset", env: env, dir: dir)
     assert_match "dropped database", out
     assert_match "created database", out
-    assert_match "1 migration(s) applied", out
+    assert_match "CreateNotes: migrated", out
     assert_match(/up\s+\d+\s+create notes/, bin.call("db:migrate:status"))
     assert_match "dropped database", bin.call("db:drop")
     assert_match "created database", bin.call("db:create")
-    assert_match "1 migration(s) applied", bin.call("db:migrate")
+    assert_match "CreateNotes: migrated", bin.call("db:migrate")
     assert_match "dropped database", bin.call("db:drop")
   end
 
