@@ -261,6 +261,19 @@ class GemsTest < Minitest::Test
     assert_match "initializer ran, hook ran on the controller base", out
   end
 
+  # A package whose integration.rusp `provides` a gem wins over a copy of
+  # the gem itself (until the gem compiles with Rusp as it is): the Gemfile
+  # line stays as written, nothing of the gem is resolved (its dependency
+  # neither), and naming it turns the package on.
+  def test_a_provided_package_wins_over_the_gem
+    dir = app("providespkg", "gem \"shouty\", \"~> 1.0\"\n", %w[shouty-1.2.0 tinydep-0.3.0])
+    out, st = rusp(dir, "gems:check", "--fast", env: { "RUSP_INTEGRATIONS_PATH" => File.join(ROOT, "test/fixtures/integrations") })
+    assert st.success?, out
+    assert_match(/ok\s+shouty [\w.]+: the integration `shoutpkg`/, out)
+    refute_match "tinydep", out
+    assert_match "Integrations compiled in: shoutpkg (Gemfile)", out
+  end
+
   # Load hooks that mix a module into a framework class, and Zeitwerk
   # loaders, are resolved by the build from the gem's source: it compiles a
   # lowered copy (build/gems_lowered/), line for line, where the hook's

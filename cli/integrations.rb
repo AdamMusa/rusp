@@ -22,13 +22,17 @@
 #   file cache.rb when /cache_store\s*=\s*:redis/  # loaded only when the app's code matches
 #   adapter postgresql                           # a database adapter: loaded with the database
 #                                                # setup when config/database.yml uses it (adapter_requires)
+#   provides some_gem                            # Rusp's implementation of that gem's API: a Gemfile line
+#                                                # `gem "some_gem"` resolves to this directory ("provided by
+#                                                # Rusp") and turns it on, ahead of a copy of the gem itself,
+#                                                # until the gem compiles with Rusp as it is
 #
 # The code matched is the app's app/**/*.rb and config/*.rb without
 # comment lines (what services_used reads).
 module RuspCLI
   # Where integration directories are looked for: RUSP_INTEGRATIONS_PATH
   # (colon-separated), the app's vendor/gems/rusp_* (a vendored first-party
-  # gem, cli/gems.rb), lib/rusp/integrations, gems/rusp_*.
+  # gem, cli/gems.rb), lib/rusp/integrations, gems/* (first-party gems and provided packages).
   #: () -> Array[String]
   def self.integration_dirs
     roots = ENV["RUSP_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
@@ -39,7 +43,7 @@ module RuspCLI
     end
     Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
-    Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "gems", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     # an installed rusp (no gems/ beside it): the first-party gems the app's
     # Gemfile can name come from RubyGems (gem install rusp_pg, cli/gems.rb)
     gems_installed_first_party.each { |d| out << d } if !Dir.exist?(File.join(RUSP_HOME, "gems")) && File.exist?("Gemfile")
@@ -50,7 +54,7 @@ module RuspCLI
   # config/database.yml family it serves, or "")], uses, needs, depends,
   # files ([file, regex source or ""]).
   class Integration
-    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files
+    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :provides
 
     def initialize(dir)
       @dir = dir
@@ -66,6 +70,8 @@ module RuspCLI
       @depends.clear
       @files = [["", ""]]
       @files.clear
+      @provides = [""]
+      @provides.clear
       path = File.join(dir, "integration.rusp")
       File.read(path).each_line.with_index do |raw, i|
         line = raw.strip
@@ -86,6 +92,8 @@ module RuspCLI
           @depends << [m[1].to_s, m[2].to_s]
         elsif (m = line.match(/\Afile\s+([\w\/.-]+\.rb)(?:\s+when\s+\/(.*)\/)?\z/))
           @files << [m[1].to_s, m[2].to_s]
+        elsif (m = line.match(/\Aprovides\s+([\w.-]+)\z/))
+          @provides << m[1].to_s
         else
           RuspCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
         end
@@ -108,6 +116,13 @@ module RuspCLI
       out << i
     end
     out
+  end
+
+  # The integration that provides the gem `name` (its integration.rusp says
+  # `provides name`), or nil.
+  #: (String) -> RuspCLI::Integration?
+  def self.integration_providing(name)
+    integrations.find { |i| i.provides.include?(name) }
   end
 
   # The app's code as services_used reads it.

@@ -918,6 +918,21 @@ module RuspCLI
           next
         end
       end
+      if path.empty? && !name.start_with?("rusp_")
+        pv = integration_providing(name)
+        unless pv.nil?
+          # Rusp's package of the gem's API (integration.rusp `provides`): it
+          # wins over a copy of the gem itself until the gem compiles with Rusp
+          # as it is; nothing of the gem is resolved, scanned or compiled
+          g.origin = "integration"
+          g.integration = pv.name
+          g.dir = pv.dir
+          g.bundled = true
+          g.version = gems_integration_version(pv.dir)
+          found << g
+          next
+        end
+      end
       if path.empty? && gems_rusp_provided?(name) && gems_candidates(name, root).none? { |c| c[2] == "vendor/gems" }
         # Rusp's implementation of the gem's API (GEMS_RUSP_PROVIDED): its
         # dependencies are not followed
