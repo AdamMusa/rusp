@@ -372,7 +372,7 @@ the same into `~/.cache/rusp/spinel`):
 
 ```sh
 git clone https://github.com/AdamMusa/spinel ~/spinel
-(cd ~/spinel && git checkout a4828891ca45 && make deps && make && make fluxpinel)
+(cd ~/spinel && git checkout 8b7c8cfa372e && make deps && make && make fluxpinel)
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 
@@ -441,10 +441,16 @@ A release is built by CI from a tag, `.github/workflows/release.yml`:
    `git tag -a v0.1.1 -m "Rusp 0.1.1"` and push the tag (`git push origin
    master v0.1.1`).
 2. **Assets, on four runners** (macOS arm64 and x86_64, Linux x86_64 and
-   arm64): each clones Spinel at the pin (`SPINEL_VERSION`: revision, then
-   repository), builds it and Fluxpinel, and runs
-   `script/release_toolchain.rb --no-framework` for its prebuilt command,
-   Spinel and SQLite.
+   arm64): `script/release_build.sh` fetches Spinel at the pin
+   (`SPINEL_VERSION`: revision, then repository), builds it and Fluxpinel
+   with libffi, OpenSSL and libxcrypt linked in as static archives
+   (`script/release_static_deps.sh`, pinned and checksummed sources), and
+   runs `script/release_toolchain.rb --no-framework` for its prebuilt
+   command, Spinel and SQLite. Linux builds run in the manylinux_2_28
+   container (`script/release_linux.sh`: glibc 2.28), macOS builds target
+   macOS 12. `script/release_audit.rb` then fails the job if any program or
+   shared library needs more than glibc's own libraries and GLIBC_2.28, or
+   on macOS anything outside `/usr/lib` and `/System` or a newer macOS.
 3. **The gems.** One job builds the framework tarball, merges the four
    platforms' toolchain.json files into one with the release URLs
    (`script/merge_toolchain.rb`; signed for `rusp upgrade` when the
@@ -452,13 +458,17 @@ A release is built by CI from a tag, `.github/workflows/release.yml`:
    gems with it inside: `script/release_gem.rb --toolchain pkg/toolchain.json`
    (the launcher gem, a few tens of kilobytes, and the `rusp_*` gems of
    `gems/`).
-4. **Install tests, on the four runners:** `script/install_test.sh` installs
+4. **Install tests, on the four runners** and, for the linux-x86_64 assets,
+   in containers of Fedora, Arch, Debian stable, openSUSE Tumbleweed and
+   AlmaLinux 8 with only Ruby and a C compiler added
+   (`script/install_test_distro.sh`): `script/install_test.sh` installs
    the gem in a clean HOME and runs `rusp check --fix --from` the built
-   assets, `rusp new demo`, a scaffold, `rusp db:migrate`, `rusp build`
+   assets, `rusp new demo`, a scaffold, `rusp db:migrate`, `rusp server`
+   (a page fetched, a view edited and the edit served), `rusp build`
    (which must compile no SQLite), and fetches `/` and `/posts` from the
    binary.
 5. **A draft release** with every asset, gem and toolchain file is created
-   only when all four install tests pass. Then, by hand: check the draft,
+   only when all nine install tests pass. Then, by hand: check the draft,
    `gem push pkg/rusp-0.1.1.gem` (and each `rusp_*` gem) with your own
    RubyGems OTP, and publish the draft. The gem pushed is the one CI built:
    its toolchain.json names the release's files and their sha256.
