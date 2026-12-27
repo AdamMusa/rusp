@@ -4136,6 +4136,7 @@ module RuspCLI
     uses_db = !models.empty? || !migrations.empty?
     $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
     $rusp_cli_rt_used = [false, false, false]
+    $rusp_cli_rack = false
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
     models = gen_model_load_order(models).map { |f| File.join("build", f.sub(/\Aapp\//, "")) }
@@ -4207,6 +4208,14 @@ module RuspCLI
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << compile_initializers(root)
     m << lower_mixin_lines + "Rails.rusp_boot\n" if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
+    # Rack middleware the app or its gems register (cli/rack.rb): none, no Rack code
+    rack = rack_stack_code(rack_sources)
+    unless rack.empty?
+      File.write("build/rack_stack.rb", rack)
+      m << "require_relative #{File.join(lib, "rusp/server/rack").dump}\n"
+      m << "require_relative #{File.join(root, "build/rack_stack").dump}\n"
+      m = "RUSP_RACK = true\n" + m unless compile # (the interpreter gets no -D switches)
+    end
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
     (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
@@ -6645,6 +6654,7 @@ require_relative "environments"
 require_relative "gems"
 require_relative "lowering"
 require_relative "runtime_names"
+require_relative "rack"
 require_relative "spinel_lock"
 require_relative "check"
 require_relative "compat"

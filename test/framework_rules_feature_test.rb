@@ -270,7 +270,8 @@ class FrameworkRulesTest < Minitest::Test
                   support/notifications.rb:size support/notifications.rb:empty? support/notifications.rb:any?],
     HASH_LIKE => %w[controller/web.rb:to_h controller/web.rb:each crypto/credentials.rb:dig crypto/credentials.rb:keys
                     crypto/credentials.rb:to_h server/params.rb:each server/params.rb:keys server/params.rb:to_h
-                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each],
+                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each
+                    server/rack.rb:each server/rack.rb:include?],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
                     cable/cable.rb:reject],
     ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only

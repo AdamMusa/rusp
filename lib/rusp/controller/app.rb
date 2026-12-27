@@ -235,7 +235,9 @@ module Rusp
       end
       cors = @cors
       mws = @middleware
-      response = if mws.empty?
+      response = if RUSP_RACK
+                   Rusp.rack_dispatch(request) # the app's Rack middleware (lib/rusp/server/rack.rb)
+                 elsif mws.empty?
                    cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
                  else
                    dispatch_middleware(request, mws, cors)
@@ -469,6 +471,9 @@ module Rusp
   # feature (cli/rusp.rb spinel_compile): Inertia pages, `spa "/x"` routes,
   # public/404.html-style error pages. Off, their code folds away.
   RUSP_INERTIA = false unless defined?(RUSP_INERTIA)
+  # Rack middleware registered by the app or a gem: rusp build passes
+  # -D RUSP_RACK=true and loads lib/rusp/server/rack.rb (cli/rack.rb).
+  RUSP_RACK = false unless defined?(RUSP_RACK)
   RUSP_SPA = false unless defined?(RUSP_SPA)
   RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 

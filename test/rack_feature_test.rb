@@ -1,0 +1,124 @@
+# Rack middleware (cli/rack.rb, lib/rusp/server/rack.rb), end to end: an
+# app's `config.middleware.use Klass, args` and `insert_before` run as Rack
+# defines them (Klass.new(app, *args), call(env) -> [status, headers,
+# body]) in front of Rusp's own path, with the env read from the parsed
+# request (REQUEST_METHOD, PATH_INFO, HTTP_*) and the innermost app's
+# response passed through without a copy; a middleware's own triple
+# answers too. An app that registers none has no Rack code: no stack file,
+# no Rack branch in its binary.
+#
+#   RUSP_TEST_PORT=12600 ruby test/rack_feature_test.rb
+require "minitest/autorun"
+require "net/http"
+require "tmpdir"
+require "fileutils"
+require "open3"
+require "digest"
+
+ROOT = File.expand_path("..", __dir__)
+RUSP = File.join(ROOT, "bin/rusp")
+PORT = (ENV["RUSP_TEST_PORT"] || "12600").to_i + 17
+WORK = Dir.mktmpdir("rusp-rack")
+Minitest.after_run { FileUtils.rm_rf(WORK) }
+
+def rusp(*args, dir:, env: {})
+  Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }.merge(env), RUSP, *args, chdir: dir)
+end
+
+class RackTest < Minitest::Test
+  def setup
+    skip "bin/rusp is not built (cli/build.sh)" unless File.executable?(RUSP)
+  end
+
+  # A new app without a database, its one page.
+  def new_app(name)
+    out, st = rusp("new", name, dir: WORK)
+    raise "rusp new failed:\n#{out}" unless st.success?
+    dir = File.join(WORK, name)
+    FileUtils.rm_rf(File.join(dir, "app/models"))
+    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\nend\n")
+    File.write(File.join(dir, "app/controllers/pages_controller.rb"), <<~RUBY)
+      class PagesController < ApplicationController
+        def home
+          render plain: "home"
+        end
+      end
+    RUBY
+    dir
+  end
+
+  def test_rack_middleware_runs_in_front_of_the_app
+    dir = new_app("rackapp")
+    FileUtils.mkdir_p(File.join(dir, "app/middleware"))
+    File.write(File.join(dir, "app/middleware/stamp_middleware.rb"), <<~RUBY)
+      class StampMiddleware
+        def initialize(app, header)
+          @app = app
+          @header = header
+        end
+
+        def call(env)
+          return [403, { "content-type" => "text/plain" }, ["blocked"]] if env["PATH_INFO"] == "/blocked"
+          status, headers, body = @app.call(env)
+          headers[@header] = "\#{env["REQUEST_METHOD"]} \#{env["HTTP_X_PROBE"]}"
+          [status, headers, body]
+        end
+      end
+
+      class OuterMiddleware
+        def initialize(app)
+          @app = app
+        end
+
+        def call(env)
+          env["outer.seen"] = "yes"
+          status, headers, body = @app.call(env)
+          headers["x-order"] = "outer, then \#{headers.key?("x-stamp") ? "stamp" : "none"}"
+          [status, headers, body]
+        end
+      end
+    RUBY
+    app_rb = File.join(dir, "config/application.rb")
+    src = File.read(app_rb)
+    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n" })
+    out, st = rusp("build", dir: dir)
+    assert st.success?, out
+    stack = File.read(File.join(dir, "build/rack_stack.rb"))
+    assert_match "app = StampMiddleware.new(app, \"x-stamp\")", stack
+    assert_operator stack.index("StampMiddleware.new").to_i, :<, stack.index("OuterMiddleware.new").to_i # (the innermost built first)
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "bin/rackapp"), chdir: dir, out: File::NULL, err: File::NULL)
+    begin
+      40.times do
+        break if (Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/up")) rescue nil)
+        sleep 0.25
+      end
+      r = Net::HTTP.start("127.0.0.1", PORT) { |h| h.get("/", { "X-Probe" => "probe" }) }
+      assert_equal ["200", "home"], [r.code, r.body]
+      assert_equal "GET probe", r["x-stamp"]
+      assert_equal "outer, then stamp", r["x-order"]
+      r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/blocked"))
+      assert_equal ["403", "blocked"], [r.code, r.body]
+      assert_equal "text/plain", r["content-type"]
+    ensure
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    end
+  end
+
+  # No registration, no Rack: no stack file, no Rack code in the binary
+  # (the env's key names are not in it), and the build is the same with
+  # the switch's default as with it said off.
+  def test_an_app_without_rack_middleware_has_none_of_it
+    dir = new_app("plainapp")
+    out, st = rusp("build", dir: dir)
+    assert st.success?, out
+    refute File.exist?(File.join(dir, "build/rack_stack.rb"))
+    refute_match "rusp/server/rack", File.read(File.join(dir, "build/main.rb"))
+    bin = File.binread(File.join(dir, "bin/plainapp"))
+    refute bin.include?("rack.url_scheme"), "the binary holds the Rack layer"
+    first = Digest::SHA256.hexdigest(bin)
+    out, st = rusp("build", dir: dir)
+    assert st.success?, out
+    assert_equal first, Digest::SHA256.file(File.join(dir, "bin/plainapp")).hexdigest, "builds are reproducible"
+  end
+end

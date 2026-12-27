@@ -1,0 +1,231 @@
+# Rack middleware: `config.middleware.use Klass, args` (config/application.rb,
+# an initializer, a gem's Railtie) runs Klass in front of the app as Rack
+# defines it: `Klass.new(app, *args)`, then `call(env)` per request,
+# answering `[status, headers, body]`.
+#
+# Compiled in only for an app or gem that registers one. `rusp build` reads
+# the registrations from the source and writes build/rack_stack.rb, which
+# builds the chain once with literal constructor calls
+# (Rusp::RackStack.build), loads this file, and compiles the request path's
+# Rack branch in (-D RUSP_RACK=true). Every other app has none of it.
+#
+# The env is a view of the request already parsed (RackEnv): REQUEST_METHOD,
+# PATH_INFO, QUERY_STRING, SERVER_NAME, SERVER_PORT, rack.url_scheme,
+# CONTENT_TYPE, CONTENT_LENGTH, rack.input and HTTP_* are read from it
+# when a middleware asks; only the keys a middleware writes are stored.
+# The innermost app runs Rusp's own path (Rusp.use middleware, CORS,
+# routing, the controller) and answers the Rusp response as the triple
+# without copying it: its status, its headers table, and a body that
+# writes the response's own bytes. A middleware that returns its own
+# triple has it written into a new response.
+module Rusp
+  # rack.input: the request body, read like an IO.
+  class RackInput
+    def initialize(body)
+      @body = body
+      @pos = 0
+    end
+
+    def read(length = nil, buffer = nil)
+      return nil if !length.nil? && @pos >= @body.bytesize && length > 0
+      n = length.nil? ? @body.bytesize - @pos : length
+      s = @body.byteslice(@pos, n).to_s
+      @pos += s.bytesize
+      buffer.nil? ? s : buffer.replace(s)
+    end
+
+    def gets
+      return nil if @pos >= @body.bytesize
+      i = @body.index("\n", @pos)
+      stop = i.nil? ? @body.bytesize : i + 1
+      s = @body.byteslice(@pos, stop - @pos).to_s
+      @pos = stop
+      s
+    end
+
+    def each
+      while (l = gets)
+        yield l
+      end
+    end
+
+    def rewind
+      @pos = 0
+      0
+    end
+
+    def string
+      @body
+    end
+
+    def close
+      nil
+    end
+  end
+
+  # The Rack env of one request, over the parsed request.
+  class RackEnv
+    attr_reader :request
+
+    def initialize(request)
+      @request = request
+      @set = {} #: Hash[String, untyped]
+      @input = nil
+    end
+
+    def [](key)
+      k = key.to_s
+      return @set[k] if @set.key?(k)
+      read(k)
+    end
+
+    def []=(key, value)
+      @set[key.to_s] = value
+    end
+
+    def fetch(key, default = nil)
+      k = key.to_s
+      return @set[k] if @set.key?(k)
+      v = read(k)
+      return v unless v.nil?
+      block_given? ? yield(k) : default
+    end
+
+    def key?(key)
+      k = key.to_s
+      @set.key?(k) || !read(k).nil?
+    end
+
+    def include?(key)
+      key?(key)
+    end
+
+    def has_key?(key)
+      key?(key)
+    end
+
+    def delete(key)
+      @set.delete(key.to_s)
+    end
+
+    def merge!(other)
+      other.each { |k, v| @set[k.to_s] = v }
+      self
+    end
+
+    # What the parsed request answers for a key (nil when it has none).
+    def read(k)
+      r = @request
+      case k
+      when "REQUEST_METHOD" then r.request_method
+      when "PATH_INFO" then r.path
+      when "QUERY_STRING" then r.query_string
+      when "REQUEST_URI" then r.target
+      when "SCRIPT_NAME" then ""
+      when "SERVER_NAME" then r.host_name
+      when "SERVER_PORT" then r.port.to_s
+      when "SERVER_PROTOCOL", "HTTP_VERSION" then r.version
+      when "REMOTE_ADDR" then r.ip
+      when "rack.url_scheme" then r.ssl? ? "https" : "http"
+      when "rack.input"
+        @input = RackInput.new(r.body) if @input.nil?
+        @input
+      when "CONTENT_TYPE" then r.header("content-type")
+      when "CONTENT_LENGTH"
+        n = r.header("content-length")
+        n.nil? && !r.body.empty? ? r.body.bytesize.to_s : n
+      else
+        k.start_with?("HTTP_") ? r.header(k.delete_prefix("HTTP_").downcase.tr("_", "-")) : nil
+      end
+    end
+  end
+
+  # The body of a Rusp response as a Rack body: each yields the response's
+  # own bytes.
+  class RackBody
+    attr_reader :response
+
+    def initialize(response)
+      @response = response
+    end
+
+    def each
+      yield @response.body
+      nil
+    end
+
+    def close
+      nil
+    end
+  end
+
+  # The innermost Rack app: Rusp's own request path.
+  class RackApp
+    def call(env)
+      r = APP.rusp_rack_inner(env.request)
+      [r.status, r.headers, RackBody.new(r)]
+    end
+  end
+
+  class App
+    # The path a request takes without Rack (Rusp.use middleware, CORS,
+    # routing, the controller).
+    #: (Rusp::Request) -> Rusp::Response
+    def rusp_rack_inner(request)
+      mws = @middleware
+      cors = @cors
+      if mws.empty?
+        cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
+      else
+        dispatch_middleware(request, mws, cors)
+      end
+    end
+  end
+
+  # One request through the Rack chain (App#call when RUSP_RACK).
+  #: (Rusp::Request) -> Rusp::Response
+  def self.rack_dispatch(request)
+    triple = RackStack.app.call(RackEnv.new(request))
+    Rusp.rack_response(triple)
+  rescue => e
+    Rusp.log_error(e, "rack middleware: #{request.request_method} #{request.target}")
+    r = Response.new
+    r.status = 500
+    r.body = "Internal Server Error"
+    r
+  end
+
+  # A middleware's triple as a Rusp response: the innermost app's own
+  # response when the body is still its (status and headers as the chain
+  # left them), else a new one with the triple's headers and body.
+  def self.rack_response(triple)
+    status = triple[0].to_i
+    headers = triple[1]
+    body = triple[2]
+    if body.is_a?(RackBody)
+      r = body.response
+      r.status = status
+      rh = r.headers
+      unless headers.equal?(rh)
+        headers.each { |k, v| rh["#{k}"] = "#{v}" }
+      end
+      return r
+    end
+    r = Response.new
+    r.status = status
+    rh = r.headers
+    headers.each do |k, v|
+      key = "#{k}"
+      if key.downcase == "content-type"
+        r.content_type = "#{v}"
+      else
+        rh[key] = "#{v}"
+      end
+    end
+    out = +""
+    body.each { |s| out << "#{s}" }
+    body.close if body.respond_to?(:close)
+    r.body = out
+    r
+  end
+end

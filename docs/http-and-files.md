@@ -418,6 +418,40 @@ in a hook is a 500. `app/middleware/` is loaded before `config/application.rb`;
 with no middleware a request pays one empty-array check. For per-controller
 logic, use `before_action`.
 
+### Rack middleware
+
+A middleware written for Rack (`initialize(app, *args)`, `call(env)` answering
+`[status, headers, body]`) is registered as in a Rails app, and runs in
+front of Rusp's own path (`Rusp.use` middleware, CORS, routing, the
+controller):
+
+```ruby
+# config/application.rb (or an initializer; a gem's Railtie: app.middleware.use)
+config.middleware.use StampMiddleware, "x-stamp"
+config.middleware.insert_before StampMiddleware, OuterMiddleware
+# also: unshift, insert_after, delete, swap
+```
+
+`rusp build` reads the registrations from config/application.rb,
+config/app.rb, config/initializers/*.rb and the Gemfile's gems, and
+compiles the chain once (build/rack_stack.rb, literal `Klass.new(app,
+args)` calls, the first registered outermost; an anchor that is not in the
+chain, one of the framework's own middleware names, places the class
+outermost). The env is read from the request Rusp already parsed:
+`REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`, `REQUEST_URI`, `SERVER_NAME`,
+`SERVER_PORT`, `REMOTE_ADDR`, `rack.url_scheme`, `rack.input`,
+`CONTENT_TYPE`, `CONTENT_LENGTH` and `HTTP_*`, each when a middleware asks;
+only keys a middleware writes are stored. The innermost app answers
+Rusp's response as the triple without a copy (its status, its headers
+table, a body that writes its bytes); a middleware's own triple becomes a
+new response. A registration with a block, or of a class named by an
+expression, is reported and left out; registrations in
+config/environments/*.rb are not read yet.
+
+An app (and its gems) that registers none has none of this: no stack
+file, and the request path's Rack branch folds away (`-D RUSP_RACK=true`
+only with a chain), so its binary is the same as without the feature.
+
 ## Controller callbacks
 
 `before_action`, `around_action`, `after_action` and their `prepend_`,

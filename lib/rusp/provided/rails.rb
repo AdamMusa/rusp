@@ -37,6 +37,10 @@ module Rails
   # Rails.configuration and a Railtie's config: settings read and written
   # by method, and config.after_initialize { } kept for Rails.rusp_boot.
   class Configuration < ActiveSupport::OrderedOptions
+    def middleware
+      MIDDLEWARE
+    end
+
     def after_initialize(&block)
       AFTER_INITIALIZE << block
       nil
@@ -62,10 +66,29 @@ module Rails
     CONFIGURATION
   end
 
+  # config.middleware / app.middleware: the registrations are read from
+  # the source by rusp build (cli/rack.rb builds the chain); at run time
+  # they record nothing.
+  class MiddlewareStack
+    def use(*args, &block) = nil
+    def unshift(*args, &block) = nil
+    def insert_before(*args, &block) = nil
+    def insert_after(*args, &block) = nil
+    def insert(*args, &block) = nil
+    def delete(*args) = nil
+    def swap(*args, &block) = nil
+  end
+
+  MIDDLEWARE = MiddlewareStack.new
+
   # What Rails.application answers a gem: its config, env and root.
   class App
     def config
       CONFIGURATION
+    end
+
+    def middleware
+      MIDDLEWARE
     end
 
     def env

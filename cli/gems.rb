@@ -270,6 +270,7 @@ module RuspCLI
     out << "-c" if ENV["RUSP_GEMS_PROBE"] == "1"
     $rusp_cli_cext_links.each { |a| out << "--link" << a } unless ENV["RUSP_GEMS_PROBE"] == "1"
     $rusp_cli_gem_defines.each { |d| out << "-D" << d }
+    out << "-D" << "RUSP_RACK=true" if $rusp_cli_rack && ENV["RUSP_GEMS_PROBE"] != "1" # (cli/rack.rb)
     $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
