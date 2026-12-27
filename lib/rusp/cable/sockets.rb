@@ -756,7 +756,9 @@ module Rusp
       /* Copies a message answered with 3 into big (at least mlen bytes). */
       long rusp_ws_take(long h, void *big) {
         wsk_l *l = WSK_L(h);
-        if (!l->cur || !l->mp) return -1;
+        if (!l->cur) return -1;
+        if (l->mlen == 0) return 0; /* (an empty message from empty fragments: nothing was buffered) */
+        if (!l->mp) return -1;
         memcpy(big, l->mp, (size_t)l->mlen);
         return l->mlen;
       }
