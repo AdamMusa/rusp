@@ -165,6 +165,8 @@ SUPLOAD = File.join(BIN, "supload")
 DUR = ENV["DUR"] || "10s"
 CONNS = ENV["CONNS"] || "64"
 HOLD = (ENV["HOLD"] || "20000").to_i
+# HTTP_CELLS="hold,recover" runs only those (default: mixed,recover,hold)
+HTTP_CELLS = (ENV["HTTP_CELLS"] || "mixed,recover,hold").split(",").map(&:strip)
 
 def supload(*args)
   out = IO.popen([SUPLOAD, *args], err: [:child, :out], &:read)
@@ -172,10 +174,19 @@ def supload(*args)
   line ? JSON.parse(line) : { "error" => out.lines.last(3).join }
 end
 
+# The body of one GET (read by its Content-Length: a server may keep the
+# connection open whatever the request says).
 def get(port, path)
   s = TCPSocket.new("127.0.0.1", port)
   s.write("GET #{path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-  s.read.split("\r\n\r\n", 2)[1].to_s
+  Timeout.timeout(10) do
+    head = +""
+    head << s.readpartial(4096) until head.include?("\r\n\r\n")
+    h, body = head.split("\r\n\r\n", 2)
+    len = h[/content-length:\s*(\d+)/i, 1].to_i
+    body << s.readpartial(4096) while body.bytesize < len
+    body[0, len]
+  end
 ensure
   s&.close
 end
@@ -209,7 +220,7 @@ if PART.empty? || PART == "http"
     ["cpu hog 1%", ->(s) { supload("mixed", "-addr", addr[s], "-c", CONNS, "-d", DUR, "-bad", "/cpu?ms=50", "-pct", "1") }],
     ["blocking 1%", ->(s) { supload("mixed", "-addr", addr[s], "-c", CONNS, "-d", DUR, "-bad", "/block?ms=50", "-pct", "1") }],
   ]
-  ROUNDS.times do |r|
+  (HTTP_CELLS.include?("mixed") ? ROUNDS : 0).times do |r|
     HTTP.rotate(r).each do |s|
       pid = start(s)
       cells.each do |name, f|
@@ -226,6 +237,7 @@ if PART.empty? || PART == "http"
   end
   # recover and hold: one round each (they disturb the server)
   HTTP.each do |s|
+    if HTTP_CELLS.include?("recover")
     pid = start(s)
     args = ["recover", "-addr", addr[s], "-c", "16", "-rate", "2000", "-d", "6s", "-kill-at", "2s"]
     case s[:kill]
@@ -245,6 +257,8 @@ if PART.empty? || PART == "http"
     BenchJSONL.emit("sup_http", { stack: s[:name], case: "recover" }.merge(row))
     $stderr.puts "#{s[:name].ljust(8)} recover      load #{l.round} #{row.to_json}"
     stop(pid)
+    end
+    next unless HTTP_CELLS.include?("hold")
 
     pid = start(s)
     idle = Mem.footprint_mb(Mem.tree(pid))

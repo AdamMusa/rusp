@@ -205,7 +205,7 @@ module Rusp
          used, not a page or more of stack. */
       static int rusp_co_compact_on;
       static size_t rusp_co_run_size = 1024 * 1024;
-      /* Run stacks, mapped as needed up to RUSP_CO_RUN_STACKS (1024): a
+      /* Run stacks, mapped as needed up to RUSP_CO_RUN_STACKS (64): a
          parked coroutine's frames stay where they are until its stack is
          wanted by another coroutine, and only then are they copied out
          (evicted). Up to that many coroutines switch with no copy at all
@@ -215,7 +215,7 @@ module Rusp
          a rule). */
       typedef struct { char *lo, *hi; rusp_co *owner; unsigned char ref, listed; } rusp_co_rs_t;
       static rusp_co_rs_t *rusp_co_rss;
-      static int rusp_co_nrs, rusp_co_rs_max = 1024, rusp_co_rs_hand;
+      static int rusp_co_nrs, rusp_co_rs_max = 64, rusp_co_rs_hand;
       static int *rusp_co_rs_free; static int rusp_co_rs_nfree; /* stacks with no coroutine bound */
       static long rusp_co_saved_bytes;        /* in all copies of parked coroutines */
       /* A batch (rusp_co_run): coroutines resumed one after another from the
@@ -323,7 +323,11 @@ module Rusp
       static void rusp_co_dummy_body(sp_Fiber *f) { (void)f; }
 
       /* ---- stacks ------------------------------------------------------------ */
-      static size_t rusp_co_page(void) { long p = sysconf(_SC_PAGESIZE); return p > 0 ? (size_t)p : 4096; }
+      static size_t rusp_co_page_size;
+      static size_t rusp_co_page(void) {
+        if (!rusp_co_page_size) { long p = sysconf(_SC_PAGESIZE); rusp_co_page_size = p > 0 ? (size_t)p : 4096; }
+        return rusp_co_page_size;
+      }
       static int rusp_co_map(rusp_co *c) {
         size_t len = rusp_co_guard + rusp_co_stack;
         int fl = MAP_PRIVATE | MAP_ANON;

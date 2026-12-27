@@ -943,13 +943,15 @@ request.
 
 - **Compact parking** (the default). Coroutines run on shared 1 MB run
   stacks, each with a guard, mapped as needed up to `RUSP_CO_RUN_STACKS`
-  (1,024). A coroutine stays bound to the one it started on. A parked coroutine's frames stay in place until another
+  (64). A coroutine stays bound to the one it started on. A parked coroutine's frames stay in place until another
   coroutine needs its stack. Then the bytes it used (from its stack
   pointer to the top) are copied out, and on resume they are copied back
-  to the same addresses. Up to 1,024 coroutines that hand work to each
-  other (a request and its task, a ring of stages) therefore switch
-  without copying. Past that, a clock hand picks the one to copy out,
-  and each resident coroutine costs the stack page it touched. A parked
+  to the same addresses. Up to 64 coroutines that hand work to each other
+  (a request and its task, a ring of stages) therefore switch without
+  copying. Past that, a clock hand picks the one to copy out. A run stack
+  in use keeps about 80 KB resident once requests have run on it, so the
+  default bounds that at about 5 MB. `RUSP_CO_RUN_STACKS=1024` suits rings
+  of hundreds of hot coroutines. A parked
   coroutine therefore costs its depth, not a page of stack: a task parked
   on a `Rusp::TaskChannel` keeps 1,824 bytes. While it is parked, the GC reads
   its roots (root frames included) and its proc-return chain through the
@@ -1012,19 +1014,19 @@ process and its peak memory footprint, figures the load does not change:
 
 | | Rusp | Go | Rust (tokio) | Elixir (BEAM) | C (stackless) |
 |---|---:|---:|---:|---:|---:|
-| memory per parked unit, 100,000 units | **2.03 KB** | 2.76 KB | 0.33 KB | 2.81 KB | 0.05 KB |
+| memory per parked unit, 100,000 units | **1.85 KB** | 2.76 KB | 0.33 KB | 2.81 KB | 0.05 KB |
 | instructions, `pingpong 1000000` | **2.30 G** | 2.63 G | 2.06 G | 8.18 G | 0.07 G |
-| instructions, `ring 1000 1000000` | **1.32 G** | 1.64 G | 1.32 G | 5.62 G | 0.04 G |
+| instructions, `ring 1000 1000000` (`RUSP_CO_RUN_STACKS=1024`; 1.84 G with the default 64) | **1.32 G** | 1.64 G | 1.32 G | 5.62 G | 0.04 G |
+| memory per held long-poll request, 20,000 held (`bench/fault-rusp`, `RUSP_PARK=1`) | **10.6 KB** | 21.0 KB | 16.9 KB | 7.1 KB | 5.2 KB |
 | instructions, `fanout 10000 20` | **0.69 G** | 2.24 G | 1.22 G | 15.9 G | 0.21 G |
 | instructions, `restart one_for_all 100 20` | **39 M** | 58 M | 44 M | 2.72 G | 2.76 G (fork) |
 | instructions, `storm 5 1000 20000` | **112 M** | 268 M | 4.97 G | 9.94 G | 24.5 G (fork) |
 | restart one_for_all, 100 children (median) | 85 µs | 70 µs | 80 µs | 424 µs | 450 ms (fork) |
 
 The last row is wall-clock time, and at that load it is indicative only.
-Bold marks the cases where Rusp beat Go and the BEAM. The memory figure
-includes up to 1,024 resident coroutines at one 16 KB page each. With all
-of them copied out it is 1.83 KB; at 1,000,000 units the residents no
-longer count (about 1.85 KB).
+Bold marks the cases where Rusp beat Go (and, except for the held
+requests, the BEAM). Phoenix held only 18,148 of the 20,000 long-polls;
+it reset the rest.
 
 `Rusp.spawn { ... }` (fire and forget), `Rusp::Task.spawn { ... }` and
 `Rusp::TaskChannel` run on the same engine,

@@ -119,7 +119,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_CPU_OFFLOAD` | on | `0`: password hashing runs on the event loop even in a request that could park |
 | `RUSP_CO_COMPACT` | on | coroutines resumed by the loop share one 1 MB run stack, and a parked one keeps a copy of only the bytes it used (memory per parked request or task: its depth, not a page of stack); `0`: a stack of its own for each |
 | `RUSP_CO_FRAMES` | | `n`: print the frames of the first n compact parks to stderr, with their sizes (for tuning what a parked coroutine keeps) |
-| `RUSP_CO_RUN_STACKS` | `1024` | (compact) how many 1 MB run stacks may be mapped: up to this many parked coroutines keep their frames in place and switch without a copy; past it, the least recently used is copied out (each resident one costs the stack pages it touched) |
+| `RUSP_CO_RUN_STACKS` | `64` | (compact) how many 1 MB run stacks may be mapped: up to this many parked coroutines keep their frames in place and switch without a copy; past it, the one the clock hand finds is copied out. Each stack in use keeps about 80 KB resident once requests have run on it; 1024 suits rings of hundreds of hot coroutines |
 | `RUSP_CO_POOL` | `64` | (private stacks) finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
