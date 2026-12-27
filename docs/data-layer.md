@@ -661,21 +661,37 @@ letting it fail at run time.
 
 Not possible (the build fails with `file:line`):
 
-* **Methods made or looked up at run time**: `send`/`public_send`/`__send__`
-  with a computed name (`Model.send(params[:x])`), `method_missing`,
-  `respond_to_missing?`, `define_method`, `instance_variable_get/set`,
-  `const_get`, `constantize`, `eval`, `class_eval`/`module_eval`,
-  `instance_eval` with a string, `class << obj`. Spinel compiles every
-  method call ahead of time; a computed name, a method that does not exist
-  in the source, or code in a string has nothing to compile to. A
-  computed `send` (or `to_sym`, below) would also switch the whole program
-  to dynamic dispatch. The model DSL's uses of these (attribute methods,
-  dynamic finders, association methods, callbacks by name, scopes) are
-  generated as plain Ruby by `rusp build` instead.
-* **`String#to_sym`/`intern` on run-time strings**: every String literal
-  would become a possible method name (and Spinel links its slower
-  threaded runtime). Rusp keys errors, attributes and callbacks by
-  String; Symbols given in model code are kept as given.
+* **Methods made at run time**: `method_missing`, `respond_to_missing?`,
+  `define_method`, `instance_variable_get/set`, `eval`,
+  `class_eval`/`module_eval`, `instance_eval` with a string,
+  `class << obj`. Spinel compiles every method ahead of time; a method that
+  does not exist in the source, or code in a string, has nothing to
+  compile to. The model DSL's uses of these (attribute methods, dynamic
+  finders, association methods, callbacks by name, scopes) are generated
+  as plain Ruby by `rusp build` instead.
+
+Compiled as tables of the program's names (in `app/`; `lib/` is required
+as written, where they stay refused):
+
+* **`constantize`, `safe_constantize`, `Object.const_get(string)`**: a
+  `case` over the app's classes and modules (build/runtime_names.rb); an
+  unknown name raises NameError (`safe_constantize`: nil).
+* **`send`/`public_send`/`__send__` with a computed name**: each call
+  site gets its own `case` over the methods its receiver's class has
+  (with no receiver or `self`: the enclosing class's; a constant: its class
+  methods; `Model.new(...)`, `Mailer.with(...)`: the instance methods; a
+  class the run names, as `x.constantize.public_send(m)`: each class's own
+  class methods; anything else: every method the app defines). A model
+  also answers its attributes by name and `<column>_before_type_cast`. A
+  name outside the set raises NoMethodError. No call site makes the rest
+  of the program dispatch by name.
+* **`String#to_sym`/`intern` on run-time strings**: a `case` over the
+  Symbols the program spells (literals, `%i[]` words, keyword names, the
+  columns); any other String raises ArgumentError.
+
+The app file is compiled from a line-for-line rewrite (only the method
+name changes: `.rusp_constantize`, `.rusp_dyn_3(...)`, `.rusp_to_sym`), so
+line numbers in errors are the file's own.
 * **Relation and association extensions**: `relation.extending(Module)`,
   `extending do ... end`, `has_many :x do ... end`, `has_many :x,
   extend: M` add methods to one object at run time. Write a scope or a
