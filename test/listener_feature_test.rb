@@ -163,7 +163,7 @@ class ListenerTest < Minitest::Test
       wait_open(port)
       ["127.0.0.1", "0.0.0.0"].each do |host|
         out = IO.popen({ "PORT" => port.to_s, "HOST" => host }, [RUSP, "doctor"], chdir: APP_DIR, err: [:child, :out], &:read)
-        assert_match(/warn\s+port #{port}: in use/, out, "HOST=#{host}")
+        assert_match(/(?:warn|!)\s+port #{port}: in use/, out, "HOST=#{host}") # (the mark is "!" in a UTF-8 locale)
       end
       assert_equal "200", get(port)[0]
     ensure
