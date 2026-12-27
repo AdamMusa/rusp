@@ -1325,6 +1325,15 @@ slow requests, 3,160 long passes over eight workers):
   load 39-70 it was worse (p99 16.4 / 20.6 / 27.3 against 11.7 / 14.1 /
   26.4 ms, 10-20% fewer requests): the work a collection leaves grows
   with the garbage it collects. Not changed.
+  Part of the frequency was a bug (fixed since, in native.rb's
+  `rusp_gc_due`): the idle collection's "half due" test read the whole
+  heap, survivors included, against a threshold of survivors plus room,
+  so a worker was half due right after every collection and collected at
+  each idle moment. With the fix the page's workers ran 23 collections
+  per thousand requests instead of 29 (half of them still full: the
+  runtime's own trigger is twice the 0.3 MB that survives), 3-6% fewer
+  cycles per request, and in three rounds at load 57-83 a p99 of 35 / 58
+  / 64 ms against 138 / 68 / 137 before (Rust axum 62 / 69 / 54).
 * **CPU per request is two-humped.** Over every pass, a request costs 25-50
   µs of CPU (median 52) and a second hump runs from 75 to 450 µs (p90 218,
   p99 572). The M2 has four performance and four efficiency cores, and a

@@ -813,14 +813,24 @@ module Rusp
          made due and asked of the program's next safe point (a loop's
          back-edge), the way Spinel asks for one an allocation could not run
          -- never from inside this C call, where the caller's values are not
-         all rooted. */
+         all rooted.
+         sp_gc_bytes counts the whole heap, survivors included, and the
+         threshold is the survivors plus the room after them: "due" is the
+         share of that room used since the last collection
+         (rusp_gc_base: the heap right after it, kept by rusp_gc_retune).
+         Read against the whole heap, any worker whose survivors outweigh
+         the room was always half due, and collected at every idle moment
+         (with 20,000 parked requests, a 38 MB mark per request). */
       #ifdef SP_RUNTIME_H
       extern size_t sp_gc_bytes, sp_gc_threshold;
       extern volatile int sp_gc_poll_due, sp_sig_pending_flag;
       #endif
+      static size_t rusp_gc_base;
       long rusp_gc_due(long pct) {
       #ifdef SP_RUNTIME_H
-        return sp_gc_threshold > 0 && sp_gc_bytes * 100 >= sp_gc_threshold * (size_t)pct;
+        size_t base = rusp_gc_base < sp_gc_threshold ? rusp_gc_base : 0;
+        size_t used = sp_gc_bytes > base ? sp_gc_bytes - base : 0;
+        return sp_gc_threshold > 0 && used * 100 >= (sp_gc_threshold - base) * (size_t)pct;
       #else
         return 0;
       #endif
@@ -872,6 +882,7 @@ module Rusp
       static void rusp_gc_retune(size_t before) {
         if (rusp_gc_prev_retune) rusp_gc_prev_retune(before);
         size_t live = sp_gc_bytes;
+        rusp_gc_base = live;
         size_t room = live / 100 * rusp_gc_pct;
         if (room < rusp_gc_head_bytes) room = rusp_gc_head_bytes;
         size_t cap = live + room;

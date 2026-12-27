@@ -962,6 +962,7 @@ module Rusp
               track(Connection.new(fd, now))
             end
           end
+          ElasticNative.rusp_el_fd_take($rusp_el_base, $rusp_hub_slot, n) if @el # (its room, until the next tick republishes it)
           return if n < want # the listen queue is empty
         end
       end
@@ -2806,6 +2807,8 @@ module Rusp
         take = room[t]
         take = idle.size - i if take > idle.size - i
         take = 64 if take > 64
+        # (the room taken first: no two senders promise the same descriptors)
+        take = ElasticNative.rusp_el_fd_take(base, targets[t], take) if take > 0
         if take <= 0
           t += 1
           next
@@ -2821,6 +2824,8 @@ module Rusp
           k += 1
         end
         sent = interp ? ElasticNative.rusp_el_send_fds_c(base, targets[t], take) : ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
+        ElasticNative.rusp_el_fd_give(base, targets[t], take - sent) if sent < take
+        ElasticNative.rusp_el_inflight_add(base, targets[t], sent) if sent > 0
         Rusp.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
         k = 0
         ns = sent > 0 ? ElasticNative.rusp_el_now_ns : 0
@@ -2918,7 +2923,12 @@ module Rusp
     def ws_hand_off_to(c, data, t)
       fd = c.fd
       len = data.bytesize
-      return false if ElasticNative.rusp_el_send_ws($rusp_el_base, t, fd, data, len) != 1
+      return false if ElasticNative.rusp_el_fd_take($rusp_el_base, t, 1) < 1
+      if ElasticNative.rusp_el_send_ws($rusp_el_base, t, fd, data, len) != 1
+        ElasticNative.rusp_el_fd_give($rusp_el_base, t, 1)
+        return false
+      end
+      ElasticNative.rusp_el_inflight_add($rusp_el_base, t, 1)
       c.out = Connection::NO_OUTPUT # (process lent it the loop's buffer)
       @conns.remove(fd)
       @by_fd[fd] = nil
@@ -3055,7 +3065,9 @@ module Rusp
         # Short of descriptors: what was passed waits in the inbox (its
         # senders hold their copies until this worker has read it) instead of
         # being dropped by the kernel for want of room.
-        if @fd_room < 0
+        # (counted, not estimated, near the limit: what this loop accepted
+        # since its tick took descriptors too)
+        if el_fd_headroom < FD_MARGIN
           el_inbox_pause
           break
         end
@@ -3070,7 +3082,7 @@ module Rusp
         rounds += 1
         next if n < 0
         el_fd_lost if ElasticNative.rusp_el_lost > 0
-        @fd_room -= n
+        ElasticNative.rusp_el_inflight_add($rusp_el_base, $rusp_hub_slot, -n)
         if ElasticNative.rusp_el_shared_len > 0
           sh_received(n)
           next
@@ -3111,12 +3123,10 @@ module Rusp
     #: (Integer) -> void
     def el_fd_room(now)
       @fd_limit = ElasticNative.rusp_fd_limit # (one getrlimit: the limit may be lowered while it runs)
-      est = @conns.size + @n_ws + @dup_n + FD_BASE
-      room = @fd_limit - est - FD_MARGIN
-      if est + 4 * FD_MARGIN >= @fd_limit
-        open = ElasticNative.rusp_fd_open
-        room = @fd_limit - open - FD_MARGIN if open >= 0
-      end
+      # What it can promise: its free descriptors less two datagrams' worth
+      # (one kept for a receive, one for what it accepts until the next
+      # tick) and less what is on its way to it already.
+      room = el_fd_headroom - 2 * FD_MARGIN - ElasticNative.rusp_el_inflight_add($rusp_el_base, $rusp_hub_slot, 0)
       cap = @cfg.max_connections - @conns.size - @n_ws
       room = cap if cap < room
       short = room < 0
@@ -3131,6 +3141,18 @@ module Rusp
       Native.rusp_watch(@pfd, ib.fd, 6)
       Logging.write(Logging::WARN, "elastic: worker #{$rusp_hub_slot} has descriptors again; reading its inbox")
       el_receive(now)
+    end
+
+    # Descriptors this process can still open: estimated far from the
+    # limit (its connections, WebSockets and duplicates plus FD_BASE),
+    # counted near it.
+    #: () -> Integer
+    def el_fd_headroom
+      @fd_limit = ElasticNative.rusp_fd_limit if @fd_limit == 0
+      est = @conns.size + @n_ws + @dup_n + FD_BASE
+      return @fd_limit - est if est + 4 * FD_MARGIN < @fd_limit
+      open = ElasticNative.rusp_fd_open
+      open >= 0 ? @fd_limit - open : @fd_limit - est
     end
 
     # Within FD_MARGIN descriptors of the limit (or at
@@ -3498,7 +3520,12 @@ module Rusp
         end
         next if tmp.empty?
         # (not to a peer without the descriptors for them: el_fd_room)
-        peers.each { |p| ElasticNative.rusp_el_send_shared(base, p, @shbuf, tmp.size) if ElasticNative.rusp_el_fd_room(base, p) >= tmp.size }
+        peers.each do |p|
+          got = ElasticNative.rusp_el_fd_take(base, p, tmp.size)
+          sent = got == tmp.size ? ElasticNative.rusp_el_send_shared(base, p, @shbuf, tmp.size) : 0
+          ElasticNative.rusp_el_fd_give(base, p, got - sent) if sent < got
+          ElasticNative.rusp_el_inflight_add(base, p, sent) if sent > 0
+        end
         # (taken busy when allocated: no peer serves it before this)
         k = 0
         while k < tmp.size
