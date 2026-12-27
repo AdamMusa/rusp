@@ -863,6 +863,7 @@ module RuspCLI
     tests = test_files.size
     tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
     doctor_admin
+    doctor_modules # the mounted tools (cli/modules.rb)
     doctor_telemetry
     warn_line(".env", "present; loaded in development only") if File.exist?(".env")
   end

@@ -12,7 +12,9 @@ module RuspCLI
                        time_zone database_path database_url migrate_on_boot session_secure session_expire_after
                        security_headers jobs_inline cable_origins require_master_key set
                        action_mailer.delivery_method action_mailer.smtp_settings action_mailer.default_url_options
-                       action_mailer.show_previews active_storage.service active_storage.root public_file_server.headers]
+                       action_mailer.show_previews active_storage.service active_storage.root public_file_server.headers
+                       admin.path admin.enabled dashboard.path dashboard.enabled dashboard.public jobs.path jobs.enabled jobs.public
+                       mailbox.path mailbox.enabled]
 
   # The `config.x` / `config.x.y` a line sets, or "" when it sets none.
   #: (String) -> String

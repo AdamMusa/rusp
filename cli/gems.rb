@@ -1877,6 +1877,7 @@ module RuspCLI
     else
       out = build
       src = "build/main.rb"
+      say "       tools  (config/routes.rb mounts)\n" + modules_report_lines.join("\n") # cli/modules.rb
     end
     dir = File.join(File.dirname(src), "report")
     mkdir_p(dir)

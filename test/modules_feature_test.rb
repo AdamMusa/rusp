@@ -1,0 +1,727 @@
+# Rusp's tools as modules (docs/modules.md), end to end on a fresh
+# `rusp new` app compiled by Spinel:
+#
+# - the admin: its login (and the first-admin hint when there is no
+#   admin), admin:create, CRUD through /admin, groups and permissions (a
+#   role that may only view posts sees them read-only), refusals;
+# - the dashboard's pages and JSON data, the job monitor (a failed job's
+#   error and backtrace, retrying it), and their refusals;
+# - the development mail inbox (a mail sent in development appears at
+#   /mail, with its parts and attachment; the development build runs as
+#   `rusp server` runs it, on Fluxpinel when installed), and that a
+#   release binary has none of it; development's open pages (the inbox,
+#   detailed errors) answer only clients on this machine;
+# - app-code policies (authorize, policy_scope, allowed_to?, 403) and
+#   replacing the policy layer;
+# - the health check: a new app's /up line answers, and without it /up is
+#   404;
+# - moving a tool, opening one (with the production warning), a routes
+#   constraint and an authenticate_with rule, replacing a tool's view and
+#   controller, replacing the admin with another module, and removing a
+#   mount: the binary is byte for byte the one built from a tree that never
+#   had the line.
+#
+#   RUSP_TEST_PORT=12720 ruby test/modules_feature_test.rb
+require "minitest/autorun"
+require "net/http"
+require "uri"
+require "json"
+require "tmpdir"
+require "fileutils"
+require "open3"
+require "socket"
+require "timeout"
+
+ROOT = File.expand_path("..", __dir__)
+RUSP = File.join(ROOT, "bin/rusp")
+PORT = (ENV["RUSP_TEST_PORT"] || "12720").to_i
+# RUSP_MODULES_WORK=DIR (with RUSP_KEEP=1 on the first run) runs the
+# chosen tests on an app a previous run built and kept there.
+REUSE = !ENV["RUSP_MODULES_WORK"].to_s.empty? && File.exist?(File.join(ENV["RUSP_MODULES_WORK"].to_s, "shop-a"))
+WORK = REUSE ? ENV["RUSP_MODULES_WORK"].to_s : Dir.mktmpdir("rusp-modules")
+APP = File.join(WORK, "shop")
+DATA = File.join(WORK, "data")
+Minitest.after_run { FileUtils.rm_rf(WORK) unless ENV["RUSP_KEEP"] == "1" }
+SKIP_REASON = File.executable?(RUSP) ? nil : "bin/rusp is not built (cli/build.sh)"
+
+def rusp(*args, dir: APP, env: {})
+  Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }.merge(env), RUSP, *args, chdir: dir)
+end
+
+def write(rel, text)
+  path = File.join(APP, rel)
+  FileUtils.mkdir_p(File.dirname(path))
+  File.write(path, text)
+end
+
+def edit(rel)
+  path = File.join(APP, rel)
+  File.write(path, yield(File.read(path)))
+end
+
+def build!(*args)
+  out, st = rusp("build", *args)
+  raise "rusp build #{args.join(" ")} failed:\n#{out}" unless st.success?
+  out
+end
+
+# A server of `bin` on PORT + offset with env; yields, then stops it.
+def serve(bin, offset, env = {})
+  cmd = bin.is_a?(Array) ? bin : [bin]
+  port = PORT + offset
+  log = File.join(WORK, "server-#{offset}.log")
+  base = { "PORT" => port.to_s, "RUSP_WORKERS" => "1", "SECRET_KEY_BASE" => "s" * 64, "RUSP_BCRYPT_COST" => "4",
+           "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "RUSP_ENV" => "production" }
+  pid = Process.spawn(base.merge(env), [cmd[0], cmd[0]], *cmd[1..], out: log, err: log, chdir: APP)
+  begin
+    Timeout.timeout(60) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.1
+        retry
+      end
+    end
+    yield port, log
+  ensure
+    Process.kill("TERM", pid) rescue nil
+    Process.wait(pid) rescue nil
+  end
+end
+
+# A cookie-keeping client.
+class Browser
+  attr_reader :last
+
+  def initialize(port)
+    @port = port
+    @cookies = {}
+  end
+
+  def get(path, headers = {})
+    req(Net::HTTP::Get.new(path), headers)
+  end
+
+  def post(path, form, headers = {})
+    r = Net::HTTP::Post.new(path)
+    r.set_form_data(form)
+    req(r, headers)
+  end
+
+  def req(r, headers)
+    headers.each { |k, v| r[k] = v }
+    r["Cookie"] = @cookies.map { |k, v| "#{k}=#{v}" }.join("; ") unless @cookies.empty?
+    res = Net::HTTP.start("127.0.0.1", @port) { |h| h.request(r) }
+    Array(res.get_fields("set-cookie")).each do |c|
+      k, v = c.split(";", 2)[0].split("=", 2)
+      c =~ /max-age=0|expires=Thu, 01 Jan 1970/i ? @cookies.delete(k) : @cookies[k] = v
+    end
+    @last = res
+  end
+
+  def token(path)
+    get(path)
+    @last.body[/name="csrf-token" content="([^"]+)"/, 1] || @last.body[/name="authenticity_token" value="([^"]+)"/, 1]
+  end
+
+  def admin_login(email, password)
+    t = token("/admin/login")
+    post("/admin/login", "email" => email, "password" => password, "authenticity_token" => t)
+  end
+end
+
+if SKIP_REASON.nil? && REUSE
+  NEW_OUTPUT = ""
+  NEW_ROUTES = ""
+  BIN = File.join(APP, "bin/shop")
+  BIN_A = File.join(WORK, "shop-a")
+elsif SKIP_REASON.nil?
+  out, st = rusp("new", "shop", dir: WORK)
+  raise "rusp new failed:\n#{out}" unless st.success?
+  NEW_OUTPUT = out
+  NEW_ROUTES = File.read(File.join(APP, "config/routes.rb"))
+  rusp("generate", "scaffold", "Post", "title:string", "body:text")
+  rusp("generate", "admin", "Post")
+  rusp("generate", "mailer", "Notifier", "hello")
+  rusp("generate", "job", "Flaky")
+  write("app/jobs/flaky_job.rb", <<~RUBY)
+    # Fails until tmp/flaky_ok exists: a job to retry from /jobs.
+    class FlakyJob < ApplicationJob
+      retry_on attempts: 1
+
+      def perform(args)
+        raise "boom \#{args["n"]}" unless File.exist?("tmp/flaky_ok")
+        File.write("tmp/flaky_done", "done")
+      end
+    end
+  RUBY
+  write("app/mailers/notifier_mailer.rb", <<~RUBY)
+    class NotifierMailer < ApplicationMailer
+      def hello(to)
+        @greeting = "Hi"
+        attachments["notes.txt"] = "Remember the milk."
+        mail to: to, subject: "Notifier hello"
+      end
+    end
+  RUBY
+  write("app/controllers/pages_controller.rb", <<~RUBY)
+    class PagesController < ApplicationController
+      def home
+      end
+
+      def send_mail
+        NotifierMailer.hello(params[:to].to_s).deliver_now
+        render plain: "sent"
+      end
+
+      def enqueue
+        FlakyJob.perform_later("n" => 1)
+        render plain: "queued"
+      end
+
+      def boom
+        raise ArgumentError, "a detail only this machine may see"
+      end
+    end
+  RUBY
+  # app-code authorization: a policy, authorize, policy_scope, allowed_to?
+  write("app/policies/post_policy.rb", <<~RUBY)
+    class PostPolicy < Rusp::Policy
+      def index?
+        true
+      end
+
+      def show?
+        true
+      end
+
+      def create?
+        !user.nil? && permission?("posts.add")
+      end
+
+      def update?
+        !user.nil? && permission?("posts.change")
+      end
+
+      def destroy?
+        !user.nil? && permission?("posts.delete")
+      end
+
+      def resolve(scope)
+        !user.nil? && user.admin? ? scope : scope.where(title: "public")
+      end
+    end
+  RUBY
+  edit("app/controllers/posts_controller.rb") do |s|
+    s.sub(/class PostsController < ApplicationController\n/, "class PostsController < ApplicationController\n  verify_authorized only: [:update, :visible]\n")
+     .sub(/\n  def index\n/, "\n  def visible\n    authorize Post.new, :index?\n    render plain: policy_scope(Post).map(&:title).join(\",\") + \" can_edit=\" + allowed_to?(:update?, Post.new).to_s\n  end\n\n  def index\n")
+     .sub(/(def update\n)/, "\\1    authorize Post.find(params[:id])\n")
+  end
+  edit("config/routes.rb") do |s|
+    s.sub("  root \"pages#home\"\n", "  root \"pages#home\"\n  get \"/send_mail\", to: \"pages#send_mail\"\n  get \"/enqueue\", to: \"pages#enqueue\"\n" \
+                                    "  get \"/posts_visible\", to: \"posts#visible\"\n  get \"/boom\", to: \"pages#boom\"\n")
+  end
+  t0 = Time.now
+  BUILD_A = build!
+  BIN = File.join(APP, "bin/shop")
+  BIN_A = File.join(WORK, "shop-a")
+  FileUtils.cp(BIN, BIN_A)
+  BUILD_A_SECONDS = (Time.now - t0).round
+  FileUtils.mkdir_p(DATA)
+  out, st = Open3.capture2e({ "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "SECRET_KEY_BASE" => "s" * 64 }, BIN_A, "db:migrate", chdir: APP)
+  raise "db:migrate failed:\n#{out}" unless st.success?
+end
+
+class ModulesAppTest < Minitest::Test
+  i_suck_and_my_tests_are_order_dependent!
+
+  def setup
+    skip SKIP_REASON if SKIP_REASON
+  end
+
+  def test_a_new_app_mounts_every_tool_and_has_authentication
+    %w[mount\ Rusp::Admin\ =>\ "/admin" mount\ Rusp::Dashboard\ =>\ "/dashboard" mount\ Rusp::Jobs\ =>\ "/jobs"].each do |l|
+      assert_includes NEW_ROUTES, l
+    end
+    assert_includes NEW_ROUTES, "mount Rusp::Mailbox => \"/mail\" if Rusp.env.development?"
+    assert_includes NEW_ROUTES, "get \"/sign_in\""
+    assert_includes NEW_ROUTES, "get \"/up\", to: \"rusp/health#show\", as: \"health_check\""
+    assert_includes File.read(File.join(APP, "Dockerfile")), "http://127.0.0.1:3000/up", "the Dockerfile's HEALTHCHECK asks the same path"
+    %w[app/models/user.rb app/models/session.rb app/controllers/sessions_controller.rb app/controllers/passwords_controller.rb
+       app/controllers/concerns/authentication.rb config/admin.rb app/admin/user_admin.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
+    assert_match(/t\.boolean :admin, null: false, default: false/, File.read(Dir.glob(File.join(APP, "db/migrate/*_create_users.rb")).first))
+    assert_match(/include Rusp::SecurePassword/, File.read(File.join(APP, "app/models/user.rb")))
+    assert_includes NEW_OUTPUT, "bin/rusp admin:create"
+    refute File.exist?(File.join(APP, "app/admin/session_admin.rb")), "sessions are not for browsing"
+  end
+
+  def test_b_release_binary_has_admin_dashboard_jobs_but_no_inbox
+    bin = File.binread(BIN_A)
+    assert_includes bin, "RuspDashboardController"
+    assert_includes bin, "RuspJobsController"
+    assert_includes bin, "RuspAdminController"
+    refute_includes bin, "RuspMailboxController", "the inbox is never in a release build"
+    refute_includes bin, "mail_inbox"
+    assert_match(/nil # mount Rusp::Mailbox \(not in this build\)/, File.read(File.join(APP, "build/routes.rb")))
+  end
+
+  def test_c_no_admin_yet_login_page_with_hint_and_no_access
+    serve(BIN_A, 0) do |port, _log|
+      b = Browser.new(port)
+      r = b.get("/up")
+      assert_equal ["200", "OK"], [r.code, r.body], "the health check line"
+      r = b.get("/admin")
+      assert_equal "303", r.code
+      assert_equal "/admin/login", URI(r["location"]).path
+      r = b.get("/admin/login")
+      assert_equal "200", r.code
+      assert_includes r.body, "No admin account yet"
+      assert_includes r.body, "bin/rusp admin:create you@example.com"
+      r = b.admin_login("nobody@example.com", "whatever-123")
+      assert_equal "422", r.code
+      %w[/admin/users /admin/groups /admin/posts/new].each do |p|
+        r = Browser.new(port).get(p)
+        assert_equal "303", r.code, p
+      end
+      r = Browser.new(port).post("/admin/posts", "post[title]" => "x")
+      assert_includes %w[303 422], r.code
+    end
+  end
+
+  def test_d_admin_create_then_login_and_crud
+    env = { "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "SECRET_KEY_BASE" => "s" * 64, "RUSP_BCRYPT_COST" => "4",
+            "RUSP_ADMIN_CREATE_PASSWORD" => "correct-horse-9" }
+    out, st = Open3.capture2e(env, BIN_A, "admin:create", "Boss@Example.com", chdir: APP)
+    assert st.success?, out
+    assert_includes out, "Created admin boss@example.com."
+    out, st = Open3.capture2e(env.merge("RUSP_ADMIN_CREATE_PASSWORD" => ""), BIN_A, "admin:create", "new@example.com", chdir: APP)
+    refute st.success?
+    assert_includes out, "needs a password"
+    serve(BIN_A, 1) do |port, _log|
+      b = Browser.new(port)
+      r = b.admin_login("boss@example.com", "wrong-password")
+      assert_equal "422", r.code
+      assert_includes r.body, "Please enter the correct email and password"
+      r = b.admin_login("boss@example.com", "correct-horse-9")
+      assert_equal "303", r.code
+      r = b.get("/admin")
+      assert_equal "200", r.code
+      refute_includes r.body, "No admin account yet"
+      assert_includes r.body, "href=\"/admin/posts\""
+      assert_includes r.body, "href=\"/admin/groups\""
+      t = b.token("/admin/posts/new")
+      r = b.post("/admin/posts", "post[title]" => "Hello <b>world</b>", "post[body]" => "First", "authenticity_token" => t)
+      assert_equal "303", r.code
+      id = r["location"][%r{/admin/posts/(\d+)}, 1]
+      r = b.get("/admin/posts/#{id}")
+      assert_includes r.body, "Hello &lt;b&gt;world&lt;/b&gt;"
+      r = b.get("/admin/posts?q=Hello")
+      assert_includes r.body, "/admin/posts/#{id}"
+      t = b.token("/admin/posts/#{id}/edit")
+      r = b.post("/admin/posts/#{id}", "_method" => "patch", "post[title]" => "public", "authenticity_token" => t)
+      assert_equal "303", r.code
+      t = b.token("/admin/posts/new")
+      b.post("/admin/posts", "post[title]" => "draft", "authenticity_token" => t)
+      r = b.post("/admin/posts", "post[title]" => "no token")
+      assert_equal "422", r.code, "CSRF"
+      r = b.get("/admin/users")
+      assert_includes r.body, "boss@example.com"
+      t = b.token("/admin/posts/#{id}")
+      r = b.post("/admin/logout", "authenticity_token" => t)
+      assert_equal "303", r.code
+      assert_equal "303", b.get("/admin").code, "logged out"
+    end
+  end
+
+  def test_e_roles_permissions_and_refusals
+    serve(BIN_A, 2) do |port, _log|
+      u = Browser.new(port)
+      t = u.token("/sign_up")
+      r = u.post("/sign_up", "user[email]" => "viewer@example.com", "user[password]" => "viewer-pass-123",
+                             "user[password_confirmation]" => "viewer-pass-123", "authenticity_token" => t)
+      assert_equal "302", r.code
+      v = Browser.new(port)
+      v.admin_login("viewer@example.com", "viewer-pass-123")
+      %w[/admin /admin/posts /dashboard /dashboard/data/home /jobs /jobs/data].each do |p|
+        assert_equal "403", v.get(p).code, "a signed-in non-admin: #{p}"
+      end
+      a = Browser.new(port)
+      a.admin_login("boss@example.com", "correct-horse-9")
+      r = a.get("/admin/groups/new")
+      assert_includes r.body, "name=\"perm[posts.view]\""
+      assert_includes r.body, "name=\"perm[users.delete]\""
+      vid = r.body[/name="member\[(\d+)\]" value="1"> viewer@example.com/, 1]
+      refute_nil vid
+      t = r.body[/name="authenticity_token" value="([^"]+)"/, 1]
+      r = a.post("/admin/groups", "name" => "Viewers", "perm[posts.view]" => "1", "perm[bogus.view]" => "1", "member[#{vid}]" => "1",
+                                  "authenticity_token" => t)
+      assert_equal "303", r.code
+      assert_includes a.get("/admin/groups").body, "Viewers"
+      r = v.get("/admin")
+      assert_equal "200", r.code, "a member of a group with a permission is staff"
+      assert_includes r.body, "href=\"/admin/posts\""
+      refute_includes r.body, "href=\"/admin/users\""
+      refute_includes r.body, "href=\"/admin/groups\""
+      r = v.get("/admin/posts")
+      assert_equal "200", r.code
+      refute_includes r.body, "/admin/posts/new"
+      refute_includes r.body, "/edit\""
+      pid = r.body[%r{/admin/posts/(\d+)"}, 1]
+      assert_equal "200", v.get("/admin/posts/#{pid}").code
+      assert_equal "403", v.get("/admin/posts/#{pid}/edit").code
+      assert_equal "403", v.get("/admin/posts/new").code
+      assert_equal "403", v.get("/admin/users").code
+      assert_equal "403", v.get("/admin/groups").code
+      t = v.token("/admin/posts")
+      assert_equal "403", v.post("/admin/posts/#{pid}", "_method" => "delete", "authenticity_token" => t).code
+      assert_equal "403", v.post("/admin/posts/#{pid}", "_method" => "patch", "post[title]" => "x", "authenticity_token" => t).code
+      assert_equal "403", v.post("/admin/groups", "name" => "Mine", "authenticity_token" => t).code
+      assert_equal "403", v.get("/dashboard").code, "permissions in the admin do not open the dashboard"
+      # app-code policies: the scope, allowed_to?, and authorize's 403
+      r = v.get("/posts_visible")
+      assert_equal "200", r.code
+      assert_equal "public can_edit=false", r.body
+      r = a.get("/posts_visible")
+      assert_match(/public,draft|draft,public/, r.body)
+      assert_includes r.body, "can_edit=true"
+      t = v.token("/posts/#{pid}/edit")
+      r = v.post("/posts/#{pid}", "_method" => "patch", "post[title]" => "hacked", "authenticity_token" => t)
+      assert_equal "403", r.code, "authorize refuses (Rusp::NotAuthorized)"
+      t = a.token("/posts/#{pid}/edit")
+      r = a.post("/posts/#{pid}", "_method" => "patch", "post[title]" => "public", "authenticity_token" => t)
+      assert_includes %w[302 303], r.code
+    end
+  end
+
+  def test_f_dashboard_pages_and_data
+    serve(BIN_A, 3) do |port, _log|
+      anon = Browser.new(port)
+      %w[/dashboard /dashboard/os /dashboard/data/home].each do |p|
+        r = anon.get(p)
+        assert_equal "303", r.code, p
+        assert_equal "/admin/login", URI(r["location"]).path
+      end
+      b = Browser.new(port)
+      b.admin_login("boss@example.com", "correct-horse-9")
+      r = b.get("/dashboard")
+      assert_equal "200", r.code
+      assert_includes r.body, "/dashboard/cable"
+      %w[metrics requests database websockets cache logs errors jobs supervision os].each do |page|
+        assert_equal "200", b.get("/dashboard/#{page}").code, page
+      end
+      assert_includes b.get("/dashboard/os?fragment=1").body, "Open sockets"
+      r = b.get("/dashboard/data/home")
+      assert_equal "200", r.code
+      d = JSON.parse(r.body)
+      assert_equal "production", d["environment"]
+      refute_empty d["processes"]
+      assert d["processes"].any? { |p| p["alive"] && p["rss"].to_i > 0 }
+      assert d["os"]["memory_kb"].to_i > 0
+      assert d["os"]["disk_kb"].to_i > 0
+      assert_kind_of Array, d["per_second"]
+      assert_equal "404", b.get("/rusp/dashboard").code, "the mount replaces /rusp/dashboard"
+    end
+  end
+
+  def test_g_jobs_failed_job_error_backtrace_and_retry
+    FileUtils.rm_f(File.join(APP, "tmp/flaky_ok"))
+    FileUtils.rm_f(File.join(APP, "tmp/flaky_done"))
+    serve(BIN_A, 4) do |port, _log|
+      assert_equal "queued", Browser.new(port).get("/enqueue").body
+      b = Browser.new(port)
+      b.admin_login("boss@example.com", "correct-horse-9")
+      jid = nil
+      Timeout.timeout(30) do
+        loop do
+          r = b.get("/jobs?state=failed")
+          jid = r.body[%r{href="/jobs/jobs/(\d+)"}, 1]
+          break if jid
+          sleep 0.3
+        end
+      end
+      r = b.get("/jobs/jobs/#{jid}")
+      assert_includes r.body, "boom 1"
+      assert_includes r.body, "Backtrace"
+      assert_equal 1, JSON.parse(b.get("/jobs/data").body)["counts"]["failed"]
+      t = r.body[/name="authenticity_token" value="([^"]+)"/, 1]
+      assert_includes %w[401 403 422], Browser.new(port).post("/jobs/jobs/#{jid}/retry", "authenticity_token" => t).code, "signed out"
+      assert_equal "422", b.post("/jobs/jobs/#{jid}/retry", {}).code, "CSRF"
+      File.write(File.join(APP, "tmp/flaky_ok"), "1")
+      r = b.post("/jobs/jobs/#{jid}/retry", "authenticity_token" => t)
+      assert_equal "302", r.code
+      Timeout.timeout(30) { sleep 0.2 until File.exist?(File.join(APP, "tmp/flaky_done")) }
+      Timeout.timeout(10) { sleep 0.2 until JSON.parse(b.get("/jobs/data").body)["counts"]["done"].to_i >= 1 }
+      assert_includes b.get("/jobs?state=done").body, "FlakyJob"
+      t = b.token("/jobs")
+      assert_equal "302", b.post("/jobs/queues/default/pause", "authenticity_token" => t).code
+      assert_includes b.get("/jobs").body, "paused"
+      assert_equal "302", b.post("/jobs/queues/default/resume", "authenticity_token" => t).code
+      assert_equal "200", b.get("/jobs/recurring").code
+    end
+  end
+
+  def test_h_settings_move_and_open_with_a_production_warning
+    serve(BIN_A, 5, "RUSP_ADMIN_PATH" => "/backoffice", "RUSP_JOBS_PUBLIC" => "1", "RUSP_DASHBOARD" => "0") do |port, log|
+      anon = Browser.new(port)
+      assert_equal "404", anon.get("/admin/login").code
+      assert_equal "200", anon.get("/backoffice/login").code
+      assert_equal "200", anon.get("/jobs").code, "config.jobs.public"
+      assert_equal "200", anon.get("/jobs/data").code
+      assert_equal "404", anon.get("/dashboard").code, "config.dashboard.enabled = false"
+      assert_match(/the job monitor at \/jobs is open to everyone/, File.read(log))
+    end
+    serve(BIN_A, 6, "RUSP_DASHBOARD_PUBLIC" => "1") do |port, log|
+      assert_equal "200", Browser.new(port).get("/dashboard/data/home").code
+      assert_match(/the dashboard at \/dashboard is open to everyone/, File.read(log))
+      assert_equal "303", Browser.new(port).get("/jobs").code
+    end
+  end
+
+  def test_i_rusp_check_and_report_name_the_tools
+    out, = rusp("check", env: { "RUSP_JOBS_PUBLIC" => "1" })
+    assert_match(%r{mounted.*admin /admin, dashboard /dashboard, jobs /jobs, mailbox /mail}, out)
+    assert_match(/jobs access.*open to everyone in production/, out)
+  end
+
+  # ---- the development build: the mail inbox
+
+  # The development build as `rusp server` runs it: on Fluxpinel when it is
+  # installed beside Spinel (the sources, no compile), else compiled.
+  def dev_server_command
+    spinel = ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel")
+    interp = [File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel"), File.join(File.dirname(spinel), "bin/fluxpinel")].find { |f| File.exist?(f) }
+    if interp && File.exist?(File.join(ROOT, "build/sqlite/librusp_sqlite3.dylib"))
+      build!("--sources")
+      [[interp, File.join(APP, "build/main.rb")], { "DYLD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite"), "LD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite") }]
+    else
+      build!("--dev")
+      assert_includes File.binread(File.join(APP, "build/shop-dev")), "RuspMailboxController"
+      [[File.join(APP, "build/shop-dev")], {}]
+    end
+  end
+
+  def test_j_mail_sent_in_development_appears_at_mail
+    cmd, extra = dev_server_command
+    assert_includes File.read(File.join(APP, "build/main.rb")), "rusp/mailer/inbox"
+    assert_match(/Rusp::Mailbox\.rusp_mount\(self, "\/mail"\) if Rusp\.env\.development\?/, File.read(File.join(APP, "build/routes.rb")))
+    inbox = File.join(WORK, "inbox")
+    serve(cmd, 7, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox)) do |port, _log|
+      b = Browser.new(port)
+      r = b.get("/mail")
+      assert_equal "200", r.code, "no login: development only"
+      assert_includes r.body, "No mail yet"
+      assert_equal "sent", b.get("/send_mail?to=ann@example.com").body
+      r = b.get("/mail")
+      assert_includes r.body, "Notifier hello"
+      id = r.body[%r{href="/mail/(\d+-[0-9a-f]+)"}, 1]
+      refute_nil id
+      assert_equal 1, JSON.parse(b.get("/mail/poll").body)["count"].to_i
+      r = b.get("/mail/#{id}/html")
+      assert_includes r.body, "NotifierMailer#hello"
+      assert_match(/sandbox/, r["content-security-policy"])
+      assert_includes b.get("/mail/#{id}/text").body, "Hi"
+      assert_includes b.get("/mail/#{id}/raw").body, "Subject: Notifier hello"
+      r = b.get("/mail/#{id}/attachments/0")
+      assert_equal "Remember the milk.", r.body
+      assert_match(/attachment; filename="notes.txt"/, r["content-disposition"])
+      assert_includes %w[400 404], b.get("/mail/..%2F..%2Fetc%2Fpasswd").code
+      t = b.token("/mail")
+      assert_equal "422", b.post("/mail/clear", {}).code, "CSRF"
+      assert_equal "302", b.post("/mail/clear", "authenticity_token" => t).code
+      assert_equal 0, JSON.parse(b.get("/mail/poll").body)["count"].to_i
+    end
+    # development's open pages answer only this machine (Rusp::Peer)
+    lan = Socket.ip_address_list.find { |a| a.ipv4? && !a.ipv4_loopback? && !a.ipv4_multicast? }&.ip_address
+    serve(cmd, 6, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox, "HOST" => "0.0.0.0")) do |port, _log|
+      local = Browser.new(port)
+      assert_includes local.get("/boom").body, "a detail only this machine may see", "a local client sees the details"
+      assert_equal "200", local.get("/mail").code
+      proxied = { "X-Forwarded-For" => "203.0.113.9" }
+      r = local.get("/boom", proxied)
+      assert_equal "500", r.code
+      refute_includes r.body, "a detail only this machine may see", "through a proxy: the plain 500"
+      assert_equal "404", local.get("/mail", proxied).code
+      if lan
+        r = Net::HTTP.start(lan, port) { |h| h.get("/boom") }
+        assert_equal "500", r.code
+        refute_includes r.body, "a detail only this machine may see", "a client on the network: the plain 500"
+        assert_equal "404", Net::HTTP.start(lan, port) { |h| h.get("/mail") }.code
+      end
+    end
+    serve(cmd, 6, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox, "RUSP_DEV_NETWORKS" => "*")) do |port, _log|
+      assert_equal "200", Browser.new(port).get("/mail", "X-Forwarded-For" => "203.0.113.9").code, "RUSP_DEV_NETWORKS lets others in"
+    end
+    serve(cmd, 8, extra.merge("RUSP_ENV" => "production", "RUSP_MAIL_INBOX_DIR" => inbox)) do |port, _log|
+      assert_equal "404", Browser.new(port).get("/mail").code, "compiled in, still only in development"
+    end
+  end
+
+  # ---- overriding, replacing and removing tools (changes the app: last)
+
+  def test_k_override_replace_remove
+    # the job monitor moved behind a constraint and the app's own rule, with
+    # its own index view; the admin replaced by another module; the policy
+    # layer replaced; the dashboard's line removed
+    edit("config/routes.rb") do |s|
+      s.sub("  mount Rusp::Jobs => \"/jobs\"\n", "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
+       .sub("  mount Rusp::Admin => \"/admin\"\n", "  mount BackOffice => \"/admin\"\n")
+       .sub("  mount Rusp::Dashboard => \"/dashboard\"\n", "")
+       .sub("  get \"/up\", to: \"rusp/health#show\", as: \"health_check\"\n", "")
+    end
+    write("config/initializers/tools.rb", "Rusp::Jobs.authenticate_with { |c| c.request.header(\"x-ops-key\") == \"letmein\" }\n")
+    write("app/views/rusp_jobs/index.html.erb", "<h1>Our own jobs page</h1>\n<p id=\"queues\"><%= @jobs_queues.size %> queue(s)</p>\n")
+    write("config/initializers/back_office.rb", <<~RUBY)
+      # Another admin, mounted where Rusp::Admin was.
+      module BackOffice
+        def self.rusp_mount(router, path)
+          router.get path, to: "back_office#index"
+        end
+      end
+    RUBY
+    write("app/controllers/back_office_controller.rb", "class BackOfficeController < ApplicationController\n  def index\n    render plain: \"back office\"\n  end\nend\n")
+    edit("app/controllers/application_controller.rb") do |s|
+      s.sub(/\nend\s*\z/, "\n\n  # another authorization layer: everything allowed, and said so\n" \
+                         "  def authorize(record, query = nil)\n    @rusp_authorized = true\n    response.headers[\"X-Authorized-By\"] = \"other\"\n    record\n  end\nend\n")
+    end
+    build!
+    serve(File.join(APP, "bin/shop"), 9) do |port, _log|
+      b = Browser.new(port)
+      assert_equal "back office", b.get("/admin").body
+      assert_equal "404", b.get("/admin/login").code
+      assert_equal "404", b.get("/dashboard").code
+      assert_equal "404", b.get("/up").code, "the health check line removed"
+      assert_equal "404", b.get("/jobs").code
+      assert_equal "404", b.get("/ops/jobs").code, "the constraint"
+      assert_equal "403", b.get("/ops/jobs", "x-ops" => "1").code, "the app's rule"
+      r = b.get("/ops/jobs", "x-ops" => "1", "x-ops-key" => "letmein")
+      assert_equal "200", r.code
+      assert_includes r.body, "Our own jobs page"
+      r = b.get("/posts_visible")
+      assert_equal "other", r["x-authorized-by"]
+    end
+    bin = File.binread(File.join(APP, "bin/shop"))
+    refute_includes bin, "RuspDashboardController"
+    refute_includes bin, "RuspAdminController"
+    refute_includes bin, "rusp-admin.css"
+    refute File.exist?(File.join(APP, "build/admin.rb"))
+  end
+
+  def test_l_a_removed_mount_leaves_the_binary_of_a_tree_that_never_had_it
+    skip "RUSP_MODULES_SKIP_IDENTICAL=1" if ENV["RUSP_MODULES_SKIP_IDENTICAL"] == "1"
+    built = File.binread(File.join(APP, "bin/shop"))
+    # the same sources at the same path, never built with the tools
+    fresh = APP + "-fresh"
+    FileUtils.cp_r(APP, fresh)
+    FileUtils.rm_rf(File.join(fresh, "build"))
+    FileUtils.rm_f(File.join(fresh, "bin/shop"))
+    FileUtils.mv(APP, APP + "-built")
+    FileUtils.mv(fresh, APP)
+    begin
+      build!
+      assert File.binread(File.join(APP, "bin/shop")) == built, "byte for byte the same binary"
+    ensure
+      FileUtils.rm_rf(APP)
+      FileUtils.mv(APP + "-built", APP)
+    end
+  end
+end
+
+# rusp new's options for the tools (no build).
+class ModulesNewOptionsTest < Minitest::Test
+  def setup
+    skip SKIP_REASON if SKIP_REASON
+  end
+
+  def new_app(name, *opts)
+    out, st = rusp("new", name, *opts, dir: WORK)
+    assert st.success?, out
+    File.join(WORK, name)
+  end
+
+  def test_skip_options_leave_each_part_out
+    app = new_app("nodash", "--skip-dashboard", "--skip-mailbox")
+    routes = File.read(File.join(app, "config/routes.rb"))
+    refute_includes routes, "Rusp::Dashboard"
+    refute_includes routes, "Rusp::Mailbox"
+    assert_includes routes, "mount Rusp::Admin => \"/admin\""
+    assert_includes routes, "mount Rusp::Jobs => \"/jobs\""
+    # deleting a line gives the same routes as never having it
+    full = NEW_ROUTES.lines.reject { |l| l.include?("Rusp::Dashboard") || l.include?("Rusp::Mailbox") }.join
+    assert_equal full.gsub(/^.*sign.*\n|^.*password.*\n|^.*confirm.*\n|^.*two_factor.*\n|^.*magic_link.*\n/, ""),
+                 routes.gsub(/^.*sign.*\n|^.*password.*\n|^.*confirm.*\n|^.*two_factor.*\n|^.*magic_link.*\n/, "")
+
+    app = new_app("noauth", "--skip-auth")
+    refute File.exist?(File.join(app, "app/models/user.rb"))
+    assert_match(/http_basic/, File.read(File.join(app, "config/admin.rb")), "without users the admin is behind HTTP Basic")
+    refute_includes File.read(File.join(app, "config/routes.rb")), "/sign_in"
+
+    app = new_app("bare", "--skip-tools")
+    routes = File.read(File.join(app, "config/routes.rb"))
+    refute_match(/mount /, routes)
+    refute File.exist?(File.join(app, "config/admin.rb"))
+    assert File.exist?(File.join(app, "app/models/user.rb")), "authentication stays"
+
+    app = new_app("noar", "--skip-active-record")
+    refute_match(/mount Rusp::(Admin|Jobs|Mailbox)/, File.read(File.join(app, "config/routes.rb")))
+  end
+
+  MODULE_FILES = %w[lib/rusp/admin/ lib/rusp/auth/authorization.rb lib/rusp/jobs/monitor.rb lib/rusp/mailer/inbox.rb
+                    lib/rusp/routing/mounts.rb lib/rusp/server/peer.rb lib/rusp/support/tool_settings.rb
+                    lib/rusp/telemetry/os_data.rb lib/rusp/telemetry/dashboard].freeze
+
+  # The files a program loads (Spinel's load graph), relative to ROOT.
+  def program_files(main)
+    spinel = ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel")
+    out, = Open3.capture2e(spinel, main, "--dump-load-graph")
+    out.scan(/^file \d+ (.+)$/).flatten.map { |f| File.expand_path(f).delete_prefix(ROOT + "/") }
+  end
+
+  # The base the modules came onto (RUSP_MODULES_BASE, default where this
+  # branch left master), when it is another revision than this one.
+  def base_rev
+    rev = ENV["RUSP_MODULES_BASE"].to_s
+    rev = Open3.capture2("git", "-C", ROOT, "merge-base", "HEAD", "master")[0].strip if rev.empty?
+    return nil if rev.empty?
+    base, st = Open3.capture2("git", "-C", ROOT, "rev-parse", "--verify", "-q", rev)
+    head, = Open3.capture2("git", "-C", ROOT, "rev-parse", "HEAD")
+    st.success? && base.strip != head.strip ? rev : nil
+  end
+
+  # An app with every module unmounted loads none of their code, and the
+  # framework files it loads are those of the base revision: the same
+  # sources, so the same binary (Spinel's output is a function of them).
+  def assert_loads_no_module_code(main)
+    files = program_files(main)
+    refute_empty files, "spinel --dump-load-graph #{main}"
+    lib = files.select { |f| f.start_with?("lib/") }
+    MODULE_FILES.each { |m| assert_empty lib.select { |f| f.start_with?(m) }, "#{main} loads #{m}" }
+    rev = base_rev
+    return if rev.nil?
+    lib.each do |f|
+      old, st = Open3.capture2("git", "-C", ROOT, "show", "#{rev}:#{f}")
+      next unless st.success? # a file the base did not have would have shown up above
+      assert old == File.read(File.join(ROOT, f)), "#{f} differs from #{rev}: an app without the modules would build another binary"
+    end
+  end
+
+  def test_hello_and_a_bare_app_load_no_module_code
+    assert_loads_no_module_code(File.join(ROOT, "examples/hello/app.rb"))
+    app = new_app("bare2", "--skip-tools", "--skip-auth")
+    out, st = rusp("build", "--sources", dir: app)
+    assert st.success?, out
+    main = File.join(app, "build/main.rb")
+    refute_match(%r{rusp_mount|build/modules|tool_settings}, File.read(main).sub(/\A.*?\n/, ""))
+    # (a release build: --sources is the development build, which adds lib/rusp/server/peer.rb)
+    release = File.read(main).sub("$rusp_default_env = \"development\"", "$rusp_default_env = \"production\"")
+                         .lines.reject { |l| l.include?("rusp/server/peer") }.join
+    File.write(File.join(app, "build/release_main.rb"), release)
+    assert_loads_no_module_code(File.join(app, "build/release_main.rb"))
+  end
+
+  def test_admin_create_needs_the_admin_mounted
+    app = new_app("noadmin", "--skip-admin")
+    out, st = rusp("admin:create", "x@example.com", dir: app)
+    refute st.success?
+    assert_includes out, "do not mount Rusp::Admin"
+  end
+end
