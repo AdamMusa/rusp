@@ -210,6 +210,26 @@ class HeaderInjectionTest < Minitest::Test
     r = raw("POST /ping HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n")
     assert_match(/\AHTTP\/1.1 400/, r)
   end
+
+  # Chunk lines and trailers were read leniently: a bare LF inside a chunk
+  # extension or a trailer, or a space before the size, was accepted, so
+  # a proxy that ends lines at LF framed the body differently (a request
+  # hidden in the trailer was swallowed by Rusp, served by the proxy).
+  def test_lenient_chunked_framing_is_400
+    head = "POST /echo_size HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+    ["5;a\nb\r\nhello\r\n0\r\n\r\n", " 5\r\nhello\r\n0\r\n\r\n",
+     "5\r\nhello\r\n0\r\nX: y\n\nGET /ping HTTP/1.1\r\nHost: a\r\n\r\n"].each do |body|
+      r = raw(head + body, default_env, 0.5)
+      assert_match(/\AHTTP\/1.1 400/, r, body.inspect)
+      refute_match(/pong/, r)
+    end
+    r = raw("POST /echo_size HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+    r = raw(head.sub("\r\n\r\n", "\r\nTransfer-Encoding: chunked\r\n\r\n") + "0\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+    r = raw(head + "5;ext=1\r\nhello\r\n0\r\nX-T: 1\r\n\r\n", default_env, 0.5)
+    assert_match(/size=5 sum=532/, r)
+  end
 end
 
 class WebSocketOriginTest < Minitest::Test
