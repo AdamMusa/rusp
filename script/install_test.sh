@@ -31,12 +31,10 @@ elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
-gem install --local --no-document "$GEM"
-# openSUSE's RubyGems names the command after the Ruby (rusp.ruby4.0), as
-# docs/installation.md says; the steps below call it rusp
-if ! command -v rusp >/dev/null; then
-  for f in "$WORK"/gems/bin/rusp.*; do [ -x "$f" ] && ln -s "$f" "$WORK/gems/bin/rusp" && echo "(the command is $(basename "$f"))" && break; done
-fi
+# Into GEM_HOME, under the name rusp, whatever the system's gemrc says: Arch's
+# installs into ~/.local/share/gem (--user-install), openSUSE's names the
+# command after the Ruby (rusp.ruby4.0; docs/installation.md)
+gem install --local --no-document --no-user-install --no-format-executable "$GEM"
 command -v rusp >/dev/null || { ls -la "$WORK/gems/bin" || true; echo "FAIL: gem install made no rusp command"; exit 1; }
 rusp --version
 
