@@ -421,6 +421,28 @@ static void t_rsa(const uint8_t *d, size_t n0) {
   free(key); free(msg); free(rb); free(m); free(r);
 }
 
+/* A large append into a small buffer: rusp_room's "size it once" path
+   asked the runtime for half the room and counted on its doubling; this
+   stand-in grows to exactly what is asked, so ASan sees any write past
+   the room actually granted. */
+static void escape_fixed(void) {
+  for (size_t n = 16; n < 4096; n = n * 3 / 2 + 1) {
+    char *src = malloc(n);
+    memset(src, 'a', n);
+    fz_out = new_out(2);
+    long r = rusp_html_append(fz_out->data, src, (long)n);
+    cur = (uint8_t *)src; curn = n;
+    CHECK(r == (long)(2 + n) && fz_out->len == r && fz_out->data[r] == 0);
+    free_out(fz_out);
+    fz_out = new_out(2);
+    r = rusp_json_str_append(fz_out->data, src, (long)n);
+    CHECK(r == (long)(2 + n + 2));
+    free_out(fz_out);
+    fz_out = NULL;
+    free(src);
+  }
+}
+
 /* ---- filter --------------------------------------------------------------- */
 static void t_filter(const uint8_t *d, size_t n) {
   uint8_t *src = dup_exact(d, n);
@@ -488,6 +510,7 @@ int main(int argc, char **argv) {
     !strcmp(target, "filter") ? t_filter : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   if (fn == t_filter) filter_threads();
+  if (fn == t_escape) escape_fixed();
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {
     FILE *f = fopen(argv[i], "rb"); if (!f) continue;
