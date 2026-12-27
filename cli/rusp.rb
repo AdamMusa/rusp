@@ -1898,6 +1898,10 @@ module RuspCLI
                                             validates_exclusion_of validates_uniqueness_of validates_comparison_of validates_absence_of
                                             validates_confirmation_of validates_acceptance_of]
 
+  # The kinds below that `rusp build` compiles as tables of the program's
+  # names in app/ code (cli/runtime_names.rb); lib/ is required as written.
+  RT_REWRITTEN = ["send/public_send with a computed method name", "public_send", "const_get", "constantize", "to_sym on a runtime String"]
+
   # Runtime metaprogramming Spinel cannot compile: [pattern, what].
   METAPROGRAMMING = [
     [/(\.\s*(send|public_send|__send__)\s*(\(|\s+)|(\A|[\s;(=!])(send|__send__)\s*\()(?!\s*(:[\w?!]+|""|'')\s*([,)]|\z))/, "send/public_send with a computed method name"],
@@ -1932,6 +1936,8 @@ module RuspCLI
         next if code.strip.empty?
         METAPROGRAMMING.each do |pat|
           next unless pat[0].match?(code)
+          # (compiled as tables of the program's names in app/ files: cli/runtime_names.rb)
+          next if f.start_with?("app/") && RT_REWRITTEN.include?(pat[1].to_s)
           next if code.match?(/\A\s*class\s*<<\s*self\b/) # class methods: plain Ruby, compiled
           errs << "#{f}:#{i + 1}: #{pat[1]} is runtime metaprogramming, which Spinel cannot compile " \
                   "(see docs/data-layer.md, \"Limits of the data layer\")"
@@ -2295,7 +2301,8 @@ module RuspCLI
     Dir.glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", f.sub(/\Aapp\//, ""))
       mkdir_p(File.dirname(dest))
-      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(File.read(f)), f, fns))) # macros: cli/features.rb
+      src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
+      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
     end
     fns
   end
@@ -4049,6 +4056,8 @@ module RuspCLI
     models = ruby_files("app/models", "application_record.rb")
     migrations = Dir.glob("db/migrate/*.rb").sort
     uses_db = !models.empty? || !migrations.empty?
+    $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
+    $rusp_cli_rt_used = [false, false, false]
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
     models = gen_model_load_order(models).map { |f| File.join("build", f.sub(/\Aapp\//, "")) }
@@ -4127,11 +4136,22 @@ module RuspCLI
      compat_channel_files + # application_cable/* first (cli/compat.rb)
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
+      if !f.start_with?("build/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
+        # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
+        src = File.read(f)
+        out = rt_rewrite(src, f)
+        if out != src && !f.start_with?("app/controllers/")
+          dest = File.join("build", f.sub(/\Aapp\//, ""))
+          mkdir_p(File.dirname(dest))
+          File.write(dest, out)
+          f = dest
+        end
+      end
       if f.start_with?("app/controllers/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
         # relation chains on a model class: built once per worker (gen_class_sites);
         # plain `render json: x` calls without render's keyword handling (gen_render_json)
         src = File.read(f)
-        out = uses_db ? gen_class_sites(src, model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : src
+        out = uses_db ? gen_class_sites(rt_rewrite(src, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(src, f)
         out = gen_render_json(out)
         if out != src
           dest = File.join("build", f.sub(/\Aapp\//, ""))
@@ -4143,6 +4163,11 @@ module RuspCLI
       m << "require_relative #{File.join(root, f).dump}\n"
     end
     services_app(m, root, uses_db)
+    rtn = rt_generate((Dir.glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
+    unless rtn.empty?
+      File.write("build/runtime_names.rb", rtn)
+      m << "require_relative #{File.join(root, "build/runtime_names").dump}\n"
+    end
     if uses_db
       compile_attributes(fns)
       stream_views
@@ -6540,6 +6565,7 @@ require_relative "frontend"
 require_relative "environments"
 require_relative "gems"
 require_relative "lowering"
+require_relative "runtime_names"
 require_relative "spinel_lock"
 require_relative "check"
 require_relative "compat"
