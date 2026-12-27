@@ -418,6 +418,12 @@ module Rusp
          look was less than look_us ago. */
       static long rusp_sh_waiting_mask = 0;
       static int64_t rusp_sh_prog[62], rusp_sh_prog_us[62], rusp_sh_last_look_us = 0;
+      /* RUSP_SHARED_CONNECTIONS=eager (rusp_sh_set_busy): a worker inside one
+         pass this long counts as held up even while it reads and writes --
+         on a slow core, or in a long request, its other connections' ready
+         requests wait behind it -- on a quiet machine too. 0: off. */
+      static long rusp_sh_busy_us = 0;
+      long rusp_sh_set_busy(long us) { rusp_sh_busy_us = us; return 0; }
       long rusp_sh_stuck(long b, long me, long stuck_us, long idle_us, long run_min, long silent_us, long load_min, long mask,
                          long look_us) {
         rusp_el_hdr *h = rusp_el_h(b);
@@ -440,7 +446,7 @@ module Rusp
               m |= 1L << j;
               wm |= 1L << j;
             }
-          } else if (age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) {
+          } else if ((age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) || (rusp_sh_busy_us > 0 && age >= rusp_sh_busy_us)) {
             m |= 1L << j;
           }
         }
@@ -887,6 +893,7 @@ module Rusp
     ffi_func :rusp_sh_reclaim, [:long, :long, :long, :long], :long
     ffi_func :rusp_sh_stuck, [:long, :long, :long, :long, :long, :long, :long, :long, :long], :long
     ffi_func :rusp_sh_waiting, [], :long
+    ffi_func :rusp_sh_set_busy, [:long], :long
     ffi_func :rusp_sh_pass, [:long, :long], :long
     ffi_func :rusp_el_send_shared, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_shared_meta, [:long], :long

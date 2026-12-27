@@ -435,4 +435,21 @@ class SharedConnectionsTest < Minitest::Test
       stop(pid)
     end
   end
+  # RUSP_SHARED_CONNECTIONS=eager (a worker inside one pass for 1 ms counts
+  # as held up even while it makes progress): many more requests change
+  # worker, and still every one is answered exactly once and nothing is
+  # left behind.
+  def test_eager_sharing_answers_each_request_once
+    port = BASE + 5
+    pid, _log = start(port, "RUSP_WORKERS" => "3", "RUSP_ELASTIC_ACTIVE" => "3", "RUSP_SHARED_CONNECTIONS" => "eager")
+    begin
+      conns = Array.new(30) { KeepAlive.new(port) }
+      warm(conns, 2.5)
+      3.times { |k| all_answer_once(conns, "eager round #{k}") }
+      conns.each(&:close)
+      assert_no_leaks(pid)
+    ensure
+      stop(pid)
+    end
+  end
 end

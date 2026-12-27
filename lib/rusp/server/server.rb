@@ -364,7 +364,13 @@ module Rusp
     # Shared connections (see "Shared connections"). RUSP_SHARED_CONNECTIONS:
     # unset, while the machine is short of cores; 1, always; 0, never.
     SHARE = ENV["RUSP_SHARED_CONNECTIONS"] != "0"
-    SHARE_ALWAYS = ENV["RUSP_SHARED_CONNECTIONS"] == "1"
+    # eager: shared always, and a worker inside one pass for SH_BUSY_US
+    # counts as held up even while it makes progress (a worker on a slow
+    # core, or in a long request, on a quiet machine too); off by default
+    # until measured on a quiet machine.
+    SHARE_EAGER = ENV["RUSP_SHARED_CONNECTIONS"] == "eager"
+    SHARE_ALWAYS = ENV["RUSP_SHARED_CONNECTIONS"] == "1" || SHARE_EAGER
+    SH_BUSY_US = 1000
     SH_PER = 256 # connections one worker shares at most (RUSP_SH_PER in elastic.rb)
     SH_PEERS = 7 # workers that hold a duplicate of each
     SH_AGE_MS = 500 # open this long before it is shared
@@ -3175,6 +3181,7 @@ module Rusp
       Native.rusp_wait_beat(ElasticNative.rusp_el_pass_addr(base, me))
       ElasticNative.rusp_sh_config(SH_STUCK_US, SH_IDLE_US, SHARE_ALWAYS ? 0 : SH_RUN_MIN, Elastic::STARVED, SH_SILENT_MS * 1000, SH_LOAD_MIN,
                                    SH_LOOK_US, SH_DUPS_MAX)
+      ElasticNative.rusp_sh_set_busy(SHARE_EAGER ? SH_BUSY_US : 0)
       # What a predecessor in this place left: its idle slots freed, its
       # holds handed to the workers that can shut them down.
       ElasticNative.rusp_sh_reclaim(base, me, @sh_pid, Elastic.alive_mask)
@@ -3187,7 +3194,9 @@ module Rusp
     # another worker holds, or for a held-up worker to show it has not run.
     #: (Integer) -> Integer
     def sh_wait_ms(t)
-      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 ? 1 : (@worked ? SH_WAIT_MS : t)
+      # (eager, with work this second: a millisecond, so a loop with nothing
+      # of its own to do looks at the others as often as one may be held up)
+      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || (SHARE_EAGER && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
       t < 0 || t > w ? w : t
     end
 

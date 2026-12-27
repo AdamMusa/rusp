@@ -36,7 +36,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
-| `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; `1`: always; `0`: never ([performance-http.md](performance-http.md), Part 8) |
+| `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; `1`: always; `0`: never; `eager`: always, and a worker that has been inside one pass for 1 ms counts as held up even while it makes progress (a worker on a slower core or in a long request, on a quiet machine too), off by default until it is measured there ([performance-http.md](performance-http.md), Parts 8 and 9) |
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |

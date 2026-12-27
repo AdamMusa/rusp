@@ -1292,6 +1292,88 @@ touch it; the failures at load 650+ (messages not arriving within the
 test's 3 s) were most likely the load. That load did not come back while
 these runs were made, so they were not repeated at it.
 
+### What the slowest 1% of the page is made of
+
+A scratch build logged every event-loop pass of 2 ms or more (wall time,
+the thread's own CPU time, the collections and full collections inside
+it and their time, the events it handled, whether the 100 ms tick ran in
+it); the load generator dumped every request at or above its p99 with
+its wall-clock start, and each slow request was matched with the long
+passes it overlapped. One 10 s run of the room page at load 265 (2,514
+slow requests, 3,160 long passes over eight workers):
+
+| the long pass a slow request overlapped | share of the slow requests |
+|---|--:|
+| preempted (wall time 2 ms or more above its CPU time) | 55% |
+| more than 2 ms of CPU for about eight requests | 39% |
+| more than 1 ms of collection | 6% |
+| the tick | 0% |
+| none | 0% |
+
+* **Collections** are not the tail: about 19 per thousand requests per
+  worker, half of them full (the heap is tiny: 0.3 MB live, a collection
+  at 0.6 MB), 0.15-0.4 ms each. The few with 60-115 ms of wall time spent
+  under 1 ms on the CPU: the worker lost its core in the middle of one.
+  What a collection leaves is larger than the collection: logging each
+  pass's own instructions and CPU, the first pass after a collection
+  costs its requests three times the CPU of other passes (median 150
+  against 50 µs a request, 1.3M against 0.36M instructions), the second
+  1.4 times, on whichever core; with ~65 collections a second per worker,
+  about one pass in ten. A busy-only floor of 16 MB (`RUSP_GC_BUSY_KB=16384`)
+  makes them rarer: in two rounds at load 140-180 it gave p99 21.9 / 20.5
+  against 34.0 / 23.4 ms and 5-20% more requests, but in three rounds at
+  load 39-70 it was worse (p99 16.4 / 20.6 / 27.3 against 11.7 / 14.1 /
+  26.4 ms, 10-20% fewer requests): the work a collection leaves grows
+  with the garbage it collects. Not changed.
+* **CPU per request is two-humped.** Over every pass, a request costs 25-50
+  µs of CPU (median 52) and a second hump runs from 75 to 450 µs (p90 218,
+  p99 572). The M2 has four performance and four efficiency cores, and a
+  request on an efficiency core takes two to four times as long.
+* **The share on efficiency cores sets the tail of every server.**
+  `proc_pid_rusage` counts the instructions retired on performance cores;
+  the rest ran on efficiency cores. In four runs one after another (load
+  ~230), the same two servers:
+
+  | | share on efficiency cores | p99 | req/s |
+  |---|--:|--:|--:|
+  | Rusp | 18% | 26 ms | 25,241 |
+  | Rust axum | 26% | 130 ms | 9,280 |
+  | Rusp | 30% | 106 ms | 11,003 |
+  | Rust axum | 15% | 15.7 ms | 24,308 |
+
+  The share moves from run to run with the machine's other work and moves
+  the p99 by several times, for both. A single sequential comparison (Rusp
+  24.6 against axum's 16.1 ms in one run at load 42-60) cannot tell a
+  server from its luck: the same load generator against the two back to
+  back at load ~140 gave Rusp 24.7 / 19.0 ms and axum 25.3 / 22.2 ms.
+  `bench/run.rb` now reports the share beside every p99
+  (docs/benchmarks.md).
+
+What a work-stealing runtime does with a thread on a slow core is take its
+queue away from it; a Rusp worker on a slow core still owns its
+connections, and on a quiet machine sharing is off, so nobody helps.
+`RUSP_SHARED_CONNECTIONS=eager` (off by default) shares always and counts
+a worker that has been inside one pass for 1 ms as held up even while it
+reads and writes, so the others take its ready connections; a loop with
+duplicates and work this second waits at most 1 ms for events, to look as
+often. Three rounds at load 39-70 (the lowest of the session), each server
+fresh, in turn, with its share of instructions on efficiency cores:
+
+| round | Rusp | Rusp, eager | Rust axum |
+|---|---|---|---|
+| 1 | 11.7 ms, 40.2k/s, 20% | 12.9 ms, 39.3k/s, 20% | 10.2 ms, 32.5k/s, 18% |
+| 2 | 14.1 ms, 36.3k/s, 22% | 12.3 ms, 38.9k/s, 21% | 12.2 ms, 26.7k/s, 12% |
+| 3 | 26.4 ms, 27.8k/s, 19% | 24.4 ms, 30.1k/s, 19% | 11.1 ms, 28.0k/s, 12% |
+
+(p99, req/s, share on efficiency cores.) Rusp serves up to 36% more
+requests (level in round 3) at a 26-37% lower p50 (1.02-1.19 ms against 1.39-1.65) and is 15-140%
+behind on p99; `eager` is within the noise of the default. Rusp's
+eight processes ran 19-22% of their instructions on efficiency cores in
+every round, axum 12-18%.
+often. It becomes the default only if a quiet-machine A/B against today's
+behaviour and axum, with the efficiency-core share beside each p99, shows
+a lower p99 at no cost to p50 or req/s.
+
 ### Under heavier load, and against C
 
 Load average 395-679, sequential, the hand-written C servers included
