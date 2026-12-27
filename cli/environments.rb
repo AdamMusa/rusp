@@ -475,7 +475,7 @@ module RuspCLI
       # override them and environment variables override both; `bin/rusp
       # config` shows where each value came from. The code after the class
       # runs once Rusp has loaded, before the models and controllers.
-      module #{camelize(name)}
+      module #{camelize(name.tr("-", "_"))}
         class Application < Rusp::Application
           # config.time_zone = "UTC"
           # config.hosts << "#{name}.example.com"
