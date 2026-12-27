@@ -365,6 +365,7 @@ module Rusp
   module DB
     @@kind = -1
     @@config = nil
+    @@local = -1
     @@remote = nil
     @@remote_pid = 0
     @@remote_used = 0
@@ -402,6 +403,20 @@ module Rusp
     #: (String) -> Rusp::DBConfig
     def self.compiled_config(env)
       DBConfig.new
+    end
+
+    # The server database runs on this machine (RUSP_DB_LOCAL=1/0 says so
+    # when its address cannot: a local proxy in front of a remote one);
+    # asked once a process. Decides the worker count (default_workers)
+    # and whether queries park (park_requests?).
+    #: () -> bool
+    def self.on_this_machine?
+      v = @@local
+      return v == 1 if v >= 0
+      w = ENV["RUSP_DB_LOCAL"].to_s
+      l = w.empty? ? DB.server_local? : w == "1"
+      @@local = l ? 1 : 0
+      l
     end
 
     # Does the server database run on this machine? (remote.rb answers for
@@ -833,16 +848,15 @@ module Rusp
   # database every request runs parkable -- a query waits for its answer
   # parked, so the worker serves its other connections meanwhile, and
   # several requests' queries share the worker's one connection
-  # (RemoteBase#run_pipelined). Opt-in with PostgreSQL and MySQL
-  # (RUSP_DB_PARK=1). A parked request cannot move to another worker, and a
-  # worker waiting on its database does not look held up to the others, so
-  # the requests parked behind one connection share its tail: on
-  # PostgreSQL a blocking query, whose worker the others then see held up
-  # and serve around (shared connections), had a quarter of parking's p99
-  # at the same rate. With MySQL the parked path also cost about a quarter
-  # more CPU per request. With one worker and many connections parking
-  # doubles MySQL's rate (docs/performance-data.md, performance-http.md
-  # Part 9).
+  # (RemoteBase#run_pipelined). By default where the database is
+  # (DB.on_this_machine?): on this machine queries block -- its backends
+  # need the cores the parked requests would wait for, and a parked request
+  # can neither move to another worker nor make its worker look held up,
+  # so the requests parked behind one connection shared its tail (a quarter
+  # of the p99 blocking); on another machine they park and pipeline, one
+  # connection overlapping the round trips of many requests (3.3 times
+  # Go's rate at a third of its p99 through a 1 ms proxy). RUSP_DB_PARK=1 /
+  # =0 decides instead (performance-http.md, Part 9).
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by
@@ -851,11 +865,15 @@ module Rusp
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
   #: () -> bool
   def self.db_blocks?
-    DB.kind > 0 && ENV["RUSP_DB_PARK"] != "1"
+    DB.kind > 0 && !Rusp.park_requests?
   end
 
   def self.park_requests?
-    return ENV["RUSP_DB_PARK"] == "1" if DB.kind > 0
+    if DB.kind > 0
+      v = ENV["RUSP_DB_PARK"].to_s
+      return v == "1" unless v.empty?
+      return !DB.on_this_machine?
+    end
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
   end
 

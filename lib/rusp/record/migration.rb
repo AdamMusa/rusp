@@ -1624,10 +1624,8 @@ module Rusp
     n = Native.rusp_ncpu
     return n if DB.kind == 0
     given = ENV["RUSP_DB_WORKERS_PER_CORE"].to_s
-    # RUSP_DB_LOCAL=1/0 says where the database runs when the address
-    # does not (a local proxy or pooler in front of a remote database).
-    where = ENV["RUSP_DB_LOCAL"].to_s
-    local = given.empty? && (where.empty? ? DB.server_local? : where == "1")
+    on_here = DB.on_this_machine? # (RUSP_DB_LOCAL overrides the address)
+    local = given.empty? && on_here
     k = local ? 1 : (given.empty? ? 3 : given.to_i)
     k = 1 if k < 1
     # (at most 60, or one per core beyond that: the workers' shared board
@@ -1635,14 +1633,24 @@ module Rusp
     cap = n > 60 ? n : 60
     w = n * k > cap ? cap : n * k
     $rusp_db_grow = given.empty? && !local && w > n
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
     $rusp_db_banner = if local
-                        "database on this machine: #{w} workers"
+                        "database on this machine: #{w} workers, #{mode}"
                       elsif $rusp_db_grow
-                        "remote database: elastic #{n}-#{w} workers"
+                        "remote database: elastic #{n}-#{w} workers, #{mode}"
                       else
-                        "database: #{w} workers (RUSP_DB_WORKERS_PER_CORE=#{k})"
+                        "database #{on_here ? "on this machine" : "remote"}: #{w} workers (RUSP_DB_WORKERS_PER_CORE=#{k}), #{mode}"
                       end
     w
+  end
+
+  # (RUSP_WORKERS set: default_workers did not run, and did not say)
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    return $rusp_db_banner if !$rusp_db_banner.empty? || DB.kind == 0
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    where = DB.on_this_machine? ? "on this machine" : "remote"
+    "database #{where}: #{cfg.workers} workers (RUSP_WORKERS), #{mode}"
   end
 
   def self.master_tick(now_ms)

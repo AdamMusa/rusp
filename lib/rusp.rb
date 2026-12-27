@@ -200,6 +200,13 @@ module Rusp
     Native.rusp_ncpu
   end
 
+  # The boot log's line about a server database (rusp/record): where it
+  # is, how many workers, whether queries park.
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    $rusp_db_banner
+  end
+
   def self.jobs_enabled?
     false
   end
@@ -379,7 +386,8 @@ module Rusp
   def self.boot_log(cfg)
     Rusp.check_secret
     log(boot_line(cfg))
-    log($rusp_db_banner) unless $rusp_db_banner.empty?
+    b = Rusp.db_banner(cfg)
+    log(b) unless b.empty?
     $stdout.flush
   end
 

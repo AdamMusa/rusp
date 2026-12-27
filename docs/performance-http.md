@@ -1600,6 +1600,38 @@ the controller went 8 -> 16 (rate 822 -> 1,540/s, pass p99 better: kept)
 2,920 and 102 ms; Go 3,419 and 87 ms (its goroutines overlap 64 requests
 on 24 connections; Rusp's ceiling is 24 requests in flight).
 
+That ceiling is what parking removes: a parked request lets its worker
+read the next, and one connection pipelines the queries of many. Through
+the same proxy, two rounds after 15 s of warm-up (p50, p99, p99.9, req/s):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, parking, 8 workers | 5.30-5.38 ms | 20.2-20.9 ms | 29.2-39.1 ms | 10,642-10,756 |
+| Rusp, parking, elastic | 5.31-5.38 ms | 21.3-22.2 ms | 33.2-35.9 ms | 10,543-10,782 |
+| Rusp, blocking, elastic | 22.4-24.1 ms | 57.4-63.6 ms | 63.1-96.6 ms | 2,258-2,326 |
+| Rusp, blocking, 24 workers | 18.2-19.7 ms | 54.2-64.8 ms | 93.0-104.5 ms | 3,011-3,469 |
+| Go (pgx, 24 connections) | 16.7-17.1 ms | 52.7-72.0 ms | 112.1-112.4 ms | 3,126-3,378 |
+
+Parking serves 3.2-3.4 times Go's requests at a third of its p50 and p99
+and a quarter to a third of its p99.9. So the mode follows the database
+too: on this machine queries block (one worker per core); on another
+they park and pipeline (elastic from one worker per core). `RUSP_DB_PARK`
+decides instead when set, and the boot log says which mode
+(`... workers, queries block` / `... queries parked and pipelined`).
+
+With both defaults built (two rounds each, load 25-47; remote through the
+proxy after 15 s of warm-up, `RUSP_DB_LOCAL=0` since the proxy is on
+loopback):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| remote: Rusp (parks, elastic) | 6.13 ms | 19.0 ms | 56.2 ms | 9,615 |
+| remote: Go (pgx) | 16.42 ms | 62.7 ms | 109.6 ms | 3,852 |
+| remote: Rust (sqlx) | 53.96 ms | 166.5 ms | 253.4 ms | 1,110 |
+| local: Rusp (blocks, 8 workers) | 2.91 ms | 23.8 ms | 80.6 ms | 19,064 |
+| local: Go (pgx) | 4.02 ms | 33.4 ms | 74.3 ms | 11,641 |
+| local: Rust (sqlx) | 6.27 ms | 32.2 ms | 107.8 ms | 9,371 |
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
