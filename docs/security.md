@@ -48,9 +48,9 @@ memory-unsafe and must check every length they are given.
 | Sessions | AES-256-GCM encrypted cookie, HttpOnly, SameSite=Lax, key from HKDF-SHA256, cookie name bound as associated data; Secure with `RUSP_FORCE_SSL=1` |
 | Signed cookies | HMAC over `name=value` with a derived key |
 | CSRF | on for every controller (`skip_forgery_protection` for token APIs); WebSocket Origin checked |
-| Strong parameters | mass assignment needs `permit` |
+| Strong parameters | mass assignment needs `permit`; `to_h` of unpermitted params raises |
 | Headers | nosniff, X-Frame-Options SAMEORIGIN, strict-origin-when-cross-origin, baseline CSP, Permissions-Policy; HSTS with `RUSP_FORCE_SSL=1` |
-| Request limits | 32 KB head, 100 fields, 8 MB body, 1000 params, 10000 JSON members, 30 s to send a head, 1 MiB WebSocket messages, 100 subscriptions per socket |
+| Request limits | 32 KB head, 100 fields, 8 MB body, 1000 params, 10000 JSON members, 30 s to send a head, then 1 KB/s on average for the body, 1 MiB WebSocket messages, 100 subscriptions per socket |
 | JSON | HTML-safe (`< > &` U+2028/2029 escaped), 4300-character numbers, depth 100 |
 | SQL | values bound; `order`/`pluck` take column names; one statement per query |
 | Redirects | `redirect_to` refuses other hosts unless `allow_other_host: true` |
@@ -507,7 +507,9 @@ pads before freeing them.
   every growth moves the buffer), `rsa` (the RSA private operation on
   mutated keys, messages and blinding pairs: a signature made with a
   reused pair equals the fresh one, a corrupted pair is refused, never a
-  wrong signature). `test/run_all.sh` runs 300,000 inputs per target
+  wrong signature), `filter` (the log filter: bounds, every byte readable
+  as a C string, idempotent; first four threads at once against
+  single-threaded answers). `test/run_all.sh` runs 300,000 inputs per target
   (`FUZZ_NATIVE_ITERS`), 1,500 for `rsa` (`FUZZ_NATIVE_RSA_ITERS`).
 
 ### Security headers and Content-Security-Policy
@@ -821,6 +823,64 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
   world-writable ones of the user's own are tightened. It runs only
   `SPINEL` (or `spinel` on PATH) and the C compiler.
 
+### Audit of 2026-12-26 (0.1.0.alpha1)
+
+A review of the release against its own defaults, tested with raw
+requests against `test/security/app.rb` and `examples/blog` built
+locally, and with the C fragments compiled alone under ASan+UBSan.
+
+| Severity | Finding | Fix | Test |
+|---|---|---|---|
+| High | **Broadcast hub records ran into each other.** The rings between workers carry records with no sync marker, and a record could be left half written: `Hub.publish_blocking` (job runner, master, app children) gave up after 2 s mid-record, and a worker that died mid-flush was replaced by one starting fresh. The receiver read the next record as the rest of the first -- one stream's payload delivered to another stream's subscribers -- then stalled for good. | A producer that starts afresh (a joining worker, a new job runner or child pid, an abandoned record) bumps the ring's epoch with `sync` at its head; the consumer reads nothing past an unseen epoch, skips to `sync` and drops its partial record. Broadcasts from app children (producer slots past `workers + 2`) were never read; now they are. | `test/unit/websocket_hub_test.rb` |
+| Medium | **Smuggling through lenient chunk framing.** A chunk extension could hold a bare LF (`5;\nX`), a size could have leading spaces, and trailer fields were not checked: `0\r\nX: y\n\nGET /admin ...` was one request to Rusp and two to a LF-tolerant proxy. | Chunk lines are hex digits, BWS, then `;` extensions without control bytes; trailers go through the head's C check; a second Transfer-Encoding or one in HTTP/1.0 is a 400. | `test/unit/http_parser_test.rb`, `test/security_feature_test.rb` |
+| Medium | **Heap use-after-free under `RUSP_THREADS`.** The log filter's output buffer (used for every log line) and other C results were process-wide statics: one thread's long line reallocated it under another thread's write; lazily built bcrypt, P-256 and gzip tables could be read half built. | `_Thread_local` buffers and trace state; `pthread_once` (or a copy per call) for the tables. | `test/fuzz/native.rb filter` (four threads against single-threaded answers) |
+| Medium | **Slow request bodies held connections forever** (only the head had a total deadline): one byte every few seconds kept a socket open past 75 s. | After `RUSP_HEADER_TOTAL_MS`, an unfinished request must have averaged `RUSP_BODY_MIN_RATE` (1024 bytes/s). | `test/security_feature_test.rb` |
+| Medium | **Path params skipped the checks query values get**: `/reset/%00null` read as nil (`find_by(token:)` matched NULL tokens), and `/posts/%FF` raised in the action -- a 500 that also feeds the worker error budget. | `Router.segment_value`: invalid UTF-8 is a 400, the null marker stays text. | `test/unit/params_response_test.rb`, `test/security_feature_test.rb` |
+| Medium | **`public_only` missed IPv4 inside IPv6**: NAT64 `64:ff9b::a00:1` (10.0.0.1 behind DNS64), `::10.0.0.1`, 6to4. | The embedded address is judged as IPv4; local NAT64, Teredo and documentation prefixes refused; more reserved IPv4 ranges. | `test/unit/security_test.rb` |
+| Medium | **Two Host fields were accepted** and `request.host` read the last while proxies route by the first: absolute URLs the app built (a reset link) could name the client's host. | A second Host is a 400 (RFC 9112 3.2), counted in the C head check. | `test/unit/security_test.rb`, `test/security_feature_test.rb`, a `head` fuzz seed |
+| Low | **A multipart `filename*` could raise** (`%9` then the first byte of a UTF-8 character: a regexp matched on a split character), a 500 that also feeds the error budget. Found by `test/fuzz/parsers.rb`. | The hex digits are tested byte by byte. | `test/unit/security_test.rb` |
+| Low | **Duplicate cookie names: the last one won**, so a session cookie tossed in by a sibling subdomain replaced the user's. | The first wins (the browser's most specific). | `test/security_feature_test.rb` |
+| Low | **`Params#to_h` bypassed strong parameters** (`Model.new(params.require(:user).to_h)` took every field). | `to_h` raises unless permitted; `to_unsafe_h` is explicit. | `test/unit/params_response_test.rb` |
+| Low | **Log filter gaps**: `user%5Bpassword%5D=`, camelCase keys (`accessToken`, `clientSecret`), `X-Api-Key`; a NUL byte cut a filtered line short. | Key words start at camelCase humps and after percent escapes, `%5D` closes a key, NUL becomes `?`. | `test/security_feature_test.rb`, `test/fuzz/native.rb filter` |
+| Low | **`credentials:edit` wrote the master key and the decrypted copy at the umask's mode**, then chmod'ed them. | Created with `O_CREAT` and `O_EXCL`, mode 600. | `test/cli_feature_test.rb` |
+| Low (latent) | **The escapers assumed the runtime's growth policy**: `rusp_room` asked for half the room a large append needed and counted on Spinel doubling it. Safe with the pinned Spinel; a heap overflow in every `<%= %>` and JSON string under any runtime that grows less. Found by the `escape` fuzz target at 3,000,000 inputs. | The capacity is checked after the growth. | `test/fuzz/native.rb escape` (a fixed pass of large appends) |
+| Low | **Stream names starting with NUL** are the hub's control records (presence); `Rusp.broadcast(params[:room], ...)` could send them. | `Rusp.broadcast` ignores such names. | -- |
+
+Fuzzing in this pass (ASan+UBSan, the C fragments alone, about 1.2 hours
+on a heavily shared machine): `test/fuzz/native.rb` at 3,000,000 inputs per
+target, then 1,000,000 after the fixes (ten and three times CI), `rsa` at
+15,000, the new `filter` target at 1,400,000; `test/fuzz/image.rb` at
+150,000 (no memory errors; its slow-input reports came from the machine's
+load, an optimized build decodes them in a fraction of a second). The
+3,000,000-input `escape` run found the growth assumption above.
+`test/fuzz/parsers.rb` (in process, compiled by Spinel) ran 1,000,000
+inputs (ten times CI) for http, json, multipart, query, cookies and cable
+and found the `filename*` error (the tls, p256, resp, webhook, gcp_key
+and database targets were not rerun: the machine was needed for builds); `test/fuzz/fuzz.rb` sent 15,000 HTTP cases
+and 1,500 WebSocket sessions (ten times CI) to `examples/chat` with no
+crash, worker restart or malformed response. Its HTTP phase reported
+hangs only for requests queued behind logins: bcrypt (cost 12) runs on
+the event loop, and on the shared machine (load average above 400) one
+login took 9-15 s; the cases replayed alone passed unless they were a
+login.
+
+Checked and sound in this pass: CL.TE/TE.CL, duplicate and malformed
+Content-Length, `Content-Length: +5`/`-1`/huge, hex overflow, obs-fold,
+bare CR/LF and NUL in heads, absolute-form and HTTP/0.9 targets,
+pipelining (three requests in one write, a GET with a body), header and
+field limits; same-host redirects against `//`, `/\`, `/%09/`,
+`https:evil`, userinfo and Unicode spaces; `link_to` with encoded and
+split `javascript:` schemes; 404 and 500 pages reflect nothing;
+CSRF on POST/PUT/DELETE including JSON and `_method` (the override
+cannot turn a POST into a GET); session cookie tampering; the WebSocket
+frame limits, Origin bypasses (`example.com.evil.com`, case, ports),
+channel authorization on every subscription path; `order`/`pluck`
+validation and identifier quoting; multipart file names and part limits;
+default bind 127.0.0.1; credentials embedded only as ciphertext;
+the C of the event loop, sockets, Elastic hand-off, gzip, rate limiter,
+crypto (AES-GCM, Base64, digests, bcrypt, P-256), SQLite result store
+and escapers (read in full; findings above or under What remains).
+
 ## What remains (ranked)
 
 1. Rusp's PostgreSQL and MySQL clients do not speak TLS: across an
@@ -838,9 +898,7 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
    another secret is the app's to avoid (BREACH).
 6. Live-view and Turbo stream tokens are HMACs under `secret + "live"`
    rather than `derive_key`, valid for 12 hours, not bound to a session.
-7. The master key file is chmod'ed after it is written (a short window at
-   the umask's mode).
-8. HTTP and WebSocket event loop (lib/rusp/server/server.rb, owned by the
+7. HTTP and WebSocket event loop (lib/rusp/server/server.rb, owned by the
    HTTP work; described for its owners): a WebSocket's partial frame is
    copied whole into a new buffer and out again on every read, so a client
    trickling a 1 MiB frame in small segments costs time quadratic in the
@@ -853,10 +911,59 @@ every hit evicts (2.3): under 1% of the cheapest request in the worst case.
    queued output (up to the 1 MB pending cap) indefinitely. Fix: do not
    refresh `last_ms` while `write_wait`, and refresh it when a write makes
    progress instead.
-9. Azure direct uploads cannot bind the declared size (see Integrations).
-10. The telemetry dashboard shows error contexts with their raw request
+8. Azure direct uploads cannot bind the declared size (see Integrations).
+9. The telemetry dashboard shows error contexts with their raw request
     target (query and path), unlike the events sent out; it is behind the
     dashboard's authentication.
-11. A large Redis reply that arrives in many reads is parsed again from
+10. A large Redis reply that arrives in many reads is parsed again from
     its start on each read (bounded by the reply limits; seconds for a
     reply of a million elements).
+11. The worker error budget (`RUSP_WORKER_ERROR_BUDGET`, 50 errors in
+    `RUSP_WORKER_ERROR_WINDOW_S`, 10 s) counts every 500. A client that can
+    make the app raise -- any action that fails on bad input -- makes a
+    worker retire (its WebSockets dropped, its in-memory state lost) every
+    ten seconds with 51 requests. Rusp's own decoding errors are 400s, not
+    500s (see the audit of 2026-12-26), but an app's bugs still count. A
+    budget that only counts errors from several clients, or that a single
+    peer cannot exhaust, would close this.
+12. HTTP/1.1 requests without a Host field are accepted (RFC 9112 3.2
+    asks for a 400; two are refused since the audit of 2026-12-26). An app
+    that builds absolute URLs should configure its host rather than trust
+    the request's.
+13. The WebSocket Origin check compares host and port, not the scheme:
+    `http://example.com` is accepted for a site served over https. With
+    schemeful SameSite, the browser does not send a Lax session cookie
+    from that page, so this matters only to apps that authenticate the
+    cable some other way.
+14. In development the dashboard and the detailed error pages answer any
+    peer. Rusp binds 127.0.0.1 by default; with `HOST=0.0.0.0` in
+    development (a container, a shared network) they are open to the
+    network. The dashboard's HTTP Basic login is not rate limited.
+15. bcrypt runs on the event loop: each login attempt holds its worker
+    for the hash (about 250 ms at cost 12), so a burst of logins delays
+    every other request on that worker. The generated login is rate
+    limited per address; a pool of addresses can still occupy workers.
+16. Cross-worker broadcasts reach at most 62 workers (the hub's target
+    masks are 62 bits); `RUSP_WORKERS` above 62 is not refused.
+17. There is no `sanitize_sql_like`: an app that puts user input in a LIKE
+    pattern (`where("name LIKE ?", "%#{q}%")`) must escape `%`, `_` and
+    `\` itself (search and the admin do).
+18. Process edges (supervision, described for its owners): the master's
+    shared-memory lock is taken over only from a holder that no longer
+    exists (`kill(pid, 0)`), so a worker SIGKILLed while holding it stays
+    a zombie owner until reaped; a job runner wakes its master with
+    `kill(getppid())`, which after the master's death signals whatever
+    process adopted it; descriptors handed between workers are dropped
+    silently when the receiver is at its descriptor limit (`MSG_CTRUNC`).
+
+## Reporting a vulnerability
+
+Report it privately through GitHub's vulnerability reporting on the Rusp
+repository (Security, then "Report a vulnerability"), not in a public
+issue. Include the Rusp version and Spinel revision (`rusp version`), the
+platform, and a reproduction: a request (raw bytes are best), a failing
+test, or a fuzzer input (`test/fuzz/native.rb` and `parsers.rb` write the
+failing input to `build/fuzz/`). A fix lands with a regression test in
+`test/security_feature_test.rb`, `test/unit/security_test.rb` or a
+fuzzer seed, and is described on this page and in the CHANGELOG. During
+the 0.x alphas, fixes go into the next release.
