@@ -51,6 +51,10 @@ class CliTest < Minitest::Test
     assert_match "config/master.key", File.read(File.join(APP, ".gitignore"))
     mig = Dir.glob(File.join(APP, "db/migrate/*_add_sku_to_products.rb")).first
     assert_match "add_column :products, :sku, :string", File.read(mig)
+    # Rails' class form (Rusp's `Rusp.migration V, "name" do` form still runs)
+    assert_match "class AddSkuToProducts < ActiveRecord::Migration[8.1]\n  def change\n    add_column", File.read(mig)
+    create = Dir.glob(File.join(APP, "db/migrate/*_create_products.rb")).first
+    assert_match "class CreateProducts < ActiveRecord::Migration[8.1]", File.read(create)
   end
 
   def test_a2_more_generators
@@ -64,11 +68,13 @@ class CliTest < Minitest::Test
     assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
 
+  # rusp test runs on Fluxpinel: nothing is compiled.
   def test_b_generated_tests_pass
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/(\d+) runs, \d+ assertions, 0 failures, 0 errors/, out)
     assert_operator out[/(\d+) runs/, 1].to_i, :>=, 10
+    refute File.exist?(File.join(APP, "build/test_shop"))
   end
 
   def test_c_failures_are_reported_with_file_and_line
@@ -147,13 +153,12 @@ class CliTest < Minitest::Test
     end
     out = console.call("Rusp.migrate!\nProduct.create!(name: \"Kept\", price: 2).name\nProduct.count\n")
     assert_match "Loading development environment", out
-    assert_match(/"Kept"\nProduct.count\n1\n/, out)
+    refute_match "Switch to inspect mode", out # (IRB's notice when stdin is not a terminal)
+    assert_match(/^"Kept"\n1\n/, out) # (the results, without the input echoed)
     out = console.call("Product.create!(name: \"Gone\", price: 1)\nProduct.where(name: \"Gone\").count\n" \
                        "app.get \"/products\"\napp.body.include?(\"Gone\")\n", "--sandbox")
     assert_match "rolled back on exit", out
-    assert_match(/count\n1\n/, out)
-    assert_match(%r{app.get "/products"\n200\n}, out)
-    assert_match(/include\?\("Gone"\)\ntrue/, out)
+    assert_match(/^1\n200\ntrue\n/, out) # the count, app.get's status, the body has the row
     out = console.call("Product.pluck(:name)\n", "-e", "development")
     assert_match(/\["Kept"\]/, out) # the sandboxed row was rolled back
   end

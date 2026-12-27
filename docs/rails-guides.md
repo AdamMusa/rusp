@@ -47,8 +47,10 @@ Three differences apply to every guide:
   `bin/setup`, a Gemfile with the adapter gem, `public/`, `test/`.
   `bin/rusp` is the app's command; there is no `bin/rails`.
 * `bin/setup`, `bin/rusp generate scaffold Post title:string body:text`,
-  `bin/dev`: `rusp server` rebuilds the app on every change; the first
-  build takes a while ([tooling.md](tooling.md#incremental-builds)).
+  `bin/dev`: `rusp server` runs the app on Spinel's interpreter and reloads
+  it on every change; `rusp db:migrate`, `test`, `console` and `runner` run
+  on it too, so nothing is compiled until `rusp build`
+  ([tooling.md](tooling.md#development-commands-fluxpinel-nothing-compiled)).
 * SQLite is compiled into the binary; there is no separate database server to install.
 * Moving an existing app: [migrating.md](migrating.md).
 
@@ -290,7 +292,8 @@ Three differences apply to every guide:
 
 [Rails guide: Testing](https://guides.rubyonrails.org/testing.html). **Same, with differences.**
 
-* `rusp test` compiles and runs `test/**/*_test.rb`, with Minitest's
+* `rusp test` runs `test/**/*_test.rb` on Spinel's interpreter (nothing is
+  compiled), with Minitest's
   assertions and output. `ActiveSupport::TestCase`,
   `ActionDispatch::IntegrationTest` and `ActionDispatch::SystemTestCase`
   are Rusp's test classes.

@@ -1427,8 +1427,10 @@ module RuspCLI
     buf = +""
     IO.popen(argv, err: [:child, :out]) do |io|
       io.each_line do |l|
-        $stdout.print(l)
-        $stdout.flush
+        if spinel_line_shown?(l) # warnings about Rusp's own code: --verbose (rusp.rb)
+          $stdout.print(l)
+          $stdout.flush
+        end
         buf << l
       end
     end

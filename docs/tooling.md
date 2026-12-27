@@ -41,8 +41,11 @@ $ rusp test -n "/Notes.*create/" -v           # a regexp; one line per test
 
 `rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
 minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the
-test files and a generated list of tests), compiles it to
-`build/test_<app>` with Spinel (incrementally) and runs it. The exit status
+test files and a generated list of tests) and runs it on Spinel's
+interpreter, Fluxpinel: nothing is compiled, so a run starts in seconds
+([Development commands](#development-commands-fluxpinel-nothing-compiled)).
+What needs the native binary is tested against `rusp build`'s
+`bin/<app>`, as the black-box suites of Rusp itself do. The exit status
 is non-zero if any test fails or errors. Output is Minitest's:
 
 ```
@@ -79,10 +82,10 @@ Expected response to be :redirect, but was 422.
   method by name. A test method must be defined (by `def test_x` with no
   arguments) in the class that runs it: test methods inherited from a
   parent test class are not run for the subclass.
-* **file:line.** A compiled program's backtrace names only the frame that
-  raised (methods are inlined), so the copies of your test files that get
-  compiled (`build/test/...`, same line numbers) have
-  `$rusp_at = "file:line";` prefixed to each assertion and request line.
+* **file:line.** The copies of your test files that run (`build/test/...`,
+  same line numbers) have `$rusp_at = "file:line";` prefixed to each
+  assertion and request line (a compiled program's backtrace would name
+  only the frame that raised).
   Failures report that line; errors also show the raising frame.
 * **A fresh database per run**, in memory (`RUSP_TEST_DATABASE=path` to use
   a file), with every migration applied and the job table created.
@@ -511,10 +514,10 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
-| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | development build with Spinel's `--incremental` (to `build/<app>-dev`; `bin/<app>` is always a release build), then runs it; with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
+| `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | runs the app on Fluxpinel, reloading on save (nothing compiled; `bin/<app>` comes only from `rusp build`); with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
 | `rusp test` | above |
 | `rusp db:migrate`, `db:rollback [STEP=n]`, `db:seed`, `db:reset`, `db:status`, `db:version`, `db:prepare`, `db:setup`, `db:create`, `db:drop`, `db:schema:load`, `db:schema:dump`, `db:migrate:status`, `db:migrate:redo`, `db:migrate:up`/`down VERSION=x` | also `bin/<app> db:...` in production |
-| `rusp db:migrate:reset`, `db:seed:replant` | drop, create and migrate on one build; `db:reset` |
+| `rusp db:migrate:reset`, `db:seed:replant` | drop, create and migrate in a row; `db:reset` |
 | `rusp db:system:change --to=postgresql\|mysql\|sqlite3` | the Gemfile's adapter gem and config/database.yml |
 | `rusp dbconsole [-e ENV] [--mode M] [--header]` (`db`) | the database's own shell: sqlite3, psql or mysql, for `RUSP_ENV` |
 | `rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]`, `rusp unused_routes` | filtered, expanded, or the routes whose action has no method and no template |
@@ -523,8 +526,8 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp secret`, `log:clear`, `tmp:clear` | a 128-character hex secret; truncate log/*.log; empty tmp/cache, sockets, screenshots, storage |
 | `rusp middleware`, `initializers`, `time:zones [CC]`, `boot` | the app's `Rusp.use` lines; configuration files in load order; zone names; build and boot without serving |
 | `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
-| `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | compiles the app's code with the script (or standard input) and runs it once |
-| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
+| `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | runs the script (or standard input) once with the app's code loaded, on Fluxpinel |
+| `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, run one with the app, as `rusp runner` does ([migrating.md](migrating.md#tasks-libtasksrake)) |
 | `rusp credentials:edit`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys` | encrypted secrets, below (one file for every environment) |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
@@ -555,36 +558,68 @@ entry point.
 
 ### Rollbacks
 
-Migrations are blocks with no `down`, and Spinel has no eval, so `rusp
-build` derives the reverse of each migration from its source and compiles
-it into the binary: `create_table` -> `DROP TABLE`, `add_column` -> `DROP
-COLUMN`, `add_index` -> `DROP INDEX`, in reverse order. For anything else
-(`remove_column`, `drop_table`, `execute`), write the reverse as comments;
-without them a rollback stops with an error:
+`rusp generate migration` (and `model`, `scaffold`) write Rails' class
+form, and `db:rollback` runs `change` backwards as Active Record does:
+`create_table` -> `DROP TABLE`, `add_column` -> `DROP COLUMN`,
+`add_index` -> `DROP INDEX`, `remove_column` with its type -> `ADD
+COLUMN`, in reverse order. For anything else (`execute`, `drop_table`
+without its block) write `def up` and `def down`, or `up { }` / `down
+{ }` blocks inside `change`; without them a rollback stops with an error:
 
 ```ruby
-Rusp.migration 20261222160000, "remove body from notes" do
-  remove_column :notes, :body
-  # down: ALTER TABLE "notes" ADD COLUMN "body" TEXT
+class RemoveBodyFromNotes < ActiveRecord::Migration[8.1]
+  def change
+    remove_column :notes, :body, :text
+  end
 end
 ```
+
+Rusp's block form, `Rusp.migration 20261222160000, "remove body from
+notes" do ... end`, runs the same way, so existing apps' migrations keep
+working.
 
 ### Seeds
 
 `db/seeds.rb` is compiled into the binary as the body of a method (so it
 cannot define classes) and runs with `db:seed` and after `db:reset`.
 
-### Incremental builds
+### Development commands: Fluxpinel, nothing compiled
 
-`rusp server`, `rusp test` and `rusp runner` pass `--incremental` to
-Spinel: the generated C is cut into units and unchanged units come from
-`~/.cache/spinel`. Measured on examples/notes' test binary (85 units): a
-rebuild after editing one test hit the cache for all 85 units, and the C
-step took 2.6 s instead of ~20 s. Spinel's front end (type inference and C
-generation over the whole program) still runs in full, 25–60 s depending on
-machine load, so a rebuild is not instant. `RUSP_INCREMENTAL=0` turns it
-off; `rusp build` (release) never uses it, since units do not inline
-across each other.
+Only `rusp build` (and `rusp export`, which builds) compile the app. The
+development commands -- `rusp server`, `console`, `test`, `runner`,
+`routes`, `config`, `boot`, the generators, `rusp task NAME` and every
+`db:` task, `db:create` included -- write the app's
+Ruby as `rusp build --sources` does (preprocessed models, views, routes,
+the generated dispatch: about a second) and run it on Spinel's
+interpreter, Fluxpinel, which `rusp check --fix` installs with Spinel.
+Rusp's native code (the vendored SQLite, built once as a shared library,
+the crypto, the escapers) runs as its C, compiled once into Fluxpinel's
+cache. So a command starts in seconds, as in Rails:
+
+| on a fresh `rusp new` app with a scaffold | compiled (before) | Fluxpinel |
+|---|---|---|
+| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 3.3 s |
+| `rusp db:rollback` | the same compile | 3.0 s |
+| `rusp routes` | the same compile | 3.7 s |
+| `rusp runner 'puts Post.count'` | a compile of its own | 1.9 s |
+| `rusp console` (to the first result) | (always Fluxpinel) | 6.9 s |
+| `rusp test` (10 tests) | a compile of its own | 3.5 s |
+
+(measured while the machine ran other builds, load average near 300.)
+The first command after installing
+Rusp also compiles the framework's C fragments into Fluxpinel's cache,
+once: 62 s for `db:migrate` there, and 53 s more for the first `runner` or
+`test` (the mailer's and the job queue's C).
+
+Spinel only writes warnings about the app's own files (app/, config/,
+db/, lib/, test/); those about Rusp's lib/, the code `rusp build`
+generates, the gems and Spinel's packages are shown with `--verbose`.
+
+Without Fluxpinel these commands stop and say how to install it (`rusp
+check --fix`); they never compile the app instead. `rusp build --dev`
+still writes a development binary on request (`build/<app>-dev`, with
+Spinel's `--incremental`: unchanged C units come from `~/.cache/spinel`;
+`RUSP_INCREMENTAL=0` turns that off).
 
 ### `rusp console`
 

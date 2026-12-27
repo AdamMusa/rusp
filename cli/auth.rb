@@ -37,37 +37,31 @@ module RuspCLI
       say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
           "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns)"
     else
-      v = migration_version
-      write("db/migrate/#{v}_create_users.rb", <<~RUBY)
-        Rusp.migration #{v}, "create users" do
-          create_table :users do |t|
-            t.string :email, null: false
-            t.string :password_digest, null: false
-            t.datetime :email_confirmed_at
-            t.string :otp_secret
-            t.boolean :otp_required, null: false, default: false
-            t.integer :otp_last_step, null: false, default: 0
-            t.text :otp_recovery_codes
-            t.integer :magic_link_nonce, null: false, default: 0
-            t.timestamps
-          end
-          add_index :users, :email, unique: true
+      write_migration(migration_version, "create_users", <<~RUBY) # (cli/rusp.rb)
+        create_table :users do |t|
+          t.string :email, null: false
+          t.string :password_digest, null: false
+          t.datetime :email_confirmed_at
+          t.string :otp_secret
+          t.boolean :otp_required, null: false, default: false
+          t.integer :otp_last_step, null: false, default: 0
+          t.text :otp_recovery_codes
+          t.integer :magic_link_nonce, null: false, default: 0
+          t.timestamps
         end
+        add_index :users, :email, unique: true
       RUBY
       write("app/models/user.rb", AUTH_USER_MODEL)
     end
-    v = migration_version
-    write("db/migrate/#{v}_create_sessions.rb", <<~RUBY)
-      Rusp.migration #{v}, "create sessions" do
-        create_table :sessions do |t|
-          t.references :user
-          t.string :token, null: false
-          t.string :ip_address
-          t.string :user_agent
-          t.timestamps
-        end
-        add_index :sessions, :token, unique: true
+    write_migration(migration_version, "create_sessions", <<~RUBY)
+      create_table :sessions do |t|
+        t.references :user
+        t.string :token, null: false
+        t.string :ip_address
+        t.string :user_agent
+        t.timestamps
       end
+      add_index :sessions, :token, unique: true
     RUBY
     write("app/models/session.rb", <<~'RUBY')
       # A signed-in browser. The cookie holds a signed random token; deleting
@@ -809,18 +803,15 @@ module RuspCLI
     die("run `rusp generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
     die("usage: rusp generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
     unless File.exist?("app/models/identity.rb")
-      v = migration_version
-      write("db/migrate/#{v}_create_identities.rb", <<~RUBY)
-        Rusp.migration #{v}, "create identities" do
-          create_table :identities do |t|
-            t.references :user
-            t.string :provider, null: false
-            t.string :uid, null: false
-            t.string :email
-            t.timestamps
-          end
-          add_index :identities, [:provider, :uid], unique: true
+      write_migration(migration_version, "create_identities", <<~RUBY)
+        create_table :identities do |t|
+          t.references :user
+          t.string :provider, null: false
+          t.string :uid, null: false
+          t.string :email
+          t.timestamps
         end
+        add_index :identities, [:provider, :uid], unique: true
       RUBY
       write("app/models/identity.rb", <<~'RUBY')
         # An account at an OAuth provider ("github", uid) linked to a user.

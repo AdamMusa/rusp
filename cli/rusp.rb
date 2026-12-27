@@ -698,7 +698,7 @@ module RuspCLI
         cells += 1 unless gen[j].to_s.start_with?("    __o << ")
         j += 1
       end
-      if cells == 0 || j - i < 2
+      if cells == 0 || j - i < 2 || $rusp_cli_interpreted # (the interpreter's FFI passes no String to C)
         (i...j).each { |x| code << gen[x].to_s }
       else
         fname = "rusp_row_#{STREAM_ROWS.size}"
@@ -4040,6 +4040,7 @@ module RuspCLI
     dashboard = dashboard_compiled?(mode, dev)
     $rusp_cli_dashboard = dashboard
     $rusp_cli_dev = dev
+    $rusp_cli_interpreted = !compile # sources for Fluxpinel (stream_loop)
     $rusp_cli_named_dbs = [["", ""]].first(0)
     nviews = compile_views
     nassets = compile_assets(dashboard)
@@ -4179,7 +4180,7 @@ module RuspCLI
       compile_db_tasks
       m << "require_relative #{File.join(root, "build/db_tasks").dump}\n"
     end
-    return build_tests(m, uses_db) if mode == "test"
+    return build_tests(m, uses_db) if mode == "test" # (Fluxpinel runs them: dev_program)
     return build_runner(m, uses_db) if mode == "runner"
     m << "Rusp::Feature.dispatch(ARGV)\n" if uses_db && services_used.include?("features")
     m << "Rusp::OpenAPI.dispatch(ARGV)\n" if services_used.include?("openapi")
@@ -4255,8 +4256,7 @@ module RuspCLI
     cols = fields.map { |f| field_column_line(f) }.join
     idx = fields.map { |f| field_index_line(f) }.join
     version = migration_version
-    write("db/migrate/#{version}_create_#{table}.rb",
-          "Rusp.migration #{version}, \"create #{table}\" do\n  create_table :#{table} do |t|\n#{cols}    t.timestamps\n#{idx}  end\nend\n")
+    write_migration(version, "create_#{table}", "  create_table :#{table} do |t|\n#{cols}    t.timestamps\n#{idx}  end\n")
     gen_model_test(cls, file, table, $rusp_gen_parent.empty? ? fields.reject { |f| field_virtual?(f) } : fields.first(0))
   end
 
@@ -4987,17 +4987,14 @@ module RuspCLI
         validates :email, presence: true, uniqueness: true, format: { with: /@/ }
       end
     RUBY
-    uv = migration_version
-    write("db/migrate/#{uv}_create_users.rb", <<~RUBY)
-      Rusp.migration #{uv}, "create users" do
-        create_table :users do |t|
-          t.string :email, null: false
-          t.string :name
-          t.string :password_digest
-          t.timestamps
-        end
-        add_index :users, :email, unique: true
+    write_migration(migration_version, "create_users", <<~RUBY)
+      create_table :users do |t|
+        t.string :email, null: false
+        t.string :name
+        t.string :password_digest
+        t.timestamps
       end
+      add_index :users, :email, unique: true
     RUBY
     write("app/controllers/application_controller.rb", "class ApplicationController < Rusp::Controller\n  skip_forgery_protection # API clients authenticate with tokens\nend\n")
     write("app/controllers/api/sessions_controller.rb", <<~RUBY)
@@ -5133,12 +5130,12 @@ module RuspCLI
 
   $rusp_cli_defines = [""].first(0)
 
-  # Development builds (`rusp server`, `rusp test`) use Spinel's
-  # --incremental: unchanged C units come from a cache, so a rebuild after
-  # a small edit skips most of the C compile. Release builds (`rusp
-  # build`) are whole-program, at Spinel's -O2; Spinel compiles a generated
-  # unit of 4 MB or more (hello's is) as one part per core, which measured
-  # within noise of a single unit (docs/performance-defaults.md).
+  # `rusp build --dev` uses Spinel's --incremental: unchanged C units come
+  # from a cache, so a rebuild after a small edit skips most of the C
+  # compile. Release builds (`rusp build`) are whole-program, at Spinel's -O2;
+  # Spinel compiles a generated unit of 4 MB or more (hello's is) as one
+  # part per core, which measured within noise of a single unit
+  # (docs/performance-defaults.md).
   def self.spinel_compile(src, out, incremental)
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
@@ -5188,6 +5185,24 @@ module RuspCLI
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
     return check_spinel(argv) if $rusp_cli_check # `rusp build --check`: C only (cli/check.rb)
     gems_spinel_system(argv) # system(*argv); maps a refusal in a gem's file to the gem (cli/gems.rb)
+  end
+
+  # Is this line of Spinel's output shown? Its warnings about the app's own
+  # files are (app/, config/, db/, lib/, test/, and their rewritten copies
+  # in build/); those about Rusp's lib/, the code `rusp build` generates,
+  # the gems and Spinel's packages -- nothing the app's developer wrote or
+  # can change -- only with --verbose. Every other line is shown.
+  #: (String) -> bool
+  def self.spinel_line_shown?(line)
+    return true if $rusp_cli_verbose
+    m = line.match(/\A(?:spinel: )?(\/[^:\n]+):\d+(?::\d+)?: warning: /)
+    return true if m.nil?
+    root = Dir.pwd + "/"
+    path = m[1].to_s
+    return false unless path.start_with?(root)
+    rel = path.delete_prefix(root)
+    return true unless rel.start_with?("build/")
+    ["build/models/", "build/controllers/", "build/test/", "build/migrate/", "build/runner_script.rb"].any? { |d| rel.start_with?(d) }
   end
 
   def self.darwin?
@@ -5349,9 +5364,9 @@ module RuspCLI
     files.reject { |f| f.start_with?("test/fixtures/") }
   end
 
-  # Writes build/test_main.rb: the app (as `rusp build` would load it, but
-  # without Rusp.run), Rusp's test support, the copied test sources and
-  # the generated list of tests, then compiles it to build/test_<app>.
+  # Writes build/test_main.rb, which Fluxpinel runs: the app (as `rusp
+  # build` would load it, but without Rusp.run), Rusp's test support, the
+  # copied test sources and the generated list of tests.
   def self.build_tests(app_manifest, uses_db)
     lib = File.join(RUSP_HOME, "lib")
     root = Dir.pwd
@@ -5403,12 +5418,7 @@ module RuspCLI
     File.write("build/test_suite.rb", s)
     m << "require_relative #{File.join(root, "build/test_suite").dump}\n"
     File.write("build/test_main.rb", m)
-    out = "build/test_#{app_name}"
-    say "     compile  #{tests.size} tests in #{files.size} files -> #{out}"
-    t0 = Time.now
-    die("compilation failed (test sources are copied to build/test/ with the same line numbers)") unless spinel_compile("build/test_main.rb", out, true)
-    say "       built  #{out} in #{(Time.now - t0).round(1)}s"
-    out
+    "build/test_main.rb"
   end
 
   ASSERT_CALL = /\A\s*(\w+\s*=\s*)?(assert\w*|refute\w*|flunk|follow_redirect!|get|post|put|patch|delete|head|perform_enqueued_jobs)[\s(!]/
@@ -5553,8 +5563,8 @@ module RuspCLI
       say "No tests (test/**/*_test.rb). `rusp generate scaffold` writes some; see docs/tooling.md."
       return
     end
-    bin = build("test")
-    exec([bin, bin], *args)
+    prog = dev_program("test")
+    dev_exec(prog, args)
   end
 
   # ---- db tasks, runner ---------------------------------------------------------------
@@ -5581,7 +5591,7 @@ module RuspCLI
   end
 
   # `rusp runner 'Note.count'` / `rusp runner script.rb args...`: the app
-  # (models, jobs, mailers, config) plus the script, compiled and run once.
+  # (models, jobs, mailers, config) plus the script, run once on Fluxpinel.
   def self.build_runner(app_manifest, uses_db)
     root = Dir.pwd
     m = +"# Generated by `rusp runner`. Do not edit.\n"
@@ -5589,10 +5599,7 @@ module RuspCLI
     m << "Rusp::APP.boot!\n"
     m << "require_relative #{File.join(root, "build/runner_script").dump}\n"
     File.write("build/runner_main.rb", m)
-    out = "build/runner_#{app_name}"
-    say "     compile  runner -> #{out}"
-    die("compilation failed (the script is build/runner_script.rb)") unless spinel_compile("build/runner_main.rb", out, true)
-    out
+    "build/runner_main.rb"
   end
 
   def self.run_runner(args)
@@ -5601,8 +5608,8 @@ module RuspCLI
     src = arg.end_with?(".rb") && File.exist?(arg) ? File.read(arg) : arg
     mkdir_p("build")
     File.write("build/runner_script.rb", "# Generated by `rusp runner`.\n" + src + "\n")
-    bin = build("runner")
-    exec([bin, bin], *args[1..].to_a)
+    prog = dev_program("runner")
+    dev_exec(prog, args[1..].to_a)
   end
 
   # ---- more generators -----------------------------------------------------------------
@@ -5619,9 +5626,8 @@ module RuspCLI
       fields.each { |f| body << field_add_lines(table, f) }
     elsif (m = name.match(/\ARemove\w*From([A-Z]\w*)\z/))
       table = underscore(m[1].to_s)
-      fields.each do |f|
-        body << "  remove_column :#{table}, :#{f[0]}\n"
-        body << "  # down: ALTER TABLE \"#{table}\" ADD COLUMN \"#{f[0]}\" #{sql_type(f[1])}\n"
+      fields.each do |f| # (with its type: reversible)
+        body << (field_reference?(f) ? "  remove_reference :#{table}, :#{f[0]}\n" : "  remove_column :#{table}, :#{f[0]}, :#{f[1]}\n")
       end
     elsif (m = name.match(/\ACreate([A-Z]\w*)\z/))
       table = underscore(m[1].to_s)
@@ -5630,17 +5636,21 @@ module RuspCLI
     else
       body << "  # create_table, add_column, add_index, remove_column, execute ...\n"
     end
-    words = file.tr("_", " ")
-    write("db/migrate/#{version}_#{file}.rb", "Rusp.migration #{version}, #{words.dump} do\n#{body}end\n")
+    write_migration(version, file, body)
   end
 
-  def self.sql_type(t)
-    case t
-    when "boolean" then "BOOLEAN"
-    when "integer", "references" then "INTEGER"
-    when "float", "decimal" then "REAL"
-    else "TEXT"
-    end
+  # db/migrate/<version>_<file>.rb as Rails writes it:
+  #   class AddPublishedToPosts < ActiveRecord::Migration[8.1]
+  #     def change
+  #       add_column :posts, :published, :boolean
+  #     end
+  #   end
+  # `body` is the change's lines, indented two spaces. (Rusp's block form,
+  # `Rusp.migration V, "name" do ... end`, still runs: gen_rewrite_migrations.)
+  #: (String, String, String) -> void
+  def self.write_migration(version, file, body)
+    inner = body.lines.map { |l| l.strip.empty? ? "\n" : "  " + l }.join
+    write("db/migrate/#{version}_#{file}.rb", "class #{camelize(file)} < ActiveRecord::Migration[8.1]\n  def change\n#{inner}  end\nend\n")
   end
 
   def self.gen_mailer(name, actions)
@@ -5937,10 +5947,10 @@ module RuspCLI
                   "-f/--force (overwrite). Existing files are never overwritten otherwise (-s).",
     "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test, helper mailbox scaffold_controller script stimulus application_record.\nRoll the migration back first if it was applied (rusp db:rollback).",
     "build" => "rusp build [--report]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).",
-    "server" => "rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P PIDFILE]]   (alias: s)\n\n-e sets RUSP_ENV. -d runs it in the background: output appended to log/<env>.log,\nthe pid in tmp/pids/server.pid (or -P FILE); kill <pid> stops it.\nBuilds (incrementally: unchanged C units come from Spinel's cache) and runs\nthe app with RUSP_ENV=development: request logs, exception pages, .env.\n-p/--port and -b/--binding set PORT and HOST. When the default port 3000 is\nin use, the next free one is used and printed; a port you chose that is in\nuse stops with how to pick another. RUSP_WORKERS etc. come from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
+    "server" => "rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P PIDFILE]]   (alias: s)\n\n-e sets RUSP_ENV. -d runs it in the background: output appended to log/<env>.log,\nthe pid in tmp/pids/server.pid (or -P FILE); kill <pid> stops it.\nRuns the app on Spinel's interpreter, Fluxpinel (nothing compiled; a saved change\nreloads it), with RUSP_ENV=development: request logs, exception pages, .env.\n-p/--port and -b/--binding set PORT and HOST. When the default port 3000 is\nin use, the next free one is used and printed; a port you chose that is in\nuse stops with how to pick another. RUSP_WORKERS etc. come from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
     "config" => "rusp config [ENV]\n\nPrints the settings of config/environments/<ENV>.rb (default development)\nas the app sees them, each with its environment variable and where the value\ncame from (the environment wins over the file). On a server: bin/<app> config.",
-    "test" => "rusp test [FILE[:LINE]|DIR...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nCompiles the app with test/**/*_test.rb into build/test_<app> and runs it\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.\nOne folder each: test:system, test:models, test:controllers, test:integration, test:jobs,\ntest:mailers, test:channels, test:helpers, test:mailboxes (test:all, test:db: every test).",
-    "routes" => "rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]\n\nBuilds the app and lists every route. -g/--grep: routes whose verb, path or\ncontroller#action contain PATTERN; -c/--controller: one controller's (posts,\nPostsController, Admin::PostsController); -E/--expanded: one block per route;\n-u/--unused: routes whose action has no method and no template (rusp unused_routes).",
+    "test" => "rusp test [FILE[:LINE]|DIR...] [-n NAME|/REGEX/] [-v]   (alias: t)\n\nRuns the app with test/**/*_test.rb on Fluxpinel, nothing compiled\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.\nOne folder each: test:system, test:models, test:controllers, test:integration, test:jobs,\ntest:mailers, test:channels, test:helpers, test:mailboxes (test:all, test:db: every test).",
+    "routes" => "rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]\n\nLoads the app (on Fluxpinel, as the db: tasks do) and lists every route. -g/--grep: routes whose verb, path or\ncontroller#action contain PATTERN; -c/--controller: one controller's (posts,\nPostsController, Admin::PostsController); -E/--expanded: one block per route;\n-u/--unused: routes whose action has no method and no template (rusp unused_routes).",
     "dbconsole" => "rusp dbconsole [-e ENV] [--mode MODE] [--header]   (alias: db)\n\nOpens the database's own shell for RUSP_ENV (default development; -e ENV): sqlite3 on\nthe SQLite file, psql or mysql as config/database.yml / DATABASE_URL say.\n--mode html|list|line|column and --header are sqlite3's own -MODE and -header.",
     "export" => "rusp export DIR [--base /PATH]\n\nBuilds the app (bin/<app>, with the exporter compiled in) and writes it out as a\n" \
                 "static site: every GET route without :params, the paths Rusp.export_paths { ... }\n" \
@@ -5949,14 +5959,14 @@ module RuspCLI
                 "answers 404 or an error is listed and makes the command fail. --base prefixes\n" \
                 "root-relative URLs in HTML and CSS, for a site served under a path\n" \
                 "(https://user.github.io/repo/). See docs/deploy.md.",
-    "db:migrate" => "rusp db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<RUSP_ENV>.sqlite3).",
+    "db:migrate" => "rusp db:migrate\n\nApplies pending migrations (DATABASE_PATH, default db/<RUSP_ENV>.sqlite3).\nThe db: tasks run the app on Spinel's interpreter, Fluxpinel: nothing is compiled.",
     "db:rollback" => "rusp db:rollback [STEP=n]\n\nUndoes the last n migrations (default 1). create_table, add_column and\nadd_index reverse automatically; for anything else add `# down: <SQL>` lines.",
     "db:seed" => "rusp db:seed\n\nRuns db/seeds.rb (after pending migrations).",
     "db:reset" => "rusp db:reset\n\nDeletes the database, applies every migration, runs db/seeds.rb.",
     "db:status" => "rusp db:status\n\nLists migrations, up or down.",
     "task" => "rusp task NAME [args...]   (also: rusp NAME)\n\nRuns a task of lib/tasks/*.rake (`desc`, `namespace :x do`, `task :name do`,\n`task name: :environment do`, `task name: [:a, :b]`) compiled with the app, as\nrusp runner compiles a script; prerequisites run first, each once. Task\narguments (`task :x, [:arg]`) are not supported: read ENV. rusp tasks (or -T)\nlists them. See docs/migrating.md.",
     "tasks" => "rusp tasks   (also: rusp -T)\n\nLists the tasks of lib/tasks/*.rake with their descriptions (rusp task NAME runs one).",
-    "runner" => "rusp runner [-e ENV] 'CODE' | SCRIPT.rb [args...] | -   (alias: r)\n\n-e sets RUSP_ENV; - reads the code from standard input. Compiles the app's models, jobs, mailers and config with the code and runs\nit once, e.g. rusp runner 'puts Note.count'.",
+    "runner" => "rusp runner [-e ENV] 'CODE' | SCRIPT.rb [args...] | -   (alias: r)\n\n-e sets RUSP_ENV; - reads the code from standard input. Runs the code once with the app's models, jobs,\nmailers and config loaded, on Fluxpinel,\ne.g. rusp runner 'puts Note.count'.",
     "console" => "rusp console [ENV] [--sandbox]\n\nIRB with the app loaded, against its database. It runs\n" \
                  "the app's Ruby on Spinel's interpreter, Fluxpinel, as `rusp server` does: build it\n" \
                  "once with (cd $SPINEL_DIR && make fluxpinel). ENV is the environment (default\n" \
@@ -6001,15 +6011,8 @@ module RuspCLI
     end
   end
 
-  # ---- rusp server: rebuild and reload on every change --------------------------
+  # ---- rusp server: the app on Fluxpinel, reloaded on every change -------------
 
-  # Runs the app and watches it: a change under app/, config/, db/, lib/
-  # or public/ rebuilds it (`rusp build --dev`, in its own process, so a
-  # broken edit only prints its error), moves the new binary into place
-  # and sends the app SIGHUP. The app checks the new binary (`--check`),
-  # re-executes it on the same listening socket and drains the old
-  # workers: no request is refused, no restart by hand. A build that fails
-  # leaves the previous version serving.
   # rusp server -p PORT / --port PORT, -b HOST / --binding HOST (as PORT and
   # HOST in the environment). Anything else is refused with the usage line.
   def self.server_options(args)
@@ -6064,45 +6067,7 @@ module RuspCLI
     dev_port!
     cli = RUSP_CLI
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
-    interp = dev_interpreter
-    return dev_server_interpreted(cli, interp) unless interp.empty?
-    say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
-    say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
-    built = "build/#{app_name}-dev"
-    run = File.join(Dir.pwd, "build/#{app_name}-dev-run")
-    stamp = dev_stamp
-    pid = 0
-    pid = dev_start(built, run) if dev_rebuild(cli)
-    say "    watching  app/ config/ db/ lib/ public/ (Ctrl-C to stop)"
-    while true
-      sleep 0.25
-      dev_stop_if_asked(pid)
-      dev_frontend_supervise
-      if pid > 0
-        done = Process.wait(pid, Process::WNOHANG)
-        unless done.nil?
-          say "      server  stopped; it starts again after the next change"
-          pid = 0
-        end
-      end
-      now = dev_stamp
-      next if now == stamp
-      sleep 0.1 # an editor saving several files at once: one rebuild
-      stamp = dev_stamp
-      t0 = Time.now
-      say "      change  detected, rebuilding"
-      unless dev_rebuild(cli)
-        say "      failed  still serving the previous version; fix the error above and save"
-        next
-      end
-      if pid > 0
-        File.rename(built, run)
-        Process.kill("HUP", pid)
-        say "    reloaded  in #{(Time.now - t0).round(1)}s"
-      else
-        pid = dev_start(built, run)
-      end
-    end
+    dev_server_interpreted(cli, dev_runner) # Fluxpinel: only `rusp build` compiles
   end
 
   # Development on Spinel's interpreter (Fluxpinel): `rusp build --sources`
@@ -6114,11 +6079,7 @@ module RuspCLI
   # sees the change. Code that does not boot leaves the previous version
   # serving. `rusp build` still compiles the release binary.
   def self.dev_server_interpreted(cli, interp)
-    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
-    sq = sqlite_dir
-    ENV["DYLD_LIBRARY_PATH"] = sq
-    ENV["LD_LIBRARY_PATH"] = sq
-    ENV["RUSP_INTERPRETER"] = interp
+    interpreter_env(interp)
     main = File.join(Dir.pwd, "build/main.rb")
     stamp = dev_stamp
     pid = 0
@@ -6158,12 +6119,7 @@ module RuspCLI
   def self.run_console(args)
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
     check_spinel_lock
-    interp = dev_interpreter
-    if interp.empty?
-      die("rusp console runs the app on Spinel's interpreter, Fluxpinel, which is not built.\n" \
-          "  Build it once: (cd #{File.dirname(spinel_bin)} && make fluxpinel)  -- or set RUSP_INTERPRETER.\n" \
-          "  For one-off code without it: rusp runner 'puts Note.count'")
-    end
+    interp = dev_runner
     sandbox = false
     env = ""
     i = 0
@@ -6180,11 +6136,7 @@ module RuspCLI
       i += 1
     end
     ENV["RUSP_ENV"] = env.empty? ? (ENV["RUSP_ENV"] || "development") : env
-    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
-    sq = sqlite_dir
-    ENV["DYLD_LIBRARY_PATH"] = sq
-    ENV["LD_LIBRARY_PATH"] = sq
-    ENV["RUSP_INTERPRETER"] = interp
+    interpreter_env(interp)
     main = build("app", true, false)
     m = +"# Generated by `rusp console`. Do not edit.\n"
     File.read(main).each_line do |line|
@@ -6197,7 +6149,7 @@ module RuspCLI
     path = File.join(Dir.pwd, "build/console.rb")
     File.write(path, m)
     ENV["RUSP_CONSOLE_ARGV"] = ([RUSP_CLI, "console"] + args).join("\u0001")
-    exec(interp, "-r", path, "--irb")
+    exec(interp, "-r", path, "--irb", "--noverbose") # (no "Switch to inspect mode." when stdin is not a terminal)
   end
 
   # ---- rusp lsp: the language server (the rusp_lsp development gem) ---------------
@@ -6329,24 +6281,69 @@ module RuspCLI
     s
   end
 
-  #: (String) -> bool
-  def self.dev_rebuild(cli)
-    system(cli, "build", "--dev") ? true : false
+  # Runs the app with `args` on Fluxpinel (the db: tasks, routes, config...).
+  def self.run_app(args)
+    dev_exec(dev_program("app"), args)
   end
 
-  # The app runs from its own copy of the binary (moved into place, never
-  # overwritten: macOS kills a binary rewritten in place), so a rebuild
-  # never touches the running file.
-  #: (String, String) -> Integer
-  def self.dev_start(built, run)
-    File.rename(built, run)
-    Process.spawn(run, "server")
+  # ---- development commands: the app on Fluxpinel, nothing compiled --------------
+
+  # Only `rusp build` compiles the app. The server, the console, the db:
+  # tasks, runner, routes, config, test and the other development commands
+  # run the app's Ruby on Fluxpinel, Spinel's interpreter, as written by
+  # `rusp build --sources` (about a second): they start in seconds.
+  $rusp_cli_verbose = false
+  $rusp_cli_interpreted = false
+
+  # Fluxpinel, which the development commands run the app on; without it
+  # they stop with how to install it.
+  #: () -> String
+  def self.dev_runner
+    interp = dev_interpreter
+    return interp unless interp.empty?
+    die("this command runs the app on Spinel's interpreter, Fluxpinel, which is not installed.\n" \
+        "  `rusp check --fix` installs it with Spinel (or: cd #{File.dirname(spinel_bin)} && make fluxpinel; or set RUSP_INTERPRETER).\n" \
+        "  Only `rusp build` compiles the app.")
+    ""
   end
 
-  def self.run_app(args, env = {}, dev = false)
-    bin = build("app", dev)
-    env.each { |k, v| ENV[k] = v }
-    exec([bin, bin], *args)
+  # The interpreter's environment: Rusp's SQLite as a shared library (its
+  # FFI opens it by name) and RUSP_INTERPRETER (the server re-runs itself
+  # with it on a reload).
+  #: (String) -> void
+  def self.interpreter_env(interp)
+    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
+    sq = sqlite_dir
+    ENV["DYLD_LIBRARY_PATH"] = sq
+    ENV["LD_LIBRARY_PATH"] = sq
+    ENV["RUSP_INTERPRETER"] = interp
+  end
+
+  # The command line that runs the app in development: [fluxpinel, script]
+  # (mode "app": build/main.rb; "runner": build/runner_main.rb; "test":
+  # build/test_main.rb).
+  #: (String) -> Array[String]
+  def self.dev_program(mode)
+    interp = dev_runner
+    interpreter_env(interp)
+    script = build(mode, mode == "app", false)
+    [interp, File.join(Dir.pwd, script)]
+  end
+
+  #: (Array[String], Array[String]) -> void
+  def self.dev_exec(prog, args)
+    exec([prog[0], prog[0]], *(prog[1..].to_a + args))
+  end
+
+  # argv without --verbose, which the rusp command itself reads (Spinel's
+  # warnings about Rusp's own code: spinel_line_shown?), noted in
+  # $rusp_cli_verbose. It stays for the commands whose own option it is.
+  #: (Array[String]) -> Array[String]
+  def self.take_cli_flags(argv)
+    cmd = argv[0].to_s
+    $rusp_cli_verbose = argv.include?("--verbose")
+    keep_verbose = ["test", "t", "gems:check", "runner", "r", "lsp"].include?(cmd)
+    argv.reject { |a| a == "--verbose" && !keep_verbose }
   end
 
   def self.usage
@@ -6362,8 +6359,8 @@ module RuspCLI
         rusp build                                 compile to bin/<app> (release, whole program)
         rusp build APP.rb [-o OUT]                 compile a single-file app (default build/APP)
         rusp build --report                        build, then the size Rusp, the app and each gem add
-        rusp server [-p PORT] [-b HOST] [-e ENV] [-d]  build incrementally and run (development)
-        rusp test [FILE[:LINE]] [-n NAME]          compile and run the app's tests
+        rusp server [-p PORT] [-b HOST] [-e ENV] [-d]  run on Fluxpinel, reload on save (development)
+        rusp test [FILE[:LINE]] [-n NAME]          run the app's tests (on Fluxpinel)
         rusp routes [-g PATTERN] [-c CTRL] [-E] [-u]  list routes (unused_routes: actions that are missing)
         rusp config [ENV]                          settings of config/environments/ENV.rb, and their sources
         rusp export DIR [--base /PATH]             write the app out as a static site (GitHub Pages)
@@ -6397,6 +6394,7 @@ module RuspCLI
   def self.main(argv)
     die("this rusp command runs through the rusp launcher (it sets RUSP_HOME); run `rusp`") if RUSP_HOME.empty?
     $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
+    argv = take_cli_flags(argv.map(&:to_s)) # --verbose
     cmd = argv[0].to_s
     if argv.include?("--help") || argv.include?("-h")
       help(cmd)
@@ -6469,7 +6467,7 @@ module RuspCLI
       routes_command(argv[1..].to_a.map(&:to_s)) # -g, -c, -E, -u (cli/commands.rb)
     when "config"
       ENV["RUSP_ENV"] = argv[1].to_s unless argv[1].to_s.empty?
-      run_app(["config"], {}, true)
+      run_app(["config"])
     when "export"
       dir = argv[1].to_s
       die("usage: rusp export DIR [--base /PATH] (rusp export --help)") if dir.empty? || dir.start_with?("-")
@@ -6479,7 +6477,7 @@ module RuspCLI
       exec([bin, bin], *args)
     when "db:migrate", "db:rollback", "db:seed", "db:reset", "db:status", "db:version", "db:prepare", "db:setup", "db:create", "db:drop",
          "db:schema:load", "db:schema:dump", "db:structure:dump", "db:migrate:status", "db:migrate:redo", "db:migrate:up", "db:migrate:down"
-      run_app(argv, {}, true)
+      run_app(argv)
     when "dbconsole", "db"
       compat_dbconsole(dbconsole_options(argv[1..].to_a.map(&:to_s))) # the database's own shell (cli/compat.rb)
     when "runner", "r"
@@ -6487,11 +6485,11 @@ module RuspCLI
     when "down", "up"
       maintenance(argv)
     when "supervisor"
-      run_app(["supervisor"], {}, true)
+      run_app(["supervisor"])
     when "openapi"
-      run_app(["openapi"], {}, true)
+      run_app(["openapi"])
     when "features", "features:enable", "features:disable", "features:percentage", "features:forget"
-      run_app(argv, {}, true)
+      run_app(argv)
     when "console", "c"
       run_console(argv[1..].to_a)
     when "lsp"

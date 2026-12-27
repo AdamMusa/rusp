@@ -167,14 +167,14 @@ Read by `rusp build`, not by the app:
 |---|---|
 | `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel`, and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
 | `RUSP_SPINEL_UNLOCKED` | `1`: build with a Spinel that is not the one `rusp.lock` pins (a warning; the lock is unchanged) |
-| `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp server`, `rusp test`, `rusp runner` |
+| `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp build --dev` |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
-| `RUSP_INTERPRETER` | the Fluxpinel interpreter for `rusp console` and `rusp server` |
+| `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 
