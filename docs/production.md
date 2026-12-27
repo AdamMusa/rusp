@@ -225,9 +225,16 @@ Reading them:
   round.
 * **JSON request logs** cost about 6k instructions a request, with lines
   written ten times a second.
-* **Metrics** are the most expensive feature: about 34k instructions a
-  request (telemetry's per-request hooks plus rendering the scrape), and
-  a longer tail. Locating this in the C telemetry path is the next item.
+* **Metrics** were the most expensive feature. A controlled measurement
+  (one worker, three rounds, instructions counted per process) put them
+  at about 15k instructions a request; the 34k of the table above was
+  noise. Nearly all of it was telemetry fingerprinting each SQL
+  statement of every request, sampled or not: a normalization pass and a
+  hash of its text, a byte at a time. A per-process cache of statements
+  by an 8-byte-a-step hash of their text now skips the fingerprinting.
+  Metrics cost about 6k instructions a request (448k against 442k), 1.3%
+  of a request. What is left is span bookkeeping: every request is
+  traced, so slow and failed ones can always be kept.
 * **Against the rivals.** With every production feature on, Rusp serves
   more requests than Go (+27%) and Rust (+63%) and uses less CPU per
   request (118 µs against 159 and 187). Hand-written C still leads:
@@ -235,6 +242,12 @@ Reading them:
   against Rust's 26 and Go's 41). Its p50 is the lowest of all.
   Phoenix's logger dropped lines under this load (6,520 of 23,904), its
   default overload protection.
+
+For the quiet-window run, Rusp uses the database settings found to fix
+its tail on a database on the same machine: no parking
+(`RUSP_DB_PARK=0`) and one worker per core (`RUSP_DB_WORKERS_PER_CORE=1`).
+That is the p99 work's change of defaults. The table will then also show
+p99.9.
 
 `bench/prod_results_preliminary.md` and
 `bench/prod_results_preliminary_rusp.md` in the benchmark checkout hold
