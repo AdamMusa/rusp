@@ -25,6 +25,22 @@ module RuspCLI
     one + "." + two
   end
 
+  # A block that configures another library (`Payments.configure do |config|`,
+  # not the app's own): the index of its closing `end`, or -1 when lines[i]
+  # opens no such block.
+  #: (Array[String], Integer) -> Integer
+  def self.config_foreign_block_end(lines, i)
+    m = lines[i].to_s.match(/\A(\s*)([A-Z][\w:]*)(?:\.[a-z_]+)*\.(?:configure|setup|config)\s+do\s*\|\w+\|\s*\z/)
+    return -1 if m.nil? || m[2].to_s == "Rails" || m[2].to_s == "Rusp" || m[2].to_s.start_with?("Rusp::")
+    ind = m[1].to_s
+    j = i + 1
+    while j < lines.size
+      return j if lines[j].to_s.rstrip == ind + "end"
+      j += 1
+    end
+    -1
+  end
+
   # Brackets, do/end and if/unless/case/begin/def... blocks opened minus
   # closed on a line (strings skipped).
   #: (String) -> Integer
@@ -92,6 +108,13 @@ module RuspCLI
       if line.match?(/\A\s*Rails\.application\.configure\s+do\s*\z/)
         out << line.sub("Rails.application.configure do", "Rusp.configure do |config|")
         i += 1
+        next
+      end
+      j = config_foreign_block_end(lines, i)
+      if j >= 0
+        # another library's configure block (`Lib.configure do |config|`): its settings are its own
+        (i..j).each { |k| out << lines[k].to_s }
+        i = j + 1
         next
       end
       key = config_setting(line)

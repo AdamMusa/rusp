@@ -632,8 +632,13 @@ module RuspCLI
       $rusp_cli_forced_set = true
       if File.exist?("Gemfile")
         gems_parse_gemfile(File.read("Gemfile"), Dir.pwd).each do |d|
-          next unless d.name.start_with?("rusp_") && (d.groups.include?("default") || d.groups.include?("production"))
-          $rusp_cli_forced_int << d.name.delete_prefix("rusp_")
+          next unless d.groups.include?("default") || d.groups.include?("production")
+          if d.name.start_with?("rusp_")
+            $rusp_cli_forced_int << d.name.delete_prefix("rusp_")
+          else
+            pv = integration_providing(d.name)
+            $rusp_cli_forced_int << pv.name unless pv.nil?
+          end
         end
       end
     end
@@ -721,6 +726,19 @@ module RuspCLI
         end
         found << g
         next
+      end
+      if path.empty? && !name.start_with?("rusp_")
+        pv = integration_providing(name)
+        unless pv.nil?
+          # Rusp's implementation of the gem's API (integration.rusp `provides`):
+          # nothing of the gem is resolved, scanned or compiled
+          g.origin = "provided"
+          g.integration = pv.name
+          g.dir = pv.dir
+          g.bundled = true
+          found << g
+          next
+        end
       end
       if path.empty? && name.start_with?("rusp_")
         it = gems_integration_named(name.delete_prefix("rusp_"), root)
@@ -910,6 +928,22 @@ module RuspCLI
     false
   end
 
+  # Of include, prepend and extend: the ones a gem defines as methods of
+  # its own (`def prepend(path)`), whose calls are not Module's.
+  $rusp_cli_own_words = [["", ""]].first(0) # [gem dir, words joined by ","]
+  #: (RuspCLI::GemFound) -> Array[String]
+  def self.gems_own_module_words(g)
+    hit = $rusp_cli_own_words.find { |x| x[0] == g.dir }
+    return hit[1].to_s.split(",") unless hit.nil?
+    words = [""].first(0)
+    Dir.glob(File.join(g.dir, "**/*.rb")).each do |f|
+      src = File.read(f)
+      %w[include prepend extend].each { |w| words << w if !words.include?(w) && src.match?(/^\s*def\s+#{w}\b/) }
+    end
+    $rusp_cli_own_words << [g.dir, words.join(",")]
+    words
+  end
+
   #: (String, String) -> Array[Array[String]]
   def self.gems_line_findings(raw, loop_var)
     out = [["", ""]].first(0)
@@ -949,7 +983,7 @@ module RuspCLI
     if code.match?(/Class\.new\(\s*[a-z_@]/)
       out << ["refused", "Class.new with a superclass only the run time knows"]
     end
-    if code.match?(/(\A|[\s;(])(include|prepend|extend)\s*\(?\s*(Module\.new\b|[a-z_@])/) && !code.match?(/(include|prepend|extend)\s*\(?\s*self\b/)
+    if code.match?(/(\A|[\s;(])(include|prepend|extend)\b\s*\(?\s*(Module\.new\b|[a-z_@])/) && !code.match?(/(include|prepend|extend)\s*\(?\s*self\b/)
       out << ["refused", "include/prepend/extend of a module named by an expression, not a constant"]
     end
     if code.match?(/[a-z_@]\w*\.(include|prepend)[\s(]+[A-Z]/) || code.match?(/[a-z_@]\w*\.send\(\s*:(include|prepend)\b/)
@@ -1040,6 +1074,8 @@ module RuspCLI
       loop_line = 0
       owner.paths << f
       n = 0
+      # a gem that defines its own include/prepend/extend method calls that one
+      own = gems_own_module_words(owner)
       File.read(f).each_line do |line|
         n += 1
         if in_doc
@@ -1073,6 +1109,7 @@ module RuspCLI
         end
         loop_var = "" if n - loop_line > 3
         gems_line_findings(code, loop_var).each do |fd|
+          next if fd[1].start_with?("include/prepend/extend of a module named") && own.any? { |w| code.match?(/(\A|[\s;(])#{w}\b/) }
           entry = "#{rel}:#{n}  #{fd[1]}"
           if fd[0] == "refused"
             owner.refused << entry
@@ -1105,7 +1142,7 @@ module RuspCLI
   # own default-group gems (Bundler.require), "" when it has no entry file.
   #: (RuspCLI::GemFound) -> String
   def self.gems_autorequire(g)
-    return "" if g.autoreq == "-" || g.wanted_by != "Gemfile" || g.origin == "integration"
+    return "" if g.autoreq == "-" || g.wanted_by != "Gemfile" || g.origin == "integration" || g.origin == "provided"
     return g.autoreq unless g.autoreq.empty?
     return "" if g.bundled # Spinel's own library: the app requires it where it uses it
     e = gems_entry_file(g)
@@ -1144,6 +1181,10 @@ module RuspCLI
       grp = g.groups == "default" ? "" : " [#{g.groups}]"
       via = g.wanted_by == "Gemfile" ? "" : " (for #{g.wanted_by})"
       alt = GEM_ALTERNATIVES[g.name].to_s
+      if g.origin == "provided"
+        say "  ok       #{g.name}#{grp}: provided by Rusp (#{g.dir.delete_prefix(RUSP_HOME + "/")}, loaded by its integration.rusp); nothing of the gem itself is compiled"
+        next
+      end
       if g.origin == "integration"
         say "  ok       #{g.name} #{g.version}#{grp}: the integration `#{g.integration}` (#{gems_where(g)}), loaded by its integration.rusp, as `rusp integrations` lists it"
         next
@@ -1582,7 +1623,7 @@ module RuspCLI
     names = [""].first(0)
     found.each do |g|
       next if g.dir.empty? && !g.bundled
-      names << (g.bundled && g.integration.empty? ? g.name : "#{g.name} #{g.version}")
+      names << (g.bundled && g.integration.empty? ? g.name : "#{g.name} #{g.version}".strip)
       next if g.bundled
       $rusp_cli_gem_found << g
       unless g.checks.empty?

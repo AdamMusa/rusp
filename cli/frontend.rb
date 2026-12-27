@@ -14,6 +14,13 @@
 #
 # Rusp never installs packages: without node_modules it stops and prints
 # the install command.
+#
+# An app laid out for vite-plugin-ruby (config/vite.json beside a root
+# package.json) keeps that layout: its sourceCodeDir is the frontend's
+# source root (the entries' manifest keys are relative to it), its
+# development `port` is the dev server's (RUSP_VITE_PORT overrides), and
+# Rusp's own base (/vite/), output directory and manifest win over the
+# plugin's publicOutputDir.
 module RuspCLI
   FRONTEND_DIRS = ["frontend", "app/frontend", "."]
   VITE_CONFIGS = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "vite.config.cjs", "vite.config.cts"]
@@ -32,6 +39,48 @@ module RuspCLI
       return d if File.read(pj).match?(/"build"\s*:/)
     end
     ""
+  end
+
+  # A setting of config/vite.json for env (its "all" section, then the
+  # environment's), "" when unset or when the app has no such file.
+  #: (String, String) -> String
+  def self.frontend_vite_json(key, env)
+    path = "config/vite.json"
+    return "" unless File.file?(path)
+    data = begin
+      YAML.load(File.read(path))
+    rescue StandardError
+      nil
+    end
+    return "" unless data.is_a?(Hash)
+    v = ""
+    ["all", env].each do |sec|
+      h = data[sec]
+      next unless h.is_a?(Hash)
+      x = h[key]
+      v = x.to_s unless x.nil? || x.is_a?(Hash) || x.is_a?(Array)
+    end
+    v
+  end
+
+  # Where the frontend's sources are, as Vite's root sees them: the
+  # frontend directory, or config/vite.json's sourceCodeDir under it.
+  #: (String) -> String
+  def self.frontend_source_root(dir)
+    scd = frontend_vite_json("sourceCodeDir", "development")
+    return dir if scd.empty?
+    root = dir == "." ? scd : File.join(dir, scd)
+    Dir.exist?(root) ? root : dir
+  end
+
+  # The dev server's port: RUSP_VITE_PORT, else config/vite.json's
+  # development port, else 5173.
+  #: () -> String
+  def self.frontend_dev_port
+    port = ENV["RUSP_VITE_PORT"].to_s
+    port = frontend_vite_json("port", "development") if port.empty?
+    port = "5173" unless port.match?(/\A\d+\z/)
+    port
   end
 
   #: (String) -> String
@@ -108,13 +157,23 @@ module RuspCLI
       const loaded = e.RUSP_VITE_USER_CONFIG ? await loadConfigFromFile(env, e.RUSP_VITE_USER_CONFIG, e.RUSP_VITE_ROOT) : null
       const user = loaded ? loaded.config : {}
       const base = user.base && user.base !== "/" && user.base !== "./" ? user.base : "/vite/"
-      const rusp = { root: user.root || e.RUSP_VITE_ROOT, base, plugins: [ruspManifest(base)] }
-      if (env.command === "build") {
-        rusp.build = { manifest: true, outDir: e.RUSP_VITE_OUT_DIR, emptyOutDir: true }
-      } else {
-        rusp.server = { port: Number(e.RUSP_VITE_PORT || 5173), strictPort: true, origin: e.RUSP_VITE_ORIGIN, cors: true }
-      }
+      const rusp = { root: user.root || e.RUSP_VITE_ROOT, base, plugins: [ruspSettings(env, base), ruspManifest(base)] }
       return mergeConfig(user, rusp)
+    }
+
+    // Rusp's base, output directory, manifest and dev server, applied after
+    // every other plugin's config hook (one may set its own, as
+    // vite-plugin-ruby does from config/vite.json).
+    function ruspSettings(env, base) {
+      return {
+        name: "rusp-settings",
+        enforce: "post",
+        config() {
+          const port = Number(e.RUSP_VITE_PORT || 5173)
+          if (env.command === "build") return { base, build: { manifest: true, outDir: e.RUSP_VITE_OUT_DIR, emptyOutDir: true } }
+          return { base, server: { port, strictPort: true, origin: e.RUSP_VITE_ORIGIN, cors: true, hmr: { clientPort: port }, ws: { clientPort: port } } }
+        },
+      }
     }
 
     function ruspManifest(base) {
@@ -152,6 +211,12 @@ module RuspCLI
   #: (String) -> String
   def self.frontend_stamp(dir)
     s = +""
+    src = frontend_source_root(dir)
+    if src != dir
+      Dir.glob(File.join(src, "**/*")).sort.each do |f|
+        s << f << " " << File.mtime(f).to_f.to_s << "\n" unless File.directory?(f)
+      end
+    end
     Dir.children(dir).sort.each do |c|
       next if c == "node_modules" || c == "dist" || c == "build" || c.start_with?(".")
       path = File.join(dir, c)
@@ -179,6 +244,7 @@ module RuspCLI
   def self.frontend_sources(dir)
     out = [""]
     out.pop
+    dir = frontend_source_root(dir)
     Dir.children(dir).sort.each do |c|
       next if c == "node_modules" || c == "dist" || c == "build" || c.start_with?(".")
       path = File.join(dir, c)
@@ -193,7 +259,7 @@ module RuspCLI
   end
 
   # The names a template may use for the manifest key `key`
-  # ("src/inertia.jsx": itself, "src/inertia", "inertia.jsx", "inertia").
+  # ("src/main.jsx": itself, "src/main", "main.jsx", "main").
   #: (String) -> Array[String]
   def self.frontend_aliases(key)
     out = [key]
@@ -231,7 +297,7 @@ module RuspCLI
       # its script tags pointing at the dev server too.
       base = "/vite/"
       code << "Rusp.vite_base(#{base.dump})\n"
-      code << "Rusp.inertia_build_version(\"dev\") if $rusp_inertia\n"
+      code << "Rusp.build_asset_version(\"dev\")\n"
       frontend_sources(dir).each do |k|
         frontend_aliases(k).each { |a| code << "Rusp.vite_alias(#{a.dump}, #{k.dump})\n" }
       end
@@ -309,7 +375,7 @@ module RuspCLI
       end
       version = Rusp::Digest::SHA256.hexdigest(File.read(tsv))[0, 16]
       code << "Rusp.vite_base(#{base.dump})\n" << body
-      code << "Rusp.inertia_build_version(#{version.dump}) if $rusp_inertia\n"
+      code << "Rusp.build_asset_version(#{version.dump})\n"
     end
     File.write("build/vite.rb", code)
     gzdir = "build/frontend/gz"
@@ -355,37 +421,12 @@ module RuspCLI
     h.gsub(/(<link\b[^>]*\bhref=")\/(?!\/)/) { |m| m.delete_suffix("/") + origin + "/" }
   end
 
-  # Does the app use Inertia (render inertia:, inertia_share, render_inertia)?
-  #: () -> bool
-  def self.inertia_used?
-    (Dir.glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).each do |f|
-      return true if File.read(f).match?(/\brender[\s(]+inertia:|\brender_inertia\b|\binertia_share\b/)
-    end
-    false
-  end
-
   # Does the app need rusp/view/vite (a Vite frontend, or a vite_ helper)?
   #: () -> bool
   def self.vite_used?
     return true if !frontend_dir.empty? && !frontend_vite_config(frontend_dir).empty?
     Dir.glob("app/**/*.erb").each { |f| return true if File.read(f).include?("vite_") }
     false
-  end
-
-  # `render inertia: "X", props: {...}` -> `render_inertia inertia: "X", props: {...}`
-  # (render's keywords stay as they are); `inertia_share do` (a block of
-  # shared props in a controller class) -> `def rusp_inertia_shared`, its
-  # `end` closing the method. Line for line, so file:line stays right.
-  #: (String) -> String
-  def self.gen_inertia(src)
-    return src unless src.include?("inertia")
-    out = +""
-    src.each_line do |line|
-      l = line.gsub(/\brender(\s*\(\s*|\s+)inertia:/) { |m| "render_inertia" + m[6..].to_s }
-      l = l.sub(/\A(\s*)inertia_share\s+do\s*(#.*)?\n?\z/) { |m| m[/\A\s*/].to_s + "def rusp_inertia_shared\n" }
-      out << l
-    end
-    out
   end
 
   # ---- rusp server: the frontend's dev server -------------------------------------
@@ -408,8 +449,7 @@ module RuspCLI
       return 0 unless File.read(File.join(dir, "package.json")).match?(/"dev"\s*:/)
       return Process.spawn(pm, "run", "dev", chdir: root, pgroup: true)
     end
-    port = ENV["RUSP_VITE_PORT"].to_s
-    port = "5173" if port.empty?
+    port = frontend_dev_port
     origin = ENV["RUSP_VITE_DEV_SERVER"].to_s
     env = { "RUSP_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "RUSP_VITE_ROOT" => root,
             "RUSP_VITE_PORT" => port, "RUSP_VITE_ORIGIN" => origin }
@@ -424,8 +464,7 @@ module RuspCLI
     dir = frontend_dir
     return if dir.empty? || frontend_vite_config(dir).empty? || ENV["RUSP_VITE"] == "0"
     return unless Dir.exist?(File.join(dir, "node_modules"))
-    port = ENV["RUSP_VITE_PORT"].to_s
-    port = "5173" if port.empty?
+    port = frontend_dev_port
     ENV["RUSP_VITE_DEV_SERVER"] = "http://localhost:#{port}" if ENV["RUSP_VITE_DEV_SERVER"].to_s.empty?
   end
 

@@ -709,6 +709,11 @@ module Rusp
     # A URL on another host raises UnsafeRedirectError (an open redirect)
     # unless allow_other_host: true says it is meant.
     def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false)
+      rusp_redirect(url, status, notice, alert, allow_other_host)
+    end
+
+    # redirect_to's work, for a gem that redefines redirect_to with options of its own.
+    def rusp_redirect(url, status, notice, alert, allow_other_host)
       target = url.is_a?(Record) ? Rusp.path_for(url) : url.to_s
       if !allow_other_host && !Rusp.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
@@ -975,7 +980,7 @@ module Rusp
         end
       end
       expected = session["_csrf_token"].to_s
-      # X-XSRF-TOKEN: what Inertia's and axios' clients send from the XSRF-TOKEN cookie
+      # X-XSRF-TOKEN: what axios-based clients send from the XSRF-TOKEN cookie
       given = (params["authenticity_token"] || request["x-csrf-token"] || request["x-xsrf-token"]).to_s
       ok = !expected.empty? && Rusp.secure_compare(given, expected)
       raise InvalidAuthenticityToken, "Can't verify CSRF token authenticity." unless ok

@@ -2354,7 +2354,7 @@ module RuspCLI
   # on every call. Only the plain form: another keyword, a modifier, a
   # block or a comment on the line leaves it alone.
   def self.gen_render_json(src)
-    src = gen_inertia(src) # cli/frontend.rb: render inertia: -> render_inertia
+    src = gen_integration_rewrites(src) # the used integrations' `rewrite` lines (cli/integrations.rb)
     return src unless src.include?("render json:")
     changed = false
     out = +""
@@ -4061,7 +4061,6 @@ module RuspCLI
     unless compile
       # The interpreter gets no -D switches (spinel_compile): the features
       # this app uses are switched on here instead.
-      m << "RUSP_INERTIA = true\n" if inertia_used?
       m << "RUSP_SPA = true\n" if spa_used?("")
       m << "RUSP_ERROR_PAGES = true\n" unless Dir.glob("public/{400,404,422,500}.html").empty?
     end
@@ -4081,9 +4080,8 @@ module RuspCLI
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
-    # cli/frontend.rb: the Vite tag helpers, the Inertia protocol
+    # cli/frontend.rb: the Vite tag helpers
     m << "require_relative #{File.join(lib, "rusp/view/vite").dump}\n" if vite_used?
-    m << "require_relative #{File.join(lib, "rusp/controller/inertia").dump}\n" if inertia_used?
     if uses_db
       # the PostgreSQL / MySQL clients only when the Gemfile names their gem
       # (rusp_pg, rusp_mysql; config/database.yml must agree: cli/gems.rb)
@@ -5168,9 +5166,8 @@ module RuspCLI
     # Embedded files served as public/ always was (no gzip copies, per-file
     # Cache-Control or public_file_server headers): the extra paths fold away.
     argv << "-D" << "RUSP_ASSET_EXTRAS=false" unless asset_extras_used?
-    # Inertia pages, `spa "/x"` routes, public/<status>.html error pages
+    # `spa "/x"` routes, public/<status>.html error pages
     # (cli/environments.rb): compiled in only for apps that have them.
-    argv << "-D" << "RUSP_INERTIA=true" if inertia_used?
     argv << "-D" << "RUSP_SPA=true" if spa_used?(src)
     argv << "-D" << "RUSP_ERROR_PAGES=true" if !Dir.glob("public/{400,404,422,500}.html").empty? || ENV["RUSP_ERROR_PAGES"] == "1"
 
