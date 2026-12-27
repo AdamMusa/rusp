@@ -2292,9 +2292,12 @@ module Rusp
           @hub_out << "".b
           @hub_off << 0
         end
-        ($rusp_hub_workers + 2).times { @hub_in << WS_NO_INPUT }
+        # one per producer slot: workers, the job runner, the master and
+        # every app child (Rusp.supervise), whose broadcasts went unread
+        CableNative.rusp_hub_nprod(base).times { @hub_in << WS_NO_INPUT }
       end
       CableNative.rusp_hub_reset(base, me)
+      CableNative.rusp_hub_resync(base, me, -1) # (what a predecessor in this slot left half written)
       @hub_filter_stale = true # a restarted loop may still have streams
       hub_filter_rebuild
       CableNative.rusp_hub_set_alive(base, me, 1)
@@ -2342,6 +2345,8 @@ module Rusp
       n = @hub_in.size
       while p < n
         if p != me
+          # its producer started afresh: the partial record held is void
+          @hub_in[p] = WS_NO_INPUT if CableNative.rusp_hub_restarted(base, me, p) == 1
           rounds = 0
           while rounds < max_rounds
             if Native::INTERPRETED
@@ -2372,7 +2377,10 @@ module Rusp
         end
       end
       if used < data.bytesize
-        @hub_in[p] = data.byteslice(used, data.bytesize - used).to_s
+        rest = data.bytesize
+        bad = Native::INTERPRETED ? Hub.head_rb(data, used, rest) : CableNative.rusp_hub_head(data, used, rest)
+        # (a malformed head can never complete: keeping it grew without bound)
+        @hub_in[p] = bad == -2 ? WS_NO_INPUT : data.byteslice(used, rest - used).to_s
       elsif !pre.empty?
         @hub_in[p] = WS_NO_INPUT
       end

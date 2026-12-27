@@ -787,6 +787,9 @@ module Rusp
   # every other worker's.
   def self.broadcast(stream, message)
     s = stream.to_s
+    # Streams starting with NUL are the framework's own hub records
+    # (presence): one named by request data must not reach Rusp.hub_control.
+    return nil if s.getbyte(0) == 0
     Telemetry.cable(7, s) if $rusp_telemetry # telemetry hook
     l = $rusp_loop
     # No subscriber on any worker (and no streaming action or other server
@@ -873,6 +876,7 @@ module Rusp
 
   $rusp_hub_base = 0    # the shared mapping (0: no hub: one process)
   $rusp_hub_slot = -1   # this process's producer slot
+  $rusp_hub_pid = 0     # the process that last resynced it (Hub.publish_blocking)
   $rusp_hub_workers = 0 # consumer slots (one per worker)
   $rusp_hub_rfds = [-1] # each worker's wake pipe (read end), by slot
   $rusp_hub_rfds.pop
@@ -941,6 +945,13 @@ module Rusp
       base = $rusp_hub_base
       return if base == 0
       me = $rusp_hub_slot
+      pid = Native.rusp_getpid
+      if $rusp_hub_pid != pid
+        # A new process in this slot (a restarted job runner or child):
+        # whatever its predecessor left half written is skipped.
+        $rusp_hub_pid = pid
+        CableNative.rusp_hub_resync(base, me, -1)
+      end
       mask = CableNative.rusp_hub_targets(base, me, Hub.bit(stream))
       return if mask == 0
       rec = record(stream, payload)
@@ -958,6 +969,9 @@ module Rusp
               sleep 0.001
             end
           end
+          # Given up halfway through the record: the receiver skips it
+          # rather than read the next record as the rest of this one.
+          CableNative.rusp_hub_resync(base, me, j) if off > 0 && off < len
         end
         j += 1
       end
@@ -1012,9 +1026,15 @@ module Rusp
          same pages. One single-producer/single-consumer byte ring per
          (producer slot, consumer slot); each consumer has a wake pipe and a
          "wake pending" flag, so a producer writes to the pipe only when the
-         consumer is not already due to look. Rings carry Hub records; a
-         producer publishes `head` only after whole records, so a producer
-         killed mid-write leaves nothing visible. */
+         consumer is not already due to look. Rings carry Hub records, which
+         have no sync marker: a record left half written (its producer died,
+         or gave up waiting for room) would run into the next one written
+         after it -- one stream's payload delivered to another stream's
+         subscribers. So a producer that starts afresh (a new process in the
+         slot, or one that abandons a record) bumps the ring's epoch with
+         `sync` at its head (rusp_hub_resync); the consumer reads nothing
+         past an epoch it has not seen, then skips to `sync` and drops its
+         partial record (rusp_hub_restarted). */
       typedef struct { uint64_t magic, nprod, ncons, ring; } rusp_hub_hdr;
       /* bloom: the streams the consumer has subscribers for (one bit per
          stream name hash, see rusp_hub_bit); a producer skips a consumer
@@ -1023,7 +1043,9 @@ module Rusp
          bit is set before the subscription is confirmed, and cleared (by
          a rebuild) only after the last subscriber of its streams left. */
       typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad0; uint64_t bloom[4]; uint32_t pad[4]; } rusp_hub_cons;
-      typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } rusp_hub_ring;
+      /* head, blocked, epoch, sync: the producer's cache line; tail, seen: the consumer's. */
+      typedef struct { uint64_t head; uint32_t blocked; uint32_t epoch; uint64_t sync; uint32_t pad1[10];
+                       uint64_t tail; uint32_t seen; uint32_t pad3; uint64_t pad2[6]; } rusp_hub_ring;
 
       static rusp_hub_hdr *rusp_hub_h(long base) { return (rusp_hub_hdr *)(intptr_t)base; }
       static rusp_hub_cons *rusp_hub_c(long base, long cons) {
@@ -1165,6 +1187,8 @@ module Rusp
         uint64_t size = h->ring;
         uint64_t tail = r->tail;
         uint64_t head = __atomic_load_n(&r->head, __ATOMIC_SEQ_CST);
+        /* (after head: a restarted producer's bytes come with its new epoch) */
+        if (__atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST) != r->seen) return 0;
         uint64_t n = head - tail;
         if (n == 0) return 0;
         if (n > (uint64_t)cap) n = (uint64_t)cap;
@@ -1180,12 +1204,48 @@ module Rusp
         return (long)n;
       }
 
+      /* Producer `prod` starts afresh towards consumer `cons` (every
+         consumer when cons < 0): what its ring holds up to the current head
+         may end in half a record that will never be finished. */
+      long rusp_hub_resync(long base, long prod, long cons) {
+        rusp_hub_hdr *h = rusp_hub_h(base);
+        long from = cons < 0 ? 0 : cons, to = cons < 0 ? (long)h->ncons : cons + 1;
+        for (long j = from; j < to; j++) {
+          rusp_hub_ring *r = rusp_hub_r(base, prod, j);
+          __atomic_store_n(&r->sync, r->head, __ATOMIC_SEQ_CST);
+          __atomic_fetch_add(&r->epoch, 1, __ATOMIC_SEQ_CST);
+          rusp_hub_wake(base, j);
+        }
+        return 0;
+      }
+
+      /* Did producer `prod` start afresh since consumer `cons` last looked?
+         Then the bytes before its `sync` are skipped (they may end in half a
+         record), and the consumer must drop the partial record it holds: 1. */
+      long rusp_hub_restarted(long base, long cons, long prod) {
+        rusp_hub_hdr *h = rusp_hub_h(base);
+        rusp_hub_ring *r = rusp_hub_r(base, prod, cons);
+        uint32_t e = __atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST);
+        if (e == r->seen) return 0;
+        uint64_t sync = __atomic_load_n(&r->sync, __ATOMIC_SEQ_CST);
+        if ((int64_t)(sync - r->tail) > 0) __atomic_store_n(&r->tail, sync, __ATOMIC_SEQ_CST);
+        r->seen = e;
+        if (__atomic_load_n(&r->blocked, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&r->blocked, 0, __ATOMIC_SEQ_CST) &&
+            prod < (long)h->ncons)
+          rusp_hub_wake(base, prod);
+        return 1;
+      }
+
+      /* Producer slots (workers, the job runner, the master, app children). */
+      long rusp_hub_nprod(long base) { return (long)rusp_hub_h(base)->nprod; }
+
       /* A (re)started consumer: whatever its predecessor left unread is stale. */
       long rusp_hub_reset(long base, long cons) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         for (long p = 0; p < (long)h->nprod; p++) {
           rusp_hub_ring *r = rusp_hub_r(base, p, cons);
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+          r->seen = __atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&rusp_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
         __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], 0, __ATOMIC_SEQ_CST);
@@ -1513,6 +1573,9 @@ module Rusp
     ffi_func :rusp_hub_put, [:long, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :rusp_hub_reset, [:long, :long], :long
+    ffi_func :rusp_hub_resync, [:long, :long, :long], :long
+    ffi_func :rusp_hub_restarted, [:long, :long, :long], :long
+    ffi_func :rusp_hub_nprod, [:long], :long
     ffi_func :rusp_hub_bit, [:str], :long
     ffi_func :rusp_hub_sub_add, [:long, :long, :long], :long
     ffi_func :rusp_hub_sub_begin, [], :long
