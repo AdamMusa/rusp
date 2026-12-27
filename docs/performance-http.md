@@ -1280,6 +1280,18 @@ as dead by its live bit alone (cleared by the supervisor when the
 process exits); a successor, at its start, hands the slots it finds held
 in its name to the others to shut down.
 
+### api_cable with sharing
+
+`test/api_cable_test.rb` (WebSockets across four workers, 6,000 upgrades
+at once, rate limits) failed 2-3 of its 20 tests at load 650-830 in Part
+8, with sharing on and off alike. On this tree, at load 128-143, it passes
+20 of 20 with sharing at its default, forced on and off. Its HTTP requests
+open a connection each and its WebSockets are never shared (an upgrade on
+a shared connection frees the connection's slot first), so sharing does not
+touch it; the failures at load 650+ (messages not arriving within the
+test's 3 s) were most likely the load. That load did not come back while
+these runs were made, so they were not repeated at it.
+
 ### Under heavier load, and against C
 
 Load average 395-679, sequential, the hand-written C servers included
