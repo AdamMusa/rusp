@@ -378,7 +378,9 @@ gets it through `importScripts`):
   a post, checks the optimistic row, the indicator and that the server has
   nothing yet, comes back online, and checks the post exists once, the page
   shows it, a second tab refreshed, and a write sent twice under one key is
-  created once. It needs Node 22 or later and a Chromium: `--chrome PATH`,
+  created once; then it edits a post offline while the server's copy
+  changes, and checks the replay's conflict keeps the server's version and
+  tells the user. It needs Node 22 or later and a Chromium: `--chrome PATH`,
   `$CHROME`, the headless shell of a Playwright install
   (`~/Library/Caches/ms-playwright`, `~/.cache/ms-playwright`) or Google
   Chrome. It uses no package and downloads nothing; without a browser it

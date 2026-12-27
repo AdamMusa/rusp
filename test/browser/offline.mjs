@@ -48,7 +48,15 @@ const proc = spawn(chrome, [
   "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
   "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] })
-const done = (code) => { try { proc.kill("SIGKILL") } catch (_) {} ; rmSync(profile, { recursive: true, force: true }); process.exit(code) }
+function done(code) {
+  const finish = () => {
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch (_) { /* a temp dir left behind */ }
+    process.exit(code)
+  }
+  if (proc.exitCode !== null) return finish()
+  proc.once("exit", finish)
+  try { proc.kill("SIGKILL") } catch (_) { finish() }
+}
 setTimeout(() => { console.error("FAIL timed out"); done(1) }, 90000).unref()
 
 const wsUrl = await new Promise((resolve, reject) => {
@@ -90,11 +98,18 @@ handlers.push(async (m) => {
   const { sessionId, targetInfo } = m.params
   if (targetInfo.type === "service_worker") {
     workers.add(sessionId)
+    await send("Runtime.enable", {}, sessionId).catch(() => {})
     await send("Network.enable", {}, sessionId).catch(() => {})
     await send("Network.emulateNetworkConditions", conditions(), sessionId).catch(() => {})
   }
   await send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {})
 })
+if (process.env.VERBOSE) {
+  handlers.push((m) => {
+    if (m.method === "Runtime.consoleAPICalled") console.log("     console." + m.params.type + ": " + m.params.args.map((a) => a.value ?? a.description).join(" "))
+    if (m.method === "Runtime.exceptionThrown") console.log("     exception: " + (m.params.exceptionDetails.exception || {}).description)
+  })
+}
 await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
 
 async function openPage(url) {
@@ -104,6 +119,7 @@ async function openPage(url) {
   await send("Runtime.enable", {}, sessionId)
   await send("Network.enable", {}, sessionId)
   const page = { sessionId, targetId }
+  step("navigate " + url)
   await navigate(page, url)
   return page
 }
@@ -147,10 +163,12 @@ async function serverCount(title) {
   return html.split(title).length - 1
 }
 const check = (ok, what) => { if (!ok) throw new Error("expected " + what); console.log("ok   " + what) }
+const step = (what) => console.log("--   " + what)
 
 try {
   // 1. online: the service worker installs and takes the page; the pages
   //    the test needs offline are visited once.
+  step("open " + BASE + "/posts with " + chrome)
   const tab = await openPage(BASE + "/posts")
   await waitFor(tab, "navigator.serviceWorker.ready.then(() => !!navigator.serviceWorker.controller)", "the service worker to control the page")
   check(workers.size > 0, "the service worker runs")
@@ -200,6 +218,37 @@ try {
     return { a: a.type, b: b.type, title: "Twice " + key }
   })()`)
   check((await serverCount(replayed.title)) === 1, "a write sent twice under one key is created once")
+
+  // 5. a conflict: the post changes on the server while an offline edit of
+  //    the old version waits; the replay gets a 409, the default handler
+  //    keeps the server's version and tells the user
+  const id = await evaluate(tab, `(async () => {
+    const html = await (await fetch("/posts")).text()
+    return html.match(/href="\\/posts\\/(\\d+)"/)[1]
+  })()`)
+  await navigate(tab, BASE + "/posts/" + id + "/edit")
+  const theirs = "Changed elsewhere " + Date.now()
+  await evaluate(tab, `(async () => {
+    const token = document.querySelector('meta[name="csrf-token"]').content
+    const body = new URLSearchParams({ authenticity_token: token, "post[title]": ${JSON.stringify(theirs)},
+                                       "post[lock_version]": document.querySelector('[name="post[lock_version]"]').value })
+    const r = await fetch("/posts/${id}", { method: "PATCH", redirect: "manual", body, headers: { "X-Rusp-Outbox": "off" } })
+    return r.type
+  })()`)
+  await setOffline(tab, true)
+  const queued = loaded(tab)
+  await evaluate(tab, `(() => {
+    document.querySelector('[name="post[title]"]').value = "Mine, made offline"
+    document.querySelector('form').requestSubmit()
+    return true
+  })()`)
+  await queued
+  await waitFor(tab, "RuspOffline.outbox.all().then((l) => l.length === 1)", "the offline edit in the outbox")
+  await setOffline(tab, false)
+  const note = await waitFor(tab, "(document.querySelector('#outbox [data-outbox-target=status]') || {}).textContent.match(/changed by someone else[^·]*/)", "the conflict message")
+  console.log("ok   the user is told: " + note[0].trim())
+  await waitFor(tab, "RuspOffline.outbox.all().then((l) => l.length === 0)", "the conflict to be settled")
+  check((await serverCount(theirs)) === 1 && (await serverCount("Mine, made offline")) === 0, "the server's version is kept")
   console.log("PASS")
   done(0)
 } catch (e) {

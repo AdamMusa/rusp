@@ -50,10 +50,6 @@ module Rusp
 
   module Offline
     REFRESH = "<turbo-stream action=\"refresh\"></turbo-stream>"
-    # The content type of the 409 answered to a request whose key is still
-    # running: the middleware tells its own answer from the app's by this
-    # String's identity, so it never ends the other request's claim.
-    CT_RUNNING = "application/json; charset=utf-8"
     PRECACHED = %w[.css .js .mjs .woff2 .woff .ttf .svg .ico .webmanifest]
     SUB_HEADERS = %w[content-type accept x-csrf-token x-requested-with authorization]
     INHERITED = %w[cookie authorization x-csrf-token user-agent x-forwarded-for x-forwarded-proto x-forwarded-host x-real-ip origin]
@@ -95,17 +91,21 @@ module Rusp
     def self.refusal(status, message, retry_after)
       r = Response.new
       r.status = status
-      r.content_type = status == 409 ? CT_RUNNING : "application/json; charset=utf-8"
+      r.content_type = "application/json; charset=utf-8"
       r.body = JSON.generate({ "error" => message, "status" => status })
       r.headers["Retry-After"] = retry_after unless retry_after.empty?
+      # the 409 for a key still running: its after hook must leave the
+      # other request's claim alone
+      r.headers["X-Rusp-Idempotency"] = "running" if status == 409
       r
     end
 
-    # The kept form of a response: "status\ncontent type\nName: value\n...\n\n".
+    # The kept form of a response: "status content type\nName: value\n...\n\n"
+    # (no line inside is empty, so the first blank line ends it).
     #: (Rusp::Response) -> String
     def self.head_of(response)
       s = +""
-      s << response.status.to_s << "\n" << response.content_type.to_s.delete("\n") << "\n"
+      s << response.status.to_s << " " << response.content_type.to_s.delete("\n") << "\n"
       response.headers.each do |k, v|
         next if k == "X-Request-Id" || k == "Date"
         s << k << ": " << v.delete("\n") << "\n"
@@ -124,12 +124,15 @@ module Rusp
       cut = rest.index("\n\n")
       return nil if cut.nil?
       lines = rest.byteslice(0, cut).to_s.split("\n")
-      return nil if lines.size < 2
+      return nil if lines.empty?
+      first = lines[0].to_s
+      sp = first.index(" ")
+      return nil if sp.nil?
       r = Response.new
-      r.status = lines[0].to_s.to_i
-      r.content_type = lines[1].to_s.dup.force_encoding(Encoding::UTF_8)
+      r.status = first[0, sp].to_s.to_i
+      r.content_type = first[(sp + 1)..].to_s.dup.force_encoding(Encoding::UTF_8)
       h = r.headers
-      i = 2
+      i = 1
       while i < lines.size
         line = lines[i].to_s.dup.force_encoding(Encoding::UTF_8)
         sep = line.index(": ")
@@ -167,7 +170,7 @@ module Rusp
         st.release(key) # run again later (a parked write), or nothing to keep
         return
       end
-      return if response.content_type.equal?(CT_RUNNING) # the other request's claim
+      return if response.headers["X-Rusp-Idempotency"].to_s == "running" # the other request's claim
       code = response.status
       if code >= 500 || code == 429
         st.release(key)

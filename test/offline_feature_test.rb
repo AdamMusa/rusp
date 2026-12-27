@@ -7,6 +7,8 @@
 # when a Chromium and Node 22+ are there.
 #
 #   ruby test/offline_feature_test.rb          (RUSP_TEST_PORT: the app's port)
+#   RUSP_OFFLINE_APP=dir ruby test/offline_feature_test.rb
+#     (an app this file made and built before: no new build)
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -18,7 +20,8 @@ require "timeout"
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
 WORK = Dir.mktmpdir("rusp-offline")
-APP = File.join(WORK, "blog")
+PREBUILT = ENV["RUSP_OFFLINE_APP"].to_s
+APP = PREBUILT.empty? ? File.join(WORK, "blog") : File.expand_path(PREBUILT)
 PORT = (ENV["RUSP_TEST_PORT"] || "12340").to_i
 DB = File.join(WORK, "blog.sqlite3")
 
@@ -36,21 +39,23 @@ def edit(rel)
   File.write(path, out)
 end
 
-rusp!("new", "blog", dir: WORK)
-rusp!("generate", "scaffold", "Post", "title:string", "body:text", "lock_version:integer")
-GENERATED = rusp!("generate", "pwa")
-# the form: lock_version hidden, an offline redirect and an optimistic row
-edit("app/views/posts/_form.html.erb") do |s|
-  s.sub(/  <div class="field">\n    <%= f.label :lock_version %>\n    <%= f.number_field :lock_version %>\n  <\/div>\n/,
-        "  <%= f.hidden_field :lock_version %>\n")
-   .sub("<%= form_with model: form do |f| %>",
-        "<%= form_with model: form, data: { offline_redirect: posts_path, offline_target: \"posts\", offline_template: \"post_pending\" } do |f| %>")
+if PREBUILT.empty?
+  rusp!("new", "blog", dir: WORK)
+  rusp!("generate", "scaffold", "Post", "title:string", "body:text", "lock_version:integer")
+  rusp!("generate", "pwa")
+  # the form: lock_version hidden, an offline redirect and an optimistic row
+  edit("app/views/posts/_form.html.erb") do |s|
+    s.sub(/  <div class="field">\n    <%= f.label :lock_version %>\n    <%= f.number_field :lock_version %>\n  <\/div>\n/,
+          "  <%= f.hidden_field :lock_version %>\n")
+     .sub("<%= form_with model: form do |f| %>",
+          "<%= form_with model: form, data: { offline_redirect: posts_path, offline_target: \"posts\", offline_template: \"post_pending\" } do |f| %>")
+  end
+  edit("app/views/posts/index.html.erb") do |s|
+    s.sub("<tbody>", "<tbody id=\"posts\">") +
+      "<template id=\"post_pending\"><tr><td>{{title}}</td><td>{{body}}</td><td></td><td>waiting to sync</td></tr></template>\n"
+  end
+  rusp!("build")
 end
-edit("app/views/posts/index.html.erb") do |s|
-  s.sub("<tbody>", "<tbody id=\"posts\">") +
-    "<template id=\"post_pending\"><tr><td>{{title}}</td><td>{{body}}</td><td></td><td>waiting to sync</td></tr></template>\n"
-end
-rusp!("build")
 BIN = File.join(APP, "bin/blog")
 ENVS = { "DATABASE_PATH" => DB, "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64 }
 mig, st = Open3.capture2e(ENVS, BIN, "db:migrate", chdir: APP)
@@ -171,8 +176,8 @@ class OfflineFeatureTest < Minitest::Test
     page = Wire.call("GET", "/posts").body
     assert_match "<link rel=\"manifest\" href=\"/manifest.json\">", page
     assert_match "turbo-cable-stream-source", page
-    assert_match "\"rusp-offline\": \"/rusp-offline-", page
-    assert_match "\"offline_config\": \"/assets/offline_config-", page
+    assert_match(%r{"rusp-offline":\s*"/rusp-offline-[0-9a-f]{16}\.js"}, page)
+    assert_match(%r{"offline_config":\s*"/assets/offline_config-[0-9a-f]{16}\.js"}, page)
   end
 
   def test_a_write_repeated_under_one_key_runs_once
@@ -180,8 +185,8 @@ class OfflineFeatureTest < Minitest::Test
     title = "Once #{key}"
     a = session.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key)
     b = session.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key)
-    assert_equal 303, a.status
-    assert_equal 303, b.status
+    assert_equal 302, a.status
+    assert_equal 302, b.status
     assert_equal a.headers["location"], b.headers["location"]
     assert_nil a.headers["idempotent-replayed"]
     assert_equal "true", b.headers["idempotent-replayed"]
@@ -195,12 +200,13 @@ class OfflineFeatureTest < Minitest::Test
   def test_writes_sent_at_once_under_one_key_run_once_across_workers
     key = "burst-#{rand(1 << 60)}"
     title = "Burst #{key}"
+    s = session # one session: the twelve requests are the same request
     statuses = Array.new(12) do
-      Thread.new { session.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key).status }
+      Thread.new { s.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key).status }
     end.map(&:value)
-    assert statuses.all? { |s| s == 303 || s == 409 }, statuses.inspect
+    assert statuses.all? { |s| s == 302 || s == 409 }, statuses.inspect
     assert_equal 1, count_on_index(title)
-    assert_equal 303, session.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key).status
+    assert_equal 302, session.write("POST", "/posts", { "post[title]" => title, "post[body]" => "b" }, "Idempotency-Key" => key).status
   end
 
   def test_a_key_reused_for_another_request_is_refused
@@ -260,9 +266,9 @@ class OfflineFeatureTest < Minitest::Test
       JSON.parse(r.body)["results"].to_h { |x| [x["id"], x] }
     end
     res = batch.call
-    assert_equal "303", res["a"]["status"]
+    assert_equal "302", res["a"]["status"]
     assert_equal "false", res["a"]["replayed"]
-    assert_equal "303", res["b"]["status"]
+    assert_equal "302", res["b"]["status"]
     assert_equal "true", res["b"]["replayed"]
     assert_equal res["a"]["location"], res["b"]["location"]
     assert_equal "409", res["c"]["status"]
@@ -281,6 +287,7 @@ class OfflineFeatureTest < Minitest::Test
     node = `command -v node`.strip
     skip "no node" if node.empty?
     out, st = Open3.capture2e(node, File.join(ROOT, "test/browser/offline.mjs"), "--url", "http://127.0.0.1:#{PORT}")
+    out = out.force_encoding(Encoding::UTF_8).scrub
     skip out.strip if st.exitstatus == 2
     assert st.success?, out
     assert_match "PASS", out

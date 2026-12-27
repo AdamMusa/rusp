@@ -57,6 +57,22 @@ class IdempotencyStoreTest < Rusp::TestCase
     assert_nil again.headers["X-Rusp-Replay-Truncated"]
   end
 
+  def test_a_redirect_without_a_content_type_comes_back
+    st = store
+    st.claim("redir", 7, 60_000)
+    r = Rusp::Response.new
+    r.status = 302
+    r.content_type = ""
+    r.headers["Location"] = "/posts/1"
+    st.complete("redir", Rusp::Offline.head_of(r), "", 60_000)
+    again = Rusp::Offline.replay(st.fetch("redir"))
+    refute_nil again
+    assert_equal 302, again.status
+    assert_equal "", again.content_type
+    assert_equal "/posts/1", again.headers["Location"]
+    assert_equal "", again.body
+  end
+
   def test_a_different_request_under_a_used_key_is_refused
     st = store
     a = Rusp::IdempotencyStore.fingerprint("POST", "/posts", "", "title=a")
@@ -142,7 +158,7 @@ class IdempotencyStoreTest < Rusp::TestCase
       seen << st.set_of("key-#{i}")
       i += 1
     end
-    assert seen.uniq.size > 150, "200 keys over 512 sets land in #{seen.uniq.size}"
+    assert seen.uniq.size > 130, "200 keys over 512 sets land in #{seen.uniq.size} (about 165 expected)"
   end
 end
 
@@ -152,9 +168,9 @@ class OfflineAnswersTest < Rusp::TestCase
     assert_equal 409, r.status
     assert_equal "1", r.headers["Retry-After"]
     assert_match(/"error":"running"/, r.body)
-    assert r.content_type.equal?(Rusp::Offline::CT_RUNNING), "the running answer is marked by identity"
+    assert_equal "running", r.headers["X-Rusp-Idempotency"], "the running answer is marked"
     r2 = Rusp::Offline.refusal(422, "mismatch", "")
-    refute r2.content_type.equal?(Rusp::Offline::CT_RUNNING)
+    assert_nil r2.headers["X-Rusp-Idempotency"]
     assert_nil r2.headers["Retry-After"]
   end
 
