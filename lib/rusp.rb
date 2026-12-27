@@ -396,7 +396,7 @@ module Rusp
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)
-      puts "#{n} migration(s) applied"
+      puts n == 0 ? Rusp.nothing_to_migrate : "#{n} migration(s) applied"
       return
     end
     # Pending migrations (and the job tables, search indexes) are set up

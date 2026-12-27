@@ -28,7 +28,7 @@ module Rusp
     def self.dispatch(argv)
       task = argv.find { |a| a.start_with?("db:") && a != "db:migrate" }
       if task.nil? && argv.include?("db:migrate") && Rusp.version_arg >= 0
-        Rusp.migrate!(Rusp.version_arg)
+        Rusp.dump_schema_after_migration(Rusp.migrate!(Rusp.version_arg) + 1)
         puts "migrated to #{Rusp.version_arg}"
         exit(0)
       end
@@ -55,11 +55,13 @@ module Rusp
         when "db:migrate:redo"
           rollback(step_arg(argv))
           n = Rusp.migrate!
+          Rusp.dump_schema_after_migration(n)
           puts "#{n} migration(s) applied"
         when "db:migrate:up", "db:migrate:down"
           v = Rusp.version_arg
           raise Rusp::Error, "#{task} needs VERSION=" if v < 0
           n = Rusp.migrate_one!(v, task == "db:migrate:up")
+          Rusp.dump_schema_after_migration(n)
           puts n == 0 ? "#{v} was already #{task == "db:migrate:up" ? "up" : "down"}" : "#{task == "db:migrate:up" ? "migrated" : "rolled back"} #{v} #{name_of(v)}"
         when "db:schema:load"
           v = Rusp.load_schema!
@@ -103,6 +105,7 @@ module Rusp
       done = Rusp.applied_versions.reverse.first(steps)
       steps = done.size
       n = Rusp.rollback!(steps)
+      Rusp.dump_schema_after_migration(n) # (db/schema.rb as Rails leaves it after a rollback)
       done.first(n).each { |v| puts "rolled back #{v} #{name_of(v)}" }
       puts "#{n} migration(s) rolled back"
     end
@@ -111,7 +114,7 @@ module Rusp
     # blocks; `rusp build` wraps the file in RuspSeeds.run, so neither
     # runs at boot.
     def self.seed
-      Rusp.migrate!
+      Rusp.dump_schema_after_migration(Rusp.migrate!)
       Record.ensure_search_indexes!
       file = RuspSeeds.run
       blocks = Rusp.seed!
@@ -139,6 +142,7 @@ module Rusp
       drop
       DB.create_database! if DB.kind > 0
       n = Rusp.migrate!
+      Rusp.dump_schema_after_migration(n)
       puts "#{n} migration(s) applied"
       seed
     end
