@@ -27,6 +27,178 @@ module RuspCLI
     one + "." + two
   end
 
+  # ---- code paths of config/application.rb ----------------------------------------
+
+  # The keys of the app's path settings that the build itself reads
+  # (rails_path_config); in a config file they do nothing at run time.
+  PATH_SETTING_KEYS = %w[paths autoload_paths eager_load_paths autoload_once_paths]
+
+  # A loop over a directory listing in a config file:
+  #   Dir[Rails.root.join("packs/*")].select { |path| File.directory?(path) }.sort.each do |pack|
+  # [indent, glob, variable, filters directories] or nil.
+  #: (String) -> Array[String]?
+  def self.config_dir_loop(line)
+    m = line.match(/\A(\s*)Dir(?:\[|\.glob\(\s*)\s*(?:(?:Rails\.)?root\.join\(\s*)?["']([^"'#]+)["']\s*\)?(?:\.to_s)?\s*[\])](\.select\s*\{[^{}]*\})?(?:\.sort)?\.each\s+do\s*\|(\w+)\|\s*\z/)
+    return nil if m.nil?
+    [m[1].to_s, m[2].to_s, m[4].to_s, m[3].to_s.include?("directory?") ? "1" : ""]
+  end
+
+  # A config file's text with each loop over a directory listing expanded
+  # with the directories (or files) the listing has now, its variable
+  # replaced by each path as a String literal.
+  #: (String) -> String
+  def self.config_expand_dir_loops(src)
+    lines = src.lines
+    out = +""
+    i = 0
+    while i < lines.size
+      l = lines[i].to_s
+      lp = config_dir_loop(l)
+      j = i + 1
+      j += 1 while lp && j < lines.size && lines[j].to_s.rstrip != lp[0].to_s + "end"
+      if lp.nil? || j >= lines.size
+        out << l
+        i += 1
+        next
+      end
+      var = lp[2].to_s
+      body = lines[(i + 1)...j].to_a
+      Dir.glob(lp[1].to_s).sort.each do |d|
+        next if lp[3] == "1" && !File.directory?(d)
+        body.each { |b| out << b.gsub(/(?<![\w"'@.])#{var}(?![\w"'])/, d.dump) }
+      end
+      i = j + 1
+    end
+    out
+  end
+
+  # A path expression of a config file as a path relative to the app, ""
+  # when it is not one the build can read: "x", "#{Rails.root}/x",
+  # Rails.root.join("a", "b") (or root.join, .to_s), File.join("a", "b").
+  #: (String) -> String
+  def self.config_path_expr(expr)
+    e = expr.strip.sub(/\.to_s\z/, "").sub(/\.to_path\z/, "")
+    if (m = e.match(/\A["']([^"']*)["']\z/))
+      v = m[1].to_s
+      ["\x23{Rails.root}", "\x23{config.root}", "\x23{root}"].each { |pre| v = v.delete_prefix(pre).delete_prefix("/") if v.start_with?(pre) }
+      return v.include?("\#{") ? "" : v.delete_suffix("/")
+    end
+    m = e.match(/\A(?:(?:Rails\.)?root\.join|File\.join)\((.*)\)\z/)
+    return "" if m.nil?
+    parts = [""].first(0)
+    gems_split_args(m[1].to_s).each do |a|
+      pm = a.strip.match(/\A["']([^"'#]*)["']\z/)
+      return "" if pm.nil?
+      parts << pm[1].to_s
+    end
+    return "" if parts.empty?
+    parts.join("/").gsub(%r{/+}, "/").delete_suffix("/")
+  end
+
+  # The values a path setting adds: `<< x`, `.push(x, y)`, `.unshift(x)`,
+  # `+= [x, y]`, `+= %w[a b]`, `.concat([x])`.
+  #: (String) -> Array[String]
+  def self.config_path_values(rest)
+    r = rest.strip
+    out = [""].first(0)
+    if (m = r.match(/\A<<\s*(.+)\z/))
+      out << config_path_expr(m[1].to_s)
+    elsif (m = r.match(/\A\.(?:push|unshift|append|prepend)\(\s*(.*)\)\z/))
+      gems_split_args(m[1].to_s).each { |a| out << config_path_expr(a) }
+    elsif (m = r.match(/\A(?:\+=|\.concat\()\s*\[(.*)\]\s*\)?\z/))
+      gems_split_args(m[1].to_s).each { |a| out << config_path_expr(a) }
+    elsif (m = r.match(/\A(?:\+=|\.concat\()\s*%[wW][\[(]([^\])]*)[\])]\s*\)?\z/))
+      m[1].to_s.split.each { |a| out << a.delete_suffix("/") }
+    end
+    out.reject { |x| x.empty? }
+  end
+
+  # What config/application.rb (and config/app.rb) say about the app's code
+  # folders, read at build time from the settings as written:
+  #   config.paths["app"] << File.join(pack, "app")           a folder laid out like app/
+  #   config.paths["app/models"] << "x/app/models"            (its app/ is the folder)
+  #   config.paths["db/migrate"] << "x/db/migrate"            more migrations
+  #   config.paths["config/routes.rb"] << "x/config/routes.rb" more routes
+  #   config.paths.add "app/services", eager_load: true       a folder of plain code
+  #   config.autoload_paths << Rails.root.join("extras")      (also eager_load_paths, +=, push)
+  # with loops over a directory listing expanded first. Answers [kind, path]
+  # pairs, kind "app", "code", "migrate" or "routes", for paths that exist.
+  # lib/ is left to the lib/ handling.
+  #: (String) -> Array[Array[String]]
+  def self.rails_path_config(root)
+    out = [["", ""]].first(0)
+    ["config/application.rb", "config/app.rb"].each do |cf|
+      path = File.join(root, cf)
+      next unless File.file?(path)
+      src = File.read(path)
+      here = Dir.pwd
+      Dir.chdir(root)
+      text = config_expand_dir_loops(src)
+      Dir.chdir(here)
+      text.each_line do |raw|
+        line = raw.strip
+        next if line.start_with?("#")
+        line = line.sub(/\s+#[^"'{}]*\z/, "")
+        if (m = line.match(/\A(?:Rails\.application\.)?config\.paths\[\s*["']([^"']+)["']\s*\](.*)\z/))
+          key = m[1].to_s
+          config_path_values(m[2].to_s).each { |v| rails_path_add(out, key, v, root) }
+        elsif (m = line.match(/\A(?:Rails\.application\.)?config\.paths\.add\s*\(?\s*["']([^"']+)["'](.*)\z/))
+          key = m[1].to_s
+          with = m[2].to_s[/\bwith:\s*([^,)]+(?:\([^)]*\))?)/, 1].to_s
+          v = with.empty? ? key : config_path_expr(with)
+          rails_path_add(out, key.start_with?("app/") || key == "app" || key == "db/migrate" || key.start_with?("config/routes") ? key : "code", v, root) unless v.empty?
+        elsif (m = line.match(/\A(?:Rails\.application\.)?config\.(?:autoload_paths|eager_load_paths|autoload_once_paths)\b(.*)\z/))
+          config_path_values(m[1].to_s).each { |v| rails_path_add(out, "code", v, root) }
+        end
+      end
+    end
+    out
+  end
+
+  #: (Array[Array[String]], String, String, String) -> void
+  def self.rails_path_add(out, key, v, root)
+    v = v.delete_prefix(File.expand_path(root) + "/").delete_prefix("./")
+    return if v.empty? || v.start_with?("/")
+    kind = ""
+    path = v
+    case key
+    when "app" then kind = "app"
+    when "db/migrate" then kind = "migrate"
+    when "config/routes.rb", "config/routes" then kind = "routes"
+    when "code" then kind = "code"
+    else
+      if key.start_with?("app/")
+        sub = key.delete_prefix("app/")
+        if v.end_with?("/app/" + sub) || v == "app/" + sub
+          kind = "app"
+          path = v.delete_suffix("/" + sub)
+        elsif sub != "views" && sub != "assets" && sub != "javascript"
+          kind = "code"
+        end
+      end
+    end
+    return if kind.empty? || path == "app" || path == "lib" || path.start_with?("app/") || path.start_with?("lib/")
+    full = File.join(root, path)
+    return unless kind == "routes" ? File.file?(full) : File.directory?(full)
+    out << [kind, path] unless out.any? { |o| o[0] == kind && o[1] == path }
+  end
+
+  # A block that configures another library (`Payments.configure do |config|`,
+  # not the app's own): the index of its closing `end`, or -1 when lines[i]
+  # opens no such block.
+  #: (Array[String], Integer) -> Integer
+  def self.config_foreign_block_end(lines, i)
+    m = lines[i].to_s.match(/\A(\s*)([A-Z][\w:]*)(?:\.[a-z_]+)*\.(?:configure|setup|config)\s+do\s*\|\w+\|\s*\z/)
+    return -1 if m.nil? || m[2].to_s == "Rails" || m[2].to_s == "Rusp" || m[2].to_s.start_with?("Rusp::")
+    ind = m[1].to_s
+    j = i + 1
+    while j < lines.size
+      return j if lines[j].to_s.rstrip == ind + "end"
+      j += 1
+    end
+    -1
+  end
+
   # Brackets, do/end and if/unless/case/begin/def... blocks opened minus
   # closed on a line (strings skipped).
   #: (String) -> Integer
@@ -34,7 +206,7 @@ module RuspCLI
     code = line.gsub(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/, "\"\"").sub(/\s#.*\z/, "")
     d = code.count("([{") - code.count(")]}")
     d += 1 if code.match?(/\bdo(\s*\|[^|]*\|)?\s*\z/)
-    d += 1 if code.match?(/\A\s*(if|unless|while|until|case|begin|def|class|module)\b/) && !code.match?(/\bend\s*\z/)
+    d += 1 if code.match?(/\A\s*(if|unless|while|until|case|begin|def|class|module)\b(?!:)/) && !code.match?(/\bend\s*\z/) # (`if:` is a keyword argument)
     d -= 1 if code.strip == "end"
     d
   end
@@ -96,6 +268,25 @@ module RuspCLI
         i += 1
         next
       end
+      lp = config_dir_loop(line)
+      if lp
+        # a loop over a directory listing that adds code paths: read by the build (rails_path_config)
+        k = i + 1
+        k += 1 while k < lines.size && lines[k].to_s.rstrip != lp[0].to_s + "end"
+        body = k < lines.size ? lines[(i + 1)...k].to_a.join : ""
+        if body.match?(/\bconfig\.(paths|autoload_paths|eager_load_paths|autoload_once_paths)\b/)
+          (i..k).each { |x| out << "# (read by rusp build) " << lines[x].to_s.lstrip }
+          i = k + 1
+          next
+        end
+      end
+      j = config_foreign_block_end(lines, i)
+      if j >= 0
+        # another library's configure block (`Lib.configure do |config|`): its settings are its own
+        (i..j).each { |k| out << lines[k].to_s }
+        i = j + 1
+        next
+      end
       key = config_setting(line)
       if key.empty?
         out << line
@@ -106,7 +297,10 @@ module RuspCLI
       j = config_statement_end(lines, i)
       stmt = +""
       (i..j).each { |k| stmt << lines[k].to_s }
-      if CONFIG_SETTINGS.include?(key)
+      if PATH_SETTING_KEYS.include?(key.split(".").first.to_s)
+        # code paths: read by the build itself (rails_path_config)
+        stmt.each_line { |l| out << "# (read by rusp build) " << l.lstrip }
+      elsif CONFIG_SETTINGS.include?(key)
         stmt = config_durations(stmt)
         s = stmt.gsub(/\A(\s*)(?:Rails\.application\.|Rusp::Application\.)config\./) { |m| m[/\A\s*/].to_s + "config." }
         moved << s
@@ -361,7 +555,8 @@ module RuspCLI
   # compiled in.
   #: (String) -> bool
   def self.compat_names_used?(dir)
-    Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")).each do |f|
+    extra = dir == "." ? (app_glob("app/**/*.rb") + app_routes_files) : [""].first(0)
+    (Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")) + extra).each do |f|
       next if base_only_file?(f)
       return true if File.read(f).match?(/\bRails\.(application|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
     end
@@ -385,7 +580,7 @@ module RuspCLI
   #: (String) -> bool
   def self.spa_used?(src)
     return true if ENV["RUSP_SPA"] == "1"
-    files = Dir.glob("config/*.rb") + Dir.glob("app/**/*.rb") + [src]
+    files = Dir.glob("config/*.rb") + app_glob("app/**/*.rb") + [src]
     files.each do |f|
       next unless File.file?(f)
       File.read(f).each_line do |l|

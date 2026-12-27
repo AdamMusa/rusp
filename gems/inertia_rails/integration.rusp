@@ -1,0 +1,18 @@
+# inertia_rails, provided by Rusp: the Inertia page protocol (render
+# inertia:, shared and optional props, validation errors and history
+# across redirects, the asset version's 409) and the InertiaRails
+# namespace, with the API of the inertia_rails gem. Loaded only when the
+# app's Gemfile names gem "inertia_rails": Rusp's resolver satisfies that
+# line with this directory (`provides`), and nothing of the gem itself is
+# fetched or compiled. Docs: README.md here.
+name inertia_rails
+summary the Inertia page protocol for React, Vue and Svelte frontends (render inertia:, InertiaRails)
+provides inertia_rails
+database no
+file inertia.rb
+file inertia_rails.rb
+# the build's rewrites of controller code (line for line, so file:line stays right)
+rewrite /\brender(\s*\(\s*|\s+)inertia:/ render_inertia\1inertia:
+rewrite /\A(\s*)inertia_share\s+do\s*(#.*)?$/ \1def rusp_inertia_shared
+rewrite /\binertia:\s*\{\s*errors:\s*(.+?)\s*\}\s*(\)?)\s*$/ inertia_errors: \1\2
+rewrite /\binertia:\s*\{\s*clear_history:\s*(.+?)\s*\}\s*(\)?)\s*$/ inertia_clear_history: \1\2

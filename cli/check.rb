@@ -467,8 +467,8 @@ module RuspCLI
   # every such call on a query result, and can change its type.
   #: (Array[Array[String]]) -> void
   def self.check_query_names(warns)
-    Dir.glob("{app,lib}/**/*.rb").sort.each do |f|
-      next if f.start_with?("app/models/") || f.start_with?("app/views/")
+    (app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort.each do |f|
+      next if app_rel(f).start_with?("models/") || app_rel(f).start_with?("views/")
       src = File.read(f)
       priv = false
       src.lines.each_with_index do |l, i|

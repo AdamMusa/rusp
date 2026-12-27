@@ -35,7 +35,7 @@ module RuspCLI
   #: (bool) -> String
   def self.compat_stdlib_requires(tests)
     src = +""
-    files = Dir.glob("{app,config,lib}/**/*.rb") + Dir.glob("app/**/*.erb")
+    files = app_glob("app/**/*.rb") + Dir.glob("{config,lib}/**/*.rb") + app_glob("app/**/*.erb") + app_routes_files
     files += Dir.glob("test/**/*.rb") if tests
     files.sort.each do |f|
       File.read(f).each_line do |l|
@@ -74,7 +74,7 @@ module RuspCLI
   def self.compat_channel_files
     first = ["app/channels/application_connection.rb", "app/channels/application_cable/connection.rb",
              "app/channels/application_cable/channel.rb"].select { |f| File.exist?(f) }
-    first + (Dir.glob("app/channels/**/*.rb").sort - first)
+    first + (app_glob("app/channels/**/*.rb").sort - first)
   end
 
   # The connection class of the channel files ("" for none):

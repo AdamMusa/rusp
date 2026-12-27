@@ -477,13 +477,33 @@ module Rusp
         end
       end
       return if @performed
-      # Implicit render: posts#index renders posts/index.
-      vn = route.view_name
+      default_render
+    end
+
+    # The implicit render, when the action rendered nothing: posts#index
+    # renders posts/index, else 204. A controller (or a concern it
+    # includes) may define its own default_render; `super` renders as here.
+    def default_render
+      vn = @route.view_name
       if rusp_view?(vn)
         render(vn)
       else
         head(:no_content)
       end
+    end
+
+    # The instance variables the action set, by name without the @ (for a
+    # presenter that renders with them). `rusp build` generates the method
+    # over the variables the app's controllers assign when the app calls it.
+    def view_assigns
+      h = {}
+      h
+    end
+
+    # What templates render with: the controller itself (views are its
+    # methods, and helpers are in reach).
+    def view_context
+      self
     end
 
     # Keeps a cache_page response (rusp/controller/page_cache, loaded with
@@ -521,13 +541,7 @@ module Rusp
         i += 1
       end
       rusp_action(route.action_id)
-      unless @performed
-        if rusp_view?(@controller_path + "/" + @action_name)
-          render(@action_name)
-        else
-          head(:no_content)
-        end
-      end
+      default_render unless @performed
       rusp_run_afters(route, start, n)
       true
     end
@@ -736,6 +750,11 @@ module Rusp
     # A URL on another host raises UnsafeRedirectError (an open redirect)
     # unless allow_other_host: true says it is meant.
     def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false)
+      rusp_redirect(url, status, notice, alert, allow_other_host)
+    end
+
+    # redirect_to's work, for a gem that redefines redirect_to with options of its own.
+    def rusp_redirect(url, status, notice, alert, allow_other_host)
       target = url.is_a?(Record) ? Rusp.path_for(url) : url.to_s
       if !allow_other_host && !Rusp.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
@@ -1020,7 +1039,7 @@ module Rusp
         end
       end
       expected = session["_csrf_token"].to_s
-      # X-XSRF-TOKEN: what Inertia's and axios' clients send from the XSRF-TOKEN cookie
+      # X-XSRF-TOKEN: what axios-based clients send from the XSRF-TOKEN cookie
       given = (params["authenticity_token"] || request["x-csrf-token"] || request["x-xsrf-token"]).to_s
       ok = !expected.empty? && Rusp.secure_compare(given, expected)
       raise InvalidAuthenticityToken, "Can't verify CSRF token authenticity." unless ok

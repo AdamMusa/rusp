@@ -22,6 +22,14 @@ module Notebook
     # in config/environments, which are processed later.
     #
     config.time_zone = "UTC"
-    # config.eager_load_paths << Rails.root.join("extras")
+    config.autoload_paths << Rails.root.join("extras")
+
+    # Each feature is a pack in packs/<name> with its own app code and routes.
+    Dir[root.join("packs/*")].select { |path| File.directory?(path) }.sort.each do |pack|
+      config.paths["app"] << File.join(pack, "app")
+      config.paths["app/views"] << File.join(pack, "app/views")
+      config.paths["config/routes.rb"] << File.join(pack, "config/routes.rb")
+      config.paths["db/migrate"] << File.join(pack, "db/migrate")
+    end
   end
 end

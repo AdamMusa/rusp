@@ -372,10 +372,6 @@ module Rusp
         hr = hook.call(request)
         return hr if hr
       end
-      if RUSP_INERTIA && verb == "GET" # rusp/controller/inertia: stale asset version -> 409
-        ir = Rusp.inertia_conflict(request)
-        return ir if ir
-      end
       unless ASSETS.empty?
         asset = ASSETS[path]
         return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
@@ -491,24 +487,24 @@ module Rusp
     end
   end
 
-  # Redefined by rusp/controller/inertia (loaded by apps that render
-  # Inertia pages).
-  $rusp_inertia = false
   # Compile-time switches `rusp build` sets with -D when the app uses the
-  # feature (cli/rusp.rb spinel_compile): Inertia pages, `spa "/x"` routes,
+  # feature (cli/rusp.rb spinel_compile): `spa "/x"` routes,
   # public/404.html-style error pages. Off, their code folds away.
-  RUSP_INERTIA = false unless defined?(RUSP_INERTIA)
   RUSP_SPA = false unless defined?(RUSP_SPA)
   RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 
-  #: (Rusp::Request) -> Rusp::Response?
-  def self.inertia_conflict(request)
-    nil
+  # The frontend build's asset version (a digest of its manifest; "dev"
+  # under `rusp server`), set by build/vite.rb; "" without a frontend.
+  $rusp_asset_version = ""
+
+  #: () -> String
+  def self.asset_version
+    $rusp_asset_version
   end
 
   #: (String) -> void
-  def self.inertia_build_version(v)
-    nil
+  def self.build_asset_version(v)
+    $rusp_asset_version = v
   end
 
   # The single-page app's entry: the frontend build's index.html

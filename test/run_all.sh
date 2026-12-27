@@ -32,8 +32,8 @@ for t in test/unit_*.rb test/*_feature_test.rb; do
   echo "== $t"
   RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"
 done
-# each integration's own suites (lib/rusp/integrations/<name>/test)
-for t in lib/rusp/integrations/*/test/*_feature_test.rb; do
+# each integration's and first-party gem's own suites (lib/rusp/integrations/<name>/test, gems/rusp_<name>/test)
+for t in lib/rusp/integrations/*/test/*_feature_test.rb gems/rusp_*/test/*_feature_test.rb; do
   [ -f "$t" ] || continue
   echo "== $t"
   RUSP_TEST_PORT=$((BASE + 30)) ruby "$t"

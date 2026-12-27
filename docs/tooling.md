@@ -355,6 +355,29 @@ conventional layout and what `rusp new` does with it.
 * **app/assets/**: every file under `app/assets/<kind>/` is embedded at
   `/assets/<path under the kind>` with a fingerprinted name;
   `stylesheet_link_tag "application"` and `image_tag "logo.svg"` find them.
+* **More code folders.** `rusp build` reads config/application.rb's own
+  path settings, so a copied file works as written (loops over a directory
+  listing are expanded with the folders there are when the app is built):
+
+  | Setting | Compiled as |
+  |---|---|
+  | `config.paths["app"] << File.join(pack, "app")` (also `paths["app/models"] << "x/app/models"`) | a folder laid out like app/: its models, controllers and concerns, jobs, mailers, helpers, channels, views and assets compiled exactly like app/'s |
+  | `config.paths["config/routes.rb"] << ...` | more routes, loaded after config/routes.rb |
+  | `config.paths["db/migrate"] << ...` | more migrations, in version order with db/migrate's |
+  | `config.autoload_paths << ...`, `eager_load_paths +=`, `config.paths.add "x", eager_load: true` | a folder of plain Ruby, loaded after the models |
+
+  `packs/*/app` needs no setting, and `Rusp.app_folders "components/*/app"`
+  (literal globs; nothing at run time) is Rusp's own spelling of the first
+  row. For each such folder the build also takes the `config/routes.rb`,
+  `db/migrate/` and `test/` beside it (packs/blog/test runs with `rusp test`).
+  Any folder of app/ (or of another app folder) Rusp does not compile by
+  kind, such as app/services/, is plain Ruby loaded after the models.
+  lib/ keeps its own handling.
+* **Implicit rendering** goes through `default_render`, which a controller
+  or a concern it includes may define (`super` renders the action's
+  template, else 204); `view_assigns` answers the instance variables the
+  action set, by name, and `view_context` is the controller (views are its
+  methods).
 * **public/404.html, 422.html, 500.html** are the error pages outside
   development (a JSON client still gets JSON).
 * **test/application_system_test_case.rb** is loaded after

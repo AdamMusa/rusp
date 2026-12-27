@@ -550,7 +550,9 @@ These are cheaper than any move above and need no C:
   current directory and finds `lib/rusp/controller/inertia.rb`. Built
   without it, hello is 2,575,112 bytes, the same to the byte: nothing
   reaches the Inertia code when no action renders it. The check is only
-  misleading, not costly.
+  misleading, not costly. (Since then Inertia has moved out of the core
+  into gems/inertia_rails, loaded only when the Gemfile names
+  inertia_rails: the switch and the scan are gone.)
 * **Widening.** The polymorphic cold paths (297-381 KB) and the
   synthesized dispatchers (47-131 KB) shrink only when fewer values widen.
   Record (941-990 slots) and migrations (245-251) are where to look. The

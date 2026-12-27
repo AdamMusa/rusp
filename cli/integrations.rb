@@ -22,6 +22,14 @@
 #   file cache.rb when /cache_store\s*=\s*:redis/  # loaded only when the app's code matches
 #   adapter postgresql                           # a database adapter: loaded with the database
 #                                                # setup when config/database.yml uses it (adapter_requires)
+#   provides some_gem                            # Rusp's implementation of that gem's API: a Gemfile line
+#                                                # `gem "some_gem"` resolves to this directory ("provided by
+#                                                # Rusp") and turns it on; nothing of the gem is compiled
+#   replaces some_gem                            # a gem of the old stack this one stands in for, with
+#                                                # the same API: `rusp convert` puts gem "rusp_NAME" in its place
+#   rewrite /\bfetch_page\(/ rusp_fetch_page(      # the build rewrites the app's controller code, line by
+#                                                # line: each match of the regex becomes the replacement
+#                                                # (\1..\9: its groups), before Spinel compiles it
 #
 # The code matched is the app's app/**/*.rb and config/*.rb without
 # comment lines (what services_used reads).
@@ -39,7 +47,7 @@ module RuspCLI
     end
     Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
-    Dir.glob(File.join(RUSP_HOME, "gems", "rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
+    Dir.glob(File.join(RUSP_HOME, "gems", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     # an installed rusp (no gems/ beside it): the first-party gems the app's
     # Gemfile can name come from RubyGems (gem install rusp_pg, cli/gems.rb)
     gems_installed_first_party.each { |d| out << d } if !Dir.exist?(File.join(RUSP_HOME, "gems")) && File.exist?("Gemfile")
@@ -50,7 +58,7 @@ module RuspCLI
   # config/database.yml family it serves, or "")], uses, needs, depends,
   # files ([file, regex source or ""]).
   class Integration
-    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files
+    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :rewrites, :replaces, :provides
 
     def initialize(dir)
       @dir = dir
@@ -66,6 +74,12 @@ module RuspCLI
       @depends.clear
       @files = [["", ""]]
       @files.clear
+      @rewrites = [["", ""]]
+      @rewrites.clear
+      @replaces = [""]
+      @replaces.clear
+      @provides = [""]
+      @provides.clear
       path = File.join(dir, "integration.rusp")
       File.read(path).each_line.with_index do |raw, i|
         line = raw.strip
@@ -86,6 +100,12 @@ module RuspCLI
           @depends << [m[1].to_s, m[2].to_s]
         elsif (m = line.match(/\Afile\s+([\w\/.-]+\.rb)(?:\s+when\s+\/(.*)\/)?\z/))
           @files << [m[1].to_s, m[2].to_s]
+        elsif (m = line.match(/\Aprovides\s+([\w.-]+)\z/))
+          @provides << m[1].to_s
+        elsif (m = line.match(/\Areplaces\s+([\w.-]+)\z/))
+          @replaces << m[1].to_s
+        elsif (m = line.match(/\Arewrite\s+\/(.*)\/\s+(\S.*)\z/))
+          @rewrites << [m[1].to_s, m[2].to_s]
         else
           RuspCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
         end
@@ -112,7 +132,7 @@ module RuspCLI
 
   # The app's code as services_used reads it.
   def self.app_source
-    files = (Dir.glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
+    files = (app_glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
     files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
   end
 
@@ -167,6 +187,91 @@ module RuspCLI
     i = integrations.find { |x| x.adapter == family }
     die("config/database.yml uses #{family}, but gem \"#{gems_adapter_gem(family)}\" is not installed (gem install #{gems_adapter_gem(family)})") if i.nil?
     integration_lines(m, lib, i, app_source)
+  end
+
+  # The integration that provides the gem `name` (its integration.rusp says
+  # `provides name`), or nil.
+  #: (String) -> RuspCLI::Integration?
+  def self.integration_providing(name)
+    integrations.find { |i| i.provides.include?(name) }
+  end
+
+  # The first-party gem that stands in for the gem `name` of the old stack
+  # (its integration.rusp says `replaces name`): [gem, summary], or ["", ""].
+  #: (String) -> Array[String]
+  def self.integration_replacing(name)
+    integrations.each do |i|
+      next unless i.replaces.include?(name)
+      return ["rusp_" + File.basename(i.dir).sub(/\Arusp_/, ""), i.summary]
+    end
+    ["", ""]
+  end
+
+  # The `rewrite` lines of the integrations this app uses, [regex, replacement],
+  # read once per build.
+  $rusp_cli_rewrites = [["", ""]].first(0)
+  $rusp_cli_rewrites_read = false
+
+  #: () -> Array[Array[String]]
+  def self.integration_rewrites
+    return $rusp_cli_rewrites if $rusp_cli_rewrites_read
+    $rusp_cli_rewrites_read = true
+    integrations_used.each { |i| i.rewrites.each { |r| $rusp_cli_rewrites << r } }
+    $rusp_cli_rewrites
+  end
+
+  # The app's controller code with the used integrations' rewrites applied,
+  # line by line (so file:line stays right).
+  #: (String) -> String
+  def self.gen_integration_rewrites(src)
+    rws = integration_rewrites
+    return src if rws.empty?
+    res = rws.map { |r| [Regexp.new(r[0]), r[1]] }
+    out = +""
+    src.each_line do |line|
+      nl = line.end_with?("\n") ? "\n" : ""
+      l = line.chomp
+      res.each do |r|
+        re = r[0]
+        next unless l.match?(re)
+        acc = +""
+        rest = l
+        guard = 0
+        while (m = rest.match(re)) && guard < 64
+          acc << m.pre_match << integration_expand(r[1].to_s, m)
+          post = m.post_match
+          if m[0].to_s.empty?
+            acc << post[0].to_s
+            post = post[1..].to_s
+          end
+          rest = post
+          guard += 1
+        end
+        acc << rest
+        l = acc
+      end
+      out << l << nl
+    end
+    out
+  end
+
+  # A rewrite's replacement with \1..\9 filled in from the match.
+  #: (String, MatchData) -> String
+  def self.integration_expand(repl, m)
+    out = +""
+    i = 0
+    while i < repl.length
+      ch = repl[i].to_s
+      nx = repl[i + 1].to_s
+      if ch == "\\" && nx.match?(/\A[0-9]\z/)
+        out << m[nx.to_i].to_s
+        i += 2
+        next
+      end
+      out << ch
+      i += 1
+    end
+    out
   end
 
   # `rusp integrations`: what is installed and what this app uses.
