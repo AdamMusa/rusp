@@ -2002,6 +2002,7 @@ module Rusp
       n = WsNative.rusp_ws_deliver_view(@ws, sid, b, b.size, data.rusp_tok, JSON.escape_html_entities? ? 1 : 0)
       return false if n < 0
       @work += n
+      @worked = true
       true
     end
 
@@ -2065,6 +2066,7 @@ module Rusp
       ws = @ws
       n = payload.bytesize
       @work += WsNative.rusp_ws_deliver(ws, sid, payload, n)
+      @worked = true
     end
 
     # Whether a broadcast to `stream` reaches anyone: a subscriber on this
@@ -2668,9 +2670,10 @@ module Rusp
     # the general way (anything unusual, or a socket placed elsewhere).
     #: (Rusp::Connection, Integer, Integer) -> bool
     def ws_fast(c, r, now)
+      rb = @rbuf
+      return false if r < 18 || rb.get_value(:u32, 0) != 0x20544547 # "GET " (any other request: the general way)
       fd = c.fd
       ws = @ws
-      rb = @rbuf
       mh = @cfg.max_header_bytes
       mf = HttpGuard::MAX_FIELDS
       if @el && !@ws_handed
@@ -2968,6 +2971,10 @@ module Rusp
         if r == 0 || r < -1
           WsNative.rusp_ws_kill(ws, fd)
         elsif r > 0
+          # (a WebSocket's messages are this second's work too: a worker
+          # that served only them did not stop the moment its last socket
+          # closed, as one quiet all along does)
+          @worked = true
           if Native::INTERPRETED
             ws_input_s(fd, got)
           else

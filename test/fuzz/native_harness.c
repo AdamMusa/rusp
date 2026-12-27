@@ -733,6 +733,15 @@ static void t_wshs(const uint8_t *d, size_t n0) {
       for (long q = 0; q + sl <= n && !has; q++) has = memcmp(b + q, sample, (size_t)sl) == 0;
       if (has) CHECK(strstr(out, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != NULL);
     }
+    /* shared frames around one of its own: joined for one write, in order */
+    static long f1, f2;
+    if (!f1) { f1 = rusp_ws_frame(h, "\x81\x01x", 3); f2 = rusp_ws_frame(h, "\x81\x02yy", 4); }
+    CHECK(rusp_ws_share(h, sv[0], f1) == 1);
+    CHECK(rusp_ws_send_frame(h, sv[0], 1, "abc", 3) == 1);
+    CHECK(rusp_ws_share(h, sv[0], f2) == 1);
+    CHECK(rusp_ws_flush_now(h, sv[0]) == 1);
+    got = (long)read(sv[1], out, sizeof out);
+    CHECK(got == 12 && memcmp(out, "\x81\x01x\x81\x03" "abc\x81\x02yy", 12) == 0);
     CHECK(rusp_ws_head_set(h, sv[0], "/x\nA: b\r\n", 10) == 0);
     rusp_ws_head_bin(h, sv[0]);
     CHECK(sp_ffi_bin_len == 10);
