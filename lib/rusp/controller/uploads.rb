@@ -328,7 +328,10 @@ module Rusp
       n = s.bytesize
       while i < n
         c = s.getbyte(i)
-        if c == 37 && i + 2 < n && s.byteslice(i + 1, 2).to_s.match?(/\A[0-9A-Fa-f]{2}\z/)
+        # (bytes tested one by one: a two-byte slice can split a UTF-8
+        # character, and matching a regexp on it raised ArgumentError -- a
+        # 500 for a filename* such as "%9" followed by "\u0328")
+        if c == 37 && i + 2 < n && Params.hex?(s.getbyte(i + 1)) && Params.hex?(s.getbyte(i + 2))
           out << s.byteslice(i + 1, 2).to_s.to_i(16).chr
           i += 3
         else

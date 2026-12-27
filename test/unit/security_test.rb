@@ -416,4 +416,15 @@ class SecurityTest < Rusp::TestCase
     assert_equal 0, ip.call(v6.call("fd00:0:0:0:0:0:0:1"))
     assert_equal 0, ip.call(v6.call("fec0:0:0:0:0:0:0:1"))
   end
+
+  # Found by test/fuzz/parsers.rb: a filename* whose "%" is followed by a
+  # digit and the first byte of a UTF-8 character made pct_decode match a
+  # regexp on a split character -- ArgumentError, a 500 for any client.
+  def test_filename_star_with_a_split_character_is_not_an_error
+    body = "--XB\r\nContent-Disposition: form-data; name=\"f\"; filename*=UTF-8''a%9\u0328%41.txt\r\n\r\nv\r\n--XB--\r\n"
+    m = Rusp::Multipart.parse(body.b, "XB")
+    assert_equal 1, m.files.size + m.fields.size
+    assert_equal "a%9\u0328A.txt", Rusp::Multipart.pct_decode("a%9\u0328%41.txt")
+    m.cleanup
+  end
 end
